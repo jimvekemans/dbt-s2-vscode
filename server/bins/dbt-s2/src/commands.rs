@@ -1,12 +1,18 @@
+use std::time::{Duration, Instant};
+
 use miette::{IntoDiagnostic, WrapErr, miette};
 use s2_catalog::{Catalog, DatabaseName};
-use s2_graph::{ColumnId, Depth, ProjectLineage};
-use s2_project::NodeId;
+use s2_graph::{ColumnId, Depth, NodeLineage, ProjectLineage, build_project_lineage};
+use s2_project::{
+    ArtifactProject, ProjectSnapshot, ProjectSource, SourceColumns,
+    gather_declared_schemas,
+};
 
 use crate::cli::{
-    Cli, CompiledArgs, CorpusArgs, Direction, ImpactArgs, LineageArgs, LspArgs,
-    TraceArgs,
+    ArtifactArgs, Cli, CompiledArgs, CorpusArgs, Direction, ImpactArgs, LineageArgs,
+    LspArgs, OutputFormat, SourceColumnsArg, TraceArgs,
 };
+use crate::output;
 
 pub fn run_lsp(_cli: &Cli, args: &LspArgs) -> miette::Result<()> {
     println!("lsp: would serve on {} (dummy)", args.pipe.display());
@@ -34,59 +40,133 @@ pub fn show_lineage(_cli: &Cli, args: &LineageArgs) -> miette::Result<()> {
     Ok(())
 }
 
-pub fn show_trace(_cli: &Cli, args: &TraceArgs) -> miette::Result<()> {
-    let column = parse_column_id(&args.column)?;
+pub fn show_trace(cli: &Cli, args: &TraceArgs) -> miette::Result<()> {
     let depth = parse_depth(&args.depth)?;
-    let lineage = ProjectLineage::default();
+    let project = load_project(cli, &args.artifacts)?;
+    let start = find_column(&project.lineage, &args.model, &args.column)?;
     let trace = match args.direction {
-        Direction::Upstream => lineage.trace_upstream(&column, depth),
-        Direction::Downstream => lineage.trace_downstream(&column, depth),
+        Direction::Upstream => project.lineage.trace_upstream(&start, depth),
+        Direction::Downstream => project.lineage.trace_downstream(&start, depth),
     };
-    println!("trace: {} steps (dummy)", trace.steps.len());
+    match cli.format {
+        OutputFormat::Text => {
+            let text = output::render_trace(&project.lineage, &trace, args.direction);
+            print!("{text}")
+        }
+        OutputFormat::Json => println!("{:#}", output::trace_to_json(&trace)),
+    }
     Ok(())
 }
 
-pub fn show_impact(_cli: &Cli, args: &ImpactArgs) -> miette::Result<()> {
+pub fn show_impact(cli: &Cli, args: &ImpactArgs) -> miette::Result<()> {
+    let project = load_project(cli, &args.artifacts)?;
     let columns = args
         .columns
         .iter()
-        .map(|column| parse_column_id(column))
+        .map(|column| find_column(&project.lineage, &args.model, column))
         .collect::<miette::Result<Vec<_>>>()?;
-    let impact = ProjectLineage::default().gather_impact(&columns);
-    println!(
-        "impact: {} value flows, {} row uses (dummy)",
-        impact.value_flow.len(),
-        impact.row_uses.len()
-    );
+    let impact = project.lineage.gather_impact(&columns);
+    match cli.format {
+        OutputFormat::Text => {
+            print!("{}", output::render_impact(&project.lineage, &impact))
+        }
+        OutputFormat::Json => println!("{:#}", output::impact_to_json(&impact)),
+    }
     Ok(())
 }
 
-pub fn summarize_corpus(_cli: &Cli, args: &CorpusArgs) -> miette::Result<()> {
-    let coverage = ProjectLineage::default().summarize_coverage();
-    println!(
-        "corpus: {} traced, {} untraced in {} (dummy)",
-        coverage.traced_columns,
-        coverage.untraced.len(),
-        args.compiled_dir.display()
-    );
+pub fn summarize_corpus(cli: &Cli, args: &CorpusArgs) -> miette::Result<()> {
+    let project = load_project(cli, &args.artifacts)?;
+    let coverage = project.lineage.summarize_coverage();
+    let summary = output::CorpusSummary {
+        snapshot: &project.snapshot,
+        lineage: &project.lineage,
+        coverage: &coverage,
+        load_time: project.load_time,
+        trace_time: project.trace_time,
+    };
+    if let Some(report_path) = &args.report {
+        let report = output::corpus_to_json(&summary);
+        let text = serde_json::to_string_pretty(&report).into_diagnostic()?;
+        std::fs::write(report_path, text)
+            .into_diagnostic()
+            .wrap_err_with(|| format!("cannot write {}", report_path.display()))?;
+    }
+    match cli.format {
+        OutputFormat::Text => print!(
+            "{}",
+            output::render_corpus(&summary, args.report.as_deref())
+        ),
+        OutputFormat::Json => println!("{:#}", output::corpus_totals_to_json(&summary)),
+    }
     Ok(())
+}
+
+struct LoadedProject {
+    snapshot: ProjectSnapshot,
+    lineage: ProjectLineage,
+    load_time: Duration,
+    trace_time: Duration,
+}
+
+/// `--project-dir` is used only when it holds `dbt_project.yml`.
+fn load_project(cli: &Cli, args: &ArtifactArgs) -> miette::Result<LoadedProject> {
+    let started = Instant::now();
+    let mut source = ArtifactProject::open(&args.artifacts);
+    if cli.project_dir.join("dbt_project.yml").is_file() {
+        source = source.with_project_directory(&cli.project_dir);
+    }
+    let snapshot = source.load_project().into_diagnostic()?;
+    let load_time = started.elapsed();
+    let source_columns = match args.source_columns {
+        SourceColumnsArg::Complete => SourceColumns::Complete,
+        SourceColumnsArg::Partial => SourceColumns::Partial,
+    };
+    let mut catalog = gather_declared_schemas(&snapshot, source_columns);
+    let lineage = build_project_lineage(&snapshot, &mut catalog);
+    let trace_time = started.elapsed() - load_time;
+    kit_log::debug(
+        "project loaded",
+        &[
+            ("nodes", &snapshot.nodes.len()),
+            ("load_ms", &load_time.as_millis()),
+            ("trace_ms", &trace_time.as_millis()),
+        ],
+    );
+    Ok(LoadedProject {
+        snapshot,
+        lineage,
+        load_time,
+        trace_time,
+    })
+}
+
+fn find_column(
+    lineage: &ProjectLineage,
+    model: &str,
+    column: &str,
+) -> miette::Result<ColumnId> {
+    let node: &NodeLineage = lineage.find_node_named(model).ok_or_else(|| {
+        miette!("model {model:?} is not in the project (or is disabled)")
+    })?;
+    if node.find_column(column).is_none() && !node.columns.is_empty() {
+        let known: Vec<&str> = node
+            .columns
+            .iter()
+            .take(30)
+            .map(|known| known.name.as_str())
+            .collect();
+        return Err(miette!(
+            "{model} has no column {column:?}; it has: {}",
+            known.join(", ")
+        ));
+    }
+    Ok(ColumnId::new(&node.summary.id, column))
 }
 
 pub fn show_compiled(_cli: &Cli, args: &CompiledArgs) -> miette::Result<()> {
     println!("compiled: no compiled SQL for {} (dummy)", args.model);
     Ok(())
-}
-
-fn parse_column_id(text: &str) -> miette::Result<ColumnId> {
-    let (model, column) = text.rsplit_once('.').ok_or_else(|| {
-        miette!(
-            "column {text:?} must look like <model>.<column>\nTry: dbt-s2 trace --help"
-        )
-    })?;
-    Ok(ColumnId {
-        node: NodeId(model.to_string()),
-        column: column.to_string(),
-    })
 }
 
 fn parse_depth(text: &str) -> miette::Result<Depth> {

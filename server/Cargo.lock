@@ -3037,6 +3037,7 @@ dependencies = [
  "s2-lsp",
  "s2-project",
  "s2-sql",
+ "serde_json",
 ]
 
 [[package]]
@@ -7649,6 +7650,7 @@ dependencies = [
  "s2-catalog",
  "s2-lineage",
  "s2-project",
+ "s2-sql",
 ]
 
 [[package]]

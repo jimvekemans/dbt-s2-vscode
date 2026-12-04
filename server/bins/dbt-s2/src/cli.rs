@@ -5,8 +5,9 @@ use clap::{Args, Parser, Subcommand, ValueEnum};
 const ROOT_EXAMPLES: &str = "\
 Examples:
   dbt-s2 lineage target/compiled/my_project/models/marts/dim_customer.sql
-  dbt-s2 trace dim_customer.customer_name --direction downstream --depth 2
-  dbt-s2 impact hub_customer.customer_key --format json
+  dbt-s2 trace --artifacts target --model dim_customer --column customer_name
+  dbt-s2 impact --artifacts target --model hub_customer --column customer_key
+  dbt-s2 corpus --artifacts target --report coverage.json
 
 Exit codes:
   0  success
@@ -64,19 +65,29 @@ pub enum Command {
 
     /// Trace a column upstream to its sources or downstream to its uses
     #[command(after_long_help = "Examples:\n  \
-        dbt-s2 trace dim_customer.customer_name\n  \
-        dbt-s2 trace hub_customer.customer_key --direction downstream --depth all")]
+        dbt-s2 trace --artifacts target --model dim_customer --column customer_name\n  \
+        dbt-s2 trace --artifacts target --model hub_customer --column customer_key \
+        --direction down --depth 2")]
     Trace(TraceArgs),
 
-    /// List everything a change to these columns affects downstream
+    /// List everything a change to these columns affects downstream, by database
     #[command(after_long_help = "Examples:\n  \
-        dbt-s2 impact hub_customer.customer_key\n  \
-        dbt-s2 impact sat_customer.name sat_customer.email --format json")]
+        dbt-s2 impact --artifacts target --model hub_customer --column customer_key\n  \
+        dbt-s2 impact --artifacts target --model sat_customer --column name \
+        --column email --format json\n\n\
+        Value flow: columns whose values are computed from the changed columns.\n\
+        Row use: models whose rows depend on them through a filter, join, grouping \
+        or sort.")]
     Impact(ImpactArgs),
 
-    /// Parse and trace every compiled model in a folder and report coverage
+    /// Trace every model of a project from its dbt artifacts and report coverage
     #[command(after_long_help = "Examples:\n  \
-        dbt-s2 corpus target/compiled/my_project/models")]
+        dbt-s2 corpus --artifacts target\n  \
+        dbt-s2 corpus --artifacts target --project-dir . --report coverage.json\n\n\
+        The summary goes to stdout; --report writes every node, untraced column \
+        and lineage issue as JSON.\n\
+        \"Documented columns inferred\" is the share of models whose YAML columns \
+        all appear in the inferred output.")]
     Corpus(CorpusArgs),
 
     /// Print the compiled SQL of one model
@@ -103,16 +114,47 @@ pub struct LineageArgs {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub enum Direction {
+    #[value(alias = "up")]
     Upstream,
+    #[value(alias = "down")]
     Downstream,
+}
+
+/// Where the project comes from: the output of `dbt compile`.
+#[derive(Debug, Args)]
+pub struct ArtifactArgs {
+    /// dbt target directory with manifest.json and compiled/ (from dbt compile);
+    /// --project-dir adds source maps and seed CSV headers
+    #[arg(long, env = "DBT_S2_ARTIFACTS")]
+    pub artifacts: PathBuf,
+
+    /// Whether the columns a source declares in YAML are all it has
+    #[arg(long, env = "DBT_S2_SOURCE_COLUMNS", default_value = "complete")]
+    pub source_columns: SourceColumnsArg,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum SourceColumnsArg {
+    /// The declared columns are all the table has
+    Complete,
+    /// The table may have more columns than declared
+    Partial,
 }
 
 #[derive(Debug, Args)]
 pub struct TraceArgs {
-    /// Column to start from, as <model>.<column>
+    #[command(flatten)]
+    pub artifacts: ArtifactArgs,
+
+    /// Model to start from: its name or unique id
+    #[arg(long, env = "DBT_S2_MODEL")]
+    pub model: String,
+
+    /// Column of that model to start from
+    #[arg(long)]
     pub column: String,
 
-    /// Follow the column towards its sources or towards its uses
+    /// Follow the column towards its sources (up) or towards its uses (down)
     #[arg(long, env = "DBT_S2_DIRECTION", default_value = "upstream")]
     pub direction: Direction,
 
@@ -123,15 +165,26 @@ pub struct TraceArgs {
 
 #[derive(Debug, Args)]
 pub struct ImpactArgs {
-    /// Columns that change, as <model>.<column>
-    #[arg(required = true)]
+    #[command(flatten)]
+    pub artifacts: ArtifactArgs,
+
+    /// Model whose columns change: its name or unique id
+    #[arg(long, env = "DBT_S2_MODEL")]
+    pub model: String,
+
+    /// Column that changes; repeat for several
+    #[arg(long = "column", required = true)]
     pub columns: Vec<String>,
 }
 
 #[derive(Debug, Args)]
 pub struct CorpusArgs {
-    /// Folder of compiled SQL files, searched recursively
-    pub compiled_dir: PathBuf,
+    #[command(flatten)]
+    pub artifacts: ArtifactArgs,
+
+    /// Write the full detail as JSON to this file
+    #[arg(long, env = "DBT_S2_REPORT")]
+    pub report: Option<PathBuf>,
 }
 
 #[derive(Debug, Args)]

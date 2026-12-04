@@ -17,3 +17,4 @@ s2-graph.workspace = true
 s2-lsp.workspace = true
 clap.workspace = true
 miette.workspace = true
+serde_json.workspace = true

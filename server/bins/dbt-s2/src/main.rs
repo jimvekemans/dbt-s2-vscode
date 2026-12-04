@@ -2,6 +2,7 @@
 
 mod cli;
 mod commands;
+mod output;
 
 use clap::Parser;
 use miette::IntoDiagnostic;
