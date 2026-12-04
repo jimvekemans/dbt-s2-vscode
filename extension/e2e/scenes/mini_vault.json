@@ -1,0 +1,19 @@
+{
+  "name": "mini_vault",
+  "steps": [
+    { "do": "open", "label": "a model that reads a macro-made window column", "file": "models/staging/stg_customer_names.sql", "line": 4, "find": "rn" },
+    { "do": "f12", "label": "to the column, made by a macro call", "expectFile": "models/raw_vault/sat_customer_details.sql", "expectLine": 7, "expectText": "row_rank" },
+    { "do": "hover", "label": "on the macro call", "expectContains": ["row_number() over"] },
+    { "do": "f12", "label": "on the macro call, to the macro", "expectFile": "macros/row_rank.sql" },
+    { "do": "open", "label": "the satellite, on rn", "file": "models/raw_vault/sat_customer_details.sql", "line": 7, "find": "as rn", "at": "rn" },
+    { "do": "hover", "label": "on rn", "expectContains": ["row_number() over"] },
+    { "do": "trace", "label": "of rn", "expectContains": ["Comes from"] },
+    { "do": "open", "label": "the macro file", "file": "macros/row_rank.sql", "line": 2, "find": "row_number" },
+    { "do": "trace", "label": "on a file without lineage: the reason, and no other file's trace", "expectContains": ["No lineage"], "expectAbsent": ["Comes from"] },
+    { "do": "open", "label": "the satellite, on hub_customer_hkey", "file": "models/raw_vault/sat_customer_details.sql", "line": 3, "find": "hub_customer_hkey" },
+    { "do": "shiftF12", "label": "uses of hub_customer_hkey", "minRefs": 2 },
+    { "do": "open", "label": "the satellite, on customer_name", "file": "models/raw_vault/sat_customer_details.sql", "line": 4, "find": "customer_name" },
+    { "do": "lineage", "label": "column path of customer_name", "expectContains": ["customer_name"] },
+    { "do": "impact", "label": "of customer_name", "maxMs": 2000 }
+  ]
+}
