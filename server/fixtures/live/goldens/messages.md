@@ -176,3 +176,44 @@ Profile customer_orders?
 
 This runs the whole query: about 400,000 rows are read and then discarded. It stops after 120 s.
 ```
+
+## refusal reasons
+
+What the guard says for each reason, after `Not sent: `. `<…>` is filled in.
+
+| Reason | Text |
+|---|---|
+| `several_statements` | `this is <n> statements. dbt S2 sends one SELECT at a time.` |
+| `empty` | `there is no statement to run.` |
+| `not_a_query` | `this statement starts with <KEYWORD>. dbt S2 only sends SELECT.` |
+| `data_change_inside_query` | `this query changes data (<KEYWORD> inside it). dbt S2 only sends SELECT.` |
+| `writes_result` | `this SELECT writes its result somewhere (INTO). dbt S2 only sends a SELECT that returns rows.` |
+| `locks_rows` | `this SELECT locks rows (<CLAUSE>). dbt S2 does not send it.` |
+| `unsupported_clause` | `this SELECT uses <CLAUSE>, which dbt S2 does not send.` |
+| `executable_comment` | `this SQL contains /*!, a comment that SingleStore and dbt S2 read differently.` |
+| `unreadable` | `dbt S2 could not read this SQL (<parser message>).` |
+
+## ping
+
+`<driver>` and the three durations vary; tests replace them before comparing.
+
+```
+Connected to 127.0.0.1:3306 as dbt_s2_dev (target default of profile live_shop)
+  database    dbt_s2_fixture
+  server      SingleStore 10.10.0
+  encryption  off
+  sql_mode    STRICT_ALL_TABLES,NO_AUTO_CREATE_USER
+  driver      <driver>
+  timing      driver 4 ms, connect 1 ms, first query 1 ms
+```
+
+The `encryption` line follows the profile's `ssl_mode`: `off` (absent or `disabled`),
+`if the server offers it` (`preferred`), `on, certificate not checked` (`required`),
+`on, certificate checked` (`verify_ca`, `verify_full`).
+
+## ping-print-sql
+
+```
+-- dbt-s2 ping: what would be sent to 127.0.0.1:3306 as dbt_s2_dev. No connection was opened.
+select current_user(), @@memsql_version, @@sql_mode;
+```
