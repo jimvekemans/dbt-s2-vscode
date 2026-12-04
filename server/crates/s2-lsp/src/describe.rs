@@ -310,7 +310,10 @@ pub fn hover_for_spot(analysis: &Analysis, spot: &Spot) -> Option<String> {
 
 fn add_stale_note(analysis: &Analysis, mut text: String) -> String {
     if analysis.is_stale() {
-        text.push_str("\n_Stale: lineage from before the last save that compiled._\n");
+        text.push_str(
+            "\n_Older than your last save: the lineage of the last version that \
+             compiled._\n",
+        );
     }
     text
 }

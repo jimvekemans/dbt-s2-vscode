@@ -42,7 +42,7 @@ function gapTable(items: GapItem[], withColumn: boolean): string[] {
 export function coverageMarkdown(projectName: string, summary: CoverageSummary): string {
   const out: string[] = [];
   out.push(`# Lineage coverage: ${projectName}`, "");
-  if (summary.stale) out.push("> Some results are older than your last save; they refresh after the next index.", "");
+  if (summary.stale) out.push("> Some results are older than your last save; they refresh once the project has been read again.", "");
   out.push(
     `**${percent(summary.tracedShare)} of columns traced** across ${plural(summary.models, "model")} ` +
       `(${summary.compiled.toLocaleString("en-US")} compiled, ${summary.traced.toLocaleString("en-US")} traced).`,

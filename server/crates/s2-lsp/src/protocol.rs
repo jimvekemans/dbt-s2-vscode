@@ -6,6 +6,7 @@
 //! Regenerate the TypeScript in `extension/src/generated/` after changing anything
 //! here: `cargo run -p s2-lsp --example export_typescript`.
 
+use std::fmt::Write;
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
@@ -14,15 +15,19 @@ use ts_rs::TS;
 pub mod method {
     /// Notification, server to client: [`super::StatusParams`].
     pub const STATUS: &str = "dbtS2/status";
-    /// [`super::DocumentPosition`] → [`super::ColumnAt`] or null.
+    /// [`super::DocumentPosition`] → [`super::ColumnAt`], or null off a column.
+    /// Fails with [`super::NoLineage`] when the file has no lineage.
     pub const COLUMN_AT: &str = "dbtS2/columnAt";
     /// [`super::TraceLevelParams`] → [`super::TraceLevel`].
     pub const TRACE_LEVEL: &str = "dbtS2/traceLevel";
     /// [`super::NeighbourhoodParams`] → [`super::GraphPayload`].
+    /// Fails with [`super::NoLineage`] when the file has no lineage.
     pub const NEIGHBOURHOOD: &str = "dbtS2/neighbourhood";
     /// [`super::ImpactReportParams`] → [`super::ImpactReport`].
     pub const IMPACT_REPORT: &str = "dbtS2/impactReport";
-    /// [`super::CompiledSqlParams`] → [`super::CompiledSql`] or null.
+    /// [`super::CompiledSqlParams`] → [`super::CompiledSql`], or null for a variant
+    /// the model does not render in. Fails with [`super::NoLineage`] when the file
+    /// has no lineage.
     pub const COMPILED_SQL: &str = "dbtS2/compiledSql";
     /// [`super::MapRangeParams`] → [`super::MappedRanges`].
     pub const MAP_RANGE: &str = "dbtS2/mapRange";
@@ -32,6 +37,10 @@ pub mod method {
     pub const REINDEX: &str = "dbtS2/reindex";
     /// No params → null once queued; progress arrives as status notifications.
     pub const INSTALL_PACKAGES: &str = "dbtS2/installPackages";
+
+    /// The error code of a request about a file without lineage; the error's `data`
+    /// is a [`super::NoLineage`].
+    pub const NO_LINEAGE_ERROR: i32 = -32803;
 }
 
 /// `initializationOptions` of the `initialize` request.
@@ -112,6 +121,8 @@ pub struct StatusParams {
 #[ts(export_to = "PlaceholderInfo.ts")]
 pub struct PlaceholderInfo {
     pub name: String,
+    /// The file that reads it, project-relative (`~/` for the home folder), or what
+    /// needs it.
     pub needed_by: String,
 }
 
@@ -187,6 +198,38 @@ pub struct ColumnAt {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
+#[ts(export_to = "NoLineageReason.ts")]
+pub enum NoLineageReason {
+    /// The project is still being read.
+    Indexing,
+    /// The project could not be read at all; `error` says why.
+    ProjectNotRead,
+    /// Turned off with `enabled: false`.
+    Disabled,
+    /// Not a model, seed or snapshot of the project: a macro, a test, an analysis,
+    /// or a file outside the project.
+    NotInProject,
+    /// dbt could not load the file; `error` is its message.
+    LoadFailed,
+    /// A model that did not compile; `error` is dbt's message, also in Problems.
+    NotCompiled,
+}
+
+/// Why a file has no lineage.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "NoLineage.ts")]
+pub struct NoLineage {
+    pub reason: NoLineageReason,
+    /// Project-relative; null when the reason is about the whole project.
+    pub file: Option<String>,
+    /// What dbt said, for `loadFailed`, `notCompiled` and `projectNotRead`.
+    pub error: Option<String>,
+    /// What is wrong and what to do next, in plain words.
+    pub message: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
 #[ts(export_to = "TraceDirection.ts")]
 pub enum TraceDirection {
     /// "Comes from".
@@ -218,16 +261,21 @@ pub struct TraceLevel {
 #[serde(rename_all = "camelCase")]
 #[ts(export_to = "TraceItem.ts")]
 pub struct TraceItem {
-    /// Null for a row use: the model filters or joins on the traced column.
-    pub column: Option<ColumnRef>,
-    /// The model (or source) of the item.
+    /// dbt unique id of the model, seed, snapshot or source.
     pub node: String,
-    pub display: String,
-    /// copied, renamed, cast, computed, aggregated, window, condition, filter, join
-    /// key, group key, sort key, having.
-    pub label: String,
+    /// What users call it: the model name, or `source_name.table`.
+    pub model: String,
+    /// Lowercase; null for a row use: the model filters or joins on the traced column.
+    pub column: Option<String>,
+    /// The database the model writes to (staging, vault, marts, ...); null outside
+    /// the project.
+    pub layer: Option<String>,
+    /// How the value is made: copied, renamed, cast, computed, aggregated, window,
+    /// condition; for a row use: filter, join key, group key, sort key, having.
+    pub how: String,
     /// E.g. "may come from more than one table"; null when nothing unusual.
     pub note: Option<String>,
+    /// Where the column is computed, or where the model uses it.
     pub location: Option<FileLocation>,
     pub expandable: bool,
 }
@@ -372,6 +420,8 @@ pub struct CompiledSqlParams {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export_to = "CompiledSql.ts")]
 pub struct CompiledSql {
+    /// Without the lines dbt adds only for itself; ranges for [`MapRangeParams`] are
+    /// in this text.
     pub sql: String,
     pub variant: RenderVariantName,
     /// Every variant this model renders in.
@@ -468,6 +518,7 @@ pub fn export_typescript(out_dir: &Path) -> Result<(), ts_rs::ExportError> {
     MapRangeParams::export_all(&config)?;
     MappedRanges::export_all(&config)?;
     CoverageSummary::export_all(&config)?;
+    NoLineage::export_all(&config)?;
     std::fs::write(out_dir.join("methods.ts"), render_method_names())?;
     Ok(())
 }
@@ -491,5 +542,11 @@ fn render_method_names() -> String {
     for (name, value) in names {
         text.push_str(&format!("export const {name} = \"{value}\";\n"));
     }
+    let _ = write!(
+        text,
+        "\n/** The error code of a request about a file without lineage; `data` is a \
+         `NoLineage`. */\nexport const NO_LINEAGE_ERROR = {};\n",
+        method::NO_LINEAGE_ERROR
+    );
     text
 }

@@ -2,6 +2,8 @@
 // Shared by both bundles: no `vscode` import here.
 
 import type { GraphPayload } from "./generated/GraphPayload";
+import { NO_LINEAGE_ERROR } from "./generated/methods";
+import type { NoLineage } from "./generated/NoLineage";
 
 export interface GraphRequest {
   /** Unique id or model name of the centre. */
@@ -11,7 +13,7 @@ export interface GraphRequest {
   downstream: number;
 }
 
-export type NoticeActionId = "installPackages" | "showLog" | "restart" | "reindex" | "serverSetting" | "retry";
+export type NoticeActionId = "installPackages" | "showLog" | "showProblems" | "restart" | "reindex" | "serverSetting" | "retry";
 
 export interface NoticeAction {
   id: NoticeActionId;
@@ -39,7 +41,7 @@ export type WebviewMessage =
   | { type: "open"; uri: string }
   | { type: "action"; action: NoticeActionId };
 
-const ACTIONS: readonly NoticeActionId[] = ["installPackages", "showLog", "restart", "reindex", "serverSetting", "retry"];
+const ACTIONS: readonly NoticeActionId[] = ["installPackages", "showLog", "showProblems", "restart", "reindex", "serverSetting", "retry"];
 
 function isHops(value: unknown): value is number {
   return typeof value === "number" && Number.isInteger(value) && value >= 0 && value <= 50;
@@ -70,9 +72,7 @@ export function parseWebviewMessage(raw: unknown): WebviewMessage | undefined {
 
 export type Failure =
   | { cause: "noEditor" }
-  | { cause: "notModel"; file: string }
-  | { cause: "disabled"; file: string }
-  | { cause: "orphan"; file: string }
+  | { cause: "noLineage"; noLineage: NoLineage }
   | { cause: "indexing"; models: number }
   | { cause: "packages" }
   | { cause: "noServer"; problem: string }
@@ -88,27 +88,8 @@ export function noticeFor(failure: Failure): Notice {
         body: "The panel follows the model in the active editor: the models it reads from and the models that read from it.",
         actions: [],
       };
-    case "notModel":
-      return {
-        tone: "info",
-        title: `${failure.file} is not a model`,
-        body: "Lineage is shown for the models, seeds and snapshots of the project. Open one of those to see where its columns come from.",
-        actions: [],
-      };
-    case "disabled":
-      return {
-        tone: "info",
-        title: `${failure.file} is turned off`,
-        body: "This model has enabled: false, so dbt does not build it and it has no lineage. Turn it on to trace it.",
-        actions: [],
-      };
-    case "orphan":
-      return {
-        tone: "warning",
-        title: `No lineage for ${failure.file}`,
-        body: "It is turned off (enabled: false in its config or YAML), or dbt could not read its Jinja. The log shows dbt's message; fix it and save to try again.",
-        actions: [{ id: "showLog", label: "Show log", primary: true }],
-      };
+    case "noLineage":
+      return noticeForNoLineage(failure.noLineage);
     case "indexing":
       return {
         tone: "progress",
@@ -153,19 +134,44 @@ export function noticeFor(failure: Failure): Notice {
   }
 }
 
-const REQUEST_FAILED = -32803;
-const INVALID_PARAMS = -32602;
-
-/** Sorts a failed `dbtS2/neighbourhood` request by what the panel should say. */
-export function classifyRequestError(error: unknown): "indexing" | "noMatch" | "other" {
-  const e = (error ?? {}) as { code?: unknown; message?: unknown };
-  const message = typeof e.message === "string" ? e.message : "";
-  if (e.code === REQUEST_FAILED && /still indexing/i.test(message)) return "indexing";
-  if (e.code === INVALID_PARAMS && /no model matches/i.test(message)) return "noMatch";
-  return "other";
+function noticeForNoLineage(noLineage: NoLineage): Notice {
+  const file = noLineage.file ?? "This file";
+  const showLog: NoticeAction = { id: "showLog", label: "Show log" };
+  switch (noLineage.reason) {
+    case "indexing":
+      return noticeFor({ cause: "indexing", models: 0 });
+    case "projectNotRead":
+      return {
+        tone: "error",
+        title: "The project could not be read",
+        body: noLineage.message,
+        actions: [{ id: "reindex", label: "Read the project again", primary: true }, showLog],
+      };
+    case "disabled":
+      return { tone: "info", title: `${file} is turned off`, body: noLineage.message, actions: [] };
+    case "notInProject":
+      return { tone: "info", title: `${file} is not a model`, body: noLineage.message, actions: [] };
+    case "loadFailed":
+      return {
+        tone: "warning",
+        title: `dbt could not read ${file}`,
+        body: noLineage.message,
+        actions: [{ id: "showProblems", label: "Show problems", primary: true }, showLog],
+      };
+    case "notCompiled":
+      return {
+        tone: "warning",
+        title: `${file} did not compile`,
+        body: noLineage.message,
+        actions: [{ id: "showProblems", label: "Show problems", primary: true }, showLog],
+      };
+  }
 }
 
-/** A model file that turns itself off with `enabled=false` in its config call. */
-export function looksDisabled(sql: string): boolean {
-  return /\bconfig\s*\([^)]*\benabled\s*=\s*false\b/is.test(sql);
+/** Why the file has no lineage, when a request failed for that reason. */
+export function noLineageOf(error: unknown): NoLineage | undefined {
+  const e = (error ?? {}) as { code?: unknown; data?: unknown };
+  if (e.code !== NO_LINEAGE_ERROR || typeof e.data !== "object" || e.data === null) return undefined;
+  const data = e.data as Partial<NoLineage>;
+  return typeof data.reason === "string" && typeof data.message === "string" ? (data as NoLineage) : undefined;
 }

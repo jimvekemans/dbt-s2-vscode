@@ -40,7 +40,7 @@ const timed = async (label, run) => {
     console.log(`\n## ${label} (${Math.round(performance.now() - start)} ms)\n${JSON.stringify(value, null, 1).slice(0, 2500)}`);
     return value;
   } catch (error) {
-    console.log(`\n## ${label}: error ${error.code}: ${error.message}`);
+    console.log(`\n## ${label}: error ${error.code}: ${error.message}${error.data ? `\n${JSON.stringify(error.data)}` : ""}`);
     return undefined;
   }
 };

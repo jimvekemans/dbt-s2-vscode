@@ -10,10 +10,12 @@ mod describe;
 mod diagnostics;
 mod jinja;
 mod navigate;
+mod no_lineage;
 mod paths;
 pub mod protocol;
 mod reports;
 mod server;
+mod shown_sql;
 mod transport;
 mod worker;
 
@@ -32,7 +34,7 @@ use s2_engine::{EngineOptions, EnvPlaceholder, prepare_default_cache_dir};
 use s2_project::SourceColumns;
 use serde_json::Value;
 
-use crate::paths::path_from_uri;
+use crate::paths::{path_from_uri, shorten_paths};
 use crate::protocol::{InitializationOptions, PlaceholderInfo, SourceColumnPolicy};
 
 const DEFAULT_DEBOUNCE: Duration = Duration::from_millis(300);
@@ -189,11 +191,17 @@ impl PendingSession {
     /// Answers `initialize` and serves until the client sends `exit` or hangs up.
     /// `placeholders` are the variables the caller set before any thread started.
     pub fn serve(self, placeholders: &[EnvPlaceholder]) -> Result<(), LspError> {
+        let root = self.options.project_root();
+        let home = std::env::var_os("HOME").map(PathBuf::from);
         let placeholders: Vec<PlaceholderInfo> = placeholders
             .iter()
             .map(|placeholder| PlaceholderInfo {
                 name: placeholder.name.clone(),
-                needed_by: placeholder.needed_by.clone(),
+                needed_by: shorten_paths(
+                    &placeholder.needed_by,
+                    &root,
+                    home.as_deref(),
+                ),
             })
             .collect();
         let (connection, io_threads) =

@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { classifyRequestError, looksDisabled, noticeFor, parseWebviewMessage, type Failure } from "../src/bridge";
+import { noLineageOf, noticeFor, parseWebviewMessage, type Failure } from "../src/bridge";
+import type { NoLineage } from "../src/generated/NoLineage";
+import type { NoLineageReason } from "../src/generated/NoLineageReason";
 
 test("accepts the messages the webview sends", () => {
   assert.deepEqual(parseWebviewMessage({ type: "ready" }), { type: "ready" });
@@ -34,19 +36,27 @@ test("drops anything else", () => {
   }
 });
 
-test("sorts request errors", () => {
-  assert.equal(classifyRequestError({ code: -32803, message: "dbt S2 is still indexing the project." }), "indexing");
-  assert.equal(classifyRequestError({ code: -32602, message: "no model matches the request" }), "noMatch");
-  assert.equal(classifyRequestError({ code: -32603, message: "boom" }), "other");
-  assert.equal(classifyRequestError(undefined), "other");
+const noLineage = (reason: NoLineageReason): NoLineage => ({
+  reason,
+  file: reason === "indexing" || reason === "projectNotRead" ? null : "models/a.sql",
+  error: reason === "loadFailed" ? "unknown function `x`" : null,
+  message: `No lineage for models/a.sql (${reason}).`,
+});
+
+test("reads why a file has no lineage from the error, without guessing", () => {
+  const data = noLineage("disabled");
+  assert.deepEqual(noLineageOf({ code: -32803, message: data.message, data }), data);
+  assert.equal(noLineageOf({ code: -32803, message: "still indexing" }), undefined);
+  assert.equal(noLineageOf({ code: -32602, message: "no model matches the request", data: {} }), undefined);
+  assert.equal(noLineageOf(undefined), undefined);
 });
 
 test("every notice says what to do next, in plain words", () => {
   const failures: Failure[] = [
     { cause: "noEditor" },
-    { cause: "notModel", file: "a.yml" },
-    { cause: "disabled", file: "a.sql" },
-    { cause: "orphan", file: "a.sql" },
+    ...(["indexing", "projectNotRead", "disabled", "notInProject", "loadFailed", "notCompiled"] as const).map(
+      (reason): Failure => ({ cause: "noLineage", noLineage: noLineage(reason) }),
+    ),
     { cause: "indexing", models: 1921 },
     { cause: "indexing", models: 0 },
     { cause: "packages" },
@@ -60,11 +70,7 @@ test("every notice says what to do next, in plain words", () => {
   }
   assert.match(noticeFor({ cause: "indexing", models: 1921 }).body, /1,921 models/);
   assert.equal(noticeFor({ cause: "packages" }).actions[0].id, "installPackages");
+  assert.equal(noticeFor({ cause: "noLineage", noLineage: noLineage("loadFailed") }).actions[0].id, "showProblems");
+  assert.equal(noticeFor({ cause: "noLineage", noLineage: noLineage("projectNotRead") }).actions[0].id, "reindex");
 });
 
-test("spots models turned off in their config call", () => {
-  assert.equal(looksDisabled("{{ config(materialized='table', enabled=false) }}\nselect 1"), true);
-  assert.equal(looksDisabled("{{\n  config(\n    enabled = False\n  )\n}}"), true);
-  assert.equal(looksDisabled("{{ config(enabled=true) }} -- enabled=false later"), false);
-  assert.equal(looksDisabled("select 1"), false);
-});

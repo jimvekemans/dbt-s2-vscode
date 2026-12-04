@@ -5,7 +5,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use crossbeam_channel::{Receiver, select};
-use lsp_server::{Connection, ErrorCode, Message, Notification, Request, Response};
+use lsp_server::{
+    Connection, ErrorCode, Message, Notification, Request, Response, ResponseError,
+};
 use lsp_types::notification::{
     DidChangeWatchedFiles, DidSaveTextDocument, LogMessage, Notification as _,
     PublishDiagnostics,
@@ -22,16 +24,17 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 
-use crate::analysis::{Analysis, FileIndex, ORPHAN_MESSAGE};
+use crate::analysis::{Analysis, FileIndex};
 use crate::describe::hover_for_spot;
 use crate::navigate::{
     describe_column_at, find_definitions, find_references, find_spot,
 };
+use crate::no_lineage::{describe_project_not_ready, find_no_lineage};
 use crate::paths::path_from_uri;
 use crate::protocol::{
     CompiledSqlParams, DocumentPosition, FileLocation, ImpactReportParams,
-    MapRangeParams, NeighbourhoodParams, PlaceholderInfo, TextPosition, TextRange,
-    TraceLevelParams, method,
+    MapRangeParams, NeighbourhoodParams, NoLineage, NoLineageReason, PlaceholderInfo,
+    StatusPhase, TextPosition, TextRange, TraceLevelParams, method,
 };
 use crate::reports::{
     map_range, prepare_compiled_sql, prepare_coverage, prepare_impact_report,
@@ -40,10 +43,11 @@ use crate::reports::{
 use crate::worker::{WorkerCommand, WorkerEvent, spawn_worker};
 use crate::{LspError, ServerOptions};
 
-const NOT_READY: &str = "dbt S2 is still indexing the project.";
-
 struct State {
     analysis: Option<Analysis>,
+    /// Of the last status sent, for requests made before any lineage is served.
+    phase: Option<StatusPhase>,
+    status_message: String,
     files_with_problems: BTreeSet<String>,
     shutdown_requested: bool,
 }
@@ -59,6 +63,8 @@ pub fn run(
         .map_err(|error| LspError::Io(error.to_string()))?;
     let mut state = State {
         analysis: None,
+        phase: None,
+        status_message: String::new(),
         files_with_problems: BTreeSet::new(),
         shutdown_requested: false,
     };
@@ -175,6 +181,8 @@ fn publish_diagnostics(
 fn apply_event(connection: &Connection, state: &mut State, event: WorkerEvent) {
     match event {
         WorkerEvent::Status(status) => {
+            state.phase = Some(status.phase);
+            state.status_message = status.message.clone();
             send(
                 connection,
                 Notification::new(method::STATUS.to_string(), status),
@@ -223,12 +231,21 @@ fn answer_request(
             "shutting down".into(),
         );
     }
-    let outcome = catch_unwind(AssertUnwindSafe(|| {
-        dispatch(state.analysis.as_ref(), commands, &request)
-    }));
+    let outcome =
+        catch_unwind(AssertUnwindSafe(|| dispatch(state, commands, &request)));
     match outcome {
         Ok(Ok(result)) => Response::new_ok(id, result),
-        Ok(Err((code, message))) => Response::new_err(id, code as i32, message),
+        Ok(Err(Refusal::Plain(code, message))) => {
+            Response::new_err(id, code as i32, message)
+        }
+        Ok(Err(Refusal::NoLineage(no_lineage))) => Response {
+            id,
+            response_result: Err(ResponseError {
+                code: method::NO_LINEAGE_ERROR,
+                message: no_lineage.message.clone(),
+                data: serde_json::to_value(no_lineage).ok(),
+            }),
+        },
         Err(_) => Response::new_err(
             id,
             ErrorCode::InternalError as i32,
@@ -237,10 +254,21 @@ fn answer_request(
     }
 }
 
-type Answer = Result<Value, (ErrorCode, String)>;
+enum Refusal {
+    Plain(ErrorCode, String),
+    NoLineage(NoLineage),
+}
+
+impl From<(ErrorCode, String)> for Refusal {
+    fn from((code, message): (ErrorCode, String)) -> Refusal {
+        Refusal::Plain(code, message)
+    }
+}
+
+type Answer = Result<Value, Refusal>;
 
 fn dispatch(
-    analysis: Option<&Analysis>,
+    state: &State,
     commands: &crossbeam_channel::Sender<WorkerCommand>,
     request: &Request,
 ) -> Answer {
@@ -255,13 +283,18 @@ fn dispatch(
         }
         _ => {}
     }
-    let Some(analysis) = analysis else {
+    let Some(analysis) = state.analysis.as_ref() else {
+        let not_ready = describe_project_not_ready(state.phase, &state.status_message);
         return match request.method.as_str() {
-            GotoDefinition::METHOD | References::METHOD | HoverRequest::METHOD => {
-                Ok(Value::Null)
+            HoverRequest::METHOD => {
+                let params: HoverParams = parse(request)?;
+                let at = &params.text_document_position_params;
+                let shown = is_in_model_folder(at.text_document.uri.as_str());
+                reply(shown.then(|| prepare_hover(not_ready.message)))
             }
+            GotoDefinition::METHOD | References::METHOD => Ok(Value::Null),
             DocumentSymbolRequest::METHOD => Ok(Value::Array(Vec::new())),
-            _ => Err((ErrorCode::RequestFailed, NOT_READY.to_string())),
+            _ => Err(Refusal::NoLineage(not_ready)),
         };
     };
     match request.method.as_str() {
@@ -291,16 +324,11 @@ fn dispatch(
                 with_spot(analysis, &at.text_document.uri, at.position, |spot| {
                     hover_for_spot(analysis, spot)
                 });
-            let orphan = path_from_uri(at.text_document.uri.as_str())
-                .filter(|path| analysis.is_orphan(path))
-                .map(|_| ORPHAN_MESSAGE.to_string());
-            reply(found.flatten().or(orphan).map(|markdown| Hover {
-                contents: HoverContents::Markup(MarkupContent {
-                    kind: MarkupKind::Markdown,
-                    value: markdown,
-                }),
-                range: None,
-            }))
+            let markdown = match found.flatten() {
+                Some(markdown) => Some(markdown),
+                None => find_hover_reason(analysis, at.text_document.uri.as_str()),
+            };
+            reply(markdown.map(prepare_hover))
         }
         DocumentSymbolRequest::METHOD => {
             let params: DocumentSymbolParams = parse(request)?;
@@ -314,6 +342,7 @@ fn dispatch(
             let params: DocumentPosition = parse(request)?;
             let position = to_lsp_position(params.position);
             let uri = parse_uri(&params.text_document.uri)?;
+            refuse_without_lineage(analysis, uri.as_str())?;
             let found = with_spot(analysis, &uri, position, |spot| {
                 describe_column_at(analysis, spot)
             });
@@ -326,6 +355,9 @@ fn dispatch(
         }
         method::NEIGHBOURHOOD => {
             let params: NeighbourhoodParams = parse(request)?;
+            if let Some(document) = &params.text_document {
+                refuse_without_lineage(analysis, &document.uri)?;
+            }
             let centre = find_centre(analysis, &params).ok_or((
                 ErrorCode::InvalidParams,
                 "no model matches the request".to_string(),
@@ -341,6 +373,7 @@ fn dispatch(
         }
         method::COMPILED_SQL => {
             let params: CompiledSqlParams = parse(request)?;
+            refuse_without_lineage(analysis, &params.text_document.uri)?;
             let node = find_node_of_uri(analysis, &params.text_document.uri);
             let variant = variant_of(params.variant);
             reply(node.and_then(|node| prepare_compiled_sql(analysis, &node, variant)))
@@ -362,25 +395,68 @@ fn dispatch(
             ))
         }
         method::COVERAGE => reply(prepare_coverage(analysis)),
-        other => Err((ErrorCode::MethodNotFound, format!("unknown method {other}"))),
+        other => Err(Refusal::Plain(
+            ErrorCode::MethodNotFound,
+            format!("unknown method {other}"),
+        )),
     }
 }
 
-fn parse<T: DeserializeOwned>(request: &Request) -> Result<T, (ErrorCode, String)> {
+fn parse<T: DeserializeOwned>(request: &Request) -> Result<T, Refusal> {
     serde_json::from_value(request.params.clone()).map_err(|error| {
         let message = format!("invalid params for {}: {error}", request.method);
-        (ErrorCode::InvalidParams, message)
+        Refusal::Plain(ErrorCode::InvalidParams, message)
     })
 }
 
 fn reply(value: impl Serialize) -> Answer {
     serde_json::to_value(value)
-        .map_err(|error| (ErrorCode::InternalError, error.to_string()))
+        .map_err(|error| Refusal::Plain(ErrorCode::InternalError, error.to_string()))
 }
 
-fn parse_uri(uri: &str) -> Result<Uri, (ErrorCode, String)> {
-    uri.parse::<Uri>()
-        .map_err(|_| (ErrorCode::InvalidParams, format!("not a URI: {uri}")))
+fn parse_uri(uri: &str) -> Result<Uri, Refusal> {
+    uri.parse::<Uri>().map_err(|_| {
+        Refusal::Plain(ErrorCode::InvalidParams, format!("not a URI: {uri}"))
+    })
+}
+
+fn refuse_without_lineage(analysis: &Analysis, uri: &str) -> Result<(), Refusal> {
+    let Some(path) = path_from_uri(uri) else {
+        return Ok(());
+    };
+    match find_no_lineage(analysis, &path) {
+        Some(no_lineage) => Err(Refusal::NoLineage(no_lineage)),
+        None => Ok(()),
+    }
+}
+
+/// Why a model-like file has no lineage; nothing for macros, tests and other files
+/// that are not meant to have any.
+fn find_hover_reason(analysis: &Analysis, uri: &str) -> Option<String> {
+    let path = path_from_uri(uri)?;
+    let no_lineage = find_no_lineage(analysis, &path)?;
+    match no_lineage.reason {
+        NoLineageReason::NotInProject => None,
+        _ => Some(no_lineage.message),
+    }
+}
+
+fn is_in_model_folder(uri: &str) -> bool {
+    let Some(path) = path_from_uri(uri) else {
+        return false;
+    };
+    path.components()
+        .any(|part| part.as_os_str() == "models" || part.as_os_str() == "snapshots")
+}
+
+fn prepare_hover(markdown: String) -> Hover {
+    Hover {
+        contents: HoverContents::Markup(MarkupContent {
+            kind: MarkupKind::Markdown,
+            value: markdown,
+        }),
+        range: None,
+    }
 }
 
 fn find_file<'a>(analysis: &'a Analysis, uri: &str) -> Option<&'a FileIndex> {
@@ -398,7 +474,8 @@ fn find_centre(
     params: &NeighbourhoodParams,
 ) -> Option<s2_project::NodeId> {
     if let Some(document) = &params.text_document {
-        return find_node_of_uri(analysis, &document.uri);
+        let path = path_from_uri(&document.uri)?;
+        return analysis.node_of_any_file(&path);
     }
     analysis.find_node_named(params.node.as_deref()?)
 }

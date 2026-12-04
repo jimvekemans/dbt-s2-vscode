@@ -15,6 +15,10 @@ export function registerImpact(projects: Projects, reports: ReportDocuments): vs
   const show = vscode.commands.registerCommand("dbtS2.showColumnImpact", async () => {
     try {
       const found = await columnAtCursor(projects, vscode.window.activeTextEditor);
+      if (found?.noLineage) {
+        void vscode.window.showInformationMessage(`dbt S2: ${found.noLineage.message}`);
+        return;
+      }
       if (!found) {
         void vscode.window.showInformationMessage("dbt S2: put the cursor on a column name in a model to see what a change to it affects.");
         return;
@@ -27,7 +31,7 @@ export function registerImpact(projects: Projects, reports: ReportDocuments): vs
       );
       last = report.markdown;
       await vscode.commands.executeCommand("setContext", "dbtS2.hasImpactReport", true);
-      const stale = report.stale ? "> Some results are older than your last save; they refresh after the next index.\n\n" : "";
+      const stale = report.stale ? "> Some results are older than your last save; they refresh once the project has been read again.\n\n" : "";
       await reports.show(`Impact ${column.display}.${column.column}`, stale + absolutiseLinks(report.markdown, found.server.projectDir));
       const copy = "Copy as Markdown";
       const answer = await vscode.window.showInformationMessage(

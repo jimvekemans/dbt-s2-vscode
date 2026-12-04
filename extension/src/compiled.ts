@@ -2,6 +2,7 @@
 
 import * as path from "node:path";
 import * as vscode from "vscode";
+import { noLineageOf } from "./bridge";
 import type { CompiledSql } from "./generated/CompiledSql";
 import type { CompiledSqlParams } from "./generated/CompiledSqlParams";
 import type { MapDirection } from "./generated/MapDirection";
@@ -36,6 +37,14 @@ function targetOf(uri: vscode.Uri): Target | undefined {
   } catch {
     return undefined;
   }
+}
+
+function asComment(text: string): string {
+  return text
+    .split("\n")
+    .map((line) => (line === "" ? "--" : `-- ${line}`))
+    .join("\n")
+    .concat("\n");
 }
 
 export class CompiledSqlViews implements vscode.TextDocumentContentProvider, vscode.Disposable {
@@ -85,13 +94,15 @@ export class CompiledSqlViews implements vscode.TextDocumentContentProvider, vsc
     try {
       const params: CompiledSqlParams = { textDocument: { uri: target.model }, variant: target.variant };
       const compiled = await server.request<CompiledSql | null>(COMPILED_SQL, params);
-      if (!compiled) return "-- No compiled SQL for this file: it is not an enabled model of the project, or dbt could not read it.\n";
+      if (!compiled) return "-- This model has no full-refresh version: only incremental models have one.\n";
       this.variants.set(target.model, compiled.variants);
       this.updateContext(vscode.window.activeTextEditor);
       return compiled.sql;
     } catch (error) {
       if (error instanceof NotRunning) return "-- The dbt S2 server is not running. Run dbt S2: Restart Server.\n";
-      return `-- ${(error as Error).message}\n-- This view fills in when the project has been read; reopen it then.\n`;
+      const noLineage = noLineageOf(error);
+      if (noLineage) return asComment(noLineage.message);
+      return asComment(`${(error as Error).message}\nRun dbt S2: Open Compiled SQL again to retry.`);
     }
   }
 

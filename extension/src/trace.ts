@@ -18,6 +18,11 @@ type Node =
 
 const name = (column: ColumnRef) => `${column.display}.${column.column}`;
 
+/** The column an item stands for, to trace one level further. */
+function columnOf(item: TraceItem): ColumnRef | undefined {
+  return item.column === null ? undefined : { node: item.node, display: item.model, column: item.column };
+}
+
 export class ColumnTrace implements vscode.TreeDataProvider<Node>, vscode.Disposable {
   private readonly changed = new vscode.EventEmitter<Node | undefined>();
   readonly onDidChangeTreeData = this.changed.event;
@@ -27,6 +32,7 @@ export class ColumnTrace implements vscode.TreeDataProvider<Node>, vscode.Dispos
   private timer: NodeJS.Timeout | undefined;
   private sequence = 0;
   private stale = false;
+  private showingNoLineage = false;
 
   constructor(private readonly projects: Projects) {
     this.view = vscode.window.createTreeView("dbtS2.columnTrace", { treeDataProvider: this, showCollapseAll: true });
@@ -37,7 +43,9 @@ export class ColumnTrace implements vscode.TreeDataProvider<Node>, vscode.Dispos
       }),
       this.view.onDidChangeVisibility((event) => event.visible && this.schedule()),
       projects.onDidChange((server) => {
-        if (server && server === this.current?.server && server.status?.phase === "ready" && this.stale) this.refresh();
+        if (server?.status?.phase !== "ready") return;
+        if (server === this.current?.server && this.stale) this.refresh();
+        if (this.showingNoLineage && this.view.visible) this.schedule();
       }),
       vscode.commands.registerCommand("dbtS2.traceColumn", () => this.traceCursor()),
     );
@@ -56,17 +64,21 @@ export class ColumnTrace implements vscode.TreeDataProvider<Node>, vscode.Dispos
   /** Follows the cursor; keeps the last trace when the cursor leaves a column, unless asked explicitly. */
   private async follow(explicit: boolean): Promise<void> {
     const seq = ++this.sequence;
-    let found: CursorColumn | undefined;
-    try {
-      found = await columnAtCursor(this.projects, vscode.window.activeTextEditor);
-    } catch {
-      found = undefined;
-    }
+    const lookup = await columnAtCursor(this.projects, vscode.window.activeTextEditor);
     if (seq !== this.sequence) return;
-    if (!found) {
-      if (explicit) this.view.message = "Put the cursor on a column name in a model, then run Trace Column again.";
+    if (lookup?.noLineage) {
+      this.view.message = lookup.noLineage.message;
+      this.showingNoLineage = true;
       return;
     }
+    if (!lookup?.at) {
+      if (explicit) this.view.message = "Put the cursor on a column name in a model, then run Trace Column again.";
+      else if (this.showingNoLineage) this.view.message = undefined;
+      this.showingNoLineage = false;
+      return;
+    }
+    const found: CursorColumn = { server: lookup.server, at: lookup.at };
+    this.showingNoLineage = false;
     const same =
       this.current &&
       this.current.at.name === found.at.name &&
@@ -107,12 +119,23 @@ export class ColumnTrace implements vscode.TreeDataProvider<Node>, vscode.Dispos
         return node.columns.map((column) => ({
           type: "item",
           direction: "upstream",
-          item: { column, node: column.node, display: column.display, label: "", note: null, location: null, expandable: true },
+          item: {
+            node: column.node,
+            model: column.display,
+            column: column.column,
+            layer: null,
+            how: "",
+            note: null,
+            location: null,
+            expandable: true,
+          },
         }));
       }
       return this.level(node.columns[0], node.direction);
     }
-    if (node.type === "item" && node.item.column) return this.level(node.item.column, node.direction);
+    if (node.type !== "item") return [];
+    const column = columnOf(node.item);
+    if (column) return this.level(column, node.direction);
     return [];
   }
 
@@ -127,7 +150,7 @@ export class ColumnTrace implements vscode.TreeDataProvider<Node>, vscode.Dispos
     }
     const nodes: Node[] = level.items.map((item) => ({ type: "item", direction, item }));
     if (level.gap) {
-      nodes.push({ type: "message", text: `Not traced: ${level.gap}`, tooltip: level.gap, icon: "warning", color: "problemsWarningIcon.foreground" });
+      nodes.push({ type: "message", text: level.gap, tooltip: level.gap, icon: "warning", color: "problemsWarningIcon.foreground" });
     } else if (nodes.length === 0) {
       nodes.push({
         type: "message",
@@ -153,21 +176,23 @@ export class ColumnTrace implements vscode.TreeDataProvider<Node>, vscode.Dispos
       return item;
     }
     const t = node.item;
-    const label = t.column ? `${t.column.display}.${t.column.column}` : t.display;
+    const rowUse = t.column === null || isRowUse(t.how);
+    const words = t.how ? labelWords(t.how) : "";
+    const label = t.column ?? t.model;
     const item = new vscode.TreeItem(
       label,
-      t.expandable && t.column ? vscode.TreeItemCollapsibleState.Collapsed : vscode.TreeItemCollapsibleState.None,
+      t.expandable && t.column !== null ? vscode.TreeItemCollapsibleState.Collapsed : vscode.TreeItemCollapsibleState.None,
     );
-    const words = t.label ? labelWords(t.label) : "";
-    item.description = t.note ? `${words}${words ? " · " : ""}${t.note}` : words;
-    const rowUse = !t.column || isRowUse(t.label);
+    const details = [t.column === null ? undefined : t.model, words || undefined, t.note ?? undefined].filter(Boolean);
+    item.description = details.join(" · ");
     item.iconPath = t.note
       ? new vscode.ThemeIcon("warning", new vscode.ThemeColor("problemsWarningIcon.foreground"))
       : new vscode.ThemeIcon(rowUse ? "filter" : "symbol-field");
     const tooltip = new vscode.MarkdownString();
-    tooltip.appendMarkdown(`**${label}**`);
+    tooltip.appendMarkdown(t.column === null ? `**${t.model}**` : `**${t.model}.${t.column}**`);
     if (words) tooltip.appendMarkdown(` · ${words}`);
-    if (!t.column) tooltip.appendMarkdown(`\n\n${t.display} uses this column to choose or combine its rows (${words || "filter or join"}).`);
+    if (t.layer) tooltip.appendMarkdown(`\n\nIn ${t.layer}`);
+    if (t.column === null) tooltip.appendMarkdown(`\n\n${t.model} uses this column to choose or combine its rows (${words || "filter or join"}).`);
     if (t.note) tooltip.appendMarkdown(`\n\n$(warning) ${t.note}`);
     tooltip.supportThemeIcons = true;
     item.tooltip = tooltip;
@@ -189,7 +214,7 @@ export class ColumnTrace implements vscode.TreeDataProvider<Node>, vscode.Dispos
         ],
       };
     }
-    item.accessibilityInformation = { label: `${label}${words ? `, ${words}` : ""}${t.note ? `, ${t.note}` : ""}` };
+    item.accessibilityInformation = { label: [label, ...details].join(", ") };
     return item;
   }
 

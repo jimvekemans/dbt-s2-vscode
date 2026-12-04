@@ -8,6 +8,7 @@ use s2_graph::{
     ColumnCoverage, ColumnEdge, ColumnId, Depth, NeighbourNode, NodeColumn, NodeStatus,
     Reach,
 };
+use s2_lineage::UsageRole;
 use s2_project::{NodeId, NodeKind, RenderVariant};
 use s2_sourcemap::{TemplateLocation, TextSpan};
 use s2_sql::Utf16Position;
@@ -24,6 +25,7 @@ use crate::protocol::{
     MappedRanges, PartialSourceItem, RenderVariantName, TextRange, TraceDirection,
     TraceItem, TraceLevel,
 };
+use crate::shown_sql::ShownSql;
 
 const MAX_GAPS: usize = 500;
 
@@ -43,19 +45,21 @@ pub fn prepare_trace_level(
             TraceDirection::Upstream => &edge.from,
             TraceDirection::Downstream => &edge.to,
         };
-        let label = edge_label(edge.transform, edge.role).to_string();
+        let how = edge_label(edge.transform, edge.role).to_string();
         let duplicate = items.iter().any(|item| {
-            item.column.as_ref() == Some(&analysis.column_ref(next))
-                && item.label == label
+            item.node == next.node.0
+                && item.column.as_deref() == Some(next.column.as_str())
+                && item.how == how
         });
         if duplicate {
             continue;
         }
         items.push(TraceItem {
-            column: Some(analysis.column_ref(next)),
             node: next.node.0.clone(),
-            display: analysis.display_column(next),
-            label,
+            model: analysis.display_node(&next.node),
+            column: Some(next.column.clone()),
+            layer: find_layer(analysis, &next.node),
+            how,
             note: describe_edge_note(analysis, edge),
             location: analysis.column_location(next),
             expandable: has_next_level(analysis, next, direction),
@@ -64,10 +68,11 @@ pub fn prepare_trace_level(
     if direction == TraceDirection::Downstream {
         for row_use in lineage.row_uses_of(column) {
             items.push(TraceItem {
-                column: None,
                 node: row_use.node.0.clone(),
-                display: analysis.display_node(&row_use.node),
-                label: usage_label(row_use.role).to_string(),
+                model: analysis.display_node(&row_use.node),
+                column: None,
+                layer: find_layer(analysis, &row_use.node),
+                how: usage_label(row_use.role).to_string(),
                 note: confidence_note(row_use.confidence).map(str::to_string),
                 location: find_row_use_in(
                     analysis,
@@ -90,6 +95,11 @@ pub fn prepare_trace_level(
         gap,
         stale: analysis.is_stale(),
     }
+}
+
+fn find_layer(analysis: &Analysis, node: &NodeId) -> Option<String> {
+    let lineage = analysis.find_lineage(node)?;
+    Some(lineage.summary.relation.database.clone())
 }
 
 fn has_next_level(
@@ -359,7 +369,7 @@ pub fn prepare_impact_report(analysis: &Analysis, column: &ColumnId) -> ImpactRe
                 layer.database,
                 analysis.display_node(&row_use.node),
                 analysis.display_column(&row_use.column),
-                usage_label(row_use.role),
+                describe_row_use(row_use.role),
                 link_location(analysis, location.as_ref()),
             );
         }
@@ -382,6 +392,7 @@ pub fn prepare_impact_report(analysis: &Analysis, column: &ColumnId) -> ImpactRe
     let markdown = render_impact_markdown(
         &analysis.display_column(column),
         ImpactCounts {
+            layers: impact.layers.len(),
             columns: value_count,
             models: all_models.len(),
             row_models: all_row_models.len(),
@@ -398,6 +409,7 @@ pub fn prepare_impact_report(analysis: &Analysis, column: &ColumnId) -> ImpactRe
 }
 
 struct ImpactCounts {
+    layers: usize,
     columns: usize,
     models: usize,
     row_models: usize,
@@ -409,42 +421,67 @@ fn render_impact_markdown(
     [layer_rows, value_rows, row_rows]: [String; 3],
 ) -> String {
     let mut text = format!("### Impact of changing `{changed}`\n\n");
-    if counts.columns == 0 && counts.row_models == 0 {
-        text.push_str("Nothing downstream reads it.\n");
-        return text;
+    let _ = writeln!(text, "{}\n", describe_impact(&counts));
+    if counts.layers > 1 {
+        text.push_str(
+            "| Layer | Columns taking its value | Models with those columns \
+             | Models filtering or joining on it |\n",
+        );
+        text.push_str("|---|---:|---:|---:|\n");
+        text.push_str(&layer_rows);
+        text.push('\n');
     }
-    let _ = writeln!(
-        text,
-        "**{} {} in {} {}** take their value from it; **{} {}** filter or join on it.\n",
+    if !value_rows.is_empty() {
+        text.push_str("#### Columns that take their value from it\n\n");
+        text.push_str("| Layer | Column | How | Steps away | Where |\n");
+        text.push_str("|---|---|---|---:|---|\n");
+        text.push_str(&value_rows);
+        text.push('\n');
+    }
+    if !row_rows.is_empty() {
+        text.push_str("#### Models that filter or join on it\n\n");
+        text.push_str("| Layer | Model | Column used | Used for | Where |\n");
+        text.push_str("|---|---|---|---|---|\n");
+        text.push_str(&row_rows);
+        text.push('\n');
+    }
+    text.truncate(text.trim_end().len());
+    text.push('\n');
+    text
+}
+
+fn describe_impact(counts: &ImpactCounts) -> String {
+    let values = format!(
+        "**{} {} in {} {}** {} from it",
         counts.columns,
         plural(counts.columns, "column", "columns"),
         counts.models,
         plural(counts.models, "model", "models"),
+        plural(counts.columns, "takes its value", "take their value"),
+    );
+    let rows = format!(
+        "**{} {}** {} on it",
         counts.row_models,
         plural(counts.row_models, "model", "models"),
+        plural(counts.row_models, "filters or joins", "filter or join"),
     );
-    text.push_str("| Layer | Columns | Models | Models filtering or joining |\n");
-    text.push_str("|---|---:|---:|---:|\n");
-    text.push_str(&layer_rows);
-    text.push_str("\n#### Value flows into\n\n");
-    match value_rows.is_empty() {
-        true => text.push_str("No column takes its value from it.\n"),
-        false => {
-            text.push_str("| Layer | Column | How | Hops | Where |\n");
-            text.push_str("|---|---|---|---:|---|\n");
-            text.push_str(&value_rows);
-        }
+    match (counts.columns, counts.row_models) {
+        (0, 0) => "Nothing downstream reads it.".to_string(),
+        (0, _) => format!("No column takes its value from it, but {rows}."),
+        (_, 0) => format!("{values}. No model filters or joins on it."),
+        _ => format!("{values}, and {rows}."),
     }
-    text.push_str("\n#### Used to filter or join\n\n");
-    match row_rows.is_empty() {
-        true => text.push_str("No model filters or joins on it.\n"),
-        false => {
-            text.push_str("| Layer | Model | On | As | Where |\n");
-            text.push_str("|---|---|---|---|---|\n");
-            text.push_str(&row_rows);
-        }
+}
+
+/// How a model uses a column for its rows, as a table cell.
+fn describe_row_use(role: UsageRole) -> &'static str {
+    match role {
+        UsageRole::Filter => "filtering",
+        UsageRole::JoinKey => "joining",
+        UsageRole::GroupKey => "grouping",
+        UsageRole::SortKey => "sorting",
+        UsageRole::Having => "filtering groups",
     }
-    text
 }
 
 /// `[models/x.sql:12](models/x.sql#L12)`, project-relative so it reads in a merge
@@ -556,7 +593,7 @@ pub fn prepare_compiled_sql(
     let found = analysis.find_project_node(node)?;
     let render = found.find_render(variant)?;
     Some(CompiledSql {
-        sql: render.sql.clone(),
+        sql: ShownSql::of(&render.sql).text.as_str().to_string(),
         variant: name_of_variant(variant),
         variants: found
             .renders
@@ -584,9 +621,10 @@ pub fn map_range(
     let Some(render) = file.render(variant) else {
         return nothing;
     };
-    let (from, to) = match direction {
-        MapDirection::TemplateToCompiled => (&file.template, &render.compiled),
-        MapDirection::CompiledToTemplate => (&render.compiled, &file.template),
+    let shown = ShownSql::of(render.compiled.as_str());
+    let from = match direction {
+        MapDirection::TemplateToCompiled => &file.template,
+        MapDirection::CompiledToTemplate => &shown.text,
     };
     let offset = |position: crate::protocol::TextPosition| {
         from.byte_offset_of_utf16(Utf16Position {
@@ -604,20 +642,26 @@ pub fn map_range(
             let exact = spans.iter().all(|found| found.len() == span.len());
             MappedRanges {
                 exact: exact && !spans.is_empty(),
-                ranges: spans.iter().map(|found| range_of(to, *found)).collect(),
+                ranges: spans
+                    .iter()
+                    .map(|found| range_of(&shown.text, shown.span_to_shown(*found)))
+                    .collect(),
             }
         }
-        MapDirection::CompiledToTemplate => match render.template_location(span) {
-            TemplateLocation::Exact(found) => MappedRanges {
-                ranges: vec![range_of(to, found)],
-                exact: true,
-            },
-            TemplateLocation::InsideMacroCall { call } => MappedRanges {
-                ranges: vec![range_of(to, call)],
-                exact: false,
-            },
-            TemplateLocation::Injected => nothing,
-        },
+        MapDirection::CompiledToTemplate => {
+            let compiled = shown.span_to_compiled(span);
+            match render.template_location(compiled) {
+                TemplateLocation::Exact(found) => MappedRanges {
+                    ranges: vec![range_of(&file.template, found)],
+                    exact: true,
+                },
+                TemplateLocation::InsideMacroCall { call } => MappedRanges {
+                    ranges: vec![range_of(&file.template, call)],
+                    exact: false,
+                },
+                TemplateLocation::Injected => nothing,
+            }
+        }
     }
 }
 
@@ -654,5 +698,41 @@ pub fn reach_of(upstream: Option<u32>, downstream: Option<u32>) -> Reach {
     Reach {
         upstream: Depth::Hops(upstream.unwrap_or(1)),
         downstream: Depth::Hops(downstream.unwrap_or(1)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn counts(columns: usize, models: usize, row_models: usize) -> ImpactCounts {
+        ImpactCounts {
+            layers: 1,
+            columns,
+            models,
+            row_models,
+        }
+    }
+
+    #[test]
+    fn impact_sentence_agrees_with_its_counts() {
+        assert_eq!(
+            describe_impact(&counts(1, 1, 1)),
+            "**1 column in 1 model** takes its value from it, and **1 model** \
+             filters or joins on it."
+        );
+        assert_eq!(
+            describe_impact(&counts(2, 1, 0)),
+            "**2 columns in 1 model** take their value from it. No model filters or \
+             joins on it."
+        );
+        assert_eq!(
+            describe_impact(&counts(0, 0, 3)),
+            "No column takes its value from it, but **3 models** filter or join on it."
+        );
+        assert_eq!(
+            describe_impact(&counts(0, 0, 0)),
+            "Nothing downstream reads it."
+        );
     }
 }

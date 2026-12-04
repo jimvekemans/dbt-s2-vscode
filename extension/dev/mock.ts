@@ -66,9 +66,34 @@ function answer(request: GraphRequest): void {
 
 const failures: Record<string, Failure> = {
   noEditor: { cause: "noEditor" },
-  notModel: { cause: "notModel", file: "schema.yml" },
-  disabled: { cause: "disabled", file: "legacy_orders.sql" },
-  orphan: { cause: "orphan", file: "orders_by_week.sql" },
+  notModel: {
+    cause: "noLineage",
+    noLineage: {
+      reason: "notInProject",
+      file: "macros/cents.sql",
+      error: null,
+      message: "No lineage for macros/cents.sql: it is not a model, seed or snapshot of the project. Open one of those to see where its columns come from.",
+    },
+  },
+  disabled: {
+    cause: "noLineage",
+    noLineage: {
+      reason: "disabled",
+      file: "models/legacy_orders.sql",
+      error: null,
+      message: "No lineage for models/legacy_orders.sql: it is turned off in the project configuration (`enabled: false`). Turn it on to trace it.",
+    },
+  },
+  orphan: {
+    cause: "noLineage",
+    noLineage: {
+      reason: "loadFailed",
+      file: "models/orders_by_week.sql",
+      error: "unknown function: Jinja macro or function `week_start` is unknown",
+      message:
+        "No lineage for models/orders_by_week.sql: dbt could not read it. Unknown function: Jinja macro or function `week_start` is unknown.\n\nFix the problem and save the file to try again.",
+    },
+  },
   indexing: { cause: "indexing", models: 412 },
   packages: { cause: "packages" },
   noServer: {

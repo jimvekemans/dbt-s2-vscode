@@ -1,11 +1,9 @@
 // The Lineage panel: a webview fed by dbtS2/neighbourhood.
 
 import * as crypto from "node:crypto";
-import * as path from "node:path";
 import * as vscode from "vscode";
 import {
-  classifyRequestError,
-  looksDisabled,
+  noLineageOf,
   noticeFor,
   parseWebviewMessage,
   type Failure,
@@ -23,7 +21,6 @@ import { NotRunning, type ProjectServer, type Projects } from "./projects";
 interface Pending {
   server: ProjectServer;
   params: NeighbourhoodParams;
-  /** The editor file this came from, for the "not a model" notices. */
   file?: vscode.Uri;
 }
 
@@ -125,13 +122,8 @@ export class LineagePanel implements vscode.WebviewViewProvider, vscode.Disposab
       return;
     }
     const depth = this.depth(server);
-    let found;
-    try {
-      found = await columnAtCursor(this.projects, editor);
-    } catch {
-      found = undefined;
-    }
-    const column = found ? await pickOneColumn(found.at, "show which one?") : undefined;
+    const found = await columnAtCursor(this.projects, editor);
+    const column = found?.at ? await pickOneColumn(found.at, "show which one?") : undefined;
     const params: NeighbourhoodParams = column
       ? { node: column.node, column: column.column, upstream: depth, downstream: depth }
       : { textDocument: { uri: editor.document.uri.toString() }, upstream: depth, downstream: depth };
@@ -152,7 +144,7 @@ export class LineagePanel implements vscode.WebviewViewProvider, vscode.Disposab
       graph = await server.request<GraphPayload>(NEIGHBOURHOOD, params);
     } catch (error) {
       if (seq !== this.sequence) return;
-      return this.fail(await this.explain(error, pending));
+      return this.fail(this.explain(error, pending));
     }
     if (seq !== this.sequence) return;
     const request: GraphRequest = {
@@ -164,28 +156,11 @@ export class LineagePanel implements vscode.WebviewViewProvider, vscode.Disposab
     this.post({ kind: "graph", graph, request });
   }
 
-  private async explain(error: unknown, pending: Pending): Promise<Failure> {
+  private explain(error: unknown, pending: Pending): Failure {
     if (error instanceof NotRunning) return { cause: "indexing", models: 0 };
-    const kind = classifyRequestError(error);
-    if (kind === "indexing") return { cause: "indexing", models: pending.server.status?.models ?? 0 };
-    if (kind === "noMatch" && pending.file) {
-      const file = path.basename(pending.file.fsPath);
-      if (!/\.sql$/i.test(file)) return { cause: "notModel", file };
-      try {
-        const text = (await vscode.workspace.openTextDocument(pending.file)).getText();
-        if (looksDisabled(text)) return { cause: "disabled", file };
-      } catch {
-        // Unreadable file: treat as not a model.
-      }
-      const hover = await vscode.commands.executeCommand<vscode.Hover[]>(
-        "vscode.executeHoverProvider",
-        pending.file,
-        new vscode.Position(0, 0),
-      );
-      const said = (hover ?? []).flatMap((h) => h.contents.map((c) => (typeof c === "string" ? c : c.value))).join(" ");
-      if (/not an enabled model/i.test(said)) return { cause: "orphan", file };
-      return { cause: "notModel", file };
-    }
+    const noLineage = noLineageOf(error);
+    if (noLineage?.reason === "indexing") return { cause: "indexing", models: pending.server.status?.models ?? 0 };
+    if (noLineage) return { cause: "noLineage", noLineage };
     return { cause: "serverError", message: (error as Error)?.message ?? String(error) };
   }
 
@@ -242,6 +217,9 @@ export class LineagePanel implements vscode.WebviewViewProvider, vscode.Disposab
     switch (action) {
       case "showLog":
         this.projects.output.show(true);
+        return;
+      case "showProblems":
+        await vscode.commands.executeCommand("workbench.actions.view.problems");
         return;
       case "serverSetting":
         await vscode.commands.executeCommand("workbench.action.openSettings", "dbtS2.server.path");

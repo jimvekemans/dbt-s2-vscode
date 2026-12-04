@@ -15,6 +15,7 @@ use s2_project::{NodeId, ProjectError};
 use crate::ServerOptions;
 use crate::analysis::{Analysis, Staleness};
 use crate::diagnostics::{gather_diagnostics, gather_load_diagnostics};
+use crate::paths::shorten_paths;
 use crate::protocol::{PlaceholderInfo, StatusParams, StatusPhase};
 use crate::reports::{count_columns, describe_counts, share};
 
@@ -132,14 +133,15 @@ impl Worker {
             MessageType::ERROR,
             format!("indexing stopped unexpectedly: {reason}"),
         );
-        let message = "Indexing stopped unexpectedly; run Reindex to try again.";
+        let message = "Reading the project stopped unexpectedly. Run dbt S2: Reindex \
+                       Project to try again.";
         self.report_failure(message.to_string(), Vec::new());
     }
 
     fn load(&mut self, package_install: PackageInstall) {
         self.engine = None;
         self.current = None;
-        self.send_status(StatusPhase::Indexing, "Indexing the project…".to_string());
+        self.send_status(StatusPhase::Indexing, "Reading the project…".to_string());
         let options = self
             .options
             .engine_options()
@@ -152,7 +154,7 @@ impl Worker {
         let project = match index_project(&mut engine, self.options.source_columns) {
             Ok(project) => project,
             Err(error) => {
-                let message = format!("The project could not be indexed: {error}");
+                let message = format!("The project could not be read: {error}");
                 self.log(MessageType::ERROR, message.clone());
                 self.send_reported_problems(&error);
                 return self.report_failure(message, Vec::new());
@@ -252,7 +254,8 @@ impl Worker {
             EngineError::PackagesMissing { missing, .. } => (
                 StatusPhase::PackagesMissing,
                 format!(
-                    "Packages not installed: {}. Install them to trace this project.",
+                    "Packages not installed: {}. Install them to trace this project \
+                     (dbt S2: Install Packages).",
                     missing.join(", ")
                 ),
             ),
@@ -266,8 +269,9 @@ impl Worker {
     fn report_failure(&mut self, message: String, files: Vec<String>) {
         match &self.last_good {
             Some(last_good) => {
+                let root = self.options.project_root();
                 let stale = last_good.marked_stale(Staleness {
-                    message: Some(message),
+                    message: Some(shorten_paths(&message, &root, None)),
                     files,
                 });
                 self.send_published(stale, None);
@@ -311,6 +315,8 @@ impl Worker {
     }
 
     fn send_status(&self, phase: StatusPhase, message: String) {
+        let root = self.options.project_root();
+        let message = shorten_paths(&message, &root, None);
         let _ = self.events.send(WorkerEvent::Status(StatusParams {
             phase,
             models: 0,

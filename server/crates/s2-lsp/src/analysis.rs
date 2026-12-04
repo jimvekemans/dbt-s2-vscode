@@ -203,6 +203,19 @@ impl ProjectIndex {
         self.files.get(&self.relative_path(path)?)
     }
 
+    /// Any enabled node's file: a model or snapshot template, a seed's CSV.
+    pub fn node_of_any_file(&self, path: &Path) -> Option<NodeId> {
+        let relative = self.relative_path(path)?;
+        if let Some(node) = self.files.get(&relative) {
+            return Some(node.clone());
+        }
+        self.project
+            .snapshot
+            .enabled_nodes()
+            .find(|node| node.file_path.as_ref() == Some(&relative))
+            .map(|node| node.id.clone())
+    }
+
     pub fn file_index_of_path(&self, path: &Path) -> Option<&FileIndex> {
         let node = self.node_of_file(path)?.clone();
         self.file_index(&node)
@@ -816,9 +829,6 @@ pub fn find_yaml_line(yaml: &str, table: &str, column: Option<&str>) -> Option<u
     }
     None
 }
-
-pub const ORPHAN_MESSAGE: &str = "No lineage for this file: it is disabled in the \
-     project configuration (`enabled: false`).";
 
 fn gather_orphan_files(root: &Path, files: &HashMap<PathBuf, NodeId>) -> Vec<PathBuf> {
     let mut orphans = Vec::new();

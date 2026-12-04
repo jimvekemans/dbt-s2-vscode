@@ -167,7 +167,7 @@ export class ProjectServer implements vscode.Disposable {
       if (generation !== this.generation) return;
       if (event.newState === State.Running) this.state = { kind: "running" };
       else if (event.newState === State.Stopped && this.state.kind !== "missing")
-        this.state = { kind: "failed", message: "The dbt S2 server stopped. The log says why." };
+        this.state = { kind: "failed", message: "The dbt S2 server stopped. Show the log to see why, then run dbt S2: Restart Server." };
       this.changed.fire(this);
     });
     try {

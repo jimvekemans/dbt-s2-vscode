@@ -279,6 +279,25 @@ impl Client {
         }
     }
 
+    /// The `data` of the error a request must fail with.
+    fn request_refused(&mut self, method: &str, params: Value) -> Value {
+        self.next_id += 1;
+        let id = RequestId::from(self.next_id);
+        self.send(Request::new(id.clone(), method.to_string(), params).into());
+        loop {
+            match self.receive() {
+                Message::Response(response) if response.id == id => {
+                    match response.response_result {
+                        Ok(result) => panic!("{method} answered {result}"),
+                        Err(error) => return error.data.unwrap_or_default(),
+                    }
+                }
+                Message::Notification(note) => self.notifications.push(note),
+                _ => {}
+            }
+        }
+    }
+
     /// The first `dbtS2/status` with this phase not yet consumed.
     fn wait_for_status(&mut self, phase: &str) -> Value {
         let deadline = Instant::now() + Duration::from_secs(120);
@@ -561,7 +580,7 @@ fn sql_error_is_reported_at_the_template_location() {
     );
     let message = found[0]["message"].as_str().unwrap();
     assert!(
-        message.contains("inside the expansion of `broken_expr()`"),
+        message.contains("in the SQL that `broken_expr()` renders to"),
         "{message}"
     );
     client.shutdown();
@@ -571,17 +590,52 @@ fn jinja_error_is_reported_at_the_template_location() {
     let extra = [
         ("models/marts/broken_jinja.sql", BROKEN_JINJA),
         ("models/marts/disabled_model.sql", DISABLED_MODEL),
+        (
+            "models/marts/stray_end.sql",
+            "select 1 as one\n{% endfor %}\n",
+        ),
     ];
     let mut client = Client::started_and_ready("jinja_error", &extra);
+    let root = client.root.display().to_string();
     let disabled = "models/marts/disabled_model.sql";
     let found = client.diagnostics_for(disabled);
     assert_eq!(found[0]["severity"], 4, "a hint: {found:?}");
     let hover = client.request("textDocument/hover", client.at(disabled, "select", 0));
     let text = hover["contents"]["value"].as_str().unwrap();
     assert!(
-        text.contains("disabled in the project configuration"),
+        text.contains("turned off in the project configuration"),
         "{text}"
     );
+    let refused =
+        client.request_refused("dbtS2/columnAt", client.at(disabled, "select", 0));
+    assert_eq!(refused["reason"], "disabled");
+    assert_eq!(refused["file"], disabled);
+
+    let broken = "models/marts/broken_jinja.sql";
+    let refused = client.request_refused(
+        "dbtS2/compiledSql",
+        json!({"textDocument": {"uri": client.uri(broken)}}),
+    );
+    assert_eq!(refused["reason"], "notCompiled");
+    let error = refused["error"].as_str().unwrap();
+    assert!(error.contains("undefined_macro_x"), "{error}");
+
+    let stray_end = "models/marts/stray_end.sql";
+    let refused =
+        client.request_refused("dbtS2/columnAt", client.at(stray_end, "select", 0));
+    assert_eq!(refused["reason"], "loadFailed");
+    let error = refused["error"].as_str().unwrap();
+    assert!(error.contains("endfor"), "{error}");
+    assert!(
+        !refused["message"].as_str().unwrap().contains(&*root),
+        "relative"
+    );
+
+    let refused = client.request_refused(
+        "dbtS2/neighbourhood",
+        json!({"textDocument": {"uri": client.uri("macros/row_rank.sql")}}),
+    );
+    assert_eq!(refused["reason"], "notInProject");
 
     let found = client.diagnostics_for("models/marts/broken_jinja.sql");
     assert_eq!(found.len(), 1, "{found:?}");
@@ -640,19 +694,21 @@ fn custom_requests_answer_from_the_snapshot() {
         "dbtS2/traceLevel",
         json!({"column": hub_bk, "direction": "downstream"}),
     );
-    let fed: Vec<&str> = down["items"]
+    let fed: Vec<(&str, &str)> = down["items"]
         .as_array()
         .unwrap()
         .iter()
-        .map(|item| item["display"].as_str().unwrap())
+        .filter_map(|item| Some((item["model"].as_str()?, item["column"].as_str()?)))
         .collect();
-    assert!(fed.contains(&"dim_customer.customer_bk"), "{fed:?}");
-    assert!(fed.contains(&"all_customers.customer_bk"), "{fed:?}");
+    assert!(fed.contains(&("dim_customer", "customer_bk")), "{fed:?}");
+    assert!(fed.contains(&("all_customers", "customer_bk")), "{fed:?}");
+    assert_eq!(down["items"][0]["layer"], "analytics");
     let up = client.request(
         "dbtS2/traceLevel",
         json!({"column": hub_bk, "direction": "upstream"}),
     );
-    assert_eq!(up["items"][0]["display"], "raw.hub_customer.customer_bk");
+    assert_eq!(up["items"][0]["model"], "raw.hub_customer");
+    assert_eq!(up["items"][0]["column"], "customer_bk");
     assert_eq!(up["items"][0]["expandable"], false);
 
     let graph = client.request(
@@ -723,6 +779,40 @@ fn custom_requests_answer_from_the_snapshot() {
                "range": compiled_range}),
     );
     assert_eq!(back["ranges"][0], range, "both ways");
+
+    let behind_wrapper = "h.customer_bk";
+    let compiled = client.request(
+        "dbtS2/compiledSql",
+        json!({"textDocument": {"uri": client.uri(dim)}}),
+    );
+    let shown = compiled["sql"].as_str().unwrap();
+    assert!(shown.contains("select * from ("), "wrapped: {shown}");
+    assert!(!shown.contains("EPHEMERAL"), "{shown}");
+    let template = client.text(dim);
+    let (line, character) =
+        position_of(&template, template.find(behind_wrapper).unwrap());
+    let range = json!({"start": {"line": line, "character": character},
+                       "end": {"line": line, "character": character + 13}});
+    let to_compiled = client.request(
+        "dbtS2/mapRange",
+        json!({"textDocument": {"uri": client.uri(dim)}, "direction": "templateToCompiled",
+               "range": range}),
+    );
+    assert_eq!(to_compiled["exact"], true);
+    let compiled_range = to_compiled["ranges"][0].clone();
+    let at = |position: &Value| {
+        let line = position["line"].as_u64().unwrap() as usize;
+        let before: usize = shown.split_inclusive('\n').take(line).map(str::len).sum();
+        before + position["character"].as_u64().unwrap() as usize
+    };
+    let (start, end) = (at(&compiled_range["start"]), at(&compiled_range["end"]));
+    assert_eq!(&shown[start..end], behind_wrapper, "in the shown SQL");
+    let back = client.request(
+        "dbtS2/mapRange",
+        json!({"textDocument": {"uri": client.uri(dim)}, "direction": "compiledToTemplate",
+               "range": compiled_range}),
+    );
+    assert_eq!(back["ranges"][0], range, "both ways behind the wrapper");
 
     let coverage = client.request("dbtS2/coverage", Value::Null);
     assert_eq!(coverage["models"], 9);
@@ -797,11 +887,10 @@ fn a_broken_model_keeps_the_last_good_lineage_marked_stale() {
         json!({"column": hub_bk, "direction": "downstream"}),
     );
     assert_eq!(down["stale"], true);
-    let kept = down["items"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .any(|item| item["display"] == "dim_customer.customer_bk");
+    let kept =
+        down["items"].as_array().unwrap().iter().any(|item| {
+            item["model"] == "dim_customer" && item["column"] == "customer_bk"
+        });
     assert!(kept, "the last good lineage of dim_customer is kept");
 
     client.save(dim, &good);

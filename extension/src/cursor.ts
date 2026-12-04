@@ -1,18 +1,32 @@
 // The column under the cursor, asked of the server.
 
 import * as vscode from "vscode";
+import { noLineageOf } from "./bridge";
 import type { ColumnAt } from "./generated/ColumnAt";
 import type { ColumnRef } from "./generated/ColumnRef";
 import type { DocumentPosition } from "./generated/DocumentPosition";
 import { COLUMN_AT } from "./generated/methods";
+import type { NoLineage } from "./generated/NoLineage";
 import type { ProjectServer, Projects } from "./projects";
 
 export interface CursorColumn {
   server: ProjectServer;
   at: ColumnAt;
+  noLineage?: undefined;
 }
 
-export async function columnAtCursor(projects: Projects, editor: vscode.TextEditor | undefined): Promise<CursorColumn | undefined> {
+/** The cursor's file has no lineage. */
+export interface CursorWithoutLineage {
+  server: ProjectServer;
+  at?: undefined;
+  noLineage: NoLineage;
+}
+
+/** Undefined off a column, or when the server cannot answer. */
+export async function columnAtCursor(
+  projects: Projects,
+  editor: vscode.TextEditor | undefined,
+): Promise<CursorColumn | CursorWithoutLineage | undefined> {
   if (!editor) return undefined;
   const server = projects.forUri(editor.document.uri);
   if (!server || !server.running) return undefined;
@@ -21,7 +35,13 @@ export async function columnAtCursor(projects: Projects, editor: vscode.TextEdit
     textDocument: { uri: editor.document.uri.toString() },
     position: { line: position.line, character: position.character },
   };
-  const at = await server.request<ColumnAt | null>(COLUMN_AT, params);
+  let at: ColumnAt | null;
+  try {
+    at = await server.request<ColumnAt | null>(COLUMN_AT, params);
+  } catch (error) {
+    const noLineage = noLineageOf(error);
+    return noLineage ? { server, noLineage } : undefined;
+  }
   return at && at.columns.length > 0 ? { server, at } : undefined;
 }
 

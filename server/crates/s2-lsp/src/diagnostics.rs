@@ -11,8 +11,9 @@ use s2_project::{LoadProblem, NodeId};
 use s2_sourcemap::{TemplateLocation, TextSpan};
 use s2_sql::{LineColumn, SqlText, locate_span, parse_statements};
 
-use crate::analysis::{Analysis, FileIndex, ORPHAN_MESSAGE, RenderIndex, range_of};
+use crate::analysis::{Analysis, FileIndex, RenderIndex, range_of};
 use crate::describe::standardize_wording;
+use crate::no_lineage::find_no_lineage;
 use crate::paths::uri_from_path;
 use crate::protocol::{TextPosition, TextRange};
 
@@ -38,6 +39,10 @@ pub fn gather_diagnostics(analysis: &Analysis) -> BTreeMap<String, Vec<Diagnosti
         by_file.insert(analysis.file_uri(path), diagnostics);
     }
     for path in analysis.orphan_files() {
+        let Some(no_lineage) = find_no_lineage(analysis, &analysis.root.join(path))
+        else {
+            continue;
+        };
         let whole_first_line = TextRange {
             start: Default::default(),
             end: crate::protocol::TextPosition {
@@ -48,8 +53,8 @@ pub fn gather_diagnostics(analysis: &Analysis) -> BTreeMap<String, Vec<Diagnosti
         let diagnostic = prepare_diagnostic(
             whole_first_line,
             DiagnosticSeverity::HINT,
-            ORPHAN_MESSAGE.to_string(),
-            "not-a-model",
+            no_lineage.message,
+            "turned-off",
         );
         by_file.insert(analysis.file_uri(path), vec![diagnostic]);
     }
@@ -245,7 +250,7 @@ fn locate_compiled_problem(
             prepare_diagnostic(
                 range_of(&file.template, call),
                 DiagnosticSeverity::ERROR,
-                format!("{message} (inside the expansion of `{call_text}`)"),
+                format!("{message} (in the SQL that `{call_text}` renders to)"),
                 "sql",
             )
         }

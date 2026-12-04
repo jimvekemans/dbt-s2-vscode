@@ -36,9 +36,41 @@ pub fn uri_from_path(path: &Path) -> String {
     uri
 }
 
+/// Paths in text shown to the user: project-relative under `root`, `~/...` under
+/// `home`; `root` itself by its folder name.
+pub fn shorten_paths(text: &str, root: &Path, home: Option<&Path>) -> String {
+    let under = |folder: &Path| format!("{}/", folder.display());
+    let name = root
+        .file_name()
+        .map_or(String::new(), |name| name.to_string_lossy().to_string());
+    let text = text
+        .replace(&under(root), "")
+        .replace(&root.display().to_string(), &name);
+    match home {
+        Some(home) => text.replace(&under(home), "~/"),
+        None => text,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn paths_are_shortened_to_the_project_then_home() {
+        let root = Path::new("/home/me/shop");
+        let home = Some(Path::new("/home/me"));
+        let text = "/home/me/shop/models/a.sql and /home/me/.dbt/profiles.yml";
+        assert_eq!(
+            shorten_paths(text, root, home),
+            "models/a.sql and ~/.dbt/profiles.yml"
+        );
+        let text = "dbt could not compile /home/me/shop: oops";
+        assert_eq!(
+            shorten_paths(text, root, home),
+            "dbt could not compile shop: oops"
+        );
+    }
 
     #[test]
     fn uri_round_trips_spaces_and_unicode() {

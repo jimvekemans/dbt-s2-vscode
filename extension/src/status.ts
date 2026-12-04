@@ -97,7 +97,7 @@ export class StatusBar implements vscode.Disposable {
           this.item.text = `$(check) dbt S2 · ${plural(status.models, "model")} · ${percent(status.tracedShare)} traced${offline}`;
           break;
         case "stale":
-          this.item.text = `$(history) dbt S2 · ${plural(status.models, "model")} · updating${offline}`;
+          this.item.text = `$(history) dbt S2 · ${plural(status.models, "model")} · out of date${offline}`;
           break;
         case "packagesMissing":
           this.item.text = "$(package) dbt S2 · packages missing";
@@ -115,7 +115,7 @@ export class StatusBar implements vscode.Disposable {
       if (status.offline) tooltip.appendMarkdown("\n\nOffline: no warehouse connection is used.");
       if (status.placeholders.length > 0) {
         tooltip.appendMarkdown("\n\n$(warning) **Missing environment variables**, given a stand-in value:\n");
-        for (const p of status.placeholders) tooltip.appendMarkdown(`\n- \`${p.name}\`, needed by ${vscode.workspace.asRelativePath(p.neededBy)}`);
+        for (const p of status.placeholders) tooltip.appendMarkdown(`\n- \`${p.name}\`, needed by ${p.neededBy}`);
         tooltip.appendMarkdown("\n\nSet them in `.env` or the `dbtS2.env` setting.");
       }
       if (status.staleFiles.length > 0) {

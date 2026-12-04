@@ -10,3 +10,6 @@ export const MAP_RANGE = "dbtS2/mapRange";
 export const COVERAGE = "dbtS2/coverage";
 export const REINDEX = "dbtS2/reindex";
 export const INSTALL_PACKAGES = "dbtS2/installPackages";
+
+/** The error code of a request about a file without lineage; `data` is a `NoLineage`. */
+export const NO_LINEAGE_ERROR = -32803;
