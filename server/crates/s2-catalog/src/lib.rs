@@ -72,13 +72,13 @@ impl SchemaOrigin {
     /// Warehouse columns outrank YAML and the unknown, and never replace a model's
     /// inferred schema; otherwise the newer schema wins.
     fn may_replace(self, current: SchemaOrigin) -> bool {
-        match (self, current) {
-            (SchemaOrigin::Declared | SchemaOrigin::Unknown, SchemaOrigin::Warehouse) => {
-                false
-            }
-            (SchemaOrigin::Warehouse, SchemaOrigin::Inferred) => false,
-            _ => true,
-        }
+        !matches!(
+            (self, current),
+            (
+                SchemaOrigin::Declared | SchemaOrigin::Unknown,
+                SchemaOrigin::Warehouse
+            ) | (SchemaOrigin::Warehouse, SchemaOrigin::Inferred)
+        )
     }
 }
 

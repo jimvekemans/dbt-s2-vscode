@@ -4,7 +4,7 @@
 //! (`dbt-compilation/src/core.rs:820-840`).
 
 use std::cell::RefCell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
@@ -32,7 +32,7 @@ use dbt_schemas::schemas::relations::base::BaseRelation;
 use dbt_schemas::schemas::{InternalDbtNodeAttributes, ResolvedCloudConfig};
 use minijinja::{State, Value};
 
-use s2_catalog::{Catalog, RelationKey, SchemaLookup};
+use s2_catalog::{Catalog, RelationKey, SchemaLookup, SchemaOrigin};
 use s2_project::{Materialization, NodeKind, ProjectSnapshot, RenderVariant};
 
 use crate::connection::ProfileCapture;
@@ -130,6 +130,40 @@ impl CatalogClient {
 
     pub fn update_catalog(&self, catalog: Catalog) {
         self.knowledge.write().unwrap().catalog = catalog;
+    }
+
+    /// The warehouse columns among what the client knows.
+    pub fn gather_warehouse_schemas(&self) -> Catalog {
+        let knowledge = self.knowledge.read().unwrap();
+        let mut warehouse = Catalog::new();
+        for (key, schema) in knowledge.catalog.relations() {
+            if schema.origin == SchemaOrigin::Warehouse {
+                warehouse.update_or_create_relation(key.clone(), schema.clone());
+            }
+        }
+        warehouse
+    }
+
+    /// Every relation whose columns were asked for, with the files whose render
+    /// asked (`None`: outside any render). The fork asks whether a relation exists
+    /// before it asks for columns, so a relation outside the project counts when its
+    /// existence was asked.
+    pub fn gather_asked_relations(
+        &self,
+    ) -> BTreeMap<RelationKey, BTreeSet<Option<PathBuf>>> {
+        let knowledge = self.knowledge.read().unwrap();
+        let records = self.records.lock().unwrap();
+        let mut asked: BTreeMap<RelationKey, BTreeSet<Option<PathBuf>>> =
+            BTreeMap::new();
+        for ((_, file), questions) in records.iter() {
+            for question in questions.keys() {
+                let Some(relation) = find_asked_relation(&knowledge, question) else {
+                    continue;
+                };
+                asked.entry(relation).or_default().insert(file.clone());
+            }
+        }
+        asked
     }
 
     pub fn set_variant(&self, variant: RenderVariant) {
@@ -234,6 +268,47 @@ fn answer_question(knowledge: &Knowledge, question: &Question) -> Answer {
             Answer::Columns(gather_columns(knowledge, database, schema, table))
         }
     }
+}
+
+/// As the project or the catalog spells it when known, else as asked; `None` without
+/// a database, and for the existence of a project relation.
+fn find_asked_relation(
+    knowledge: &Knowledge,
+    question: &Question,
+) -> Option<RelationKey> {
+    let (database, schema, table) = match question {
+        Question::Columns { relation_name } => {
+            let parts = split_relation_name(relation_name);
+            match parts.as_slice() {
+                [database, schema, table] => {
+                    (database.clone(), schema.clone(), table.clone())
+                }
+                [schema, table] => (String::new(), schema.clone(), table.clone()),
+                _ => return None,
+            }
+        }
+        Question::RelationType {
+            database,
+            schema,
+            table,
+        } => {
+            let in_project = [database, schema]
+                .iter()
+                .any(|name| knowledge.relations.contains_key(&fold(name, table)));
+            if in_project {
+                return None;
+            }
+            (database.clone(), schema.clone(), table.clone())
+        }
+        Question::ListRelations { .. } => return None,
+    };
+    if let Some(entry) = find_entry(knowledge, &database, &schema, &table) {
+        return Some(RelationKey::new(&entry.database, &entry.table));
+    }
+    let database = [database, schema]
+        .into_iter()
+        .find(|name| !name.is_empty())?;
+    Some(RelationKey::new(&database, &table))
 }
 
 /// The database may arrive as the database or the schema part.

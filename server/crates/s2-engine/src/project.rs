@@ -16,8 +16,9 @@ use dbt_jinja_utils::listener::DefaultJinjaTypeCheckEventListenerFactory;
 
 use s2_catalog::Catalog;
 use s2_project::{
-    LoadProblem, NodeId, ProjectError, ProjectSnapshot, ProjectSource, RenderVariant,
-    SnapshotUpdate, SourceColumns, gather_changed_nodes, gather_declared_schemas,
+    IntrospectedRelation, LoadProblem, NodeId, ProjectError, ProjectSnapshot,
+    ProjectSource, RenderVariant, SnapshotUpdate, SourceColumns, gather_changed_nodes,
+    gather_declared_schemas,
 };
 
 use crate::client::{CatalogAdapterFactory, CatalogClient};
@@ -242,7 +243,7 @@ impl EngineProject {
         base.load_problems = self.update_load_problems(None, Reparsed::Everything);
         self.client.update_relations(&base);
         self.client
-            .update_catalog(gather_declared_schemas(&base, SourceColumns::Complete));
+            .update_catalog(self.prepare_introspection_catalog(&base));
         let compiled = Arc::new(compiled);
         let mut store = RenderStore::default();
         let normal = self
@@ -271,6 +272,17 @@ impl EngineProject {
         self.stats.last_compile_time = started.elapsed();
         self.last_rendered = self.spans.take_rendered_files();
         Ok(snapshot)
+    }
+
+    /// YAML-declared sources and seeds, under the warehouse columns the client already
+    /// had: those outrank YAML and survive a reload.
+    fn prepare_introspection_catalog(&self, base: &ProjectSnapshot) -> Catalog {
+        let mut catalog = self.client.gather_warehouse_schemas();
+        let declared = gather_declared_schemas(base, SourceColumns::Complete);
+        for (key, schema) in declared.relations() {
+            catalog.update_or_create_relation(key.clone(), schema.clone());
+        }
+        catalog
     }
 
     /// `Ok(None)`: no file changed since the last compile.
@@ -638,6 +650,32 @@ impl ProjectSource for EngineProject {
                 })
             }
         }
+    }
+
+    /// Asked by a node when its template's render asked; the full-refresh render
+    /// counts too.
+    fn gather_introspected_relations(&self) -> Vec<IntrospectedRelation> {
+        let Some(loaded) = &self.loaded else {
+            return Vec::new();
+        };
+        let node_of_file = |file: &PathBuf| {
+            loaded
+                .base
+                .enabled_nodes()
+                .find(|node| node.file_path.as_ref() == Some(file))
+                .map(|node| node.id.clone())
+        };
+        self.client
+            .gather_asked_relations()
+            .into_iter()
+            .map(|(relation, files)| {
+                let mut asked_by: Vec<NodeId> =
+                    files.iter().flatten().filter_map(node_of_file).collect();
+                asked_by.sort();
+                asked_by.dedup();
+                IntrospectedRelation { relation, asked_by }
+            })
+            .collect()
     }
 
     fn refresh_introspection(

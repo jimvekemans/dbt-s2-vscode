@@ -11,8 +11,8 @@ use s2_engine::{
 };
 use s2_graph::{IndexedProject, index_project};
 use s2_project::{
-    ArtifactProject, ProjectError, ProjectSnapshot, ProjectSource, SnapshotUpdate,
-    SourceColumns,
+    ArtifactProject, IntrospectedRelation, ProjectError, ProjectSnapshot,
+    ProjectSource, SnapshotUpdate, SourceColumns,
 };
 
 use crate::cli::{
@@ -192,5 +192,9 @@ impl ProjectSource for TimedSource<'_> {
         catalog: &Catalog,
     ) -> Result<Option<SnapshotUpdate>, ProjectError> {
         self.measure(|source| source.refresh_introspection(catalog))
+    }
+
+    fn gather_introspected_relations(&self) -> Vec<IntrospectedRelation> {
+        self.inner.gather_introspected_relations()
     }
 }

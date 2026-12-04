@@ -181,6 +181,15 @@ pub enum ProjectError {
     Source(Box<dyn std::error::Error + Send + Sync>),
 }
 
+/// A relation whose columns a macro asked for while rendering
+/// (`adapter.get_columns_in_relation`).
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct IntrospectedRelation {
+    pub relation: RelationKey,
+    /// The nodes whose render asked; empty when asked outside any render.
+    pub asked_by: Vec<NodeId>,
+}
+
 /// Where snapshots come from: the in-process engine, or artifacts on disk.
 pub trait ProjectSource {
     fn load_project(&mut self) -> Result<ProjectSnapshot, ProjectError>;
@@ -194,6 +203,11 @@ pub trait ProjectSource {
         &mut self,
         catalog: &Catalog,
     ) -> Result<Option<SnapshotUpdate>, ProjectError>;
+    /// What macros asked about in the renders the snapshot holds; nothing for a
+    /// source that does not render.
+    fn gather_introspected_relations(&self) -> Vec<IntrospectedRelation> {
+        Vec::new()
+    }
 }
 
 /// How far to trust a source whose YAML lists columns.

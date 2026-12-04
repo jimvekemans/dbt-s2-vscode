@@ -291,3 +291,10 @@ fn artifacts_never_change_under_a_new_catalog() {
     let catalog = Catalog::new();
     assert!(project.refresh_introspection(&catalog).unwrap().is_none());
 }
+
+#[test]
+fn artifacts_report_no_introspected_relations() {
+    let mut project = ArtifactProject::open(&fixture().join("target"));
+    project.load_project().unwrap();
+    assert!(project.gather_introspected_relations().is_empty());
+}
