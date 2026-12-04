@@ -507,8 +507,8 @@ fn report_matches_the_golden_text() {
         user: "dbt_s2_dev".to_string(),
         target: "default".to_string(),
         read_at,
-        traced_before: GOLDEN_TRACED_BEFORE,
-        traced_now: GOLDEN_TRACED_NOW,
+        from_yaml: GOLDEN_FROM_YAML,
+        with_warehouse: GOLDEN_WITH_WAREHOUSE,
     };
     let golden = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../fixtures/live/goldens/sync_report.md");
@@ -517,11 +517,11 @@ fn report_matches_the_golden_text() {
 }
 
 /// The shares of the real `live_shop` run (`s2-lsp`'s live session checks them).
-const GOLDEN_TRACED_BEFORE: CertainShare = CertainShare {
+const GOLDEN_FROM_YAML: CertainShare = CertainShare {
     certain: 27,
     total: 34,
 };
-const GOLDEN_TRACED_NOW: CertainShare = CertainShare {
+const GOLDEN_WITH_WAREHOUSE: CertainShare = CertainShare {
     certain: 39,
     total: 39,
 };
@@ -542,18 +542,24 @@ fn report_leaves_out_empty_sections_and_never_rounds_up_to_all() {
             .unwrap()
             .with_ymd_and_hms(2026, 1, 2, 3, 4, 5)
             .unwrap(),
-        traced_before: CertainShare {
+        from_yaml: CertainShare {
             certain: 9_999,
             total: 10_000,
         },
-        traced_now: CertainShare {
+        with_warehouse: CertainShare {
             certain: 0,
             total: 0,
         },
     };
     let text = render_sync_report(&report, &context);
-    assert!(text.contains("| Columns traced before | 99.9% |"), "{text}");
-    assert!(text.contains("| Columns traced now | 100.0% |"), "{text}");
+    assert!(
+        text.contains("| Columns traced with certainty, from YAML alone | 99.9% |"),
+        "{text}"
+    );
+    assert!(
+        text.contains("| With the warehouse's columns | 100.0% |"),
+        "{text}"
+    );
     assert!(!text.contains("## "), "{text}");
 }
 

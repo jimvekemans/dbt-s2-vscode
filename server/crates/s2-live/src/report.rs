@@ -17,8 +17,9 @@ pub struct ReportContext {
     pub target: String,
     /// When the columns were read, in the reader's time zone.
     pub read_at: DateTime<FixedOffset>,
-    pub traced_before: CertainShare,
-    pub traced_now: CertainShare,
+    /// Measured when the project was indexed from YAML, before any warehouse columns.
+    pub from_yaml: CertainShare,
+    pub with_warehouse: CertainShare,
 }
 
 pub fn render_sync_report(report: &DriftReport, context: &ReportContext) -> String {
@@ -78,8 +79,14 @@ fn write_header(text: &mut String, report: &DriftReport, context: &ReportContext
         ("Tables asked for", report.asked.to_string()),
         ("Found", report.found.to_string()),
         ("Not found", report.not_found.len().to_string()),
-        ("Columns traced before", format_share(context.traced_before)),
-        ("Columns traced now", format_share(context.traced_now)),
+        (
+            "Columns traced with certainty, from YAML alone",
+            format_share(context.from_yaml),
+        ),
+        (
+            "With the warehouse's columns",
+            format_share(context.with_warehouse),
+        ),
     ];
     for (label, value) in counts {
         write_row(text, &[label, &value]);

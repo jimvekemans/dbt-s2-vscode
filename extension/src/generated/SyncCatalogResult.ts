@@ -14,6 +14,7 @@ declaredButAbsent: number,
  */
 undeclared: number, 
 /**
- * Columns traced with certainty before and after, 0 to 1.
+ * Columns traced with certainty from YAML alone (measured when the project was
+ * indexed), and with the warehouse's columns, 0 to 1.
  */
-certainBefore: number, certainNow: number, };
+certainFromYaml: number, certainWithWarehouse: number, };

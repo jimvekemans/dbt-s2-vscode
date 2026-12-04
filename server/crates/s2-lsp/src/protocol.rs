@@ -230,9 +230,10 @@ pub struct SyncCatalogResult {
     pub declared_but_absent: u32,
     /// Warehouse columns YAML does not declare.
     pub undeclared: u32,
-    /// Columns traced with certainty before and after, 0 to 1.
-    pub certain_before: f64,
-    pub certain_now: f64,
+    /// Columns traced with certainty from YAML alone (measured when the project was
+    /// indexed), and with the warehouse's columns, 0 to 1.
+    pub certain_from_yaml: f64,
+    pub certain_with_warehouse: f64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]

@@ -613,7 +613,7 @@ fn go_live_reads_the_warehouse_columns_and_every_column_becomes_certain() {
         ),
         (&json!(5), &json!(4), &json!(1), &json!(1), &json!(8))
     );
-    assert_eq!(first["certainNow"], 1.0);
+    assert_eq!(first["certainWithWarehouse"], 1.0);
     let synced = client.wait_for_status("every column certain", |status| {
         status["certainShare"] == 1.0
     });
@@ -626,12 +626,15 @@ fn go_live_reads_the_warehouse_columns_and_every_column_becomes_certain() {
     assert_eq!(connector.warehouse.sent().len(), 1, "one column list");
 
     let again = client.request("dbtS2/syncCatalog", Value::Null);
-    let markdown = again["markdown"].as_str().unwrap();
-    assert!(
-        markdown.contains("| Columns traced before | 100.0% |"),
-        "{markdown}"
+    assert_eq!(
+        without_time(again["markdown"].as_str().unwrap()),
+        without_time(first["markdown"].as_str().unwrap()),
+        "a second sync reports the same two shares"
     );
-    assert_eq!(again["certainBefore"], 1.0);
+    for share in ["certainFromYaml", "certainWithWarehouse"] {
+        assert_eq!(again[share], first[share], "{share}");
+    }
+    assert!((first["certainFromYaml"].as_f64().unwrap() - 27.0 / 34.0).abs() < 1e-9);
 
     let kept = std::fs::read_dir(client.cache.join("warehouse"))
         .unwrap()

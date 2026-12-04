@@ -7,8 +7,8 @@ Read from 127.0.0.1:3306 as dbt_s2_dev (target default) on 2026-12-07 09:12.
 | Tables asked for | 5 |
 | Found | 4 |
 | Not found | 1 |
-| Columns traced before | 79.4% |
-| Columns traced now | 100.0% |
+| Columns traced with certainty, from YAML alone | 79.4% |
+| With the warehouse's columns | 100.0% |
 
 ## Not found
 

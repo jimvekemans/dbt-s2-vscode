@@ -11,7 +11,7 @@ use s2_catalog::RelationKey;
 use s2_engine::{ConnectionStatus, EngineProject};
 use s2_graph::{IndexedProject, index_project};
 use s2_live::{
-    RelationToSync, ReportContext, WarehouseAddress, WarehouseSnapshot,
+    CertainShare, RelationToSync, ReportContext, WarehouseAddress, WarehouseSnapshot,
     apply_snapshot_to_project, compare_declared_with_warehouse,
     gather_relations_to_sync, measure_certain_share, prepare_snapshot_path,
     render_sync_report, sync_catalog, write_warehouse_snapshot,
@@ -40,6 +40,7 @@ pub fn run_sync(cli: &Cli, args: &SyncArgs) -> miette::Result<ExitCode> {
     let plan = prepare_connection(&details).map_err(|error| miette!("{error}"))?;
     let mut project =
         index_project(&mut engine, SourceColumns::Auto).into_diagnostic()?;
+    let from_yaml = measure_certain_share(&project.lineage);
     let relations = gather_relations_to_sync(
         &project.snapshot,
         &engine.gather_introspected_relations(),
@@ -81,8 +82,14 @@ pub fn run_sync(cli: &Cli, args: &SyncArgs) -> miette::Result<ExitCode> {
     let address = WarehouseAddress::of(&details);
     let path = prepare_snapshot_path(&cache_dir, &address);
     write_warehouse_snapshot(&path, &address, &snapshot).into_diagnostic()?;
-    let report =
-        report_sync(&mut project, &mut engine, &relations, &snapshot, &details)?;
+    let report = report_sync(
+        &mut project,
+        &mut engine,
+        &relations,
+        &snapshot,
+        &details,
+        from_yaml,
+    )?;
     match &args.report {
         Some(file) => write_report(file, &report, &snapshot, &path)?,
         None => print!("{report}"),
@@ -111,15 +118,16 @@ fn print_sync_sql(
     Ok(ExitCode::SUCCESS)
 }
 
-/// Applies the columns, then compares them with the YAML.
+/// Applies the columns, then compares them with the YAML. `from_yaml`: measured when
+/// the project was indexed, before any warehouse columns.
 fn report_sync(
     project: &mut IndexedProject,
     source: &mut dyn ProjectSource,
     relations: &[RelationToSync],
     snapshot: &WarehouseSnapshot,
     details: &ConnectionDetails,
+    from_yaml: CertainShare,
 ) -> miette::Result<String> {
-    let traced_before = measure_certain_share(&project.lineage);
     let declared = gather_declared_schemas(&project.snapshot, SourceColumns::Complete);
     apply_snapshot_to_project(project, source, snapshot).into_diagnostic()?;
     let drift = compare_declared_with_warehouse(
@@ -135,8 +143,8 @@ fn report_sync(
         target: details.target().to_string(),
         read_at: chrono::DateTime::<chrono::Local>::from(snapshot.read_at)
             .fixed_offset(),
-        traced_before,
-        traced_now: measure_certain_share(&project.lineage),
+        from_yaml,
+        with_warehouse: measure_certain_share(&project.lineage),
     };
     Ok(render_sync_report(&drift, &context))
 }

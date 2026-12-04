@@ -95,6 +95,7 @@ pub fn spawn_worker(
                 current: None,
                 last_good: None,
                 columns_read_at: None,
+                from_yaml: None,
             };
             worker.run(&received);
         })?;
@@ -110,6 +111,8 @@ struct Worker {
     last_good: Option<Analysis>,
     /// When the warehouse columns in use were read.
     columns_read_at: Option<SystemTime>,
+    /// Measured when the project was indexed, before kept warehouse columns.
+    from_yaml: Option<CertainShare>,
 }
 
 impl Worker {
@@ -188,6 +191,7 @@ impl Worker {
         self.engine = None;
         self.current = None;
         self.columns_read_at = None;
+        self.from_yaml = None;
         self.send_status(StatusPhase::Indexing, "Reading the project…".to_string());
         let options = self
             .options
@@ -211,6 +215,7 @@ impl Worker {
             MessageType::INFO,
             format!("indexed in {} ms", started.elapsed().as_millis()),
         );
+        self.from_yaml = Some(measure_certain_share(&project.lineage));
         self.engine = Some(engine);
         self.current = Some(project);
         self.last_good = None;
@@ -274,7 +279,9 @@ impl Worker {
                 .to_string();
             return answer_sync(&self.events, request.reply, Err(message));
         };
-        let before = measure_certain_share(&current.lineage);
+        let from_yaml = self
+            .from_yaml
+            .unwrap_or_else(|| measure_certain_share(&current.lineage));
         let declared =
             gather_declared_schemas(&current.snapshot, SourceColumns::Complete);
         if let Err(error) =
@@ -299,8 +306,8 @@ impl Worker {
             target: request.details.target().to_string(),
             read_at: chrono::DateTime::<chrono::Local>::from(request.snapshot.read_at)
                 .fixed_offset(),
-            traced_before: before,
-            traced_now: now,
+            from_yaml,
+            with_warehouse: now,
         };
         let result = SyncCatalogResult {
             markdown: render_sync_report(&drift, &context),
@@ -309,8 +316,8 @@ impl Worker {
             not_found: drift.not_found.len() as u32,
             declared_but_absent: drift.declared_but_absent.len() as u32,
             undeclared: drift.undeclared.len() as u32,
-            certain_before: share_of(before),
-            certain_now: share_of(now),
+            certain_from_yaml: share_of(from_yaml),
+            certain_with_warehouse: share_of(now),
         };
         self.columns_read_at = Some(request.snapshot.read_at);
         self.log(
