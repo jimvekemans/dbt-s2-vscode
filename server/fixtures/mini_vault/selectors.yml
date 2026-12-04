@@ -1,0 +1,11 @@
+selectors:
+  - name: everyday
+    description: "Leaves out models tagged on_demand; dbt compiles this by default."
+    default: true
+    definition:
+      union:
+        - method: fqn
+          value: "*"
+        - exclude:
+            - method: tag
+              value: on_demand

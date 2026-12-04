@@ -24,7 +24,7 @@ static PLACEHOLDERS: OnceLock<Vec<EnvPlaceholder>> = OnceLock::new();
 
 type Test = (&'static str, fn());
 
-const TESTS: [Test; 10] = [
+const TESTS: [Test; 11] = [
     (
         "compiles_mini_vault_without_a_connection",
         compiles_mini_vault_without_a_connection,
@@ -64,6 +64,10 @@ const TESTS: [Test; 10] = [
     (
         "re_renders_a_model_when_its_introspection_answer_changes",
         re_renders_a_model_when_its_introspection_answer_changes,
+    ),
+    (
+        "compiles_models_the_default_selector_leaves_out",
+        compiles_models_the_default_selector_leaves_out,
     ),
 ];
 
@@ -422,4 +426,13 @@ fn re_renders_a_model_when_its_introspection_answer_changes() {
         rendered_files(&engine),
         ["models/marts/customer_profile.sql"]
     );
+}
+
+fn compiles_models_the_default_selector_leaves_out() {
+    let (_, snapshot, project) = load("selector");
+    let selectors = std::fs::read_to_string(project.join("selectors.yml")).unwrap();
+    assert!(selectors.contains("default: true"));
+    let legacy = &snapshot.nodes[&model_id("stg_customer_legacy")];
+    assert!(legacy.config.tags.contains(&"on_demand".to_string()));
+    assert!(legacy.find_render(RenderVariant::Normal).is_some());
 }

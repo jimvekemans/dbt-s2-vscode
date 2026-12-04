@@ -34,6 +34,9 @@ pub(crate) struct PassArgs {
 
 /// Which nodes a render pass schedules.
 pub(crate) enum Schedule {
+    /// What the compile's `--select` picked. Fast: scheduling an explicit list of
+    /// unique ids grows with the square of its length in the fork.
+    Selected,
     /// These unique ids only; the render cache serves the ones not evicted.
     Nodes(Vec<String>),
     /// What changed since the previous compile, plus what it needs.
@@ -113,6 +116,7 @@ impl Driver {
                     )
                 })?;
             let changes = compiled.changes.as_deref();
+            let wants_changes = matches!(schedule, Schedule::Changes);
             let custom = match schedule {
                 Schedule::Nodes(unique_ids) => Some(DbtCustomScheduleDescription {
                     unique_ids,
@@ -120,12 +124,14 @@ impl Driver {
                     include_children: false,
                     indirect_selection: IndirectSelection::Empty,
                 }),
-                Schedule::Changes => None,
+                Schedule::Selected | Schedule::Changes => None,
             };
-            let description = match (&custom, changes) {
-                (Some(custom), _) => DbtScheduleDescription::Custom(custom),
-                (None, Some(changes)) => DbtScheduleDescription::CacheChanges(changes),
-                (None, None) => DbtScheduleDescription::Default,
+            let description = match (&custom, changes, wants_changes) {
+                (Some(custom), _, _) => DbtScheduleDescription::Custom(custom),
+                (None, Some(changes), true) => {
+                    DbtScheduleDescription::CacheChanges(changes)
+                }
+                (None, _, _) => DbtScheduleDescription::Default,
             };
             let schedule = concrete
                 .create_schedule(

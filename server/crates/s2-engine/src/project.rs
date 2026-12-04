@@ -39,6 +39,22 @@ use crate::{EngineError, EngineOptions};
 const NORMAL_TARGET: &str = "target";
 const FULL_REFRESH_TARGET: &str = "target_full_refresh";
 const LOG_DIRECTORY: &str = "logs";
+/// An explicit selection also sets aside a `default: true` selector from
+/// selectors.yml, which may leave models out.
+const EVERY_MODEL: [&str; 5] = [
+    "--select",
+    "resource_type:model",
+    "resource_type:snapshot",
+    "--indirect-selection",
+    "empty",
+];
+const INCREMENTAL_MODELS: [&str; 5] = [
+    "--full-refresh",
+    "--select",
+    "config.materialized:incremental",
+    "--indirect-selection",
+    "empty",
+];
 
 /// What the engine did, for reports and the status bar.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -96,7 +112,7 @@ impl EngineProject {
             &project_dir,
             &cache_dir.join(NORMAL_TARGET),
             &cache_dir,
-            &[],
+            &EVERY_MODEL,
         )?;
         let full_refresh_args = prepare_pass_args(
             &parser,
@@ -104,11 +120,7 @@ impl EngineProject {
             &project_dir,
             &cache_dir.join(FULL_REFRESH_TARGET),
             &cache_dir,
-            &[
-                "--full-refresh",
-                "--select",
-                "config.materialized:incremental",
-            ],
+            &INCREMENTAL_MODELS,
         )?;
         let tracing = prepare_tracing(&parser, &normal_args)?;
 
@@ -168,8 +180,8 @@ impl EngineProject {
             .update_catalog(gather_declared_schemas(&base, SourceColumns::Complete));
         let compiled = Arc::new(compiled);
         let mut store = RenderStore::default();
-        let schedule = schedule_variant(&base, RenderVariant::Normal);
-        let normal = self.render(RenderVariant::Normal, &compiled, schedule, None)?;
+        let normal =
+            self.render(RenderVariant::Normal, &compiled, Schedule::Selected, None)?;
         self.update_store(&mut store, &base, RenderVariant::Normal, &normal);
         let mut full_refresh_cache = None;
         if has_incremental_models(&base) {

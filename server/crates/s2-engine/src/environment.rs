@@ -8,8 +8,9 @@ use crate::{EngineError, EngineOptions};
 /// unless this is `true`.
 pub const EXPERIMENTAL_ADAPTERS_VARIABLE: &str = "DBT_ALLOW_EXPERIMENTAL_ADAPTERS";
 
-/// Never reaches a warehouse: the engine answers introspection itself.
-const PLACEHOLDER_VALUE: &str = "dbt_s2_offline_placeholder";
+/// Never reaches a warehouse: the engine answers introspection itself. Short, since
+/// a profile may use it as a schema name, which then shows in relation names.
+const PLACEHOLDER_VALUE: &str = "dbt_s2_offline";
 
 /// A variable to set before the engine starts, and what wants it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -53,7 +54,13 @@ pub fn gather_offline_environment(
                 .to_string(),
         });
     }
-    let project_yml = read_text(&options.project_dir().join("dbt_project.yml"))?;
+    let project_yml_path = options.project_dir().join("dbt_project.yml");
+    if !project_yml_path.is_file() {
+        return Err(EngineError::NotAProject {
+            path: options.project_dir().to_path_buf(),
+        });
+    }
+    let project_yml = read_text(&project_yml_path)?;
     let profiles_path = options.profiles_dir().join("profiles.yml");
     let profiles_yml = read_text(&profiles_path)?;
     let is_set = |name: &str| std::env::var_os(name).is_some();
