@@ -68,6 +68,58 @@ pub fn check_string_rules(identity: &WarehouseIdentity) -> Result<(), WarehouseE
     }
 }
 
+/// Column names and values the reading check must return.
+const READING_ANSWER: [(&str, &str); 7] = [
+    ("dash_comment", "5"),
+    ("tab_comment", "5"),
+    ("hash_comment", "5"),
+    ("block_comment", "5"),
+    ("single_quotes", "a'b'c"),
+    ("double_quotes", "a\"b\"c"),
+    ("a`b\\", "1"),
+];
+
+/// The answer to [`crate::reading_check_statement`]: anything but the expected row
+/// refuses live mode, naming the first difference.
+pub fn check_reading_answer(
+    result: &QueryResult,
+    address: &str,
+) -> Result<(), WarehouseError> {
+    let refuse = |difference: String| WarehouseError::ReadingRules {
+        address: address.to_string(),
+        difference,
+    };
+    if result.rows != 1 {
+        return Err(refuse(format!("{} rows, expected 1", result.rows)));
+    }
+    let fields = result.schema.fields();
+    if fields.len() != READING_ANSWER.len() {
+        return Err(refuse(format!(
+            "{} columns, expected {}",
+            fields.len(),
+            READING_ANSWER.len()
+        )));
+    }
+    let values: [String; 7] = read_first_row(result, "the reading check")
+        .map_err(|error| refuse(error.to_string()))?;
+    for (index, (name, value)) in READING_ANSWER.iter().enumerate() {
+        let found_name = fields[index].name();
+        if found_name != name {
+            return Err(refuse(format!(
+                "column {} is named {found_name}, expected {name}",
+                index + 1
+            )));
+        }
+        if values[index] != *value {
+            return Err(refuse(format!(
+                "{name} is {}, expected {value}",
+                values[index]
+            )));
+        }
+    }
+    Ok(())
+}
+
 fn read_first_row<const N: usize>(
     result: &QueryResult,
     what: &str,

@@ -34,7 +34,9 @@ Examples:
   DBT_S2_DRIVER=/opt/dbt/lib/libadbc_driver_singlestore.so dbt-s2 ping --project .
 
 Connects to SingleStore with the target's resolved profile, the way dbt does, and
-sends one read-only statement: who am I, which version, which sql_mode. Credentials
+sends two read-only statements: who am I, which version, which sql_mode; then a fixed
+SELECT that checks the server reads comments and strings as dbt S2 does (sent on every
+new session; any other answer keeps dbt S2 offline). Credentials
 come from the profile and its environment variables; nothing is stored, and the
 password is never shown. Statements sent are appended to
 <cache dir>/live/statements.sql.

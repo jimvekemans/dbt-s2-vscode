@@ -776,10 +776,27 @@ fn statement_log_lists_a_new_session_before_the_statement_that_opened_it() {
         kinds,
         [
             "metadata · identify (new session)",
+            "metadata · reading check (new session)",
             "metadata · select",
             "interactive · identify (new session)",
+            "interactive · reading check (new session)",
             "interactive · select",
             "metadata · select",
         ]
+    );
+}
+
+#[test]
+#[ignore = "needs the local warehouse: server/scripts/fixture-warehouse.sh run"]
+fn reading_check_passes_on_the_local_warehouse() {
+    let warehouse = connect_live();
+    let statement = s2_warehouse::reading_check_statement();
+    let result = warehouse
+        .query(&statement, Channel::Metadata, &QueryLimits::preview())
+        .unwrap();
+    let address = live_details().address();
+    assert_eq!(
+        s2_warehouse::check_reading_answer(&result, &address),
+        Ok(())
     );
 }

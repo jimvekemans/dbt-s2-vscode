@@ -833,3 +833,90 @@ fn print_sql_writes_each_statement_and_answers_empty() {
         "select current_user(), @@memsql_version, @@sql_mode;\nselect\n  1;\n"
     );
 }
+
+fn reading_answer(dash_comment: i64) -> RecordBatch {
+    use arrow::array::StringArray;
+    let number = |name: &str| Field::new(name, DataType::Int64, false);
+    let text = |name: &str| Field::new(name, DataType::Utf8, false);
+    let schema = Schema::new(vec![
+        number("dash_comment"),
+        number("tab_comment"),
+        number("hash_comment"),
+        number("block_comment"),
+        text("single_quotes"),
+        text("double_quotes"),
+        number("a`b\\"),
+    ]);
+    let one = |value: i64| -> arrow::array::ArrayRef {
+        Arc::new(Int64Array::from(vec![value]))
+    };
+    RecordBatch::try_new(
+        Arc::new(schema),
+        vec![
+            one(dash_comment),
+            one(5),
+            one(5),
+            one(5),
+            Arc::new(StringArray::from(vec!["a'b'c"])),
+            Arc::new(StringArray::from(vec!["a\"b\"c"])),
+            one(1),
+        ],
+    )
+    .unwrap()
+}
+
+fn ask_reading_check(answer: FakeAnswer) -> Result<(), WarehouseError> {
+    let statement = reading_check_statement();
+    let fake = FakeWarehouse::new().answer(statement.as_str(), answer);
+    let result = fake.query(&statement, Channel::Metadata, &QueryLimits::catalog())?;
+    check_reading_answer(&result, "127.0.0.1:3306")
+}
+
+#[test]
+fn reading_check_passes_the_guard_unchanged() {
+    let statement = reading_check_statement();
+    assert_eq!(statement.kind(), StatementKind::ReadingCheck);
+    assert!(
+        statement.as_str().contains("5 --\t7\n"),
+        "the tab is part of it"
+    );
+    let guarded = prepare_read_only_statement(statement.as_str()).unwrap();
+    assert_eq!(guarded.as_str(), statement.as_str());
+}
+
+#[test]
+fn reading_check_accepts_the_expected_answer() {
+    assert_eq!(
+        ask_reading_check(FakeAnswer::Rows(vec![reading_answer(5)])),
+        Ok(())
+    );
+}
+
+#[test]
+fn reading_check_refuses_a_server_that_reads_a_comment_differently() {
+    let refused =
+        ask_reading_check(FakeAnswer::Rows(vec![reading_answer(12)])).unwrap_err();
+    assert_eq!(refused.to_string(), golden("reading-rules"));
+
+    let renamed = reading_answer(5);
+    let fields: Vec<_> = renamed
+        .schema()
+        .fields()
+        .iter()
+        .enumerate()
+        .map(|(index, field)| match index {
+            6 => Field::new("a`b", field.data_type().clone(), false),
+            _ => field.as_ref().clone(),
+        })
+        .collect();
+    let renamed =
+        RecordBatch::try_new(Arc::new(Schema::new(fields)), renamed.columns().to_vec())
+            .unwrap();
+    let refused = ask_reading_check(FakeAnswer::Rows(vec![renamed])).unwrap_err();
+    assert!(
+        refused
+            .to_string()
+            .contains("(column 7 is named a`b, expected a`b\\)"),
+        "{refused}"
+    );
+}

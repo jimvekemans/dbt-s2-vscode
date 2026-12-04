@@ -122,6 +122,10 @@ fn sync_print_sql_opens_no_connection() {
         lines.next().unwrap(),
         "select current_user(), @@memsql_version, @@sql_mode;"
     );
+    let reading = s2_warehouse::reading_check_statement();
+    let reading_lines = reading.as_str().lines().count();
+    let printed: Vec<&str> = lines.by_ref().take(reading_lines).collect();
+    assert_eq!(printed.join("\n"), format!("{};", reading.as_str()));
     let rest: Vec<&str> = lines.collect();
     assert!(rest.last().unwrap().ends_with(';'), "{}", run.stdout);
     let columns = rest.join("\n");

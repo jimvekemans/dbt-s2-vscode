@@ -57,6 +57,16 @@ SingleStore refused the login for dbt_s2_dev on 127.0.0.1:3306 (1045). Check the
 Cannot go live: this session uses sql_mode ANSI_QUOTES, which changes where text values end. dbt S2 cannot promise read-only statements under it.
 ```
 
+## reading-rules
+
+Every new session sends a fixed check of how the server reads comments and strings; any
+other answer than the expected one refuses live mode. The difference shown here is the
+one a server reading `--` without a following space as a comment would give.
+
+```
+SingleStore at 127.0.0.1:3306 reads comments or strings differently from dbt S2 (dash_comment is 12, expected 5). dbt S2 stays offline.
+```
+
 ## driver-not-found
 
 ```
@@ -204,6 +214,7 @@ Connected to 127.0.0.1:3306 as dbt_s2_dev (target default of profile live_shop)
   server      SingleStore 10.10.0
   encryption  off
   sql_mode    STRICT_ALL_TABLES,NO_AUTO_CREATE_USER
+  reading     comments and strings are read as expected
   driver      <driver>
   timing      driver 4 ms, connect 1 ms, first query 1 ms
 ```
@@ -217,4 +228,8 @@ The `encryption` line follows the profile's `ssl_mode`: `off` (absent or `disabl
 ```
 -- dbt-s2 ping: what would be sent to 127.0.0.1:3306 as dbt_s2_dev. No connection was opened.
 select current_user(), @@memsql_version, @@sql_mode;
+select 5 -- 7
+ as dash_comment, 5 --	7
+ as tab_comment, 5 # 7
+ as hash_comment, 5 /*/ 7 */ as block_comment, 'a''b\'c' as single_quotes, "a""b\"c" as double_quotes, 1 as `a``b\`;
 ```

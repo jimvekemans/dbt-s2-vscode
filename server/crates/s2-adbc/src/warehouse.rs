@@ -10,7 +10,8 @@ use dbt_adbc::{Connection, Database, Statement};
 use s2_warehouse::{
     CancelOutcome, Channel, Collected, ConnectionDetails, QueryLimits, QueryResult,
     ReadOnlySql, ResultCollector, ResultShape, SessionSetup, StoppedBy, Warehouse,
-    WarehouseError, WarehouseIdentity, check_string_rules, identify_statement,
+    WarehouseError, WarehouseIdentity, check_reading_answer, check_string_rules,
+    identify_statement, reading_check_statement,
 };
 
 use crate::driver::{DriverLocation, load_driver};
@@ -248,6 +249,7 @@ impl AdbcWarehouse {
         )?;
         let identity = WarehouseIdentity::read(&result)?;
         check_string_rules(&identity)?;
+        self.check_reading(slot, &connection)?;
         for setup in self.setup.session_statements() {
             self.log(slot.channel, "session setup", setup.as_str());
             self.run_statement(
@@ -268,6 +270,35 @@ impl AdbcWarehouse {
             identity,
             last_used: Instant::now(),
         })
+    }
+
+    /// The server must read comments and strings as the guard's reader does; an
+    /// error on the check refuses too.
+    fn check_reading(
+        &self,
+        slot: &SessionSlot,
+        connection: &SharedConnection,
+    ) -> Result<(), WarehouseError> {
+        let check = reading_check_statement();
+        self.log(slot.channel, "reading check (new session)", check.as_str());
+        let limits = QueryLimits::preview().timeout(SETUP_TIMEOUT);
+        let address = self.details.address();
+        let result = self
+            .run_statement(
+                slot,
+                connection,
+                check.as_str(),
+                SETUP_TIMEOUT,
+                |statement, control| read_result(statement, control, &limits),
+            )
+            .map_err(|error| match error {
+                WarehouseError::Rejected { .. } => WarehouseError::ReadingRules {
+                    address: address.clone(),
+                    difference: format!("it refused the check: {error}"),
+                },
+                other => other,
+            })?;
+        check_reading_answer(&result, &address)
     }
 
     fn log(&self, channel: Channel, kind: &str, sql: &str) {

@@ -124,10 +124,24 @@ fn print_sql_opens_no_connection() {
         &OFFLINE_PROFILE,
     );
     assert_eq!(run.code, 0, "{}", run.stderr);
-    assert!(
-        run.stdout
-            .lines()
-            .all(|line| line.starts_with("--") || line.ends_with(';'))
+    let sent: Vec<&str> = run
+        .stdout
+        .lines()
+        .filter(|line| !line.starts_with("-- "))
+        .collect();
+    let golden_sent: Vec<String> = golden("ping-print-sql")
+        .lines()
+        .skip(1)
+        .map(str::to_string)
+        .collect();
+    assert_eq!(
+        sent[..golden_sent.len()],
+        golden_sent,
+        "identify, reading check"
+    );
+    assert_eq!(
+        sent[golden_sent.len()..],
+        ["select connection_id(), aggregator_id(), @@session.time_zone;"]
     );
     assert!(
         run.stdout

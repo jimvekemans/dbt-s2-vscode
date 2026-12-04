@@ -20,6 +20,7 @@ use s2_project::{ProjectSource, SourceColumns, gather_declared_schemas};
 use s2_warehouse::{
     Channel, ConnectionDetails, PrintSqlWarehouse, QueryLimits, SessionSetup,
     StatementLog, Warehouse, identify_statement, list_columns_statement,
+    reading_check_statement,
 };
 
 use crate::cli::{Cli, SyncArgs};
@@ -99,8 +100,9 @@ fn print_sync_sql(
         details.user()
     );
     let printer = PrintSqlWarehouse::new(std::io::stdout());
-    let statements =
-        std::iter::once(identify_statement()).chain(list_columns_statement(relations));
+    let statements = [identify_statement(), reading_check_statement()]
+        .into_iter()
+        .chain(list_columns_statement(relations));
     for statement in statements {
         printer
             .query(&statement, Channel::Metadata, &QueryLimits::catalog())

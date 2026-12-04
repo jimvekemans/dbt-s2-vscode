@@ -26,11 +26,13 @@ pub use contract::check_port_contract;
 pub use decorators::{LoggedWarehouse, PrintSqlWarehouse, StatementLog};
 pub use fake::{FakeAnswer, FakeWarehouse};
 pub use guard::{NotReadOnly, ReadOnlySql, RefusalReason, prepare_read_only_statement};
-pub use identity::{SessionDetails, WarehouseIdentity, check_string_rules};
+pub use identity::{
+    SessionDetails, WarehouseIdentity, check_reading_answer, check_string_rules,
+};
 pub use statements::{
     MAX_NAMES_PER_STATEMENT, StatementKind, explain_statement, identify_statement,
     list_columns_statement, list_tables_statement, profile_statement,
-    session_details_statement, show_profile_statement,
+    reading_check_statement, session_details_statement, show_profile_statement,
 };
 
 /// Read-only access to the warehouse. There is no `execute`: every statement is a
@@ -226,6 +228,11 @@ pub enum WarehouseError {
          values end. dbt S2 cannot promise read-only statements under it."
     )]
     StringRules { mode: String },
+    #[error(
+        "SingleStore at {address} reads comments or strings differently from dbt S2 \
+         ({difference}). dbt S2 stays offline."
+    )]
+    ReadingRules { address: String, difference: String },
     #[error("{message} (SingleStore {code})")]
     Rejected {
         code: i32,

@@ -16,7 +16,7 @@ use s2_lsp::{ConnectRequest, WarehouseConnector};
 use s2_warehouse::{
     Channel, ConnectionDetails, PrintSqlWarehouse, QueryLimits, SessionDetails,
     SessionSetup, StatementLog, Warehouse, WarehouseError, WarehouseIdentity,
-    identify_statement, session_details_statement,
+    identify_statement, reading_check_statement, session_details_statement,
 };
 use sha2::{Digest, Sha256};
 
@@ -129,6 +129,9 @@ fn print_ping_sql(
     printer
         .query(&identify_statement(), Channel::Interactive, &limits)
         .map_err(|error| miette!("{error}"))?;
+    printer
+        .query(&reading_check_statement(), Channel::Interactive, &limits)
+        .map_err(|error| miette!("{error}"))?;
     if cli.verbose {
         printer
             .query(&session_details_statement(), Channel::Interactive, &limits)
@@ -181,6 +184,10 @@ fn render_connected(
         ("server", format!("SingleStore {}", identity.version)),
         ("encryption", details.encryption().to_string()),
         ("sql_mode", identity.sql_mode.clone()),
+        (
+            "reading",
+            "comments and strings are read as expected".to_string(),
+        ),
         ("driver", driver.path.display().to_string()),
         ("timing", timing),
     ]));

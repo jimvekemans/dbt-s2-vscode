@@ -19,6 +19,7 @@ pub enum StatementKind {
     ListColumns,
     ListTables,
     Identify,
+    ReadingCheck,
     SessionDetails,
 }
 
@@ -32,6 +33,7 @@ impl StatementKind {
             StatementKind::ListColumns => "list columns",
             StatementKind::ListTables => "list tables",
             StatementKind::Identify => "identify",
+            StatementKind::ReadingCheck => "reading check",
             StatementKind::SessionDetails => "session details",
         }
     }
@@ -102,6 +104,17 @@ pub fn identify_statement() -> ReadOnlySql {
         StatementKind::Identify,
     )
 }
+
+/// Each comment and quoting rule the guard's reader relies on, once; sent on every
+/// new session, after identify. The line breaks and the tab after the second `--`
+/// are part of it. [`crate::check_reading_answer`] reads the answer.
+pub fn reading_check_statement() -> ReadOnlySql {
+    ReadOnlySql::new(READING_CHECK.to_string(), StatementKind::ReadingCheck)
+}
+
+pub(crate) const READING_CHECK: &str = "select 5 -- 7\n as dash_comment, 5 --\t7\n as \
+     tab_comment, 5 # 7\n as hash_comment, 5 /*/ 7 */ as block_comment, 'a''b\\'c' as \
+     single_quotes, \"a\"\"b\\\"c\" as double_quotes, 1 as `a``b\\`";
 
 /// What a colleague needs to find the session on the server.
 pub fn session_details_statement() -> ReadOnlySql {
