@@ -234,3 +234,38 @@ fn corpus_names_the_models_and_issues_it_counts() {
         "{stdout}"
     );
 }
+
+#[test]
+fn corpus_guard_counts_every_compiled_model_by_reason() {
+    let (project, cache) = prepare_copy("corpus-guard");
+    let models = project.join("models/guarded");
+    std::fs::create_dir_all(&models).unwrap();
+    std::fs::write(models.join("locking.sql"), "select 1 as a for update\n").unwrap();
+    let report = cache.join("report.json");
+    let (code, stdout, stderr) = run(&[
+        "corpus",
+        "--project",
+        text(&project),
+        "--cache-dir",
+        text(&cache),
+        "--guard",
+        "--report",
+        text(&report),
+    ]);
+    assert_eq!(code, 0, "{stderr}");
+    assert!(
+        stdout.contains("Read-only guard: 10 of 11 compiled renders pass (10 models; 0 with header statements set aside)"),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("   locks_rows                     1"),
+        "{stdout}"
+    );
+    let report: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&report).unwrap()).unwrap();
+    assert_eq!(
+        report["guard"]["refused"][0]["node"],
+        "model.mini_vault.locking"
+    );
+    assert_eq!(report["guard"]["refused"][0]["reason"], "locks_rows");
+}

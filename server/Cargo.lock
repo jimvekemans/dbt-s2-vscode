@@ -3040,6 +3040,7 @@ dependencies = [
  "clap",
  "kit-log",
  "miette",
+ "s2-adbc",
  "s2-catalog",
  "s2-engine",
  "s2-graph",
@@ -3047,7 +3048,9 @@ dependencies = [
  "s2-lsp",
  "s2-project",
  "s2-sql",
+ "s2-warehouse",
  "serde_json",
+ "sha2 0.10.9",
 ]
 
 [[package]]

@@ -3,17 +3,20 @@
 mod actual;
 mod cli;
 mod commands;
+mod guard_report;
+mod live;
 mod output;
 mod source;
 
 use std::io::IsTerminal;
+use std::process::ExitCode;
 
 use clap::Parser;
 use miette::IntoDiagnostic;
 
 use cli::{Cli, Command};
 
-fn main() -> miette::Result<()> {
+fn main() -> miette::Result<ExitCode> {
     // Piped or logged, a wrapped error would split paths across lines.
     if !std::io::stderr().is_terminal() {
         let _ = miette::set_hook(Box::new(|_| {
@@ -35,12 +38,14 @@ fn main() -> miette::Result<()> {
     kit_log::init(log_settings).into_diagnostic()?;
     source::report_placeholders(&placeholders);
 
-    match &cli.command {
+    let done = match &cli.command {
         Command::Lsp(args) => commands::run_lsp(&cli, args),
         Command::Lineage(args) => commands::export_lineage(&cli, args),
         Command::Trace(args) => commands::show_trace(&cli, args),
         Command::Impact(args) => commands::show_impact(&cli, args),
         Command::Corpus(args) => commands::summarize_corpus(&cli, args),
         Command::Compiled(args) => commands::show_compiled(&cli, args),
-    }
+        Command::Ping(args) => return live::run_ping(&cli, args),
+    };
+    done.map(|()| ExitCode::SUCCESS)
 }

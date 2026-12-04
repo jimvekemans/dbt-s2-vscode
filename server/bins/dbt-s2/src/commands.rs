@@ -7,6 +7,7 @@ use crate::cli::{
     Cli, CompiledArgs, CorpusArgs, Direction, ImpactArgs, LineageArgs, LspArgs,
     OutputFormat, TraceArgs, VariantArg,
 };
+use crate::guard_report;
 use crate::output;
 use crate::source::{apply_offline_environment, load_project, report_placeholders};
 
@@ -88,10 +89,16 @@ pub fn summarize_corpus(cli: &Cli, args: &CorpusArgs) -> miette::Result<()> {
         project: &project,
         coverage: &coverage,
     };
+    let guard = args
+        .guard
+        .then(|| guard_report::check_compiled_models(&project.indexed.snapshot));
     if let Some(report_path) = &args.report {
         let mut report = output::corpus_to_json(&summary);
         if let Some(comparison) = &comparison {
             report["actual_columns"] = actual::comparison_to_json(comparison);
+        }
+        if let Some(guard) = &guard {
+            report["guard"] = guard_report::guard_to_json(guard);
         }
         let text = serde_json::to_string_pretty(&report).into_diagnostic()?;
         std::fs::write(report_path, text)
@@ -99,14 +106,24 @@ pub fn summarize_corpus(cli: &Cli, args: &CorpusArgs) -> miette::Result<()> {
             .wrap_err_with(|| format!("cannot write {}", report_path.display()))?;
     }
     match cli.format {
-        OutputFormat::Text => print!(
-            "{}",
-            output::render_corpus(&summary, args.report.as_deref())
-        ),
+        OutputFormat::Text => {
+            print!(
+                "{}",
+                output::render_corpus(&summary, args.report.as_deref())
+            );
+            if let Some(guard) = &guard {
+                print!("{}", guard_report::render_guard(guard));
+            }
+        }
         OutputFormat::Json => {
             let mut totals = output::corpus_totals_to_json(&summary);
             if let Some(comparison) = &comparison {
                 totals["actual_columns"] = actual::comparison_to_json(comparison);
+            }
+            if let Some(guard) = &guard {
+                let mut counts = guard_report::guard_to_json(guard);
+                counts["refused"] = serde_json::Value::Null;
+                totals["guard"] = counts;
             }
             println!("{totals:#}")
         }

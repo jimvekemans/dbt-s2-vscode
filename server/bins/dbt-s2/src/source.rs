@@ -15,7 +15,9 @@ use s2_project::{
     SourceColumns,
 };
 
-use crate::cli::{Cli, InstallPackagesArg, SourceArgs, SourceColumnsArg};
+use crate::cli::{
+    Cli, Command, EngineArgs, InstallPackagesArg, SourceArgs, SourceColumnsArg,
+};
 
 pub struct LoadedProject {
     pub indexed: IndexedProject,
@@ -29,13 +31,19 @@ pub struct LoadedProject {
 /// environment lacks. The fork reads them from the process environment, and changing
 /// the environment is only sound while no other thread runs: call first in `main`.
 pub fn prepare_offline_environment(cli: &Cli) -> miette::Result<Vec<EnvPlaceholder>> {
+    if let Command::Ping(args) = &cli.command {
+        return apply_offline_environment(&prepare_engine_options(
+            &args.engine,
+            &args.project,
+        ));
+    }
     let Some(source) = cli.command.source() else {
         return Ok(Vec::new());
     };
     let Some(project) = &source.project else {
         return Ok(Vec::new());
     };
-    apply_offline_environment(&prepare_engine_options(source, project))
+    apply_offline_environment(&prepare_engine_options(&source.engine, project))
 }
 
 /// Sets the placeholders `options` need. Only sound while no other thread runs.
@@ -74,7 +82,7 @@ pub fn load_project(cli: &Cli, source: &SourceArgs) -> miette::Result<LoadedProj
     let started = Instant::now();
     let (indexed, source_time, engine) = match (&source.project, &source.artifacts) {
         (Some(project), _) => {
-            let options = prepare_engine_options(source, project);
+            let options = prepare_engine_options(&source.engine, project);
             let mut engine = EngineProject::open(options).into_diagnostic()?;
             let (indexed, source_time) = index_timed(&mut engine, source_columns)?;
             (indexed, source_time, Some(engine.stats()))
@@ -122,12 +130,16 @@ fn index_timed(
     Ok((indexed, timed.spent))
 }
 
-fn prepare_engine_options(source: &SourceArgs, project: &Path) -> EngineOptions {
-    let engine = &source.engine;
-    let cache_dir = engine
+/// Where the engine writes for this project: `--cache-dir`, or the default.
+pub fn find_cache_dir(engine: &EngineArgs, project: &Path) -> PathBuf {
+    engine
         .cache_dir
         .clone()
-        .unwrap_or_else(|| prepare_default_cache_dir(project));
+        .unwrap_or_else(|| prepare_default_cache_dir(project))
+}
+
+pub fn prepare_engine_options(engine: &EngineArgs, project: &Path) -> EngineOptions {
+    let cache_dir = find_cache_dir(engine, project);
     let package_install = match engine.install_packages {
         InstallPackagesArg::Never => PackageInstall::Never,
         InstallPackagesArg::WhenMissing => PackageInstall::WhenMissing,

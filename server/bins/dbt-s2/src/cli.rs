@@ -10,6 +10,7 @@ Examples:
   dbt-s2 lineage --project . --output lineage.json
   dbt-s2 compiled --project . dim_customer
   dbt-s2 trace --artifacts target --model dim_customer --column customer_name
+  dbt-s2 ping --project .
 
 Where the project comes from:
   --project <dir>    compile the project offline, in-process, with the embedded dbt
@@ -21,7 +22,43 @@ Where the project comes from:
 Exit codes:
   0  success
   1  error (the message names the file, node, relation or variable)
-  2  usage error (unknown flag or missing argument)";
+  2  usage error (unknown flag or missing argument)
+  3  cannot connect to SingleStore (dbt-s2 ping)";
+
+const PING_HELP: &str = "\
+Examples:
+  dbt-s2 ping --project .
+  dbt-s2 ping --project . --target run --verbose
+  dbt-s2 ping --project . --print-sql
+  DBT_S2_DRIVER=/opt/dbt/lib/libadbc_driver_singlestore.so dbt-s2 ping --project .
+
+Connects to SingleStore with the target's resolved profile, the way dbt does, and
+sends one read-only statement: who am I, which version, which sql_mode. Credentials
+come from the profile and its environment variables; nothing is stored, and the
+password is never shown. Statements sent are appended to
+<cache dir>/live/statements.sql.
+
+--verbose adds what helps when the first contact fails: the profile's key names (never
+their values), the connection string without user and password, the ssl_mode asked
+for and the tls= value it became, the session's connection and aggregator ids and time
+zone, every driver path tried, and the driver file's size and sha256.
+
+The driver (libadbc_driver_singlestore.so) is searched in this order, absolute paths
+only: --driver (DBT_S2_DRIVER), <folder of dbt-s2>/../lib/dbt/,
+/usr/local/lib/dbt/. It is loaded once per process.
+
+Environment:
+  DBT_S2_PROJECT, DBT_S2_PROFILES_DIR, DBT_S2_TARGET, DBT_S2_VARS, DBT_S2_CACHE_DIR,
+  DBT_S2_DRIVER, DBT_S2_PRINT_SQL, DBT_S2_VERBOSE, and the variables profiles.yml
+  reads (for example SINGLESTORE_HOST, SINGLESTORE_PASS).
+
+Exit codes:
+  0  connected (or, with --print-sql, the statements were printed)
+  1  cannot go live: a variable is missing, the target is not SingleStore, the
+     driver is missing, a profile value is unsafe, or the session's sql_mode
+     changes how text values end
+  2  usage error
+  3  cannot connect: host unreachable, login refused, encryption failed";
 
 #[derive(Debug, Parser)]
 #[command(
@@ -112,6 +149,10 @@ pub enum Command {
         where table_schema = '<database>'\" > columns.tsv\n  \
         dbt-s2 corpus --project . --actual-columns columns.tsv")]
     Corpus(CorpusArgs),
+
+    /// Connect to SingleStore with the project's profile and report what answered
+    #[command(after_long_help = PING_HELP)]
+    Ping(PingArgs),
 
     /// Print the compiled SQL of one model
     #[command(after_long_help = "Examples:\n  \
@@ -252,6 +293,11 @@ pub struct CorpusArgs {
     #[command(flatten)]
     pub source: SourceArgs,
 
+    /// Also run every compiled model through live mode's read-only guard and count
+    /// the results per reason (details in --report)
+    #[arg(long, env = "DBT_S2_GUARD")]
+    pub guard: bool,
+
     /// Write the full detail as JSON to this file
     #[arg(long, env = "DBT_S2_REPORT")]
     pub report: Option<PathBuf>,
@@ -283,11 +329,31 @@ pub struct CompiledArgs {
     pub variant: VariantArg,
 }
 
+#[derive(Debug, Args)]
+pub struct PingArgs {
+    /// dbt project whose profile says where to connect (holds dbt_project.yml)
+    #[arg(long, env = "DBT_S2_PROJECT", default_value = ".")]
+    pub project: PathBuf,
+
+    #[command(flatten)]
+    pub engine: EngineArgs,
+
+    /// The SingleStore driver file (libadbc_driver_singlestore.so), an absolute path;
+    /// searched before the bundled and the system location
+    #[arg(long, env = "DBT_S2_DRIVER")]
+    pub driver: Option<PathBuf>,
+
+    /// Print the statements that would be sent, as SQL ending in `;`, and open no
+    /// connection
+    #[arg(long, env = "DBT_S2_PRINT_SQL")]
+    pub print_sql: bool,
+}
+
 impl Command {
     /// The project source, for every command that reads a project.
     pub fn source(&self) -> Option<&SourceArgs> {
         match self {
-            Command::Lsp(_) => None,
+            Command::Lsp(_) | Command::Ping(_) => None,
             Command::Lineage(args) => Some(&args.source),
             Command::Trace(args) => Some(&args.source),
             Command::Impact(args) => Some(&args.source),
@@ -331,13 +397,36 @@ mod tests {
     }
 
     #[test]
+    fn ping_help_documents_environment_and_exit_codes() {
+        let root = Cli::command().render_long_help().to_string();
+        assert!(root.contains("3  cannot connect"), "{root}");
+        let mut ping = Cli::command().find_subcommand("ping").unwrap().clone();
+        let help = ping.render_long_help().to_string();
+        for expected in [
+            "DBT_S2_DRIVER",
+            "DBT_S2_PRINT_SQL",
+            "DBT_S2_VERBOSE",
+            "SINGLESTORE_PASS",
+            "--verbose",
+            "3  cannot connect",
+            "1  cannot go live",
+            "/usr/local/lib/dbt/",
+        ] {
+            assert!(
+                help.contains(expected),
+                "dbt-s2 ping --help lacks {expected}"
+            );
+        }
+    }
+
+    #[test]
     fn help_exists_at_every_level() {
         let root = Cli::command();
         let mut names = vec![vec!["dbt-s2", "--help"]];
         for sub in root.get_subcommands() {
             names.push(vec!["dbt-s2", sub.get_name(), "--help"]);
         }
-        assert_eq!(names.len(), 7);
+        assert_eq!(names.len(), 8);
         for argv in names {
             let error = Cli::try_parse_from(&argv).unwrap_err();
             assert_eq!(
