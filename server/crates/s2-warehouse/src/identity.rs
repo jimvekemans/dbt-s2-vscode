@@ -1,0 +1,96 @@
+//! What a new session reports about itself.
+
+use arrow::array::{Array, AsArray};
+use arrow::compute::cast;
+use arrow::datatypes::DataType;
+
+use crate::{QueryResult, WarehouseError};
+
+/// The answer to [`crate::identify_statement`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WarehouseIdentity {
+    /// As the server sees it, e.g. `dbt_s2_ro@%`.
+    pub current_user: String,
+    pub version: String,
+    pub sql_mode: String,
+}
+
+/// The answer to [`crate::session_details_statement`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SessionDetails {
+    pub connection_id: String,
+    pub aggregator_id: String,
+    pub time_zone: String,
+}
+
+impl WarehouseIdentity {
+    pub fn read(result: &QueryResult) -> Result<WarehouseIdentity, WarehouseError> {
+        let [current_user, version, sql_mode] = read_first_row(result, "identify")?;
+        Ok(WarehouseIdentity {
+            current_user,
+            version,
+            sql_mode,
+        })
+    }
+}
+
+impl SessionDetails {
+    pub fn read(result: &QueryResult) -> Result<SessionDetails, WarehouseError> {
+        let [connection_id, aggregator_id, time_zone] =
+            read_first_row(result, "session details")?;
+        Ok(SessionDetails {
+            connection_id,
+            aggregator_id,
+            time_zone,
+        })
+    }
+}
+
+/// Under these modes the server ends string literals where the guard's parser does
+/// not, so a literal could hide a second clause.
+pub fn check_string_rules(identity: &WarehouseIdentity) -> Result<(), WarehouseError> {
+    let modes: Vec<String> = identity
+        .sql_mode
+        .split(',')
+        .map(str::trim)
+        .filter(|mode| {
+            mode.eq_ignore_ascii_case("ANSI_QUOTES")
+                || mode.eq_ignore_ascii_case("NO_BACKSLASH_ESCAPES")
+        })
+        .map(str::to_uppercase)
+        .collect();
+    match modes.is_empty() {
+        true => Ok(()),
+        false => Err(WarehouseError::StringRules {
+            mode: modes.join(" and "),
+        }),
+    }
+}
+
+fn read_first_row<const N: usize>(
+    result: &QueryResult,
+    what: &str,
+) -> Result<[String; N], WarehouseError> {
+    let unexpected = |problem: &str| WarehouseError::Rejected {
+        code: 0,
+        sqlstate: String::new(),
+        message: format!("unexpected answer to {what}: {problem}"),
+    };
+    let batch = result
+        .batches
+        .iter()
+        .find(|batch| batch.num_rows() > 0)
+        .ok_or_else(|| unexpected("no row"))?;
+    if batch.num_columns() < N {
+        return Err(unexpected("too few columns"));
+    }
+    let mut values: [String; N] = std::array::from_fn(|_| String::new());
+    for (index, value) in values.iter_mut().enumerate() {
+        let column = cast(batch.column(index), &DataType::Utf8)
+            .map_err(|error| unexpected(&error.to_string()))?;
+        if !column.is_null(0) {
+            *value = column.as_string::<i32>().value(0).to_string();
+        }
+    }
+    Ok(values)
+}

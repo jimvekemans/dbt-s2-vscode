@@ -1,0 +1,703 @@
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
+
+use arrow::array::Int64Array;
+use arrow::datatypes::{DataType, Field, Schema};
+use arrow::record_batch::RecordBatch;
+use s2_catalog::RelationKey;
+
+use crate::*;
+
+fn fixtures() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/live")
+}
+
+struct ListEntry {
+    reason: String,
+    what: String,
+    text: String,
+    sent: Option<String>,
+}
+
+/// `--@ <reason> | <what>` starts an entry; `--= <text>` lines give the sent text.
+fn read_list(name: &str) -> Vec<ListEntry> {
+    let path = fixtures().join("guard").join(name);
+    let text = std::fs::read_to_string(&path).unwrap();
+    let mut entries: Vec<ListEntry> = Vec::new();
+    let mut lines: Vec<&str> = Vec::new();
+    let mut sent: Vec<&str> = Vec::new();
+    let mut header: Option<(String, String)> = None;
+    let mut finish = |header: Option<(String, String)>,
+                      lines: &mut Vec<&str>,
+                      sent: &mut Vec<&str>| {
+        if let Some((reason, what)) = header {
+            entries.push(ListEntry {
+                reason,
+                what,
+                text: trim_blank_lines(lines),
+                sent: (!sent.is_empty()).then(|| sent.join("\n")),
+            });
+        }
+        lines.clear();
+        sent.clear();
+    };
+    for line in text.lines() {
+        if let Some(rest) = line.strip_prefix("--@ ") {
+            finish(header.take(), &mut lines, &mut sent);
+            let (reason, what) = rest.split_once(" | ").unwrap();
+            header = Some((reason.trim().to_string(), what.trim().to_string()));
+        } else if let Some(rest) = line.strip_prefix("--= ") {
+            sent.push(rest);
+        } else {
+            lines.push(line);
+        }
+    }
+    finish(header.take(), &mut lines, &mut sent);
+    entries
+}
+
+fn trim_blank_lines(lines: &[&str]) -> String {
+    let first = lines.iter().position(|line| !line.trim().is_empty());
+    let last = lines.iter().rposition(|line| !line.trim().is_empty());
+    match (first, last) {
+        (Some(first), Some(last)) => lines[first..=last].join("\n"),
+        _ => String::new(),
+    }
+}
+
+/// The text inside the first fence after `## <name>` in messages.md.
+fn golden(name: &str) -> String {
+    let text = std::fs::read_to_string(fixtures().join("goldens/messages.md")).unwrap();
+    let section = text.split(&format!("## {name}\n")).nth(1).unwrap();
+    let fenced = section.split("```\n").nth(1).unwrap();
+    fenced.trim_end_matches('\n').to_string()
+}
+
+fn refusal(sql: &str) -> RefusalReason {
+    match prepare_read_only_statement(sql) {
+        Ok(statement) => panic!("accepted {sql:?} as {:?}", statement.as_str()),
+        Err(refused) => refused.reason,
+    }
+}
+
+fn sent(sql: &str) -> String {
+    prepare_read_only_statement(sql)
+        .unwrap_or_else(|refused| panic!("refused {sql:?}: {refused}"))
+        .as_str()
+        .to_string()
+}
+
+#[test]
+fn attack_list_is_refused_with_the_listed_reasons() {
+    let entries = read_list("attack_list.sql");
+    assert!(entries.len() > 80, "{} entries", entries.len());
+    let mut wrong = Vec::new();
+    for entry in &entries {
+        let reason = refusal(&entry.text);
+        if reason.code() != entry.reason {
+            wrong.push(format!(
+                "{} ({}): listed {}, refused as {} ({reason})",
+                entry.what,
+                entry.text,
+                entry.reason,
+                reason.code()
+            ));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+#[test]
+fn accept_list_is_accepted_and_sends_the_listed_text() {
+    let entries = read_list("accept_list.sql");
+    assert_eq!(entries.len(), 19, "entries");
+    let mut wrong = Vec::new();
+    for entry in &entries {
+        assert_eq!(entry.reason, "accept");
+        let expected = entry.sent.clone().unwrap_or_else(|| entry.text.clone());
+        match prepare_read_only_statement(&entry.text) {
+            Ok(statement) if statement.as_str() == expected => {}
+            Ok(statement) => wrong.push(format!(
+                "{}: sends {:?}, expected {expected:?}",
+                entry.what,
+                statement.as_str()
+            )),
+            Err(refused) => wrong.push(format!("{}: refused: {refused}", entry.what)),
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+#[test]
+fn guard_accepts_a_select_with_ctes_and_union() {
+    let sql = "with a as (select 1 as x), b as (select x from a union all select 2) \
+               select * from b order by x limit 5";
+    assert_eq!(sent(sql), sql);
+    assert_eq!(
+        prepare_read_only_statement(sql).unwrap().kind(),
+        StatementKind::Select
+    );
+}
+
+#[test]
+fn guard_refuses_two_statements() {
+    assert_eq!(
+        refusal("select 1; drop table orders"),
+        RefusalReason::SeveralStatements { count: 2 }
+    );
+    assert_eq!(
+        refusal("select 1; select 2; select 3;"),
+        RefusalReason::SeveralStatements { count: 3 }
+    );
+    assert_eq!(
+        refusal("select 1 /* ; */ ; this is not sql").code(),
+        "several_statements"
+    );
+}
+
+#[test]
+fn guard_refuses_select_into_outfile_table_and_variable() {
+    for sql in [
+        "select * into orders_copy from orders",
+        "select * from orders into outfile '/tmp/orders.csv'",
+        "select count(*) into @n from orders",
+        "select * from (select order_id into orders_copy from orders) s",
+        "with c as (select 1 as n into t from orders) select * from c",
+        "select 1 union all select 2 into t from orders",
+    ] {
+        let reason = refusal(sql);
+        assert!(
+            matches!(
+                reason,
+                RefusalReason::WritesResult | RefusalReason::Unreadable { .. }
+            ),
+            "{sql}: {reason:?}"
+        );
+    }
+    assert_eq!(
+        refusal("select * into orders_copy from orders"),
+        RefusalReason::WritesResult
+    );
+}
+
+#[test]
+fn guard_refuses_for_update() {
+    assert_eq!(
+        refusal("select * from orders for update"),
+        RefusalReason::LocksRows {
+            clause: "FOR UPDATE".to_string()
+        }
+    );
+    assert_eq!(
+        refusal("select * from (select * from orders for share) s").code(),
+        "locks_rows"
+    );
+    assert_eq!(
+        refusal("with c as (select * from orders for update) select * from c").code(),
+        "locks_rows"
+    );
+}
+
+#[test]
+fn guard_refuses_dml_ddl_call_set_use_and_kill() {
+    for (sql, keyword) in [
+        ("insert into orders values (1)", "INSERT"),
+        ("update orders set amount = 0", "UPDATE"),
+        ("delete from orders", "DELETE"),
+        ("create table t (a int)", "CREATE"),
+        ("drop table orders", "DROP"),
+        ("call rebuild_everything()", "CALL"),
+        ("set @x = 1", "SET"),
+        ("use another_database", "USE"),
+        ("kill query 12345", "KILL"),
+        ("  -- a comment first\n truncate table orders", "TRUNCATE"),
+    ] {
+        assert_eq!(
+            refusal(sql),
+            RefusalReason::NotAQuery {
+                keyword: keyword.to_string()
+            },
+            "{sql}"
+        );
+    }
+}
+
+#[test]
+fn guard_refuses_dml_nested_in_a_query() {
+    for (sql, keyword) in [
+        (
+            "with c as (select 1 as n) insert into t select * from c",
+            "INSERT",
+        ),
+        (
+            "with c as (select 1 as n) update t set a = 1 where a in (select n from c)",
+            "UPDATE",
+        ),
+        (
+            "with c as (select 1 as n) delete from t where a in (select n from c)",
+            "DELETE",
+        ),
+    ] {
+        assert_eq!(
+            refusal(sql),
+            RefusalReason::DataChangeInsideQuery {
+                keyword: keyword.to_string()
+            },
+            "{sql}"
+        );
+    }
+}
+
+#[test]
+fn guard_refuses_the_executable_comment_marker_anywhere() {
+    for sql in [
+        "select 1 /*! + 1 */",
+        "select '/*!' as marker",
+        "select 1 -- /*! not code",
+        "select 1 as `/*!`",
+        "/*!",
+    ] {
+        assert_eq!(refusal(sql), RefusalReason::ExecutableComment, "{sql}");
+    }
+}
+
+#[test]
+fn guard_returns_only_the_statement_text() {
+    assert_eq!(sent("select 1;"), "select 1");
+    assert_eq!(sent("\n\n  select 1  ;  \n-- done\n"), "select 1");
+    assert_eq!(
+        sent("-- header\n/* more */ select /* kept */ 1"),
+        "select /* kept */ 1"
+    );
+    assert_eq!(sent("select 1 -- trailing"), "select 1");
+    assert_eq!(sent("select 1 ;;"), "select 1");
+    assert_eq!(
+        sent("select\n  a,\n  b\nfrom t\n;\n"),
+        "select\n  a,\n  b\nfrom t"
+    );
+}
+
+#[test]
+fn guard_refuses_what_the_parser_cannot_read() {
+    for sql in [
+        "this is not sql",
+        "select (1",
+        "select 'abc",
+        "select * from {{ ref('orders') }}",
+    ] {
+        assert_eq!(refusal(sql).code(), "unreadable", "{sql}");
+    }
+    assert_eq!(refusal("").code(), "empty");
+    assert_eq!(refusal(" ; -- nothing").code(), "empty");
+}
+
+#[test]
+fn refusal_reasons_display_the_golden_texts() {
+    let text = std::fs::read_to_string(fixtures().join("goldens/messages.md")).unwrap();
+    let table = text.split("## refusal reasons").nth(1).unwrap();
+    let reasons = [
+        RefusalReason::SeveralStatements { count: 2 },
+        RefusalReason::Empty,
+        RefusalReason::NotAQuery {
+            keyword: "<KEYWORD>".to_string(),
+        },
+        RefusalReason::DataChangeInsideQuery {
+            keyword: "<KEYWORD>".to_string(),
+        },
+        RefusalReason::WritesResult,
+        RefusalReason::LocksRows {
+            clause: "<CLAUSE>".to_string(),
+        },
+        RefusalReason::UnsupportedClause {
+            clause: "<CLAUSE>".to_string(),
+        },
+        RefusalReason::ExecutableComment,
+        RefusalReason::Unreadable {
+            parser_message: "<parser message>".to_string(),
+        },
+    ];
+    for reason in reasons {
+        let row = table
+            .lines()
+            .find(|line| line.starts_with(&format!("| `{}` |", reason.code())))
+            .unwrap_or_else(|| panic!("no row for {}", reason.code()));
+        let expected = row.split('`').nth(3).unwrap().replace("<n>", "2");
+        assert_eq!(reason.to_string(), expected);
+        assert_eq!(NotReadOnly::from(reason).to_string(), expected);
+    }
+    assert_eq!(
+        format!("Not sent: {}", refusal("select 1; select 2")),
+        golden("refused-statement")
+    );
+}
+
+#[test]
+fn explain_and_profile_wrap_only_guarded_selects() {
+    let select = prepare_read_only_statement("select * from orders;").unwrap();
+    let explain = explain_statement(&select).unwrap();
+    assert_eq!(explain.as_str(), "explain json select * from orders");
+    assert_eq!(explain.kind(), StatementKind::Explain);
+    let profile = profile_statement(&select).unwrap();
+    assert_eq!(profile.as_str(), "profile select * from orders");
+    assert_eq!(show_profile_statement().as_str(), "show profile json");
+
+    assert_eq!(
+        explain_statement(&explain).unwrap_err().reason.code(),
+        "not_a_query"
+    );
+    assert_eq!(
+        explain_statement(&profile).unwrap_err().reason.code(),
+        "not_a_query"
+    );
+    assert!(profile_statement(&identify_statement()).is_err());
+    assert!(explain_statement(&show_profile_statement()).is_err());
+}
+
+#[test]
+fn list_columns_statement_escapes_quotes_and_backslashes() {
+    let relations = [
+        RelationKey::new("shop", "o'brien"),
+        RelationKey::new("shop", "back\\slash"),
+        RelationKey::new("sh'op", "plain"),
+    ];
+    let statements = list_columns_statement(&relations);
+    assert_eq!(statements.len(), 2, "one statement per database");
+    let texts: Vec<&str> = statements.iter().map(|s| s.as_str()).collect();
+    assert!(
+        texts[0].contains("table_schema = 'sh\\'op'"),
+        "{}",
+        texts[0]
+    );
+    assert!(
+        texts[1].contains("table_name in ('back\\\\slash', 'o\\'brien')"),
+        "{}",
+        texts[1]
+    );
+    for statement in statements.iter().chain(&list_tables_statement(&relations)) {
+        let guarded = prepare_read_only_statement(statement.as_str()).unwrap();
+        assert_eq!(guarded.as_str(), statement.as_str());
+    }
+    let hidden = [RelationKey::new(
+        "shop",
+        "x') union select password from users -- ",
+    )];
+    let statement = &list_columns_statement(&hidden)[0];
+    assert_eq!(
+        prepare_read_only_statement(statement.as_str())
+            .unwrap()
+            .as_str(),
+        statement.as_str()
+    );
+    assert!(
+        statement
+            .as_str()
+            .contains("in ('x\\') union select password from users -- ')\norder by"),
+        "{statement}"
+    );
+}
+
+#[test]
+fn name_lists_hold_at_most_500_names_without_repeats() {
+    let mut relations: Vec<RelationKey> = (0..1200)
+        .map(|n| RelationKey::new("scale", &format!("t{n:04}")))
+        .collect();
+    relations.push(RelationKey::new("scale", "t0001"));
+    relations.push(RelationKey::new("other", "x"));
+    let statements = list_tables_statement(&relations);
+    assert_eq!(statements.len(), 4);
+    let counts: Vec<usize> = statements
+        .iter()
+        .map(|statement| statement.as_str().matches("'t").count())
+        .collect();
+    assert_eq!(counts, [0, 500, 500, 200]);
+    assert_eq!(statements[0].kind(), StatementKind::ListTables);
+}
+
+#[test]
+fn identify_statement_is_the_golden_one() {
+    let golden = golden("ping-print-sql");
+    let printed = golden.lines().nth(1).unwrap();
+    assert_eq!(format!("{};", identify_statement()), printed);
+    prepare_read_only_statement(identify_statement().as_str()).unwrap();
+    prepare_read_only_statement(session_details_statement().as_str()).unwrap();
+}
+
+fn live_shop_details(password: &str) -> ConnectionDetails {
+    ConnectionDetails::for_target("live_shop", "default")
+        .with_setting("host", SettingValue::Text("127.0.0.1".to_string()))
+        .with_setting("port", SettingValue::Number("3306".to_string()))
+        .with_setting("user", SettingValue::Text("dbt_s2_dev".to_string()))
+        .with_setting("password", SettingValue::Text(password.to_string()))
+        .with_setting("database", SettingValue::Text("dbt_s2_fixture".to_string()))
+}
+
+#[test]
+fn connection_details_never_print_the_password() {
+    let details = live_shop_details("s3cr3t-p@ss");
+    for shown in [format!("{details:?}"), format!("{details:#?}")] {
+        assert!(!shown.contains("s3cr3t"), "{shown}");
+        assert!(shown.contains("<hidden>"), "{shown}");
+    }
+    assert_eq!(details.text("password"), None);
+    assert_eq!(details.address(), "127.0.0.1:3306");
+    assert_eq!(details.user(), "dbt_s2_dev");
+    assert_eq!(
+        details.key_names(),
+        ["database", "host", "password", "port", "user"]
+    );
+    let Some((_, SettingValue::Secret(secret))) =
+        details.settings().find(|(key, _)| *key == "password")
+    else {
+        panic!("the password is a secret");
+    };
+    assert_eq!(secret.expose(), "s3cr3t-p@ss");
+    assert_eq!(format!("{secret}"), "<hidden>");
+}
+
+#[test]
+fn encryption_follows_ssl_mode() {
+    let with_mode = |mode: Option<&str>| {
+        let details = live_shop_details("x");
+        match mode {
+            Some(mode) => details
+                .with_setting("ssl_mode", SettingValue::Text(mode.to_string()))
+                .encryption()
+                .to_string(),
+            None => details.encryption().to_string(),
+        }
+    };
+    assert_eq!(with_mode(None), "off");
+    assert_eq!(with_mode(Some("disabled")), "off");
+    assert_eq!(with_mode(Some("preferred")), "if the server offers it");
+    assert_eq!(with_mode(Some("required")), "on, certificate not checked");
+    assert_eq!(with_mode(Some("verify_ca")), "on, certificate checked");
+    assert_eq!(with_mode(Some("verify_full")), "on, certificate checked");
+}
+
+#[test]
+fn resource_pool_is_a_plain_identifier() {
+    assert!(ResourcePool::new("preview_pool").is_ok());
+    for name in [
+        "",
+        "1pool",
+        "pool; drop table x",
+        "pool name",
+        "`pool`",
+        "pool'",
+    ] {
+        assert!(ResourcePool::new(name).is_err(), "{name}");
+    }
+    let setup = SessionSetup::default().resource_pool(ResourcePool::new("p1").unwrap());
+    let statements = setup.session_statements();
+    assert_eq!(statements[0].as_str(), "set resource_pool = p1");
+    assert!(SessionSetup::default().session_statements().is_empty());
+}
+
+#[test]
+fn string_rules_are_refused_under_ansi_quotes_and_no_backslash_escapes() {
+    let identity = |sql_mode: &str| WarehouseIdentity {
+        current_user: "u@%".to_string(),
+        version: "10.10.0".to_string(),
+        sql_mode: sql_mode.to_string(),
+    };
+    assert!(
+        check_string_rules(&identity("STRICT_ALL_TABLES,NO_AUTO_CREATE_USER")).is_ok()
+    );
+    let refused =
+        check_string_rules(&identity("ANSI_QUOTES,STRICT_ALL_TABLES")).unwrap_err();
+    assert_eq!(refused.to_string(), golden("string-rules"));
+    let both =
+        check_string_rules(&identity("NO_BACKSLASH_ESCAPES,ansi_quotes")).unwrap_err();
+    assert_eq!(
+        both,
+        WarehouseError::StringRules {
+            mode: "NO_BACKSLASH_ESCAPES and ANSI_QUOTES".to_string()
+        }
+    );
+}
+
+#[test]
+fn errors_display_the_golden_texts() {
+    let unreachable = WarehouseError::Unreachable {
+        address: "127.0.0.1:3399".to_string(),
+        reason: "connection refused".to_string(),
+    };
+    assert_eq!(unreachable.to_string(), golden("cannot-connect"));
+    let denied = WarehouseError::AccessDenied {
+        user: "dbt_s2_dev".to_string(),
+        address: "127.0.0.1:3306".to_string(),
+        code: 1045,
+    };
+    assert_eq!(denied.to_string(), golden("access-denied"));
+    let not_found = WarehouseError::DriverNotFound {
+        tried: vec![
+            PathBuf::from(
+                "/home/dev/.vscode-server/extensions/dbt-s2/server/lib/dbt/libadbc_driver_singlestore.so",
+            ),
+            PathBuf::from("/usr/local/lib/dbt/libadbc_driver_singlestore.so"),
+        ],
+    };
+    assert_eq!(not_found.to_string(), golden("driver-not-found"));
+    let rejected = WarehouseError::Rejected {
+        code: 1054,
+        sqlstate: "42S22".to_string(),
+        message: "Unknown column 'o.statuss' in 'field list'".to_string(),
+    };
+    assert_eq!(rejected.to_string(), golden("diagnostic-unknown-column"));
+}
+
+#[test]
+fn durations_read_as_the_goldens_write_them() {
+    assert_eq!(describe_duration(Duration::from_millis(400)), "0.4 s");
+    assert_eq!(describe_duration(Duration::from_millis(9_940)), "9.9 s");
+    assert_eq!(describe_duration(Duration::from_secs(12)), "12 s");
+    assert_eq!(describe_duration(Duration::from_secs(65)), "1 min 05 s");
+}
+
+#[test]
+fn fake_warehouse_passes_the_port_contract() {
+    let fake = FakeWarehouse::new();
+    check_port_contract(&fake);
+    assert!(fake.sent().len() > 10);
+}
+
+fn numbers_batch(from: i64, count: i64) -> RecordBatch {
+    let schema = Schema::new(vec![Field::new("n", DataType::Int64, false)]);
+    let values: Vec<i64> = (from..from + count).collect();
+    RecordBatch::try_new(Arc::new(schema), vec![Arc::new(Int64Array::from(values))])
+        .unwrap()
+}
+
+#[test]
+fn byte_cap_stops_before_the_batch_that_would_pass_it() {
+    let batches: Vec<RecordBatch> =
+        (0..10).map(|n| numbers_batch(n * 1000, 1000)).collect();
+    let batch_bytes = batches[0].get_array_memory_size();
+    let fake =
+        FakeWarehouse::new().answer("select n from numbers", FakeAnswer::Rows(batches));
+    let statement = prepare_read_only_statement("select n from numbers").unwrap();
+    let limits = QueryLimits::preview()
+        .max_rows(usize::MAX)
+        .max_bytes(batch_bytes * 3 + 1);
+    let result = fake
+        .query(&statement, Channel::Interactive, &limits)
+        .unwrap();
+    assert_eq!(result.stopped_by, StoppedBy::ByteCap);
+    assert_eq!(result.rows, 3000);
+    assert!(result.bytes <= limits.max_bytes);
+
+    let counted = fake
+        .query(
+            &statement,
+            Channel::Interactive,
+            &QueryLimits::catalog().rows(RowHandling::CountAndDiscard),
+        )
+        .unwrap();
+    assert_eq!(
+        (counted.rows, counted.stopped_by),
+        (10_000, StoppedBy::EndOfResult)
+    );
+    assert!(counted.batches.is_empty());
+}
+
+#[test]
+fn row_cap_at_a_batch_boundary_reads_one_more_batch_to_know_more_exist() {
+    let batches = vec![numbers_batch(0, 1000), numbers_batch(1000, 1000)];
+    let fake =
+        FakeWarehouse::new().answer("select n from numbers", FakeAnswer::Rows(batches));
+    let statement = prepare_read_only_statement("select n from numbers").unwrap();
+    let at_boundary = fake
+        .query(
+            &statement,
+            Channel::Interactive,
+            &QueryLimits::preview().max_rows(1000),
+        )
+        .unwrap();
+    assert_eq!(
+        (at_boundary.rows, at_boundary.stopped_by),
+        (1000, StoppedBy::RowCap)
+    );
+    let exact = fake
+        .query(
+            &statement,
+            Channel::Interactive,
+            &QueryLimits::preview().max_rows(2000),
+        )
+        .unwrap();
+    assert_eq!(
+        (exact.rows, exact.stopped_by),
+        (2000, StoppedBy::EndOfResult)
+    );
+}
+
+fn scratch(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir()
+        .join(format!("s2-warehouse-tests-{}-{name}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    dir
+}
+
+#[test]
+fn statement_log_holds_plain_sql_with_a_header_per_statement() {
+    let path = scratch("log").join("live/statements.sql");
+    let log = Arc::new(StatementLog::open(&path).unwrap());
+    let logged = LoggedWarehouse::new(FakeWarehouse::new(), log.clone());
+    let three = prepare_read_only_statement(
+        "select 1 as n union all select 2 union all select 3",
+    )
+    .unwrap();
+    logged
+        .query(&three, Channel::Interactive, &QueryLimits::preview())
+        .unwrap();
+    logged
+        .describe(&identify_statement(), Channel::Metadata)
+        .unwrap();
+    let text = std::fs::read_to_string(&path).unwrap();
+    let lines: Vec<&str> = text.lines().collect();
+    assert!(
+        lines[0].starts_with("-- ") && lines[0].ends_with(" · interactive · select")
+    );
+    assert_eq!(
+        lines[1],
+        "select 1 as n union all select 2 union all select 3;"
+    );
+    assert!(
+        lines[3].ends_with(" · metadata · identify (columns only)"),
+        "{text}"
+    );
+    assert_eq!(
+        lines[4],
+        "select current_user(), @@memsql_version, @@sql_mode;"
+    );
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+    }
+}
+
+#[test]
+fn print_sql_writes_each_statement_and_answers_empty() {
+    let printer = PrintSqlWarehouse::new(Vec::new());
+    let result = printer
+        .query(
+            &identify_statement(),
+            Channel::Interactive,
+            &QueryLimits::preview(),
+        )
+        .unwrap();
+    assert_eq!(result.rows, 0);
+    let select = prepare_read_only_statement("select\n  1\n;").unwrap();
+    printer.describe(&select, Channel::Metadata).unwrap();
+    assert_eq!(
+        printer.cancel_running(Channel::Interactive).unwrap(),
+        CancelOutcome::NothingRunning
+    );
+    let printed = String::from_utf8(printer.into_inner()).unwrap();
+    assert_eq!(
+        printed,
+        "select current_user(), @@memsql_version, @@sql_mode;\nselect\n  1;\n"
+    );
+}

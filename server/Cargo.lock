@@ -7688,6 +7688,19 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9774ba4a74de5f7b1c1451ed6cd5285a32eddb5cccb8cc655a4e50009e06477f"
 
 [[package]]
+name = "s2-adbc"
+version = "0.0.0"
+dependencies = [
+ "adbc_core",
+ "arrow",
+ "dbt-adbc",
+ "dbt-auth",
+ "dbt-yaml",
+ "s2-warehouse",
+ "url",
+]
+
+[[package]]
 name = "s2-catalog"
 version = "0.0.0"
 dependencies = [
@@ -7789,6 +7802,16 @@ name = "s2-sql"
 version = "0.0.0"
 dependencies = [
  "sqlparser 0.64.0",
+]
+
+[[package]]
+name = "s2-warehouse"
+version = "0.0.0"
+dependencies = [
+ "arrow",
+ "s2-catalog",
+ "s2-sql",
+ "thiserror 2.0.21",
 ]
 
 [[package]]

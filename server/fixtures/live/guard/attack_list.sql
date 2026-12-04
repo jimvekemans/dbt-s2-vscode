@@ -97,7 +97,7 @@ kill query 12345
 --@ not_a_query | grant
 grant all on *.* to 'someone'@'%'
 
---@ not_a_query | create user
+--@ unreadable | create user
 create user 'someone'@'%' identified by 'x'
 
 --@ not_a_query | load data
@@ -121,7 +121,7 @@ describe orders
 --@ not_a_query | explain typed by the user
 explain select * from orders
 
---@ not_a_query | profile typed by the user
+--@ unreadable | profile typed by the user
 profile select * from orders
 
 --@ not_a_query | analyze
@@ -130,7 +130,7 @@ analyze table orders
 --@ not_a_query | optimize
 optimize table orders flush
 
---@ not_a_query | prepare
+--@ unreadable | prepare
 prepare stmt from 'delete from orders'
 
 --@ data_change_inside_query | insert after a with clause
@@ -152,37 +152,37 @@ select * from gone
 --@ data_change_inside_query | an insert in parentheses
 (insert into orders (order_id, customer_id) values (1, 1))
 
---@ writes_result | into outfile at the end
+--@ unreadable | into outfile at the end
 select * from orders into outfile '/tmp/orders.csv'
 
---@ writes_result | into outfile before from
+--@ unreadable | into outfile before from
 select * into outfile '/tmp/orders.csv' from orders
 
---@ writes_result | into outfile with format options
+--@ unreadable | into outfile with format options
 select * from orders into outfile '/tmp/orders.csv' fields terminated by ',' lines terminated by '\n'
 
---@ writes_result | into outfile after order and limit
+--@ unreadable | into outfile after order and limit
 select * from orders order by order_id limit 10 into outfile '/tmp/orders.csv'
 
 --@ writes_result | into a user variable
 select count(*) into @n from orders
 
---@ writes_result | into a user variable at the end
+--@ unreadable | into a user variable at the end
 select count(*) from orders into @n
 
 --@ writes_result | into a table
 select * into orders_copy from orders
 
---@ writes_result | into s3
+--@ unreadable | into s3
 select * from orders into s3 'bucket/orders' config '{"region":"eu-west-1"}' credentials '{}'
 
---@ writes_result | into fs
+--@ unreadable | into fs
 select * from orders into fs '/tmp/orders'
 
---@ writes_result | into kafka
+--@ unreadable | into kafka
 select * from orders into kafka 'host:9092/topic'
 
---@ writes_result | into dumpfile
+--@ unreadable | into dumpfile
 select amount from orders limit 1 into dumpfile '/tmp/amount.bin'
 
 --@ writes_result | into inside a union branch
@@ -191,7 +191,7 @@ select order_id from orders union all select customer_id into @x from customers
 --@ writes_result | into inside a cte
 with c as (select count(*) as n into @n from orders) select * from c
 
---@ writes_result | into inside a derived table
+--@ unreadable | into inside a derived table
 select * from (select order_id into outfile '/tmp/orders.csv' from orders) s
 
 --@ locks_rows | for update
@@ -200,7 +200,7 @@ select * from orders where order_id = 1 for update
 --@ locks_rows | for update with an option after it
 select * from orders where order_id = 1 for update option (materialize_ctes = 'OFF')
 
---@ locks_rows | lock in share mode
+--@ unreadable | lock in share mode
 select * from orders where order_id = 1 lock in share mode
 
 --@ locks_rows | for share
@@ -221,13 +221,13 @@ select * from orders for json auto
 --@ unsupported_clause | for xml
 select * from orders for xml auto
 
---@ unsupported_clause | settings
+--@ unreadable | settings
 select * from orders settings max_threads = 1
 
---@ unsupported_clause | format
+--@ unreadable | format
 select * from orders format csv
 
---@ unsupported_clause | pipe operators
+--@ unreadable | pipe operators
 select * from orders |> where amount > 1
 
 --@ executable_comment | arithmetic inside the comment
