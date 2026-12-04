@@ -12,9 +12,16 @@ use crate::build::fold_key;
 use crate::{NodeLineage, NodeStatus, PartialSource, ProjectLineage};
 
 /// Traces the project once more with every declared source open, and keeps the
-/// sources a model reads an unlisted column of.
-pub(crate) fn gather_partial_sources(snapshot: &ProjectSnapshot) -> Vec<PartialSource> {
+/// sources a model reads an unlisted column of. A source with warehouse columns is
+/// complete by fact, never partial.
+pub(crate) fn gather_partial_sources(
+    snapshot: &ProjectSnapshot,
+    warehouse: &Catalog,
+) -> Vec<PartialSource> {
     let mut probe_catalog = gather_declared_schemas(snapshot, SourceColumns::Partial);
+    for (key, schema) in warehouse.relations() {
+        probe_catalog.update_or_create_relation(key.clone(), schema.clone());
+    }
     let presumed_complete = gather_presumed_complete(snapshot, &probe_catalog);
     let probe = crate::build::build_unindexed(snapshot, &mut probe_catalog);
 

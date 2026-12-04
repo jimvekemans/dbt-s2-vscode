@@ -3,14 +3,14 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
-use s2_catalog::{Catalog, Completeness, SchemaLookup};
+use s2_catalog::{Catalog, Completeness, RelationKey, SchemaLookup, SchemaOrigin};
 use s2_lineage::{BaseColumn, IssueKind};
 use s2_project::{
     NodeId, NodeKind, ProjectError, ProjectSnapshot, ProjectSource, SourceColumns,
     gather_declared_schemas,
 };
 
-use crate::build::build_unindexed;
+use crate::build::{build_unindexed, fold_key};
 use crate::partial::gather_partial_sources;
 use crate::{CoverageReport, PartialSource, ProjectLineage, RefreshReport};
 
@@ -42,6 +42,8 @@ pub struct IndexedProject {
     pub introspection: IntrospectionReport,
     source_columns: SourceColumns,
     partial_sources: Vec<PartialSource>,
+    /// Columns read from the warehouse; they outrank YAML in `catalog`.
+    warehouse: Catalog,
 }
 
 /// Loads, traces every node, then lets the source re-render the nodes whose
@@ -60,6 +62,7 @@ pub fn index_project(
         introspection: IntrospectionReport::default(),
         source_columns,
         partial_sources: Vec::new(),
+        warehouse: Catalog::new(),
     };
     project.introspection = project.settle_introspection(source)?;
     if source_columns == SourceColumns::Auto {
@@ -98,6 +101,82 @@ impl IndexedProject {
         }
         self.lineage.rebuild_index();
         Ok(report)
+    }
+
+    /// Puts these warehouse columns in place of the previous ones (a relation no longer
+    /// among them falls back to its YAML), re-traces the sources that changed and the
+    /// models reading them, then settles introspection again.
+    pub fn apply_warehouse_schemas(
+        &mut self,
+        source: &mut dyn ProjectSource,
+        schemas: Catalog,
+    ) -> Result<RefreshReport, ProjectError> {
+        let changed = self.replace_warehouse_schemas(schemas);
+        let retrace = self.gather_readers_of(&changed);
+        let mut report =
+            self.lineage
+                .retrace_nodes(&retrace, &self.snapshot, &mut self.catalog);
+        self.introspection = self.settle_introspection(source)?;
+        report
+            .retraced
+            .extend(self.introspection.re_rendered.iter().cloned());
+        if self.source_columns == SourceColumns::Auto {
+            report.retraced.extend(self.update_partial_sources());
+        }
+        self.lineage.rebuild_index();
+        Ok(report)
+    }
+
+    /// The columns last read from the warehouse.
+    pub fn warehouse_schemas(&self) -> &Catalog {
+        &self.warehouse
+    }
+
+    /// Returns the relations whose schema differs now, types included.
+    fn replace_warehouse_schemas(&mut self, schemas: Catalog) -> Vec<RelationKey> {
+        let previous = std::mem::replace(&mut self.warehouse, schemas);
+        let declared = gather_declared_schemas(&self.snapshot, self.source_columns);
+        let mut changed = Vec::new();
+        for (key, _) in previous.relations() {
+            if self.warehouse.find_relation(key).is_some() {
+                continue;
+            }
+            match declared.find_relation(key) {
+                Some((_, schema)) => {
+                    self.catalog.replace_relation(key.clone(), schema.clone());
+                }
+                None => {
+                    self.catalog.remove_relation(key);
+                }
+            }
+            changed.push(key.clone());
+        }
+        for (key, schema) in self.warehouse.relations() {
+            let before = self.catalog.find_relation(key).map(|(_, found)| found.clone());
+            self.catalog
+                .update_or_create_relation(key.clone(), schema.clone());
+            let after = self.catalog.find_relation(key).map(|(_, found)| found.clone());
+            if before != after {
+                changed.push(key.clone());
+            }
+        }
+        changed
+    }
+
+    /// The sources and seeds writing these relations, and the nodes that read them.
+    fn gather_readers_of(&self, relations: &[RelationKey]) -> Vec<NodeId> {
+        let folded: BTreeSet<RelationKey> = relations.iter().map(fold_key).collect();
+        let mut nodes = Vec::new();
+        for node in self.snapshot.enabled_nodes() {
+            if !folded.contains(&fold_key(&node.relation)) {
+                continue;
+            }
+            nodes.push(node.id.clone());
+            nodes.extend(self.lineage.children_of(&node.id).iter().cloned());
+        }
+        nodes.sort();
+        nodes.dedup();
+        nodes
     }
 
     /// Coverage, with the sources the project proves partial.
@@ -156,7 +235,7 @@ impl IndexedProject {
     /// Opens the sources the project proves partial and closes those it no longer
     /// does; returns the nodes retraced because of it.
     fn update_partial_sources(&mut self) -> Vec<NodeId> {
-        let found = gather_partial_sources(&self.snapshot);
+        let found = gather_partial_sources(&self.snapshot, &self.warehouse);
         let was_partial: Vec<NodeId> = gather_partial_ids(&self.partial_sources);
         let now_partial: Vec<NodeId> = gather_partial_ids(&found);
         let closed_again = was_partial.iter().filter(|id| !now_partial.contains(id));
@@ -179,6 +258,7 @@ impl IndexedProject {
         refreshed.retraced
     }
 
+    /// Warehouse columns are complete by fact and stay closed.
     fn update_source_completeness(&mut self, id: &NodeId, completeness: Completeness) {
         let Some(node) = self.snapshot.nodes.get(id) else {
             return;
@@ -186,6 +266,9 @@ impl IndexedProject {
         let Some((key, schema)) = self.catalog.find_relation(&node.relation) else {
             return;
         };
+        if schema.origin == SchemaOrigin::Warehouse {
+            return;
+        }
         let mut schema = schema.clone();
         schema.completeness = completeness;
         self.catalog.update_or_create_relation(key.clone(), schema);
@@ -215,7 +298,8 @@ impl IndexedProject {
         Ok(report)
     }
 
-    /// Sources and seeds are read from the catalog, so their declarations go in first.
+    /// Sources and seeds are read from the catalog, so their declarations go in first;
+    /// warehouse columns outrank them there.
     fn update_declared_schemas(&mut self) {
         let declared = gather_declared_schemas(&self.snapshot, self.source_columns);
         for (key, schema) in declared.relations() {

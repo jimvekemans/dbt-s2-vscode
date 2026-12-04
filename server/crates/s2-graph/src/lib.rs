@@ -373,6 +373,11 @@ impl ProjectLineage {
         self.edges_at(&self.downstream, column)
     }
 
+    /// The nodes that read `id` directly.
+    pub fn children_of(&self, id: &NodeId) -> &[NodeId] {
+        self.children.get(id).map(Vec::as_slice).unwrap_or_default()
+    }
+
     pub fn row_uses_of(&self, column: &ColumnId) -> Vec<&RowEdge> {
         let indexes = self.row_uses.get(column).map(Vec::as_slice);
         indexes

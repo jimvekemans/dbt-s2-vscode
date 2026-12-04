@@ -64,6 +64,22 @@ pub enum SchemaOrigin {
     Declared,
     Inferred,
     Unknown,
+    /// Read from `information_schema.columns`: complete, in table order, typed.
+    Warehouse,
+}
+
+impl SchemaOrigin {
+    /// Warehouse columns outrank YAML and the unknown, and never replace a model's
+    /// inferred schema; otherwise the newer schema wins.
+    fn may_replace(self, current: SchemaOrigin) -> bool {
+        match (self, current) {
+            (SchemaOrigin::Declared | SchemaOrigin::Unknown, SchemaOrigin::Warehouse) => {
+                false
+            }
+            (SchemaOrigin::Warehouse, SchemaOrigin::Inferred) => false,
+            _ => true,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -99,6 +115,16 @@ impl RelationSchema {
             completeness,
             order: ColumnOrder::Trusted,
             origin: SchemaOrigin::Inferred,
+        }
+    }
+
+    /// From the warehouse: closed, in table order.
+    pub fn from_warehouse(columns: Vec<Column>) -> RelationSchema {
+        RelationSchema {
+            columns,
+            completeness: Completeness::Closed,
+            order: ColumnOrder::Trusted,
+            origin: SchemaOrigin::Warehouse,
         }
     }
 
@@ -161,7 +187,25 @@ impl Catalog {
         Catalog::default()
     }
 
+    /// Keeps the current schema, and reports `Unchanged`, when its origin outranks
+    /// the new one's (see [`SchemaOrigin`]).
     pub fn update_or_create_relation(
+        &mut self,
+        key: RelationKey,
+        schema: RelationSchema,
+    ) -> SchemaChange {
+        let outranked = self
+            .relations
+            .get(&key)
+            .is_some_and(|current| !schema.origin.may_replace(current.origin));
+        if outranked {
+            return SchemaChange::Unchanged;
+        }
+        self.replace_relation(key, schema)
+    }
+
+    /// Whatever the current schema's origin.
+    pub fn replace_relation(
         &mut self,
         key: RelationKey,
         schema: RelationSchema,
@@ -179,6 +223,18 @@ impl Catalog {
         }
         self.relations.insert(key, schema);
         change
+    }
+
+    pub fn remove_relation(&mut self, key: &RelationKey) -> Option<RelationSchema> {
+        let removed = self.relations.remove(key)?;
+        let folded = key.folded();
+        if let Some(stored) = self.folded_keys.get_mut(&folded) {
+            stored.retain(|stored_key| stored_key != key);
+            if stored.is_empty() {
+                self.folded_keys.remove(&folded);
+            }
+        }
+        Some(removed)
     }
 
     pub fn relations(&self) -> impl Iterator<Item = (&RelationKey, &RelationSchema)> {
@@ -352,6 +408,67 @@ mod tests {
         let renamed = columns(&["b", "c"]);
         let change = catalog.update_or_create_relation(key.clone(), inferred(renamed));
         assert_eq!(change, SchemaChange::Changed);
+    }
+
+    #[test]
+    fn warehouse_columns_outrank_declared_ones() {
+        let mut catalog = Catalog::new();
+        let key = RelationKey::new("raw", "orders");
+        let warehouse = RelationSchema::from_warehouse(vec![typed("id", "bigint(20)")]);
+        catalog.update_or_create_relation(key.clone(), warehouse);
+        let change = catalog.update_or_create_relation(
+            key.clone(),
+            RelationSchema::declared(columns(&["id", "email"])),
+        );
+        assert_eq!(change, SchemaChange::Unchanged);
+        let (_, stored) = catalog.find_relation(&key).unwrap();
+        assert_eq!(stored.origin, SchemaOrigin::Warehouse);
+        assert_eq!(stored.completeness, Completeness::Closed);
+        assert_eq!(stored.order, ColumnOrder::Trusted);
+        catalog.update_or_create_relation(key.clone(), RelationSchema::open());
+        assert_eq!(catalog.find_relation(&key).unwrap().1.columns.len(), 1);
+    }
+
+    #[test]
+    fn warehouse_columns_never_replace_an_inferred_schema() {
+        let mut catalog = Catalog::new();
+        let key = RelationKey::new("dw", "stg_orders");
+        let inferred = RelationSchema::inferred(columns(&["a"]), Completeness::Closed);
+        catalog.update_or_create_relation(key.clone(), inferred);
+        let warehouse = RelationSchema::from_warehouse(vec![typed("b", "int(11)")]);
+        let change = catalog.update_or_create_relation(key.clone(), warehouse);
+        assert_eq!(change, SchemaChange::Unchanged);
+        assert_eq!(catalog.find_relation(&key).unwrap().1.columns[0].name, "a");
+    }
+
+    #[test]
+    fn replace_relation_ignores_the_origin() {
+        let mut catalog = Catalog::new();
+        let key = RelationKey::new("raw", "orders");
+        let warehouse = RelationSchema::from_warehouse(vec![typed("id", "bigint(20)")]);
+        catalog.update_or_create_relation(key.clone(), warehouse);
+        let declared = RelationSchema::declared(columns(&["id", "email"]));
+        let change = catalog.replace_relation(key.clone(), declared);
+        assert_eq!(change, SchemaChange::Changed);
+        assert_eq!(
+            catalog.find_relation(&key).unwrap().1.origin,
+            SchemaOrigin::Declared
+        );
+    }
+
+    #[test]
+    fn removed_relation_is_no_longer_found_in_any_case() {
+        let mut catalog = Catalog::new();
+        let key = RelationKey::new("Raw", "Orders");
+        catalog.update_or_create_relation(key.clone(), RelationSchema::open());
+        assert!(catalog.remove_relation(&key).is_some());
+        assert!(catalog.find_relation(&key).is_none());
+        assert!(
+            catalog
+                .find_relation(&RelationKey::new("raw", "orders"))
+                .is_none()
+        );
+        assert!(catalog.remove_relation(&key).is_none());
     }
 
     #[test]

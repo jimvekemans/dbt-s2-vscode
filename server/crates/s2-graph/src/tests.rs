@@ -979,3 +979,100 @@ fn tracing_in_turns_matches_tracing_one_after_the_other() {
         &catalog,
     ));
 }
+
+fn warehouse_orders(names: &[&str]) -> Catalog {
+    let columns = names
+        .iter()
+        .map(|name| s2_catalog::Column {
+            name: name.to_string(),
+            data_type: Some("bigint(20)".to_string()),
+        })
+        .collect();
+    let mut warehouse = Catalog::new();
+    warehouse.update_or_create_relation(
+        RelationKey::new("raw", "orders"),
+        s2_catalog::RelationSchema::from_warehouse(columns),
+    );
+    warehouse
+}
+
+#[test]
+fn warehouse_columns_close_a_partial_source_and_retrace_its_readers() {
+    let sql = "select id, discount from raw.orders";
+    let (mut project, mut source) = index_auto(vec![orders_and_customers(sql)]);
+    assert_eq!(source_completeness(&project, "orders"), Completeness::Open);
+
+    let warehouse = warehouse_orders(&["id", "amount", "discount"]);
+    let report = project
+        .apply_warehouse_schemas(&mut source, warehouse)
+        .unwrap();
+    assert!(report.retraced.contains(&model_id("stg_orders")));
+    assert!(project.summarize_coverage().partial_sources.is_empty());
+    assert_eq!(
+        source_completeness(&project, "orders"),
+        Completeness::Closed
+    );
+    assert_eq!(
+        coverage_of(&project, "stg_orders", "discount"),
+        ColumnCoverage::Traced(Confidence::Certain)
+    );
+    let orders = project
+        .lineage
+        .find_node(&NodeId("source.shop.raw.orders".to_string()))
+        .unwrap();
+    assert_eq!(orders.columns.len(), 3);
+    assert_eq!(orders.columns[0].data_type.as_deref(), Some("bigint(20)"));
+}
+
+#[test]
+fn warehouse_columns_stay_when_a_save_reloads_the_yaml() {
+    let sql = "select id, discount from raw.orders";
+    let snapshots = vec![orders_and_customers(sql), orders_and_customers(sql)];
+    let (mut project, mut source) = index_auto(snapshots);
+    let warehouse = warehouse_orders(&["id", "amount", "discount"]);
+    project
+        .apply_warehouse_schemas(&mut source, warehouse)
+        .unwrap();
+
+    project.refresh_changed_files(&mut source, &[]).unwrap();
+    use s2_catalog::SchemaLookup;
+    let (_, schema) = project
+        .catalog
+        .find_relation(&RelationKey::new("raw", "orders"))
+        .unwrap();
+    assert_eq!(schema.origin, s2_catalog::SchemaOrigin::Warehouse);
+    assert!(project.summarize_coverage().partial_sources.is_empty());
+    assert_eq!(
+        coverage_of(&project, "stg_orders", "discount"),
+        ColumnCoverage::Traced(Confidence::Certain)
+    );
+}
+
+#[test]
+fn a_relation_left_out_of_the_warehouse_columns_falls_back_to_its_yaml() {
+    let sql = "select id, discount from raw.orders";
+    let (mut project, mut source) = index_auto(vec![orders_and_customers(sql)]);
+    let warehouse = warehouse_orders(&["id", "amount", "discount"]);
+    project
+        .apply_warehouse_schemas(&mut source, warehouse)
+        .unwrap();
+
+    project
+        .apply_warehouse_schemas(&mut source, Catalog::new())
+        .unwrap();
+    assert!(project.warehouse_schemas().relations().next().is_none());
+    assert_eq!(source_completeness(&project, "orders"), Completeness::Open);
+    assert_eq!(
+        coverage_of(&project, "stg_orders", "discount"),
+        ColumnCoverage::Traced(Confidence::ThroughUnknownColumns)
+    );
+}
+
+#[test]
+fn children_of_lists_the_direct_readers() {
+    let project_snapshot = three_model_chain();
+    let (_, lineage) = build(&project_snapshot);
+    let source = NodeId("source.shop.raw.orders".to_string());
+    assert_eq!(lineage.children_of(&source), [model_id("stg_orders")]);
+    assert!(lineage.children_of(&model_id("nothing")).is_empty());
+}
