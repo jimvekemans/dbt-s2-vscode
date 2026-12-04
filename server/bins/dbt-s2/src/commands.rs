@@ -27,6 +27,7 @@ pub fn show_lineage(_cli: &Cli, args: &LineageArgs) -> miette::Result<()> {
         schemas: &catalog,
         default_database: DatabaseName(String::new()), // dummy
         model: None,
+        injected_models: &[],
     };
     let lineage = s2_lineage::trace_query(query, &context);
     println!("lineage: {} output columns (dummy)", lineage.outputs.len());

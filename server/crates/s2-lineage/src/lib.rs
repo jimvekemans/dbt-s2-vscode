@@ -29,6 +29,16 @@ pub struct LineageContext<'a> {
     pub default_database: DatabaseName,
     /// The relation this query writes to, so that reading it is recognised.
     pub model: Option<RelationKey>,
+    /// CTEs that stand for another model (dbt's ephemeral models): their bodies are
+    /// skipped and they read as that model's relation, so lineage stops there.
+    pub injected_models: &'a [InjectedModel],
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InjectedModel {
+    /// Case-insensitive, e.g. `__dbt__cte__customer_names`.
+    pub cte_name: String,
+    pub relation: RelationKey,
 }
 
 /// A column of a relation outside the query (a table, view or model).

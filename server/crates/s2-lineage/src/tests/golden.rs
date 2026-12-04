@@ -148,6 +148,7 @@ fn check_golden(case: &str) {
             schemas["default_database"].as_str().unwrap().into(),
         ),
         model: schemas["model"].as_str().map(parse_key),
+        injected_models: &[],
     };
     let mut actual = render_lineage(&trace_query(query, &context));
     if expected.get("symbols").is_none() {

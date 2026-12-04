@@ -48,6 +48,7 @@ fn trace_with(sql: &str, catalog: &Catalog) -> QueryLineage {
         schemas: catalog,
         default_database: DatabaseName("dw".to_string()),
         model: None,
+        injected_models: &[],
     };
     trace_query(query, &context)
 }
@@ -384,6 +385,7 @@ fn records_reading_its_own_relation() {
         schemas: &catalog,
         default_database: DatabaseName("dw".to_string()),
         model: Some(RelationKey::new("dw", "m")),
+        injected_models: &[],
     };
     let lineage = trace_query(s2_sql::find_model_query(&parsed).unwrap(), &context);
     let reads: Vec<(String, ReadKind)> = lineage
@@ -446,4 +448,38 @@ fn reports_duplicate_names_only_where_the_names_are_used() {
         &[("raw.t", &["a", "b"])],
     );
     assert_eq!(issue_kinds(&lineage), [IssueKind::DuplicateOutputName]);
+}
+
+#[test]
+fn injected_model_cte_reads_as_the_model_relation() {
+    let catalog = catalog(&[("dw.names", &["id", "name"]), ("raw.t", &["id"])]);
+    let parsed = s2_sql::parse_statements(
+        "with __dbt__cte__names as (select id, upper(n) as name from raw.t) \
+         select n.name from __DBT__CTE__names as n",
+    );
+    let injected = [InjectedModel {
+        cte_name: "__dbt__cte__names".to_string(),
+        relation: RelationKey::new("dw", "names"),
+    }];
+    let context = LineageContext {
+        schemas: &catalog,
+        default_database: DatabaseName("dw".to_string()),
+        model: None,
+        injected_models: &injected,
+    };
+    let lineage = trace_query(s2_sql::find_model_query(&parsed).unwrap(), &context);
+    let inputs: Vec<String> = output(&lineage, "name")
+        .inputs
+        .iter()
+        .map(render_input)
+        .collect();
+    assert_eq!(inputs, ["dw.names.name"]);
+    assert_eq!(output(&lineage, "name").transform, Transform::Copied);
+    let reads: Vec<String> = lineage
+        .relations_read
+        .iter()
+        .map(|read| render_key(&read.relation))
+        .collect();
+    assert_eq!(reads, ["dw.names"]);
+    assert!(lineage.issues.is_empty(), "{:?}", lineage.issues);
 }

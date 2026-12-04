@@ -1,6 +1,6 @@
 //! Walks `Query → SetExpr → Select → TableFactor`, `from` before the select list.
 
-use s2_catalog::{ColumnOrder, RelationSchema, standardize_relation_name};
+use s2_catalog::{ColumnOrder, RelationKey, RelationSchema, standardize_relation_name};
 use s2_sql::sqlparser::ast::{
     Cte, Expr, GroupByExpr, Ident, JoinConstraint, JoinOperator, ObjectName, OrderBy,
     OrderByKind, Query, Select, SelectItem, SelectItemQualifiedWildcardKind, SetExpr,
@@ -333,6 +333,10 @@ impl<'c> Tracer<'c> {
 
     fn trace_ctes(&mut self, with: &With, frame: &mut Frame) {
         for cte in &with.cte_tables {
+            if let Some(relation) = self.read_injected_model(cte) {
+                frame.ctes.push(relation);
+                continue;
+            }
             let traced = match with.recursive {
                 true => self.trace_recursive_cte(cte, frame),
                 false => self.trace_query(&cte.query, Some(&*frame)),
@@ -347,6 +351,20 @@ impl<'c> Tracer<'c> {
             );
             frame.ctes.push(relation);
         }
+    }
+
+    fn read_injected_model(&mut self, cte: &Cte) -> Option<Relation> {
+        let name = &cte.alias.name;
+        let injected = self
+            .context
+            .injected_models
+            .iter()
+            .find(|injected| injected.cte_name.eq_ignore_ascii_case(&name.value))?;
+        let mut relation =
+            self.read_relation(injected.relation.clone(), &name.value, name.span);
+        relation.name = name.value.clone();
+        relation.defined_at = name.span;
+        Some(relation)
     }
 
     /// Seeded from the anchor, then retraced with its own lineage until it is stable.
@@ -994,6 +1012,15 @@ impl<'c> Tracer<'c> {
             self.add_issue(IssueKind::UnsupportedSyntax, message, name_at);
             return Relation::opaque(&written, name_at);
         };
+        self.read_relation(key, &written, name_at)
+    }
+
+    fn read_relation(
+        &mut self,
+        key: RelationKey,
+        written: &str,
+        name_at: Span,
+    ) -> Relation {
         let (stored_key, relation) = match self.context.schemas.find_relation(&key) {
             Some((stored_key, schema)) => {
                 let relation =
@@ -1023,7 +1050,7 @@ impl<'c> Tracer<'c> {
             false => ReadKind::Upstream,
         };
         let target = SymbolTarget::Relation(stored_key.clone());
-        self.add_symbol(&written, SymbolKind::Relation, name_at, vec![target]);
+        self.add_symbol(written, SymbolKind::Relation, name_at, vec![target]);
         self.reads.push(RelationRead {
             relation: stored_key,
             kind,

@@ -27,6 +27,7 @@ fn main() {
         schemas: &catalog,
         default_database: DatabaseName("smoke".to_string()),
         model: None,
+        injected_models: &[],
     };
     let started = Instant::now();
     let mut traced = 0;
