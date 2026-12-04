@@ -97,6 +97,8 @@ pub struct OutputColumn {
     pub name: String,
     /// The select item, or the star that produced the column.
     pub defined_at: Span,
+    /// The select item that computes the value, behind any stars.
+    pub computed_at: Span,
     /// The expression as SQL text.
     pub expression: String,
     /// End to end, from the base columns to this output.
@@ -248,6 +250,7 @@ fn prepare_output(column: &ScopeColumn) -> OutputColumn {
     OutputColumn {
         name: column.name.clone(),
         defined_at,
+        computed_at: column.computed_at,
         expression: column.expression.clone(),
         transform: column.lineage.transform,
         data_type: column.lineage.data_type.clone(),

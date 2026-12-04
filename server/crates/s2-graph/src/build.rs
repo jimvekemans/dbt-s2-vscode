@@ -464,7 +464,7 @@ fn find_issue_inside(
     output: &OutputColumn,
     variants: &[VariantLineage],
 ) -> Option<String> {
-    let item = output.defined_at;
+    let item = output.computed_at;
     let position = |at: s2_sql::sqlparser::tokenizer::Location| (at.line, at.column);
     variants
         .iter()

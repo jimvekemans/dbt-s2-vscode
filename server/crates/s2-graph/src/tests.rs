@@ -779,3 +779,37 @@ fn auto_closes_a_source_again_when_the_unlisted_read_goes_away() {
         ColumnCoverage::Traced(Confidence::Certain)
     );
 }
+
+#[test]
+fn an_untraced_column_behind_a_star_names_the_issue_where_it_is_computed() {
+    let project_snapshot = snapshot(vec![
+        source("orders", &["id"]),
+        model(
+            "stg_orders",
+            "with v as (select id from raw.orders), \
+             final as (select v.missing :> datetime(6) as renamed, \
+             cast(v.gone as char(3)) as recast from v) \
+             select * from final",
+            &["source.shop.raw.orders"],
+        ),
+    ]);
+    let (_, lineage) = build(&project_snapshot);
+    let untraced = lineage.summarize_coverage().untraced;
+    let details: Vec<(&str, Option<&str>)> = untraced
+        .iter()
+        .map(|column| (column.column.column.as_str(), column.detail.as_deref()))
+        .collect();
+    assert_eq!(
+        details,
+        [
+            (
+                "renamed",
+                Some("UnknownColumn: `v.missing` is not a column of v")
+            ),
+            (
+                "recast",
+                Some("UnknownColumn: `v.gone` is not a column of v")
+            ),
+        ]
+    );
+}

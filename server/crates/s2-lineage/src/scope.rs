@@ -45,6 +45,9 @@ pub(crate) struct ScopeColumn {
     pub lineage: Lineage,
     /// Where go-to-definition on a reference to this column jumps.
     pub target: SymbolTarget,
+    /// The select item that computes the value, behind any stars; empty for a
+    /// column of a base relation.
+    pub computed_at: Span,
     pub expression: String,
 }
 
@@ -139,6 +142,7 @@ impl Relation {
                     name: column.name.clone(),
                     lineage: Lineage::base(base.clone(), column.data_type.clone()),
                     target: SymbolTarget::Column(base),
+                    computed_at: Span::empty(),
                     expression: column.name.clone(),
                 }
             })

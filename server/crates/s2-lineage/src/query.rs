@@ -781,6 +781,7 @@ impl<'c> Tracer<'c> {
                 ..lineage
             },
             target: SymbolTarget::Definition(item.span()),
+            computed_at: item.span(),
             expression: expr.to_string(),
         }
     }
@@ -846,6 +847,7 @@ impl<'c> Tracer<'c> {
                             name: merged_column.name.clone(),
                             lineage: found.lineage,
                             target: SymbolTarget::Definition(star_at),
+                            computed_at: star_at,
                             expression: merged_column.name.clone(),
                         });
                     }
@@ -886,6 +888,10 @@ impl<'c> Tracer<'c> {
                 name: column.name.clone(),
                 lineage,
                 target: SymbolTarget::Definition(star_at),
+                computed_at: match column.computed_at == Span::empty() {
+                    true => star_at,
+                    false => column.computed_at,
+                },
                 expression: format!("{}.{}", relation.name, column.name),
             });
         }
@@ -1041,6 +1047,7 @@ impl<'c> Tracer<'c> {
                 name,
                 lineage: lineage.clone(),
                 target: SymbolTarget::Definition(defined_at),
+                computed_at: expr.span(),
                 expression: expr.to_string(),
             })
             .collect();
