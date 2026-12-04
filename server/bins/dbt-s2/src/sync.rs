@@ -18,8 +18,8 @@ use s2_live::{
 };
 use s2_project::{ProjectSource, SourceColumns, gather_declared_schemas};
 use s2_warehouse::{
-    Channel, ConnectionDetails, LoggedWarehouse, PrintSqlWarehouse, QueryLimits,
-    SessionSetup, StatementLog, Warehouse, identify_statement, list_columns_statement,
+    Channel, ConnectionDetails, PrintSqlWarehouse, QueryLimits, SessionSetup,
+    StatementLog, Warehouse, identify_statement, list_columns_statement,
 };
 
 use crate::cli::{Cli, SyncArgs};
@@ -65,9 +65,9 @@ pub fn run_sync(cli: &Cli, args: &SyncArgs) -> miette::Result<ExitCode> {
                 log_path.display()
             )
         })?;
-    let setup = SessionSetup::default().statement_log(log.clone());
+    let setup = SessionSetup::default().statement_log(log);
     let warehouse = match AdbcWarehouse::connect(&details, &driver, &setup) {
-        Ok(warehouse) => LoggedWarehouse::new(warehouse, log),
+        Ok(warehouse) => warehouse,
         Err(error) => return report_failure(cli, &known, error),
     };
     let synced = sync_catalog(&warehouse, &keys);

@@ -14,9 +14,9 @@ use s2_adbc::{
 use s2_engine::{ConnectionStatus, EngineProject};
 use s2_lsp::{ConnectRequest, WarehouseConnector};
 use s2_warehouse::{
-    Channel, ConnectionDetails, LoggedWarehouse, PrintSqlWarehouse, QueryLimits,
-    SessionDetails, SessionSetup, StatementLog, Warehouse, WarehouseError,
-    WarehouseIdentity, identify_statement, session_details_statement,
+    Channel, ConnectionDetails, PrintSqlWarehouse, QueryLimits, SessionDetails,
+    SessionSetup, StatementLog, Warehouse, WarehouseError, WarehouseIdentity,
+    identify_statement, session_details_statement,
 };
 use sha2::{Digest, Sha256};
 
@@ -43,10 +43,7 @@ impl WarehouseConnector for AdbcConnector {
             SessionSetup::default().statement_log(request.statement_log.clone());
         let warehouse = AdbcWarehouse::connect(&request.details, &driver, &setup)?;
         warehouse.identify()?;
-        Ok(Arc::new(LoggedWarehouse::new(
-            warehouse,
-            request.statement_log.clone(),
-        )))
+        Ok(Arc::new(warehouse))
     }
 }
 
@@ -81,13 +78,13 @@ pub fn run_ping(cli: &Cli, args: &PingArgs) -> miette::Result<ExitCode> {
                 log_path.display()
             )
         })?;
-    let setup = SessionSetup::default().statement_log(log.clone());
+    let setup = SessionSetup::default().statement_log(log);
     let warehouse = match AdbcWarehouse::connect(&details, &driver, &setup) {
-        Ok(warehouse) => LoggedWarehouse::new(warehouse, log),
+        Ok(warehouse) => warehouse,
         Err(error) => return report_failure(cli, &known, error),
     };
     let started = Instant::now();
-    let identity = match warehouse.inner().identify() {
+    let identity = match warehouse.identify() {
         Ok(identity) => identity,
         Err(error) => return report_failure(cli, &known, error),
     };
@@ -96,7 +93,7 @@ pub fn run_ping(cli: &Cli, args: &PingArgs) -> miette::Result<ExitCode> {
         true => Some(read_session_details(&warehouse)),
         false => None,
     };
-    let timings = warehouse.inner().timings();
+    let timings = warehouse.timings();
     let timing = format!(
         "driver {}, connect {}, first query {}",
         format_ms(timings.driver_load),

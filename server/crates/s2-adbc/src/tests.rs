@@ -751,3 +751,35 @@ fn idle_sessions_close_and_reopen_on_the_next_statement() {
     let text = std::fs::read_to_string(&log_path).unwrap();
     assert!(!text.contains(&live_env("SINGLESTORE_PASS")));
 }
+
+#[test]
+#[ignore = "needs the local warehouse: server/scripts/fixture-warehouse.sh run"]
+fn statement_log_lists_a_new_session_before_the_statement_that_opened_it() {
+    let log_path = scratch("log-order").join("statements.sql");
+    let log = std::sync::Arc::new(s2_warehouse::StatementLog::open(&log_path).unwrap());
+    let setup = SessionSetup::default().statement_log(log);
+    let warehouse =
+        AdbcWarehouse::connect(&live_details(), &live_driver(), &setup).unwrap();
+    let statement = prepare_read_only_statement("select 42 as answer").unwrap();
+    for channel in [Channel::Metadata, Channel::Interactive, Channel::Metadata] {
+        warehouse
+            .query(&statement, channel, &QueryLimits::preview())
+            .unwrap();
+    }
+    let text = std::fs::read_to_string(&log_path).unwrap();
+    let kinds: Vec<String> = text
+        .lines()
+        .filter_map(|line| line.strip_prefix("-- "))
+        .map(|header| header.split(" · ").skip(1).collect::<Vec<_>>().join(" · "))
+        .collect();
+    assert_eq!(
+        kinds,
+        [
+            "metadata · identify (new session)",
+            "metadata · select",
+            "interactive · identify (new session)",
+            "interactive · select",
+            "metadata · select",
+        ]
+    );
+}

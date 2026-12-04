@@ -131,7 +131,9 @@ impl RunControl {
 
 impl AdbcWarehouse {
     /// Loads the driver (once per process), checks the connection string and
-    /// connects; sessions open on first use.
+    /// connects; sessions open on first use. With a statement log in `setup`, each
+    /// statement is appended just before it is sent, after what opening its session
+    /// sent, so the log keeps the order of sending.
     pub fn connect(
         details: &ConnectionDetails,
         driver: &DriverLocation,
@@ -279,13 +281,14 @@ impl AdbcWarehouse {
     fn run_on_session<T>(
         &self,
         channel: Channel,
-        sql: &str,
+        (kind, sql): (&str, &str),
         timeout: Duration,
         work: impl FnOnce(&mut dyn Statement, &RunControl) -> Result<T, Failure>,
     ) -> Result<T, WarehouseError> {
         let slot = self.slot(channel);
         let mut session = lock(&slot.session);
         let connection = self.ensure_session(slot, &mut session)?.connection.clone();
+        self.log(channel, kind, sql);
         let result = self.run_statement(slot, &connection, sql, timeout, work);
         if matches!(result, Err(WarehouseError::Lost { .. })) {
             *session = None;
@@ -341,7 +344,8 @@ impl AdbcWarehouse {
         channel: Channel,
     ) -> Result<QueryResult, WarehouseError> {
         let limits = QueryLimits::preview();
-        self.run_on_session(channel, sql, limits.timeout, |statement, control| {
+        let labelled = ("unguarded (test)", sql);
+        self.run_on_session(channel, labelled, limits.timeout, |statement, control| {
             read_result(statement, control, &limits)
         })
     }
@@ -364,12 +368,10 @@ impl Warehouse for AdbcWarehouse {
         channel: Channel,
         limits: &QueryLimits,
     ) -> Result<QueryResult, WarehouseError> {
-        self.run_on_session(
-            channel,
-            statement.as_str(),
-            limits.timeout,
-            |statement, control| read_result(statement, control, limits),
-        )
+        let labelled = (statement.kind().name(), statement.as_str());
+        self.run_on_session(channel, labelled, limits.timeout, |statement, control| {
+            read_result(statement, control, limits)
+        })
     }
 
     fn describe(
@@ -377,9 +379,10 @@ impl Warehouse for AdbcWarehouse {
         statement: &ReadOnlySql,
         channel: Channel,
     ) -> Result<ResultShape, WarehouseError> {
+        let kind = format!("{} (columns only)", statement.kind().name());
         self.run_on_session(
             channel,
-            statement.as_str(),
+            (&kind, statement.as_str()),
             SETUP_TIMEOUT,
             |statement, _| {
                 let schema = statement.execute_schema()?;
