@@ -123,7 +123,6 @@ let saved: unknown;
     else if (message.type === "request") answer(message.request);
   },
   getState: () => saved,
-  setState: (state: unknown) => {
-    saved = state;
-  },
+  // As in VS Code, setState returns the state.
+  setState: (state: unknown) => (saved = state),
 });

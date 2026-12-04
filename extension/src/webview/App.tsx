@@ -32,8 +32,12 @@ export function App() {
       }),
     [],
   );
-  useEffect(() => vscode.postMessage({ type: "ready" }), []);
-  useEffect(() => vscode.setState({ history }), [history]);
+  useEffect(() => {
+    vscode.postMessage({ type: "ready" });
+  }, []);
+  useEffect(() => {
+    vscode.setState({ history });
+  }, [history]);
 
   const request = useCallback((r: GraphRequest) => vscode.postMessage({ type: "request", request: r }), []);
   const current = shown?.request ?? null;
@@ -138,7 +142,9 @@ function Toolbar(props: {
   const centre = graph.nodes.find((n) => n.id === graph.centre);
   const columns = centre?.columns.map((c) => c.name) ?? [];
   const [query, setQuery] = useState("");
-  useEffect(() => setQuery(""), [graph.centre, graph.column]);
+  useEffect(() => {
+    setQuery("");
+  }, [graph.centre, graph.column]);
 
   const submit = (event: FormEvent) => {
     event.preventDefault();
