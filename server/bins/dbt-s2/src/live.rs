@@ -12,6 +12,7 @@ use s2_adbc::{
     AdbcWarehouse, ConnectionPlan, DriverLocation, locate_driver, prepare_connection,
 };
 use s2_engine::{ConnectionStatus, EngineProject};
+use s2_lsp::{ConnectRequest, WarehouseConnector};
 use s2_warehouse::{
     Channel, ConnectionDetails, LoggedWarehouse, PrintSqlWarehouse, QueryLimits,
     SessionDetails, SessionSetup, StatementLog, Warehouse, WarehouseError,
@@ -26,6 +27,28 @@ pub(crate) const CANNOT_CONNECT: u8 = 3;
 
 /// Label, value: one line of the ping report.
 pub(crate) type Line = (&'static str, String);
+
+/// How the language server goes live: the bundled driver, by the same rules as ping.
+pub struct AdbcConnector;
+
+impl WarehouseConnector for AdbcConnector {
+    fn connect(
+        &self,
+        request: &ConnectRequest,
+    ) -> Result<Arc<dyn Warehouse>, WarehouseError> {
+        // Without its own path, only the setting and the system location are tried.
+        let executable = std::env::current_exe().unwrap_or_default();
+        let driver = locate_driver(request.driver_path.as_deref(), &executable)?;
+        let setup =
+            SessionSetup::default().statement_log(request.statement_log.clone());
+        let warehouse = AdbcWarehouse::connect(&request.details, &driver, &setup)?;
+        warehouse.identify()?;
+        Ok(Arc::new(LoggedWarehouse::new(
+            warehouse,
+            request.statement_log.clone(),
+        )))
+    }
+}
 
 pub fn run_ping(cli: &Cli, args: &PingArgs) -> miette::Result<ExitCode> {
     let options = prepare_engine_options(&args.engine, &args.project);

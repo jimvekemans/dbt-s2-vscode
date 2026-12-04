@@ -23,7 +23,8 @@ pub fn run_lsp(_cli: &Cli, args: &LspArgs) -> miette::Result<()> {
         }
     };
     report_placeholders(&placeholders);
-    session.serve(&placeholders).into_diagnostic()
+    let connector = std::sync::Arc::new(crate::live::AdbcConnector);
+    session.serve(&placeholders, connector).into_diagnostic()
 }
 
 pub fn export_lineage(cli: &Cli, args: &LineageArgs) -> miette::Result<()> {

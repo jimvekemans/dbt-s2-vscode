@@ -145,6 +145,19 @@ fn main() {
     }
 }
 
+/// These sessions never go live.
+struct NeverConnector;
+
+impl s2_lsp::WarehouseConnector for NeverConnector {
+    fn connect(
+        &self,
+        _request: &s2_lsp::ConnectRequest,
+    ) -> Result<std::sync::Arc<dyn s2_warehouse::Warehouse>, s2_warehouse::WarehouseError>
+    {
+        panic!("a session without live mode connected");
+    }
+}
+
 fn fixture() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/mini_vault")
 }
@@ -207,7 +220,10 @@ impl Client {
         let listener = UnixListener::bind(&socket).unwrap();
         let server = std::thread::spawn(move || {
             let session = s2_lsp::connect_to_pipe(&socket).unwrap();
-            session.serve(PLACEHOLDERS.get().unwrap()).unwrap();
+            let connector = std::sync::Arc::new(NeverConnector);
+            session
+                .serve(PLACEHOLDERS.get().unwrap(), connector)
+                .unwrap();
         });
         let (stream, _) = listener.accept().unwrap();
         stream
@@ -686,7 +702,7 @@ fn jinja_error_is_reported_at_the_template_location() {
 fn status_goes_from_indexing_to_ready_with_counts_and_placeholders() {
     let mut client = Client::start("status", &[]);
     let indexing = client.wait_for_status("indexing");
-    assert_eq!(indexing["offline"], true);
+    assert_eq!(indexing["connection"]["phase"], "offline");
     let ready = client.wait_for_status("ready");
     assert_eq!(ready["models"], 9);
     assert!(ready["columns"].as_u64().unwrap() > 20);

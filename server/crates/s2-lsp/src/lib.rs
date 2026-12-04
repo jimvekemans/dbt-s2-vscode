@@ -9,6 +9,7 @@ mod analysis;
 mod describe;
 mod diagnostics;
 mod jinja;
+mod live;
 mod navigate;
 mod no_lineage;
 mod paths;
@@ -22,6 +23,7 @@ mod worker;
 use std::io::BufReader;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Duration;
 
 use lsp_server::{Message, RequestId, Response};
@@ -32,6 +34,7 @@ use lsp_types::{
 };
 use s2_engine::{EngineOptions, EnvPlaceholder, prepare_default_cache_dir};
 use s2_project::SourceColumns;
+use s2_warehouse::{ConnectionDetails, StatementLog, Warehouse, WarehouseError};
 use serde_json::Value;
 
 use crate::paths::{path_from_uri, shorten_paths};
@@ -71,13 +74,17 @@ impl ServerOptions {
         }
     }
 
-    pub fn engine_options(&self) -> EngineOptions {
-        let cache_dir = self
-            .cache_dir
+    /// Where the engine writes, and live mode keeps its statement log and warehouse
+    /// columns.
+    pub fn cache_dir(&self) -> PathBuf {
+        self.cache_dir
             .clone()
-            .unwrap_or_else(|| prepare_default_cache_dir(&self.project_dir));
+            .unwrap_or_else(|| prepare_default_cache_dir(&self.project_dir))
+    }
+
+    pub fn engine_options(&self) -> EngineOptions {
         let mut options =
-            EngineOptions::for_project(&self.project_dir).cache_in(&cache_dir);
+            EngineOptions::for_project(&self.project_dir).cache_in(&self.cache_dir());
         if let Some(profiles_dir) = &self.profiles_dir {
             options = options.profiles_in(profiles_dir);
         }
@@ -96,6 +103,25 @@ impl ServerOptions {
             .canonicalize()
             .unwrap_or_else(|_| self.project_dir.clone())
     }
+}
+
+/// How the server reaches the warehouse: given by the program that starts it, so
+/// that the server itself never loads a driver.
+pub trait WarehouseConnector: Send + Sync {
+    /// Opens the connection and checks that it answers. Only called after the client
+    /// asked to go live.
+    fn connect(
+        &self,
+        request: &ConnectRequest,
+    ) -> Result<Arc<dyn Warehouse>, WarehouseError>;
+}
+
+pub struct ConnectRequest {
+    pub details: ConnectionDetails,
+    /// From the client; searched before the bundled and the system location.
+    pub driver_path: Option<PathBuf>,
+    /// Every statement sent is appended here.
+    pub statement_log: Arc<StatementLog>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -189,8 +215,13 @@ impl PendingSession {
     }
 
     /// Answers `initialize` and serves until the client sends `exit` or hangs up.
-    /// `placeholders` are the variables the caller set before any thread started.
-    pub fn serve(self, placeholders: &[EnvPlaceholder]) -> Result<(), LspError> {
+    /// `placeholders` are the variables the caller set before any thread started;
+    /// `connector` is used only when the client asks to go live.
+    pub fn serve(
+        self,
+        placeholders: &[EnvPlaceholder],
+        connector: Arc<dyn WarehouseConnector>,
+    ) -> Result<(), LspError> {
         let root = self.options.project_root();
         let home = std::env::var_os("HOME").map(PathBuf::from);
         let placeholders: Vec<PlaceholderInfo> = placeholders
@@ -216,7 +247,7 @@ impl PendingSession {
         });
         let response = Response::new_ok(self.initialize_id, result);
         let _ = connection.sender.send(response.into());
-        let outcome = server::run(&connection, self.options, placeholders);
+        let outcome = server::run(&connection, self.options, placeholders, connector);
         drop(connection);
         io_threads.join();
         outcome

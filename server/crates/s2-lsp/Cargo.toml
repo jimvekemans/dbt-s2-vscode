@@ -15,6 +15,9 @@ s2-lineage.workspace = true
 s2-project.workspace = true
 s2-graph.workspace = true
 s2-engine.workspace = true
+s2-warehouse.workspace = true
+s2-live.workspace = true
+chrono = { version = "0.4", default-features = false, features = ["std", "clock"] }
 lsp-server = "0.10.0"
 lsp-types = "0.97.0"
 ts-rs = "12.0.1"
@@ -26,3 +29,10 @@ thiserror.workspace = true
 [[test]]
 name = "session"
 harness = false
+
+[[test]]
+name = "live_session"
+harness = false
+
+[dev-dependencies]
+arrow.workspace = true

@@ -37,6 +37,17 @@ pub mod method {
     pub const REINDEX: &str = "dbtS2/reindex";
     /// No params → null once queued; progress arrives as status notifications.
     pub const INSTALL_PACKAGES: &str = "dbtS2/installPackages";
+    /// No params → [`super::ConnectionTarget`]: what a consent prompt names. Sends
+    /// nothing to the warehouse.
+    pub const CONNECTION_TARGET: &str = "dbtS2/connectionTarget";
+    /// [`super::GoLiveParams`] (or null) → [`super::GoLiveResult`], once connected or
+    /// failed, and once the warehouse columns are read when they were missing or older
+    /// than a day; the steps arrive as status notifications.
+    pub const GO_LIVE: &str = "dbtS2/goLive";
+    /// No params → [`super::ConnectionState`].
+    pub const GO_OFFLINE: &str = "dbtS2/goOffline";
+    /// No params → [`super::SyncCatalogResult`]. Fails while offline.
+    pub const SYNC_CATALOG: &str = "dbtS2/syncCatalog";
 
     /// The error code of a request about a file without lineage; the error's `data`
     /// is a [`super::NoLineage`].
@@ -106,14 +117,122 @@ pub struct StatusParams {
     pub columns: u32,
     /// Columns traced with certainty or through declared sources, 0 to 1.
     pub traced_share: f64,
-    /// No warehouse connection is used.
-    pub offline: bool,
+    /// Columns traced with certainty, 0 to 1.
+    pub certain_share: f64,
+    pub connection: ConnectionState,
     /// Environment variables that were missing and got an offline placeholder.
     pub placeholders: Vec<PlaceholderInfo>,
     /// One plain sentence for the tooltip.
     pub message: String,
     /// Project-relative files whose lineage is older than their last save.
     pub stale_files: Vec<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "ConnectionPhase.ts")]
+pub enum ConnectionPhase {
+    /// No warehouse connection is used; the default.
+    Offline,
+    Connecting,
+    Live,
+    /// The last attempt to go live failed; `message` says why. Nothing is connected.
+    Failed,
+}
+
+/// Where live mode stands, and how old the warehouse columns in use are.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "ConnectionState.ts")]
+pub struct ConnectionState {
+    pub phase: ConnectionPhase,
+    /// The dbt target live mode connects with; null until the project is read.
+    pub target: Option<String>,
+    /// Why going live failed, or where it is live, in plain words.
+    pub message: Option<String>,
+    /// When the warehouse columns in use were read (local time, `2026-12-07 09:12`);
+    /// null when none are in use.
+    pub columns_read_at: Option<String>,
+    pub columns_age_seconds: Option<f64>,
+}
+
+impl ConnectionState {
+    pub fn offline() -> ConnectionState {
+        ConnectionState {
+            phase: ConnectionPhase::Offline,
+            target: None,
+            message: None,
+            columns_read_at: None,
+            columns_age_seconds: None,
+        }
+    }
+}
+
+/// Where going live would connect, or why it cannot.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+#[ts(export_to = "ConnectionTarget.ts")]
+pub enum ConnectionTarget {
+    Ready {
+        host: String,
+        port: String,
+        user: String,
+        profile: String,
+        target: String,
+        database: String,
+    },
+    /// The profile reads environment variables that are not set.
+    NeedsVariables {
+        variables: Vec<String>,
+        message: String,
+    },
+    NotSingleStore {
+        message: String,
+    },
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "GoLiveParams.ts")]
+pub struct GoLiveParams {
+    /// The SingleStore driver file, from the machine-scope setting
+    /// `dbtS2.live.driverPath`; searched before the bundled and the system location.
+    #[serde(default)]
+    #[ts(optional)]
+    pub driver_path: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "GoLiveResult.ts")]
+pub struct GoLiveResult {
+    pub connection: ConnectionState,
+    /// When going live read the warehouse columns.
+    pub sync: Option<SyncCatalogResult>,
+    /// Why reading them failed, while the connection stays.
+    pub sync_error: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "SyncCatalogResult.ts")]
+pub struct SyncCatalogResult {
+    /// The report, ready to show in a Markdown preview.
+    pub markdown: String,
+    pub tables_asked: u32,
+    pub found: u32,
+    pub not_found: u32,
+    /// Columns YAML declares that the warehouse lacks.
+    pub declared_but_absent: u32,
+    /// Warehouse columns YAML does not declare.
+    pub undeclared: u32,
+    /// Columns traced with certainty before and after, 0 to 1.
+    pub certain_before: f64,
+    pub certain_now: f64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -519,6 +638,10 @@ pub fn export_typescript(out_dir: &Path) -> Result<(), ts_rs::ExportError> {
     MappedRanges::export_all(&config)?;
     CoverageSummary::export_all(&config)?;
     NoLineage::export_all(&config)?;
+    ConnectionTarget::export_all(&config)?;
+    GoLiveParams::export_all(&config)?;
+    GoLiveResult::export_all(&config)?;
+    SyncCatalogResult::export_all(&config)?;
     std::fs::write(out_dir.join("methods.ts"), render_method_names())?;
     Ok(())
 }
@@ -535,6 +658,10 @@ fn render_method_names() -> String {
         ("COVERAGE", method::COVERAGE),
         ("REINDEX", method::REINDEX),
         ("INSTALL_PACKAGES", method::INSTALL_PACKAGES),
+        ("CONNECTION_TARGET", method::CONNECTION_TARGET),
+        ("GO_LIVE", method::GO_LIVE),
+        ("GO_OFFLINE", method::GO_OFFLINE),
+        ("SYNC_CATALOG", method::SYNC_CATALOG),
     ];
     let mut text = String::from(
         "// Generated by `cargo run -p s2-lsp --example export_typescript`. Do not edit.\n\n",

@@ -5,25 +5,55 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::PathBuf;
 use std::thread::JoinHandle;
+use std::time::SystemTime;
 
 use crossbeam_channel::{Receiver, RecvTimeoutError, Sender};
+use lsp_server::{RequestId, Response};
 use lsp_types::{Diagnostic, MessageType};
-use s2_engine::{EngineError, EngineProject, PackageInstall};
+use s2_engine::{ConnectionStatus, EngineError, EngineProject, PackageInstall};
 use s2_graph::{IndexedProject, NodeStatus, index_project};
-use s2_project::{NodeId, ProjectError};
+use s2_live::{
+    CertainShare, RelationToSync, ReportContext, WarehouseAddress, WarehouseSnapshot,
+    apply_snapshot_to_project, compare_declared_with_warehouse,
+    gather_relations_to_sync, measure_certain_share, prepare_snapshot_path,
+    read_warehouse_snapshot, render_sync_report,
+};
+use s2_project::{
+    NodeId, ProjectError, ProjectSource, SourceColumns, gather_declared_schemas,
+};
+use s2_warehouse::ConnectionDetails;
 
 use crate::ServerOptions;
 use crate::analysis::{Analysis, Staleness};
 use crate::diagnostics::{gather_diagnostics, gather_load_diagnostics};
+use crate::live::{LiveState, prepare_response};
 use crate::paths::shorten_paths;
-use crate::protocol::{PlaceholderInfo, StatusParams, StatusPhase};
+use crate::protocol::{
+    ConnectionState, GoLiveResult, PlaceholderInfo, StatusParams, StatusPhase,
+    SyncCatalogResult,
+};
 use crate::reports::{count_columns, describe_counts, share};
 
 pub enum WorkerCommand {
     FilesChanged(Vec<PathBuf>),
     Reindex,
     InstallPackages,
+    /// Columns the metadata worker read; boxed, as they can be many.
+    ApplyWarehouseColumns(Box<ApplyRequest>),
     Shutdown,
+}
+
+pub struct ApplyRequest {
+    pub snapshot: WarehouseSnapshot,
+    pub relations: Vec<RelationToSync>,
+    pub details: ConnectionDetails,
+    pub reply: SyncReply,
+}
+
+/// Which request waits for the report.
+pub enum SyncReply {
+    SyncCatalog(RequestId),
+    GoLive(RequestId, ConnectionState),
 }
 
 pub enum WorkerEvent {
@@ -36,6 +66,16 @@ pub enum WorkerEvent {
     /// All the diagnostics, with nothing to serve.
     Diagnostics(BTreeMap<String, Vec<Diagnostic>>),
     Log(MessageType, String),
+    /// Where live mode would connect, and what a sync would read; after every load
+    /// and refresh.
+    LiveContext {
+        connection: Option<ConnectionStatus>,
+        relations: Vec<RelationToSync>,
+    },
+    /// From the metadata worker.
+    Connection(LiveState),
+    /// The answer to a request the main thread handed on.
+    Answer(Response),
 }
 
 pub fn spawn_worker(
@@ -54,6 +94,7 @@ pub fn spawn_worker(
                 engine: None,
                 current: None,
                 last_good: None,
+                columns_read_at: None,
             };
             worker.run(&received);
         })?;
@@ -67,6 +108,8 @@ struct Worker {
     engine: Option<EngineProject>,
     current: Option<IndexedProject>,
     last_good: Option<Analysis>,
+    /// When the warehouse columns in use were read.
+    columns_read_at: Option<SystemTime>,
 }
 
 impl Worker {
@@ -91,6 +134,9 @@ impl Worker {
                 }
                 WorkerCommand::InstallPackages => {
                     self.guard(|worker| worker.load(PackageInstall::WhenMissing))
+                }
+                WorkerCommand::ApplyWarehouseColumns(request) => {
+                    self.guard(|worker| worker.apply_warehouse_columns(*request))
                 }
                 WorkerCommand::Shutdown => return,
             }
@@ -141,6 +187,7 @@ impl Worker {
     fn load(&mut self, package_install: PackageInstall) {
         self.engine = None;
         self.current = None;
+        self.columns_read_at = None;
         self.send_status(StatusPhase::Indexing, "Reading the project…".to_string());
         let options = self
             .options
@@ -167,7 +214,115 @@ impl Worker {
         self.engine = Some(engine);
         self.current = Some(project);
         self.last_good = None;
+        self.apply_kept_columns();
+        self.send_live_context();
         self.publish_current();
+    }
+
+    /// Warehouse columns kept for this connection are used at once, also offline.
+    fn apply_kept_columns(&mut self) {
+        let Some(ConnectionStatus::Ready(details)) = self.find_connection_status()
+        else {
+            return;
+        };
+        let address = WarehouseAddress::of(&details);
+        let path = prepare_snapshot_path(&self.options.cache_dir(), &address);
+        if !path.exists() {
+            return;
+        }
+        let snapshot = match read_warehouse_snapshot(&path, &address) {
+            Ok(snapshot) => snapshot,
+            Err(error) => return self.log(MessageType::WARNING, error.to_string()),
+        };
+        let (Some(engine), Some(current)) =
+            (self.engine.as_mut(), self.current.as_mut())
+        else {
+            return;
+        };
+        match apply_snapshot_to_project(current, engine, &snapshot) {
+            Ok(_) => self.columns_read_at = Some(snapshot.read_at),
+            Err(error) => self.log(
+                MessageType::WARNING,
+                format!("The kept warehouse columns could not be used: {error}"),
+            ),
+        }
+    }
+
+    fn find_connection_status(&self) -> Option<ConnectionStatus> {
+        self.engine.as_ref()?.connection_details().ok()
+    }
+
+    fn send_live_context(&self) {
+        let (Some(engine), Some(current)) = (&self.engine, &self.current) else {
+            return;
+        };
+        let relations = gather_relations_to_sync(
+            &current.snapshot,
+            &engine.gather_introspected_relations(),
+        );
+        let _ = self.events.send(WorkerEvent::LiveContext {
+            connection: self.find_connection_status(),
+            relations,
+        });
+    }
+
+    fn apply_warehouse_columns(&mut self, request: ApplyRequest) {
+        let (Some(engine), Some(current)) =
+            (self.engine.as_mut(), self.current.as_mut())
+        else {
+            let message = "The project is not read yet, so the warehouse columns were                            kept for later."
+                .to_string();
+            return answer_sync(&self.events, request.reply, Err(message));
+        };
+        let before = measure_certain_share(&current.lineage);
+        let declared =
+            gather_declared_schemas(&current.snapshot, SourceColumns::Complete);
+        if let Err(error) =
+            apply_snapshot_to_project(current, engine, &request.snapshot)
+        {
+            let message =
+                format!("The warehouse columns could not be applied: {error}");
+            self.log(MessageType::ERROR, message.clone());
+            return answer_sync(&self.events, request.reply, Err(message));
+        }
+        let drift = compare_declared_with_warehouse(
+            &request.relations,
+            &declared,
+            &request.snapshot,
+            &current.lineage,
+        );
+        let now = measure_certain_share(&current.lineage);
+        let context = ReportContext {
+            project: current.snapshot.project_name.clone(),
+            address: request.details.address(),
+            user: request.details.user(),
+            target: request.details.target().to_string(),
+            read_at: chrono::DateTime::<chrono::Local>::from(request.snapshot.read_at)
+                .fixed_offset(),
+            traced_before: before,
+            traced_now: now,
+        };
+        let result = SyncCatalogResult {
+            markdown: render_sync_report(&drift, &context),
+            tables_asked: drift.asked as u32,
+            found: drift.found as u32,
+            not_found: drift.not_found.len() as u32,
+            declared_but_absent: drift.declared_but_absent.len() as u32,
+            undeclared: drift.undeclared.len() as u32,
+            certain_before: share_of(before),
+            certain_now: share_of(now),
+        };
+        self.columns_read_at = Some(request.snapshot.read_at);
+        self.log(
+            MessageType::INFO,
+            format!(
+                "warehouse columns read: {} of {} tables found",
+                drift.found, drift.asked
+            ),
+        );
+        self.send_live_context();
+        self.publish_current();
+        answer_sync(&self.events, request.reply, Ok(result));
     }
 
     fn refresh(&mut self, files: &[PathBuf]) {
@@ -180,6 +335,7 @@ impl Worker {
             Ok(report) => {
                 let retraced = report.retraced.len();
                 self.log(MessageType::INFO, format!("refreshed {retraced} nodes"));
+                self.send_live_context();
                 self.publish_current();
             }
             Err(error) => {
@@ -307,7 +463,8 @@ impl Worker {
             models: models as u32,
             columns: columns as u32,
             traced_share: share(columns - untraced, columns),
-            offline: true,
+            certain_share: share_of(measure_certain_share(&analysis.project.lineage)),
+            connection: self.describe_columns(),
             placeholders: self.placeholders.clone(),
             message,
             stale_files: analysis.stale.files.clone(),
@@ -322,11 +479,26 @@ impl Worker {
             models: 0,
             columns: 0,
             traced_share: 0.0,
-            offline: true,
+            certain_share: 0.0,
+            connection: self.describe_columns(),
             placeholders: self.placeholders.clone(),
             message,
             stale_files: Vec::new(),
         }));
+    }
+
+    /// Offline as far as this worker knows; the main thread fills in the connection.
+    fn describe_columns(&self) -> ConnectionState {
+        let mut state = ConnectionState::offline();
+        if let Some(read_at) = self.columns_read_at {
+            let local = chrono::DateTime::<chrono::Local>::from(read_at);
+            state.columns_read_at = Some(local.format("%Y-%m-%d %H:%M").to_string());
+            let age = SystemTime::now()
+                .duration_since(read_at)
+                .unwrap_or_default();
+            state.columns_age_seconds = Some(age.as_secs_f64().floor());
+        }
+        state
     }
 
     fn log(&self, level: MessageType, message: String) {
@@ -340,6 +512,34 @@ impl Worker {
             .display()
             .to_string()
     }
+}
+
+/// A failed sync after going live still answers that the connection is live.
+pub fn answer_sync(
+    events: &Sender<WorkerEvent>,
+    reply: SyncReply,
+    result: Result<SyncCatalogResult, String>,
+) {
+    let response = match reply {
+        SyncReply::SyncCatalog(id) => prepare_response(id, result),
+        SyncReply::GoLive(id, connection) => {
+            let (sync, sync_error) = match result {
+                Ok(sync) => (Some(sync), None),
+                Err(message) => (None, Some(message)),
+            };
+            let result = GoLiveResult {
+                connection,
+                sync,
+                sync_error,
+            };
+            prepare_response(id, Ok::<_, String>(result))
+        }
+    };
+    let _ = events.send(WorkerEvent::Answer(response));
+}
+
+fn share_of(certain: CertainShare) -> f64 {
+    share(certain.certain, certain.total)
 }
 
 /// Project-relative: the files of models that do not trace, and the files the engine

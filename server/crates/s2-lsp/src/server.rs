@@ -3,6 +3,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::path::PathBuf;
+use std::sync::Arc;
 
 use crossbeam_channel::{Receiver, select};
 use lsp_server::{
@@ -26,22 +28,26 @@ use serde_json::Value;
 
 use crate::analysis::{Analysis, FileIndex};
 use crate::describe::hover_for_spot;
+use crate::live::{
+    LiveState, MetaCommand, describe_connection_target, find_target, spawn_meta_worker,
+};
 use crate::navigate::{
     describe_column_at, find_definitions, find_references, find_spot,
 };
 use crate::no_lineage::{describe_project_not_ready, find_no_lineage};
 use crate::paths::path_from_uri;
 use crate::protocol::{
-    CompiledSqlParams, DocumentPosition, FileLocation, ImpactReportParams,
-    MapRangeParams, NeighbourhoodParams, NoLineage, NoLineageReason, PlaceholderInfo,
-    StatusPhase, TextPosition, TextRange, TraceLevelParams, method,
+    CompiledSqlParams, ConnectionPhase, DocumentPosition, FileLocation, GoLiveParams,
+    ImpactReportParams, MapRangeParams, NeighbourhoodParams, NoLineage,
+    NoLineageReason, PlaceholderInfo, StatusParams, StatusPhase, TextPosition,
+    TextRange, TraceLevelParams, method,
 };
 use crate::reports::{
     map_range, prepare_compiled_sql, prepare_coverage, prepare_impact_report,
     prepare_neighbourhood, prepare_trace_level, reach_of, variant_of,
 };
 use crate::worker::{WorkerCommand, WorkerEvent, spawn_worker};
-use crate::{LspError, ServerOptions};
+use crate::{LspError, ServerOptions, WarehouseConnector};
 
 struct State {
     analysis: Option<Analysis>,
@@ -50,30 +56,48 @@ struct State {
     status_message: String,
     files_with_problems: BTreeSet<String>,
     shutdown_requested: bool,
+    /// The last status, to send again when the connection changes.
+    last_status: Option<StatusParams>,
+    live: LiveState,
+    /// `None` until the project is read.
+    connection: Option<s2_engine::ConnectionStatus>,
+    relations_to_sync: Vec<s2_live::RelationToSync>,
 }
 
 pub fn run(
     connection: &Connection,
     options: ServerOptions,
     placeholders: Vec<PlaceholderInfo>,
+    connector: Arc<dyn WarehouseConnector>,
 ) -> Result<(), LspError> {
     wait_for_initialized(connection)?;
     let (event_sender, events) = crossbeam_channel::unbounded();
-    let (commands, worker) = spawn_worker(options, placeholders, event_sender)
+    let cache_dir = options.cache_dir();
+    let (commands, worker) = spawn_worker(options, placeholders, event_sender.clone())
         .map_err(|error| LspError::Io(error.to_string()))?;
+    let (meta, meta_worker) =
+        spawn_meta_worker(cache_dir, connector, event_sender, commands.clone())
+            .map_err(|error| LspError::Io(error.to_string()))?;
     let mut state = State {
         analysis: None,
         phase: None,
         status_message: String::new(),
         files_with_problems: BTreeSet::new(),
         shutdown_requested: false,
+        last_status: None,
+        live: LiveState {
+            phase: ConnectionPhase::Offline,
+            message: None,
+        },
+        connection: None,
+        relations_to_sync: Vec::new(),
     };
     let mut events: Receiver<WorkerEvent> = events;
     loop {
         select! {
             recv(connection.receiver) -> message => {
                 let Ok(message) = message else { break };
-                if handle_message(connection, &mut state, &commands, message) {
+                if handle_message(connection, &mut state, &commands, &meta, message) {
                     break;
                 }
             }
@@ -83,7 +107,9 @@ pub fn run(
             },
         }
     }
+    let _ = meta.send(MetaCommand::Shutdown);
     let _ = commands.send(WorkerCommand::Shutdown);
+    let _ = meta_worker.join();
     let _ = worker.join();
     Ok(())
 }
@@ -108,12 +134,18 @@ fn handle_message(
     connection: &Connection,
     state: &mut State,
     commands: &crossbeam_channel::Sender<WorkerCommand>,
+    meta: &crossbeam_channel::Sender<MetaCommand>,
     message: Message,
 ) -> bool {
     match message {
         Message::Request(request) if request.method == "shutdown" => {
             state.shutdown_requested = true;
             send(connection, Response::new_ok(request.id, Value::Null));
+        }
+        Message::Request(request) if is_live_request(&request) => {
+            if let Some(response) = route_live_request(state, meta, request) {
+                send(connection, response);
+            }
         }
         Message::Request(request) => {
             let response = answer_request(state, commands, request);
@@ -128,6 +160,91 @@ fn handle_message(
         Message::Response(_) => {}
     }
     false
+}
+
+fn is_live_request(request: &Request) -> bool {
+    [
+        method::CONNECTION_TARGET,
+        method::GO_LIVE,
+        method::GO_OFFLINE,
+        method::SYNC_CATALOG,
+    ]
+    .contains(&request.method.as_str())
+}
+
+/// Answers at once what needs no warehouse; hands the rest to the metadata worker,
+/// which answers later (`None` here).
+fn route_live_request(
+    state: &State,
+    meta: &crossbeam_channel::Sender<MetaCommand>,
+    request: Request,
+) -> Option<Response> {
+    let id = request.id.clone();
+    let refuse = |message: String| {
+        Some(Response::new_err(
+            id.clone(),
+            ErrorCode::RequestFailed as i32,
+            message,
+        ))
+    };
+    if state.shutdown_requested {
+        return refuse("shutting down".to_string());
+    }
+    let Some(status) = &state.connection else {
+        return refuse(
+            "dbt S2 is still reading the project; try again when it is ready."
+                .to_string(),
+        );
+    };
+    let command = match request.method.as_str() {
+        method::CONNECTION_TARGET => {
+            let target = describe_connection_target(status);
+            let value = serde_json::to_value(target).unwrap_or_default();
+            return Some(Response::new_ok(id, value));
+        }
+        method::GO_LIVE => {
+            let s2_engine::ConnectionStatus::Ready(details) = status else {
+                return refuse(status.describe_refusal().unwrap_or_default());
+            };
+            let params: GoLiveParams = match request.params {
+                Value::Null => GoLiveParams::default(),
+                params => match serde_json::from_value(params) {
+                    Ok(params) => params,
+                    Err(error) => {
+                        return Some(Response::new_err(
+                            id,
+                            ErrorCode::InvalidParams as i32,
+                            format!("invalid params for {}: {error}", request.method),
+                        ));
+                    }
+                },
+            };
+            MetaCommand::GoLive {
+                id,
+                details: details.clone(),
+                driver_path: params
+                    .driver_path
+                    .filter(|path| !path.is_empty())
+                    .map(PathBuf::from),
+                relations: state.relations_to_sync.clone(),
+            }
+        }
+        method::GO_OFFLINE => MetaCommand::GoOffline { id },
+        _ => {
+            if state.live.phase != ConnectionPhase::Live {
+                return refuse(
+                    "dbt S2 is offline. Go live first: the warehouse is only read while                      live."
+                        .to_string(),
+                );
+            }
+            MetaCommand::Sync {
+                id,
+                relations: state.relations_to_sync.clone(),
+            }
+        }
+    };
+    let _ = meta.send(command);
+    None
 }
 
 fn gather_changed_files(note: &Notification) -> Option<Vec<std::path::PathBuf>> {
@@ -183,11 +300,21 @@ fn apply_event(connection: &Connection, state: &mut State, event: WorkerEvent) {
         WorkerEvent::Status(status) => {
             state.phase = Some(status.phase);
             state.status_message = status.message.clone();
-            send(
-                connection,
-                Notification::new(method::STATUS.to_string(), status),
-            );
+            state.last_status = Some(status);
+            send_status(connection, state);
         }
+        WorkerEvent::Connection(live) => {
+            state.live = live;
+            send_status(connection, state);
+        }
+        WorkerEvent::LiveContext {
+            connection: status,
+            relations,
+        } => {
+            state.connection = status;
+            state.relations_to_sync = relations;
+        }
+        WorkerEvent::Answer(response) => send(connection, response),
         WorkerEvent::Published {
             analysis,
             diagnostics,
@@ -211,6 +338,20 @@ fn apply_event(connection: &Connection, state: &mut State, event: WorkerEvent) {
             );
         }
     }
+}
+
+/// The worker's last status, with the connection as the metadata worker reported it.
+fn send_status(connection: &Connection, state: &State) {
+    let Some(mut status) = state.last_status.clone() else {
+        return;
+    };
+    status.connection.phase = state.live.phase;
+    status.connection.message = state.live.message.clone();
+    status.connection.target = state.connection.as_ref().and_then(find_target);
+    send(
+        connection,
+        Notification::new(method::STATUS.to_string(), status),
+    );
 }
 
 fn send(connection: &Connection, message: impl Into<Message>) {

@@ -7787,6 +7787,8 @@ dependencies = [
 name = "s2-lsp"
 version = "0.0.0"
 dependencies = [
+ "arrow",
+ "chrono",
  "crossbeam-channel",
  "lsp-server",
  "lsp-types",
@@ -7794,9 +7796,11 @@ dependencies = [
  "s2-engine",
  "s2-graph",
  "s2-lineage",
+ "s2-live",
  "s2-project",
  "s2-sourcemap",
  "s2-sql",
+ "s2-warehouse",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
