@@ -233,7 +233,7 @@ fn route_live_request(
         _ => {
             if state.live.phase != ConnectionPhase::Live {
                 return refuse(
-                    "dbt S2 is offline. Go live first: the warehouse is only read while                      live."
+                    "dbt S2 is offline. Go live first: the warehouse is only read while live."
                         .to_string(),
                 );
             }
