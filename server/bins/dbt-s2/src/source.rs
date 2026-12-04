@@ -37,6 +37,12 @@ pub fn prepare_offline_environment(cli: &Cli) -> miette::Result<Vec<EnvPlacehold
             &args.project,
         ));
     }
+    if let Command::Sync(args) = &cli.command {
+        return apply_offline_environment(&prepare_engine_options(
+            &args.engine,
+            &args.project,
+        ));
+    }
     let Some(source) = cli.command.source() else {
         return Ok(Vec::new());
     };

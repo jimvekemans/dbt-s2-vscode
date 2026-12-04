@@ -11,6 +11,7 @@ Examples:
   dbt-s2 compiled --project . dim_customer
   dbt-s2 trace --artifacts target --model dim_customer --column customer_name
   dbt-s2 ping --project .
+  dbt-s2 sync --project . --report warehouse-columns.md
 
 Where the project comes from:
   --project <dir>    compile the project offline, in-process, with the embedded dbt
@@ -23,7 +24,7 @@ Exit codes:
   0  success
   1  error (the message names the file, node, relation or variable)
   2  usage error (unknown flag or missing argument)
-  3  cannot connect to SingleStore (dbt-s2 ping)";
+  3  cannot connect to SingleStore (dbt-s2 ping, dbt-s2 sync)";
 
 const PING_HELP: &str = "\
 Examples:
@@ -57,6 +58,37 @@ Exit codes:
   1  cannot go live: a variable is missing, the target is not SingleStore, the
      driver is missing, a profile value is unsafe, or the session's sql_mode
      changes how text values end
+  2  usage error
+  3  cannot connect: host unreachable, login refused, encryption failed";
+
+const SYNC_HELP: &str = "\
+Examples:
+  dbt-s2 sync --project .
+  dbt-s2 sync --project . --report warehouse-columns.md
+  dbt-s2 sync --project . --print-sql
+
+Compiles the project offline, then reads the columns of every source table, and of
+every table a macro asked about while compiling, from information_schema.columns of
+the target's warehouse. Nothing else is sent; the project is never run. Credentials
+come from the profile and its environment variables, as for dbt-s2 ping.
+
+The columns are kept in <cache dir>/warehouse/, one file per host, port, user and
+database, readable by you only; the language server uses them, also offline.
+Statements sent are appended to <cache dir>/live/statements.sql.
+
+The report (Markdown, on stdout or in --report) lists the tables not found, the
+columns YAML declares that the warehouse lacks, the warehouse columns YAML does not
+declare (those models read first), and YAML to copy.
+
+Environment:
+  DBT_S2_PROJECT, DBT_S2_PROFILES_DIR, DBT_S2_TARGET, DBT_S2_VARS, DBT_S2_CACHE_DIR,
+  DBT_S2_DRIVER, DBT_S2_PRINT_SQL, DBT_S2_REPORT, and the variables profiles.yml
+  reads (for example SINGLESTORE_HOST, SINGLESTORE_PASS).
+
+Exit codes:
+  0  the columns were read (or, with --print-sql, the statements were printed)
+  1  cannot go live (a variable is missing, the target is not SingleStore, the
+     driver is missing, a profile value is unsafe), or the project does not compile
   2  usage error
   3  cannot connect: host unreachable, login refused, encryption failed";
 
@@ -153,6 +185,11 @@ pub enum Command {
     /// Connect to SingleStore with the project's profile and report what answered
     #[command(after_long_help = PING_HELP)]
     Ping(PingArgs),
+
+    /// Read the columns of the project's sources from SingleStore and report what YAML
+    /// misses
+    #[command(after_long_help = SYNC_HELP)]
+    Sync(SyncArgs),
 
     /// Print the compiled SQL of one model
     #[command(after_long_help = "Examples:\n  \
@@ -349,11 +386,35 @@ pub struct PingArgs {
     pub print_sql: bool,
 }
 
+#[derive(Debug, Args)]
+pub struct SyncArgs {
+    /// dbt project whose sources and profile are used (holds dbt_project.yml)
+    #[arg(long, env = "DBT_S2_PROJECT", default_value = ".")]
+    pub project: PathBuf,
+
+    #[command(flatten)]
+    pub engine: EngineArgs,
+
+    /// The SingleStore driver file (libadbc_driver_singlestore.so), an absolute path;
+    /// searched before the bundled and the system location
+    #[arg(long, env = "DBT_S2_DRIVER")]
+    pub driver: Option<PathBuf>,
+
+    /// Print the statements that would be sent, as SQL ending in `;`, and open no
+    /// connection
+    #[arg(long, env = "DBT_S2_PRINT_SQL")]
+    pub print_sql: bool,
+
+    /// Write the report (Markdown) to this file instead of stdout
+    #[arg(long, env = "DBT_S2_REPORT")]
+    pub report: Option<PathBuf>,
+}
+
 impl Command {
     /// The project source, for every command that reads a project.
     pub fn source(&self) -> Option<&SourceArgs> {
         match self {
-            Command::Lsp(_) | Command::Ping(_) => None,
+            Command::Lsp(_) | Command::Ping(_) | Command::Sync(_) => None,
             Command::Lineage(args) => Some(&args.source),
             Command::Trace(args) => Some(&args.source),
             Command::Impact(args) => Some(&args.source),
@@ -422,13 +483,36 @@ mod tests {
     }
 
     #[test]
+    fn sync_help_documents_report_print_sql_and_exit_codes() {
+        let mut sync = Cli::command().find_subcommand("sync").unwrap().clone();
+        let help = sync.render_long_help().to_string();
+        for expected in [
+            "--report",
+            "--print-sql",
+            "DBT_S2_REPORT",
+            "<cache dir>/warehouse/",
+            "information_schema.columns",
+            "3  cannot connect",
+            "1  cannot go live",
+        ] {
+            assert!(
+                help.contains(expected),
+                "dbt-s2 sync --help lacks {expected}"
+            );
+        }
+        for word in ["ADBC", "Arrow", "sidecar", "snapshot"] {
+            assert!(!help.contains(word), "dbt-s2 sync --help says {word}");
+        }
+    }
+
+    #[test]
     fn help_exists_at_every_level() {
         let root = Cli::command();
         let mut names = vec![vec!["dbt-s2", "--help"]];
         for sub in root.get_subcommands() {
             names.push(vec!["dbt-s2", sub.get_name(), "--help"]);
         }
-        assert_eq!(names.len(), 8);
+        assert_eq!(names.len(), 9);
         for argv in names {
             let error = Cli::try_parse_from(&argv).unwrap_err();
             assert_eq!(

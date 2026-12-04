@@ -22,10 +22,10 @@ use sha2::{Digest, Sha256};
 use crate::cli::{Cli, PingArgs};
 use crate::source::{find_cache_dir, prepare_engine_options};
 
-const CANNOT_CONNECT: u8 = 3;
+pub(crate) const CANNOT_CONNECT: u8 = 3;
 
 /// Label, value: one line of the ping report.
-type Line = (&'static str, String);
+pub(crate) type Line = (&'static str, String);
 
 pub fn run_ping(cli: &Cli, args: &PingArgs) -> miette::Result<ExitCode> {
     let options = prepare_engine_options(&args.engine, &args.project);
@@ -119,7 +119,7 @@ fn print_ping_sql(
 
 /// The error on stderr, after what was known before it (with --verbose). Exit code 3
 /// when the server could not be reached or refused the login, 1 otherwise.
-fn report_failure(
+pub(crate) fn report_failure(
     cli: &Cli,
     known: &[Line],
     error: WarehouseError,
@@ -176,7 +176,10 @@ fn render_lines(lines: &[Line]) -> String {
 }
 
 /// Key names and the connection string, never a value of the profile's secrets.
-fn describe_profile(details: &ConnectionDetails, plan: &ConnectionPlan) -> Vec<Line> {
+pub(crate) fn describe_profile(
+    details: &ConnectionDetails,
+    plan: &ConnectionPlan,
+) -> Vec<Line> {
     let password = match details.key_names().contains(&"password") {
         true => "password set (not shown)",
         false => "no password",
@@ -200,7 +203,7 @@ fn describe_profile(details: &ConnectionDetails, plan: &ConnectionPlan) -> Vec<L
     ]
 }
 
-fn describe_driver(driver: &DriverLocation) -> Vec<Line> {
+pub(crate) fn describe_driver(driver: &DriverLocation) -> Vec<Line> {
     let mut lines: Vec<Line> = driver
         .tried
         .iter()

@@ -7,6 +7,7 @@ mod guard_report;
 mod live;
 mod output;
 mod source;
+mod sync;
 
 use std::io::IsTerminal;
 use std::process::ExitCode;
@@ -46,6 +47,7 @@ fn main() -> miette::Result<ExitCode> {
         Command::Corpus(args) => commands::summarize_corpus(&cli, args),
         Command::Compiled(args) => commands::show_compiled(&cli, args),
         Command::Ping(args) => return live::run_ping(&cli, args),
+        Command::Sync(args) => return sync::run_sync(&cli, args),
     };
     done.map(|()| ExitCode::SUCCESS)
 }

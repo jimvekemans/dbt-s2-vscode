@@ -18,6 +18,8 @@ s2-engine.workspace = true
 s2-lsp.workspace = true
 s2-warehouse.workspace = true
 s2-adbc.workspace = true
+s2-live.workspace = true
+chrono = { version = "0.4", default-features = false, features = ["std", "clock"] }
 clap.workspace = true
 miette.workspace = true
 serde_json.workspace = true
