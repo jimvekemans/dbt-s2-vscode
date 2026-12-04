@@ -152,10 +152,16 @@ impl IndexedProject {
             changed.push(key.clone());
         }
         for (key, schema) in self.warehouse.relations() {
-            let before = self.catalog.find_relation(key).map(|(_, found)| found.clone());
+            let before = self
+                .catalog
+                .find_relation(key)
+                .map(|(_, found)| found.clone());
             self.catalog
                 .update_or_create_relation(key.clone(), schema.clone());
-            let after = self.catalog.find_relation(key).map(|(_, found)| found.clone());
+            let after = self
+                .catalog
+                .find_relation(key)
+                .map(|(_, found)| found.clone());
             if before != after {
                 changed.push(key.clone());
             }
