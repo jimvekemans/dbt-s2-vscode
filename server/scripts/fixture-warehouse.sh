@@ -15,10 +15,14 @@
 # (1,000 empty tables), user dbt_s2_dev (all privileges on dbt_s2_fixture, select on
 # dbt_s2_scale) and user dbt_s2_ro (select on both). Their random passwords are kept in
 # ~/.cache/dbt-s2/live/<user>.env (mode 600) and never printed.
+# Then the dbt fork builds the models of fixtures/live_shop in dbt_s2_fixture as dbt_s2_dev
+# (target run, full refresh). stg_customers and customer_orders stay unbuilt on purpose:
+# they are the fixture's missing upstream.
 #
 # Env: SINGLESTORE_ADMIN_PASSWORD (up, down and status), SINGLESTORE_ADMIN_USER (root),
 #      SINGLESTORE_HOST (127.0.0.1), SINGLESTORE_PORT (3306),
 #      SINGLESTORE_CONTAINER (singlestore): its own client runs every statement of this script,
+#      DBT (/opt/dbt/target/release/dbt): the dbt fork that builds the models,
 #      DBT_S2_DRIVER (the driver file tests load).
 # `run` sets for the command: DBT_S2_LIVE_TESTS=1, SINGLESTORE_HOST, SINGLESTORE_PORT,
 #      SINGLESTORE_USER, SINGLESTORE_PASS, SINGLESTORE_DB, DBT_S2_SCALE_DB, DBT_S2_DRIVER.
@@ -27,6 +31,8 @@ set -euo pipefail
 
 server="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 warehouse="$server/fixtures/live/warehouse"
+shop="$server/fixtures/live_shop"
+unbuilt="stg_customers+"
 state="${DBT_S2_CACHE:-$HOME/.cache/dbt-s2}/live"
 record="$state/created.txt"
 fixture_db=dbt_s2_fixture
@@ -35,7 +41,7 @@ dev_user=dbt_s2_dev
 ro_user=dbt_s2_ro
 scale_tables=1000
 : "${SINGLESTORE_HOST:=127.0.0.1}" "${SINGLESTORE_PORT:=3306}" "${SINGLESTORE_ADMIN_USER:=root}"
-: "${SINGLESTORE_CONTAINER:=singlestore}"
+: "${SINGLESTORE_CONTAINER:=singlestore}" "${DBT:=/opt/dbt/target/release/dbt}"
 : "${DBT_S2_DRIVER:=${DBT_S2_CACHE:-$HOME/.cache/dbt-s2}/driver/acde89b/libadbc_driver_singlestore.so}"
 
 die() { echo "fixture-warehouse: $*" >&2; exit 2; }
@@ -85,6 +91,25 @@ create_user() { # create_user <name> <grant statements...>
   printf '%s;\n' "$@" | admin_sql
 }
 
+build_models() { # the live_shop models, as $dev_user builds them with the dbt fork
+  [ -x "$DBT" ] || die "no dbt fork at $DBT (set DBT)"
+  local password work log
+  user_password "$dev_user"
+  work="$(mktemp -d -t dbt-s2-live-shop.XXXXXX)"
+  log="$work/dbt.log"
+  cp -r "$shop" "$work/project"
+  if ! env -u SINGLESTORE_ADMIN_PASSWORD -u MYSQL_PWD DBT_ALLOW_EXPERIMENTAL_ADAPTERS=true \
+      SINGLESTORE_HOST="$SINGLESTORE_HOST" SINGLESTORE_PORT="$SINGLESTORE_PORT" \
+      SINGLESTORE_USER="$dev_user" SINGLESTORE_PASS="$password" SINGLESTORE_DB="$fixture_db" \
+      "$DBT" run --project-dir "$work/project" --profiles-dir "$work/project" --target run \
+      --full-refresh --exclude "$unbuilt" --target-path "$work/target" > "$log" 2>&1; then
+    grep -E 'ERROR|error\[|Finished' "$log" | sed "s/$password/<password>/g" | tail -n 10 >&2
+    die "dbt run failed; its log is $log"
+  fi
+  grep -E 'Finished' "$log" | sed 's/^/    /' | tail -n 1
+  rm -rf "$work"
+}
+
 cmd_up() {
   mkdir -p "$state"
   refuse_foreign database "$fixture_db"
@@ -116,6 +141,9 @@ cmd_up() {
   create_user "$ro_user" \
     "grant select on $fixture_db.* to '$ro_user'@'%'" \
     "grant select on $scale_db.* to '$ro_user'@'%'"
+
+  echo "==> models of $(basename "$shop") in $fixture_db (all but $unbuilt)"
+  build_models
   cmd_status
 }
 
@@ -223,6 +251,6 @@ case "${1:-}" in
   status) cmd_status ;;
   fingerprint) cmd_fingerprint ;;
   run) shift; cmd_run "$@" ;;
-  -h|--help|"") sed -n '2,25p' "$0" ;;
+  -h|--help|"") sed -n '2,29p' "$0" ;;
   *) die "unknown command: $1 (see --help)" ;;
 esac
