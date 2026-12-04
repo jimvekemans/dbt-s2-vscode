@@ -269,3 +269,191 @@ fn corpus_guard_counts_every_compiled_model_by_reason() {
     );
     assert_eq!(report["guard"]["refused"][0]["reason"], "locks_rows");
 }
+
+/// `fixtures/live_shop` with its profile's variables, and the warehouse columns of
+/// `fixtures/live/warehouse/20_shop.sql` kept for that connection when `kept`.
+fn live_shop_with_kept_columns(name: &str, kept: bool) -> (PathBuf, PathBuf) {
+    use s2_catalog::RelationKey;
+    use s2_live::{
+        WarehouseAddress, WarehouseColumn, WarehouseRelation, WarehouseSnapshot,
+        prepare_snapshot_path, write_warehouse_snapshot,
+    };
+    let root = std::env::temp_dir()
+        .join(format!("dbt-s2-bin-tests-{}", std::process::id()))
+        .join(name);
+    let _ = std::fs::remove_dir_all(&root);
+    let fixture =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/live_shop");
+    copy_directory(&fixture, &root.join("project"));
+    let cache = root.join("cache");
+    if kept {
+        let column = |name: &str| WarehouseColumn {
+            name: name.to_string(),
+            column_type: "bigint(20)".to_string(),
+            nullable: true,
+        };
+        let tables: [(&str, &[&str]); 4] = [
+            (
+                "raw_customers",
+                &["customer_id", "name", "region", "signed_up", "updated_at"],
+            ),
+            (
+                "raw_orders",
+                &[
+                    "order_id",
+                    "customer_id",
+                    "amount",
+                    "status",
+                    "ordered_at",
+                    "note",
+                ],
+            ),
+            (
+                "raw_payments",
+                &["payment_id", "order_id", "paid_amount", "method", "paid_at"],
+            ),
+            (
+                "raw_payments_archive",
+                &[
+                    "payment_id",
+                    "order_id",
+                    "paid_amount",
+                    "method",
+                    "paid_at",
+                    "archived_at",
+                ],
+            ),
+        ];
+        let relations = tables
+            .iter()
+            .map(|(table, names)| {
+                let columns = names.iter().map(|name| column(name)).collect();
+                (
+                    RelationKey::new("dbt_s2_fixture", table),
+                    WarehouseRelation::Found(columns),
+                )
+            })
+            .collect();
+        let snapshot = WarehouseSnapshot {
+            read_at: std::time::SystemTime::now(),
+            relations,
+        };
+        let address = WarehouseAddress {
+            host: "127.0.0.1".to_string(),
+            port: "3306".to_string(),
+            user: "dbt_s2_dev".to_string(),
+            database: "dbt_s2_fixture".to_string(),
+        };
+        let path = prepare_snapshot_path(&cache, &address);
+        write_warehouse_snapshot(&path, &address, &snapshot).unwrap();
+    }
+    (root.join("project"), cache)
+}
+
+fn run_live_shop(arguments: &[&str]) -> (i32, String, String) {
+    let output = Command::new(env!("CARGO_BIN_EXE_dbt-s2"))
+        .args(arguments)
+        .env("SINGLESTORE_HOST", "127.0.0.1")
+        .env("SINGLESTORE_PORT", "3306")
+        .env("SINGLESTORE_USER", "dbt_s2_dev")
+        .env("SINGLESTORE_PASS", "not-used-77ab")
+        .env("SINGLESTORE_DB", "dbt_s2_fixture")
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    (output.status.code().unwrap_or(-1), stdout, stderr)
+}
+
+fn certain_line(stdout: &str) -> &str {
+    stdout
+        .lines()
+        .find(|line| line.trim_start().starts_with("certain "))
+        .unwrap_or_else(|| panic!("{stdout}"))
+}
+
+#[test]
+fn corpus_uses_kept_warehouse_columns_unless_told_to_ignore_them() {
+    let (project, cache) = live_shop_with_kept_columns("kept-corpus", true);
+    let corpus = |extra: &[&str]| {
+        let mut arguments = vec![
+            "corpus",
+            "--project",
+            text(&project),
+            "--cache-dir",
+            text(&cache),
+        ];
+        arguments.extend(extra);
+        run_live_shop(&arguments)
+    };
+    let (code, stdout, stderr) = corpus(&[]);
+    assert_eq!(code, 0, "{stderr}");
+    assert!(certain_line(&stdout).ends_with("39  100.0%"), "{stdout}");
+    let note = "Warehouse columns as of ";
+    assert_eq!(stderr.matches(note).count(), 1, "{stderr}");
+    assert!(stderr.contains(" (dbt_s2_dev@127.0.0.1:3306)."), "{stderr}");
+
+    let (code, stdout, stderr) = corpus(&["--warehouse-columns", "ignore"]);
+    assert_eq!(code, 0, "{stderr}");
+    assert!(certain_line(&stdout).ends_with("27   79.4%"), "{stdout}");
+    assert!(!stderr.contains(note), "{stderr}");
+
+    let (project, cache) = live_shop_with_kept_columns("no-kept-corpus", false);
+    let (code, stdout, stderr) = run_live_shop(&[
+        "corpus",
+        "--project",
+        text(&project),
+        "--cache-dir",
+        text(&cache),
+    ]);
+    assert_eq!(code, 0, "{stderr}");
+    assert!(certain_line(&stdout).ends_with("27   79.4%"), "{stdout}");
+    assert!(!stderr.contains(note), "{stderr}");
+}
+
+#[test]
+fn trace_and_lineage_use_kept_warehouse_columns() {
+    let (project, cache) = live_shop_with_kept_columns("kept-trace", true);
+    let (code, stdout, stderr) = run_live_shop(&[
+        "trace",
+        "--project",
+        text(&project),
+        "--cache-dir",
+        text(&cache),
+        "--model",
+        "payment_columns",
+        "--column",
+        "paid_amount",
+    ]);
+    assert_eq!(code, 0, "{stderr}");
+    assert!(stdout.contains("raw_payments"), "{stdout}");
+    assert_eq!(
+        stderr.matches("Warehouse columns as of ").count(),
+        1,
+        "{stderr}"
+    );
+
+    let output = project.parent().unwrap().join("lineage.json");
+    let (code, _, stderr) = run_live_shop(&[
+        "lineage",
+        "--project",
+        text(&project),
+        "--cache-dir",
+        text(&cache),
+        "--output",
+        text(&output),
+    ]);
+    assert_eq!(code, 0, "{stderr}");
+    let export: Value =
+        serde_json::from_str(&std::fs::read_to_string(&output).unwrap()).unwrap();
+    let exported = export.to_string();
+    assert!(
+        exported.contains("\"method\""),
+        "raw_payments.method exists only in the warehouse columns"
+    );
+    assert_eq!(
+        stderr.matches("Warehouse columns as of ").count(),
+        1,
+        "{stderr}"
+    );
+}

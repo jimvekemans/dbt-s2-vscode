@@ -5,7 +5,7 @@ use s2_project::RenderVariant;
 use crate::actual;
 use crate::cli::{
     Cli, CompiledArgs, CorpusArgs, Direction, ImpactArgs, LineageArgs, LspArgs,
-    OutputFormat, TraceArgs, VariantArg,
+    OutputFormat, TraceArgs, VariantArg, WarehouseColumnsArg,
 };
 use crate::guard_report;
 use crate::output;
@@ -28,7 +28,7 @@ pub fn run_lsp(_cli: &Cli, args: &LspArgs) -> miette::Result<()> {
 }
 
 pub fn export_lineage(cli: &Cli, args: &LineageArgs) -> miette::Result<()> {
-    let project = load_project(cli, &args.source)?;
+    let project = load_project(cli, &args.source, args.warehouse_columns)?;
     let export = output::lineage_to_json(&project.indexed);
     let text = serde_json::to_string_pretty(&export).into_diagnostic()?;
     match &args.output {
@@ -44,7 +44,7 @@ pub fn export_lineage(cli: &Cli, args: &LineageArgs) -> miette::Result<()> {
 
 pub fn show_trace(cli: &Cli, args: &TraceArgs) -> miette::Result<()> {
     let depth = parse_depth(&args.depth)?;
-    let project = load_project(cli, &args.source)?;
+    let project = load_project(cli, &args.source, args.warehouse_columns)?;
     let lineage = &project.indexed.lineage;
     let start = find_column(lineage, &args.model, &args.column)?;
     let trace = match args.direction {
@@ -61,7 +61,7 @@ pub fn show_trace(cli: &Cli, args: &TraceArgs) -> miette::Result<()> {
 }
 
 pub fn show_impact(cli: &Cli, args: &ImpactArgs) -> miette::Result<()> {
-    let project = load_project(cli, &args.source)?;
+    let project = load_project(cli, &args.source, WarehouseColumnsArg::Ignore)?;
     let lineage = &project.indexed.lineage;
     let columns = args
         .columns
@@ -82,7 +82,7 @@ pub fn summarize_corpus(cli: &Cli, args: &CorpusArgs) -> miette::Result<()> {
         .as_deref()
         .map(actual::read_actual_columns)
         .transpose()?;
-    let project = load_project(cli, &args.source)?;
+    let project = load_project(cli, &args.source, args.warehouse_columns)?;
     let coverage = project.indexed.summarize_coverage();
     let comparison =
         actual.map(|actual| actual::compare_columns(&project.indexed.lineage, &actual));
@@ -149,7 +149,7 @@ pub fn show_compiled(cli: &Cli, args: &CompiledArgs) -> miette::Result<()> {
         VariantArg::Normal => RenderVariant::Normal,
         VariantArg::FullRefresh => RenderVariant::FullRefresh,
     };
-    let project = load_project(cli, &args.source)?;
+    let project = load_project(cli, &args.source, WarehouseColumnsArg::Ignore)?;
     let snapshot = &project.indexed.snapshot;
     let node = snapshot.find_node(&args.model).ok_or_else(|| {
         miette!(

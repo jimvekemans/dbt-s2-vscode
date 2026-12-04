@@ -6,10 +6,14 @@ use std::time::{Duration, Instant};
 use miette::{IntoDiagnostic, miette};
 use s2_catalog::Catalog;
 use s2_engine::{
-    EngineOptions, EngineProject, EngineStats, EnvPlaceholder, PackageInstall,
-    gather_offline_environment, prepare_default_cache_dir,
+    ConnectionStatus, EngineOptions, EngineProject, EngineStats, EnvPlaceholder,
+    PackageInstall, gather_offline_environment, prepare_default_cache_dir,
 };
 use s2_graph::{IndexedProject, index_project};
+use s2_live::{
+    WarehouseAddress, apply_snapshot_to_project, prepare_snapshot_path,
+    read_warehouse_snapshot,
+};
 use s2_project::{
     ArtifactProject, IntrospectedRelation, ProjectError, ProjectSnapshot,
     ProjectSource, SnapshotUpdate, SourceColumns,
@@ -17,6 +21,7 @@ use s2_project::{
 
 use crate::cli::{
     Cli, Command, EngineArgs, InstallPackagesArg, SourceArgs, SourceColumnsArg,
+    WarehouseColumnsArg,
 };
 
 pub struct LoadedProject {
@@ -79,7 +84,13 @@ pub fn report_placeholders(placeholders: &[EnvPlaceholder]) {
     }
 }
 
-pub fn load_project(cli: &Cli, source: &SourceArgs) -> miette::Result<LoadedProject> {
+/// With `Kept`, a `--project` uses the warehouse columns kept for its connection, and
+/// says so once on stderr.
+pub fn load_project(
+    cli: &Cli,
+    source: &SourceArgs,
+    warehouse_columns: WarehouseColumnsArg,
+) -> miette::Result<LoadedProject> {
     let source_columns = match source.source_columns {
         SourceColumnsArg::Auto => SourceColumns::Auto,
         SourceColumnsArg::Complete => SourceColumns::Complete,
@@ -90,7 +101,18 @@ pub fn load_project(cli: &Cli, source: &SourceArgs) -> miette::Result<LoadedProj
         (Some(project), _) => {
             let options = prepare_engine_options(&source.engine, project);
             let mut engine = EngineProject::open(options).into_diagnostic()?;
-            let (indexed, source_time) = index_timed(&mut engine, source_columns)?;
+            let (mut indexed, mut source_time) =
+                index_timed(&mut engine, source_columns)?;
+            if warehouse_columns == WarehouseColumnsArg::Kept {
+                let cache_dir = find_cache_dir(&source.engine, project);
+                let started = Instant::now();
+                if let Some(note) =
+                    apply_kept_columns(&mut indexed, &mut engine, &cache_dir)?
+                {
+                    eprintln!("{note}");
+                }
+                source_time += started.elapsed();
+            }
             (indexed, source_time, Some(engine.stats()))
         }
         (None, Some(artifacts)) => {
@@ -122,6 +144,38 @@ pub fn load_project(cli: &Cli, source: &SourceArgs) -> miette::Result<LoadedProj
         trace_time,
         engine,
     })
+}
+
+/// Applies the kept file that matches the resolved connection; `None` when there is
+/// none (or the profile cannot connect), and nothing changes.
+fn apply_kept_columns(
+    indexed: &mut IndexedProject,
+    engine: &mut EngineProject,
+    cache_dir: &Path,
+) -> miette::Result<Option<String>> {
+    let Ok(ConnectionStatus::Ready(details)) = engine.connection_details() else {
+        return Ok(None);
+    };
+    let address = WarehouseAddress::of(&details);
+    let path = prepare_snapshot_path(cache_dir, &address);
+    if !path.exists() {
+        return Ok(None);
+    }
+    let snapshot = match read_warehouse_snapshot(&path, &address) {
+        Ok(snapshot) => snapshot,
+        Err(error) => {
+            kit_log::warn("kept warehouse columns not used", &[("reason", &error)]);
+            return Ok(None);
+        }
+    };
+    apply_snapshot_to_project(indexed, engine, &snapshot).into_diagnostic()?;
+    let read_at = chrono::DateTime::<chrono::Local>::from(snapshot.read_at);
+    Ok(Some(format!(
+        "Warehouse columns as of {} ({}@{}).",
+        read_at.format("%Y-%m-%d %H:%M"),
+        address.user,
+        details.address()
+    )))
 }
 
 fn index_timed(

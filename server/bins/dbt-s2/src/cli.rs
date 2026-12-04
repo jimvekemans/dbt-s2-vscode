@@ -273,10 +273,23 @@ pub enum SourceColumnsArg {
     Partial,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum WarehouseColumnsArg {
+    /// Use them when a kept file matches the profile's host, port, user and database
+    Kept,
+    /// YAML only
+    Ignore,
+}
+
 #[derive(Debug, Args)]
 pub struct LineageArgs {
     #[command(flatten)]
     pub source: SourceArgs,
+
+    /// Whether to use the warehouse columns kept for this project's connection (by
+    /// dbt-s2 sync or the editor); --project only
+    #[arg(long, env = "DBT_S2_WAREHOUSE_COLUMNS", default_value = "kept")]
+    pub warehouse_columns: WarehouseColumnsArg,
 
     /// Write the JSON to this file instead of stdout
     #[arg(long, env = "DBT_S2_OUTPUT")]
@@ -295,6 +308,11 @@ pub enum Direction {
 pub struct TraceArgs {
     #[command(flatten)]
     pub source: SourceArgs,
+
+    /// Whether to use the warehouse columns kept for this project's connection (by
+    /// dbt-s2 sync or the editor); --project only
+    #[arg(long, env = "DBT_S2_WAREHOUSE_COLUMNS", default_value = "kept")]
+    pub warehouse_columns: WarehouseColumnsArg,
 
     /// Model to start from: its name or unique id
     #[arg(long, env = "DBT_S2_MODEL")]
@@ -331,6 +349,11 @@ pub struct ImpactArgs {
 pub struct CorpusArgs {
     #[command(flatten)]
     pub source: SourceArgs,
+
+    /// Whether to use the warehouse columns kept for this project's connection (by
+    /// dbt-s2 sync or the editor); --project only
+    #[arg(long, env = "DBT_S2_WAREHOUSE_COLUMNS", default_value = "kept")]
+    pub warehouse_columns: WarehouseColumnsArg,
 
     /// Also run every compiled model through live mode's read-only guard and count
     /// the results per reason (details in --report)
