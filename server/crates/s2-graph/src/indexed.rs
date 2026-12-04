@@ -1,9 +1,10 @@
 //! Load, trace and re-render until introspection answers settle; then refresh.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
 use s2_catalog::{Catalog, Completeness, SchemaLookup};
-use s2_lineage::IssueKind;
+use s2_lineage::{BaseColumn, IssueKind};
 use s2_project::{
     NodeId, NodeKind, ProjectError, ProjectSnapshot, ProjectSource, SourceColumns,
     gather_declared_schemas,
@@ -82,6 +83,7 @@ impl IndexedProject {
         }
         self.snapshot = update.snapshot;
         self.update_declared_schemas();
+        let unlisted_before = self.gather_unlisted_reads();
         let mut report = self.lineage.refresh_nodes(
             &update.changed_nodes,
             &self.snapshot,
@@ -91,7 +93,7 @@ impl IndexedProject {
         report
             .retraced
             .extend(self.introspection.re_rendered.iter().cloned());
-        if self.may_prove_other_sources_partial(&report.retraced) {
+        if self.may_prove_other_sources_partial(&report.retraced, &unlisted_before) {
             report.retraced.extend(self.update_partial_sources());
         }
         Ok(report)
@@ -104,33 +106,50 @@ impl IndexedProject {
         report
     }
 
-    /// Which sources are partial can only change when a retraced node reads a column
-    /// no relation lists, read a partial source's unlisted column, or is a source.
-    fn may_prove_other_sources_partial(&self, retraced: &[NodeId]) -> bool {
+    /// Which sources are partial can only change when a retraced node now reads other
+    /// unlisted columns than before, or a source changed.
+    fn may_prove_other_sources_partial(
+        &self,
+        retraced: &[NodeId],
+        unlisted_before: &BTreeMap<NodeId, UnlistedReads>,
+    ) -> bool {
         if self.source_columns != SourceColumns::Auto {
             return false;
         }
-        let reads_unlisted_column = |id: &NodeId| {
-            self.lineage.find_node(id).is_some_and(|node| {
-                node.variants
-                    .iter()
-                    .flat_map(|variant| &variant.lineage.issues)
-                    .any(|issue| issue.kind == IssueKind::UnknownColumn)
-            })
-        };
-        let read_a_partial_source = |id: &NodeId| {
-            self.partial_sources
-                .iter()
-                .any(|partial| partial.read_by.contains(id))
-        };
+        let unlisted_now = self.gather_unlisted_reads();
+        let reads_changed =
+            |id: &NodeId| unlisted_before.get(id) != unlisted_now.get(id);
         let is_source = |id: &NodeId| {
             self.snapshot.nodes.get(id).is_some_and(|node| {
                 matches!(node.kind, NodeKind::Source | NodeKind::Seed)
             })
         };
-        retraced.iter().any(|id| {
-            reads_unlisted_column(id) || read_a_partial_source(id) || is_source(id)
-        })
+        retraced.iter().any(|id| reads_changed(id) || is_source(id))
+    }
+
+    /// Per node that has any: the columns it reads through a relation's unknown
+    /// columns, and the references nothing resolves.
+    fn gather_unlisted_reads(&self) -> BTreeMap<NodeId, UnlistedReads> {
+        let mut unlisted = BTreeMap::new();
+        for node in self.lineage.nodes() {
+            let mut reads = UnlistedReads::default();
+            for variant in &node.variants {
+                let lineage = &variant.lineage;
+                reads
+                    .through_unknown
+                    .extend(lineage.unknown_column_reads.iter().cloned());
+                let unresolved = lineage
+                    .issues
+                    .iter()
+                    .filter(|issue| issue.kind == IssueKind::UnknownColumn)
+                    .map(|issue| issue.message.clone());
+                reads.unresolved.extend(unresolved);
+            }
+            if reads != UnlistedReads::default() {
+                unlisted.insert(node.summary.id.clone(), reads);
+            }
+        }
+        unlisted
     }
 
     /// Opens the sources the project proves partial and closes those it no longer
@@ -206,6 +225,12 @@ impl IndexedProject {
             self.update_source_completeness(&id, Completeness::Open);
         }
     }
+}
+
+#[derive(Debug, Default, PartialEq, Eq)]
+struct UnlistedReads {
+    through_unknown: BTreeSet<BaseColumn>,
+    unresolved: BTreeSet<String>,
 }
 
 fn gather_partial_ids(partial_sources: &[PartialSource]) -> Vec<NodeId> {

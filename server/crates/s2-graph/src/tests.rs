@@ -900,3 +900,14 @@ fn an_unknown_relation_says_what_its_database_declares() {
         ]
     );
 }
+
+#[test]
+fn auto_lists_a_new_unlisted_column_of_a_source_already_partial() {
+    let before = orders_and_customers("select id, discount from raw.orders");
+    let after = orders_and_customers("select id, discount, coupon from raw.orders");
+    let (mut project, mut source) = index_auto(vec![before, after]);
+
+    project.refresh_changed_files(&mut source, &[]).unwrap();
+    let partial = &project.summarize_coverage().partial_sources;
+    assert_eq!(partial[0].missing_columns, ["coupon", "discount"]);
+}
