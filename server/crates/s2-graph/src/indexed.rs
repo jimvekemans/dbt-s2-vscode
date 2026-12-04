@@ -99,7 +99,7 @@ impl IndexedProject {
 
     /// Coverage, with the sources the project proves partial.
     pub fn summarize_coverage(&self) -> CoverageReport {
-        let mut report = self.lineage.summarize_coverage();
+        let mut report = self.lineage.summarize_coverage(&self.snapshot);
         report.partial_sources = self.partial_sources.clone();
         report
     }

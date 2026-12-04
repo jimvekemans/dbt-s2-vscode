@@ -291,9 +291,10 @@ fn coverage_counts_every_untraced_column_with_a_reason() {
         not_compiled,
         documented,
     ];
-    let (_, lineage) = build(&snapshot(nodes));
+    let project_snapshot = snapshot(nodes);
+    let (_, lineage) = build(&project_snapshot);
 
-    let coverage = lineage.summarize_coverage();
+    let coverage = lineage.summarize_coverage(&project_snapshot);
     let untraced: Vec<(String, UntracedReason)> = coverage
         .untraced
         .iter()
@@ -340,10 +341,10 @@ fn coverage_counts_every_untraced_column_with_a_reason() {
         .unwrap();
     assert_eq!(
         documented_node.documented,
-        DocumentedCheck::Missing {
-            columns: vec!["not_in_output".to_string()],
-            schema_open: false
-        }
+        DocumentedCheck::Missing(vec![MissingColumn {
+            name: "not_in_output".to_string(),
+            reason: MissingReason::NotInSql,
+        }])
     );
     assert_eq!(coverage.node_statuses[&NodeStatus::NotCompiled], 1);
     assert_eq!(coverage.lineage_issues[&IssueKind::UnknownColumn], 1);
@@ -523,7 +524,7 @@ fn builds_lineage_from_the_artifact_fixture() {
         [RenderVariant::Normal, RenderVariant::FullRefresh]
     );
 
-    let coverage = lineage.summarize_coverage();
+    let coverage = lineage.summarize_coverage(&snapshot);
     assert_eq!(coverage.totals.models, 4);
     assert_eq!(coverage.totals.traced, 3);
     assert_eq!(coverage.node_statuses[&NodeStatus::NotCompiled], 1);
@@ -794,7 +795,7 @@ fn an_untraced_column_behind_a_star_names_the_issue_where_it_is_computed() {
         ),
     ]);
     let (_, lineage) = build(&project_snapshot);
-    let untraced = lineage.summarize_coverage().untraced;
+    let untraced = lineage.summarize_coverage(&project_snapshot).untraced;
     let details: Vec<(&str, Option<&str>)> = untraced
         .iter()
         .map(|column| (column.column.column.as_str(), column.detail.as_deref()))
@@ -811,5 +812,61 @@ fn an_untraced_column_behind_a_star_names_the_issue_where_it_is_computed() {
                 Some("UnknownColumn: `v.gone` is not a column of v")
             ),
         ]
+    );
+}
+
+#[test]
+fn a_missing_documented_column_says_why() {
+    let mut stale = model(
+        "stale",
+        "select o.id as order_id from raw.orders o where o.amount > 0",
+        &["source.shop.raw.orders"],
+    );
+    stale.declared_columns = declared(&["order_id", "id", "amount", "never_written"]);
+    let mut open = model(
+        "open",
+        "select * from raw.events",
+        &["source.shop.raw.events"],
+    );
+    open.declared_columns = declared(&["id", "payload"]);
+    let project_snapshot = snapshot(vec![
+        source("orders", &["id", "amount"]),
+        source("events", &[]),
+        stale,
+        open,
+    ]);
+    let (_, lineage) = build(&project_snapshot);
+    let coverage = lineage.summarize_coverage(&project_snapshot);
+    let reasons = |name: &str| -> Vec<(String, MissingReason)> {
+        let node = coverage
+            .nodes
+            .iter()
+            .find(|node| node.node == model_id(name));
+        match &node.unwrap().documented {
+            DocumentedCheck::Missing(columns) => columns
+                .iter()
+                .map(|column| (column.name.clone(), column.reason))
+                .collect(),
+            other => panic!("{other:?}"),
+        }
+    };
+    assert_eq!(
+        reasons("stale"),
+        [
+            ("id".to_string(), MissingReason::DroppedBySql),
+            ("amount".to_string(), MissingReason::DroppedBySql),
+            ("never_written".to_string(), MissingReason::NotInSql),
+        ]
+    );
+    assert_eq!(
+        reasons("open"),
+        [
+            ("id".to_string(), MissingReason::ThroughOpenStar),
+            ("payload".to_string(), MissingReason::ThroughOpenStar),
+        ]
+    );
+    assert_eq!(
+        coverage.documented_missing_by_reason[&MissingReason::DroppedBySql],
+        2
     );
 }

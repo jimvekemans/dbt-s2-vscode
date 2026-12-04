@@ -247,11 +247,26 @@ pub enum DocumentedCheck {
     Undocumented,
     NotTraced,
     AllInferred,
-    /// `schema_open`: a star over unknown columns may still supply them.
-    Missing {
-        columns: Vec<String>,
-        schema_open: bool,
-    },
+    Missing(Vec<MissingColumn>),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MissingColumn {
+    pub name: String,
+    pub reason: MissingReason,
+}
+
+/// Why a documented column is not in the inferred output.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum MissingReason {
+    /// The compiled SQL never names it: the YAML is stale.
+    NotInSql,
+    /// The SQL names it, yet the result does not carry it: renamed, only filtered or
+    /// joined on, or left out of the outer select. The YAML is stale.
+    DroppedBySql,
+    /// The result is open: a star over a partial or unknown relation may carry it,
+    /// which only the warehouse can confirm.
+    ThroughOpenStar,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -279,8 +294,8 @@ pub struct CoverageTotals {
     pub columns: ColumnCounts,
     pub documented_models: usize,
     pub documented_all_inferred: usize,
+    /// Models with documented columns missing from the inferred output.
     pub documented_missing: usize,
-    pub documented_missing_with_open_schema: usize,
 }
 
 /// A source or seed that a model reads a column of that its YAML does not list.
@@ -300,6 +315,8 @@ pub struct CoverageReport {
     pub untraced: Vec<UntracedColumn>,
     pub node_statuses: BTreeMap<NodeStatus, usize>,
     pub lineage_issues: BTreeMap<IssueKind, usize>,
+    /// Documented columns missing from the inferred output, by reason.
+    pub documented_missing_by_reason: BTreeMap<MissingReason, usize>,
     /// Under `SourceColumns::Auto`: the sources the project proves partial.
     pub partial_sources: Vec<PartialSource>,
 }

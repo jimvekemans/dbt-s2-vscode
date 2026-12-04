@@ -8,8 +8,8 @@ use serde_json::{Value, json};
 
 use s2_graph::{
     ColumnCounts, ColumnCoverage, ColumnEdge, ColumnId, ColumnTrace, CoverageReport,
-    DocumentedCheck, ImpactReport, IndexedProject, NodeStatus, PartialSource,
-    ProjectLineage, TraceStep, UntracedReason,
+    DocumentedCheck, ImpactReport, IndexedProject, MissingReason, NodeStatus,
+    PartialSource, ProjectLineage, TraceStep, UntracedReason,
 };
 use s2_lineage::{Confidence, InputRole, UsageRole};
 use s2_project::{NodeId, NodeKind, ProjectSnapshot, RenderVariant};
@@ -322,17 +322,38 @@ pub fn render_corpus(summary: &CorpusSummary, report_path: Option<&Path>) -> Str
     let checked = totals.documented_all_inferred + totals.documented_missing;
     let _ = writeln!(
         text,
-        "\nDocumented columns inferred: {} of {} models ({}); {} of the misses have an \
-         open schema",
+        "\nDocumented columns inferred: {} of {} models ({})",
         totals.documented_all_inferred,
         checked,
         share(totals.documented_all_inferred, checked),
-        totals.documented_missing_with_open_schema
     );
+    render_documented_misses(&mut text, &summary.coverage.documented_missing_by_reason);
     if let Some(path) = report_path {
         let _ = writeln!(text, "Report: {}", path.display());
     }
     text
+}
+
+fn render_documented_misses(
+    text: &mut String,
+    by_reason: &BTreeMap<MissingReason, usize>,
+) {
+    let count = |reason| by_reason.get(&reason).copied().unwrap_or_default();
+    let not_in_sql = count(MissingReason::NotInSql);
+    let dropped = count(MissingReason::DroppedBySql);
+    let open_star = count(MissingReason::ThroughOpenStar);
+    let _ = writeln!(
+        text,
+        "   documented columns not inferred: {}",
+        not_in_sql + dropped + open_star
+    );
+    for (label, count) in [
+        ("never named in the SQL (stale YAML)", not_in_sql),
+        ("named, but not in the result (stale YAML)", dropped),
+        ("maybe through a star over an open relation", open_star),
+    ] {
+        let _ = writeln!(text, "      {label:<44} {count:>5}");
+    }
 }
 
 fn render_partial_sources(text: &mut String, partial_sources: &[PartialSource]) {
@@ -442,7 +463,7 @@ pub fn corpus_totals_to_json(summary: &CorpusSummary) -> Value {
             "models": totals.documented_models,
             "all_inferred": totals.documented_all_inferred,
             "missing": totals.documented_missing,
-            "missing_with_open_schema": totals.documented_missing_with_open_schema,
+            "missing_columns_by_reason": map_to_json(&coverage.documented_missing_by_reason),
             "match_rate": match checked {
                 0 => Value::Null,
                 _ => json!(totals.documented_all_inferred as f64 / checked as f64),
@@ -531,10 +552,18 @@ fn documented_to_json(check: &DocumentedCheck) -> Value {
         DocumentedCheck::Undocumented => json!("undocumented"),
         DocumentedCheck::NotTraced => json!("not traced"),
         DocumentedCheck::AllInferred => json!("all inferred"),
-        DocumentedCheck::Missing {
-            columns,
-            schema_open,
-        } => json!({ "missing": columns, "schema_open": schema_open }),
+        DocumentedCheck::Missing(columns) => {
+            let missing: Vec<Value> = columns
+                .iter()
+                .map(|column| {
+                    json!({
+                        "column": column.name,
+                        "reason": format!("{:?}", column.reason),
+                    })
+                })
+                .collect();
+            json!({ "missing": missing })
+        }
     }
 }
 
