@@ -1,30 +1,28 @@
 // Read-only Markdown documents shown in a preview tab.
 
+import * as fs from "node:fs";
+import * as path from "node:path";
 import * as vscode from "vscode";
+import { openableLinks } from "./reports";
 
-export const REPORT_SCHEME = "dbt-s2-report";
+/**
+ * Reports are written as files under the extension's storage and previewed from there:
+ * the Markdown preview opens relative links from a file, but renders `file:` links
+ * and links from virtual documents as plain text or not at all.
+ */
+export class ReportDocuments implements vscode.Disposable {
+  constructor(private readonly storageDir: string) {}
 
-export class ReportDocuments implements vscode.TextDocumentContentProvider, vscode.Disposable {
-  private readonly texts = new Map<string, string>();
-  private readonly changed = new vscode.EventEmitter<vscode.Uri>();
-  readonly onDidChange = this.changed.event;
-  private readonly registration = vscode.workspace.registerTextDocumentContentProvider(REPORT_SCHEME, this);
-
-  provideTextDocumentContent(uri: vscode.Uri): string {
-    return this.texts.get(uri.toString()) ?? "";
+  /** `projectDir`: where the report's project-relative and `file:` links point. */
+  async show(title: string, markdown: string, projectDir: string): Promise<void> {
+    const dir = path.join(this.storageDir, "reports");
+    await fs.promises.mkdir(dir, { recursive: true });
+    const file = path.join(dir, `${title.replace(/[\\/:*?"<>|]+/g, " ")}.md`);
+    await fs.promises.writeFile(file, openableLinks(markdown, projectDir, dir));
+    await vscode.commands.executeCommand("markdown.showPreview", vscode.Uri.file(file));
   }
 
-  async show(title: string, markdown: string): Promise<void> {
-    const uri = vscode.Uri.from({ scheme: REPORT_SCHEME, path: `/${title.replace(/[\\/:*?"<>|]+/g, " ")}.md` });
-    this.texts.set(uri.toString(), markdown);
-    this.changed.fire(uri);
-    await vscode.commands.executeCommand("markdown.showPreview", uri);
-  }
-
-  dispose(): void {
-    this.registration.dispose();
-    this.changed.dispose();
-  }
+  dispose(): void {}
 }
 
 export function errorText(error: unknown): string {

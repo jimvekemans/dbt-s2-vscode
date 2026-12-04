@@ -1,3 +1,4 @@
+import * as path from "node:path";
 // Markdown shown in preview tabs: the coverage report, and links made openable there.
 
 import type { CoverageSummary } from "./generated/CoverageSummary";
@@ -6,13 +7,20 @@ import type { GapItem } from "./generated/GapItem";
 import { plural } from "./words";
 
 /** Project-relative links (`models/a.sql#L12`) become absolute file links, which the preview can open. */
-export function absolutiseLinks(markdown: string, projectDir: string): string {
-  const base = projectDir.replace(/\/+$/, "");
+/**
+ * Project-relative and `file:` links, rewritten relative to `fromDir` (where the
+ * report file is), keeping `#L<line>`: the only form the Markdown preview both
+ * renders and opens.
+ */
+export function openableLinks(markdown: string, projectDir: string, fromDir: string): string {
   return markdown.replace(/\]\(([^)\s]+)\)/g, (whole, target: string) => {
-    if (/^[a-z][a-z0-9+.-]*:/i.test(target) || target.startsWith("#") || target.startsWith("/")) return whole;
-    const [path, fragment] = target.split("#", 2);
-    const url = "file://" + encodeURI(`${base}/${decodeURI(path).replace(/^\.\//, "")}`);
-    return `](${url}${fragment ? `#${fragment}` : ""})`;
+    const [address, fragment] = target.split("#", 2);
+    let file: string;
+    if (address.startsWith("file://")) file = decodeURI(address.slice("file://".length));
+    else if (/^[a-z][a-z0-9+.-]*:/i.test(target) || target.startsWith("#") || target.startsWith("/")) return whole;
+    else file = path.join(projectDir, decodeURI(address));
+    const relative = path.relative(fromDir, file).split(path.sep).join("/");
+    return `](${encodeURI(relative)}${fragment ? `#${fragment}` : ""})`;
   });
 }
 

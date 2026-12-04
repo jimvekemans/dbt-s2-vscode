@@ -205,7 +205,7 @@ export class StatusBar implements vscode.Disposable {
       { location: vscode.ProgressLocation.Window, title: "dbt S2: measuring coverage" },
       () => server.request<CoverageSummary>(COVERAGE),
     );
-    await this.reports.show(`Coverage ${server.name}`, coverageMarkdown(server.name, summary));
+    await this.reports.show(`Coverage ${server.name}`, coverageMarkdown(server.name, summary), server.projectDir);
   }
 
   dispose(): void {

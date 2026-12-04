@@ -9,10 +9,15 @@ import { ColumnTrace } from "./trace";
 
 let projects: Projects | undefined;
 
-export async function activate(context: vscode.ExtensionContext): Promise<void> {
+/** What `activate` returns, for other extensions and the end-to-end tests. */
+export interface DbtS2Api {
+  projects: Projects;
+}
+
+export async function activate(context: vscode.ExtensionContext): Promise<DbtS2Api> {
   const output = vscode.window.createOutputChannel("dbt S2");
   projects = new Projects(output, context.extensionUri.fsPath);
-  const reports = new ReportDocuments();
+  const reports = new ReportDocuments(context.globalStorageUri.fsPath);
   context.subscriptions.push(
     output,
     projects,
@@ -24,6 +29,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     registerImpact(projects, reports),
   );
   await projects.discover();
+  return { projects };
 }
 
 export async function deactivate(): Promise<void> {

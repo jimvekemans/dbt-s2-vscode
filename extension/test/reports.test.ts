@@ -1,16 +1,16 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { listTargets, profileName } from "../src/profiles";
-import { absolutiseLinks, coverageMarkdown } from "../src/reports";
+import { coverageMarkdown, openableLinks } from "../src/reports";
 import { labelWords } from "../src/words";
 
-test("project-relative links open from the preview; others are left alone", () => {
-  const md = "[a](models/a.sql#L12) [b](./seeds/my file.csv) [c](https://x.y/z) [d](#top) [e](/abs/f.sql#L1)";
+test("report links point from the report file to the project, keeping the line", () => {
+  const md = "[a](models/a.sql#L12) [b](./seeds/my file.csv) [c](https://x.y/z) [d](#top) [e](/abs/f.sql#L1) [f](file:///w/m/x.sql#L3,7)";
   assert.equal(
-    absolutiseLinks(md, "/work/shop/"),
-    "[a](file:///work/shop/models/a.sql#L12) [b](./seeds/my file.csv) [c](https://x.y/z) [d](#top) [e](/abs/f.sql#L1)",
+    openableLinks(md, "/work/shop/", "/home/u/storage/reports"),
+    "[a](../../../../work/shop/models/a.sql#L12) [b](./seeds/my file.csv) [c](https://x.y/z) [d](#top) [e](/abs/f.sql#L1) [f](../../../../w/m/x.sql#L3,7)",
   );
-  assert.equal(absolutiseLinks("[b](seeds/my%20file.csv)", "/w"), "[b](file:///w/seeds/my%20file.csv)");
+  assert.equal(openableLinks("[b](seeds/my%20file.csv)", "/w", "/w/r"), "[b](../seeds/my%20file.csv)");
 });
 
 test("coverage report: counts, then gaps with reason and fix", () => {
