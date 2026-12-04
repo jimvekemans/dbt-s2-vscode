@@ -1,0 +1,7 @@
+{
+  "default_database": "dw",
+  "relations": {
+    "raw.orders": { "columns": ["order_id", "created_at"] },
+    "raw.refunds": { "columns": ["order_id", "created_at"] }
+  }
+}

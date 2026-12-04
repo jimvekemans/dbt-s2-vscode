@@ -1,0 +1,14 @@
+{
+  "outputs": [
+    { "name": "category_id", "transform": "Copied", "inputs": ["raw.categories.category_id"] },
+    { "name": "path", "transform": "Computed", "inputs": ["raw.categories.category_name"] }
+  ],
+  "schema": { "completeness": "Closed", "order": "Trusted", "unknown_columns_from": [] },
+  "row_dependencies": [
+    "filter raw.categories.parent_id",
+    "join_key raw.categories.category_id",
+    "join_key raw.categories.parent_id"
+  ],
+  "reads": ["raw.categories"],
+  "issues": []
+}

@@ -7657,6 +7657,7 @@ version = "0.0.0"
 dependencies = [
  "s2-catalog",
  "s2-sql",
+ "serde_json",
 ]
 
 [[package]]

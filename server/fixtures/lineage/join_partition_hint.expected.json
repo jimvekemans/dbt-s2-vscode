@@ -1,0 +1,16 @@
+{
+  "outputs": [
+    { "name": "order_id", "transform": "Copied", "inputs": ["raw.orders.order_id"] },
+    { "name": "segment", "transform": "Copied", "inputs": ["raw.customers.segment"] }
+  ],
+  "schema": { "completeness": "Closed", "order": "Trusted", "unknown_columns_from": [] },
+  "row_dependencies": [
+    "filter raw.orders.status",
+    "join_key raw.customers.customer_id",
+    "join_key raw.customers.customer_no",
+    "join_key raw.orders.customer_id",
+    "join_key raw.orders.customer_no"
+  ],
+  "reads": ["raw.customers", "raw.orders"],
+  "issues": []
+}

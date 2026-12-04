@@ -1,0 +1,19 @@
+{
+  "outputs": [
+    { "name": "staged_at", "transform": "Constant", "inputs": [] },
+    { "name": "feed_key", "transform": "Renamed", "inputs": ["raw.feed.feed_id (through unknown columns)"] },
+    { "name": "batch_no", "transform": "Copied", "inputs": ["raw.feed.batch_no (through unknown columns)"] }
+  ],
+  "schema": { "completeness": "Open", "order": "Trusted", "unknown_columns_from": ["raw.feed"] },
+  "row_dependencies": [],
+  "reads": ["raw.feed"],
+  "issues": [],
+  "symbols": [
+    "2:39 raw.feed Relation -> relation raw.feed",
+    "4:8 s TableAlias -> def 5:13",
+    "4:13 s TableAlias -> def 5:13",
+    "4:15 feed_id Column -> def 2:12",
+    "4:36 batch_no Column -> def 2:12",
+    "5:6 staged Cte -> def 1:6"
+  ]
+}

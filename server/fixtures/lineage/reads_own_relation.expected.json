@@ -1,0 +1,14 @@
+{
+  "outputs": [
+    { "name": "reading_id", "transform": "Copied", "inputs": ["raw.meter_readings.reading_id"] },
+    { "name": "meter_id", "transform": "Copied", "inputs": ["raw.meter_readings.meter_id"] },
+    { "name": "read_at", "transform": "Copied", "inputs": ["raw.meter_readings.read_at"] }
+  ],
+  "schema": { "completeness": "Closed", "order": "Trusted", "unknown_columns_from": [] },
+  "row_dependencies": [
+    "filter dw.meter_history.read_at",
+    "filter raw.meter_readings.read_at"
+  ],
+  "reads": ["dw.meter_history (itself)", "raw.meter_readings"],
+  "issues": []
+}

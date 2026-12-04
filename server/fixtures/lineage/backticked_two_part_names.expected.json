@@ -1,0 +1,17 @@
+{
+  "outputs": [
+    { "name": "order_id", "transform": "Renamed", "inputs": ["raw.Order Lines.Order ID"] },
+    { "name": "total", "transform": "Copied", "inputs": ["raw.Order Lines.total"] }
+  ],
+  "schema": { "completeness": "Closed", "order": "Trusted", "unknown_columns_from": [] },
+  "row_dependencies": [],
+  "reads": ["raw.Order Lines"],
+  "issues": [],
+  "symbols": [
+    "1:8 t TableAlias -> def 2:26",
+    "1:12 Order ID Column -> raw.Order Lines.Order ID",
+    "1:36 t TableAlias -> def 2:26",
+    "1:40 total Column -> raw.Order Lines.total",
+    "2:6 raw.order lines Relation -> relation raw.Order Lines"
+  ]
+}

@@ -1,0 +1,24 @@
+{
+  "outputs": [
+    { "name": "rider_id", "transform": "Copied", "inputs": ["raw.rides.rider_id"] },
+    { "name": "ride_id", "transform": "Copied", "inputs": ["raw.rides.ride_id"] },
+    {
+      "name": "ride_seq",
+      "transform": "Windowed",
+      "inputs": ["raw.rides.rider_id (condition)", "raw.rides.started_at (condition)"]
+    },
+    {
+      "name": "running_km",
+      "transform": "Windowed",
+      "inputs": [
+        "raw.rides.distance_km",
+        "raw.rides.rider_id (condition)",
+        "raw.rides.started_at (condition)"
+      ]
+    }
+  ],
+  "schema": { "completeness": "Closed", "order": "Trusted", "unknown_columns_from": [] },
+  "row_dependencies": [],
+  "reads": ["raw.rides"],
+  "issues": []
+}

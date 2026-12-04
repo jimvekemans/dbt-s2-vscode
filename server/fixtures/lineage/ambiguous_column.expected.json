@@ -1,0 +1,14 @@
+{
+  "outputs": [
+    { "name": "order_id", "transform": "Copied", "inputs": ["raw.orders.order_id"] },
+    {
+      "name": "created_at",
+      "transform": "Copied",
+      "inputs": ["raw.orders.created_at (ambiguous)", "raw.refunds.created_at (ambiguous)"]
+    }
+  ],
+  "schema": { "completeness": "Closed", "order": "Trusted", "unknown_columns_from": [] },
+  "row_dependencies": ["join_key raw.orders.order_id", "join_key raw.refunds.order_id"],
+  "reads": ["raw.orders", "raw.refunds"],
+  "issues": ["AmbiguousColumn: `created_at` matches o, r"]
+}

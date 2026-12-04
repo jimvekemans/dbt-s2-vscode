@@ -1,0 +1,6 @@
+{
+  "default_database": "dw",
+  "relations": {
+    "raw.rides": { "columns": ["ride_id", "rider_id", "started_at", "distance_km"] }
+  }
+}

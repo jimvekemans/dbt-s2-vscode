@@ -1,0 +1,6 @@
+{
+  "default_database": "dw",
+  "relations": {
+    "raw.Order Lines": { "columns": ["Order ID", "total"] }
+  }
+}

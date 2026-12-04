@@ -1,0 +1,7 @@
+{
+  "default_database": "dw",
+  "relations": {
+    "raw.web_orders": { "columns": ["order_ref", "ordered_at"] },
+    "raw.shop_sales": { "columns": ["receipt_no", "sold_at"] }
+  }
+}

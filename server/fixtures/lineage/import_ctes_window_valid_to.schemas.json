@@ -1,0 +1,7 @@
+{
+  "default_database": "dw",
+  "relations": {
+    "raw.price_changes": { "columns": ["product_id", "price", "changed_at"] },
+    "raw.products": { "columns": ["product_id", "product_name"] }
+  }
+}

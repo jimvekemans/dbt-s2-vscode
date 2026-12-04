@@ -1,5 +1,5 @@
 use miette::{IntoDiagnostic, WrapErr, miette};
-use s2_catalog::Catalog;
+use s2_catalog::{Catalog, DatabaseName};
 use s2_graph::{ColumnId, Depth, ProjectLineage};
 use s2_project::NodeId;
 
@@ -22,7 +22,13 @@ pub fn show_lineage(_cli: &Cli, args: &LineageArgs) -> miette::Result<()> {
         println!("lineage: no model query found (dummy)");
         return Ok(());
     };
-    let lineage = s2_lineage::trace_query(query, &Catalog::new());
+    let catalog = Catalog::new();
+    let context = s2_lineage::LineageContext {
+        schemas: &catalog,
+        default_database: DatabaseName(String::new()), // dummy
+        model: None,
+    };
+    let lineage = s2_lineage::trace_query(query, &context);
     println!("lineage: {} output columns (dummy)", lineage.outputs.len());
     Ok(())
 }

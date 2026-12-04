@@ -1,0 +1,11 @@
+{
+  "outputs": [
+    { "name": "order_ref", "transform": "Renamed", "inputs": ["raw.shop_sales.receipt_no", "raw.web_orders.order_ref"] },
+    { "name": "ordered_at", "transform": "Renamed", "inputs": ["raw.shop_sales.sold_at", "raw.web_orders.ordered_at"] },
+    { "name": "channel", "transform": "Constant", "inputs": [] }
+  ],
+  "schema": { "completeness": "Closed", "order": "Trusted", "unknown_columns_from": [] },
+  "row_dependencies": [],
+  "reads": ["raw.shop_sales", "raw.web_orders"],
+  "issues": []
+}

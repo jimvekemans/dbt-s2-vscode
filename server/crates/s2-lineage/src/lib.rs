@@ -3,9 +3,33 @@
 //!
 //! Positions are parser spans; convert them with `s2_sql::locate_span`.
 
-use s2_catalog::{RelationKey, SchemaLookup};
+mod expr;
+mod query;
+mod scope;
+
+#[cfg(test)]
+mod tests;
+
+use std::collections::HashSet;
+
+use s2_catalog::{
+    Column, ColumnOrder, Completeness, DatabaseName, RelationKey, RelationSchema,
+    SchemaLookup, SchemaOrigin,
+};
 use s2_sql::Query;
 use s2_sql::sqlparser::tokenizer::Span;
+
+use crate::query::{TracedQuery, Tracer};
+use crate::scope::ScopeColumn;
+
+/// What the resolver needs besides the query.
+pub struct LineageContext<'a> {
+    pub schemas: &'a dyn SchemaLookup,
+    /// Applied to one-part table names that are not CTEs.
+    pub default_database: DatabaseName,
+    /// The relation this query writes to, so that reading it is recognised.
+    pub model: Option<RelationKey>,
+}
 
 /// A column of a relation outside the query (a table, view or model).
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -14,38 +38,39 @@ pub struct BaseColumn {
     pub column: String,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum InputRole {
     Value,
     Condition,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Transform {
+    Constant,
     Copied,
     Renamed,
     Cast,
     Computed,
     Aggregated,
     Windowed,
-    Constant,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum UsageRole {
     Filter,
     JoinKey,
     GroupKey,
     SortKey,
-    WindowPartition,
-    WindowOrder,
     Having,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// Ordered from most to least certain.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Confidence {
     Certain,
+    /// Attributed to a relation whose columns are not all known.
     ThroughUnknownColumns,
+    /// Several relations could supply the column; all candidates are listed.
     Ambiguous,
 }
 
@@ -59,11 +84,36 @@ pub struct ColumnInput {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OutputColumn {
     pub name: String,
+    /// The select item, or the star that produced the column.
     pub defined_at: Span,
     /// The expression as SQL text.
     pub expression: String,
+    /// End to end, from the base columns to this output.
     pub transform: Transform,
+    /// From an outermost cast, here or in the column this one copies.
+    pub data_type: Option<String>,
     pub inputs: Vec<ColumnInput>,
+}
+
+/// The query's result as a relation, ready to register in the catalog.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OutputSchema {
+    pub columns: Vec<Column>,
+    pub completeness: Completeness,
+    pub order: ColumnOrder,
+    /// Relations whose unknown columns a star carries into the result.
+    pub unknown_columns_from: Vec<RelationKey>,
+}
+
+impl OutputSchema {
+    pub fn to_relation_schema(&self) -> RelationSchema {
+        RelationSchema {
+            columns: self.columns.clone(),
+            completeness: self.completeness,
+            order: self.order,
+            origin: SchemaOrigin::Inferred,
+        }
+    }
 }
 
 /// A column that decides which rows appear rather than what a value is.
@@ -71,6 +121,21 @@ pub struct OutputColumn {
 pub struct ColumnUsage {
     pub column: BaseColumn,
     pub role: UsageRole,
+    pub confidence: Confidence,
+    pub at: Span,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReadKind {
+    Upstream,
+    /// The model reads the relation it writes (incremental models).
+    OwnRelation,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RelationRead {
+    pub relation: RelationKey,
+    pub kind: ReadKind,
     pub at: Span,
 }
 
@@ -83,21 +148,32 @@ pub enum SymbolKind {
     ColumnAlias,
 }
 
-/// A name in the query and what it resolved to, for hover and go-to-definition.
+/// One hop from a name: a definition in this query, or something outside it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SymbolTarget {
+    Definition(Span),
+    Column(BaseColumn),
+    Relation(RelationKey),
+}
+
+/// A name in the query and what it resolves to; no targets means unresolved, several
+/// mean ambiguous.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Symbol {
     pub name: String,
     pub kind: SymbolKind,
     pub at: Span,
-    pub resolves_to: Vec<BaseColumn>,
+    pub targets: Vec<SymbolTarget>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum IssueKind {
     AmbiguousColumn,
     UnknownColumn,
     UnknownRelation,
     DuplicateOutputName,
+    UnionAlignedByName,
+    UnionWidthMismatch,
     UnsupportedSyntax,
 }
 
@@ -108,15 +184,91 @@ pub struct LineageIssue {
     pub at: Span,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct QueryLineage {
     pub outputs: Vec<OutputColumn>,
+    pub schema: OutputSchema,
+    /// Of every scope that feeds the result, deduplicated by column and role.
     pub row_dependencies: Vec<ColumnUsage>,
+    pub relations_read: Vec<RelationRead>,
+    /// In source order.
     pub symbols: Vec<Symbol>,
     pub issues: Vec<LineageIssue>,
 }
 
-pub fn trace_query(query: &Query, schemas: &dyn SchemaLookup) -> QueryLineage {
-    let _ = (query, schemas);
-    QueryLineage::default() // dummy
+pub fn trace_query(query: &Query, context: &LineageContext) -> QueryLineage {
+    let mut tracer = Tracer::new(context);
+    let traced = tracer.trace_query(query, None);
+    tracer.report_duplicate_names(&traced.columns);
+    let outputs = traced.columns.iter().map(prepare_output).collect();
+    let schema = prepare_schema(&traced);
+    let mut symbols = tracer.symbols;
+    symbols.sort_by_key(|symbol| (symbol.at.start.line, symbol.at.start.column));
+    QueryLineage {
+        outputs,
+        schema,
+        row_dependencies: standardize_usages(traced.row_dependencies),
+        relations_read: standardize_reads(tracer.reads),
+        symbols,
+        issues: tracer.issues,
+    }
+}
+
+fn prepare_output(column: &ScopeColumn) -> OutputColumn {
+    let defined_at = match column.target {
+        SymbolTarget::Definition(at) => at,
+        _ => Span::empty(),
+    };
+    OutputColumn {
+        name: column.name.clone(),
+        defined_at,
+        expression: column.expression.clone(),
+        transform: column.lineage.transform,
+        data_type: column.lineage.data_type.clone(),
+        inputs: column.lineage.inputs.clone(),
+    }
+}
+
+fn prepare_schema(traced: &TracedQuery) -> OutputSchema {
+    let columns = traced
+        .columns
+        .iter()
+        .map(|column| Column {
+            name: column.name.clone(),
+            data_type: column.lineage.data_type.clone(),
+        })
+        .collect();
+    let mut unknown_columns_from: Vec<RelationKey> = Vec::new();
+    for key in traced.unknown.iter().flat_map(|unknown| unknown.keys()) {
+        if !unknown_columns_from.contains(key) {
+            unknown_columns_from.push(key.clone());
+        }
+    }
+    let completeness = match traced.unknown {
+        Some(_) => Completeness::Open,
+        None => Completeness::Closed,
+    };
+    OutputSchema {
+        columns,
+        completeness,
+        order: traced.order,
+        unknown_columns_from,
+    }
+}
+
+/// One usage per column and role, the first occurrence kept.
+fn standardize_usages(usages: Vec<ColumnUsage>) -> Vec<ColumnUsage> {
+    let mut seen = HashSet::new();
+    usages
+        .into_iter()
+        .filter(|usage| seen.insert((usage.column.clone(), usage.role)))
+        .collect()
+}
+
+fn standardize_reads(reads: Vec<RelationRead>) -> Vec<RelationRead> {
+    let mut seen = HashSet::new();
+    reads
+        .into_iter()
+        .filter(|read| seen.insert(read.relation.clone()))
+        .collect()
 }

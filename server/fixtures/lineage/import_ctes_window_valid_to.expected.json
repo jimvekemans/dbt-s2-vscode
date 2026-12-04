@@ -1,0 +1,24 @@
+{
+  "outputs": [
+    { "name": "product_id", "transform": "Copied", "inputs": ["raw.products.product_id"] },
+    { "name": "product_name", "transform": "Copied", "inputs": ["raw.products.product_name"] },
+    { "name": "price", "transform": "Copied", "inputs": ["raw.price_changes.price"] },
+    { "name": "valid_from", "transform": "Renamed", "inputs": ["raw.price_changes.changed_at"] },
+    {
+      "name": "valid_to",
+      "transform": "Windowed",
+      "inputs": [
+        "raw.price_changes.changed_at",
+        "raw.price_changes.changed_at (condition)",
+        "raw.price_changes.product_id (condition)"
+      ]
+    }
+  ],
+  "schema": { "completeness": "Closed", "order": "Trusted", "unknown_columns_from": [] },
+  "row_dependencies": [
+    "join_key raw.price_changes.product_id",
+    "join_key raw.products.product_id"
+  ],
+  "reads": ["raw.price_changes", "raw.products"],
+  "issues": []
+}

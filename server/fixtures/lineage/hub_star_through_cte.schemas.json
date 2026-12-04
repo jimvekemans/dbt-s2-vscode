@@ -1,0 +1,6 @@
+{
+  "default_database": "dw",
+  "relations": {
+    "raw.bikes": { "columns": ["serial_no", "model_name", "loaded_at"] }
+  }
+}

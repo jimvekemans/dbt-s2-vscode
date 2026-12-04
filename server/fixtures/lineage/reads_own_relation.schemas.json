@@ -1,0 +1,8 @@
+{
+  "default_database": "dw",
+  "model": "dw.meter_history",
+  "relations": {
+    "raw.meter_readings": { "columns": ["reading_id", "meter_id", "read_at"] },
+    "dw.meter_history": { "columns": ["reading_id", "meter_id", "read_at"] }
+  }
+}

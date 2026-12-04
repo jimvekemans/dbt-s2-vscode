@@ -1,0 +1,7 @@
+{
+  "default_database": "dw",
+  "relations": {
+    "raw.left_feed": { "columns": ["k"], "completeness": "Open" },
+    "raw.right_feed": { "columns": ["k"], "completeness": "Open" }
+  }
+}

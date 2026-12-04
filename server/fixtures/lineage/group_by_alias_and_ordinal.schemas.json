@@ -1,0 +1,6 @@
+{
+  "default_database": "dw",
+  "relations": {
+    "raw.sales": { "columns": ["sold_at", "store_id", "amount"] }
+  }
+}

@@ -1,0 +1,6 @@
+{
+  "default_database": "dw",
+  "relations": {
+    "raw.customer_versions": { "columns": ["customer_id", "email", "updated_at"] }
+  }
+}

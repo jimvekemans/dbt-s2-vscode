@@ -10,3 +10,6 @@ workspace = true
 [dependencies]
 s2-sql.workspace = true
 s2-catalog.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true

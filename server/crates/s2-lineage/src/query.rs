@@ -1,0 +1,1148 @@
+//! Walks `Query → SetExpr → Select → TableFactor`, `from` before the select list.
+
+use s2_catalog::{ColumnOrder, RelationSchema, standardize_relation_name};
+use s2_sql::sqlparser::ast::{
+    Cte, Expr, GroupByExpr, Ident, JoinConstraint, JoinOperator, ObjectName, OrderBy,
+    OrderByKind, Query, Select, SelectItem, SelectItemQualifiedWildcardKind, SetExpr,
+    SetOperator, Setting, Spanned, TableAlias, TableFactor, TableWithJoins, Value,
+    With,
+};
+use s2_sql::sqlparser::tokenizer::Span;
+
+use crate::expr::{
+    ExprScope, ExprTrace, dedup_inputs, is_column_reference, outermost_cast_type,
+    strip_nested,
+};
+use crate::scope::{
+    Frame, Lineage, MergedColumn, Relation, ScopeColumn, UnknownColumns,
+};
+use crate::{
+    ColumnInput, ColumnUsage, InputRole, IssueKind, LineageContext, LineageIssue,
+    ReadKind, RelationRead, Symbol, SymbolKind, SymbolTarget, Transform, UsageRole,
+};
+
+/// A recursive CTE's lineage stops growing within a few passes; this bounds it.
+const MAX_RECURSIVE_PASSES: usize = 10;
+
+/// The result of one query or select, as the enclosing scope sees it.
+#[derive(Debug, Clone)]
+pub(crate) struct TracedQuery {
+    pub columns: Vec<ScopeColumn>,
+    pub unknown: Option<UnknownColumns>,
+    pub order: ColumnOrder,
+    pub row_dependencies: Vec<ColumnUsage>,
+}
+
+impl TracedQuery {
+    fn opaque() -> TracedQuery {
+        TracedQuery {
+            columns: Vec::new(),
+            unknown: Some(UnknownColumns::opaque()),
+            order: ColumnOrder::Untrusted,
+            row_dependencies: Vec::new(),
+        }
+    }
+}
+
+/// The query-level `order by`, and whether a `limit` makes it decide rows.
+#[derive(Clone, Copy)]
+struct Sorting<'q> {
+    order_by: Option<&'q OrderBy>,
+    limited: bool,
+}
+
+impl Sorting<'_> {
+    const NONE: Sorting<'static> = Sorting {
+        order_by: None,
+        limited: false,
+    };
+}
+
+struct Projection {
+    columns: Vec<ScopeColumn>,
+    /// Items named by an alias or a plain column reference, not by a star.
+    named: Vec<ScopeColumn>,
+    unknown: Option<UnknownColumns>,
+    order: ColumnOrder,
+}
+
+/// Lengths of the accumulators, to undo a speculative pass.
+struct Mark {
+    symbols: usize,
+    issues: usize,
+    reads: usize,
+}
+
+pub(crate) struct Tracer<'c> {
+    context: &'c LineageContext<'c>,
+    pub symbols: Vec<Symbol>,
+    pub issues: Vec<LineageIssue>,
+    pub reads: Vec<RelationRead>,
+}
+
+/// End-to-end transform of a column that wraps `inner` in `outer`.
+pub(crate) fn compose(
+    outer: Transform,
+    inner: &Lineage,
+    output_name: &str,
+) -> Transform {
+    use Transform::*;
+    let composed = match (outer, inner.transform) {
+        (Copied, inner_transform) => inner_transform,
+        (Renamed, Copied) => Renamed,
+        (Renamed, inner_transform) => inner_transform,
+        (Cast, Copied | Renamed | Cast) => Cast,
+        (Cast, inner_transform) => inner_transform,
+        (outer, _) => outer,
+    };
+    if !matches!(composed, Copied | Renamed) {
+        return composed;
+    }
+    let values: Vec<&ColumnInput> = inner
+        .inputs
+        .iter()
+        .filter(|input| input.role == InputRole::Value)
+        .collect();
+    match values.as_slice() {
+        [single] if single.column.column.eq_ignore_ascii_case(output_name) => Copied,
+        [_] => Renamed,
+        _ => composed,
+    }
+}
+
+fn leftmost_branch(body: &SetExpr) -> &SetExpr {
+    match body {
+        SetExpr::SetOperation { left, .. } => leftmost_branch(left),
+        other => other,
+    }
+}
+
+fn output_name(expr: &Expr) -> String {
+    match expr {
+        Expr::Identifier(ident) => ident.value.clone(),
+        Expr::CompoundIdentifier(parts) => parts
+            .last()
+            .map(|part| part.value.clone())
+            .unwrap_or_default(),
+        other => other.to_string(),
+    }
+}
+
+fn ordinal(expr: &Expr) -> Option<usize> {
+    match expr {
+        Expr::Value(value) => match &value.value {
+            Value::Number(number, _) => number.parse::<usize>().ok()?.checked_sub(1),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+fn join_constraint(operator: &JoinOperator) -> Option<&JoinConstraint> {
+    match operator {
+        JoinOperator::Join(constraint)
+        | JoinOperator::Inner(constraint)
+        | JoinOperator::Left(constraint)
+        | JoinOperator::LeftOuter(constraint)
+        | JoinOperator::Right(constraint)
+        | JoinOperator::RightOuter(constraint)
+        | JoinOperator::FullOuter(constraint)
+        | JoinOperator::CrossJoin(constraint)
+        | JoinOperator::Semi(constraint)
+        | JoinOperator::LeftSemi(constraint)
+        | JoinOperator::RightSemi(constraint)
+        | JoinOperator::Anti(constraint)
+        | JoinOperator::LeftAnti(constraint)
+        | JoinOperator::RightAnti(constraint)
+        | JoinOperator::StraightJoin(constraint)
+        | JoinOperator::AsOf { constraint, .. } => Some(constraint),
+        _ => None,
+    }
+}
+
+fn factor_alias(factor: &TableFactor) -> Option<&TableAlias> {
+    match factor {
+        TableFactor::Table { alias, .. }
+        | TableFactor::Derived { alias, .. }
+        | TableFactor::TableFunction { alias, .. }
+        | TableFactor::Function { alias, .. }
+        | TableFactor::UNNEST { alias, .. }
+        | TableFactor::JsonTable { alias, .. }
+        | TableFactor::OpenJsonTable { alias, .. }
+        | TableFactor::NestedJoin { alias, .. }
+        | TableFactor::Pivot { alias, .. }
+        | TableFactor::Unpivot { alias, .. }
+        | TableFactor::MatchRecognize { alias, .. }
+        | TableFactor::XmlTable { alias, .. }
+        | TableFactor::SemanticView { alias, .. } => alias.as_ref(),
+        TableFactor::UnpivotExpr { .. } => None,
+    }
+}
+
+fn to_usages(inputs: Vec<ColumnInput>, role: UsageRole, at: Span) -> Vec<ColumnUsage> {
+    inputs
+        .into_iter()
+        .map(|input| ColumnUsage {
+            column: input.column,
+            role,
+            confidence: input.confidence,
+            at,
+        })
+        .collect()
+}
+
+/// Renames columns positionally from `name (a, b)`; the relation keeps its own row
+/// dependencies.
+fn relation_from_query(
+    name: &str,
+    traced: TracedQuery,
+    alias: Option<&TableAlias>,
+    defined_at: Span,
+) -> Relation {
+    let mut columns = traced.columns;
+    let alias_columns = alias.map(|alias| alias.columns.as_slice()).unwrap_or(&[]);
+    for (column, alias_column) in columns.iter_mut().zip(alias_columns) {
+        column.name = alias_column.name.value.clone();
+        column.lineage.transform =
+            compose(Transform::Copied, &column.lineage, &column.name);
+        column.target = SymbolTarget::Definition(alias_column.name.span);
+    }
+    Relation {
+        name: name.to_string(),
+        key: None,
+        columns,
+        unknown: traced.unknown,
+        order: traced.order,
+        defined_at,
+        row_dependencies: traced.row_dependencies,
+    }
+}
+
+fn same_lineage(left: &Relation, right: &Relation) -> bool {
+    let shape = |relation: &Relation| -> Vec<(String, Transform, Vec<String>)> {
+        relation
+            .columns
+            .iter()
+            .map(|column| {
+                let mut inputs: Vec<String> = column
+                    .lineage
+                    .inputs
+                    .iter()
+                    .map(|input| format!("{:?}", input))
+                    .collect();
+                inputs.sort();
+                (column.name.clone(), column.lineage.transform, inputs)
+            })
+            .collect()
+    };
+    shape(left) == shape(right) && left.unknown == right.unknown
+}
+
+/// Union of two open results: every left alternative pairs with every right one.
+fn union_unknown(
+    left: Option<UnknownColumns>,
+    right: Option<UnknownColumns>,
+) -> Option<UnknownColumns> {
+    match (left, right) {
+        (None, None) => None,
+        (Some(only), None) | (None, Some(only)) => Some(only),
+        (Some(left), Some(right)) => {
+            let mut alternatives = Vec::new();
+            for left_keys in &left.alternatives {
+                for right_keys in &right.alternatives {
+                    let mut keys = left_keys.clone();
+                    keys.extend(right_keys.iter().cloned());
+                    keys.dedup();
+                    alternatives.push(keys);
+                }
+            }
+            Some(UnknownColumns {
+                alternatives,
+                star_at: left.star_at,
+            })
+        }
+    }
+}
+
+impl<'c> Tracer<'c> {
+    pub fn new(context: &'c LineageContext<'c>) -> Tracer<'c> {
+        Tracer {
+            context,
+            symbols: Vec::new(),
+            issues: Vec::new(),
+            reads: Vec::new(),
+        }
+    }
+
+    pub fn add_issue(&mut self, kind: IssueKind, message: String, at: Span) {
+        self.issues.push(LineageIssue { kind, message, at });
+    }
+
+    pub fn add_symbol(
+        &mut self,
+        name: &str,
+        kind: SymbolKind,
+        at: Span,
+        targets: Vec<SymbolTarget>,
+    ) {
+        let name = name.to_string();
+        self.symbols.push(Symbol {
+            name,
+            kind,
+            at,
+            targets,
+        });
+    }
+
+    fn mark(&self) -> Mark {
+        Mark {
+            symbols: self.symbols.len(),
+            issues: self.issues.len(),
+            reads: self.reads.len(),
+        }
+    }
+
+    fn rollback(&mut self, mark: &Mark) {
+        self.symbols.truncate(mark.symbols);
+        self.issues.truncate(mark.issues);
+        self.reads.truncate(mark.reads);
+    }
+
+    pub fn trace_query(
+        &mut self,
+        query: &Query,
+        parent: Option<&Frame>,
+    ) -> TracedQuery {
+        let mut frame = Frame::child_of(parent);
+        if let Some(with) = &query.with {
+            self.trace_ctes(with, &mut frame);
+        }
+        let sorting = Sorting {
+            order_by: query.order_by.as_ref(),
+            limited: query.limit_clause.is_some() || query.fetch.is_some(),
+        };
+        match query.body.as_ref() {
+            SetExpr::Select(select) => self.trace_select(select, &frame, sorting),
+            body => {
+                let mut traced = self.trace_set_expr(body, &frame);
+                self.trace_result_sorting(sorting, &frame, &mut traced);
+                traced
+            }
+        }
+    }
+
+    fn trace_ctes(&mut self, with: &With, frame: &mut Frame) {
+        for cte in &with.cte_tables {
+            let traced = match with.recursive {
+                true => self.trace_recursive_cte(cte, frame),
+                false => self.trace_query(&cte.query, Some(&*frame)),
+            };
+            let alias = &cte.alias;
+            self.report_duplicate_names(&traced.columns);
+            let relation = relation_from_query(
+                &alias.name.value,
+                traced,
+                Some(alias),
+                alias.name.span,
+            );
+            frame.ctes.push(relation);
+        }
+    }
+
+    /// Seeded from the anchor, then retraced with its own lineage until it is stable.
+    fn trace_recursive_cte(&mut self, cte: &Cte, frame: &mut Frame) -> TracedQuery {
+        let alias = &cte.alias;
+        let as_relation = |traced: TracedQuery| {
+            relation_from_query(&alias.name.value, traced, Some(alias), alias.name.span)
+        };
+        let mark = self.mark();
+        let anchor = self.trace_set_expr(leftmost_branch(&cte.query.body), &*frame);
+        let mut current = as_relation(anchor);
+        let mut pass = TracedQuery::opaque();
+        for _ in 0..MAX_RECURSIVE_PASSES {
+            self.rollback(&mark);
+            frame.ctes.push(current.clone());
+            pass = self.trace_query(&cte.query, Some(&*frame));
+            frame.ctes.pop();
+            let next = as_relation(pass.clone());
+            if same_lineage(&next, &current) {
+                break;
+            }
+            current = next;
+        }
+        pass
+    }
+
+    fn trace_set_expr(&mut self, body: &SetExpr, frame: &Frame) -> TracedQuery {
+        match body {
+            SetExpr::Select(select) => self.trace_select(select, frame, Sorting::NONE),
+            SetExpr::Query(query) => self.trace_query(query, Some(frame)),
+            SetExpr::SetOperation {
+                left, op, right, ..
+            } => {
+                let left_traced = self.trace_set_expr(left, frame);
+                let right_traced = self.trace_set_expr(right, frame);
+                match op {
+                    SetOperator::Union => {
+                        self.align_union(left_traced, right_traced, body.span())
+                    }
+                    _ => Self::filter_by(left_traced, right_traced, body.span()),
+                }
+            }
+            other => {
+                let message = "this kind of query body is not traced".to_string();
+                self.add_issue(IssueKind::UnsupportedSyntax, message, other.span());
+                TracedQuery::opaque()
+            }
+        }
+    }
+
+    /// `except` / `intersect`: the right side only decides which rows remain.
+    fn filter_by(mut left: TracedQuery, right: TracedQuery, at: Span) -> TracedQuery {
+        for column in right.columns {
+            let usages = to_usages(column.lineage.inputs, UsageRole::Filter, at);
+            left.row_dependencies.extend(usages);
+        }
+        left.row_dependencies.extend(right.row_dependencies);
+        left
+    }
+
+    fn align_union(
+        &mut self,
+        left: TracedQuery,
+        right: TracedQuery,
+        at: Span,
+    ) -> TracedQuery {
+        let by_name = left.order == ColumnOrder::Untrusted
+            || right.order == ColumnOrder::Untrusted;
+        let both_closed = left.unknown.is_none() && right.unknown.is_none();
+        if by_name {
+            let message =
+                "union branches aligned by name: a branch's column order is not \
+                           trusted"
+                    .to_string();
+            self.add_issue(IssueKind::UnionAlignedByName, message, at);
+        } else if both_closed && left.columns.len() != right.columns.len() {
+            let message = format!(
+                "union branches have {} and {} columns",
+                left.columns.len(),
+                right.columns.len()
+            );
+            self.add_issue(IssueKind::UnionWidthMismatch, message, at);
+        }
+        let mut columns = left.columns;
+        for (position, column) in columns.iter_mut().enumerate() {
+            let partner = match by_name {
+                true => right
+                    .columns
+                    .iter()
+                    .find(|other| other.name.eq_ignore_ascii_case(&column.name)),
+                false => right.columns.get(position),
+            };
+            let Some(partner) = partner else { continue };
+            let lineage = &mut column.lineage;
+            lineage
+                .inputs
+                .extend(partner.lineage.inputs.iter().cloned());
+            lineage.inputs = dedup_inputs(std::mem::take(&mut lineage.inputs));
+            lineage.transform = lineage.transform.max(partner.lineage.transform);
+            if lineage.data_type.is_none() {
+                lineage.data_type = partner.lineage.data_type.clone();
+            }
+        }
+        let mut row_dependencies = left.row_dependencies;
+        row_dependencies.extend(right.row_dependencies);
+        TracedQuery {
+            columns,
+            unknown: union_unknown(left.unknown, right.unknown),
+            order: left.order,
+            row_dependencies,
+        }
+    }
+
+    /// `order by` after a set operation sees only the result's columns.
+    fn trace_result_sorting(
+        &mut self,
+        sorting: Sorting,
+        frame: &Frame,
+        traced: &mut TracedQuery,
+    ) {
+        let Some(order_by) = sorting.order_by else {
+            return;
+        };
+        let mut result_frame = Frame::child_of(Some(frame));
+        let mut result = relation_from_query("", traced.clone(), None, Span::empty());
+        result.row_dependencies.clear();
+        result_frame.relations.push(result);
+        let scope = ExprScope::of(&result_frame);
+        let usages = self.trace_order_by(order_by, &traced.columns, &scope);
+        if sorting.limited {
+            traced.row_dependencies.extend(usages);
+        }
+    }
+
+    fn trace_order_by(
+        &mut self,
+        order_by: &OrderBy,
+        outputs: &[ScopeColumn],
+        scope: &ExprScope,
+    ) -> Vec<ColumnUsage> {
+        let OrderByKind::Expressions(items) = &order_by.kind else {
+            return Vec::new();
+        };
+        let mut usages = Vec::new();
+        for item in items {
+            let inputs = self.trace_grouping(&item.expr, outputs, scope);
+            usages.extend(to_usages(inputs, UsageRole::SortKey, item.expr.span()));
+        }
+        usages
+    }
+
+    /// An ordinal or select alias first (SingleStore rule), else an expression.
+    fn trace_grouping(
+        &mut self,
+        expr: &Expr,
+        outputs: &[ScopeColumn],
+        scope: &ExprScope,
+    ) -> Vec<ColumnInput> {
+        if let Some(column) = ordinal(expr).and_then(|position| outputs.get(position)) {
+            return column.lineage.inputs.clone();
+        }
+        let mut out = ExprTrace::default();
+        self.trace_expr(expr, InputRole::Value, scope, &mut out);
+        out.inputs
+    }
+
+    fn trace_usages(
+        &mut self,
+        expr: &Expr,
+        role: UsageRole,
+        scope: &ExprScope,
+        row_dependencies: &mut Vec<ColumnUsage>,
+    ) {
+        let mut out = ExprTrace::default();
+        self.trace_expr(expr, InputRole::Value, scope, &mut out);
+        row_dependencies.extend(to_usages(out.inputs, role, expr.span()));
+    }
+
+    fn trace_select(
+        &mut self,
+        select: &Select,
+        parent: &Frame,
+        sorting: Sorting,
+    ) -> TracedQuery {
+        let mut frame = Frame::child_of(Some(parent));
+        let mut row_dependencies = Vec::new();
+        for item in &select.from {
+            self.trace_from_item(item, &mut frame, &mut row_dependencies);
+        }
+        self.report_unsupported_clauses(select);
+        let projection = self.trace_projection(select, &frame);
+        let plain = ExprScope {
+            frame: &frame,
+            aliases: &[],
+            earlier_aliases: &[],
+            windows: &select.named_window,
+        };
+        let with_aliases = ExprScope {
+            aliases: &projection.named,
+            ..plain
+        };
+        for filter in [&select.selection, &select.qualify].into_iter().flatten() {
+            self.trace_usages(filter, UsageRole::Filter, &plain, &mut row_dependencies);
+        }
+        if let GroupByExpr::Expressions(keys, _) = &select.group_by {
+            for key in keys {
+                let inputs =
+                    self.trace_grouping(key, &projection.columns, &with_aliases);
+                row_dependencies.extend(to_usages(
+                    inputs,
+                    UsageRole::GroupKey,
+                    key.span(),
+                ));
+            }
+        }
+        if let Some(having) = &select.having {
+            let role = UsageRole::Having;
+            self.trace_usages(having, role, &with_aliases, &mut row_dependencies);
+        }
+        if let Some(order_by) = sorting.order_by {
+            let usages =
+                self.trace_order_by(order_by, &projection.columns, &with_aliases);
+            if sorting.limited {
+                row_dependencies.extend(usages);
+            }
+        }
+        TracedQuery {
+            columns: projection.columns,
+            unknown: projection.unknown,
+            order: projection.order,
+            row_dependencies,
+        }
+    }
+
+    fn report_unsupported_clauses(&mut self, select: &Select) {
+        let unsupported = [
+            (!select.lateral_views.is_empty(), "lateral view"),
+            (!select.connect_by.is_empty(), "connect by"),
+            (select.prewhere.is_some(), "prewhere"),
+        ];
+        for (present, clause) in unsupported {
+            if present {
+                let message = format!("`{clause}` is not traced");
+                self.add_issue(IssueKind::UnsupportedSyntax, message, select.span());
+            }
+        }
+    }
+
+    fn trace_projection(&mut self, select: &Select, frame: &Frame) -> Projection {
+        let mut projection = Projection {
+            columns: Vec::new(),
+            named: Vec::new(),
+            unknown: None,
+            order: ColumnOrder::Trusted,
+        };
+        for item in &select.projection {
+            let scope = ExprScope {
+                frame,
+                aliases: &[],
+                earlier_aliases: &projection.named,
+                windows: &select.named_window,
+            };
+            match item {
+                SelectItem::Wildcard(_) => {
+                    let all = (0..frame.relations.len()).collect();
+                    self.expand_star(frame, all, item.span(), &mut projection);
+                }
+                SelectItem::QualifiedWildcard(kind, _) => {
+                    self.expand_qualified_star(
+                        kind,
+                        frame,
+                        item.span(),
+                        &mut projection,
+                    );
+                }
+                SelectItem::UnnamedExpr(expr) => {
+                    let column =
+                        self.trace_item(expr, &output_name(expr), item, &scope);
+                    if is_column_reference(strip_nested(expr)) {
+                        projection.named.push(column.clone());
+                    }
+                    projection.columns.push(column);
+                }
+                SelectItem::ExprWithAlias { expr, alias } => {
+                    let column = self.trace_item(expr, &alias.value, item, &scope);
+                    projection.named.push(column.clone());
+                    projection.columns.push(column);
+                }
+                SelectItem::ExprWithAliases { expr, aliases } => {
+                    let name = aliases.first().map(|alias| alias.value.clone());
+                    let name = name.unwrap_or_else(|| output_name(expr));
+                    let column = self.trace_item(expr, &name, item, &scope);
+                    projection.columns.push(column);
+                }
+            }
+        }
+        projection
+    }
+
+    pub fn report_duplicate_names(&mut self, columns: &[ScopeColumn]) {
+        let mut seen: Vec<String> = Vec::new();
+        let mut reported: Vec<String> = Vec::new();
+        for column in columns {
+            let folded = column.name.to_lowercase();
+            if seen.contains(&folded) && !reported.contains(&folded) {
+                let at = match column.target {
+                    SymbolTarget::Definition(at) => at,
+                    _ => Span::empty(),
+                };
+                let message =
+                    format!("`{}` appears more than once in the output", column.name);
+                self.add_issue(IssueKind::DuplicateOutputName, message, at);
+                reported.push(folded.clone());
+            }
+            seen.push(folded);
+        }
+    }
+
+    fn trace_item(
+        &mut self,
+        expr: &Expr,
+        name: &str,
+        item: &SelectItem,
+        scope: &ExprScope,
+    ) -> ScopeColumn {
+        let core = strip_nested(expr);
+        let lineage = match core {
+            _ if is_column_reference(core) => {
+                let found = self.reference_column(core, scope);
+                let transform = compose(Transform::Copied, &found, name);
+                Lineage { transform, ..found }
+            }
+            Expr::Cast {
+                expr: inner,
+                data_type,
+                ..
+            } if is_column_reference(strip_nested(inner)) => {
+                let found = self.reference_column(strip_nested(inner), scope);
+                Lineage {
+                    transform: compose(Transform::Cast, &found, name),
+                    data_type: Some(data_type.to_string()),
+                    inputs: found.inputs,
+                }
+            }
+            _ => {
+                let mut out = ExprTrace::default();
+                self.trace_expr(expr, InputRole::Value, scope, &mut out);
+                Lineage {
+                    transform: out.transform(),
+                    data_type: outermost_cast_type(core),
+                    inputs: out.inputs,
+                }
+            }
+        };
+        ScopeColumn {
+            name: name.to_string(),
+            lineage: Lineage {
+                inputs: dedup_inputs(lineage.inputs),
+                ..lineage
+            },
+            target: SymbolTarget::Definition(item.span()),
+            expression: expr.to_string(),
+        }
+    }
+
+    fn expand_qualified_star(
+        &mut self,
+        kind: &SelectItemQualifiedWildcardKind,
+        frame: &Frame,
+        star_at: Span,
+        projection: &mut Projection,
+    ) {
+        let SelectItemQualifiedWildcardKind::ObjectName(name) = kind else {
+            let message = "a star qualified by an expression is not traced".to_string();
+            self.add_issue(IssueKind::UnsupportedSyntax, message, star_at);
+            return;
+        };
+        let parts: Vec<&Ident> =
+            name.0.iter().filter_map(|part| part.as_ident()).collect();
+        let names: Vec<&str> = parts.iter().map(|part| part.value.as_str()).collect();
+        let written = names.join(".");
+        let qualifier_at = parts.last().map_or(star_at, |part| part.span);
+        let position =
+            frame
+                .relations
+                .iter()
+                .position(|relation| match names.as_slice() {
+                    [alias] => relation.name.eq_ignore_ascii_case(alias),
+                    [database, table] => relation.key.as_ref().is_some_and(|key| {
+                        key.database.eq_ignore_ascii_case(database)
+                            && key.table.eq_ignore_ascii_case(table)
+                    }),
+                    _ => false,
+                });
+        let Some(position) = position else {
+            let message = format!("no relation `{written}` in scope for `{written}.*`");
+            self.add_issue(IssueKind::UnknownColumn, message, qualifier_at);
+            return;
+        };
+        let target = SymbolTarget::Definition(frame.relations[position].defined_at);
+        self.add_symbol(&written, SymbolKind::TableAlias, qualifier_at, vec![target]);
+        self.expand_star(frame, vec![position], star_at, projection);
+    }
+
+    /// `using` columns come first, once (MySQL order), then each relation's own.
+    fn expand_star(
+        &mut self,
+        frame: &Frame,
+        positions: Vec<usize>,
+        star_at: Span,
+        projection: &mut Projection,
+    ) {
+        let whole_frame = positions.len() == frame.relations.len();
+        let merged: &[MergedColumn] = match whole_frame {
+            true => &frame.merged,
+            false => &[],
+        };
+        for merged_column in merged {
+            if let Some(found) = frame.resolve_unqualified(&merged_column.name) {
+                let column = ScopeColumn {
+                    name: merged_column.name.clone(),
+                    lineage: found.lineage,
+                    target: SymbolTarget::Definition(star_at),
+                    expression: merged_column.name.clone(),
+                };
+                projection.columns.push(column);
+            }
+        }
+        for position in positions {
+            let Some(relation) = frame.relations.get(position) else {
+                continue;
+            };
+            let is_merged = |name: &str| {
+                merged.iter().any(|merged_column| {
+                    merged_column.relations.contains(&position)
+                        && merged_column.name.eq_ignore_ascii_case(name)
+                })
+            };
+            for column in relation
+                .columns
+                .iter()
+                .filter(|column| !is_merged(&column.name))
+            {
+                let mut lineage = column.lineage.clone();
+                lineage.transform =
+                    compose(Transform::Copied, &column.lineage, &column.name);
+                projection.columns.push(ScopeColumn {
+                    name: column.name.clone(),
+                    lineage,
+                    target: SymbolTarget::Definition(star_at),
+                    expression: format!("{}.{}", relation.name, column.name),
+                });
+            }
+            if let Some(unknown) = &relation.unknown {
+                let carried = projection.unknown.get_or_insert(UnknownColumns {
+                    alternatives: Vec::new(),
+                    star_at: Some(star_at),
+                });
+                carried
+                    .alternatives
+                    .extend(unknown.alternatives.iter().cloned());
+            }
+            if relation.order == ColumnOrder::Untrusted && relation.columns.len() >= 2 {
+                projection.order = ColumnOrder::Untrusted;
+            }
+        }
+    }
+
+    fn trace_from_item(
+        &mut self,
+        item: &TableWithJoins,
+        frame: &mut Frame,
+        row_dependencies: &mut Vec<ColumnUsage>,
+    ) {
+        self.add_relation(&item.relation, frame, row_dependencies);
+        for join in &item.joins {
+            let left_count = frame.relations.len();
+            self.add_relation(&join.relation, frame, row_dependencies);
+            if let Some(constraint) = join_constraint(&join.join_operator) {
+                self.trace_join_constraint(
+                    constraint,
+                    left_count,
+                    frame,
+                    row_dependencies,
+                );
+            }
+            self.trace_join_hints(&join.with_hints, frame, row_dependencies);
+        }
+    }
+
+    fn add_relation(
+        &mut self,
+        factor: &TableFactor,
+        frame: &mut Frame,
+        row_dependencies: &mut Vec<ColumnUsage>,
+    ) {
+        let alias = factor_alias(factor);
+        let relation = match factor {
+            TableFactor::Table { name, args, .. } => {
+                if let Some(args) = args {
+                    self.trace_arguments(args.args.iter(), frame);
+                }
+                self.relation_from_name(name, alias, frame)
+            }
+            TableFactor::Function { name, args, .. } => {
+                self.trace_arguments(args.iter(), frame);
+                self.relation_from_name(name, alias, frame)
+            }
+            TableFactor::Derived { subquery, .. } => {
+                let traced = self.trace_query(subquery, Some(&*frame));
+                self.report_duplicate_names(&traced.columns);
+                let name = alias.map(|alias| alias.name.value.as_str()).unwrap_or("");
+                let defined_at = alias.map_or(subquery.span(), |alias| alias.name.span);
+                relation_from_query(name, traced, alias, defined_at)
+            }
+            TableFactor::TableFunction { expr, .. } => {
+                self.relation_from_table_function(expr, alias, frame)
+            }
+            TableFactor::NestedJoin {
+                table_with_joins, ..
+            } => {
+                self.trace_from_item(table_with_joins, frame, row_dependencies);
+                return;
+            }
+            other => {
+                let message = "this kind of relation is not traced".to_string();
+                self.add_issue(IssueKind::UnsupportedSyntax, message, other.span());
+                let name = alias.map(|alias| alias.name.value.as_str()).unwrap_or("");
+                Relation::opaque(name, other.span())
+            }
+        };
+        row_dependencies.extend(relation.row_dependencies.iter().cloned());
+        frame.relations.push(relation);
+    }
+
+    /// For symbols only: what a table-valued function's arguments feed is unknown.
+    fn trace_arguments<'a>(
+        &mut self,
+        arguments: impl Iterator<Item = &'a s2_sql::sqlparser::ast::FunctionArg>,
+        frame: &Frame,
+    ) {
+        use s2_sql::sqlparser::ast::{FunctionArg, FunctionArgExpr};
+        let scope = ExprScope::of(frame);
+        for argument in arguments {
+            let (FunctionArg::Unnamed(FunctionArgExpr::Expr(expr))
+            | FunctionArg::Named {
+                arg: FunctionArgExpr::Expr(expr),
+                ..
+            }) = argument
+            else {
+                continue;
+            };
+            self.trace_expr(expr, InputRole::Value, &scope, &mut ExprTrace::default());
+        }
+    }
+
+    /// SingleStore's `table(<array>)` yields one column, `table_col`.
+    fn relation_from_table_function(
+        &mut self,
+        expr: &Expr,
+        alias: Option<&TableAlias>,
+        frame: &Frame,
+    ) -> Relation {
+        let mut out = ExprTrace::default();
+        self.trace_expr(expr, InputRole::Value, &ExprScope::of(frame), &mut out);
+        let lineage = Lineage {
+            inputs: dedup_inputs(out.inputs),
+            transform: Transform::Computed,
+            data_type: None,
+        };
+        let mut names: Vec<(String, Span)> = alias
+            .map(|alias| alias.columns.as_slice())
+            .unwrap_or(&[])
+            .iter()
+            .map(|column| (column.name.value.clone(), column.name.span))
+            .collect();
+        if names.is_empty() {
+            names.push(("table_col".to_string(), expr.span()));
+        }
+        let columns = names
+            .into_iter()
+            .map(|(name, defined_at)| ScopeColumn {
+                name,
+                lineage: lineage.clone(),
+                target: SymbolTarget::Definition(defined_at),
+                expression: expr.to_string(),
+            })
+            .collect();
+        Relation {
+            name: alias
+                .map(|alias| alias.name.value.clone())
+                .unwrap_or_default(),
+            key: None,
+            columns,
+            unknown: None,
+            order: ColumnOrder::Trusted,
+            defined_at: alias.map_or(expr.span(), |alias| alias.name.span),
+            row_dependencies: Vec::new(),
+        }
+    }
+
+    /// A CTE when the name has one part and one is visible, else a base relation.
+    fn relation_from_name(
+        &mut self,
+        name: &ObjectName,
+        alias: Option<&TableAlias>,
+        frame: &Frame,
+    ) -> Relation {
+        let parts: Vec<Ident> = name
+            .0
+            .iter()
+            .filter_map(|part| part.as_ident().cloned())
+            .collect();
+        let mut relation = match parts.as_slice() {
+            [single] => match frame.find_cte(&single.value) {
+                Some(cte) => {
+                    let target = SymbolTarget::Definition(cte.defined_at);
+                    self.add_symbol(
+                        &single.value,
+                        SymbolKind::Cte,
+                        single.span,
+                        vec![target],
+                    );
+                    cte.clone()
+                }
+                None => self.base_relation(&parts, name.span()),
+            },
+            _ => self.base_relation(&parts, name.span()),
+        };
+        if let Some(alias) = alias {
+            relation.name = alias.name.value.clone();
+            relation.defined_at = alias.name.span;
+        }
+        relation
+    }
+
+    fn base_relation(&mut self, parts: &[Ident], name_at: Span) -> Relation {
+        let written: Vec<&str> = parts.iter().map(|part| part.value.as_str()).collect();
+        let written = written.join(".");
+        let default_database = &self.context.default_database;
+        let Some(key) = standardize_relation_name(parts, default_database) else {
+            let message = format!(
+                "`{written}`: SingleStore relation names have one or two parts"
+            );
+            self.add_issue(IssueKind::UnsupportedSyntax, message, name_at);
+            return Relation::opaque(&written, name_at);
+        };
+        let (stored_key, relation) = match self.context.schemas.find_relation(&key) {
+            Some((stored_key, schema)) => {
+                let relation =
+                    Relation::from_schema(stored_key.clone(), schema, name_at);
+                (stored_key.clone(), relation)
+            }
+            None => {
+                let message = format!(
+                    "{}.{} is not in the catalog; its columns are unknown",
+                    key.database, key.table
+                );
+                self.add_issue(IssueKind::UnknownRelation, message, name_at);
+                let relation = Relation::from_schema(
+                    key.clone(),
+                    &RelationSchema::open(),
+                    name_at,
+                );
+                (key, relation)
+            }
+        };
+        let is_model = self.context.model.as_ref().is_some_and(|model| {
+            model.database.eq_ignore_ascii_case(&stored_key.database)
+                && model.table.eq_ignore_ascii_case(&stored_key.table)
+        });
+        let kind = match is_model {
+            true => ReadKind::OwnRelation,
+            false => ReadKind::Upstream,
+        };
+        let target = SymbolTarget::Relation(stored_key.clone());
+        self.add_symbol(&written, SymbolKind::Relation, name_at, vec![target]);
+        self.reads.push(RelationRead {
+            relation: stored_key,
+            kind,
+            at: name_at,
+        });
+        relation
+    }
+
+    fn trace_join_constraint(
+        &mut self,
+        constraint: &JoinConstraint,
+        left_count: usize,
+        frame: &mut Frame,
+        row_dependencies: &mut Vec<ColumnUsage>,
+    ) {
+        match constraint {
+            JoinConstraint::On(condition) => {
+                let scope = ExprScope::of(frame);
+                self.trace_usages(
+                    condition,
+                    UsageRole::JoinKey,
+                    &scope,
+                    row_dependencies,
+                );
+            }
+            JoinConstraint::Using(names) | JoinConstraint::UsingAlias(names, _) => {
+                for name in names {
+                    let Some(column) = name.0.last().and_then(|part| part.as_ident())
+                    else {
+                        continue;
+                    };
+                    self.merge_using(column, left_count, frame, row_dependencies);
+                }
+            }
+            JoinConstraint::Natural => {
+                let shared: Vec<Ident> = frame.relations[left_count..]
+                    .iter()
+                    .flat_map(|relation| relation.columns.iter())
+                    .filter(|column| {
+                        frame.relations[..left_count]
+                            .iter()
+                            .any(|left| left.find_column(&column.name).is_some())
+                    })
+                    .map(|column| Ident::new(column.name.clone()))
+                    .collect();
+                for column in &shared {
+                    self.merge_using(column, left_count, frame, row_dependencies);
+                }
+            }
+            JoinConstraint::None => {}
+        }
+    }
+
+    /// The nearest left relation and the first right relation that can supply it.
+    fn merge_using(
+        &mut self,
+        column: &Ident,
+        left_count: usize,
+        frame: &mut Frame,
+        row_dependencies: &mut Vec<ColumnUsage>,
+    ) {
+        let name = column.value.as_str();
+        let (left, right) = frame.relations.split_at(left_count);
+        let supplies = |relation: &Relation| relation.column_match(name).is_some();
+        let left_position = left
+            .iter()
+            .rposition(|relation| relation.find_column(name).is_some());
+        let left_position = left_position.or_else(|| left.iter().rposition(supplies));
+        let right_position = right
+            .iter()
+            .position(supplies)
+            .map(|position| position + left_count);
+        let positions: Vec<usize> = [left_position, right_position]
+            .into_iter()
+            .flatten()
+            .collect();
+
+        let mut targets = Vec::new();
+        for &position in &positions {
+            let Some(found) = frame.relations[position].column_match(name) else {
+                continue;
+            };
+            targets.extend(found.targets);
+            let usages =
+                to_usages(found.lineage.inputs, UsageRole::JoinKey, column.span);
+            row_dependencies.extend(usages);
+        }
+        self.add_symbol(name, SymbolKind::Column, column.span, targets);
+
+        let existing = frame
+            .merged
+            .iter_mut()
+            .find(|merged| merged.name.eq_ignore_ascii_case(name));
+        match existing {
+            Some(merged) => merged.relations.extend(right_position),
+            None => frame.merged.push(MergedColumn {
+                name: name.to_string(),
+                relations: positions,
+            }),
+        }
+    }
+
+    /// `partition_left = (a.x)` and the like name join keys; other hints are ignored.
+    fn trace_join_hints(
+        &mut self,
+        hints: &[Setting],
+        frame: &Frame,
+        row_dependencies: &mut Vec<ColumnUsage>,
+    ) {
+        let scope = ExprScope::of(frame);
+        for hint in hints {
+            if matches!(hint.value, Expr::Tuple(_) | Expr::Nested(_)) {
+                self.trace_usages(
+                    &hint.value,
+                    UsageRole::JoinKey,
+                    &scope,
+                    row_dependencies,
+                );
+            }
+        }
+    }
+}

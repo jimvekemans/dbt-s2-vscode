@@ -1,0 +1,7 @@
+{
+  "default_database": "dw",
+  "relations": {
+    "raw.accounts": { "columns": ["account_id", "opened_at"] },
+    "raw.payments": { "columns": ["account_id", "amount"] }
+  }
+}

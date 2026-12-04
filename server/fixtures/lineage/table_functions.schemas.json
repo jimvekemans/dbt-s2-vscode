@@ -1,0 +1,6 @@
+{
+  "default_database": "dw",
+  "relations": {
+    "raw.events": { "columns": ["event_id", "payload", "tag_list"] }
+  }
+}

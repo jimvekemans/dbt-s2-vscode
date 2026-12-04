@@ -1,0 +1,24 @@
+{
+  "outputs": [
+    { "name": "sale_day", "transform": "Computed", "inputs": ["raw.sales.sold_at"] },
+    { "name": "store_id", "transform": "Copied", "inputs": ["raw.sales.store_id"] },
+    { "name": "sales", "transform": "Aggregated", "inputs": [] },
+    { "name": "revenue", "transform": "Aggregated", "inputs": ["raw.sales.amount"] }
+  ],
+  "schema": { "completeness": "Closed", "order": "Trusted", "unknown_columns_from": [] },
+  "row_dependencies": [
+    "group_key raw.sales.sold_at",
+    "group_key raw.sales.store_id",
+    "having raw.sales.amount"
+  ],
+  "reads": ["raw.sales"],
+  "issues": [],
+  "symbols": [
+    "2:10 sold_at Column -> raw.sales.sold_at",
+    "3:5 store_id Column -> raw.sales.store_id",
+    "5:9 amount Column -> raw.sales.amount",
+    "6:6 raw.sales Relation -> relation raw.sales",
+    "7:10 sale_day ColumnAlias -> def 2:5",
+    "8:12 amount Column -> raw.sales.amount"
+  ]
+}

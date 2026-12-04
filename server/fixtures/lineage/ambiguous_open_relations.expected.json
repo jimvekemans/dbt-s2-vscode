@@ -1,0 +1,14 @@
+{
+  "outputs": [
+    { "name": "k", "transform": "Copied", "inputs": ["raw.left_feed.k"] },
+    {
+      "name": "extra",
+      "transform": "Copied",
+      "inputs": ["raw.left_feed.extra (ambiguous)", "raw.right_feed.extra (ambiguous)"]
+    }
+  ],
+  "schema": { "completeness": "Closed", "order": "Trusted", "unknown_columns_from": [] },
+  "row_dependencies": ["join_key raw.left_feed.k", "join_key raw.right_feed.k"],
+  "reads": ["raw.left_feed", "raw.right_feed"],
+  "issues": ["AmbiguousColumn: `extra` may come from a, b"]
+}

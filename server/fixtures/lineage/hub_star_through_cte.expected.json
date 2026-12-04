@@ -1,0 +1,25 @@
+{
+  "outputs": [
+    { "name": "bike_hk", "transform": "Computed", "type": "BINARY(16)", "inputs": ["raw.bikes.serial_no"] },
+    { "name": "serial_no", "transform": "Copied", "inputs": ["raw.bikes.serial_no"] },
+    { "name": "model_name", "transform": "Copied", "inputs": ["raw.bikes.model_name"] },
+    { "name": "load_ts", "transform": "Cast", "type": "DATETIME(6)", "inputs": ["raw.bikes.loaded_at"] },
+    { "name": "record_source", "transform": "Constant", "inputs": [] }
+  ],
+  "schema": { "completeness": "Closed", "order": "Trusted", "unknown_columns_from": [] },
+  "row_dependencies": [],
+  "reads": ["raw.bikes"],
+  "issues": [],
+  "symbols": [
+    "2:19 raw.bikes Relation -> relation raw.bikes",
+    "7:24 serial_no Column -> def 2:12",
+    "8:9 loaded_at Column -> def 2:12",
+    "10:10 source Cte -> def 1:6",
+    "12:8 bike_hk Column -> def 7:9",
+    "12:17 serial_no Column -> def 6:9",
+    "12:28 model_name Column -> def 6:9",
+    "12:40 load_ts Column -> def 8:9",
+    "12:49 record_source Column -> def 9:9",
+    "13:6 hashed Cte -> def 4:1"
+  ]
+}

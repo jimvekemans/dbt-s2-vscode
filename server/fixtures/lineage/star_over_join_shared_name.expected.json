@@ -1,0 +1,13 @@
+{
+  "outputs": [
+    { "name": "store_id", "transform": "Copied", "inputs": ["raw.stores.store_id"] },
+    { "name": "region_id", "transform": "Copied", "inputs": ["raw.stores.region_id"] },
+    { "name": "store_name", "transform": "Copied", "inputs": ["raw.stores.store_name"] },
+    { "name": "region_id", "transform": "Copied", "inputs": ["raw.regions.region_id"] },
+    { "name": "region_name", "transform": "Copied", "inputs": ["raw.regions.region_name"] }
+  ],
+  "schema": { "completeness": "Closed", "order": "Trusted", "unknown_columns_from": [] },
+  "row_dependencies": ["join_key raw.regions.region_id", "join_key raw.stores.region_id"],
+  "reads": ["raw.regions", "raw.stores"],
+  "issues": ["DuplicateOutputName: `region_id` appears more than once in the output"]
+}

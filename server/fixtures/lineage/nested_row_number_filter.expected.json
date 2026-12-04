@@ -1,0 +1,13 @@
+{
+  "outputs": [
+    { "name": "customer_id", "transform": "Copied", "inputs": ["raw.customer_versions.customer_id"] },
+    { "name": "email", "transform": "Copied", "inputs": ["raw.customer_versions.email"] }
+  ],
+  "schema": { "completeness": "Closed", "order": "Trusted", "unknown_columns_from": [] },
+  "row_dependencies": [
+    "filter raw.customer_versions.customer_id",
+    "filter raw.customer_versions.updated_at"
+  ],
+  "reads": ["raw.customer_versions"],
+  "issues": []
+}

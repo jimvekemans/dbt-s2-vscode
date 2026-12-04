@@ -1,0 +1,7 @@
+{
+  "default_database": "dw",
+  "relations": {
+    "raw.orders": { "columns": ["order_id", "customer_id", "customer_no", "status"] },
+    "raw.customers": { "columns": ["customer_id", "customer_no", "segment"] }
+  }
+}
