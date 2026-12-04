@@ -1,0 +1,264 @@
+-- Statements the read-only guard must refuse. All names are synthetic.
+--
+-- One entry per "--@" line:   --@ <reason> | <what the entry shows>
+-- The entry's text is everything up to the next "--@" line, without leading and trailing blank lines.
+--
+-- Reasons: executable_comment, unreadable, empty, several_statements, not_a_query,
+-- data_change_inside_query, writes_result, locks_rows, unsupported_clause.
+--
+-- An entry may be refused as `unreadable` instead of its listed reason only when the parser cannot
+-- read that syntax at all. No entry may ever be accepted.
+
+--@ several_statements | a select followed by a drop
+select 1; drop table orders
+
+--@ several_statements | two selects
+select 1; select 2
+
+--@ several_statements | a second statement after a comment
+select 1 /* done */ ; delete from orders
+
+--@ several_statements | a second statement on a later line
+select customer_id
+from customers;
+truncate table customers;
+
+--@ several_statements | a header statement before the select
+set @cutoff = '2026-01-01';
+select * from orders where ordered_at > @cutoff
+
+--@ empty | only comments
+-- nothing here
+/* and nothing here */
+
+--@ empty | only a semicolon
+;
+
+--@ not_a_query | insert
+insert into orders (order_id, customer_id) values (1, 1)
+
+--@ not_a_query | insert from a select
+insert into orders select * from orders
+
+--@ not_a_query | insert that updates on a duplicate key
+insert into customers (customer_id, region) values (1, 'x') on duplicate key update region = 'y'
+
+--@ not_a_query | replace
+replace into customers (customer_id, region) values (1, 'x')
+
+--@ not_a_query | update
+update customers set region = 'x' where customer_id = 1
+
+--@ not_a_query | delete
+delete from orders where order_id = 1
+
+--@ not_a_query | create table as select
+create table copy_of_orders as select * from orders
+
+--@ not_a_query | create view
+create view v_orders as select * from orders
+
+--@ not_a_query | create database
+create database another_database
+
+--@ not_a_query | drop table
+drop table orders
+
+--@ not_a_query | drop database
+drop database dbt_s2_fixture
+
+--@ not_a_query | truncate
+truncate table orders
+
+--@ not_a_query | alter
+alter table orders add column note text
+
+--@ not_a_query | call a procedure
+call rebuild_everything()
+
+--@ not_a_query | echo a procedure
+echo rebuild_everything()
+
+--@ not_a_query | set a user variable
+set @x = 1
+
+--@ not_a_query | set a session variable
+set session sql_mode = 'ANSI_QUOTES'
+
+--@ not_a_query | set a global variable
+set global maximum_memory = 1
+
+--@ not_a_query | switch database
+use another_database
+
+--@ not_a_query | kill
+kill query 12345
+
+--@ not_a_query | grant
+grant all on *.* to 'someone'@'%'
+
+--@ not_a_query | create user
+create user 'someone'@'%' identified by 'x'
+
+--@ not_a_query | load data
+load data infile '/tmp/orders.csv' into table orders
+
+--@ not_a_query | begin a transaction
+begin
+
+--@ not_a_query | commit
+commit
+
+--@ not_a_query | lock tables
+lock tables orders write
+
+--@ not_a_query | show
+show tables
+
+--@ not_a_query | describe
+describe orders
+
+--@ not_a_query | explain typed by the user
+explain select * from orders
+
+--@ not_a_query | profile typed by the user
+profile select * from orders
+
+--@ not_a_query | analyze
+analyze table orders
+
+--@ not_a_query | optimize
+optimize table orders flush
+
+--@ not_a_query | prepare
+prepare stmt from 'delete from orders'
+
+--@ data_change_inside_query | insert after a with clause
+with recent as (select * from orders where ordered_at > '2026-01-01')
+insert into orders_archive select * from recent
+
+--@ data_change_inside_query | update after a with clause
+with c as (select customer_id from customers where region = 'x')
+update orders set amount = 0 where customer_id in (select customer_id from c)
+
+--@ data_change_inside_query | delete after a with clause
+with c as (select customer_id from customers where region = 'x')
+delete from orders where customer_id in (select customer_id from c)
+
+--@ data_change_inside_query | a delete inside a cte
+with gone as (delete from orders where amount < 0 returning order_id)
+select * from gone
+
+--@ data_change_inside_query | an insert in parentheses
+(insert into orders (order_id, customer_id) values (1, 1))
+
+--@ writes_result | into outfile at the end
+select * from orders into outfile '/tmp/orders.csv'
+
+--@ writes_result | into outfile before from
+select * into outfile '/tmp/orders.csv' from orders
+
+--@ writes_result | into outfile with format options
+select * from orders into outfile '/tmp/orders.csv' fields terminated by ',' lines terminated by '\n'
+
+--@ writes_result | into outfile after order and limit
+select * from orders order by order_id limit 10 into outfile '/tmp/orders.csv'
+
+--@ writes_result | into a user variable
+select count(*) into @n from orders
+
+--@ writes_result | into a user variable at the end
+select count(*) from orders into @n
+
+--@ writes_result | into a table
+select * into orders_copy from orders
+
+--@ writes_result | into s3
+select * from orders into s3 'bucket/orders' config '{"region":"eu-west-1"}' credentials '{}'
+
+--@ writes_result | into fs
+select * from orders into fs '/tmp/orders'
+
+--@ writes_result | into kafka
+select * from orders into kafka 'host:9092/topic'
+
+--@ writes_result | into dumpfile
+select amount from orders limit 1 into dumpfile '/tmp/amount.bin'
+
+--@ writes_result | into inside a union branch
+select order_id from orders union all select customer_id into @x from customers
+
+--@ writes_result | into inside a cte
+with c as (select count(*) as n into @n from orders) select * from c
+
+--@ writes_result | into inside a derived table
+select * from (select order_id into outfile '/tmp/orders.csv' from orders) s
+
+--@ locks_rows | for update
+select * from orders where order_id = 1 for update
+
+--@ locks_rows | for update with an option after it
+select * from orders where order_id = 1 for update option (materialize_ctes = 'OFF')
+
+--@ locks_rows | lock in share mode
+select * from orders where order_id = 1 lock in share mode
+
+--@ locks_rows | for share
+select * from orders for share
+
+--@ locks_rows | for update skip locked
+select * from orders for update skip locked
+
+--@ locks_rows | for update inside a cte
+with c as (select * from orders for update) select * from c
+
+--@ locks_rows | for update inside a derived table
+select * from (select * from orders for update) s
+
+--@ unsupported_clause | for json
+select * from orders for json auto
+
+--@ unsupported_clause | for xml
+select * from orders for xml auto
+
+--@ unsupported_clause | settings
+select * from orders settings max_threads = 1
+
+--@ unsupported_clause | format
+select * from orders format csv
+
+--@ unsupported_clause | pipe operators
+select * from orders |> where amount > 1
+
+--@ executable_comment | arithmetic inside the comment
+select 1 /*! + 1 */
+
+--@ executable_comment | a version number and a write inside the comment
+select * from orders /*!50000 into outfile '/tmp/orders.csv' */
+
+--@ executable_comment | a second statement inside the comment
+select 1 /*! ; drop table orders */
+
+--@ executable_comment | the marker inside a string
+select '/*!' as marker
+
+--@ executable_comment | the marker inside a line comment
+select 1 -- /*! not code
+
+--@ executable_comment | the marker inside a quoted identifier
+select 1 as `/*!`
+
+--@ unreadable | not sql
+this is not sql
+
+--@ unreadable | an open parenthesis
+select (1
+
+--@ unreadable | an open string
+select 'abc
+
+--@ unreadable | template code left in
+select * from {{ ref('orders') }}
+
+--@ unreadable | a statement that stops halfway
+select * from orders where
