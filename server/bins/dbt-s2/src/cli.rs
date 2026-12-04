@@ -369,8 +369,10 @@ mod tests {
 
     use super::*;
 
+    /// Built, so every subcommand also lists the global flags it accepts.
     fn every_level() -> Vec<(String, clap::Command)> {
-        let root = Cli::command();
+        let mut root = Cli::command();
+        root.build();
         let mut levels = vec![("dbt-s2".to_string(), root.clone())];
         for sub in root.get_subcommands() {
             levels.push((format!("dbt-s2 {}", sub.get_name()), sub.clone()));
