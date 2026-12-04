@@ -1,0 +1,15 @@
+name: mini_vault
+version: "1.0.0"
+config-version: 2
+profile: mini_vault
+
+model-paths: ["models"]
+macro-paths: ["macros"]
+
+# Observable if it ever runs: the spike's catalog client logs every statement sent to it.
+on-run-end:
+  - "insert into raw_vault.run_audit (invocation_id, finished_at) values ('{{ invocation_id }}', now())"
+
+models:
+  mini_vault:
+    +materialized: view

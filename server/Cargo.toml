@@ -1,0 +1,86 @@
+[workspace]
+resolver = "3"
+members = ["spikes/engine-spike"]
+
+[workspace.package]
+edition = "2024"
+version = "0.0.0"
+publish = false
+
+# The dbt v2 fork, pinned to one commit. Its crates are pulled by git rev.
+# Fork: https://github.com/jimvekemans/dbt @ 47296345b0ddbbf4a9e7e4f2f5d3510884575dd5
+
+# Mirrored verbatim from the fork's Cargo.toml:126-186. [patch] only applies at a
+# workspace root, so without it arrow/datafusion/sqlparser/ring resolve to crates.io
+# releases and the fork does not compile.
+[patch.crates-io]
+
+# ============================= ring build.rs workaround ===========================
+#
+# ring 0.17.14 contains a rogue `build.rs` that forces a full rebuild of our
+# entire workspace on every `cargo xtask` invocation, which completely ruins
+# developer experience. As a workaround, we fork ring 0.17.14 and backport the
+# `build.rs` fix.
+#
+# This is a *temporary* workaround until upstream pushes a new release
+# containing the fix.
+#
+# For more context, see: https://github.com/briansmith/ring/issues/2454
+ring = { git = "https://github.com/sdf-labs/ring.git", rev = "3c35ce0b7e1bd9fe83180b19eda21d302e0b5006" }
+# ==================================================================================
+
+# We currently need a fork of apache/arrow-datafusion with a few patches.
+# However, note that we declare dependencies in our crates with the same version
+# numbers as crates.io / the upstream repository.
+# See https://doc.rust-lang.org/cargo/reference/overriding-dependencies.html#the-patch-section
+datafusion-common = { git = "https://github.com/sdf-labs/datafusion", rev = "78ad604c76ab205ae6c410f1f8403e853446bd13" } # @ sdf/53_1
+datafusion-expr = { git = "https://github.com/sdf-labs/datafusion", rev = "78ad604c76ab205ae6c410f1f8403e853446bd13" } # @ sdf/53_1
+datafusion = { git = "https://github.com/sdf-labs/datafusion", rev = "78ad604c76ab205ae6c410f1f8403e853446bd13" } # @ sdf/53_1
+datafusion-catalog = { git = "https://github.com/sdf-labs/datafusion", rev = "78ad604c76ab205ae6c410f1f8403e853446bd13" } # @ sdf/53_1
+
+
+# sqlparser
+sqlparser = { git = "https://github.com/sdf-labs/datafusion-sqlparser-rs", rev = "5a247c6fcf6fcdaa517f72716d3b43462f3bbe23" } # @ sdf/0.61.0
+# OR, when working locally
+# sqlparser = { path = "../datafusion-sqlparser-rs" }
+
+# All arrow dependencies (run `cargo tree --prefix none | grep ^arrow | cut -d ' ' -f1 | sort -u` to get this list)
+arrow = { git = "https://github.com/sdf-labs/arrow-rs", rev = "4419807fa617c6f4d9c7ab5d86c9ae94c4b9b854" } # @ sdf/58.4.0
+arrow-arith = { git = "https://github.com/sdf-labs/arrow-rs", rev = "4419807fa617c6f4d9c7ab5d86c9ae94c4b9b854" } # @ sdf/58.4.0
+arrow-array = { git = "https://github.com/sdf-labs/arrow-rs", rev = "4419807fa617c6f4d9c7ab5d86c9ae94c4b9b854" } # @ sdf/58.4.0
+arrow-buffer = { git = "https://github.com/sdf-labs/arrow-rs", rev = "4419807fa617c6f4d9c7ab5d86c9ae94c4b9b854" } # @ sdf/58.4.0
+arrow-cast = { git = "https://github.com/sdf-labs/arrow-rs", rev = "4419807fa617c6f4d9c7ab5d86c9ae94c4b9b854" } # @ sdf/58.4.0
+arrow-csv = { git = "https://github.com/sdf-labs/arrow-rs", rev = "4419807fa617c6f4d9c7ab5d86c9ae94c4b9b854" } # @ sdf/58.4.0
+arrow-data = { git = "https://github.com/sdf-labs/arrow-rs", rev = "4419807fa617c6f4d9c7ab5d86c9ae94c4b9b854" } # @ sdf/58.4.0
+arrow-ipc = { git = "https://github.com/sdf-labs/arrow-rs", rev = "4419807fa617c6f4d9c7ab5d86c9ae94c4b9b854" } # @ sdf/58.4.0
+arrow-json = { git = "https://github.com/sdf-labs/arrow-rs", rev = "4419807fa617c6f4d9c7ab5d86c9ae94c4b9b854" } # @ sdf/58.4.0
+arrow-ord = { git = "https://github.com/sdf-labs/arrow-rs", rev = "4419807fa617c6f4d9c7ab5d86c9ae94c4b9b854" } # @ sdf/58.4.0
+arrow-row = { git = "https://github.com/sdf-labs/arrow-rs", rev = "4419807fa617c6f4d9c7ab5d86c9ae94c4b9b854" } # @ sdf/58.4.0
+arrow-schema = { git = "https://github.com/sdf-labs/arrow-rs", rev = "4419807fa617c6f4d9c7ab5d86c9ae94c4b9b854" } # @ sdf/58.4.0
+arrow-select = { git = "https://github.com/sdf-labs/arrow-rs", rev = "4419807fa617c6f4d9c7ab5d86c9ae94c4b9b854" } # @ sdf/58.4.0
+arrow-string = { git = "https://github.com/sdf-labs/arrow-rs", rev = "4419807fa617c6f4d9c7ab5d86c9ae94c4b9b854" } # @ sdf/58.4.0
+# OR, when working locally
+# arrow = { path = "../arrow-rs/arrow" }
+# arrow-arith = { path = "../arrow-rs/arrow-arith" }
+# arrow-array = { path = "../arrow-rs/arrow-array" }
+# arrow-buffer = { path = "../arrow-rs/arrow-buffer" }
+# arrow-cast = { path = "../arrow-rs/arrow-cast" }
+# arrow-csv = { path = "../arrow-rs/arrow-csv" }
+# arrow-data = { path = "../arrow-rs/arrow-data" }
+# arrow-ipc = { path = "../arrow-rs/arrow-ipc" }
+# arrow-json = { path = "../arrow-rs/arrow-json" }
+# arrow-ord = { path = "../arrow-rs/arrow-ord" }
+# arrow-row = { path = "../arrow-rs/arrow-row" }
+# arrow-schema = { path = "../arrow-rs/arrow-schema" }
+# arrow-select = { path = "../arrow-rs/arrow-select" }
+# arrow-string = { path = "../arrow-rs/arrow-string" }
+
+# Mirrored from the fork: debug info split out, dependencies at opt-level 1.
+[profile.dev]
+split-debuginfo = "unpacked"
+
+[profile.dev.package."*"]
+opt-level = 1
+
+[profile.dev.build-override]
+debug = true

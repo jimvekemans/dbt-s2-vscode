@@ -1,0 +1,28 @@
+version: 2
+
+sources:
+  - name: raw
+    database: raw_vault
+    schema: raw_vault
+    tables:
+      - name: hub_customer
+        columns:
+          - name: hub_customer_hkey
+          - name: customer_bk
+          - name: dv_load_ts
+          - name: dv_rec_src
+      - name: sat_customer_details
+        columns:
+          - name: hub_customer_hkey
+          - name: customer_name
+          - name: customer_email
+          - name: dv_load_ts
+          - name: dv_cdc_ts
+          - name: dv_rec_src
+      - name: customer_legacy
+        columns:
+          - name: hub_customer_hkey
+          - name: customer_bk
+          - name: legacy_flag
+      # Deliberately declared without columns.
+      - name: orders_stream

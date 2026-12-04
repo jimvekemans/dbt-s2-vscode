@@ -1,0 +1,31 @@
+[package]
+name = "engine-spike"
+description = "Throwaway spike: link the dbt v2 fork in-process and compile a project offline."
+edition.workspace = true
+version.workspace = true
+publish.workspace = true
+
+[dependencies]
+dbt-adapter = { git = "https://github.com/jimvekemans/dbt", rev = "47296345b0ddbbf4a9e7e4f2f5d3510884575dd5" }
+dbt-adapter-engine = { git = "https://github.com/jimvekemans/dbt", rev = "47296345b0ddbbf4a9e7e4f2f5d3510884575dd5" }
+dbt-adbc = { git = "https://github.com/jimvekemans/dbt", rev = "47296345b0ddbbf4a9e7e4f2f5d3510884575dd5" }
+dbt-clap-core = { git = "https://github.com/jimvekemans/dbt", rev = "47296345b0ddbbf4a9e7e4f2f5d3510884575dd5" }
+dbt-common = { git = "https://github.com/jimvekemans/dbt", rev = "47296345b0ddbbf4a9e7e4f2f5d3510884575dd5" }
+dbt-compilation = { git = "https://github.com/jimvekemans/dbt", rev = "47296345b0ddbbf4a9e7e4f2f5d3510884575dd5" }
+dbt-dag = { git = "https://github.com/jimvekemans/dbt", rev = "47296345b0ddbbf4a9e7e4f2f5d3510884575dd5" }
+dbt-features = { git = "https://github.com/jimvekemans/dbt", rev = "47296345b0ddbbf4a9e7e4f2f5d3510884575dd5" }
+dbt-frontend-common = { git = "https://github.com/jimvekemans/dbt", rev = "47296345b0ddbbf4a9e7e4f2f5d3510884575dd5" }
+dbt-jinja-utils = { git = "https://github.com/jimvekemans/dbt", rev = "47296345b0ddbbf4a9e7e4f2f5d3510884575dd5" }
+dbt-main = { git = "https://github.com/jimvekemans/dbt", rev = "47296345b0ddbbf4a9e7e4f2f5d3510884575dd5", default-features = false }
+dbt-runtime = { git = "https://github.com/jimvekemans/dbt", rev = "47296345b0ddbbf4a9e7e4f2f5d3510884575dd5" }
+dbt-schema-store = { git = "https://github.com/jimvekemans/dbt", rev = "47296345b0ddbbf4a9e7e4f2f5d3510884575dd5" }
+dbt-schemas = { git = "https://github.com/jimvekemans/dbt", rev = "47296345b0ddbbf4a9e7e4f2f5d3510884575dd5" }
+dbt-tasks-core = { git = "https://github.com/jimvekemans/dbt", rev = "47296345b0ddbbf4a9e7e4f2f5d3510884575dd5" }
+minijinja = { git = "https://github.com/jimvekemans/dbt", rev = "47296345b0ddbbf4a9e7e4f2f5d3510884575dd5" }
+
+arrow = "=58.4.0"
+dbt-yaml = "0.9.7"
+sha2 = "0.10.8"
+tokio = { version = "1.41.1", features = ["rt-multi-thread", "macros", "time"] }
+tracing = "0.1.41"
+walkdir = "2.4.0"
