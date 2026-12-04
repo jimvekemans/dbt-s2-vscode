@@ -47,14 +47,15 @@ impl SessionDetails {
 }
 
 /// Under these modes the server ends string literals where the guard's parser does
-/// not, so a literal could hide a second clause.
+/// not, so a literal could hide a second clause. `ANSI` implies `ANSI_QUOTES`.
 pub fn check_string_rules(identity: &WarehouseIdentity) -> Result<(), WarehouseError> {
     let modes: Vec<String> = identity
         .sql_mode
         .split(',')
         .map(str::trim)
         .filter(|mode| {
-            mode.eq_ignore_ascii_case("ANSI_QUOTES")
+            mode.eq_ignore_ascii_case("ANSI")
+                || mode.eq_ignore_ascii_case("ANSI_QUOTES")
                 || mode.eq_ignore_ascii_case("NO_BACKSLASH_ESCAPES")
         })
         .map(str::to_uppercase)

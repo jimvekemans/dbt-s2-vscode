@@ -630,6 +630,26 @@ fn string_rules_are_refused_under_ansi_quotes_and_no_backslash_escapes() {
 }
 
 #[test]
+fn string_rules_are_refused_under_ansi_which_implies_ansi_quotes() {
+    let identity = WarehouseIdentity {
+        current_user: "u@%".to_string(),
+        version: "10.10.0".to_string(),
+        sql_mode: "STRICT_ALL_TABLES,ansi".to_string(),
+    };
+    assert_eq!(
+        check_string_rules(&identity).unwrap_err(),
+        WarehouseError::StringRules {
+            mode: "ANSI".to_string()
+        }
+    );
+    let similar = WarehouseIdentity {
+        sql_mode: "ANSI_ISH,REAL_AS_FLOAT".to_string(),
+        ..identity
+    };
+    assert!(check_string_rules(&similar).is_ok());
+}
+
+#[test]
 fn errors_display_the_golden_texts() {
     let unreachable = WarehouseError::Unreachable {
         address: "127.0.0.1:3399".to_string(),
