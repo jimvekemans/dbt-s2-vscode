@@ -17,3 +17,6 @@ dbt-auth = { git = "https://github.com/jimvekemans/dbt", rev = "47296345b0ddbbf4
 adbc-core = { git = "https://github.com/dbt-labs/arrow-adbc", package = "adbc_core", rev = "4e3ede565afbb1ebafc438369b28ea71d92e9980" }
 url = "2.5"
 percent-encoding = "2.3"
+
+[dev-dependencies]
+serde_json.workspace = true

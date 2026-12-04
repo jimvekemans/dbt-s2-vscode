@@ -98,12 +98,14 @@ fn check_unencoded_values(details: &ConnectionDetails) -> Result<(), WarehouseEr
             continue;
         };
         let unsafe_character = value.chars().any(|c| {
-            matches!(c, '&' | '?' | '#' | '%') || c.is_whitespace() || c.is_control()
+            matches!(c, '&' | ';' | '?' | '#' | '%')
+                || c.is_whitespace()
+                || c.is_control()
         });
         if unsafe_character {
             return Err(unsafe_setting(
                 key,
-                "contains &, ?, #, %, a space or a control character",
+                "contains &, ;, ?, #, %, a space or a control character",
             ));
         }
     }

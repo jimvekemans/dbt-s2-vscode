@@ -170,10 +170,10 @@ EOF
 
 writing_plans_since() { # statements other than reads that ran since <server time>, cluster-wide
   user_sql "$(fingerprint_user)" -N <<EOF
-select lower(substring_index(ltrim(query_text), ' ', 1)) as first_word, count(*)
+select lower(regexp_substr(query_text, '[A-Za-z]+')) as first_word, count(*)
   from information_schema.plancache
  where last_executed >= '$1'
-   and lower(substring_index(ltrim(query_text), ' ', 1)) not in ('select', 'with', '(select', 'explain', 'profile', 'show')
+   and ifnull(lower(regexp_substr(query_text, '[A-Za-z]+')), '') not in ('select', 'with', 'explain', 'profile', 'show')
  group by 1 order by 1;
 EOF
 }

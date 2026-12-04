@@ -7701,6 +7701,7 @@ dependencies = [
  "dbt-yaml",
  "percent-encoding",
  "s2-warehouse",
+ "serde_json",
  "url",
 ]
 

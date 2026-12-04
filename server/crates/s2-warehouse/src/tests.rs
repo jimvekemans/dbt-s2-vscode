@@ -35,8 +35,9 @@ fn read_list(name: &str) -> Vec<ListEntry> {
             entries.push(ListEntry {
                 reason,
                 what,
-                text: trim_blank_lines(lines),
-                sent: (!sent.is_empty()).then(|| sent.join("\n")),
+                text: spell_out_characters(&trim_blank_lines(lines)),
+                sent: (!sent.is_empty())
+                    .then(|| spell_out_characters(&sent.join("\n"))),
             });
         }
         lines.clear();
@@ -64,6 +65,21 @@ fn trim_blank_lines(lines: &[&str]) -> String {
         (Some(first), Some(last)) => lines[first..=last].join("\n"),
         _ => String::new(),
     }
+}
+
+/// `<U+00A0>` becomes that character.
+fn spell_out_characters(text: &str) -> String {
+    let mut spelled = String::new();
+    let mut rest = text;
+    while let Some(at) = rest.find("<U+") {
+        let (before, marker) = rest.split_at(at);
+        let end = marker.find('>').unwrap();
+        let code = u32::from_str_radix(&marker[3..end], 16).unwrap();
+        spelled.push_str(before);
+        spelled.push(char::from_u32(code).unwrap());
+        rest = &marker[end + 1..];
+    }
+    spelled + rest
 }
 
 /// The text inside the first fence after `## <name>` in messages.md.
@@ -111,7 +127,7 @@ fn attack_list_is_refused_with_the_listed_reasons() {
 #[test]
 fn accept_list_is_accepted_and_sends_the_listed_text() {
     let entries = read_list("accept_list.sql");
-    assert_eq!(entries.len(), 19, "entries");
+    assert_eq!(entries.len(), 25, "entries");
     let mut wrong = Vec::new();
     for entry in &entries {
         assert_eq!(entry.reason, "accept");
@@ -292,6 +308,97 @@ fn guard_refuses_what_the_parser_cannot_read() {
     assert_eq!(refusal(" ; -- nothing").code(), "empty");
 }
 
+fn read_differently(sql: &str) -> (usize, usize, String) {
+    match refusal(sql) {
+        RefusalReason::ReadDifferently { line, column, near } => (line, column, near),
+        other => panic!("{sql:?} refused as {}", other.code()),
+    }
+}
+
+#[test]
+fn guard_refuses_a_comment_that_singlestore_reads_as_code() {
+    for space in ['\u{a0}', '\u{2003}', '\u{3000}', '\u{2028}'] {
+        let sql = format!("select 1 --{space}x into outfile '/tmp/f'\n from t");
+        let (line, column, near) = read_differently(&sql);
+        assert_eq!((line, column), (1, 10), "{sql:?}");
+        assert!(near.starts_with(r"--\u{"), "{near}");
+    }
+    assert_eq!(refusal("select 5 as x --").code(), "unreadable");
+}
+
+#[test]
+fn guard_refuses_a_carriage_return_inside_a_line_comment() {
+    for sql in [
+        "select 1 -- c\r into outfile '/tmp/f'\n from t",
+        "select 1 # c\r into outfile '/tmp/f'\n from t",
+        "select 1 -- c\r\r into outfile '/tmp/f'\n from t",
+    ] {
+        assert!(read_differently(sql).2.starts_with(r"\r"), "{sql:?}");
+    }
+    for sql in [
+        "select 1 -- c\r\n from t",
+        "select 1 -- c\r\r\n from t",
+        "select\r1",
+        "select 'a\rb'",
+    ] {
+        assert_eq!(sent(sql), sql);
+    }
+}
+
+#[test]
+fn guard_refuses_control_characters() {
+    for character in ['\u{0}', '\u{b}', '\u{c}', '\u{1b}', '\u{7f}', '\u{85}'] {
+        let sql = format!("select 1\n, '{character}'");
+        let (line, column, near) = read_differently(&sql);
+        assert_eq!((line, column), (2, 4), "{sql:?}");
+        assert_eq!(near, format!("{}'", character.escape_default()), "{sql:?}");
+    }
+}
+
+#[test]
+fn guard_refuses_a_string_that_singlestore_ends_elsewhere() {
+    for sql in [
+        r#"select b"\" , " into outfile '/tmp/f' -- "
+           from (select 1 as b) t"#,
+        r#"select B"\" , " into outfile '/tmp/f' -- "
+           from (select 1 as B) t"#,
+        r"select b'\' as x",
+        r"select b'\\' as x",
+        r"select x'41\'42' as x",
+        r"select n'it''s' as x",
+        r"select t.b'\' , ' from (select 1 as b) t",
+        r"select 1 as'it''s'",
+        r#"select 1 as"it\"s""#,
+    ] {
+        read_differently(sql);
+    }
+    for sql in [
+        r#"select b'0101', B'01', x'4142', X'4A', n'abc', b"01""#,
+        r#"select 1 as'x', 2 as"y""#,
+        r#"select 'a\'b', 'a''b', "a\"b", "a""b", `a``b`, `a\`"#,
+    ] {
+        assert_eq!(sent(sql), sql);
+    }
+}
+
+#[test]
+fn guard_reads_names_and_comments_as_singlestore_does() {
+    for sql in [
+        "select $$.x from (select 1 as x) as $$",
+        "select $$abc$$ as x",
+        "select 1 --\tc\n, 2 --\n, 3 -- c\n, 4 # c\n, 5#c\n from t",
+        "select 1 /*/ + 1 */ as x",
+        "select 1 /* a /* b */ as x",
+        "select 1 /* ' \" ` -- # */ as x",
+        "select 1 -- ' \" ` /* \n as x",
+        "select '-- /* #', \"-- /* #\", `-- /* #`",
+        "select 1 --1 as x",
+        "select 'caf\u{e9}' as \u{e9}\u{e9}n -- ge\u{ef}mporteerd\n from t",
+    ] {
+        assert_eq!(sent(sql), sql);
+    }
+}
+
 #[test]
 fn refusal_reasons_display_the_golden_texts() {
     let text = std::fs::read_to_string(fixtures().join("goldens/messages.md")).unwrap();
@@ -313,6 +420,11 @@ fn refusal_reasons_display_the_golden_texts() {
             clause: "<CLAUSE>".to_string(),
         },
         RefusalReason::ExecutableComment,
+        RefusalReason::ReadDifferently {
+            line: 2,
+            column: 2,
+            near: "<text>".to_string(),
+        },
         RefusalReason::Unreadable {
             parser_message: "<parser message>".to_string(),
         },

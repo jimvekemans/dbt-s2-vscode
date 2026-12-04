@@ -191,6 +191,7 @@ What the guard says for each reason, after `Not sent: `. `<…>` is filled in.
 | `locks_rows` | `this SELECT locks rows (<CLAUSE>). dbt S2 does not send it.` |
 | `unsupported_clause` | `this SELECT uses <CLAUSE>, which dbt S2 does not send.` |
 | `executable_comment` | `this SQL contains /*!, a comment that SingleStore and dbt S2 read differently.` |
+| `read_differently` | `SingleStore and dbt S2 read this SQL differently at line <n>, column <n> (near <text>). dbt S2 does not send it.` |
 | `unreadable` | `dbt S2 could not read this SQL (<parser message>).` |
 
 ## ping

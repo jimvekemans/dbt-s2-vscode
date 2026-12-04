@@ -1,0 +1,329 @@
+{
+ "measured_on": "SingleStore 10.10 (singlestoredb-dev), 2026-12-04, as a user that may only select",
+ "cases": [
+  {
+   "what": "two dashes and a space start a comment (7 if they did not)",
+   "sql": "select 5 -- 2\n as x",
+   "answer": [
+    {
+     "x": 5
+    }
+   ]
+  },
+  {
+   "what": "two dashes and a tab start a comment",
+   "sql": "select 5 --\t2\n as x",
+   "answer": [
+    {
+     "x": 5
+    }
+   ]
+  },
+  {
+   "what": "two dashes and a line feed start a comment",
+   "sql": "select 5 --\n as x",
+   "answer": [
+    {
+     "x": 5
+    }
+   ]
+  },
+  {
+   "what": "two dashes, a carriage return and a line feed start a comment",
+   "sql": "select 5 --\r\n as x",
+   "answer": [
+    {
+     "x": 5
+    }
+   ]
+  },
+  {
+   "what": "two dashes at the very end are a comment",
+   "sql": "select 5 as x --",
+   "answer": [
+    {
+     "x": 5
+    }
+   ]
+  },
+  {
+   "what": "two dashes and a digit are two minus signs",
+   "sql": "select 1 --1 as x",
+   "answer": [
+    {
+     "x": 2
+    }
+   ]
+  },
+  {
+   "what": "two dashes and a no-break space are two minus signs; the space belongs to the name",
+   "sql": "select 1 --\u00a0x\n from (select 1 as \u00a0x) t",
+   "answer": [
+    {
+     "1 --\u00a0x": 2
+    }
+   ]
+  },
+  {
+   "what": "two dashes and an em space are not a comment",
+   "sql": "select 1 --\u2003x\n from (select 1 as \u2003x) t",
+   "answer": [
+    {
+     "1 --\u2003x": 2
+    }
+   ]
+  },
+  {
+   "what": "two dashes and an ideographic space are not a comment",
+   "sql": "select 1 --\u3000x\n from (select 1 as \u3000x) t",
+   "answer": [
+    {
+     "1 --\u3000x": 2
+    }
+   ]
+  },
+  {
+   "what": "a hash starts a comment, also right after a digit",
+   "sql": "select 1#c\n as x",
+   "answer": [
+    {
+     "x": 1
+    }
+   ]
+  },
+  {
+   "what": "a line feed ends a line comment",
+   "sql": "select 1 -- c\n+ 1 as x",
+   "answer": [
+    {
+     "x": 2
+    }
+   ]
+  },
+  {
+   "what": "a lone carriage return ends a dash comment",
+   "sql": "select 1 -- c\r+ x\n from (select 5 as x) t",
+   "answer": [
+    {
+     "1 -- c\r+ x": 6
+    }
+   ]
+  },
+  {
+   "what": "a lone carriage return ends a hash comment",
+   "sql": "select 1 # c\r+ x\n from (select 5 as x) t",
+   "answer": [
+    {
+     "1 # c\r+ x": 6
+    }
+   ]
+  },
+  {
+   "what": "a lone carriage return outside a comment is a space",
+   "sql": "select\r1 as x",
+   "answer": [
+    {
+     "x": 1
+    }
+   ]
+  },
+  {
+   "what": "block comments do not nest",
+   "sql": "select 1 /* a /* b */ as x",
+   "answer": [
+    {
+     "x": 1
+    }
+   ]
+  },
+  {
+   "what": "slash star slash is not a whole comment",
+   "sql": "select 1 /*/ + 1 */ as x",
+   "answer": [
+    {
+     "x": 1
+    }
+   ]
+  },
+  {
+   "what": "an executable comment is a plain comment",
+   "sql": "select 1 /*! + 1 */ as x",
+   "answer": [
+    {
+     "x": 1
+    }
+   ]
+  },
+  {
+   "what": "a quote inside a block comment opens nothing",
+   "sql": "select 1 /* ' */ as x",
+   "answer": [
+    {
+     "x": 1
+    }
+   ]
+  },
+  {
+   "what": "a quote and a block start inside a line comment open nothing",
+   "sql": "select 1 -- ' /* \n as x",
+   "answer": [
+    {
+     "x": 1
+    }
+   ]
+  },
+  {
+   "what": "comment markers inside a string are text",
+   "sql": "select '-- /* #' as x",
+   "answer": [
+    {
+     "x": "-- /* #"
+    }
+   ]
+  },
+  {
+   "what": "backslash escapes a single quote",
+   "sql": "select 'a\\'b' as x",
+   "answer": [
+    {
+     "x": "a'b"
+    }
+   ]
+  },
+  {
+   "what": "a doubled single quote is one quote",
+   "sql": "select 'a''b' as x",
+   "answer": [
+    {
+     "x": "a'b"
+    }
+   ]
+  },
+  {
+   "what": "backslash escapes a double quote",
+   "sql": "select \"a\\\"b\" as x",
+   "answer": [
+    {
+     "x": "a\"b"
+    }
+   ]
+  },
+  {
+   "what": "a doubled double quote is one quote",
+   "sql": "select \"a\"\"b\" as x",
+   "answer": [
+    {
+     "x": "a\"b"
+    }
+   ]
+  },
+  {
+   "what": "a doubled backtick is one backtick",
+   "sql": "select 1 as `a``b`",
+   "answer": [
+    {
+     "a`b": 1
+    }
+   ]
+  },
+  {
+   "what": "backslash does not escape inside backticks",
+   "sql": "select 1 as `a\\`",
+   "answer": [
+    {
+     "a\\": 1
+    }
+   ]
+  },
+  {
+   "what": "b'...' ends at the next quote, backslash or not",
+   "sql": "select b'\\' , ' from (select 1 as b) t",
+   "answer": "error 1064"
+  },
+  {
+   "what": "B'...' likewise",
+   "sql": "select B'\\' , ' from (select 1 as B) t",
+   "answer": "error 1064"
+  },
+  {
+   "what": "b\"...\" is the name b and an ordinary string",
+   "sql": "select b\"\\\" , \" from (select 1 as b) t",
+   "answer": [
+    {
+     "\" , ": 1
+    }
+   ]
+  },
+  {
+   "what": "x'...' with anything but hex digits is an error",
+   "sql": "select x'\\' , ' from (select 1 as x) t",
+   "answer": "error 1064"
+  },
+  {
+   "what": "n'...' is the name n and an ordinary string",
+   "sql": "select n'\\' , ' from (select 1 as n) t",
+   "answer": [
+    {
+     "' , ": 1
+    }
+   ]
+  },
+  {
+   "what": "a'...' is the name a and an ordinary string",
+   "sql": "select a'\\' , ' from (select 1 as a) t",
+   "answer": [
+    {
+     "' , ": 1
+    }
+   ]
+  },
+  {
+   "what": "a b'...' after a dot is still a bit string",
+   "sql": "select t.b'\\' , ' from (select 1 as b) t",
+   "answer": "error 1064"
+  },
+  {
+   "what": "plain bit and hex strings",
+   "sql": "select (b'0101' + 0) :> bigint as bits, hex(x'4142') as letters",
+   "answer": [
+    {
+     "bits": 5,
+     "letters": "4142"
+    }
+   ]
+  },
+  {
+   "what": "two dollar signs are a name",
+   "sql": "select $$.x + 1 as r from (select 1 as x) as $$",
+   "answer": [
+    {
+     "r": 2
+    }
+   ]
+  },
+  {
+   "what": "a form feed is a space",
+   "sql": "select\f1 as x",
+   "answer": [
+    {
+     "x": 1
+    }
+   ]
+  },
+  {
+   "what": "a vertical tab is an error",
+   "sql": "select\u000b1 as x",
+   "answer": "error 1064"
+  },
+  {
+   "what": "a backslash outside a string is an error",
+   "sql": "select 1 \\ as x",
+   "answer": "error 1064"
+  },
+  {
+   "what": "two statements are refused by the server",
+   "sql": "select 1 as x; select 2 as y",
+   "answer": "error 1064"
+  }
+ ]
+}

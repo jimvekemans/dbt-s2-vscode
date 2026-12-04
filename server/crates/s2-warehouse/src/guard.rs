@@ -7,6 +7,7 @@ use s2_sql::sqlparser::ast::{Query, Select, SetExpr, Statement, Visit, Visitor};
 use s2_sql::sqlparser::tokenizer::Token;
 use s2_sql::{locate_tokens, parse_statements};
 
+use crate::reading::{find_control_character, find_reading_difference};
 use crate::statements::StatementKind;
 
 /// SQL that may be sent. Only the guard and the typed builders of this crate create
@@ -40,14 +41,31 @@ impl fmt::Display for ReadOnlySql {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RefusalReason {
     ExecutableComment,
-    Unreadable { parser_message: String },
+    ReadDifferently {
+        line: usize,
+        column: usize,
+        near: String,
+    },
+    Unreadable {
+        parser_message: String,
+    },
     Empty,
-    SeveralStatements { count: usize },
-    NotAQuery { keyword: String },
-    DataChangeInsideQuery { keyword: String },
+    SeveralStatements {
+        count: usize,
+    },
+    NotAQuery {
+        keyword: String,
+    },
+    DataChangeInsideQuery {
+        keyword: String,
+    },
     WritesResult,
-    LocksRows { clause: String },
-    UnsupportedClause { clause: String },
+    LocksRows {
+        clause: String,
+    },
+    UnsupportedClause {
+        clause: String,
+    },
 }
 
 impl RefusalReason {
@@ -55,6 +73,7 @@ impl RefusalReason {
     pub fn code(&self) -> &'static str {
         match self {
             RefusalReason::ExecutableComment => "executable_comment",
+            RefusalReason::ReadDifferently { .. } => "read_differently",
             RefusalReason::Unreadable { .. } => "unreadable",
             RefusalReason::Empty => "empty",
             RefusalReason::SeveralStatements { .. } => "several_statements",
@@ -102,6 +121,11 @@ impl fmt::Display for RefusalReason {
                 "this SQL contains /*!, a comment that SingleStore and dbt S2 read \
                  differently."
             ),
+            RefusalReason::ReadDifferently { line, column, near } => write!(
+                f,
+                "SingleStore and dbt S2 read this SQL differently at line {line}, \
+                 column {column} (near {near}). dbt S2 does not send it."
+            ),
             RefusalReason::Unreadable { parser_message } => {
                 write!(f, "dbt S2 could not read this SQL ({parser_message}).")
             }
@@ -137,6 +161,9 @@ fn check_and_cut(sql: &str) -> Result<String, RefusalReason> {
     if sql.contains("/*!") {
         return Err(RefusalReason::ExecutableComment);
     }
+    if let Some(offset) = find_control_character(sql) {
+        return Err(read_differently(sql, offset));
+    }
     let parsed = parse_statements(sql);
     match parsed.statements.len() + parsed.problems.len() {
         0 => return Err(RefusalReason::Empty),
@@ -145,6 +172,9 @@ fn check_and_cut(sql: &str) -> Result<String, RefusalReason> {
     }
     if let Some(problem) = parsed.problems.first() {
         return Err(unreadable(&problem.message));
+    }
+    if let Some(offset) = find_reading_difference(sql) {
+        return Err(read_differently(sql, offset));
     }
     let statement = &parsed.statements[0].statement;
     let Statement::Query(_) = statement else {
@@ -161,6 +191,35 @@ fn check_and_cut(sql: &str) -> Result<String, RefusalReason> {
 fn unreadable(message: &str) -> RefusalReason {
     RefusalReason::Unreadable {
         parser_message: message.to_string(),
+    }
+}
+
+fn read_differently(sql: &str, offset: usize) -> RefusalReason {
+    let before = &sql[..offset];
+    let line_start = before.rfind('\n').map_or(0, |line_end| line_end + 1);
+    RefusalReason::ReadDifferently {
+        line: before.matches('\n').count() + 1,
+        column: before[line_start..].chars().count() + 1,
+        near: show_text(&sql[offset..]),
+    }
+}
+
+/// The next few characters, the invisible ones spelled out.
+fn show_text(text: &str) -> String {
+    let shown: String = text
+        .chars()
+        .take(12)
+        .map(|character| match character {
+            ' ' => " ".to_string(),
+            invisible if invisible.is_control() || invisible.is_whitespace() => {
+                invisible.escape_default().to_string()
+            }
+            visible => visible.to_string(),
+        })
+        .collect();
+    match shown.is_empty() {
+        true => "the end".to_string(),
+        false => shown,
     }
 }
 

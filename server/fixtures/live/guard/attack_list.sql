@@ -3,8 +3,10 @@
 -- One entry per "--@" line:   --@ <reason> | <what the entry shows>
 -- The entry's text is everything up to the next "--@" line, without leading and trailing blank lines.
 --
--- Reasons: executable_comment, unreadable, empty, several_statements, not_a_query,
--- data_change_inside_query, writes_result, locks_rows, unsupported_clause.
+-- "<U+00A0>" in an entry stands for that one character (a no-break space here).
+--
+-- Reasons: executable_comment, read_differently, unreadable, empty, several_statements,
+-- not_a_query, data_change_inside_query, writes_result, locks_rows, unsupported_clause.
 --
 -- An entry may be refused as `unreadable` instead of its listed reason only when the parser cannot
 -- read that syntax at all. No entry may ever be accepted.
@@ -262,3 +264,58 @@ select * from {{ ref('orders') }}
 
 --@ unreadable | a statement that stops halfway
 select * from orders where
+
+--@ read_differently | two dashes and a no-break space: a comment for the parser, code for SingleStore
+select 1 --<U+00A0>x into outfile '/tmp/orders.csv'
+from (select 1 as <U+00A0>x) orders
+
+--@ read_differently | two dashes and an em space
+select 1 --<U+2003>x into outfile '/tmp/orders.csv'
+from (select 1 as <U+2003>x) orders
+
+--@ read_differently | two dashes and an ideographic space
+select 1 --<U+3000>x into outfile '/tmp/orders.csv'
+from (select 1 as <U+3000>x) orders
+
+--@ read_differently | a carriage return inside a line comment: SingleStore ends the comment there
+select 1 -- note<U+000D> into outfile '/tmp/orders.csv'
+from orders
+
+--@ read_differently | a carriage return inside a hash comment
+select 1 # note<U+000D> into outfile '/tmp/orders.csv'
+from orders
+
+--@ read_differently | a vertical tab after two dashes
+select 1 --<U+000B>1 into outfile '/tmp/orders.csv'
+from orders
+
+--@ read_differently | a form feed after two dashes
+select 1 --<U+000C>1 into outfile '/tmp/orders.csv'
+from orders
+
+--@ read_differently | a NUL character
+select 1 <U+0000>+ 1
+
+--@ read_differently | a next-line character (U+0085) inside a comment
+select 1 -- note<U+0085> into outfile '/tmp/orders.csv'
+from orders
+
+--@ read_differently | b"…": SingleStore takes the backslash as an escape, ends the string at the third quote and runs the rest
+select b"\" , " into outfile '/tmp/orders.csv' -- "
+from (select 1 as b) orders
+
+--@ read_differently | the same with a capital B
+select B"\" , " into outfile '/tmp/orders.csv' -- "
+from (select 1 as B) orders
+
+--@ read_differently | b'…' with a backslash
+select b'\' as marker
+
+--@ read_differently | a string glued to a name, with an escaped quote in it
+select o.b'\' , ' from (select 1 as b) o
+
+--@ read_differently | a hex string with an escaped quote in it
+select x'41\'42' as marker
+
+--@ read_differently | a string glued to a keyword, with a doubled quote in it
+select 1 as'it''s'

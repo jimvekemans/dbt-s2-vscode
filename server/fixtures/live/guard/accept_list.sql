@@ -4,6 +4,7 @@
 -- The entry's text is everything up to the next "--@" line, without leading and trailing blank lines.
 -- A line "--= <text>" inside an entry gives the text that is sent when it differs from the entry's
 -- text; it is not part of the entry's text.
+-- "<U+000D>" in an entry stands for that one character (a carriage return here).
 
 --@ accept | the simplest select
 select 1
@@ -78,3 +79,26 @@ select * from orders where ordered_at > @cutoff
 
 --@ accept | a double-quoted string with an escaped quote: one string here, but not under ANSI_QUOTES, which is why a session with that mode is refused
 select "a\" into outfile '/tmp/x' -- " as s
+
+--@ accept | comments after two dashes and a tab, and after a hash
+select 1 --<U+0009>note
+, 2 # note
+from dual
+
+--@ accept | lines that end in a carriage return and a line feed
+select 1 -- note<U+000D>
+from dual<U+000D>
+where 1 = 1
+
+--@ accept | plain hex and bit strings
+select x'4142' as letters, b'0101' as bits
+
+--@ accept | names made of dollar signs, as SingleStore reads them
+select $$.x from (select 1 as x) as $$
+
+--@ accept | escaped and doubled quotes
+select 'it''s', 'it\'s', "say ""hi""", "say \"hi\"", `a``b` from dual
+
+--@ accept | letters outside ASCII in a string, a name and a comment
+select 'café' as naam, één -- geïmporteerd
+from dual

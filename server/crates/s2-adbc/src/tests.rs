@@ -95,6 +95,7 @@ fn connection_string_with_an_unknown_parameter_is_refused() {
         ("ssl_key", "/certs/k.pem#x"),
         ("ssl_ca", "/certs/%26multiStatements=true"),
         ("ssl_ca", "/my certs/ca.pem"),
+        ("ssl_ca", "/certs/ca.pem;multiStatements=true"),
         ("timeout", "5s&sql_mode=ANSI_QUOTES"),
         ("connect_timeout", "5\n"),
         ("host", "db.example.com:3306/x?multiStatements=true"),
@@ -577,6 +578,68 @@ fn server_refuses_two_statements_even_without_the_guard() {
         }
         other => panic!("{other:?}"),
     }
+}
+
+/// `name=value` of the first row's cells, sorted by name.
+fn describe_first_row(result: &QueryResult) -> String {
+    let Some(batch) = result.batches.iter().find(|batch| batch.num_rows() > 0) else {
+        return "no rows".to_string();
+    };
+    let mut cells: Vec<String> = batch
+        .schema()
+        .fields()
+        .iter()
+        .zip(batch.columns())
+        .map(|(field, column)| {
+            let text = cast(column, &DataType::Utf8).unwrap();
+            format!("{}={}", field.name(), text.as_string::<i32>().value(0))
+        })
+        .collect();
+    cells.sort();
+    cells.join("; ")
+}
+
+fn describe_recorded_answer(answer: &serde_json::Value) -> String {
+    let Some(row) = answer.get(0).and_then(|row| row.as_object()) else {
+        return answer.as_str().unwrap_or("no rows").to_string();
+    };
+    let mut cells: Vec<String> = row
+        .iter()
+        .map(|(name, value)| match value.as_str() {
+            Some(text) => format!("{name}={text}"),
+            None => format!("{name}={value}"),
+        })
+        .collect();
+    cells.sort();
+    cells.join("; ")
+}
+
+/// The guard's second reader rests on these answers; they were recorded over HTTP
+/// and must be the same through the driver.
+#[test]
+#[ignore = "needs the local warehouse: server/scripts/fixture-warehouse.sh run"]
+fn singlestore_reads_text_as_the_guard_assumes() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fixtures/live/guard/engine_reading.json");
+    let recorded: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+    let cases = recorded["cases"].as_array().unwrap();
+    assert!(cases.len() >= 39, "{} cases", cases.len());
+    let warehouse = connect_live();
+    let mut wrong = Vec::new();
+    for case in cases {
+        let sql = case["sql"].as_str().unwrap();
+        let now = match warehouse.query_unguarded(sql, Channel::Interactive) {
+            Ok(result) => describe_first_row(&result),
+            Err(WarehouseError::Rejected { code, .. }) => format!("error {code}"),
+            Err(other) => format!("{other:?}"),
+        };
+        let then = describe_recorded_answer(&case["answer"]);
+        if now != then {
+            wrong.push(format!("{}: recorded {then:?}, now {now:?}", case["what"]));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
 #[test]
