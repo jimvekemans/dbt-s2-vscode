@@ -429,6 +429,8 @@ fn gather_outputs_named<'a>(
         .collect()
 }
 
+/// No inputs is fine for `count(*)`, `now()` or a literal; it is untraced when a bare
+/// reference did not resolve or a lineage issue sits inside the select item.
 fn prepare_coverage(
     outputs: &[&OutputColumn],
     variants: &[VariantLineage],
@@ -441,15 +443,16 @@ fn prepare_coverage(
     if let Some(confidence) = worst {
         return (ColumnCoverage::Traced(confidence), None);
     }
-    let constant = outputs
-        .iter()
-        .all(|output| output.transform == Transform::Constant);
-    if constant {
-        return (ColumnCoverage::Traced(Confidence::Certain), None);
-    }
-    let detail = outputs
+    let issue_inside = outputs
         .iter()
         .find_map(|output| find_issue_inside(output, variants));
+    let unresolved_reference = outputs
+        .iter()
+        .any(|output| output.transform == Transform::Computed);
+    if issue_inside.is_none() && !unresolved_reference {
+        return (ColumnCoverage::Traced(Confidence::Certain), None);
+    }
+    let detail = issue_inside.or_else(|| find_issue_naming(outputs[0], variants));
     let coverage = ColumnCoverage::Untraced(UntracedReason::InputsUnresolved);
     (coverage, detail)
 }
@@ -467,6 +470,23 @@ fn find_issue_inside(
         .find(|issue| {
             position(issue.at.start) >= position(item.start)
                 && position(issue.at.end) <= position(item.end)
+        })
+        .map(|issue| format!("{:?}: {}", issue.kind, issue.message))
+}
+
+/// For a column passed on by a star: the issue that names it, e.g. `` `t.x` ``.
+fn find_issue_naming(
+    output: &OutputColumn,
+    variants: &[VariantLineage],
+) -> Option<String> {
+    let name = output.name.to_lowercase();
+    variants
+        .iter()
+        .flat_map(|variant| &variant.lineage.issues)
+        .find(|issue| {
+            let message = issue.message.to_lowercase();
+            message.contains(&format!("`{name}`"))
+                || message.contains(&format!(".{name}`"))
         })
         .map(|issue| format!("{:?}: {}", issue.kind, issue.message))
 }

@@ -281,7 +281,7 @@ fn coverage_counts_every_untraced_column_with_a_reason() {
     not_compiled.declared_columns = declared(&["id", "amount"]);
     let mut documented = model(
         "documented",
-        "select id, missing_column, 1 as one from raw.orders",
+        "select id, missing_column, 1 as one, count(*) as n from raw.orders group by id",
         &["source.shop.raw.orders"],
     );
     documented.declared_columns = declared(&["id", "not_in_output"]);
@@ -328,7 +328,7 @@ fn coverage_counts_every_untraced_column_with_a_reason() {
         (totals.models, totals.compiled, totals.parsed, totals.traced),
         (2, 1, 1, 1)
     );
-    assert_eq!(totals.columns.certain, 2);
+    assert_eq!(totals.columns.certain, 3);
     assert_eq!(totals.columns.untraced, 3);
     assert_eq!(totals.documented_models, 2);
     assert_eq!(totals.documented_missing, 1);
