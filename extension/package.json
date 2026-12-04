@@ -1,0 +1,266 @@
+{
+  "name": "dbt-s2",
+  "displayName": "dbt S2",
+  "description": "Column-level lineage for dbt projects on SingleStore, offline.",
+  "version": "0.1.0",
+  "publisher": "dbt-s2",
+  "private": true,
+  "license": "UNLICENSED",
+  "engines": {
+    "vscode": "^1.82.0"
+  },
+  "categories": [
+    "Programming Languages",
+    "Visualization"
+  ],
+  "activationEvents": [
+    "workspaceContains:**/dbt_project.yml"
+  ],
+  "main": "./out/extension.js",
+  "contributes": {
+    "commands": [
+      {
+        "command": "dbtS2.showLineage",
+        "title": "Show Lineage",
+        "category": "dbt S2",
+        "icon": "$(type-hierarchy)"
+      },
+      {
+        "command": "dbtS2.traceColumn",
+        "title": "Trace Column",
+        "category": "dbt S2",
+        "icon": "$(list-tree)"
+      },
+      {
+        "command": "dbtS2.showColumnImpact",
+        "title": "Show Column Impact",
+        "category": "dbt S2"
+      },
+      {
+        "command": "dbtS2.openCompiledSql",
+        "title": "Open Compiled SQL",
+        "category": "dbt S2",
+        "icon": "$(file-code)"
+      },
+      {
+        "command": "dbtS2.switchCompiledVersion",
+        "title": "Switch Normal / Full-Refresh Version",
+        "category": "dbt S2",
+        "icon": "$(versions)"
+      },
+      {
+        "command": "dbtS2.showCoverage",
+        "title": "Show Coverage Report",
+        "category": "dbt S2"
+      },
+      {
+        "command": "dbtS2.reindex",
+        "title": "Reindex Project",
+        "category": "dbt S2",
+        "icon": "$(refresh)"
+      },
+      {
+        "command": "dbtS2.installPackages",
+        "title": "Install Packages",
+        "category": "dbt S2"
+      },
+      {
+        "command": "dbtS2.selectTarget",
+        "title": "Choose Target",
+        "category": "dbt S2"
+      },
+      {
+        "command": "dbtS2.showLog",
+        "title": "Show Log",
+        "category": "dbt S2"
+      },
+      {
+        "command": "dbtS2.restartServer",
+        "title": "Restart Server",
+        "category": "dbt S2"
+      },
+      {
+        "command": "dbtS2.statusMenu",
+        "title": "Status",
+        "category": "dbt S2"
+      },
+      {
+        "command": "dbtS2.copyImpactReport",
+        "title": "Copy Last Impact Report as Markdown",
+        "category": "dbt S2"
+      }
+    ],
+    "menus": {
+      "commandPalette": [
+        {
+          "command": "dbtS2.switchCompiledVersion",
+          "when": "resourceScheme == dbt-s2-compiled"
+        },
+        {
+          "command": "dbtS2.statusMenu",
+          "when": "false"
+        },
+        {
+          "command": "dbtS2.copyImpactReport",
+          "when": "dbtS2.hasImpactReport"
+        }
+      ],
+      "editor/context": [
+        {
+          "command": "dbtS2.traceColumn",
+          "when": "dbtS2.active && resourceExtname == .sql && resourceScheme == file",
+          "group": "dbtS2@1"
+        },
+        {
+          "command": "dbtS2.showLineage",
+          "when": "dbtS2.active && resourceExtname == .sql && resourceScheme == file",
+          "group": "dbtS2@2"
+        },
+        {
+          "command": "dbtS2.showColumnImpact",
+          "when": "dbtS2.active && resourceExtname == .sql && resourceScheme == file",
+          "group": "dbtS2@3"
+        },
+        {
+          "command": "dbtS2.openCompiledSql",
+          "when": "dbtS2.active && resourceExtname == .sql && resourceScheme == file",
+          "group": "dbtS2@4"
+        }
+      ],
+      "editor/title": [
+        {
+          "command": "dbtS2.openCompiledSql",
+          "when": "dbtS2.active && resourceExtname == .sql && resourceScheme == file",
+          "group": "navigation@90"
+        },
+        {
+          "command": "dbtS2.switchCompiledVersion",
+          "when": "resourceScheme == dbt-s2-compiled && dbtS2.compiledHasVariants",
+          "group": "navigation@90"
+        }
+      ],
+      "view/title": [
+        {
+          "command": "dbtS2.reindex",
+          "when": "view == dbtS2.lineage",
+          "group": "navigation@9"
+        }
+      ]
+    },
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "dbtS2",
+          "title": "dbt S2",
+          "icon": "media/activity.svg"
+        }
+      ],
+      "panel": [
+        {
+          "id": "dbtS2Panel",
+          "title": "Lineage",
+          "icon": "media/activity.svg"
+        }
+      ]
+    },
+    "views": {
+      "dbtS2": [
+        {
+          "id": "dbtS2.columnTrace",
+          "name": "Column Trace",
+          "when": "dbtS2.active"
+        }
+      ],
+      "dbtS2Panel": [
+        {
+          "type": "webview",
+          "id": "dbtS2.lineage",
+          "name": "Lineage",
+          "when": "dbtS2.active"
+        }
+      ]
+    },
+    "viewsWelcome": [
+      {
+        "view": "dbtS2.columnTrace",
+        "contents": "Put the cursor on a column in a model to see where it comes from and what it feeds."
+      }
+    ],
+    "configuration": {
+      "title": "dbt S2",
+      "properties": {
+        "dbtS2.target": {
+          "type": "string",
+          "default": "",
+          "markdownDescription": "Target from `profiles.yml` to compile with. Empty: the profile's default target.",
+          "scope": "resource"
+        },
+        "dbtS2.profilesDir": {
+          "type": "string",
+          "default": "",
+          "markdownDescription": "Folder holding `profiles.yml`. Empty: the dbt project folder. `~` and `${workspaceFolder}` are expanded.",
+          "scope": "resource"
+        },
+        "dbtS2.vars": {
+          "type": "string",
+          "default": "",
+          "markdownDescription": "Project variables, as `dbt --vars` takes them: a YAML mapping such as `{run_date: '2024-01-01'}`.",
+          "scope": "resource"
+        },
+        "dbtS2.env": {
+          "type": "object",
+          "default": {},
+          "additionalProperties": {
+            "type": "string"
+          },
+          "markdownDescription": "Environment variables for `env_var()`. These win over `.env` files and your shell.",
+          "scope": "resource"
+        },
+        "dbtS2.envFile": {
+          "type": "string",
+          "default": "",
+          "markdownDescription": "An extra `.env` file to read, after `.env` and `.devcontainer/.env`. Relative paths start at the workspace folder.",
+          "scope": "resource"
+        },
+        "dbtS2.lineage.depth": {
+          "type": "integer",
+          "default": 1,
+          "minimum": 1,
+          "maximum": 10,
+          "markdownDescription": "How many models the Lineage panel shows on each side of the centre when it opens.",
+          "scope": "resource"
+        },
+        "dbtS2.server.path": {
+          "type": "string",
+          "default": "",
+          "markdownDescription": "Path to the `dbt-s2` binary. Empty: the one bundled with the extension, else `dbt-s2` on `PATH`.",
+          "scope": "machine-overridable"
+        }
+      }
+    }
+  },
+  "scripts": {
+    "build": "node esbuild.mjs",
+    "build:production": "node esbuild.mjs --production",
+    "vscode:prepublish": "node esbuild.mjs --production",
+    "watch": "node esbuild.mjs --watch",
+    "typecheck": "tsc --noEmit",
+    "test": "node esbuild.mjs --tests && node --test 'out/test/*.test.mjs'",
+    "dev:webview": "node esbuild.mjs --dev",
+    "screens": "node dev/screens.mjs",
+    "smoke:server": "node dev/smoke-server.mjs"
+  },
+  "devDependencies": {
+    "@types/node": "^20.19.43",
+    "@types/react": "^18.3.32",
+    "@types/react-dom": "^18.3.7",
+    "@types/vscode": "1.82.0",
+    "@xyflow/react": "^12.12.1",
+    "elkjs": "^0.9.3",
+    "esbuild": "^0.24.2",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1",
+    "typescript": "^5.9.3",
+    "vscode-languageclient": "^9.0.1"
+  }
+}

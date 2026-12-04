@@ -1,0 +1,31 @@
+import * as vscode from "vscode";
+import { CompiledSqlViews } from "./compiled";
+import { registerImpact } from "./impact";
+import { LineagePanel } from "./lineagePanel";
+import { Projects } from "./projects";
+import { ReportDocuments } from "./reportDocuments";
+import { StatusBar } from "./status";
+import { ColumnTrace } from "./trace";
+
+let projects: Projects | undefined;
+
+export async function activate(context: vscode.ExtensionContext): Promise<void> {
+  const output = vscode.window.createOutputChannel("dbt S2");
+  projects = new Projects(output, context.extensionUri.fsPath);
+  const reports = new ReportDocuments();
+  context.subscriptions.push(
+    output,
+    projects,
+    reports,
+    new StatusBar(projects, reports),
+    new ColumnTrace(projects),
+    new LineagePanel(context.extensionUri, projects),
+    new CompiledSqlViews(projects),
+    registerImpact(projects, reports),
+  );
+  await projects.discover();
+}
+
+export async function deactivate(): Promise<void> {
+  await Promise.all((projects?.all() ?? []).map((server) => server.stop()));
+}

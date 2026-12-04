@@ -1,0 +1,598 @@
+{
+ "model": {
+  "centre": "model.shop.orders_enriched",
+  "column": null,
+  "nodes": [
+   {
+    "id": "model.shop.stg_orders",
+    "display": "stg_orders",
+    "kind": "model",
+    "layer": "staging",
+    "color": "#4c8bf5",
+    "materialization": "view",
+    "distance": -1,
+    "uri": "file:///work/shop/models/staging/stg_orders.sql",
+    "columns": [],
+    "problem": null
+   },
+   {
+    "id": "model.shop.stg_payments",
+    "display": "stg_payments",
+    "kind": "model",
+    "layer": "staging",
+    "color": "#4c8bf5",
+    "materialization": "view",
+    "distance": -1,
+    "uri": "file:///work/shop/models/staging/stg_payments.sql",
+    "columns": [],
+    "problem": null
+   },
+   {
+    "id": "model.shop.stg_customers",
+    "display": "stg_customers",
+    "kind": "model",
+    "layer": "staging",
+    "color": "#4c8bf5",
+    "materialization": "view",
+    "distance": -1,
+    "uri": "file:///work/shop/models/staging/stg_customers.sql",
+    "columns": [],
+    "problem": null
+   },
+   {
+    "id": "seed.shop.customer_segments",
+    "display": "customer_segments",
+    "kind": "seed",
+    "layer": "seeds",
+    "color": null,
+    "materialization": "seed",
+    "distance": -1,
+    "uri": "file:///work/shop/seeds/customer_segments.csv",
+    "columns": [],
+    "problem": null
+   },
+   {
+    "id": "model.shop.orders_enriched",
+    "display": "orders_enriched",
+    "kind": "model",
+    "layer": "intermediate",
+    "color": "#d4a72c",
+    "materialization": "table",
+    "distance": 0,
+    "uri": "file:///work/shop/models/intermediate/orders_enriched.sql",
+    "columns": [
+     {
+      "name": "order_id",
+      "dataType": "bigint",
+      "coverage": "traced",
+      "note": null
+     },
+     {
+      "name": "customer_id",
+      "dataType": "bigint",
+      "coverage": "traced",
+      "note": null
+     },
+     {
+      "name": "ordered_on",
+      "dataType": "date",
+      "coverage": "traced",
+      "note": null
+     },
+     {
+      "name": "order_status",
+      "dataType": "varchar(20)",
+      "coverage": "traced",
+      "note": null
+     },
+     {
+      "name": "amount_total",
+      "dataType": "decimal(18,2)",
+      "coverage": "traced",
+      "note": null
+     },
+     {
+      "name": "payment_method",
+      "dataType": "varchar(30)",
+      "coverage": "uncertain",
+      "note": "may come from stg_payments or stg_orders: both have a column with this name"
+     },
+     {
+      "name": "promo_code",
+      "dataType": "varchar(40)",
+      "coverage": "untraced",
+      "note": "source shop_raw.orders declares no columns: declare them in the source YAML or sync them from the warehouse"
+     },
+     {
+      "name": "customer_segment",
+      "dataType": "varchar(20)",
+      "coverage": "traced",
+      "note": null
+     },
+     {
+      "name": "is_first_order",
+      "dataType": "boolean",
+      "coverage": "traced",
+      "note": null
+     },
+     {
+      "name": "loaded_at",
+      "dataType": "datetime(6)",
+      "coverage": "declared",
+      "note": null
+     }
+    ],
+    "problem": null
+   },
+   {
+    "id": "model.shop.fct_orders",
+    "display": "fct_orders",
+    "kind": "model",
+    "layer": "marts",
+    "color": "#2e9e6b",
+    "materialization": "incremental",
+    "distance": 1,
+    "uri": "file:///work/shop/models/marts/fct_orders.sql",
+    "columns": [],
+    "problem": null
+   },
+   {
+    "id": "model.shop.dim_customers",
+    "display": "dim_customers",
+    "kind": "model",
+    "layer": "marts",
+    "color": "#2e9e6b",
+    "materialization": "table",
+    "distance": 1,
+    "uri": "file:///work/shop/models/marts/dim_customers.sql",
+    "columns": [],
+    "problem": null
+   },
+   {
+    "id": "model.shop.rpt_daily_revenue",
+    "display": "rpt_daily_revenue",
+    "kind": "model",
+    "layer": "reporting",
+    "color": null,
+    "materialization": "view",
+    "distance": 1,
+    "uri": "file:///work/shop/models/reporting/rpt_daily_revenue.sql",
+    "columns": [],
+    "problem": "dbt could not read its Jinja: macro 'fiscal_week' is undefined. Fix it and save to trace it."
+   }
+  ],
+  "edges": [
+   {
+    "kind": "model",
+    "from": {
+     "node": "model.shop.stg_orders",
+     "column": null
+    },
+    "to": {
+     "node": "model.shop.orders_enriched",
+     "column": null
+    },
+    "label": ""
+   },
+   {
+    "kind": "model",
+    "from": {
+     "node": "model.shop.stg_payments",
+     "column": null
+    },
+    "to": {
+     "node": "model.shop.orders_enriched",
+     "column": null
+    },
+    "label": ""
+   },
+   {
+    "kind": "model",
+    "from": {
+     "node": "model.shop.stg_customers",
+     "column": null
+    },
+    "to": {
+     "node": "model.shop.orders_enriched",
+     "column": null
+    },
+    "label": ""
+   },
+   {
+    "kind": "model",
+    "from": {
+     "node": "seed.shop.customer_segments",
+     "column": null
+    },
+    "to": {
+     "node": "model.shop.orders_enriched",
+     "column": null
+    },
+    "label": ""
+   },
+   {
+    "kind": "model",
+    "from": {
+     "node": "model.shop.orders_enriched",
+     "column": null
+    },
+    "to": {
+     "node": "model.shop.fct_orders",
+     "column": null
+    },
+    "label": ""
+   },
+   {
+    "kind": "model",
+    "from": {
+     "node": "model.shop.orders_enriched",
+     "column": null
+    },
+    "to": {
+     "node": "model.shop.dim_customers",
+     "column": null
+    },
+    "label": ""
+   },
+   {
+    "kind": "model",
+    "from": {
+     "node": "model.shop.orders_enriched",
+     "column": null
+    },
+    "to": {
+     "node": "model.shop.rpt_daily_revenue",
+     "column": null
+    },
+    "label": ""
+   },
+   {
+    "kind": "column",
+    "from": {
+     "node": "model.shop.stg_orders",
+     "column": "order_id"
+    },
+    "to": {
+     "node": "model.shop.orders_enriched",
+     "column": "order_id"
+    },
+    "label": "copied"
+   },
+   {
+    "kind": "column",
+    "from": {
+     "node": "model.shop.stg_payments",
+     "column": "amount"
+    },
+    "to": {
+     "node": "model.shop.orders_enriched",
+     "column": "amount_total"
+    },
+    "label": "aggregated"
+   },
+   {
+    "kind": "rows",
+    "from": {
+     "node": "model.shop.stg_payments",
+     "column": "order_id"
+    },
+    "to": {
+     "node": "model.shop.orders_enriched",
+     "column": null
+    },
+    "label": "join key"
+   },
+   {
+    "kind": "column",
+    "from": {
+     "node": "model.shop.orders_enriched",
+     "column": "amount_total"
+    },
+    "to": {
+     "node": "model.shop.fct_orders",
+     "column": "revenue"
+    },
+    "label": "renamed"
+   }
+  ],
+  "stale": false
+ },
+ "columns": {
+  "amount_total": {
+   "centre": "model.shop.orders_enriched",
+   "column": "amount_total",
+   "stale": false,
+   "nodes": [
+    {
+     "id": "model.shop.stg_payments",
+     "display": "stg_payments",
+     "kind": "model",
+     "layer": "staging",
+     "color": "#4c8bf5",
+     "materialization": "view",
+     "distance": -1,
+     "uri": "file:///work/shop/models/staging/stg_payments.sql",
+     "columns": [
+      {
+       "name": "amount",
+       "dataType": "decimal(18,2)",
+       "coverage": "traced",
+       "note": null
+      },
+      {
+       "name": "order_id",
+       "dataType": "bigint",
+       "coverage": "traced",
+       "note": null
+      },
+      {
+       "name": "payment_status",
+       "dataType": "varchar(20)",
+       "coverage": "traced",
+       "note": null
+      }
+     ],
+     "problem": null
+    },
+    {
+     "id": "model.shop.stg_orders",
+     "display": "stg_orders",
+     "kind": "model",
+     "layer": "staging",
+     "color": "#4c8bf5",
+     "materialization": "view",
+     "distance": -1,
+     "uri": "file:///work/shop/models/staging/stg_orders.sql",
+     "columns": [
+      {
+       "name": "order_id",
+       "dataType": "bigint",
+       "coverage": "traced",
+       "note": null
+      }
+     ],
+     "problem": null
+    },
+    {
+     "id": "model.shop.stg_customers",
+     "display": "stg_customers",
+     "kind": "model",
+     "layer": "staging",
+     "color": "#4c8bf5",
+     "materialization": "view",
+     "distance": -1,
+     "uri": "file:///work/shop/models/staging/stg_customers.sql",
+     "columns": [],
+     "problem": null
+    },
+    {
+     "id": "model.shop.orders_enriched",
+     "display": "orders_enriched",
+     "kind": "model",
+     "layer": "intermediate",
+     "color": "#d4a72c",
+     "materialization": "table",
+     "distance": 0,
+     "uri": "file:///work/shop/models/intermediate/orders_enriched.sql",
+     "columns": [
+      {
+       "name": "amount_total",
+       "dataType": "decimal(18,2)",
+       "coverage": "traced",
+       "note": null
+      }
+     ],
+     "problem": null
+    },
+    {
+     "id": "model.shop.fct_orders",
+     "display": "fct_orders",
+     "kind": "model",
+     "layer": "marts",
+     "color": "#2e9e6b",
+     "materialization": "incremental",
+     "distance": 1,
+     "uri": "file:///work/shop/models/marts/fct_orders.sql",
+     "columns": [
+      {
+       "name": "revenue",
+       "dataType": "decimal(18,2)",
+       "coverage": "traced",
+       "note": null
+      },
+      {
+       "name": "net_revenue",
+       "dataType": "decimal(18,2)",
+       "coverage": "traced",
+       "note": null
+      }
+     ],
+     "problem": null
+    },
+    {
+     "id": "model.shop.dim_customers",
+     "display": "dim_customers",
+     "kind": "model",
+     "layer": "marts",
+     "color": "#2e9e6b",
+     "materialization": "table",
+     "distance": 1,
+     "uri": "file:///work/shop/models/marts/dim_customers.sql",
+     "columns": [
+      {
+       "name": "lifetime_value",
+       "dataType": "decimal(38,2)",
+       "coverage": "traced",
+       "note": null
+      },
+      {
+       "name": "value_band",
+       "dataType": "varchar(10)",
+       "coverage": "uncertain",
+       "note": "may come from more than one table"
+      }
+     ],
+     "problem": null
+    }
+   ],
+   "edges": [
+    {
+     "kind": "model",
+     "from": {
+      "node": "model.shop.stg_payments",
+      "column": null
+     },
+     "to": {
+      "node": "model.shop.orders_enriched",
+      "column": null
+     },
+     "label": ""
+    },
+    {
+     "kind": "model",
+     "from": {
+      "node": "model.shop.stg_orders",
+      "column": null
+     },
+     "to": {
+      "node": "model.shop.orders_enriched",
+      "column": null
+     },
+     "label": ""
+    },
+    {
+     "kind": "model",
+     "from": {
+      "node": "model.shop.stg_customers",
+      "column": null
+     },
+     "to": {
+      "node": "model.shop.orders_enriched",
+      "column": null
+     },
+     "label": ""
+    },
+    {
+     "kind": "model",
+     "from": {
+      "node": "model.shop.orders_enriched",
+      "column": null
+     },
+     "to": {
+      "node": "model.shop.fct_orders",
+      "column": null
+     },
+     "label": ""
+    },
+    {
+     "kind": "model",
+     "from": {
+      "node": "model.shop.orders_enriched",
+      "column": null
+     },
+     "to": {
+      "node": "model.shop.dim_customers",
+      "column": null
+     },
+     "label": ""
+    },
+    {
+     "kind": "column",
+     "from": {
+      "node": "model.shop.stg_payments",
+      "column": "amount"
+     },
+     "to": {
+      "node": "model.shop.orders_enriched",
+      "column": "amount_total"
+     },
+     "label": "aggregated"
+    },
+    {
+     "kind": "rows",
+     "from": {
+      "node": "model.shop.stg_payments",
+      "column": "order_id"
+     },
+     "to": {
+      "node": "model.shop.orders_enriched",
+      "column": null
+     },
+     "label": "join key"
+    },
+    {
+     "kind": "rows",
+     "from": {
+      "node": "model.shop.stg_orders",
+      "column": "order_id"
+     },
+     "to": {
+      "node": "model.shop.orders_enriched",
+      "column": null
+     },
+     "label": "join key"
+    },
+    {
+     "kind": "rows",
+     "from": {
+      "node": "model.shop.stg_payments",
+      "column": "payment_status"
+     },
+     "to": {
+      "node": "model.shop.orders_enriched",
+      "column": null
+     },
+     "label": "filter"
+    },
+    {
+     "kind": "column",
+     "from": {
+      "node": "model.shop.orders_enriched",
+      "column": "amount_total"
+     },
+     "to": {
+      "node": "model.shop.fct_orders",
+      "column": "revenue"
+     },
+     "label": "renamed"
+    },
+    {
+     "kind": "column",
+     "from": {
+      "node": "model.shop.orders_enriched",
+      "column": "amount_total"
+     },
+     "to": {
+      "node": "model.shop.fct_orders",
+      "column": "net_revenue"
+     },
+     "label": "computed"
+    },
+    {
+     "kind": "column",
+     "from": {
+      "node": "model.shop.orders_enriched",
+      "column": "amount_total"
+     },
+     "to": {
+      "node": "model.shop.dim_customers",
+      "column": "lifetime_value"
+     },
+     "label": "aggregated"
+    },
+    {
+     "kind": "column",
+     "from": {
+      "node": "model.shop.orders_enriched",
+      "column": "amount_total"
+     },
+     "to": {
+      "node": "model.shop.dim_customers",
+      "column": "value_band"
+     },
+     "label": "computed"
+    }
+   ]
+  }
+ }
+}

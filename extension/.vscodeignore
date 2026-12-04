@@ -1,0 +1,9 @@
+**
+!package.json
+!media/**
+!out/extension.js
+!out/webview/main.js
+!out/webview/main.css
+!server/bin/dbt-s2
+!README.md
+!LICENSE*

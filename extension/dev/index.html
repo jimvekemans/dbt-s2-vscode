@@ -1,0 +1,17 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<!-- The same policy the extension sets, so the harness catches what VS Code would block. -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self'; font-src 'self'; img-src 'self' data:; script-src 'self'; connect-src ws://localhost:*">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<link rel="stylesheet" href="themes.css">
+<link rel="stylesheet" href="webview/main.css">
+<title>Lineage harness</title>
+</head>
+<body>
+<div id="root"></div>
+<script src="mock.js"></script>
+<script src="webview/main.js"></script>
+</body>
+</html>

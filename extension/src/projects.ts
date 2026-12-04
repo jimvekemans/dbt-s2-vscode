@@ -1,0 +1,369 @@
+// One language server per dbt project root.
+
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
+import * as vscode from "vscode";
+import {
+  LanguageClient,
+  type LanguageClientOptions,
+  RevealOutputChannelOn,
+  type ServerOptions,
+  State,
+  TransportKind,
+} from "vscode-languageclient/node";
+import { assembleEnv, envFileCandidates, parseDotEnv, type Env } from "./env";
+import type { InitializationOptions } from "./generated/InitializationOptions";
+import { INSTALL_PACKAGES, STATUS } from "./generated/methods";
+import type { StatusParams } from "./generated/StatusParams";
+import { chooseServerPath, expandPath } from "./serverPath";
+
+export type ServerState =
+  | { kind: "starting" }
+  | { kind: "running" }
+  | { kind: "missing"; problem: string }
+  | { kind: "failed"; message: string };
+
+export class NotRunning extends Error {
+  constructor(readonly server: ProjectServer) {
+    super("The dbt S2 server is not running.");
+  }
+}
+
+function escapeGlob(text: string): string {
+  return text.replace(/[[\]{}*?!]/g, "[$&]");
+}
+
+function isExecutable(file: string): boolean {
+  try {
+    fs.accessSync(file, fs.constants.X_OK);
+    return fs.statSync(file).isFile();
+  } catch {
+    return false;
+  }
+}
+
+export class ProjectServer implements vscode.Disposable {
+  readonly name: string;
+  state: ServerState = { kind: "starting" };
+  status: StatusParams | undefined;
+  private client: LanguageClient | undefined;
+  private packagesPrompted = false;
+  private readonly changed = new vscode.EventEmitter<ProjectServer>();
+  readonly onDidChange = this.changed.event;
+  private generation = 0;
+
+  constructor(
+    readonly projectDir: string,
+    readonly folder: vscode.WorkspaceFolder,
+    private readonly output: vscode.OutputChannel,
+    private readonly extensionDir: string,
+  ) {
+    this.name = path.basename(projectDir);
+  }
+
+  owns(uri: vscode.Uri): boolean {
+    return uri.scheme === "file" && (uri.fsPath === this.projectDir || uri.fsPath.startsWith(this.projectDir + path.sep));
+  }
+
+  get running(): boolean {
+    return this.client !== undefined && this.client.state === State.Running;
+  }
+
+  async request<R>(method: string, params?: unknown): Promise<R> {
+    if (!this.client || !this.running) throw new NotRunning(this);
+    return params === undefined ? this.client.sendRequest<R>(method) : this.client.sendRequest<R>(method, params);
+  }
+
+  /** Env files this server reads, for the restart watcher. */
+  envFiles(): string[] {
+    const extra = vscode.workspace.getConfiguration("dbtS2", this.folder.uri).get<string>("envFile");
+    return envFileCandidates(this.folder.uri.fsPath, this.projectDir, extra);
+  }
+
+  private buildEnv(): Env {
+    const files: Env[] = [];
+    let soFar: Env = { ...(process.env as Env) };
+    for (const file of this.envFiles()) {
+      let text: string;
+      try {
+        text = fs.readFileSync(file, "utf8");
+      } catch {
+        continue;
+      }
+      const parsed = parseDotEnv(text, soFar);
+      files.push(parsed);
+      soFar = { ...soFar, ...parsed };
+      this.output.appendLine(`[dbt S2] ${this.name}: read ${Object.keys(parsed).length} variables from ${file}`);
+    }
+    const settings = vscode.workspace.getConfiguration("dbtS2", this.folder.uri).get<Env>("env") ?? {};
+    return assembleEnv({ process: process.env, files, settings });
+  }
+
+  async start(): Promise<void> {
+    const generation = ++this.generation;
+    this.state = { kind: "starting" };
+    this.status = undefined;
+    this.packagesPrompted = false;
+    this.changed.fire(this);
+
+    const config = vscode.workspace.getConfiguration("dbtS2", this.folder.uri);
+    const env = this.buildEnv();
+    const choice = chooseServerPath({
+      setting: config.get<string>("server.path"),
+      extensionDir: this.extensionDir,
+      workspaceDir: this.folder.uri.fsPath,
+      home: os.homedir(),
+      pathVar: env.PATH,
+      isExecutable,
+    });
+    if (!choice.ok) {
+      this.state = { kind: "missing", problem: choice.problem };
+      this.output.appendLine(`[dbt S2] ${choice.problem}`);
+      this.changed.fire(this);
+      return;
+    }
+
+    const options: InitializationOptions = { projectDir: this.projectDir };
+    const profilesDir = config.get<string>("profilesDir")?.trim();
+    if (profilesDir) options.profilesDir = expandPath(profilesDir, this.folder.uri.fsPath, os.homedir());
+    const target = config.get<string>("target")?.trim();
+    if (target) options.target = target;
+    const vars = config.get<string>("vars")?.trim();
+    if (vars) options.vars = vars;
+
+    const serverOptions: ServerOptions = {
+      command: choice.path,
+      args: ["lsp"],
+      transport: TransportKind.pipe,
+      options: { env, cwd: this.projectDir },
+    };
+    const watcher = vscode.workspace.createFileSystemWatcher(
+      new vscode.RelativePattern(this.projectDir, "**/*.{sql,yml,yaml,csv}"),
+    );
+    const clientOptions: LanguageClientOptions = {
+      // By path, so `sql` and `jinja-sql` language ids both work.
+      documentSelector: [{ scheme: "file", pattern: `${escapeGlob(this.projectDir)}/**/*.sql` }],
+      workspaceFolder: this.folder,
+      outputChannel: this.output,
+      revealOutputChannelOn: RevealOutputChannelOn.Never,
+      initializationOptions: options,
+      synchronize: { fileEvents: watcher },
+      initializationFailedHandler: (error) => {
+        this.output.appendLine(`[dbt S2] ${this.name}: the server failed to start: ${String(error)}`);
+        return false;
+      },
+    };
+    this.output.appendLine(`[dbt S2] ${this.name}: starting ${choice.path} (${choice.from}) for ${this.projectDir}`);
+    const client = new LanguageClient("dbtS2", `dbt S2 (${this.name})`, serverOptions, clientOptions);
+    this.client = client;
+    client.onNotification(STATUS, (status: StatusParams) => {
+      if (generation !== this.generation) return;
+      this.status = status;
+      this.changed.fire(this);
+      if (status.phase === "packagesMissing") void this.promptPackages();
+    });
+    client.onDidChangeState((event) => {
+      if (generation !== this.generation) return;
+      if (event.newState === State.Running) this.state = { kind: "running" };
+      else if (event.newState === State.Stopped && this.state.kind !== "missing")
+        this.state = { kind: "failed", message: "The dbt S2 server stopped. The log says why." };
+      this.changed.fire(this);
+    });
+    try {
+      await client.start();
+    } catch (error) {
+      if (generation !== this.generation) return;
+      watcher.dispose();
+      this.state = { kind: "failed", message: `The dbt S2 server could not start: ${(error as Error).message ?? String(error)}` };
+      this.changed.fire(this);
+      return;
+    }
+    client.onDidChangeState((event) => {
+      if (event.newState === State.Stopped) watcher.dispose();
+    });
+  }
+
+  private async promptPackages(): Promise<void> {
+    if (this.packagesPrompted) return;
+    this.packagesPrompted = true;
+    const install = "Install packages";
+    const answer = await vscode.window.showInformationMessage(
+      `dbt S2 needs the packages of ${this.name} to trace its lineage. Install them now? This downloads the packages in packages.yml into dbt_packages, as dbt deps does.`,
+      install,
+      "Not now",
+    );
+    if (answer === install) await this.installPackages();
+  }
+
+  async installPackages(): Promise<void> {
+    try {
+      await this.request(INSTALL_PACKAGES);
+    } catch (error) {
+      void vscode.window.showErrorMessage(`dbt S2 could not install packages: ${(error as Error).message}`);
+    }
+  }
+
+  async stop(): Promise<void> {
+    this.generation++;
+    const client = this.client;
+    this.client = undefined;
+    if (client) {
+      try {
+        await client.stop(5000);
+      } catch {
+        // Already stopped or never started.
+      }
+    }
+  }
+
+  async restart(): Promise<void> {
+    await this.stop();
+    await this.start();
+  }
+
+  dispose(): void {
+    void this.stop();
+    this.changed.dispose();
+  }
+}
+
+const IGNORED_DIRS = "**/{dbt_packages,dbt_internal_packages,node_modules,target,.venv,venv,logs}/**";
+
+export class Projects implements vscode.Disposable {
+  private readonly servers = new Map<string, ProjectServer>();
+  private readonly changed = new vscode.EventEmitter<ProjectServer | undefined>();
+  readonly onDidChange = this.changed.event;
+  private readonly disposables: vscode.Disposable[] = [];
+  private envWatchers: vscode.Disposable[] = [];
+  private restartTimers = new Map<string, NodeJS.Timeout>();
+
+  constructor(
+    readonly output: vscode.OutputChannel,
+    private readonly extensionDir: string,
+  ) {
+    this.disposables.push(
+      vscode.workspace.onDidChangeConfiguration((event) => {
+        for (const server of this.servers.values()) {
+          if (event.affectsConfiguration("dbtS2", server.folder.uri)) this.scheduleRestart(server, "settings changed");
+        }
+      }),
+      vscode.window.onDidChangeActiveTextEditor((editor) => {
+        if (editor) void this.ensureFor(editor.document.uri);
+        this.changed.fire(undefined);
+      }),
+      vscode.workspace.onDidOpenTextDocument((doc) => void this.ensureFor(doc.uri)),
+    );
+    const projectFiles = vscode.workspace.createFileSystemWatcher("**/dbt_project.yml");
+    projectFiles.onDidCreate(() => void this.discover());
+    projectFiles.onDidDelete(() => void this.discover());
+    this.disposables.push(projectFiles);
+  }
+
+  all(): ProjectServer[] {
+    return [...this.servers.values()];
+  }
+
+  /** The deepest project that holds the file. */
+  forUri(uri: vscode.Uri | undefined): ProjectServer | undefined {
+    if (!uri) return undefined;
+    let best: ProjectServer | undefined;
+    for (const server of this.servers.values()) {
+      if (server.owns(uri) && (!best || server.projectDir.length > best.projectDir.length)) best = server;
+    }
+    return best;
+  }
+
+  /** The project of the active editor, else the only project. */
+  active(): ProjectServer | undefined {
+    const editor = vscode.window.activeTextEditor;
+    const found = this.forUri(editor?.document.uri);
+    if (found) return found;
+    return this.servers.size === 1 ? [...this.servers.values()][0] : undefined;
+  }
+
+  async discover(): Promise<void> {
+    const files = await vscode.workspace.findFiles("**/dbt_project.yml", IGNORED_DIRS);
+    const dirs = new Set(files.map((file) => path.dirname(file.fsPath)));
+    for (const [dir, server] of this.servers) {
+      if (!dirs.has(dir)) {
+        server.dispose();
+        this.servers.delete(dir);
+      }
+    }
+    for (const dir of dirs) {
+      if (this.servers.has(dir)) continue;
+      const folder = vscode.workspace.getWorkspaceFolder(vscode.Uri.file(dir));
+      if (!folder) continue;
+      const server = new ProjectServer(dir, folder, this.output, this.extensionDir);
+      server.onDidChange((s) => this.changed.fire(s));
+      this.servers.set(dir, server);
+    }
+    await vscode.commands.executeCommand("setContext", "dbtS2.active", this.servers.size > 0);
+    this.watchEnvFiles();
+    // A single project starts right away; with several, each starts when one of its files opens.
+    if (this.servers.size === 1) await this.ensureStarted([...this.servers.values()][0]);
+    for (const editor of vscode.window.visibleTextEditors) await this.ensureFor(editor.document.uri);
+    this.changed.fire(undefined);
+  }
+
+  private readonly started = new Set<ProjectServer>();
+
+  private async ensureStarted(server: ProjectServer): Promise<void> {
+    if (this.started.has(server)) return;
+    this.started.add(server);
+    await server.start();
+  }
+
+  async ensureFor(uri: vscode.Uri): Promise<void> {
+    const server = this.forUri(uri);
+    if (server) await this.ensureStarted(server);
+  }
+
+  isStarted(server: ProjectServer): boolean {
+    return this.started.has(server);
+  }
+
+  private watchEnvFiles(): void {
+    for (const watcher of this.envWatchers) watcher.dispose();
+    this.envWatchers = [];
+    for (const server of this.servers.values()) {
+      for (const file of server.envFiles()) {
+        const watcher = vscode.workspace.createFileSystemWatcher(
+          new vscode.RelativePattern(vscode.Uri.file(path.dirname(file)), path.basename(file)),
+        );
+        const restart = () => this.scheduleRestart(server, `${path.basename(file)} changed`);
+        watcher.onDidChange(restart);
+        watcher.onDidCreate(restart);
+        watcher.onDidDelete(restart);
+        this.envWatchers.push(watcher);
+      }
+    }
+  }
+
+  private scheduleRestart(server: ProjectServer, why: string): void {
+    if (!this.started.has(server)) return;
+    clearTimeout(this.restartTimers.get(server.projectDir));
+    this.restartTimers.set(
+      server.projectDir,
+      setTimeout(() => {
+        this.output.appendLine(`[dbt S2] ${server.name}: restarting, ${why}.`);
+        this.watchEnvFiles();
+        void server.restart();
+      }, 500),
+    );
+  }
+
+  async restart(server: ProjectServer): Promise<void> {
+    this.started.add(server);
+    await server.restart();
+  }
+
+  dispose(): void {
+    for (const timer of this.restartTimers.values()) clearTimeout(timer);
+    for (const watcher of this.envWatchers) watcher.dispose();
+    for (const d of this.disposables) d.dispose();
+    for (const server of this.servers.values()) server.dispose();
+    this.changed.dispose();
+  }
+}
