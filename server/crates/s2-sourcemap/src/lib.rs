@@ -58,19 +58,19 @@ impl SourceMap {
             };
         }
 
-        let mut macro_calls: Vec<SpanPair> = spans
-            .macro_calls
-            .iter()
-            .filter(|call| {
-                template
-                    .get(call.template.start..call.template.end)
-                    .is_some()
-                    && compiled
-                        .get(call.rendered.start..call.rendered.end)
+        let mut macro_calls: Vec<SpanPair> =
+            rebase_macro_calls(spans, template, compiled)
+                .iter()
+                .filter(|call| {
+                    template
+                        .get(call.template.start..call.template.end)
                         .is_some()
-            })
-            .copied()
-            .collect();
+                        && compiled
+                            .get(call.rendered.start..call.rendered.end)
+                            .is_some()
+                })
+                .copied()
+                .collect();
         macro_calls.sort_by_key(|call| call.rendered.start);
 
         let literal_runs = anchor::anchor_literal_runs(
@@ -132,6 +132,107 @@ impl SourceMap {
             .map(|call| call.rendered)
             .collect()
     }
+}
+
+/// Where dbt pastes the model's own render when it puts ephemeral CTEs in front of a
+/// query that does not start with `with`.
+const SELECT_WRAPPER_START: &str =
+    "-- EPHEMERAL-SELECT-WRAPPER-START\nselect * from (\n";
+
+/// Behind dbt's ephemeral select wrapper the fork reports macro spans moved by the
+/// wrong amount. Of the moves that put some call right next to the literal text
+/// around it, keep the one that does so for the most calls.
+fn rebase_macro_calls(
+    spans: &RenderSpans,
+    template: &str,
+    compiled: &str,
+) -> Vec<SpanPair> {
+    if !compiled.contains(SELECT_WRAPPER_START) {
+        return spans.macro_calls.clone();
+    }
+    let mut best = (
+        0,
+        count_verified_neighbours(&spans.macro_calls, spans, template, compiled),
+    );
+    for shift in gather_candidate_shifts(spans, template, compiled) {
+        let moved = move_calls(&spans.macro_calls, shift);
+        let verified = count_verified_neighbours(&moved, spans, template, compiled);
+        if verified > best.1 {
+            best = (shift, verified);
+        }
+    }
+    move_calls(&spans.macro_calls, best.0)
+}
+
+/// Each occurrence of the literal text just before the first call that has some.
+fn gather_candidate_shifts(
+    spans: &RenderSpans,
+    template: &str,
+    compiled: &str,
+) -> Vec<isize> {
+    let neighbour = spans.macro_calls.iter().find_map(|call| {
+        let run = spans.literal_runs.iter().find(|run| {
+            run.template.end == call.template.start && !run.template.is_empty()
+        })?;
+        Some((call, template.get(run.template.start..run.template.end)?))
+    });
+    let Some((call, text)) = neighbour else {
+        return Vec::new();
+    };
+    compiled
+        .match_indices(text)
+        .take(16)
+        .map(|(start, _)| (start + text.len()) as isize - call.rendered.start as isize)
+        .collect()
+}
+
+fn move_calls(macro_calls: &[SpanPair], shift: isize) -> Vec<SpanPair> {
+    let moved = |offset: usize| offset.saturating_add_signed(shift);
+    macro_calls
+        .iter()
+        .map(|call| SpanPair {
+            template: call.template,
+            rendered: TextSpan::new(
+                moved(call.rendered.start),
+                moved(call.rendered.end),
+            ),
+        })
+        .collect()
+}
+
+/// Literal runs that touch a call in the template and sit right beside its output.
+fn count_verified_neighbours(
+    macro_calls: &[SpanPair],
+    spans: &RenderSpans,
+    template: &str,
+    compiled: &str,
+) -> usize {
+    let mut verified = 0;
+    for call in macro_calls {
+        for run in &spans.literal_runs {
+            let Some(text) = template.get(run.template.start..run.template.end) else {
+                continue;
+            };
+            let beside = match (
+                run.template.end == call.template.start,
+                run.template.start == call.template.end,
+            ) {
+                (true, _) => call
+                    .rendered
+                    .start
+                    .checked_sub(text.len())
+                    .and_then(|start| compiled.get(start..call.rendered.start)),
+                (_, true) => {
+                    compiled.get(call.rendered.end..call.rendered.end + text.len())
+                }
+                _ => continue,
+            };
+            if beside == Some(text) {
+                verified += 1;
+            }
+        }
+    }
+    verified
 }
 
 /// An empty span is covered where a non-empty one starting there would be.

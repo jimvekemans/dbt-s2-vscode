@@ -275,6 +275,34 @@ fn injected_ephemeral_cte_maps_to_no_template_location() {
 }
 
 #[test]
+fn macro_calls_behind_the_ephemeral_select_wrapper_are_moved_by_its_prefix() {
+    let (template, rendered, raw_spans) = model_with_ref().build();
+    let cte = "with __dbt__cte__eph as (\nselect 1 as a\n)\n";
+    let wrapper = "-- EPHEMERAL-SELECT-WRAPPER-START\nselect * from (\n";
+    let compiled =
+        format!("{cte}{wrapper}{rendered}\n-- EPHEMERAL-SELECT-WRAPPER-END\n) as m");
+    let call = find(&template, "{{ ref('stg_customer') }}");
+    // Moved by the CTEs only, by the wrong amount (as the fork does), not at all.
+    for moved_by in [cte.len(), cte.len() + 18, 0] {
+        let mut spans = raw_spans.clone();
+        for pair in &mut spans.macro_calls {
+            pair.rendered = TextSpan::new(
+                pair.rendered.start + moved_by,
+                pair.rendered.end + moved_by,
+            );
+        }
+        let source_map = SourceMap::from_render_spans(&spans, &template, &compiled);
+        let output = find(&compiled, "analytics.stg_customer");
+        let location = source_map.locate_in_template(output);
+        assert_eq!(location, TemplateLocation::InsideMacroCall { call });
+        let location = source_map.locate_in_template(find(&compiled, "customer_name"));
+        assert_eq!(exact_text(&template, &location), "customer_name");
+        let location = source_map.locate_in_template(find(&compiled, "1 as a"));
+        assert_eq!(location, TemplateLocation::Injected);
+    }
+}
+
+#[test]
 fn template_without_jinja_maps_one_to_one() {
     let (sql, spans) = model_without_jinja();
     let source_map = SourceMap::from_render_spans(&spans, &sql, &sql);
