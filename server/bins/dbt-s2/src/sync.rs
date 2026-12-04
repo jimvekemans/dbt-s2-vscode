@@ -77,7 +77,7 @@ pub fn run_sync(cli: &Cli, args: &SyncArgs) -> miette::Result<ExitCode> {
         Err(error) => return report_failure(cli, &known, error),
     };
 
-    let address = prepare_address(&details);
+    let address = WarehouseAddress::of(&details);
     let path = prepare_snapshot_path(&cache_dir, &address);
     write_warehouse_snapshot(&path, &address, &snapshot).into_diagnostic()?;
     let report =
@@ -87,16 +87,6 @@ pub fn run_sync(cli: &Cli, args: &SyncArgs) -> miette::Result<ExitCode> {
         None => print!("{report}"),
     }
     Ok(ExitCode::SUCCESS)
-}
-
-/// The key of the file the language server looks for.
-pub fn prepare_address(details: &ConnectionDetails) -> WarehouseAddress {
-    WarehouseAddress {
-        host: details.host(),
-        port: details.port(),
-        user: details.user(),
-        database: details.database(),
-    }
 }
 
 fn print_sync_sql(

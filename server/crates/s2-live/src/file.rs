@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, UNIX_EPOCH};
 
 use s2_catalog::RelationKey;
+use s2_warehouse::ConnectionDetails;
 use serde::{Deserialize, Serialize};
 
 use crate::{NotFoundReason, WarehouseColumn, WarehouseRelation, WarehouseSnapshot};
@@ -22,6 +23,17 @@ pub struct WarehouseAddress {
     pub port: String,
     pub user: String,
     pub database: String,
+}
+
+impl WarehouseAddress {
+    pub fn of(details: &ConnectionDetails) -> WarehouseAddress {
+        WarehouseAddress {
+            host: details.host(),
+            port: details.port(),
+            user: details.user(),
+            database: details.database(),
+        }
+    }
 }
 
 #[derive(Debug, thiserror::Error)]

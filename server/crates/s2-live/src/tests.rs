@@ -601,6 +601,27 @@ fn snapshot_round_trips_through_its_file() {
 }
 
 #[test]
+fn address_of_connection_details_is_the_file_key() {
+    use s2_warehouse::{ConnectionDetails, SettingValue};
+    let details = ConnectionDetails::for_target("live_shop", "default")
+        .with_setting("host", SettingValue::Text("db.test".to_string()))
+        .with_setting("user", SettingValue::Text("alice".to_string()))
+        .with_setting("password", SettingValue::Text("secret-4d1".to_string()))
+        .with_setting("database", SettingValue::Text("shop".to_string()));
+    let address = WarehouseAddress::of(&details);
+    assert_eq!(
+        address,
+        WarehouseAddress {
+            host: "db.test".to_string(),
+            port: "3306".to_string(),
+            user: "alice".to_string(),
+            database: "shop".to_string(),
+        }
+    );
+    assert!(!format!("{address:?}").contains("secret-4d1"));
+}
+
+#[test]
 fn certain_share_counts_model_columns_only() {
     let (project, _, snapshot) = synced_shop();
     let before = measure_certain_share(&trace_with(&project, None));
