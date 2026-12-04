@@ -67,12 +67,17 @@ export class ColumnTrace implements vscode.TreeDataProvider<Node>, vscode.Dispos
     const lookup = await columnAtCursor(this.projects, vscode.window.activeTextEditor);
     if (seq !== this.sequence) return;
     if (lookup?.noLineage) {
+      // The message alone: another file's trace below it would read as this file's.
+      this.clear();
       this.view.message = lookup.noLineage.message;
       this.showingNoLineage = true;
       return;
     }
     if (!lookup?.at) {
-      if (explicit) this.view.message = "Put the cursor on a column name in a model, then run Trace Column again.";
+      if (explicit) {
+        this.clear();
+        this.view.message = "Put the cursor on a column name in a model, then run Trace Column again.";
+      }
       else if (this.showingNoLineage) this.view.message = undefined;
       this.showingNoLineage = false;
       return;
@@ -89,6 +94,12 @@ export class ColumnTrace implements vscode.TreeDataProvider<Node>, vscode.Dispos
     this.stale = found.at.stale;
     const columns = found.at.columns;
     this.view.description = found.at.kind === "step" ? `${found.at.name}, inside this model` : name(columns[0]);
+    this.changed.fire(undefined);
+  }
+
+  private clear(): void {
+    this.current = undefined;
+    this.view.description = undefined;
     this.changed.fire(undefined);
   }
 
