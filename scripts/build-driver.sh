@@ -2,7 +2,9 @@
 # Builds the SingleStore ADBC driver from /opt/singlestore-adbc-connector (read-only) inside a
 # Debian bookworm Go container, so the library needs glibc no newer than bookworm's 2.36, and
 # puts it where dbt-s2 looks first after its setting: extension/server/lib/dbt/ (next to
-# extension/server/bin/dbt-s2). Not committed (extension/.gitignore); packaging is M6.7.
+# extension/server/bin/dbt-s2), with the licence texts of what it contains beside it
+# (scripts/driver-licenses.sh). Neither is committed (extension/.gitignore); scripts/package.sh
+# puts both in the .vsix.
 # Output: ~/.cache/dbt-s2/driver/<rev>/libadbc_driver_singlestore.so and the copy.
 set -euo pipefail
 
@@ -45,3 +47,4 @@ objdump -T "$OUT" | grep -o 'GLIBC_[0-9.]*' | sort -uV | tail -1
 mkdir -p "$(dirname "$BUNDLED")"
 install -m 0644 "$OUT" "$BUNDLED"
 echo "==> copied to $BUNDLED"
+"$REPO/scripts/driver-licenses.sh"
