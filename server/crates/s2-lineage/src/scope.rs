@@ -256,6 +256,12 @@ impl ColumnMatch {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum JoinSide {
+    Left,
+    Right,
+}
+
 /// Columns merged by `using (...)` or `natural join`.
 #[derive(Debug, Clone)]
 pub(crate) struct MergedColumn {
@@ -263,11 +269,20 @@ pub(crate) struct MergedColumn {
     pub relations: Vec<usize>,
 }
 
+/// A run of the columns `*` gives, in order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum StarPart {
+    Merged(usize),
+    Relation(usize),
+}
+
 /// One level of name visibility: a query's CTEs, or a select's `from` relations.
 pub(crate) struct Frame<'p> {
     pub ctes: Vec<Relation>,
     pub relations: Vec<Relation>,
     pub merged: Vec<MergedColumn>,
+    /// What `*` expands to; indexes `merged` and `relations`.
+    pub star_parts: Vec<StarPart>,
     pub parent: Option<&'p Frame<'p>>,
 }
 
@@ -277,8 +292,81 @@ impl<'p> Frame<'p> {
             ctes: Vec::new(),
             relations: Vec::new(),
             merged: Vec::new(),
+            star_parts: Vec::new(),
             parent,
         }
+    }
+
+    /// SingleStore's (MySQL's) order for a `using` or natural join: the merged columns
+    /// as the first operand orders and names them (the right one for a right join),
+    /// then the first operand's other columns, then the second's. Other joins keep
+    /// left before right, also a right join.
+    pub fn join_star_parts(
+        &mut self,
+        left: Vec<StarPart>,
+        right: Vec<StarPart>,
+        merging: &[usize],
+        first: JoinSide,
+    ) -> Vec<StarPart> {
+        if merging.is_empty() {
+            return left.into_iter().chain(right).collect();
+        }
+        let (first, second) = match first {
+            JoinSide::Left => (left, right),
+            JoinSide::Right => (right, left),
+        };
+        let first_names = self.star_names(&first, merging);
+        let mut ordered: Vec<(usize, usize)> = merging
+            .iter()
+            .map(|&index| {
+                let name = &self.merged[index].name;
+                let found = first_names
+                    .iter()
+                    .position(|first_name| first_name.eq_ignore_ascii_case(name));
+                (found.unwrap_or(usize::MAX), index)
+            })
+            .collect();
+        ordered.sort();
+        for &(position, index) in &ordered {
+            if let Some(first_name) = first_names.get(position) {
+                self.merged[index].name = first_name.clone();
+            }
+        }
+        let not_merging = |part: &StarPart| !matches!(part, StarPart::Merged(index) if merging.contains(index));
+        ordered
+            .iter()
+            .map(|&(_, index)| StarPart::Merged(index))
+            .chain(first.into_iter().filter(not_merging))
+            .chain(second.into_iter().filter(not_merging))
+            .collect()
+    }
+
+    /// The names `*` gives for these parts, before the `ignored` merges.
+    fn star_names(&self, parts: &[StarPart], ignored: &[usize]) -> Vec<String> {
+        let mut names = Vec::new();
+        for part in parts {
+            match *part {
+                StarPart::Merged(index) => names.push(self.merged[index].name.clone()),
+                StarPart::Relation(position) => {
+                    let Some(relation) = self.relations.get(position) else {
+                        continue;
+                    };
+                    let unmerged = relation.columns.iter().filter(|column| {
+                        !self.is_merged(position, &column.name, ignored)
+                    });
+                    names.extend(unmerged.map(|column| column.name.clone()));
+                }
+            }
+        }
+        names
+    }
+
+    pub fn is_merged(&self, position: usize, name: &str, ignored: &[usize]) -> bool {
+        self.merged.iter().enumerate().any(|(index, merged)| {
+            !ignored.contains(&index)
+                && merged.relations.contains(&position)
+                && merged.name.eq_ignore_ascii_case(name)
+        })
     }
 
     /// Exact name first, then case-insensitive, nearest query first.

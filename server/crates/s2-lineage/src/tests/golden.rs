@@ -150,7 +150,7 @@ fn check_golden(case: &str) {
         model: schemas["model"].as_str().map(parse_key),
         injected_models: &[],
     };
-    let mut actual = render_lineage(&trace_query(query, &context));
+    let mut actual = render_lineage(&trace_query(query, &parsed.text, &context));
     if expected.get("symbols").is_none() {
         actual.as_object_mut().unwrap().remove("symbols");
     }

@@ -4,6 +4,7 @@
 //! Positions are parser spans; convert them with `s2_sql::locate_span`.
 
 mod expr;
+mod naming;
 mod query;
 mod scope;
 
@@ -16,8 +17,8 @@ use s2_catalog::{
     Column, ColumnOrder, Completeness, DatabaseName, RelationKey, RelationSchema,
     SchemaLookup, SchemaOrigin,
 };
-use s2_sql::Query;
 use s2_sql::sqlparser::tokenizer::Span;
+use s2_sql::{Query, SqlText};
 
 use crate::query::{TracedQuery, Tracer};
 use crate::scope::ScopeColumn;
@@ -206,8 +207,13 @@ pub struct QueryLineage {
     pub issues: Vec<LineageIssue>,
 }
 
-pub fn trace_query(query: &Query, context: &LineageContext) -> QueryLineage {
-    let mut tracer = Tracer::new(context);
+/// `text` is what the query was parsed from: unaliased select items are named by it.
+pub fn trace_query(
+    query: &Query,
+    text: &SqlText,
+    context: &LineageContext,
+) -> QueryLineage {
+    let mut tracer = Tracer::new(context, text);
     let traced = tracer.trace_query(query, None);
     tracer.report_duplicate_names(&traced.columns);
     let outputs = traced.columns.iter().map(prepare_output).collect();

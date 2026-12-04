@@ -52,10 +52,9 @@ const AGGREGATE_FUNCTIONS: &[&str] = &[
 /// What names an expression can see.
 pub(crate) struct ExprScope<'s> {
     pub frame: &'s Frame<'s>,
-    /// Aliased select items, visible in `group by`, `having` and `order by`.
+    /// Select aliases that win over input columns of the same name.
     pub aliases: &'s [ScopeColumn],
-    /// Aliases SingleStore falls back to when no input column has the name: earlier
-    /// select items for later ones, and every select item for `where`.
+    /// Select aliases used only when no input column has the name.
     pub earlier_aliases: &'s [ScopeColumn],
     pub windows: &'s [NamedWindowDefinition],
 }

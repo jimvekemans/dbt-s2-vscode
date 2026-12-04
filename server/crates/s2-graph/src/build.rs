@@ -339,7 +339,9 @@ fn trace_render(
             None => Err((NodeStatus::NoModelQuery, "no query statement".to_string())),
         };
     };
-    match catch_unwind(AssertUnwindSafe(|| trace_query(query, context))) {
+    match catch_unwind(AssertUnwindSafe(|| {
+        trace_query(query, &parsed.text, context)
+    })) {
         Ok(lineage) => Ok((lineage, problems)),
         Err(_) => Err((NodeStatus::TraceFailed, "the resolver panicked".to_string())),
     }

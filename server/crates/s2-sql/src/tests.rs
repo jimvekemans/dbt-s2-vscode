@@ -129,3 +129,17 @@ fn find_model_query_is_none_when_the_model_query_is_broken() {
     let parsed = parse_statements("set session a = 1;\nselect from from");
     assert!(find_model_query(&parsed).is_none());
 }
+
+#[test]
+fn locate_tokens_gives_byte_spans_across_lines_and_multibyte_text() {
+    let sql = "select 'é',\n  x -- note\nfrom t";
+    let tokens = locate_tokens(sql).unwrap();
+    let texts: Vec<&str> = tokens
+        .iter()
+        .map(|located| &sql[located.span.start..located.span.end])
+        .collect();
+    assert_eq!(texts.concat(), sql);
+    assert!(texts.contains(&"'é'"));
+    assert!(texts.contains(&"-- note"));
+    assert_eq!(texts.last(), Some(&"t"));
+}

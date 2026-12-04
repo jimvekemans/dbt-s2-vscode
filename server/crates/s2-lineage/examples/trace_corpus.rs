@@ -46,7 +46,9 @@ fn main() {
             without_query += 1;
             continue;
         };
-        match catch_unwind(AssertUnwindSafe(|| trace_query(query, &context))) {
+        match catch_unwind(AssertUnwindSafe(|| {
+            trace_query(query, &parsed.text, &context)
+        })) {
             Ok(lineage) => {
                 traced += 1;
                 output_columns += lineage.outputs.len();

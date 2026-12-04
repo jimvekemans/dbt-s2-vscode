@@ -50,7 +50,7 @@ fn trace_with(sql: &str, catalog: &Catalog) -> QueryLineage {
         model: None,
         injected_models: &[],
     };
-    trace_query(query, &context)
+    trace_query(query, &parsed.text, &context)
 }
 
 fn trace(sql: &str, relations: &[(&str, &[&str])]) -> QueryLineage {
@@ -387,7 +387,11 @@ fn records_reading_its_own_relation() {
         model: Some(RelationKey::new("dw", "m")),
         injected_models: &[],
     };
-    let lineage = trace_query(s2_sql::find_model_query(&parsed).unwrap(), &context);
+    let lineage = trace_query(
+        s2_sql::find_model_query(&parsed).unwrap(),
+        &parsed.text,
+        &context,
+    );
     let reads: Vec<(String, ReadKind)> = lineage
         .relations_read
         .iter()
@@ -467,7 +471,11 @@ fn injected_model_cte_reads_as_the_model_relation() {
         model: None,
         injected_models: &injected,
     };
-    let lineage = trace_query(s2_sql::find_model_query(&parsed).unwrap(), &context);
+    let lineage = trace_query(
+        s2_sql::find_model_query(&parsed).unwrap(),
+        &parsed.text,
+        &context,
+    );
     let inputs: Vec<String> = output(&lineage, "name")
         .inputs
         .iter()
@@ -505,4 +513,187 @@ fn where_falls_back_to_a_select_alias_when_no_column_has_the_name() {
     );
     let filter = &column_wins.row_dependencies[0];
     assert_eq!(render_column(&filter.column), "dw.t.label");
+}
+
+// The tests below state rules measured on SingleStore 10.10 (fixtures/oracle_probe).
+
+#[test]
+fn names_unaliased_items_as_singlestore_does() {
+    let lineage = trace(
+        "select l.code, `Mixed`, upper(code), Upper( code ), qty+1, \
+         code :> varchar(10), 'a literal', \"dq\", 'it''s', 42, 1.50, -7, null, true, \
+         (qty), ( qty + 2 ), +id, (-1), qty /* inline */ - 1, /* lead */ qty * 3, \
+         qty * 4 -- trailing\n, case\n  when qty > 5 then 'x'\n  else 'y'\nend \
+         from dw.t as l",
+        &[("dw.t", &["id", "code", "qty", "Mixed"])],
+    );
+    assert_eq!(
+        names(&lineage),
+        [
+            "code",
+            "Mixed",
+            "upper(code)",
+            "Upper( code )",
+            "qty+1",
+            "code :> varchar(10)",
+            "a literal",
+            "dq",
+            "it's",
+            "42",
+            "1.50",
+            "-7",
+            "NULL",
+            "TRUE",
+            "qty",
+            "( qty + 2 )",
+            "id",
+            "(-1)",
+            "qty /* inline */ - 1",
+            "qty * 3",
+            "qty * 4 -- trailing",
+            "case\n  when qty > 5 then 'x'\n  else 'y'\nend",
+        ]
+    );
+    assert!(lineage.issues.is_empty(), "{:?}", lineage.issues);
+}
+
+#[test]
+fn names_after_select_modifiers_and_cuts_long_names_at_256_bytes() {
+    let long_literal = "é".repeat(200);
+    let sql = format!(
+        "select with (materialize = off) distinct -qty, concat(code, '{long_literal}') \
+         from dw.t"
+    );
+    let lineage = trace(&sql, &[("dw.t", &["code", "qty"])]);
+    let long_name = format!("concat(code, '{long_literal}')");
+    let mut cut = 256;
+    while !long_name.is_char_boundary(cut) {
+        cut -= 1;
+    }
+    assert_eq!(names(&lineage), ["-qty", &long_name[..cut]]);
+}
+
+#[test]
+fn using_columns_come_first_in_the_first_relation_order_and_names() {
+    let relations: &[(&str, &[&str])] =
+        &[("dw.x", &["k1", "a", "K2"]), ("dw.y", &["k2", "b", "k1"])];
+    let inner = trace("select * from dw.x join dw.y using (k2, K1)", relations);
+    assert_eq!(names(&inner), ["k1", "K2", "a", "b"]);
+    let right = trace(
+        "select * from dw.x right join dw.y using (k2, K1)",
+        relations,
+    );
+    assert_eq!(names(&right), ["k2", "k1", "b", "a"]);
+    let natural = trace("select * from dw.y natural join dw.x", relations);
+    assert_eq!(names(&natural), ["k2", "k1", "b", "a"]);
+    let on = trace(
+        "select * from dw.x right join dw.y on x.k1 = y.k1",
+        &[("dw.x", &["k1", "a"]), ("dw.y", &["k1_ref", "b"])],
+    );
+    assert_eq!(names(&on), ["k1", "a", "k1_ref", "b"]);
+}
+
+#[test]
+fn chained_using_joins_reorder_by_the_joined_result() {
+    let lineage = trace(
+        "select * from dw.x join dw.y using (c) join dw.z using (d, a)",
+        &[
+            ("dw.x", &["a", "b", "c"]),
+            ("dw.y", &["c", "d"]),
+            ("dw.z", &["d", "a", "e"]),
+        ],
+    );
+    assert_eq!(names(&lineage), ["a", "d", "c", "b", "e"]);
+    assert_eq!(inputs(&lineage, "a"), ["dw.x.a", "dw.z.a"]);
+}
+
+#[test]
+fn union_order_by_and_limit_bind_to_the_last_select() {
+    let lineage = trace(
+        "select id as k from dw.t union all select id from dw.u order by id limit 2",
+        &[("dw.t", &["id"]), ("dw.u", &["id"])],
+    );
+    assert!(lineage.issues.is_empty(), "{:?}", lineage.issues);
+    assert_eq!(usages(&lineage), ["SortKey dw.u.id"]);
+}
+
+#[test]
+fn group_by_prefers_the_input_column_over_a_select_alias() {
+    let relations: &[(&str, &[&str])] = &[("dw.t", &["code", "qty"])];
+    let shadowed = trace(
+        "select code as qty, count(*) as n from dw.t group by qty",
+        relations,
+    );
+    assert_eq!(usages(&shadowed), ["GroupKey dw.t.qty"]);
+    let fallback = trace(
+        "select upper(code) as code_upper from dw.t group by code_upper",
+        relations,
+    );
+    assert_eq!(usages(&fallback), ["GroupKey dw.t.code"]);
+}
+
+#[test]
+fn having_prefers_the_select_alias_over_the_input_column() {
+    let lineage = trace(
+        "select id, code as qty from dw.t having qty > 'a' and qty + 0 > 1",
+        &[("dw.t", &["id", "code", "qty"])],
+    );
+    assert_eq!(usages(&lineage), ["Having dw.t.code"]);
+}
+
+#[test]
+fn order_by_prefers_the_alias_for_a_bare_name_and_the_column_in_an_expression() {
+    let relations: &[(&str, &[&str])] = &[("dw.t", &["id", "code", "qty"])];
+    let bare = trace(
+        "select id, code as qty from dw.t order by (qty) limit 1",
+        relations,
+    );
+    assert_eq!(usages(&bare), ["SortKey dw.t.code"]);
+    let expression = trace(
+        "select id, code as qty from dw.t order by qty + 0 limit 1",
+        relations,
+    );
+    assert_eq!(usages(&expression), ["SortKey dw.t.qty"]);
+    let fallback = trace(
+        "select qty * 2 as dbl from dw.t order by 0 - dbl limit 1",
+        relations,
+    );
+    assert_eq!(usages(&fallback), ["SortKey dw.t.qty"]);
+}
+
+/// Probes SingleStore refuses to create, with its error; kept out of the probe project.
+#[test]
+fn probes_singlestore_rejects() {
+    let relations: &[(&str, &[&str])] = &[
+        ("dw.l", &["id", "code", "qty"]),
+        ("dw.r", &["id", "code", "label"]),
+    ];
+    // Error 1110 (table) / 1060 (view): column specified twice, case-insensitively.
+    let duplicate = trace("select l.*, l.ID from dw.l as l", relations);
+    assert_eq!(issue_kinds(&duplicate), [IssueKind::DuplicateOutputName]);
+    // Error 1060: `code` is not merged by `using (id)`, so `*` repeats it.
+    let using = trace("select * from dw.l join dw.r using (id)", relations);
+    assert_eq!(issue_kinds(&using), [IssueKind::DuplicateOutputName]);
+    // Error 1149: each union query must have the same number of columns.
+    let widths = trace(
+        "select id from dw.l union all select id, code from dw.l",
+        relations,
+    );
+    assert_eq!(issue_kinds(&widths), [IssueKind::UnionWidthMismatch]);
+    // Error 1064 for both: column aliases on a derived table, and an `order by` after
+    // parenthesized union branches. Traced without an issue.
+    let derived = trace(
+        "select * from (select id, qty from dw.l) as d (a, b)",
+        relations,
+    );
+    assert_eq!(names(&derived), ["a", "b"]);
+    let parenthesized = trace(
+        "(select qty as amount from dw.l) union all (select id from dw.r) order by amount",
+        relations,
+    );
+    assert!(
+        parenthesized.issues.is_empty(),
+        "{:?}",
+        parenthesized.issues
+    );
 }

@@ -4,7 +4,7 @@ mod text;
 
 use sqlparser::dialect::SingleStoreDialect;
 use sqlparser::parser::{Parser, ParserError};
-use sqlparser::tokenizer::{Span, Token, TokenWithSpan, Tokenizer};
+use sqlparser::tokenizer::{Location, Span, Token, TokenWithSpan, Tokenizer};
 
 pub use sqlparser;
 pub use sqlparser::ast::{Query, Statement};
@@ -68,6 +68,77 @@ pub fn parse_statements(sql: &str) -> ParsedSql {
         text,
         statements,
         problems,
+    }
+}
+
+/// A token with its byte span in the text.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LocatedToken {
+    pub token: Token,
+    pub span: TextSpan,
+}
+
+/// Every token in order, whitespace and comments included; `None` when the text does
+/// not tokenize.
+pub fn locate_tokens(sql: &str) -> Option<Vec<LocatedToken>> {
+    let dialect = SingleStoreDialect {};
+    let tokens = Tokenizer::new(&dialect, sql)
+        .tokenize_with_location()
+        .ok()?;
+    let mut cursor = TextCursor::new(sql);
+    let starts: Vec<usize> = tokens
+        .iter()
+        .map(|token| cursor.advance_to(token.span.start))
+        .collect();
+    let ends = starts
+        .iter()
+        .skip(1)
+        .copied()
+        .chain(std::iter::once(sql.len()));
+    let located = tokens
+        .into_iter()
+        .zip(starts.iter().copied().zip(ends))
+        .map(|(token, (start, end))| LocatedToken {
+            token: token.token,
+            span: TextSpan::new(start, end),
+        })
+        .collect();
+    Some(located)
+}
+
+/// Walks the text once, counting lines and columns as the tokenizer does.
+struct TextCursor<'s> {
+    sql: &'s str,
+    offset: usize,
+    line: u64,
+    column: u64,
+}
+
+impl<'s> TextCursor<'s> {
+    fn new(sql: &'s str) -> TextCursor<'s> {
+        TextCursor {
+            sql,
+            offset: 0,
+            line: 1,
+            column: 1,
+        }
+    }
+
+    fn advance_to(&mut self, at: Location) -> usize {
+        while (self.line, self.column) < (at.line, at.column) {
+            let Some(character) = self.sql[self.offset..].chars().next() else {
+                break;
+            };
+            self.offset += character.len_utf8();
+            match character {
+                '\n' => {
+                    self.line += 1;
+                    self.column = 1;
+                }
+                _ => self.column += 1,
+            }
+        }
+        self.offset
     }
 }
 

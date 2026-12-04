@@ -1,6 +1,7 @@
 //! Walks `Query → SetExpr → Select → TableFactor`, `from` before the select list.
 
 use s2_catalog::{ColumnOrder, RelationKey, RelationSchema, standardize_relation_name};
+use s2_sql::SqlText;
 use s2_sql::sqlparser::ast::{
     Cte, Expr, GroupByExpr, Ident, JoinConstraint, JoinOperator, ObjectName, OrderBy,
     OrderByKind, Query, Select, SelectItem, SelectItemQualifiedWildcardKind, SetExpr,
@@ -13,8 +14,10 @@ use crate::expr::{
     ExprScope, ExprTrace, dedup_inputs, is_column_reference, outermost_cast_type,
     strip_nested,
 };
+use crate::naming::{SourceText, name_unaliased};
 use crate::scope::{
-    Frame, Lineage, MergedColumn, Relation, ScopeColumn, UnknownColumns,
+    Frame, JoinSide, Lineage, MergedColumn, Relation, ScopeColumn, StarPart,
+    UnknownColumns,
 };
 use crate::{
     ColumnInput, ColumnUsage, InputRole, IssueKind, LineageContext, LineageIssue,
@@ -58,6 +61,13 @@ impl Sorting<'_> {
     };
 }
 
+/// Where `order by` items resolve names: a bare name and an expression differ.
+#[derive(Clone, Copy)]
+struct SortScopes<'s> {
+    bare_name: &'s ExprScope<'s>,
+    expression: &'s ExprScope<'s>,
+}
+
 struct Projection {
     columns: Vec<ScopeColumn>,
     /// Items named by an alias or a plain column reference, not by a star.
@@ -75,6 +85,7 @@ struct Mark {
 
 pub(crate) struct Tracer<'c> {
     context: &'c LineageContext<'c>,
+    source: SourceText<'c>,
     pub symbols: Vec<Symbol>,
     pub issues: Vec<LineageIssue>,
     pub reads: Vec<RelationRead>,
@@ -110,21 +121,17 @@ pub(crate) fn compose(
     }
 }
 
-fn leftmost_branch(body: &SetExpr) -> &SetExpr {
+fn rightmost_branch(body: &SetExpr) -> &SetExpr {
     match body {
-        SetExpr::SetOperation { left, .. } => leftmost_branch(left),
+        SetExpr::SetOperation { right, .. } => rightmost_branch(right),
         other => other,
     }
 }
 
-fn output_name(expr: &Expr) -> String {
-    match expr {
-        Expr::Identifier(ident) => ident.value.clone(),
-        Expr::CompoundIdentifier(parts) => parts
-            .last()
-            .map(|part| part.value.clone())
-            .unwrap_or_default(),
-        other => other.to_string(),
+fn leftmost_branch(body: &SetExpr) -> &SetExpr {
+    match body {
+        SetExpr::SetOperation { left, .. } => leftmost_branch(left),
+        other => other,
     }
 }
 
@@ -265,9 +272,10 @@ fn union_unknown(
 }
 
 impl<'c> Tracer<'c> {
-    pub fn new(context: &'c LineageContext<'c>) -> Tracer<'c> {
+    pub fn new(context: &'c LineageContext<'c>, text: &'c SqlText) -> Tracer<'c> {
         Tracer {
             context,
+            source: SourceText::new(text),
             symbols: Vec::new(),
             issues: Vec::new(),
             reads: Vec::new(),
@@ -323,9 +331,15 @@ impl<'c> Tracer<'c> {
         };
         match query.body.as_ref() {
             SetExpr::Select(select) => self.trace_select(select, &frame, sorting),
+            // SingleStore binds a trailing `order by` / `limit` to the last select of a
+            // set operation, not to its result.
             body => {
-                let mut traced = self.trace_set_expr(body, &frame);
-                self.trace_result_sorting(sorting, &frame, &mut traced);
+                let (last_select, result) = match rightmost_branch(body) {
+                    SetExpr::Select(_) => (sorting, Sorting::NONE),
+                    _ => (Sorting::NONE, sorting),
+                };
+                let mut traced = self.trace_set_expr(body, &frame, last_select);
+                self.trace_result_sorting(result, &frame, &mut traced);
                 traced
             }
         }
@@ -374,7 +388,11 @@ impl<'c> Tracer<'c> {
             relation_from_query(&alias.name.value, traced, Some(alias), alias.name.span)
         };
         let mark = self.mark();
-        let anchor = self.trace_set_expr(leftmost_branch(&cte.query.body), &*frame);
+        let anchor = self.trace_set_expr(
+            leftmost_branch(&cte.query.body),
+            &*frame,
+            Sorting::NONE,
+        );
         let mut current = as_relation(anchor);
         let mut pass = TracedQuery::opaque();
         for _ in 0..MAX_RECURSIVE_PASSES {
@@ -391,15 +409,20 @@ impl<'c> Tracer<'c> {
         pass
     }
 
-    fn trace_set_expr(&mut self, body: &SetExpr, frame: &Frame) -> TracedQuery {
+    fn trace_set_expr(
+        &mut self,
+        body: &SetExpr,
+        frame: &Frame,
+        sorting: Sorting,
+    ) -> TracedQuery {
         match body {
-            SetExpr::Select(select) => self.trace_select(select, frame, Sorting::NONE),
+            SetExpr::Select(select) => self.trace_select(select, frame, sorting),
             SetExpr::Query(query) => self.trace_query(query, Some(frame)),
             SetExpr::SetOperation {
                 left, op, right, ..
             } => {
-                let left_traced = self.trace_set_expr(left, frame);
-                let right_traced = self.trace_set_expr(right, frame);
+                let left_traced = self.trace_set_expr(left, frame, Sorting::NONE);
+                let right_traced = self.trace_set_expr(right, frame, sorting);
                 match op {
                     SetOperator::Union => {
                         self.align_union(left_traced, right_traced, body.span())
@@ -493,7 +516,11 @@ impl<'c> Tracer<'c> {
         result.row_dependencies.clear();
         result_frame.relations.push(result);
         let scope = ExprScope::of(&result_frame);
-        let usages = self.trace_order_by(order_by, &traced.columns, &scope);
+        let scopes = SortScopes {
+            bare_name: &scope,
+            expression: &scope,
+        };
+        let usages = self.trace_order_by(order_by, &traced.columns, scopes);
         if sorting.limited {
             traced.row_dependencies.extend(usages);
         }
@@ -503,20 +530,24 @@ impl<'c> Tracer<'c> {
         &mut self,
         order_by: &OrderBy,
         outputs: &[ScopeColumn],
-        scope: &ExprScope,
+        scopes: SortScopes,
     ) -> Vec<ColumnUsage> {
         let OrderByKind::Expressions(items) = &order_by.kind else {
             return Vec::new();
         };
         let mut usages = Vec::new();
         for item in items {
+            let scope = match strip_nested(&item.expr) {
+                Expr::Identifier(_) => scopes.bare_name,
+                _ => scopes.expression,
+            };
             let inputs = self.trace_grouping(&item.expr, outputs, scope);
             usages.extend(to_usages(inputs, UsageRole::SortKey, item.expr.span()));
         }
         usages
     }
 
-    /// An ordinal or select alias first (SingleStore rule), else an expression.
+    /// An ordinal first, else an expression in `scope`.
     fn trace_grouping(
         &mut self,
         expr: &Expr,
@@ -552,7 +583,8 @@ impl<'c> Tracer<'c> {
         let mut frame = Frame::child_of(Some(parent));
         let mut row_dependencies = Vec::new();
         for item in &select.from {
-            self.trace_from_item(item, &mut frame, &mut row_dependencies);
+            let parts = self.trace_from_item(item, &mut frame, &mut row_dependencies);
+            frame.star_parts.extend(parts);
         }
         self.report_unsupported_clauses(select);
         let projection = self.trace_projection(select, &frame);
@@ -562,6 +594,9 @@ impl<'c> Tracer<'c> {
             earlier_aliases: &[],
             windows: &select.named_window,
         };
+        // Measured on SingleStore: `having` and a bare `order by` name prefer a select
+        // alias over an input column; `where`, `group by` and `order by` expressions
+        // prefer the column and fall back to the alias.
         let with_aliases = ExprScope {
             aliases: &projection.named,
             ..plain
@@ -577,7 +612,7 @@ impl<'c> Tracer<'c> {
         if let GroupByExpr::Expressions(keys, _) = &select.group_by {
             for key in keys {
                 let inputs =
-                    self.trace_grouping(key, &projection.columns, &with_aliases);
+                    self.trace_grouping(key, &projection.columns, &alias_fallback);
                 row_dependencies.extend(to_usages(
                     inputs,
                     UsageRole::GroupKey,
@@ -590,8 +625,11 @@ impl<'c> Tracer<'c> {
             self.trace_usages(having, role, &with_aliases, &mut row_dependencies);
         }
         if let Some(order_by) = sorting.order_by {
-            let usages =
-                self.trace_order_by(order_by, &projection.columns, &with_aliases);
+            let scopes = SortScopes {
+                bare_name: &with_aliases,
+                expression: &alias_fallback,
+            };
+            let usages = self.trace_order_by(order_by, &projection.columns, scopes);
             if sorting.limited {
                 row_dependencies.extend(usages);
             }
@@ -625,7 +663,8 @@ impl<'c> Tracer<'c> {
             unknown: None,
             order: ColumnOrder::Trusted,
         };
-        for item in &select.projection {
+        let item_texts = self.source.gather_item_texts(select);
+        for (item, item_text) in select.projection.iter().zip(&item_texts) {
             let scope = ExprScope {
                 frame,
                 aliases: &[],
@@ -634,8 +673,15 @@ impl<'c> Tracer<'c> {
             };
             match item {
                 SelectItem::Wildcard(_) => {
-                    let all = (0..frame.relations.len()).collect();
-                    self.expand_star(frame, all, item.span(), &mut projection);
+                    let parts = &frame.star_parts;
+                    let merges = &frame.merged;
+                    self.expand_star(
+                        frame,
+                        parts,
+                        merges,
+                        item.span(),
+                        &mut projection,
+                    );
                 }
                 SelectItem::QualifiedWildcard(kind, _) => {
                     self.expand_qualified_star(
@@ -646,8 +692,8 @@ impl<'c> Tracer<'c> {
                     );
                 }
                 SelectItem::UnnamedExpr(expr) => {
-                    let column =
-                        self.trace_item(expr, &output_name(expr), item, &scope);
+                    let name = name_unaliased(expr, item_text.as_deref());
+                    let column = self.trace_item(expr, &name, item, &scope);
                     if is_column_reference(strip_nested(expr)) {
                         projection.named.push(column.clone());
                     }
@@ -660,7 +706,8 @@ impl<'c> Tracer<'c> {
                 }
                 SelectItem::ExprWithAliases { expr, aliases } => {
                     let name = aliases.first().map(|alias| alias.value.clone());
-                    let name = name.unwrap_or_else(|| output_name(expr));
+                    let name = name
+                        .unwrap_or_else(|| name_unaliased(expr, item_text.as_deref()));
                     let column = self.trace_item(expr, &name, item, &scope);
                     projection.columns.push(column);
                 }
@@ -771,83 +818,105 @@ impl<'c> Tracer<'c> {
         };
         let target = SymbolTarget::Definition(frame.relations[position].defined_at);
         self.add_symbol(&written, SymbolKind::TableAlias, qualifier_at, vec![target]);
-        self.expand_star(frame, vec![position], star_at, projection);
+        let parts = [StarPart::Relation(position)];
+        self.expand_star(frame, &parts, &[], star_at, projection);
     }
 
-    /// `using` columns come first, once (MySQL order), then each relation's own.
+    /// `merges` are the `using` columns a part leaves to the merged parts.
     fn expand_star(
         &mut self,
         frame: &Frame,
-        positions: Vec<usize>,
+        parts: &[StarPart],
+        merges: &[MergedColumn],
         star_at: Span,
         projection: &mut Projection,
     ) {
-        let whole_frame = positions.len() == frame.relations.len();
-        let merged: &[MergedColumn] = match whole_frame {
-            true => &frame.merged,
-            false => &[],
-        };
-        for merged_column in merged {
-            if let Some(found) = frame.resolve_unqualified(&merged_column.name) {
-                let column = ScopeColumn {
-                    name: merged_column.name.clone(),
-                    lineage: found.lineage,
-                    target: SymbolTarget::Definition(star_at),
-                    expression: merged_column.name.clone(),
-                };
-                projection.columns.push(column);
-            }
-        }
-        for position in positions {
-            let Some(relation) = frame.relations.get(position) else {
-                continue;
-            };
-            let is_merged = |name: &str| {
-                merged.iter().any(|merged_column| {
-                    merged_column.relations.contains(&position)
-                        && merged_column.name.eq_ignore_ascii_case(name)
-                })
-            };
-            for column in relation
-                .columns
-                .iter()
-                .filter(|column| !is_merged(&column.name))
-            {
-                let mut lineage = column.lineage.clone();
-                lineage.transform =
-                    compose(Transform::Copied, &column.lineage, &column.name);
-                projection.columns.push(ScopeColumn {
-                    name: column.name.clone(),
-                    lineage,
-                    target: SymbolTarget::Definition(star_at),
-                    expression: format!("{}.{}", relation.name, column.name),
-                });
-            }
-            if let Some(unknown) = &relation.unknown {
-                let carried = projection.unknown.get_or_insert(UnknownColumns {
-                    alternatives: Vec::new(),
-                    star_at: Some(star_at),
-                });
-                carried
-                    .alternatives
-                    .extend(unknown.alternatives.iter().cloned());
-            }
-            if relation.order == ColumnOrder::Untrusted && relation.columns.len() >= 2 {
-                projection.order = ColumnOrder::Untrusted;
+        for part in parts {
+            match *part {
+                StarPart::Merged(index) => {
+                    let Some(merged_column) = merges.get(index) else {
+                        continue;
+                    };
+                    if let Some(found) = frame.resolve_unqualified(&merged_column.name)
+                    {
+                        projection.columns.push(ScopeColumn {
+                            name: merged_column.name.clone(),
+                            lineage: found.lineage,
+                            target: SymbolTarget::Definition(star_at),
+                            expression: merged_column.name.clone(),
+                        });
+                    }
+                }
+                StarPart::Relation(position) => {
+                    self.expand_relation(frame, position, merges, star_at, projection)
+                }
             }
         }
     }
 
+    fn expand_relation(
+        &mut self,
+        frame: &Frame,
+        position: usize,
+        merges: &[MergedColumn],
+        star_at: Span,
+        projection: &mut Projection,
+    ) {
+        let Some(relation) = frame.relations.get(position) else {
+            return;
+        };
+        let is_merged = |name: &str| {
+            merges.iter().any(|merged_column| {
+                merged_column.relations.contains(&position)
+                    && merged_column.name.eq_ignore_ascii_case(name)
+            })
+        };
+        for column in relation
+            .columns
+            .iter()
+            .filter(|column| !is_merged(&column.name))
+        {
+            let mut lineage = column.lineage.clone();
+            lineage.transform =
+                compose(Transform::Copied, &column.lineage, &column.name);
+            projection.columns.push(ScopeColumn {
+                name: column.name.clone(),
+                lineage,
+                target: SymbolTarget::Definition(star_at),
+                expression: format!("{}.{}", relation.name, column.name),
+            });
+        }
+        if let Some(unknown) = &relation.unknown {
+            let carried = projection.unknown.get_or_insert(UnknownColumns {
+                alternatives: Vec::new(),
+                star_at: Some(star_at),
+            });
+            carried
+                .alternatives
+                .extend(unknown.alternatives.iter().cloned());
+        }
+        if relation.order == ColumnOrder::Untrusted && relation.columns.len() >= 2 {
+            projection.order = ColumnOrder::Untrusted;
+        }
+    }
+
+    /// Returns what `*` gives for this item.
     fn trace_from_item(
         &mut self,
         item: &TableWithJoins,
         frame: &mut Frame,
         row_dependencies: &mut Vec<ColumnUsage>,
-    ) {
-        self.add_relation(&item.relation, frame, row_dependencies);
+    ) -> Vec<StarPart> {
+        let mut parts = self.add_relation(&item.relation, frame, row_dependencies);
         for join in &item.joins {
             let left_count = frame.relations.len();
-            self.add_relation(&join.relation, frame, row_dependencies);
+            let right_parts =
+                self.add_relation(&join.relation, frame, row_dependencies);
+            let merged_sizes: Vec<usize> = frame
+                .merged
+                .iter()
+                .map(|merged| merged.relations.len())
+                .collect();
             if let Some(constraint) = join_constraint(&join.join_operator) {
                 self.trace_join_constraint(
                     constraint,
@@ -857,15 +926,29 @@ impl<'c> Tracer<'c> {
                 );
             }
             self.trace_join_hints(&join.with_hints, frame, row_dependencies);
+            let merging: Vec<usize> = (0..frame.merged.len())
+                .filter(|&index| {
+                    merged_sizes
+                        .get(index)
+                        .is_none_or(|&size| frame.merged[index].relations.len() > size)
+                })
+                .collect();
+            let first = match join.join_operator {
+                JoinOperator::Right(_) | JoinOperator::RightOuter(_) => JoinSide::Right,
+                _ => JoinSide::Left,
+            };
+            parts = frame.join_star_parts(parts, right_parts, &merging, first);
         }
+        parts
     }
 
+    /// Returns what `*` gives for the relation, or for the joins it nests.
     fn add_relation(
         &mut self,
         factor: &TableFactor,
         frame: &mut Frame,
         row_dependencies: &mut Vec<ColumnUsage>,
-    ) {
+    ) -> Vec<StarPart> {
         let alias = factor_alias(factor);
         let relation = match factor {
             TableFactor::Table { name, args, .. } => {
@@ -891,8 +974,7 @@ impl<'c> Tracer<'c> {
             TableFactor::NestedJoin {
                 table_with_joins, ..
             } => {
-                self.trace_from_item(table_with_joins, frame, row_dependencies);
-                return;
+                return self.trace_from_item(table_with_joins, frame, row_dependencies);
             }
             other => {
                 let message = "this kind of relation is not traced".to_string();
@@ -903,6 +985,7 @@ impl<'c> Tracer<'c> {
         };
         row_dependencies.extend(relation.row_dependencies.iter().cloned());
         frame.relations.push(relation);
+        vec![StarPart::Relation(frame.relations.len() - 1)]
     }
 
     /// For symbols only: what a table-valued function's arguments feed is unknown.
