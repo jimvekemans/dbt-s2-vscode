@@ -7696,6 +7696,7 @@ dependencies = [
  "dbt-adbc",
  "dbt-auth",
  "dbt-yaml",
+ "percent-encoding",
  "s2-warehouse",
  "url",
 ]

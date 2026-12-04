@@ -1,0 +1,690 @@
+use std::path::{Path, PathBuf};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use adbc_core::error::{Error as AdbcError, Status};
+use arrow::array::{Array, AsArray};
+use arrow::compute::cast;
+use arrow::datatypes::DataType;
+
+use s2_warehouse::{
+    CancelOutcome, Channel, ConnectionDetails, QueryLimits, QueryResult, SessionSetup,
+    SettingValue, StoppedBy, Warehouse, WarehouseError, check_port_contract,
+    prepare_read_only_statement,
+};
+
+use crate::driver::{locate_driver_in, remember_first_load};
+use crate::errors::{
+    Failure, classify_connect_failure, classify_statement_failure, parse_error_text,
+    scrub_secrets,
+};
+use crate::uri::check_uri;
+use crate::*;
+
+fn details(password: &str) -> ConnectionDetails {
+    ConnectionDetails::for_target("live_shop", "default")
+        .with_setting("host", SettingValue::Text("127.0.0.1".to_string()))
+        .with_setting("port", SettingValue::Number("3306".to_string()))
+        .with_setting("user", SettingValue::Text("dbt_s2_dev".to_string()))
+        .with_setting("password", SettingValue::Text(password.to_string()))
+        .with_setting("database", SettingValue::Text("dbt_s2_fixture".to_string()))
+        .with_setting("schema", SettingValue::Text("dbt_s2_dev".to_string()))
+        .with_setting("threads", SettingValue::Number("2".to_string()))
+}
+
+fn with(details: ConnectionDetails, key: &str, value: &str) -> ConnectionDetails {
+    details.with_setting(key, SettingValue::Text(value.to_string()))
+}
+
+const ODD_PASSWORD: &str = "p@ss:/?#% w0rd&x=1";
+
+#[test]
+fn connection_details_become_the_uri_dbt_builds() {
+    let plain = prepare_connection(&details(ODD_PASSWORD)).unwrap();
+    assert_eq!(plain.shown_uri, "mysql://127.0.0.1:3306/dbt%5Fs2%5Ffixture");
+    assert_eq!(plain.tls, None);
+    let full = plain.builder.uri.as_ref().unwrap();
+    assert_eq!(full.username(), "dbt%5Fs2%5Fdev");
+    assert_eq!(
+        full.query(),
+        None,
+        "the password is encoded, not a parameter"
+    );
+
+    for (mode, tls, query) in [
+        ("disabled", "false", "tls=false"),
+        ("preferred", "preferred", "tls=preferred"),
+        ("required", "skip-verify", "tls=skip-verify"),
+        ("verify_full", "true", "tls=true"),
+    ] {
+        let plan = prepare_connection(&with(details("x"), "ssl_mode", mode)).unwrap();
+        assert_eq!(plan.tls.as_deref(), Some(tls), "{mode}");
+        assert_eq!(
+            plan.shown_uri,
+            format!("mysql://127.0.0.1:3306/dbt%5Fs2%5Ffixture?{query}")
+        );
+    }
+    let team = with(details("x"), "ssl_mode", "required")
+        .with_setting("allow_cleartext_plugin", SettingValue::Flag(true));
+    assert_eq!(
+        prepare_connection(&team).unwrap().shown_uri,
+        "mysql://127.0.0.1:3306/dbt%5Fs2%5Ffixture?tls=skip-verify&allowCleartextPasswords=true"
+    );
+    let verify_ca = with(
+        with(details("x"), "ssl_mode", "verify_ca"),
+        "ssl_ca",
+        "/etc/ssl/certs/ca.pem",
+    );
+    assert_eq!(
+        prepare_connection(&verify_ca).unwrap().shown_uri,
+        "mysql://127.0.0.1:3306/dbt%5Fs2%5Ffixture?tls=verify_ca&ssl_ca=/etc/ssl/certs/ca.pem"
+    );
+    let cleartext_alone =
+        details("x").with_setting("allow_cleartext_plugin", SettingValue::Flag(true));
+    assert!(matches!(
+        prepare_connection(&cleartext_alone),
+        Err(WarehouseError::Profile { .. })
+    ));
+}
+
+#[test]
+fn connection_string_with_an_unknown_parameter_is_refused() {
+    for (key, value) in [
+        ("ssl_ca", "/certs/ca.pem&multiStatements=true"),
+        ("ssl_cert", "/certs/c.pem?x"),
+        ("ssl_key", "/certs/k.pem#x"),
+        ("ssl_ca", "/certs/%26multiStatements=true"),
+        ("ssl_ca", "/my certs/ca.pem"),
+        ("timeout", "5s&sql_mode=ANSI_QUOTES"),
+        ("connect_timeout", "5\n"),
+        ("host", "db.example.com:3306/x?multiStatements=true"),
+        ("host", "user@db.example.com"),
+        ("host", ""),
+        ("port", "3306?multiStatements=true"),
+        ("port", "99999"),
+    ] {
+        let refused = prepare_connection(&with(details("x"), key, value));
+        match refused {
+            Err(WarehouseError::UnsafeSetting { key: named, .. }) => {
+                assert_eq!(named, key, "{key} = {value:?}")
+            }
+            Err(other) => panic!("{key} = {value:?}: {other}"),
+            Ok(plan) => panic!("{key} = {value:?} accepted: {}", plan.shown_uri),
+        }
+    }
+    let good = details("x");
+    for query in [
+        "multiStatements=true",
+        "tls=false&sql_mode=%27ANSI_QUOTES%27",
+        "interpolateParams=true",
+    ] {
+        let uri = url::Url::parse(&format!(
+            "mysql://u:p@127.0.0.1:3306/dbt%5Fs2%5Ffixture?{query}"
+        ))
+        .unwrap();
+        assert!(
+            matches!(
+                check_uri(&uri, &good),
+                Err(WarehouseError::UnsafeSetting { .. })
+            ),
+            "{query}"
+        );
+    }
+    let other_host = url::Url::parse("mysql://u:p@elsewhere:3306/db").unwrap();
+    assert!(check_uri(&other_host, &good).is_err());
+    for host in ["db-1.example.com", "10.0.0.7", "[::1]", "localhost"] {
+        assert!(
+            prepare_connection(&with(details("x"), "host", host)).is_ok(),
+            "{host}"
+        );
+    }
+}
+
+fn scratch(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir()
+        .join(format!("s2-adbc-tests-{}-{name}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+fn touch(path: &Path) {
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, b"not really a driver").unwrap();
+}
+
+#[test]
+fn driver_is_loaded_once_from_the_first_file_that_exists() {
+    let root = scratch("locate");
+    let executable = root.join("server/bin/dbt-s2");
+    let bundled = root.join("server/lib/dbt").join(DRIVER_FILE_NAME);
+    let system = root.join("system");
+    let setting = root.join("chosen").join(DRIVER_FILE_NAME);
+    touch(&bundled);
+    touch(&system.join(DRIVER_FILE_NAME));
+
+    let found = locate_driver_in(Some(&setting), &executable, &system).unwrap();
+    assert_eq!(
+        found.path, bundled,
+        "a missing setting falls through to the bundled file"
+    );
+    assert_eq!(found.tried, [setting.clone(), bundled.clone()]);
+
+    touch(&setting);
+    let found = locate_driver_in(Some(&setting), &executable, &system).unwrap();
+    assert_eq!((found.path, found.tried.len()), (setting.clone(), 1));
+
+    let relative = Path::new("lib").join(DRIVER_FILE_NAME);
+    let found = locate_driver_in(Some(&relative), &executable, &system).unwrap();
+    assert_eq!(found.path, bundled, "a relative setting is never loaded");
+
+    let mut first = None;
+    remember_first_load(&mut first, &bundled).unwrap();
+    remember_first_load(&mut first, &bundled).unwrap();
+    let refused = remember_first_load(&mut first, &setting).unwrap_err();
+    assert_eq!(
+        refused,
+        WarehouseError::DriverAlreadyLoaded {
+            loaded: bundled.clone(),
+            requested: setting.clone()
+        }
+    );
+    assert!(refused.to_string().contains("restart the dbt S2 server"));
+}
+
+#[test]
+fn missing_driver_file_names_every_path_it_tried() {
+    let root = scratch("missing");
+    let setting = root.join("nowhere").join(DRIVER_FILE_NAME);
+    let executable = root.join("server/bin/dbt-s2");
+    let system = root.join("system");
+    let error = locate_driver_in(Some(&setting), &executable, &system).unwrap_err();
+    let expected = vec![
+        setting.clone(),
+        root.join("server/lib/dbt").join(DRIVER_FILE_NAME),
+        system.join(DRIVER_FILE_NAME),
+    ];
+    assert_eq!(
+        error,
+        WarehouseError::DriverNotFound {
+            tried: expected.clone()
+        }
+    );
+    let message = error.to_string();
+    for path in &expected {
+        assert!(
+            message.contains(&format!("\n  {}", path.display())),
+            "{message}"
+        );
+    }
+    assert!(
+        message.starts_with("Cannot go live: the SingleStore driver was not found.")
+    );
+}
+
+fn adbc_error(message: &str, status: Status, vendor_code: i32) -> Failure {
+    let mut error = AdbcError::with_message_and_status(message, status);
+    error.vendor_code = vendor_code;
+    Failure::Adbc(error)
+}
+
+#[test]
+fn engine_errors_are_read_from_the_driver_text() {
+    let parsed = parse_error_text(
+        "[singlestore] Error 1064 (42000): You have an error in your SQL syntax; \
+         near 'from where) AS subquery LIMIT 0' at line 1",
+    )
+    .unwrap();
+    assert_eq!((parsed.code, parsed.sqlstate.as_str()), (1064, "42000"));
+    assert!(parsed.message.starts_with("You have an error"));
+
+    let described = adbc_error(
+        "[singlestore] Error 1054 (42S22): Unknown column 'x' in 'field list'",
+        Status::Unknown,
+        i32::MIN,
+    );
+    assert_eq!(
+        classify_statement_failure(&described),
+        WarehouseError::Rejected {
+            code: 1054,
+            sqlstate: "42S22".to_string(),
+            message: "Unknown column 'x' in 'field list'".to_string()
+        }
+    );
+    let streamed = Failure::Stream(
+        "C Data interface error: [singlestore] Error 1317 (70100): Query execution was \
+         interrupted"
+            .to_string(),
+    );
+    assert!(matches!(
+        classify_statement_failure(&streamed),
+        WarehouseError::Rejected { code: 1317, .. }
+    ));
+    let lost = adbc_error("[singlestore] invalid connection", Status::IO, i32::MIN);
+    assert!(matches!(
+        classify_statement_failure(&lost),
+        WarehouseError::Lost { .. }
+    ));
+}
+
+#[test]
+fn connect_errors_name_the_server_and_the_user() {
+    let details = with(details("x"), "port", "3399");
+    let refused = adbc_error(
+        "[SingleStore] failed to ping database: dial tcp 127.0.0.1:3399: connect: \
+         connection refused",
+        Status::IO,
+        i32::MIN,
+    );
+    assert_eq!(
+        classify_connect_failure(&refused, &details).to_string(),
+        "Cannot reach 127.0.0.1:3399 (connection refused). dbt S2 stays offline."
+    );
+    let tls = adbc_error(
+        "[SingleStore] failed to ping database: TLS requested but server does not \
+         support TLS",
+        Status::IO,
+        i32::MIN,
+    );
+    assert!(matches!(
+        classify_connect_failure(&tls, &details),
+        WarehouseError::Tls { .. }
+    ));
+    let denied = adbc_error(
+        "[singlestore] [SingleStore] failed to ping database: Error 1045 (28000): Access \
+         denied for user 'dbt_s2_dev'@'localhost' (using password: YES)",
+        Status::Unauthenticated,
+        1045,
+    );
+    assert_eq!(
+        classify_connect_failure(&denied, &details),
+        WarehouseError::AccessDenied {
+            user: "dbt_s2_dev".to_string(),
+            address: "127.0.0.1:3399".to_string(),
+            code: 1045
+        }
+    );
+}
+
+#[test]
+fn secrets_are_scrubbed_from_every_message() {
+    let details = details(ODD_PASSWORD);
+    let encoded = percent_encoding::utf8_percent_encode(
+        ODD_PASSWORD,
+        percent_encoding::NON_ALPHANUMERIC,
+    )
+    .to_string();
+    let leaky = WarehouseError::Rejected {
+        code: 1,
+        sqlstate: String::new(),
+        message: format!("raw {ODD_PASSWORD} and encoded {encoded}"),
+    };
+    let scrubbed = scrub_secrets(leaky, &details).to_string();
+    assert_eq!(
+        scrubbed,
+        "raw <hidden> and encoded <hidden> (SingleStore 1)"
+    );
+}
+
+// ----------------------------------------------------------------------------------
+// Live: through server/scripts/fixture-warehouse.sh run [--as dev|ro]
+// ----------------------------------------------------------------------------------
+
+fn live_env(name: &str) -> String {
+    std::env::var(name).unwrap_or_else(|_| {
+        panic!("{name} is not set: run through server/scripts/fixture-warehouse.sh run")
+    })
+}
+
+fn live_details() -> ConnectionDetails {
+    assert_eq!(live_env("DBT_S2_LIVE_TESTS"), "1", "DBT_S2_LIVE_TESTS");
+    ConnectionDetails::for_target("live_shop", "default")
+        .with_setting("host", SettingValue::Text(live_env("SINGLESTORE_HOST")))
+        .with_setting("port", SettingValue::Number(live_env("SINGLESTORE_PORT")))
+        .with_setting("user", SettingValue::Text(live_env("SINGLESTORE_USER")))
+        .with_setting("password", SettingValue::Text(live_env("SINGLESTORE_PASS")))
+        .with_setting("database", SettingValue::Text(live_env("SINGLESTORE_DB")))
+}
+
+fn live_driver() -> DriverLocation {
+    let setting = PathBuf::from(live_env("DBT_S2_DRIVER"));
+    let location =
+        locate_driver(Some(&setting), Path::new("/nonexistent/bin/x")).unwrap();
+    assert_eq!(location.path, setting);
+    location
+}
+
+fn connect_live() -> AdbcWarehouse {
+    AdbcWarehouse::connect(&live_details(), &live_driver(), &SessionSetup::default())
+        .unwrap_or_else(|error| panic!("connect: {error}"))
+}
+
+fn query(warehouse: &AdbcWarehouse, sql: &str, channel: Channel) -> QueryResult {
+    let statement = prepare_read_only_statement(sql).unwrap();
+    warehouse
+        .query(&statement, channel, &QueryLimits::catalog())
+        .unwrap_or_else(|error| panic!("{sql}: {error}"))
+}
+
+fn first_cell(result: &QueryResult) -> Option<String> {
+    let batch = result.batches.iter().find(|batch| batch.num_rows() > 0)?;
+    let column = cast(batch.column(0), &DataType::Utf8).unwrap();
+    (!column.is_null(0)).then(|| column.as_string::<i32>().value(0).to_string())
+}
+
+fn connection_id(warehouse: &AdbcWarehouse, channel: Channel) -> String {
+    first_cell(&query(warehouse, "select connection_id()", channel)).unwrap()
+}
+
+/// Polls the processlist from the metadata session until connection `id` runs no
+/// query; the time it took.
+fn wait_until_idle_on_server(warehouse: &AdbcWarehouse, id: &str) -> Duration {
+    let started = Instant::now();
+    let sql = format!(
+        "select count(*) from information_schema.processlist \
+         where id = {id} and command = 'Query'"
+    );
+    loop {
+        let running = first_cell(&query(warehouse, &sql, Channel::Metadata)).unwrap();
+        if running == "0" {
+            return started.elapsed();
+        }
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "connection {id} still runs a query on the server"
+        );
+        thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[test]
+#[ignore = "needs the local warehouse: server/scripts/fixture-warehouse.sh run"]
+fn adbc_warehouse_passes_the_port_contract() {
+    let warehouse = connect_live();
+    check_port_contract(&warehouse);
+    let identity = warehouse.identify().unwrap();
+    assert!(
+        identity
+            .current_user
+            .starts_with(&live_env("SINGLESTORE_USER"))
+    );
+}
+
+#[test]
+#[ignore = "needs the local warehouse: server/scripts/fixture-warehouse.sh run"]
+fn query_stops_at_the_row_cap() {
+    let warehouse = connect_live();
+    let orders = prepare_read_only_statement("select * from orders").unwrap();
+    let started = Instant::now();
+    let result = warehouse
+        .query(
+            &orders,
+            Channel::Interactive,
+            &QueryLimits::preview().max_rows(200),
+        )
+        .unwrap();
+    assert_eq!((result.rows, result.stopped_by), (200, StoppedBy::RowCap));
+    let kept: usize = result.batches.iter().map(|batch| batch.num_rows()).sum();
+    assert_eq!(kept, 200);
+    assert!(
+        started.elapsed() < Duration::from_secs(2),
+        "{:?}",
+        started.elapsed()
+    );
+    let id = connection_id(&warehouse, Channel::Interactive);
+    wait_until_idle_on_server(&warehouse, &id);
+}
+
+#[test]
+#[ignore = "needs the local warehouse: server/scripts/fixture-warehouse.sh run"]
+fn query_stops_at_the_byte_cap() {
+    let warehouse = connect_live();
+    let orders = prepare_read_only_statement("select * from orders").unwrap();
+    let limits = QueryLimits::preview()
+        .max_rows(usize::MAX)
+        .max_bytes(256 * 1024);
+    let result = warehouse
+        .query(&orders, Channel::Interactive, &limits)
+        .unwrap();
+    assert_eq!(result.stopped_by, StoppedBy::ByteCap);
+    assert!(result.bytes <= 256 * 1024, "{}", result.bytes);
+    assert!(result.rows > 0 && result.rows < 400_000, "{}", result.rows);
+    assert_eq!(query(&warehouse, "select 1", Channel::Interactive).rows, 1);
+}
+
+#[test]
+#[ignore = "needs the local warehouse: server/scripts/fixture-warehouse.sh run"]
+fn byte_cap_kills_before_releasing_the_result() {
+    let warehouse = connect_live();
+    let id = connection_id(&warehouse, Channel::Interactive);
+    let four_million = prepare_read_only_statement(
+        "select o.order_id, o.amount, d.d from orders o cross join digits d",
+    )
+    .unwrap();
+    let limits = QueryLimits::preview()
+        .max_rows(usize::MAX)
+        .max_bytes(64 * 1024);
+    let started = Instant::now();
+    let result = warehouse
+        .query(&four_million, Channel::Interactive, &limits)
+        .unwrap();
+    let returned_after = started.elapsed();
+    assert_eq!(result.stopped_by, StoppedBy::ByteCap);
+    assert!(
+        returned_after < Duration::from_secs(1),
+        "a drained result takes seconds; this took {returned_after:?}"
+    );
+    let idle_after = wait_until_idle_on_server(&warehouse, &id);
+    assert!(idle_after < Duration::from_secs(2), "{idle_after:?}");
+}
+
+#[test]
+#[ignore = "needs the local warehouse: server/scripts/fixture-warehouse.sh run"]
+fn query_times_out_and_kills_the_statement() {
+    let warehouse = connect_live();
+    let id = connection_id(&warehouse, Channel::Interactive);
+    let slow = prepare_read_only_statement("select sleep(30)").unwrap();
+    let limits = QueryLimits::preview().timeout(Duration::from_secs(1));
+    let started = Instant::now();
+    let outcome = warehouse.query(&slow, Channel::Interactive, &limits);
+    assert!(
+        matches!(outcome, Err(WarehouseError::TimedOut { .. })),
+        "{outcome:?}"
+    );
+    assert!(
+        started.elapsed() < Duration::from_secs(2),
+        "{:?}",
+        started.elapsed()
+    );
+    let idle_after = wait_until_idle_on_server(&warehouse, &id);
+    assert!(idle_after < Duration::from_secs(2), "{idle_after:?}");
+    assert_eq!(query(&warehouse, "select 1", Channel::Interactive).rows, 1);
+}
+
+#[test]
+#[ignore = "needs the local warehouse: server/scripts/fixture-warehouse.sh run"]
+fn cancel_from_another_thread_kills_the_query_on_the_server() {
+    let warehouse = connect_live();
+    let id = connection_id(&warehouse, Channel::Interactive);
+    let slow = prepare_read_only_statement("select sleep(30)").unwrap();
+    thread::scope(|scope| {
+        let running = scope.spawn(|| {
+            warehouse.query(&slow, Channel::Interactive, &QueryLimits::preview())
+        });
+        thread::sleep(Duration::from_millis(500));
+        let cancelled_at = Instant::now();
+        let outcome = warehouse.cancel_running(Channel::Interactive).unwrap();
+        assert_eq!(outcome, CancelOutcome::Cancelled);
+        let result = running.join().unwrap();
+        assert!(
+            matches!(result, Err(WarehouseError::Cancelled)),
+            "{result:?}"
+        );
+        assert!(
+            cancelled_at.elapsed() < Duration::from_secs(1),
+            "{:?}",
+            cancelled_at.elapsed()
+        );
+        let idle_after = wait_until_idle_on_server(&warehouse, &id);
+        assert!(
+            cancelled_at.elapsed() < Duration::from_secs(2),
+            "{idle_after:?}"
+        );
+    });
+    assert_eq!(
+        connection_id(&warehouse, Channel::Interactive),
+        id,
+        "same session"
+    );
+}
+
+#[test]
+#[ignore = "needs the local warehouse: server/scripts/fixture-warehouse.sh run"]
+fn describe_returns_names_and_types_without_rows() {
+    let warehouse = connect_live();
+    let statement = prepare_read_only_statement(
+        "select customer_id, region, signed_up from customers",
+    )
+    .unwrap();
+    let shape = warehouse.describe(&statement, Channel::Metadata).unwrap();
+    assert_eq!(
+        shape.columns(),
+        [
+            ("customer_id".to_string(), "BIGINT".to_string()),
+            ("region".to_string(), "VARCHAR".to_string()),
+            ("signed_up".to_string(), "DATE".to_string()),
+        ]
+    );
+    let missing = prepare_read_only_statement("select nope from customers").unwrap();
+    assert!(matches!(
+        warehouse.describe(&missing, Channel::Metadata),
+        Err(WarehouseError::Rejected { code: 1054, .. })
+    ));
+}
+
+#[test]
+#[ignore = "needs the local warehouse: server/scripts/fixture-warehouse.sh run"]
+fn server_refuses_two_statements_even_without_the_guard() {
+    let warehouse = connect_live();
+    let refused = warehouse.query_unguarded("select 1; select 2", Channel::Interactive);
+    match refused {
+        Err(WarehouseError::Rejected {
+            code: 1064,
+            message,
+            ..
+        }) => {
+            assert!(message.contains("Additional statements"), "{message}")
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+#[ignore = "needs the local warehouse: server/scripts/fixture-warehouse.sh run"]
+fn wrong_password_is_reported_without_echoing_it() {
+    let right = live_env("SINGLESTORE_PASS");
+    let wrong = format!("wrong-{}-{}", std::process::id(), right.len());
+    let details =
+        live_details().with_setting("password", SettingValue::Text(wrong.clone()));
+    let error =
+        AdbcWarehouse::connect(&details, &live_driver(), &SessionSetup::default())
+            .err()
+            .expect("a wrong password is refused");
+    assert_eq!(
+        error,
+        WarehouseError::AccessDenied {
+            user: live_env("SINGLESTORE_USER"),
+            address: details.address(),
+            code: 1045
+        }
+    );
+    for shown in [
+        error.to_string(),
+        format!("{error:?}"),
+        format!("{details:?}"),
+    ] {
+        assert!(
+            !shown.contains(&wrong) && !shown.contains(&right),
+            "{shown}"
+        );
+        assert!(!shown.contains("mysql://"), "{shown}");
+    }
+}
+
+#[test]
+#[ignore = "needs the local warehouse: server/scripts/fixture-warehouse.sh run"]
+fn unreachable_port_is_named_with_the_reason() {
+    let details =
+        live_details().with_setting("port", SettingValue::Number("3399".into()));
+    let error =
+        AdbcWarehouse::connect(&details, &live_driver(), &SessionSetup::default())
+            .err()
+            .expect("nothing listens on 3399");
+    assert_eq!(
+        error,
+        WarehouseError::Unreachable {
+            address: details.address(),
+            reason: "connection refused".to_string()
+        }
+    );
+}
+
+#[test]
+#[ignore = "needs the local warehouse: server/scripts/fixture-warehouse.sh run"]
+fn live_is_refused_when_sql_mode_changes_string_rules() {
+    let details = live_details();
+    let mut plan = prepare_connection(&details).unwrap();
+    // What the allow-list keeps out: the driver turns an unknown parameter into a
+    // session setting.
+    plan.builder
+        .uri
+        .as_mut()
+        .unwrap()
+        .query_pairs_mut()
+        .append_pair("sql_mode", "'ANSI_QUOTES'");
+    let warehouse = AdbcWarehouse::connect_planned(
+        plan,
+        &details,
+        &live_driver(),
+        &SessionSetup::default(),
+    )
+    .unwrap();
+    let refused = warehouse.identify().unwrap_err();
+    assert_eq!(
+        refused,
+        WarehouseError::StringRules {
+            mode: "ANSI_QUOTES".to_string()
+        }
+    );
+    let statement = prepare_read_only_statement("select 1").unwrap();
+    assert!(
+        warehouse
+            .query(&statement, Channel::Metadata, &QueryLimits::preview())
+            .is_err(),
+        "no session opens under these rules"
+    );
+}
+
+#[test]
+#[ignore = "needs the local warehouse: server/scripts/fixture-warehouse.sh run"]
+fn idle_sessions_close_and_reopen_on_the_next_statement() {
+    let log_path = scratch("idle").join("statements.sql");
+    let log = std::sync::Arc::new(s2_warehouse::StatementLog::open(&log_path).unwrap());
+    let setup = SessionSetup::default().statement_log(log);
+    let warehouse =
+        AdbcWarehouse::connect(&live_details(), &live_driver(), &setup).unwrap();
+    let new_sessions = || {
+        std::fs::read_to_string(&log_path)
+            .unwrap()
+            .matches("identify (new session)")
+            .count()
+    };
+    connection_id(&warehouse, Channel::Interactive);
+    assert_eq!(new_sessions(), 1);
+    assert_eq!(warehouse.close_idle_sessions(Duration::from_secs(3600)), 0);
+    assert_eq!(warehouse.close_idle_sessions(Duration::ZERO), 1);
+    connection_id(&warehouse, Channel::Interactive);
+    assert_eq!(new_sessions(), 2, "the next statement opened a new session");
+    let text = std::fs::read_to_string(&log_path).unwrap();
+    assert!(!text.contains(&live_env("SINGLESTORE_PASS")));
+}

@@ -1,0 +1,454 @@
+//! `AdbcWarehouse`: two lazily opened sessions, one statement at a time on each.
+
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use arrow::datatypes::SchemaRef;
+use dbt_adbc::{Connection, Database, Statement};
+
+use s2_warehouse::{
+    CancelOutcome, Channel, Collected, ConnectionDetails, QueryLimits, QueryResult,
+    ReadOnlySql, ResultCollector, ResultShape, SessionSetup, StoppedBy, Warehouse,
+    WarehouseError, WarehouseIdentity, check_string_rules, identify_statement,
+};
+
+use crate::driver::{DriverLocation, load_driver};
+use crate::errors::{
+    Failure, classify_connect_failure, classify_statement_failure, scrub_secrets,
+};
+use crate::uri::{ConnectionPlan, prepare_connection};
+
+/// Describe and session setup have no limits of their own.
+const SETUP_TIMEOUT: Duration = Duration::from_secs(60);
+/// While a stop is pending, the cancel is sent again this often: a cancel that
+/// reaches the server before the statement does finds nothing to kill.
+const CANCEL_REPEAT: Duration = Duration::from_millis(200);
+
+type SharedConnection = Arc<Mutex<Box<dyn Connection>>>;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ConnectTimings {
+    pub driver_load: Duration,
+    /// Building the database handle: the driver connects and pings here.
+    pub connect: Duration,
+}
+
+pub struct AdbcWarehouse {
+    database: Box<dyn Database>,
+    details: ConnectionDetails,
+    setup: SessionSetup,
+    sessions: [SessionSlot; 2],
+    timings: ConnectTimings,
+}
+
+struct SessionSlot {
+    channel: Channel,
+    /// Held for the whole statement: a second statement on a session silently ends
+    /// the first one's result.
+    session: Mutex<Option<Session>>,
+    running: Mutex<Option<Arc<RunControl>>>,
+}
+
+struct Session {
+    connection: SharedConnection,
+    identity: WarehouseIdentity,
+    last_used: Instant,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum StopRequest {
+    Cancel,
+    Timeout(Duration),
+    /// A cap was reached: the rest of the result is not wanted.
+    EarlyEnd,
+}
+
+#[derive(Default)]
+struct RunState {
+    stop: Option<StopRequest>,
+    done: bool,
+}
+
+/// Shared between the statement's thread, its watchdog and `cancel_running`.
+struct RunControl {
+    connection: SharedConnection,
+    state: Mutex<RunState>,
+    wake: Condvar,
+}
+
+impl RunControl {
+    fn new(connection: SharedConnection) -> RunControl {
+        RunControl {
+            connection,
+            state: Mutex::new(RunState::default()),
+            wake: Condvar::new(),
+        }
+    }
+
+    /// Asks for a stop (the first request wins) and cancels on the server at once.
+    fn stop(&self, request: StopRequest) {
+        {
+            let mut state = lock(&self.state);
+            state.stop.get_or_insert(request);
+        }
+        self.wake.notify_all();
+        let _ = lock(&self.connection).cancel();
+    }
+
+    fn finish(&self) {
+        lock(&self.state).done = true;
+        self.wake.notify_all();
+    }
+
+    fn stop_requested(&self) -> Option<StopRequest> {
+        lock(&self.state).stop
+    }
+
+    /// Runs on its own thread: stops the statement at its timeout, and repeats the
+    /// cancel while a stop is pending and the statement has not ended.
+    fn watch(&self, timeout: Duration) {
+        let started = Instant::now();
+        let mut state = lock(&self.state);
+        while !state.done && state.stop.is_none() {
+            let left = timeout.saturating_sub(started.elapsed());
+            if left.is_zero() {
+                state.stop = Some(StopRequest::Timeout(started.elapsed()));
+                break;
+            }
+            state = wait(&self.wake, state, left);
+        }
+        while !state.done {
+            drop(state);
+            let _ = lock(&self.connection).cancel();
+            state = lock(&self.state);
+            if !state.done {
+                state = wait(&self.wake, state, CANCEL_REPEAT);
+            }
+        }
+    }
+}
+
+impl AdbcWarehouse {
+    /// Loads the driver (once per process), checks the connection string and
+    /// connects; sessions open on first use.
+    pub fn connect(
+        details: &ConnectionDetails,
+        driver: &DriverLocation,
+        setup: &SessionSetup,
+    ) -> Result<AdbcWarehouse, WarehouseError> {
+        let plan = prepare_connection(details)
+            .map_err(|error| scrub_secrets(error, details))?;
+        AdbcWarehouse::connect_planned(plan, details, driver, setup)
+    }
+
+    pub(crate) fn connect_planned(
+        plan: ConnectionPlan,
+        details: &ConnectionDetails,
+        driver: &DriverLocation,
+        setup: &SessionSetup,
+    ) -> Result<AdbcWarehouse, WarehouseError> {
+        let started = Instant::now();
+        let mut loaded = load_driver(driver)?;
+        let driver_load = started.elapsed();
+        let started = Instant::now();
+        let database = plan.builder.build(&mut loaded).map_err(|error| {
+            scrub_secrets(
+                classify_connect_failure(&Failure::Adbc(error), details),
+                details,
+            )
+        })?;
+        let timings = ConnectTimings {
+            driver_load,
+            connect: started.elapsed(),
+        };
+        Ok(AdbcWarehouse {
+            database,
+            details: details.clone(),
+            setup: setup.clone(),
+            sessions: [
+                SessionSlot::new(Channel::Interactive),
+                SessionSlot::new(Channel::Metadata),
+            ],
+            timings,
+        })
+    }
+
+    /// The interactive session's identity, as it reported itself when it opened.
+    pub fn identify(&self) -> Result<WarehouseIdentity, WarehouseError> {
+        let slot = self.slot(Channel::Interactive);
+        let mut session = lock(&slot.session);
+        let session = self.ensure_session(slot, &mut session)?;
+        Ok(session.identity.clone())
+    }
+
+    pub fn timings(&self) -> ConnectTimings {
+        self.timings
+    }
+
+    /// Closes sessions unused for at least `idle_for`; busy ones are left alone.
+    pub fn close_idle_sessions(&self, idle_for: Duration) -> usize {
+        let mut closed = 0;
+        for slot in &self.sessions {
+            let Ok(mut session) = slot.session.try_lock() else {
+                continue;
+            };
+            if session
+                .as_ref()
+                .is_some_and(|open| open.last_used.elapsed() >= idle_for)
+            {
+                *session = None;
+                closed += 1;
+            }
+        }
+        closed
+    }
+
+    fn slot(&self, channel: Channel) -> &SessionSlot {
+        match channel {
+            Channel::Interactive => &self.sessions[0],
+            Channel::Metadata => &self.sessions[1],
+        }
+    }
+
+    fn ensure_session<'a>(
+        &self,
+        slot: &SessionSlot,
+        session: &'a mut Option<Session>,
+    ) -> Result<&'a mut Session, WarehouseError> {
+        if session.is_none() {
+            *session = Some(self.open_session(slot)?);
+        }
+        let open = session.as_mut().expect("opened above");
+        open.last_used = Instant::now();
+        Ok(open)
+    }
+
+    /// A new session identifies itself; with string rules the guard cannot match,
+    /// it is closed again.
+    fn open_session(&self, slot: &SessionSlot) -> Result<Session, WarehouseError> {
+        let connection = self.database.new_connection().map_err(|error| {
+            scrub_secrets(
+                classify_connect_failure(&Failure::Adbc(error), &self.details),
+                &self.details,
+            )
+        })?;
+        let connection: SharedConnection = Arc::new(Mutex::new(connection));
+        let identify = identify_statement();
+        self.log(slot.channel, "identify (new session)", identify.as_str());
+        let limits = QueryLimits::preview().timeout(SETUP_TIMEOUT);
+        let result = self.run_statement(
+            slot,
+            &connection,
+            identify.as_str(),
+            SETUP_TIMEOUT,
+            |statement, control| read_result(statement, control, &limits),
+        )?;
+        let identity = WarehouseIdentity::read(&result)?;
+        check_string_rules(&identity)?;
+        for setup in self.setup.session_statements() {
+            self.log(slot.channel, "session setup", setup.as_str());
+            self.run_statement(
+                slot,
+                &connection,
+                setup.as_str(),
+                SETUP_TIMEOUT,
+                |statement, _| {
+                    statement
+                        .execute_update()
+                        .map(|_| ())
+                        .map_err(Failure::from)
+                },
+            )?;
+        }
+        Ok(Session {
+            connection,
+            identity,
+            last_used: Instant::now(),
+        })
+    }
+
+    fn log(&self, channel: Channel, kind: &str, sql: &str) {
+        if let Some(log) = self.setup.log() {
+            log.append(channel, kind, sql);
+        }
+    }
+
+    /// One statement on the slot's session, opening it first when needed. A session
+    /// whose connection was lost is dropped, so the next statement reconnects.
+    fn run_on_session<T>(
+        &self,
+        channel: Channel,
+        sql: &str,
+        timeout: Duration,
+        work: impl FnOnce(&mut dyn Statement, &RunControl) -> Result<T, Failure>,
+    ) -> Result<T, WarehouseError> {
+        let slot = self.slot(channel);
+        let mut session = lock(&slot.session);
+        let connection = self.ensure_session(slot, &mut session)?.connection.clone();
+        let result = self.run_statement(slot, &connection, sql, timeout, work);
+        if matches!(result, Err(WarehouseError::Lost { .. })) {
+            *session = None;
+        }
+        result
+    }
+
+    /// The statement runs on this thread; a watchdog thread enforces the timeout, and
+    /// `cancel_running` reaches it through the slot.
+    fn run_statement<T>(
+        &self,
+        slot: &SessionSlot,
+        connection: &SharedConnection,
+        sql: &str,
+        timeout: Duration,
+        work: impl FnOnce(&mut dyn Statement, &RunControl) -> Result<T, Failure>,
+    ) -> Result<T, WarehouseError> {
+        let mut statement = lock(connection)
+            .new_statement()
+            .map_err(|error| self.read_failure(&Failure::Adbc(error)))?;
+        statement
+            .set_sql_query(sql)
+            .map_err(|error| self.read_failure(&Failure::Adbc(error)))?;
+        let control = Arc::new(RunControl::new(connection.clone()));
+        *lock(&slot.running) = Some(control.clone());
+        let outcome = thread::scope(|scope| {
+            let watchdog = scope.spawn(|| control.watch(timeout));
+            let outcome = work(statement.as_mut(), &control);
+            control.finish();
+            let _ = watchdog.join();
+            outcome
+        });
+        *lock(&slot.running) = None;
+        drop(statement);
+        match (outcome, control.stop_requested()) {
+            (Ok(value), _) => Ok(value),
+            (Err(_), Some(StopRequest::Cancel)) => Err(WarehouseError::Cancelled),
+            (Err(_), Some(StopRequest::Timeout(after))) => {
+                Err(WarehouseError::TimedOut { after })
+            }
+            (Err(failure), _) => Err(self.read_failure(&failure)),
+        }
+    }
+
+    fn read_failure(&self, failure: &Failure) -> WarehouseError {
+        scrub_secrets(classify_statement_failure(failure), &self.details)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn query_unguarded(
+        &self,
+        sql: &str,
+        channel: Channel,
+    ) -> Result<QueryResult, WarehouseError> {
+        let limits = QueryLimits::preview();
+        self.run_on_session(channel, sql, limits.timeout, |statement, control| {
+            read_result(statement, control, &limits)
+        })
+    }
+}
+
+impl SessionSlot {
+    fn new(channel: Channel) -> SessionSlot {
+        SessionSlot {
+            channel,
+            session: Mutex::new(None),
+            running: Mutex::new(None),
+        }
+    }
+}
+
+impl Warehouse for AdbcWarehouse {
+    fn query(
+        &self,
+        statement: &ReadOnlySql,
+        channel: Channel,
+        limits: &QueryLimits,
+    ) -> Result<QueryResult, WarehouseError> {
+        self.run_on_session(
+            channel,
+            statement.as_str(),
+            limits.timeout,
+            |statement, control| read_result(statement, control, limits),
+        )
+    }
+
+    fn describe(
+        &self,
+        statement: &ReadOnlySql,
+        channel: Channel,
+    ) -> Result<ResultShape, WarehouseError> {
+        self.run_on_session(
+            channel,
+            statement.as_str(),
+            SETUP_TIMEOUT,
+            |statement, _| {
+                let schema = statement.execute_schema()?;
+                Ok(ResultShape {
+                    schema: Arc::new(schema),
+                })
+            },
+        )
+    }
+
+    fn cancel_running(
+        &self,
+        channel: Channel,
+    ) -> Result<CancelOutcome, WarehouseError> {
+        let running = lock(&self.slot(channel).running).clone();
+        match running {
+            Some(control) => {
+                control.stop(StopRequest::Cancel);
+                Ok(CancelOutcome::Cancelled)
+            }
+            None => Ok(CancelOutcome::NothingRunning),
+        }
+    }
+
+    fn close(&self) -> Result<(), WarehouseError> {
+        for slot in &self.sessions {
+            self.cancel_running(slot.channel)?;
+            *lock(&slot.session) = None;
+        }
+        Ok(())
+    }
+}
+
+/// Reads batches up to the caps. At a cap the statement is cancelled before the
+/// reader is dropped: dropping first would read the whole rest of the result.
+fn read_result(
+    statement: &mut dyn Statement,
+    control: &RunControl,
+    limits: &QueryLimits,
+) -> Result<QueryResult, Failure> {
+    let started = Instant::now();
+    let reader = statement.execute()?;
+    let schema: SchemaRef = reader.schema();
+    let mut collector = ResultCollector::new(limits, started);
+    let mut stopped_by = StoppedBy::EndOfResult;
+    for batch in reader {
+        let batch = batch.map_err(|error| Failure::Stream(error.to_string()))?;
+        if let Collected::Stop(reason) = collector.take(batch) {
+            control.stop(StopRequest::EarlyEnd);
+            stopped_by = reason;
+            break;
+        }
+    }
+    Ok(collector.finish(schema, stopped_by))
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+fn wait<'a, T>(
+    condvar: &Condvar,
+    guard: MutexGuard<'a, T>,
+    timeout: Duration,
+) -> MutexGuard<'a, T> {
+    condvar
+        .wait_timeout(guard, timeout)
+        .map(|(guard, _)| guard)
+        .unwrap_or_else(|poisoned| poisoned.into_inner().0)
+}
