@@ -1,6 +1,6 @@
 //! Which columns a relation has, and how we know.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 use s2_sql::sqlparser::ast::Ident;
 
@@ -19,6 +19,13 @@ impl RelationKey {
         RelationKey {
             database: database.to_string(),
             table: table.to_string(),
+        }
+    }
+
+    fn folded(&self) -> RelationKey {
+        RelationKey {
+            database: self.database.to_lowercase(),
+            table: self.table.to_lowercase(),
         }
     }
 }
@@ -70,12 +77,16 @@ pub struct RelationSchema {
 impl RelationSchema {
     /// From YAML: open when no columns are declared, order never trusted.
     pub fn declared(columns: Vec<Column>) -> RelationSchema {
+        let completeness = match columns.is_empty() {
+            true => Completeness::Open,
+            false => Completeness::Closed,
+        };
         RelationSchema {
             columns,
-            completeness: Completeness::Closed,
-            order: ColumnOrder::Trusted,
-            origin: SchemaOrigin::Unknown,
-        } // dummy
+            completeness,
+            order: ColumnOrder::Untrusted,
+            origin: SchemaOrigin::Declared,
+        }
     }
 
     /// From lineage of the model's own query.
@@ -86,19 +97,39 @@ impl RelationSchema {
         RelationSchema {
             columns,
             completeness,
-            order: ColumnOrder::Untrusted,
-            origin: SchemaOrigin::Unknown,
-        } // dummy
+            order: ColumnOrder::Trusted,
+            origin: SchemaOrigin::Inferred,
+        }
     }
 
+    /// Nothing is known about the columns.
     pub fn open() -> RelationSchema {
-        RelationSchema::declared(Vec::new()) // dummy
+        RelationSchema {
+            columns: Vec::new(),
+            completeness: Completeness::Open,
+            order: ColumnOrder::Untrusted,
+            origin: SchemaOrigin::Unknown,
+        }
     }
 
     /// Case-insensitive.
     pub fn find_column(&self, name: &str) -> Option<&Column> {
-        let _ = name;
-        None // dummy
+        let name = name.to_lowercase();
+        self.columns
+            .iter()
+            .find(|column| column.name.to_lowercase() == name)
+    }
+
+    /// Types alone do not count: lineage only depends on names, order and openness.
+    fn differs_in_shape(&self, other: &RelationSchema) -> bool {
+        let names = |schema: &RelationSchema| -> Vec<String> {
+            schema
+                .columns
+                .iter()
+                .map(|column| column.name.clone())
+                .collect()
+        };
+        names(self) != names(other) || self.completeness != other.completeness
     }
 }
 
@@ -121,6 +152,8 @@ pub trait SchemaLookup {
 #[derive(Debug, Clone, Default)]
 pub struct Catalog {
     relations: BTreeMap<RelationKey, RelationSchema>,
+    /// Lowercased key to the stored keys with that spelling, first stored first.
+    folded_keys: HashMap<RelationKey, Vec<RelationKey>>,
 }
 
 impl Catalog {
@@ -133,8 +166,19 @@ impl Catalog {
         key: RelationKey,
         schema: RelationSchema,
     ) -> SchemaChange {
-        let _ = (key, schema);
-        SchemaChange::Unchanged // dummy
+        let change = match self.relations.get(&key) {
+            None => SchemaChange::Created,
+            Some(current) if current.differs_in_shape(&schema) => SchemaChange::Changed,
+            Some(_) => SchemaChange::Unchanged,
+        };
+        if change == SchemaChange::Created {
+            self.folded_keys
+                .entry(key.folded())
+                .or_default()
+                .push(key.clone());
+        }
+        self.relations.insert(key, schema);
+        change
     }
 
     pub fn relations(&self) -> impl Iterator<Item = (&RelationKey, &RelationSchema)> {
@@ -147,8 +191,11 @@ impl SchemaLookup for Catalog {
         &self,
         key: &RelationKey,
     ) -> Option<(&RelationKey, &RelationSchema)> {
-        let _ = key;
-        None // dummy
+        if let Some(found) = self.relations.get_key_value(key) {
+            return Some(found);
+        }
+        let stored_key = self.folded_keys.get(&key.folded())?.first()?;
+        self.relations.get_key_value(stored_key)
     }
 }
 
@@ -157,6 +204,165 @@ pub fn standardize_relation_name(
     parts: &[Ident],
     default_database: &DatabaseName,
 ) -> Option<RelationKey> {
-    let _ = (parts, default_database);
-    None // dummy
+    // The parser keeps backticks in `quote_style`, not in `value`.
+    match parts {
+        [table] => Some(RelationKey::new(&default_database.0, &table.value)),
+        [database, table] => Some(RelationKey::new(&database.value, &table.value)),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn columns(names: &[&str]) -> Vec<Column> {
+        names.iter().map(|name| Column::named(name)).collect()
+    }
+
+    fn typed(name: &str, data_type: &str) -> Column {
+        Column {
+            name: name.to_string(),
+            data_type: Some(data_type.to_string()),
+        }
+    }
+
+    #[test]
+    fn column_lookup_ignores_case() {
+        let schema = RelationSchema::declared(columns(&["Customer_ID", "name"]));
+        assert_eq!(
+            schema.find_column("customer_id").unwrap().name,
+            "Customer_ID"
+        );
+        assert_eq!(schema.find_column("NAME").unwrap().name, "name");
+        assert!(schema.find_column("email").is_none());
+    }
+
+    #[test]
+    fn relation_lookup_prefers_exact_case() {
+        let mut catalog = Catalog::new();
+        let upper = RelationKey::new("Vault", "Hub_Customer");
+        let lower = RelationKey::new("vault", "hub_customer");
+        catalog.update_or_create_relation(upper.clone(), RelationSchema::open());
+        catalog.update_or_create_relation(lower.clone(), RelationSchema::open());
+
+        let (found, _) = catalog.find_relation(&lower).unwrap();
+        assert_eq!(found, &lower);
+        let (found, _) = catalog.find_relation(&upper).unwrap();
+        assert_eq!(found, &upper);
+    }
+
+    #[test]
+    fn relation_lookup_falls_back_to_case_insensitive() {
+        let mut catalog = Catalog::new();
+        let stored = RelationKey::new("Vault", "Hub_Customer");
+        catalog.update_or_create_relation(stored.clone(), RelationSchema::open());
+        let (found, _) = catalog
+            .find_relation(&RelationKey::new("VAULT", "hub_customer"))
+            .unwrap();
+        assert_eq!(found, &stored);
+        assert!(
+            catalog
+                .find_relation(&RelationKey::new("vault", "hub"))
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn standardize_relation_name_strips_backticks_and_applies_default_database() {
+        let default_database = DatabaseName("analytics".to_string());
+        let quoted = [Ident::with_quote('`', "orders")];
+        assert_eq!(
+            standardize_relation_name(&quoted, &default_database),
+            Some(RelationKey::new("analytics", "orders"))
+        );
+        let two_parts = [Ident::with_quote('`', "raw"), Ident::new("Orders")];
+        assert_eq!(
+            standardize_relation_name(&two_parts, &default_database),
+            Some(RelationKey::new("raw", "Orders"))
+        );
+    }
+
+    #[test]
+    fn standardize_relation_name_rejects_zero_or_three_parts() {
+        let default_database = DatabaseName("analytics".to_string());
+        let three_parts = [Ident::new("a"), Ident::new("b"), Ident::new("c")];
+        assert_eq!(
+            standardize_relation_name(&three_parts, &default_database),
+            None
+        );
+        assert_eq!(standardize_relation_name(&[], &default_database), None);
+    }
+
+    #[test]
+    fn source_without_declared_columns_is_open() {
+        let schema = RelationSchema::declared(Vec::new());
+        assert_eq!(schema.completeness, Completeness::Open);
+        assert_eq!(schema.origin, SchemaOrigin::Declared);
+        assert_eq!(RelationSchema::open().completeness, Completeness::Open);
+    }
+
+    #[test]
+    fn declared_columns_are_closed_with_untrusted_order() {
+        let schema = RelationSchema::declared(columns(&["a", "b"]));
+        assert_eq!(schema.completeness, Completeness::Closed);
+        assert_eq!(schema.order, ColumnOrder::Untrusted);
+        assert_eq!(schema.origin, SchemaOrigin::Declared);
+    }
+
+    #[test]
+    fn inferred_columns_keep_a_trusted_order() {
+        let schema =
+            RelationSchema::inferred(columns(&["b", "a"]), Completeness::Closed);
+        assert_eq!(schema.order, ColumnOrder::Trusted);
+        assert_eq!(schema.origin, SchemaOrigin::Inferred);
+    }
+
+    #[test]
+    fn update_reports_created_for_a_new_relation() {
+        let mut catalog = Catalog::new();
+        let key = RelationKey::new("vault", "hub_customer");
+        let schema = RelationSchema::declared(columns(&["a"]));
+        assert_eq!(
+            catalog.update_or_create_relation(key.clone(), schema),
+            SchemaChange::Created
+        );
+        assert!(catalog.find_relation(&key).is_some());
+    }
+
+    #[test]
+    fn update_reports_change_only_when_names_or_order_differ() {
+        let mut catalog = Catalog::new();
+        let key = RelationKey::new("vault", "sat_customer");
+        let inferred =
+            |columns| RelationSchema::inferred(columns, Completeness::Closed);
+        catalog.update_or_create_relation(key.clone(), inferred(columns(&["a", "b"])));
+
+        let retyped = vec![typed("a", "int"), typed("b", "text")];
+        let change = catalog.update_or_create_relation(key.clone(), inferred(retyped));
+        assert_eq!(change, SchemaChange::Unchanged);
+        let (_, stored) = catalog.find_relation(&key).unwrap();
+        assert_eq!(stored.columns[0].data_type.as_deref(), Some("int"));
+
+        let reordered = columns(&["b", "a"]);
+        let change =
+            catalog.update_or_create_relation(key.clone(), inferred(reordered));
+        assert_eq!(change, SchemaChange::Changed);
+
+        let renamed = columns(&["b", "c"]);
+        let change = catalog.update_or_create_relation(key.clone(), inferred(renamed));
+        assert_eq!(change, SchemaChange::Changed);
+    }
+
+    #[test]
+    fn update_reports_change_when_completeness_differs() {
+        let mut catalog = Catalog::new();
+        let key = RelationKey::new("vault", "link_order");
+        let same_columns = || columns(&["a"]);
+        let closed = RelationSchema::inferred(same_columns(), Completeness::Closed);
+        let open = RelationSchema::inferred(same_columns(), Completeness::Open);
+        catalog.update_or_create_relation(key.clone(), closed);
+        let change = catalog.update_or_create_relation(key, open);
+        assert_eq!(change, SchemaChange::Changed);
+    }
 }
