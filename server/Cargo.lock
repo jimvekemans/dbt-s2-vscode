@@ -3032,6 +3032,7 @@ dependencies = [
  "kit-log",
  "miette",
  "s2-catalog",
+ "s2-engine",
  "s2-graph",
  "s2-lineage",
  "s2-lsp",

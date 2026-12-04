@@ -14,6 +14,7 @@ s2-catalog.workspace = true
 s2-lineage.workspace = true
 s2-project.workspace = true
 s2-graph.workspace = true
+s2-engine.workspace = true
 s2-lsp.workspace = true
 clap.workspace = true
 miette.workspace = true

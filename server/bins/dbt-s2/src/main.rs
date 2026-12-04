@@ -3,6 +3,7 @@
 mod cli;
 mod commands;
 mod output;
+mod source;
 
 use clap::Parser;
 use miette::IntoDiagnostic;
@@ -11,6 +12,9 @@ use cli::{Cli, Command};
 
 fn main() -> miette::Result<()> {
     let cli = Cli::parse();
+    // First, while this is the only thread: the embedded engine reads environment
+    // variables, and setting them once other threads run is undefined behaviour.
+    let placeholders = source::prepare_offline_environment(&cli)?;
 
     let log_settings = kit_log::LogSettings {
         min_level: match cli.verbose {
@@ -20,10 +24,11 @@ fn main() -> miette::Result<()> {
         json_lines_file: cli.log_file.clone(),
     };
     kit_log::init(log_settings).into_diagnostic()?;
+    source::report_placeholders(&placeholders);
 
     match &cli.command {
         Command::Lsp(args) => commands::run_lsp(&cli, args),
-        Command::Lineage(args) => commands::show_lineage(&cli, args),
+        Command::Lineage(args) => commands::export_lineage(&cli, args),
         Command::Trace(args) => commands::show_trace(&cli, args),
         Command::Impact(args) => commands::show_impact(&cli, args),
         Command::Corpus(args) => commands::summarize_corpus(&cli, args),

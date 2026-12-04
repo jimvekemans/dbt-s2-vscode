@@ -4,14 +4,23 @@ use clap::{Args, Parser, Subcommand, ValueEnum};
 
 const ROOT_EXAMPLES: &str = "\
 Examples:
-  dbt-s2 lineage target/compiled/my_project/models/marts/dim_customer.sql
+  dbt-s2 trace --project . --model dim_customer --column customer_name
+  dbt-s2 impact --project . --model hub_customer --column customer_key
+  dbt-s2 corpus --project . --report coverage.json
+  dbt-s2 lineage --project . --output lineage.json
+  dbt-s2 compiled --project . dim_customer
   dbt-s2 trace --artifacts target --model dim_customer --column customer_name
-  dbt-s2 impact --artifacts target --model hub_customer --column customer_key
-  dbt-s2 corpus --artifacts target --report coverage.json
+
+Where the project comes from:
+  --project <dir>    compile the project offline, in-process, with the embedded dbt
+                     engine; no database connection, hooks never run. Environment
+                     variables profiles.yml needs without a default get an offline
+                     placeholder (logged as a warning).
+  --artifacts <dir>  read the output of `dbt compile` (manifest.json, compiled/).
 
 Exit codes:
   0  success
-  1  error (the message names the file, node or relation)
+  1  error (the message names the file, node, relation or variable)
   2  usage error (unknown flag or missing argument)";
 
 #[derive(Debug, Parser)]
@@ -25,7 +34,7 @@ Exit codes:
     after_long_help = ROOT_EXAMPLES
 )]
 pub struct Cli {
-    /// dbt project root, the folder that holds dbt_project.yml
+    /// dbt project root for --artifacts: adds source maps and seed CSV headers
     #[arg(long, env = "DBT_S2_PROJECT_DIR", global = true, default_value = ".")]
     pub project_dir: PathBuf,
 
@@ -57,22 +66,25 @@ pub enum Command {
     #[command(after_long_help = "Examples:\n  dbt-s2 lsp --pipe /tmp/dbt-s2.sock")]
     Lsp(LspArgs),
 
-    /// Show the column lineage of one compiled SQL file
+    /// Export the column lineage of the whole project as JSON
     #[command(after_long_help = "Examples:\n  \
-        dbt-s2 lineage target/compiled/my_project/models/marts/dim_customer.sql\n  \
-        dbt-s2 lineage model.sql --schemas schemas.json --format json")]
+        dbt-s2 lineage --project . --output lineage.json\n  \
+        dbt-s2 lineage --artifacts target > lineage.json\n\n\
+        The file holds every node (layer, colour, materialization, columns with \
+        their coverage), every column edge (role, transform, confidence, render \
+        variants) and every row dependency (filter, join key, grouping, sort).")]
     Lineage(LineageArgs),
 
     /// Trace a column upstream to its sources or downstream to its uses
     #[command(after_long_help = "Examples:\n  \
-        dbt-s2 trace --artifacts target --model dim_customer --column customer_name\n  \
+        dbt-s2 trace --project . --model dim_customer --column customer_name\n  \
         dbt-s2 trace --artifacts target --model hub_customer --column customer_key \
         --direction down --depth 2")]
     Trace(TraceArgs),
 
     /// List everything a change to these columns affects downstream, by database
     #[command(after_long_help = "Examples:\n  \
-        dbt-s2 impact --artifacts target --model hub_customer --column customer_key\n  \
+        dbt-s2 impact --project . --model hub_customer --column customer_key\n  \
         dbt-s2 impact --artifacts target --model sat_customer --column name \
         --column email --format json\n\n\
         Value flow: columns whose values are computed from the changed columns.\n\
@@ -80,9 +92,9 @@ pub enum Command {
         or sort.")]
     Impact(ImpactArgs),
 
-    /// Trace every model of a project from its dbt artifacts and report coverage
+    /// Trace every model of a project and report coverage
     #[command(after_long_help = "Examples:\n  \
-        dbt-s2 corpus --artifacts target\n  \
+        dbt-s2 corpus --project . --report coverage.json\n  \
         dbt-s2 corpus --artifacts target --project-dir . --report coverage.json\n\n\
         The summary goes to stdout; --report writes every node, untraced column \
         and lineage issue as JSON.\n\
@@ -91,7 +103,9 @@ pub enum Command {
     Corpus(CorpusArgs),
 
     /// Print the compiled SQL of one model
-    #[command(after_long_help = "Examples:\n  dbt-s2 compiled dim_customer")]
+    #[command(after_long_help = "Examples:\n  \
+        dbt-s2 compiled --project . dim_customer\n  \
+        dbt-s2 compiled --project . fct_orders --variant full-refresh")]
     Compiled(CompiledArgs),
 }
 
@@ -102,35 +116,59 @@ pub struct LspArgs {
     pub pipe: PathBuf,
 }
 
+/// Where the project comes from.
 #[derive(Debug, Args)]
-pub struct LineageArgs {
-    /// Compiled SQL file of one model
-    pub sql_file: PathBuf,
+#[group(id = "source", required = true, multiple = false)]
+pub struct SourceArgs {
+    /// dbt project to compile offline with the embedded engine (holds dbt_project.yml)
+    #[arg(long, env = "DBT_S2_PROJECT", group = "source")]
+    pub project: Option<PathBuf>,
 
-    /// JSON file with the columns of the relations the query reads
-    #[arg(long, env = "DBT_S2_SCHEMAS")]
-    pub schemas: Option<PathBuf>,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
-pub enum Direction {
-    #[value(alias = "up")]
-    Upstream,
-    #[value(alias = "down")]
-    Downstream,
-}
-
-/// Where the project comes from: the output of `dbt compile`.
-#[derive(Debug, Args)]
-pub struct ArtifactArgs {
     /// dbt target directory with manifest.json and compiled/ (from dbt compile);
     /// --project-dir adds source maps and seed CSV headers
-    #[arg(long, env = "DBT_S2_ARTIFACTS")]
-    pub artifacts: PathBuf,
+    #[arg(long, env = "DBT_S2_ARTIFACTS", group = "source")]
+    pub artifacts: Option<PathBuf>,
 
     /// Whether the columns a source declares in YAML are all it has
     #[arg(long, env = "DBT_S2_SOURCE_COLUMNS", default_value = "complete")]
     pub source_columns: SourceColumnsArg,
+
+    #[command(flatten)]
+    pub engine: EngineArgs,
+}
+
+/// How the embedded engine compiles a --project.
+#[derive(Debug, Args)]
+pub struct EngineArgs {
+    /// Folder with profiles.yml for --project (default: the project folder)
+    #[arg(long, env = "DBT_S2_PROFILES_DIR")]
+    pub profiles_dir: Option<PathBuf>,
+
+    /// Target in profiles.yml for --project (default: the profile's own)
+    #[arg(long, env = "DBT_S2_TARGET")]
+    pub target: Option<String>,
+
+    /// Project variables for --project, as YAML, like dbt --vars
+    #[arg(long, env = "DBT_S2_VARS")]
+    pub vars: Option<String>,
+
+    /// Where the engine writes compiled SQL and logs
+    /// (default: ~/.cache/dbt-s2/projects/<project>-<hash>)
+    #[arg(long, env = "DBT_S2_CACHE_DIR")]
+    pub cache_dir: Option<PathBuf>,
+
+    /// Whether the engine may install missing packages (network; writes dbt_packages/
+    /// and package-lock.yml in the project)
+    #[arg(long, env = "DBT_S2_INSTALL_PACKAGES", default_value = "never")]
+    pub install_packages: InstallPackagesArg,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum InstallPackagesArg {
+    /// Stop with a message naming the missing packages
+    Never,
+    /// Install them, as `dbt deps` would
+    WhenMissing,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
@@ -142,9 +180,27 @@ pub enum SourceColumnsArg {
 }
 
 #[derive(Debug, Args)]
+pub struct LineageArgs {
+    #[command(flatten)]
+    pub source: SourceArgs,
+
+    /// Write the JSON to this file instead of stdout
+    #[arg(long, env = "DBT_S2_OUTPUT")]
+    pub output: Option<PathBuf>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum Direction {
+    #[value(alias = "up")]
+    Upstream,
+    #[value(alias = "down")]
+    Downstream,
+}
+
+#[derive(Debug, Args)]
 pub struct TraceArgs {
     #[command(flatten)]
-    pub artifacts: ArtifactArgs,
+    pub source: SourceArgs,
 
     /// Model to start from: its name or unique id
     #[arg(long, env = "DBT_S2_MODEL")]
@@ -166,7 +222,7 @@ pub struct TraceArgs {
 #[derive(Debug, Args)]
 pub struct ImpactArgs {
     #[command(flatten)]
-    pub artifacts: ArtifactArgs,
+    pub source: SourceArgs,
 
     /// Model whose columns change: its name or unique id
     #[arg(long, env = "DBT_S2_MODEL")]
@@ -180,17 +236,46 @@ pub struct ImpactArgs {
 #[derive(Debug, Args)]
 pub struct CorpusArgs {
     #[command(flatten)]
-    pub artifacts: ArtifactArgs,
+    pub source: SourceArgs,
 
     /// Write the full detail as JSON to this file
     #[arg(long, env = "DBT_S2_REPORT")]
     pub report: Option<PathBuf>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum VariantArg {
+    /// As a normal run renders it (`is_incremental()` true for incremental models)
+    Normal,
+    /// As `--full-refresh` renders it (incremental models only)
+    FullRefresh,
+}
+
 #[derive(Debug, Args)]
 pub struct CompiledArgs {
-    /// Model name, e.g. dim_customer
+    #[command(flatten)]
+    pub source: SourceArgs,
+
+    /// Model name or unique id, e.g. dim_customer
     pub model: String,
+
+    /// Which render of an incremental model
+    #[arg(long, env = "DBT_S2_VARIANT", default_value = "normal")]
+    pub variant: VariantArg,
+}
+
+impl Command {
+    /// The project source, for every command that reads a project.
+    pub fn source(&self) -> Option<&SourceArgs> {
+        match self {
+            Command::Lsp(_) => None,
+            Command::Lineage(args) => Some(&args.source),
+            Command::Trace(args) => Some(&args.source),
+            Command::Impact(args) => Some(&args.source),
+            Command::Corpus(args) => Some(&args.source),
+            Command::Compiled(args) => Some(&args.source),
+        }
+    }
 }
 
 #[cfg(test)]

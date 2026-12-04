@@ -3,18 +3,19 @@
 use std::collections::{BTreeMap, HashMap};
 use std::fmt::Write;
 use std::path::Path;
-use std::time::Duration;
 
 use serde_json::{Value, json};
 
 use s2_graph::{
-    ColumnCounts, ColumnEdge, ColumnId, ColumnTrace, CoverageReport, DocumentedCheck,
-    ImpactReport, NodeStatus, ProjectLineage, TraceStep, UntracedReason,
+    ColumnCounts, ColumnCoverage, ColumnEdge, ColumnId, ColumnTrace, CoverageReport,
+    DocumentedCheck, ImpactReport, IndexedProject, NodeStatus, ProjectLineage,
+    TraceStep, UntracedReason,
 };
 use s2_lineage::{Confidence, InputRole, UsageRole};
 use s2_project::{NodeId, NodeKind, ProjectSnapshot, RenderVariant};
 
 use crate::cli::Direction;
+use crate::source::LoadedProject;
 
 /// Models by name; sources, seeds and outside relations as `database.table`.
 fn display_node(lineage: &ProjectLineage, node: &NodeId) -> String {
@@ -233,11 +234,18 @@ pub fn impact_to_json(impact: &ImpactReport) -> Value {
 }
 
 pub struct CorpusSummary<'a> {
-    pub snapshot: &'a ProjectSnapshot,
-    pub lineage: &'a ProjectLineage,
+    pub project: &'a LoadedProject,
     pub coverage: &'a CoverageReport,
-    pub load_time: Duration,
-    pub trace_time: Duration,
+}
+
+impl CorpusSummary<'_> {
+    fn snapshot(&self) -> &ProjectSnapshot {
+        &self.project.indexed.snapshot
+    }
+
+    fn lineage(&self) -> &ProjectLineage {
+        &self.project.indexed.lineage
+    }
 }
 
 fn share(part: usize, whole: usize) -> String {
@@ -255,17 +263,35 @@ pub fn render_corpus(summary: &CorpusSummary, report_path: Option<&Path>) -> Str
     let _ = writeln!(
         text,
         "Project {}: {} models, {} compiled, {} parsed, {} traced",
-        summary.snapshot.project_name,
+        summary.snapshot().project_name,
         totals.models,
         totals.compiled,
         totals.parsed,
         totals.traced
     );
+    let project = summary.project;
+    let source_label = match project.engine {
+        Some(_) => "compiling",
+        None => "reading artifacts",
+    };
     let _ = writeln!(
         text,
-        "Time: {:.2?} reading artifacts, {:.2?} tracing",
-        summary.load_time, summary.trace_time
+        "Time: {:.2?} {source_label}, {:.2?} tracing",
+        project.source_time, project.trace_time
     );
+    if let Some(engine) = &project.engine {
+        let introspection = &project.indexed.introspection;
+        let _ = writeln!(
+            text,
+            "Engine: {} introspection questions answered; {} re-render passes \
+             ({} nodes, {:?}); {} statements not executed",
+            engine.questions_answered,
+            introspection.passes,
+            introspection.re_rendered.len(),
+            introspection.settled,
+            engine.statements_received
+        );
+    }
     let _ = writeln!(text, "\nOutput columns: {all}");
     for (label, count) in [
         ("certain", columns.certain),
@@ -283,7 +309,7 @@ pub fn render_corpus(summary: &CorpusSummary, report_path: Option<&Path>) -> Str
         "Lineage issues",
         &summary.coverage.lineage_issues,
     );
-    let open_relations = gather_open_relations(summary.lineage);
+    let open_relations = gather_open_relations(summary.lineage());
     let edges: usize = open_relations.values().sum();
     let _ = writeln!(
         text,
@@ -359,9 +385,22 @@ pub fn corpus_totals_to_json(summary: &CorpusSummary) -> Value {
     let coverage = summary.coverage;
     let totals = &coverage.totals;
     let checked = totals.documented_all_inferred + totals.documented_missing;
+    let project = summary.project;
+    let engine = project.engine.as_ref().map(|engine| {
+        let introspection = &project.indexed.introspection;
+        json!({
+            "questions_answered": engine.questions_answered,
+            "statements_received": engine.statements_received,
+            "unattributed_changed_answers": engine.unattributed_changed_answers,
+            "full_loads": engine.full_loads,
+            "fixpoint_passes": introspection.passes,
+            "re_rendered": introspection.re_rendered.len(),
+            "settled": format!("{:?}", introspection.settled),
+        })
+    });
     json!({
-        "project": summary.snapshot.project_name,
-        "nodes": summary.snapshot.nodes.len(),
+        "project": summary.snapshot().project_name,
+        "nodes": summary.snapshot().nodes.len(),
         "models": totals.models,
         "compiled": totals.compiled,
         "parsed": totals.parsed,
@@ -380,8 +419,10 @@ pub fn corpus_totals_to_json(summary: &CorpusSummary) -> Value {
                 _ => json!(totals.documented_all_inferred as f64 / checked as f64),
             },
         },
-        "load_ms": summary.load_time.as_millis() as u64,
-        "trace_ms": summary.trace_time.as_millis() as u64,
+        "problems": map_to_json(&gather_problem_kinds(summary.snapshot())),
+        "source_ms": project.source_time.as_millis() as u64,
+        "trace_ms": project.trace_time.as_millis() as u64,
+        "engine": engine,
     })
 }
 
@@ -392,7 +433,7 @@ pub fn corpus_to_json(summary: &CorpusSummary) -> Value {
         .nodes
         .iter()
         .map(|node| {
-            let lineage = summary.lineage.find_node(&node.node);
+            let lineage = summary.lineage().find_node(&node.node);
             let problems = lineage
                 .map(|found| found.problems.clone())
                 .unwrap_or_default();
@@ -421,10 +462,10 @@ pub fn corpus_to_json(summary: &CorpusSummary) -> Value {
         .collect();
     json!({
         "totals": corpus_totals_to_json(summary),
-        "open_relations": gather_open_relations(summary.lineage),
+        "open_relations": gather_open_relations(summary.lineage()),
         "nodes": nodes,
         "untraced": untraced,
-        "issues": gather_issues(summary.lineage),
+        "issues": gather_issues(summary.lineage()),
     })
 }
 
@@ -468,4 +509,104 @@ fn gather_issues(lineage: &ProjectLineage) -> Vec<Value> {
         }
     }
     issues
+}
+
+/// Render problems by their first words: the fork's messages vary only in names.
+fn gather_problem_kinds(snapshot: &ProjectSnapshot) -> BTreeMap<String, usize> {
+    let mut kinds = BTreeMap::new();
+    for problem in &snapshot.problems {
+        let first_line = problem.message.lines().next().unwrap_or_default();
+        let kind: String = first_line
+            .split_whitespace()
+            .take(6)
+            .collect::<Vec<_>>()
+            .join(" ");
+        *kinds.entry(kind).or_default() += 1;
+    }
+    kinds
+}
+
+/// The whole project's lineage, for the graph panel and other tools.
+pub fn lineage_to_json(indexed: &IndexedProject) -> Value {
+    let lineage = &indexed.lineage;
+    let nodes: Vec<Value> = lineage
+        .nodes()
+        .map(|node| {
+            let summary = &node.summary;
+            let snapshot_node = indexed.snapshot.nodes.get(&summary.id);
+            let columns: Vec<Value> = node
+                .columns
+                .iter()
+                .map(|column| {
+                    let (coverage, confidence, reason) = match column.coverage {
+                        ColumnCoverage::Declared => ("declared", None, None),
+                        ColumnCoverage::Traced(confidence) => {
+                            ("traced", Some(format!("{confidence:?}")), None)
+                        }
+                        ColumnCoverage::Untraced(reason) => {
+                            ("untraced", None, Some(format!("{reason:?}")))
+                        }
+                    };
+                    let documented = summary
+                        .documented_columns
+                        .iter()
+                        .any(|name| name.eq_ignore_ascii_case(&column.name));
+                    json!({
+                        "name": column.name,
+                        "data_type": column.data_type,
+                        "coverage": coverage,
+                        "confidence": confidence,
+                        "untraced_reason": reason,
+                        "detail": column.detail,
+                        "documented": documented,
+                    })
+                })
+                .collect();
+            let depends_on: Vec<&str> =
+                summary.depends_on.iter().map(|id| id.0.as_str()).collect();
+            json!({
+                "id": summary.id.0,
+                "name": summary.name,
+                "kind": format!("{:?}", summary.kind),
+                "layer": summary.relation.database,
+                "relation": format!("{}.{}", summary.relation.database, summary.relation.table),
+                "colour": summary.node_color,
+                "materialization": format!("{:?}", summary.materialization),
+                "tags": summary.tags,
+                "file": snapshot_node.and_then(|found| found.file_path.as_ref()).map(|path| path.display().to_string()),
+                "status": format!("{:?}", node.status),
+                "problems": node.problems,
+                "depends_on": depends_on,
+                "columns": columns,
+            })
+        })
+        .collect();
+    let column_edges: Vec<Value> =
+        lineage.column_edges().iter().map(edge_to_json).collect();
+    let row_dependencies: Vec<Value> = lineage
+        .row_edges()
+        .iter()
+        .map(|edge| {
+            let variants: Vec<&str> = edge
+                .variants
+                .iter()
+                .map(|variant| render_variant(*variant))
+                .collect();
+            json!({
+                "column": column_to_json(&edge.column),
+                "node": edge.node.0,
+                "role": format!("{:?}", edge.role),
+                "confidence": format!("{:?}", edge.confidence),
+                "variants": variants,
+            })
+        })
+        .collect();
+    json!({
+        "format": "dbt-s2 lineage",
+        "version": 1,
+        "project": indexed.snapshot.project_name,
+        "nodes": nodes,
+        "column_edges": column_edges,
+        "row_dependencies": row_dependencies,
+    })
 }

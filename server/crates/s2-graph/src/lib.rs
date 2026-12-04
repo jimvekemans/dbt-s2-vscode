@@ -328,6 +328,11 @@ impl ProjectLineage {
         &self.column_edges
     }
 
+    /// Every row dependency, in dependency order of the node.
+    pub fn row_edges(&self) -> &[RowEdge] {
+        &self.row_edges
+    }
+
     /// One hop up: the edges into `column`.
     pub fn upstream_edges(&self, column: &ColumnId) -> Vec<&ColumnEdge> {
         self.edges_at(&self.upstream, column)
