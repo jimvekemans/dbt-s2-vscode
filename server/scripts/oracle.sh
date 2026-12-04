@@ -47,7 +47,12 @@ echo "project:  $project"
 echo "database: $database on $SINGLESTORE_HOST:$SINGLESTORE_PORT"
 echo "work:     $work"
 
-echo "create database if not exists $database" | sql || exit 2
+if [ "$(echo "select count(*) from information_schema.schemata where schema_name = '$database'" | sql -N)" != 0 ]; then
+  echo "database $database already exists, and the oracle drops its database when done." >&2
+  echo "Run server/scripts/fixture-warehouse.sh down first, or set DBT_S2_ORACLE_DATABASE." >&2
+  exit 2
+fi
+echo "create database $database" | sql || exit 2
 sql "$database" < "$project/seed/sources.sql" || { echo "seeding failed" >&2; exit 2; }
 
 "$DBT" run --project-dir "$project" --profiles-dir "$project" \
