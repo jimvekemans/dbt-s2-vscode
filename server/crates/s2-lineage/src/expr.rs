@@ -54,8 +54,8 @@ pub(crate) struct ExprScope<'s> {
     pub frame: &'s Frame<'s>,
     /// Aliased select items, visible in `group by`, `having` and `order by`.
     pub aliases: &'s [ScopeColumn],
-    /// Aliases of earlier select items, which SingleStore lets later items use when no
-    /// input column has the name.
+    /// Aliases SingleStore falls back to when no input column has the name: earlier
+    /// select items for later ones, and every select item for `where`.
     pub earlier_aliases: &'s [ScopeColumn],
     pub windows: &'s [NamedWindowDefinition],
 }

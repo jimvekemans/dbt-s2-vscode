@@ -566,8 +566,13 @@ impl<'c> Tracer<'c> {
             aliases: &projection.named,
             ..plain
         };
+        let alias_fallback = ExprScope {
+            earlier_aliases: &projection.named,
+            ..plain
+        };
         for filter in [&select.selection, &select.qualify].into_iter().flatten() {
-            self.trace_usages(filter, UsageRole::Filter, &plain, &mut row_dependencies);
+            let role = UsageRole::Filter;
+            self.trace_usages(filter, role, &alias_fallback, &mut row_dependencies);
         }
         if let GroupByExpr::Expressions(keys, _) = &select.group_by {
             for key in keys {

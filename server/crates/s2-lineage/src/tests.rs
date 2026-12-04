@@ -483,3 +483,26 @@ fn injected_model_cte_reads_as_the_model_relation() {
     assert_eq!(reads, ["dw.names"]);
     assert!(lineage.issues.is_empty(), "{:?}", lineage.issues);
 }
+
+#[test]
+fn where_falls_back_to_a_select_alias_when_no_column_has_the_name() {
+    let lineage = trace(
+        "select code as short_code, label from dw.t \
+         where short_code <> 'x' and label is not null",
+        &[("dw.t", &["code", "label", "short_code_unused"])],
+    );
+    let filters: Vec<String> = lineage
+        .row_dependencies
+        .iter()
+        .map(|usage| render_column(&usage.column))
+        .collect();
+    assert_eq!(filters, ["dw.t.code", "dw.t.label"]);
+    assert!(lineage.issues.is_empty(), "{:?}", lineage.issues);
+
+    let column_wins = trace(
+        "select code as label from dw.t where label is not null",
+        &[("dw.t", &["code", "label"])],
+    );
+    let filter = &column_wins.row_dependencies[0];
+    assert_eq!(render_column(&filter.column), "dw.t.label");
+}
