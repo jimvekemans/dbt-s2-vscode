@@ -116,6 +116,9 @@ export class StatusBar implements vscode.Disposable {
           detail: "Reads source columns from the warehouse. Asks first where it connects.",
           run: () => vscode.commands.executeCommand("dbtS2.goLive"),
         });
+        if (server.status.connection.phase === "failed") {
+          items.push({ label: "$(debug-disconnect) Go offline", run: () => vscode.commands.executeCommand("dbtS2.goOffline") });
+        }
         break;
       case "live":
         items.push(
