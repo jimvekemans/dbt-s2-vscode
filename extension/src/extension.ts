@@ -2,6 +2,7 @@ import * as vscode from "vscode";
 import { CompiledSqlViews } from "./compiled";
 import { registerImpact } from "./impact";
 import { LineagePanel } from "./lineagePanel";
+import { LiveMode } from "./live";
 import { Projects } from "./projects";
 import { ReportDocuments } from "./reportDocuments";
 import { StatusBar } from "./status";
@@ -23,6 +24,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<DbtS2A
     projects,
     reports,
     new StatusBar(projects, reports),
+    new LiveMode(projects, reports, context.globalState),
     new ColumnTrace(projects),
     new LineagePanel(context.extensionUri, projects),
     new CompiledSqlViews(projects),

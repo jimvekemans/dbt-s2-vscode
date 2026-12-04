@@ -88,6 +88,21 @@
         "command": "dbtS2.copyImpactReport",
         "title": "Copy Last Impact Report as Markdown",
         "category": "dbt S2"
+      },
+      {
+        "command": "dbtS2.goLive",
+        "title": "Go Live",
+        "category": "dbt S2"
+      },
+      {
+        "command": "dbtS2.goOffline",
+        "title": "Go Offline",
+        "category": "dbt S2"
+      },
+      {
+        "command": "dbtS2.syncCatalog",
+        "title": "Sync Catalog from Warehouse",
+        "category": "dbt S2"
       }
     ],
     "menus": {
@@ -233,8 +248,14 @@
         "dbtS2.server.path": {
           "type": "string",
           "default": "",
-          "markdownDescription": "Path to the `dbt-s2` binary. Empty: the one bundled with the extension, else `dbt-s2` on `PATH`.",
-          "scope": "machine-overridable"
+          "markdownDescription": "Path to the `dbt-s2` binary. Empty: the one bundled with the extension, else `dbt-s2` on `PATH`. Only your user settings can set this, not a workspace.",
+          "scope": "machine"
+        },
+        "dbtS2.live.driverPath": {
+          "type": "string",
+          "default": "",
+          "markdownDescription": "The SingleStore driver file on this computer, used when going live. Empty: the one bundled with the extension, else the one in `/usr/local/lib/dbt`. Only your user settings can set this, not a workspace.",
+          "scope": "machine"
         }
       }
     }

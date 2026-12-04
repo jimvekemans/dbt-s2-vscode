@@ -1,0 +1,157 @@
+// Live mode commands: go live (after consent), go offline, sync the warehouse columns.
+
+import * as os from "node:os";
+import * as vscode from "vscode";
+import type { ConnectionTarget } from "./generated/ConnectionTarget";
+import type { GoLiveParams } from "./generated/GoLiveParams";
+import type { GoLiveResult } from "./generated/GoLiveResult";
+import { CONNECTION_TARGET, GO_LIVE, GO_OFFLINE, SYNC_CATALOG } from "./generated/methods";
+import type { SyncCatalogResult } from "./generated/SyncCatalogResult";
+import {
+  consentPrompt,
+  isConsented,
+  NOT_LIVE,
+  refusalText,
+  syncNotice,
+  syncReportTitle,
+  withConsent,
+} from "./liveText";
+import type { ProjectServer, Projects } from "./projects";
+import { errorText, type ReportDocuments } from "./reportDocuments";
+import { expandPath } from "./serverPath";
+
+/** Global state only: a workspace cannot carry a consent. */
+const CONSENTS = "dbtS2.live.consents";
+
+function messageOf(error: unknown): string {
+  return (error as Error)?.message ?? String(error);
+}
+
+export class LiveMode implements vscode.Disposable {
+  private readonly disposables: vscode.Disposable[] = [];
+  private readonly busy = new Set<ProjectServer>();
+
+  constructor(
+    private readonly projects: Projects,
+    private readonly reports: ReportDocuments,
+    private readonly globalState: vscode.Memento,
+  ) {
+    this.disposables.push(
+      vscode.commands.registerCommand("dbtS2.goLive", () => this.withServer((s) => this.goLive(s))),
+      vscode.commands.registerCommand("dbtS2.goOffline", () => this.withServer((s) => this.goOffline(s))),
+      vscode.commands.registerCommand("dbtS2.syncCatalog", () => this.withServer((s) => this.syncCatalog(s))),
+    );
+  }
+
+  private async withServer(run: (server: ProjectServer) => Promise<void>): Promise<void> {
+    const server = await this.projects.choose();
+    if (server) await this.once(server, () => run(server));
+  }
+
+  /** One live action per project at a time; notifications are not awaited inside it. */
+  private async once(server: ProjectServer, run: () => Promise<void>): Promise<void> {
+    if (this.busy.has(server)) return;
+    this.busy.add(server);
+    try {
+      await run();
+    } finally {
+      this.busy.delete(server);
+    }
+  }
+
+  private async goLive(server: ProjectServer): Promise<void> {
+    let target: ConnectionTarget;
+    try {
+      target = await server.request<ConnectionTarget>(CONNECTION_TARGET);
+    } catch (error) {
+      return this.fail(server, messageOf(error), () => this.goLive(server));
+    }
+    if (target.kind !== "ready") {
+      const refusal = refusalText(target) ?? "";
+      this.log(server, refusal);
+      void vscode.window.showErrorMessage(refusal);
+      return;
+    }
+    const accepted = this.globalState.get<string[]>(CONSENTS, []);
+    if (!isConsented(accepted, target)) {
+      const prompt = consentPrompt(target);
+      const answer = await vscode.window.showInformationMessage(prompt.message, { modal: true, detail: prompt.detail }, prompt.button);
+      if (answer !== prompt.button) return;
+      await this.globalState.update(CONSENTS, withConsent(accepted, target));
+    }
+    const params: GoLiveParams = {};
+    const driverPath = vscode.workspace.getConfiguration("dbtS2").get<string>("live.driverPath")?.trim();
+    if (driverPath) params.driverPath = driverPath.startsWith("~") ? expandPath(driverPath, os.homedir(), os.homedir()) : driverPath;
+    let result: GoLiveResult;
+    try {
+      result = await vscode.window.withProgress(
+        { location: vscode.ProgressLocation.Window, title: `dbt S2: going live on ${target.host}:${target.port}` },
+        () => server.request<GoLiveResult>(GO_LIVE, params),
+      );
+    } catch (error) {
+      return this.fail(server, messageOf(error), () => this.goLive(server));
+    }
+    if (result.connection.phase === "failed") {
+      return this.fail(server, result.connection.message ?? "dbt S2 could not go live.", () => this.goLive(server));
+    }
+    if (result.connection.message) this.log(server, result.connection.message);
+    if (result.sync) await this.showSync(server, result.sync);
+    else if (result.syncError) this.fail(server, result.syncError, () => this.syncCatalog(server));
+  }
+
+  private async goOffline(server: ProjectServer): Promise<void> {
+    try {
+      await server.request(GO_OFFLINE);
+      this.log(server, "offline.");
+    } catch (error) {
+      void vscode.window.showErrorMessage(errorText(error));
+    }
+  }
+
+  private async syncCatalog(server: ProjectServer): Promise<void> {
+    if (server.status?.connection.phase !== "live") {
+      const goLive = "Go Live";
+      void vscode.window.showInformationMessage(NOT_LIVE, goLive).then((answer) => {
+        if (answer === goLive) void this.once(server, () => this.goLive(server));
+      });
+      return;
+    }
+    let sync: SyncCatalogResult;
+    try {
+      sync = await vscode.window.withProgress(
+        { location: vscode.ProgressLocation.Window, title: "dbt S2: reading warehouse columns" },
+        () => server.request<SyncCatalogResult>(SYNC_CATALOG),
+      );
+    } catch (error) {
+      return this.fail(server, messageOf(error), () => this.syncCatalog(server));
+    }
+    await this.showSync(server, sync);
+  }
+
+  private async showSync(server: ProjectServer, sync: SyncCatalogResult): Promise<void> {
+    const show = () => this.reports.show(syncReportTitle(server.name), sync.markdown, server.projectDir);
+    const notice = syncNotice(sync);
+    this.log(server, notice);
+    await show();
+    const button = "Show report";
+    void vscode.window.showInformationMessage(notice, button).then((answer) => (answer === button ? show() : undefined));
+  }
+
+  private fail(server: ProjectServer, message: string, retry: () => Promise<void>): void {
+    this.log(server, message);
+    const showLog = "Show Log";
+    const again = "Retry";
+    void vscode.window.showErrorMessage(message, showLog, again).then((answer) => {
+      if (answer === showLog) this.projects.output.show(true);
+      if (answer === again) void this.once(server, retry);
+    });
+  }
+
+  private log(server: ProjectServer, message: string): void {
+    this.projects.output.appendLine(`[dbt S2] ${server.name}: ${message}`);
+  }
+
+  dispose(): void {
+    for (const d of this.disposables) d.dispose();
+  }
+}

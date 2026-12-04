@@ -17,7 +17,7 @@ export class ReportDocuments implements vscode.Disposable {
   async show(title: string, markdown: string, projectDir: string): Promise<void> {
     const dir = path.join(this.storageDir, "reports");
     await fs.promises.mkdir(dir, { recursive: true });
-    const file = path.join(dir, `${title.replace(/[\\/:*?"<>|]+/g, " ")}.md`);
+    const file = path.join(dir, `${title.replace(/\s*[\\/:*?"<>|]+\s*/g, " ")}.md`);
     await fs.promises.writeFile(file, openableLinks(markdown, projectDir, dir));
     await vscode.commands.executeCommand("markdown.showPreview", vscode.Uri.file(file));
   }

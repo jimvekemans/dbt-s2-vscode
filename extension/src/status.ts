@@ -9,12 +9,8 @@ import type { CoverageSummary } from "./generated/CoverageSummary";
 import { listTargets, profileName } from "./profiles";
 import type { ProjectServer, Projects } from "./projects";
 import { coverageMarkdown } from "./reports";
+import { describeStatus, percent } from "./liveText";
 import { errorText, type ReportDocuments } from "./reportDocuments";
-import { plural } from "./words";
-
-function percent(share: number): string {
-  return `${(Math.floor(share * 1000) / 10).toFixed(1)}%`;
-}
 
 export class StatusBar implements vscode.Disposable {
   private readonly item = vscode.window.createStatusBarItem("dbtS2.status", vscode.StatusBarAlignment.Left, 10);
@@ -40,20 +36,8 @@ export class StatusBar implements vscode.Disposable {
   }
 
   private async withServer(run: (server: ProjectServer) => Promise<unknown>): Promise<void> {
-    let server = this.projects.active();
-    if (!server) {
-      const all = this.projects.all();
-      if (all.length === 0) {
-        void vscode.window.showInformationMessage("dbt S2 found no dbt_project.yml in this workspace.");
-        return;
-      }
-      const picked = await vscode.window.showQuickPick(
-        all.map((s) => ({ label: s.name, description: vscode.workspace.asRelativePath(s.projectDir), server: s })),
-        { title: "dbt S2: which project?" },
-      );
-      if (!picked) return;
-      server = picked.server;
-    }
+    const server = await this.projects.choose();
+    if (!server) return;
     try {
       await run(server);
     } catch (error) {
@@ -88,31 +72,16 @@ export class StatusBar implements vscode.Disposable {
       this.item.text = "$(loading~spin) dbt S2 · starting";
       tooltip.appendMarkdown("Starting the server.");
     } else {
-      const offline = status.offline ? " · offline" : "";
-      switch (status.phase) {
-        case "indexing":
-          this.item.text = `$(sync~spin) dbt S2 · reading${status.models > 0 ? ` ${status.models.toLocaleString("en-US")} models` : ""}`;
-          break;
-        case "ready":
-          this.item.text = `$(check) dbt S2 · ${plural(status.models, "model")} · ${percent(status.tracedShare)} traced${offline}`;
-          break;
-        case "stale":
-          this.item.text = `$(history) dbt S2 · ${plural(status.models, "model")} · out of date${offline}`;
-          break;
-        case "packagesMissing":
-          this.item.text = "$(package) dbt S2 · packages missing";
-          this.item.backgroundColor = new vscode.ThemeColor("statusBarItem.warningBackground");
-          break;
-        case "error":
-          this.item.text = "$(error) dbt S2 · error";
-          this.item.backgroundColor = new vscode.ThemeColor("statusBarItem.errorBackground");
-          break;
-      }
+      const view = describeStatus(status);
+      this.item.text = view.text;
+      if (view.background) this.item.backgroundColor = new vscode.ThemeColor(`statusBarItem.${view.background}Background`);
       if (status.placeholders.length > 0 && status.phase !== "error" && status.phase !== "packagesMissing") {
         this.item.text += " $(warning)";
       }
-      tooltip.appendText(status.message);
-      if (status.offline) tooltip.appendMarkdown("\n\nOffline: no warehouse connection is used.");
+      view.paragraphs.forEach((paragraph, i) => {
+        if (i > 0) tooltip.appendMarkdown("\n\n");
+        tooltip.appendText(paragraph);
+      });
       if (status.placeholders.length > 0) {
         tooltip.appendMarkdown("\n\n$(warning) **Missing environment variables**, given a stand-in value:\n");
         for (const p of status.placeholders) tooltip.appendMarkdown(`\n- \`${p.name}\`, needed by ${p.neededBy}`);
@@ -124,7 +93,7 @@ export class StatusBar implements vscode.Disposable {
         if (status.staleFiles.length > 5) tooltip.appendMarkdown(`\n- and ${status.staleFiles.length - 5} more`);
       }
     }
-    tooltip.appendMarkdown("\n\n---\nClick for target, reindex, coverage and log.");
+    tooltip.appendMarkdown("\n\n---\nClick for live mode, target, reindex, coverage and log.");
     this.item.tooltip = tooltip;
     this.item.accessibilityInformation = { label: this.item.text.replace(/\$\([^)]+\)\s?/g, ""), role: "button" };
     this.item.show();
@@ -138,6 +107,22 @@ export class StatusBar implements vscode.Disposable {
     const items: Item[] = [];
     if (server.status?.phase === "packagesMissing") {
       items.push({ label: "$(package) Install packages", detail: "Downloads the packages in packages.yml into dbt_packages.", run: () => server.installPackages() });
+    }
+    switch (server.status?.connection.phase) {
+      case "offline":
+      case "failed":
+        items.push({
+          label: "$(plug) Go live",
+          detail: "Reads source columns from the warehouse. Asks first where it connects.",
+          run: () => vscode.commands.executeCommand("dbtS2.goLive"),
+        });
+        break;
+      case "live":
+        items.push(
+          { label: "$(cloud-download) Sync catalog from warehouse", run: () => vscode.commands.executeCommand("dbtS2.syncCatalog") },
+          { label: "$(debug-disconnect) Go offline", run: () => vscode.commands.executeCommand("dbtS2.goOffline") },
+        );
+        break;
     }
     items.push(
       { label: "$(target) Choose target", description: target, run: () => this.selectTarget(server) },

@@ -1,0 +1,166 @@
+import assert from "node:assert/strict";
+import * as fs from "node:fs";
+import { test } from "node:test";
+import { fileURLToPath } from "node:url";
+import type { ConnectionState } from "../src/generated/ConnectionState";
+import type { ConnectionTarget } from "../src/generated/ConnectionTarget";
+import type { StatusParams } from "../src/generated/StatusParams";
+import {
+  columnsAsOf,
+  consentKey,
+  consentPrompt,
+  describeStatus,
+  isConsented,
+  missingVariablesText,
+  refusalText,
+  syncNotice,
+  withConsent,
+} from "../src/liveText";
+
+// Runs as out/test/live.test.mjs.
+const MESSAGES = fileURLToPath(new URL("../../../server/fixtures/live/goldens/messages.md", import.meta.url));
+
+/** The fenced text under `## <name>` in the goldens. */
+function golden(name: string): string {
+  const text = fs.readFileSync(MESSAGES, "utf8");
+  const section = text.split(/^## /m).find((s) => s.startsWith(`${name}\n`));
+  assert.ok(section, `no golden ${name}`);
+  const match = /```\n([\s\S]*?)\n```/.exec(section);
+  assert.ok(match, `golden ${name} has no fenced block`);
+  return match[1];
+}
+
+const ready: Extract<ConnectionTarget, { kind: "ready" }> = {
+  kind: "ready",
+  host: "127.0.0.1",
+  port: "3306",
+  user: "dbt_s2_dev",
+  profile: "live_shop",
+  target: "default",
+  database: "dbt_s2_fixture",
+};
+
+test("consent_is_keyed_by_host_port_user", () => {
+  const accepted = withConsent([], ready);
+  assert.equal(accepted.length, 1);
+  assert.ok(isConsented(accepted, { ...ready, target: "run", profile: "other", database: "elsewhere" }));
+  assert.ok(isConsented(accepted, { ...ready, host: "127.0.0.1" }));
+  assert.ok(!isConsented(accepted, { ...ready, port: "3307" }));
+  assert.ok(!isConsented(accepted, { ...ready, user: "dbt_s2_ro" }));
+  assert.ok(!isConsented(accepted, { ...ready, host: "10.0.0.5" }));
+  assert.deepEqual(withConsent(accepted, ready), accepted, "a second yes adds nothing");
+  assert.notEqual(consentKey({ host: "a:1", port: "2", user: "u" }), consentKey({ host: "a", port: "1:2", user: "u" }));
+});
+
+test("the consent prompt built from a connection target equals the golden", () => {
+  const prompt = consentPrompt(ready);
+  assert.equal(`${prompt.message}\n\n${prompt.detail}`, golden("consent-prompt"));
+  assert.equal(prompt.button, "Go live");
+});
+
+test("missing variables are named as the goldens say", () => {
+  assert.equal(missingVariablesText(["SINGLESTORE_PASS"]), golden("missing-variable"));
+  assert.equal(missingVariablesText(["SINGLESTORE_HOST", "SINGLESTORE_PASS"]), golden("missing-variables"));
+  assert.equal(
+    refusalText({ kind: "needsVariables", variables: ["SINGLESTORE_PASS"], message: "from the server" }),
+    golden("missing-variable"),
+  );
+  assert.equal(refusalText({ kind: "notSingleStore", message: golden("not-singlestore") }), golden("not-singlestore"));
+  assert.equal(refusalText(ready), undefined);
+});
+
+const offline: ConnectionState = { phase: "offline", target: "default", message: null, columnsReadAt: null, columnsAgeSeconds: null };
+
+function status(connection: Partial<ConnectionState>, certainShare = 0.988): StatusParams {
+  return {
+    phase: "ready",
+    models: 1881,
+    columns: 33746,
+    tracedShare: 0.995,
+    certainShare,
+    connection: { ...offline, ...connection },
+    placeholders: [],
+    message: "Lineage ready: 1,881 models, 33,746 columns.",
+    staleFiles: [],
+  };
+}
+
+test("status offline: the share of certain columns, and what going live adds", () => {
+  const view = describeStatus(status({}));
+  assert.equal(view.text, "$(check) dbt S2 · 1,881 models · 98.8% certain · offline");
+  assert.equal(view.background, undefined);
+  assert.deepEqual(view.paragraphs, [
+    "Lineage ready: 1,881 models, 33,746 columns.",
+    "98.8% of columns are traced with certainty.",
+    "Going live reads the missing source columns from the warehouse.",
+    "Offline: no warehouse connection is used.",
+  ]);
+});
+
+test("status connecting: a spinner and the server's words", () => {
+  const view = describeStatus(status({ phase: "connecting", message: "Connecting to 127.0.0.1:3306 as dbt_s2_dev…" }));
+  assert.equal(view.text, "$(loading~spin) dbt S2 · 1,881 models · 98.8% certain · connecting…");
+  assert.deepEqual(view.paragraphs.slice(1), [
+    "98.8% of columns are traced with certainty.",
+    "Connecting to 127.0.0.1:3306 as dbt_s2_dev…",
+  ]);
+});
+
+test("status live: the target, and when the columns were read", () => {
+  const live = "Live on 127.0.0.1:3306 as dbt_s2_dev. dbt S2 only sends read-only statements.";
+  const view = describeStatus(status({ phase: "live", message: live, columnsReadAt: "2026-12-07 09:12", columnsAgeSeconds: 4 }, 1));
+  assert.equal(view.text, "$(check) dbt S2 · 1,881 models · 100.0% certain · live (default)");
+  assert.deepEqual(view.paragraphs.slice(1), ["100.0% of columns are traced with certainty.", live, "Source columns as of Monday 09:12."]);
+  assert.equal(describeStatus(status({ phase: "live", target: null })).text.endsWith("· live"), true);
+});
+
+test("status failed: a warning icon and the server's message in the tooltip", () => {
+  const message = "Cannot reach 127.0.0.1:3399 (connection refused). dbt S2 stays offline.";
+  const view = describeStatus(status({ phase: "failed", message }));
+  assert.equal(view.text, "$(warning) dbt S2 · 1,881 models · 98.8% certain · go live failed");
+  assert.ok(view.paragraphs.includes(message));
+  assert.ok(!view.paragraphs.includes("Going live reads the missing source columns from the warehouse."));
+});
+
+test("status offline with kept warehouse columns: their age, and no call to go live at 100%", () => {
+  const view = describeStatus(status({ columnsReadAt: "2026-12-07 09:12", columnsAgeSeconds: 9 * 3600 }, 1));
+  assert.equal(view.text, "$(check) dbt S2 · 1,881 models · 100.0% certain · offline");
+  assert.deepEqual(view.paragraphs.slice(1), [
+    "100.0% of columns are traced with certainty.",
+    "Offline: no warehouse connection is used.",
+    "Source columns as of Monday 09:12.",
+  ]);
+});
+
+test("the age of warehouse columns: weekday within six days, a date after", () => {
+  assert.equal(columnsAsOf("2026-12-05 18:40", 60), "Source columns as of Saturday 18:40.");
+  assert.equal(columnsAsOf("2026-11-20 08:05", 15 * 86400), "Source columns as of 20 Nov 2026 08:05.");
+  assert.equal(columnsAsOf("yesterday", 10), "Source columns as of yesterday.");
+});
+
+test("the sync notice speaks in the report's own numbers", () => {
+  const sync = {
+    markdown: "",
+    tablesAsked: 5,
+    found: 4,
+    notFound: 1,
+    declaredButAbsent: 1,
+    undeclared: 8,
+    certainFromYaml: 27 / 34,
+    certainWithWarehouse: 1,
+  };
+  assert.equal(
+    syncNotice(sync),
+    "Warehouse columns read: 4 of 5 tables found. 100.0% of columns are now traced with certainty (79.4% from YAML alone).",
+  );
+  assert.equal(syncNotice({ ...sync, tablesAsked: 1, found: 1 }).startsWith("Warehouse columns read: 1 of 1 table found."), true);
+});
+
+test("nothing a user reads says ADBC, Arrow, sidecar or snapshot", () => {
+  const texts = [
+    consentPrompt(ready).detail,
+    ...describeStatus(status({ columnsReadAt: "2026-12-07 09:12", columnsAgeSeconds: 1 })).paragraphs,
+    fs.readFileSync(fileURLToPath(new URL("../../package.json", import.meta.url)), "utf8"),
+  ];
+  for (const text of texts) assert.doesNotMatch(text, /\b(adbc|arrow|sidecar|snapshot)\b/i);
+});

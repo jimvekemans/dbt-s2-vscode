@@ -405,6 +405,22 @@ export class Projects implements vscode.Disposable {
     await server.restart();
   }
 
+  /** The project of the active editor, else one the user picks; undefined when none. */
+  async choose(): Promise<ProjectServer | undefined> {
+    const server = this.active();
+    if (server) return server;
+    const all = this.all();
+    if (all.length === 0) {
+      void vscode.window.showInformationMessage("dbt S2 found no dbt_project.yml in this workspace.");
+      return undefined;
+    }
+    const picked = await vscode.window.showQuickPick(
+      all.map((s) => ({ label: s.name, description: vscode.workspace.asRelativePath(s.projectDir), server: s })),
+      { title: "dbt S2: which project?" },
+    );
+    return picked?.server;
+  }
+
   dispose(): void {
     for (const timer of this.restartTimers.values()) clearTimeout(timer);
     for (const watcher of this.envWatchers) watcher.dispose();
