@@ -1,0 +1,495 @@
+//! The wire contract with the VS Code extension: method names and payloads of the
+//! `dbtS2/...` requests and notifications, exported to TypeScript with `ts-rs`.
+//!
+//! Positions and ranges have the shape of LSP's (0-based lines, UTF-16 characters).
+//!
+//! Regenerate the TypeScript in `extension/src/generated/` after changing anything
+//! here: `cargo run -p s2-lsp --example export_typescript`.
+
+use std::path::Path;
+
+use serde::{Deserialize, Serialize};
+use ts_rs::TS;
+
+pub mod method {
+    /// Notification, server to client: [`super::StatusParams`].
+    pub const STATUS: &str = "dbtS2/status";
+    /// [`super::DocumentPosition`] → [`super::ColumnAt`] or null.
+    pub const COLUMN_AT: &str = "dbtS2/columnAt";
+    /// [`super::TraceLevelParams`] → [`super::TraceLevel`].
+    pub const TRACE_LEVEL: &str = "dbtS2/traceLevel";
+    /// [`super::NeighbourhoodParams`] → [`super::GraphPayload`].
+    pub const NEIGHBOURHOOD: &str = "dbtS2/neighbourhood";
+    /// [`super::ImpactReportParams`] → [`super::ImpactReport`].
+    pub const IMPACT_REPORT: &str = "dbtS2/impactReport";
+    /// [`super::CompiledSqlParams`] → [`super::CompiledSql`] or null.
+    pub const COMPILED_SQL: &str = "dbtS2/compiledSql";
+    /// [`super::MapRangeParams`] → [`super::MappedRanges`].
+    pub const MAP_RANGE: &str = "dbtS2/mapRange";
+    /// No params → [`super::CoverageSummary`].
+    pub const COVERAGE: &str = "dbtS2/coverage";
+    /// No params → null once queued; progress arrives as status notifications.
+    pub const REINDEX: &str = "dbtS2/reindex";
+    /// No params → null once queued; progress arrives as status notifications.
+    pub const INSTALL_PACKAGES: &str = "dbtS2/installPackages";
+}
+
+/// `initializationOptions` of the `initialize` request.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "InitializationOptions.ts")]
+pub struct InitializationOptions {
+    /// Absolute path of the folder holding `dbt_project.yml`.
+    pub project_dir: String,
+    /// Default: the project folder.
+    #[serde(default)]
+    #[ts(optional)]
+    pub profiles_dir: Option<String>,
+    #[serde(default)]
+    #[ts(optional)]
+    pub target: Option<String>,
+    /// As `dbt --vars`: a YAML mapping.
+    #[serde(default)]
+    #[ts(optional)]
+    pub vars: Option<String>,
+    /// Default: `~/.cache/dbt-s2/projects/<folder>-<hash>`.
+    #[serde(default)]
+    #[ts(optional)]
+    pub cache_dir: Option<String>,
+    #[serde(default)]
+    #[ts(optional)]
+    pub source_columns: Option<SourceColumnPolicy>,
+    /// Quiet time after a save before re-indexing; default 300.
+    #[serde(default)]
+    #[ts(optional)]
+    pub debounce_ms: Option<u32>,
+}
+
+/// How far to trust the columns a source's YAML lists.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "SourceColumnPolicy.ts")]
+pub enum SourceColumnPolicy {
+    /// Complete until a model reads a column the YAML does not list.
+    Auto,
+    Complete,
+    Partial,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "StatusPhase.ts")]
+pub enum StatusPhase {
+    Indexing,
+    Ready,
+    /// Lineage from before the last save is served: the newest compile failed.
+    Stale,
+    PackagesMissing,
+    Error,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "StatusParams.ts")]
+pub struct StatusParams {
+    pub phase: StatusPhase,
+    pub models: u32,
+    pub columns: u32,
+    /// Columns traced with certainty or through declared sources, 0 to 1.
+    pub traced_share: f64,
+    /// No warehouse connection is used.
+    pub offline: bool,
+    /// Environment variables that were missing and got an offline placeholder.
+    pub placeholders: Vec<PlaceholderInfo>,
+    /// One plain sentence for the tooltip.
+    pub message: String,
+    /// Project-relative files whose lineage is older than their last save.
+    pub stale_files: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "PlaceholderInfo.ts")]
+pub struct PlaceholderInfo {
+    pub name: String,
+    pub needed_by: String,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "TextPosition.ts")]
+pub struct TextPosition {
+    pub line: u32,
+    pub character: u32,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "TextRange.ts")]
+pub struct TextRange {
+    pub start: TextPosition,
+    pub end: TextPosition,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "FileLocation.ts")]
+pub struct FileLocation {
+    pub uri: String,
+    pub range: TextRange,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "DocumentRef.ts")]
+pub struct DocumentRef {
+    pub uri: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "DocumentPosition.ts")]
+pub struct DocumentPosition {
+    pub text_document: DocumentRef,
+    pub position: TextPosition,
+}
+
+/// A column of a model, seed, snapshot or source.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
+#[ts(export_to = "ColumnRef.ts")]
+pub struct ColumnRef {
+    /// dbt unique id, e.g. `model.shop.orders`.
+    pub node: String,
+    /// What users call it: the model name, or `source_name.table`.
+    pub display: String,
+    /// Lowercase.
+    pub column: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "ColumnAtKind.ts")]
+pub enum ColumnAtKind {
+    /// An output column of this file's model.
+    Output,
+    /// A column of an upstream model or source, as read here.
+    Upstream,
+    /// A column of a CTE or subquery; `columns` are what it comes from.
+    Step,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "ColumnAt.ts")]
+pub struct ColumnAt {
+    /// As written at the position.
+    pub name: String,
+    pub kind: ColumnAtKind,
+    /// One for `output` and `upstream`; for `step`, every model column it comes from.
+    pub columns: Vec<ColumnRef>,
+    pub stale: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "TraceDirection.ts")]
+pub enum TraceDirection {
+    /// "Comes from".
+    Upstream,
+    /// "Feeds into".
+    Downstream,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "TraceLevelParams.ts")]
+pub struct TraceLevelParams {
+    pub column: ColumnRef,
+    pub direction: TraceDirection,
+}
+
+/// One level of a column trace, for a lazily expanded tree.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export_to = "TraceLevel.ts")]
+pub struct TraceLevel {
+    pub column: ColumnRef,
+    pub direction: TraceDirection,
+    pub items: Vec<TraceItem>,
+    /// Why the column has no upstream, when it is untraced.
+    pub gap: Option<String>,
+    pub stale: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "TraceItem.ts")]
+pub struct TraceItem {
+    /// Null for a row use: the model filters or joins on the traced column.
+    pub column: Option<ColumnRef>,
+    /// The model (or source) of the item.
+    pub node: String,
+    pub display: String,
+    /// copied, renamed, cast, computed, aggregated, window, condition, filter, join
+    /// key, group key, sort key, having.
+    pub label: String,
+    /// E.g. "may come from more than one table"; null when nothing unusual.
+    pub note: Option<String>,
+    pub location: Option<FileLocation>,
+    pub expandable: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "NeighbourhoodParams.ts")]
+pub struct NeighbourhoodParams {
+    /// The centre: a model file ...
+    #[serde(default)]
+    #[ts(optional)]
+    pub text_document: Option<DocumentRef>,
+    /// ... or a unique id or model name.
+    #[serde(default)]
+    #[ts(optional)]
+    pub node: Option<String>,
+    /// Narrow the graph to this column's path.
+    #[serde(default)]
+    #[ts(optional)]
+    pub column: Option<String>,
+    /// Node hops each side; default 1.
+    #[serde(default)]
+    #[ts(optional)]
+    pub upstream: Option<u32>,
+    #[serde(default)]
+    #[ts(optional)]
+    pub downstream: Option<u32>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export_to = "GraphPayload.ts")]
+pub struct GraphPayload {
+    pub centre: String,
+    /// The column the graph is narrowed to, if any.
+    pub column: Option<String>,
+    pub nodes: Vec<GraphNode>,
+    pub edges: Vec<GraphEdge>,
+    pub stale: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export_to = "GraphNode.ts")]
+pub struct GraphNode {
+    pub id: String,
+    pub display: String,
+    /// model, seed, snapshot, source or relation (outside the project).
+    pub kind: String,
+    /// The database the node writes to (staging, vault, marts, ...).
+    pub layer: String,
+    /// `docs.node_color`.
+    pub color: Option<String>,
+    /// table, view, incremental, ephemeral, seed or other.
+    pub materialization: String,
+    /// Negative upstream, 0 for the centre, positive downstream.
+    pub distance: i32,
+    pub uri: Option<String>,
+    /// Only the columns involved; all of the centre's when no column is picked.
+    pub columns: Vec<GraphColumn>,
+    /// Why the node has no lineage, in plain words.
+    pub problem: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "GraphColumn.ts")]
+pub struct GraphColumn {
+    pub name: String,
+    pub data_type: Option<String>,
+    /// declared, traced, uncertain or untraced.
+    pub coverage: String,
+    /// The reason and the fix, for an untraced or uncertain column.
+    pub note: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "GraphEdgeKind.ts")]
+pub enum GraphEdgeKind {
+    /// Column to column: the value flows.
+    Column,
+    /// Column to node: the node filters or joins on it.
+    Rows,
+    /// Node to node, for the collapsed view.
+    Model,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "GraphEndpoint.ts")]
+pub struct GraphEndpoint {
+    pub node: String,
+    pub column: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "GraphEdge.ts")]
+pub struct GraphEdge {
+    pub kind: GraphEdgeKind,
+    pub from: GraphEndpoint,
+    pub to: GraphEndpoint,
+    /// copied, renamed, computed, aggregated, window, filter, join key, ...
+    pub label: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "ImpactReportParams.ts")]
+pub struct ImpactReportParams {
+    pub column: ColumnRef,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "ImpactReport.ts")]
+pub struct ImpactReport {
+    /// Ready to paste into a merge request; links are project-relative with `#L<line>`.
+    pub markdown: String,
+    pub value_flow_columns: u32,
+    pub value_flow_models: u32,
+    pub row_use_models: u32,
+    pub stale: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "RenderVariantName.ts")]
+pub enum RenderVariantName {
+    Normal,
+    /// Incremental models only: as on `--full-refresh`.
+    FullRefresh,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "CompiledSqlParams.ts")]
+pub struct CompiledSqlParams {
+    pub text_document: DocumentRef,
+    /// Default: normal.
+    #[serde(default)]
+    #[ts(optional)]
+    pub variant: Option<RenderVariantName>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "CompiledSql.ts")]
+pub struct CompiledSql {
+    pub sql: String,
+    pub variant: RenderVariantName,
+    /// Every variant this model renders in.
+    pub variants: Vec<RenderVariantName>,
+    pub stale: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "MapDirection.ts")]
+pub enum MapDirection {
+    TemplateToCompiled,
+    CompiledToTemplate,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "MapRangeParams.ts")]
+pub struct MapRangeParams {
+    /// The model file, also when mapping from its compiled SQL.
+    pub text_document: DocumentRef,
+    #[serde(default)]
+    #[ts(optional)]
+    pub variant: Option<RenderVariantName>,
+    pub direction: MapDirection,
+    pub range: TextRange,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "MappedRanges.ts")]
+pub struct MappedRanges {
+    /// Every copy on the other side (a template line can render more than once).
+    pub ranges: Vec<TextRange>,
+    /// False when only the enclosing `{{ ... }}` call, or its whole output, is known.
+    pub exact: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "CoverageSummary.ts")]
+pub struct CoverageSummary {
+    pub models: u32,
+    pub compiled: u32,
+    pub traced: u32,
+    pub columns: u32,
+    pub certain_columns: u32,
+    pub uncertain_columns: u32,
+    pub untraced_columns: u32,
+    pub traced_share: f64,
+    /// At most 500, in dependency order.
+    pub untraced: Vec<GapItem>,
+    pub models_not_compiled: Vec<GapItem>,
+    pub partial_sources: Vec<PartialSourceItem>,
+    pub stale: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "GapItem.ts")]
+pub struct GapItem {
+    pub node: String,
+    pub display: String,
+    /// Null for a whole model.
+    pub column: Option<String>,
+    pub reason: String,
+    pub fix: String,
+    pub location: Option<FileLocation>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "PartialSourceItem.ts")]
+pub struct PartialSourceItem {
+    pub source: String,
+    pub missing_columns: Vec<String>,
+    pub read_by: Vec<String>,
+    pub location: Option<FileLocation>,
+}
+
+/// Writes one `.ts` file per payload type, plus `methods.ts` with the method names.
+pub fn export_typescript(out_dir: &Path) -> Result<(), ts_rs::ExportError> {
+    let config = ts_rs::Config::new().with_out_dir(out_dir);
+    InitializationOptions::export_all(&config)?;
+    StatusParams::export_all(&config)?;
+    DocumentPosition::export_all(&config)?;
+    ColumnAt::export_all(&config)?;
+    TraceLevelParams::export_all(&config)?;
+    TraceLevel::export_all(&config)?;
+    NeighbourhoodParams::export_all(&config)?;
+    GraphPayload::export_all(&config)?;
+    ImpactReportParams::export_all(&config)?;
+    ImpactReport::export_all(&config)?;
+    CompiledSqlParams::export_all(&config)?;
+    CompiledSql::export_all(&config)?;
+    MapRangeParams::export_all(&config)?;
+    MappedRanges::export_all(&config)?;
+    CoverageSummary::export_all(&config)?;
+    std::fs::write(out_dir.join("methods.ts"), render_method_names())?;
+    Ok(())
+}
+
+fn render_method_names() -> String {
+    let names = [
+        ("STATUS", method::STATUS),
+        ("COLUMN_AT", method::COLUMN_AT),
+        ("TRACE_LEVEL", method::TRACE_LEVEL),
+        ("NEIGHBOURHOOD", method::NEIGHBOURHOOD),
+        ("IMPACT_REPORT", method::IMPACT_REPORT),
+        ("COMPILED_SQL", method::COMPILED_SQL),
+        ("MAP_RANGE", method::MAP_RANGE),
+        ("COVERAGE", method::COVERAGE),
+        ("REINDEX", method::REINDEX),
+        ("INSTALL_PACKAGES", method::INSTALL_PACKAGES),
+    ];
+    let mut text = String::from(
+        "// Generated by `cargo run -p s2-lsp --example export_typescript`. Do not edit.\n\n",
+    );
+    for (name, value) in names {
+        text.push_str(&format!("export const {name} = \"{value}\";\n"));
+    }
+    text
+}

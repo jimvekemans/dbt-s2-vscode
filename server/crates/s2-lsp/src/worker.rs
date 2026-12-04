@@ -1,0 +1,338 @@
+//! The one background thread: owns the engine, loads and refreshes the project, and
+//! hands the main thread a new snapshot when one is ready.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::path::PathBuf;
+use std::thread::JoinHandle;
+
+use crossbeam_channel::{Receiver, RecvTimeoutError, Sender};
+use lsp_types::{Diagnostic, MessageType};
+use s2_engine::{EngineError, EngineProject, PackageInstall};
+use s2_graph::{IndexedProject, NodeStatus, index_project};
+use s2_project::NodeId;
+
+use crate::ServerOptions;
+use crate::analysis::{Analysis, Staleness};
+use crate::diagnostics::gather_diagnostics;
+use crate::protocol::{PlaceholderInfo, StatusParams, StatusPhase};
+use crate::reports::{count_columns, describe_counts, share};
+
+pub enum WorkerCommand {
+    FilesChanged(Vec<PathBuf>),
+    Reindex,
+    InstallPackages,
+    Shutdown,
+}
+
+pub enum WorkerEvent {
+    Status(StatusParams),
+    /// Serve this; publish these diagnostics (by file URI).
+    Published {
+        analysis: Analysis,
+        diagnostics: BTreeMap<String, Vec<Diagnostic>>,
+    },
+    Log(MessageType, String),
+}
+
+pub fn spawn_worker(
+    options: ServerOptions,
+    placeholders: Vec<PlaceholderInfo>,
+    events: Sender<WorkerEvent>,
+) -> std::io::Result<(Sender<WorkerCommand>, JoinHandle<()>)> {
+    let (commands, received) = crossbeam_channel::unbounded();
+    let handle = std::thread::Builder::new()
+        .name("dbt-s2-index".to_string())
+        .spawn(move || {
+            let mut worker = Worker {
+                options,
+                placeholders,
+                events,
+                engine: None,
+                current: None,
+                last_good: None,
+            };
+            worker.run(&received);
+        })?;
+    Ok((commands, handle))
+}
+
+struct Worker {
+    options: ServerOptions,
+    placeholders: Vec<PlaceholderInfo>,
+    events: Sender<WorkerEvent>,
+    engine: Option<EngineProject>,
+    current: Option<IndexedProject>,
+    last_good: Option<Analysis>,
+}
+
+impl Worker {
+    fn run(&mut self, commands: &Receiver<WorkerCommand>) {
+        self.guard(|worker| worker.load(PackageInstall::Never));
+        let mut pending: Option<WorkerCommand> = None;
+        loop {
+            let command = match pending.take() {
+                Some(command) => command,
+                None => match commands.recv() {
+                    Ok(command) => command,
+                    Err(_) => return,
+                },
+            };
+            match command {
+                WorkerCommand::FilesChanged(mut files) => {
+                    pending = self.collect_more_changes(commands, &mut files);
+                    self.guard(|worker| worker.refresh(&files));
+                }
+                WorkerCommand::Reindex => {
+                    self.guard(|worker| worker.load(PackageInstall::Never))
+                }
+                WorkerCommand::InstallPackages => {
+                    self.guard(|worker| worker.load(PackageInstall::WhenMissing))
+                }
+                WorkerCommand::Shutdown => return,
+            }
+        }
+    }
+
+    /// Waits for the debounce to pass without a new change; returns any other command
+    /// that arrived meanwhile.
+    fn collect_more_changes(
+        &self,
+        commands: &Receiver<WorkerCommand>,
+        files: &mut Vec<PathBuf>,
+    ) -> Option<WorkerCommand> {
+        loop {
+            match commands.recv_timeout(self.options.debounce) {
+                Ok(WorkerCommand::FilesChanged(more)) => files.extend(more),
+                Ok(other) => return Some(other),
+                Err(RecvTimeoutError::Timeout) => return None,
+                Err(RecvTimeoutError::Disconnected) => {
+                    return Some(WorkerCommand::Shutdown);
+                }
+            }
+        }
+    }
+
+    /// A panic in the engine or the tracer becomes a status and a log line.
+    fn guard(&mut self, step: impl FnOnce(&mut Worker)) {
+        let outcome = catch_unwind(AssertUnwindSafe(|| step(self)));
+        let Err(payload) = outcome else {
+            return;
+        };
+        let reason = payload
+            .downcast_ref::<String>()
+            .cloned()
+            .or_else(|| payload.downcast_ref::<&str>().map(|text| text.to_string()))
+            .unwrap_or_else(|| "no reason given".to_string());
+        self.engine = None;
+        self.current = None;
+        self.log(
+            MessageType::ERROR,
+            format!("indexing stopped unexpectedly: {reason}"),
+        );
+        let message = "Indexing stopped unexpectedly; run Reindex to try again.";
+        self.report_failure(message.to_string(), Vec::new());
+    }
+
+    fn load(&mut self, package_install: PackageInstall) {
+        self.engine = None;
+        self.current = None;
+        self.send_status(StatusPhase::Indexing, "Indexing the project…".to_string());
+        let options = self
+            .options
+            .engine_options()
+            .install_packages(package_install);
+        let mut engine = match EngineProject::open(options) {
+            Ok(engine) => engine,
+            Err(error) => return self.report_open_error(error),
+        };
+        let started = std::time::Instant::now();
+        let project = match index_project(&mut engine, self.options.source_columns) {
+            Ok(project) => project,
+            Err(error) => {
+                let message = format!("The project could not be indexed: {error}");
+                self.log(MessageType::ERROR, message.clone());
+                return self.report_failure(message, Vec::new());
+            }
+        };
+        self.log(
+            MessageType::INFO,
+            format!("indexed in {} ms", started.elapsed().as_millis()),
+        );
+        self.engine = Some(engine);
+        self.current = Some(project);
+        self.last_good = None;
+        self.publish_current();
+    }
+
+    fn refresh(&mut self, files: &[PathBuf]) {
+        let (Some(engine), Some(current)) =
+            (self.engine.as_mut(), self.current.as_mut())
+        else {
+            return self.load(PackageInstall::Never);
+        };
+        match current.refresh_changed_files(engine, files) {
+            Ok(report) => {
+                let retraced = report.retraced.len();
+                self.log(MessageType::INFO, format!("refreshed {retraced} nodes"));
+                self.publish_current();
+            }
+            Err(error) => {
+                let message = format!("The last save could not be compiled: {error}");
+                self.log(MessageType::ERROR, message.clone());
+                let files = files
+                    .iter()
+                    .map(|file| self.relative(file))
+                    .collect::<Vec<_>>();
+                self.report_failure(message, files);
+            }
+        }
+    }
+
+    /// Serves the current project, unless it broke models that the last good one had
+    /// working: then the last good lineage stays, marked stale.
+    fn publish_current(&mut self) {
+        let Some(current) = &self.current else {
+            return;
+        };
+        let root = self.options.project_root();
+        let fresh = Analysis::build(current.clone(), root, Staleness::default());
+        let diagnostics = gather_diagnostics(&fresh);
+        let newly_broken: Vec<NodeId> = match &self.last_good {
+            Some(last_good) => {
+                let before = gather_broken_nodes(last_good);
+                gather_broken_nodes(&fresh)
+                    .into_iter()
+                    .filter(|node| !before.contains(node))
+                    .collect()
+            }
+            None => Vec::new(),
+        };
+        let served = match (&self.last_good, newly_broken.is_empty()) {
+            (Some(last_good), false) => {
+                let files: Vec<String> = newly_broken
+                    .iter()
+                    .filter_map(|node| fresh.find_project_node(node)?.file_path.clone())
+                    .map(|path| path.display().to_string())
+                    .collect();
+                let message = format!(
+                    "{} did not compile; showing lineage from before the last save.",
+                    files.join(", ")
+                );
+                last_good.marked_stale(Staleness {
+                    message: Some(message),
+                    files,
+                })
+            }
+            _ => {
+                self.last_good = Some(fresh.clone());
+                fresh
+            }
+        };
+        self.send_published(served, diagnostics);
+    }
+
+    fn report_open_error(&mut self, error: EngineError) {
+        let (phase, message) = match &error {
+            EngineError::PackagesMissing { missing, .. } => (
+                StatusPhase::PackagesMissing,
+                format!(
+                    "Packages not installed: {}. Install them to trace this project.",
+                    missing.join(", ")
+                ),
+            ),
+            _ => (StatusPhase::Error, error.to_string()),
+        };
+        self.log(MessageType::ERROR, error.to_string());
+        self.send_status(phase, message);
+    }
+
+    /// Keeps serving the last good lineage, marked stale; an error when there is none.
+    fn report_failure(&mut self, message: String, files: Vec<String>) {
+        match &self.last_good {
+            Some(last_good) => {
+                let stale = last_good.marked_stale(Staleness {
+                    message: Some(message),
+                    files,
+                });
+                self.send_published(stale, BTreeMap::new());
+            }
+            None => self.send_status(StatusPhase::Error, message),
+        }
+    }
+
+    fn send_published(
+        &self,
+        analysis: Analysis,
+        diagnostics: BTreeMap<String, Vec<Diagnostic>>,
+    ) {
+        let status = self.prepare_status(&analysis);
+        let _ = self.events.send(WorkerEvent::Published {
+            analysis,
+            diagnostics,
+        });
+        let _ = self.events.send(WorkerEvent::Status(status));
+    }
+
+    fn prepare_status(&self, analysis: &Analysis) -> StatusParams {
+        let (models, columns, untraced) = count_columns(analysis);
+        let (phase, message) = match &analysis.stale.message {
+            Some(message) => (StatusPhase::Stale, message.clone()),
+            None => (
+                StatusPhase::Ready,
+                format!("Lineage ready: {}.", describe_counts(models, columns)),
+            ),
+        };
+        StatusParams {
+            phase,
+            models: models as u32,
+            columns: columns as u32,
+            traced_share: share(columns - untraced, columns),
+            offline: true,
+            placeholders: self.placeholders.clone(),
+            message,
+            stale_files: analysis.stale.files.clone(),
+        }
+    }
+
+    fn send_status(&self, phase: StatusPhase, message: String) {
+        let _ = self.events.send(WorkerEvent::Status(StatusParams {
+            phase,
+            models: 0,
+            columns: 0,
+            traced_share: 0.0,
+            offline: true,
+            placeholders: self.placeholders.clone(),
+            message,
+            stale_files: Vec::new(),
+        }));
+    }
+
+    fn log(&self, level: MessageType, message: String) {
+        let _ = self.events.send(WorkerEvent::Log(level, message));
+    }
+
+    fn relative(&self, file: &std::path::Path) -> String {
+        let root = self.options.project_root();
+        file.strip_prefix(&root)
+            .unwrap_or(file)
+            .display()
+            .to_string()
+    }
+}
+
+fn gather_broken_nodes(analysis: &Analysis) -> BTreeSet<NodeId> {
+    let broken_statuses = [
+        NodeStatus::NotCompiled,
+        NodeStatus::ParseFailed,
+        NodeStatus::NoModelQuery,
+        NodeStatus::TraceFailed,
+    ];
+    analysis
+        .project
+        .lineage
+        .nodes()
+        .filter(|node| broken_statuses.contains(&node.status))
+        .map(|node| node.summary.id.clone())
+        .collect()
+}

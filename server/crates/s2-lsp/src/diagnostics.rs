@@ -1,0 +1,288 @@
+//! Problems per model file: engine (Jinja) errors, SQL syntax errors mapped back to
+//! the template, and columns that cannot be found.
+
+use std::collections::BTreeMap;
+use std::path::Path;
+
+use lsp_types::{Diagnostic, DiagnosticSeverity, NumberOrString, Position, Range};
+use s2_catalog::{Completeness, SchemaLookup};
+use s2_lineage::{IssueKind, QueryLineage};
+use s2_project::NodeId;
+use s2_sourcemap::{TemplateLocation, TextSpan};
+use s2_sql::{LineColumn, SqlText, locate_span, parse_statements};
+
+use crate::analysis::{Analysis, FileIndex, ORPHAN_MESSAGE, RenderIndex, range_of};
+use crate::describe::standardize_wording;
+use crate::protocol::TextRange;
+
+const SOURCE: &str = "dbt S2";
+
+/// By file URI; every model file appears, with an empty list when it has no problem.
+pub fn gather_diagnostics(analysis: &Analysis) -> BTreeMap<String, Vec<Diagnostic>> {
+    let mut by_file = BTreeMap::new();
+    for (path, node) in analysis.model_files() {
+        let Some(file) = analysis.file_index(node) else {
+            continue;
+        };
+        let mut diagnostics = gather_engine_problems(analysis, file, path, node);
+        diagnostics.extend(gather_syntax_errors(analysis, file, node));
+        diagnostics.extend(gather_column_issues(analysis, file, node));
+        let mut seen = Vec::new();
+        diagnostics.retain(|diagnostic| {
+            let key = (diagnostic.range, diagnostic.message.clone());
+            let fresh = !seen.contains(&key);
+            seen.push(key);
+            fresh
+        });
+        by_file.insert(analysis.file_uri(path), diagnostics);
+    }
+    for path in analysis.orphan_files() {
+        let whole_first_line = TextRange {
+            start: Default::default(),
+            end: crate::protocol::TextPosition {
+                line: 1,
+                character: 0,
+            },
+        };
+        let diagnostic = prepare_diagnostic(
+            whole_first_line,
+            DiagnosticSeverity::HINT,
+            ORPHAN_MESSAGE.to_string(),
+            "not-a-model",
+        );
+        by_file.insert(analysis.file_uri(path), vec![diagnostic]);
+    }
+    by_file
+}
+
+fn gather_engine_problems(
+    analysis: &Analysis,
+    file: &FileIndex,
+    path: &Path,
+    node: &NodeId,
+) -> Vec<Diagnostic> {
+    analysis
+        .project
+        .snapshot
+        .problems
+        .iter()
+        .filter(|problem| problem.node == *node)
+        .map(|problem| {
+            let (message, location) = split_engine_message(&problem.message);
+            let here = location
+                .as_ref()
+                .filter(|(found_path, _)| Path::new(found_path) == path);
+            let range = match here {
+                Some((_, at)) => range_at_word(&file.template, *at),
+                None => TextRange::default(),
+            };
+            let message = match (&location, here) {
+                (Some((found_path, at)), None) => {
+                    format!("{message} (in {found_path}:{}:{})", at.line, at.column)
+                }
+                _ => message,
+            };
+            prepare_diagnostic(range, DiagnosticSeverity::ERROR, message, "jinja")
+        })
+        .collect()
+}
+
+/// The engine's message without its location line and boilerplate prefix, and the
+/// location `(in path:line:column)` it names.
+pub fn split_engine_message(message: &str) -> (String, Option<(String, LineColumn)>) {
+    let location = message.rfind("(in ").and_then(|start| {
+        let inside = &message[start + 4..];
+        let inside = &inside[..inside.find(')')?];
+        let mut parts = inside.rsplitn(3, ':');
+        let column = parts.next()?.trim().parse().ok()?;
+        let line = parts.next()?.trim().parse().ok()?;
+        let path = parts.next()?.trim().to_string();
+        Some((start, path, LineColumn { line, column }))
+    });
+    let text = match &location {
+        Some((start, ..)) => &message[..*start],
+        None => message,
+    };
+    let text = text.trim();
+    let text = text
+        .strip_prefix("Failed to render SQL")
+        .unwrap_or(text)
+        .trim();
+    (
+        standardize_wording(text),
+        location.map(|(_, path, at)| (path, at)),
+    )
+}
+
+fn range_at_word(template: &SqlText, at: LineColumn) -> TextRange {
+    let Some(start) = template.byte_offset(at) else {
+        return TextRange::default();
+    };
+    let word = template.as_str()[start..]
+        .find(|c: char| !(c.is_alphanumeric() || c == '_'))
+        .unwrap_or(template.as_str().len() - start);
+    range_of(template, TextSpan::new(start, start + word.max(1)))
+}
+
+fn gather_syntax_errors(
+    analysis: &Analysis,
+    file: &FileIndex,
+    node: &NodeId,
+) -> Vec<Diagnostic> {
+    let has_problems = analysis
+        .find_lineage(node)
+        .is_some_and(|lineage| !lineage.problems.is_empty());
+    if !has_problems {
+        return Vec::new();
+    }
+    let mut diagnostics = Vec::new();
+    for render in &file.renders {
+        let parsed = parse_statements(render.compiled.as_str());
+        for problem in &parsed.problems {
+            let offset = problem.error_offset.unwrap_or(problem.statement_span.start);
+            let at =
+                TextSpan::new(offset, (offset + 1).min(render.compiled.as_str().len()));
+            let message = standardize_syntax_message(&problem.message);
+            diagnostics.push(locate_compiled_problem(file, render, at, message));
+        }
+    }
+    diagnostics
+}
+
+fn standardize_syntax_message(message: &str) -> String {
+    let text = match message.find(" at Line: ") {
+        Some(position) => &message[..position],
+        None => message,
+    };
+    let text = text
+        .trim_start_matches("sql parser error: ")
+        .replace("Expected: ", "expected ");
+    format!("SQL syntax error: {text}")
+}
+
+/// At the template text, or on the `{{ ... }}` call that produced it.
+fn locate_compiled_problem(
+    file: &FileIndex,
+    render: &RenderIndex,
+    at: TextSpan,
+    message: String,
+) -> Diagnostic {
+    match render.template_location(at) {
+        TemplateLocation::Exact(span) => prepare_diagnostic(
+            range_of(&file.template, span),
+            DiagnosticSeverity::ERROR,
+            message,
+            "sql",
+        ),
+        TemplateLocation::InsideMacroCall { call } => {
+            let call_text = file.template.slice(call);
+            let call_text = call_text
+                .trim_start_matches("{{")
+                .trim_end_matches("}}")
+                .trim_matches(['-', ' ']);
+            prepare_diagnostic(
+                range_of(&file.template, call),
+                DiagnosticSeverity::ERROR,
+                format!("{message} (inside the expansion of `{call_text}`)"),
+                "sql",
+            )
+        }
+        TemplateLocation::Injected => prepare_diagnostic(
+            TextRange::default(),
+            DiagnosticSeverity::ERROR,
+            format!("{message} (in SQL dbt added to this model)"),
+            "sql",
+        ),
+    }
+}
+
+fn gather_column_issues(
+    analysis: &Analysis,
+    file: &FileIndex,
+    node: &NodeId,
+) -> Vec<Diagnostic> {
+    let mut diagnostics = Vec::new();
+    for render in &file.renders {
+        let Some(lineage) = analysis.query_lineage(node, render.variant) else {
+            continue;
+        };
+        let severity = match reads_only_known_relations(analysis, lineage) {
+            true => DiagnosticSeverity::WARNING,
+            false => DiagnosticSeverity::HINT,
+        };
+        for issue in &lineage.issues {
+            let code = match issue.kind {
+                IssueKind::UnknownColumn => "unknown-column",
+                IssueKind::AmbiguousColumn => "ambiguous-column",
+                _ => continue,
+            };
+            let Some(at) = locate_span(&render.compiled, issue.at) else {
+                continue;
+            };
+            let message = standardize_wording(&issue.message);
+            let mut diagnostic = locate_compiled_problem(file, render, at, message);
+            diagnostic.severity = Some(severity);
+            diagnostic.code = Some(NumberOrString::String(code.to_string()));
+            diagnostics.push(diagnostic);
+        }
+    }
+    diagnostics
+}
+
+/// Every relation the query reads has all its columns known.
+fn reads_only_known_relations(analysis: &Analysis, lineage: &QueryLineage) -> bool {
+    lineage.relations_read.iter().all(|read| {
+        analysis
+            .project
+            .catalog
+            .find_relation(&read.relation)
+            .is_some_and(|(_, schema)| schema.completeness == Completeness::Closed)
+    })
+}
+
+fn prepare_diagnostic(
+    range: TextRange,
+    severity: DiagnosticSeverity,
+    message: String,
+    code: &str,
+) -> Diagnostic {
+    Diagnostic {
+        range: Range {
+            start: Position::new(range.start.line, range.start.character),
+            end: Position::new(range.end.line, range.end.character),
+        },
+        severity: Some(severity),
+        code: Some(NumberOrString::String(code.to_string())),
+        source: Some(SOURCE.to_string()),
+        message,
+        ..Diagnostic::default()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn engine_message_loses_its_location_line_and_prefix() {
+        let message = "Failed to render SQL unknown function: Jinja macro or function \
+                       `nope` is unknown\n(in models/marts/a.sql:1:27)";
+        let (text, location) = split_engine_message(message);
+        assert_eq!(
+            text,
+            "unknown function: Jinja macro or function `nope` is unknown"
+        );
+        let (path, at) = location.unwrap();
+        assert_eq!(path, "models/marts/a.sql");
+        assert_eq!((at.line, at.column), (1, 27));
+    }
+
+    #[test]
+    fn syntax_message_loses_the_compiled_position() {
+        let message = "Expected: an expression, found: * at Line: 2, Column: 83";
+        assert_eq!(
+            standardize_syntax_message(message),
+            "SQL syntax error: expected an expression, found: *"
+        );
+    }
+}

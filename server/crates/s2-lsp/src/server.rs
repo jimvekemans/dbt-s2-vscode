@@ -1,0 +1,476 @@
+//! The main thread: answers requests from the current snapshot, forwards saves to the
+//! worker, and relays the worker's statuses, snapshots and diagnostics.
+
+use std::collections::BTreeSet;
+use std::panic::{AssertUnwindSafe, catch_unwind};
+
+use crossbeam_channel::{Receiver, select};
+use lsp_server::{Connection, ErrorCode, Message, Notification, Request, Response};
+use lsp_types::notification::{
+    DidChangeWatchedFiles, DidSaveTextDocument, LogMessage, Notification as _,
+    PublishDiagnostics,
+};
+use lsp_types::request::{
+    DocumentSymbolRequest, GotoDefinition, HoverRequest, References, Request as _,
+};
+use lsp_types::{
+    DocumentSymbol, DocumentSymbolParams, GotoDefinitionParams, Hover, HoverContents,
+    HoverParams, Location, LogMessageParams, MarkupContent, MarkupKind, Position,
+    PublishDiagnosticsParams, Range, ReferenceParams, SymbolKind, Uri,
+};
+use serde::Serialize;
+use serde::de::DeserializeOwned;
+use serde_json::Value;
+
+use crate::analysis::{Analysis, FileIndex, ORPHAN_MESSAGE};
+use crate::describe::hover_for_spot;
+use crate::navigate::{
+    describe_column_at, find_definitions, find_references, find_spot,
+};
+use crate::paths::path_from_uri;
+use crate::protocol::{
+    CompiledSqlParams, DocumentPosition, FileLocation, ImpactReportParams,
+    MapRangeParams, NeighbourhoodParams, PlaceholderInfo, TextPosition, TextRange,
+    TraceLevelParams, method,
+};
+use crate::reports::{
+    map_range, prepare_compiled_sql, prepare_coverage, prepare_impact_report,
+    prepare_neighbourhood, prepare_trace_level, reach_of, variant_of,
+};
+use crate::worker::{WorkerCommand, WorkerEvent, spawn_worker};
+use crate::{LspError, ServerOptions};
+
+const NOT_READY: &str = "dbt S2 is still indexing the project.";
+
+struct State {
+    analysis: Option<Analysis>,
+    files_with_problems: BTreeSet<String>,
+    shutdown_requested: bool,
+}
+
+pub fn run(
+    connection: &Connection,
+    options: ServerOptions,
+    placeholders: Vec<PlaceholderInfo>,
+) -> Result<(), LspError> {
+    wait_for_initialized(connection)?;
+    let (event_sender, events) = crossbeam_channel::unbounded();
+    let (commands, worker) = spawn_worker(options, placeholders, event_sender)
+        .map_err(|error| LspError::Io(error.to_string()))?;
+    let mut state = State {
+        analysis: None,
+        files_with_problems: BTreeSet::new(),
+        shutdown_requested: false,
+    };
+    let mut events: Receiver<WorkerEvent> = events;
+    loop {
+        select! {
+            recv(connection.receiver) -> message => {
+                let Ok(message) = message else { break };
+                if handle_message(connection, &mut state, &commands, message) {
+                    break;
+                }
+            }
+            recv(events) -> event => match event {
+                Ok(event) => apply_event(connection, &mut state, event),
+                Err(_) => events = crossbeam_channel::never(),
+            },
+        }
+    }
+    let _ = commands.send(WorkerCommand::Shutdown);
+    let _ = worker.join();
+    Ok(())
+}
+
+fn wait_for_initialized(connection: &Connection) -> Result<(), LspError> {
+    for message in &connection.receiver {
+        match message {
+            Message::Notification(note) if note.method == "initialized" => {
+                return Ok(());
+            }
+            Message::Notification(note) if note.method == "exit" => break,
+            _ => {}
+        }
+    }
+    Err(LspError::Io(
+        "the client left before `initialized`".to_string(),
+    ))
+}
+
+/// `true` when the session is over.
+fn handle_message(
+    connection: &Connection,
+    state: &mut State,
+    commands: &crossbeam_channel::Sender<WorkerCommand>,
+    message: Message,
+) -> bool {
+    match message {
+        Message::Request(request) if request.method == "shutdown" => {
+            state.shutdown_requested = true;
+            send(connection, Response::new_ok(request.id, Value::Null));
+        }
+        Message::Request(request) => {
+            let response = answer_request(state, commands, request);
+            send(connection, response);
+        }
+        Message::Notification(note) if note.method == "exit" => return true,
+        Message::Notification(note) => {
+            if let Some(files) = gather_changed_files(&note) {
+                let _ = commands.send(WorkerCommand::FilesChanged(files));
+            }
+        }
+        Message::Response(_) => {}
+    }
+    false
+}
+
+fn gather_changed_files(note: &Notification) -> Option<Vec<std::path::PathBuf>> {
+    let uris: Vec<String> = match note.method.as_str() {
+        DidSaveTextDocument::METHOD => {
+            vec![note.params["textDocument"]["uri"].as_str()?.to_string()]
+        }
+        DidChangeWatchedFiles::METHOD => note.params["changes"]
+            .as_array()?
+            .iter()
+            .filter_map(|change| change["uri"].as_str().map(str::to_string))
+            .collect(),
+        _ => return None,
+    };
+    let files: Vec<_> = uris.iter().filter_map(|uri| path_from_uri(uri)).collect();
+    (!files.is_empty()).then_some(files)
+}
+
+fn apply_event(connection: &Connection, state: &mut State, event: WorkerEvent) {
+    match event {
+        WorkerEvent::Status(status) => {
+            send(
+                connection,
+                Notification::new(method::STATUS.to_string(), status),
+            );
+        }
+        WorkerEvent::Published {
+            analysis,
+            diagnostics,
+        } => {
+            state.analysis = Some(analysis);
+            for (uri, found) in diagnostics {
+                let had_problems = state.files_with_problems.contains(&uri);
+                if found.is_empty() && !had_problems {
+                    continue;
+                }
+                match found.is_empty() {
+                    true => state.files_with_problems.remove(&uri),
+                    false => state.files_with_problems.insert(uri.clone()),
+                };
+                let Ok(uri) = uri.parse::<Uri>() else {
+                    continue;
+                };
+                let params = PublishDiagnosticsParams {
+                    uri,
+                    diagnostics: found,
+                    version: None,
+                };
+                let note =
+                    Notification::new(PublishDiagnostics::METHOD.to_string(), params);
+                send(connection, note);
+            }
+        }
+        WorkerEvent::Log(level, message) => {
+            let params = LogMessageParams {
+                typ: level,
+                message,
+            };
+            send(
+                connection,
+                Notification::new(LogMessage::METHOD.to_string(), params),
+            );
+        }
+    }
+}
+
+fn send(connection: &Connection, message: impl Into<Message>) {
+    let _ = connection.sender.send(message.into());
+}
+
+/// A panicking handler answers with an error instead of ending the server.
+fn answer_request(
+    state: &State,
+    commands: &crossbeam_channel::Sender<WorkerCommand>,
+    request: Request,
+) -> Response {
+    let id = request.id.clone();
+    if state.shutdown_requested {
+        return Response::new_err(
+            id,
+            ErrorCode::InvalidRequest as i32,
+            "shutting down".into(),
+        );
+    }
+    let outcome = catch_unwind(AssertUnwindSafe(|| {
+        dispatch(state.analysis.as_ref(), commands, &request)
+    }));
+    match outcome {
+        Ok(Ok(result)) => Response::new_ok(id, result),
+        Ok(Err((code, message))) => Response::new_err(id, code as i32, message),
+        Err(_) => Response::new_err(
+            id,
+            ErrorCode::InternalError as i32,
+            format!("{} failed unexpectedly", request.method),
+        ),
+    }
+}
+
+type Answer = Result<Value, (ErrorCode, String)>;
+
+fn dispatch(
+    analysis: Option<&Analysis>,
+    commands: &crossbeam_channel::Sender<WorkerCommand>,
+    request: &Request,
+) -> Answer {
+    match request.method.as_str() {
+        method::REINDEX => {
+            let _ = commands.send(WorkerCommand::Reindex);
+            return Ok(Value::Null);
+        }
+        method::INSTALL_PACKAGES => {
+            let _ = commands.send(WorkerCommand::InstallPackages);
+            return Ok(Value::Null);
+        }
+        _ => {}
+    }
+    let Some(analysis) = analysis else {
+        return match request.method.as_str() {
+            GotoDefinition::METHOD | References::METHOD | HoverRequest::METHOD => {
+                Ok(Value::Null)
+            }
+            DocumentSymbolRequest::METHOD => Ok(Value::Array(Vec::new())),
+            _ => Err((ErrorCode::RequestFailed, NOT_READY.to_string())),
+        };
+    };
+    match request.method.as_str() {
+        GotoDefinition::METHOD => {
+            let params: GotoDefinitionParams = parse(request)?;
+            let at = &params.text_document_position_params;
+            let found =
+                with_spot(analysis, &at.text_document.uri, at.position, |spot| {
+                    find_definitions(analysis, spot)
+                });
+            reply(found.map(to_locations))
+        }
+        References::METHOD => {
+            let params: ReferenceParams = parse(request)?;
+            let at = &params.text_document_position;
+            let include = params.context.include_declaration;
+            let found =
+                with_spot(analysis, &at.text_document.uri, at.position, |spot| {
+                    find_references(analysis, spot, include)
+                });
+            reply(found.map(to_locations))
+        }
+        HoverRequest::METHOD => {
+            let params: HoverParams = parse(request)?;
+            let at = &params.text_document_position_params;
+            let found =
+                with_spot(analysis, &at.text_document.uri, at.position, |spot| {
+                    hover_for_spot(analysis, spot)
+                });
+            let orphan = path_from_uri(at.text_document.uri.as_str())
+                .filter(|path| analysis.is_orphan(path))
+                .map(|_| ORPHAN_MESSAGE.to_string());
+            reply(found.flatten().or(orphan).map(|markdown| Hover {
+                contents: HoverContents::Markup(MarkupContent {
+                    kind: MarkupKind::Markdown,
+                    value: markdown,
+                }),
+                range: None,
+            }))
+        }
+        DocumentSymbolRequest::METHOD => {
+            let params: DocumentSymbolParams = parse(request)?;
+            let file = find_file(analysis, params.text_document.uri.as_str());
+            reply(
+                file.map(|file| gather_document_symbols(analysis, file))
+                    .unwrap_or_default(),
+            )
+        }
+        method::COLUMN_AT => {
+            let params: DocumentPosition = parse(request)?;
+            let position = to_lsp_position(params.position);
+            let uri = parse_uri(&params.text_document.uri)?;
+            let found = with_spot(analysis, &uri, position, |spot| {
+                describe_column_at(analysis, spot)
+            });
+            reply(found.flatten())
+        }
+        method::TRACE_LEVEL => {
+            let params: TraceLevelParams = parse(request)?;
+            let column = analysis.column_id(&params.column);
+            reply(prepare_trace_level(analysis, &column, params.direction))
+        }
+        method::NEIGHBOURHOOD => {
+            let params: NeighbourhoodParams = parse(request)?;
+            let centre = find_centre(analysis, &params).ok_or((
+                ErrorCode::InvalidParams,
+                "no model matches the request".to_string(),
+            ))?;
+            let reach = reach_of(params.upstream, params.downstream);
+            let column = params.column.as_deref();
+            reply(prepare_neighbourhood(analysis, &centre, column, reach))
+        }
+        method::IMPACT_REPORT => {
+            let params: ImpactReportParams = parse(request)?;
+            let column = analysis.column_id(&params.column);
+            reply(prepare_impact_report(analysis, &column))
+        }
+        method::COMPILED_SQL => {
+            let params: CompiledSqlParams = parse(request)?;
+            let node = find_node_of_uri(analysis, &params.text_document.uri);
+            let variant = variant_of(params.variant);
+            reply(node.and_then(|node| prepare_compiled_sql(analysis, &node, variant)))
+        }
+        method::MAP_RANGE => {
+            let params: MapRangeParams = parse(request)?;
+            let node =
+                find_node_of_uri(analysis, &params.text_document.uri).ok_or((
+                    ErrorCode::InvalidParams,
+                    "not a model file of this project".to_string(),
+                ))?;
+            let variant = variant_of(params.variant);
+            reply(map_range(
+                analysis,
+                &node,
+                variant,
+                params.direction,
+                params.range,
+            ))
+        }
+        method::COVERAGE => reply(prepare_coverage(analysis)),
+        other => Err((ErrorCode::MethodNotFound, format!("unknown method {other}"))),
+    }
+}
+
+fn parse<T: DeserializeOwned>(request: &Request) -> Result<T, (ErrorCode, String)> {
+    serde_json::from_value(request.params.clone()).map_err(|error| {
+        let message = format!("invalid params for {}: {error}", request.method);
+        (ErrorCode::InvalidParams, message)
+    })
+}
+
+fn reply(value: impl Serialize) -> Answer {
+    serde_json::to_value(value)
+        .map_err(|error| (ErrorCode::InternalError, error.to_string()))
+}
+
+fn parse_uri(uri: &str) -> Result<Uri, (ErrorCode, String)> {
+    uri.parse::<Uri>()
+        .map_err(|_| (ErrorCode::InvalidParams, format!("not a URI: {uri}")))
+}
+
+fn find_file<'a>(analysis: &'a Analysis, uri: &str) -> Option<&'a FileIndex> {
+    let path = path_from_uri(uri)?;
+    analysis.file_index_of_path(&path)
+}
+
+fn find_node_of_uri(analysis: &Analysis, uri: &str) -> Option<s2_project::NodeId> {
+    let path = path_from_uri(uri)?;
+    analysis.node_of_file(&path).cloned()
+}
+
+fn find_centre(
+    analysis: &Analysis,
+    params: &NeighbourhoodParams,
+) -> Option<s2_project::NodeId> {
+    if let Some(document) = &params.text_document {
+        return find_node_of_uri(analysis, &document.uri);
+    }
+    analysis.find_node_named(params.node.as_deref()?)
+}
+
+fn with_spot<T>(
+    analysis: &Analysis,
+    uri: &Uri,
+    position: Position,
+    answer: impl FnOnce(&crate::navigate::Spot) -> T,
+) -> Option<T> {
+    let file = find_file(analysis, uri.as_str())?;
+    let offset = file.template_offset(TextPosition {
+        line: position.line,
+        character: position.character,
+    })?;
+    let spot = find_spot(analysis, file, offset)?;
+    Some(answer(&spot))
+}
+
+fn to_lsp_position(position: TextPosition) -> Position {
+    Position::new(position.line, position.character)
+}
+
+fn to_lsp_range(range: TextRange) -> Range {
+    Range::new(to_lsp_position(range.start), to_lsp_position(range.end))
+}
+
+fn to_locations(locations: Vec<FileLocation>) -> Option<Vec<Location>> {
+    let converted: Vec<Location> = locations
+        .into_iter()
+        .filter_map(|location| {
+            Some(Location {
+                uri: location.uri.parse().ok()?,
+                range: to_lsp_range(location.range),
+            })
+        })
+        .collect();
+    (!converted.is_empty()).then_some(converted)
+}
+
+/// CTEs and output columns, in file order.
+#[allow(deprecated)]
+fn gather_document_symbols(
+    analysis: &Analysis,
+    file: &FileIndex,
+) -> Vec<DocumentSymbol> {
+    let Some(render) = file.renders.first() else {
+        return Vec::new();
+    };
+    let symbol = |name: String, kind: SymbolKind, range: TextRange| DocumentSymbol {
+        name,
+        detail: None,
+        kind,
+        tags: None,
+        deprecated: None,
+        range: to_lsp_range(range),
+        selection_range: to_lsp_range(range),
+        children: None,
+    };
+    let mut symbols = Vec::new();
+    let parsed = s2_sql::parse_statements(render.compiled.as_str());
+    let ctes = s2_sql::find_model_query(&parsed)
+        .and_then(|query| query.with.as_ref())
+        .map(|with| with.cte_tables.as_slice())
+        .unwrap_or_default();
+    for cte in ctes {
+        let Some(span) = s2_sql::locate_span(&render.compiled, cte.alias.name.span)
+        else {
+            continue;
+        };
+        if let Some(location) = analysis.location_in_file(file, render, span) {
+            symbols.push(symbol(
+                cte.alias.name.value.clone(),
+                SymbolKind::NAMESPACE,
+                location.range,
+            ));
+        }
+    }
+    for output in &render.outputs {
+        if let Some(location) = analysis.location_in_file(file, render, output.defined)
+        {
+            symbols.push(symbol(
+                output.name.clone(),
+                SymbolKind::FIELD,
+                location.range,
+            ));
+        }
+    }
+    symbols
+        .sort_by_key(|symbol| (symbol.range.start.line, symbol.range.start.character));
+    symbols
+}

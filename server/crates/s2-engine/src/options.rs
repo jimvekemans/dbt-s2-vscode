@@ -1,5 +1,6 @@
 //! What to compile and where the engine may write.
 
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
 
 /// Whether the engine may install missing packages (network, writes `dbt_packages/`
@@ -69,4 +70,26 @@ impl EngineOptions {
     pub fn profiles_dir(&self) -> &Path {
         self.profiles_dir.as_deref().unwrap_or(&self.project_dir)
     }
+}
+
+/// `~/.cache/dbt-s2/projects/<folder>-<hash of the full path>`.
+pub fn prepare_default_cache_dir(project: &Path) -> PathBuf {
+    let full_path = project
+        .canonicalize()
+        .unwrap_or_else(|_| project.to_path_buf());
+    let mut hasher = DefaultHasher::new();
+    full_path.hash(&mut hasher);
+    let folder = full_path
+        .file_name()
+        .map(|name| name.to_string_lossy().to_string())
+        .unwrap_or_else(|| "project".to_string());
+    let cache_root = std::env::var_os("XDG_CACHE_HOME")
+        .map(PathBuf::from)
+        .or_else(|| {
+            std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".cache"))
+        })
+        .unwrap_or_else(std::env::temp_dir);
+    cache_root
+        .join("dbt-s2/projects")
+        .join(format!("{folder}-{:016x}", hasher.finish()))
 }

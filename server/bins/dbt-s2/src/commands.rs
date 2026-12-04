@@ -8,11 +8,21 @@ use crate::cli::{
     OutputFormat, TraceArgs, VariantArg,
 };
 use crate::output;
-use crate::source::load_project;
+use crate::source::{apply_offline_environment, load_project, report_placeholders};
 
 pub fn run_lsp(_cli: &Cli, args: &LspArgs) -> miette::Result<()> {
-    println!("lsp: would serve on {} (dummy)", args.pipe.display());
-    Ok(())
+    let session = s2_lsp::connect_to_pipe(&args.pipe).into_diagnostic()?;
+    // Still the only thread, and only now is the project known.
+    let engine_options = session.options().engine_options();
+    let placeholders = match apply_offline_environment(&engine_options) {
+        Ok(placeholders) => placeholders,
+        Err(error) => {
+            kit_log::warn("no offline placeholders set", &[("reason", &error)]);
+            Vec::new()
+        }
+    };
+    report_placeholders(&placeholders);
+    session.serve(&placeholders).into_diagnostic()
 }
 
 pub fn export_lineage(cli: &Cli, args: &LineageArgs) -> miette::Result<()> {

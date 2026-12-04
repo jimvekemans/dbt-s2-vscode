@@ -63,7 +63,12 @@ pub enum OutputFormat {
 #[derive(Debug, Subcommand)]
 pub enum Command {
     /// Run the language server (the VS Code extension starts this)
-    #[command(after_long_help = "Examples:\n  dbt-s2 lsp --pipe /tmp/dbt-s2.sock")]
+    #[command(
+        after_long_help = "Examples:\n  dbt-s2 lsp --pipe /tmp/dbt-s2.sock\n\n\
+        The project and its settings come from the client's initializationOptions \
+        (projectDir, profilesDir, target, vars, cacheDir, sourceColumns, debounceMs). \
+        Never stdio: the embedded dbt engine may print to stdout."
+    )]
     Lsp(LspArgs),
 
     /// Export the column lineage of the whole project as JSON
@@ -117,7 +122,7 @@ pub enum Command {
 
 #[derive(Debug, Args)]
 pub struct LspArgs {
-    /// Unix socket to serve LSP on (created by the client)
+    /// Unix socket the client listens on; the server connects to it and speaks LSP
     #[arg(long, env = "DBT_S2_PIPE")]
     pub pipe: PathBuf,
 }

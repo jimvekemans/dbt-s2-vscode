@@ -1,1 +1,245 @@
-//! Language server handlers and custom requests.
+//! The dbt S2 language server: column lineage behind F12, Shift+F12, hover, problems
+//! and the `dbtS2/...` requests of the VS Code extension.
+//!
+//! The server connects to the Unix socket its client listens on (never stdio: the
+//! embedded engine may print to stdout), reads `initialize` before any thread starts,
+//! and then serves one project.
+
+mod analysis;
+mod describe;
+mod diagnostics;
+mod jinja;
+mod navigate;
+mod paths;
+pub mod protocol;
+mod reports;
+mod server;
+mod transport;
+mod worker;
+
+use std::io::BufReader;
+use std::os::unix::net::UnixStream;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use lsp_server::{Message, RequestId, Response};
+use lsp_types::{
+    HoverProviderCapability, OneOf, SaveOptions, ServerCapabilities, ServerInfo,
+    TextDocumentSyncCapability, TextDocumentSyncKind, TextDocumentSyncOptions,
+    TextDocumentSyncSaveOptions,
+};
+use s2_engine::{EngineOptions, EnvPlaceholder, prepare_default_cache_dir};
+use s2_project::SourceColumns;
+use serde_json::Value;
+
+use crate::paths::path_from_uri;
+use crate::protocol::{InitializationOptions, PlaceholderInfo, SourceColumnPolicy};
+
+const DEFAULT_DEBOUNCE: Duration = Duration::from_millis(300);
+
+/// What the client's `initializationOptions` ask for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ServerOptions {
+    pub project_dir: PathBuf,
+    pub profiles_dir: Option<PathBuf>,
+    pub target: Option<String>,
+    pub vars: Option<String>,
+    pub cache_dir: Option<PathBuf>,
+    pub source_columns: SourceColumns,
+    pub debounce: Duration,
+}
+
+impl ServerOptions {
+    pub fn from_initialization(options: InitializationOptions) -> ServerOptions {
+        let source_columns = match options.source_columns {
+            None | Some(SourceColumnPolicy::Auto) => SourceColumns::Auto,
+            Some(SourceColumnPolicy::Complete) => SourceColumns::Complete,
+            Some(SourceColumnPolicy::Partial) => SourceColumns::Partial,
+        };
+        ServerOptions {
+            project_dir: PathBuf::from(options.project_dir),
+            profiles_dir: options.profiles_dir.map(PathBuf::from),
+            target: options.target.filter(|target| !target.is_empty()),
+            vars: options.vars.filter(|vars| !vars.trim().is_empty()),
+            cache_dir: options.cache_dir.map(PathBuf::from),
+            source_columns,
+            debounce: options
+                .debounce_ms
+                .map_or(DEFAULT_DEBOUNCE, |ms| Duration::from_millis(ms.into())),
+        }
+    }
+
+    pub fn engine_options(&self) -> EngineOptions {
+        let cache_dir = self
+            .cache_dir
+            .clone()
+            .unwrap_or_else(|| prepare_default_cache_dir(&self.project_dir));
+        let mut options =
+            EngineOptions::for_project(&self.project_dir).cache_in(&cache_dir);
+        if let Some(profiles_dir) = &self.profiles_dir {
+            options = options.profiles_in(profiles_dir);
+        }
+        if let Some(target) = &self.target {
+            options = options.target(target);
+        }
+        if let Some(vars) = &self.vars {
+            options = options.vars(vars);
+        }
+        options
+    }
+
+    /// The project folder as the engine reports paths under it.
+    pub fn project_root(&self) -> PathBuf {
+        self.project_dir
+            .canonicalize()
+            .unwrap_or_else(|_| self.project_dir.clone())
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum LspError {
+    #[error("cannot connect to the client's socket {path}: {reason}")]
+    Connect { path: PathBuf, reason: String },
+    #[error("the client hung up before sending `initialize`")]
+    NoInitialize,
+    #[error("the client's `initialize` names no project: {reason}")]
+    NoProject { reason: String },
+    #[error("lost the connection to the client: {0}")]
+    Io(String),
+}
+
+/// Connected, with `initialize` read and not yet answered; no thread started.
+pub struct PendingSession {
+    reader: BufReader<UnixStream>,
+    writer: UnixStream,
+    initialize_id: RequestId,
+    options: ServerOptions,
+}
+
+/// Connects to the socket at `pipe` and reads the client's `initialize` request.
+pub fn connect_to_pipe(pipe: &Path) -> Result<PendingSession, LspError> {
+    let stream = UnixStream::connect(pipe).map_err(|error| LspError::Connect {
+        path: pipe.to_path_buf(),
+        reason: error.to_string(),
+    })?;
+    let writer = stream
+        .try_clone()
+        .map_err(|error| LspError::Io(error.to_string()))?;
+    let mut reader = BufReader::new(stream);
+    loop {
+        let message = Message::read(&mut reader)
+            .map_err(|error| LspError::Io(error.to_string()))?
+            .ok_or(LspError::NoInitialize)?;
+        let Message::Request(request) = message else {
+            continue;
+        };
+        if request.method != "initialize" {
+            continue;
+        }
+        let mut session = PendingSession {
+            reader,
+            writer,
+            initialize_id: request.id.clone(),
+            options: ServerOptions::from_initialization(
+                InitializationOptions::default(),
+            ),
+        };
+        match read_initialization(&request.params) {
+            Ok(options) => {
+                session.options = ServerOptions::from_initialization(options)
+            }
+            Err(reason) => {
+                session.refuse(&reason);
+                return Err(LspError::NoProject { reason });
+            }
+        }
+        return Ok(session);
+    }
+}
+
+/// `initializationOptions`, with the project folder defaulting to the workspace root.
+fn read_initialization(params: &Value) -> Result<InitializationOptions, String> {
+    let given = params
+        .get("initializationOptions")
+        .filter(|value| !value.is_null())
+        .cloned()
+        .unwrap_or_else(|| Value::Object(Default::default()));
+    let mut given = given;
+    let has_project = given
+        .get("projectDir")
+        .and_then(Value::as_str)
+        .is_some_and(|dir| !dir.is_empty());
+    if !has_project {
+        let root_uri = params["rootUri"]
+            .as_str()
+            .or_else(|| params["workspaceFolders"][0]["uri"].as_str())
+            .ok_or("set initializationOptions.projectDir or open a folder")?;
+        let root =
+            path_from_uri(root_uri).ok_or("the workspace is not a local folder")?;
+        given["projectDir"] = Value::String(root.display().to_string());
+    }
+    serde_json::from_value(given).map_err(|error| error.to_string())
+}
+
+impl PendingSession {
+    pub fn options(&self) -> &ServerOptions {
+        &self.options
+    }
+
+    /// Answers `initialize` and serves until the client sends `exit` or hangs up.
+    /// `placeholders` are the variables the caller set before any thread started.
+    pub fn serve(self, placeholders: &[EnvPlaceholder]) -> Result<(), LspError> {
+        let placeholders: Vec<PlaceholderInfo> = placeholders
+            .iter()
+            .map(|placeholder| PlaceholderInfo {
+                name: placeholder.name.clone(),
+                needed_by: placeholder.needed_by.clone(),
+            })
+            .collect();
+        let (connection, io_threads) =
+            transport::spawn_transport(self.reader, self.writer)
+                .map_err(|error| LspError::Io(error.to_string()))?;
+        let result = serde_json::json!({
+            "capabilities": prepare_capabilities(),
+            "serverInfo": ServerInfo {
+                name: "dbt-s2".to_string(),
+                version: Some(env!("CARGO_PKG_VERSION").to_string()),
+            },
+        });
+        let response = Response::new_ok(self.initialize_id, result);
+        let _ = connection.sender.send(response.into());
+        let outcome = server::run(&connection, self.options, placeholders);
+        drop(connection);
+        io_threads.join();
+        outcome
+    }
+
+    fn refuse(&mut self, reason: &str) {
+        let response = Response::new_err(
+            self.initialize_id.clone(),
+            lsp_server::ErrorCode::InvalidParams as i32,
+            reason.to_string(),
+        );
+        let _ = Message::from(response).write(&mut self.writer);
+    }
+}
+
+fn prepare_capabilities() -> ServerCapabilities {
+    ServerCapabilities {
+        text_document_sync: Some(TextDocumentSyncCapability::Options(
+            TextDocumentSyncOptions {
+                open_close: Some(true),
+                change: Some(TextDocumentSyncKind::NONE),
+                save: Some(TextDocumentSyncSaveOptions::SaveOptions(SaveOptions {
+                    include_text: Some(false),
+                })),
+                ..TextDocumentSyncOptions::default()
+            },
+        )),
+        definition_provider: Some(OneOf::Left(true)),
+        references_provider: Some(OneOf::Left(true)),
+        hover_provider: Some(HoverProviderCapability::Simple(true)),
+        document_symbol_provider: Some(OneOf::Left(true)),
+        ..ServerCapabilities::default()
+    }
+}

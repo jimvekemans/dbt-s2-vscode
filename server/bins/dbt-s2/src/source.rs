@@ -1,6 +1,5 @@
 //! Loading a project from `--project` (the embedded engine) or `--artifacts`.
 
-use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -8,7 +7,7 @@ use miette::{IntoDiagnostic, miette};
 use s2_catalog::Catalog;
 use s2_engine::{
     EngineOptions, EngineProject, EngineStats, EnvPlaceholder, PackageInstall,
-    gather_offline_environment,
+    gather_offline_environment, prepare_default_cache_dir,
 };
 use s2_graph::{IndexedProject, index_project};
 use s2_project::{
@@ -36,11 +35,16 @@ pub fn prepare_offline_environment(cli: &Cli) -> miette::Result<Vec<EnvPlacehold
     let Some(project) = &source.project else {
         return Ok(Vec::new());
     };
-    let placeholders =
-        gather_offline_environment(&prepare_engine_options(source, project))
-            .into_diagnostic()?;
+    apply_offline_environment(&prepare_engine_options(source, project))
+}
+
+/// Sets the placeholders `options` need. Only sound while no other thread runs.
+pub fn apply_offline_environment(
+    options: &EngineOptions,
+) -> miette::Result<Vec<EnvPlaceholder>> {
+    let placeholders = gather_offline_environment(options).into_diagnostic()?;
     for placeholder in &placeholders {
-        // SAFETY: called at the start of `main`, before any thread exists.
+        // SAFETY: every caller runs before any thread exists.
         #[allow(unsafe_code)]
         unsafe {
             std::env::set_var(&placeholder.name, &placeholder.value)
@@ -141,28 +145,6 @@ fn prepare_engine_options(source: &SourceArgs, project: &Path) -> EngineOptions 
         options = options.vars(vars);
     }
     options
-}
-
-/// `~/.cache/dbt-s2/projects/<folder>-<hash of the full path>`.
-fn prepare_default_cache_dir(project: &Path) -> PathBuf {
-    let full_path = project
-        .canonicalize()
-        .unwrap_or_else(|_| project.to_path_buf());
-    let mut hasher = DefaultHasher::new();
-    full_path.hash(&mut hasher);
-    let folder = full_path
-        .file_name()
-        .map(|name| name.to_string_lossy().to_string())
-        .unwrap_or_else(|| "project".to_string());
-    let cache_root = std::env::var_os("XDG_CACHE_HOME")
-        .map(PathBuf::from)
-        .or_else(|| {
-            std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".cache"))
-        })
-        .unwrap_or_else(std::env::temp_dir);
-    cache_root
-        .join("dbt-s2/projects")
-        .join(format!("{folder}-{:016x}", hasher.finish()))
 }
 
 /// Measures the time spent inside the source, so compiling and tracing are reported

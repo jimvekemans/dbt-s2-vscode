@@ -21,7 +21,7 @@ pub use environment::{
     EXPERIMENTAL_ADAPTERS_VARIABLE, EnvPlaceholder, gather_missing_env_vars,
     gather_offline_environment,
 };
-pub use options::{EngineOptions, PackageInstall};
+pub use options::{EngineOptions, PackageInstall, prepare_default_cache_dir};
 pub use project::{EngineProject, EngineStats};
 
 #[derive(Debug, thiserror::Error)]
