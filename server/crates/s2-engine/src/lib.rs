@@ -46,6 +46,11 @@ pub enum EngineError {
         install_path: PathBuf,
         missing: Vec<String>,
     },
+    #[error(
+        "{path} cannot be changed ({reason}), and dbt adds the line \
+         `dbt_internal_packages/` to it before it compiles; add that line yourself"
+    )]
+    GitignoreNotWritable { path: PathBuf, reason: String },
     #[error("cannot use the cache directory {path}: {reason}")]
     CacheDirectory { path: PathBuf, reason: String },
     #[error("dbt could not compile {project}: {message}")]

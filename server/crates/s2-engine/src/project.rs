@@ -25,7 +25,7 @@ use crate::driver::{
     CompiledPass, Driver, PassArgs, RenderedPass, Schedule, evict_renders,
     is_cache_error, is_no_files_changed,
 };
-use crate::environment::check_environment;
+use crate::environment::{check_environment, check_gitignore};
 use crate::packages::{check_packages, find_install_path};
 use crate::reported::{
     Reparsed, ReportedProblems, gather_located_errors, take_reported_errors,
@@ -107,6 +107,7 @@ impl EngineProject {
         let project_dir = standardize_project_dir(options.project_dir())?;
         let cache_dir = prepare_cache_dir(options.cache_dir.as_deref())?;
         check_environment(&options)?;
+        check_gitignore(&project_dir)?;
         check_packages(&project_dir, options.package_install)?;
 
         let parser = DefaultCliParserFactory.create("dbt-oss", "2.0.11");

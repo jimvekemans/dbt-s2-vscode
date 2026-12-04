@@ -87,6 +87,30 @@ pub(crate) fn check_environment(options: &EngineOptions) -> Result<(), EngineErr
     }
 }
 
+/// The line the fork's loader appends to an existing `.gitignore`; on a read-only
+/// project that write fails and the whole load with it.
+const INTERNAL_PACKAGES_LINE: &str = "dbt_internal_packages/";
+
+/// Fails, naming the file and the fix, when the fork would have to add its line to a
+/// `.gitignore` it cannot write. Changes nothing.
+pub(crate) fn check_gitignore(project_dir: &Path) -> Result<(), EngineError> {
+    let path = project_dir.join(".gitignore");
+    let Ok(text) = std::fs::read_to_string(&path) else {
+        return Ok(());
+    };
+    if text.contains(INTERNAL_PACKAGES_LINE) {
+        return Ok(());
+    }
+    std::fs::OpenOptions::new()
+        .append(true)
+        .open(&path)
+        .map(|_| ())
+        .map_err(|error| EngineError::GitignoreNotWritable {
+            path,
+            reason: error.to_string(),
+        })
+}
+
 fn read_text(path: &Path) -> Result<String, EngineError> {
     std::fs::read_to_string(path).map_err(|error| EngineError::Read {
         path: path.to_path_buf(),
@@ -157,6 +181,60 @@ fn gather_env_vars_without_default(text: &str) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn scratch(name: &str, gitignore: Option<&str>) -> std::path::PathBuf {
+        let dir = std::env::temp_dir()
+            .join(format!("s2-engine-gitignore-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        if let Some(text) = gitignore {
+            std::fs::write(dir.join(".gitignore"), text).unwrap();
+        }
+        dir
+    }
+
+    fn make_read_only(file: &Path) {
+        let mut permissions = std::fs::metadata(file).unwrap().permissions();
+        permissions.set_readonly(true);
+        std::fs::set_permissions(file, permissions).unwrap();
+    }
+
+    #[test]
+    fn a_read_only_gitignore_without_the_line_is_named_with_the_fix() {
+        let dir = scratch("missing-line", Some("target/\n"));
+        make_read_only(&dir.join(".gitignore"));
+        if std::fs::OpenOptions::new()
+            .append(true)
+            .open(dir.join(".gitignore"))
+            .is_ok()
+        {
+            return; // running as root: permissions do not apply
+        }
+        let message = check_gitignore(&dir).unwrap_err().to_string();
+        assert!(
+            message.contains(".gitignore cannot be changed"),
+            "{message}"
+        );
+        assert!(message.contains("`dbt_internal_packages/`"), "{message}");
+        assert_eq!(
+            std::fs::read_to_string(dir.join(".gitignore")).unwrap(),
+            "target/\n"
+        );
+    }
+
+    #[test]
+    fn a_gitignore_that_has_the_line_or_can_take_it_or_is_absent_passes_untouched() {
+        let has_line = scratch("has-line", Some("dbt_internal_packages/\n"));
+        make_read_only(&has_line.join(".gitignore"));
+        assert!(check_gitignore(&has_line).is_ok());
+        let writable = scratch("writable", Some("target/"));
+        assert!(check_gitignore(&writable).is_ok());
+        assert_eq!(
+            std::fs::read_to_string(writable.join(".gitignore")).unwrap(),
+            "target/"
+        );
+        assert!(check_gitignore(&scratch("absent", None)).is_ok());
+    }
 
     const PROFILES: &str = r#"other:
   outputs:
