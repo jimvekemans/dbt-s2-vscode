@@ -1,8 +1,9 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
+use s2_catalog::Completeness;
 use s2_catalog::{Catalog, DatabaseName, RelationKey};
-use s2_lineage::{InputRole, UsageRole};
+use s2_lineage::{Confidence, InputRole, IssueKind, UsageRole};
 use s2_project::{
     ArtifactProject, CompiledRender, DeclaredColumn, Materialization, NodeConfig,
     ProjectNode, ProjectSnapshot, ProjectSource, RenderVariant, SourceColumns,
@@ -620,4 +621,161 @@ fn index_stops_at_the_pass_limit_when_answers_never_settle() {
     let project = index_project(&mut source, SourceColumns::Complete).unwrap();
     assert_eq!(project.introspection.passes, MAX_INTROSPECTION_PASSES);
     assert_eq!(project.introspection.settled, Settled::PassLimitReached);
+}
+
+/// Loads the first snapshot; each file refresh moves to the next and reports
+/// `changed` as recompiled. Introspection never changes anything.
+struct SnapshotSequence {
+    snapshots: Vec<ProjectSnapshot>,
+    changed: Vec<NodeId>,
+}
+
+impl ProjectSource for SnapshotSequence {
+    fn load_project(&mut self) -> Result<ProjectSnapshot, s2_project::ProjectError> {
+        Ok(self.snapshots[0].clone())
+    }
+
+    fn refresh_changed_files(
+        &mut self,
+        _changed_files: &[std::path::PathBuf],
+    ) -> Result<s2_project::SnapshotUpdate, s2_project::ProjectError> {
+        self.snapshots.remove(0);
+        Ok(s2_project::SnapshotUpdate {
+            snapshot: self.snapshots[0].clone(),
+            changed_nodes: self.changed.clone(),
+        })
+    }
+
+    fn refresh_introspection(
+        &mut self,
+        _catalog: &Catalog,
+    ) -> Result<Option<s2_project::SnapshotUpdate>, s2_project::ProjectError> {
+        Ok(None)
+    }
+}
+
+fn index_auto(snapshots: Vec<ProjectSnapshot>) -> (IndexedProject, SnapshotSequence) {
+    let mut source = SnapshotSequence {
+        snapshots,
+        changed: vec![model_id("stg_orders")],
+    };
+    let project = index_project(&mut source, SourceColumns::Auto).unwrap();
+    (project, source)
+}
+
+fn orders_and_customers(stg_orders_sql: &str) -> ProjectSnapshot {
+    snapshot(vec![
+        source("orders", &["id", "amount"]),
+        source("customers", &["id", "name"]),
+        model("stg_orders", stg_orders_sql, &["source.shop.raw.orders"]),
+        model(
+            "stg_customers",
+            "select id, name from raw.customers",
+            &["source.shop.raw.customers"],
+        ),
+    ])
+}
+
+fn coverage_of(project: &IndexedProject, node: &str, name: &str) -> ColumnCoverage {
+    let lineage = project.lineage.find_node(&model_id(node)).unwrap();
+    lineage.find_column(name).unwrap().coverage
+}
+
+fn source_completeness(project: &IndexedProject, table: &str) -> Completeness {
+    use s2_catalog::SchemaLookup;
+    let key = RelationKey::new("raw", table);
+    project.catalog.find_relation(&key).unwrap().1.completeness
+}
+
+#[test]
+fn auto_makes_a_source_partial_once_a_model_reads_a_column_it_does_not_list() {
+    let sql = "with o as (select * from raw.orders) select o.id, o.discount from o";
+    let (project, _) = index_auto(vec![orders_and_customers(sql)]);
+
+    let coverage = project.summarize_coverage();
+    assert_eq!(
+        coverage.partial_sources,
+        [PartialSource {
+            node: NodeId("source.shop.raw.orders".to_string()),
+            missing_columns: vec!["discount".to_string()],
+            read_by: vec![model_id("stg_orders")],
+        }]
+    );
+    assert!(coverage.lineage_issues.is_empty(), "{coverage:?}");
+    assert_eq!(
+        coverage_of(&project, "stg_orders", "discount"),
+        ColumnCoverage::Traced(Confidence::ThroughUnknownColumns)
+    );
+    assert_eq!(
+        coverage_of(&project, "stg_orders", "id"),
+        ColumnCoverage::Traced(Confidence::Certain)
+    );
+    assert_eq!(source_completeness(&project, "orders"), Completeness::Open);
+    assert_eq!(
+        source_completeness(&project, "customers"),
+        Completeness::Closed
+    );
+}
+
+#[test]
+fn auto_counts_unlisted_columns_that_only_filter_rows() {
+    let sql = "select id from raw.orders where is_deleted = 0";
+    let (project, _) = index_auto(vec![orders_and_customers(sql)]);
+    let partial = &project.summarize_coverage().partial_sources;
+    assert_eq!(partial.len(), 1);
+    assert_eq!(partial[0].missing_columns, ["is_deleted"]);
+}
+
+#[test]
+fn auto_follows_a_model_star_back_to_the_source() {
+    let project_snapshot = snapshot(vec![
+        source("orders", &["id", "amount"]),
+        model(
+            "all_orders",
+            "select * from raw.orders",
+            &["source.shop.raw.orders"],
+        ),
+        model(
+            "stg_orders",
+            "select a.id, a.discount from dw.all_orders a",
+            &["model.shop.all_orders"],
+        ),
+    ]);
+    let (project, _) = index_auto(vec![project_snapshot]);
+    let partial = &project.summarize_coverage().partial_sources;
+    assert_eq!(partial.len(), 1);
+    assert_eq!(partial[0].missing_columns, ["discount"]);
+    assert_eq!(partial[0].read_by, [model_id("stg_orders")]);
+}
+
+#[test]
+fn auto_leaves_sources_complete_when_the_reading_is_ambiguous() {
+    let sql =
+        "select o.id, discount from raw.orders o join raw.customers c on o.id = c.id";
+    let (project, _) = index_auto(vec![orders_and_customers(sql)]);
+    let coverage = project.summarize_coverage();
+    assert!(coverage.partial_sources.is_empty());
+    assert_eq!(
+        coverage.lineage_issues.get(&IssueKind::UnknownColumn),
+        Some(&1)
+    );
+}
+
+#[test]
+fn auto_closes_a_source_again_when_the_unlisted_read_goes_away() {
+    let before = orders_and_customers("select id, discount from raw.orders");
+    let after = orders_and_customers("select id, amount from raw.orders");
+    let (mut project, mut source) = index_auto(vec![before, after]);
+    assert_eq!(source_completeness(&project, "orders"), Completeness::Open);
+
+    project.refresh_changed_files(&mut source, &[]).unwrap();
+    assert!(project.summarize_coverage().partial_sources.is_empty());
+    assert_eq!(
+        source_completeness(&project, "orders"),
+        Completeness::Closed
+    );
+    assert_eq!(
+        coverage_of(&project, "stg_orders", "amount"),
+        ColumnCoverage::Traced(Confidence::Certain)
+    );
 }

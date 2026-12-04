@@ -13,7 +13,9 @@ use s2_sql::sqlparser::tokenizer::Span;
 
 use crate::query::Tracer;
 use crate::scope::{ColumnMatch, Frame, Lineage, ScopeColumn};
-use crate::{ColumnInput, InputRole, IssueKind, SymbolKind, SymbolTarget, Transform};
+use crate::{
+    ColumnInput, Confidence, InputRole, IssueKind, SymbolKind, SymbolTarget, Transform,
+};
 
 /// Named windows can refer to each other; this bounds a cycle.
 const MAX_WINDOW_CHAIN: usize = 8;
@@ -544,6 +546,13 @@ impl Tracer<'_> {
         if let Some((kind, message)) = found.issue {
             self.add_issue(kind, message, column.span);
         }
+        let unknown_reads = found
+            .lineage
+            .inputs
+            .iter()
+            .filter(|input| input.confidence == Confidence::ThroughUnknownColumns)
+            .map(|input| input.column.clone());
+        self.unknown_column_reads.extend(unknown_reads);
         self.add_symbol(
             &column.value,
             SymbolKind::Column,

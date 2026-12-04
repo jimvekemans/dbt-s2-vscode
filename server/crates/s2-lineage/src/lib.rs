@@ -205,6 +205,9 @@ pub struct QueryLineage {
     /// In source order.
     pub symbols: Vec<Symbol>,
     pub issues: Vec<LineageIssue>,
+    /// References in any scope that only a relation's unknown columns can supply,
+    /// whether or not they reach the result; sorted, deduplicated.
+    pub unknown_column_reads: Vec<BaseColumn>,
 }
 
 /// `text` is what the query was parsed from: unaliased select items are named by it.
@@ -227,7 +230,14 @@ pub fn trace_query(
         relations_read: standardize_reads(tracer.reads),
         symbols,
         issues: tracer.issues,
+        unknown_column_reads: standardize_unknown_reads(tracer.unknown_column_reads),
     }
+}
+
+fn standardize_unknown_reads(mut reads: Vec<BaseColumn>) -> Vec<BaseColumn> {
+    reads.sort();
+    reads.dedup();
+    reads
 }
 
 fn prepare_output(column: &ScopeColumn) -> OutputColumn {

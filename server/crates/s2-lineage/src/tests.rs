@@ -697,3 +697,22 @@ fn probes_singlestore_rejects() {
         parenthesized.issues
     );
 }
+
+#[test]
+fn records_unknown_column_reads_in_every_scope() {
+    let mut catalog = Catalog::new();
+    catalog.update_or_create_relation(
+        RelationKey::new("raw", "o"),
+        RelationSchema::open(),
+    );
+    let sql = "with c as (select * from raw.o), \
+               unused as (select c.dropped from c) \
+               select c.kept from c where c.flag = 1 and c.kept > 0";
+    let lineage = trace_with(sql, &catalog);
+    let reads: Vec<String> = lineage
+        .unknown_column_reads
+        .iter()
+        .map(render_column)
+        .collect();
+    assert_eq!(reads, ["raw.o.dropped", "raw.o.flag", "raw.o.kept"]);
+}

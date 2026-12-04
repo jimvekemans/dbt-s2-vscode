@@ -8,8 +8,8 @@ use serde_json::{Value, json};
 
 use s2_graph::{
     ColumnCounts, ColumnCoverage, ColumnEdge, ColumnId, ColumnTrace, CoverageReport,
-    DocumentedCheck, ImpactReport, IndexedProject, NodeStatus, ProjectLineage,
-    TraceStep, UntracedReason,
+    DocumentedCheck, ImpactReport, IndexedProject, NodeStatus, PartialSource,
+    ProjectLineage, TraceStep, UntracedReason,
 };
 use s2_lineage::{Confidence, InputRole, UsageRole};
 use s2_project::{NodeId, NodeKind, ProjectSnapshot, RenderVariant};
@@ -316,6 +316,7 @@ pub fn render_corpus(summary: &CorpusSummary, report_path: Option<&Path>) -> Str
         "\nEdges through unknown columns: {edges}, from {} relations (see the report)",
         open_relations.len()
     );
+    render_partial_sources(&mut text, &summary.coverage.partial_sources);
     let reasons = gather_untraced_reasons(summary.coverage);
     render_counts(&mut text, "Untraced columns by reason", &reasons);
     let checked = totals.documented_all_inferred + totals.documented_missing;
@@ -332,6 +333,26 @@ pub fn render_corpus(summary: &CorpusSummary, report_path: Option<&Path>) -> Str
         let _ = writeln!(text, "Report: {}", path.display());
     }
     text
+}
+
+fn render_partial_sources(text: &mut String, partial_sources: &[PartialSource]) {
+    let missing: usize = partial_sources
+        .iter()
+        .map(|partial| partial.missing_columns.len())
+        .sum();
+    let _ = writeln!(
+        text,
+        "\nSources whose YAML misses columns that models read: {}, {missing} columns",
+        partial_sources.len()
+    );
+    for partial in partial_sources {
+        let _ = writeln!(
+            text,
+            "   {}: {}",
+            partial.node.0,
+            partial.missing_columns.join(", ")
+        );
+    }
 }
 
 fn render_counts<K: std::fmt::Debug>(
@@ -409,6 +430,14 @@ pub fn corpus_totals_to_json(summary: &CorpusSummary) -> Value {
         "node_statuses": map_to_json(&coverage.node_statuses),
         "lineage_issues": map_to_json(&coverage.lineage_issues),
         "untraced_by_reason": map_to_json(&gather_untraced_reasons(coverage)),
+        "partial_sources": {
+            "sources": coverage.partial_sources.len(),
+            "missing_columns": coverage
+                .partial_sources
+                .iter()
+                .map(|partial| partial.missing_columns.len())
+                .sum::<usize>(),
+        },
         "documented": {
             "models": totals.documented_models,
             "all_inferred": totals.documented_all_inferred,
@@ -466,7 +495,24 @@ pub fn corpus_to_json(summary: &CorpusSummary) -> Value {
         "nodes": nodes,
         "untraced": untraced,
         "issues": gather_issues(summary.lineage()),
+        "partial_sources": partial_sources_to_json(&summary.coverage.partial_sources),
     })
+}
+
+fn partial_sources_to_json(partial_sources: &[PartialSource]) -> Value {
+    let sources: Vec<Value> = partial_sources
+        .iter()
+        .map(|partial| {
+            let read_by: Vec<&str> =
+                partial.read_by.iter().map(|id| id.0.as_str()).collect();
+            json!({
+                "node": partial.node.0,
+                "missing_columns": partial.missing_columns,
+                "read_by": read_by,
+            })
+        })
+        .collect();
+    Value::Array(sources)
 }
 
 /// Upstream nodes that edges pass through with unknown columns, by edge count.

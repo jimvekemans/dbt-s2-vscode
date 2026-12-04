@@ -4,6 +4,7 @@ mod build;
 mod coverage;
 mod index;
 mod indexed;
+mod partial;
 mod queries;
 
 #[cfg(test)]
@@ -282,6 +283,15 @@ pub struct CoverageTotals {
     pub documented_missing_with_open_schema: usize,
 }
 
+/// A source or seed that a model reads a column of that its YAML does not list.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PartialSource {
+    pub node: NodeId,
+    pub missing_columns: Vec<String>,
+    /// The models that read the missing columns.
+    pub read_by: Vec<NodeId>,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct CoverageReport {
     /// Models and snapshots, in dependency order.
@@ -290,6 +300,8 @@ pub struct CoverageReport {
     pub untraced: Vec<UntracedColumn>,
     pub node_statuses: BTreeMap<NodeStatus, usize>,
     pub lineage_issues: BTreeMap<IssueKind, usize>,
+    /// Under `SourceColumns::Auto`: the sources the project proves partial.
+    pub partial_sources: Vec<PartialSource>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]

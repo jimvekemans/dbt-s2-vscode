@@ -63,6 +63,7 @@ pub fn report_placeholders(placeholders: &[EnvPlaceholder]) {
 
 pub fn load_project(cli: &Cli, source: &SourceArgs) -> miette::Result<LoadedProject> {
     let source_columns = match source.source_columns {
+        SourceColumnsArg::Auto => SourceColumns::Auto,
         SourceColumnsArg::Complete => SourceColumns::Complete,
         SourceColumnsArg::Partial => SourceColumns::Partial,
     };

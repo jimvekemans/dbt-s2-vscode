@@ -217,6 +217,12 @@ fn declared_source_columns_are_complete_by_default() {
         .find_relation(&RelationKey::new("raw", "orders"))
         .unwrap();
     assert_eq!(orders.completeness, Completeness::Open);
+
+    let auto = gather_declared_schemas(&snapshot, SourceColumns::Auto);
+    let (_, orders) = auto
+        .find_relation(&RelationKey::new("raw", "orders"))
+        .unwrap();
+    assert_eq!(orders.completeness, Completeness::Closed);
 }
 
 #[test]

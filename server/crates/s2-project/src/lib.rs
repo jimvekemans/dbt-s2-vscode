@@ -186,6 +186,9 @@ pub trait ProjectSource {
 /// How far to trust a source whose YAML lists columns.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SourceColumns {
+    /// Complete until a model reads a column the YAML does not list; that source is
+    /// then partial. Here it gathers as `Complete`; the lineage graph opens the rest.
+    Auto,
     /// The listed columns are all the table has.
     Complete,
     /// The table may have more columns than listed.

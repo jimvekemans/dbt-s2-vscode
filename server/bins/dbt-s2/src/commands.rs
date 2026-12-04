@@ -71,7 +71,7 @@ pub fn summarize_corpus(cli: &Cli, args: &CorpusArgs) -> miette::Result<()> {
         .map(actual::read_actual_columns)
         .transpose()?;
     let project = load_project(cli, &args.source)?;
-    let coverage = project.indexed.lineage.summarize_coverage();
+    let coverage = project.indexed.summarize_coverage();
     let comparison =
         actual.map(|actual| actual::compare_columns(&project.indexed.lineage, &actual));
     let summary = output::CorpusSummary {

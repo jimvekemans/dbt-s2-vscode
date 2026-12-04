@@ -20,8 +20,9 @@ use crate::scope::{
     UnknownColumns,
 };
 use crate::{
-    ColumnInput, ColumnUsage, InputRole, IssueKind, LineageContext, LineageIssue,
-    ReadKind, RelationRead, Symbol, SymbolKind, SymbolTarget, Transform, UsageRole,
+    BaseColumn, ColumnInput, ColumnUsage, InputRole, IssueKind, LineageContext,
+    LineageIssue, ReadKind, RelationRead, Symbol, SymbolKind, SymbolTarget, Transform,
+    UsageRole,
 };
 
 /// A recursive CTE's lineage stops growing within a few passes; this bounds it.
@@ -89,6 +90,7 @@ pub(crate) struct Tracer<'c> {
     pub symbols: Vec<Symbol>,
     pub issues: Vec<LineageIssue>,
     pub reads: Vec<RelationRead>,
+    pub unknown_column_reads: Vec<BaseColumn>,
 }
 
 /// End-to-end transform of a column that wraps `inner` in `outer`.
@@ -279,6 +281,7 @@ impl<'c> Tracer<'c> {
             symbols: Vec::new(),
             issues: Vec::new(),
             reads: Vec::new(),
+            unknown_column_reads: Vec::new(),
         }
     }
 

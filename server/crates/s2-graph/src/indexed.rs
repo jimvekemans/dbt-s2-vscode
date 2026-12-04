@@ -2,13 +2,17 @@
 
 use std::path::PathBuf;
 
-use s2_catalog::Catalog;
+use s2_catalog::{Catalog, Completeness, SchemaLookup};
+use s2_lineage::IssueKind;
 use s2_project::{
-    NodeId, ProjectError, ProjectSnapshot, ProjectSource, SourceColumns,
+    NodeId, NodeKind, ProjectError, ProjectSnapshot, ProjectSource, SourceColumns,
     gather_declared_schemas,
 };
 
-use crate::{ProjectLineage, RefreshReport, build_project_lineage};
+use crate::partial::gather_partial_sources;
+use crate::{
+    CoverageReport, PartialSource, ProjectLineage, RefreshReport, build_project_lineage,
+};
 
 /// Re-render passes after the first trace; a project that still changes after this
 /// many is reported as unsettled rather than looped on.
@@ -37,6 +41,7 @@ pub struct IndexedProject {
     pub lineage: ProjectLineage,
     pub introspection: IntrospectionReport,
     source_columns: SourceColumns,
+    partial_sources: Vec<PartialSource>,
 }
 
 /// Loads, traces every node, then lets the source re-render the nodes whose
@@ -54,8 +59,12 @@ pub fn index_project(
         lineage,
         introspection: IntrospectionReport::default(),
         source_columns,
+        partial_sources: Vec::new(),
     };
     project.introspection = project.settle_introspection(source)?;
+    if source_columns == SourceColumns::Auto {
+        project.update_partial_sources();
+    }
     Ok(project)
 }
 
@@ -82,7 +91,84 @@ impl IndexedProject {
         report
             .retraced
             .extend(self.introspection.re_rendered.iter().cloned());
+        if self.may_prove_other_sources_partial(&report.retraced) {
+            report.retraced.extend(self.update_partial_sources());
+        }
         Ok(report)
+    }
+
+    /// Coverage, with the sources the project proves partial.
+    pub fn summarize_coverage(&self) -> CoverageReport {
+        let mut report = self.lineage.summarize_coverage();
+        report.partial_sources = self.partial_sources.clone();
+        report
+    }
+
+    /// Which sources are partial can only change when a retraced node reads a column
+    /// no relation lists, read a partial source's unlisted column, or is a source.
+    fn may_prove_other_sources_partial(&self, retraced: &[NodeId]) -> bool {
+        if self.source_columns != SourceColumns::Auto {
+            return false;
+        }
+        let reads_unlisted_column = |id: &NodeId| {
+            self.lineage.find_node(id).is_some_and(|node| {
+                node.variants
+                    .iter()
+                    .flat_map(|variant| &variant.lineage.issues)
+                    .any(|issue| issue.kind == IssueKind::UnknownColumn)
+            })
+        };
+        let read_a_partial_source = |id: &NodeId| {
+            self.partial_sources
+                .iter()
+                .any(|partial| partial.read_by.contains(id))
+        };
+        let is_source = |id: &NodeId| {
+            self.snapshot.nodes.get(id).is_some_and(|node| {
+                matches!(node.kind, NodeKind::Source | NodeKind::Seed)
+            })
+        };
+        retraced.iter().any(|id| {
+            reads_unlisted_column(id) || read_a_partial_source(id) || is_source(id)
+        })
+    }
+
+    /// Opens the sources the project proves partial and closes those it no longer
+    /// does; returns the nodes retraced because of it.
+    fn update_partial_sources(&mut self) -> Vec<NodeId> {
+        let found = gather_partial_sources(&self.snapshot);
+        let was_partial: Vec<NodeId> = gather_partial_ids(&self.partial_sources);
+        let now_partial: Vec<NodeId> = gather_partial_ids(&found);
+        let closed_again = was_partial.iter().filter(|id| !now_partial.contains(id));
+        let opened = now_partial.iter().filter(|id| !was_partial.contains(id));
+        let flipped: Vec<NodeId> = closed_again.chain(opened).cloned().collect();
+        self.partial_sources = found;
+        for id in &flipped {
+            let completeness = match now_partial.contains(id) {
+                true => Completeness::Open,
+                false => Completeness::Closed,
+            };
+            self.update_source_completeness(id, completeness);
+        }
+        if flipped.is_empty() {
+            return Vec::new();
+        }
+        let refreshed =
+            self.lineage
+                .refresh_nodes(&flipped, &self.snapshot, &mut self.catalog);
+        refreshed.retraced
+    }
+
+    fn update_source_completeness(&mut self, id: &NodeId, completeness: Completeness) {
+        let Some(node) = self.snapshot.nodes.get(id) else {
+            return;
+        };
+        let Some((key, schema)) = self.catalog.find_relation(&node.relation) else {
+            return;
+        };
+        let mut schema = schema.clone();
+        schema.completeness = completeness;
+        self.catalog.update_or_create_relation(key.clone(), schema);
     }
 
     fn settle_introspection(
@@ -116,5 +202,15 @@ impl IndexedProject {
             self.catalog
                 .update_or_create_relation(key.clone(), schema.clone());
         }
+        for id in gather_partial_ids(&self.partial_sources) {
+            self.update_source_completeness(&id, Completeness::Open);
+        }
     }
+}
+
+fn gather_partial_ids(partial_sources: &[PartialSource]) -> Vec<NodeId> {
+    partial_sources
+        .iter()
+        .map(|partial| partial.node.clone())
+        .collect()
 }

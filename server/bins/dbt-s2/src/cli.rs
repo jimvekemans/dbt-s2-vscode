@@ -136,7 +136,7 @@ pub struct SourceArgs {
     pub artifacts: Option<PathBuf>,
 
     /// Whether the columns a source declares in YAML are all it has
-    #[arg(long, env = "DBT_S2_SOURCE_COLUMNS", default_value = "complete")]
+    #[arg(long, env = "DBT_S2_SOURCE_COLUMNS", default_value = "auto")]
     pub source_columns: SourceColumnsArg,
 
     #[command(flatten)]
@@ -179,6 +179,9 @@ pub enum InstallPackagesArg {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub enum SourceColumnsArg {
+    /// Complete until a model reads a column the YAML does not list; that source is
+    /// then partial, and the corpus report lists the columns its YAML is missing
+    Auto,
     /// The declared columns are all the table has
     Complete,
     /// The table may have more columns than declared
