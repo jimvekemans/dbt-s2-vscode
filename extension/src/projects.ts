@@ -5,6 +5,9 @@ import * as os from "node:os";
 import * as path from "node:path";
 import * as vscode from "vscode";
 import {
+  CloseAction,
+  ErrorAction,
+  type ErrorHandler,
   LanguageClient,
   type LanguageClientOptions,
   RevealOutputChannelOn,
@@ -141,7 +144,27 @@ export class ProjectServer implements vscode.Disposable {
     const watcher = vscode.workspace.createFileSystemWatcher(
       new vscode.RelativePattern(this.projectDir, "**/*.{sql,yml,yaml,csv}"),
     );
+    let client: LanguageClient | undefined;
+    // The client restarts a server that dies; say so once, instead of nothing.
+    let fallback: ErrorHandler | undefined;
+    const defaults = () => (fallback ??= client!.createDefaultErrorHandler());
+    const errorHandler: ErrorHandler = {
+      // A read error (no count) comes with the process dying: leave it to `closed`, which
+      // restarts; the default would shut the client down for good.
+      error: (error, message, count) =>
+        count === undefined ? { action: ErrorAction.Continue, handled: true } : defaults().error(error, message, count),
+      closed: async () => {
+        const result = await defaults().closed();
+        if (result.action === CloseAction.Restart && generation === this.generation) {
+          this.output.appendLine(`[dbt S2] ${this.name}: the server stopped unexpectedly; restarting it.`);
+          void this.notifyRestarted();
+          return { ...result, handled: true };
+        }
+        return result;
+      },
+    };
     const clientOptions: LanguageClientOptions = {
+      errorHandler,
       // By path, so `sql` and `jinja-sql` language ids both work.
       documentSelector: [{ scheme: "file", pattern: `${escapeGlob(this.projectDir)}/**/*.sql` }],
       workspaceFolder: this.folder,
@@ -155,7 +178,7 @@ export class ProjectServer implements vscode.Disposable {
       },
     };
     this.output.appendLine(`[dbt S2] ${this.name}: starting ${choice.path} (${choice.from}) for ${this.projectDir}`);
-    const client = new LanguageClient("dbtS2", `dbt S2 (${this.name})`, serverOptions, clientOptions);
+    client = new LanguageClient("dbtS2", `dbt S2 (${this.name})`, serverOptions, clientOptions);
     this.client = client;
     client.onNotification(STATUS, (status: StatusParams) => {
       if (generation !== this.generation) return;
@@ -182,6 +205,15 @@ export class ProjectServer implements vscode.Disposable {
     client.onDidChangeState((event) => {
       if (event.newState === State.Stopped) watcher.dispose();
     });
+  }
+
+  private async notifyRestarted(): Promise<void> {
+    const showLog = "Show Log";
+    const answer = await vscode.window.showWarningMessage(
+      `dbt S2 (${this.name}): the server stopped unexpectedly and was restarted.`,
+      showLog,
+    );
+    if (answer === showLog) this.output.show(true);
   }
 
   private async promptPackages(): Promise<void> {
