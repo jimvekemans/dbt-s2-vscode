@@ -6,7 +6,10 @@ profile: mini_vault
 model-paths: ["models"]
 macro-paths: ["macros"]
 
-# Observable if it ever runs: the spike's catalog client logs every statement sent to it.
+# Observable if they ever run: the engine's catalog client counts every statement sent
+# to it.
+on-run-start:
+  - "insert into raw_vault.run_audit (invocation_id, started_at) values ('{{ invocation_id }}', now())"
 on-run-end:
   - "insert into raw_vault.run_audit (invocation_id, finished_at) values ('{{ invocation_id }}', now())"
 

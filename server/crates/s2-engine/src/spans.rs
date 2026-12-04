@@ -1,0 +1,224 @@
+//! Source-map capture: a rendering-listener factory that turns literal-text spans back
+//! on, keeps each file's spans, and tells the client which file is rendering; plus the
+//! ctx-factory decorator needed to install it.
+
+use std::collections::HashMap;
+use std::future::Future;
+use std::path::{Path, PathBuf};
+use std::pin::Pin;
+use std::rc::Rc;
+use std::sync::{Arc, Mutex};
+
+use dbt_common::collections::SccHashMap;
+use dbt_common::sources_extractor::SourcesExtractor;
+use dbt_common::{CompiledSpans, FsError, MacroSpan};
+use dbt_dag::schedule::Schedule;
+use dbt_jinja_utils::jinja_environment::JinjaEnv;
+use dbt_jinja_utils::listener::{
+    DefaultRenderingEventListener, DefaultRenderingEventListenerFactory,
+    RenderingEventListenerFactory,
+};
+use dbt_schemas::state::ResolverState;
+use dbt_tasks_core::context::ExtendedCtx;
+use dbt_tasks_core::context_factory::TaskRunnerCtxFactory;
+use dbt_tasks_core::sql_rewriter::SqlRewriter;
+use dbt_tasks_core::{PreTaskRunData, RunTasksArgs};
+use minijinja::listener::RenderingEventListener;
+use minijinja::{MacroSpans, OutputTrackerLocation};
+
+use s2_project::RenderVariant;
+use s2_sourcemap::{RenderSpans, SpanPair, TextSpan};
+
+use crate::client::CatalogClient;
+
+type SpanKey = (RenderVariant, PathBuf);
+
+pub(crate) struct SpanRecordingFactory {
+    inner: DefaultRenderingEventListenerFactory,
+    client: Arc<CatalogClient>,
+    variant: Mutex<RenderVariant>,
+    /// The last real render per variant and file: render-cache hits never reach
+    /// the listeners (`renderable/default.rs:60`).
+    spans: Mutex<HashMap<SpanKey, RenderSpans>>,
+    /// Files rendered since the last `take_rendered_files`.
+    rendered: Mutex<Vec<(RenderVariant, PathBuf)>>,
+}
+
+impl SpanRecordingFactory {
+    pub fn new(client: Arc<CatalogClient>) -> SpanRecordingFactory {
+        SpanRecordingFactory {
+            inner: DefaultRenderingEventListenerFactory::default(),
+            client,
+            variant: Mutex::new(RenderVariant::Normal),
+            spans: Mutex::new(HashMap::new()),
+            rendered: Mutex::new(Vec::new()),
+        }
+    }
+
+    pub fn set_variant(&self, variant: RenderVariant) {
+        *self.variant.lock().unwrap() = variant;
+    }
+
+    pub fn find_spans(
+        &self,
+        variant: RenderVariant,
+        file: &Path,
+    ) -> Option<RenderSpans> {
+        let key = (variant, file.to_path_buf());
+        self.spans.lock().unwrap().get(&key).cloned()
+    }
+
+    /// Each file once, in render order.
+    pub fn take_rendered_files(&self) -> Vec<(RenderVariant, PathBuf)> {
+        let rendered = std::mem::take(&mut *self.rendered.lock().unwrap());
+        let mut unique = Vec::with_capacity(rendered.len());
+        for file in rendered {
+            if !unique.contains(&file) {
+                unique.push(file);
+            }
+        }
+        unique
+    }
+
+    fn update_spans(&self, file: &Path, update: impl FnOnce(&mut RenderSpans)) {
+        let key = (*self.variant.lock().unwrap(), file.to_path_buf());
+        update(self.spans.lock().unwrap().entry(key).or_default());
+    }
+}
+
+fn to_span_pair(
+    source: &minijinja::machinery::Span,
+    rendered: &minijinja::machinery::Span,
+) -> SpanPair {
+    SpanPair {
+        template: TextSpan::new(
+            source.start_offset as usize,
+            source.end_offset as usize,
+        ),
+        rendered: TextSpan::new(
+            rendered.start_offset as usize,
+            rendered.end_offset as usize,
+        ),
+    }
+}
+
+impl RenderingEventListenerFactory for SpanRecordingFactory {
+    fn create_listeners(
+        &self,
+        filename: &Path,
+        _offset: &dbt_frontend_common::error::CodeLocation,
+    ) -> Vec<Rc<dyn RenderingEventListener>> {
+        self.client.begin_render(filename);
+        let variant = *self.variant.lock().unwrap();
+        let rendered = (variant, filename.to_path_buf());
+        self.rendered.lock().unwrap().push(rendered);
+        // The default factory minus `.without_raw_source_spans()` (listener.rs:138).
+        vec![Rc::new(DefaultRenderingEventListener::with_tracker(
+            self.inner.quiet,
+            Rc::new(OutputTrackerLocation::default()),
+        ))]
+    }
+
+    fn destroy_listener(
+        &self,
+        filename: &Path,
+        listener: Rc<dyn RenderingEventListener>,
+    ) {
+        self.client.end_render(filename);
+        if let Some(default_listener) = listener
+            .as_any()
+            .downcast_ref::<DefaultRenderingEventListener>()
+        {
+            let macro_spans: MacroSpans = default_listener.macro_spans.borrow().clone();
+            let literal_runs = macro_spans
+                .raw_source_spans
+                .iter()
+                .map(|(source, rendered)| to_span_pair(source, rendered))
+                .collect();
+            self.update_spans(filename, |spans| spans.literal_runs = literal_runs);
+        }
+        // The fork drains its spans from the inner factory after rendering.
+        self.inner.destroy_listener(filename, listener);
+    }
+
+    fn drain_macro_spans(&self, filename: &Path) -> MacroSpans {
+        self.inner.drain_macro_spans(filename)
+    }
+
+    fn drain_ref_source_this_spans(&self, filename: &Path) -> Vec<(u32, u32)> {
+        self.inner.drain_ref_source_this_spans(filename)
+    }
+
+    /// Called with the macro spans already moved by SQL rewrites and ephemeral CTE
+    /// injection, so these are in compiled-SQL coordinates.
+    fn compiled_spans(
+        &self,
+        macro_spans: Vec<MacroSpan>,
+        filename: &Path,
+    ) -> Box<dyn CompiledSpans> {
+        let macro_calls = macro_spans
+            .iter()
+            .map(|span| SpanPair {
+                template: TextSpan::new(
+                    span.macro_span.start.index as usize,
+                    span.macro_span.stop.index as usize,
+                ),
+                rendered: TextSpan::new(
+                    span.expanded_span.start.index as usize,
+                    span.expanded_span.stop.index as usize,
+                ),
+            })
+            .collect();
+        self.update_spans(filename, |spans| spans.macro_calls = macro_calls);
+        self.inner.compiled_spans(macro_spans, filename)
+    }
+}
+
+/// `FeatureStack.task_runner.rendering_listener_factory` is not read by the fork; the
+/// task runner gets its factory from `task_runner_ctx_factory`, whose default type is
+/// private (`dbt-features/src/feature_stack_builder.rs:41`). So decorate that instead.
+pub(crate) struct SpanCtxFactory {
+    pub inner: Arc<dyn TaskRunnerCtxFactory>,
+    pub listeners: Arc<SpanRecordingFactory>,
+}
+
+impl TaskRunnerCtxFactory for SpanCtxFactory {
+    fn rendering_listener_factory(&self) -> Arc<dyn RenderingEventListenerFactory> {
+        self.listeners.clone()
+    }
+
+    fn sources_extractor(&self) -> Arc<dyn SourcesExtractor> {
+        self.inner.sources_extractor()
+    }
+
+    fn sql_rewriter(&self) -> Arc<dyn SqlRewriter> {
+        self.inner.sql_rewriter()
+    }
+
+    fn build_node_hashes<'a>(
+        &'a self,
+        arg: &'a RunTasksArgs,
+        schedule: &'a Schedule<String>,
+        worker_id: &'a str,
+        resolver_state: &'a ResolverState,
+        env: &'a Arc<JinjaEnv>,
+        freshness_results: Option<&'a dyn PreTaskRunData>,
+        extended_ctx: &'a dyn ExtendedCtx,
+    ) -> Pin<
+        Box<
+            dyn Future<Output = Result<SccHashMap<String, String>, Box<FsError>>>
+                + Send
+                + 'a,
+        >,
+    > {
+        self.inner.build_node_hashes(
+            arg,
+            schedule,
+            worker_id,
+            resolver_state,
+            env,
+            freshness_results,
+            extended_ctx,
+        )
+    }
+}

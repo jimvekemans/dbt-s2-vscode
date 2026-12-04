@@ -1,0 +1,449 @@
+//! Offline introspection: a `SidecarClient` that answers from an `s2-catalog` catalog
+//! and records every question per rendered file, and the `AdapterFactory` that wraps
+//! it the way `build_adapter` does for the sidecar case
+//! (`dbt-compilation/src/core.rs:820-840`).
+
+use std::cell::RefCell;
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, RwLock};
+
+use arrow::record_batch::RecordBatch;
+use dbt_adapter::adapter::{AdapterFactory, DefaultAdapterFactory};
+use dbt_adapter::cache::RelationCache;
+use dbt_adapter::config::AdapterConfig;
+use dbt_adapter::engine::query_comment::QueryCommentConfig;
+use dbt_adapter::engine::{SidecarClient, SidecarEngine};
+use dbt_adapter::sql_types::TypeOpsFactory;
+use dbt_adapter::stmt_splitter::StmtSplitter;
+use dbt_adapter::{Adapter, AdapterEngine, AdapterImpl, AdapterType};
+use dbt_adapter_engine::noop_connection::NoopConnection;
+use dbt_adapter_engine::sidecar_client::ColumnInfo;
+use dbt_adbc::{Backend, Connection, QueryCtx};
+use dbt_common::cancellation::CancellationToken;
+use dbt_common::io_args::ReplayMode;
+use dbt_common::{AdapterResult, FsResult};
+use dbt_schema_store::SchemaStoreTrait;
+use dbt_schemas::dbt_types::RelationType;
+use dbt_schemas::schemas::common::ResolvedQuoting;
+use dbt_schemas::schemas::project::QueryComment;
+use dbt_schemas::schemas::relations::base::BaseRelation;
+use dbt_schemas::schemas::{InternalDbtNodeAttributes, ResolvedCloudConfig};
+use minijinja::{State, Value};
+
+use s2_catalog::{Catalog, RelationKey, SchemaLookup};
+use s2_project::{Materialization, NodeKind, ProjectSnapshot, RenderVariant};
+
+/// Types are not tracked by lineage; macros that look at them get a string type.
+const UNKNOWN_DATA_TYPE: &str = "text";
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Question {
+    ListRelations {
+        database: String,
+        schema: String,
+    },
+    RelationType {
+        database: String,
+        schema: String,
+        table: String,
+    },
+    Columns {
+        relation_name: String,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Answer {
+    Relations(Vec<String>),
+    RelationType(Option<RelationType>),
+    Columns(Vec<(String, String)>),
+}
+
+#[derive(Debug, Clone)]
+struct RelationEntry {
+    database: String,
+    table: String,
+    kind: RelationType,
+}
+
+/// What the client knows: which relations exist, and their columns.
+#[derive(Debug, Default)]
+struct Knowledge {
+    /// By lowercased (database, table). SingleStore has no schema level: the fork's
+    /// relation repeats the database as the schema (`relation_impl.rs:369`).
+    relations: BTreeMap<(String, String), RelationEntry>,
+    catalog: Catalog,
+}
+
+// The file being rendered on this thread: the fork renders a node synchronously on
+// one thread, between creating and destroying its listeners.
+thread_local! {
+    static RENDERING: RefCell<Vec<PathBuf>> = const { RefCell::new(Vec::new()) };
+}
+
+type RecordKey = (RenderVariant, Option<PathBuf>);
+
+#[derive(Debug)]
+pub(crate) struct CatalogClient {
+    knowledge: RwLock<Knowledge>,
+    variant: Mutex<RenderVariant>,
+    /// Per variant and rendered file (`None`: asked outside any render).
+    records: Mutex<BTreeMap<RecordKey, BTreeMap<Question, Answer>>>,
+    questions_answered: AtomicUsize,
+    statements_received: AtomicUsize,
+}
+
+impl CatalogClient {
+    pub fn new() -> CatalogClient {
+        CatalogClient {
+            knowledge: RwLock::new(Knowledge::default()),
+            variant: Mutex::new(RenderVariant::Normal),
+            records: Mutex::new(BTreeMap::new()),
+            questions_answered: AtomicUsize::new(0),
+            statements_received: AtomicUsize::new(0),
+        }
+    }
+
+    /// Every enabled model, seed, snapshot and source exists, so `is_incremental()` is
+    /// true and `{{ this }}` resolves; ephemeral models do not.
+    pub fn update_relations(&self, snapshot: &ProjectSnapshot) {
+        let mut relations = BTreeMap::new();
+        for node in snapshot.enabled_nodes() {
+            let kind = match (node.kind, node.config.materialization) {
+                (NodeKind::Model, Materialization::Ephemeral) => continue,
+                (NodeKind::Model, Materialization::View) => RelationType::View,
+                _ => RelationType::Table,
+            };
+            let entry = RelationEntry {
+                database: node.relation.database.clone(),
+                table: node.relation.table.clone(),
+                kind,
+            };
+            relations.insert(fold(&entry.database, &entry.table), entry);
+        }
+        self.knowledge.write().unwrap().relations = relations;
+    }
+
+    pub fn update_catalog(&self, catalog: Catalog) {
+        self.knowledge.write().unwrap().catalog = catalog;
+    }
+
+    pub fn set_variant(&self, variant: RenderVariant) {
+        *self.variant.lock().unwrap() = variant;
+    }
+
+    /// A file starts rendering on this thread: its old answers no longer apply.
+    pub fn begin_render(&self, file: &Path) {
+        RENDERING.with_borrow_mut(|stack| stack.push(file.to_path_buf()));
+        let key = (self.current_variant(), Some(file.to_path_buf()));
+        self.records.lock().unwrap().remove(&key);
+    }
+
+    pub fn end_render(&self, file: &Path) {
+        RENDERING.with_borrow_mut(|stack| {
+            if let Some(position) = stack.iter().rposition(|open| open == file) {
+                stack.remove(position);
+            }
+        });
+    }
+
+    /// Rendered files that asked a question whose answer is now different, and how
+    /// many such questions were asked outside any render.
+    pub fn gather_changed_answers(&self) -> (Vec<(RenderVariant, PathBuf)>, usize) {
+        let knowledge = self.knowledge.read().unwrap();
+        let records = self.records.lock().unwrap();
+        let mut changed = Vec::new();
+        let mut unattributed = 0;
+        for ((variant, file), asked) in records.iter() {
+            let differs = asked.iter().any(|(question, answer)| {
+                answer_question(&knowledge, question) != *answer
+            });
+            match (differs, file) {
+                (false, _) => {}
+                (true, Some(file)) => changed.push((*variant, file.clone())),
+                (true, None) => unattributed += 1,
+            }
+        }
+        (changed, unattributed)
+    }
+
+    pub fn questions_answered(&self) -> usize {
+        self.questions_answered.load(Ordering::Relaxed)
+    }
+
+    /// Statements the fork tried to run (hooks, `run_query`); none are executed.
+    pub fn statements_received(&self) -> usize {
+        self.statements_received.load(Ordering::Relaxed)
+    }
+
+    fn current_variant(&self) -> RenderVariant {
+        *self.variant.lock().unwrap()
+    }
+
+    fn ask(&self, question: Question) -> Answer {
+        let answer = answer_question(&self.knowledge.read().unwrap(), &question);
+        self.questions_answered.fetch_add(1, Ordering::Relaxed);
+        let file = RENDERING.with_borrow(|stack| stack.last().cloned());
+        let key = (self.current_variant(), file);
+        let mut records = self.records.lock().unwrap();
+        records
+            .entry(key)
+            .or_default()
+            .insert(question, answer.clone());
+        answer
+    }
+}
+
+fn fold(database: &str, table: &str) -> (String, String) {
+    (database.to_lowercase(), table.to_lowercase())
+}
+
+fn answer_question(knowledge: &Knowledge, question: &Question) -> Answer {
+    match question {
+        Question::ListRelations { database, schema } => {
+            let databases = [database.to_lowercase(), schema.to_lowercase()];
+            let names = knowledge
+                .relations
+                .values()
+                .filter(|entry| databases.contains(&entry.database.to_lowercase()))
+                .map(|entry| entry.table.clone())
+                .collect();
+            Answer::Relations(names)
+        }
+        Question::RelationType {
+            database,
+            schema,
+            table,
+        } => Answer::RelationType(
+            find_entry(knowledge, database, schema, table).map(|entry| entry.kind),
+        ),
+        Question::Columns { relation_name } => {
+            let parts = split_relation_name(relation_name);
+            let (database, schema, table) = match parts.as_slice() {
+                [database, schema, table] => {
+                    (database.as_str(), schema.as_str(), table)
+                }
+                [schema, table] => ("", schema.as_str(), table),
+                [table] => ("", "", table),
+                _ => return Answer::Columns(Vec::new()),
+            };
+            Answer::Columns(gather_columns(knowledge, database, schema, table))
+        }
+    }
+}
+
+/// The database may arrive as the database or the schema part.
+fn find_entry(
+    knowledge: &Knowledge,
+    database: &str,
+    schema: &str,
+    table: &str,
+) -> Option<RelationEntry> {
+    let candidates = [database, schema];
+    let databases = candidates.iter().filter(|name| !name.is_empty());
+    for database in databases {
+        if let Some(entry) = knowledge.relations.get(&fold(database, table)) {
+            return Some(entry.clone());
+        }
+        let key = RelationKey::new(database, table);
+        if let Some((stored, _)) = knowledge.catalog.find_relation(&key) {
+            return Some(RelationEntry {
+                database: stored.database.clone(),
+                table: stored.table.clone(),
+                kind: RelationType::Table,
+            });
+        }
+    }
+    None
+}
+
+fn gather_columns(
+    knowledge: &Knowledge,
+    database: &str,
+    schema: &str,
+    table: &str,
+) -> Vec<(String, String)> {
+    let Some(entry) = find_entry(knowledge, database, schema, table) else {
+        return Vec::new();
+    };
+    let key = RelationKey::new(&entry.database, &entry.table);
+    let Some((_, schema)) = knowledge.catalog.find_relation(&key) else {
+        return Vec::new();
+    };
+    schema
+        .columns
+        .iter()
+        .map(|column| {
+            let data_type = column.data_type.as_deref().unwrap_or(UNKNOWN_DATA_TYPE);
+            (column.name.clone(), data_type.to_string())
+        })
+        .collect()
+}
+
+/// From `sidecar_relation_name`: DuckDB identifier rules, a part may be double-quoted.
+fn split_relation_name(relation_name: &str) -> Vec<String> {
+    let mut parts = Vec::new();
+    let mut current = String::new();
+    let mut quoted = false;
+    let mut characters = relation_name.chars().peekable();
+    while let Some(character) = characters.next() {
+        match character {
+            '"' if quoted && characters.peek() == Some(&'"') => {
+                current.push('"');
+                characters.next();
+            }
+            '"' => quoted = !quoted,
+            '.' if !quoted => parts.push(std::mem::take(&mut current)),
+            _ => current.push(character),
+        }
+    }
+    parts.push(current);
+    parts
+}
+
+impl SidecarClient for CatalogClient {
+    fn execute(
+        &self,
+        _ctx: &QueryCtx,
+        _sql: &str,
+        _fetch: bool,
+    ) -> AdapterResult<Option<RecordBatch>> {
+        self.statements_received.fetch_add(1, Ordering::Relaxed);
+        Ok(None)
+    }
+
+    fn new_connection(
+        &self,
+        _state: Option<&State>,
+        _node_id: Option<String>,
+    ) -> AdapterResult<Box<dyn Connection>> {
+        Ok(Box::new(NoopConnection))
+    }
+
+    fn shutdown(&self) -> AdapterResult<()> {
+        Ok(())
+    }
+
+    fn get_relation_type(
+        &self,
+        _quoting: &ResolvedQuoting,
+        database: &str,
+        schema: &str,
+        table: &str,
+    ) -> AdapterResult<Option<RelationType>> {
+        let question = Question::RelationType {
+            database: database.to_string(),
+            schema: schema.to_string(),
+            table: table.to_string(),
+        };
+        match self.ask(question) {
+            Answer::RelationType(kind) => Ok(kind),
+            _ => Ok(None),
+        }
+    }
+
+    fn get_columns(&self, relation_name: &str) -> AdapterResult<Vec<ColumnInfo>> {
+        let question = Question::Columns {
+            relation_name: relation_name.to_string(),
+        };
+        let Answer::Columns(columns) = self.ask(question) else {
+            return Ok(Vec::new());
+        };
+        let columns = columns
+            .into_iter()
+            .map(|(name, data_type)| ColumnInfo { name, data_type })
+            .collect();
+        Ok(columns)
+    }
+
+    /// Complete lists: the adapter caches one answer per schema
+    /// (`dbt-adapter/src/adapter/mod.rs:1475`).
+    fn list_relations(
+        &self,
+        _quoting: &ResolvedQuoting,
+        database: &str,
+        schema: &str,
+    ) -> AdapterResult<Vec<(String, String, String, RelationType)>> {
+        let question = Question::ListRelations {
+            database: database.to_string(),
+            schema: schema.to_string(),
+        };
+        self.ask(question);
+        let knowledge = self.knowledge.read().unwrap();
+        let databases = [database.to_lowercase(), schema.to_lowercase()];
+        let relations = knowledge
+            .relations
+            .values()
+            .filter(|entry| databases.contains(&entry.database.to_lowercase()))
+            .map(|entry| {
+                let database = entry.database.clone();
+                (database.clone(), database, entry.table.clone(), entry.kind)
+            })
+            .collect();
+        Ok(relations)
+    }
+}
+
+/// Builds `SidecarEngine` -> `AdapterImpl` -> `Adapter` around [`CatalogClient`].
+/// `AdapterConfig::default()`, as `build_adapter` does: profile credentials never
+/// reach the adapter.
+pub(crate) struct CatalogAdapterFactory {
+    client: Arc<CatalogClient>,
+    inner: DefaultAdapterFactory,
+}
+
+impl CatalogAdapterFactory {
+    pub fn new(client: Arc<CatalogClient>) -> CatalogAdapterFactory {
+        CatalogAdapterFactory {
+            client,
+            inner: DefaultAdapterFactory,
+        }
+    }
+}
+
+impl AdapterFactory for CatalogAdapterFactory {
+    fn create_adapter(
+        &self,
+        adapter_type: AdapterType,
+        _config: dbt_yaml::Mapping,
+        type_ops_factory: Arc<dyn TypeOpsFactory>,
+        _replay_mode: Option<ReplayMode>,
+        _flags: BTreeMap<String, Value>,
+        schema_cache: Option<Arc<dyn SchemaStoreTrait>>,
+        quoting: ResolvedQuoting,
+        _query_comment: Option<QueryComment>,
+        token: CancellationToken,
+        _cloud_config: Option<&ResolvedCloudConfig>,
+        _threads: Option<usize>,
+    ) -> FsResult<Arc<Adapter>> {
+        let client: Arc<dyn SidecarClient> = self.client.clone();
+        let engine = SidecarEngine::new(
+            adapter_type,
+            Backend::DuckDBExtended,
+            client,
+            quoting,
+            AdapterConfig::default(),
+            type_ops_factory.create(adapter_type),
+            self.stmt_splitter(),
+            QueryCommentConfig::from_query_comment(None, adapter_type, false, None),
+            Arc::new(RelationCache::default()),
+        );
+        let adapter_impl =
+            AdapterImpl::new(Arc::new(engine) as Arc<dyn AdapterEngine>, schema_cache);
+        Ok(Arc::new(Adapter::new(Arc::new(adapter_impl), None, token)))
+    }
+
+    fn stmt_splitter(&self) -> Arc<dyn StmtSplitter> {
+        self.inner.stmt_splitter()
+    }
+
+    fn create_relation_from_node(
+        &self,
+        node: &dyn InternalDbtNodeAttributes,
+        adapter_type: AdapterType,
+    ) -> Result<Box<dyn BaseRelation>, minijinja::Error> {
+        self.inner.create_relation_from_node(node, adapter_type)
+    }
+}

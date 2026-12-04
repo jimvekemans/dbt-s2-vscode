@@ -1,1 +1,60 @@
-//! The dbt engine in-process: offline compile, incremental recompile, project snapshots.
+//! The dbt v2 fork in-process: offline compile, incremental recompile, project
+//! snapshots.
+//!
+//! One project per process: the fork keeps per-project state in process globals
+//! (dispatch config, tracing), so a second project opened in the same process may see
+//! the first one's settings. Open one [`EngineProject`] and keep it.
+
+mod client;
+mod driver;
+mod environment;
+mod options;
+mod packages;
+mod project;
+mod runtime;
+mod snapshot;
+mod spans;
+
+use std::path::PathBuf;
+
+pub use environment::{
+    EXPERIMENTAL_ADAPTERS_VARIABLE, EnvPlaceholder, gather_missing_env_vars,
+    gather_offline_environment,
+};
+pub use options::{EngineOptions, PackageInstall};
+pub use project::{EngineProject, EngineStats};
+
+#[derive(Debug, thiserror::Error)]
+pub enum EngineError {
+    #[error("{path} is not a dbt project: there is no dbt_project.yml")]
+    NotAProject { path: PathBuf },
+    #[error("cannot read {path}: {reason}")]
+    Read { path: PathBuf, reason: String },
+    #[error(
+        "environment variable {name} is not set; {needed_by} needs it \
+         (set it, or let dbt-s2 put an offline placeholder in place)"
+    )]
+    MissingEnvVar { name: String, needed_by: String },
+    #[error(
+        "{project} declares packages that are not installed in {install_path}: {}; \
+         install them (dbt deps) or allow the engine to install them",
+        missing.join(", ")
+    )]
+    PackagesMissing {
+        project: PathBuf,
+        install_path: PathBuf,
+        missing: Vec<String>,
+    },
+    #[error("cannot use the cache directory {path}: {reason}")]
+    CacheDirectory { path: PathBuf, reason: String },
+    #[error("dbt could not compile {project}: {message}")]
+    Compile { project: PathBuf, message: String },
+    #[error("the dbt engine stopped unexpectedly while {step}: {message}")]
+    Crashed { step: String, message: String },
+}
+
+impl From<EngineError> for s2_project::ProjectError {
+    fn from(error: EngineError) -> Self {
+        s2_project::ProjectError::Source(Box::new(error))
+    }
+}

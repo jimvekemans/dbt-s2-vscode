@@ -1,0 +1,615 @@
+//! `EngineProject`: the `ProjectSource` adapter over the in-process fork.
+
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use dbt_clap_core::{CliParser, CliParserFactory as _, from_lib};
+use dbt_common::FsError;
+use dbt_common::cancellation::CancellationTokenSource;
+use dbt_compilation::traits::CompilationCache;
+use dbt_features::cli::DefaultCliParserFactory;
+use dbt_features::feature_stack::{FeatureStack, FeatureStackConfig};
+use dbt_features::feature_stack_builder::FeatureStackBuilder;
+use dbt_jinja_utils::listener::DefaultJinjaTypeCheckEventListenerFactory;
+
+use s2_catalog::Catalog;
+use s2_project::{
+    NodeId, ProjectError, ProjectSnapshot, ProjectSource, RenderVariant,
+    SnapshotUpdate, SourceColumns, gather_changed_nodes, gather_declared_schemas,
+};
+
+use crate::client::{CatalogAdapterFactory, CatalogClient};
+use crate::driver::{
+    CompiledPass, Driver, PassArgs, RenderedPass, Schedule, evict_renders,
+    is_cache_error, is_no_files_changed,
+};
+use crate::environment::check_environment;
+use crate::packages::{check_packages, find_install_path};
+use crate::runtime::{prepare_tracing, run_on_engine};
+use crate::snapshot::{
+    RenderStore, find_template_path, gather_ephemeral_dependents,
+    gather_rendered_nodes, gather_schedule, has_incremental_models,
+    prepare_base_snapshot, prepare_compiled_path, prepare_render,
+};
+use crate::spans::{SpanCtxFactory, SpanRecordingFactory};
+use crate::{EngineError, EngineOptions};
+
+const NORMAL_TARGET: &str = "target";
+const FULL_REFRESH_TARGET: &str = "target_full_refresh";
+const LOG_DIRECTORY: &str = "logs";
+
+/// What the engine did, for reports and the status bar.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct EngineStats {
+    pub full_loads: usize,
+    pub incremental_compiles: usize,
+    pub introspection_renders: usize,
+    pub questions_answered: usize,
+    /// Changed answers to questions asked outside any render: no node to re-render.
+    pub unattributed_changed_answers: usize,
+    /// Statements the fork tried to execute (hooks, `run_query`); none ran.
+    pub statements_received: usize,
+    pub last_compile_time: Duration,
+}
+
+struct Loaded {
+    compiled: Arc<CompiledPass>,
+    normal_cache: Arc<dyn CompilationCache>,
+    full_refresh_cache: Option<Arc<dyn CompilationCache>>,
+    /// Nodes without renders, as last resolved.
+    base: ProjectSnapshot,
+    store: RenderStore,
+    snapshot: ProjectSnapshot,
+}
+
+pub struct EngineProject {
+    project_dir: PathBuf,
+    install_path: PathBuf,
+    normal_args: Arc<PassArgs>,
+    full_refresh_args: Arc<PassArgs>,
+    driver: Arc<Driver>,
+    client: Arc<CatalogClient>,
+    spans: Arc<SpanRecordingFactory>,
+    loaded: Option<Loaded>,
+    stats: EngineStats,
+    last_rendered: Vec<(RenderVariant, PathBuf)>,
+    _cancellation: CancellationTokenSource,
+}
+
+impl EngineProject {
+    /// Checks the project, environment and packages, and wires the fork; compiles
+    /// nothing yet. Hooks are always skipped, usage statistics and the version check
+    /// are off, and the fork writes only under the cache directory (plus the one
+    /// `.gitignore` line its loader adds to an existing `.gitignore`).
+    pub fn open(options: EngineOptions) -> Result<EngineProject, EngineError> {
+        let project_dir = standardize_project_dir(options.project_dir())?;
+        let cache_dir = prepare_cache_dir(options.cache_dir.as_deref())?;
+        check_environment(&options)?;
+        check_packages(&project_dir, options.package_install)?;
+
+        let parser = DefaultCliParserFactory.create("dbt-oss", "2.0.11");
+        let normal_args = prepare_pass_args(
+            &parser,
+            &options,
+            &project_dir,
+            &cache_dir.join(NORMAL_TARGET),
+            &cache_dir,
+            &[],
+        )?;
+        let full_refresh_args = prepare_pass_args(
+            &parser,
+            &options,
+            &project_dir,
+            &cache_dir.join(FULL_REFRESH_TARGET),
+            &cache_dir,
+            &[
+                "--full-refresh",
+                "--select",
+                "config.materialized:incremental",
+            ],
+        )?;
+        let tracing = prepare_tracing(&parser, &normal_args)?;
+
+        let client = Arc::new(CatalogClient::new());
+        let spans = Arc::new(SpanRecordingFactory::new(client.clone()));
+        let feature_stack = prepare_feature_stack(tracing, &client, &spans);
+        let cancellation = CancellationTokenSource::new();
+        let driver = Arc::new(Driver {
+            feature_stack,
+            type_checking: Arc::new(
+                DefaultJinjaTypeCheckEventListenerFactory::default(),
+            ),
+            token: cancellation.token(),
+        });
+        Ok(EngineProject {
+            install_path: find_install_path(&project_dir),
+            project_dir,
+            normal_args: Arc::new(normal_args),
+            full_refresh_args: Arc::new(full_refresh_args),
+            driver,
+            client,
+            spans,
+            loaded: None,
+            stats: EngineStats::default(),
+            last_rendered: Vec::new(),
+            _cancellation: cancellation,
+        })
+    }
+
+    pub fn stats(&self) -> EngineStats {
+        EngineStats {
+            questions_answered: self.client.questions_answered(),
+            statements_received: self.client.statements_received(),
+            ..self.stats
+        }
+    }
+
+    pub fn project_dir(&self) -> &Path {
+        &self.project_dir
+    }
+
+    /// Template files the fork really rendered (not served from its render cache) in
+    /// the last load, refresh or introspection re-render, project-relative.
+    pub fn last_rendered_files(&self) -> &[(RenderVariant, PathBuf)] {
+        &self.last_rendered
+    }
+
+    fn load_everything(&mut self) -> Result<ProjectSnapshot, EngineError> {
+        let started = Instant::now();
+        self.set_variant(RenderVariant::Normal);
+        let compiled = self
+            .compile(None)?
+            .map_err(|error| self.compile_error(&error))?;
+        let base = prepare_base_snapshot(compiled.project.as_ref(), &self.project_dir)?;
+        self.client.update_relations(&base);
+        self.client
+            .update_catalog(gather_declared_schemas(&base, SourceColumns::Complete));
+        let compiled = Arc::new(compiled);
+        let mut store = RenderStore::default();
+        let schedule = schedule_variant(&base, RenderVariant::Normal);
+        let normal = self.render(RenderVariant::Normal, &compiled, schedule, None)?;
+        self.update_store(&mut store, &base, RenderVariant::Normal, &normal);
+        let mut full_refresh_cache = None;
+        if has_incremental_models(&base) {
+            let schedule = schedule_variant(&base, RenderVariant::FullRefresh);
+            let pass =
+                self.render(RenderVariant::FullRefresh, &compiled, schedule, None)?;
+            self.update_store(&mut store, &base, RenderVariant::FullRefresh, &pass);
+            full_refresh_cache = Some(pass.cache);
+        }
+        let snapshot = store.assemble(&base);
+        self.loaded = Some(Loaded {
+            compiled,
+            normal_cache: normal.cache,
+            full_refresh_cache,
+            base,
+            store,
+            snapshot: snapshot.clone(),
+        });
+        self.stats.full_loads += 1;
+        self.stats.last_compile_time = started.elapsed();
+        self.last_rendered = self.spans.take_rendered_files();
+        Ok(snapshot)
+    }
+
+    /// `Ok(None)`: no file changed since the last compile.
+    fn recompile(&mut self) -> Result<Option<SnapshotUpdate>, EngineError> {
+        let Some(loaded) = self.loaded.as_ref() else {
+            return self.reload().map(Some);
+        };
+        let started = Instant::now();
+        self.set_variant(RenderVariant::Normal);
+        let previous = loaded.compiled.project.clone();
+        let compiled = match self.compile(Some(previous))? {
+            Ok(compiled) => compiled,
+            Err(error) if is_no_files_changed(&error) => {
+                self.last_rendered = self.spans.take_rendered_files();
+                return Ok(None);
+            }
+            Err(error) if is_cache_error(&error) => return self.reload().map(Some),
+            Err(error) => return Err(self.compile_error(&error)),
+        };
+        let mut loaded = self.loaded.take().expect("checked above");
+        let base = prepare_base_snapshot(compiled.project.as_ref(), &self.project_dir)?;
+        self.client.update_relations(&base);
+        let changed: BTreeSet<NodeId> = match &compiled.changes {
+            Some(changes) => changes
+                .changed_nodes()
+                .iter()
+                .cloned()
+                .map(NodeId)
+                .collect(),
+            None => BTreeSet::new(),
+        };
+        let compiled = Arc::new(compiled);
+        let result = self.render_changes(&mut loaded, &base, &compiled, &changed);
+        let previous_snapshot = loaded.snapshot.clone();
+        if let Err(error) = result {
+            self.loaded = Some(loaded);
+            return Err(error);
+        }
+        loaded.store.retain_nodes(&base);
+        loaded.snapshot = loaded.store.assemble(&base);
+        loaded.base = base;
+        loaded.compiled = compiled;
+        let update = SnapshotUpdate {
+            changed_nodes: gather_changed_nodes(
+                Some(&previous_snapshot),
+                &loaded.snapshot,
+            ),
+            snapshot: loaded.snapshot.clone(),
+        };
+        self.loaded = Some(loaded);
+        self.stats.incremental_compiles += 1;
+        self.stats.last_compile_time = started.elapsed();
+        self.last_rendered = self.spans.take_rendered_files();
+        Ok(Some(update))
+    }
+
+    fn render_changes(
+        &self,
+        loaded: &mut Loaded,
+        base: &ProjectSnapshot,
+        compiled: &Arc<CompiledPass>,
+        changed: &BTreeSet<NodeId>,
+    ) -> Result<(), EngineError> {
+        let dependents = gather_ephemeral_dependents(base, changed);
+        let evicted: Vec<String> = dependents.iter().map(|id| id.0.clone()).collect();
+        evict_renders(&loaded.normal_cache, &evicted);
+        let schedule = match dependents.is_empty() {
+            true => Schedule::Changes,
+            false => Schedule::Nodes(gather_schedule(
+                base,
+                changed.iter().chain(&dependents).cloned(),
+            )),
+        };
+        let cache = Some(loaded.normal_cache.clone());
+        let normal = self.render(RenderVariant::Normal, compiled, schedule, cache)?;
+        self.update_store(&mut loaded.store, base, RenderVariant::Normal, &normal);
+        loaded.normal_cache = normal.cache;
+        if !has_incremental_models(base) {
+            loaded.full_refresh_cache = None;
+            return Ok(());
+        }
+        if let Some(cache) = &loaded.full_refresh_cache {
+            evict_renders(cache, &evicted);
+        }
+        let cache = loaded.full_refresh_cache.clone();
+        let schedule = schedule_variant(base, RenderVariant::FullRefresh);
+        let pass =
+            self.render(RenderVariant::FullRefresh, compiled, schedule, cache)?;
+        self.update_store(&mut loaded.store, base, RenderVariant::FullRefresh, &pass);
+        loaded.full_refresh_cache = Some(pass.cache);
+        Ok(())
+    }
+
+    fn reload(&mut self) -> Result<SnapshotUpdate, EngineError> {
+        let previous = self.loaded.take().map(|loaded| loaded.snapshot);
+        let snapshot = self.load_everything()?;
+        Ok(SnapshotUpdate {
+            changed_nodes: gather_changed_nodes(previous.as_ref(), &snapshot),
+            snapshot,
+        })
+    }
+
+    fn rerender_for_introspection(
+        &mut self,
+        catalog: &Catalog,
+    ) -> Result<Option<SnapshotUpdate>, EngineError> {
+        let Some(mut loaded) = self.loaded.take() else {
+            return Ok(None);
+        };
+        self.client.update_catalog(catalog.clone());
+        let (changed_files, unattributed) = self.client.gather_changed_answers();
+        self.stats.unattributed_changed_answers += unattributed;
+        if changed_files.is_empty() {
+            self.loaded = Some(loaded);
+            return Ok(None);
+        }
+        let result = self.rerender_files(&mut loaded, &changed_files);
+        let previous_snapshot = loaded.snapshot.clone();
+        if let Err(error) = result {
+            self.loaded = Some(loaded);
+            return Err(error);
+        }
+        loaded.snapshot = loaded.store.assemble(&loaded.base);
+        let update = SnapshotUpdate {
+            changed_nodes: gather_changed_nodes(
+                Some(&previous_snapshot),
+                &loaded.snapshot,
+            ),
+            snapshot: loaded.snapshot.clone(),
+        };
+        self.loaded = Some(loaded);
+        self.stats.introspection_renders += 1;
+        self.last_rendered = self.spans.take_rendered_files();
+        Ok(Some(update))
+    }
+
+    fn rerender_files(
+        &self,
+        loaded: &mut Loaded,
+        changed_files: &[(RenderVariant, PathBuf)],
+    ) -> Result<(), EngineError> {
+        // The project's own changes were rendered already; only evictions matter now.
+        let compiled = Arc::new(CompiledPass {
+            project: loaded.compiled.project.clone(),
+            changes: None,
+        });
+        for variant in [RenderVariant::Normal, RenderVariant::FullRefresh] {
+            let files: Vec<&PathBuf> = changed_files
+                .iter()
+                .filter(|(changed_variant, _)| *changed_variant == variant)
+                .map(|(_, file)| file)
+                .collect();
+            let nodes: BTreeSet<NodeId> = loaded
+                .base
+                .enabled_nodes()
+                .filter(|node| {
+                    node.file_path
+                        .as_ref()
+                        .is_some_and(|path| files.contains(&path))
+                })
+                .map(|node| node.id.clone())
+                .collect();
+            let cache = match variant {
+                RenderVariant::Normal => Some(loaded.normal_cache.clone()),
+                RenderVariant::FullRefresh => loaded.full_refresh_cache.clone(),
+            };
+            let Some(cache) = cache.filter(|_| !nodes.is_empty()) else {
+                continue;
+            };
+            let dependents = gather_ephemeral_dependents(&loaded.base, &nodes);
+            let evicted: Vec<String> = nodes
+                .iter()
+                .chain(&dependents)
+                .map(|id| id.0.clone())
+                .collect();
+            evict_renders(&cache, &evicted);
+            let scheduled =
+                gather_schedule(&loaded.base, nodes.into_iter().chain(dependents));
+            let schedule = Schedule::Nodes(scheduled);
+            let pass = self.render(variant, &compiled, schedule, Some(cache))?;
+            self.update_store(&mut loaded.store, &loaded.base, variant, &pass);
+            match variant {
+                RenderVariant::Normal => loaded.normal_cache = pass.cache,
+                RenderVariant::FullRefresh => {
+                    loaded.full_refresh_cache = Some(pass.cache)
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn compile(
+        &self,
+        previous: Option<Arc<dyn dbt_compilation::traits::CompiledProject>>,
+    ) -> Result<Result<CompiledPass, Box<FsError>>, EngineError> {
+        let future = self
+            .driver
+            .clone()
+            .compile(self.normal_args.clone(), previous);
+        run_on_engine("compiling", future)
+    }
+
+    fn render(
+        &self,
+        variant: RenderVariant,
+        compiled: &Arc<CompiledPass>,
+        schedule: Schedule,
+        previous_cache: Option<Arc<dyn CompilationCache>>,
+    ) -> Result<RenderedPass, EngineError> {
+        self.set_variant(variant);
+        let args = match variant {
+            RenderVariant::Normal => self.normal_args.clone(),
+            RenderVariant::FullRefresh => self.full_refresh_args.clone(),
+        };
+        let future = self.driver.clone().render(
+            args,
+            compiled.clone(),
+            schedule,
+            previous_cache,
+        );
+        let result = run_on_engine("rendering", future);
+        self.set_variant(RenderVariant::Normal);
+        result?.map_err(|error| self.compile_error(&error))
+    }
+
+    fn set_variant(&self, variant: RenderVariant) {
+        self.client.set_variant(variant);
+        self.spans.set_variant(variant);
+    }
+
+    /// Renders from `pass` (the ones it compiled), with source maps; failures for
+    /// the nodes it scheduled but could not compile.
+    fn update_store(
+        &self,
+        store: &mut RenderStore,
+        base: &ProjectSnapshot,
+        variant: RenderVariant,
+        pass: &RenderedPass,
+    ) {
+        let target_dir = match variant {
+            RenderVariant::Normal => &self.normal_args.arg.io.out_dir,
+            RenderVariant::FullRefresh => &self.full_refresh_args.arg.io.out_dir,
+        };
+        for (node, variants) in gather_rendered_nodes(base) {
+            if !variants.contains(&variant) {
+                continue;
+            }
+            let key = (node.id.clone(), variant);
+            if let Some(message) = pass.failures.get(&node.id.0) {
+                store.renders.remove(&key);
+                store.failures.insert(key, message.clone());
+                continue;
+            }
+            let Some(sql) = pass.compiled_code.get(&node.id.0) else {
+                continue;
+            };
+            let template_path =
+                find_template_path(base, node, &self.project_dir, &self.install_path);
+            let template =
+                template_path.and_then(|path| std::fs::read_to_string(path).ok());
+            let spans = node
+                .file_path
+                .as_ref()
+                .and_then(|file| self.spans.find_spans(variant, file));
+            let compiled_path = prepare_compiled_path(target_dir, node);
+            let render =
+                prepare_render(variant, sql, template.as_deref(), spans, compiled_path);
+            store.failures.remove(&key);
+            store.renders.insert(key, render);
+        }
+    }
+
+    fn compile_error(&self, error: &FsError) -> EngineError {
+        EngineError::Compile {
+            project: self.project_dir.clone(),
+            message: error.to_string(),
+        }
+    }
+}
+
+impl ProjectSource for EngineProject {
+    fn load_project(&mut self) -> Result<ProjectSnapshot, ProjectError> {
+        Ok(self.load_everything()?)
+    }
+
+    /// The fork finds changed files itself, by modification time, so the list is
+    /// not needed. Only changed root-project models recompile incrementally; any other
+    /// change (macros, YAML, added or deleted files) makes the fork report a cache
+    /// error, and the project loads again in full.
+    fn refresh_changed_files(
+        &mut self,
+        changed_files: &[PathBuf],
+    ) -> Result<SnapshotUpdate, ProjectError> {
+        let _ = changed_files;
+        match self.recompile()? {
+            Some(update) => Ok(update),
+            None => {
+                let snapshot =
+                    self.loaded.as_ref().expect("recompiled").snapshot.clone();
+                Ok(SnapshotUpdate {
+                    snapshot,
+                    changed_nodes: Vec::new(),
+                })
+            }
+        }
+    }
+
+    fn refresh_introspection(
+        &mut self,
+        catalog: &Catalog,
+    ) -> Result<Option<SnapshotUpdate>, ProjectError> {
+        Ok(self.rerender_for_introspection(catalog)?)
+    }
+}
+
+/// Every enabled model and snapshot that renders in `variant`.
+fn schedule_variant(base: &ProjectSnapshot, variant: RenderVariant) -> Schedule {
+    let wanted = gather_rendered_nodes(base)
+        .into_iter()
+        .filter(|(_, variants)| variants.contains(&variant))
+        .map(|(node, _)| node.id.clone());
+    Schedule::Nodes(gather_schedule(base, wanted))
+}
+
+fn standardize_project_dir(project_dir: &Path) -> Result<PathBuf, EngineError> {
+    if !project_dir.join("dbt_project.yml").is_file() {
+        return Err(EngineError::NotAProject {
+            path: project_dir.to_path_buf(),
+        });
+    }
+    project_dir
+        .canonicalize()
+        .map_err(|error| EngineError::Read {
+            path: project_dir.to_path_buf(),
+            reason: error.to_string(),
+        })
+}
+
+fn prepare_cache_dir(cache_dir: Option<&Path>) -> Result<PathBuf, EngineError> {
+    let Some(cache_dir) = cache_dir else {
+        return Err(EngineError::CacheDirectory {
+            path: PathBuf::new(),
+            reason: "none given (EngineOptions::cache_in)".to_string(),
+        });
+    };
+    std::fs::create_dir_all(cache_dir.join(LOG_DIRECTORY))
+        .and_then(|()| cache_dir.canonicalize())
+        .map_err(|error| EngineError::CacheDirectory {
+            path: cache_dir.to_path_buf(),
+            reason: error.to_string(),
+        })
+}
+
+/// The fork is driven as its CLI drives it: a synthetic `dbt compile ...` argv.
+fn prepare_pass_args(
+    parser: &CliParser,
+    options: &EngineOptions,
+    project_dir: &Path,
+    target_dir: &Path,
+    cache_dir: &Path,
+    extra: &[&str],
+) -> Result<PassArgs, EngineError> {
+    let profiles_dir = options.profiles_dir().to_path_buf();
+    let log_dir = cache_dir.join(LOG_DIRECTORY);
+    let mut argv: Vec<String> = vec![
+        "dbt".into(),
+        "compile".into(),
+        "--project-dir".into(),
+        project_dir.display().to_string(),
+        "--profiles-dir".into(),
+        profiles_dir.display().to_string(),
+        "--target-path".into(),
+        target_dir.display().to_string(),
+        "--log-path".into(),
+        log_dir.display().to_string(),
+        "--no-send-anonymous-usage-stats".into(),
+        "--no-version-check".into(),
+        "--quiet".into(),
+    ];
+    if let Some(target) = &options.target {
+        argv.extend(["--target".to_string(), target.clone()]);
+    }
+    if let Some(vars) = &options.vars {
+        argv.extend(["--vars".to_string(), vars.clone()]);
+    }
+    argv.extend(extra.iter().map(|text| text.to_string()));
+    let argument_error = |message: String| EngineError::Compile {
+        project: project_dir.to_path_buf(),
+        message,
+    };
+    let cli = parser
+        .try_parse_from(&argv)
+        .map_err(|error| argument_error(error.to_string()))?;
+    let mut arg = cli
+        .to_eval_args(from_lib(&cli))
+        .map_err(|error| argument_error(error.to_string()))?;
+    arg.skip_on_run_start_hooks = true;
+    // What skips on-run-end hooks (`dbt-tasks-sa/src/task_runner.rs:115-125`).
+    arg.skip_post_hooks = true;
+    arg.skip_checkpoints = true;
+    arg.io.send_anonymous_usage_stats = false;
+    Ok(PassArgs { cli, arg })
+}
+
+fn prepare_feature_stack(
+    tracing: dbt_features::tracing::TracingFeature,
+    client: &Arc<CatalogClient>,
+    spans: &Arc<SpanRecordingFactory>,
+) -> Arc<FeatureStack> {
+    let mut stack = FeatureStackBuilder::new(tracing).build();
+    stack.adapter.adapter_factory =
+        Arc::new(CatalogAdapterFactory::new(client.clone()));
+    stack.task_runner.task_runner_ctx_factory = Arc::new(SpanCtxFactory {
+        inner: stack.task_runner.task_runner_ctx_factory.clone(),
+        listeners: spans.clone(),
+    });
+    let config = FeatureStackConfig {
+        send_anonymous_usage_stats: false,
+    };
+    stack.configure(&config).into()
+}

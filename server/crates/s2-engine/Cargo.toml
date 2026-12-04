@@ -8,4 +8,36 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+s2-catalog.workspace = true
 s2-project.workspace = true
+s2-sourcemap.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+
+dbt-adapter.workspace = true
+dbt-adapter-engine.workspace = true
+dbt-adbc.workspace = true
+dbt-clap-core.workspace = true
+dbt-common.workspace = true
+dbt-compilation.workspace = true
+dbt-dag.workspace = true
+dbt-features.workspace = true
+dbt-frontend-common.workspace = true
+dbt-jinja-utils.workspace = true
+dbt-main.workspace = true
+dbt-runtime.workspace = true
+dbt-schema-store.workspace = true
+dbt-schemas.workspace = true
+dbt-tasks-core.workspace = true
+minijinja.workspace = true
+arrow.workspace = true
+dbt-yaml.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+
+[[test]]
+name = "mini_vault"
+harness = false
+
+[dev-dependencies]
+s2-graph.workspace = true
