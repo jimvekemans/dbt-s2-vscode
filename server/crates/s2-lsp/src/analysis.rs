@@ -379,6 +379,44 @@ impl ProjectIndex {
         })
     }
 
+    /// Like `column_location`, but on the column's name inside the select item (its
+    /// alias, or the column it reads) when the name is written there, so a link lands
+    /// where hover and Column Trace recognise the column.
+    pub fn column_name_location(&self, column: &ColumnId) -> Option<FileLocation> {
+        let found = self.find_project_node(&column.node)?;
+        if !matches!(found.kind, NodeKind::Model | NodeKind::Snapshot) {
+            return self.column_location(column);
+        }
+        let named = || {
+            let file = self.file_index(&column.node)?;
+            file.renders.iter().find_map(|render| {
+                let output = render
+                    .outputs
+                    .iter()
+                    .find(|output| output.name.eq_ignore_ascii_case(&column.column))?;
+                let item = match output.computed.is_empty() {
+                    true => output.defined,
+                    false => render.follow_copies(output.computed),
+                };
+                let TemplateLocation::Exact(span) = render.template_location(item)
+                else {
+                    return None;
+                };
+                let text = file.template.as_str().get(span.start..span.end)?;
+                let at = find_last_word(text, &column.column)?;
+                let name = TextSpan {
+                    start: span.start + at,
+                    end: span.start + at + column.column.len(),
+                };
+                Some(FileLocation {
+                    uri: self.file_uri(&file.path),
+                    range: range_of(&file.template, name),
+                })
+            })
+        };
+        named().or_else(|| self.column_location(column))
+    }
+
     fn yaml_location(
         &self,
         node: &ProjectNode,
@@ -719,6 +757,21 @@ fn strip_cast(expression: &str) -> &str {
 
 /// `{{ name(...) }}` without the braces and the space around them, so a jump lands
 /// on the macro's name.
+/// The byte offset of the last whole-word, case-insensitive `word` in `text`.
+fn find_last_word(text: &str, word: &str) -> Option<usize> {
+    let is_word = |c: char| c.is_alphanumeric() || c == '_';
+    let lowered = text.to_ascii_lowercase();
+    let wanted = word.to_ascii_lowercase();
+    lowered
+        .rmatch_indices(&wanted)
+        .map(|(at, _)| at)
+        .find(|&at| {
+            let before = lowered[..at].chars().next_back();
+            let after = lowered[at + wanted.len()..].chars().next();
+            !before.is_some_and(is_word) && !after.is_some_and(is_word)
+        })
+}
+
 pub fn narrow_to_expression(template: &str, call: TextSpan) -> TextSpan {
     let text = template.get(call.start..call.end).unwrap_or_default();
     let open = ["{{-", "{{", "{%-", "{%"]

@@ -21,7 +21,7 @@ static PLACEHOLDERS: OnceLock<Vec<EnvPlaceholder>> = OnceLock::new();
 
 type Test = (&'static str, fn());
 
-const TESTS: [Test; 17] = [
+const TESTS: [Test; 18] = [
     (
         "definition_on_a_column_goes_one_hop_upstream",
         definition_on_a_column_goes_one_hop_upstream,
@@ -37,6 +37,10 @@ const TESTS: [Test; 17] = [
     (
         "hover_matches_the_golden_text",
         hover_matches_the_golden_text,
+    ),
+    (
+        "hover_links_land_on_the_column_they_name",
+        hover_links_land_on_the_column_they_name,
     ),
     (
         "sql_error_is_reported_at_the_template_location",
@@ -543,6 +547,35 @@ fn hover_matches_the_golden_text() {
     assert_eq!(hover["contents"]["kind"], "markdown");
     let expected = golden("hover_row_rank_call.md", &client.root);
     assert_eq!(hover["contents"]["value"].as_str().unwrap(), expected);
+    client.shutdown();
+}
+
+fn hover_links_land_on_the_column_they_name() {
+    let mut client = Client::started_and_ready("hover-links", &[]);
+    let at = client.at("models/marts/dim_customer.sql", "customer_name_uc", 2);
+    let hover = client.request("textDocument/hover", at);
+    let text = hover["contents"]["value"].as_str().unwrap().to_string();
+    // `- [model.column](file:///...sql#L<line>,<character>)`, the first into a model file.
+    let (name, link) = text
+        .lines()
+        .filter_map(|line| line.strip_prefix("- ["))
+        .filter_map(|line| line.split_once("]("))
+        .find(|(_, link)| link.contains(".sql#L"))
+        .unwrap_or_else(|| panic!("no link into a model in {text}"));
+    let (uri, place) = link.trim_end_matches(')').split_once("#L").unwrap();
+    let (line, character) = place.split_once(',').expect("a line and a character");
+    let position = json!({"line": line.parse::<u32>().unwrap() - 1,
+                          "character": character.parse::<u32>().unwrap() - 1});
+    let there = client.request(
+        "textDocument/hover",
+        json!({"textDocument": {"uri": uri}, "position": position}),
+    );
+    let there = there["contents"]["value"].as_str().unwrap_or_default();
+    let column = name.rsplit('.').next().unwrap();
+    assert!(
+        there.starts_with(&format!("**{column}**")),
+        "{name} -> {there}"
+    );
     client.shutdown();
 }
 

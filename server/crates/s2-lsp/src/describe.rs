@@ -510,8 +510,16 @@ fn count_feeds(analysis: &Analysis, columns: &[ColumnId]) -> Feeds {
 pub fn link_column(analysis: &Analysis, column: &ColumnId) -> LinkedName {
     LinkedName {
         text: analysis.display_column(column),
-        link: analysis.column_location(column).map(|location| {
-            format!("{}#L{}", location.uri, location.range.start.line + 1)
+        // With the character, the click lands on the column, where Column Trace and
+        // hover pick it up; VS Code reads `#L<line>,<character>`, both from 1.
+        link: analysis.column_name_location(column).map(|location| {
+            let start = location.range.start;
+            match start.character {
+                0 => format!("{}#L{}", location.uri, start.line + 1),
+                character => {
+                    format!("{}#L{},{}", location.uri, start.line + 1, character + 1)
+                }
+            }
         }),
     }
 }
