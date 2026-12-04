@@ -15,7 +15,9 @@ use s2_catalog::{
 };
 use s2_sourcemap::SourceMap;
 
-pub use artifacts::ArtifactProject;
+pub use artifacts::{
+    ArtifactProject, gather_changed_nodes, prepare_snapshot_from_manifest,
+};
 
 /// A dbt `unique_id`, e.g. `model.mini_vault.hub_customer`.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -161,6 +163,9 @@ pub enum ProjectError {
     Read { path: PathBuf, reason: String },
     #[error("{path} is not a dbt manifest this tool understands: {reason}")]
     Manifest { path: PathBuf, reason: String },
+    /// From an adapter with its own error type (the in-process engine).
+    #[error(transparent)]
+    Source(Box<dyn std::error::Error + Send + Sync>),
 }
 
 /// Where snapshots come from: the in-process engine, or artifacts on disk.
@@ -170,6 +175,12 @@ pub trait ProjectSource {
         &mut self,
         changed_files: &[PathBuf],
     ) -> Result<SnapshotUpdate, ProjectError>;
+    /// Re-renders the nodes whose introspection answers (`get_columns_in_relation`,
+    /// ...) differ under `catalog`; `None` when no answer would change.
+    fn refresh_introspection(
+        &mut self,
+        catalog: &Catalog,
+    ) -> Result<Option<SnapshotUpdate>, ProjectError>;
 }
 
 /// How far to trust a source whose YAML lists columns.

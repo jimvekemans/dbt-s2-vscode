@@ -259,3 +259,29 @@ fn relation_names_lose_quotes_and_keep_the_last_two_parts() {
     );
     assert_eq!(parse_relation_name("orders"), None);
 }
+
+#[test]
+fn manifest_text_gives_the_same_nodes_without_renders() {
+    let from_artifacts = load_fixture();
+    let manifest =
+        std::fs::read_to_string(fixture().join("target/manifest.json")).unwrap();
+    let from_text =
+        prepare_snapshot_from_manifest(&manifest, Some(&fixture())).unwrap();
+    assert_eq!(from_text.nodes.len(), from_artifacts.nodes.len());
+    for (id, node) in &from_text.nodes {
+        let expected = &from_artifacts.nodes[id];
+        assert!(node.renders.is_empty(), "{id:?}");
+        assert_eq!(node.declared_columns, expected.declared_columns, "{id:?}");
+        assert_eq!(node.csv_header, expected.csv_header, "{id:?}");
+        assert_eq!(node.relation, expected.relation, "{id:?}");
+    }
+    assert_eq!(from_text.default_database, from_artifacts.default_database);
+}
+
+#[test]
+fn artifacts_never_change_under_a_new_catalog() {
+    let mut project = ArtifactProject::open(&fixture().join("target"));
+    project.load_project().unwrap();
+    let catalog = Catalog::new();
+    assert!(project.refresh_introspection(&catalog).unwrap().is_none());
+}

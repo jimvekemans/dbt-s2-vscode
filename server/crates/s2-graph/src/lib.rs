@@ -3,6 +3,7 @@
 mod build;
 mod coverage;
 mod index;
+mod indexed;
 mod queries;
 
 #[cfg(test)]
@@ -17,6 +18,10 @@ use s2_lineage::{
 use s2_project::{Materialization, NodeId, NodeKind, RenderVariant};
 
 pub use build::build_project_lineage;
+pub use indexed::{
+    IndexedProject, IntrospectionReport, MAX_INTROSPECTION_PASSES, Settled,
+    index_project,
+};
 
 /// A column of a node; the name is lowercased, as SingleStore compares them.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]

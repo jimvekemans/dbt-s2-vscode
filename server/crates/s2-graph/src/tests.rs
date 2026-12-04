@@ -533,3 +533,91 @@ fn builds_lineage_from_the_artifact_fixture() {
     );
     assert_eq!(coverage.totals.documented_all_inferred, 2);
 }
+
+/// Renders `wide` from what the catalog says `base` has, as a macro calling
+/// `get_columns_in_relation` would; `answers_change_forever` never settles.
+struct IntrospectingSource {
+    rendered_with: Option<Vec<String>>,
+    answers_change_forever: bool,
+}
+
+impl IntrospectingSource {
+    fn snapshot(&self) -> ProjectSnapshot {
+        let select_list = match &self.rendered_with {
+            Some(columns) if !columns.is_empty() => columns.join(", "),
+            _ => "1 as marker".to_string(),
+        };
+        let wide_sql = format!("select {select_list} from dw.base");
+        snapshot(vec![
+            source("orders", &["id", "amount"]),
+            model(
+                "base",
+                "select id, amount from raw.orders",
+                &["source.shop.raw.orders"],
+            ),
+            model("wide", &wide_sql, &["model.shop.base"]),
+        ])
+    }
+}
+
+impl ProjectSource for IntrospectingSource {
+    fn load_project(&mut self) -> Result<ProjectSnapshot, s2_project::ProjectError> {
+        Ok(self.snapshot())
+    }
+
+    fn refresh_changed_files(
+        &mut self,
+        _changed_files: &[std::path::PathBuf],
+    ) -> Result<s2_project::SnapshotUpdate, s2_project::ProjectError> {
+        Ok(s2_project::SnapshotUpdate {
+            snapshot: self.snapshot(),
+            changed_nodes: Vec::new(),
+        })
+    }
+
+    fn refresh_introspection(
+        &mut self,
+        catalog: &Catalog,
+    ) -> Result<Option<s2_project::SnapshotUpdate>, s2_project::ProjectError> {
+        use s2_catalog::SchemaLookup;
+        let answer: Vec<String> = catalog
+            .find_relation(&RelationKey::new("dw", "base"))
+            .map(|(_, schema)| schema.columns.iter().map(|c| c.name.clone()).collect())
+            .unwrap_or_default();
+        if self.rendered_with.as_ref() == Some(&answer) && !self.answers_change_forever
+        {
+            return Ok(None);
+        }
+        self.rendered_with = Some(answer);
+        Ok(Some(s2_project::SnapshotUpdate {
+            snapshot: self.snapshot(),
+            changed_nodes: vec![model_id("wide")],
+        }))
+    }
+}
+
+#[test]
+fn index_re_renders_until_introspection_answers_settle() {
+    let mut source = IntrospectingSource {
+        rendered_with: Some(Vec::new()),
+        answers_change_forever: false,
+    };
+    let project = index_project(&mut source, SourceColumns::Complete).unwrap();
+    assert_eq!(project.introspection.passes, 1);
+    assert_eq!(project.introspection.re_rendered, [model_id("wide")]);
+    assert_eq!(project.introspection.settled, Settled::Stable);
+    let wide = project.lineage.find_node(&model_id("wide")).unwrap();
+    let names: Vec<&str> = wide.columns.iter().map(|c| c.name.as_str()).collect();
+    assert_eq!(names, ["id", "amount"]);
+}
+
+#[test]
+fn index_stops_at_the_pass_limit_when_answers_never_settle() {
+    let mut source = IntrospectingSource {
+        rendered_with: None,
+        answers_change_forever: true,
+    };
+    let project = index_project(&mut source, SourceColumns::Complete).unwrap();
+    assert_eq!(project.introspection.passes, MAX_INTROSPECTION_PASSES);
+    assert_eq!(project.introspection.settled, Settled::PassLimitReached);
+}

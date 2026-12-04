@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
 
-use s2_catalog::{DatabaseName, RelationKey};
+use s2_catalog::{Catalog, DatabaseName, RelationKey};
 use s2_sourcemap::{RenderSpans, SourceMap, SpanPair, TextSpan};
 
 use crate::manifest::{
@@ -51,58 +51,35 @@ impl ArtifactProject {
 
     fn read_snapshot(&self) -> Result<ProjectSnapshot, ProjectError> {
         let manifest = read_manifest(&self.target_directory.join("manifest.json"))?;
-        let mut nodes = BTreeMap::new();
         let mut problems = Vec::new();
-        for entry in manifest.nodes.values().chain(manifest.sources.values()) {
-            let Some(kind) = standardize_kind(&entry.resource_type) else {
-                continue;
-            };
-            let mut node = prepare_node(entry, kind);
-            if node.config.enabled {
-                self.update_node_files(entry, &mut node, &mut problems);
-            }
-            nodes.insert(node.id.clone(), node);
-        }
-        for entry in manifest.disabled.values().flatten() {
-            let Some(kind) = standardize_kind(&entry.resource_type) else {
-                continue;
-            };
-            let mut node = prepare_node(entry, kind);
-            node.config.enabled = false;
-            nodes.entry(node.id.clone()).or_insert(node);
-        }
-        Ok(ProjectSnapshot {
-            project_name: manifest.metadata.project_name.unwrap_or_default(),
-            project_root: self.project_directory.clone(),
-            default_database: standardize_default_database(&nodes),
-            nodes,
-            problems,
-        })
+        let mut snapshot = prepare_snapshot(
+            manifest,
+            self.project_directory.as_deref(),
+            |entry, node| self.update_node_renders(entry, node, &mut problems),
+        );
+        snapshot.problems = problems;
+        Ok(snapshot)
     }
 
-    fn update_node_files(
+    fn update_node_renders(
         &self,
         entry: &ManifestNode,
         node: &mut ProjectNode,
         problems: &mut Vec<RenderProblem>,
     ) {
-        match node.kind {
-            NodeKind::Seed => node.csv_header = self.read_csv_header(entry),
-            NodeKind::Model | NodeKind::Snapshot => {
-                let mut variants = vec![RenderVariant::Normal];
-                let incremental =
-                    node.config.materialization == Materialization::Incremental;
-                if incremental && self.full_refresh_directory.is_some() {
-                    variants.push(RenderVariant::FullRefresh);
-                }
-                for variant in variants {
-                    match self.read_render(entry, variant) {
-                        Ok(render) => node.renders.push(render),
-                        Err(problem) => problems.push(problem),
-                    }
-                }
+        if !matches!(node.kind, NodeKind::Model | NodeKind::Snapshot) {
+            return;
+        }
+        let mut variants = vec![RenderVariant::Normal];
+        let incremental = node.config.materialization == Materialization::Incremental;
+        if incremental && self.full_refresh_directory.is_some() {
+            variants.push(RenderVariant::FullRefresh);
+        }
+        for variant in variants {
+            match self.read_render(entry, variant) {
+                Ok(render) => node.renders.push(render),
+                Err(problem) => problems.push(problem),
             }
-            NodeKind::Source => {}
         }
     }
 
@@ -163,24 +140,6 @@ impl ArtifactProject {
         };
         Some(SourceMap::from_render_spans(&spans, &template, compiled))
     }
-
-    fn read_csv_header(&self, entry: &ManifestNode) -> Option<Vec<String>> {
-        let csv_path = self
-            .project_directory
-            .as_ref()?
-            .join(entry.original_file_path.as_ref()?);
-        let text = std::fs::read_to_string(csv_path).ok()?;
-        let first_line = text.lines().next()?.trim_start_matches('\u{feff}');
-        let delimiter = standardize_text(&entry.config.delimiter)
-            .and_then(|delimiter| delimiter.chars().next())
-            .unwrap_or(',');
-        let header = first_line
-            .split(delimiter)
-            .map(|name| name.trim().trim_matches('"').to_string())
-            .filter(|name| !name.is_empty())
-            .collect();
-        Some(header)
-    }
 }
 
 impl ProjectSource for ArtifactProject {
@@ -205,6 +164,84 @@ impl ProjectSource for ArtifactProject {
             changed_nodes,
         })
     }
+
+    /// Artifacts were rendered once, by someone else: nothing to re-render.
+    fn refresh_introspection(
+        &mut self,
+        catalog: &Catalog,
+    ) -> Result<Option<SnapshotUpdate>, ProjectError> {
+        let _ = catalog;
+        Ok(None)
+    }
+}
+
+/// Nodes, configs, declared columns and seed headers from a `manifest.json` document;
+/// no renders. The text is parsed as is, so column order survives.
+pub fn prepare_snapshot_from_manifest(
+    manifest_json: &str,
+    project_directory: Option<&Path>,
+) -> Result<ProjectSnapshot, ProjectError> {
+    let manifest: Manifest = serde_json::from_str(manifest_json).map_err(|error| {
+        ProjectError::Manifest {
+            path: PathBuf::from("<manifest built in memory>"),
+            reason: error.to_string(),
+        }
+    })?;
+    Ok(prepare_snapshot(manifest, project_directory, |_, _| {}))
+}
+
+fn prepare_snapshot(
+    manifest: Manifest,
+    project_directory: Option<&Path>,
+    mut add_renders: impl FnMut(&ManifestNode, &mut ProjectNode),
+) -> ProjectSnapshot {
+    let mut nodes = BTreeMap::new();
+    for entry in manifest.nodes.values().chain(manifest.sources.values()) {
+        let Some(kind) = standardize_kind(&entry.resource_type) else {
+            continue;
+        };
+        let mut node = prepare_node(entry, kind);
+        if node.config.enabled {
+            if kind == NodeKind::Seed {
+                node.csv_header = read_csv_header(project_directory, entry);
+            }
+            add_renders(entry, &mut node);
+        }
+        nodes.insert(node.id.clone(), node);
+    }
+    for entry in manifest.disabled.values().flatten() {
+        let Some(kind) = standardize_kind(&entry.resource_type) else {
+            continue;
+        };
+        let mut node = prepare_node(entry, kind);
+        node.config.enabled = false;
+        nodes.entry(node.id.clone()).or_insert(node);
+    }
+    ProjectSnapshot {
+        project_name: manifest.metadata.project_name.unwrap_or_default(),
+        project_root: project_directory.map(Path::to_path_buf),
+        default_database: standardize_default_database(&nodes),
+        nodes,
+        problems: Vec::new(),
+    }
+}
+
+fn read_csv_header(
+    project_directory: Option<&Path>,
+    entry: &ManifestNode,
+) -> Option<Vec<String>> {
+    let csv_path = project_directory?.join(entry.original_file_path.as_ref()?);
+    let text = std::fs::read_to_string(csv_path).ok()?;
+    let first_line = text.lines().next()?.trim_start_matches('\u{feff}');
+    let delimiter = standardize_text(&entry.config.delimiter)
+        .and_then(|delimiter| delimiter.chars().next())
+        .unwrap_or(',');
+    let header = first_line
+        .split(delimiter)
+        .map(|name| name.trim().trim_matches('"').to_string())
+        .filter(|name| !name.is_empty())
+        .collect();
+    Some(header)
 }
 
 fn read_manifest(path: &Path) -> Result<Manifest, ProjectError> {
@@ -352,7 +389,8 @@ fn standardize_default_database(nodes: &BTreeMap<NodeId, ProjectNode>) -> Databa
     DatabaseName(most_common.unwrap_or_default())
 }
 
-fn gather_changed_nodes(
+/// Added, removed or changed in any field, sorted.
+pub fn gather_changed_nodes(
     previous: Option<&ProjectSnapshot>,
     current: &ProjectSnapshot,
 ) -> Vec<NodeId> {
