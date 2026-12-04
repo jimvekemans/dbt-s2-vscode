@@ -91,8 +91,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         )?;
         engine.compiling = Duration::ZERO;
         let started = Instant::now();
-        let report =
-            indexed.refresh_changed_files(&mut engine, &[model_file.clone()])?;
+        let report = indexed
+            .refresh_changed_files(&mut engine, std::slice::from_ref(&model_file))?;
         let elapsed = started.elapsed();
         println!(
             "round {round}: {elapsed:.2?} ({:.2?} compiling), {} nodes retraced",
