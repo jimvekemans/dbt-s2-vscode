@@ -3,4 +3,5 @@ out/
 dist/
 *.vsix
 server/bin/
+server/lib/
 README.md
