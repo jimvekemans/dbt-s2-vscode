@@ -122,6 +122,18 @@ pub struct RenderProblem {
     pub message: String,
 }
 
+/// An error the engine reported against a file while loading the project: the file
+/// adds nothing to the snapshot until it is fixed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LoadProblem {
+    /// Project-relative when the file is inside the project.
+    pub file: PathBuf,
+    /// 1-based; 0 when the engine gave none.
+    pub line: u32,
+    pub column: u32,
+    pub message: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProjectSnapshot {
     pub project_name: String,
@@ -131,6 +143,7 @@ pub struct ProjectSnapshot {
     /// Disabled nodes included, with `config.enabled` false.
     pub nodes: BTreeMap<NodeId, ProjectNode>,
     pub problems: Vec<RenderProblem>,
+    pub load_problems: Vec<LoadProblem>,
 }
 
 impl ProjectSnapshot {

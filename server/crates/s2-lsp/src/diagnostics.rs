@@ -1,5 +1,5 @@
-//! Problems per model file: engine (Jinja) errors, SQL syntax errors mapped back to
-//! the template, and columns that cannot be found.
+//! Problems per file: errors the engine reported while loading, engine (Jinja) errors,
+//! SQL syntax errors mapped back to the template, and columns that cannot be found.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -7,13 +7,14 @@ use std::path::Path;
 use lsp_types::{Diagnostic, DiagnosticSeverity, NumberOrString, Position, Range};
 use s2_catalog::{Completeness, SchemaLookup};
 use s2_lineage::{IssueKind, QueryLineage};
-use s2_project::NodeId;
+use s2_project::{LoadProblem, NodeId};
 use s2_sourcemap::{TemplateLocation, TextSpan};
 use s2_sql::{LineColumn, SqlText, locate_span, parse_statements};
 
 use crate::analysis::{Analysis, FileIndex, ORPHAN_MESSAGE, RenderIndex, range_of};
 use crate::describe::standardize_wording;
-use crate::protocol::TextRange;
+use crate::paths::uri_from_path;
+use crate::protocol::{TextPosition, TextRange};
 
 const SOURCE: &str = "dbt S2";
 
@@ -52,7 +53,68 @@ pub fn gather_diagnostics(analysis: &Analysis) -> BTreeMap<String, Vec<Diagnosti
         );
         by_file.insert(analysis.file_uri(path), vec![diagnostic]);
     }
+    let load_problems = &analysis.project.snapshot.load_problems;
+    for (uri, found) in gather_load_diagnostics(&analysis.root, load_problems) {
+        let diagnostics: &mut Vec<Diagnostic> = by_file.entry(uri).or_default();
+        // The engine's render error for the same spot only restates the load error.
+        diagnostics.retain(|diagnostic| {
+            !found
+                .iter()
+                .any(|load| load.range.start == diagnostic.range.start)
+        });
+        diagnostics.extend(found);
+    }
     by_file
+}
+
+/// By file URI: errors the engine reported while loading, where it located them.
+pub fn gather_load_diagnostics(
+    root: &Path,
+    problems: &[LoadProblem],
+) -> BTreeMap<String, Vec<Diagnostic>> {
+    let mut by_file: BTreeMap<String, Vec<Diagnostic>> = BTreeMap::new();
+    for problem in problems {
+        let path = root.join(&problem.file);
+        let text = SqlText::new(&std::fs::read_to_string(&path).unwrap_or_default());
+        let (message, _) = split_engine_message(&problem.message);
+        let range = locate_load_problem(&text, problem);
+        let diagnostic =
+            prepare_diagnostic(range, DiagnosticSeverity::ERROR, message, "load");
+        by_file
+            .entry(uri_from_path(&path))
+            .or_default()
+            .push(diagnostic);
+    }
+    by_file
+}
+
+fn locate_load_problem(text: &SqlText, problem: &LoadProblem) -> TextRange {
+    let at = LineColumn {
+        line: u64::from(problem.line),
+        column: u64::from(problem.column.max(1)),
+    };
+    if text.byte_offset(at).is_some() {
+        return range_at_word(text, at);
+    }
+    // No position, or one in a macro the error passed through. The engine gives none
+    // for a template that ends inside an open block.
+    let line = match problem.line == 0 && problem.message.contains("end of input") {
+        true => find_last_line(text.as_str()),
+        false => 0,
+    };
+    TextRange {
+        start: TextPosition { line, character: 0 },
+        end: TextPosition {
+            line: line + 1,
+            character: 0,
+        },
+    }
+}
+
+/// 0-based: the last line with text on it.
+fn find_last_line(text: &str) -> u32 {
+    let trimmed = text.trim_end();
+    trimmed.matches('\n').count() as u32
 }
 
 fn gather_engine_problems(
@@ -275,6 +337,20 @@ mod tests {
         let (path, at) = location.unwrap();
         assert_eq!(path, "models/marts/a.sql");
         assert_eq!((at.line, at.column), (1, 27));
+    }
+
+    #[test]
+    fn load_problem_without_a_position_at_end_of_input_is_on_the_last_line() {
+        let text = SqlText::new("{% if true %}\nselect 1\n\n");
+        let problem = LoadProblem {
+            file: "models/a.sql".into(),
+            line: 0,
+            column: 0,
+            message: "syntax error: unexpected end of input, expected endif"
+                .to_string(),
+        };
+        let range = locate_load_problem(&text, &problem);
+        assert_eq!((range.start.line, range.end.line), (1, 2));
     }
 
     #[test]

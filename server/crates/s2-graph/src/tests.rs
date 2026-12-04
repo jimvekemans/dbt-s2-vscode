@@ -105,6 +105,7 @@ fn snapshot(nodes: Vec<ProjectNode>) -> ProjectSnapshot {
             .map(|node| (node.id.clone(), node))
             .collect::<BTreeMap<_, _>>(),
         problems: Vec::new(),
+        load_problems: Vec::new(),
     }
 }
 

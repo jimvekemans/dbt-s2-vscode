@@ -78,10 +78,10 @@ impl IndexedProject {
         changed_files: &[PathBuf],
     ) -> Result<RefreshReport, ProjectError> {
         let update = source.refresh_changed_files(changed_files)?;
+        self.snapshot = update.snapshot;
         if update.changed_nodes.is_empty() {
             return Ok(RefreshReport::default());
         }
-        self.snapshot = update.snapshot;
         self.update_declared_schemas();
         let unlisted_before = self.gather_unlisted_reads();
         let mut report = self.lineage.refresh_nodes(

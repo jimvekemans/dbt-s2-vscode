@@ -8,10 +8,12 @@ use std::sync::{Arc, OnceLock};
 use dbt_clap_core::{CliParser, from_lib};
 use dbt_common::tracing::FsTraceConfigBuilder;
 use dbt_common::tracing::TracingConfigProvider;
+use dbt_common::tracing::dbt_init::init_tracing_with_layers;
 use dbt_features::tracing::TracingFeature;
 
 use crate::EngineError;
 use crate::driver::PassArgs;
+use crate::reported::ReportedErrorCollector;
 
 const STACK_SIZE: usize = 8 * 1024 * 1024;
 const MAX_BLOCKING_THREADS: usize = 512;
@@ -108,12 +110,29 @@ pub(crate) fn prepare_tracing(
             .with_quiet(true)
             .build();
             let provider = config.create_config_provider();
-            let handle = config.init(Arc::clone(&provider)).map_err(|error| {
-                EngineError::Crashed {
+            let tracing_error =
+                |error: Box<dbt_common::FsError>| EngineError::Crashed {
                     step: "setting up tracing".to_string(),
                     message: error.to_string(),
-                }
-            })?;
+                };
+            // `config.init` with one more consumer: the fork reports most load errors
+            // only as events.
+            let (middlewares, mut consumers, shutdown_items) = config
+                .build_layers(Arc::clone(&provider))
+                .map_err(tracing_error)?
+                .into_parts();
+            consumers.push(Box::new(ReportedErrorCollector));
+            let io = &system_args.io;
+            let handle = init_tracing_with_layers(
+                "dbt",
+                io.invocation_id.as_u128(),
+                io.otel_parent_span_id,
+                io.max_log_verbosity().max(io.max_file_log_verbosity()),
+                middlewares,
+                consumers,
+                shutdown_items,
+            )
+            .map_err(tracing_error)?;
             // Dropping the handle shuts tracing down for the whole process.
             std::mem::forget(handle);
             TRACING.get_or_init(|| provider).clone()

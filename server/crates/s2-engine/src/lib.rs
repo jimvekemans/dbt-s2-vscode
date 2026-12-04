@@ -11,6 +11,7 @@ mod environment;
 mod options;
 mod packages;
 mod project;
+mod reported;
 mod runtime;
 mod snapshot;
 mod spans;
@@ -49,8 +50,26 @@ pub enum EngineError {
     CacheDirectory { path: PathBuf, reason: String },
     #[error("dbt could not compile {project}: {message}")]
     Compile { project: PathBuf, message: String },
+    /// The fork stopped after reporting errors against files.
+    #[error(
+        "dbt could not compile {project}: {message} (after errors in {})",
+        list_files(problems)
+    )]
+    Reported {
+        project: PathBuf,
+        message: String,
+        problems: Vec<s2_project::LoadProblem>,
+    },
     #[error("the dbt engine stopped unexpectedly while {step}: {message}")]
     Crashed { step: String, message: String },
+}
+
+fn list_files(problems: &[s2_project::LoadProblem]) -> String {
+    let files: std::collections::BTreeSet<String> = problems
+        .iter()
+        .map(|problem| problem.file.display().to_string())
+        .collect();
+    files.into_iter().collect::<Vec<_>>().join(", ")
 }
 
 impl From<EngineError> for s2_project::ProjectError {

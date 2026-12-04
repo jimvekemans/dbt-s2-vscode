@@ -74,8 +74,8 @@ pub struct ProjectIndex {
     indexes: HashMap<NodeId, OnceLock<Option<FileIndex>>>,
     children: HashMap<NodeId, Vec<NodeId>>,
     macros: HashMap<String, MacroDefinition>,
-    /// `.sql` files under `models/` that are no enabled model: disabled, or dropped by
-    /// dbt because they did not parse.
+    /// `.sql` files under `models/` that are no enabled model and that dbt reported no
+    /// error for: disabled.
     orphans: Vec<PathBuf>,
 }
 
@@ -166,7 +166,16 @@ impl ProjectIndex {
             }
         }
         let macros = gather_macro_definitions(&root);
-        let orphans = gather_orphan_files(&root, &files);
+        let broken: Vec<&PathBuf> = project
+            .snapshot
+            .load_problems
+            .iter()
+            .map(|problem| &problem.file)
+            .collect();
+        let orphans = gather_orphan_files(&root, &files)
+            .into_iter()
+            .filter(|path| !broken.contains(&path))
+            .collect();
         ProjectIndex {
             project,
             root,
@@ -808,9 +817,8 @@ pub fn find_yaml_line(yaml: &str, table: &str, column: Option<&str>) -> Option<u
     None
 }
 
-pub const ORPHAN_MESSAGE: &str = "No lineage for this file: it is not an enabled model \
-     of the project. Either it is disabled (`enabled: false`), or dbt could not read \
-     its Jinja; the dbt S2 output shows dbt's message.";
+pub const ORPHAN_MESSAGE: &str = "No lineage for this file: it is disabled in the \
+     project configuration (`enabled: false`).";
 
 fn gather_orphan_files(root: &Path, files: &HashMap<PathBuf, NodeId>) -> Vec<PathBuf> {
     let mut orphans = Vec::new();

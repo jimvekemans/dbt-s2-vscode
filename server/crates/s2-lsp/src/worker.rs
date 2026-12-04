@@ -10,11 +10,11 @@ use crossbeam_channel::{Receiver, RecvTimeoutError, Sender};
 use lsp_types::{Diagnostic, MessageType};
 use s2_engine::{EngineError, EngineProject, PackageInstall};
 use s2_graph::{IndexedProject, NodeStatus, index_project};
-use s2_project::NodeId;
+use s2_project::{NodeId, ProjectError};
 
 use crate::ServerOptions;
 use crate::analysis::{Analysis, Staleness};
-use crate::diagnostics::gather_diagnostics;
+use crate::diagnostics::{gather_diagnostics, gather_load_diagnostics};
 use crate::protocol::{PlaceholderInfo, StatusParams, StatusPhase};
 use crate::reports::{count_columns, describe_counts, share};
 
@@ -27,11 +27,13 @@ pub enum WorkerCommand {
 
 pub enum WorkerEvent {
     Status(StatusParams),
-    /// Serve this; publish these diagnostics (by file URI).
+    /// Serve this; when given, these are all the diagnostics (by file URI).
     Published {
         analysis: Analysis,
-        diagnostics: BTreeMap<String, Vec<Diagnostic>>,
+        diagnostics: Option<BTreeMap<String, Vec<Diagnostic>>>,
     },
+    /// All the diagnostics, with nothing to serve.
+    Diagnostics(BTreeMap<String, Vec<Diagnostic>>),
     Log(MessageType, String),
 }
 
@@ -152,6 +154,7 @@ impl Worker {
             Err(error) => {
                 let message = format!("The project could not be indexed: {error}");
                 self.log(MessageType::ERROR, message.clone());
+                self.send_reported_problems(&error);
                 return self.report_failure(message, Vec::new());
             }
         };
@@ -198,21 +201,20 @@ impl Worker {
         let root = self.options.project_root();
         let fresh = Analysis::build(current.clone(), root, Staleness::default());
         let diagnostics = gather_diagnostics(&fresh);
-        let newly_broken: Vec<NodeId> = match &self.last_good {
+        let newly_broken: BTreeSet<PathBuf> = match &self.last_good {
             Some(last_good) => {
-                let before = gather_broken_nodes(last_good);
-                gather_broken_nodes(&fresh)
+                let before = gather_broken_files(last_good);
+                gather_broken_files(&fresh)
                     .into_iter()
-                    .filter(|node| !before.contains(node))
+                    .filter(|file| !before.contains(file))
                     .collect()
             }
-            None => Vec::new(),
+            None => BTreeSet::new(),
         };
         let served = match (&self.last_good, newly_broken.is_empty()) {
             (Some(last_good), false) => {
                 let files: Vec<String> = newly_broken
                     .iter()
-                    .filter_map(|node| fresh.find_project_node(node)?.file_path.clone())
                     .map(|path| path.display().to_string())
                     .collect();
                 let message = format!(
@@ -229,7 +231,20 @@ impl Worker {
                 fresh
             }
         };
-        self.send_published(served, diagnostics);
+        self.send_published(served, Some(diagnostics));
+    }
+
+    /// Errors the engine reported against files before it gave up on the project.
+    fn send_reported_problems(&self, error: &ProjectError) {
+        let ProjectError::Source(source) = error else {
+            return;
+        };
+        let Some(EngineError::Reported { problems, .. }) = source.downcast_ref() else {
+            return;
+        };
+        let root = self.options.project_root();
+        let diagnostics = gather_load_diagnostics(&root, problems);
+        let _ = self.events.send(WorkerEvent::Diagnostics(diagnostics));
     }
 
     fn report_open_error(&mut self, error: EngineError) {
@@ -255,7 +270,7 @@ impl Worker {
                     message: Some(message),
                     files,
                 });
-                self.send_published(stale, BTreeMap::new());
+                self.send_published(stale, None);
             }
             None => self.send_status(StatusPhase::Error, message),
         }
@@ -264,7 +279,7 @@ impl Worker {
     fn send_published(
         &self,
         analysis: Analysis,
-        diagnostics: BTreeMap<String, Vec<Diagnostic>>,
+        diagnostics: Option<BTreeMap<String, Vec<Diagnostic>>>,
     ) {
         let status = self.prepare_status(&analysis);
         let _ = self.events.send(WorkerEvent::Published {
@@ -321,18 +336,30 @@ impl Worker {
     }
 }
 
-fn gather_broken_nodes(analysis: &Analysis) -> BTreeSet<NodeId> {
+/// Project-relative: the files of models that do not trace, and the files the engine
+/// reported errors against while loading.
+fn gather_broken_files(analysis: &Analysis) -> BTreeSet<PathBuf> {
     let broken_statuses = [
         NodeStatus::NotCompiled,
         NodeStatus::ParseFailed,
         NodeStatus::NoModelQuery,
         NodeStatus::TraceFailed,
     ];
-    analysis
+    let broken_nodes: Vec<&NodeId> = analysis
         .project
         .lineage
         .nodes()
         .filter(|node| broken_statuses.contains(&node.status))
-        .map(|node| node.summary.id.clone())
-        .collect()
+        .map(|node| &node.summary.id)
+        .collect();
+    let node_files = broken_nodes
+        .into_iter()
+        .filter_map(|node| analysis.find_project_node(node)?.file_path.clone());
+    let reported_files = analysis
+        .project
+        .snapshot
+        .load_problems
+        .iter()
+        .map(|problem| problem.file.clone());
+    node_files.chain(reported_files).collect()
 }

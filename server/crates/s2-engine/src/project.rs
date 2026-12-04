@@ -16,7 +16,7 @@ use dbt_jinja_utils::listener::DefaultJinjaTypeCheckEventListenerFactory;
 
 use s2_catalog::Catalog;
 use s2_project::{
-    NodeId, ProjectError, ProjectSnapshot, ProjectSource, RenderVariant,
+    LoadProblem, NodeId, ProjectError, ProjectSnapshot, ProjectSource, RenderVariant,
     SnapshotUpdate, SourceColumns, gather_changed_nodes, gather_declared_schemas,
 };
 
@@ -27,6 +27,9 @@ use crate::driver::{
 };
 use crate::environment::check_environment;
 use crate::packages::{check_packages, find_install_path};
+use crate::reported::{
+    Reparsed, ReportedProblems, gather_located_errors, take_reported_errors,
+};
 use crate::runtime::{prepare_tracing, run_on_engine};
 use crate::snapshot::{
     RenderStore, find_template_path, gather_ephemeral_dependents,
@@ -91,6 +94,7 @@ pub struct EngineProject {
     loaded: Option<Loaded>,
     stats: EngineStats,
     last_rendered: Vec<(RenderVariant, PathBuf)>,
+    reported: ReportedProblems,
     _cancellation: CancellationTokenSource,
 }
 
@@ -146,6 +150,7 @@ impl EngineProject {
             loaded: None,
             stats: EngineStats::default(),
             last_rendered: Vec::new(),
+            reported: ReportedProblems::default(),
             _cancellation: cancellation,
         })
     }
@@ -171,23 +176,28 @@ impl EngineProject {
     fn load_everything(&mut self) -> Result<ProjectSnapshot, EngineError> {
         let started = Instant::now();
         self.set_variant(RenderVariant::Normal);
-        let compiled = self
-            .compile(None)?
-            .map_err(|error| self.compile_error(&error))?;
-        let base = prepare_base_snapshot(compiled.project.as_ref(), &self.project_dir)?;
+        let compiled = match self.compile(None)? {
+            Ok(compiled) => compiled,
+            Err(error) => return Err(self.load_error(&error)),
+        };
+        let mut base =
+            prepare_base_snapshot(compiled.project.as_ref(), &self.project_dir)?;
+        base.load_problems = self.update_load_problems(None, Reparsed::Everything);
         self.client.update_relations(&base);
         self.client
             .update_catalog(gather_declared_schemas(&base, SourceColumns::Complete));
         let compiled = Arc::new(compiled);
         let mut store = RenderStore::default();
-        let normal =
-            self.render(RenderVariant::Normal, &compiled, Schedule::Selected, None)?;
+        let normal = self
+            .render(RenderVariant::Normal, &compiled, Schedule::Selected, None)
+            .map_err(|error| attach_problems(error, &base.load_problems))?;
         self.update_store(&mut store, &base, RenderVariant::Normal, &normal);
         let mut full_refresh_cache = None;
         if has_incremental_models(&base) {
             let schedule = schedule_variant(&base, RenderVariant::FullRefresh);
-            let pass =
-                self.render(RenderVariant::FullRefresh, &compiled, schedule, None)?;
+            let pass = self
+                .render(RenderVariant::FullRefresh, &compiled, schedule, None)
+                .map_err(|error| attach_problems(error, &base.load_problems))?;
             self.update_store(&mut store, &base, RenderVariant::FullRefresh, &pass);
             full_refresh_cache = Some(pass.cache);
         }
@@ -221,10 +231,20 @@ impl EngineProject {
                 return Ok(None);
             }
             Err(error) if is_cache_error(&error) => return self.reload().map(Some),
-            Err(error) => return Err(self.compile_error(&error)),
+            Err(error) => {
+                let problems =
+                    self.update_load_problems(Some(&error), Reparsed::Nothing);
+                if problems.is_empty() {
+                    return Err(self.compile_error(&error));
+                }
+                return Ok(Some(self.keep_previous_snapshot(problems)));
+            }
         };
         let mut loaded = self.loaded.take().expect("checked above");
-        let base = prepare_base_snapshot(compiled.project.as_ref(), &self.project_dir)?;
+        let mut base =
+            prepare_base_snapshot(compiled.project.as_ref(), &self.project_dir)?;
+        base.load_problems = self
+            .update_load_problems(None, Reparsed::ChangedFiles { now_loaded: &base });
         self.client.update_relations(&base);
         let changed: BTreeSet<NodeId> = match &compiled.changes {
             Some(changes) => changes
@@ -240,7 +260,12 @@ impl EngineProject {
         let previous_snapshot = loaded.snapshot.clone();
         if let Err(error) = result {
             self.loaded = Some(loaded);
-            return Err(error);
+            return match attach_problems(error, &base.load_problems) {
+                EngineError::Reported { problems, .. } => {
+                    Ok(Some(self.keep_previous_snapshot(problems)))
+                }
+                error => Err(error),
+            };
         }
         loaded.store.retain_nodes(&base);
         loaded.snapshot = loaded.store.assemble(&base);
@@ -258,6 +283,18 @@ impl EngineProject {
         self.stats.last_compile_time = started.elapsed();
         self.last_rendered = self.spans.take_rendered_files();
         Ok(Some(update))
+    }
+
+    /// The previous load stays after a pass that failed on errors the fork reported
+    /// against files; its snapshot carries them.
+    fn keep_previous_snapshot(&mut self, problems: Vec<LoadProblem>) -> SnapshotUpdate {
+        let loaded = self.loaded.as_mut().expect("kept on failure");
+        loaded.snapshot.load_problems = problems;
+        self.last_rendered = self.spans.take_rendered_files();
+        SnapshotUpdate {
+            snapshot: loaded.snapshot.clone(),
+            changed_nodes: Vec::new(),
+        }
     }
 
     fn render_changes(
@@ -297,13 +334,27 @@ impl EngineProject {
         Ok(())
     }
 
+    /// When the fork stops on errors it reported against files, the previous load
+    /// stays, with those errors.
     fn reload(&mut self) -> Result<SnapshotUpdate, EngineError> {
-        let previous = self.loaded.take().map(|loaded| loaded.snapshot);
-        let snapshot = self.load_everything()?;
-        Ok(SnapshotUpdate {
-            changed_nodes: gather_changed_nodes(previous.as_ref(), &snapshot),
-            snapshot,
-        })
+        let previous = self.loaded.take();
+        let error = match self.load_everything() {
+            Ok(snapshot) => {
+                let previous = previous.map(|loaded| loaded.snapshot);
+                return Ok(SnapshotUpdate {
+                    changed_nodes: gather_changed_nodes(previous.as_ref(), &snapshot),
+                    snapshot,
+                });
+            }
+            Err(error) => error,
+        };
+        match (previous, error) {
+            (Some(previous), EngineError::Reported { problems, .. }) => {
+                self.loaded = Some(previous);
+                Ok(self.keep_previous_snapshot(problems))
+            }
+            (_, error) => Err(error),
+        }
     }
 
     fn rerender_for_introspection(
@@ -399,6 +450,8 @@ impl EngineProject {
         &self,
         previous: Option<Arc<dyn dbt_compilation::traits::CompiledProject>>,
     ) -> Result<Result<CompiledPass, Box<FsError>>, EngineError> {
+        // Whatever an earlier pass reported and nobody took is out of date now.
+        let _ = take_reported_errors(self.normal_args.arg.io.invocation_id.as_u128());
         let future = self
             .driver
             .clone()
@@ -476,6 +529,25 @@ impl EngineProject {
         }
     }
 
+    /// What the fork reported against files in the last compile, plus the files
+    /// `returned` names.
+    fn update_load_problems(
+        &mut self,
+        returned: Option<&FsError>,
+        reparsed: Reparsed,
+    ) -> Vec<LoadProblem> {
+        let trace_id = self.normal_args.arg.io.invocation_id.as_u128();
+        let mut fresh = take_reported_errors(trace_id);
+        fresh.extend(returned.map(gather_located_errors).unwrap_or_default());
+        self.reported.update(&self.project_dir, fresh, reparsed)
+    }
+
+    /// A full compile that failed: with the errors reported against files, if any.
+    fn load_error(&mut self, error: &FsError) -> EngineError {
+        let problems = self.update_load_problems(Some(error), Reparsed::Everything);
+        attach_problems(self.compile_error(error), &problems)
+    }
+
     fn compile_error(&self, error: &FsError) -> EngineError {
         EngineError::Compile {
             project: self.project_dir.clone(),
@@ -516,6 +588,21 @@ impl ProjectSource for EngineProject {
         catalog: &Catalog,
     ) -> Result<Option<SnapshotUpdate>, ProjectError> {
         Ok(self.rerender_for_introspection(catalog)?)
+    }
+}
+
+/// A pass that failed after the fork reported errors against files: those are the
+/// likely cause.
+fn attach_problems(error: EngineError, problems: &[LoadProblem]) -> EngineError {
+    match error {
+        EngineError::Compile { project, message } if !problems.is_empty() => {
+            EngineError::Reported {
+                project,
+                message,
+                problems: problems.to_vec(),
+            }
+        }
+        error => error,
     }
 }
 

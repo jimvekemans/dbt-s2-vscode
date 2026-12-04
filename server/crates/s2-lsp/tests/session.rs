@@ -21,7 +21,7 @@ static PLACEHOLDERS: OnceLock<Vec<EnvPlaceholder>> = OnceLock::new();
 
 type Test = (&'static str, fn());
 
-const TESTS: [Test; 12] = [
+const TESTS: [Test; 17] = [
     (
         "definition_on_a_column_goes_one_hop_upstream",
         definition_on_a_column_goes_one_hop_upstream,
@@ -69,6 +69,26 @@ const TESTS: [Test; 12] = [
     (
         "a_broken_model_keeps_the_last_good_lineage_marked_stale",
         a_broken_model_keeps_the_last_good_lineage_marked_stale,
+    ),
+    (
+        "template_syntax_errors_are_reported_where_dbt_found_them",
+        template_syntax_errors_are_reported_where_dbt_found_them,
+    ),
+    (
+        "undefined_macro_is_reported_at_the_call",
+        undefined_macro_is_reported_at_the_call,
+    ),
+    (
+        "ref_to_a_missing_model_is_reported_at_the_ref",
+        ref_to_a_missing_model_is_reported_at_the_ref,
+    ),
+    (
+        "invalid_properties_yaml_is_reported_in_the_yaml_file",
+        invalid_properties_yaml_is_reported_in_the_yaml_file,
+    ),
+    (
+        "a_project_that_does_not_load_shows_the_error_in_the_file",
+        a_project_that_does_not_load_shows_the_error_in_the_file,
     ),
 ];
 
@@ -558,7 +578,10 @@ fn jinja_error_is_reported_at_the_template_location() {
     assert_eq!(found[0]["severity"], 4, "a hint: {found:?}");
     let hover = client.request("textDocument/hover", client.at(disabled, "select", 0));
     let text = hover["contents"]["value"].as_str().unwrap();
-    assert!(text.contains("not an enabled model"), "{text}");
+    assert!(
+        text.contains("disabled in the project configuration"),
+        "{text}"
+    );
 
     let found = client.diagnostics_for("models/marts/broken_jinja.sql");
     assert_eq!(found.len(), 1, "{found:?}");
@@ -785,5 +808,105 @@ fn a_broken_model_keeps_the_last_good_lineage_marked_stale() {
     client.wait_for_status("ready");
     let found = client.diagnostics_for(dim);
     assert!(found.is_empty(), "{found:?}");
+    client.shutdown();
+}
+
+/// Saves `broken`, expects one error at `at` (0-based line, character) naming
+/// `mentions`, with the last good lineage kept and marked stale; then restores the
+/// file and expects the error gone and the lineage fresh.
+fn break_and_fix(
+    client: &mut Client,
+    relative: &str,
+    broken: &str,
+    at: (u64, u64),
+    mentions: &str,
+) {
+    let good = client.text(relative);
+    client.save(relative, broken);
+    let stale = client.wait_for_status("stale");
+    let stale_files = stale["staleFiles"].as_array().unwrap();
+    assert!(stale_files.contains(&json!(relative)), "{stale}");
+    let found = client.diagnostics_for(relative);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found[0]["severity"], 1, "an error: {found:?}");
+    let start = &found[0]["range"]["start"];
+    assert_eq!(
+        (start["line"].as_u64(), start["character"].as_u64()),
+        (Some(at.0), Some(at.1)),
+        "{found:?}"
+    );
+    let message = found[0]["message"].as_str().unwrap();
+    assert!(message.contains(mentions), "{message}");
+
+    client.save(relative, &good);
+    client.wait_for_status("ready");
+    let found = client.diagnostics_for(relative);
+    assert!(found.is_empty(), "{found:?}");
+}
+
+fn template_syntax_errors_are_reported_where_dbt_found_them() {
+    let mut client = Client::started_and_ready("template_syntax", &[]);
+    let leaf = "models/marts/all_customers.sql";
+    let stray_end = format!("select 1 as one\n{{% endfor %}}\n{}", client.text(leaf));
+    break_and_fix(&mut client, leaf, &stray_end, (1, 0), "endfor");
+
+    // Has a dependent, so dbt stops instead of dropping the file; without a position
+    // from dbt, an unclosed block is reported on the last line.
+    let dim = "models/marts/dim_customer.sql";
+    let unclosed = format!("{{% if true %}}\n{}", client.text(dim));
+    break_and_fix(&mut client, dim, &unclosed, (3, 0), "end of input");
+    let hub_bk = json!({"node": "model.mini_vault.hub_customer", "display": "hub_customer",
+                        "column": "customer_bk"});
+    let down = client.request(
+        "dbtS2/traceLevel",
+        json!({"column": hub_bk, "direction": "downstream"}),
+    );
+    assert_eq!(down["stale"], false);
+    client.shutdown();
+}
+
+fn undefined_macro_is_reported_at_the_call() {
+    let mut client = Client::started_and_ready("undefined_macro", &[]);
+    let dim = "models/marts/dim_customer.sql";
+    let broken = client
+        .text(dim)
+        .replace("n.customer_name_uc", "{{ undefined_macro_x() }}");
+    break_and_fix(&mut client, dim, &broken, (0, 43), "undefined_macro_x");
+    client.shutdown();
+}
+
+fn ref_to_a_missing_model_is_reported_at_the_ref() {
+    let mut client = Client::started_and_ready("missing_ref", &[]);
+    let dim = "models/marts/dim_customer.sql";
+    let broken = client
+        .text(dim)
+        .replace("ref('stg_customer_names')", "ref('no_such_model')");
+    break_and_fix(&mut client, dim, &broken, (2, 10), "no_such_model");
+    client.shutdown();
+}
+
+fn invalid_properties_yaml_is_reported_in_the_yaml_file() {
+    let mut client = Client::started_and_ready("invalid_yaml", &[]);
+    let sources = "models/sources.yml";
+    let broken = client.text(sources).replacen(
+        "  - name: raw\n",
+        "  - name: raw\n   bad: [\n",
+        1,
+    );
+    break_and_fix(&mut client, sources, &broken, (4, 3), "YAML error");
+    client.shutdown();
+}
+
+fn a_project_that_does_not_load_shows_the_error_in_the_file() {
+    let dim = "models/marts/dim_customer.sql";
+    let good = std::fs::read_to_string(fixture().join(dim)).unwrap();
+    let unclosed = format!("{{% if true %}}\n{good}");
+    let mut client = Client::start("does_not_load", &[(dim, unclosed.as_str())]);
+    let failed = client.wait_for_status("error");
+    let message = failed["message"].as_str().unwrap();
+    assert!(message.contains(dim), "{message}");
+    let found = client.diagnostics_for(dim);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found[0]["range"]["start"]["line"], 3, "{found:?}");
     client.shutdown();
 }

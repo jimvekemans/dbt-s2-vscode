@@ -29,6 +29,7 @@ dbt-runtime.workspace = true
 dbt-schema-store.workspace = true
 dbt-schemas.workspace = true
 dbt-tasks-core.workspace = true
+dbt-tracing.workspace = true
 minijinja.workspace = true
 arrow.workspace = true
 dbt-yaml.workspace = true

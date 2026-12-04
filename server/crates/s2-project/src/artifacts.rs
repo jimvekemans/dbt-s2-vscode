@@ -223,6 +223,7 @@ fn prepare_snapshot(
         default_database: standardize_default_database(&nodes),
         nodes,
         problems: Vec::new(),
+        load_problems: Vec::new(),
     }
 }
 

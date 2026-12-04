@@ -42,6 +42,7 @@ dbt-runtime = { git = "https://github.com/jimvekemans/dbt", rev = "47296345b0ddb
 dbt-schema-store = { git = "https://github.com/jimvekemans/dbt", rev = "47296345b0ddbbf4a9e7e4f2f5d3510884575dd5" }
 dbt-schemas = { git = "https://github.com/jimvekemans/dbt", rev = "47296345b0ddbbf4a9e7e4f2f5d3510884575dd5" }
 dbt-tasks-core = { git = "https://github.com/jimvekemans/dbt", rev = "47296345b0ddbbf4a9e7e4f2f5d3510884575dd5" }
+dbt-tracing = { git = "https://github.com/jimvekemans/dbt", rev = "47296345b0ddbbf4a9e7e4f2f5d3510884575dd5" }
 minijinja = { git = "https://github.com/jimvekemans/dbt", rev = "47296345b0ddbbf4a9e7e4f2f5d3510884575dd5" }
 arrow = "=58.4.0"
 dbt-yaml = "0.9.7"

@@ -1,7 +1,7 @@
 //! The main thread: answers requests from the current snapshot, forwards saves to the
 //! worker, and relays the worker's statuses, snapshots and diagnostics.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use crossbeam_channel::{Receiver, select};
@@ -14,9 +14,9 @@ use lsp_types::request::{
     DocumentSymbolRequest, GotoDefinition, HoverRequest, References, Request as _,
 };
 use lsp_types::{
-    DocumentSymbol, DocumentSymbolParams, GotoDefinitionParams, Hover, HoverContents,
-    HoverParams, Location, LogMessageParams, MarkupContent, MarkupKind, Position,
-    PublishDiagnosticsParams, Range, ReferenceParams, SymbolKind, Uri,
+    Diagnostic, DocumentSymbol, DocumentSymbolParams, GotoDefinitionParams, Hover,
+    HoverContents, HoverParams, Location, LogMessageParams, MarkupContent, MarkupKind,
+    Position, PublishDiagnosticsParams, Range, ReferenceParams, SymbolKind, Uri,
 };
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -140,6 +140,38 @@ fn gather_changed_files(note: &Notification) -> Option<Vec<std::path::PathBuf>> 
     (!files.is_empty()).then_some(files)
 }
 
+/// `diagnostics` are all there are: a file that had problems and is not listed has
+/// none now.
+fn publish_diagnostics(
+    connection: &Connection,
+    state: &mut State,
+    mut diagnostics: BTreeMap<String, Vec<Diagnostic>>,
+) {
+    for uri in &state.files_with_problems {
+        diagnostics.entry(uri.clone()).or_default();
+    }
+    for (uri, found) in diagnostics {
+        let had_problems = state.files_with_problems.contains(&uri);
+        if found.is_empty() && !had_problems {
+            continue;
+        }
+        match found.is_empty() {
+            true => state.files_with_problems.remove(&uri),
+            false => state.files_with_problems.insert(uri.clone()),
+        };
+        let Ok(uri) = uri.parse::<Uri>() else {
+            continue;
+        };
+        let params = PublishDiagnosticsParams {
+            uri,
+            diagnostics: found,
+            version: None,
+        };
+        let note = Notification::new(PublishDiagnostics::METHOD.to_string(), params);
+        send(connection, note);
+    }
+}
+
 fn apply_event(connection: &Connection, state: &mut State, event: WorkerEvent) {
     match event {
         WorkerEvent::Status(status) => {
@@ -153,27 +185,12 @@ fn apply_event(connection: &Connection, state: &mut State, event: WorkerEvent) {
             diagnostics,
         } => {
             state.analysis = Some(analysis);
-            for (uri, found) in diagnostics {
-                let had_problems = state.files_with_problems.contains(&uri);
-                if found.is_empty() && !had_problems {
-                    continue;
-                }
-                match found.is_empty() {
-                    true => state.files_with_problems.remove(&uri),
-                    false => state.files_with_problems.insert(uri.clone()),
-                };
-                let Ok(uri) = uri.parse::<Uri>() else {
-                    continue;
-                };
-                let params = PublishDiagnosticsParams {
-                    uri,
-                    diagnostics: found,
-                    version: None,
-                };
-                let note =
-                    Notification::new(PublishDiagnostics::METHOD.to_string(), params);
-                send(connection, note);
+            if let Some(diagnostics) = diagnostics {
+                publish_diagnostics(connection, state, diagnostics);
             }
+        }
+        WorkerEvent::Diagnostics(diagnostics) => {
+            publish_diagnostics(connection, state, diagnostics);
         }
         WorkerEvent::Log(level, message) => {
             let params = LogMessageParams {
