@@ -6,7 +6,9 @@ import * as path from "node:path";
 import * as vscode from "vscode";
 import {
   CloseAction,
+  DidChangeWatchedFilesNotification,
   ErrorAction,
+  FileChangeType,
   type ErrorHandler,
   LanguageClient,
   type LanguageClientOptions,
@@ -20,6 +22,7 @@ import type { InitializationOptions } from "./generated/InitializationOptions";
 import { INSTALL_PACKAGES, STATUS } from "./generated/methods";
 import type { StatusParams } from "./generated/StatusParams";
 import { chooseServerPath, expandPath } from "./serverPath";
+import { isProjectFolderEvent } from "./watch";
 
 export type ServerState =
   | { kind: "starting" }
@@ -55,6 +58,8 @@ export class ProjectServer implements vscode.Disposable {
   private readonly changed = new vscode.EventEmitter<ProjectServer>();
   readonly onDidChange = this.changed.event;
   private generation = 0;
+  /** Live across the client's own restarts after a crash; disposed by `stop`. */
+  private watchers: vscode.Disposable[] = [];
 
   constructor(
     readonly projectDir: string,
@@ -144,6 +149,12 @@ export class ProjectServer implements vscode.Disposable {
     const watcher = vscode.workspace.createFileSystemWatcher(
       new vscode.RelativePattern(this.projectDir, "**/*.{sql,yml,yaml,csv}"),
     );
+    const folders = vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(this.projectDir, "**"), false, true, false);
+    const forwardFolder = (type: FileChangeType) => (uri: vscode.Uri) => {
+      if (!isProjectFolderEvent(this.projectDir, uri.fsPath) || !client?.isRunning()) return;
+      void client.sendNotification(DidChangeWatchedFilesNotification.type, { changes: [{ uri: uri.toString(), type }] });
+    };
+    this.watchers = [watcher, folders, folders.onDidCreate(forwardFolder(FileChangeType.Created)), folders.onDidDelete(forwardFolder(FileChangeType.Deleted))];
     let client: LanguageClient | undefined;
     // The client restarts a server that dies; say so once, instead of nothing.
     let fallback: ErrorHandler | undefined;
@@ -197,14 +208,16 @@ export class ProjectServer implements vscode.Disposable {
       await client.start();
     } catch (error) {
       if (generation !== this.generation) return;
-      watcher.dispose();
+      this.disposeWatchers();
       this.state = { kind: "failed", message: `The dbt S2 server could not start: ${(error as Error).message ?? String(error)}` };
       this.changed.fire(this);
       return;
     }
-    client.onDidChangeState((event) => {
-      if (event.newState === State.Stopped) watcher.dispose();
-    });
+  }
+
+  private disposeWatchers(): void {
+    for (const watcher of this.watchers) watcher.dispose();
+    this.watchers = [];
   }
 
   private async notifyRestarted(): Promise<void> {
@@ -238,6 +251,7 @@ export class ProjectServer implements vscode.Disposable {
 
   async stop(): Promise<void> {
     this.generation++;
+    this.disposeWatchers();
     const client = this.client;
     this.client = undefined;
     if (client) {
