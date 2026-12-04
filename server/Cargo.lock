@@ -7735,6 +7735,7 @@ dependencies = [
  "s2-graph",
  "s2-project",
  "s2-sourcemap",
+ "s2-warehouse",
  "serde_json",
  "thiserror 2.0.21",
  "tokio",

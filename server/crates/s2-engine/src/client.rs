@@ -35,6 +35,8 @@ use minijinja::{State, Value};
 use s2_catalog::{Catalog, RelationKey, SchemaLookup};
 use s2_project::{Materialization, NodeKind, ProjectSnapshot, RenderVariant};
 
+use crate::connection::ProfileCapture;
+
 /// Types are not tracked by lineage; macros that look at them get a string type.
 const UNKNOWN_DATA_TYPE: &str = "text";
 
@@ -388,16 +390,21 @@ impl SidecarClient for CatalogClient {
 
 /// Builds `SidecarEngine` -> `AdapterImpl` -> `Adapter` around [`CatalogClient`].
 /// `AdapterConfig::default()`, as `build_adapter` does: profile credentials never
-/// reach the adapter.
+/// reach the adapter. The resolved profile is kept aside for live mode.
 pub(crate) struct CatalogAdapterFactory {
     client: Arc<CatalogClient>,
+    profile: Arc<ProfileCapture>,
     inner: DefaultAdapterFactory,
 }
 
 impl CatalogAdapterFactory {
-    pub fn new(client: Arc<CatalogClient>) -> CatalogAdapterFactory {
+    pub fn new(
+        client: Arc<CatalogClient>,
+        profile: Arc<ProfileCapture>,
+    ) -> CatalogAdapterFactory {
         CatalogAdapterFactory {
             client,
+            profile,
             inner: DefaultAdapterFactory,
         }
     }
@@ -407,7 +414,7 @@ impl AdapterFactory for CatalogAdapterFactory {
     fn create_adapter(
         &self,
         adapter_type: AdapterType,
-        _config: dbt_yaml::Mapping,
+        config: dbt_yaml::Mapping,
         type_ops_factory: Arc<dyn TypeOpsFactory>,
         _replay_mode: Option<ReplayMode>,
         _flags: BTreeMap<String, Value>,
@@ -418,6 +425,7 @@ impl AdapterFactory for CatalogAdapterFactory {
         _cloud_config: Option<&ResolvedCloudConfig>,
         _threads: Option<usize>,
     ) -> FsResult<Arc<Adapter>> {
+        self.profile.remember(adapter_type, &config);
         let client: Arc<dyn SidecarClient> = self.client.clone();
         let engine = SidecarEngine::new(
             adapter_type,

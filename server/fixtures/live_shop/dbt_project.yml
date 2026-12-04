@@ -1,0 +1,10 @@
+name: live_shop
+version: "1.0.0"
+config-version: 2
+profile: live_shop
+
+model-paths: ["models"]
+
+models:
+  live_shop:
+    +materialized: view

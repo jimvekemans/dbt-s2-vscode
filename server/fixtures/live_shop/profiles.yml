@@ -1,0 +1,21 @@
+live_shop:
+  target: default
+  outputs:
+    default:
+      type: singlestore
+      host: "{{ env_var('SINGLESTORE_HOST') }}"
+      port: "{{ env_var('SINGLESTORE_PORT', '3306') | as_number }}"
+      user: "{{ env_var('SINGLESTORE_USER') }}"
+      password: "{{ env_var('SINGLESTORE_PASS') }}"
+      database: "{{ env_var('SINGLESTORE_DB') }}"
+      schema: "{{ env_var('SINGLESTORE_USER') }}"
+      threads: 2
+    run:
+      type: singlestore
+      host: "{{ env_var('SINGLESTORE_HOST') }}"
+      port: "{{ env_var('SINGLESTORE_PORT', '3306') | as_number }}"
+      user: "{{ env_var('SINGLESTORE_USER') }}"
+      password: "{{ env_var('SINGLESTORE_PASS') }}"
+      database: "{{ env_var('SINGLESTORE_DB') }}"
+      schema: ""
+      threads: 4

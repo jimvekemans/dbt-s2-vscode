@@ -10,7 +10,7 @@ pub const EXPERIMENTAL_ADAPTERS_VARIABLE: &str = "DBT_ALLOW_EXPERIMENTAL_ADAPTER
 
 /// Never reaches a warehouse: the engine answers introspection itself. Short, since
 /// a profile may use it as a schema name, which then shows in relation names.
-const PLACEHOLDER_VALUE: &str = "dbt_s2_offline";
+pub(crate) const PLACEHOLDER_VALUE: &str = "dbt_s2_offline";
 
 /// A variable to set before the engine starts, and what wants it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -28,16 +28,28 @@ pub fn gather_missing_env_vars(
     profile_name: Option<&str>,
     is_set: &dyn Fn(&str) -> bool,
 ) -> Vec<String> {
+    gather_env_vars_in_profile(profiles_yml, profile_name)
+        .into_iter()
+        .filter(|name| !is_set(name))
+        .collect()
+}
+
+/// Variables named by `env_var('NAME')` without a default in the profile's block, in
+/// order of first use, without repeats.
+pub(crate) fn gather_env_vars_in_profile(
+    profiles_yml: &str,
+    profile_name: Option<&str>,
+) -> Vec<String> {
     let block = profile_name
         .and_then(|name| find_profile_block(profiles_yml, name))
         .unwrap_or(profiles_yml);
-    let mut missing: Vec<String> = Vec::new();
+    let mut names: Vec<String> = Vec::new();
     for name in gather_env_vars_without_default(block) {
-        if !is_set(&name) && !missing.contains(&name) {
-            missing.push(name);
+        if !names.contains(&name) {
+            names.push(name);
         }
     }
-    missing
+    names
 }
 
 /// Everything to set before an offline run of this project, with placeholder values.

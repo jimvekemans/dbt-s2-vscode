@@ -21,6 +21,9 @@ use s2_project::{
 };
 
 use crate::client::{CatalogAdapterFactory, CatalogClient};
+use crate::connection::{
+    ConnectionStatus, ProfileCapture, ResolvedProfile, prepare_connection_status,
+};
 use crate::driver::{
     CompiledPass, Driver, PassArgs, RenderedPass, Schedule, evict_renders,
     is_cache_error, is_no_files_changed,
@@ -85,6 +88,8 @@ struct Loaded {
 
 pub struct EngineProject {
     project_dir: PathBuf,
+    profiles_path: PathBuf,
+    profile: Arc<ProfileCapture>,
     install_path: PathBuf,
     normal_args: Arc<PassArgs>,
     full_refresh_args: Arc<PassArgs>,
@@ -130,8 +135,9 @@ impl EngineProject {
         let tracing = prepare_tracing(&parser, &normal_args)?;
 
         let client = Arc::new(CatalogClient::new());
+        let profile = Arc::new(ProfileCapture::default());
         let spans = Arc::new(SpanRecordingFactory::new(client.clone()));
-        let feature_stack = prepare_feature_stack(tracing, &client, &spans);
+        let feature_stack = prepare_feature_stack(tracing, &client, &profile, &spans);
         let cancellation = CancellationTokenSource::new();
         let driver = Arc::new(Driver {
             feature_stack,
@@ -143,6 +149,8 @@ impl EngineProject {
         Ok(EngineProject {
             install_path: find_install_path(&project_dir),
             project_dir,
+            profiles_path: options.profiles_dir().join("profiles.yml"),
+            profile,
             normal_args: Arc::new(normal_args),
             full_refresh_args: Arc::new(full_refresh_args),
             driver,
@@ -172,6 +180,54 @@ impl EngineProject {
     /// the last load, refresh or introspection re-render, project-relative.
     pub fn last_rendered_files(&self) -> &[(RenderVariant, PathBuf)] {
         &self.last_rendered
+    }
+
+    /// Where live mode would connect, from the profile the fork resolved. Resolves the
+    /// project first when nothing is loaded yet (no models are rendered for it).
+    pub fn connection_details(&self) -> Result<ConnectionStatus, EngineError> {
+        let compiled = match &self.loaded {
+            Some(loaded) => loaded.compiled.project.clone(),
+            None => match self.compile(None)? {
+                Ok(compiled) => compiled.project,
+                Err(error) => return Err(self.compile_error(&error)),
+            },
+        };
+        let dbt_profile = &compiled.resolved_state().dbt_profile;
+        // Adapters are created when models render; a project only resolved has none
+        // yet, so its mapping is made the way the fork makes it for `create_adapter`.
+        let (adapter_type, mapping) = match self.profile.last() {
+            Some(captured) => captured,
+            None => {
+                let mapping =
+                    dbt_profile
+                        .default_db_config()
+                        .to_mapping()
+                        .map_err(|error| EngineError::Compile {
+                            project: self.project_dir.clone(),
+                            message: format!(
+                                "cannot read the connection profile: {error}"
+                            ),
+                        })?;
+                (dbt_profile.default_adapter, mapping)
+            }
+        };
+        let profiles_yml =
+            std::fs::read_to_string(&self.profiles_path).map_err(|error| {
+                EngineError::Read {
+                    path: self.profiles_path.clone(),
+                    reason: error.to_string(),
+                }
+            })?;
+        let resolved = ResolvedProfile {
+            profile: &dbt_profile.profile,
+            target: &dbt_profile.target,
+            adapter_type,
+            mapping: &mapping,
+            profiles_yml: &profiles_yml,
+        };
+        Ok(prepare_connection_status(&resolved, &|name| {
+            std::env::var(name).ok()
+        }))
     }
 
     fn load_everything(&mut self) -> Result<ProjectSnapshot, EngineError> {
@@ -699,11 +755,12 @@ fn prepare_pass_args(
 fn prepare_feature_stack(
     tracing: dbt_features::tracing::TracingFeature,
     client: &Arc<CatalogClient>,
+    profile: &Arc<ProfileCapture>,
     spans: &Arc<SpanRecordingFactory>,
 ) -> Arc<FeatureStack> {
     let mut stack = FeatureStackBuilder::new(tracing).build();
     stack.adapter.adapter_factory =
-        Arc::new(CatalogAdapterFactory::new(client.clone()));
+        Arc::new(CatalogAdapterFactory::new(client.clone(), profile.clone()));
     stack.task_runner.task_runner_ctx_factory = Arc::new(SpanCtxFactory {
         inner: stack.task_runner.task_runner_ctx_factory.clone(),
         listeners: spans.clone(),

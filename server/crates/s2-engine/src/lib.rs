@@ -6,6 +6,7 @@
 //! the first one's settings. Open one [`EngineProject`] and keep it.
 
 mod client;
+mod connection;
 mod driver;
 mod environment;
 mod options;
@@ -18,6 +19,7 @@ mod spans;
 
 use std::path::PathBuf;
 
+pub use connection::ConnectionStatus;
 pub use environment::{
     EXPERIMENTAL_ADAPTERS_VARIABLE, EnvPlaceholder, gather_missing_env_vars,
     gather_offline_environment,

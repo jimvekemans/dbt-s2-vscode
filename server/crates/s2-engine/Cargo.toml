@@ -11,6 +11,7 @@ workspace = true
 s2-catalog.workspace = true
 s2-project.workspace = true
 s2-sourcemap.workspace = true
+s2-warehouse.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 
@@ -38,6 +39,14 @@ tracing.workspace = true
 
 [[test]]
 name = "mini_vault"
+harness = false
+
+[[test]]
+name = "connection_details"
+harness = false
+
+[[test]]
+name = "connection_placeholders"
 harness = false
 
 [dev-dependencies]
