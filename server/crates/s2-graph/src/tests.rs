@@ -870,3 +870,33 @@ fn a_missing_documented_column_says_why() {
         2
     );
 }
+
+#[test]
+fn an_unknown_relation_says_what_its_database_declares() {
+    let project_snapshot = snapshot(vec![
+        source("orders", &["id"]),
+        model(
+            "reads_unknown",
+            "select a.x, b.y from raw.not_declared a cross join elsewhere.thing b",
+            &["source.shop.raw.orders"],
+        ),
+    ]);
+    let (_, lineage) = build(&project_snapshot);
+    let node = lineage.find_node(&model_id("reads_unknown")).unwrap();
+    let messages: Vec<&str> = node.variants[0]
+        .lineage
+        .issues
+        .iter()
+        .filter(|issue| issue.kind == IssueKind::UnknownRelation)
+        .map(|issue| issue.message.as_str())
+        .collect();
+    assert_eq!(
+        messages,
+        [
+            "raw.not_declared is unknown: no source, seed or model declares it, \
+             though 1 other relations in raw are; its columns are unknown",
+            "elsewhere.thing is unknown: the project declares nothing in database \
+             elsewhere; its columns are unknown",
+        ]
+    );
+}

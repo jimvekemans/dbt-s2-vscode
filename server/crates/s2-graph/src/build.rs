@@ -8,8 +8,8 @@ use s2_catalog::{
     SchemaChange, SchemaLookup, SchemaOrigin,
 };
 use s2_lineage::{
-    Confidence, InjectedModel, LineageContext, OutputColumn, QueryLineage, ReadKind,
-    Transform, trace_query,
+    Confidence, InjectedModel, IssueKind, LineageContext, OutputColumn, QueryLineage,
+    ReadKind, Transform, trace_query,
 };
 use s2_project::{NodeId, NodeKind, ProjectNode, ProjectSnapshot, standardize_columns};
 
@@ -290,7 +290,8 @@ fn trace_model(
     let mut failure = NodeStatus::NotCompiled;
     for render in &node.renders {
         match trace_render(&render.sql, &context) {
-            Ok((lineage, parse_problems)) => {
+            Ok((mut lineage, parse_problems)) => {
+                explain_unknown_relations(&mut lineage, snapshot);
                 problems.extend(parse_problems);
                 variants.push(VariantLineage {
                     variant: render.variant,
@@ -307,6 +308,37 @@ fn trace_model(
     match variants.is_empty() {
         true => prepare_fallback_lineage(node, summary, failure, problems),
         false => prepare_traced_lineage(summary, variants, problems),
+    }
+}
+
+/// An unknown relation is one no node of the project declares; say what the project
+/// does declare in its database, which tells a missing source entry from a typo.
+fn explain_unknown_relations(lineage: &mut QueryLineage, snapshot: &ProjectSnapshot) {
+    let reads = &lineage.relations_read;
+    let unknown = lineage
+        .issues
+        .iter_mut()
+        .filter(|issue| issue.kind == IssueKind::UnknownRelation);
+    for issue in unknown {
+        let Some(read) = reads.iter().find(|read| read.at == issue.at) else {
+            continue;
+        };
+        let RelationKey { database, table } = &read.relation;
+        let declared_there = snapshot
+            .enabled_nodes()
+            .filter(|node| node.relation.database.eq_ignore_ascii_case(database))
+            .count();
+        issue.message = match declared_there {
+            0 => format!(
+                "{database}.{table} is unknown: the project declares nothing in \
+                 database {database}; its columns are unknown"
+            ),
+            count => format!(
+                "{database}.{table} is unknown: no source, seed or model declares it, \
+                 though {count} other relations in {database} are; its columns are \
+                 unknown"
+            ),
+        };
     }
 }
 
