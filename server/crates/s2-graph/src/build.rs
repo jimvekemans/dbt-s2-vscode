@@ -11,8 +11,11 @@ use s2_lineage::{
     Confidence, InjectedModel, IssueKind, LineageContext, OutputColumn, QueryLineage,
     ReadKind, Transform, trace_query,
 };
-use s2_project::{NodeId, NodeKind, ProjectNode, ProjectSnapshot, standardize_columns};
+use s2_project::{
+    CompiledRender, NodeId, NodeKind, ProjectNode, ProjectSnapshot, standardize_columns,
+};
 
+use crate::turns::{THREAD_STACK_BYTES, Traced, trace_in_turns};
 use crate::{
     ColumnCoverage, NodeColumn, NodeLineage, NodeStatus, NodeSummary, ProjectLineage,
     RefreshReport, UntracedReason, VariantLineage,
@@ -25,15 +28,18 @@ pub fn build_project_lineage(
     snapshot: &ProjectSnapshot,
     catalog: &mut Catalog,
 ) -> ProjectLineage {
-    let mut project = ProjectLineage::default();
-    let every_node: Vec<NodeId> = project.prepare_structure(snapshot);
-    let injected = gather_injected_models(snapshot);
-    for id in every_node {
-        let node = &snapshot.nodes[&id];
-        let (lineage, _) = trace_and_register(node, snapshot, catalog, &injected);
-        project.nodes.insert(id, lineage);
-    }
+    let mut project = build_unindexed(snapshot, catalog);
     project.rebuild_index();
+    project
+}
+
+/// Without the edge index, for callers that index once at the end.
+pub(crate) fn build_unindexed(
+    snapshot: &ProjectSnapshot,
+    catalog: &mut Catalog,
+) -> ProjectLineage {
+    let mut project = ProjectLineage::default();
+    project.retrace_nodes(&[], snapshot, catalog);
     project
 }
 
@@ -47,11 +53,65 @@ impl ProjectLineage {
         snapshot: &ProjectSnapshot,
         catalog: &mut Catalog,
     ) -> RefreshReport {
+        let report = self.retrace_nodes(changed, snapshot, catalog);
+        self.rebuild_index();
+        report
+    }
+
+    /// `refresh_nodes` without the edge index, for callers that index once at the end.
+    pub(crate) fn retrace_nodes(
+        &mut self,
+        changed: &[NodeId],
+        snapshot: &ProjectSnapshot,
+        catalog: &mut Catalog,
+    ) -> RefreshReport {
         let order = self.prepare_structure(snapshot);
         let enabled: HashSet<NodeId> = order.iter().cloned().collect();
         self.nodes.retain(|id, _| enabled.contains(id));
         let injected = gather_injected_models(snapshot);
-        let mut dirty: HashSet<NodeId> = changed.iter().cloned().collect();
+        let dirty: HashSet<NodeId> = changed.iter().cloned().collect();
+        let in_turns =
+            trace_in_turns(&order, snapshot, catalog, &injected, &self.nodes, &dirty);
+        match in_turns {
+            Some(outcomes) => self.apply_turns(order, outcomes, snapshot, catalog),
+            None => self.refresh_in_order(order, dirty, snapshot, catalog, &injected),
+        }
+    }
+
+    fn apply_turns(
+        &mut self,
+        order: Vec<NodeId>,
+        outcomes: Vec<Option<Traced>>,
+        snapshot: &ProjectSnapshot,
+        catalog: &mut Catalog,
+    ) -> RefreshReport {
+        let mut report = RefreshReport::default();
+        for (id, outcome) in order.into_iter().zip(outcomes) {
+            let Some(traced) = outcome else {
+                continue;
+            };
+            if let Some(schema) = traced.registered {
+                let key = snapshot.nodes[&id].relation.clone();
+                catalog.update_or_create_relation(key, schema);
+            }
+            if traced.dirties_children {
+                report.schema_changed.push(id.clone());
+            }
+            self.nodes.insert(id.clone(), traced.lineage);
+            report.retraced.push(id);
+        }
+        report
+    }
+
+    /// One node after the other: the reference `trace_in_turns` must match.
+    fn refresh_in_order(
+        &mut self,
+        order: Vec<NodeId>,
+        mut dirty: HashSet<NodeId>,
+        snapshot: &ProjectSnapshot,
+        catalog: &mut Catalog,
+        injected: &[InjectedModel],
+    ) -> RefreshReport {
         let mut report = RefreshReport::default();
         for id in order {
             if !dirty.contains(&id) && self.nodes.contains_key(&id) {
@@ -59,7 +119,7 @@ impl ProjectLineage {
             }
             let node = &snapshot.nodes[&id];
             let (lineage, change) =
-                trace_and_register(node, snapshot, catalog, &injected);
+                trace_and_register(node, snapshot, catalog, injected);
             let previous = self.nodes.insert(id.clone(), lineage);
             let shape_changed = match &previous {
                 Some(previous) => differs_in_shape(previous, &self.nodes[&id]),
@@ -71,7 +131,6 @@ impl ProjectLineage {
             }
             report.retraced.push(id);
         }
-        self.rebuild_index();
         report
     }
 
@@ -97,11 +156,58 @@ impl ProjectLineage {
     }
 }
 
+/// What a retrace leaves: the lineage, the catalog and the report.
+#[cfg(test)]
+pub(crate) type Retraced = (ProjectLineage, Catalog, RefreshReport);
+
+#[cfg(test)]
+impl ProjectLineage {
+    /// From the same start: in turns (panics when they do not apply), and one node
+    /// after the other.
+    pub(crate) fn retrace_both_ways(
+        &self,
+        changed: &[NodeId],
+        snapshot: &ProjectSnapshot,
+        catalog: &Catalog,
+    ) -> [Retraced; 2] {
+        let dirty: HashSet<NodeId> = changed.iter().cloned().collect();
+        let injected = gather_injected_models(snapshot);
+        let mut in_turns = self.clone();
+        let mut turns_catalog = catalog.clone();
+        let order = in_turns.prepare_structure(snapshot);
+        let outcomes = trace_in_turns(
+            &order,
+            snapshot,
+            catalog,
+            &injected,
+            &in_turns.nodes,
+            &dirty,
+        )
+        .expect("turns apply");
+        let turns_report =
+            in_turns.apply_turns(order.clone(), outcomes, snapshot, &mut turns_catalog);
+        let mut in_order = self.clone();
+        let mut order_catalog = catalog.clone();
+        in_order.prepare_structure(snapshot);
+        let order_report = in_order.refresh_in_order(
+            order,
+            dirty,
+            snapshot,
+            &mut order_catalog,
+            &injected,
+        );
+        [
+            (in_turns, turns_catalog, turns_report),
+            (in_order, order_catalog, order_report),
+        ]
+    }
+}
+
 pub(crate) fn fold_key(key: &RelationKey) -> RelationKey {
     RelationKey::new(&key.database.to_lowercase(), &key.table.to_lowercase())
 }
 
-fn differs_in_shape(left: &NodeLineage, right: &NodeLineage) -> bool {
+pub(crate) fn differs_in_shape(left: &NodeLineage, right: &NodeLineage) -> bool {
     let names = |lineage: &NodeLineage| -> Vec<String> {
         lineage
             .columns
@@ -216,14 +322,14 @@ fn trace_and_register_model(
     }
 }
 
-fn reads_own_relation(lineage: &NodeLineage) -> bool {
+pub(crate) fn reads_own_relation(lineage: &NodeLineage) -> bool {
     lineage.variants.iter().any(|variant| {
         let reads = &variant.lineage.relations_read;
         reads.iter().any(|read| read.kind == ReadKind::OwnRelation)
     })
 }
 
-fn prepare_summary(node: &ProjectNode) -> NodeSummary {
+pub(crate) fn prepare_summary(node: &ProjectNode) -> NodeSummary {
     NodeSummary {
         id: node.id.clone(),
         kind: node.kind,
@@ -241,7 +347,7 @@ fn prepare_summary(node: &ProjectNode) -> NodeSummary {
     }
 }
 
-fn prepare_declared_lineage(
+pub(crate) fn prepare_declared_lineage(
     summary: NodeSummary,
     catalog: &Catalog,
     relation: &RelationKey,
@@ -272,24 +378,42 @@ fn prepare_declared_lineage(
 }
 
 /// Every render variant is traced; the node fails only if none traces.
-fn trace_model(
+pub(crate) fn trace_model(
     node: &ProjectNode,
     summary: NodeSummary,
     snapshot: &ProjectSnapshot,
-    catalog: &Catalog,
+    catalog: &(dyn SchemaLookup + Sync),
     injected: &[InjectedModel],
 ) -> NodeLineage {
-    let context = LineageContext {
-        schemas: catalog,
-        default_database: snapshot.default_database.clone(),
-        model: Some(node.relation.clone()),
-        injected_models: injected,
+    let trace_variant = |render: &CompiledRender| {
+        let context = LineageContext {
+            schemas: catalog,
+            default_database: snapshot.default_database.clone(),
+            model: Some(node.relation.clone()),
+            injected_models: injected,
+        };
+        trace_render(&render.sql, &context)
+    };
+    // An incremental model's two renders are about as long as each other.
+    let traced: Vec<_> = match node.renders.as_slice() {
+        [first, second] => std::thread::scope(|scope| {
+            let second = std::thread::Builder::new()
+                .stack_size(THREAD_STACK_BYTES)
+                .spawn_scoped(scope, || trace_variant(second))
+                .expect("a tracing thread starts");
+            let first = trace_variant(first);
+            let second = second
+                .join()
+                .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+            vec![first, second]
+        }),
+        renders => renders.iter().map(trace_variant).collect(),
     };
     let mut variants = Vec::new();
     let mut problems = Vec::new();
     let mut failure = NodeStatus::NotCompiled;
-    for render in &node.renders {
-        match trace_render(&render.sql, &context) {
+    for (render, traced) in node.renders.iter().zip(traced) {
+        match traced {
             Ok((mut lineage, parse_problems)) => {
                 explain_unknown_relations(&mut lineage, snapshot);
                 problems.extend(parse_problems);
@@ -525,7 +649,7 @@ fn find_issue_naming(
         .map(|issue| format!("{:?}: {}", issue.kind, issue.message))
 }
 
-fn prepare_fallback_schema(node: &ProjectNode) -> RelationSchema {
+pub(crate) fn prepare_fallback_schema(node: &ProjectNode) -> RelationSchema {
     RelationSchema {
         columns: standardize_columns(node),
         completeness: Completeness::Open,
@@ -535,7 +659,10 @@ fn prepare_fallback_schema(node: &ProjectNode) -> RelationSchema {
 }
 
 /// Inferred when traced; otherwise the YAML columns, open.
-fn prepare_model_schema(node: &ProjectNode, lineage: &NodeLineage) -> RelationSchema {
+pub(crate) fn prepare_model_schema(
+    node: &ProjectNode,
+    lineage: &NodeLineage,
+) -> RelationSchema {
     if lineage.status != NodeStatus::Traced {
         return prepare_fallback_schema(node);
     }

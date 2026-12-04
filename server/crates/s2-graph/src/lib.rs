@@ -6,6 +6,7 @@ mod index;
 mod indexed;
 mod partial;
 mod queries;
+mod turns;
 
 #[cfg(test)]
 mod tests;

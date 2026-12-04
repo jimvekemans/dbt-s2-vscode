@@ -10,10 +10,9 @@ use s2_project::{
     gather_declared_schemas,
 };
 
+use crate::build::build_unindexed;
 use crate::partial::gather_partial_sources;
-use crate::{
-    CoverageReport, PartialSource, ProjectLineage, RefreshReport, build_project_lineage,
-};
+use crate::{CoverageReport, PartialSource, ProjectLineage, RefreshReport};
 
 /// Re-render passes after the first trace; a project that still changes after this
 /// many is reported as unsettled rather than looped on.
@@ -53,7 +52,7 @@ pub fn index_project(
 ) -> Result<IndexedProject, ProjectError> {
     let snapshot = source.load_project()?;
     let mut catalog = gather_declared_schemas(&snapshot, source_columns);
-    let lineage = build_project_lineage(&snapshot, &mut catalog);
+    let lineage = build_unindexed(&snapshot, &mut catalog);
     let mut project = IndexedProject {
         snapshot,
         catalog,
@@ -66,6 +65,7 @@ pub fn index_project(
     if source_columns == SourceColumns::Auto {
         project.update_partial_sources();
     }
+    project.lineage.rebuild_index();
     Ok(project)
 }
 
@@ -84,7 +84,7 @@ impl IndexedProject {
         }
         self.update_declared_schemas();
         let unlisted_before = self.gather_unlisted_reads();
-        let mut report = self.lineage.refresh_nodes(
+        let mut report = self.lineage.retrace_nodes(
             &update.changed_nodes,
             &self.snapshot,
             &mut self.catalog,
@@ -96,6 +96,7 @@ impl IndexedProject {
         if self.may_prove_other_sources_partial(&report.retraced, &unlisted_before) {
             report.retraced.extend(self.update_partial_sources());
         }
+        self.lineage.rebuild_index();
         Ok(report)
     }
 
@@ -174,7 +175,7 @@ impl IndexedProject {
         }
         let refreshed =
             self.lineage
-                .refresh_nodes(&flipped, &self.snapshot, &mut self.catalog);
+                .retrace_nodes(&flipped, &self.snapshot, &mut self.catalog);
         refreshed.retraced
     }
 
@@ -204,7 +205,7 @@ impl IndexedProject {
                 .re_rendered
                 .extend(update.changed_nodes.iter().cloned());
             self.snapshot = update.snapshot;
-            self.lineage.refresh_nodes(
+            self.lineage.retrace_nodes(
                 &update.changed_nodes,
                 &self.snapshot,
                 &mut self.catalog,

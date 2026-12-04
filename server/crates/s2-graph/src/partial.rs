@@ -16,7 +16,7 @@ use crate::{NodeLineage, NodeStatus, PartialSource, ProjectLineage};
 pub(crate) fn gather_partial_sources(snapshot: &ProjectSnapshot) -> Vec<PartialSource> {
     let mut probe_catalog = gather_declared_schemas(snapshot, SourceColumns::Partial);
     let presumed_complete = gather_presumed_complete(snapshot, &probe_catalog);
-    let probe = crate::build_project_lineage(snapshot, &mut probe_catalog);
+    let probe = crate::build::build_unindexed(snapshot, &mut probe_catalog);
 
     let mut found: BTreeMap<NodeId, PartialSource> = BTreeMap::new();
     for lineage in probe

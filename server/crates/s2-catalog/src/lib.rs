@@ -121,7 +121,7 @@ impl RelationSchema {
     }
 
     /// Types alone do not count: lineage only depends on names, order and openness.
-    fn differs_in_shape(&self, other: &RelationSchema) -> bool {
+    pub fn differs_in_shape(&self, other: &RelationSchema) -> bool {
         let names = |schema: &RelationSchema| -> Vec<String> {
             schema
                 .columns

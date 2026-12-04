@@ -6,18 +6,16 @@ use s2_lineage::BaseColumn;
 use s2_project::NodeId;
 
 use crate::build::fold_key;
+use crate::turns::MAX_THREADS;
 use crate::{ColumnEdge, ColumnId, NodeLineage, ProjectLineage, RowEdge};
 
 impl ProjectLineage {
     pub(crate) fn rebuild_index(&mut self) {
         let mut column_edges = Vec::new();
         let mut row_edges = Vec::new();
-        for id in &self.order {
-            let Some(node) = self.nodes.get(id) else {
-                continue;
-            };
-            column_edges.extend(self.prepare_column_edges(node));
-            row_edges.extend(self.prepare_row_edges(node));
+        for (node_columns, node_rows) in self.gather_node_edges() {
+            column_edges.extend(node_columns);
+            row_edges.extend(node_rows);
         }
         self.upstream.clear();
         self.downstream.clear();
@@ -40,6 +38,40 @@ impl ProjectLineage {
         }
         self.column_edges = column_edges;
         self.row_edges = row_edges;
+    }
+
+    /// Per node, in order; nodes split in runs over up to `MAX_THREADS` threads.
+    fn gather_node_edges(&self) -> Vec<(Vec<ColumnEdge>, Vec<RowEdge>)> {
+        let nodes: Vec<&NodeLineage> = self
+            .order
+            .iter()
+            .filter_map(|id| self.nodes.get(id))
+            .collect();
+        let run_length = nodes.len().div_ceil(MAX_THREADS).max(1);
+        let prepare_run = |run: &[&NodeLineage]| -> Vec<_> {
+            run.iter()
+                .map(|node| {
+                    (
+                        self.prepare_column_edges(node),
+                        self.prepare_row_edges(node),
+                    )
+                })
+                .collect()
+        };
+        std::thread::scope(|scope| {
+            let threads: Vec<_> = nodes
+                .chunks(run_length)
+                .map(|run| scope.spawn(move || prepare_run(run)))
+                .collect();
+            threads
+                .into_iter()
+                .flat_map(|thread| {
+                    thread
+                        .join()
+                        .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+                })
+                .collect()
+        })
     }
 
     /// The node that writes the relation, or `relation.<database>.<table>` for a

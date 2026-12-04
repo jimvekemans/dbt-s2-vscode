@@ -912,3 +912,70 @@ fn auto_lists_a_new_unlisted_column_of_a_source_already_partial() {
     let partial = &project.summarize_coverage().partial_sources;
     assert_eq!(partial[0].missing_columns, ["coupon", "discount"]);
 }
+
+fn assert_same_retrace([in_turns, in_order]: [crate::build::Retraced; 2]) {
+    let (turns_lineage, turns_catalog, turns_report) = in_turns;
+    let (order_lineage, order_catalog, order_report) = in_order;
+    assert_eq!(turns_lineage.nodes, order_lineage.nodes);
+    let relations =
+        |catalog: &Catalog| -> Vec<(RelationKey, s2_catalog::RelationSchema)> {
+            catalog
+                .relations()
+                .map(|(key, schema)| (key.clone(), schema.clone()))
+                .collect()
+        };
+    assert_eq!(relations(&turns_catalog), relations(&order_catalog));
+    assert_eq!(turns_report, order_report);
+}
+
+/// Sources first, a chain, an incremental model that reads itself, and a model that
+/// reads `dw.b` without declaring it, whose turn comes after `b`'s.
+fn turns_project(b_sql: &str) -> Vec<ProjectNode> {
+    let mut incremental = model(
+        "inc",
+        "select s.id, s.v + coalesce((select max(v) from dw.inc), 0) as v \
+         from raw.orders as s",
+        &["source.shop.raw.orders"],
+    );
+    incremental.config.materialization = Materialization::Incremental;
+    incremental.renders.push(CompiledRender {
+        variant: RenderVariant::FullRefresh,
+        sql: "select s.id, s.v from raw.orders as s".to_string(),
+        compiled_path: None,
+        source_map: None,
+    });
+    vec![
+        source("orders", &["id", "v"]),
+        source("people", &["id", "name"]),
+        model(
+            "a",
+            "select id, v from raw.orders",
+            &["source.shop.raw.orders"],
+        ),
+        model("b", b_sql, &["model.shop.a"]),
+        model(
+            "c",
+            "select p.id, p.name, b.v from raw.people as p join dw.b as b on b.id = p.id",
+            &["source.shop.raw.people"],
+        ),
+        model("d", "select * from dw.c", &["model.shop.c"]),
+        model("e", "select id from dw.inc", &["model.shop.inc"]),
+        incremental,
+    ]
+}
+
+#[test]
+fn tracing_in_turns_matches_tracing_one_after_the_other() {
+    let start = snapshot(turns_project("select id, v from dw.a"));
+    let catalog = gather_declared_schemas(&start, SourceColumns::Complete);
+    let empty = ProjectLineage::default();
+    assert_same_retrace(empty.retrace_both_ways(&[], &start, &catalog));
+
+    let (catalog, lineage) = build(&start);
+    let changed = snapshot(turns_project("select id, v, v * 2 as w from dw.a"));
+    assert_same_retrace(lineage.retrace_both_ways(
+        &[model_id("b")],
+        &changed,
+        &catalog,
+    ));
+}
