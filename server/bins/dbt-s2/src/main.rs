@@ -1,5 +1,6 @@
 //! `dbt-s2`: column lineage for dbt v2 + SingleStore, as a CLI and a language server.
 
+mod actual;
 mod cli;
 mod commands;
 mod output;

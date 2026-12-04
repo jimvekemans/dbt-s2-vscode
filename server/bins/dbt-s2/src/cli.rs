@@ -99,7 +99,13 @@ pub enum Command {
         The summary goes to stdout; --report writes every node, untraced column \
         and lineage issue as JSON.\n\
         \"Documented columns inferred\" is the share of models whose YAML columns \
-        all appear in the inferred output.")]
+        all appear in the inferred output.\n\n\
+        --actual-columns checks the inferred names and order of every model and seed \
+        against the relations the database created. Make the dump with:\n  \
+        singlestore --batch -e \"select table_schema, table_name, column_name, \
+        ordinal_position from information_schema.columns \
+        where table_schema = '<database>'\" > columns.tsv\n  \
+        dbt-s2 corpus --project . --actual-columns columns.tsv")]
     Corpus(CorpusArgs),
 
     /// Print the compiled SQL of one model
@@ -241,6 +247,11 @@ pub struct CorpusArgs {
     /// Write the full detail as JSON to this file
     #[arg(long, env = "DBT_S2_REPORT")]
     pub report: Option<PathBuf>,
+
+    /// Compare the inferred output columns with this dump of
+    /// information_schema.columns (tab-separated, with a header); exit 1 if any differ
+    #[arg(long, env = "DBT_S2_ACTUAL_COLUMNS")]
+    pub actual_columns: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]

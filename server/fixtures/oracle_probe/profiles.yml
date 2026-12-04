@@ -1,0 +1,12 @@
+oracle_probe:
+  target: dev
+  outputs:
+    dev:
+      type: singlestore
+      host: "{{ env_var('SINGLESTORE_HOST', '127.0.0.1') }}"
+      port: "{{ env_var('SINGLESTORE_PORT', '3306') | as_number }}"
+      user: "{{ env_var('SINGLESTORE_USER', 'root') }}"
+      password: "{{ env_var('SINGLESTORE_PASSWORD') }}"
+      database: "{{ env_var('DBT_S2_ORACLE_DATABASE', 'dbt_s2_fixture') }}"
+      schema: "{{ env_var('DBT_S2_ORACLE_DATABASE', 'dbt_s2_fixture') }}"
+      threads: 4

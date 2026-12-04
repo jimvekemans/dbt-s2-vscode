@@ -1,0 +1,11 @@
+name: oracle_probe
+version: "1.0.0"
+config-version: 2
+profile: oracle_probe
+
+model-paths: ["models"]
+
+# Each model probes one rule of how SingleStore names and orders output columns.
+models:
+  oracle_probe:
+    +materialized: table

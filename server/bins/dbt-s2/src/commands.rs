@@ -2,6 +2,7 @@ use miette::{IntoDiagnostic, WrapErr, miette};
 use s2_graph::{ColumnId, Depth, NodeLineage, ProjectLineage};
 use s2_project::RenderVariant;
 
+use crate::actual;
 use crate::cli::{
     Cli, CompiledArgs, CorpusArgs, Direction, ImpactArgs, LineageArgs, LspArgs,
     OutputFormat, TraceArgs, VariantArg,
@@ -64,14 +65,24 @@ pub fn show_impact(cli: &Cli, args: &ImpactArgs) -> miette::Result<()> {
 }
 
 pub fn summarize_corpus(cli: &Cli, args: &CorpusArgs) -> miette::Result<()> {
+    let actual = args
+        .actual_columns
+        .as_deref()
+        .map(actual::read_actual_columns)
+        .transpose()?;
     let project = load_project(cli, &args.source)?;
     let coverage = project.indexed.lineage.summarize_coverage();
+    let comparison =
+        actual.map(|actual| actual::compare_columns(&project.indexed.lineage, &actual));
     let summary = output::CorpusSummary {
         project: &project,
         coverage: &coverage,
     };
     if let Some(report_path) = &args.report {
-        let report = output::corpus_to_json(&summary);
+        let mut report = output::corpus_to_json(&summary);
+        if let Some(comparison) = &comparison {
+            report["actual_columns"] = actual::comparison_to_json(comparison);
+        }
         let text = serde_json::to_string_pretty(&report).into_diagnostic()?;
         std::fs::write(report_path, text)
             .into_diagnostic()
@@ -82,9 +93,27 @@ pub fn summarize_corpus(cli: &Cli, args: &CorpusArgs) -> miette::Result<()> {
             "{}",
             output::render_corpus(&summary, args.report.as_deref())
         ),
-        OutputFormat::Json => println!("{:#}", output::corpus_totals_to_json(&summary)),
+        OutputFormat::Json => {
+            let mut totals = output::corpus_totals_to_json(&summary);
+            if let Some(comparison) = &comparison {
+                totals["actual_columns"] = actual::comparison_to_json(comparison);
+            }
+            println!("{totals:#}")
+        }
     }
-    Ok(())
+    let (Some(comparison), Some(dump)) = (comparison, &args.actual_columns) else {
+        return Ok(());
+    };
+    if cli.format == OutputFormat::Text {
+        print!("{}", actual::render_comparison(&comparison, dump));
+    }
+    match comparison.differing() {
+        0 => Ok(()),
+        differing => Err(miette!(
+            "{differing} relations differ from the columns in {}",
+            dump.display()
+        )),
+    }
 }
 
 pub fn show_compiled(cli: &Cli, args: &CompiledArgs) -> miette::Result<()> {

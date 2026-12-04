@@ -1,0 +1,29 @@
+version: 2
+
+# Columns in table order, as seed/sources.sql creates them.
+sources:
+  - name: probe
+    database: "{{ env_var('DBT_S2_ORACLE_DATABASE', 'dbt_s2_fixture') }}"
+    schema: "{{ env_var('DBT_S2_ORACLE_DATABASE', 'dbt_s2_fixture') }}"
+    tables:
+      - name: probe_left
+        columns:
+          - name: id
+          - name: code
+          - name: qty
+          - name: Price
+          - name: Mixed_Name
+          - name: doc
+          - name: csv_list
+      - name: probe_right
+        columns:
+          - name: id
+          - name: left_id
+          - name: code
+          - name: label
+          - name: qty
+      - name: probe_third
+        columns:
+          - name: third_key
+          - name: Third_Note
+          - name: left_ref

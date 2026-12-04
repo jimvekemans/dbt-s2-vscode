@@ -161,3 +161,43 @@ fn a_folder_without_dbt_project_yml_is_named() {
     assert_eq!(code, 1);
     assert!(stderr.contains("there is no dbt_project.yml"), "{stderr}");
 }
+
+#[test]
+fn corpus_compares_inferred_columns_with_a_columns_dump() {
+    let (project, cache) = prepare_copy("actual_columns");
+    let dump = project.join("columns.tsv");
+    std::fs::write(
+        &dump,
+        "table_schema\ttable_name\tcolumn_name\tordinal_position\n\
+         analytics\tcustomer_order_totals\ttotal_amount\t2\n\
+         analytics\tcustomer_order_totals\thub_customer_hkey\t1\n\
+         analytics\tdim_customer\tsomething_else\t1\n",
+    )
+    .unwrap();
+    let (code, stdout, stderr) = run(&[
+        "corpus",
+        "--project",
+        text(&project),
+        "--cache-dir",
+        text(&cache),
+        "--actual-columns",
+        text(&dump),
+    ]);
+    assert_eq!(code, 1, "{stdout}\n{stderr}");
+    assert!(
+        stderr.contains("relations differ from the columns in"),
+        "{stderr}"
+    );
+    assert!(
+        stdout.contains("dim_customer (analytics.dim_customer): differs"),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("not inferred: \"something_else\""),
+        "{stdout}"
+    );
+    assert!(
+        !stdout.contains("customer_order_totals (analytics"),
+        "{stdout}"
+    );
+}
