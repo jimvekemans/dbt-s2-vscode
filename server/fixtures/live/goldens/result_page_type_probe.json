@@ -1,0 +1,365 @@
+{
+ "columns": [
+  {
+   "name": "id",
+   "type": "int",
+   "kind": "number"
+  },
+  {
+   "name": "c_bool",
+   "type": "tinyint",
+   "kind": "number"
+  },
+  {
+   "name": "c_bit",
+   "type": "bit",
+   "kind": "binary"
+  },
+  {
+   "name": "c_tinyint",
+   "type": "tinyint",
+   "kind": "number"
+  },
+  {
+   "name": "c_tinyint_unsigned",
+   "type": "tinyint unsigned",
+   "kind": "number"
+  },
+  {
+   "name": "c_smallint",
+   "type": "smallint",
+   "kind": "number"
+  },
+  {
+   "name": "c_mediumint",
+   "type": "mediumint",
+   "kind": "number"
+  },
+  {
+   "name": "c_int",
+   "type": "int",
+   "kind": "number"
+  },
+  {
+   "name": "c_int_unsigned",
+   "type": "int unsigned",
+   "kind": "number"
+  },
+  {
+   "name": "c_bigint",
+   "type": "bigint",
+   "kind": "number"
+  },
+  {
+   "name": "c_bigint_unsigned",
+   "type": "bigint unsigned",
+   "kind": "number"
+  },
+  {
+   "name": "c_float",
+   "type": "float",
+   "kind": "number"
+  },
+  {
+   "name": "c_double",
+   "type": "double",
+   "kind": "number"
+  },
+  {
+   "name": "c_decimal_9_2",
+   "type": "decimal(9,2)",
+   "kind": "number"
+  },
+  {
+   "name": "c_decimal_18_4",
+   "type": "decimal(18,4)",
+   "kind": "number"
+  },
+  {
+   "name": "c_decimal_38_8",
+   "type": "decimal(38,8)",
+   "kind": "number"
+  },
+  {
+   "name": "c_decimal_65_30",
+   "type": "decimal(65,30)",
+   "kind": "number"
+  },
+  {
+   "name": "c_date",
+   "type": "date",
+   "kind": "time"
+  },
+  {
+   "name": "c_time",
+   "type": "time",
+   "kind": "time"
+  },
+  {
+   "name": "c_time6",
+   "type": "time(6)",
+   "kind": "time"
+  },
+  {
+   "name": "c_datetime",
+   "type": "datetime",
+   "kind": "time"
+  },
+  {
+   "name": "c_datetime6",
+   "type": "datetime(6)",
+   "kind": "time"
+  },
+  {
+   "name": "c_timestamp",
+   "type": "timestamp",
+   "kind": "time"
+  },
+  {
+   "name": "c_timestamp6",
+   "type": "timestamp(6)",
+   "kind": "time"
+  },
+  {
+   "name": "c_year",
+   "type": "year",
+   "kind": "number"
+  },
+  {
+   "name": "c_char",
+   "type": "char",
+   "kind": "text"
+  },
+  {
+   "name": "c_varchar",
+   "type": "varchar",
+   "kind": "text"
+  },
+  {
+   "name": "c_tinytext",
+   "type": "tinytext",
+   "kind": "text"
+  },
+  {
+   "name": "c_text",
+   "type": "text",
+   "kind": "text"
+  },
+  {
+   "name": "c_mediumtext",
+   "type": "mediumtext",
+   "kind": "text"
+  },
+  {
+   "name": "c_longtext",
+   "type": "longtext",
+   "kind": "text"
+  },
+  {
+   "name": "c_binary",
+   "type": "binary",
+   "kind": "binary"
+  },
+  {
+   "name": "c_varbinary",
+   "type": "varbinary",
+   "kind": "binary"
+  },
+  {
+   "name": "c_tinyblob",
+   "type": "tinyblob",
+   "kind": "binary"
+  },
+  {
+   "name": "c_blob",
+   "type": "blob",
+   "kind": "binary"
+  },
+  {
+   "name": "c_mediumblob",
+   "type": "mediumblob",
+   "kind": "binary"
+  },
+  {
+   "name": "c_longblob",
+   "type": "longblob",
+   "kind": "binary"
+  },
+  {
+   "name": "c_json",
+   "type": "json",
+   "kind": "json"
+  },
+  {
+   "name": "c_bson",
+   "type": "longblob",
+   "kind": "binary"
+  },
+  {
+   "name": "c_enum",
+   "type": "varchar",
+   "kind": "text"
+  },
+  {
+   "name": "c_set",
+   "type": "varchar",
+   "kind": "text"
+  },
+  {
+   "name": "c_geographypoint",
+   "type": "char",
+   "kind": "text"
+  },
+  {
+   "name": "c_vector",
+   "type": "varbinary",
+   "kind": "binary"
+  }
+ ],
+ "rows": [
+  [
+   "1",
+   "1",
+   "0x00000000000000a5",
+   "-128",
+   "255",
+   "-32768",
+   "-8388608",
+   "-2147483648",
+   "4294967295",
+   "-9223372036854775808",
+   "18446744073709551615",
+   "3.25",
+   "1.5e300",
+   "1234567.89",
+   "12345678901234.5678",
+   "123456789012345678901234567890.12345678",
+   "12345678901234567890123456789012345.123456789012345678901234567890",
+   "2026-12-04",
+   "23:59:58",
+   "23:59:58.123456",
+   "2026-12-04 10:14:03",
+   "2026-12-04 10:14:03.123456",
+   "2026-12-04 10:14:03 UTC",
+   "2026-12-04 10:14:03.654321 UTC",
+   "2026",
+   "abc",
+   "hello, wörld ✓",
+   "tiny",
+   {
+    "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+    "length": 10000
+   },
+   {
+    "text": "medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium medium mediu",
+    "length": 3500
+   },
+   {
+    "text": "long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long long ",
+    "length": 10000
+   },
+   "0x61626364",
+   "0x7778797a",
+   "0x74696e79626c6f62",
+   "0x626c6f622d6279746573",
+   "0x6d656469756d626c6f622d6279746573",
+   "0x6c6f6e67626c6f622d6279746573",
+   "{\"a\":1,\"b\":[true,null,\"x\"],\"c\":{\"d\":2.5}}",
+   "0x150000001061000100000002620002000000780000",
+   "b",
+   "x,z",
+   "POINT(4.35000002 50.85000001)",
+   "0x0000c03f0000204000006040"
+  ],
+  [
+   "2",
+   null,
+   null,
+   null,
+   null,
+   null,
+   null,
+   null,
+   null,
+   null,
+   null,
+   null,
+   null,
+   null,
+   null,
+   null,
+   null,
+   null,
+   null,
+   null,
+   null,
+   null,
+   null,
+   null,
+   null,
+   null,
+   null,
+   null,
+   null,
+   null,
+   null,
+   null,
+   null,
+   null,
+   null,
+   null,
+   null,
+   null,
+   null,
+   null,
+   null,
+   null,
+   null
+  ],
+  [
+   "3",
+   "0",
+   "0x0000000000000000",
+   "0",
+   "0",
+   "0",
+   "0",
+   "0",
+   "0",
+   "0",
+   "0",
+   "0",
+   "0",
+   "0.00",
+   "0.0000",
+   "0.00000000",
+   "0.000000000000000000000000000000",
+   "1000-01-01",
+   "00:00:00",
+   "00:00:00.000000",
+   "1000-01-01 00:00:00",
+   "1000-01-01 00:00:00.000000",
+   "1970-01-01 00:00:01 UTC",
+   "1970-01-01 00:00:01.000000 UTC",
+   "1901",
+   "",
+   "",
+   "",
+   "",
+   "",
+   "",
+   "0x00000000",
+   "0x",
+   "0x",
+   "0x",
+   "0x",
+   "0x",
+   "{}",
+   "0x0500000000",
+   "a",
+   "",
+   "POINT(0.00000004 0.00000004)",
+   "0x000000000000000000000000"
+  ]
+ ]
+}
