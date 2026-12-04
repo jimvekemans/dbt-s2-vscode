@@ -16,7 +16,9 @@ use dbt_common::io_args::EvalArgs;
 use dbt_common::tracing::invocation::create_invocation_attributes;
 use dbt_common::tracing::{FsTraceConfigBuilder, create_root_info_span};
 use dbt_common::{ErrorCode, FsResult};
-use dbt_compilation::schedule::{DbtProjectCompilationCacheChanges, DbtScheduleDescription};
+use dbt_compilation::schedule::{
+    DbtProjectCompilationCacheChanges, DbtScheduleDescription,
+};
 use dbt_compilation::traits::{
     CompilationCache, CompilationDriver as _, CompiledProject, TaskExecutionDriver as _,
 };
@@ -160,13 +162,15 @@ fn main() {
         .chain(after.keys())
         .collect::<std::collections::BTreeSet<_>>()
         .into_iter()
-        .filter(|k| before.get(*k) != after.get(*k)).cloned()
+        .filter(|k| before.get(*k) != after.get(*k))
+        .cloned()
         .collect();
     let gitignore_only = diffs.iter().all(|d| d == ".gitignore");
     let gitignore_note = if diffs.is_empty() {
         "no file changed".to_string()
     } else {
-        let gi = std::fs::read_to_string(fixture.join(".gitignore")).unwrap_or_default();
+        let gi =
+            std::fs::read_to_string(fixture.join(".gitignore")).unwrap_or_default();
         format!(
             "changed: {diffs:?}; .gitignore now ends {:?}",
             gi.lines().last()
@@ -203,13 +207,14 @@ fn init_tracing(parser: &CliParser, fixture: &Path) -> TracingFeature {
         .expect("argv");
     let sys = from_lib(&cli);
     let quiet = std::env::var_os("SPIKE_VERBOSE").is_none();
-    let trace_config = FsTraceConfigBuilder::from_io_args("dbt", parser.command_name(), &sys.io)
-        .with_command(sys.command)
-        .with_project_dir(cli.project_dir().as_ref())
-        .with_target_path(cli.target_path().as_ref())
-        .with_query_log_enabled(true)
-        .with_quiet(quiet)
-        .build();
+    let trace_config =
+        FsTraceConfigBuilder::from_io_args("dbt", parser.command_name(), &sys.io)
+            .with_command(sys.command)
+            .with_project_dir(cli.project_dir().as_ref())
+            .with_target_path(cli.target_path().as_ref())
+            .with_query_log_enabled(true)
+            .with_quiet(quiet)
+            .build();
     let provider = trace_config.create_config_provider();
     let handle = trace_config
         .init(Arc::clone(&provider))
@@ -349,7 +354,8 @@ async fn run(ctx: &Ctx) -> Vec<Gate> {
     }];
 
     // ---- B: normal offline compile --------------------------------------------------------
-    let (cli, arg) = eval_args(ctx, &argv(&ctx.fixture, "main", &[])).expect("eval args");
+    let (cli, arg) =
+        eval_args(ctx, &argv(&ctx.fixture, "main", &[])).expect("eval args");
     let p1 = match compile_pass(ctx, &cli, &arg, None, None).await {
         Ok(p) => p,
         Err(e) => {
@@ -394,7 +400,8 @@ async fn run(ctx: &Ctx) -> Vec<Gate> {
     gates.push(Gate {
         id: "C",
         name: "hub columns derived from catalog",
-        pass: hub.contains("substring_index(customer_bk, '|', 1) as customer_bk_system"),
+        pass: hub
+            .contains("substring_index(customer_bk, '|', 1) as customer_bk_system"),
         note: format!("client saw {asked:?}"),
     });
 
@@ -549,9 +556,10 @@ async fn run(ctx: &Ctx) -> Vec<Gate> {
                     .to_string();
                 println!("--- fct_orders (--full-refresh):\n{fr}");
                 print_compiled("full-refresh pass", &p2.results);
-                let normal_ok =
-                    inc.contains("select max(order_ts) from") && !inc.contains("2020-01-01");
-                let fr_ok = fr.contains("'2020-01-01'") && !fr.contains("max(order_ts)");
+                let normal_ok = inc.contains("select max(order_ts) from")
+                    && !inc.contains("2020-01-01");
+                let fr_ok =
+                    fr.contains("'2020-01-01'") && !fr.contains("max(order_ts)");
                 Gate {
                     id: "D",
                     name: "incremental: both branches",
@@ -590,7 +598,8 @@ fn span_gate(
             note: "no spans recorded".into(),
         };
     };
-    let slice = |t: &str, a: u32, b: u32| t.get(a as usize..b as usize).map(str::to_string);
+    let slice =
+        |t: &str, a: u32, b: u32| t.get(a as usize..b as usize).map(str::to_string);
     let raw = &s.macro_spans.raw_source_spans;
     let ok = raw
         .iter()

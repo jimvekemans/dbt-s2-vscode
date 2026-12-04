@@ -74,7 +74,11 @@ impl RenderingEventListenerFactory for SpanRecordingFactory {
         ))]
     }
 
-    fn destroy_listener(&self, filename: &Path, listener: Rc<dyn RenderingEventListener>) {
+    fn destroy_listener(
+        &self,
+        filename: &Path,
+        listener: Rc<dyn RenderingEventListener>,
+    ) {
         if let Some(l) = listener
             .as_any()
             .downcast_ref::<DefaultRenderingEventListener>()
@@ -130,8 +134,13 @@ impl TaskRunnerCtxFactory for SpanCtxFactory {
         env: &'a Arc<JinjaEnv>,
         freshness_results: Option<&'a dyn PreTaskRunData>,
         extended_ctx: &'a dyn ExtendedCtx,
-    ) -> Pin<Box<dyn Future<Output = Result<SccHashMap<String, String>, Box<FsError>>> + Send + 'a>>
-    {
+    ) -> Pin<
+        Box<
+            dyn Future<Output = Result<SccHashMap<String, String>, Box<FsError>>>
+                + Send
+                + 'a,
+        >,
+    > {
         self.inner.build_node_hashes(
             arg,
             schedule,

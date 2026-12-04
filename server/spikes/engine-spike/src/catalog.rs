@@ -57,7 +57,8 @@ impl CatalogClient {
     /// The fixture's sources (with their declared columns) and its non-ephemeral models.
     pub fn mini_vault() -> Self {
         let mut c = Self::default();
-        let src = |cols: &[&str]| cols.iter().map(|n| col(n, "text")).collect::<Vec<_>>();
+        let src =
+            |cols: &[&str]| cols.iter().map(|n| col(n, "text")).collect::<Vec<_>>();
         c.add(
             "raw_vault",
             "hub_customer",
@@ -103,7 +104,13 @@ impl CatalogClient {
         c
     }
 
-    fn add(&mut self, database: &str, name: &str, kind: RelationType, columns: Vec<ColumnInfo>) {
+    fn add(
+        &mut self,
+        database: &str,
+        name: &str,
+        kind: RelationType,
+        columns: Vec<ColumnInfo>,
+    ) {
         self.relations.insert(
             (database.to_lowercase(), name.to_lowercase()),
             Entry {

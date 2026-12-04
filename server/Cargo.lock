@@ -5629,6 +5629,7 @@ name = "kit-log"
 version = "0.0.0"
 dependencies = [
  "serde_json",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -7668,7 +7669,6 @@ dependencies = [
  "s2-lineage",
  "s2-project",
  "s2-sourcemap",
- "s2-sql",
 ]
 
 [[package]]
@@ -7677,7 +7677,6 @@ version = "0.0.0"
 dependencies = [
  "s2-catalog",
  "s2-sourcemap",
- "s2-sql",
  "thiserror 2.0.21",
 ]
 
@@ -7693,7 +7692,6 @@ name = "s2-sql"
 version = "0.0.0"
 dependencies = [
  "sqlparser 0.64.0",
- "thiserror 2.0.21",
 ]
 
 [[package]]

@@ -9,4 +9,3 @@ workspace = true
 
 [dependencies]
 sqlparser.workspace = true
-thiserror.workspace = true
