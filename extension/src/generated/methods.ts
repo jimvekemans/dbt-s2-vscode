@@ -14,6 +14,12 @@ export const CONNECTION_TARGET = "dbtS2/connectionTarget";
 export const GO_LIVE = "dbtS2/goLive";
 export const GO_OFFLINE = "dbtS2/goOffline";
 export const SYNC_CATALOG = "dbtS2/syncCatalog";
+export const PREVIEW_ROWS = "dbtS2/previewRows";
+export const CELL_TEXT = "dbtS2/cellText";
+export const STATEMENT_LOG = "dbtS2/statementLog";
+export const FORGET_WAREHOUSE_COLUMNS = "dbtS2/forgetWarehouseColumns";
+export const PREVIEW_MODEL_COMMAND = "dbtS2.previewModel";
+export const PREVIEW_CTE_COMMAND = "dbtS2.previewCte";
 
 /** The error code of a request about a file without lineage; `data` is a `NoLineage`. */
 export const NO_LINEAGE_ERROR = -32803;

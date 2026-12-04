@@ -124,6 +124,69 @@ customer_orders · default · stopped after 60 s (time limit)
 stg_customers · default · 1,204 rows, stopped at 16 MB · 3.1 s
 ```
 
+## result-header-rejected
+
+```
+order_payments · default · failed after 0.3 s
+```
+
+## result-header-not-sent
+
+Nothing was sent: the guard refused the statement, or a table it reads was not found.
+
+```
+customer_orders · default · not sent
+```
+
+## result-header-connection-lost
+
+```
+order_payments · default · connection lost after 12 s
+```
+
+## upstream-missing
+
+Shown in the Results panel in place of rows. The first line is the problem's message, the
+second its command. Until dbt S2 reads from the shared build or computes upstream models on
+the fly, a missing upstream table stops the preview.
+
+```
+Cannot preview customer_orders: upstream model stg_customers is not built on target default (no table dbt_s2_fixture.stg_customers).
+dbt run --select stg_customers
+```
+
+## upstream-missing-several
+
+Models in dependency order, in the sentence and in the command.
+
+```
+Cannot preview order_payments: 2 upstream models are not built on target default (no tables dbt_s2_fixture.stg_orders, dbt_s2_fixture.stg_payments).
+dbt run --select stg_orders stg_payments
+```
+
+## source-missing
+
+A missing source comes before missing models: no dbt command builds it.
+
+```
+Cannot preview stg_orders: source shop.raw_orders was not found (no table dbt_s2_fixture.raw_orders that dbt_s2_dev may read).
+```
+
+## preview-offline
+
+```
+dbt S2 is offline. Go live first: the warehouse is only read while live.
+```
+
+## target-changed
+
+Going live names the host, port and user the user accepted; the profile resolved to another
+one since.
+
+```
+The connection changed since you were asked: it is now 127.0.0.1:3307 as dbt_s2_dev. Go live again to confirm it.
+```
+
 ## refused-statement
 
 Shown in the Results panel in place of rows, with the reason from the guard.
@@ -134,7 +197,8 @@ Not sent: this is 2 statements. dbt S2 sends one SELECT at a time.
 
 ## diagnostic-unknown-column
 
-On the column reference in the template. Source `dbt S2 (warehouse)`, severity error.
+On the column reference in the template. Source `dbt S2 (warehouse)`, severity error. A preview
+that SingleStore rejects shows the same text in the Results panel.
 
 ```
 Unknown column 'o.statuss' in 'field list' (SingleStore 1054)

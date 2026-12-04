@@ -48,10 +48,33 @@ pub mod method {
     pub const GO_OFFLINE: &str = "dbtS2/goOffline";
     /// No params → [`super::SyncCatalogResult`]. Fails while offline.
     pub const SYNC_CATALOG: &str = "dbtS2/syncCatalog";
+    /// [`super::PreviewParams`] → [`super::PreviewResult`], once the rows are in, the
+    /// statement was refused or failed, or the request was cancelled with
+    /// `$/cancelRequest`. A newer preview cancels the one that is running. Fails while
+    /// offline, and with [`super::NoLineage`] when the file has no lineage.
+    pub const PREVIEW_ROWS: &str = "dbtS2/previewRows";
+    /// [`super::CellTextParams`] → [`super::CellText`]: the whole value of a cell the
+    /// page shows shortened. Fails once a newer result replaced it.
+    pub const CELL_TEXT: &str = "dbtS2/cellText";
+    /// No params → [`super::StatementLog`].
+    pub const STATEMENT_LOG: &str = "dbtS2/statementLog";
+    /// No params → null once queued: deletes the kept warehouse columns of this
+    /// connection and traces from YAML alone again; progress arrives as status
+    /// notifications.
+    pub const FORGET_WAREHOUSE_COLUMNS: &str = "dbtS2/forgetWarehouseColumns";
 
     /// The error code of a request about a file without lineage; the error's `data`
     /// is a [`super::NoLineage`].
     pub const NO_LINEAGE_ERROR: i32 = -32803;
+}
+
+/// Commands the server's code lenses invoke (`textDocument/codeLens`, offered while
+/// live); the extension registers them.
+pub mod command {
+    /// Arguments: the model file's URI.
+    pub const PREVIEW_MODEL: &str = "dbtS2.previewModel";
+    /// Arguments: the model file's URI, the name of a top-level CTE.
+    pub const PREVIEW_CTE: &str = "dbtS2.previewCte";
 }
 
 /// `initializationOptions` of the `initialize` request.
@@ -204,6 +227,19 @@ pub struct GoLiveParams {
     #[serde(default)]
     #[ts(optional)]
     pub driver_path: Option<String>,
+    /// The host, port and user named in the consent prompt the user accepted. Going
+    /// live is refused when the profile now resolves to another one.
+    #[serde(default)]
+    #[ts(optional)]
+    pub accepted: Option<AcceptedTarget>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "AcceptedTarget.ts")]
+pub struct AcceptedTarget {
+    pub host: String,
+    pub port: String,
+    pub user: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
@@ -234,6 +270,175 @@ pub struct SyncCatalogResult {
     /// indexed), and with the warehouse's columns, 0 to 1.
     pub certain_from_yaml: f64,
     pub certain_with_warehouse: f64,
+}
+
+/// What to preview in a model file.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+#[ts(export_to = "PreviewScope.ts")]
+pub enum PreviewScope {
+    Model,
+    /// The top-level CTE the position is in, or the one a macro argument at the
+    /// position names; the whole model when it is in neither.
+    At {
+        position: TextPosition,
+    },
+    /// A top-level CTE by name.
+    Cte {
+        name: String,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "PreviewParams.ts")]
+pub struct PreviewParams {
+    pub text_document: DocumentRef,
+    pub scope: PreviewScope,
+    /// Absent: the incremental run when the model's own table exists, else the full
+    /// refresh.
+    #[serde(default)]
+    #[ts(optional)]
+    pub variant: Option<RenderVariantName>,
+    /// Rows to show at most, 1 to 5,000 (`dbtS2.live.rowLimit`).
+    pub row_limit: u32,
+    /// Seconds after which the statement is stopped, 1 to 600
+    /// (`dbtS2.live.timeoutSeconds`).
+    pub timeout_seconds: u32,
+    /// The editor holds changes that are not saved: the preview runs the saved file
+    /// and its header says so.
+    pub unsaved: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "PreviewOutcome.ts")]
+pub enum PreviewOutcome {
+    /// The statement ran; `page` holds its rows, possibly none.
+    Rows,
+    /// The read-only guard refused the statement. Nothing was sent.
+    NotSent,
+    /// A table the statement reads was not found. Nothing was sent.
+    TableMissing,
+    /// SingleStore rejected the statement.
+    Rejected,
+    Cancelled,
+    TimedOut,
+    /// The connection was lost while the statement ran.
+    ConnectionLost,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "PreviewResult.ts")]
+pub struct PreviewResult {
+    /// Names this result in [`CellTextParams`].
+    pub result_id: u32,
+    pub outcome: PreviewOutcome,
+    /// What ran, in one line: scope, target, variant, rows, time.
+    pub header: String,
+    /// The model's name.
+    pub model: String,
+    /// The model's node id when the whole model was previewed: its result columns
+    /// are the model's columns.
+    pub node: Option<String>,
+    /// The CTE that was previewed; null for the whole model.
+    pub cte: Option<String>,
+    pub target: String,
+    pub variant: RenderVariantName,
+    /// Every variant this model renders in.
+    pub variants: Vec<RenderVariantName>,
+    pub row_limit: u32,
+    /// The rows, when the statement ran.
+    pub page: Option<ResultPage>,
+    /// The statement has more rows than the page shows.
+    pub more_rows: bool,
+    /// Why there are no rows, or why they stop early.
+    pub problem: Option<PreviewProblem>,
+    /// The statement as it was sent, or as it would have been; null when none could
+    /// be built.
+    pub sql: Option<String>,
+    pub stale: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "PreviewProblem.ts")]
+pub struct PreviewProblem {
+    /// In plain words, ready to show.
+    pub message: String,
+    /// SingleStore's error number, when it rejected the statement.
+    pub code: Option<u32>,
+    /// A shell command that fixes it, to copy: `dbt run --select stg_customers`.
+    pub command: Option<String>,
+}
+
+/// The shape of `fixtures/live/goldens/result_page_type_probe.json`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "ResultPage.ts")]
+pub struct ResultPage {
+    pub columns: Vec<ResultColumn>,
+    /// One array per row, one cell per column.
+    pub rows: Vec<Vec<ResultCell>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "ResultColumn.ts")]
+pub struct ResultColumn {
+    pub name: String,
+    /// SingleStore's name of the type.
+    #[serde(rename = "type")]
+    pub type_name: String,
+    pub kind: CellKind,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "CellKind.ts")]
+pub enum CellKind {
+    Number,
+    Text,
+    Time,
+    Json,
+    Binary,
+}
+
+/// A value as exact text, or null, or the first 2,000 characters of a longer text
+/// with its whole length in characters.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(untagged)]
+#[ts(export_to = "ResultCell.ts")]
+pub enum ResultCell {
+    Null,
+    Text(String),
+    Long { text: String, length: u32 },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "CellTextParams.ts")]
+pub struct CellTextParams {
+    pub result_id: u32,
+    /// 0-based, as in the page.
+    pub row: u32,
+    pub column: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "CellText.ts")]
+pub struct CellText {
+    pub text: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "StatementLog.ts")]
+pub struct StatementLog {
+    /// The file every statement sent to the warehouse is written to.
+    pub path: String,
+    pub exists: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -643,6 +848,11 @@ pub fn export_typescript(out_dir: &Path) -> Result<(), ts_rs::ExportError> {
     GoLiveParams::export_all(&config)?;
     GoLiveResult::export_all(&config)?;
     SyncCatalogResult::export_all(&config)?;
+    PreviewParams::export_all(&config)?;
+    PreviewResult::export_all(&config)?;
+    CellTextParams::export_all(&config)?;
+    CellText::export_all(&config)?;
+    StatementLog::export_all(&config)?;
     std::fs::write(out_dir.join("methods.ts"), render_method_names())?;
     Ok(())
 }
@@ -663,6 +873,12 @@ fn render_method_names() -> String {
         ("GO_LIVE", method::GO_LIVE),
         ("GO_OFFLINE", method::GO_OFFLINE),
         ("SYNC_CATALOG", method::SYNC_CATALOG),
+        ("PREVIEW_ROWS", method::PREVIEW_ROWS),
+        ("CELL_TEXT", method::CELL_TEXT),
+        ("STATEMENT_LOG", method::STATEMENT_LOG),
+        ("FORGET_WAREHOUSE_COLUMNS", method::FORGET_WAREHOUSE_COLUMNS),
+        ("PREVIEW_MODEL_COMMAND", command::PREVIEW_MODEL),
+        ("PREVIEW_CTE_COMMAND", command::PREVIEW_CTE),
     ];
     let mut text = String::from(
         "// Generated by `cargo run -p s2-lsp --example export_typescript`. Do not edit.\n\n",
