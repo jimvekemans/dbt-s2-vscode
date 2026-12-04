@@ -1,11 +1,35 @@
 [workspace]
 resolver = "3"
-members = ["spikes/engine-spike"]
+members = ["crates/*", "bins/*", "spikes/engine-spike"]
 
 [workspace.package]
 edition = "2024"
 version = "0.0.0"
 publish = false
+
+[workspace.dependencies]
+kit-log = { path = "crates/kit-log" }
+s2-sql = { path = "crates/s2-sql" }
+s2-sourcemap = { path = "crates/s2-sourcemap" }
+s2-catalog = { path = "crates/s2-catalog" }
+s2-lineage = { path = "crates/s2-lineage" }
+s2-project = { path = "crates/s2-project" }
+s2-graph = { path = "crates/s2-graph" }
+s2-engine = { path = "crates/s2-engine" }
+s2-lsp = { path = "crates/s2-lsp" }
+
+# The user's fork (branch singlestore-dialect @ e5f8b4f7); becomes a pinned git rev once those commits are pushed.
+sqlparser = { path = "/home/jim/Documents/sqlparser-rs", features = ["visitor"] }
+clap = { version = "4.6", features = ["derive", "env"] }
+miette = { version = "7", features = ["fancy"] }
+serde_json = "1"
+thiserror = "2"
+
+[workspace.lints.rust]
+unsafe_code = "warn"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
 
 # The dbt v2 fork, pinned to one commit. Its crates are pulled by git rev.
 # Fork: https://github.com/jimvekemans/dbt @ 47296345b0ddbbf4a9e7e4f2f5d3510884575dd5

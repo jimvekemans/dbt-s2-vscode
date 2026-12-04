@@ -1,0 +1,13 @@
+[package]
+name = "s2-graph"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+s2-catalog.workspace = true
+s2-lineage.workspace = true
+s2-project.workspace = true

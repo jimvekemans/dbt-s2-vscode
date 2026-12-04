@@ -1,0 +1,11 @@
+[package]
+name = "s2-engine"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+s2-project.workspace = true

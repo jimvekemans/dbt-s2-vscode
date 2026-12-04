@@ -1,0 +1,12 @@
+[package]
+name = "s2-lineage"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+s2-sql.workspace = true
+s2-catalog.workspace = true
