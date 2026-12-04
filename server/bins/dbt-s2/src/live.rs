@@ -320,3 +320,66 @@ mod tests {
         assert_eq!(format_ms(Duration::from_micros(4_100)), "5 ms");
     }
 }
+
+#[cfg(test)]
+mod connector_tests {
+    use std::path::PathBuf;
+
+    use s2_warehouse::{SettingValue, WarehouseIdentity};
+
+    use super::*;
+
+    fn live_env(name: &str) -> String {
+        std::env::var(name).unwrap_or_else(|_| {
+            panic!(
+                "{name} is not set: run through server/scripts/fixture-warehouse.sh run"
+            )
+        })
+    }
+
+    #[test]
+    #[ignore = "needs the local warehouse: server/scripts/fixture-warehouse.sh run"]
+    fn adbc_connector_answers_and_logs_every_statement() {
+        assert_eq!(live_env("DBT_S2_LIVE_TESTS"), "1");
+        let text = |name: &str| SettingValue::Text(live_env(name));
+        let details = ConnectionDetails::for_target("live_shop", "default")
+            .with_setting("host", text("SINGLESTORE_HOST"))
+            .with_setting("port", SettingValue::Number(live_env("SINGLESTORE_PORT")))
+            .with_setting("user", text("SINGLESTORE_USER"))
+            .with_setting("password", text("SINGLESTORE_PASS"))
+            .with_setting("database", text("SINGLESTORE_DB"));
+        let scratch = std::env::temp_dir()
+            .join(format!("dbt-s2-connector-test-{}", std::process::id()));
+        let log_path = scratch.join("live/statements.sql");
+        let request = ConnectRequest {
+            details,
+            driver_path: Some(PathBuf::from(live_env("DBT_S2_DRIVER"))),
+            statement_log: Arc::new(StatementLog::open(&log_path).unwrap()),
+        };
+        let warehouse = AdbcConnector
+            .connect(&request)
+            .unwrap_or_else(|error| panic!("connect: {error}"));
+        let result = warehouse
+            .query(
+                &identify_statement(),
+                Channel::Metadata,
+                &QueryLimits::catalog(),
+            )
+            .unwrap();
+        let identity = WarehouseIdentity::read(&result).unwrap();
+        assert!(
+            identity
+                .current_user
+                .starts_with(&live_env("SINGLESTORE_USER"))
+        );
+        warehouse.close().unwrap();
+
+        let log = std::fs::read_to_string(&log_path).unwrap();
+        assert!(log.contains("metadata · identify"), "{log}");
+        assert!(
+            !log.contains(&live_env("SINGLESTORE_PASS")),
+            "the password is logged"
+        );
+        let _ = std::fs::remove_dir_all(&scratch);
+    }
+}
