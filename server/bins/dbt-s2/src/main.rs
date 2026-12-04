@@ -6,12 +6,20 @@ mod commands;
 mod output;
 mod source;
 
+use std::io::IsTerminal;
+
 use clap::Parser;
 use miette::IntoDiagnostic;
 
 use cli::{Cli, Command};
 
 fn main() -> miette::Result<()> {
+    // Piped or logged, a wrapped error would split paths across lines.
+    if !std::io::stderr().is_terminal() {
+        let _ = miette::set_hook(Box::new(|_| {
+            Box::new(miette::MietteHandlerOpts::new().wrap_lines(false).build())
+        }));
+    }
     let cli = Cli::parse();
     // First, while this is the only thread: the embedded engine reads environment
     // variables, and setting them once other threads run is undefined behaviour.

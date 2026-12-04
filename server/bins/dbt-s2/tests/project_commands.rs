@@ -201,3 +201,36 @@ fn corpus_compares_inferred_columns_with_a_columns_dump() {
         "{stdout}"
     );
 }
+
+#[test]
+fn corpus_names_the_models_and_issues_it_counts() {
+    let (project, cache) = prepare_copy("corpus-examples");
+    let models = project.join("models/breakit");
+    std::fs::create_dir_all(&models).unwrap();
+    std::fs::write(
+        models.join("broken.sql"),
+        "select a,\n  b\nfrom t\nwhere (a = 1\ngroup by\n",
+    )
+    .unwrap();
+    std::fs::write(
+        models.join("widths.sql"),
+        "select 1 as a, 2 as b union all select 1 as a\n",
+    )
+    .unwrap();
+    let (code, stdout, stderr) = run(&[
+        "corpus",
+        "--project",
+        text(&project),
+        "--cache-dir",
+        text(&cache),
+    ]);
+    assert_eq!(code, 0, "{stderr}");
+    assert!(
+        stdout.contains("      model.mini_vault.broken: "),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("      model.mini_vault.widths line "),
+        "{stdout}"
+    );
+}

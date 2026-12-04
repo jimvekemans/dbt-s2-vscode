@@ -304,11 +304,34 @@ pub fn render_corpus(summary: &CorpusSummary, report_path: Option<&Path>) -> Str
     let mut not_traced = summary.coverage.node_statuses.clone();
     not_traced.remove(&NodeStatus::Traced);
     render_counts(&mut text, "Models not traced", &not_traced);
+    let untraced_models = summary
+        .coverage
+        .nodes
+        .iter()
+        .filter(|node| node.status != NodeStatus::Traced)
+        .map(|node| {
+            let problem = summary
+                .lineage()
+                .find_node(&node.node)
+                .and_then(|found| found.problems.first().cloned())
+                .unwrap_or_else(|| format!("{:?}", node.status));
+            format!("{}: {}", node.node.0, first_line(&problem))
+        });
+    render_examples(&mut text, untraced_models);
     render_counts(
         &mut text,
         "Lineage issues",
         &summary.coverage.lineage_issues,
     );
+    let issues = gather_issues(summary.lineage()).into_iter().map(|issue| {
+        format!(
+            "{} line {}: {}",
+            issue["node"].as_str().unwrap_or_default(),
+            issue["line"],
+            first_line(issue["message"].as_str().unwrap_or_default())
+        )
+    });
+    render_examples(&mut text, issues);
     let open_relations = gather_open_relations(summary.lineage());
     let edges: usize = open_relations.values().sum();
     let _ = writeln!(
@@ -374,6 +397,27 @@ fn render_partial_sources(text: &mut String, partial_sources: &[PartialSource]) 
             partial.missing_columns.join(", ")
         );
     }
+}
+
+/// The first few, so a count names what it counts.
+const EXAMPLES: usize = 5;
+
+fn render_examples(text: &mut String, lines: impl Iterator<Item = String>) {
+    let lines: Vec<String> = lines.collect();
+    for line in lines.iter().take(EXAMPLES) {
+        let _ = writeln!(text, "      {line}");
+    }
+    if lines.len() > EXAMPLES {
+        let _ = writeln!(
+            text,
+            "      and {} more (see --report)",
+            lines.len() - EXAMPLES
+        );
+    }
+}
+
+fn first_line(text: &str) -> &str {
+    text.lines().next().unwrap_or_default()
 }
 
 fn render_counts<K: std::fmt::Debug>(
