@@ -1,0 +1,17 @@
+WARNING: Histograms have not been collected on the following columns. Consider running the following commands to collect them now:
+    ANALYZE TABLE dbt_s2_fixture.`orders` COLUMNS `customer_id` ENABLE;
+
+See https://docs.memsql.com/docs/analyze for more information on statistics collection.
+
+Gather partitions:all est_rows:7 alias:remote_0 parallelism_level:sub_partition
+Project [r2.region, CAST(COALESCE($0,0) AS SIGNED) AS orders, amount] est_rows:7
+HashGroupBy [SUM(r2.orders) AS $0, SUM(r2.amount) AS amount] groups:[r2.region]
+TableScan r2 storage:list stream:yes table_type:sharded est_table_rows:7 est_filtered:7
+Repartition [r1.region, orders, amount] AS r2 shard_key:[region] parallelism_level:segment est_rows:7 est_select_cost:846,429
+ShuffleGroupBy [COUNT(*) AS orders, SUM(o.amount) AS amount] groups:[r1.region]
+HashJoin
+|---HashTableProbe [r1.customer_id = o.customer_id]
+|   HashTableBuild alias:r1
+|   Broadcast [c.region, c.customer_id] AS r1 distribution:tree parallelism_level:segment est_rows:50,000
+|   ColumnStoreScan dbt_s2_fixture.customers AS c, SORT KEY __UNORDERED () table_type:sharded_columnstore est_table_rows:50,000 est_filtered:50,000
+ColumnStoreScan dbt_s2_fixture.orders AS o, SORT KEY ordered_at (ordered_at) table_type:sharded_columnstore est_table_rows:400,000 est_filtered:400,000

@@ -1,0 +1,1046 @@
+{
+  "execution_warnings": {},
+  "info": {
+    "context_database": "dbt_s2_fixture",
+    "memsql_version": "10.10.0",
+    "memsql_version_hash": "c4ffce6b7cdd1b73e451e24d0d548ba68048bdec",
+    "num_online_aggs": "1",
+    "num_online_leaves": "1"
+  },
+  "mpl_path": "/data/master/plancache/a80/Select_profile_customers__et_al_a80fdab9751aa15b1e7992450479ccf2c1159e764d3642608528d0eccc2c94fa_20fa3320c1137bf0",
+  "plan_warnings": {},
+  "profile": [
+    {
+      "actual_row_count": {
+        "avg": 0.0,
+        "max": 0,
+        "maxPartition": 0,
+        "stddev": 0.0,
+        "value": 7
+      },
+      "actual_total_time": {
+        "value": 0
+      },
+      "alias": "remote_0",
+      "create_mbc_context": {
+        "avg": 0.0,
+        "max": 0,
+        "maxPartition": 0,
+        "stddev": 0.0,
+        "value": 0
+      },
+      "end_time": {
+        "value": 72
+      },
+      "est_rows": "7",
+      "est_rows_source": "JOIN",
+      "executor": "Gather",
+      "fr_track_hash": "16385938250506863747",
+      "fr_track_table_id": "3",
+      "generating_query_mpl": {
+        "avg": 0.0,
+        "max": 0,
+        "maxPartition": 0,
+        "stddev": 0.0,
+        "value": 0
+      },
+      "generating_user_function_mpl": {
+        "avg": 0.0,
+        "max": 0,
+        "maxPartition": 0,
+        "stddev": 0.0,
+        "value": 0
+      },
+      "inputs": [
+        {
+          "actual_row_count": {
+            "avg": 0.875,
+            "max": 4,
+            "maxPartition": 4,
+            "stddev": 1.363589,
+            "value": 7
+          },
+          "actual_total_time": {
+            "avg": 0.0,
+            "max": 0,
+            "maxPartition": 0,
+            "stddev": 0.0,
+            "value": 0
+          },
+          "est_rows": "7",
+          "est_rows_source": "JOIN",
+          "executor": "Project",
+          "fr_track_hash": "16385938250506863747",
+          "fr_track_table_id": "3",
+          "inputs": [
+            {
+              "actual_row_count": {
+                "avg": 0.875,
+                "max": 4,
+                "maxPartition": 4,
+                "stddev": 1.363589,
+                "value": 7
+              },
+              "actual_total_time": {
+                "avg": 0.0,
+                "max": 0,
+                "maxPartition": 0,
+                "stddev": 0.0,
+                "value": 0
+              },
+              "encoded_group_by_optimization_unsupported": "not a columnstore table: r2",
+              "executor": "HashGroupBy",
+              "groups": [
+                "r2.region"
+              ],
+              "inputs": [
+                {
+                  "actual_row_count": {
+                    "avg": 0.875,
+                    "max": 4,
+                    "maxPartition": 4,
+                    "stddev": 1.363589,
+                    "value": 7
+                  },
+                  "actual_total_time": {
+                    "avg": 0.0,
+                    "max": 0,
+                    "maxPartition": 0,
+                    "stddev": 0.0,
+                    "value": 0
+                  },
+                  "alias": "r2",
+                  "end_time": {
+                    "avg": 71.0,
+                    "max": 71,
+                    "maxPartition": 0,
+                    "stddev": 0.0,
+                    "value": 71
+                  },
+                  "est_filtered": "7",
+                  "est_filtered_source": "DEFAULT",
+                  "est_table_rows": "7",
+                  "executor": "TableScan",
+                  "inputs": [
+                    {
+                      "actual_row_count": {
+                        "avg": 0.875,
+                        "max": 7,
+                        "maxPartition": 3,
+                        "stddev": 2.315032,
+                        "value": 7
+                      },
+                      "actual_total_time": {
+                        "avg": 0.0,
+                        "max": 0,
+                        "maxPartition": 0,
+                        "stddev": 0.0,
+                        "value": 0
+                      },
+                      "alias": "r2",
+                      "context_database": "dbt_s2_fixture",
+                      "create_mbc_context": {
+                        "avg": 0.0,
+                        "max": 0,
+                        "maxPartition": 0,
+                        "stddev": 0.0,
+                        "value": 0
+                      },
+                      "destination_database": "dbt_s2_fixture",
+                      "est_rows": "7",
+                      "est_rows_source": "JOIN",
+                      "est_select_cost": "846429",
+                      "executor": "Repartition",
+                      "fr_track_hash": "3169171953118423989",
+                      "fr_track_table_id": "3",
+                      "generating_query_mpl": {
+                        "avg": 0.0,
+                        "max": 0,
+                        "maxPartition": 0,
+                        "stddev": 0.0,
+                        "value": 0
+                      },
+                      "generating_user_function_mpl": {
+                        "avg": 0.0,
+                        "max": 0,
+                        "maxPartition": 0,
+                        "stddev": 0.0,
+                        "value": 0
+                      },
+                      "inputs": [
+                        {
+                          "actual_row_count": {
+                            "avg": 0.875,
+                            "max": 7,
+                            "maxPartition": 3,
+                            "stddev": 2.315032,
+                            "value": 7
+                          },
+                          "actual_total_time": {
+                            "avg": 5.0,
+                            "max": 5,
+                            "maxPartition": 0,
+                            "stddev": 0.0,
+                            "value": 5
+                          },
+                          "executor": "ShuffleGroupBy",
+                          "groups": [
+                            "r1.region"
+                          ],
+                          "inputs": [
+                            {
+                              "actual_row_count": {
+                                "avg": 0.0,
+                                "max": 0,
+                                "maxPartition": 0,
+                                "stddev": 0.0,
+                                "value": 0
+                              },
+                              "actual_total_time": {
+                                "avg": 0.0,
+                                "max": 0,
+                                "maxPartition": 0,
+                                "stddev": 0.0,
+                                "value": 0
+                              },
+                              "encoded_join_enabled": "yes",
+                              "executor": "HashJoin",
+                              "fr_track_hash": "16075934653326130741",
+                              "fr_track_table_id": "3",
+                              "inputs": [
+                                {
+                                  "condition": [
+                                    "r1.customer_id = o.customer_id"
+                                  ],
+                                  "executor": "HashTableProbe",
+                                  "inputs": [
+                                    {
+                                      "actual_row_count": {
+                                        "avg": 0.0,
+                                        "max": 0,
+                                        "maxPartition": 0,
+                                        "stddev": 0.0,
+                                        "value": 50000
+                                      },
+                                      "actual_total_time": {
+                                        "value": 0
+                                      },
+                                      "alias": "r1",
+                                      "executor": "HashTableBuild",
+                                      "inputs": [
+                                        {
+                                          "actual_row_count": {
+                                            "avg": 6250.0,
+                                            "max": 50000,
+                                            "maxPartition": 7,
+                                            "stddev": 16535.945694,
+                                            "value": 50000
+                                          },
+                                          "actual_total_time": {
+                                            "avg": 4.0,
+                                            "max": 4,
+                                            "maxPartition": 0,
+                                            "stddev": 0.0,
+                                            "value": 4
+                                          },
+                                          "alias": "r1",
+                                          "context_database": "dbt_s2_fixture",
+                                          "create_mbc_context": {
+                                            "avg": 0.0,
+                                            "max": 0,
+                                            "maxPartition": 0,
+                                            "stddev": 0.0,
+                                            "value": 0
+                                          },
+                                          "destination_database": "dbt_s2_fixture",
+                                          "distribution": "tree",
+                                          "est_rows": "50000",
+                                          "est_rows_source": "AUTOSTATS",
+                                          "executor": "Broadcast",
+                                          "fr_track_hash": "16771616917069022861",
+                                          "fr_track_table_id": "1",
+                                          "generating_query_mpl": {
+                                            "avg": 0.0,
+                                            "max": 0,
+                                            "maxPartition": 0,
+                                            "stddev": 0.0,
+                                            "value": 0
+                                          },
+                                          "generating_user_function_mpl": {
+                                            "avg": 0.0,
+                                            "max": 0,
+                                            "maxPartition": 0,
+                                            "stddev": 0.0,
+                                            "value": 0
+                                          },
+                                          "inputs": [
+                                            {
+                                              "actual_row_count": {
+                                                "avg": 6250.0,
+                                                "max": 50000,
+                                                "maxPartition": 7,
+                                                "stddev": 16535.945694,
+                                                "value": 50000
+                                              },
+                                              "actual_total_time": {
+                                                "avg": 3.0,
+                                                "max": 3,
+                                                "maxPartition": 0,
+                                                "stddev": 0.0,
+                                                "value": 3
+                                              },
+                                              "alias": "c",
+                                              "column_group_project_rows": {
+                                                "avg": 0.0,
+                                                "max": 0,
+                                                "maxPartition": 0,
+                                                "stddev": 0.0,
+                                                "value": 0
+                                              },
+                                              "column_segment_project_rows": {
+                                                "avg": 6250.0,
+                                                "max": 50000,
+                                                "maxPartition": 7,
+                                                "stddev": 16535.945694,
+                                                "value": 50000
+                                              },
+                                              "columnstore_in_memory_scan_index": "SORT KEY __UNORDERED ()",
+                                              "columnstore_in_memory_scan_type": "TableScan",
+                                              "combined_phase_stats": {
+                                                "column_group_project_rows": "0",
+                                                "column_segment_project_rows": "50000",
+                                                "segments_scanned": "2"
+                                              },
+                                              "db": "dbt_s2_fixture",
+                                              "est_filtered": "50000",
+                                              "est_filtered_source": "DEFAULT",
+                                              "est_table_rows": "50000",
+                                              "executor": "ColumnStoreScan",
+                                              "filter_phase_stats": {
+                                                "column_group_project_rows": "0",
+                                                "column_segment_project_rows": "0",
+                                                "segments_scanned": "0"
+                                              },
+                                              "fr_track_hash": "16771616917069022861",
+                                              "fr_track_table_id": "1",
+                                              "index": "SORT KEY __UNORDERED ()",
+                                              "inputs": [],
+                                              "keyId": 4295557120,
+                                              "memory_usage": {
+                                                "avg": 32768.0,
+                                                "max": 131072,
+                                                "maxPartition": 0,
+                                                "stddev": 56755.840862,
+                                                "value": 262144
+                                              },
+                                              "number_of_blocks_eliminated_for_block_elim": {
+                                                "avg": 0.0,
+                                                "max": 0,
+                                                "maxPartition": 0,
+                                                "stddev": 0.0,
+                                                "value": 0
+                                              },
+                                              "number_of_blocks_tested_for_block_elim": {
+                                                "avg": 0.0,
+                                                "max": 0,
+                                                "maxPartition": 0,
+                                                "stddev": 0.0,
+                                                "value": 0
+                                              },
+                                              "projection_phase_stats": {
+                                                "column_group_project_rows": "0",
+                                                "column_segment_project_rows": "0",
+                                                "segments_scanned": "0"
+                                              },
+                                              "segments_filter_encoded_data": {
+                                                "avg": 0.0,
+                                                "max": 0,
+                                                "maxPartition": 0,
+                                                "stddev": 0.0,
+                                                "value": 0
+                                              },
+                                              "segments_fully_contained": {
+                                                "avg": 0.0,
+                                                "max": 0,
+                                                "maxPartition": 0,
+                                                "stddev": 0.0,
+                                                "value": 0
+                                              },
+                                              "segments_scanned": {
+                                                "avg": 0.25,
+                                                "max": 2,
+                                                "maxPartition": 7,
+                                                "stddev": 0.661438,
+                                                "value": 2
+                                              },
+                                              "segments_skipped": {
+                                                "avg": 0.0,
+                                                "max": 0,
+                                                "maxPartition": 0,
+                                                "stddev": 0.0,
+                                                "value": 0
+                                              },
+                                              "start_time": {
+                                                "avg": 16.0,
+                                                "max": 16,
+                                                "maxPartition": 7,
+                                                "stddev": 0.0,
+                                                "value": 16
+                                              },
+                                              "storage": "columnar",
+                                              "table": "customers",
+                                              "table_type": "sharded_columnstore",
+                                              "used_blob_cache": {
+                                                "avg": 0.0,
+                                                "max": 0,
+                                                "maxPartition": 0,
+                                                "stddev": 0.0,
+                                                "value": 0
+                                              }
+                                            }
+                                          ],
+                                          "keyId": 524616,
+                                          "mbc_emission": {
+                                            "avg": 2.0,
+                                            "max": 2,
+                                            "maxPartition": 0,
+                                            "stddev": 0.0,
+                                            "value": 2
+                                          },
+                                          "network_time": {
+                                            "avg": 0.0,
+                                            "max": 0,
+                                            "maxPartition": 0,
+                                            "stddev": 0.0,
+                                            "value": 0
+                                          },
+                                          "network_traffic": {
+                                            "avg": 124968.125,
+                                            "max": 999745,
+                                            "maxPartition": 7,
+                                            "stddev": 330634.58056,
+                                            "value": 999745
+                                          },
+                                          "optimizer_distributed_optimizations": {
+                                            "avg": 0.0,
+                                            "max": 0,
+                                            "maxPartition": 0,
+                                            "stddev": 0.0,
+                                            "value": 0
+                                          },
+                                          "optimizer_enumerate_temporary_tables": {
+                                            "avg": 0.0,
+                                            "max": 0,
+                                            "maxPartition": 0,
+                                            "stddev": 0.0,
+                                            "value": 0
+                                          },
+                                          "optimizer_query_rewrites": {
+                                            "avg": 0.0,
+                                            "max": 0,
+                                            "maxPartition": 0,
+                                            "stddev": 0.0,
+                                            "value": 0
+                                          },
+                                          "optimizer_setting_up_subselect": {
+                                            "avg": 0.0,
+                                            "max": 0,
+                                            "maxPartition": 0,
+                                            "stddev": 0.0,
+                                            "value": 0
+                                          },
+                                          "out": [
+                                            {
+                                              "alias": "",
+                                              "projection": "c.region"
+                                            },
+                                            {
+                                              "alias": "",
+                                              "projection": "c.customer_id"
+                                            }
+                                          ],
+                                          "parallelism_level": "segment",
+                                          "parse_query": {
+                                            "avg": 2.0,
+                                            "max": 2,
+                                            "maxPartition": 0,
+                                            "stddev": 0.0,
+                                            "value": 2
+                                          },
+                                          "persistence_mpl": {
+                                            "avg": 5.0,
+                                            "max": 5,
+                                            "maxPartition": 0,
+                                            "stddev": 0.0,
+                                            "value": 5
+                                          },
+                                          "ppc_check": {
+                                            "avg": 0.0,
+                                            "max": 0,
+                                            "maxPartition": 0,
+                                            "stddev": 0.0,
+                                            "value": 0
+                                          },
+                                          "query": "CREATE RESULT TABLE `r1` WITH (HASH=(`customer_id`), BLOOM_FILTER=false, GEN_MIN_MAX=true, VECTOR_JOIN=true, LEFT_JOIN=false) AS SELECT WITH(NO_MERGE_THIS_SELECT=1) `r0`.`region` AS `region`, `r0`.`customer_id` AS `customer_id` FROM @ `dbt_s2_fixture`.REMOTE(:: `dbt_s2_fixture`.`r0` AS SELECT (1!:>varchar(20) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NULL) AS `region`,(1!:>bigint(20) NOT NULL) AS `customer_id`) as `r0` WITH (takeover_conn_type = 1) /*!90623 OPTION(NO_QUERY_REWRITE=1, INTERPRETER_MODE=INTERPRET_FIRST)*/",
+                                          "query2": "CREATE RESULT TABLE `r0` WITH (TAKEOVER_CONN_TYPE=1) AS SELECT WITH(PARALLELISM_LEVEL=\"SEGMENT\") `c`.`region` AS `region`, `c`.`customer_id` AS `customer_id` FROM `dbt_s2_fixture_0`.`customers` as `c`  /*!90623 OPTION(NO_QUERY_REWRITE=1, INTERPRETER_MODE=INTERPRET_FIRST)*/",
+                                          "start_time": {
+                                            "avg": 17.0,
+                                            "max": 17,
+                                            "maxPartition": 7,
+                                            "stddev": 0.0,
+                                            "value": 17
+                                          },
+                                          "total": {
+                                            "avg": 11.0,
+                                            "max": 11,
+                                            "maxPartition": 0,
+                                            "stddev": 0.0,
+                                            "value": 11
+                                          },
+                                          "wait_for_reader_time": {
+                                            "avg": 3.0,
+                                            "max": 3,
+                                            "maxPartition": 0,
+                                            "stddev": 0.0,
+                                            "value": 3
+                                          }
+                                        }
+                                      ],
+                                      "keyId": 524612,
+                                      "memory_usage": {
+                                        "value": 2752512
+                                      },
+                                      "start_time": {
+                                        "value": 55
+                                      }
+                                    }
+                                  ],
+                                  "keyId": 524613
+                                },
+                                {
+                                  "actual_row_count": {
+                                    "avg": 100000.0,
+                                    "max": 800000,
+                                    "maxPartition": 3,
+                                    "stddev": 264575.131106,
+                                    "value": 800000
+                                  },
+                                  "actual_total_time": {
+                                    "avg": 8.0,
+                                    "max": 8,
+                                    "maxPartition": 0,
+                                    "stddev": 0.0,
+                                    "value": 8
+                                  },
+                                  "alias": "o",
+                                  "column_group_project_rows": {
+                                    "avg": 0.0,
+                                    "max": 0,
+                                    "maxPartition": 0,
+                                    "stddev": 0.0,
+                                    "value": 0
+                                  },
+                                  "column_segment_project_rows": {
+                                    "avg": 0.0,
+                                    "max": 0,
+                                    "maxPartition": 0,
+                                    "stddev": 0.0,
+                                    "value": 0
+                                  },
+                                  "columnstore_in_memory_scan_index": "SORT KEY ordered_at (ordered_at)",
+                                  "columnstore_in_memory_scan_type": "TableScan",
+                                  "combined_phase_stats": {
+                                    "column_group_project_rows": "0",
+                                    "column_segment_project_rows": "0",
+                                    "segments_scanned": "2"
+                                  },
+                                  "db": "dbt_s2_fixture",
+                                  "est_filtered": "400000",
+                                  "est_filtered_source": "DEFAULT",
+                                  "est_table_rows": "400000",
+                                  "executor": "ColumnStoreScan",
+                                  "filter_phase_stats": {
+                                    "column_group_project_rows": "0",
+                                    "column_segment_project_rows": "0",
+                                    "segments_scanned": "0"
+                                  },
+                                  "index": "SORT KEY ordered_at (ordered_at)",
+                                  "inputs": [],
+                                  "keyId": 4295360512,
+                                  "memory_usage": {
+                                    "avg": 32768.0,
+                                    "max": 131072,
+                                    "maxPartition": 0,
+                                    "stddev": 56755.840862,
+                                    "value": 262144
+                                  },
+                                  "number_of_blocks_eliminated_for_block_elim": {
+                                    "avg": 0.0,
+                                    "max": 0,
+                                    "maxPartition": 0,
+                                    "stddev": 0.0,
+                                    "value": 0
+                                  },
+                                  "number_of_blocks_tested_for_block_elim": {
+                                    "avg": 0.0,
+                                    "max": 0,
+                                    "maxPartition": 0,
+                                    "stddev": 0.0,
+                                    "value": 0
+                                  },
+                                  "projection_phase_stats": {
+                                    "column_group_project_rows": "0",
+                                    "column_segment_project_rows": "0",
+                                    "segments_scanned": "0"
+                                  },
+                                  "segments_encoded_group_by": {
+                                    "avg": 0.25,
+                                    "max": 2,
+                                    "maxPartition": 3,
+                                    "stddev": 0.661438,
+                                    "value": 2
+                                  },
+                                  "segments_filter_encoded_data": {
+                                    "avg": 0.0,
+                                    "max": 0,
+                                    "maxPartition": 0,
+                                    "stddev": 0.0,
+                                    "value": 0
+                                  },
+                                  "segments_fully_contained": {
+                                    "avg": 0.0,
+                                    "max": 0,
+                                    "maxPartition": 0,
+                                    "stddev": 0.0,
+                                    "value": 0
+                                  },
+                                  "segments_scanned": {
+                                    "avg": 0.25,
+                                    "max": 2,
+                                    "maxPartition": 3,
+                                    "stddev": 0.661438,
+                                    "value": 2
+                                  },
+                                  "segments_skipped": {
+                                    "avg": 0.0,
+                                    "max": 0,
+                                    "maxPartition": 0,
+                                    "stddev": 0.0,
+                                    "value": 0
+                                  },
+                                  "start_time": {
+                                    "avg": 56.0,
+                                    "max": 56,
+                                    "maxPartition": 3,
+                                    "stddev": 0.0,
+                                    "value": 56
+                                  },
+                                  "storage": "columnar",
+                                  "table": "orders",
+                                  "table_type": "sharded_columnstore",
+                                  "used_blob_cache": {
+                                    "avg": 0.0,
+                                    "max": 0,
+                                    "maxPartition": 0,
+                                    "stddev": 0.0,
+                                    "value": 0
+                                  }
+                                }
+                              ],
+                              "keyId": 458753,
+                              "local_est_rows": "55804",
+                              "local_est_rows_source": "CARDINALITY",
+                              "local_join_id": "6:1:2",
+                              "subselects": [],
+                              "type": "inner"
+                            }
+                          ],
+                          "keyId": 328021,
+                          "local_hashtable_memory_usage": {
+                            "avg": 131072.0,
+                            "max": 131072,
+                            "maxPartition": 0,
+                            "stddev": 0.0,
+                            "value": 1048576
+                          },
+                          "local_hashtable_processed_rows": {
+                            "avg": 1.75,
+                            "max": 14,
+                            "maxPartition": 3,
+                            "stddev": 4.630065,
+                            "value": 14
+                          },
+                          "main_hashtable_processed_rows": {
+                            "avg": 0.0,
+                            "max": 0,
+                            "maxPartition": 0,
+                            "stddev": 0.0,
+                            "value": 0
+                          },
+                          "memory_usage": {
+                            "avg": 2292096.0,
+                            "max": 2292096,
+                            "maxPartition": 0,
+                            "stddev": 0.0,
+                            "value": 18336768
+                          },
+                          "non_aggregated_output_rows": {
+                            "avg": 0.0,
+                            "max": 0,
+                            "maxPartition": 0,
+                            "stddev": 0.0,
+                            "value": 0
+                          },
+                          "out": [
+                            {
+                              "alias": "orders",
+                              "projection": "COUNT(*)"
+                            },
+                            {
+                              "alias": "amount",
+                              "projection": "SUM(o.amount)"
+                            }
+                          ],
+                          "shuffle_memory_usage": {
+                            "avg": 2161024.0,
+                            "max": 2161024,
+                            "maxPartition": 0,
+                            "stddev": 0.0,
+                            "value": 17288192
+                          },
+                          "skew_aware_processed_rows": {
+                            "avg": 0.0,
+                            "max": 0,
+                            "maxPartition": 0,
+                            "stddev": 0.0,
+                            "value": 0
+                          },
+                          "start_time": {
+                            "avg": 59.0,
+                            "max": 59,
+                            "maxPartition": 3,
+                            "stddev": 0.0,
+                            "value": 59
+                          },
+                          "subselects": []
+                        }
+                      ],
+                      "keyId": 328009,
+                      "mbc_emission": {
+                        "avg": 7.0,
+                        "max": 7,
+                        "maxPartition": 0,
+                        "stddev": 0.0,
+                        "value": 7
+                      },
+                      "network_time": {
+                        "avg": 0.0,
+                        "max": 0,
+                        "maxPartition": 0,
+                        "stddev": 0.0,
+                        "value": 0
+                      },
+                      "network_traffic": {
+                        "avg": 26.25,
+                        "max": 210,
+                        "maxPartition": 3,
+                        "stddev": 69.450972,
+                        "value": 210
+                      },
+                      "optimizer_distributed_optimizations": {
+                        "avg": 0.0,
+                        "max": 0,
+                        "maxPartition": 0,
+                        "stddev": 0.0,
+                        "value": 0
+                      },
+                      "optimizer_enumerate_temporary_tables": {
+                        "avg": 0.0,
+                        "max": 0,
+                        "maxPartition": 0,
+                        "stddev": 0.0,
+                        "value": 0
+                      },
+                      "optimizer_query_rewrites": {
+                        "avg": 0.0,
+                        "max": 0,
+                        "maxPartition": 0,
+                        "stddev": 0.0,
+                        "value": 0
+                      },
+                      "optimizer_setting_up_subselect": {
+                        "avg": 0.0,
+                        "max": 0,
+                        "maxPartition": 0,
+                        "stddev": 0.0,
+                        "value": 0
+                      },
+                      "out": [
+                        {
+                          "alias": "",
+                          "projection": "r1.region"
+                        },
+                        {
+                          "alias": "",
+                          "projection": "orders"
+                        },
+                        {
+                          "alias": "",
+                          "projection": "amount"
+                        }
+                      ],
+                      "parallelism_level": "segment",
+                      "parse_query": {
+                        "avg": 1.0,
+                        "max": 1,
+                        "maxPartition": 0,
+                        "stddev": 0.0,
+                        "value": 1
+                      },
+                      "persistence_mpl": {
+                        "avg": 7.0,
+                        "max": 7,
+                        "maxPartition": 0,
+                        "stddev": 0.0,
+                        "value": 7
+                      },
+                      "ppc_check": {
+                        "avg": 0.0,
+                        "max": 0,
+                        "maxPartition": 0,
+                        "stddev": 0.0,
+                        "value": 0
+                      },
+                      "query": "CREATE RESULT TABLE `r2` PARTITION BY (`region`) WITH (DEST_DB=`dbt_s2_fixture`, TAKEOVER_CONN_TYPE=1) AS SELECT WITH(LOCAL_SHUFFLE_GROUP_BY=1, PARALLELISM_LEVEL=\"SEGMENT\") STRAIGHT_JOIN `r1`.`region` AS `region`, COUNT(*) AS `orders`, SUM(`o`.`amount`) AS `amount` FROM (`dbt_s2_fixture_0`.`orders` as `o`  STRAIGHT_JOIN :: `dbt_s2_fixture`.`r1` as `r1` WITH (gen_min_max = TRUE, vector_join = TRUE)) WHERE (`o`.`customer_id` = `r1`.`customer_id`) GROUP BY 1 /*!90623 OPTION(NO_QUERY_REWRITE=1, INTERPRETER_MODE=INTERPRET_FIRST)*/",
+                      "shard_key": [
+                        "region"
+                      ],
+                      "start_time": {
+                        "avg": 69.0,
+                        "max": 69,
+                        "maxPartition": 3,
+                        "stddev": 0.0,
+                        "value": 69
+                      },
+                      "total": {
+                        "avg": 18.0,
+                        "max": 18,
+                        "maxPartition": 0,
+                        "stddev": 0.0,
+                        "value": 18
+                      },
+                      "wait_for_reader_time": {
+                        "avg": 0.0,
+                        "max": 0,
+                        "maxPartition": 0,
+                        "stddev": 0.0,
+                        "value": 0
+                      }
+                    }
+                  ],
+                  "keyId": 4295229440,
+                  "start_time": {
+                    "avg": 71.0,
+                    "max": 71,
+                    "maxPartition": 4,
+                    "stddev": 0.0,
+                    "value": 71
+                  },
+                  "storage": "list",
+                  "stream": "yes",
+                  "table": "r2",
+                  "table_type": "sharded"
+                }
+              ],
+              "keyId": 196927,
+              "memory_usage": {
+                "avg": 131072.0,
+                "max": 131072,
+                "maxPartition": 0,
+                "stddev": 0.0,
+                "value": 1048576
+              },
+              "out": [
+                {
+                  "alias": "$0",
+                  "projection": "SUM(r2.orders)"
+                },
+                {
+                  "alias": "amount",
+                  "projection": "SUM(r2.amount)"
+                }
+              ],
+              "spill_outputted_rows": {
+                "avg": 0.0,
+                "max": 0,
+                "maxPartition": 0,
+                "stddev": 0.0,
+                "value": 0
+              },
+              "start_time": {
+                "avg": 71.0,
+                "max": 71,
+                "maxPartition": 4,
+                "stddev": 0.0,
+                "value": 71
+              },
+              "subselects": []
+            }
+          ],
+          "keyId": 196916,
+          "network_time": {
+            "avg": 0.0,
+            "max": 0,
+            "maxPartition": 0,
+            "stddev": 0.0,
+            "value": 0
+          },
+          "network_traffic": {
+            "avg": 23.625,
+            "max": 108,
+            "maxPartition": 4,
+            "stddev": 36.816903,
+            "value": 189
+          },
+          "out": [
+            {
+              "alias": "",
+              "projection": "r2.region"
+            },
+            {
+              "alias": "orders",
+              "projection": "CAST(COALESCE($0,0) AS SIGNED)"
+            },
+            {
+              "alias": "",
+              "projection": "amount"
+            }
+          ],
+          "start_time": {
+            "avg": 71.0,
+            "max": 71,
+            "maxPartition": 4,
+            "stddev": 0.0,
+            "value": 71
+          },
+          "subselects": []
+        }
+      ],
+      "keyId": 4295163904,
+      "mbc_emission": {
+        "avg": 5.0,
+        "max": 5,
+        "maxPartition": 0,
+        "stddev": 0.0,
+        "value": 5
+      },
+      "network_time": {
+        "value": 0
+      },
+      "network_traffic": {
+        "value": 189
+      },
+      "optimizer_distributed_optimizations": {
+        "avg": 0.0,
+        "max": 0,
+        "maxPartition": 0,
+        "stddev": 0.0,
+        "value": 0
+      },
+      "optimizer_enumerate_temporary_tables": {
+        "avg": 0.0,
+        "max": 0,
+        "maxPartition": 0,
+        "stddev": 0.0,
+        "value": 0
+      },
+      "optimizer_query_rewrites": {
+        "avg": 0.0,
+        "max": 0,
+        "maxPartition": 0,
+        "stddev": 0.0,
+        "value": 0
+      },
+      "optimizer_setting_up_subselect": {
+        "avg": 0.0,
+        "max": 0,
+        "maxPartition": 0,
+        "stddev": 0.0,
+        "value": 0
+      },
+      "parallelism_level": "sub_partition",
+      "parse_query": {
+        "avg": 2.0,
+        "max": 2,
+        "maxPartition": 0,
+        "stddev": 0.0,
+        "value": 2
+      },
+      "partitions": "all",
+      "persistence_mpl": {
+        "avg": 6.0,
+        "max": 6,
+        "maxPartition": 0,
+        "stddev": 0.0,
+        "value": 6
+      },
+      "ppc_check": {
+        "avg": 0.0,
+        "max": 0,
+        "maxPartition": 0,
+        "stddev": 0.0,
+        "value": 0
+      },
+      "query": "SELECT WITH(AGG_HINT_MERGE=true, PARALLELISM_LEVEL=\"SUB_PARTITION\") `r2`.`region` AS `region`, CAST( COALESCE(SUM(`r2`.`orders`),0) AS SIGNED) AS `orders`, SUM(`r2`.`amount`) AS `amount` FROM @ `dbt_s2_fixture`.REMOTE(:: `dbt_s2_fixture`.`r2`(0) AS SELECT (1!:>varchar(20) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NULL) AS `region`,(1!:>bigint(21) NOT NULL) AS `orders`,(1!:>decimal(40,2) NULL) AS `amount`) as `r2` WITH (takeover_conn_type = 1) GROUP BY 1 /*!90623 OPTION(NO_QUERY_REWRITE=1, INTERPRETER_MODE=INTERPRET_FIRST)*/",
+      "start_time": {
+        "value": 45
+      },
+      "total": {
+        "avg": 15.0,
+        "max": 15,
+        "maxPartition": 0,
+        "stddev": 0.0,
+        "value": 15
+      }
+    }
+  ],
+  "query_info": {
+    "agg_node": "1",
+    "compile_time_stats": {
+      "create_mbc_context": "0",
+      "generating_query_mpl": "0",
+      "generating_user_function_mpl": "0",
+      "mbc_emission": "2",
+      "optimizer_distributed_optimizations": "0",
+      "optimizer_dstree_rewrites": "0",
+      "optimizer_enumerate_temporary_tables": "0",
+      "optimizer_query_rewrites": "0",
+      "optimizer_setting_up_subselect": "0",
+      "optimizer_singlebox_optimizations_agg": "0",
+      "optimizer_stats_analyze": "0",
+      "optimizer_stats_autostats": "1",
+      "optimizer_stats_other": "0",
+      "parse_query": "1",
+      "persistence_mpl": "7",
+      "ppc_check": "0",
+      "total": "16"
+    },
+    "optimizer_dstree_memory": "18544",
+    "optimizer_optree_memory": "175088",
+    "optimizer_pin_set": "0",
+    "optimizer_pin_used": "0",
+    "query_text": "select c.region, count(*) as orders, sum(o.amount) as amount from orders o join customers c on o.customer_id = c.customer_id group by c.region",
+    "text_profile": "Gather partitions:all est_rows:7 alias:remote_0 parallelism_level:sub_partition exec_time: 0ms start_time: 00:00:00.045 end_time: 00:00:00.072 network_traffic: 0.189000 KB network_time: 0ms actual_rows: 7\nProject [r2.region, CAST(COALESCE($0,0) AS SIGNED) AS orders, amount] est_rows:7 actual_rows: 7 exec_time: 0ms start_time: 00:00:00.071 network_traffic: 0.189000 KB network_time: 0ms\nHashGroupBy [SUM(r2.orders) AS $0, SUM(r2.amount) AS amount] groups:[r2.region] actual_rows: 7 exec_time: 0ms start_time: 00:00:00.071 memory_usage: 1,048.576050 KB\nTableScan r2 storage:list stream:yes table_type:sharded est_table_rows:7 est_filtered:7  exec_time: 0ms start_time: 00:00:00.071 end_time: 00:00:00.071\nRepartition [r1.region, orders, amount] AS r2 shard_key:[region] parallelism_level:segment est_rows:7 est_select_cost:846,429 actual_rows: 7 exec_time: 0ms start_time: 00:00:00.069 network_traffic: 0.210000 KB network_time: 0ms\nShuffleGroupBy [COUNT(*) AS orders, SUM(o.amount) AS amount] groups:[r1.region] actual_rows: 7 exec_time: 5ms start_time: 00:00:00.059 memory_usage: 18,336.767578 KB\nHashJoin actual_rows: 0 exec_time: 0ms\n|---HashTableProbe [r1.customer_id = o.customer_id]\n|   HashTableBuild alias:r1 actual_rows: 50,000 exec_time: 0ms start_time: 00:00:00.055 memory_usage: 2,752.511963 KB\n|   Broadcast [c.region, c.customer_id] AS r1 distribution:tree parallelism_level:segment est_rows:50,000 actual_rows: 50,000 exec_time: 4ms start_time: 00:00:00.017 network_traffic: 999.744995 KB network_time: 0ms\n|    [actual_rows: 50,000 | max:50,000 at partition_7, average: 6,250.000000, std dev: 16,535.945694]\n|    [network_traffic: 999.744995 KB | max:999,745 at partition_7, average: 124,968.125000, std dev: 330,634.580560]\n|   ColumnStoreScan dbt_s2_fixture.customers AS c, SORT KEY __UNORDERED () table_type:sharded_columnstore est_table_rows:50,000 est_filtered:50,000 actual_rows: 50,000 exec_time: 3ms start_time: 00:00:00.016 memory_usage: 262.144012 KB number_of_blocks_tested_for_block_elim: 0 number_of_blocks_eliminated_for_block_elim: 0 segments_scanned: 2 segments_skipped: 0 segments_fully_contained: 0\n|    [actual_rows: 50,000 | max:50,000 at partition_7, average: 6,250.000000, std dev: 16,535.945694]\n|    [memory_usage: 262.144012 KB | max:131,072 at partition_0, average: 32,768.000000, std dev: 56,755.840862]\nColumnStoreScan dbt_s2_fixture.orders AS o, SORT KEY ordered_at (ordered_at) table_type:sharded_columnstore est_table_rows:400,000 est_filtered:400,000 actual_rows: 800,000 exec_time: 8ms start_time: 00:00:00.056 memory_usage: 262.144012 KB number_of_blocks_tested_for_block_elim: 0 number_of_blocks_eliminated_for_block_elim: 0 segments_scanned: 2 segments_skipped: 0 segments_fully_contained: 0\n [actual_rows: 800,000 | max:800,000 at partition_3, average: 100,000.000000, std dev: 264,575.131106]\n [memory_usage: 262.144012 KB | max:131,072 at partition_0, average: 32,768.000000, std dev: 56,755.840862]\nCompile Total Time: 16ms\n",
+    "total_runtime_ms": "92"
+  },
+  "task_stats_info": {
+    "agg_task_cpu_time_ms": "0",
+    "agg_task_memory_bs": "0",
+    "agg_task_network_time_ms": "69",
+    "total_task_cpu_time_ms": "10",
+    "total_task_memory_bs": "585879",
+    "total_task_network_time_ms": "132"
+  },
+  "version": "4",
+  "warning": "requires compile"
+}

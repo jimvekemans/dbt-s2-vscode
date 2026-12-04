@@ -1,0 +1,1409 @@
+{
+  "about": "Arrow fields and row values of the M6.0 type probes as the SingleStore ADBC driver (acde89b) returns them through the fork's dbt-adbc; SingleStore 10.10. Rows by id: 1 rich, 2 all NULL, 3 zero and empty. Values are exact text (binary as hex); long text is summarised.",
+  "tables": {
+    "type_probe": {
+      "columns": [
+        {
+          "execute": {
+            "data_type": "Int32",
+            "metadata": {
+              "sql.column_name": "id",
+              "sql.database_type_name": "INT"
+            },
+            "nullable": false
+          },
+          "execute_schema": {
+            "data_type": "Int32",
+            "metadata": {
+              "sql.column_name": "id",
+              "sql.database_type_name": "INT"
+            },
+            "nullable": false
+          },
+          "information_schema": {
+            "column_type": "int(11)",
+            "data_type": "int",
+            "is_nullable": "NO"
+          },
+          "name": "id",
+          "same_in_both": true,
+          "values_by_id": [
+            "1",
+            "2",
+            "3"
+          ]
+        },
+        {
+          "execute": {
+            "data_type": "Int8",
+            "metadata": {
+              "sql.column_name": "c_bool",
+              "sql.database_type_name": "TINYINT"
+            },
+            "nullable": true
+          },
+          "execute_schema": {
+            "data_type": "Int8",
+            "metadata": {
+              "sql.column_name": "c_bool",
+              "sql.database_type_name": "TINYINT"
+            },
+            "nullable": true
+          },
+          "information_schema": {
+            "column_type": "tinyint(1)",
+            "data_type": "tinyint",
+            "is_nullable": "YES"
+          },
+          "name": "c_bool",
+          "same_in_both": true,
+          "values_by_id": [
+            "1",
+            null,
+            "0"
+          ]
+        },
+        {
+          "execute": {
+            "data_type": "Binary",
+            "metadata": {
+              "sql.column_name": "c_bit",
+              "sql.database_type_name": "BIT"
+            },
+            "nullable": true
+          },
+          "execute_schema": {
+            "data_type": "Binary",
+            "metadata": {
+              "sql.column_name": "c_bit",
+              "sql.database_type_name": "BIT"
+            },
+            "nullable": true
+          },
+          "information_schema": {
+            "column_type": "bit(8)",
+            "data_type": "bit",
+            "is_nullable": "YES"
+          },
+          "name": "c_bit",
+          "same_in_both": true,
+          "values_by_id": [
+            "0x00000000000000a5",
+            null,
+            "0x0000000000000000"
+          ]
+        },
+        {
+          "execute": {
+            "data_type": "Int8",
+            "metadata": {
+              "sql.column_name": "c_tinyint",
+              "sql.database_type_name": "TINYINT"
+            },
+            "nullable": true
+          },
+          "execute_schema": {
+            "data_type": "Int8",
+            "metadata": {
+              "sql.column_name": "c_tinyint",
+              "sql.database_type_name": "TINYINT"
+            },
+            "nullable": true
+          },
+          "information_schema": {
+            "column_type": "tinyint(4)",
+            "data_type": "tinyint",
+            "is_nullable": "YES"
+          },
+          "name": "c_tinyint",
+          "same_in_both": true,
+          "values_by_id": [
+            "-128",
+            null,
+            "0"
+          ]
+        },
+        {
+          "execute": {
+            "data_type": "UInt8",
+            "metadata": {
+              "sql.column_name": "c_tinyint_unsigned",
+              "sql.database_type_name": "TINYINT UNSIGNED"
+            },
+            "nullable": true
+          },
+          "execute_schema": {
+            "data_type": "UInt8",
+            "metadata": {
+              "sql.column_name": "c_tinyint_unsigned",
+              "sql.database_type_name": "TINYINT UNSIGNED"
+            },
+            "nullable": true
+          },
+          "information_schema": {
+            "column_type": "tinyint(3) unsigned",
+            "data_type": "tinyint",
+            "is_nullable": "YES"
+          },
+          "name": "c_tinyint_unsigned",
+          "same_in_both": true,
+          "values_by_id": [
+            "255",
+            null,
+            "0"
+          ]
+        },
+        {
+          "execute": {
+            "data_type": "Int16",
+            "metadata": {
+              "sql.column_name": "c_smallint",
+              "sql.database_type_name": "SMALLINT"
+            },
+            "nullable": true
+          },
+          "execute_schema": {
+            "data_type": "Int16",
+            "metadata": {
+              "sql.column_name": "c_smallint",
+              "sql.database_type_name": "SMALLINT"
+            },
+            "nullable": true
+          },
+          "information_schema": {
+            "column_type": "smallint(6)",
+            "data_type": "smallint",
+            "is_nullable": "YES"
+          },
+          "name": "c_smallint",
+          "same_in_both": true,
+          "values_by_id": [
+            "-32768",
+            null,
+            "0"
+          ]
+        },
+        {
+          "execute": {
+            "data_type": "Int32",
+            "metadata": {
+              "sql.column_name": "c_mediumint",
+              "sql.database_type_name": "MEDIUMINT"
+            },
+            "nullable": true
+          },
+          "execute_schema": {
+            "data_type": "Int32",
+            "metadata": {
+              "sql.column_name": "c_mediumint",
+              "sql.database_type_name": "MEDIUMINT"
+            },
+            "nullable": true
+          },
+          "information_schema": {
+            "column_type": "mediumint(9)",
+            "data_type": "mediumint",
+            "is_nullable": "YES"
+          },
+          "name": "c_mediumint",
+          "same_in_both": true,
+          "values_by_id": [
+            "-8388608",
+            null,
+            "0"
+          ]
+        },
+        {
+          "execute": {
+            "data_type": "Int32",
+            "metadata": {
+              "sql.column_name": "c_int",
+              "sql.database_type_name": "INT"
+            },
+            "nullable": true
+          },
+          "execute_schema": {
+            "data_type": "Int32",
+            "metadata": {
+              "sql.column_name": "c_int",
+              "sql.database_type_name": "INT"
+            },
+            "nullable": true
+          },
+          "information_schema": {
+            "column_type": "int(11)",
+            "data_type": "int",
+            "is_nullable": "YES"
+          },
+          "name": "c_int",
+          "same_in_both": true,
+          "values_by_id": [
+            "-2147483648",
+            null,
+            "0"
+          ]
+        },
+        {
+          "execute": {
+            "data_type": "UInt32",
+            "metadata": {
+              "sql.column_name": "c_int_unsigned",
+              "sql.database_type_name": "INT UNSIGNED"
+            },
+            "nullable": true
+          },
+          "execute_schema": {
+            "data_type": "UInt32",
+            "metadata": {
+              "sql.column_name": "c_int_unsigned",
+              "sql.database_type_name": "INT UNSIGNED"
+            },
+            "nullable": true
+          },
+          "information_schema": {
+            "column_type": "int(10) unsigned",
+            "data_type": "int",
+            "is_nullable": "YES"
+          },
+          "name": "c_int_unsigned",
+          "same_in_both": true,
+          "values_by_id": [
+            "4294967295",
+            null,
+            "0"
+          ]
+        },
+        {
+          "execute": {
+            "data_type": "Int64",
+            "metadata": {
+              "sql.column_name": "c_bigint",
+              "sql.database_type_name": "BIGINT"
+            },
+            "nullable": true
+          },
+          "execute_schema": {
+            "data_type": "Int64",
+            "metadata": {
+              "sql.column_name": "c_bigint",
+              "sql.database_type_name": "BIGINT"
+            },
+            "nullable": true
+          },
+          "information_schema": {
+            "column_type": "bigint(20)",
+            "data_type": "bigint",
+            "is_nullable": "YES"
+          },
+          "name": "c_bigint",
+          "same_in_both": true,
+          "values_by_id": [
+            "-9223372036854775808",
+            null,
+            "0"
+          ]
+        },
+        {
+          "execute": {
+            "data_type": "UInt64",
+            "metadata": {
+              "sql.column_name": "c_bigint_unsigned",
+              "sql.database_type_name": "BIGINT UNSIGNED"
+            },
+            "nullable": true
+          },
+          "execute_schema": {
+            "data_type": "UInt64",
+            "metadata": {
+              "sql.column_name": "c_bigint_unsigned",
+              "sql.database_type_name": "BIGINT UNSIGNED"
+            },
+            "nullable": true
+          },
+          "information_schema": {
+            "column_type": "bigint(20) unsigned",
+            "data_type": "bigint",
+            "is_nullable": "YES"
+          },
+          "name": "c_bigint_unsigned",
+          "same_in_both": true,
+          "values_by_id": [
+            "18446744073709551615",
+            null,
+            "0"
+          ]
+        },
+        {
+          "execute": {
+            "data_type": "Float32",
+            "metadata": {
+              "sql.column_name": "c_float",
+              "sql.database_type_name": "FLOAT"
+            },
+            "nullable": true
+          },
+          "execute_schema": {
+            "data_type": "Float32",
+            "metadata": {
+              "sql.column_name": "c_float",
+              "sql.database_type_name": "FLOAT"
+            },
+            "nullable": true
+          },
+          "information_schema": {
+            "column_type": "float",
+            "data_type": "float",
+            "is_nullable": "YES"
+          },
+          "name": "c_float",
+          "same_in_both": true,
+          "values_by_id": [
+            "3.25",
+            null,
+            "0.0"
+          ]
+        },
+        {
+          "execute": {
+            "data_type": "Float64",
+            "metadata": {
+              "sql.column_name": "c_double",
+              "sql.database_type_name": "DOUBLE"
+            },
+            "nullable": true
+          },
+          "execute_schema": {
+            "data_type": "Float64",
+            "metadata": {
+              "sql.column_name": "c_double",
+              "sql.database_type_name": "DOUBLE"
+            },
+            "nullable": true
+          },
+          "information_schema": {
+            "column_type": "double",
+            "data_type": "double",
+            "is_nullable": "YES"
+          },
+          "name": "c_double",
+          "same_in_both": true,
+          "values_by_id": [
+            "1.5e300",
+            null,
+            "0.0"
+          ]
+        },
+        {
+          "execute": {
+            "data_type": "Decimal32(9, 2)",
+            "metadata": {
+              "sql.column_name": "c_decimal_9_2",
+              "sql.database_type_name": "DECIMAL",
+              "sql.precision": "9",
+              "sql.scale": "2"
+            },
+            "nullable": true
+          },
+          "execute_schema": {
+            "data_type": "Decimal32(9, 2)",
+            "metadata": {
+              "sql.column_name": "c_decimal_9_2",
+              "sql.database_type_name": "DECIMAL",
+              "sql.precision": "9",
+              "sql.scale": "2"
+            },
+            "nullable": true
+          },
+          "information_schema": {
+            "column_type": "decimal(9,2)",
+            "data_type": "decimal",
+            "is_nullable": "YES"
+          },
+          "name": "c_decimal_9_2",
+          "same_in_both": true,
+          "values_by_id": [
+            "1234567.89",
+            null,
+            "0.00"
+          ]
+        },
+        {
+          "execute": {
+            "data_type": "Decimal64(18, 4)",
+            "metadata": {
+              "sql.column_name": "c_decimal_18_4",
+              "sql.database_type_name": "DECIMAL",
+              "sql.precision": "18",
+              "sql.scale": "4"
+            },
+            "nullable": true
+          },
+          "execute_schema": {
+            "data_type": "Decimal64(18, 4)",
+            "metadata": {
+              "sql.column_name": "c_decimal_18_4",
+              "sql.database_type_name": "DECIMAL",
+              "sql.precision": "18",
+              "sql.scale": "4"
+            },
+            "nullable": true
+          },
+          "information_schema": {
+            "column_type": "decimal(18,4)",
+            "data_type": "decimal",
+            "is_nullable": "YES"
+          },
+          "name": "c_decimal_18_4",
+          "same_in_both": true,
+          "values_by_id": [
+            "12345678901234.5678",
+            null,
+            "0.0000"
+          ]
+        },
+        {
+          "execute": {
+            "data_type": "Decimal128(38, 8)",
+            "metadata": {
+              "sql.column_name": "c_decimal_38_8",
+              "sql.database_type_name": "DECIMAL",
+              "sql.precision": "38",
+              "sql.scale": "8"
+            },
+            "nullable": true
+          },
+          "execute_schema": {
+            "data_type": "Decimal128(38, 8)",
+            "metadata": {
+              "sql.column_name": "c_decimal_38_8",
+              "sql.database_type_name": "DECIMAL",
+              "sql.precision": "38",
+              "sql.scale": "8"
+            },
+            "nullable": true
+          },
+          "information_schema": {
+            "column_type": "decimal(38,8)",
+            "data_type": "decimal",
+            "is_nullable": "YES"
+          },
+          "name": "c_decimal_38_8",
+          "same_in_both": true,
+          "values_by_id": [
+            "123456789012345678901234567890.12345678",
+            null,
+            "0.00000000"
+          ]
+        },
+        {
+          "execute": {
+            "data_type": "Decimal256(65, 30)",
+            "metadata": {
+              "sql.column_name": "c_decimal_65_30",
+              "sql.database_type_name": "DECIMAL",
+              "sql.precision": "65",
+              "sql.scale": "30"
+            },
+            "nullable": true
+          },
+          "execute_schema": {
+            "data_type": "Decimal256(65, 30)",
+            "metadata": {
+              "sql.column_name": "c_decimal_65_30",
+              "sql.database_type_name": "DECIMAL",
+              "sql.precision": "65",
+              "sql.scale": "30"
+            },
+            "nullable": true
+          },
+          "information_schema": {
+            "column_type": "decimal(65,30)",
+            "data_type": "decimal",
+            "is_nullable": "YES"
+          },
+          "name": "c_decimal_65_30",
+          "same_in_both": true,
+          "values_by_id": [
+            "12345678901234567890123456789012345.123456789012345678901234567890",
+            null,
+            "0.000000000000000000000000000000"
+          ]
+        },
+        {
+          "execute": {
+            "data_type": "Date32",
+            "metadata": {
+              "sql.column_name": "c_date",
+              "sql.database_type_name": "DATE"
+            },
+            "nullable": true
+          },
+          "execute_schema": {
+            "data_type": "Date32",
+            "metadata": {
+              "sql.column_name": "c_date",
+              "sql.database_type_name": "DATE"
+            },
+            "nullable": true
+          },
+          "information_schema": {
+            "column_type": "date",
+            "data_type": "date",
+            "is_nullable": "YES"
+          },
+          "name": "c_date",
+          "same_in_both": true,
+          "values_by_id": [
+            "2026-12-04",
+            null,
+            "1000-01-01"
+          ]
+        },
+        {
+          "execute": {
+            "data_type": "Time32(Second)",
+            "metadata": {
+              "sql.column_name": "c_time",
+              "sql.database_type_name": "TIME",
+              "sql.fractional_seconds_precision": "0"
+            },
+            "nullable": true
+          },
+          "execute_schema": {
+            "data_type": "Time32(Second)",
+            "metadata": {
+              "sql.column_name": "c_time",
+              "sql.database_type_name": "TIME",
+              "sql.fractional_seconds_precision": "0"
+            },
+            "nullable": true
+          },
+          "information_schema": {
+            "column_type": "time",
+            "data_type": "time",
+            "is_nullable": "YES"
+          },
+          "name": "c_time",
+          "same_in_both": true,
+          "values_by_id": [
+            "23:59:58",
+            null,
+            "00:00:00"
+          ]
+        },
+        {
+          "execute": {
+            "data_type": "Time64(Microsecond)",
+            "metadata": {
+              "sql.column_name": "c_time6",
+              "sql.database_type_name": "TIME",
+              "sql.fractional_seconds_precision": "6"
+            },
+            "nullable": true
+          },
+          "execute_schema": {
+            "data_type": "Time64(Microsecond)",
+            "metadata": {
+              "sql.column_name": "c_time6",
+              "sql.database_type_name": "TIME",
+              "sql.fractional_seconds_precision": "6"
+            },
+            "nullable": true
+          },
+          "information_schema": {
+            "column_type": "time(6)",
+            "data_type": "time",
+            "is_nullable": "YES"
+          },
+          "name": "c_time6",
+          "same_in_both": true,
+          "values_by_id": [
+            "23:59:58.123456",
+            null,
+            "00:00:00"
+          ]
+        },
+        {
+          "execute": {
+            "data_type": "Timestamp(Second, None)",
+            "metadata": {
+              "sql.column_name": "c_datetime",
+              "sql.database_type_name": "DATETIME",
+              "sql.fractional_seconds_precision": "0"
+            },
+            "nullable": true
+          },
+          "execute_schema": {
+            "data_type": "Timestamp(Second, None)",
+            "metadata": {
+              "sql.column_name": "c_datetime",
+              "sql.database_type_name": "DATETIME",
+              "sql.fractional_seconds_precision": "0"
+            },
+            "nullable": true
+          },
+          "information_schema": {
+            "column_type": "datetime",
+            "data_type": "datetime",
+            "is_nullable": "YES"
+          },
+          "name": "c_datetime",
+          "same_in_both": true,
+          "values_by_id": [
+            "2026-12-04T10:14:03",
+            null,
+            "1000-01-01T00:00:00"
+          ]
+        },
+        {
+          "execute": {
+            "data_type": "Timestamp(Microsecond, None)",
+            "metadata": {
+              "sql.column_name": "c_datetime6",
+              "sql.database_type_name": "DATETIME",
+              "sql.fractional_seconds_precision": "6"
+            },
+            "nullable": true
+          },
+          "execute_schema": {
+            "data_type": "Timestamp(Microsecond, None)",
+            "metadata": {
+              "sql.column_name": "c_datetime6",
+              "sql.database_type_name": "DATETIME",
+              "sql.fractional_seconds_precision": "6"
+            },
+            "nullable": true
+          },
+          "information_schema": {
+            "column_type": "datetime(6)",
+            "data_type": "datetime",
+            "is_nullable": "YES"
+          },
+          "name": "c_datetime6",
+          "same_in_both": true,
+          "values_by_id": [
+            "2026-12-04T10:14:03.123456",
+            null,
+            "1000-01-01T00:00:00"
+          ]
+        },
+        {
+          "execute": {
+            "data_type": "Timestamp(Second, Some(\"UTC\"))",
+            "metadata": {
+              "sql.column_name": "c_timestamp",
+              "sql.database_type_name": "TIMESTAMP",
+              "sql.fractional_seconds_precision": "0"
+            },
+            "nullable": true
+          },
+          "execute_schema": {
+            "data_type": "Timestamp(Second, Some(\"UTC\"))",
+            "metadata": {
+              "sql.column_name": "c_timestamp",
+              "sql.database_type_name": "TIMESTAMP",
+              "sql.fractional_seconds_precision": "0"
+            },
+            "nullable": true
+          },
+          "information_schema": {
+            "column_type": "timestamp",
+            "data_type": "timestamp",
+            "is_nullable": "YES"
+          },
+          "name": "c_timestamp",
+          "same_in_both": true,
+          "values_by_id": [
+            "2026-12-04T10:14:03Z",
+            null,
+            "1970-01-01T00:00:01Z"
+          ]
+        },
+        {
+          "execute": {
+            "data_type": "Timestamp(Microsecond, Some(\"UTC\"))",
+            "metadata": {
+              "sql.column_name": "c_timestamp6",
+              "sql.database_type_name": "TIMESTAMP",
+              "sql.fractional_seconds_precision": "6"
+            },
+            "nullable": true
+          },
+          "execute_schema": {
+            "data_type": "Timestamp(Microsecond, Some(\"UTC\"))",
+            "metadata": {
+              "sql.column_name": "c_timestamp6",
+              "sql.database_type_name": "TIMESTAMP",
+              "sql.fractional_seconds_precision": "6"
+            },
+            "nullable": true
+          },
+          "information_schema": {
+            "column_type": "timestamp(6)",
+            "data_type": "timestamp",
+            "is_nullable": "YES"
+          },
+          "name": "c_timestamp6",
+          "same_in_both": true,
+          "values_by_id": [
+            "2026-12-04T10:14:03.654321Z",
+            null,
+            "1970-01-01T00:00:01Z"
+          ]
+        },
+        {
+          "execute": {
+            "data_type": "Int16",
+            "metadata": {
+              "sql.column_name": "c_year",
+              "sql.database_type_name": "YEAR"
+            },
+            "nullable": true
+          },
+          "execute_schema": {
+            "data_type": "Int16",
+            "metadata": {
+              "sql.column_name": "c_year",
+              "sql.database_type_name": "YEAR"
+            },
+            "nullable": true
+          },
+          "information_schema": {
+            "column_type": "year(4)",
+            "data_type": "year",
+            "is_nullable": "YES"
+          },
+          "name": "c_year",
+          "same_in_both": true,
+          "values_by_id": [
+            "2026",
+            null,
+            "1901"
+          ]
+        },
+        {
+          "execute": {
+            "data_type": "Utf8",
+            "metadata": {
+              "sql.column_name": "c_char",
+              "sql.database_type_name": "CHAR"
+            },
+            "nullable": true
+          },
+          "execute_schema": {
+            "data_type": "Utf8",
+            "metadata": {
+              "sql.column_name": "c_char",
+              "sql.database_type_name": "CHAR"
+            },
+            "nullable": true
+          },
+          "information_schema": {
+            "column_type": "char(3)",
+            "data_type": "char",
+            "is_nullable": "YES"
+          },
+          "name": "c_char",
+          "same_in_both": true,
+          "values_by_id": [
+            "abc",
+            null,
+            ""
+          ]
+        },
+        {
+          "execute": {
+            "data_type": "Utf8",
+            "metadata": {
+              "sql.column_name": "c_varchar",
+              "sql.database_type_name": "VARCHAR"
+            },
+            "nullable": true
+          },
+          "execute_schema": {
+            "data_type": "Utf8",
+            "metadata": {
+              "sql.column_name": "c_varchar",
+              "sql.database_type_name": "VARCHAR"
+            },
+            "nullable": true
+          },
+          "information_schema": {
+            "column_type": "varchar(50)",
+            "data_type": "varchar",
+            "is_nullable": "YES"
+          },
+          "name": "c_varchar",
+          "same_in_both": true,
+          "values_by_id": [
+            "hello, wörld ✓",
+            null,
+            ""
+          ]
+        },
+        {
+          "execute": {
+            "data_type": "Utf8",
+            "metadata": {
+              "sql.column_name": "c_tinytext",
+              "sql.database_type_name": "TINYTEXT"
+            },
+            "nullable": true
+          },
+          "execute_schema": {
+            "data_type": "Utf8",
+            "metadata": {
+              "sql.column_name": "c_tinytext",
+              "sql.database_type_name": "TINYTEXT"
+            },
+            "nullable": true
+          },
+          "information_schema": {
+            "column_type": "tinytext",
+            "data_type": "tinytext",
+            "is_nullable": "YES"
+          },
+          "name": "c_tinytext",
+          "same_in_both": true,
+          "values_by_id": [
+            "tiny",
+            null,
+            ""
+          ]
+        },
+        {
+          "execute": {
+            "data_type": "Utf8",
+            "metadata": {
+              "sql.column_name": "c_text",
+              "sql.database_type_name": "TEXT"
+            },
+            "nullable": true
+          },
+          "execute_schema": {
+            "data_type": "Utf8",
+            "metadata": {
+              "sql.column_name": "c_text",
+              "sql.database_type_name": "TEXT"
+            },
+            "nullable": true
+          },
+          "information_schema": {
+            "column_type": "text",
+            "data_type": "text",
+            "is_nullable": "YES"
+          },
+          "name": "c_text",
+          "same_in_both": true,
+          "values_by_id": [
+            {
+              "bytes": 10000,
+              "chars": 10000,
+              "starts_with": "xxxxxxxxxxxxxxxx"
+            },
+            null,
+            ""
+          ]
+        },
+        {
+          "execute": {
+            "data_type": "Utf8",
+            "metadata": {
+              "sql.column_name": "c_mediumtext",
+              "sql.database_type_name": "MEDIUMTEXT"
+            },
+            "nullable": true
+          },
+          "execute_schema": {
+            "data_type": "Utf8",
+            "metadata": {
+              "sql.column_name": "c_mediumtext",
+              "sql.database_type_name": "MEDIUMTEXT"
+            },
+            "nullable": true
+          },
+          "information_schema": {
+            "column_type": "mediumtext",
+            "data_type": "mediumtext",
+            "is_nullable": "YES"
+          },
+          "name": "c_mediumtext",
+          "same_in_both": true,
+          "values_by_id": [
+            {
+              "bytes": 3500,
+              "chars": 3500,
+              "starts_with": "medium medium me"
+            },
+            null,
+            ""
+          ]
+        },
+        {
+          "execute": {
+            "data_type": "LargeUtf8",
+            "metadata": {
+              "sql.column_name": "c_longtext",
+              "sql.database_type_name": "LONGTEXT"
+            },
+            "nullable": true
+          },
+          "execute_schema": {
+            "data_type": "LargeUtf8",
+            "metadata": {
+              "sql.column_name": "c_longtext",
+              "sql.database_type_name": "LONGTEXT"
+            },
+            "nullable": true
+          },
+          "information_schema": {
+            "column_type": "longtext",
+            "data_type": "longtext",
+            "is_nullable": "YES"
+          },
+          "name": "c_longtext",
+          "same_in_both": true,
+          "values_by_id": [
+            {
+              "bytes": 10000,
+              "chars": 10000,
+              "starts_with": "long long long l"
+            },
+            null,
+            ""
+          ]
+        },
+        {
+          "execute": {
+            "data_type": "Binary",
+            "metadata": {
+              "sql.column_name": "c_binary",
+              "sql.database_type_name": "BINARY"
+            },
+            "nullable": true
+          },
+          "execute_schema": {
+            "data_type": "Binary",
+            "metadata": {
+              "sql.column_name": "c_binary",
+              "sql.database_type_name": "BINARY"
+            },
+            "nullable": true
+          },
+          "information_schema": {
+            "column_type": "binary(4)",
+            "data_type": "binary",
+            "is_nullable": "YES"
+          },
+          "name": "c_binary",
+          "same_in_both": true,
+          "values_by_id": [
+            "0x61626364",
+            null,
+            "0x00000000"
+          ]
+        },
+        {
+          "execute": {
+            "data_type": "Binary",
+            "metadata": {
+              "sql.column_name": "c_varbinary",
+              "sql.database_type_name": "VARBINARY"
+            },
+            "nullable": true
+          },
+          "execute_schema": {
+            "data_type": "Binary",
+            "metadata": {
+              "sql.column_name": "c_varbinary",
+              "sql.database_type_name": "VARBINARY"
+            },
+            "nullable": true
+          },
+          "information_schema": {
+            "column_type": "varbinary(8)",
+            "data_type": "varbinary",
+            "is_nullable": "YES"
+          },
+          "name": "c_varbinary",
+          "same_in_both": true,
+          "values_by_id": [
+            "0x7778797a",
+            null,
+            "0x"
+          ]
+        },
+        {
+          "execute": {
+            "data_type": "Binary",
+            "metadata": {
+              "sql.column_name": "c_tinyblob",
+              "sql.database_type_name": "TINYBLOB"
+            },
+            "nullable": true
+          },
+          "execute_schema": {
+            "data_type": "Binary",
+            "metadata": {
+              "sql.column_name": "c_tinyblob",
+              "sql.database_type_name": "TINYBLOB"
+            },
+            "nullable": true
+          },
+          "information_schema": {
+            "column_type": "tinyblob",
+            "data_type": "tinyblob",
+            "is_nullable": "YES"
+          },
+          "name": "c_tinyblob",
+          "same_in_both": true,
+          "values_by_id": [
+            "0x74696e79626c6f62",
+            null,
+            "0x"
+          ]
+        },
+        {
+          "execute": {
+            "data_type": "Binary",
+            "metadata": {
+              "sql.column_name": "c_blob",
+              "sql.database_type_name": "BLOB"
+            },
+            "nullable": true
+          },
+          "execute_schema": {
+            "data_type": "Binary",
+            "metadata": {
+              "sql.column_name": "c_blob",
+              "sql.database_type_name": "BLOB"
+            },
+            "nullable": true
+          },
+          "information_schema": {
+            "column_type": "blob",
+            "data_type": "blob",
+            "is_nullable": "YES"
+          },
+          "name": "c_blob",
+          "same_in_both": true,
+          "values_by_id": [
+            "0x626c6f622d6279746573",
+            null,
+            "0x"
+          ]
+        },
+        {
+          "execute": {
+            "data_type": "Binary",
+            "metadata": {
+              "sql.column_name": "c_mediumblob",
+              "sql.database_type_name": "MEDIUMBLOB"
+            },
+            "nullable": true
+          },
+          "execute_schema": {
+            "data_type": "Binary",
+            "metadata": {
+              "sql.column_name": "c_mediumblob",
+              "sql.database_type_name": "MEDIUMBLOB"
+            },
+            "nullable": true
+          },
+          "information_schema": {
+            "column_type": "mediumblob",
+            "data_type": "mediumblob",
+            "is_nullable": "YES"
+          },
+          "name": "c_mediumblob",
+          "same_in_both": true,
+          "values_by_id": [
+            "0x6d656469756d626c6f622d6279746573",
+            null,
+            "0x"
+          ]
+        },
+        {
+          "execute": {
+            "data_type": "LargeBinary",
+            "metadata": {
+              "sql.column_name": "c_longblob",
+              "sql.database_type_name": "LONGBLOB"
+            },
+            "nullable": true
+          },
+          "execute_schema": {
+            "data_type": "LargeBinary",
+            "metadata": {
+              "sql.column_name": "c_longblob",
+              "sql.database_type_name": "LONGBLOB"
+            },
+            "nullable": true
+          },
+          "information_schema": {
+            "column_type": "longblob",
+            "data_type": "longblob",
+            "is_nullable": "YES"
+          },
+          "name": "c_longblob",
+          "same_in_both": true,
+          "values_by_id": [
+            "0x6c6f6e67626c6f622d6279746573",
+            null,
+            "0x"
+          ]
+        },
+        {
+          "execute": {
+            "data_type": "LargeUtf8",
+            "metadata": {
+              "ARROW:extension:metadata": "",
+              "ARROW:extension:name": "arrow.json",
+              "sql.column_name": "c_json",
+              "sql.database_type_name": "JSON"
+            },
+            "nullable": true
+          },
+          "execute_schema": {
+            "data_type": "LargeUtf8",
+            "metadata": {
+              "ARROW:extension:metadata": "",
+              "ARROW:extension:name": "arrow.json",
+              "sql.column_name": "c_json",
+              "sql.database_type_name": "JSON"
+            },
+            "nullable": true
+          },
+          "information_schema": {
+            "column_type": "JSON",
+            "data_type": "json",
+            "is_nullable": "YES"
+          },
+          "name": "c_json",
+          "same_in_both": true,
+          "values_by_id": [
+            "{\"a\":1,\"b\":[true,null,\"x\"],\"c\":{\"d\":2.5}}",
+            null,
+            "{}"
+          ]
+        },
+        {
+          "execute": {
+            "data_type": "LargeBinary",
+            "metadata": {
+              "sql.column_name": "c_bson",
+              "sql.database_type_name": "LONGBLOB"
+            },
+            "nullable": true
+          },
+          "execute_schema": {
+            "data_type": "LargeBinary",
+            "metadata": {
+              "sql.column_name": "c_bson",
+              "sql.database_type_name": "LONGBLOB"
+            },
+            "nullable": true
+          },
+          "information_schema": {
+            "column_type": "bson",
+            "data_type": "bson",
+            "is_nullable": "YES"
+          },
+          "name": "c_bson",
+          "same_in_both": true,
+          "values_by_id": [
+            "0x150000001061000100000002620002000000780000",
+            null,
+            "0x0500000000"
+          ]
+        },
+        {
+          "execute": {
+            "data_type": "Utf8",
+            "metadata": {
+              "sql.column_name": "c_enum",
+              "sql.database_type_name": "VARCHAR"
+            },
+            "nullable": true
+          },
+          "execute_schema": {
+            "data_type": "Utf8",
+            "metadata": {
+              "sql.column_name": "c_enum",
+              "sql.database_type_name": "VARCHAR"
+            },
+            "nullable": true
+          },
+          "information_schema": {
+            "column_type": "enum('a','b','c')",
+            "data_type": "enum",
+            "is_nullable": "YES"
+          },
+          "name": "c_enum",
+          "same_in_both": true,
+          "values_by_id": [
+            "b",
+            null,
+            "a"
+          ]
+        },
+        {
+          "execute": {
+            "data_type": "Utf8",
+            "metadata": {
+              "sql.column_name": "c_set",
+              "sql.database_type_name": "VARCHAR"
+            },
+            "nullable": true
+          },
+          "execute_schema": {
+            "data_type": "Utf8",
+            "metadata": {
+              "sql.column_name": "c_set",
+              "sql.database_type_name": "VARCHAR"
+            },
+            "nullable": true
+          },
+          "information_schema": {
+            "column_type": "set('x','y','z')",
+            "data_type": "set",
+            "is_nullable": "YES"
+          },
+          "name": "c_set",
+          "same_in_both": true,
+          "values_by_id": [
+            "x,z",
+            null,
+            ""
+          ]
+        },
+        {
+          "execute": {
+            "data_type": "Utf8",
+            "metadata": {
+              "sql.column_name": "c_geographypoint",
+              "sql.database_type_name": "CHAR"
+            },
+            "nullable": true
+          },
+          "execute_schema": {
+            "data_type": "Utf8",
+            "metadata": {
+              "sql.column_name": "c_geographypoint",
+              "sql.database_type_name": "CHAR"
+            },
+            "nullable": true
+          },
+          "information_schema": {
+            "column_type": "geographypoint",
+            "data_type": "geographypoint",
+            "is_nullable": "YES"
+          },
+          "name": "c_geographypoint",
+          "same_in_both": true,
+          "values_by_id": [
+            "POINT(4.35000002 50.85000001)",
+            null,
+            "POINT(0.00000004 0.00000004)"
+          ]
+        },
+        {
+          "execute": {
+            "data_type": "Binary",
+            "metadata": {
+              "sql.column_name": "c_vector",
+              "sql.database_type_name": "VARBINARY"
+            },
+            "nullable": true
+          },
+          "execute_schema": {
+            "data_type": "Binary",
+            "metadata": {
+              "sql.column_name": "c_vector",
+              "sql.database_type_name": "VARBINARY"
+            },
+            "nullable": true
+          },
+          "information_schema": {
+            "column_type": "vector(3, F32)",
+            "data_type": "vector",
+            "is_nullable": "YES"
+          },
+          "name": "c_vector",
+          "same_in_both": true,
+          "values_by_id": [
+            "0x0000c03f0000204000006040",
+            null,
+            "0x000000000000000000000000"
+          ]
+        }
+      ],
+      "schema_metadata": {},
+      "sql": "select * from type_probe order by id"
+    },
+    "type_probe_geography": {
+      "columns": [
+        {
+          "execute": {
+            "data_type": "Int32",
+            "metadata": {
+              "sql.column_name": "id",
+              "sql.database_type_name": "INT"
+            },
+            "nullable": false
+          },
+          "execute_schema": {
+            "data_type": "Int32",
+            "metadata": {
+              "sql.column_name": "id",
+              "sql.database_type_name": "INT"
+            },
+            "nullable": false
+          },
+          "information_schema": {
+            "column_type": "int(11)",
+            "data_type": "int",
+            "is_nullable": "NO"
+          },
+          "name": "id",
+          "same_in_both": true,
+          "values_by_id": [
+            "1",
+            "2"
+          ]
+        },
+        {
+          "execute": {
+            "data_type": "Utf8",
+            "metadata": {
+              "sql.column_name": "c_geography",
+              "sql.database_type_name": "CHAR"
+            },
+            "nullable": true
+          },
+          "execute_schema": {
+            "data_type": "Utf8",
+            "metadata": {
+              "sql.column_name": "c_geography",
+              "sql.database_type_name": "CHAR"
+            },
+            "nullable": true
+          },
+          "information_schema": {
+            "column_type": "geography",
+            "data_type": "geography",
+            "is_nullable": "YES"
+          },
+          "name": "c_geography",
+          "same_in_both": true,
+          "values_by_id": [
+            "POLYGON((1.00000000 0.00000000, 1.00000000 1.00000000, 0.00000000 1.00000000, 0.00000000 0.00000000, 1.00000000 0.00000000))",
+            null
+          ]
+        }
+      ],
+      "schema_metadata": {},
+      "sql": "select * from type_probe_geography order by id"
+    }
+  }
+}

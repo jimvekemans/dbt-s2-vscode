@@ -1,0 +1,218 @@
+{
+  "explain": [
+    {
+      "alias": "remote_0",
+      "est_rows": "7",
+      "est_rows_source": "JOIN",
+      "executor": "Gather",
+      "inputs": [
+        {
+          "est_rows": "7",
+          "est_rows_source": "JOIN",
+          "executor": "Project",
+          "inputs": [
+            {
+              "encoded_group_by_optimization_unsupported": "not a columnstore table: r2",
+              "executor": "HashGroupBy",
+              "groups": [
+                "r2.region"
+              ],
+              "inputs": [
+                {
+                  "alias": "r2",
+                  "est_filtered": "7",
+                  "est_filtered_source": "DEFAULT",
+                  "est_table_rows": "7",
+                  "executor": "TableScan",
+                  "inputs": [
+                    {
+                      "alias": "r2",
+                      "context_database": "dbt_s2_fixture",
+                      "destination_database": "dbt_s2_fixture",
+                      "est_rows": "7",
+                      "est_rows_source": "JOIN",
+                      "est_select_cost": "846429",
+                      "executor": "Repartition",
+                      "inputs": [
+                        {
+                          "executor": "ShuffleGroupBy",
+                          "groups": [
+                            "r1.region"
+                          ],
+                          "inputs": [
+                            {
+                              "encoded_join_enabled": "yes",
+                              "executor": "HashJoin",
+                              "inputs": [
+                                {
+                                  "condition": [
+                                    "r1.customer_id = o.customer_id"
+                                  ],
+                                  "executor": "HashTableProbe",
+                                  "inputs": [
+                                    {
+                                      "alias": "r1",
+                                      "executor": "HashTableBuild",
+                                      "inputs": [
+                                        {
+                                          "alias": "r1",
+                                          "context_database": "dbt_s2_fixture",
+                                          "destination_database": "dbt_s2_fixture",
+                                          "distribution": "tree",
+                                          "est_rows": "50000",
+                                          "est_rows_source": "AUTOSTATS",
+                                          "executor": "Broadcast",
+                                          "inputs": [
+                                            {
+                                              "alias": "c",
+                                              "columnstore_in_memory_scan_index": "SORT KEY __UNORDERED ()",
+                                              "columnstore_in_memory_scan_type": "TableScan",
+                                              "db": "dbt_s2_fixture",
+                                              "est_filtered": "50000",
+                                              "est_filtered_source": "DEFAULT",
+                                              "est_table_rows": "50000",
+                                              "executor": "ColumnStoreScan",
+                                              "index": "SORT KEY __UNORDERED ()",
+                                              "inputs": [],
+                                              "storage": "columnar",
+                                              "table": "customers",
+                                              "table_type": "sharded_columnstore"
+                                            }
+                                          ],
+                                          "out": [
+                                            {
+                                              "alias": "",
+                                              "projection": "c.region"
+                                            },
+                                            {
+                                              "alias": "",
+                                              "projection": "c.customer_id"
+                                            }
+                                          ],
+                                          "parallelism_level": "segment",
+                                          "query": "CREATE RESULT TABLE `r1` WITH (HASH=(`customer_id`), BLOOM_FILTER=false, GEN_MIN_MAX=true, VECTOR_JOIN=true, LEFT_JOIN=false) AS SELECT WITH(NO_MERGE_THIS_SELECT=1) `r0`.`region` AS `region`, `r0`.`customer_id` AS `customer_id` FROM @ `dbt_s2_fixture`.REMOTE(:: `dbt_s2_fixture`.`r0` AS SELECT (1!:>varchar(20) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NULL) AS `region`,(1!:>bigint(20) NOT NULL) AS `customer_id`) as `r0` WITH (takeover_conn_type = 1) /*!90623 OPTION(NO_QUERY_REWRITE=1, INTERPRETER_MODE=INTERPRET_FIRST)*/",
+                                          "query2": "CREATE RESULT TABLE `r0` WITH (TAKEOVER_CONN_TYPE=1) AS SELECT WITH(PARALLELISM_LEVEL=\"SEGMENT\") `c`.`region` AS `region`, `c`.`customer_id` AS `customer_id` FROM `dbt_s2_fixture_0`.`customers` as `c`  /*!90623 OPTION(NO_QUERY_REWRITE=1, INTERPRETER_MODE=INTERPRET_FIRST)*/"
+                                        }
+                                      ]
+                                    }
+                                  ]
+                                },
+                                {
+                                  "alias": "o",
+                                  "columnstore_in_memory_scan_index": "SORT KEY ordered_at (ordered_at)",
+                                  "columnstore_in_memory_scan_type": "TableScan",
+                                  "db": "dbt_s2_fixture",
+                                  "est_filtered": "400000",
+                                  "est_filtered_source": "DEFAULT",
+                                  "est_table_rows": "400000",
+                                  "executor": "ColumnStoreScan",
+                                  "index": "SORT KEY ordered_at (ordered_at)",
+                                  "inputs": [],
+                                  "storage": "columnar",
+                                  "table": "orders",
+                                  "table_type": "sharded_columnstore"
+                                }
+                              ],
+                              "local_est_rows": "55804",
+                              "local_est_rows_source": "CARDINALITY",
+                              "local_join_id": "6:1:2",
+                              "subselects": [],
+                              "type": "inner"
+                            }
+                          ],
+                          "out": [
+                            {
+                              "alias": "orders",
+                              "projection": "COUNT(*)"
+                            },
+                            {
+                              "alias": "amount",
+                              "projection": "SUM(o.amount)"
+                            }
+                          ],
+                          "subselects": []
+                        }
+                      ],
+                      "out": [
+                        {
+                          "alias": "",
+                          "projection": "r1.region"
+                        },
+                        {
+                          "alias": "",
+                          "projection": "orders"
+                        },
+                        {
+                          "alias": "",
+                          "projection": "amount"
+                        }
+                      ],
+                      "parallelism_level": "segment",
+                      "query": "CREATE RESULT TABLE `r2` PARTITION BY (`region`) WITH (DEST_DB=`dbt_s2_fixture`, TAKEOVER_CONN_TYPE=1) AS SELECT WITH(LOCAL_SHUFFLE_GROUP_BY=1, PARALLELISM_LEVEL=\"SEGMENT\") STRAIGHT_JOIN `r1`.`region` AS `region`, COUNT(*) AS `orders`, SUM(`o`.`amount`) AS `amount` FROM (`dbt_s2_fixture_0`.`orders` as `o`  STRAIGHT_JOIN :: `dbt_s2_fixture`.`r1` as `r1` WITH (gen_min_max = TRUE, vector_join = TRUE)) WHERE (`o`.`customer_id` = `r1`.`customer_id`) GROUP BY 1 /*!90623 OPTION(NO_QUERY_REWRITE=1, INTERPRETER_MODE=INTERPRET_FIRST)*/",
+                      "shard_key": [
+                        "region"
+                      ]
+                    }
+                  ],
+                  "storage": "list",
+                  "stream": "yes",
+                  "table": "r2",
+                  "table_type": "sharded"
+                }
+              ],
+              "out": [
+                {
+                  "alias": "$0",
+                  "projection": "SUM(r2.orders)"
+                },
+                {
+                  "alias": "amount",
+                  "projection": "SUM(r2.amount)"
+                }
+              ],
+              "subselects": []
+            }
+          ],
+          "out": [
+            {
+              "alias": "",
+              "projection": "r2.region"
+            },
+            {
+              "alias": "orders",
+              "projection": "CAST(COALESCE($0,0) AS SIGNED)"
+            },
+            {
+              "alias": "",
+              "projection": "amount"
+            }
+          ],
+          "subselects": []
+        }
+      ],
+      "parallelism_level": "sub_partition",
+      "partitions": "all",
+      "query": "SELECT WITH(AGG_HINT_MERGE=true, PARALLELISM_LEVEL=\"SUB_PARTITION\") `r2`.`region` AS `region`, CAST( COALESCE(SUM(`r2`.`orders`),0) AS SIGNED) AS `orders`, SUM(`r2`.`amount`) AS `amount` FROM @ `dbt_s2_fixture`.REMOTE(:: `dbt_s2_fixture`.`r2`(0) AS SELECT (1!:>varchar(20) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NULL) AS `region`,(1!:>bigint(21) NOT NULL) AS `orders`,(1!:>decimal(40,2) NULL) AS `amount`) as `r2` WITH (takeover_conn_type = 1) GROUP BY 1 /*!90623 OPTION(NO_QUERY_REWRITE=1, INTERPRETER_MODE=INTERPRET_FIRST)*/"
+    }
+  ],
+  "info": {
+    "context_database": "dbt_s2_fixture",
+    "memsql_version": "10.10.0",
+    "memsql_version_hash": "c4ffce6b7cdd1b73e451e24d0d548ba68048bdec",
+    "num_online_aggs": "1",
+    "num_online_leaves": "1"
+  },
+  "missing_histograms": {
+    "dbt_s2_fixture": {
+      "`orders`": [
+        "`customer_id`"
+      ]
+    }
+  },
+  "plan_warnings": {},
+  "query_info": {
+    "query_text": "explain json select c.region, count(*) as orders, sum(o.amount) as amount from orders o join customers c on o.customer_id = c.customer_id group by c.region",
+    "text_explain": "WARNING: Histograms have not been collected on the following columns. Consider running the following commands to collect them now:\n    ANALYZE TABLE dbt_s2_fixture.`orders` COLUMNS `customer_id` ENABLE;\n\nSee https://docs.memsql.com/docs/analyze for more information on statistics collection.\n\nGather partitions:all est_rows:7 alias:remote_0 parallelism_level:sub_partition\nProject [r2.region, CAST(COALESCE($0,0) AS SIGNED) AS orders, amount] est_rows:7\nHashGroupBy [SUM(r2.orders) AS $0, SUM(r2.amount) AS amount] groups:[r2.region]\nTableScan r2 storage:list stream:yes table_type:sharded est_table_rows:7 est_filtered:7\nRepartition [r1.region, orders, amount] AS r2 shard_key:[region] parallelism_level:segment est_rows:7 est_select_cost:846,429\nShuffleGroupBy [COUNT(*) AS orders, SUM(o.amount) AS amount] groups:[r1.region]\nHashJoin\n|---HashTableProbe [r1.customer_id = o.customer_id]\n|   HashTableBuild alias:r1\n|   Broadcast [c.region, c.customer_id] AS r1 distribution:tree parallelism_level:segment est_rows:50,000\n|   ColumnStoreScan dbt_s2_fixture.customers AS c, SORT KEY __UNORDERED () table_type:sharded_columnstore est_table_rows:50,000 est_filtered:50,000\nColumnStoreScan dbt_s2_fixture.orders AS o, SORT KEY ordered_at (ordered_at) table_type:sharded_columnstore est_table_rows:400,000 est_filtered:400,000\n"
+  },
+  "version": "4"
+}
