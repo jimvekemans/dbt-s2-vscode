@@ -7678,6 +7678,8 @@ version = "0.0.0"
 dependencies = [
  "s2-catalog",
  "s2-sourcemap",
+ "serde",
+ "serde_json",
  "thiserror 2.0.21",
 ]
 

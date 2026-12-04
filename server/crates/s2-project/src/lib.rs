@@ -1,16 +1,27 @@
 //! The `ProjectSource` port, snapshot types and the dbt artifact reader.
 
-use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+mod artifacts;
+mod manifest;
 
-use s2_catalog::{Catalog, Column, DatabaseName, RelationKey};
+#[cfg(test)]
+mod tests;
+
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+
+use s2_catalog::{
+    Catalog, Column, ColumnOrder, Completeness, DatabaseName, RelationKey,
+    RelationSchema, SchemaOrigin,
+};
 use s2_sourcemap::SourceMap;
+
+pub use artifacts::ArtifactProject;
 
 /// A dbt `unique_id`, e.g. `model.mini_vault.hub_customer`.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct NodeId(pub String);
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum NodeKind {
     Model,
     Seed,
@@ -24,34 +35,123 @@ pub enum Materialization {
     View,
     Incremental,
     Ephemeral,
+    Seed,
     Other,
 }
 
-#[derive(Debug, Clone)]
+/// Incremental models render differently on a normal run and on `--full-refresh`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum RenderVariant {
+    Normal,
+    FullRefresh,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeclaredColumn {
+    pub name: String,
+    pub data_type: Option<String>,
+    pub description: String,
+}
+
+/// The dbt config keys the extension shows, including the SingleStore fork's.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NodeConfig {
+    pub enabled: bool,
+    pub materialization: Materialization,
+    pub shard_key: Vec<String>,
+    pub sort_key: Vec<String>,
+    pub chunks: Option<i64>,
+    pub full_refresh_strategy: Option<String>,
+    pub tags: Vec<String>,
+    /// `docs.node_color`.
+    pub node_color: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CompiledRender {
+    pub variant: RenderVariant,
+    pub sql: String,
+    pub compiled_path: Option<PathBuf>,
+    /// Only when the template and the render spans were available.
+    pub source_map: Option<SourceMap>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProjectNode {
     pub id: NodeId,
     pub kind: NodeKind,
-    pub materialization: Materialization,
+    pub name: String,
+    /// As rendered; ephemeral models get `database` + alias, which nothing creates.
     pub relation: RelationKey,
-    /// Project-relative; `None` for sources.
-    pub template_path: Option<PathBuf>,
-    pub template_sql: Option<String>,
-    pub compiled_sql: Option<String>,
-    pub source_map: Option<SourceMap>,
-    pub declared_columns: Vec<Column>,
+    /// Project-relative: the template of a model, the CSV of a seed, the YAML of a source.
+    pub file_path: Option<PathBuf>,
+    /// The YAML file that declares the columns.
+    pub yaml_path: Option<PathBuf>,
     pub depends_on: Vec<NodeId>,
+    pub declared_columns: Vec<DeclaredColumn>,
+    pub config: NodeConfig,
+    pub renders: Vec<CompiledRender>,
+    /// Seeds only, when the CSV file was reachable.
+    pub csv_header: Option<Vec<String>>,
 }
 
-#[derive(Debug, Clone)]
+impl ProjectNode {
+    pub fn is_ephemeral(&self) -> bool {
+        self.config.materialization == Materialization::Ephemeral
+    }
+
+    pub fn find_render(&self, variant: RenderVariant) -> Option<&CompiledRender> {
+        self.renders.iter().find(|render| render.variant == variant)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum ProblemKind {
+    NotCompiled,
+    Unreadable,
+}
+
+/// Why a node has no compiled SQL (for one variant), or why it could not be read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RenderProblem {
+    pub node: NodeId,
+    pub variant: RenderVariant,
+    pub kind: ProblemKind,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProjectSnapshot {
-    pub project_root: PathBuf,
+    pub project_name: String,
+    pub project_root: Option<PathBuf>,
+    /// For one-part relation names in compiled SQL.
     pub default_database: DatabaseName,
+    /// Disabled nodes included, with `config.enabled` false.
     pub nodes: BTreeMap<NodeId, ProjectNode>,
+    pub problems: Vec<RenderProblem>,
+}
+
+impl ProjectSnapshot {
+    /// By unique id, else by name among enabled models, seeds and sources.
+    pub fn find_node(&self, id_or_name: &str) -> Option<&ProjectNode> {
+        if let Some(node) = self.nodes.get(&NodeId(id_or_name.to_string())) {
+            return Some(node);
+        }
+        self.nodes
+            .values()
+            .filter(|node| node.config.enabled)
+            .find(|node| node.name.eq_ignore_ascii_case(id_or_name))
+    }
+
+    pub fn enabled_nodes(&self) -> impl Iterator<Item = &ProjectNode> {
+        self.nodes.values().filter(|node| node.config.enabled)
+    }
 }
 
 #[derive(Debug, Clone)]
 pub struct SnapshotUpdate {
     pub snapshot: ProjectSnapshot,
+    /// Added, removed or changed in any field.
     pub changed_nodes: Vec<NodeId>,
 }
 
@@ -59,8 +159,8 @@ pub struct SnapshotUpdate {
 pub enum ProjectError {
     #[error("cannot read {path}: {reason}")]
     Read { path: PathBuf, reason: String },
-    #[error("node {node} is invalid: {reason}")]
-    InvalidNode { node: String, reason: String },
+    #[error("{path} is not a dbt manifest this tool understands: {reason}")]
+    Manifest { path: PathBuf, reason: String },
 }
 
 /// Where snapshots come from: the in-process engine, or artifacts on disk.
@@ -72,43 +172,80 @@ pub trait ProjectSource {
     ) -> Result<SnapshotUpdate, ProjectError>;
 }
 
-/// Reads `manifest.json`, `target/compiled` and `*.macro_spans.json`.
-#[derive(Debug, Clone)]
-pub struct ArtifactReader {
-    pub target_directory: PathBuf,
+/// How far to trust a source whose YAML lists columns.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SourceColumns {
+    /// The listed columns are all the table has.
+    Complete,
+    /// The table may have more columns than listed.
+    Partial,
 }
 
-impl ArtifactReader {
-    pub fn new(target_directory: &Path) -> ArtifactReader {
-        ArtifactReader {
-            target_directory: target_directory.to_path_buf(),
-        }
+/// Sources and seeds as their YAML (or CSV header) declares them; models are left to
+/// lineage.
+pub fn gather_declared_schemas(
+    snapshot: &ProjectSnapshot,
+    source_columns: SourceColumns,
+) -> Catalog {
+    let mut catalog = Catalog::new();
+    for node in snapshot.enabled_nodes() {
+        let schema = match node.kind {
+            NodeKind::Source => prepare_source_schema(node, source_columns),
+            NodeKind::Seed => prepare_seed_schema(node, source_columns),
+            NodeKind::Model | NodeKind::Snapshot => continue,
+        };
+        catalog.update_or_create_relation(node.relation.clone(), schema);
+    }
+    catalog
+}
+
+fn prepare_source_schema(
+    node: &ProjectNode,
+    source_columns: SourceColumns,
+) -> RelationSchema {
+    let mut schema = RelationSchema::declared(standardize_columns(node));
+    if source_columns == SourceColumns::Partial {
+        schema.completeness = Completeness::Open;
+    }
+    schema
+}
+
+/// The CSV header is the table's column list, in order.
+fn prepare_seed_schema(
+    node: &ProjectNode,
+    source_columns: SourceColumns,
+) -> RelationSchema {
+    let Some(header) = &node.csv_header else {
+        return prepare_source_schema(node, source_columns);
+    };
+    let declared_type = |name: &str| {
+        node.declared_columns
+            .iter()
+            .find(|declared| declared.name.eq_ignore_ascii_case(name))
+            .and_then(|declared| declared.data_type.clone())
+    };
+    let columns = header
+        .iter()
+        .map(|name| Column {
+            name: name.clone(),
+            data_type: declared_type(name),
+        })
+        .collect();
+    RelationSchema {
+        columns,
+        completeness: Completeness::Closed,
+        order: ColumnOrder::Trusted,
+        origin: SchemaOrigin::Declared,
     }
 }
 
-impl ProjectSource for ArtifactReader {
-    fn load_project(&mut self) -> Result<ProjectSnapshot, ProjectError> {
-        Ok(ProjectSnapshot {
-            project_root: self.target_directory.clone(),
-            default_database: DatabaseName(String::new()),
-            nodes: BTreeMap::new(),
-        }) // dummy
-    }
-
-    fn refresh_changed_files(
-        &mut self,
-        changed_files: &[PathBuf],
-    ) -> Result<SnapshotUpdate, ProjectError> {
-        let _ = changed_files;
-        Ok(SnapshotUpdate {
-            snapshot: self.load_project()?,
-            changed_nodes: Vec::new(),
-        }) // dummy
-    }
-}
-
-/// Schemas declared in YAML for every node, open where nothing is declared.
-pub fn gather_declared_schemas(snapshot: &ProjectSnapshot) -> Catalog {
-    let _ = snapshot;
-    Catalog::new() // dummy
+/// YAML-declared columns as catalog columns.
+pub fn standardize_columns(node: &ProjectNode) -> Vec<Column> {
+    node.declared_columns
+        .iter()
+        .map(|declared| Column {
+            name: declared.name.clone(),
+            data_type: declared.data_type.clone(),
+        })
+        .collect()
 }

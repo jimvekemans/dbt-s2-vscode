@@ -1,0 +1,261 @@
+use std::path::{Path, PathBuf};
+
+use s2_catalog::SchemaLookup;
+use s2_sourcemap::{TemplateLocation, TextSpan};
+
+use super::*;
+use crate::artifacts::parse_relation_name;
+
+fn fixture() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/artifacts/shop")
+}
+
+fn load_fixture() -> ProjectSnapshot {
+    ArtifactProject::open(&fixture().join("target"))
+        .with_project_directory(&fixture())
+        .with_full_refresh_artifacts(&fixture().join("target_full_refresh"))
+        .load_project()
+        .unwrap()
+}
+
+fn node<'a>(snapshot: &'a ProjectSnapshot, id: &str) -> &'a ProjectNode {
+    &snapshot.nodes[&NodeId(id.to_string())]
+}
+
+fn names(columns: &[Column]) -> Vec<&str> {
+    columns.iter().map(|column| column.name.as_str()).collect()
+}
+
+#[test]
+fn reads_models_seeds_and_sources_but_not_tests() {
+    let snapshot = load_fixture();
+    let ids: Vec<&str> = snapshot.nodes.keys().map(|id| id.0.as_str()).collect();
+    assert_eq!(
+        ids,
+        [
+            "model.shop.customer_names",
+            "model.shop.fct_orders",
+            "model.shop.not_compiled",
+            "model.shop.old_orders",
+            "model.shop.stg_orders",
+            "seed.shop.country_codes",
+            "source.shop.raw.customers",
+            "source.shop.raw.orders",
+        ]
+    );
+    assert_eq!(snapshot.project_name, "shop");
+    assert_eq!(
+        snapshot.default_database,
+        DatabaseName("analytics".to_string())
+    );
+}
+
+#[test]
+fn reads_relation_columns_and_config_of_a_model() {
+    let snapshot = load_fixture();
+    let fct = node(&snapshot, "model.shop.fct_orders");
+    assert_eq!(fct.relation, RelationKey::new("analytics", "fct_orders"));
+    assert_eq!(
+        fct.file_path,
+        Some(PathBuf::from("models/marts/fct_orders.sql"))
+    );
+    assert_eq!(fct.yaml_path, Some(PathBuf::from("models/marts/marts.yml")));
+    let declared: Vec<&str> = fct
+        .declared_columns
+        .iter()
+        .map(|column| column.name.as_str())
+        .collect();
+    assert_eq!(declared, ["order_id", "customer_name", "amount"]);
+    assert_eq!(fct.declared_columns[0].data_type.as_deref(), Some("bigint"));
+    assert_eq!(fct.declared_columns[0].description, "Order key");
+    let config = &fct.config;
+    assert_eq!(config.materialization, Materialization::Incremental);
+    assert_eq!(config.shard_key, ["order_id"]);
+    assert_eq!(config.sort_key, ["order_id"]);
+    assert_eq!(config.chunks, Some(4));
+    assert_eq!(config.full_refresh_strategy.as_deref(), Some("swap"));
+    assert_eq!(config.tags, ["marts", "daily"]);
+    assert_eq!(config.node_color.as_deref(), Some("#7D3C98"));
+    assert_eq!(
+        fct.depends_on,
+        [
+            NodeId("model.shop.stg_orders".to_string()),
+            NodeId("model.shop.customer_names".to_string())
+        ]
+    );
+}
+
+#[test]
+fn reads_both_render_variants_of_an_incremental_model() {
+    let snapshot = load_fixture();
+    let fct = node(&snapshot, "model.shop.fct_orders");
+    let normal = fct.find_render(RenderVariant::Normal).unwrap();
+    let full_refresh = fct.find_render(RenderVariant::FullRefresh).unwrap();
+    assert!(normal.sql.contains("select max(order_id)"));
+    assert!(!full_refresh.sql.contains("select max(order_id)"));
+    let stg = node(&snapshot, "model.shop.stg_orders");
+    assert_eq!(stg.renders.len(), 1);
+}
+
+#[test]
+fn ephemeral_model_gets_database_and_alias_as_relation() {
+    let snapshot = load_fixture();
+    let ephemeral = node(&snapshot, "model.shop.customer_names");
+    assert!(ephemeral.is_ephemeral());
+    assert_eq!(
+        ephemeral.relation,
+        RelationKey::new("analytics", "customer_names")
+    );
+}
+
+#[test]
+fn model_without_compiled_sql_is_reported() {
+    let snapshot = load_fixture();
+    assert!(
+        node(&snapshot, "model.shop.not_compiled")
+            .renders
+            .is_empty()
+    );
+    let problems: Vec<(&str, ProblemKind)> = snapshot
+        .problems
+        .iter()
+        .map(|problem| (problem.node.0.as_str(), problem.kind))
+        .collect();
+    assert_eq!(
+        problems,
+        [("model.shop.not_compiled", ProblemKind::NotCompiled)]
+    );
+}
+
+#[test]
+fn disabled_models_are_kept_but_marked() {
+    let snapshot = load_fixture();
+    let old = node(&snapshot, "model.shop.old_orders");
+    assert!(!old.config.enabled);
+    assert!(snapshot.find_node("old_orders").is_none());
+    assert_eq!(
+        snapshot.find_node("fct_orders").unwrap().id.0,
+        "model.shop.fct_orders"
+    );
+}
+
+#[test]
+fn macro_spans_sidecar_maps_compiled_text_back_to_the_template() {
+    let snapshot = load_fixture();
+    let render = &node(&snapshot, "model.shop.stg_orders").renders[0];
+    let source_map = render.source_map.as_ref().unwrap();
+    let compiled = &render.sql;
+    let at = |needle: &str| {
+        let start = compiled.find(needle).unwrap();
+        TextSpan::new(start, start + needle.len())
+    };
+    let template =
+        std::fs::read_to_string(fixture().join("models/staging/stg_orders.sql"))
+            .unwrap();
+    let TemplateLocation::Exact(found) = source_map.locate_in_template(at("status"))
+    else {
+        panic!("literal text should map exactly");
+    };
+    assert_eq!(&template[found.start..found.end], "status");
+    assert!(matches!(
+        source_map.locate_in_template(at("`orders`")),
+        TemplateLocation::InsideMacroCall { .. } | TemplateLocation::Exact(_)
+    ));
+}
+
+#[test]
+fn without_a_project_directory_there_are_no_source_maps_or_csv_headers() {
+    let snapshot = ArtifactProject::open(&fixture().join("target"))
+        .load_project()
+        .unwrap();
+    assert!(
+        node(&snapshot, "model.shop.stg_orders").renders[0]
+            .source_map
+            .is_none()
+    );
+    assert!(
+        node(&snapshot, "seed.shop.country_codes")
+            .csv_header
+            .is_none()
+    );
+    let fct = node(&snapshot, "model.shop.fct_orders");
+    assert!(fct.find_render(RenderVariant::FullRefresh).is_none());
+}
+
+#[test]
+fn missing_manifest_names_the_path() {
+    let error = ArtifactProject::open(&fixture().join("nowhere"))
+        .load_project()
+        .unwrap_err();
+    assert!(error.to_string().contains("nowhere"), "{error}");
+}
+
+#[test]
+fn refresh_reports_only_nodes_that_changed() {
+    let mut project = ArtifactProject::open(&fixture().join("target"));
+    project.load_project().unwrap();
+    let update = project.refresh_changed_files(&[]).unwrap();
+    assert!(update.changed_nodes.is_empty());
+}
+
+#[test]
+fn declared_source_columns_are_complete_by_default() {
+    let snapshot = load_fixture();
+    let catalog = gather_declared_schemas(&snapshot, SourceColumns::Complete);
+    let (_, orders) = catalog
+        .find_relation(&RelationKey::new("raw", "orders"))
+        .unwrap();
+    assert_eq!(orders.completeness, Completeness::Closed);
+    assert_eq!(orders.order, ColumnOrder::Untrusted);
+    assert_eq!(
+        names(&orders.columns),
+        ["status", "order_id", "customer_id", "amount"]
+    );
+
+    let partial = gather_declared_schemas(&snapshot, SourceColumns::Partial);
+    let (_, orders) = partial
+        .find_relation(&RelationKey::new("raw", "orders"))
+        .unwrap();
+    assert_eq!(orders.completeness, Completeness::Open);
+}
+
+#[test]
+fn source_without_columns_is_open_and_models_are_left_out() {
+    let snapshot = load_fixture();
+    let catalog = gather_declared_schemas(&snapshot, SourceColumns::Complete);
+    let (_, customers) = catalog
+        .find_relation(&RelationKey::new("raw", "customers"))
+        .unwrap();
+    assert_eq!(customers.completeness, Completeness::Open);
+    assert!(
+        catalog
+            .find_relation(&RelationKey::new("analytics", "stg_orders"))
+            .is_none()
+    );
+}
+
+#[test]
+fn seed_columns_come_from_the_csv_header_in_order() {
+    let snapshot = load_fixture();
+    let catalog = gather_declared_schemas(&snapshot, SourceColumns::Complete);
+    let (_, seed) = catalog
+        .find_relation(&RelationKey::new("analytics", "country_codes"))
+        .unwrap();
+    assert_eq!(names(&seed.columns), ["code", "country_name"]);
+    assert_eq!(seed.columns[0].data_type.as_deref(), Some("char(2)"));
+    assert_eq!(seed.completeness, Completeness::Closed);
+    assert_eq!(seed.order, ColumnOrder::Trusted);
+}
+
+#[test]
+fn relation_names_lose_quotes_and_keep_the_last_two_parts() {
+    assert_eq!(
+        parse_relation_name("`raw`.`or.ders`"),
+        Some(RelationKey::new("raw", "or.ders"))
+    );
+    assert_eq!(
+        parse_relation_name("\"db\".\"schema\".\"t\""),
+        Some(RelationKey::new("schema", "t"))
+    );
+    assert_eq!(parse_relation_name("orders"), None);
+}

@@ -22,6 +22,7 @@ s2-lsp = { path = "crates/s2-lsp" }
 sqlparser = { path = "/home/jim/Documents/sqlparser-rs", features = ["visitor"] }
 clap = { version = "4.6", features = ["derive", "env"] }
 miette = { version = "7", features = ["fancy"] }
+serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"
 

@@ -11,3 +11,5 @@ workspace = true
 s2-sourcemap.workspace = true
 s2-catalog.workspace = true
 thiserror.workspace = true
+serde.workspace = true
+serde_json.workspace = true

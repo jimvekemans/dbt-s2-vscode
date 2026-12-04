@@ -1,0 +1,96 @@
+{
+  "metadata": {"dbt_schema_version": "https://schemas.getdbt.com/dbt/manifest/v12.json", "project_name": "shop"},
+  "nodes": {
+    "model.shop.stg_orders": {
+      "unique_id": "model.shop.stg_orders", "resource_type": "model", "name": "stg_orders",
+      "package_name": "shop", "database": "analytics", "schema": "staging", "alias": "stg_orders",
+      "relation_name": "`analytics`.`stg_orders`",
+      "original_file_path": "models/staging/stg_orders.sql",
+      "patch_path": "shop://models/staging/staging.yml",
+      "columns": {
+        "order_id": {"name": "order_id", "data_type": "bigint", "description": "Order key"},
+        "amount": {"name": "amount", "data_type": null, "description": ""},
+        "customer_id": {"name": "customer_id"}
+      },
+      "depends_on": {"macros": [], "nodes": ["source.shop.raw.orders"]},
+      "config": {"enabled": true, "materialized": "view", "tags": ["staging"], "docs": {"show": true, "node_color": null}}
+    },
+    "model.shop.customer_names": {
+      "unique_id": "model.shop.customer_names", "resource_type": "model", "name": "customer_names",
+      "package_name": "shop", "database": "analytics", "schema": "staging", "alias": "customer_names",
+      "relation_name": null,
+      "original_file_path": "models/marts/customer_names.sql",
+      "columns": {},
+      "depends_on": {"nodes": ["source.shop.raw.customers"]},
+      "config": {"materialized": "ephemeral"}
+    },
+    "model.shop.fct_orders": {
+      "unique_id": "model.shop.fct_orders", "resource_type": "model", "name": "fct_orders",
+      "package_name": "shop", "database": "analytics", "schema": "marts", "alias": "fct_orders",
+      "relation_name": "`analytics`.`fct_orders`",
+      "original_file_path": "models/marts/fct_orders.sql",
+      "patch_path": "shop://models/marts/marts.yml",
+      "columns": {
+        "order_id": {"name": "order_id", "data_type": "bigint", "description": "Order key"},
+        "customer_name": {"name": "customer_name", "description": "Upper-cased"},
+        "amount": {"name": "amount"}
+      },
+      "depends_on": {"nodes": ["model.shop.stg_orders", "model.shop.customer_names"]},
+      "config": {
+        "enabled": true, "materialized": "incremental", "unique_key": ["order_id"],
+        "shard_key": ["order_id"], "sort_key": "order_id", "chunks": 4,
+        "full_refresh_strategy": "swap", "tags": ["marts", "daily"],
+        "docs": {"show": true, "node_color": "#7D3C98"}
+      }
+    },
+    "model.shop.not_compiled": {
+      "unique_id": "model.shop.not_compiled", "resource_type": "model", "name": "not_compiled",
+      "package_name": "shop", "database": "analytics", "alias": "not_compiled",
+      "relation_name": "`analytics`.`not_compiled`",
+      "original_file_path": "models/marts/not_compiled.sql",
+      "columns": {"order_id": {"name": "order_id"}},
+      "depends_on": {"nodes": ["model.shop.fct_orders"]},
+      "config": {"materialized": "table"}
+    },
+    "seed.shop.country_codes": {
+      "unique_id": "seed.shop.country_codes", "resource_type": "seed", "name": "country_codes",
+      "package_name": "shop", "database": "analytics", "alias": "country_codes",
+      "relation_name": "`analytics`.`country_codes`",
+      "original_file_path": "seeds/country_codes.csv",
+      "columns": {"code": {"name": "code", "data_type": "char(2)"}},
+      "depends_on": {"nodes": []},
+      "config": {"materialized": "seed"}
+    },
+    "test.shop.not_null_fct_orders_order_id": {
+      "unique_id": "test.shop.not_null_fct_orders_order_id", "resource_type": "test",
+      "name": "not_null_fct_orders_order_id", "depends_on": {"nodes": ["model.shop.fct_orders"]}
+    }
+  },
+  "sources": {
+    "source.shop.raw.orders": {
+      "unique_id": "source.shop.raw.orders", "resource_type": "source", "name": "orders",
+      "source_name": "raw", "database": "raw", "schema": "raw", "identifier": "orders",
+      "relation_name": "`raw`.`orders`", "original_file_path": "models/sources.yml",
+      "columns": {
+        "status": {"name": "status"}, "order_id": {"name": "order_id"},
+        "customer_id": {"name": "customer_id"}, "amount": {"name": "amount", "data_type": "decimal(10,2)"}
+      },
+      "config": {"enabled": true}
+    },
+    "source.shop.raw.customers": {
+      "unique_id": "source.shop.raw.customers", "resource_type": "source", "name": "customers",
+      "source_name": "raw", "database": "raw", "schema": "raw", "identifier": "customers",
+      "relation_name": "`raw`.`customers`", "original_file_path": "models/sources.yml",
+      "columns": {}, "config": {"enabled": true}
+    }
+  },
+  "macros": {"macro.shop.ignored": {"anything": [1, 2, 3]}},
+  "disabled": {
+    "model.shop.old_orders": [{
+      "unique_id": "model.shop.old_orders", "resource_type": "model", "name": "old_orders",
+      "package_name": "shop", "database": "analytics", "alias": "old_orders",
+      "original_file_path": "models/marts/old_orders.sql",
+      "config": {"enabled": false, "materialized": "table"}
+    }]
+  }
+}
