@@ -1,0 +1,20 @@
+[package]
+name = "s2-live"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+s2-catalog.workspace = true
+s2-project.workspace = true
+s2-graph.workspace = true
+s2-warehouse.workspace = true
+s2-lineage.workspace = true
+arrow.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+chrono = { version = "0.4", default-features = false, features = ["std", "clock"] }

@@ -7,7 +7,7 @@ Read from 127.0.0.1:3306 as dbt_s2_dev (target default) on 2026-12-07 09:12.
 | Tables asked for | 5 |
 | Found | 4 |
 | Not found | 1 |
-| Columns traced before | 71.4% |
+| Columns traced before | 79.4% |
 | Columns traced now | 100.0% |
 
 ## Not found

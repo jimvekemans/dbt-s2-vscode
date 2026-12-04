@@ -1,0 +1,106 @@
+//! Live mode over the read-only port: catalog sync, the file that keeps its result,
+//! and the report of what the warehouse knows that the YAML does not.
+//!
+//! Nothing here connects: every statement goes through a [`s2_warehouse::Warehouse`]
+//! the caller hands in.
+
+mod apply;
+mod drift;
+mod file;
+mod relations;
+mod report;
+mod sync;
+
+#[cfg(test)]
+mod tests;
+
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+use std::time::SystemTime;
+
+use s2_catalog::RelationKey;
+use s2_project::NodeId;
+
+pub use apply::{
+    CertainShare, SnapshotChanges, apply_snapshot_to_project, apply_warehouse_snapshot,
+    measure_certain_share,
+};
+pub use drift::{
+    AbsentColumn, DriftReport, MissingRelation, OutsideRelation, UndeclaredColumn,
+    compare_declared_with_warehouse,
+};
+pub use file::{
+    SnapshotFileError, WarehouseAddress, prepare_snapshot_path,
+    read_warehouse_snapshot, write_warehouse_snapshot,
+};
+pub use relations::gather_relations_to_sync;
+pub use report::{ReportContext, render_sync_report};
+pub use sync::sync_catalog;
+
+/// A relation sync reads, and why: a source declares it, a macro asked about it, or
+/// both.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RelationToSync {
+    pub relation: RelationKey,
+    pub source: Option<DeclaringSource>,
+    /// Models whose render asked for its columns.
+    pub asked_by: Vec<NodeId>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeclaringSource {
+    pub node: NodeId,
+    /// The `name:` of the source in YAML, e.g. `shop`.
+    pub source_name: String,
+    /// The `name:` of the table under it, e.g. `raw_orders`.
+    pub table_name: String,
+    /// Project-relative.
+    pub yaml_path: Option<PathBuf>,
+}
+
+impl DeclaringSource {
+    /// As users write it in `source()`: `shop.raw_orders`.
+    pub fn display(&self) -> String {
+        format!("{}.{}", self.source_name, self.table_name)
+    }
+}
+
+/// One column as `information_schema.columns` lists it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WarehouseColumn {
+    pub name: String,
+    /// `column_type`, e.g. `bigint(20) unsigned`, `decimal(18,2)`.
+    pub column_type: String,
+    pub nullable: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NotFoundReason {
+    /// No columns came back: the table does not exist, or the user may not read it.
+    NoColumns,
+    /// The name holds a control character, so it was not sent.
+    NameNotSent,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WarehouseRelation {
+    /// In table order.
+    Found(Vec<WarehouseColumn>),
+    NotFound(NotFoundReason),
+}
+
+/// What one sync read: every relation asked for, found or not.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WarehouseSnapshot {
+    pub read_at: SystemTime,
+    pub relations: BTreeMap<RelationKey, WarehouseRelation>,
+}
+
+impl WarehouseSnapshot {
+    pub fn count_found(&self) -> usize {
+        self.relations
+            .values()
+            .filter(|relation| matches!(relation, WarehouseRelation::Found(_)))
+            .count()
+    }
+}

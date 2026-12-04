@@ -3037,6 +3037,7 @@ dependencies = [
 name = "dbt-s2"
 version = "0.0.0"
 dependencies = [
+ "chrono",
  "clap",
  "kit-log",
  "miette",
@@ -3045,6 +3046,7 @@ dependencies = [
  "s2-engine",
  "s2-graph",
  "s2-lineage",
+ "s2-live",
  "s2-lsp",
  "s2-project",
  "s2-sql",
@@ -7763,6 +7765,22 @@ dependencies = [
  "s2-catalog",
  "s2-sql",
  "serde_json",
+]
+
+[[package]]
+name = "s2-live"
+version = "0.0.0"
+dependencies = [
+ "arrow",
+ "chrono",
+ "s2-catalog",
+ "s2-graph",
+ "s2-lineage",
+ "s2-project",
+ "s2-warehouse",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
