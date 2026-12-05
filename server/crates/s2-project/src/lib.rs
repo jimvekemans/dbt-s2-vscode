@@ -55,7 +55,8 @@ pub struct DeclaredColumn {
     pub description: String,
 }
 
-/// The dbt config keys the extension shows, including the SingleStore fork's.
+/// The dbt config keys the extension shows, including the SingleStore fork's. A key
+/// written as a string is a one-item list.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NodeConfig {
     pub enabled: bool,
@@ -67,6 +68,77 @@ pub struct NodeConfig {
     pub tags: Vec<String>,
     /// `docs.node_color`.
     pub node_color: Option<String>,
+    pub primary_key: Vec<String>,
+    pub unique_table_key: Vec<String>,
+    pub fulltext_key: Vec<String>,
+    pub unique_key: Vec<String>,
+    pub indexes: Vec<IndexSetting>,
+    /// From `reference`.
+    pub table_kind: TableKind,
+    /// From `storage_type`.
+    pub storage: Storage,
+    pub incremental_strategy: Option<String>,
+    pub chunk_output_by: Option<String>,
+    pub contract: Contract,
+    /// `meta.dbt_s2.allow`: lint rules this model opts out of.
+    pub allowed_rules: Vec<String>,
+}
+
+impl Default for NodeConfig {
+    fn default() -> NodeConfig {
+        NodeConfig {
+            enabled: true,
+            materialization: Materialization::Other,
+            shard_key: Vec::new(),
+            sort_key: Vec::new(),
+            chunks: None,
+            full_refresh_strategy: None,
+            tags: Vec::new(),
+            node_color: None,
+            primary_key: Vec::new(),
+            unique_table_key: Vec::new(),
+            fulltext_key: Vec::new(),
+            unique_key: Vec::new(),
+            indexes: Vec::new(),
+            table_kind: TableKind::Sharded,
+            storage: Storage::Columnstore,
+            incremental_strategy: None,
+            chunk_output_by: None,
+            contract: Contract::NotEnforced,
+            allowed_rules: Vec::new(),
+        }
+    }
+}
+
+/// One entry of `indexes`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IndexSetting {
+    pub columns: Vec<String>,
+    pub unique: Uniqueness,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Uniqueness {
+    Unique,
+    NotUnique,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TableKind {
+    Sharded,
+    Reference,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Storage {
+    Columnstore,
+    Rowstore,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Contract {
+    Enforced,
+    NotEnforced,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

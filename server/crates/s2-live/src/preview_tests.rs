@@ -43,14 +43,8 @@ fn golden(name: &str) -> String {
 
 fn config(materialization: Materialization) -> NodeConfig {
     NodeConfig {
-        enabled: true,
         materialization,
-        shard_key: Vec::new(),
-        sort_key: Vec::new(),
-        chunks: None,
-        full_refresh_strategy: None,
-        tags: Vec::new(),
-        node_color: None,
+        ..NodeConfig::default()
     }
 }
 

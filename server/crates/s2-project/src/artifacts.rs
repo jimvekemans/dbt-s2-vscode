@@ -10,13 +10,14 @@ use s2_catalog::{Catalog, DatabaseName, RelationKey};
 use s2_sourcemap::{RenderSpans, SourceMap, SpanPair, TextSpan};
 
 use crate::manifest::{
-    Manifest, ManifestNode, standardize_integer, standardize_string_list,
-    standardize_text,
+    Manifest, ManifestNode, standardize_flag, standardize_integer,
+    standardize_string_list, standardize_text,
 };
 use crate::{
-    CompiledRender, DeclaredColumn, Materialization, NodeConfig, NodeId, NodeKind,
-    ProblemKind, ProjectError, ProjectNode, ProjectSnapshot, ProjectSource,
-    RenderProblem, RenderVariant, SnapshotUpdate,
+    CompiledRender, Contract, DeclaredColumn, IndexSetting, Materialization,
+    NodeConfig, NodeId, NodeKind, ProblemKind, ProjectError, ProjectNode,
+    ProjectSnapshot, ProjectSource, RenderProblem, RenderVariant, SnapshotUpdate,
+    Storage, TableKind, Uniqueness,
 };
 
 #[derive(Debug, Clone)]
@@ -310,6 +311,24 @@ fn prepare_config(entry: &ManifestNode, kind: NodeKind) -> NodeConfig {
         .get("node_color")
         .and_then(|color| color.as_str())
         .map(str::to_string);
+    let table_kind = match standardize_flag(&config.reference) {
+        Some(true) => TableKind::Reference,
+        _ => TableKind::Sharded,
+    };
+    let storage = match standardize_text(&config.storage_type) {
+        Some(text) if text.eq_ignore_ascii_case("rowstore") => Storage::Rowstore,
+        _ => Storage::Columnstore,
+    };
+    let contract = match standardize_flag(&config.contract["enforced"]) {
+        Some(true) => Contract::Enforced,
+        _ => Contract::NotEnforced,
+    };
+    let mut allowed_rules = standardize_allowed_rules(&config.meta);
+    for rule in standardize_allowed_rules(&entry.meta) {
+        if !allowed_rules.contains(&rule) {
+            allowed_rules.push(rule);
+        }
+    }
     NodeConfig {
         enabled: config.enabled.unwrap_or(true),
         materialization,
@@ -319,7 +338,39 @@ fn prepare_config(entry: &ManifestNode, kind: NodeKind) -> NodeConfig {
         full_refresh_strategy: standardize_text(&config.full_refresh_strategy),
         tags: standardize_string_list(&config.tags),
         node_color,
+        primary_key: standardize_string_list(&config.primary_key),
+        unique_table_key: standardize_string_list(&config.unique_table_key),
+        fulltext_key: standardize_string_list(&config.fulltext_key),
+        unique_key: standardize_string_list(&config.unique_key),
+        indexes: standardize_indexes(&config.indexes),
+        table_kind,
+        storage,
+        incremental_strategy: standardize_text(&config.incremental_strategy),
+        chunk_output_by: standardize_text(&config.chunk_output_by),
+        contract,
+        allowed_rules,
     }
+}
+
+/// `[{columns: [...], unique: true}, ...]`; entries of another shape are skipped.
+fn standardize_indexes(value: &serde_json::Value) -> Vec<IndexSetting> {
+    let entries = value.as_array().map(Vec::as_slice).unwrap_or_default();
+    entries
+        .iter()
+        .filter(|entry| entry.get("columns").is_some())
+        .map(|entry| IndexSetting {
+            columns: standardize_string_list(&entry["columns"]),
+            unique: match standardize_flag(&entry["unique"]) {
+                Some(true) => Uniqueness::Unique,
+                _ => Uniqueness::NotUnique,
+            },
+        })
+        .collect()
+}
+
+/// `meta.dbt_s2.allow`, a rule or a list of them.
+fn standardize_allowed_rules(meta: &serde_json::Value) -> Vec<String> {
+    standardize_string_list(&meta["dbt_s2"]["allow"])
 }
 
 /// `relation_name` as rendered; `database` + alias when there is none (ephemeral).

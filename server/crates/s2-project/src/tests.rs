@@ -298,3 +298,78 @@ fn artifacts_report_no_introspected_relations() {
     project.load_project().unwrap();
     assert!(project.gather_introspected_relations().is_empty());
 }
+
+fn manifest_with_model(config: &str, top: &str) -> String {
+    format!(
+        r#"{{"metadata": {{"project_name": "keys"}}, "nodes": {{"model.keys.m": {{
+            "unique_id": "model.keys.m", "resource_type": "model", "name": "m",
+            "database": "analytics", "schema": "analytics",
+            "config": {config} {top} }}}}}}"#
+    )
+}
+
+fn model_config(config: &str, top: &str) -> NodeConfig {
+    let text = manifest_with_model(config, top);
+    let snapshot = prepare_snapshot_from_manifest(&text, None).unwrap();
+    node(&snapshot, "model.keys.m").config.clone()
+}
+
+#[test]
+fn key_settings_are_read_as_lists_from_strings_or_lists() {
+    let config = model_config(
+        r#"{"materialized": "incremental", "primary_key": "id",
+            "unique_table_key": ["id", "day"], "fulltext_key": "body",
+            "unique_key": ["id"], "incremental_strategy": "merge",
+            "chunk_output_by": "id",
+            "indexes": [{"columns": ["a", "b"], "unique": true}, {"columns": "c"},
+                        {"name": "clickhouse", "definition": "x"}]}"#,
+        "",
+    );
+    assert_eq!(config.primary_key, ["id"]);
+    assert_eq!(config.unique_table_key, ["id", "day"]);
+    assert_eq!(config.fulltext_key, ["body"]);
+    assert_eq!(config.unique_key, ["id"]);
+    assert_eq!(config.incremental_strategy.as_deref(), Some("merge"));
+    assert_eq!(config.chunk_output_by.as_deref(), Some("id"));
+    assert_eq!(
+        config.indexes,
+        [
+            IndexSetting {
+                columns: vec!["a".to_string(), "b".to_string()],
+                unique: Uniqueness::Unique,
+            },
+            IndexSetting {
+                columns: vec!["c".to_string()],
+                unique: Uniqueness::NotUnique,
+            },
+        ]
+    );
+}
+
+#[test]
+fn table_kind_storage_and_contract_have_their_defaults() {
+    let plain = model_config(r#"{"materialized": "table"}"#, "");
+    assert_eq!(plain.table_kind, TableKind::Sharded);
+    assert_eq!(plain.storage, Storage::Columnstore);
+    assert_eq!(plain.contract, Contract::NotEnforced);
+    let set = model_config(
+        r#"{"materialized": "table", "reference": "true", "storage_type": "ROWSTORE",
+            "contract": {"enforced": true}}"#,
+        "",
+    );
+    assert_eq!(set.table_kind, TableKind::Reference);
+    assert_eq!(set.storage, Storage::Rowstore);
+    assert_eq!(set.contract, Contract::Enforced);
+}
+
+#[test]
+fn allowed_rules_come_from_meta_under_config_or_on_the_model() {
+    let under_config = model_config(
+        r#"{"meta": {"dbt_s2": {"allow": ["chunk-group", "shard-key"]}}}"#,
+        "",
+    );
+    assert_eq!(under_config.allowed_rules, ["chunk-group", "shard-key"]);
+    let on_the_model =
+        model_config("{}", r#", "meta": {"dbt_s2": {"allow": "select-star"}}"#);
+    assert_eq!(on_the_model.allowed_rules, ["select-star"]);
+}

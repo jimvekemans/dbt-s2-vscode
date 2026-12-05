@@ -42,6 +42,7 @@ pub(crate) struct ManifestNode {
     pub columns: Vec<ManifestColumn>,
     pub depends_on: DependsOn,
     pub config: ManifestConfig,
+    pub meta: Value,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -71,6 +72,17 @@ pub(crate) struct ManifestConfig {
     pub tags: Value,
     pub docs: Value,
     pub delimiter: Value,
+    pub primary_key: Value,
+    pub unique_table_key: Value,
+    pub fulltext_key: Value,
+    pub unique_key: Value,
+    pub indexes: Value,
+    pub reference: Value,
+    pub storage_type: Value,
+    pub incremental_strategy: Value,
+    pub chunk_output_by: Value,
+    pub contract: Value,
+    pub meta: Value,
 }
 
 /// A string or a list of strings, as a list.
@@ -89,6 +101,15 @@ pub(crate) fn standardize_text(value: &Value) -> Option<String> {
     match value {
         Value::String(text) => Some(text.clone()),
         Value::Number(number) => Some(number.to_string()),
+        _ => None,
+    }
+}
+
+/// `true`, `false`, or the same as text.
+pub(crate) fn standardize_flag(value: &Value) -> Option<bool> {
+    match value {
+        Value::Bool(flag) => Some(*flag),
+        Value::String(text) => text.trim().to_lowercase().parse().ok(),
         _ => None,
     }
 }
