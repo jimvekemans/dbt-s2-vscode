@@ -199,6 +199,10 @@ pub fn standardize_syntax_message(message: &str) -> String {
         Some((expected, found)) => format!("{expected}, found `{found}`"),
         None => text,
     };
+    // Words a message never uses.
+    let text = text
+        .replace("token", "symbol")
+        .replace(" scope modifier", " modifier");
     format!("SQL syntax error: {text}")
 }
 

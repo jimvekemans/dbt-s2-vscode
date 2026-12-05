@@ -1,5 +1,5 @@
 use super::*;
-use crate::statements::parse_statement_at;
+use crate::statements::{parse_statement_alone, parse_statement_at};
 
 /// `models/marts/customer_orders.sql` of `lint_vault` with its `ref`s replaced by
 /// table names and its chunk macros removed; the lines stay where they are.
@@ -295,6 +295,12 @@ fn anything_else_keeps_the_parsers_words() {
         "SQL syntax error: expected end of statement, found `over`"
     );
     assert_eq!(&sql[problem.at.start..problem.at.end], "over");
+    assert_eq!(
+        standardize_syntax_message(
+            "No infix parser for token Foo at Line: 1, Column: 2"
+        ),
+        "SQL syntax error: No infix parser for symbol Foo"
+    );
     let problem = only_problem("select 'unterminated");
     assert!(
         problem.message.starts_with("SQL syntax error: "),
@@ -400,17 +406,6 @@ fn a_claimed_repair_always_parses() {
         }
     }
     assert!(claimed > tokens.len() / 2, "{claimed} of {}", tokens.len());
-}
-
-#[test]
-fn a_broken_statement_costs_a_bounded_number_of_parses() {
-    let sql = change_line(26, "        orders.amount");
-    let text = SqlText::new(&sql);
-    let statement = TextSpan::new(0, sql.trim_end().len());
-    let message = parse_statement_at(&text, statement).unwrap_err();
-    let started = std::time::Instant::now();
-    crate::syntax::describe_syntax_problem(&text, statement, &message);
-    assert!(started.elapsed() < std::time::Duration::from_secs(1));
 }
 
 fn fixture_models() -> Vec<(std::path::PathBuf, String)> {
@@ -522,4 +517,29 @@ fn every_syntax_golden_matches() {
     let scratch = problems("select 1; selct 2; select 3 from; select 4");
     assert_eq!(scratch[1].message, blocks[9]);
     assert_eq!(blocks.len(), 10);
+}
+
+/// The parser stops at `over` and no repair helps: the costliest case.
+#[test]
+fn a_long_broken_statement_is_described_in_bounded_time() {
+    let select = "select a.col_one, b.col_two, sum(c.amount) as total from t1 a \
+                  join t2 b on a.id = b.id join t3 c on c.id = b.id where a.x > 1 \
+                  group by a.col_one, b.col_two";
+    let mut sql = String::new();
+    while sql.len() < 90_000 {
+        sql.push_str(select);
+        sql.push_str("\nunion all\n");
+    }
+    sql.push_str("select a from t limit 1 over");
+    let started = std::time::Instant::now();
+    assert!(parse_statement_alone(&sql).is_err());
+    let one_parse = started.elapsed();
+    let started = std::time::Instant::now();
+    let problem = only_problem(&sql);
+    let describing = started.elapsed();
+    assert_eq!(problem.kind, SyntaxProblemKind::Other);
+    assert!(
+        describing < one_parse * (MAX_REPAIR_PARSES as u32 + 2),
+        "one parse {one_parse:?}, describing {describing:?}"
+    );
 }
