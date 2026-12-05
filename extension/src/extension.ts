@@ -2,6 +2,7 @@ import * as vscode from "vscode";
 import { CompiledSqlViews } from "./compiled";
 import { registerImpact } from "./impact";
 import { LineagePanel } from "./lineagePanel";
+import { registerLint } from "./lint";
 import { LiveMode } from "./live";
 import { Projects } from "./projects";
 import { ReportDocuments } from "./reportDocuments";
@@ -33,6 +34,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<DbtS2A
     new LineagePanel(context.extensionUri, projects),
     new CompiledSqlViews(projects),
     registerImpact(projects, reports),
+    registerLint(context.extension, projects, reports),
   );
   await projects.discover();
   return { projects };

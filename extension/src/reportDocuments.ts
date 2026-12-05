@@ -1,17 +1,40 @@
-// Read-only Markdown documents shown in a preview tab.
+// Read-only Markdown documents shown in a preview tab, and read-only texts beside the editor.
 
 import * as fs from "node:fs";
 import * as path from "node:path";
 import * as vscode from "vscode";
 import { openableLinks } from "./reports";
 
+const TEXT_SCHEME = "dbt-s2-text";
+
 /**
  * Reports are written as files under the extension's storage and previewed from there:
  * the Markdown preview opens relative links from a file, but renders `file:` links
  * and links from virtual documents as plain text or not at all.
  */
-export class ReportDocuments implements vscode.Disposable {
-  constructor(private readonly storageDir: string) {}
+export class ReportDocuments implements vscode.TextDocumentContentProvider, vscode.Disposable {
+  private readonly texts = new Map<string, string>();
+  private readonly changed = new vscode.EventEmitter<vscode.Uri>();
+  readonly onDidChange = this.changed.event;
+  private readonly provider: vscode.Disposable;
+
+  constructor(private readonly storageDir: string) {
+    this.provider = vscode.workspace.registerTextDocumentContentProvider(TEXT_SCHEME, this);
+  }
+
+  /** A read-only document beside the editor; its tab reads `name`. */
+  async showText(name: string, text: string): Promise<void> {
+    const uri = vscode.Uri.from({ scheme: TEXT_SCHEME, path: `/${name}` });
+    this.texts.set(uri.toString(), text);
+    this.changed.fire(uri);
+    const doc = await vscode.workspace.openTextDocument(uri);
+    await vscode.languages.setTextDocumentLanguage(doc, "markdown");
+    await vscode.window.showTextDocument(doc, { viewColumn: vscode.ViewColumn.Beside, preview: false });
+  }
+
+  provideTextDocumentContent(uri: vscode.Uri): string {
+    return this.texts.get(uri.toString()) ?? "";
+  }
 
   /** `projectDir`: where the report's project-relative and `file:` links point. */
   async show(title: string, markdown: string, projectDir: string): Promise<void> {
@@ -22,7 +45,10 @@ export class ReportDocuments implements vscode.Disposable {
     await vscode.commands.executeCommand("markdown.showPreview", vscode.Uri.file(file));
   }
 
-  dispose(): void {}
+  dispose(): void {
+    this.provider.dispose();
+    this.changed.dispose();
+  }
 }
 
 export function errorText(error: unknown): string {

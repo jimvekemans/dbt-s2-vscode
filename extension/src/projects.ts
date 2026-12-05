@@ -19,8 +19,10 @@ import {
 } from "vscode-languageclient/node";
 import { assembleEnv, envFileCandidates, parseDotEnv, type Env } from "./env";
 import type { InitializationOptions } from "./generated/InitializationOptions";
-import { INSTALL_PACKAGES, STATUS } from "./generated/methods";
+import type { LintOptions } from "./generated/LintOptions";
+import { INSTALL_PACKAGES, LINT_OPTIONS, STATUS } from "./generated/methods";
 import type { StatusParams } from "./generated/StatusParams";
+import { DISABLED_RULES_SETTING } from "./lintText";
 import { chooseServerPath, expandPath } from "./serverPath";
 import { isProjectFolderEvent } from "./watch";
 
@@ -85,6 +87,17 @@ export class ProjectServer implements vscode.Disposable {
     return params === undefined ? this.client.sendRequest<R>(method) : this.client.sendRequest<R>(method, params);
   }
 
+  /** The lint options of the settings, sent without a restart when they change. */
+  lintOptions(): LintOptions {
+    const disabledRules = vscode.workspace.getConfiguration(undefined, this.folder.uri).get<string[]>(DISABLED_RULES_SETTING);
+    return { disabledRules: disabledRules ?? [] };
+  }
+
+  async sendLintOptions(): Promise<void> {
+    if (!this.client || !this.running) return;
+    await this.client.sendNotification(LINT_OPTIONS, this.lintOptions());
+  }
+
   /** Env files this server reads, for the restart watcher. */
   envFiles(): string[] {
     const extra = vscode.workspace.getConfiguration("dbtS2", this.folder.uri).get<string>("envFile");
@@ -134,7 +147,7 @@ export class ProjectServer implements vscode.Disposable {
       return;
     }
 
-    const options: InitializationOptions = { projectDir: this.projectDir };
+    const options: InitializationOptions = { projectDir: this.projectDir, lint: this.lintOptions() };
     const profilesDir = config.get<string>("profilesDir")?.trim();
     if (profilesDir) options.profilesDir = expandPath(profilesDir, this.folder.uri.fsPath, os.homedir());
     const target = config.get<string>("target")?.trim();
@@ -301,6 +314,7 @@ export class Projects implements vscode.Disposable {
       vscode.workspace.onDidChangeConfiguration((event) => {
         for (const server of this.servers.values()) {
           if (affectsServer(event, server.folder.uri)) this.scheduleRestart(server, "settings changed");
+          else if (event.affectsConfiguration(DISABLED_RULES_SETTING, server.folder.uri)) void server.sendLintOptions();
         }
       }),
       vscode.window.onDidChangeActiveTextEditor((editor) => {

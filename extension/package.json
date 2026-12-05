@@ -140,6 +140,16 @@
         "command": "dbtS2.forgetWarehouseColumns",
         "title": "Forget Warehouse Columns",
         "category": "dbt S2"
+      },
+      {
+        "command": "dbtS2.showChunkPlan",
+        "title": "Show Chunk Plan",
+        "category": "dbt S2"
+      },
+      {
+        "command": "dbtS2.explainRule",
+        "title": "Explain Lint Rule",
+        "category": "dbt S2"
       }
     ],
     "menus": {
@@ -167,6 +177,14 @@
         {
           "command": "dbtS2.previewCte",
           "when": "false"
+        },
+        {
+          "command": "dbtS2.showChunkPlan",
+          "when": "dbtS2.active"
+        },
+        {
+          "command": "dbtS2.explainRule",
+          "when": "dbtS2.active"
         }
       ],
       "editor/context": [
@@ -315,6 +333,46 @@
           "minimum": 1,
           "maximum": 10,
           "markdownDescription": "How many models the Lineage panel shows on each side of the centre when it opens.",
+          "scope": "resource"
+        },
+        "dbtS2.lint.disabledRules": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "enum": [
+              "chunk-join",
+              "chunk-repeat",
+              "chunk-group",
+              "chunk-window",
+              "chunk-limit",
+              "chunk-no-key",
+              "chunk-output",
+              "key-column",
+              "table-keys",
+              "shard-key",
+              "yaml-column",
+              "contract-column",
+              "select-star"
+            ],
+            "enumDescriptions": [
+              "a join between two chunk-filtered inputs that does not match their filter columns",
+              "rows that every chunk of a rebuild returns again",
+              "a GROUP BY, DISTINCT or aggregate that leaves out the chunk key",
+              "a window that is not partitioned by the chunk key",
+              "a LIMIT in a chunked rebuild",
+              "chunks with nothing to split on",
+              "chunks that split the result instead of the inputs",
+              "a key setting that names a column the model does not return",
+              "key settings that SingleStore refuses together",
+              "a shard key that the joins on the table do not use",
+              "a column the YAML lists and the SQL does not return",
+              "an enforced contract whose columns differ from the SQL",
+              "a star over a table whose columns are not known"
+            ]
+          },
+          "uniqueItems": true,
+          "default": [],
+          "markdownDescription": "Lint rules whose findings are not shown. `dbt-s2 lint --explain <rule>` says what each one finds. A model can allow a rule for itself with `meta: {dbt_s2: {allow: [<rule>]}}`.",
           "scope": "resource"
         },
         "dbtS2.server.path": {
