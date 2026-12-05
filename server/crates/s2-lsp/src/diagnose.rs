@@ -55,7 +55,9 @@ impl Diagnoser {
         project: IndexedProject,
         root: PathBuf,
     ) -> Diagnoser {
-        let served = Analysis::build(project.clone(), root, Staleness::default());
+        let macro_names = engine.gather_macro_names();
+        let served =
+            Analysis::build(project.clone(), root, Staleness::default(), macro_names);
         let skipped_rules = BTreeSet::new();
         let base = gather_diagnostics(&served);
         let lint = run_lint(served.project_index(), &skipped_rules);

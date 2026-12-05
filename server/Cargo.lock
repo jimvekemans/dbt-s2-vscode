@@ -7845,6 +7845,8 @@ dependencies = [
  "lsp-server",
  "lsp-types",
  "s2-catalog",
+ "s2-diagnose",
+ "s2-draft",
  "s2-engine",
  "s2-graph",
  "s2-lineage",

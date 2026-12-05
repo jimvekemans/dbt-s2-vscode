@@ -359,7 +359,9 @@ fn record_model(
 fn describe_outcome(outcome: &TypedOutcome) -> &'static str {
     match outcome {
         TypedOutcome::Analysed => "read",
-        TypedOutcome::NotAnalysed(Blocked::Jinja { .. }) => "not read: Jinja error",
+        TypedOutcome::NotAnalysed(Blocked::Jinja { .. } | Blocked::JinjaText(_)) => {
+            "not read: Jinja error"
+        }
         TypedOutcome::NotAnalysed(Blocked::TookTooLong) => {
             "not read: Jinja did not finish in time"
         }

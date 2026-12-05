@@ -19,10 +19,14 @@ use s2_sourcemap::{SourceMap, TextSpan};
 use s2_sql::{LineColumn, SqlText, Utf16Position};
 
 use crate::analysis::{Analysis, BufferIndex, range_of};
-use crate::diagnostics::{gather_buffer_diagnostics, prepare_jinja_diagnostic};
+use crate::diagnostics::{
+    describe_jinja_problem, gather_buffer_diagnostics, move_fix_data,
+    prepare_jinja_diagnostic, prepare_jinja_problem_diagnostic,
+};
 use crate::documents::TextChange;
 use crate::lint::lint_buffer;
-use crate::protocol::TextRange;
+use crate::protocol::{TextPosition, TextRange};
+use s2_draft::{JinjaProblem, check_jinja, scan_jinja};
 
 /// Time spent per step of one analysis.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -60,6 +64,8 @@ pub enum Blocked {
         at: Option<TemplatePlace>,
     },
     TookTooLong,
+    /// A Jinja problem in dbt S2's words, at its place in the text.
+    JinjaText(JinjaProblem),
     /// The analysis stopped on a fault of dbt S2.
     Failed {
         message: String,
@@ -72,6 +78,7 @@ impl Blocked {
             Blocked::Jinja { message, .. } | Blocked::Failed { message } => {
                 message.clone()
             }
+            Blocked::JinjaText(problem) => problem.message.clone(),
             Blocked::TookTooLong => CannotRender::TookTooLong.to_string(),
         }
     }
@@ -111,7 +118,14 @@ pub fn analyse_buffer(
         };
     };
     let started = Instant::now();
-    let rendered = render_variants(context.engine, &saved, text);
+    let macro_names = context.served.project_index().macro_names();
+    if let Some(problem) = check_jinja(&scan_jinja(text)).into_iter().next() {
+        return BufferAnalysis {
+            outcome: BufferOutcome::Blocked(Blocked::JinjaText(problem)),
+            times,
+        };
+    }
+    let rendered = render_variants(context.engine, &saved, text, &macro_names);
     times.render = started.elapsed();
     let (node, problems) = match rendered {
         Ok(rendered) => rendered,
@@ -173,6 +187,7 @@ fn render_variants(
     engine: &EngineProject,
     saved: &ProjectNode,
     text: &str,
+    macro_names: &[String],
 ) -> Result<(ProjectNode, Vec<RenderProblem>), BufferOutcome> {
     let mut node = saved.clone();
     node.renders.clear();
@@ -204,12 +219,17 @@ fn render_variants(
                 at: None,
             },
         };
+        let message = describe_engine_message(&failure);
         problems.push(RenderProblem {
             node: saved.id.clone(),
             variant,
             kind: ProblemKind::NotCompiled,
-            message: describe_engine_message(&failure),
+            message: message.clone(),
         });
+        let failure = match describe_jinja_problem(text, Some(&message), macro_names) {
+            Some(problem) => Blocked::JinjaText(problem),
+            None => failure,
+        };
         first_failure.get_or_insert(failure);
     }
     match (node.renders.is_empty(), first_failure) {
@@ -327,6 +347,21 @@ pub fn compose_buffer_diagnostics(
     if matches!(reason, Blocked::Failed { .. }) {
         return moved;
     }
+    if let Blocked::JinjaText(problem) = reason {
+        let error =
+            prepare_jinja_problem_diagnostic(&SqlText::new(blocked_text), problem);
+        let on_screen_error =
+            move_diagnostics(std::slice::from_ref(&error), blocked_text, on_screen);
+        for error in on_screen_error {
+            let known = moved.iter().any(|diagnostic| {
+                diagnostic.range == error.range && diagnostic.message == error.message
+            });
+            if !known {
+                moved.push(error);
+            }
+        }
+        return moved;
+    }
     let blocked_sql = SqlText::new(blocked_text);
     let changed = TextChange::between(analysed, blocked_text)
         .region()
@@ -334,7 +369,9 @@ pub fn compose_buffer_diagnostics(
     let elsewhere = range_of(&blocked_sql, changed);
     let (message, at) = match reason {
         Blocked::Jinja { message, at } => (message.clone(), at.as_ref()),
-        Blocked::TookTooLong | Blocked::Failed { .. } => (reason.message(), None),
+        Blocked::TookTooLong | Blocked::Failed { .. } | Blocked::JinjaText(_) => {
+            (reason.message(), None)
+        }
     };
     let place = at.map(|place| {
         let at = LineColumn {
@@ -384,10 +421,28 @@ pub fn move_diagnostics(
         .iter()
         .filter_map(|diagnostic| {
             let range = move_range(&change, &before, &after, diagnostic.range)?;
-            Some(Diagnostic {
+            let mut moved = Diagnostic {
                 range,
                 ..diagnostic.clone()
-            })
+            };
+            move_fix_data(&mut moved, &|range: TextRange| {
+                let range = lsp_types::Range::new(
+                    lsp_types::Position::new(range.start.line, range.start.character),
+                    lsp_types::Position::new(range.end.line, range.end.character),
+                );
+                let moved = move_range(&change, &before, &after, range)?;
+                Some(TextRange {
+                    start: TextPosition {
+                        line: moved.start.line,
+                        character: moved.start.character,
+                    },
+                    end: TextPosition {
+                        line: moved.end.line,
+                        character: moved.end.character,
+                    },
+                })
+            });
+            Some(moved)
         })
         .collect()
 }

@@ -613,7 +613,13 @@ impl Worker {
             return;
         };
         let root = self.options.project_root();
-        let fresh = Analysis::build(current.clone(), root, Staleness::default());
+        let macro_names = self
+            .engine
+            .as_ref()
+            .map(EngineProject::gather_macro_names)
+            .unwrap_or_default();
+        let fresh =
+            Analysis::build(current.clone(), root, Staleness::default(), macro_names);
         let base = gather_diagnostics(&fresh);
         let newly_broken: BTreeSet<PathBuf> = match &self.last_good {
             Some(last_good) => {

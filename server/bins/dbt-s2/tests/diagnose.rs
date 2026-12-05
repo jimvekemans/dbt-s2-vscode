@@ -151,3 +151,234 @@ fn diagnose_all_compares_typed_with_saved() {
     );
     assert!(written.contains(ORDERS_PER_COUNTRY));
 }
+
+/// The fenced blocks of one section of `fixtures/edit/goldens/errors.md`, in order.
+fn golden_blocks(section: &str) -> Vec<String> {
+    let text =
+        std::fs::read_to_string(fixtures().join("edit/goldens/errors.md")).unwrap();
+    let section = text.split(&format!("\n## {section}\n")).nth(1).unwrap();
+    let section = section.split("\n## ").next().unwrap();
+    section
+        .split("```\n")
+        .skip(1)
+        .step_by(2)
+        .map(|block| block.trim_end().to_string())
+        .collect()
+}
+
+/// One example of `errors.md`: a line of `customer_orders.sql` typed differently, and
+/// the problem it gives.
+struct Example {
+    line: usize,
+    typed: &'static str,
+    code: &'static str,
+    severity: &'static str,
+    place: &'static str,
+    message: (&'static str, usize),
+}
+
+const EXAMPLES: [Example; 13] = [
+    Example {
+        line: 34,
+        typed: "    join links on links.hub_custmer_hkey = customers.hub_customer_hkey",
+        code: "unknown-column",
+        severity: "warning",
+        place: "34:25-34:41",
+        message: ("unknown-column", 0),
+    },
+    Example {
+        line: 26,
+        typed: "        amont,",
+        code: "unknown-column",
+        severity: "warning",
+        place: "26:9-26:14",
+        message: ("unknown-column", 2),
+    },
+    Example {
+        line: 39,
+        typed: "    customer_key,",
+        code: "unknown-column",
+        severity: "warning",
+        place: "39:5-39:17",
+        message: ("unknown-column", 4),
+    },
+    Example {
+        line: 29,
+        typed: "            partition by hub_customer_hkey",
+        code: "ambiguous-column",
+        severity: "warning",
+        place: "29:26-29:43",
+        message: ("ambiguous-column", 0),
+    },
+    Example {
+        line: 32,
+        typed: "    from custmers",
+        code: "unknown-table",
+        severity: "warning",
+        place: "32:10-32:18",
+        message: ("unknown-table", 0),
+    },
+    Example {
+        line: 2,
+        typed: "    select * from hub_customer",
+        code: "not-a-ref",
+        severity: "warning",
+        place: "2:19-2:31",
+        message: ("not-a-ref", 0),
+    },
+    Example {
+        line: 26,
+        typed: "        orders.amount",
+        code: "sql-syntax",
+        severity: "error",
+        place: "26:16-26:22",
+        message: ("sql-syntax", 0),
+    },
+    Example {
+        line: 31,
+        typed: "        ) as order_rank,",
+        code: "sql-syntax",
+        severity: "error",
+        place: "31:24-31:25",
+        message: ("sql-syntax", 1),
+    },
+    Example {
+        line: 36,
+        typed: "    left join countries on",
+        code: "sql-syntax",
+        severity: "error",
+        place: "36:25-36:27",
+        message: ("sql-syntax", 2),
+    },
+    Example {
+        line: 37,
+        typed: "",
+        code: "sql-syntax",
+        severity: "error",
+        place: "38:1-38:7",
+        message: ("sql-syntax", 3),
+    },
+    Example {
+        line: 37,
+        typed: "))",
+        code: "sql-syntax",
+        severity: "error",
+        place: "37:2-37:3",
+        message: ("sql-syntax", 5),
+    },
+    Example {
+        line: 38,
+        typed: "selct",
+        code: "sql-syntax",
+        severity: "error",
+        place: "38:1-38:6",
+        message: ("sql-syntax", 6),
+    },
+    Example {
+        line: 2,
+        typed: "    select * from {{ ref('hub_customer') ",
+        code: "jinja",
+        severity: "error",
+        place: "2:19-2:21",
+        message: ("jinja", 0),
+    },
+];
+
+const CUSTOMER_ORDERS: &str = "models/marts/customer_orders.sql";
+
+/// `customer_orders.sql` without its three chunk macros; the lines stay where they are.
+fn customer_orders() -> String {
+    let text =
+        std::fs::read_to_string(fixtures().join("lint_vault").join(CUSTOMER_ORDERS))
+            .unwrap();
+    [3, 7, 12]
+        .iter()
+        .fold(text, |text, line| change_line(&text, *line, ""))
+}
+
+fn change_line(text: &str, line: usize, new_text: &str) -> String {
+    text.split_inclusive('\n')
+        .enumerate()
+        .map(|(index, old)| match index + 1 == line {
+            true => format!("{new_text}\n"),
+            false => old.to_string(),
+        })
+        .collect()
+}
+
+/// The lines of `errors.md`'s codes.
+fn golden_lines(stdout: &str) -> Vec<String> {
+    let codes = [
+        "sql-syntax",
+        "unknown-column",
+        "ambiguous-column",
+        "unknown-table",
+        "not-a-ref",
+        "jinja",
+    ];
+    stdout
+        .lines()
+        .filter(|line| codes.iter().any(|code| line.contains(&format!(" {code} "))))
+        .map(str::to_string)
+        .collect()
+}
+
+#[test]
+fn diagnose_matches_every_golden() {
+    let base = diagnose(
+        "golden-base",
+        &[CUSTOMER_ORDERS, "--stdin"],
+        Some(&customer_orders()),
+    );
+    assert_eq!(
+        golden_lines(&base.stdout),
+        Vec::<String>::new(),
+        "{}",
+        base.stdout
+    );
+    let mut examples: Vec<(String, String)> = EXAMPLES
+        .iter()
+        .map(|example| {
+            let text = change_line(&customer_orders(), example.line, example.typed);
+            let (section, index) = example.message;
+            let message = &golden_blocks(section)[index];
+            let expected = format!(
+                "{CUSTOMER_ORDERS}:{} {} {} {message}",
+                example.place, example.severity, example.code
+            );
+            (text, expected)
+        })
+        .collect();
+    let unknown_macro = change_line(
+        &customer_orders(),
+        3,
+        "    {{ chunk_were('hub_customer_hkey') }}",
+    );
+    examples.push((
+        unknown_macro,
+        format!(
+            "{CUSTOMER_ORDERS}:3:8-3:18 error jinja {}",
+            golden_blocks("jinja")[1]
+        ),
+    ));
+    let far_table = change_line(&customer_orders(), 32, "    from archive.old_orders");
+    examples.push((
+        far_table,
+        format!(
+            "{CUSTOMER_ORDERS}:32:10-32:28 hint unknown-table {}",
+            golden_blocks("unknown-table")[2]
+        ),
+    ));
+    for (index, (text, expected)) in examples.iter().enumerate() {
+        let ran = diagnose(
+            &format!("golden-{index}"),
+            &[CUSTOMER_ORDERS, "--stdin"],
+            Some(text),
+        );
+        assert_eq!(
+            golden_lines(&ran.stdout),
+            std::slice::from_ref(expected),
+            "example {index}"
+        );
+    }
+}

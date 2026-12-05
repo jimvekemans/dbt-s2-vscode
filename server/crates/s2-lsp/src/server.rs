@@ -22,10 +22,12 @@ use lsp_types::request::{
     HoverRequest, References, Request as _,
 };
 use lsp_types::{
-    CodeActionParams, CodeLens, CodeLensParams, Command, Diagnostic, DocumentSymbol,
+    CodeAction, CodeActionKind, CodeActionOrCommand, CodeActionParams, CodeLens,
+    CodeLensParams, Command, Diagnostic, DocumentChanges, DocumentSymbol,
     DocumentSymbolParams, GotoDefinitionParams, Hover, HoverContents, HoverParams,
-    Location, LogMessageParams, MarkupContent, MarkupKind, MessageType, Position,
-    PublishDiagnosticsParams, Range, ReferenceParams, SymbolKind, Uri,
+    Location, LogMessageParams, MarkupContent, MarkupKind, MessageType, OneOf,
+    OptionalVersionedTextDocumentIdentifier, Position, PublishDiagnosticsParams, Range,
+    ReferenceParams, SymbolKind, TextDocumentEdit, TextEdit, Uri, WorkspaceEdit,
 };
 use s2_lint::Rule;
 use s2_sql::{SqlText, Utf16Position};
@@ -36,6 +38,7 @@ use serde_json::Value;
 use crate::analysis::{Analysis, BufferIndex, FileIndex, range_of};
 use crate::buffer::{Blocked, BufferOutcome, compose_buffer_diagnostics, move_range};
 use crate::describe::hover_for_spot;
+use crate::diagnostics::read_fix_data;
 use crate::documents::{DocumentStore, TextChange};
 use crate::lint::{prepare_chunk_lens, prepare_explain_actions};
 use crate::live::{
@@ -104,6 +107,8 @@ struct State {
     as_you_type: AsYouType,
     /// The worker is reading the whole project again.
     reading_again: bool,
+    /// By URI: the document version the last diagnostics were published for.
+    published_versions: BTreeMap<String, Option<i32>>,
 }
 
 /// The analyses of one open file's text on screen.
@@ -194,6 +199,7 @@ pub fn run(
         saved_diagnostics: BTreeMap::new(),
         as_you_type,
         reading_again: false,
+        published_versions: BTreeMap::new(),
     };
     let mut events: Receiver<WorkerEvent> = events;
     loop {
@@ -536,7 +542,7 @@ fn describe_text_outcome(outcome: &BufferOutcome) -> TextAnalysedOutcome {
         BufferOutcome::Analysed { .. } | BufferOutcome::NotInProject => {
             TextAnalysedOutcome::Current
         }
-        BufferOutcome::Blocked(Blocked::Jinja { .. }) => {
+        BufferOutcome::Blocked(Blocked::Jinja { .. } | Blocked::JinjaText(_)) => {
             TextAnalysedOutcome::JinjaIncomplete
         }
         BufferOutcome::Blocked(Blocked::TookTooLong) => {
@@ -660,6 +666,7 @@ fn publish_file_diagnostics(
     found: Vec<Diagnostic>,
     version: Option<i32>,
 ) {
+    state.published_versions.insert(uri.to_string(), version);
     let had_problems = state.files_with_problems.contains(uri);
     if found.is_empty() && !had_problems && version.is_none() {
         return;
@@ -849,7 +856,11 @@ fn dispatch(
         }
         CodeActionRequest::METHOD => {
             let params: CodeActionParams = parse(request)?;
-            return reply(prepare_explain_actions(&params.context.diagnostics));
+            let uri = &params.text_document.uri;
+            let mut actions =
+                prepare_fix_actions(state, uri, &params.context.diagnostics);
+            actions.extend(prepare_explain_actions(&params.context.diagnostics));
+            return reply(actions);
         }
         _ => {}
     }
@@ -1475,6 +1486,54 @@ fn prepare_code_lenses(analysis: &Analysis, uri: &str) -> Vec<CodeLens> {
         ));
     }
     lenses
+}
+
+/// One quick fix per fix a diagnostic carries, as an edit of the document version its
+/// diagnostics were published for; none when the text moved on since.
+fn prepare_fix_actions(
+    state: &State,
+    uri: &Uri,
+    diagnostics: &[Diagnostic],
+) -> Vec<CodeActionOrCommand> {
+    let version = match state.documents.find(uri.as_str()) {
+        Some(document) => {
+            let published = state.published_versions.get(uri.as_str());
+            if published != Some(&Some(document.version)) {
+                return Vec::new();
+            }
+            Some(document.version)
+        }
+        None => None,
+    };
+    let mut actions = Vec::new();
+    for diagnostic in diagnostics {
+        let fixes = read_fix_data(diagnostic);
+        let preferred = fixes.len() == 1;
+        for fix in fixes {
+            let edit = TextDocumentEdit {
+                text_document: OptionalVersionedTextDocumentIdentifier {
+                    uri: uri.clone(),
+                    version,
+                },
+                edits: vec![OneOf::Left(TextEdit {
+                    range: to_lsp_range(fix.range),
+                    new_text: fix.new_text,
+                })],
+            };
+            actions.push(CodeActionOrCommand::CodeAction(CodeAction {
+                title: fix.title,
+                kind: Some(CodeActionKind::QUICKFIX),
+                diagnostics: Some(vec![diagnostic.clone()]),
+                edit: Some(WorkspaceEdit {
+                    document_changes: Some(DocumentChanges::Edits(vec![edit])),
+                    ..WorkspaceEdit::default()
+                }),
+                is_preferred: preferred.then_some(true),
+                ..CodeAction::default()
+            }));
+        }
+    }
+    actions
 }
 
 /// What a request on one file is answered from: the analysis of its text on screen

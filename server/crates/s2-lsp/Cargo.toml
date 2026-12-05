@@ -18,6 +18,8 @@ s2-engine.workspace = true
 s2-warehouse.workspace = true
 s2-live.workspace = true
 s2-lint.workspace = true
+s2-diagnose.workspace = true
+s2-draft.workspace = true
 chrono = { version = "0.4", default-features = false, features = ["std", "clock"] }
 lsp-server = "0.10.0"
 lsp-types = "0.97.0"

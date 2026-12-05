@@ -772,11 +772,10 @@ fn sql_error_is_reported_at_the_template_location() {
     let start = &found[0]["range"]["start"];
     assert_eq!(
         (start["line"].as_u64(), start["character"].as_u64()),
-        (Some(1), Some(17))
+        (Some(1), Some(16))
     );
     let message = found[0]["message"].as_str().unwrap();
-    assert!(message.starts_with("SQL syntax error"), "{message}");
-    assert!(!message.contains("Line:"), "{message}");
+    assert_eq!(message, "Something is missing after `+`.");
 
     let found = client.diagnostics_for("models/marts/broken_macro.sql");
     assert_eq!(found.len(), 1, "{found:?}");
@@ -849,10 +848,10 @@ fn jinja_error_is_reported_at_the_template_location() {
     let start = &found[0]["range"]["start"];
     assert_eq!(
         (start["line"].as_u64(), start["character"].as_u64()),
-        (Some(0), Some(26))
+        (Some(0), Some(29))
     );
     let message = found[0]["message"].as_str().unwrap();
-    assert!(message.contains("undefined_macro_x"), "{message}");
+    assert_eq!(message, "There is no macro `undefined_macro_x`.");
     assert!(!message.contains("(in "), "{message}");
     client.shutdown();
 }
@@ -1167,7 +1166,7 @@ fn undefined_macro_is_reported_at_the_call() {
     let broken = client
         .text(dim)
         .replace("n.customer_name_uc", "{{ undefined_macro_x() }}");
-    break_and_fix(&mut client, dim, &broken, (0, 43), "undefined_macro_x");
+    break_and_fix(&mut client, dim, &broken, (0, 46), "undefined_macro_x");
     client.shutdown();
 }
 
@@ -1662,10 +1661,9 @@ fn misplaced_chunk_where_gets_the_chunk_and_hint() {
         let found = client.diagnostics_for(relative);
         let syntax = found
             .iter()
-            .find(|diagnostic| diagnostic["code"] == "sql")
+            .find(|diagnostic| diagnostic["code"] == "sql-syntax")
             .unwrap_or_else(|| panic!("{relative}: {found:#?}"));
         let message = syntax["message"].as_str().unwrap();
-        assert!(message.starts_with("SQL syntax error"), "{message}");
         assert!(message.ends_with(hint.as_str()), "{relative}: {message}");
         assert_eq!(start_position(syntax), (line, 0), "{relative}");
     }
