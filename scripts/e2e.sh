@@ -6,6 +6,7 @@
 #   scripts/e2e.sh mini            # one scenario
 #   scripts/e2e.sh editor          # break-it runs: two projects, saves, renames, target, branch
 #   scripts/e2e.sh lint            # the lints in the editor, on a copy of lint_vault
+#   scripts/e2e.sh language        # Jinja SQL without files.associations, on a copy of lint_vault
 #   E2E_CORPUS=/path/to/project E2E_CORPUS_SCENES=/a.json:/b.json scripts/e2e.sh corpus
 #                                  # a real project, mounted read-only, cold then warm start
 #   server/scripts/fixture-warehouse.sh run --as ro -- scripts/e2e.sh live
@@ -145,12 +146,21 @@ for scenario in "${SCENARIOS[@]}"; do
       fresh_copy "$REPO/server/fixtures/lint_vault" "$CACHE/work/lint/lint_vault"
       rm -rf "$CACHE/xdg-lint"
       run lint "$CACHE/work/lint/lint_vault" "" "$CACHE/xdg-lint" "${NETWORK_ARGS[@]}" || status=1 ;;
+    language)
+      fresh_copy "$REPO/server/fixtures/lint_vault" "$CACHE/work/language/lint_vault"
+      mkdir -p "$CACHE/work/language/lint_vault/scripts"
+      printf 'select 1 as one\n' > "$CACHE/work/language/lint_vault/scripts/setup.sql"
+      printf 'select 1 as one\n' > "$CACHE/work/language/lint_vault/models/marts/language_typing.sql"
+      rm -rf "$CACHE/xdg-language"
+      # Zoomed out one step, so the 47 lines of customer_orders fit in one screenshot.
+      run language "$CACHE/work/language/lint_vault" "" "$CACHE/xdg-language" "${NETWORK_ARGS[@]}" \
+        -e E2E_SETTINGS='{"window.zoomLevel":-1}' || status=1 ;;
     corpus)
       : "${E2E_CORPUS:?set E2E_CORPUS to a dbt project to mount read-only}"
       rm -rf "$CACHE/xdg-corpus"
       run corpus-cold "$E2E_CORPUS" "${E2E_CORPUS_SCENES:-}" "$CACHE/xdg-corpus" -v "$E2E_CORPUS:$E2E_CORPUS:ro" || status=1
       run corpus-warm "$E2E_CORPUS" "${E2E_CORPUS_SCENES:-}" "$CACHE/xdg-corpus" -v "$E2E_CORPUS:$E2E_CORPUS:ro" || status=1 ;;
-    *) echo "unknown scenario $scenario (mini, packages, editor, corpus, live, lint)" >&2; exit 2 ;;
+    *) echo "unknown scenario $scenario (mini, packages, editor, corpus, live, lint, language)" >&2; exit 2 ;;
   esac
 done
 exit $status

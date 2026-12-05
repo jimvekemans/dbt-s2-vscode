@@ -1116,6 +1116,168 @@ async function lintChecks() {
   });
 }
 
+// ---- the Jinja SQL language, on lint_vault with no files.associations ----------------
+
+const CTRL = 2;
+const CUSTOMER_ORDERS = "models/marts/customer_orders.sql";
+const MACRO = "macros/import_chunked.sql";
+
+const languageOf = (file) => vscode.workspace.textDocuments.find((d) => d.uri.fsPath === path.join(root(), file))?.languageId;
+
+/** Distinct colours of the words on screen in the active editor. */
+const editorColours = () =>
+  cdp.workbench(`(() => {
+    const lines = document.querySelector('.editor-group-container.active .monaco-editor .view-lines');
+    if (!lines) return [];
+    return [...new Set([...lines.querySelectorAll('span > span')].filter(s => s.innerText.trim()).map(s => getComputedStyle(s).color))];
+  })()`);
+
+/** The first and last line numbers on screen in the active editor. */
+const linesOnScreen = () =>
+  cdp.workbench(`(() => {
+    const numbers = [...document.querySelectorAll('.editor-group-container.active .monaco-editor .line-numbers')].map(e => Number(e.innerText)).filter(Boolean);
+    return numbers.length ? [Math.min(...numbers), Math.max(...numbers)] : [];
+  })()`);
+
+async function setTheme(theme) {
+  await vscode.workspace.getConfiguration("workbench").update("colorTheme", theme, vscode.ConfigurationTarget.Global);
+  await sleep(1500);
+}
+
+/** A model or macro opens as Jinja SQL; one screenshot in the default dark theme, one in the default light. */
+async function themedShots(file, lastLine) {
+  await open(file);
+  await waitFor(() => languageOf(file) === "jinja-sql", 10000, `${file} to open as jinja-sql`);
+  await vscode.commands.executeCommand("workbench.action.closePanel");
+  await vscode.commands.executeCommand("workbench.action.closeSidebar");
+  const ed = editor();
+  ed.selection = new vscode.Selection(0, 0, 0, 0);
+  ed.revealRange(new vscode.Range(0, 0, 0, 0), vscode.TextEditorRevealType.AtTop);
+  await sleep(1500);
+  const shown = await linesOnScreen();
+  check(shown[0] === 1 && shown[1] >= lastLine, `lines ${shown.join(" to ")} on screen, wanted 1 to ${lastLine}`);
+  const dark = await editorColours();
+  const darkShot = shot(`language ${path.basename(file)} dark`);
+  const light = vscode.workspace.getConfiguration("workbench").inspect("preferredLightColorTheme")?.defaultValue;
+  check(light, "no default light theme");
+  await setTheme(light);
+  try {
+    const lightColours = await editorColours();
+    const lightShot = shot(`language ${path.basename(file)} light`);
+    check(dark.length >= 5 && lightColours.length >= 5, `colours on screen: dark ${dark.length}, light ${lightColours.length}`);
+    return { language: languageOf(file), lines: shown, darkColours: dark.length, lightColours: lightColours.length, lightTheme: light, darkShot, lightShot };
+  } finally {
+    await setTheme(undefined);
+  }
+}
+
+async function languageChecks() {
+  const typing = "models/marts/language_typing.sql";
+  const plain = "scripts/setup.sql";
+
+  await step("language 1: customer_orders opens as jinja-sql, dark and light", () => themedShots(CUSTOMER_ORDERS, 47));
+  await step("language 2: the macro import_chunked, dark and light", () => themedShots(MACRO, 7));
+
+  await step("language 3: typing {{ closes the tag, ref + Tab writes the call", async () => {
+    const ed = await open(typing);
+    await waitFor(() => languageOf(typing) === "jinja-sql", 10000, "the model to open as jinja-sql");
+    const end = ed.document.lineAt(ed.document.lineCount - 1).range.end;
+    ed.selection = new vscode.Selection(end, end);
+    await focusEditor();
+    await cdp.type("{");
+    await cdp.type("{");
+    await sleep(300);
+    const line = () => editor().document.lineAt(editor().selection.active.line).text;
+    const closed = line();
+    const column = editor().selection.active.character;
+    const closedShot = shot("language 3 typed {{");
+    check(closed === "{{ }}" && column === 2, `after typing {{ the line is "${closed}", cursor at ${column}`);
+    await vscode.commands.executeCommand("workbench.action.files.revert");
+    await waitFor(() => line() === "", 3000, "the line to be empty again");
+    editor().selection = new vscode.Selection(end, end);
+    await focusEditor();
+    await cdp.type("ref");
+    await waitFor(() => cdp.workbench("!!document.querySelector('.editor-widget.suggest-widget.visible')"), 5000, "the suggestions");
+    await sleep(500);
+    const suggestShot = shot("language 3 ref suggestion");
+    await cdp.press("Tab", "Tab", 9);
+    await sleep(500);
+    const expanded = line();
+    const at = editor().selection.active.character;
+    const afterShot = shot("language 3 ref expanded");
+    await vscode.commands.executeCommand("workbench.action.files.revert");
+    check(expanded === "{{ ref('') }}" && at === 8, `after ref + Tab the line is "${expanded}", cursor at ${at}`);
+    return { closed, expanded, closedShot, suggestShot, afterShot };
+  });
+
+  await step("language 4: Ctrl+' opens the compiled SQL beside", async () => {
+    await open(CUSTOMER_ORDERS);
+    cursor(39, "hub_customer_hkey");
+    await focusEditor();
+    await cdp.press("'", "Quote", 222, CTRL);
+    const compiled = await waitFor(
+      () => vscode.window.visibleTextEditors.find((e) => e.document.uri.scheme === "dbt-s2-compiled" && e.document.getText().includes("hub_customer_hkey")),
+      15000,
+      "the compiled SQL beside",
+    );
+    await sleep(800);
+    const shotName = shot("language 4 compiled sql beside");
+    check(compiled.viewColumn === vscode.ViewColumn.Two, `the compiled SQL is in column ${compiled.viewColumn}`);
+    check(compiled.document.languageId === "sql", `the compiled SQL is ${compiled.document.languageId}`);
+    await vscode.commands.executeCommand("workbench.action.closeEditorsInOtherGroups");
+    return { compiled: path.basename(compiled.document.uri.path), language: compiled.document.languageId, shot: shotName };
+  });
+
+  await step("language 5: hover and F12 on a column still answer", async () => {
+    const ed = await open(CUSTOMER_ORDERS);
+    check(ed.document.languageId === "jinja-sql", `language ${ed.document.languageId}`);
+    const pos = cursor(39, "hub_customer_hkey");
+    const hovers = await vscode.commands.executeCommand("vscode.executeHoverProvider", ed.document.uri, pos);
+    check(hoverText(hovers).length > 0, "no hover");
+    await focusEditor();
+    await vscode.commands.executeCommand("editor.action.showHover");
+    await sleep(1200);
+    const hoverShot = shot("language 5 hover");
+    await escape();
+    await pressF12(false);
+    const at = where();
+    check(at.file === CUSTOMER_ORDERS && at.line < 39, `F12 landed at ${JSON.stringify(at)}`);
+    return { hover: hoverText(hovers).split("\n")[0], at, hoverShot, f12Shot: shot("language 5 f12") };
+  });
+
+  await step("language 6: a plain .sql file outside the project's folders stays sql", async () => {
+    await open(plain);
+    await sleep(1500);
+    check(languageOf(plain) === "sql", `language ${languageOf(plain)}`);
+    return { language: languageOf(plain) };
+  });
+
+  await step("language 7: Ctrl+Enter offline: the Results panel offers Go Live", async () => {
+    await open(CUSTOMER_ORDERS);
+    cursor(1, "with");
+    await pressKeys("Enter", "Enter", 13, CTRL);
+    const shown = await waitFor(
+      () => inResults("(d) => { const b = [...d.querySelectorAll('button')].find(b => b.innerText.trim() === 'Go Live'); return b ? d.querySelector('.state')?.innerText : undefined; }"),
+      10000,
+      "the Go Live button in the Results panel",
+    );
+    await sleep(500);
+    const shotName = shot("language 7 preview offline");
+    check(shown.includes("dbt S2 is offline. Go live first"), `the Results panel reads: ${shown}`);
+    await vscode.commands.executeCommand("workbench.action.closePanel");
+    return { shown: oneSpace(shown), shot: shotName };
+  });
+
+  await step("language 8: a model switched to sql by hand stays sql", async () => {
+    const ed = await open(CUSTOMER_ORDERS);
+    await vscode.languages.setTextDocumentLanguage(ed.document, "sql");
+    await sleep(1500);
+    check(languageOf(CUSTOMER_ORDERS) === "sql", `language ${languageOf(CUSTOMER_ORDERS)}`);
+    await vscode.languages.setTextDocumentLanguage(editor().document, "jinja-sql");
+    return { language: "sql" };
+  });
+}
+
 // ---- entry ---------------------------------------------------------------------------
 
 async function run() {
@@ -1158,6 +1320,7 @@ async function run() {
     if (SCENARIO === "mini") await syntheticChecks();
     if (SCENARIO === "live") await liveChecks();
     if (SCENARIO === "lint") await lintChecks();
+    if (SCENARIO === "language") await languageChecks();
   }
   return finish();
 }
