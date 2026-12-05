@@ -143,3 +143,5 @@ fn locate_tokens_gives_byte_spans_across_lines_and_multibyte_text() {
     assert!(texts.contains(&"-- note"));
     assert_eq!(texts.last(), Some(&"t"));
 }
+
+mod statements;
