@@ -1,6 +1,6 @@
 # dbt S2
 
-Column-level lineage for dbt v2 projects on SingleStore, inside VS Code, offline.
+Column-level lineage for dbt v2 projects on SingleStore, inside VS Code. It works offline; an opt-in, read-only live mode adds the warehouse's real columns and row previews.
 
 Put the cursor on a column in a model and:
 
@@ -14,6 +14,11 @@ Put the cursor on a column in a model and:
 
 Diagnostics appear where dbt or the SQL parser fails: Jinja errors at the template location, SQL errors at the mapped location or on the macro call that produced them.
 
+While live (see [Live mode](#live-mode)):
+
+- **Sync Catalog from Warehouse** reads the real columns of your sources, so columns the YAML does not list are traced too, and reports where YAML and warehouse differ.
+- **Alt+Enter** previews the model, **Alt+Shift+Enter** the CTE at the cursor: the first rows in the Results panel, with the engine's types, a Cancel that stops the query on the warehouse, and *Open SQL* for exactly what was sent.
+
 The extension starts a language server, `dbt-s2`, written in Rust. It embeds the dbt v2 engine, compiles the project without a warehouse, parses every model with a SingleStore SQL parser and traces each output column.
 
 ## Install
@@ -21,12 +26,12 @@ The extension starts a language server, `dbt-s2`, written in Rust. It embeds the
 The package is built for Linux on x86-64 (glibc 2.34 or newer: Debian 12, Ubuntu 22.04, RHEL/UBI 9 and 10, and the team's devcontainer).
 
 ```sh
-code --install-extension dbt-s2-linux-x64-0.1.0.vsix
+code --install-extension dbt-s2-linux-x64-0.2.0.vsix
 ```
 
 or, in VS Code: Extensions view, `...` menu, *Install from VSIX...*. Inside a devcontainer, install it in the container (the Extensions view offers *Install in Dev Container*).
 
-Open a folder that holds a `dbt_project.yml`. The status bar shows `dbt S2 · reading`, then `dbt S2 · <n> models · <share> traced · offline`. Click it for target, reindex, coverage report and log.
+Open a folder that holds a `dbt_project.yml`. The status bar shows `dbt S2 · reading`, then `dbt S2 · <n> models · <share> certain · offline`: the share of columns traced with certainty. Click it for target, reindex, coverage report, log and *Go live*.
 
 If the project declares packages that are not in `dbt_packages`, one notification offers to install them (the same download as `dbt deps`; the only time dbt S2 uses the network).
 
@@ -43,12 +48,17 @@ All settings are optional; a fresh checkout works with none.
 | `dbtS2.envFile` | none | An extra `.env` file, read after `.env` and `.devcontainer/.env`. |
 | `dbtS2.lineage.depth` | 1 | Models shown on each side of the centre when the Lineage panel opens. |
 | `dbtS2.server.path` | bundled binary | Path to another `dbt-s2` binary; else the bundled one, else `dbt-s2` on `PATH`. |
+| `dbtS2.live.rowLimit` | 200 | Rows a preview shows at most: 50, 200, 1,000 or 5,000. The Results panel can change it for the session. |
+| `dbtS2.live.timeoutSeconds` | 60 | Seconds (1 to 600) after which a preview is stopped, on the warehouse too. |
+| `dbtS2.live.driverPath` | bundled driver | The SingleStore driver file used when going live; else the bundled one, else the one in `/usr/local/lib/dbt`. |
 
-Changing a setting or one of the `.env` files restarts the server.
+`dbtS2.server.path` and `dbtS2.live.driverPath` name code that dbt S2 runs, so only your user settings can set them; a workspace, and so a cloned repository, cannot.
+
+Changing `dbtS2.target`, `profilesDir`, `vars`, `env`, `envFile` or `server.path`, or one of the `.env` files, restarts the server; a new driver path is used after *dbt S2: Restart Server*. A restarted server is offline until you go live again.
 
 ## What "offline" means
 
-dbt S2 never connects to a warehouse. The embedded engine answers dbt's introspection questions (such as `adapter.get_columns_in_relation`) from the project's own lineage, statements a macro sends (such as `run_query`) are not executed, and `on-run-start` / `on-run-end` hooks never run.
+Offline is the default, and offline dbt S2 never connects to a warehouse. Compiling stays offline in live mode too: the embedded engine answers dbt's introspection questions (such as `adapter.get_columns_in_relation`) from the project's own lineage, statements a macro sends (such as `run_query`) are not executed, and `on-run-start` / `on-run-end` hooks never run.
 
 To compile without your credentials it sets, only for its own process:
 
@@ -59,8 +69,59 @@ The status bar tooltip lists each placeholder and what needs it. A model that re
 
 dbt S2 writes its cache under `$XDG_CACHE_HOME/dbt-s2/` (default `~/.cache/dbt-s2/`). In the project it writes nothing, except the line `dbt_internal_packages/` that dbt itself adds to an existing `.gitignore`; on a read-only project, add that line yourself.
 
+## Live mode
+
+Live mode is one read-only connection to the SingleStore of the active target. It is off until you switch it on, in every window, and a setting cannot switch it on.
+
+**Go live.** Click the status bar and choose *Go live* (or run *dbt S2: Go Live*). The first time for a host, port and user, one prompt names where it will connect and as whom; after that it connects without asking. Host, user and password are the ones dbt itself would use: the active target of `profiles.yml` with its environment variables (your shell, `.env`, `.devcontainer/.env`, `dbtS2.envFile`, `dbtS2.env`). dbt S2 asks for no password and neither stores nor logs one; a variable that is not set is named in the message. The status bar then ends in `live (<target>)`. *Go offline* closes the connection.
+
+**Sync Catalog from Warehouse** runs on going live (when the columns were never read, or more than a day ago) and on demand. It reads `information_schema.columns` for every source table and for every table a macro asked about while compiling. Those columns replace the YAML's for sources; a model's own columns always come from its SQL. The report lists tables that were not found, columns the YAML declares but the warehouse lacks, and columns the warehouse has but the YAML misses, each with YAML to copy. The columns are kept on this computer (in the project's cache folder, `~/.cache/dbt-s2/projects/<project>-<hash>/warehouse/`, one file per host, port, user and database, readable by you only) and stay in use offline; the status bar tooltip says when they were read. *Forget Warehouse Columns* removes them.
+
+**Preview.** Alt+Enter previews the model in the active editor, Alt+Shift+Enter the CTE the cursor is in; while live, the same two actions sit above the model and above each CTE. The Results panel shows the rows and a header that says what ran, for example `paid · order_payments · default · 200 rows, more exist · 1.8 s`.
+
+- A preview runs the last saved version of the model, compiled by dbt S2, and says so when the editor has unsaved changes.
+- An incremental model is previewed as its incremental run when its own table exists, else as a full refresh; the panel switches between the two.
+- Every table the statement reads must exist. When one does not, nothing is sent and the panel says which, with the `dbt run --select …` line that builds it.
+- NULL and an empty text look different; numbers are exact, however large; a long value is cut in the grid and shown whole when you click it; JSON is laid out in the detail pane.
+- Copy as TSV or Markdown, for the whole page or a selection. *Open SQL* shows the statement that was sent.
+- *Cancel* (or a newer preview, or closing VS Code) stops the statement on the warehouse.
+
+**Limits on every statement.** At most the chosen number of rows (dbt S2 asks for one more, to know whether more exist), 16 MB, and `dbtS2.live.timeoutSeconds`; at either limit the statement is stopped on the warehouse.
+
+**What is sent, and nothing else.**
+
+| Statement | When |
+|---|---|
+| The SELECT of the model or CTE you preview, as you wrote it, with a row limit added | preview |
+| `select … from information_schema.columns` / `.tables` for named tables | sync; before a preview, to see that its tables exist |
+| `select current_user(), @@memsql_version, @@sql_mode`, and one fixed SELECT of constants that proves the server reads comments and text values the way dbt S2 does | each new session |
+| `select connection_id(), aggregator_id(), @@session.time_zone`, `kill query` for dbt S2's own statement | by the driver: to connect and to cancel |
+
+A statement is sent only when dbt S2's own SQL parser reads it as exactly one query that changes nothing: no second statement, no `INTO`, no locking clause, no data change nested inside, and no `/*!` comment anywhere. Whatever the parser cannot read is refused. Live mode is refused altogether when the session's `sql_mode` holds `ANSI_QUOTES`, `NO_BACKSLASH_ESCAPES` or `ANSI`, because text values would then end elsewhere for the server than for the parser. One limit of the promise: a SELECT can call functions defined in your database, external ones included; dbt S2 runs the SELECT you wrote and adds nothing to it.
+
+Everything sent is appended to the statement log, plain SQL with a comment line per statement: *dbt S2: Show Statement Log* opens it (`live/statements.sql` in the project's cache folder).
+
+**Times.** The driver sets the session time zone to UTC: a `TIMESTAMP` is shown as UTC and marked ` UTC`; a `DATETIME` is shown as stored. Nothing is converted.
+
+**From a terminal**, with the same profile and variables:
+
+```sh
+dbt-s2 ping --project .                       # who answered, which version, encryption, driver, timings
+dbt-s2 ping --project . --verbose             # adds what helps when the first contact fails
+dbt-s2 sync --project . --report columns.md
+dbt-s2 preview --project . order_payments --cte paid --limit 50 --output csv
+dbt-s2 preview --project . order_payments --print-sql   # what would be sent; opens no connection
+```
+
+Exit codes of the live commands: 0 rows or report; 1 nothing sent, rejected or stopped at the time limit; 3 cannot connect.
+
+The driver is the SingleStore ADBC driver, built unchanged from `singlestore-labs/singlestore-adbc-connector` and bundled as `server/lib/dbt/libadbc_driver_singlestore.so` with the licence texts of everything in it (`LICENSES.txt` beside it).
+
 ## Known limits
 
+- **A preview needs the tables it reads.** When an upstream model is not built on the active target, the preview is not sent; reading a shared build instead, or computing the upstream model on the fly, is not in this version.
+- **A killed server leaves its statement running.** Cancel, a newer preview, going offline, closing VS Code and the time limit all stop the statement on the warehouse. If the `dbt-s2` process itself is killed, the statement it was running goes on until it ends.
+- **Live mode was measured on SingleStore 10.10 without encryption.** `ssl_mode: required` with the cleartext plugin builds the same connection string as dbt and is covered by tests, but has not met a server yet; `dbt-s2 ping --verbose` is the first thing to run when it fails.
 - **Disabled models have no lineage.** A model with `enabled: false` is not compiled; opening it says so and how to turn it on.
 - **The SQL parser is a local path dependency.** `server/Cargo.toml` points at a checkout of the SingleStore dialect branch of `sqlparser-rs` (`/home/jim/Documents/sqlparser-rs`) until those commits are pushed; building the server needs that checkout at that path (or `DBT_S2_PARSER_DIR` for `scripts/build-server.sh`, mounted at the path `Cargo.toml` names).
 - **One project per window** is the supported setup. A workspace with several `dbt_project.yml` files starts one server per project as you open its files; that works, at the cost of one server process and index per project.
