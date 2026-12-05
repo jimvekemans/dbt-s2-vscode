@@ -113,6 +113,8 @@ dbt-s2 preview --project . order_payments --cte paid --limit 50 --output csv
 dbt-s2 preview --project . order_payments --print-sql   # what would be sent; opens no connection
 ```
 
+`dbt-s2` reads the same `.env` files as the editor: `.env` and `.devcontainer/.env` in the current folder and in the project folder, then the file given with `--env-file`. A file's value wins over the shell's. `ping --verbose` says where each variable of the profile came from, by name and file, never its value.
+
 Exit codes of the live commands: 0 rows or report; 1 nothing sent, rejected or stopped at the time limit; 3 cannot connect.
 
 The driver is the SingleStore ADBC driver, built unchanged from `singlestore-labs/singlestore-adbc-connector` and bundled as `server/lib/dbt/libadbc_driver_singlestore.so` with the licence texts of everything in it (`LICENSES.txt` beside it).
