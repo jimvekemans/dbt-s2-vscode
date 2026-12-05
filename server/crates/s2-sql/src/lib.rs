@@ -1,6 +1,9 @@
 //! SingleStore SQL text to statements with byte spans, plus position maths.
 
+mod cursor;
+mod keywords;
 mod names;
+mod skeleton;
 mod statements;
 mod syntax;
 mod text;
@@ -9,6 +12,11 @@ use sqlparser::dialect::SingleStoreDialect;
 use sqlparser::parser::{Parser, ParserError};
 use sqlparser::tokenizer::{Location, Span, Token, TokenWithSpan, Tokenizer};
 
+pub use cursor::{
+    CURSOR_MARKER, Clause, CursorPlace, Inert, MarkedParse, MarkedStatement, OpenCall,
+    ScannedStatement, ScannedTable, Slot, locate_open_call, parse_with_cursor_marker,
+};
+pub use keywords::{FOLLOWING_KEYWORDS, gather_following_keywords};
 pub use names::{edit_distance, find_nearest};
 pub use sqlparser;
 pub use sqlparser::ast::{Query, Statement};
