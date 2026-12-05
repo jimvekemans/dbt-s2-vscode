@@ -68,7 +68,7 @@ apply() { # apply <file.sql>: every statement, going on after one fails; prints 
   local file="$1" failures
   echo "-- $(basename "$file") $(date '+%F %T')" >> "$log"
   admin_sql --force --default-character-set=utf8mb4 < "$file" > /dev/null 2>> "$log" || true
-  failures="$(sed -n "/^-- $(basename "$file") /,\$p" "$log" | grep -o '^ERROR [0-9]*' | sort | uniq -c | awk '{printf "%s%s × %s", sep, $3, $1; sep = ", "}')"
+  failures="$(sed -n "/^-- $(basename "$file") /,\$p" "$log" | { grep -o '^ERROR [0-9]*' || true; } | sort | uniq -c | awk '{printf "%s%s × %s", sep, $3, $1; sep = ", "}')"
   echo "    statements refused, by SingleStore error number: ${failures:-none}"
 }
 
@@ -90,7 +90,7 @@ cmd_up() {
   mkdir -p "$state"; (umask 077; : > "$log")
   echo "==> $(wc -l < "$dir/databases.txt") databases"
   while read -r name; do
-    echo "create database \`$name\` partitions 1" | admin_sql
+    echo "create database \`$name\`" | admin_sql
     echo "$name" >> "$record"
   done < "$dir/databases.txt"
 
@@ -99,7 +99,7 @@ cmd_up() {
 
   for reader in $DBT_S2_SHADOW_READERS; do
     user_exists "$reader" || { echo "    no user $reader: no grant"; continue; }
-    while read -r name; do echo "grant select on \`$name\`.* to '$reader'@'%'"; done < "$record" | admin_sql
+    while read -r name; do echo "grant select on \`$name\`.* to '$reader'@'%';"; done < "$record" | admin_sql
   done
   cmd_status
 }
