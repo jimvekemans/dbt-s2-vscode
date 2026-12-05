@@ -10,6 +10,9 @@
 #   run [--as dev|ro] -- <command...>
 #                 run a command with the live-test environment set. Exit 1 when the
 #                 fingerprint differs afterwards or a data-changing statement ran meanwhile.
+#   workspace <dir> [--as dev|ro]
+#                 copy fixtures/live_shop to the new folder <dir> with a .env (mode 600) for
+#                 the test user (default ro), to open in VS Code and go live by hand
 #
 # Creates: database dbt_s2_fixture (fixtures/live/warehouse/*.sql), database dbt_s2_scale
 # (1,000 empty tables), user dbt_s2_dev (all privileges on dbt_s2_fixture, select on
@@ -245,12 +248,30 @@ cmd_run() {
   exit "$status"
 }
 
+cmd_workspace() {
+  local dir="" as="$ro_user" password
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --as) case "${2:-}" in dev) as="$dev_user" ;; ro) as="$ro_user" ;; *) die "--as takes dev or ro" ;; esac; shift 2 ;;
+      *) dir="$1"; shift ;;
+    esac
+  done
+  [ -n "$dir" ] || die "usage: workspace <dir> [--as dev|ro]"
+  [ ! -e "$dir" ] || die "$dir exists; name a folder that does not"
+  user_password "$as"
+  cp -r "$shop" "$dir"
+  (umask 077; printf 'SINGLESTORE_HOST=%s\nSINGLESTORE_PORT=%s\nSINGLESTORE_USER=%s\nSINGLESTORE_PASS=%s\nSINGLESTORE_DB=%s\n' \
+    "$SINGLESTORE_HOST" "$SINGLESTORE_PORT" "$as" "$password" "$fixture_db" > "$dir/.env")
+  echo "$dir: the live_shop project with a .env for $as (mode 600). Open it in VS Code and choose Go live."
+}
+
 case "${1:-}" in
   up) cmd_up ;;
   down) cmd_down ;;
   status) cmd_status ;;
   fingerprint) cmd_fingerprint ;;
   run) shift; cmd_run "$@" ;;
-  -h|--help|"") sed -n '2,29p' "$0" ;;
+  workspace) shift; cmd_workspace "$@" ;;
+  -h|--help|"") sed -n '2,32p' "$0" ;;
   *) die "unknown command: $1 (see --help)" ;;
 esac
