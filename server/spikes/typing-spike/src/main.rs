@@ -8,6 +8,8 @@ mod load;
 mod marker;
 mod replay;
 mod stats;
+mod template;
+mod tokens_run;
 mod visible;
 
 use std::path::PathBuf;
@@ -56,6 +58,22 @@ enum Command {
         #[arg(long, default_value_t = 300)]
         positions: usize,
     },
+    /// Self-checks of the template tokeniser on the project's model, macro and test SQL.
+    Tokens {
+        #[arg(long)]
+        project: PathBuf,
+        #[arg(long, default_value_t = 1)]
+        seed: u64,
+        #[arg(long)]
+        details: Option<PathBuf>,
+    },
+    /// Pairs of the same .sql files in two trees: identical, same tokens or not.
+    Compare {
+        before: PathBuf,
+        after: PathBuf,
+        #[arg(long)]
+        details: Option<PathBuf>,
+    },
 }
 
 fn main() -> ExitCode {
@@ -95,5 +113,15 @@ fn run_command(command: Command) -> Result<(), String> {
             };
             keyword_run::run_keywords(&indexed, &options)
         }
+        Command::Tokens {
+            project,
+            seed,
+            details,
+        } => tokens_run::run_tokens(&project, seed, details.as_deref()),
+        Command::Compare {
+            before,
+            after,
+            details,
+        } => tokens_run::run_compare(&before, &after, details.as_deref()),
     }
 }
