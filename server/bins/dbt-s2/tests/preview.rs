@@ -522,7 +522,7 @@ fn a_cancelled_preview_answers_within_a_second_and_leaves_the_server() {
     let (project, cache) = prepare_copy("live_shop", "lsp-cancel");
     std::fs::write(
         project.join("models/marts/slow_orders.sql"),
-        "select sleep(30) as slept, order_id\nfrom {{ ref('stg_orders') }}\nwhere order_id = 1\n",
+        "select sleep(30) as slept\n",
     )
     .unwrap();
     let mut session = Session::start(&project, &cache);
