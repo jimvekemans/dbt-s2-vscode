@@ -886,7 +886,7 @@ mod tests {
     #[test]
     fn version_is_the_extension_version() {
         let error = Cli::try_parse_from(["dbt-s2", "--version"]).unwrap_err();
-        assert_eq!(error.to_string().trim(), "dbt-s2 0.2.0");
+        assert_eq!(error.to_string().trim(), "dbt-s2 0.3.0");
     }
 
     #[test]
