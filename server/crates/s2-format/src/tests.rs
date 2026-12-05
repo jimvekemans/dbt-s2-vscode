@@ -60,7 +60,10 @@ fn assert_layout_only(before: &str, after: &str) {
 /// The golden pair with the `amount` of line 12 written `amont`.
 fn golden_with_another_word() -> (String, String) {
     let (before, after) = golden_pair();
-    (before, replace_once(&after, "sum(orders.amount)", "sum(orders.amont)"))
+    (
+        before,
+        replace_once(&after, "sum(orders.amount)", "sum(orders.amont)"),
+    )
 }
 
 fn golden_without_comment() -> (String, String) {
@@ -70,7 +73,10 @@ fn golden_without_comment() -> (String, String) {
 
 fn golden_with_distinct() -> (String, String) {
     let (before, after) = golden_pair();
-    (before, replace_once(&after, "select\n", "select distinct\n"))
+    (
+        before,
+        replace_once(&after, "select\n", "select distinct\n"),
+    )
 }
 
 fn golden_with_other_chunks() -> (String, String) {
@@ -137,8 +143,8 @@ fn a_layout_only_result_is_applied() {
     let (before, after) = golden_pair();
     let folder = prepare_folder("applied");
     std::fs::write(folder.join("after.sql"), &after).unwrap();
-    let writes_after =
-        stand_in("applied-script", "cat > /dev/null\ncat after.sql\n").in_folder(&folder);
+    let writes_after = stand_in("applied-script", "cat > /dev/null\ncat after.sql\n")
+        .in_folder(&folder);
     assert_eq!(
         format_text(&before, &writes_after),
         FormatOutcome::Formatted(after)
@@ -318,6 +324,8 @@ fn a_table_that_would_change_case_is_refused() {
         "truncate table Orders",
         "select * from (select * from Orders) as o",
         "select * from STG_{{ var('s') }}",
+        "select * from {{ target.schema }}.Orders",
+        "select * from (a join Orders on true)",
     ];
     for before in tables {
         let after = before.to_lowercase();
@@ -326,6 +334,10 @@ fn a_table_that_would_change_case_is_refused() {
             "{before}"
         );
     }
+    assert_layout_only(
+        "select * from {{ref('a')}} as A join {{ target.schema }}.orders as O on true",
+        "select *\nfrom {{ ref(\"a\") }} as a\njoin {{ target.schema }}.orders as o on true",
+    );
     // After `from` inside a function call, or after `distinct from`, is a column.
     assert_layout_only(
         "select extract(YEAR from Order_TS) from orders",
@@ -742,7 +754,10 @@ fn the_real_sqlfmt_writes_the_golden_after() {
 #[ignore = "needs docker and DBT_S2_SQLFMT_IMAGE"]
 fn the_real_sqlfmt_leaves_the_golden_after_unchanged() {
     let (_, after) = golden_pair();
-    assert_eq!(format_text(&after, &real_sqlfmt()), FormatOutcome::Unchanged);
+    assert_eq!(
+        format_text(&after, &real_sqlfmt()),
+        FormatOutcome::Unchanged
+    );
 }
 
 #[test]
@@ -755,5 +770,42 @@ fn the_real_sqlfmt_refusal_is_reported() {
     assert_eq!(
         describe_refusal(&reason),
         "Not formatted: sqlfmt could not read this file: Closing bracket ')' found at 8 before bracket was opened."
+    );
+}
+
+#[test]
+fn white_space_a_jinja_dash_strips_is_layout() {
+    // What sqlfmt 0.30.0 does to `fixtures/mini_vault/macros/generate_hub.sql`.
+    assert_layout_only(
+        "{%- if a -%}{%- set b = 1 -%}{%- endif -%}\nselect x{{- y -}}z",
+        "{%- if a -%}\n    {%- set b = 1 -%}\n{%- endif -%}\nselect x {{- y -}} z",
+    );
+    // Without the dash the space is in the SQL: `{{ a }}{{ b }}` is one name.
+    assert!(matches!(
+        refuse("select {{ a }}{{ b }}", "select {{ a }} {{ b }}"),
+        NotFormatted::MoreThanLayout { line: 1, .. }
+    ));
+    assert!(matches!(
+        refuse(
+            "{%- if d %}{{ d }}{%- endif %}{{ ',' }}",
+            "{%- if d %}{{ d }}{%- endif %} {{ ',' }}"
+        ),
+        NotFormatted::MoreThanLayout { line: 1, .. }
+    ));
+}
+
+#[test]
+fn a_double_dash_without_a_space_is_no_comment_on_singlestore() {
+    // sqlfmt writes `-- @`, which turns SQL into a comment.
+    assert_eq!(
+        describe("select 1\n--@ note\n", "select 1\n-- @ note\n"),
+        "Not formatted: sqlfmt's result would change more than the layout (line 2: `-` became `-- @ note`). The file is unchanged."
+    );
+    assert_eq!(
+        refuse("-- a\n--@ note\nselect 1", "-- a\n-- @ note\nselect 1"),
+        NotFormatted::MoreThanLayout {
+            line: 1,
+            change: Change::IsNew("-- @ note".to_string()),
+        }
     );
 }
