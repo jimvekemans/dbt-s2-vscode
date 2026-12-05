@@ -372,6 +372,12 @@ with this line:
 _From before your last change: the Jinja of this file is not complete._
 ```
 
+because its SQL does not read yet (a parenthesis still open, a clause half typed):
+
+```
+_From before your last change: the SQL of this file is not complete._
+```
+
 and while the project is being read again after a save:
 
 ```
