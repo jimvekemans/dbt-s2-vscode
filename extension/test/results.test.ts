@@ -17,9 +17,10 @@ import {
   parseResultsMessage,
   prettyJson,
   runningText,
-  PREVIEW_HINT,
+  previewHint,
   sqlPreamble,
   STALE_NOTE,
+  toCsv,
   toMarkdown,
   toTsv,
   VARIANT_LABELS,
@@ -98,6 +99,29 @@ test("tsv_and_markdown_copy_escape_tabs_and_pipes", () => {
     "| a\\|b | n |\n| --- | ---: |\n| x\ty | 1 |\n| line<br>break\\|pipe | *NULL* |\n| start… | 2 |\n",
   );
   assert.equal(toTsv(page, { top: 1, bottom: 2, left: 1, right: 1 }), "n\n\n2\n");
+});
+
+test("csv_quotes_as_rfc_4180_and_keeps_null_apart_from_empty", () => {
+  const page: ResultPage = {
+    columns: [
+      { name: "name, full", type: "text", kind: "text" },
+      { name: "n", type: "int", kind: "number" },
+      { name: "note", type: "text", kind: "text" },
+    ],
+    rows: [
+      ['say "hi"', "1", "plain"],
+      ["line\nbreak", null, ""],
+      ["cr\r", "2", "a\tb"],
+      [{ text: "start", length: 9000 }, "123456789012345678901234567890", "x,y"],
+    ],
+  };
+  assert.equal(
+    toCsv(page),
+    '"name, full",n,note\r\n"say ""hi""",1,plain\r\n"line\nbreak",,""\r\n"cr\r",2,a\tb\r\nstart…,123456789012345678901234567890,"x,y"\r\n',
+  );
+  assert.equal(toCsv({ columns: page.columns, rows: [] }), '"name, full",n,note\r\n');
+  assert.equal(toCsv(probe).split("\r\n").length - 2, probe.rows.length);
+  assert.deepEqual(parseResultsMessage({ type: "saveCsv" }), { type: "saveCsv" });
 });
 
 test("duplicate_and_odd_column_names_work", () => {
@@ -195,7 +219,8 @@ test("times read as the goldens write them, and Open SQL says what was sent", ()
 test("nothing in the Results panel says ADBC, Arrow, sidecar or snapshot", () => {
   const read = (file: string) => fs.readFileSync(fileURLToPath(new URL(file, import.meta.url)), "utf8");
   const texts = [
-    PREVIEW_HINT,
+    previewHint(false),
+    previewHint(true),
     LIVE_HINT,
     STALE_NOTE,
     ...Object.values(VARIANT_LABELS),

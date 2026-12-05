@@ -8,8 +8,8 @@ import {
   LIVE_HINT,
   outcomeTone,
   panelHeader,
-  PREVIEW_HINT,
   prettyJson,
+  previewHint,
   ROW_LIMITS,
   rowsWord,
   runningText,
@@ -126,7 +126,7 @@ function Body({ view, texts, cancelling, onCancel }: { view: ResultsView; texts:
       return (
         <div className="state">
           <p className="state-title">Nothing previewed yet.</p>
-          <p>{PREVIEW_HINT}</p>
+          <p>{previewHint(/Mac/.test(navigator.platform))}</p>
           {!view.live && <p>{LIVE_HINT}</p>}
         </div>
       );
@@ -285,6 +285,9 @@ function PageView({ result, page, texts }: { result: PreviewResult; page: Result
         </button>
         <button className="button" onClick={() => copy("markdown", multi ? range : undefined)}>
           {multi ? "Copy selection as Markdown" : "Copy as Markdown"}
+        </button>
+        <button className="button" onClick={() => vscode.postMessage({ type: "saveCsv" })}>
+          Save as CSV…
         </button>
       </div>
       <div className={`page-main${detail ? " with-detail" : ""}`}>

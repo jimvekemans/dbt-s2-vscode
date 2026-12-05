@@ -31,6 +31,7 @@ export type ResultsWebviewMessage =
   | { type: "rowLimit"; rowLimit: number }
   | { type: "variant"; variant: RenderVariantName }
   | { type: "copy"; text: string; what: string }
+  | { type: "saveCsv" }
   | { type: "trace"; column: number }
   | { type: "cellText"; resultId: number; row: number; column: number };
 
@@ -46,6 +47,7 @@ export function parseResultsMessage(raw: unknown): ResultsWebviewMessage | undef
     case "cancel":
     case "goLive":
     case "openSql":
+    case "saveCsv":
       return { type: msg.type };
     case "rowLimit":
       return ROW_LIMITS.includes(msg.rowLimit as (typeof ROW_LIMITS)[number]) ? { type: "rowLimit", rowLimit: msg.rowLimit as number } : undefined;
@@ -89,7 +91,9 @@ export function panelHeader(view: ResultsView): string {
   }
 }
 
-export const PREVIEW_HINT = "Alt+Enter previews the model in the editor, Alt+Shift+Enter the CTE at the cursor.";
+export function previewHint(mac: boolean): string {
+  return `${mac ? "Cmd+Enter" : "Ctrl+Enter"} or Alt+Enter previews the model in the editor, Alt+Shift+Enter the CTE at the cursor.`;
+}
 export const STALE_NOTE = "This preview ran the version compiled before your last save, because dbt S2 was still compiling.";
 /** Above an empty grid when the incremental run was previewed. */
 export function incrementalEmptyText(model: string): string {
@@ -254,6 +258,17 @@ export function toMarkdown(page: ResultPage, range?: CellRange): string {
   const lines = [line(columns.map((c) => markdownField(c.name))), line(columns.map((c) => (alignOf(c.kind) === "right" ? "---:" : "---")))];
   for (const row of rows) lines.push(line(row.map((cell) => (cell === null ? "*NULL*" : markdownField(cellPlain(cell) ?? "")))));
   return `${lines.join("\n")}\n`;
+}
+
+function csvField(text: string): string {
+  return /[",\r\n]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
+}
+
+/** RFC 4180: a header line, CRLF line ends; NULL is an empty field, an empty string `""`. */
+export function toCsv(page: ResultPage): string {
+  const lines = [page.columns.map((c) => csvField(c.name)).join(",")];
+  for (const row of page.rows) lines.push(row.map((cell) => (cell === "" ? '""' : csvField(cellPlain(cell) ?? ""))).join(","));
+  return `${lines.join("\r\n")}\r\n`;
 }
 
 // Layout

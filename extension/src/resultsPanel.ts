@@ -20,7 +20,9 @@ import {
   Latest,
   parseResultsMessage,
   ROW_LIMITS,
+  rowsWord,
   sqlPreamble,
+  toCsv,
   type ResultsHostMessage,
   type ResultsView,
   type ResultsWebviewMessage,
@@ -274,6 +276,8 @@ export class ResultsPanel implements vscode.WebviewViewProvider, vscode.TextDocu
         return;
       case "openSql":
         return this.openSql();
+      case "saveCsv":
+        return this.saveCsv();
       case "trace": {
         const shown = this.shown;
         const column = shown?.result.page?.columns[message.column];
@@ -313,6 +317,26 @@ export class ResultsPanel implements vscode.WebviewViewProvider, vscode.TextDocu
     const document = await vscode.workspace.openTextDocument(uri);
     await vscode.languages.setTextDocumentLanguage(document, "sql");
     await vscode.window.showTextDocument(document, { preview: true, viewColumn: vscode.ViewColumn.Beside });
+  }
+
+  /** The rows the panel shows, in a file the user picks. */
+  private async saveCsv(): Promise<void> {
+    const shown = this.shown;
+    const page = shown?.result.page;
+    if (!shown || !page) return;
+    const name = shown.result.cte ? `${shown.result.model}.${shown.result.cte}` : shown.result.model;
+    const uri = await vscode.window.showSaveDialog({
+      title: "dbt S2: save the rows as CSV",
+      defaultUri: vscode.Uri.joinPath(shown.server.folder.uri, `${name}.csv`),
+      filters: { CSV: ["csv"] },
+    });
+    if (!uri) return;
+    try {
+      await vscode.workspace.fs.writeFile(uri, new TextEncoder().encode(toCsv(page)));
+      vscode.window.setStatusBarMessage(`dbt S2: saved ${rowsWord(page.rows.length)} to ${path.basename(uri.fsPath)}`, 3000);
+    } catch (error) {
+      void vscode.window.showErrorMessage(`dbt S2 could not save ${path.basename(uri.fsPath)}: ${errorText(error)}`);
+    }
   }
 
   private async showStatementLog(): Promise<void> {
