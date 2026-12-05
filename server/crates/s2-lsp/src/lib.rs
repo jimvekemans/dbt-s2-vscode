@@ -33,7 +33,9 @@ use lsp_types::{
     ServerInfo, TextDocumentSyncCapability, TextDocumentSyncKind,
     TextDocumentSyncOptions, TextDocumentSyncSaveOptions,
 };
-use s2_engine::{EngineOptions, EnvPlaceholder, prepare_default_cache_dir};
+use s2_engine::{
+    EngineMessages, EngineOptions, EnvPlaceholder, prepare_default_cache_dir,
+};
 use s2_project::SourceColumns;
 use s2_warehouse::{ConnectionDetails, StatementLog, Warehouse, WarehouseError};
 use serde_json::Value;
@@ -84,8 +86,9 @@ impl ServerOptions {
     }
 
     pub fn engine_options(&self) -> EngineOptions {
-        let mut options =
-            EngineOptions::for_project(&self.project_dir).cache_in(&self.cache_dir());
+        let mut options = EngineOptions::for_project(&self.project_dir)
+            .cache_in(&self.cache_dir())
+            .messages(EngineMessages::Hidden);
         if let Some(profiles_dir) = &self.profiles_dir {
             options = options.profiles_in(profiles_dir);
         }

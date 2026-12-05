@@ -25,10 +25,14 @@ use s2_warehouse::{
 
 use crate::cli::{Cli, SyncArgs};
 use crate::live::{describe_driver, describe_profile, report_failure};
-use crate::source::{find_cache_dir, prepare_engine_options};
+use crate::source::{
+    Unknown, engine_messages, find_cache_dir, prepare_engine_options,
+    report_engine_output,
+};
 
 pub fn run_sync(cli: &Cli, args: &SyncArgs) -> miette::Result<ExitCode> {
-    let options = prepare_engine_options(&args.engine, &args.project);
+    let options = prepare_engine_options(&args.engine, &args.project)
+        .messages(engine_messages(cli));
     let mut engine = EngineProject::open(options).into_diagnostic()?;
     let details = match engine.connection_details().into_diagnostic()? {
         ConnectionStatus::Ready(details) => details,
@@ -40,6 +44,7 @@ pub fn run_sync(cli: &Cli, args: &SyncArgs) -> miette::Result<ExitCode> {
     let plan = prepare_connection(&details).map_err(|error| miette!("{error}"))?;
     let mut project =
         index_project(&mut engine, SourceColumns::Auto).into_diagnostic()?;
+    report_engine_output(cli, &project, &[], Unknown::Unnamed);
     let from_yaml = measure_certain_share(&project.lineage);
     let relations = gather_relations_to_sync(
         &project.snapshot,

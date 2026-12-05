@@ -752,6 +752,22 @@ fn nothing_connects_before_an_explicit_go_live() {
     let mut client = Client::start("nothing-before-go-live", connector.clone());
     let ready = client.wait_until_ready();
     assert_eq!(ready["connection"]["phase"], "offline");
+    let logged: Vec<&str> = client
+        .notifications
+        .iter()
+        .filter(|note| note.method == "window/logMessage")
+        .filter_map(|note| note.params["message"].as_str())
+        .collect();
+    let unknown = golden("columns-unknown");
+    assert_eq!(
+        logged.iter().filter(|line| **line == unknown).count(),
+        1,
+        "{logged:?}"
+    );
+    assert!(
+        !logged.iter().any(|line| line.contains("Sidecar")),
+        "{logged:?}"
+    );
     let target = client.request("dbtS2/connectionTarget", Value::Null);
     assert_eq!(
         target,

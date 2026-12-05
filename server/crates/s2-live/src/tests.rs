@@ -679,3 +679,28 @@ fn snapshot_applied_to_a_project_makes_its_models_certain() {
     assert_eq!(after.certain, after.total);
     assert!(indexed.summarize_coverage().partial_sources.is_empty());
 }
+
+#[test]
+fn relations_without_columns_are_named_once_in_our_words() {
+    let project = shop_project();
+    let mut catalog = gather_declared_schemas(&project, SourceColumns::Complete);
+    build_project_lineage(&project, &mut catalog);
+    let mut asked = asked_by_macros();
+    asked.extend(asked_by_macros());
+    let unknown = gather_relations_without_columns(&catalog, &asked);
+    assert_eq!(
+        unknown,
+        [key("raw_payments"), key("raw_payments_archive")],
+        "raw_payments lists no columns; stg_orders is the project's own"
+    );
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fixtures/live/goldens/messages.md");
+    let goldens = std::fs::read_to_string(path).unwrap();
+    let golden = goldens
+        .split("\n## columns-unknown\n")
+        .nth(1)
+        .and_then(|section| section.split("```\n").nth(1))
+        .unwrap()
+        .trim_end();
+    assert_eq!(describe_relation_without_columns(&unknown[1]), golden);
+}

@@ -133,7 +133,7 @@ impl EngineProject {
             &cache_dir,
             &INCREMENTAL_MODELS,
         )?;
-        let tracing = prepare_tracing(&parser, &normal_args)?;
+        let tracing = prepare_tracing(&parser, &normal_args, options.messages)?;
 
         let client = Arc::new(CatalogClient::new());
         let profile = Arc::new(ProfileCapture::default());

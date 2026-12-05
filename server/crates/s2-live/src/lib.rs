@@ -48,7 +48,10 @@ pub use page::{
     CELL_TEXT_LIMIT, CellKind, ResultCell, ResultColumn, ResultPage, read_cell_text,
     render_page_json, shape_result_page,
 };
-pub use relations::gather_relations_to_sync;
+pub use relations::{
+    describe_relation_without_columns, gather_relations_to_sync,
+    gather_relations_without_columns,
+};
 pub use report::{ReportContext, render_sync_report};
 pub use shape::{PreviewShape, ShapedPreview, shape_preview, shape_preview_statement};
 pub use statement::{

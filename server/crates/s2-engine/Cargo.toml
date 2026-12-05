@@ -31,6 +31,7 @@ dbt-schema-store.workspace = true
 dbt-schemas.workspace = true
 dbt-tasks-core.workspace = true
 dbt-tracing.workspace = true
+dbt-telemetry = { git = "https://github.com/jimvekemans/dbt", rev = "47296345b0ddbbf4a9e7e4f2f5d3510884575dd5" }
 minijinja.workspace = true
 arrow.workspace = true
 dbt-yaml.workspace = true

@@ -6,13 +6,15 @@ use std::time::{Duration, Instant};
 use miette::{IntoDiagnostic, miette};
 use s2_catalog::Catalog;
 use s2_engine::{
-    ConnectionStatus, EngineOptions, EngineProject, EngineStats, EnvPlaceholder,
-    PackageInstall, gather_offline_environment, prepare_default_cache_dir,
+    COLUMNS_UNKNOWN_CODE, ConnectionStatus, EXPERIMENTAL_ADAPTERS_VARIABLE,
+    EngineMessages, EngineOptions, EngineProject, EngineStats, EnvPlaceholder,
+    NoteLevel, PackageInstall, gather_offline_environment, prepare_default_cache_dir,
+    take_engine_notes,
 };
 use s2_graph::{IndexedProject, index_project};
 use s2_live::{
-    WarehouseAddress, apply_snapshot_to_project, prepare_snapshot_path,
-    read_warehouse_snapshot,
+    WarehouseAddress, apply_snapshot_to_project, describe_relation_without_columns,
+    gather_relations_without_columns, prepare_snapshot_path, read_warehouse_snapshot,
 };
 use s2_project::{
     ArtifactProject, IntrospectedRelation, ProjectError, ProjectSnapshot,
@@ -78,8 +80,13 @@ pub fn apply_offline_environment(
     Ok(placeholders)
 }
 
+/// The variable the fork needs to accept SingleStore is set by dbt-s2 itself and
+/// not worth a word.
 pub fn report_placeholders(placeholders: &[EnvPlaceholder]) {
-    for placeholder in placeholders {
+    let worth_saying = placeholders
+        .iter()
+        .filter(|placeholder| placeholder.name != EXPERIMENTAL_ADAPTERS_VARIABLE);
+    for placeholder in worth_saying {
         kit_log::warn(
             "environment variable not set; using an offline placeholder",
             &[
@@ -105,7 +112,8 @@ pub fn load_project(
     let started = Instant::now();
     let (indexed, source_time, engine) = match (&source.project, &source.artifacts) {
         (Some(project), _) => {
-            let options = prepare_engine_options(&source.engine, project);
+            let options = prepare_engine_options(&source.engine, project)
+                .messages(engine_messages(cli));
             let mut engine = EngineProject::open(options).into_diagnostic()?;
             let (mut indexed, mut source_time) =
                 index_timed(&mut engine, source_columns)?;
@@ -119,6 +127,12 @@ pub fn load_project(
                 }
                 source_time += started.elapsed();
             }
+            report_engine_output(
+                cli,
+                &indexed,
+                &engine.gather_introspected_relations(),
+                Unknown::Named,
+            );
             (indexed, source_time, Some(engine.stats()))
         }
         (None, Some(artifacts)) => {
@@ -194,6 +208,50 @@ fn index_timed(
     };
     let indexed = index_project(&mut timed, source_columns).into_diagnostic()?;
     Ok((indexed, timed.spent))
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Unknown {
+    /// Name relations whose columns nothing knows, once each.
+    Named,
+    Unnamed,
+}
+
+/// Our line for each relation a macro asked about without known columns, and with
+/// --verbose the fork's other warnings and errors, one line each.
+pub fn report_engine_output(
+    cli: &Cli,
+    indexed: &IndexedProject,
+    asked_by_macros: &[IntrospectedRelation],
+    unknown: Unknown,
+) {
+    if unknown == Unknown::Named {
+        for relation in
+            gather_relations_without_columns(&indexed.catalog, asked_by_macros)
+        {
+            eprintln!("{}", describe_relation_without_columns(&relation));
+        }
+    }
+    for note in take_engine_notes() {
+        if !cli.verbose || note.code == Some(COLUMNS_UNKNOWN_CODE) {
+            continue;
+        }
+        let level = match note.level {
+            NoteLevel::Warning => "warning",
+            NoteLevel::Error => "error",
+        };
+        let code = note
+            .code
+            .map(|code| format!(" dbt{code}"))
+            .unwrap_or_default();
+        eprintln!("dbt engine {level}{code}: {}", note.message);
+    }
+}
+
+/// The engine's own output names the project's relations in its words: never
+/// shown; `report_engine_output` says what matters.
+pub fn engine_messages(_cli: &Cli) -> EngineMessages {
+    EngineMessages::Hidden
 }
 
 /// Where the engine writes for this project: `--cache-dir`, or the default.

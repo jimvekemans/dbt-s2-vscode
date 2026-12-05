@@ -23,6 +23,12 @@ pub fn run_lsp(_cli: &Cli, args: &LspArgs) -> miette::Result<()> {
         }
     };
     report_placeholders(&placeholders);
+    let placeholders: Vec<_> = placeholders
+        .into_iter()
+        .filter(|placeholder| {
+            placeholder.name != s2_engine::EXPERIMENTAL_ADAPTERS_VARIABLE
+        })
+        .collect();
     let connector = std::sync::Arc::new(crate::live::AdbcConnector);
     session.serve(&placeholders, connector).into_diagnostic()
 }

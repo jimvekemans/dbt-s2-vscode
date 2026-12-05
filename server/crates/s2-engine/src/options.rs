@@ -21,6 +21,15 @@ pub struct EngineOptions {
     pub(crate) vars: Option<String>,
     pub(crate) cache_dir: Option<PathBuf>,
     pub(crate) package_install: PackageInstall,
+    pub(crate) messages: EngineMessages,
+}
+
+/// Whether the engine's own warnings and errors reach the terminal. They name
+/// relations and files of the project; with `Hidden` they still go to its log file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EngineMessages {
+    Shown,
+    Hidden,
 }
 
 impl EngineOptions {
@@ -32,7 +41,15 @@ impl EngineOptions {
             vars: None,
             cache_dir: None,
             package_install: PackageInstall::Never,
+            messages: EngineMessages::Shown,
         }
+    }
+
+    /// Applies to the first project a process opens: the engine's output is set up
+    /// once per process.
+    pub fn messages(mut self, messages: EngineMessages) -> Self {
+        self.messages = messages;
+        self
     }
 
     /// Default: the project directory.

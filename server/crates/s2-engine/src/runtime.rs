@@ -11,9 +11,10 @@ use dbt_common::tracing::TracingConfigProvider;
 use dbt_common::tracing::dbt_init::init_tracing_with_layers;
 use dbt_features::tracing::TracingFeature;
 
-use crate::EngineError;
 use crate::driver::PassArgs;
+use crate::notes::EngineNoteCollector;
 use crate::reported::ReportedErrorCollector;
+use crate::{EngineError, EngineMessages};
 
 const STACK_SIZE: usize = 8 * 1024 * 1024;
 const MAX_BLOCKING_THREADS: usize = 512;
@@ -93,16 +94,22 @@ fn describe_panic(join_error: tokio::task::JoinError) -> String {
 pub(crate) fn prepare_tracing(
     parser: &CliParser,
     first_pass: &PassArgs,
+    messages: EngineMessages,
 ) -> Result<TracingFeature, EngineError> {
     let provider = match TRACING.get() {
         Some(provider) => provider.clone(),
         None => {
             let system_args = from_lib(&first_pass.cli);
+            let console = match messages {
+                EngineMessages::Shown => system_args.io.max_log_verbosity(),
+                EngineMessages::Hidden => tracing::level_filters::LevelFilter::OFF,
+            };
             let config = FsTraceConfigBuilder::from_io_args(
                 "dbt",
                 parser.command_name(),
                 &system_args.io,
             )
+            .with_max_log_verbosity(console)
             .with_command(system_args.command)
             .with_project_dir(first_pass.cli.project_dir().as_ref())
             .with_target_path(first_pass.cli.target_path().as_ref())
@@ -122,6 +129,7 @@ pub(crate) fn prepare_tracing(
                 .map_err(tracing_error)?
                 .into_parts();
             consumers.push(Box::new(ReportedErrorCollector));
+            consumers.push(Box::new(EngineNoteCollector));
             let io = &system_args.io;
             let handle = init_tracing_with_layers(
                 "dbt",

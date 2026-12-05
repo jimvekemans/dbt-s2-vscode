@@ -99,6 +99,7 @@ pub fn spawn_worker(
                 last_good: None,
                 columns_read_at: None,
                 from_yaml: None,
+                named_without_columns: BTreeSet::new(),
             };
             worker.run(&received);
         })?;
@@ -116,6 +117,8 @@ struct Worker {
     columns_read_at: Option<SystemTime>,
     /// Measured when the project was indexed, before kept warehouse columns.
     from_yaml: Option<CertainShare>,
+    /// Relations already named in the log as having no known columns.
+    named_without_columns: BTreeSet<s2_catalog::RelationKey>,
 }
 
 impl Worker {
@@ -226,8 +229,41 @@ impl Worker {
         self.current = Some(project);
         self.last_good = None;
         self.apply_kept_columns();
+        self.named_without_columns.clear();
+        self.log_engine_output();
         self.send_live_context();
         self.publish_current();
+    }
+
+    /// Our line for each relation without known columns, once per load; the fork's
+    /// other warnings and errors as they are, one log line each.
+    fn log_engine_output(&mut self) {
+        for note in s2_engine::take_engine_notes() {
+            if note.code == Some(s2_engine::COLUMNS_UNKNOWN_CODE) {
+                continue;
+            }
+            let code = note
+                .code
+                .map(|code| format!(" dbt{code}"))
+                .unwrap_or_default();
+            self.log(
+                MessageType::LOG,
+                format!("dbt engine{code}: {}", note.message),
+            );
+        }
+        let (Some(engine), Some(current)) = (&self.engine, &self.current) else {
+            return;
+        };
+        let unknown = s2_live::gather_relations_without_columns(
+            &current.catalog,
+            &engine.gather_introspected_relations(),
+        );
+        for relation in unknown {
+            if self.named_without_columns.insert(relation.clone()) {
+                let line = s2_live::describe_relation_without_columns(&relation);
+                self.log(MessageType::LOG, line);
+            }
+        }
     }
 
     /// Warehouse columns kept for this connection are used at once, also offline.
@@ -371,6 +407,7 @@ impl Worker {
             Ok(report) => {
                 let retraced = report.retraced.len();
                 self.log(MessageType::INFO, format!("refreshed {retraced} nodes"));
+                self.log_engine_output();
                 self.send_live_context();
                 self.publish_current();
             }

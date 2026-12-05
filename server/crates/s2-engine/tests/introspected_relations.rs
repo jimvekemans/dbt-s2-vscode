@@ -7,7 +7,10 @@
 use std::path::{Path, PathBuf};
 
 use s2_catalog::{Catalog, Column, RelationKey, RelationSchema};
-use s2_engine::{EngineOptions, EngineProject};
+use s2_engine::{
+    COLUMNS_UNKNOWN_CODE, EngineMessages, EngineOptions, EngineProject,
+    take_engine_notes,
+};
 use s2_graph::index_project;
 use s2_project::{NodeId, ProjectSource, RenderVariant, SourceColumns};
 
@@ -25,18 +28,36 @@ fn main() {
             std::env::set_var(name, value)
         };
     }
-    println!("\nrunning 2 tests");
+    println!("\nrunning 3 tests");
     let scratch = std::env::temp_dir()
         .join(format!("dbt-s2-engine-introspected-{}", std::process::id()));
     let project = copy_fixture(&scratch.join("project"));
-    let options = EngineOptions::for_project(&project).cache_in(&scratch.join("cache"));
+    let options = EngineOptions::for_project(&project)
+        .cache_in(&scratch.join("cache"))
+        .messages(EngineMessages::Hidden);
     let mut engine = EngineProject::open(options).expect("open");
     introspected_relations_name_the_models_that_asked(&mut engine);
     println!("test introspected_relations_name_the_models_that_asked ... ok");
+    the_engine_keeps_its_warnings_for_the_caller();
+    println!("test the_engine_keeps_its_warnings_for_the_caller ... ok");
     warehouse_columns_answer_macros_and_survive_a_reload(&mut engine);
     println!("test warehouse_columns_answer_macros_and_survive_a_reload ... ok");
-    println!("\ntest result: ok. 2 passed; 0 failed\n");
+    println!("\ntest result: ok. 3 passed; 0 failed\n");
     let _ = std::fs::remove_dir_all(&scratch);
+}
+
+fn the_engine_keeps_its_warnings_for_the_caller() {
+    let notes = take_engine_notes();
+    let unknown: Vec<_> = notes
+        .iter()
+        .filter(|note| note.code == Some(COLUMNS_UNKNOWN_CODE))
+        .collect();
+    assert_eq!(unknown.len(), 1, "{notes:?}");
+    assert!(
+        unknown[0].message.contains("raw_payments_archive"),
+        "{notes:?}"
+    );
+    assert!(take_engine_notes().is_empty(), "taken once");
 }
 
 fn payment_columns() -> NodeId {

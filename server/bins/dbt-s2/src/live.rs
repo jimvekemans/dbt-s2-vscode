@@ -21,7 +21,7 @@ use s2_warehouse::{
 use sha2::{Digest, Sha256};
 
 use crate::cli::{Cli, PingArgs};
-use crate::source::{find_cache_dir, prepare_engine_options};
+use crate::source::{engine_messages, find_cache_dir, prepare_engine_options};
 
 pub(crate) const CANNOT_CONNECT: u8 = 3;
 
@@ -48,7 +48,8 @@ impl WarehouseConnector for AdbcConnector {
 }
 
 pub fn run_ping(cli: &Cli, args: &PingArgs) -> miette::Result<ExitCode> {
-    let options = prepare_engine_options(&args.engine, &args.project);
+    let options = prepare_engine_options(&args.engine, &args.project)
+        .messages(engine_messages(cli));
     let engine = EngineProject::open(options).into_diagnostic()?;
     let details = match engine.connection_details().into_diagnostic()? {
         ConnectionStatus::Ready(details) => details,

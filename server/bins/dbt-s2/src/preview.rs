@@ -19,7 +19,7 @@ use s2_live::{
     render_result_header, resolve_statement, shape_preview_statement,
     shape_result_page,
 };
-use s2_project::SourceColumns;
+use s2_project::{ProjectSource, SourceColumns};
 use s2_warehouse::{
     Channel, ConnectionDetails, PrintSqlWarehouse, QueryLimits, QueryResult,
     SessionSetup, StatementLog, Warehouse, WarehouseError, list_tables_statement,
@@ -27,14 +27,18 @@ use s2_warehouse::{
 
 use crate::cli::{Cli, PreviewArgs, PreviewOutputArg, PreviewVariantArg};
 use crate::live::{CANNOT_CONNECT, describe_driver, describe_profile, report_failure};
-use crate::source::{find_cache_dir, prepare_engine_options};
+use crate::source::{
+    Unknown, engine_messages, find_cache_dir, prepare_engine_options,
+    report_engine_output,
+};
 
 const NOT_SENT: u8 = 1;
 /// Characters of a cell the table shows.
 const TABLE_CELL_WIDTH: usize = 40;
 
 pub fn run_preview(cli: &Cli, args: &PreviewArgs) -> miette::Result<ExitCode> {
-    let options = prepare_engine_options(&args.engine, &args.project);
+    let options = prepare_engine_options(&args.engine, &args.project)
+        .messages(engine_messages(cli));
     let mut engine = EngineProject::open(options).into_diagnostic()?;
     let details = match engine.connection_details().into_diagnostic()? {
         ConnectionStatus::Ready(details) => details,
@@ -45,6 +49,12 @@ pub fn run_preview(cli: &Cli, args: &PreviewArgs) -> miette::Result<ExitCode> {
     };
     let plan = prepare_connection(&details).map_err(|error| miette!("{error}"))?;
     let project = index_project(&mut engine, SourceColumns::Auto).into_diagnostic()?;
+    report_engine_output(
+        cli,
+        &project,
+        &engine.gather_introspected_relations(),
+        Unknown::Named,
+    );
     let node = project.snapshot.find_node(&args.model).ok_or_else(|| {
         miette!(
             "model {:?} is not in the project (or is disabled)",

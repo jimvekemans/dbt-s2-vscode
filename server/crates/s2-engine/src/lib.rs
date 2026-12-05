@@ -9,6 +9,7 @@ mod client;
 mod connection;
 mod driver;
 mod environment;
+mod notes;
 mod options;
 mod packages;
 mod project;
@@ -24,7 +25,10 @@ pub use environment::{
     EXPERIMENTAL_ADAPTERS_VARIABLE, EnvPlaceholder, gather_missing_env_vars,
     gather_offline_environment,
 };
-pub use options::{EngineOptions, PackageInstall, prepare_default_cache_dir};
+pub use notes::{COLUMNS_UNKNOWN_CODE, EngineNote, NoteLevel, take_engine_notes};
+pub use options::{
+    EngineMessages, EngineOptions, PackageInstall, prepare_default_cache_dir,
+};
 pub use project::{EngineProject, EngineStats};
 
 #[derive(Debug, thiserror::Error)]

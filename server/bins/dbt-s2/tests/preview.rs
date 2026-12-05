@@ -584,3 +584,37 @@ fn a_cancelled_preview_answers_within_a_second_and_leaves_the_server() {
     eprintln!("answered after {answered:?}, gone from the server after {gone:?}");
     session.shutdown();
 }
+
+#[test]
+fn the_engine_speaks_only_through_our_own_lines() {
+    let (project, cache) = prepare_copy("live_shop", "engine-output");
+    let mut command = Command::new(env!("CARGO_BIN_EXE_dbt-s2"));
+    command
+        .args(["compiled", "payment_columns", "--project", text(&project)])
+        .args(["--cache-dir", text(&cache)])
+        .env_remove("DBT_ALLOW_EXPERIMENTAL_ADAPTERS");
+    for name in VARIABLES {
+        command.env_remove(name);
+    }
+    for (name, value) in OFFLINE_PROFILE {
+        command.env(name, value);
+    }
+    let output = command.output().unwrap();
+    assert!(output.status.success());
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    let golden_line = golden("columns-unknown");
+    assert_eq!(stderr.matches(&golden_line).count(), 1, "{stderr}");
+    for said in [&stdout, &stderr] {
+        for word in [
+            "Sidecar",
+            "compute database",
+            "dbt pull",
+            "offline placeholder  variable=DBT_ALLOW_EXPERIMENTAL_ADAPTERS",
+            "debug:warning",
+            "Errors and Warnings",
+        ] {
+            assert!(!said.contains(word), "{word}: {said}");
+        }
+    }
+}
