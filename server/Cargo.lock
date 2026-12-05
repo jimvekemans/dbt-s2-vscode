@@ -7780,6 +7780,7 @@ dependencies = [
  "s2-graph",
  "s2-lineage",
  "s2-project",
+ "s2-sourcemap",
  "s2-sql",
 ]
 

@@ -203,12 +203,14 @@ fn shard_key_setting(candidate: &[String]) -> String {
 
 /// ` (2 match `x`.)`, or nothing.
 fn runner_up(runner_up: Option<(&[String], usize)>) -> String {
-    match runner_up {
-        Some((candidate, count)) => {
-            format!(" ({count} match `{}`.)", list_columns(candidate))
-        }
-        None => String::new(),
-    }
+    let Some((candidate, count)) = runner_up else {
+        return String::new();
+    };
+    let verb = match count {
+        1 => "matches",
+        _ => "match",
+    };
+    format!(" ({count} {verb} `{}`.)", list_columns(candidate))
 }
 
 /// The joins on `table`: `local` use its shard key, `best` match `candidate`.
@@ -281,6 +283,18 @@ pub(crate) fn yaml_column_dropped(model: &str, column: &str) -> String {
     format!(
         "`{model}` does not return `{column}`: the SQL uses it but leaves it out of the \
          result. The YAML still lists it."
+    )
+}
+
+pub(crate) fn yaml_column_stray_end(
+    model: &str,
+    returned: &str,
+    written: &str,
+    stray: &str,
+) -> String {
+    format!(
+        "`{model}` returns `{returned}`, not `{written}`. Remove the `{stray}` from the \
+         name in the YAML."
     )
 }
 

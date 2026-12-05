@@ -167,7 +167,7 @@ fn table_without_a_shard_key_gets_its_own_text() {
         found[0].message,
         "`t` has no shard key, so its rows are spread at random and none of the 4 joins \
          with it stays on one partition. 3 of them match `cid` with the other table's \
-         shard key: `shard_key: cid` would keep those joins on one partition. (1 match \
+         shard key: `shard_key: cid` would keep those joins on one partition. (1 matches \
          `id`.)"
     );
 }

@@ -245,3 +245,91 @@ fn unknown_rule_names_the_rules() {
         );
     }
 }
+
+const IMPORTS_MACRO: &str = r#"{% macro imports(tables) -%}
+with {% for table in tables -%}
+{{ table[0] }} as (
+    select * from {{ ref(table[0]) }}
+    {{ chunk_where(table[1]) }}
+){% if not loop.last %},{% endif %}
+{% endfor %}
+{%- endmacro %}
+"#;
+
+const IMPORTING_MODEL: &str = r#"{{ imports([
+    ('hub_customer', 'hub_customer_hkey'),
+    ('link_customer_order', 'hub_customer_hkey'),
+]) }}
+select
+    hub_customer.hub_customer_hkey,
+    link_customer_order.hub_order_hkey
+from hub_customer
+join link_customer_order
+    on link_customer_order.hub_customer_hkey = hub_customer.hub_customer_hkey
+{{ config(materialized='table', chunks=4) }}
+"#;
+
+#[test]
+fn input_inside_a_macro_call_sits_on_the_argument_that_names_it() {
+    let (project, cache) = prepare_copy("imports-macro");
+    std::fs::write(project.join("macros/imports.sql"), IMPORTS_MACRO).unwrap();
+    std::fs::write(
+        project.join("models/marts/imported_orders.sql"),
+        IMPORTING_MODEL,
+    )
+    .unwrap();
+    let ran = run(&[
+        "chunks",
+        "imported_orders",
+        "--project",
+        project.to_str().unwrap(),
+        "--cache-dir",
+        cache.to_str().unwrap(),
+        "--format",
+        "json",
+    ]);
+    assert_eq!(ran.code, 0, "{}", ran.stderr);
+    let output: Value = serde_json::from_str(&ran.stdout).unwrap();
+    let inputs: Vec<(String, u64, u64)> = output["inputs"]
+        .as_array()
+        .unwrap_or_else(|| panic!("{output:#}"))
+        .iter()
+        .map(|input| {
+            (
+                input["name"].as_str().unwrap().to_string(),
+                input["line"].as_u64().unwrap(),
+                input["column"].as_u64().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        inputs,
+        [
+            ("hub_customer".to_string(), 2, 7),
+            ("link_customer_order".to_string(), 3, 7)
+        ]
+    );
+}
+
+#[test]
+fn chunk_inputs_sit_on_the_name_inside_ref() {
+    let ran = run_on_vault(
+        "chunks-json",
+        "chunks",
+        &["customer_orders_lost", "--format", "json"],
+    );
+    assert_eq!(ran.code, 0, "{}", ran.stderr);
+    let output: Value = serde_json::from_str(&ran.stdout).unwrap();
+    let positions: Vec<(u64, u64)> = output["inputs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|input| {
+            (
+                input["line"].as_u64().unwrap(),
+                input["column"].as_u64().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(positions, [(2, 27), (6, 27), (9, 20)]);
+}

@@ -285,6 +285,22 @@ fn find_closing(text: &str, start: usize, closing: char) -> Option<usize> {
     None
 }
 
+/// After a `config()` key: the end of its value, before the `,` or `)` that ends it.
+pub(crate) fn find_setting_value_end(
+    template: &str,
+    after_key: usize,
+) -> Option<usize> {
+    let value_start = after_key + template[after_key..].find('=')? + 1;
+    let end = [
+        find_closing(template, value_start, ','),
+        find_closing(template, value_start, ')'),
+    ]
+    .into_iter()
+    .flatten()
+    .min()?;
+    Some(value_start + template[value_start..end].trim_end().len())
+}
+
 /// `key=` inside the template's `{{ config(...) }}`; with `item`, that name in the value.
 pub fn locate_config_call_setting(
     template: &str,

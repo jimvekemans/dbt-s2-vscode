@@ -1,12 +1,13 @@
 //! Lints of a dbt project on SingleStore: chunked rebuilds, key settings, shard keys
 //! and YAML columns (pure, no I/O).
 //!
-//! Places are in the compiled SQL of a render or in the model's settings; the caller
-//! turns them into file positions (`locate_yaml_setting`, the render's source map).
+//! Places are in the compiled SQL of a render or in the model's settings; a
+//! [`Locator`] turns them into file positions, reading files through the caller.
 
 mod chunks;
 mod columns;
 mod explanations;
+mod locate;
 mod messages;
 mod plan;
 mod rules;
@@ -23,6 +24,7 @@ use s2_graph::{CoverageReport, NodeLineage, ProjectLineage};
 use s2_project::{NodeId, NodeKind, ProjectSnapshot, RenderVariant};
 use s2_sql::sqlparser::tokenizer::Span;
 
+pub use locate::{FilePlace, Locator, ReadFile, Written, find_named_argument};
 pub use messages::SETTING_ELSEWHERE;
 pub use plan::{
     ChunkPlan, ChunkPlanInput, ChunkSetup, FilteredInputs, NotCheckedKind,
@@ -39,6 +41,9 @@ pub enum Place {
     Sql {
         variant: RenderVariant,
         span: Span,
+        /// The dbt name of the one table the place is about: a model, a source table,
+        /// or the table part of `database.table`.
+        relation: Option<String>,
     },
     /// A setting of the model; `item` is one column name in it.
     Setting {
@@ -122,7 +127,7 @@ pub fn check_project(
             lineage,
         ));
     }
-    findings.extend(columns::check_yaml_columns(snapshot, coverage));
+    findings.extend(columns::check_yaml_columns(snapshot, coverage, lineage));
     findings.extend(shard::check_shard_keys(snapshot, lineage));
     for finding in findings {
         if options.skipped.contains(&finding.rule)

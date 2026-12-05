@@ -139,6 +139,7 @@ fn describe_table(
                     place: Place::Sql {
                         variant: RenderVariant::Normal,
                         span: join.at,
+                        relation: None,
                     },
                     message: messages::shard_key_related(columns, other_name),
                 },

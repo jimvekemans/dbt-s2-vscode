@@ -122,6 +122,22 @@ fn every_message_matches_its_golden() {
             yaml_column_dropped("dim_customer", "customer_email"),
         ),
         (
+            "yaml-column",
+            2,
+            yaml_column_stray_end(
+                "dim_customer",
+                "customer_name",
+                "customer_name,",
+                ",",
+            ),
+        ),
+        (
+            "yaml-column",
+            3,
+            yaml_column_not_in_sql("dim_customer", "customer_emial")
+                + &did_you_mean(Some("customer_email")),
+        ),
+        (
             "contract-column",
             0,
             contract_column_in_sql("fct_order_contract", "order_ts"),
@@ -164,10 +180,17 @@ fn every_message_matches_its_golden() {
         runner_up: None,
         ..none_local
     };
+    let one_runner_up = ShardKeyCounts {
+        joins: 5,
+        best: 4,
+        runner_up: Some((&order, 1)),
+        ..none_local
+    };
     let shard_goldens = golden_blocks("shard-key");
     assert_eq!(shard_key(&none_local), shard_goldens[0]);
     assert_eq!(shard_key(&some_local), shard_goldens[1]);
     assert_eq!(shard_key(&no_shard_key), shard_goldens[2]);
+    assert_eq!(shard_key(&one_runner_up), shard_goldens[3]);
 }
 
 #[test]

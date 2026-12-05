@@ -1,22 +1,19 @@
 //! `dbt-s2 lint` and `dbt-s2 chunks`: findings and chunk plans at file positions.
 
-use std::cell::RefCell;
-use std::collections::{BTreeSet, HashMap};
-use std::path::{Path, PathBuf};
+use std::collections::BTreeSet;
+use std::path::Path;
 use std::process::ExitCode;
 
 use miette::miette;
 use serde_json::{Value, json};
 
 use s2_lint::{
-    ChunkPlan, ChunkSetup, Finding, LintOptions, LintReport, NotChunkedReason, Place,
-    ResultSplit, Rule, SETTING_ELSEWHERE, Severity, Swap, check_project,
-    describe_chunk_plan, describe_chunk_plan_text, explain_rule,
-    locate_config_call_setting, locate_yaml_column, locate_yaml_setting,
+    ChunkPlan, ChunkSetup, FilePlace, Finding, LintOptions, LintReport, Locator,
+    NotChunkedReason, Place, ResultSplit, Rule, SETTING_ELSEWHERE, Severity, Swap,
+    Written, check_project, describe_chunk_plan, describe_chunk_plan_text,
+    explain_rule,
 };
 use s2_project::{NodeKind, ProjectNode, ProjectSnapshot};
-use s2_sourcemap::TemplateLocation;
-use s2_sql::{SqlText, TextSpan, locate_span};
 
 use crate::cli::{ChunksArgs, Cli, FailOnArg, LintArgs, OutputFormat};
 use crate::source::{engine_output_of, load_project};
@@ -29,142 +26,21 @@ struct Position {
     column: u64,
 }
 
-/// Where a place is written; `elsewhere` when a setting is in neither the model's
-/// `config()` nor its YAML entry.
-struct Located {
-    position: Position,
-    elsewhere: bool,
-}
-
-/// Turns places into file positions, reading each file once.
-struct Locator<'s> {
-    snapshot: &'s ProjectSnapshot,
-    root: PathBuf,
-    files: RefCell<HashMap<PathBuf, Option<String>>>,
-}
-
-impl<'s> Locator<'s> {
-    fn new(snapshot: &'s ProjectSnapshot) -> Locator<'s> {
-        Locator {
-            snapshot,
-            root: snapshot.project_root.clone().unwrap_or_default(),
-            files: RefCell::new(HashMap::new()),
-        }
-    }
-
-    fn read(&self, relative: &Path) -> Option<String> {
-        self.files
-            .borrow_mut()
-            .entry(relative.to_path_buf())
-            .or_insert_with(|| std::fs::read_to_string(self.root.join(relative)).ok())
-            .clone()
-    }
-
-    fn at_offset(file: &Path, text: &str, offset: usize) -> Position {
-        let at = SqlText::new(text).line_column(offset);
+impl Position {
+    fn of(place: &FilePlace) -> Position {
         Position {
-            file: file.display().to_string(),
-            line: at.line,
-            column: at.column,
+            file: place.file.display().to_string(),
+            line: place.start.line,
+            column: place.start.column,
         }
-    }
-
-    fn first_line(file: &Path) -> Position {
-        Position {
-            file: file.display().to_string(),
-            line: 1,
-            column: 1,
-        }
-    }
-
-    fn model_file(node: &ProjectNode) -> PathBuf {
-        node.file_path
-            .clone()
-            .or_else(|| node.yaml_path.clone())
-            .unwrap_or_else(|| PathBuf::from(&node.name))
-    }
-
-    fn locate(&self, node: &ProjectNode, place: &Place) -> Located {
-        let file = Self::model_file(node);
-        let found = |position| Located {
-            position,
-            elsewhere: false,
-        };
-        match place {
-            Place::Sql { variant, span } => found(
-                self.locate_sql(node, *variant, *span)
-                    .unwrap_or_else(|| Self::first_line(&file)),
-            ),
-            Place::Setting { key, item } => {
-                let item = item.as_deref();
-                let in_template = self.read(&file).and_then(|template| {
-                    let span = locate_config_call_setting(&template, key, item)?;
-                    Some(Self::at_offset(&file, &template, span.start))
-                });
-                let in_yaml = || {
-                    let yaml_path = node.yaml_path.as_ref()?;
-                    let yaml = self.read(yaml_path)?;
-                    let span = locate_yaml_setting(&yaml, &node.name, key, item)?;
-                    Some(Self::at_offset(yaml_path, &yaml, span.start))
-                };
-                match in_template.or_else(in_yaml) {
-                    Some(position) => found(position),
-                    None => Located {
-                        position: Self::first_line(&file),
-                        elsewhere: true,
-                    },
-                }
-            }
-            Place::DeclaredColumn { name } => {
-                let in_yaml = node.yaml_path.as_ref().and_then(|yaml_path| {
-                    let yaml = self.read(yaml_path)?;
-                    let span = locate_yaml_column(&yaml, &node.name, name)?;
-                    Some(Self::at_offset(yaml_path, &yaml, span.start))
-                });
-                let fallback = node.yaml_path.as_deref().unwrap_or(&file);
-                found(in_yaml.unwrap_or_else(|| Self::first_line(fallback)))
-            }
-            Place::Model => found(Self::first_line(&file)),
-        }
-    }
-
-    /// Through the render's source map; inside a macro call, the call.
-    fn locate_sql(
-        &self,
-        node: &ProjectNode,
-        variant: s2_project::RenderVariant,
-        span: s2_sql::sqlparser::tokenizer::Span,
-    ) -> Option<Position> {
-        let render = node.find_render(variant)?;
-        let compiled = locate_span(&SqlText::new(&render.sql), span)?;
-        let file = Self::model_file(node);
-        let template = self.read(&file);
-        let start = TextSpan::new(compiled.start, compiled.start);
-        let located = match (&render.source_map, &template) {
-            (Some(map), Some(template)) => match map.locate_in_template(start) {
-                TemplateLocation::Exact(at) => {
-                    let start =
-                        find_enclosing_call(template, at.start).unwrap_or(at.start);
-                    Self::at_offset(&file, template, start)
-                }
-                TemplateLocation::InsideMacroCall { call } => {
-                    Self::at_offset(&file, template, call.start)
-                }
-                TemplateLocation::Injected => Self::first_line(&file),
-            },
-            _ => Self::at_offset(&file, &render.sql, compiled.start),
-        };
-        Some(located)
     }
 }
 
-/// The `{{` of the macro call whose text holds `offset`: a finding in the SQL a
-/// call renders sits on the call, also where it repeats an argument of the call.
-fn find_enclosing_call(template: &str, offset: usize) -> Option<usize> {
-    let before = template.get(..offset)?;
-    let opened = before.rfind("{{")?;
-    let closed_since = before[opened..].contains("}}");
-    (!closed_since).then_some(opened)
+/// Reads the project's files from disk.
+fn prepare_locator(snapshot: &ProjectSnapshot) -> Locator<'_> {
+    let root = snapshot.project_root.clone().unwrap_or_default();
+    let read = move |relative: &Path| std::fs::read_to_string(root.join(relative)).ok();
+    Locator::new(snapshot, Box::new(read))
 }
 
 /// A finding as the command prints it.
@@ -190,23 +66,23 @@ fn prepare_shown(locator: &Locator, report: &LintReport) -> Vec<Shown> {
 }
 
 fn prepare_one(locator: &Locator, finding: &Finding) -> Option<Shown> {
-    let node = locator.snapshot.nodes.get(&finding.node)?;
+    let node = locator.snapshot().nodes.get(&finding.node)?;
     let located = locator.locate(node, &finding.at);
     let mut message = finding.message.clone();
-    if located.elsewhere {
+    if located.written == Written::Elsewhere {
         message.push_str(SETTING_ELSEWHERE);
     }
     let related = finding
         .related
         .iter()
         .filter_map(|related| {
-            let holder = locator.snapshot.nodes.get(&related.node)?;
-            let position = locator.locate(holder, &related.place).position;
+            let holder = locator.snapshot().nodes.get(&related.node)?;
+            let position = Position::of(&locator.locate(holder, &related.place));
             Some((position, related.message.clone()))
         })
         .collect();
     Some(Shown {
-        position: located.position,
+        position: Position::of(&located),
         severity: finding.severity,
         rule: finding.rule,
         model: node.name.clone(),
@@ -436,7 +312,7 @@ pub fn run_lint(cli: &Cli, args: &LintArgs) -> miette::Result<ExitCode> {
     let options = LintOptions { skipped, models };
     let coverage = indexed.summarize_coverage();
     let report = check_project(snapshot, &indexed.lineage, &coverage, &options);
-    let locator = Locator::new(snapshot);
+    let locator = prepare_locator(snapshot);
     let shown = prepare_shown(&locator, &report);
     match cli.format {
         OutputFormat::Text => print!("{}", render_lint(snapshot, &shown, &report)),
@@ -463,11 +339,11 @@ pub fn show_chunk_plan(cli: &Cli, args: &ChunksArgs) -> miette::Result<ExitCode>
         .find_node(&node.id)
         .ok_or_else(|| miette!("{} was not traced", node.name))?;
     let plan = describe_chunk_plan(node, lineage, snapshot);
-    let locator = Locator::new(snapshot);
+    let locator = prepare_locator(snapshot);
     match cli.format {
         OutputFormat::Text => {
             let line_of = |place: &Place| {
-                usize::try_from(locator.locate(node, place).position.line).ok()
+                usize::try_from(locator.locate(node, place).start.line).ok()
             };
             print!("{}", describe_chunk_plan_text(&plan, &line_of));
         }
@@ -518,9 +394,9 @@ fn plan_to_json(locator: &Locator, node: &ProjectNode, plan: &ChunkPlan) -> Valu
                 .inputs
                 .iter()
                 .map(|input| {
-                    let mut entry = position_to_json(
-                        &locator.locate(node, &input.read_at).position,
-                    );
+                    let mut entry = position_to_json(&Position::of(
+                        &locator.locate(node, &input.read_at),
+                    ));
                     entry["name"] = json!(input.name);
                     entry["chunk_filter"] = json!(input.filter);
                     entry
@@ -535,8 +411,9 @@ fn plan_to_json(locator: &Locator, node: &ProjectNode, plan: &ChunkPlan) -> Valu
                 .not_checked
                 .iter()
                 .map(|note| {
-                    let mut entry =
-                        position_to_json(&locator.locate(node, &note.at).position);
+                    let mut entry = position_to_json(&Position::of(
+                        &locator.locate(node, &note.at),
+                    ));
                     entry["kind"] = json!(format!("{:?}", note.kind));
                     entry
                 })

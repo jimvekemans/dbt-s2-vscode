@@ -237,7 +237,11 @@ pub(crate) fn check_chunks(
             node: node.id.clone(),
             message: finding.message,
             at: match finding.at {
-                Some(span) => Place::Sql { variant, span },
+                Some(span) => Place::Sql {
+                    variant,
+                    span,
+                    relation: None,
+                },
                 None => Place::Model,
             },
             related: finding
@@ -245,7 +249,11 @@ pub(crate) fn check_chunks(
                 .into_iter()
                 .map(|(span, message)| RelatedPlace {
                     node: node.id.clone(),
-                    place: Place::Sql { variant, span },
+                    place: Place::Sql {
+                        variant,
+                        span,
+                        relation: None,
+                    },
                     message,
                 })
                 .collect(),

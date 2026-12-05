@@ -13,3 +13,4 @@ s2-catalog.workspace = true
 s2-lineage.workspace = true
 s2-project.workspace = true
 s2-graph.workspace = true
+s2-sourcemap.workspace = true

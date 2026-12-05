@@ -112,3 +112,73 @@ fn star_over_an_open_model_is_not_reported_again() {
     assert_eq!(rendered(&linted.report), ["select-star 1:8"]);
     assert_eq!(linted.report.findings[0].node.0, "model.p.stg");
 }
+
+#[test]
+fn yaml_name_with_a_trailing_comma_names_the_returned_column() {
+    let mut node = model(
+        "dim",
+        Materialization::Table,
+        "select a.k, a.v as customer_name from raw.a a",
+    );
+    node.declared_columns = declared(&["k", "customer_name,"]);
+    let linted = lint_with_raw(vec![node]);
+    assert_eq!(
+        rendered(&linted.report),
+        ["yaml-column column customer_name,"]
+    );
+    assert_eq!(
+        messages(&linted.report),
+        [messages::yaml_column_stray_end(
+            "dim",
+            "customer_name",
+            "customer_name,",
+            ","
+        )]
+    );
+}
+
+#[test]
+fn yaml_name_one_letter_off_asks_did_you_mean() {
+    let mut node = model(
+        "dim",
+        Materialization::Table,
+        "select a.k, a.v as customer_email from raw.a a",
+    );
+    node.declared_columns = declared(&["k", "customer_emial"]);
+    let linted = lint_with_raw(vec![node]);
+    assert_eq!(
+        messages(&linted.report),
+        [messages::yaml_column_not_in_sql("dim", "customer_emial")
+            + &messages::did_you_mean(Some("customer_email"))]
+    );
+}
+
+#[test]
+fn a_column_the_yaml_lists_is_never_suggested() {
+    let mut node = model(
+        "dim",
+        Materialization::Table,
+        "select a.k, a.v as customer_email from raw.a a",
+    );
+    node.declared_columns = declared(&["k", "customer_email", "customer_emial"]);
+    let linted = lint_with_raw(vec![node]);
+    assert_eq!(
+        messages(&linted.report),
+        [messages::yaml_column_not_in_sql("dim", "customer_emial")]
+    );
+}
+
+#[test]
+fn a_short_name_two_letters_off_gets_no_suggestion() {
+    let mut node = model(
+        "dim",
+        Materialization::Table,
+        "select a.k as key from raw.a a",
+    );
+    node.declared_columns = declared(&["kye"]);
+    let linted = lint_with_raw(vec![node]);
+    assert_eq!(
+        messages(&linted.report),
+        [messages::yaml_column_not_in_sql("dim", "kye")]
+    );
+}

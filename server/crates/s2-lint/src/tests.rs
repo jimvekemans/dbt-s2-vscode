@@ -3,6 +3,7 @@
 mod chunks;
 mod columns;
 mod goldens;
+mod locate;
 mod settings;
 mod shard;
 mod yaml;

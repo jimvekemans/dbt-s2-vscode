@@ -190,6 +190,7 @@ fn prepare_setup(
                 at: Place::Sql {
                     variant,
                     span: note.at,
+                    relation: None,
                 },
             })
             .collect(),
@@ -229,7 +230,11 @@ fn gather_inputs(
             inputs.push(ChunkPlanInput {
                 name,
                 filter,
-                read_at: Place::Sql { variant, span: at },
+                read_at: Place::Sql {
+                    variant,
+                    span: at,
+                    relation: Some(find_dbt_name(snapshot, &key)),
+                },
             });
         }
     }
@@ -325,21 +330,35 @@ fn gather_reads(
     }
 }
 
+fn find_relation_node<'s>(
+    snapshot: &'s ProjectSnapshot,
+    key: &s2_catalog::RelationKey,
+) -> Option<&'s ProjectNode> {
+    snapshot.enabled_nodes().find(|node| {
+        node.relation.database.eq_ignore_ascii_case(&key.database)
+            && node.relation.table.eq_ignore_ascii_case(&key.table)
+    })
+}
+
 /// The project's model or source name, else `database.table`.
 fn describe_relation(
     snapshot: &ProjectSnapshot,
     key: &s2_catalog::RelationKey,
 ) -> String {
-    snapshot
-        .enabled_nodes()
-        .find(|node| {
-            node.relation.database.eq_ignore_ascii_case(&key.database)
-                && node.relation.table.eq_ignore_ascii_case(&key.table)
-        })
-        .map_or_else(
-            || format!("{}.{}", key.database, key.table),
-            |node| node.name.clone(),
-        )
+    find_relation_node(snapshot, key).map_or_else(
+        || format!("{}.{}", key.database, key.table),
+        |node| node.name.clone(),
+    )
+}
+
+/// The name a `ref` or `source` call writes: the model's or source table's, else the
+/// table's.
+pub(crate) fn find_dbt_name(
+    snapshot: &ProjectSnapshot,
+    key: &s2_catalog::RelationKey,
+) -> String {
+    find_relation_node(snapshot, key)
+        .map_or_else(|| key.table.clone(), |node| node.name.clone())
 }
 
 fn plural(count: usize, one: &str, many: &str) -> String {

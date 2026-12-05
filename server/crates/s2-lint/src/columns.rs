@@ -9,6 +9,8 @@ use s2_lineage::{Block, BlockOutput, InputSource};
 use s2_project::{Contract, NodeKind, ProjectNode, ProjectSnapshot, RenderVariant};
 
 use crate::messages;
+use crate::plan::find_dbt_name;
+use crate::settings::edit_distance;
 use crate::{Finding, Place, Rule};
 
 fn finding(node: &ProjectNode, rule: Rule, message: String, at: Place) -> Finding {
@@ -27,10 +29,58 @@ fn same_relation(left: &RelationKey, right: &RelationKey) -> bool {
         && left.table.eq_ignore_ascii_case(&right.table)
 }
 
+/// What a YAML name that the SQL does not return was likely meant to be.
+enum Meant<'a> {
+    /// The name with a stray end cut off, as the SQL returns it.
+    StrayEnd {
+        returned: &'a str,
+        stray: &'a str,
+    },
+    Nearest(&'a str),
+    Unknown,
+}
+
+/// Among the returned columns the YAML does not list.
+fn find_meant<'a>(name: &'a str, candidates: &[&'a str]) -> Meant<'a> {
+    let rest = name.trim_end_matches(|character: char| {
+        !(character.is_alphanumeric() || character == '_')
+    });
+    let cut = candidates.iter().find(|candidate| {
+        rest.len() < name.len() && candidate.eq_ignore_ascii_case(rest)
+    });
+    if let Some(returned) = cut {
+        return Meant::StrayEnd {
+            returned,
+            stray: &name[rest.len()..],
+        };
+    }
+    let lowered = name.to_lowercase();
+    let length = name.chars().count();
+    candidates
+        .iter()
+        .map(|candidate| {
+            (
+                edit_distance(&lowered, &candidate.to_lowercase()),
+                *candidate,
+            )
+        })
+        .filter(|(distance, _)| *distance <= 2 && 3 * distance <= length)
+        .min_by_key(|(distance, _)| *distance)
+        .map_or(Meant::Unknown, |(_, candidate)| Meant::Nearest(candidate))
+}
+
+fn describe_nearest(meant: Meant) -> String {
+    match meant {
+        Meant::Nearest(column) => messages::did_you_mean(Some(column)),
+        _ => String::new(),
+    }
+}
+
 /// YAML columns the SQL does not return, by why.
 pub(crate) fn check_yaml_columns(
     snapshot: &ProjectSnapshot,
     coverage: &CoverageReport,
+    lineage: &ProjectLineage,
 ) -> Vec<Finding> {
     let mut findings = Vec::new();
     for covered in &coverage.nodes {
@@ -44,20 +94,45 @@ pub(crate) fn check_yaml_columns(
             continue;
         }
         let enforced = node.config.contract == Contract::Enforced;
+        let listed = |name: &str| {
+            node.declared_columns
+                .iter()
+                .any(|declared| declared.name.eq_ignore_ascii_case(name))
+        };
+        let candidates: Vec<&str> = lineage
+            .find_node(&node.id)
+            .map(|found| found.columns.as_slice())
+            .unwrap_or_default()
+            .iter()
+            .map(|column| column.name.as_str())
+            .filter(|name| !listed(name))
+            .collect();
         for column in missing {
-            let (rule, message) = match (column.reason, enforced) {
-                (MissingReason::ThroughOpenStar, _) => continue,
-                (_, true) => (
+            let meant = find_meant(&column.name, &candidates);
+            let (rule, message) = match (column.reason, enforced, meant) {
+                (MissingReason::ThroughOpenStar, _, _) => continue,
+                (_, true, _) => (
                     Rule::ContractColumn,
                     messages::contract_column_in_yaml(&node.name, &column.name),
                 ),
-                (MissingReason::NotInSql, false) => (
+                (_, false, Meant::StrayEnd { returned, stray }) => (
                     Rule::YamlColumn,
-                    messages::yaml_column_not_in_sql(&node.name, &column.name),
+                    messages::yaml_column_stray_end(
+                        &node.name,
+                        returned,
+                        &column.name,
+                        stray,
+                    ),
                 ),
-                (MissingReason::DroppedBySql, false) => (
+                (MissingReason::NotInSql, false, meant) => (
                     Rule::YamlColumn,
-                    messages::yaml_column_dropped(&node.name, &column.name),
+                    messages::yaml_column_not_in_sql(&node.name, &column.name)
+                        + &describe_nearest(meant),
+                ),
+                (MissingReason::DroppedBySql, false, meant) => (
+                    Rule::YamlColumn,
+                    messages::yaml_column_dropped(&node.name, &column.name)
+                        + &describe_nearest(meant),
                 ),
             };
             let at = Place::DeclaredColumn {
@@ -101,6 +176,7 @@ pub(crate) fn check_contract(
             let at = Place::Sql {
                 variant: traced.variant,
                 span: output.defined_at,
+                relation: None,
             };
             let message = messages::contract_column_in_sql(&node.name, &output.name);
             finding(node, Rule::ContractColumn, message, at)
@@ -164,6 +240,7 @@ pub(crate) fn check_select_stars(
             let place = Place::Sql {
                 variant: RenderVariant::Normal,
                 span: *at,
+                relation: Some(find_dbt_name(snapshot, key)),
             };
             findings.push(finding(node, Rule::SelectStar, message, place));
         }
