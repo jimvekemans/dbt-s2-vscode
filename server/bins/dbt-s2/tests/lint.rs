@@ -333,3 +333,71 @@ fn chunk_inputs_sit_on_the_name_inside_ref() {
         .collect();
     assert_eq!(positions, [(2, 27), (6, 27), (9, 20)]);
 }
+
+/// `dbt-s2 lint` on a copy whose `_marts.yml` has `from` replaced by `to`.
+fn lint_with_yaml(name: &str, from: &str, to: &str, more: &[&str]) -> (Ran, String) {
+    let (project, cache) = prepare_copy(name);
+    let yaml = project.join("models/marts/_marts.yml");
+    let text = std::fs::read_to_string(&yaml).unwrap();
+    assert!(text.contains(from), "{from}");
+    let text = text.replace(from, to);
+    std::fs::write(&yaml, &text).unwrap();
+    let mut arguments = vec![
+        "lint",
+        "--project",
+        project.to_str().unwrap(),
+        "--cache-dir",
+        cache.to_str().unwrap(),
+    ];
+    arguments.extend(more);
+    (run(&arguments), text)
+}
+
+/// `line:column` of the first `needle` in `text`, from 1.
+fn place_of(text: &str, needle: &str) -> String {
+    let offset = text.find(needle).unwrap();
+    let line = text[..offset].matches('\n').count() + 1;
+    let column = offset - text[..offset].rfind('\n').map_or(0, |found| found + 1) + 1;
+    format!("{line}:{column}")
+}
+
+#[test]
+fn lint_reports_an_unknown_allow_name() {
+    let (ran, yaml) = lint_with_yaml(
+        "unknown-allow",
+        "allow: [chunk-group]",
+        "allow: [chunk-group, chunk-gruop]",
+        &["orders_per_customer_bk", "--fail-on", "warning"],
+    );
+    let place = place_of(&yaml, "chunk-gruop");
+    let header = format!("models/marts/_marts.yml:{place}  warning  unknown-rule");
+    let lines: Vec<&str> = ran.stdout.lines().collect();
+    let at = lines
+        .iter()
+        .position(|line| *line == header)
+        .unwrap_or_else(|| panic!("{header} in\n{}", ran.stdout));
+    assert!(lines[at + 1].contains("chunk-gruop"), "{}", lines[at + 1]);
+    assert!(lines[at + 1].contains("chunk-group"), "{}", lines[at + 1]);
+    assert_eq!(ran.code, 1, "an unknown name counts for --fail-on warning");
+    let (skipped, _) = lint_with_yaml(
+        "unknown-allow-skip",
+        "allow: [chunk-group]",
+        "allow: [chunk-group, chunk-gruop]",
+        &["orders_per_customer_bk", "--skip", "chunk-group"],
+    );
+    assert!(skipped.stdout.contains(&header), "no setting turns it off");
+}
+
+#[test]
+fn lint_places_findings_of_a_flow_style_entry() {
+    let block = "  - name: order_facts\n    config:\n      materialized: incremental\n      unique_key: [hub_order_hkey, order_ts]\n      chunks: 4\n";
+    let flow = "  - {name: order_facts, config: {materialized: incremental, unique_key: [hub_order_hkey, order_ts], chunks: 4}}\n";
+    let (ran, yaml) = lint_with_yaml("flow-entry", block, flow, &["order_facts"]);
+    let place = place_of(&yaml, "chunks: 4}}");
+    let header = format!("models/marts/_marts.yml:{place}  error  chunk-no-key");
+    assert!(
+        ran.stdout.lines().any(|line| line == header),
+        "{header} in\n{}",
+        ran.stdout
+    );
+}

@@ -10,8 +10,8 @@ use serde_json::{Value, json};
 use s2_lint::{
     ChunkPlan, ChunkSetup, FilePlace, Finding, LintOptions, LintReport, Locator,
     NotChunkedReason, Place, ResultSplit, Rule, SETTING_ELSEWHERE, Severity, Swap,
-    Written, check_project, describe_chunk_plan, describe_chunk_plan_text,
-    explain_rule,
+    Written, check_allowed_rule_names, check_project, describe_chunk_plan,
+    describe_chunk_plan_text, explain_rule,
 };
 use s2_project::{NodeKind, ProjectNode, ProjectSnapshot};
 
@@ -47,7 +47,8 @@ fn prepare_locator(snapshot: &ProjectSnapshot) -> Locator<'_> {
 struct Shown {
     position: Position,
     severity: Severity,
-    rule: Rule,
+    /// A rule's id, or `unknown-rule`.
+    code: &'static str,
     model: String,
     message: String,
     related: Vec<(Position, String)>,
@@ -60,7 +61,7 @@ fn prepare_shown(locator: &Locator, report: &LintReport) -> Vec<Shown> {
         .filter_map(|finding| prepare_one(locator, finding))
         .collect();
     shown.sort_by(|left, right| {
-        (&left.position, left.rule).cmp(&(&right.position, right.rule))
+        (&left.position, left.code).cmp(&(&right.position, right.code))
     });
     shown
 }
@@ -84,12 +85,32 @@ fn prepare_one(locator: &Locator, finding: &Finding) -> Option<Shown> {
     Some(Shown {
         position: Position::of(&located),
         severity: finding.severity,
-        rule: finding.rule,
+        code: finding.rule.id(),
         model: node.name.clone(),
         message,
         related,
     })
 }
+
+/// Names in an `allow` list that are no rule: shown like findings, never allowed.
+fn prepare_unknown_rules(locator: &Locator, options: &LintOptions) -> Vec<Shown> {
+    check_allowed_rule_names(locator.snapshot(), options)
+        .into_iter()
+        .filter_map(|unknown| {
+            let node = locator.snapshot().nodes.get(&unknown.node)?;
+            Some(Shown {
+                position: Position::of(&locator.locate(node, &unknown.at)),
+                severity: Severity::Warning,
+                code: UNKNOWN_RULE,
+                model: node.name.clone(),
+                message: unknown.message,
+                related: Vec::new(),
+            })
+        })
+        .collect()
+}
+
+const UNKNOWN_RULE: &str = "unknown-rule";
 
 fn plural(count: usize, one: &str, many: &str) -> String {
     match count {
@@ -169,7 +190,7 @@ fn render_lint(
             "{}  {}  {}\n    {}\n",
             render_position(&finding.position),
             finding.severity.id(),
-            finding.rule.id(),
+            finding.code,
             finding.message
         ));
         for (position, message) in &finding.related {
@@ -206,7 +227,7 @@ fn lint_to_json(
                 })
                 .collect();
             json!({
-                "rule": finding.rule.id(),
+                "rule": finding.code,
                 "severity": finding.severity.id(),
                 "model": finding.model,
                 "file": finding.position.file,
@@ -313,7 +334,11 @@ pub fn run_lint(cli: &Cli, args: &LintArgs) -> miette::Result<ExitCode> {
     let coverage = indexed.summarize_coverage();
     let report = check_project(snapshot, &indexed.lineage, &coverage, &options);
     let locator = prepare_locator(snapshot);
-    let shown = prepare_shown(&locator, &report);
+    let mut shown = prepare_shown(&locator, &report);
+    shown.extend(prepare_unknown_rules(&locator, &options));
+    shown.sort_by(|left, right| {
+        (&left.position, left.code).cmp(&(&right.position, right.code))
+    });
     match cli.format {
         OutputFormat::Text => print!("{}", render_lint(snapshot, &shown, &report)),
         OutputFormat::Json => println!("{:#}", lint_to_json(snapshot, &shown, &report)),
@@ -436,7 +461,7 @@ mod tests {
                 column: 1,
             },
             severity,
-            rule: Rule::ChunkJoin,
+            code: Rule::ChunkJoin.id(),
             model: model.to_string(),
             message: String::new(),
             related: Vec::new(),

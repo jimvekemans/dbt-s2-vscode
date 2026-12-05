@@ -76,12 +76,6 @@ fn diagnose_files(
                 .map_err(|error| miette!("cannot read {}: {error}", file.display()))?,
         };
         let typed = opened.diagnoser.diagnose_text(&relative, &text);
-        if typed.outcome == TypedOutcome::NotInProject {
-            return Err(miette!(
-                "{} defines no model of the project",
-                relative.display()
-            ));
-        }
         for diagnostic in &typed.diagnostics {
             counts.add(diagnostic);
             lines.push(describe_diagnostic(&relative, &text, diagnostic));
@@ -292,6 +286,7 @@ struct Summary {
     comparisons: BTreeMap<Comparison, usize>,
     outcomes: BTreeMap<&'static str, usize>,
     by_code: BTreeMap<(String, &'static str), usize>,
+    fixes: usize,
     measured: Vec<Measured>,
 }
 
@@ -347,6 +342,7 @@ fn record_model(
     for diagnostic in &typed.diagnostics {
         let key = (code_of(diagnostic), severity_name(diagnostic.severity));
         *summary.by_code.entry(key).or_default() += 1;
+        summary.fixes += count_fixes(diagnostic);
     }
     summary.measured.push(Measured {
         size,
@@ -354,6 +350,15 @@ fn record_model(
         times: typed.times,
         parse: typed.parse,
     });
+}
+
+/// Fixes the editor offers as quick fixes for the problem.
+fn count_fixes(diagnostic: &Diagnostic) -> usize {
+    diagnostic
+        .data
+        .as_ref()
+        .and_then(|data| data["fixes"].as_array())
+        .map_or(0, Vec::len)
 }
 
 fn describe_outcome(outcome: &TypedOutcome) -> &'static str {
@@ -448,6 +453,7 @@ fn print_summary(summary: &Summary) {
     for ((code, severity), count) in &summary.by_code {
         println!("    {code:<20} {severity:<12} {count:>7}");
     }
+    println!("  fixes offered               {:>7}", summary.fixes);
     println!();
     print_times("time per model", &summary.measured);
     let mut largest: Vec<&Measured> = summary.measured.iter().collect();
