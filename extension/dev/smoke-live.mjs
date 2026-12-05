@@ -7,8 +7,8 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { createClientPipeTransport, createMessageConnection, generateRandomPipeName } from "vscode-jsonrpc/node.js";
-import { consentPrompt, describeStatus, syncNotice } from "../src/liveText.ts";
+import { CancellationTokenSource, createClientPipeTransport, createMessageConnection, generateRandomPipeName } from "vscode-jsonrpc/node.js";
+import { consentPrompt, describeStatus, goLiveParams, syncNotice } from "../src/liveText.ts";
 
 const [binary, projectArg] = process.argv.slice(2);
 const { SINGLESTORE_HOST, SINGLESTORE_PORT = "3306", SINGLESTORE_USER, SINGLESTORE_PASS, DBT_S2_DRIVER } = process.env;
@@ -55,6 +55,80 @@ const asUser = (text) => text.replaceAll("dbt_s2_dev", SINGLESTORE_USER).replace
 const withoutTime = (report) => report.split("\n").filter((_, i) => i !== 2).join("\n");
 const goldenReport = asUser(fs.readFileSync(path.join(goldens, "sync_report.md"), "utf8"));
 const statementsSent = () => (fs.existsSync(statementLog) ? fs.readFileSync(statementLog, "utf8") : "");
+
+// Preview, written to the wire contract (dac6ec1).
+
+const previewParams = (file, scope) => ({
+  textDocument: { uri: pathToFileURL(path.join(projectDir, file)).href },
+  scope,
+  rowLimit: 200,
+  timeoutSeconds: 60,
+  unsaved: false,
+});
+/** Times vary from run to run; the rest of a header must match. */
+const withoutTimes = (header) => header.replace(/\d+(\.\d)? s\b|\d+ min \d{2} s/g, "<time>");
+
+async function previewSteps() {
+  try {
+    say("\n## statementLog");
+    const log = await connection.sendRequest("dbtS2/statementLog");
+    check(log.exists === true && log.path === statementLog, "the statement log is the file in the cache folder", JSON.stringify(log));
+
+    say("\n## preview the model");
+    const model = await connection.sendRequest("dbtS2/previewRows", previewParams("models/marts/order_payments.sql", { kind: "model" }));
+    say(model.header);
+    check(model.outcome === "rows", "rows", `${model.outcome}: ${model.problem?.message}`);
+    check(withoutTimes(model.header) === withoutTimes(golden("result-header-model")), "the header reads as the golden", model.header);
+    check(model.node !== null && model.cte === null, "a whole-model preview names its node", model.node);
+    check(model.page !== null && model.page.rows.every((row) => row.length === model.page.columns.length), "every row has one cell per column");
+    check(
+      model.page?.rows.every((row) => row.every((cell) => cell === null || typeof cell === "string" || (typeof cell.text === "string" && typeof cell.length === "number"))),
+      "every cell is text, null or a long value",
+    );
+    check(typeof model.sql === "string" && model.sql.length > 0, "the statement that was sent is in the result");
+
+    say("\n## preview the CTE at the cursor");
+    const source = fs.readFileSync(path.join(projectDir, "models/marts/order_payments.sql"), "utf8").split("\n");
+    const line = source.findIndex((l) => l.includes("sum(paid_amount)"));
+    const at = await connection.sendRequest("dbtS2/previewRows", previewParams("models/marts/order_payments.sql", { kind: "at", position: { line, character: 8 } }));
+    say(at.header);
+    check(at.outcome === "rows" && at.cte === "paid", "the cursor in paid previews paid", `${at.outcome} ${at.cte}`);
+    check(at.header.startsWith("paid · order_payments · default · "), "the CTE header names the CTE, then the model", at.header);
+
+    say("\n## preview a CTE by name (the code lens)");
+    const named = await connection.sendRequest("dbtS2/previewRows", previewParams("models/marts/order_payments.sql", { kind: "cte", name: "paid" }));
+    check(named.outcome === "rows" && named.cte === "paid", "a CTE by name", `${named.outcome} ${named.cte}`);
+
+    say("\n## preview with a missing upstream table");
+    const missing = await connection.sendRequest("dbtS2/previewRows", previewParams("models/marts/customer_orders.sql", { kind: "model" }));
+    say(missing.header);
+    const [message, command] = golden("upstream-missing").split("\n");
+    check(missing.outcome === "tableMissing", "table missing", missing.outcome);
+    check(missing.header === golden("result-header-not-sent"), "the header says not sent", missing.header);
+    check(missing.problem?.message === message, "the message equals the golden", missing.problem?.message);
+    check(missing.problem?.command === command, "the command equals the golden", missing.problem?.command);
+
+    say("\n## cancel");
+    const cancel = new CancellationTokenSource();
+    const running = connection.sendRequest("dbtS2/previewRows", previewParams("models/marts/order_payments.sql", { kind: "model" }), cancel.token);
+    setTimeout(() => cancel.cancel(), 0);
+    const cancelled = await running;
+    say(`${cancelled.outcome}: ${cancelled.header}`);
+    // The fixture is small: the statement may finish before the cancel arrives.
+    check(["cancelled", "rows"].includes(cancelled.outcome), "a cancelled preview answers with a result, not an error", cancelled.outcome);
+    if (cancelled.outcome === "cancelled") check(/ · cancelled after /.test(cancelled.header), "its header says when it was cancelled", cancelled.header);
+
+    say("\n## a newer preview replaces the running one");
+    const first = connection.sendRequest("dbtS2/previewRows", previewParams("models/marts/order_payments.sql", { kind: "model" }));
+    const second = connection.sendRequest("dbtS2/previewRows", previewParams("models/marts/order_payments.sql", { kind: "cte", name: "paid" }));
+    const [a, b] = await Promise.all([first, second]);
+    say(`first ${a.outcome}, second ${b.outcome}`);
+    check(b.outcome === "rows" && b.resultId > a.resultId, "the newer one runs, with a newer result id", `${a.resultId} ${b.resultId}`);
+    check(["cancelled", "rows"].includes(a.outcome), "the replaced one is cancelled or already done", a.outcome);
+  } catch (error) {
+    check(false, "the preview steps finished", error?.message ?? String(error));
+  }
+}
 
 const pipe = generateRandomPipeName();
 const transport = await createClientPipeTransport(pipe);
@@ -122,7 +196,7 @@ try {
 
   say("\n## goLive");
   const started = performance.now();
-  const went = await connection.sendRequest("dbtS2/goLive", { driverPath: DBT_S2_DRIVER });
+  const went = await connection.sendRequest("dbtS2/goLive", goLiveParams(target, DBT_S2_DRIVER));
   say(`answered in ${Math.round(performance.now() - started)} ms: ${went.connection.message}`);
   check(went.connection.phase === "live", "live", went.connection.message);
   check(went.sync !== null, "the first go live reads the warehouse columns", went.syncError);
@@ -147,6 +221,8 @@ try {
   check(diff === undefined, "the report equals the golden apart from its time line", diff);
   check(sync.certainWithWarehouse === 1, "every column certain", sync.certainWithWarehouse);
 
+  await previewSteps();
+
   say("\n## goOffline");
   const off = await connection.sendRequest("dbtS2/goOffline");
   check(off.phase === "offline", "offline", off.phase);
@@ -160,6 +236,14 @@ try {
   check(kept.certainShare === 1, "offline, the warehouse columns stay", kept.certainShare);
   check(typeof kept.connection.columnsReadAt === "string", "the time they were read is known", kept.connection.columnsReadAt);
   check(keptView.paragraphs.some((p) => p.startsWith("Source columns as of ")), "the tooltip says when they were read");
+
+  say("\n## preview while offline");
+  try {
+    await connection.sendRequest("dbtS2/previewRows", previewParams("models/marts/order_payments.sql", { kind: "model" }));
+    check(false, "a preview while offline is refused");
+  } catch (error) {
+    check(error.message === golden("preview-offline"), "a preview while offline is refused with the golden text", error.message);
+  }
 
   const sent = statementsSent();
   say(`\nstatement log: ${sent.split("\n").filter((l) => l.trim() !== "" && !l.startsWith("--")).length} lines`);
