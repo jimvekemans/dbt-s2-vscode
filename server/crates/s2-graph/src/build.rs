@@ -12,7 +12,8 @@ use s2_lineage::{
     ReadKind, Transform, trace_query,
 };
 use s2_project::{
-    CompiledRender, NodeId, NodeKind, ProjectNode, ProjectSnapshot, standardize_columns,
+    CompiledRender, NodeId, NodeKind, ProjectNode, ProjectSnapshot, RenderProblem,
+    standardize_columns,
 };
 
 use crate::turns::{THREAD_STACK_BYTES, Traced, trace_in_turns};
@@ -258,7 +259,7 @@ fn prepare_dependency_order(snapshot: &ProjectSnapshot) -> Vec<NodeId> {
     order
 }
 
-fn gather_injected_models(snapshot: &ProjectSnapshot) -> Vec<InjectedModel> {
+pub(crate) fn gather_injected_models(snapshot: &ProjectSnapshot) -> Vec<InjectedModel> {
     let mut injected = Vec::new();
     for node in snapshot.enabled_nodes().filter(|node| node.is_ephemeral()) {
         for name in [&node.relation.table, &node.name] {
@@ -385,6 +386,19 @@ pub(crate) fn trace_model(
     catalog: &(dyn SchemaLookup + Sync),
     injected: &[InjectedModel],
 ) -> NodeLineage {
+    let render_problems = gather_render_problems(node, snapshot);
+    trace_model_reporting(node, summary, snapshot, catalog, injected, render_problems)
+}
+
+/// `trace_model` with the render problems given rather than read from the snapshot.
+pub(crate) fn trace_model_reporting(
+    node: &ProjectNode,
+    summary: NodeSummary,
+    snapshot: &ProjectSnapshot,
+    catalog: &(dyn SchemaLookup + Sync),
+    injected: &[InjectedModel],
+    render_problems: Vec<String>,
+) -> NodeLineage {
     let trace_variant = |render: &CompiledRender| {
         let context = LineageContext {
             schemas: catalog,
@@ -428,7 +442,7 @@ pub(crate) fn trace_model(
             }
         }
     }
-    problems.extend(gather_render_problems(node, snapshot));
+    problems.extend(render_problems);
     match variants.is_empty() {
         true => prepare_fallback_lineage(node, summary, failure, problems),
         false => prepare_traced_lineage(summary, variants, problems),
@@ -470,8 +484,14 @@ fn gather_render_problems(
     node: &ProjectNode,
     snapshot: &ProjectSnapshot,
 ) -> Vec<String> {
-    snapshot
-        .problems
+    describe_render_problems(node, &snapshot.problems)
+}
+
+pub(crate) fn describe_render_problems(
+    node: &ProjectNode,
+    problems: &[RenderProblem],
+) -> Vec<String> {
+    problems
         .iter()
         .filter(|problem| problem.node == node.id)
         .map(|problem| format!("{:?}: {}", problem.variant, problem.message))

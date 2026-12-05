@@ -88,7 +88,7 @@ impl ProjectLineage {
     }
 
     /// One edge per input, role and output; variants merged.
-    fn prepare_column_edges(&self, node: &NodeLineage) -> Vec<ColumnEdge> {
+    pub(crate) fn prepare_column_edges(&self, node: &NodeLineage) -> Vec<ColumnEdge> {
         let mut edges: Vec<ColumnEdge> = Vec::new();
         let mut positions: HashMap<(ColumnId, ColumnId, s2_lineage::InputRole), usize> =
             HashMap::new();
@@ -121,7 +121,7 @@ impl ProjectLineage {
         edges
     }
 
-    fn prepare_row_edges(&self, node: &NodeLineage) -> Vec<RowEdge> {
+    pub(crate) fn prepare_row_edges(&self, node: &NodeLineage) -> Vec<RowEdge> {
         let mut edges: Vec<RowEdge> = Vec::new();
         for variant in &node.variants {
             for usage in &variant.lineage.row_dependencies {
