@@ -1,0 +1,160 @@
+// Screenshots, DOM checks and a scroll benchmark of the Results harness, with headless Chrome over CDP.
+// Usage: node dev/results-screens.mjs [outDir] [state,state,...] [theme,theme,...]
+// Exits 1 when a check fails or the page logs an error.
+import { spawn, spawnSync, execFileSync } from "node:child_process";
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
+import { pathToFileURL } from "node:url";
+
+const ALL = "probe,detailJson,detailText,selection,zero,incremental,wide50,wide300,sizeLimit,idle,idleLive,offline,running,error,notSent,tableMissing,sourceMissing,rejected,cancelled,timedOut,connectionLost";
+const outDir = path.resolve(process.argv[2] ?? path.join(os.homedir(), ".cache/dbt-s2/reports/results-screens"));
+const states = (process.argv[3] ?? ALL).split(",");
+const themes = (process.argv[4] ?? "light,dark").split(",");
+const [width, height] = (process.env.SCREEN_SIZE ?? "1280,420").split(",").map(Number);
+
+const chrome = ["google-chrome-stable", "chromium", "chromium-browser", "google-chrome"].find((bin) => spawnSync("which", [bin]).status === 0);
+if (!chrome) {
+  console.error("No headless Chrome found (google-chrome-stable or chromium).");
+  process.exit(1);
+}
+execFileSync(process.execPath, ["esbuild.mjs", "--dev", "--once"], { stdio: "ignore" });
+fs.mkdirSync(outDir, { recursive: true });
+const page = pathToFileURL(path.resolve("out/dev/results.html")).href;
+
+const profile = fs.mkdtempSync(path.join(os.tmpdir(), "dbt-s2-results-chrome-"));
+const browser = spawn(chrome, ["--headless=new", "--disable-gpu", "--hide-scrollbars", "--allow-file-access-from-files", "--remote-debugging-port=0", `--user-data-dir=${profile}`, "--force-prefers-reduced-motion", "about:blank"], { stdio: ["ignore", "ignore", "pipe"] });
+const wsUrl = await new Promise((resolve, reject) => {
+  let text = "";
+  browser.stderr.on("data", (chunk) => {
+    text += chunk;
+    const match = /DevTools listening on (ws:\/\/\S+)/.exec(text);
+    if (match) resolve(match[1]);
+  });
+  setTimeout(() => reject(new Error("Chrome did not start")), 15000);
+});
+const port = new URL(wsUrl).port;
+const target = (await (await fetch(`http://127.0.0.1:${port}/json/list`)).json()).find((t) => t.type === "page");
+
+const ws = new WebSocket(target.webSocketDebuggerUrl);
+await new Promise((resolve) => (ws.onopen = resolve));
+let next = 1;
+const pending = new Map();
+const consoleLines = [];
+ws.onmessage = (event) => {
+  const msg = JSON.parse(event.data);
+  if (msg.id && pending.has(msg.id)) {
+    const { resolve, reject } = pending.get(msg.id);
+    pending.delete(msg.id);
+    msg.error ? reject(new Error(msg.error.message)) : resolve(msg.result);
+  } else if (msg.method === "Runtime.consoleAPICalled") {
+    consoleLines.push({ level: msg.params.type, text: msg.params.args.map((a) => a.value ?? a.description ?? "").join(" ") });
+  } else if (msg.method === "Runtime.exceptionThrown") {
+    consoleLines.push({ level: "error", text: msg.params.exceptionDetails.exception?.description ?? msg.params.exceptionDetails.text });
+  } else if (msg.method === "Log.entryAdded" && msg.params.entry.level === "error") {
+    consoleLines.push({ level: "error", text: msg.params.entry.text });
+  }
+};
+const send = (method, params = {}) =>
+  new Promise((resolve, reject) => {
+    const id = next++;
+    pending.set(id, { resolve, reject });
+    ws.send(JSON.stringify({ id, method, params }));
+  });
+/** The cell's element, after scrolling across until the grid renders it. */
+const CELL = `window.cellAt = async (r, c) => {
+  const body = document.querySelector('.grid-body');
+  for (let x = 0; x <= body.scrollWidth; x += 300) {
+    const el = document.getElementById('r1-' + r + '-' + c);
+    if (el) return el;
+    body.scrollLeft = x;
+    await new Promise((res) => requestAnimationFrame(() => requestAnimationFrame(res)));
+  }
+  return document.getElementById('r1-' + r + '-' + c);
+};`;
+const evaluate = async (expression) => (await send("Runtime.evaluate", { expression, returnByValue: true, awaitPromise: true })).result.value;
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+await send("Runtime.enable");
+await send("Log.enable");
+await send("Page.enable");
+await send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 1, mobile: false });
+
+let failures = 0;
+const check = (ok, label, detail) => {
+  console.log(`${ok ? "ok  " : "FAIL"} ${label}${!ok && detail !== undefined ? `: ${detail}` : ""}`);
+  if (!ok) failures++;
+};
+
+// DOM checks per state, run in the page after it settled.
+const CHECKS = {
+  probe: [
+    ["header is the server's text", `document.querySelector('.header').textContent`, (v) => v === "type_probe · default · 3 rows · 0.1 s"],
+    ["the largest bigint unsigned keeps every digit", `(await cellAt(0, 10)).textContent`, (v) => v === "18446744073709551615"],
+    ["a 30-digit decimal keeps every digit", `(await cellAt(0, 15)).textContent`, (v) => v === "123456789012345678901234567890.12345678"],
+    ["NULL, empty string and the text NULL look different", `[(await cellAt(1, 25)).className, (await cellAt(2, 25)).className].join('|')`, (v) => /look-null/.test(v) && /look-empty/.test(v)],
+    ["numbers are right-aligned in tabular figures", `(async () => { const s = getComputedStyle(await cellAt(0, 9)); return s.textAlign + ' ' + s.fontVariantNumeric; })()`, (v) => v === "right tabular-nums"],
+    ["text is left-aligned", `getComputedStyle(await cellAt(0, 26)).textAlign`, (v) => v === "left" || v === "start"],
+    ["headers show name and type", `(await cellAt(0, 10), document.querySelector('[role=columnheader][aria-colindex="11"]')?.innerText ?? "")`, (v) => String(v).replace(/\s+/g, " ") === "c_bigint_unsigned bigint unsigned"],
+    ["the grid is a table to a screen reader", `(() => { const g = document.querySelector('[role=grid]'); return g.getAttribute('aria-rowcount') + ',' + g.getAttribute('aria-colcount'); })()`, (v) => v === "4,43"],
+  ],
+  detailJson: [
+    ["JSON is pretty in the detail pane", `document.querySelector('.detail-value').textContent`, (v) => String(v).startsWith('{\n  "a": 1,\n  "b": [\n    true,')],
+    ["Escape closes the detail pane", `(() => { document.querySelector('.grid').dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); return new Promise(r => setTimeout(() => r(!document.querySelector('.detail')), 50)); })()`, (v) => v === true, "after"],
+  ],
+  detailText: [["the whole 10,000-character value is shown", `document.querySelector('.detail-value').textContent.length`, (v) => v === 10000]],
+  zero: [
+    ["zero rows keep their headers", `document.querySelectorAll('[role=columnheader]').length`, (v) => v > 5],
+    ["zero rows say so", `document.querySelector('.no-rows').textContent`, (v) => v === "No rows."],
+  ],
+  wide50: [["5,000 × 50: only the cells in view are in the DOM", `document.querySelectorAll('.cell').length`, (v) => v > 0 && v < 1500]],
+  wide300: [["5,000 × 300: only the cells in view are in the DOM", `document.querySelectorAll('.cell').length`, (v) => v > 0 && v < 1500]],
+  tableMissing: [["the command is in a copyable block", `document.querySelector('.command code').textContent`, (v) => v === "dbt run --select stg_customers"]],
+  incremental: [["the variant toggle shows both versions", `[...document.querySelectorAll('.segmented .button')].map(b => b.textContent).join('|')`, (v) => v === "incremental run|full refresh"]],
+};
+
+const files = [];
+for (const state of states) {
+  for (const theme of themes) {
+    consoleLines.length = 0;
+    await send("Page.navigate", { url: `${page}?theme=${theme}&state=${state}` });
+    await sleep(state.startsWith("wide") ? 1500 : state.startsWith("detail") || state === "selection" ? 1200 : 700);
+    await evaluate(CELL);
+    const checks = CHECKS[state] ?? [];
+    // Checks that change the page run after the screenshot.
+    for (const [label, expression, ok, when] of checks) {
+      if (when === "after" || theme !== themes[0]) continue;
+      const value = await evaluate(`(async () => ${expression})()`);
+      check(ok(value), `${state}: ${label}`, JSON.stringify(value)?.slice(0, 200));
+      if (expression.includes("cellAt")) await evaluate("document.querySelector('.grid-body').scrollLeft = 0");
+    }
+    const shot = await send("Page.captureScreenshot", { format: "png" });
+    const file = path.join(outDir, `${state}-${theme}.png`);
+    fs.writeFileSync(file, Buffer.from(shot.data, "base64"));
+    files.push(file);
+    for (const [label, expression, ok, when] of checks) {
+      if (when !== "after" || theme !== themes[0]) continue;
+      const value = await evaluate(expression);
+      check(ok(value), `${state}: ${label}`, JSON.stringify(value));
+    }
+    const errors = consoleLines.filter((l) => l.level === "error" || l.level === "warning");
+    check(errors.length === 0, `${state}-${theme}: no console errors`, errors.map((e) => e.text).join("\n"));
+  }
+}
+
+// Scrolling: frame times while scrolling down and across the two big pages.
+for (const state of ["wide50", "wide300"]) {
+  consoleLines.length = 0;
+  await send("Page.navigate", { url: `${page}?theme=dark&state=${state}&bench=1` });
+  for (let i = 0; i < 40 && !consoleLines.some((l) => l.text.startsWith("[bench]")); i++) await sleep(250);
+  const line = consoleLines.find((l) => l.text.startsWith("[bench]"));
+  console.log(line ? line.text : `[bench] ${state}: no result`);
+  const p95 = Number(/p95 ([\d.]+) ms/.exec(line?.text ?? "")?.[1] ?? Infinity);
+  check(p95 < 34, `${state}: 95% of frames under 34 ms while scrolling`, p95);
+}
+
+console.log(`\n${files.length} screenshots in ${outDir}`);
+ws.close();
+browser.kill();
+fs.rmSync(profile, { recursive: true, force: true });
+process.exit(failures === 0 ? 0 : 1);

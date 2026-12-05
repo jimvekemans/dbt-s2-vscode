@@ -1,0 +1,540 @@
+/* Colours and fonts come from the VS Code theme; nothing here is a fixed colour.
+   Declared on body: VS Code sets its variables on html, the harness on body. */
+body {
+  --bg: var(--vscode-panel-background, var(--vscode-editor-background));
+  --fg: var(--vscode-foreground);
+  --muted: var(--vscode-descriptionForeground);
+  --line: var(--vscode-contrastBorder, var(--vscode-widget-border, var(--vscode-panel-border, rgba(128, 128, 128, 0.25))));
+  --cell-line: var(--vscode-contrastBorder, rgba(128, 128, 128, 0.16));
+  --head-bg: var(--vscode-editorWidget-background, var(--bg));
+  --focus: var(--vscode-focusBorder);
+  --selected: var(--vscode-list-inactiveSelectionBackground, rgba(128, 128, 128, 0.2));
+  --hover: var(--vscode-list-hoverBackground);
+  --warn: var(--vscode-editorWarning-foreground, var(--vscode-problemsWarningIcon-foreground));
+  --error: var(--vscode-errorForeground);
+  --info: var(--vscode-textLink-foreground);
+  --mono: var(--vscode-editor-font-family, ui-monospace, monospace);
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+}
+
+body {
+  background: var(--bg);
+  color: var(--fg);
+  font-family: var(--vscode-font-family);
+  font-size: var(--vscode-font-size, 13px);
+}
+
+button,
+select {
+  font: inherit;
+  color: inherit;
+}
+
+:focus-visible {
+  outline: 1px solid var(--focus);
+  outline-offset: -1px;
+}
+
+.results {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+}
+
+/* Toolbar */
+
+.toolbar {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--line);
+  min-height: 38px;
+}
+
+.header {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 600;
+}
+
+.header.running {
+  color: var(--muted);
+  font-weight: normal;
+}
+
+.actions,
+.page-actions,
+.detail-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.button {
+  height: 24px;
+  padding: 0 10px;
+  border-radius: 2px;
+  border: 1px solid var(--vscode-button-border, transparent);
+  background: var(--vscode-button-secondaryBackground);
+  color: var(--vscode-button-secondaryForeground);
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.button:hover {
+  background: var(--vscode-button-secondaryHoverBackground);
+}
+
+.button.primary,
+.segmented .button.on {
+  background: var(--vscode-button-background);
+  color: var(--vscode-button-foreground);
+}
+
+.button.primary:hover {
+  background: var(--vscode-button-hoverBackground);
+}
+
+.segmented {
+  display: flex;
+}
+
+.segmented .button {
+  border-radius: 0;
+}
+
+.segmented .button:first-child {
+  border-radius: 2px 0 0 2px;
+}
+
+.segmented .button:last-child {
+  border-radius: 0 2px 2px 0;
+}
+
+.limit {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--muted);
+}
+
+.limit select {
+  height: 24px;
+  background: var(--vscode-dropdown-background, var(--vscode-input-background));
+  color: var(--vscode-dropdown-foreground, var(--vscode-input-foreground));
+  border: 1px solid var(--vscode-dropdown-border, var(--vscode-input-border, var(--line)));
+  border-radius: 2px;
+}
+
+/* States without rows */
+
+.state {
+  padding: 18px 16px;
+  max-width: 720px;
+  line-height: 1.5;
+}
+
+.state p {
+  margin: 0 0 8px;
+}
+
+.state-title {
+  font-weight: 600;
+}
+
+.state.tone-error {
+  color: var(--error);
+}
+
+.elapsed {
+  font-variant-numeric: tabular-nums;
+  color: var(--muted);
+}
+
+.progress {
+  height: 2px;
+  margin-bottom: 12px;
+  background: linear-gradient(90deg, transparent, var(--vscode-progressBar-background, var(--focus)), transparent);
+  background-size: 40% 100%;
+  background-repeat: no-repeat;
+  animation: progress 1.2s linear infinite;
+}
+
+@keyframes progress {
+  from {
+    background-position: -40% 0;
+  }
+  to {
+    background-position: 140% 0;
+  }
+}
+
+/* A result */
+
+.result {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+}
+
+.problem {
+  margin: 8px 10px 0;
+  padding: 8px 10px;
+  border-left: 3px solid var(--info);
+  background: var(--vscode-textBlockQuote-background, rgba(128, 128, 128, 0.08));
+  line-height: 1.5;
+}
+
+.problem p {
+  margin: 0;
+  white-space: pre-wrap;
+}
+
+.problem.tone-warning {
+  border-left-color: var(--warn);
+}
+
+.problem.tone-error {
+  border-left-color: var(--error);
+}
+
+.command {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.command code {
+  flex: 1;
+  padding: 4px 8px;
+  font-family: var(--mono);
+  background: var(--vscode-textCodeBlock-background, rgba(128, 128, 128, 0.15));
+  user-select: all;
+  overflow-x: auto;
+  white-space: pre;
+}
+
+.page {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+}
+
+.page-actions {
+  padding: 6px 10px;
+  justify-content: flex-end;
+}
+
+.count {
+  margin-right: auto;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.page-main {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  border-top: 1px solid var(--line);
+}
+
+/* The grid */
+
+.grid {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  outline: none;
+}
+
+.grid:focus-visible .cell.focused,
+.grid:focus-visible .head-cell.focused {
+  outline: 2px solid var(--focus);
+  outline-offset: -2px;
+}
+
+.grid .cell.focused {
+  outline: 1px solid var(--focus);
+  outline-offset: -1px;
+}
+
+.grid-corner,
+.grid-head,
+.grid-rownums {
+  position: absolute;
+  background: var(--head-bg);
+  overflow: hidden;
+  z-index: 1;
+}
+
+.grid-corner {
+  top: 0;
+  left: 0;
+  width: var(--rownum-width);
+  height: var(--head-height);
+  border-right: 1px solid var(--line);
+  border-bottom: 1px solid var(--line);
+  color: var(--muted);
+  display: flex;
+  align-items: flex-end;
+  justify-content: flex-end;
+  padding: 0 8px 4px;
+  z-index: 2;
+}
+
+.grid-head {
+  top: 0;
+  left: var(--rownum-width);
+  right: 0;
+  height: var(--head-height);
+  border-bottom: 1px solid var(--line);
+}
+
+.grid-head-row {
+  position: relative;
+  height: 100%;
+}
+
+.head-cell {
+  position: absolute;
+  top: 0;
+  height: 100%;
+  padding: 3px 8px;
+  border-right: 1px solid var(--cell-line);
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  overflow: hidden;
+}
+
+.head-cell.align-right {
+  align-items: flex-end;
+}
+
+.head-cell.traceable {
+  cursor: pointer;
+}
+
+.head-cell.traceable:hover {
+  background: var(--hover);
+}
+
+.head-cell.traceable:hover .head-name {
+  text-decoration: underline;
+}
+
+.head-name,
+.head-type {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.head-name {
+  font-weight: 600;
+}
+
+.head-type {
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.grid-rownums {
+  top: var(--head-height);
+  left: 0;
+  bottom: 0;
+  width: var(--rownum-width);
+  border-right: 1px solid var(--line);
+}
+
+.rownum {
+  position: absolute;
+  left: 0;
+  right: 0;
+  height: 22px;
+  line-height: 22px;
+  padding: 0 8px;
+  text-align: right;
+  color: var(--muted);
+  font-family: var(--mono);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+}
+
+.grid-body {
+  position: absolute;
+  top: var(--head-height);
+  left: var(--rownum-width);
+  right: 0;
+  bottom: 0;
+  overflow: auto;
+  /* Columns only: the row number layer follows vertical scrolling. */
+  overscroll-behavior: contain;
+}
+
+.grid-sizer {
+  pointer-events: none;
+}
+
+.grid-row {
+  position: absolute;
+  left: 0;
+  height: 22px;
+  contain: layout paint;
+}
+
+.cell {
+  position: absolute;
+  top: 0;
+  height: 22px;
+  line-height: 22px;
+  padding: 0 8px;
+  border-right: 1px solid var(--cell-line);
+  border-bottom: 1px solid var(--cell-line);
+  white-space: pre;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-family: var(--mono);
+  font-size: 12px;
+  cursor: default;
+}
+
+.cell.align-right {
+  text-align: right;
+}
+
+.cell.kind-number,
+.cell.kind-time {
+  font-variant-numeric: tabular-nums;
+}
+
+.cell.selected {
+  background: var(--selected);
+}
+
+.cell .marker {
+  font-family: var(--vscode-font-family);
+  font-size: 11px;
+}
+
+.cell.look-null .marker {
+  color: var(--muted);
+  font-style: italic;
+  opacity: 0.75;
+}
+
+.cell.look-empty .marker {
+  color: var(--muted);
+  padding: 0 4px;
+  border: 1px dashed var(--muted);
+  border-radius: 3px;
+  line-height: 14px;
+  display: inline-block;
+}
+
+.cell .more {
+  position: absolute;
+  right: 0;
+  top: 0;
+  padding: 0 4px;
+  background: var(--bg);
+  color: var(--vscode-textLink-foreground);
+  cursor: pointer;
+}
+
+.no-rows {
+  position: absolute;
+  top: 8px;
+  left: 10px;
+  color: var(--muted);
+}
+
+/* The detail pane */
+
+.detail {
+  width: 40%;
+  min-width: 260px;
+  max-width: 640px;
+  display: flex;
+  flex-direction: column;
+  border-left: 1px solid var(--line);
+  background: var(--vscode-editor-background, var(--bg));
+}
+
+.detail-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--line);
+}
+
+.detail-name {
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.detail-meta {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.detail-value {
+  flex: 1;
+  margin: 0;
+  padding: 10px;
+  overflow: auto;
+  font-family: var(--mono);
+  font-size: 12px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.detail-value.kind-json {
+  white-space: pre;
+  overflow-wrap: normal;
+}
+
+.detail-value.look-null,
+.detail-value.look-empty,
+.detail-value.look-loading {
+  color: var(--muted);
+  font-style: italic;
+  font-family: var(--vscode-font-family);
+}
+
+.detail-value.look-error {
+  color: var(--error);
+  font-family: var(--vscode-font-family);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .progress {
+    animation: none;
+    background-position: 50% 0;
+  }
+}

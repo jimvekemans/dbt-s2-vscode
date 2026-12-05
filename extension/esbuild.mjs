@@ -20,7 +20,7 @@ const host = {
 
 const webview = {
   ...common,
-  entryPoints: { main: "src/webview/main.tsx" },
+  entryPoints: { main: "src/webview/main.tsx", results: "src/webview/results/main.tsx" },
   outdir: "out/webview",
   platform: "browser",
   format: "iife",
@@ -42,23 +42,23 @@ const tests = {
 
 const harness = {
   ...common,
-  entryPoints: { mock: "dev/mock.ts" },
+  entryPoints: { mock: "dev/mock.ts", resultsMock: "dev/resultsMock.ts" },
   outdir: "out/dev",
   platform: "browser",
   format: "iife",
   target: "chrome108",
-  loader: { ".json": "json" },
+  loader: { ".json": "json", ".md": "text" },
 };
 
 function copyHarnessFiles() {
   fs.mkdirSync("out/dev", { recursive: true });
-  for (const file of ["index.html", "themes.css"]) fs.copyFileSync(`dev/${file}`, `out/dev/${file}`);
+  for (const file of ["index.html", "results.html", "themes.css"]) fs.copyFileSync(`dev/${file}`, `out/dev/${file}`);
 }
 
 if (args.has("--tests")) {
   await esbuild.build(tests);
 } else if (args.has("--dev")) {
-  // The webview in a browser, with a mock VS Code API and a synthetic graph.
+  // The webviews in a browser, with a mock VS Code API: a synthetic graph, and result pages.
   const devWebview = { ...webview, outdir: "out/dev/webview" };
   copyHarnessFiles();
   if (args.has("--once")) {
@@ -68,6 +68,7 @@ if (args.has("--tests")) {
     await Promise.all([a.watch(), b.watch()]);
     const { port } = await b.serve({ servedir: "out/dev", host: "127.0.0.1", port: 5199 });
     console.log(`Lineage harness: http://localhost:${port}/?theme=dark   (themes: light, dark, hc; states: ?state=column|indexing|...)`);
+    console.log(`Results harness: http://localhost:${port}/results.html?theme=dark&state=probe   (states: see dev/resultsMock.ts)`);
   }
 } else if (watch) {
   const contexts = await Promise.all([esbuild.context(host), esbuild.context(webview)]);

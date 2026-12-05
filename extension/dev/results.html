@@ -1,0 +1,17 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<!-- The same policy the extension sets, so the harness catches what VS Code would block. -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self'; font-src 'self'; script-src 'self'; connect-src ws://localhost:*">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<link rel="stylesheet" href="themes.css">
+<link rel="stylesheet" href="webview/results.css">
+<title>Results harness</title>
+</head>
+<body>
+<div id="root"></div>
+<script src="resultsMock.js"></script>
+<script src="webview/results.js"></script>
+</body>
+</html>

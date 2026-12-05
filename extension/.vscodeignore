@@ -4,6 +4,10 @@
 !out/extension.js
 !out/webview/main.js
 !out/webview/main.css
+!out/webview/results.js
+!out/webview/results.css
+!server/lib/dbt/libadbc_driver_singlestore.so
+!server/lib/dbt/LICENSES.txt
 !server/bin/dbt-s2
 !README.md
 !LICENSE*

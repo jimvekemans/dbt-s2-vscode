@@ -1,0 +1,271 @@
+// The Results panel: messages between host and webview, and how cells read and copy.
+// Shared by both bundles: no `vscode` import here. Cells stay text: a number is never parsed.
+
+import type { CellKind } from "./generated/CellKind";
+import type { PreviewOutcome } from "./generated/PreviewOutcome";
+import type { PreviewResult } from "./generated/PreviewResult";
+import type { RenderVariantName } from "./generated/RenderVariantName";
+import type { ResultCell } from "./generated/ResultCell";
+import type { ResultColumn } from "./generated/ResultColumn";
+import type { ResultPage } from "./generated/ResultPage";
+
+export const ROW_LIMITS = [50, 200, 1000, 5000] as const;
+
+export type ResultsView =
+  | { kind: "idle"; live: boolean }
+  | { kind: "offline"; message: string }
+  | { kind: "running"; what: string; startedAt: number }
+  | { kind: "result"; result: PreviewResult }
+  | { kind: "error"; message: string };
+
+export type ResultsHostMessage =
+  | { type: "view"; view: ResultsView; rowLimit: number }
+  | { type: "cellText"; resultId: number; row: number; column: number; text: string | null; error?: string };
+
+export type ResultsWebviewMessage =
+  | { type: "ready" }
+  | { type: "rerun" }
+  | { type: "cancel" }
+  | { type: "goLive" }
+  | { type: "openSql" }
+  | { type: "rowLimit"; rowLimit: number }
+  | { type: "variant"; variant: RenderVariantName }
+  | { type: "copy"; text: string; what: string }
+  | { type: "trace"; column: number }
+  | { type: "cellText"; resultId: number; row: number; column: number };
+
+const isIndex = (value: unknown): value is number => typeof value === "number" && Number.isInteger(value) && value >= 0;
+
+/** Validates what the webview posts; anything else is dropped. */
+export function parseResultsMessage(raw: unknown): ResultsWebviewMessage | undefined {
+  if (typeof raw !== "object" || raw === null) return undefined;
+  const msg = raw as Record<string, unknown>;
+  switch (msg.type) {
+    case "ready":
+    case "rerun":
+    case "cancel":
+    case "goLive":
+    case "openSql":
+      return { type: msg.type };
+    case "rowLimit":
+      return ROW_LIMITS.includes(msg.rowLimit as (typeof ROW_LIMITS)[number]) ? { type: "rowLimit", rowLimit: msg.rowLimit as number } : undefined;
+    case "variant":
+      return msg.variant === "normal" || msg.variant === "fullRefresh" ? { type: "variant", variant: msg.variant } : undefined;
+    case "copy":
+      return typeof msg.text === "string" && typeof msg.what === "string" ? { type: "copy", text: msg.text, what: msg.what } : undefined;
+    case "trace":
+      return isIndex(msg.column) ? { type: "trace", column: msg.column } : undefined;
+    case "cellText":
+      return isIndex(msg.resultId) && isIndex(msg.row) && isIndex(msg.column)
+        ? { type: "cellText", resultId: msg.resultId, row: msg.row, column: msg.column }
+        : undefined;
+    default:
+      return undefined;
+  }
+}
+
+/** Hands out tickets; only the newest one's answer is shown. */
+export class Latest {
+  private current = 0;
+  begin(): number {
+    return ++this.current;
+  }
+  isCurrent(ticket: number): boolean {
+    return ticket === this.current;
+  }
+}
+
+export const VARIANT_LABELS: Record<RenderVariantName, string> = { normal: "incremental run", fullRefresh: "full refresh" };
+
+/** The line above the grid: the server's header as it is. */
+export function panelHeader(view: ResultsView): string {
+  switch (view.kind) {
+    case "result":
+      return view.result.header;
+    case "running":
+      return view.what;
+    default:
+      return "";
+  }
+}
+
+export const PREVIEW_HINT = "Alt+Enter previews the model in the editor, Alt+Shift+Enter the CTE at the cursor.";
+export const LIVE_HINT = "dbt S2 must be live: run dbt S2: Go Live first.";
+
+export type Tone = "info" | "warning" | "error";
+
+export function outcomeTone(outcome: PreviewOutcome): Tone {
+  switch (outcome) {
+    case "rows":
+    case "cancelled":
+      return "info";
+    case "notSent":
+    case "tableMissing":
+      return "warning";
+    default:
+      return "error";
+  }
+}
+
+/** The first comment lines of the SQL document Open SQL shows. */
+export function sqlPreamble(result: Pick<PreviewResult, "outcome" | "model" | "cte" | "target">): string {
+  const scope = result.cte ? `${result.cte} in ${result.model}` : result.model;
+  const sent = result.outcome === "notSent" || result.outcome === "tableMissing" ? "This is what would have been sent" : "This is what was sent";
+  return `-- ${sent} to the warehouse for ${scope}, target ${result.target}.\n`;
+}
+
+// Cells
+
+/** Shown in a cell; the detail pane shows the whole value. */
+const CELL_CHARS = 200;
+
+export interface CellView {
+  text: string;
+  look: "null" | "empty" | "value";
+  align: "left" | "right";
+  /** The cell shows less than the whole value. */
+  shortened: boolean;
+  /** The whole value's length in characters, when the page holds only its start. */
+  length?: number;
+}
+
+export function alignOf(kind: CellKind): "left" | "right" {
+  return kind === "number" ? "right" : "left";
+}
+
+/** One line: line breaks and tabs become visible marks. */
+function oneLine(text: string): string {
+  return text.replace(/\r\n|\r|\n/g, "⏎").replace(/\t/g, "⇥");
+}
+
+export function cellView(cell: ResultCell, kind: CellKind): CellView {
+  const align = alignOf(kind);
+  if (cell === null) return { text: "NULL", look: "null", align, shortened: false };
+  if (typeof cell === "string") {
+    if (cell === "") return { text: "empty", look: "empty", align, shortened: false };
+    const line = oneLine(cell);
+    const cut = line.length > CELL_CHARS;
+    return { text: cut ? `${line.slice(0, CELL_CHARS)}…` : line, look: "value", align, shortened: cut || line !== cell };
+  }
+  return { text: `${oneLine(cell.text.slice(0, CELL_CHARS))}…`, look: "value", align, shortened: true, length: cell.length };
+}
+
+/** The value as the page holds it; a long value's start, marked as cut. */
+export function cellPlain(cell: ResultCell): string | null {
+  if (cell === null || typeof cell === "string") return cell;
+  return `${cell.text}…`;
+}
+
+/** Re-indents JSON text without reading its numbers into floats. Not JSON: unchanged. */
+export function prettyJson(text: string): string {
+  try {
+    JSON.parse(text);
+  } catch {
+    return text;
+  }
+  let out = "";
+  let depth = 0;
+  let inString = false;
+  const newline = () => `\n${"  ".repeat(depth)}`;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (inString) {
+      out += ch;
+      if (ch === "\\") out += text[++i];
+      else if (ch === '"') inString = false;
+      continue;
+    }
+    if (ch === " " || ch === "\n" || ch === "\r" || ch === "\t") continue;
+    if (ch === '"') {
+      inString = true;
+      out += ch;
+    } else if (ch === "{" || ch === "[") {
+      const close = ch === "{" ? "}" : "]";
+      let j = i + 1;
+      while (/\s/.test(text[j] ?? "")) j++;
+      if (text[j] === close) {
+        out += ch + close;
+        i = j;
+      } else {
+        depth++;
+        out += ch + newline();
+      }
+    } else if (ch === "}" || ch === "]") {
+      depth--;
+      out += newline() + ch;
+    } else if (ch === ",") out += `,${newline()}`;
+    else if (ch === ":") out += ": ";
+    else out += ch;
+  }
+  return out;
+}
+
+// Copy
+
+/** A rectangle of cells, inclusive, 0-based; undefined copies the whole page. */
+export interface CellRange {
+  top: number;
+  bottom: number;
+  left: number;
+  right: number;
+}
+
+function slice(page: ResultPage, range?: CellRange): { columns: ResultColumn[]; rows: ResultCell[][] } {
+  if (!range) return page;
+  const pick = <T>(items: T[]) => items.slice(range.left, range.right + 1);
+  return { columns: pick(page.columns), rows: page.rows.slice(range.top, range.bottom + 1).map(pick) };
+}
+
+function tsvField(text: string): string {
+  return text.replace(/\t/g, "\\t").replace(/\r/g, "\\r").replace(/\n/g, "\\n");
+}
+
+/** Header line, then one line per row; NULL is an empty field. */
+export function toTsv(page: ResultPage, range?: CellRange): string {
+  const { columns, rows } = slice(page, range);
+  const lines = [columns.map((c) => tsvField(c.name)).join("\t")];
+  for (const row of rows) lines.push(row.map((cell) => tsvField(cellPlain(cell) ?? "")).join("\t"));
+  return `${lines.join("\n")}\n`;
+}
+
+function markdownField(text: string): string {
+  return text.replace(/\\/g, "\\\\").replace(/\|/g, "\\|").replace(/\r\n|\r|\n/g, "<br>");
+}
+
+/** A Markdown table; NULL reads as *NULL*, numbers align right. */
+export function toMarkdown(page: ResultPage, range?: CellRange): string {
+  const { columns, rows } = slice(page, range);
+  const line = (fields: string[]) => `| ${fields.join(" | ")} |`;
+  const lines = [line(columns.map((c) => markdownField(c.name))), line(columns.map((c) => (alignOf(c.kind) === "right" ? "---:" : "---")))];
+  for (const row of rows) lines.push(line(row.map((cell) => (cell === null ? "*NULL*" : markdownField(cellPlain(cell) ?? "")))));
+  return `${lines.join("\n")}\n`;
+}
+
+// Layout
+
+const CHAR_PX = 7.4;
+
+/** Column widths in pixels, from the header and the first rows. */
+export function columnWidths(page: ResultPage, sampleRows = 100): number[] {
+  return page.columns.map((column, c) => {
+    let chars = Math.max(column.name.length, column.type.length);
+    for (const row of page.rows.slice(0, sampleRows)) {
+      const view = cellView(row[c] ?? null, column.kind);
+      chars = Math.max(chars, Math.min(view.text.length, 48));
+    }
+    return Math.round(Math.min(Math.max(chars * CHAR_PX + 20, 64), 380));
+  });
+}
+
+/** As the goldens write times: `0.4 s` below ten seconds, `12 s` from ten, `1 min 05 s` from sixty. */
+export function elapsedText(ms: number): string {
+  const seconds = Math.max(0, ms) / 1000;
+  if (seconds < 10) return `${(Math.floor(seconds * 10) / 10).toFixed(1)} s`;
+  if (seconds < 60) return `${Math.floor(seconds)} s`;
+  const whole = Math.floor(seconds);
+  return `${Math.floor(whole / 60)} min ${String(whole % 60).padStart(2, "0")} s`;
+}
+
+export function rowsWord(n: number): string {
+  return `${n.toLocaleString("en-US")} ${n === 1 ? "row" : "rows"}`;
+}
