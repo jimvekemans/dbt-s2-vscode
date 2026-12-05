@@ -11,8 +11,7 @@ use crate::{
 /// Stands in for any other expression tag; a name, so it reads as SQL almost anywhere.
 pub const JINJA_PLACEHOLDER: &str = "s2_jinja_value";
 
-const ONLY_REF_AND_SOURCE: &str =
-    "Only `ref` and `source` are filled in in a scratch file.";
+const ONLY_REF_AND_SOURCE: &str = "In a scratch file only `ref` and `source` are filled in; this tag is read as a placeholder.";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ScratchModel {
