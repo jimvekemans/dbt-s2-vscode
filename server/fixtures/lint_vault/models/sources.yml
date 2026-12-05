@@ -1,0 +1,36 @@
+version: 2
+
+sources:
+  - name: raw
+    database: raw_vault
+    schema: raw_vault
+    tables:
+      - name: hub_customer
+        columns:
+          - name: hub_customer_hkey
+          - name: customer_bk
+          - name: dv_load_ts
+      - name: sat_customer
+        columns:
+          - name: hub_customer_hkey
+          - name: customer_name
+          - name: country_code
+          - name: segment
+          - name: dv_load_ts
+      - name: link_customer_order
+        columns:
+          - name: link_customer_order_hkey
+          - name: hub_customer_hkey
+          - name: hub_order_hkey
+          - name: dv_load_ts
+      - name: sat_order
+        columns:
+          - name: hub_order_hkey
+          - name: amount
+          - name: order_ts
+      - name: countries
+        columns:
+          - name: country_code
+          - name: country_name
+      # Declared without columns: a star over it leaves the result open.
+      - name: orders_stream

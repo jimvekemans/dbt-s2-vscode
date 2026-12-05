@@ -1,0 +1,75 @@
+version: 2
+
+models:
+  - name: customer_orders
+    config:
+      materialized: table
+      full_refresh_strategy: swap
+      chunks: 4
+      shard_key: hub_customer_hkey
+  - name: customer_orders_lost
+    config:
+      materialized: table
+      full_refresh_strategy: swap
+      chunks: 4
+  - name: orders_per_country
+    config:
+      materialized: table
+      chunks: 4
+  - name: customers_with_orders
+    config:
+      materialized: table
+      chunks: 4
+  - name: all_keys
+    config:
+      materialized: table
+      chunks: 4
+  - name: order_facts
+    config:
+      materialized: incremental
+      unique_key: [hub_order_hkey, order_ts]
+      chunks: 4
+  - name: order_amounts
+    config:
+      materialized: incremental
+      unique_key: hub_order_hkey
+      chunks: 4
+  - name: orders_per_customer_bk
+    config:
+      materialized: table
+      chunks: 4
+      meta:
+        dbt_s2:
+          # customer_bk and hub_customer_hkey go one to one.
+          allow: [chunk-group]
+  - name: dim_customer
+    config:
+      materialized: table
+      shard_key: customer_hkey
+      sort_key: [customer_bk]
+    columns:
+      - name: hub_customer_hkey
+      - name: customer_bk
+      - name: customer_name
+      - name: customer_email
+      - name: country_code
+  - name: dim_order
+    config:
+      materialized: table
+      primary_key: [hub_order_hkey]
+      shard_key: [order_ts]
+  - name: ref_segment
+    config:
+      materialized: table
+      reference: true
+      shard_key: segment
+  - name: fct_order_contract
+    config:
+      materialized: table
+      contract:
+        enforced: true
+    columns:
+      - name: hub_order_hkey
+        data_type: char(32)
+      - name: amount
+        data_type: decimal(18,2)

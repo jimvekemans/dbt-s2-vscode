@@ -1,0 +1,26 @@
+version: 2
+
+models:
+  - name: hub_customer
+    config:
+      materialized: table
+      shard_key: hub_customer_hkey
+      primary_key: hub_customer_hkey
+  - name: sat_customer
+    config:
+      materialized: table
+      shard_key: hub_customer_hkey
+      sort_key: [hub_customer_hkey, dv_load_ts]
+  - name: link_customer_order
+    config:
+      materialized: table
+      shard_key: link_customer_order_hkey
+  - name: sat_order
+    config:
+      materialized: table
+      shard_key: hub_order_hkey
+  - name: ref_country
+    config:
+      materialized: table
+      reference: true
+      primary_key: country_code
