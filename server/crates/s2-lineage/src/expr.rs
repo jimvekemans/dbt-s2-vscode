@@ -468,6 +468,14 @@ impl Tracer<'_> {
 
     /// A bare or qualified column name; select aliases first when the scope has them.
     pub fn reference_column(&mut self, expr: &Expr, scope: &ExprScope) -> Lineage {
+        let name = match expr {
+            Expr::Identifier(ident) => Some(ident),
+            Expr::CompoundIdentifier(parts) => parts.last(),
+            _ => None,
+        };
+        if name.is_some_and(|name| self.is_probe(&name.value)) {
+            self.capture(scope);
+        }
         match expr {
             Expr::Identifier(ident) => self.reference_unqualified(ident, scope),
             Expr::CompoundIdentifier(parts) => match parts.as_slice() {

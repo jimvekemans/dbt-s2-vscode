@@ -299,6 +299,15 @@ pub(crate) enum StarPart {
     Relation(usize),
 }
 
+/// Whether a query sees the inputs of the selects around it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Sight {
+    /// A subquery in an expression.
+    Outer,
+    /// A derived table: only its own inputs.
+    Own,
+}
+
 /// One level of name visibility: a query's CTEs, or a select's `from` relations.
 pub(crate) struct Frame<'p> {
     pub ctes: Vec<Relation>,
@@ -307,6 +316,7 @@ pub(crate) struct Frame<'p> {
     /// What `*` expands to; indexes `merged` and `relations`.
     pub star_parts: Vec<StarPart>,
     pub parent: Option<&'p Frame<'p>>,
+    pub sight: Sight,
 }
 
 impl<'p> Frame<'p> {
@@ -317,6 +327,7 @@ impl<'p> Frame<'p> {
             merged: Vec::new(),
             star_parts: Vec::new(),
             parent,
+            sight: Sight::Outer,
         }
     }
 
