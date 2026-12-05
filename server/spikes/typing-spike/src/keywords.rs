@@ -226,8 +226,16 @@ pub fn gather_accepted_keywords<'k>(
     let Some(tokens) = prepare_prefix_tokens(prefix, reduction) else {
         return Vec::new();
     };
+    gather_accepted_after(&tokens, candidates)
+}
+
+/// As [`gather_accepted_keywords`], on prefix tokens already prepared.
+pub fn gather_accepted_after<'k>(
+    tokens: &[TokenWithSpan],
+    candidates: &[&'k str],
+) -> Vec<&'k str> {
     let mut open = OpenConstructs::default();
-    for token in &tokens {
+    for token in tokens {
         open.update(&token.token);
     }
     let end = tokens
@@ -236,7 +244,7 @@ pub fn gather_accepted_keywords<'k>(
     candidates
         .iter()
         .copied()
-        .filter(|keyword| accepts_keyword(&tokens, &open, end, keyword))
+        .filter(|keyword| accepts_keyword(tokens, &open, end, keyword))
         .collect()
 }
 
@@ -353,11 +361,19 @@ fn parse_probe(
     }
 }
 
-/// Significant tokens of the statement the prefix ends in.
 fn prepare_prefix_tokens(
     prefix: &str,
     reduction: PrefixReduction,
 ) -> Option<Vec<TokenWithSpan>> {
+    let tokens = tokenize_statement_prefix(prefix)?;
+    Some(match reduction {
+        PrefixReduction::Whole => tokens,
+        PrefixReduction::EnclosingQuery => reduce_to_enclosing_query(tokens),
+    })
+}
+
+/// Significant tokens of the statement the prefix ends in.
+pub fn tokenize_statement_prefix(prefix: &str) -> Option<Vec<TokenWithSpan>> {
     let dialect = SingleStoreDialect {};
     let tokens = Tokenizer::new(&dialect, prefix)
         .tokenize_with_location()
@@ -371,10 +387,7 @@ fn prepare_prefix_tokens(
         .skip(statement_start)
         .filter(|token| !matches!(token.token, Token::Whitespace(_)))
         .collect();
-    Some(match reduction {
-        PrefixReduction::Whole => tokens,
-        PrefixReduction::EnclosingQuery => reduce_to_enclosing_query(tokens),
-    })
+    Some(tokens)
 }
 
 fn starts_query(tokens: &[TokenWithSpan], open_paren: usize) -> bool {
@@ -501,5 +514,27 @@ mod tests {
     fn only_the_last_statement_counts() {
         let found = accepted("select 1; select a from t ", PrefixReduction::Whole);
         assert!(found.contains(&"where"));
+    }
+
+    #[test]
+    fn the_skeleton_does_not_change_the_answer() {
+        let prefixes = [
+            "with x as (select a from b) select a, b, case when c between 1 and ",
+            "select a from t join u on t.k = u.k and u.j in (1, 2, 3) ",
+            "select a from t where a = 1 group by a, b ",
+            "select coalesce(a, b, c), count(distinct d) over (partition by e, ",
+            "select a from t union all select b from u where b is ",
+            "select cast(a as ",
+            "with x as (select 1), y as (select a from t where ",
+        ];
+        for prefix in prefixes {
+            let tokens = tokenize_statement_prefix(prefix).unwrap();
+            let skeleton = crate::skeleton::prepare_skeleton(&tokens);
+            assert_eq!(
+                accepted(prefix, PrefixReduction::Whole),
+                gather_accepted_after(&skeleton.tokens, &gather_curated_keywords()),
+                "{prefix}"
+            );
+        }
     }
 }
