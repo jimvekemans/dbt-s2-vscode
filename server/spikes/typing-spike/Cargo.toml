@@ -1,0 +1,17 @@
+[package]
+name = "typing-spike"
+description = "Throwaway spike (L0): completion on half-typed SQL (cursor marker, keywords by the parser) and template tokens for format checks."
+edition.workspace = true
+version.workspace = true
+publish.workspace = true
+
+[dependencies]
+s2-sql.workspace = true
+s2-catalog.workspace = true
+s2-lineage.workspace = true
+s2-project.workspace = true
+s2-graph.workspace = true
+clap.workspace = true
+
+[lints]
+workspace = true
