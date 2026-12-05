@@ -6,7 +6,7 @@ use s2_sql::sqlparser::tokenizer::Span;
 use crate::shape::InputSource;
 use crate::{
     BaseColumn, ColumnInput, ColumnUsage, Confidence, InputRole, IssueKind,
-    SymbolTarget, Transform,
+    LookupInput, SymbolTarget, Transform,
 };
 
 /// A column's lineage inside the query, already expressed in base columns.
@@ -175,6 +175,21 @@ impl Relation {
             defined_at,
             row_dependencies: Vec::new(),
             source: InputSource::Opaque,
+        }
+    }
+
+    pub fn describe_input(&self) -> LookupInput {
+        LookupInput {
+            name: self.name.clone(),
+            columns: self
+                .columns
+                .iter()
+                .map(|column| column.name.clone())
+                .collect(),
+            completeness: match self.unknown {
+                Some(_) => Completeness::Open,
+                None => Completeness::Closed,
+            },
         }
     }
 
@@ -389,6 +404,38 @@ impl<'p> Frame<'p> {
         exact
             .or_else(folded)
             .or_else(|| self.parent?.find_cte(name))
+    }
+
+    /// The relations of this select, then of the enclosing ones.
+    pub fn visible_relations(&self) -> Vec<&Relation> {
+        let mut found: Vec<&Relation> = self.relations.iter().collect();
+        if let Some(parent) = self.parent {
+            found.extend(parent.visible_relations());
+        }
+        found
+    }
+
+    /// The relations of the nearest select whose relations know the column.
+    pub fn find_known_holders(&self, name: &str) -> Vec<&Relation> {
+        let here: Vec<&Relation> = self
+            .relations
+            .iter()
+            .filter(|relation| relation.find_column(name).is_some())
+            .collect();
+        match (here.is_empty(), self.parent) {
+            (true, Some(parent)) => parent.find_known_holders(name),
+            _ => here,
+        }
+    }
+
+    /// CTE names in sight, nearest query first.
+    pub fn visible_cte_names(&self) -> Vec<String> {
+        let mut names: Vec<String> =
+            self.ctes.iter().rev().map(|cte| cte.name.clone()).collect();
+        if let Some(parent) = self.parent {
+            names.extend(parent.visible_cte_names());
+        }
+        names
     }
 
     /// `alias` or `database.table`, nearest select first.

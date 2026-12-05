@@ -1,13 +1,24 @@
 //! SingleStore SQL text to statements with byte spans, plus position maths.
 
+mod names;
+mod statements;
+mod syntax;
 mod text;
 
 use sqlparser::dialect::SingleStoreDialect;
 use sqlparser::parser::{Parser, ParserError};
 use sqlparser::tokenizer::{Location, Span, Token, TokenWithSpan, Tokenizer};
 
+pub use names::{edit_distance, find_nearest};
 pub use sqlparser;
 pub use sqlparser::ast::{Query, Statement};
+pub use statements::{
+    StatementOutcome, StatementText, parse_statements_tolerantly, split_statements,
+};
+pub use syntax::{
+    MAX_REPAIR_PARSES, SyntaxProblem, SyntaxProblemKind, TextFix,
+    describe_unclosed_parenthesis, standardize_syntax_message,
+};
 pub use text::{
     LineColumn, SqlText, TextSpan, Utf16Position, extract_error_location, locate_span,
 };
@@ -202,7 +213,7 @@ fn parse_one_statement(
     Ok(statement)
 }
 
-fn describe_parser_error(error: ParserError) -> String {
+pub(crate) fn describe_parser_error(error: ParserError) -> String {
     match error {
         ParserError::ParserError(message) | ParserError::TokenizerError(message) => {
             message

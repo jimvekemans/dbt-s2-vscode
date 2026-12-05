@@ -150,6 +150,48 @@ pub fn check_project(
     report
 }
 
+/// A name in a model's `meta.dbt_s2.allow` that is no rule: it allows nothing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnknownAllowedRule {
+    pub node: NodeId,
+    pub name: String,
+    /// The name inside the model's `allow` setting, in its YAML or `config()`.
+    pub at: Place,
+    pub message: String,
+}
+
+/// Every name in an `allow` list that is no rule, for the models the options select.
+pub fn check_allowed_rule_names(
+    snapshot: &ProjectSnapshot,
+    options: &LintOptions,
+) -> Vec<UnknownAllowedRule> {
+    let rule_names: Vec<String> =
+        Rule::ALL.iter().map(|rule| rule.id().to_string()).collect();
+    let mut unknown = Vec::new();
+    for node in snapshot.enabled_nodes() {
+        if node.kind != NodeKind::Model || !is_selected(options, &node.id) {
+            continue;
+        }
+        for name in &node.config.allowed_rules {
+            let name = name.trim();
+            if Rule::parse(name).is_some() {
+                continue;
+            }
+            let nearest = s2_sql::find_nearest(name, &rule_names);
+            unknown.push(UnknownAllowedRule {
+                node: node.id.clone(),
+                name: name.to_string(),
+                at: Place::Setting {
+                    key: "allow".to_string(),
+                    item: Some(name.to_string()),
+                },
+                message: messages::unknown_allowed_rule(name, nearest),
+            });
+        }
+    }
+    unknown
+}
+
 fn is_selected(options: &LintOptions, node: &NodeId) -> bool {
     options
         .models

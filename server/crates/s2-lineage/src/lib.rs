@@ -204,6 +204,47 @@ pub struct LineageIssue {
     pub at: Span,
 }
 
+/// Whether a column reference names no input's column, or a column of several.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LookupOutcome {
+    Unknown,
+    Ambiguous,
+}
+
+/// An input a column reference was looked up in.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LookupInput {
+    /// The alias, else the table or CTE name.
+    pub name: String,
+    pub columns: Vec<String>,
+    /// `Open` when the input may have columns beyond `columns`.
+    pub completeness: Completeness,
+}
+
+/// A column reference that names no column, or a column of more than one input.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ColumnLookup {
+    /// As written, without its qualifier.
+    pub name: String,
+    pub at: Span,
+    /// `a` or `db.a` when written.
+    pub qualifier: Option<String>,
+    pub outcome: LookupOutcome,
+    /// `Unknown`: every input the column could come from, nearest select first.
+    /// `Ambiguous`: the inputs that have it.
+    pub inputs: Vec<LookupInput>,
+}
+
+/// A relation name that is no CTE and not in the catalog.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RelationLookup {
+    /// The name as written, parts joined by `.`.
+    pub written: String,
+    pub at: Span,
+    /// The CTEs visible where it is read, nearest query first.
+    pub visible_ctes: Vec<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct QueryLineage {
     pub outputs: Vec<OutputColumn>,
@@ -218,6 +259,12 @@ pub struct QueryLineage {
     /// whether or not they reach the result; sorted, deduplicated.
     pub unknown_column_reads: Vec<BaseColumn>,
     pub shape: QueryShape,
+    /// The column references behind `UnknownColumn` and `AmbiguousColumn` issues
+    /// that are certain: every input involved has all its columns known, or several
+    /// inputs know the column.
+    pub column_lookups: Vec<ColumnLookup>,
+    /// The names behind `UnknownRelation` issues.
+    pub relation_lookups: Vec<RelationLookup>,
 }
 
 /// `text` is what the query was parsed from: unaliased select items are named by it.
@@ -245,6 +292,8 @@ pub fn trace_query(
             blocks: tracer.shape.blocks,
             root: traced.block,
         },
+        column_lookups: tracer.column_lookups,
+        relation_lookups: tracer.relation_lookups,
     }
 }
 

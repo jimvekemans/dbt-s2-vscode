@@ -1,5 +1,6 @@
 //! Tiny hand-built projects, compiled SQL written in the test, traced for real.
 
+mod allow;
 mod chunks;
 mod columns;
 mod goldens;
