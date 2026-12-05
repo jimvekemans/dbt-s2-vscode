@@ -7,6 +7,7 @@ mod keywords;
 mod load;
 mod marker;
 mod replay;
+mod skeleton;
 mod stats;
 mod template;
 mod tokens_run;
@@ -53,10 +54,23 @@ enum Command {
     },
     /// Keywords the parser accepts at token boundaries of the largest model.
     Keywords {
-        #[command(flatten)]
-        project: ProjectArgs,
+        /// The dbt target directory; the model with the most tokens is measured.
+        #[arg(long, required_unless_present = "sql")]
+        artifacts: Option<PathBuf>,
+        /// Measure this one SQL file instead (synthetic queries).
+        #[arg(long, conflicts_with = "artifacts")]
+        sql: Option<PathBuf>,
+        #[arg(long)]
+        project: Option<PathBuf>,
+        #[arg(long, default_value_t = 1)]
+        seed: u64,
+        #[arg(long)]
+        details: Option<PathBuf>,
         #[arg(long, default_value_t = 300)]
         positions: usize,
+        /// What way 4 is compared with.
+        #[arg(long, value_enum, default_value = "way1")]
+        reference: keyword_run::Reference,
     },
     /// Self-checks of the template tokeniser on the project's model, macro and test SQL.
     Tokens {
@@ -103,15 +117,35 @@ fn run_command(command: Command) -> Result<(), String> {
             };
             replay::run_replay(&indexed, &options)
         }
-        Command::Keywords { project, positions } => {
-            let indexed =
-                load::load_artifacts(&project.artifacts, project.project.as_deref())?;
+        Command::Keywords {
+            artifacts,
+            sql,
+            project,
+            seed,
+            details,
+            positions,
+            reference,
+        } => {
+            let (name, text) = match (sql, artifacts) {
+                (Some(path), _) => {
+                    let text = std::fs::read_to_string(&path)
+                        .map_err(|error| format!("cannot read --sql: {error}"))?;
+                    (path.display().to_string(), text)
+                }
+                (None, Some(artifacts)) => {
+                    let indexed = load::load_artifacts(&artifacts, project.as_deref())?;
+                    let (name, text) = keyword_run::find_model_sql(&indexed)?;
+                    (name, text)
+                }
+                (None, None) => return Err("give --artifacts or --sql".into()),
+            };
             let options = keyword_run::KeywordOptions {
                 positions,
-                seed: project.seed,
-                details: project.details.as_deref(),
+                seed,
+                details: details.as_deref(),
+                reference,
             };
-            keyword_run::run_keywords(&indexed, &options)
+            keyword_run::run_keywords(&text, &name, &options)
         }
         Command::Tokens {
             project,
