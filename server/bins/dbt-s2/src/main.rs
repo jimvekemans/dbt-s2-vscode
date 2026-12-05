@@ -3,6 +3,7 @@
 mod actual;
 mod cli;
 mod commands;
+mod env_files;
 mod explain;
 mod guard_report;
 mod live;
@@ -30,7 +31,7 @@ fn main() -> miette::Result<ExitCode> {
     let cli = Cli::parse();
     // First, while this is the only thread: the embedded engine reads environment
     // variables, and setting them once other threads run is undefined behaviour.
-    let placeholders = source::prepare_offline_environment(&cli)?;
+    let environment = source::prepare_environment(&cli)?;
 
     let log_settings = kit_log::LogSettings {
         min_level: match cli.verbose {
@@ -40,7 +41,10 @@ fn main() -> miette::Result<ExitCode> {
         json_lines_file: cli.log_file.clone(),
     };
     kit_log::init(log_settings).into_diagnostic()?;
-    source::report_placeholders(&placeholders, source::engine_output_of(&cli));
+    source::report_placeholders(
+        &environment.placeholders,
+        source::engine_output_of(&cli),
+    );
 
     let done = match &cli.command {
         Command::Lsp(args) => commands::run_lsp(&cli, args),
@@ -49,7 +53,7 @@ fn main() -> miette::Result<ExitCode> {
         Command::Impact(args) => commands::show_impact(&cli, args),
         Command::Corpus(args) => return commands::summarize_corpus(&cli, args),
         Command::Compiled(args) => commands::show_compiled(&cli, args),
-        Command::Ping(args) => return live::run_ping(&cli, args),
+        Command::Ping(args) => return live::run_ping(&cli, args, &environment),
         Command::Sync(args) => return sync::run_sync(&cli, args),
         Command::Preview(args) => return preview::run_preview(&cli, args),
     };

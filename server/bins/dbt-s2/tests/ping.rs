@@ -160,7 +160,7 @@ fn missing_variables_are_named_and_nothing_is_sent() {
     ];
     let (run, cache) = ping("missing", &[], &environment);
     assert_eq!(run.code, 1);
-    let expected = golden("missing-variables");
+    let expected = golden("missing-variables-cli");
     assert!(run.stderr.contains(expected.trim_end()), "{}", run.stderr);
     assert!(!cache.join("live/statements.sql").exists());
 }
@@ -343,4 +343,174 @@ fn ping_exits_3_when_the_server_cannot_be_reached_or_refuses_the_login() {
     assert!(run.stderr.contains(expected.trim_end()), "{}", run.stderr);
     assert!(!run.stderr.contains(&wrong) && !run.stdout.contains(&wrong));
     assert_no_password(&run, &cache);
+}
+
+/// A folder holding a copy of the fixture under `project/`, as an editor workspace.
+fn prepare_workspace(name: &str) -> PathBuf {
+    let root = std::env::temp_dir()
+        .join(format!("dbt-s2-ping-tests-{}", std::process::id()))
+        .join(name);
+    let _ = std::fs::remove_dir_all(&root);
+    let fixture =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/live_shop");
+    copy_directory(&fixture, &root.join("project"));
+    root
+}
+
+/// `ping` from `workspace` with every SINGLESTORE_* removed but `shell`.
+fn ping_from(workspace: &Path, arguments: &[&str], shell: &[(&str, &str)]) -> Run {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_dbt-s2"));
+    command
+        .current_dir(workspace)
+        .args(arguments)
+        .env_remove("DBT_S2_ENV_FILE");
+    for name in VARIABLES {
+        command.env_remove(name);
+    }
+    for (name, value) in shell {
+        command.env(name, value);
+    }
+    let output = command.output().unwrap();
+    Run {
+        code: output.status.code().unwrap_or(-1),
+        stdout: without_debug_lines(&String::from_utf8(output.stdout).unwrap()),
+        stderr: String::from_utf8(output.stderr).unwrap(),
+    }
+}
+
+#[test]
+fn ping_reads_the_env_files_the_editor_reads_and_says_where_each_came_from() {
+    let workspace = prepare_workspace("env-files");
+    std::fs::write(
+        workspace.join(".env"),
+        "SINGLESTORE_HOST=127.0.0.1\nSINGLESTORE_USER=dbt_s2_dev\n",
+    )
+    .unwrap();
+    std::fs::create_dir_all(workspace.join("project/.devcontainer")).unwrap();
+    std::fs::write(
+        workspace.join("project/.devcontainer/.env"),
+        "SINGLESTORE_DB=dbt_s2_fixture\n",
+    )
+    .unwrap();
+    std::fs::write(
+        workspace.join("local.env"),
+        "SINGLESTORE_PASS=not-used-e4b1\n",
+    )
+    .unwrap();
+    let run = ping_from(
+        &workspace,
+        &[
+            "--verbose",
+            "ping",
+            "--project",
+            "project",
+            "--cache-dir",
+            "cache",
+            "--env-file",
+            "local.env",
+            "--print-sql",
+        ],
+        &[("SINGLESTORE_USER", "someone_else")],
+    );
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    assert!(
+        run.stdout.starts_with(
+            "-- dbt-s2 ping: what would be sent to 127.0.0.1:3306 as dbt_s2_dev."
+        ),
+        "a file's value wins over the shell's: {}",
+        run.stdout
+    );
+    for expected in [
+        "-- variable    SINGLESTORE_HOST from .env",
+        "-- variable    SINGLESTORE_USER from .env",
+        "-- variable    SINGLESTORE_PASS from local.env",
+        "-- variable    SINGLESTORE_DB from project/.devcontainer/.env",
+    ] {
+        assert!(run.stdout.contains(expected), "{expected}: {}", run.stdout);
+    }
+    assert!(
+        !run.stdout.contains("not-used-e4b1") && !run.stderr.contains("not-used-e4b1")
+    );
+
+    let missing = ping_from(
+        &workspace,
+        &[
+            "--verbose",
+            "ping",
+            "--project",
+            "project",
+            "--cache-dir",
+            "cache",
+        ],
+        &[],
+    );
+    assert_eq!(missing.code, 1);
+    assert!(
+        missing.stderr.contains(
+            "variable    SINGLESTORE_PASS not set (an offline placeholder stands in)"
+        ),
+        "{}",
+        missing.stderr
+    );
+    assert!(
+        missing
+            .stderr
+            .contains(golden("missing-variable-cli").trim_end()),
+        "{}",
+        missing.stderr
+    );
+}
+
+#[test]
+#[ignore = "needs the local warehouse: server/scripts/fixture-warehouse.sh run"]
+fn ping_connects_with_the_variables_of_a_workspace_env_file() {
+    assert_eq!(std::env::var("DBT_S2_LIVE_TESTS").as_deref(), Ok("1"));
+    let parent =
+        std::env::temp_dir().join(format!("dbt-s2-ping-tests-{}", std::process::id()));
+    std::fs::create_dir_all(&parent).unwrap();
+    let workspace = parent.join("workspace");
+    let _ = std::fs::remove_dir_all(&workspace);
+    let script = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../scripts/fixture-warehouse.sh");
+    let made = Command::new(script)
+        .arg("workspace")
+        .arg(&workspace)
+        .output()
+        .unwrap();
+    assert!(
+        made.status.success(),
+        "{}",
+        String::from_utf8_lossy(&made.stderr)
+    );
+    let driver = std::env::var("DBT_S2_DRIVER").unwrap();
+    let run = ping_from(
+        &workspace,
+        &[
+            "--verbose",
+            "ping",
+            "--project",
+            ".",
+            "--cache-dir",
+            "../cache",
+            "--driver",
+            &driver,
+        ],
+        &[],
+    );
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    assert!(run.stdout.starts_with("Connected to "), "{}", run.stdout);
+    assert!(run.stdout.contains("as dbt_s2_ro"), "{}", run.stdout);
+    assert!(
+        run.stdout
+            .contains("variable    SINGLESTORE_PASS from .env"),
+        "{}",
+        run.stdout
+    );
+    let password = std::fs::read_to_string(workspace.join(".env"))
+        .unwrap()
+        .lines()
+        .find_map(|line| line.strip_prefix("SINGLESTORE_PASS=").map(str::to_string))
+        .unwrap();
+    assert!(!run.stdout.contains(&password) && !run.stderr.contains(&password));
+    let _ = std::fs::remove_dir_all(&workspace);
 }

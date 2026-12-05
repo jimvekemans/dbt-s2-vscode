@@ -45,6 +45,12 @@ pub enum ConnectionStatus {
 }
 
 impl ConnectionStatus {
+    /// As `describe_refusal`, naming the files the command line reads.
+    pub fn describe_refusal_on_the_command_line(&self) -> Option<String> {
+        let refusal = self.describe_refusal()?;
+        Some(refusal.replace(EDITOR_READS, COMMAND_LINE_READS))
+    }
+
     /// Why live mode cannot start, in the words the user reads; `None` when ready.
     pub fn describe_refusal(&self) -> Option<String> {
         match self {
@@ -55,9 +61,8 @@ impl ConnectionStatus {
                     _ => "are",
                 };
                 Some(format!(
-                    "Cannot go live: the dbt profile needs {}, which {verb} not set. dbt S2 \
-                     reads variables from your shell, .env, .devcontainer/.env and the file \
-                     in dbtS2.envFile.",
+                    "Cannot go live: the dbt profile needs {}, which {verb} not set. \
+                     {EDITOR_READS}",
                     join_names(names)
                 ))
             }
@@ -72,6 +77,12 @@ impl ConnectionStatus {
         }
     }
 }
+
+const EDITOR_READS: &str = "dbt S2 reads variables from your shell, .env, \
+                            .devcontainer/.env and the file in dbtS2.envFile.";
+const COMMAND_LINE_READS: &str = "dbt-s2 reads variables from your shell, then .env \
+                                  and .devcontainer/.env in the current folder and in \
+                                  the project folder, then the file in --env-file.";
 
 /// `A`, `A and B`, `A, B and C`.
 fn join_names(names: &[String]) -> String {
@@ -246,6 +257,14 @@ mod tests {
         let one =
             ConnectionStatus::NeedsVariables(vec!["SINGLESTORE_PASS".to_string()]);
         assert_eq!(one.describe_refusal().unwrap(), golden("missing-variable"));
+        assert_eq!(
+            status.describe_refusal_on_the_command_line().unwrap(),
+            golden("missing-variables-cli")
+        );
+        assert_eq!(
+            one.describe_refusal_on_the_command_line().unwrap(),
+            golden("missing-variable-cli")
+        );
     }
 
     #[test]

@@ -33,6 +33,21 @@ Cannot go live: the dbt profile needs SINGLESTORE_PASS, which is not set. dbt S2
 Cannot go live: the dbt profile needs SINGLESTORE_HOST and SINGLESTORE_PASS, which are not set. dbt S2 reads variables from your shell, .env, .devcontainer/.env and the file in dbtS2.envFile.
 ```
 
+## missing-variable-cli
+
+`dbt-s2 ping`, `sync` and `preview`. The command line reads the same files as the editor, in
+the same order; a file's value wins over the shell's.
+
+```
+Cannot go live: the dbt profile needs SINGLESTORE_PASS, which is not set. dbt-s2 reads variables from your shell, then .env and .devcontainer/.env in the current folder and in the project folder, then the file in --env-file.
+```
+
+## missing-variables-cli
+
+```
+Cannot go live: the dbt profile needs SINGLESTORE_HOST and SINGLESTORE_PASS, which are not set. dbt-s2 reads variables from your shell, then .env and .devcontainer/.env in the current folder and in the project folder, then the file in --env-file.
+```
+
 ## not-singlestore
 
 ```

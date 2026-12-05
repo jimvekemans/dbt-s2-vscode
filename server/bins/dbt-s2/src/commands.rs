@@ -137,7 +137,9 @@ fn run_without_names(cli: &Cli, args: &CorpusArgs) -> miette::Result<ExitCode> {
         Some(refused) => {
             return Err(miette!(
                 "{}",
-                refused.describe_refusal().unwrap_or_default()
+                refused
+                    .describe_refusal_on_the_command_line()
+                    .unwrap_or_default()
             ));
         }
         None => return Err(miette!("the profile names no connection")),

@@ -43,7 +43,9 @@ pub fn run_preview(cli: &Cli, args: &PreviewArgs) -> miette::Result<ExitCode> {
     let details = match engine.connection_details().into_diagnostic()? {
         ConnectionStatus::Ready(details) => details,
         refused => {
-            let message = refused.describe_refusal().unwrap_or_default();
+            let message = refused
+                .describe_refusal_on_the_command_line()
+                .unwrap_or_default();
             return Err(miette!("{message}"));
         }
     };

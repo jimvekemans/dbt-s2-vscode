@@ -16,9 +16,12 @@ Examples:
 
 Where the project comes from:
   --project <dir>    compile the project offline, in-process, with the embedded dbt
-                     engine; no database connection, hooks never run. Environment
-                     variables profiles.yml needs without a default get an offline
-                     placeholder (logged as a warning).
+                     engine; no database connection, hooks never run. Variables come
+                     from your shell, then .env and .devcontainer/.env of the current
+                     folder and of the project, then --env-file; a file's value wins
+                     over the shell's, as in the editor. A variable profiles.yml needs
+                     without a default that is still unset gets an offline placeholder
+                     (logged as a warning).
   --artifacts <dir>  read the output of `dbt compile` (manifest.json, compiled/).
 
 Exit codes:
@@ -54,8 +57,11 @@ shows. Statements sent are appended to <cache dir>/live/statements.sql.
 
 Environment:
   DBT_S2_PROJECT, DBT_S2_PROFILES_DIR, DBT_S2_TARGET, DBT_S2_VARS, DBT_S2_CACHE_DIR,
-  DBT_S2_DRIVER, DBT_S2_PRINT_SQL, DBT_S2_ROW_LIMIT, DBT_S2_TIMEOUT_SECONDS, and the
-  variables profiles.yml reads (for example SINGLESTORE_HOST, SINGLESTORE_PASS).
+  DBT_S2_DRIVER, DBT_S2_PRINT_SQL, DBT_S2_ROW_LIMIT, DBT_S2_TIMEOUT_SECONDS,
+  DBT_S2_ENV_FILE, and the variables profiles.yml reads (for example
+  SINGLESTORE_HOST, SINGLESTORE_PASS), from your shell, then .env and
+  .devcontainer/.env of the current folder and of the project, then --env-file; a
+  file's value wins over the shell's.
 
 Exit codes:
   0  the rows were read (or, with --print-sql, the statements were printed)
@@ -90,8 +96,11 @@ only: --driver (DBT_S2_DRIVER), <folder of dbt-s2>/../lib/dbt/,
 
 Environment:
   DBT_S2_PROJECT, DBT_S2_PROFILES_DIR, DBT_S2_TARGET, DBT_S2_VARS, DBT_S2_CACHE_DIR,
-  DBT_S2_DRIVER, DBT_S2_PRINT_SQL, DBT_S2_VERBOSE, and the variables profiles.yml
-  reads (for example SINGLESTORE_HOST, SINGLESTORE_PASS).
+  DBT_S2_DRIVER, DBT_S2_PRINT_SQL, DBT_S2_VERBOSE, DBT_S2_ENV_FILE, and the
+  variables profiles.yml reads (for example SINGLESTORE_HOST, SINGLESTORE_PASS).
+  Those are read from your shell, then from .env and .devcontainer/.env of the
+  current folder and of the project, then from --env-file, as the editor reads
+  them; a file's value wins over the shell's. --verbose says where each came from.
 
 Exit codes:
   0  connected (or, with --print-sql, the statements were printed)
@@ -123,8 +132,10 @@ declare (those models read first), and YAML to copy.
 
 Environment:
   DBT_S2_PROJECT, DBT_S2_PROFILES_DIR, DBT_S2_TARGET, DBT_S2_VARS, DBT_S2_CACHE_DIR,
-  DBT_S2_DRIVER, DBT_S2_PRINT_SQL, DBT_S2_REPORT, and the variables profiles.yml
-  reads (for example SINGLESTORE_HOST, SINGLESTORE_PASS).
+  DBT_S2_DRIVER, DBT_S2_PRINT_SQL, DBT_S2_REPORT, DBT_S2_ENV_FILE, and the variables
+  profiles.yml reads (for example SINGLESTORE_HOST, SINGLESTORE_PASS), from your
+  shell, then .env and .devcontainer/.env of the current folder and of the project,
+  then --env-file; a file's value wins over the shell's.
 
 Exit codes:
   0  the columns were read (or, with --print-sql, the statements were printed)
@@ -299,6 +310,11 @@ pub struct EngineArgs {
     /// and package-lock.yml in the project)
     #[arg(long, env = "DBT_S2_INSTALL_PACKAGES", default_value = "never")]
     pub install_packages: InstallPackagesArg,
+
+    /// One more file of variables, read after .env and .devcontainer/.env of the
+    /// current folder and of the project (the editor's dbtS2.envFile)
+    #[arg(long, env = "DBT_S2_ENV_FILE")]
+    pub env_file: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
@@ -685,6 +701,8 @@ mod tests {
             "--output",
             "--print-sql",
             "--driver",
+            "--env-file",
+            ".devcontainer/.env",
             "auto",
             "incremental",
             "full-refresh",

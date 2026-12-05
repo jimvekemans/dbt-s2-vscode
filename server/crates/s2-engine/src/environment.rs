@@ -88,6 +88,20 @@ pub fn gather_offline_environment(
     Ok(placeholders)
 }
 
+/// Variables `env_var('NAME')` reads without a default in the project's profile, in
+/// order of first use.
+pub fn gather_profile_variables(
+    options: &EngineOptions,
+) -> Result<Vec<String>, EngineError> {
+    let project_yml = read_text(&options.project_dir().join("dbt_project.yml"))?;
+    let profiles_yml = read_text(&options.profiles_dir().join("profiles.yml"))?;
+    let profile_name = find_profile_name(&project_yml);
+    Ok(gather_env_vars_in_profile(
+        &profiles_yml,
+        profile_name.as_deref(),
+    ))
+}
+
 /// Fails on the first variable that is still missing.
 pub(crate) fn check_environment(options: &EngineOptions) -> Result<(), EngineError> {
     match gather_offline_environment(options)?.into_iter().next() {

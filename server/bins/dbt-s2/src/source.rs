@@ -1,5 +1,6 @@
 //! Loading a project from `--project` (the embedded engine) or `--artifacts`.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -25,6 +26,7 @@ use crate::cli::{
     Cli, Command, EngineArgs, InstallPackagesArg, SourceArgs, SourceColumnsArg,
     WarehouseColumnsArg,
 };
+use crate::env_files::{Env, Origin, gather_env_file_candidates, read_env_files};
 
 pub struct LoadedProject {
     pub indexed: IndexedProject,
@@ -36,35 +38,75 @@ pub struct LoadedProject {
     pub connection: Option<ConnectionStatus>,
 }
 
-/// Sets an offline placeholder for every variable `--project` needs and the
-/// environment lacks. The fork reads them from the process environment, and changing
-/// the environment is only sound while no other thread runs: call first in `main`.
-pub fn prepare_offline_environment(cli: &Cli) -> miette::Result<Vec<EnvPlaceholder>> {
-    if let Command::Ping(args) = &cli.command {
-        return apply_offline_environment(&prepare_engine_options(
-            &args.engine,
-            &args.project,
-        ));
+/// What `main` set up before any thread ran.
+#[derive(Debug, Default)]
+pub struct PreparedEnvironment {
+    pub placeholders: Vec<EnvPlaceholder>,
+    /// Variables a file set, and from which file.
+    pub from_files: BTreeMap<String, Origin>,
+}
+
+impl PreparedEnvironment {
+    /// Where a variable's value came from; `None` when it is not set.
+    pub fn find_origin(&self, name: &str) -> Option<Origin> {
+        if let Some(origin) = self.from_files.get(name) {
+            return Some(origin.clone());
+        }
+        let placeholder = self.placeholders.iter().any(|known| known.name == name);
+        (!placeholder && std::env::var_os(name).is_some()).then_some(Origin::Shell)
     }
-    if let Command::Preview(args) = &cli.command {
-        return apply_offline_environment(&prepare_engine_options(
-            &args.engine,
-            &args.project,
-        ));
-    }
-    if let Command::Sync(args) = &cli.command {
-        return apply_offline_environment(&prepare_engine_options(
-            &args.engine,
-            &args.project,
-        ));
-    }
-    let Some(source) = cli.command.source() else {
-        return Ok(Vec::new());
+}
+
+/// For a command with `--project`: the variables of the env files the editor reads,
+/// then an offline placeholder for every variable the project still lacks. The fork
+/// reads them from the process environment, and changing it is only sound while no
+/// other thread runs: call first in `main`.
+pub fn prepare_environment(cli: &Cli) -> miette::Result<PreparedEnvironment> {
+    let Some((engine, project)) = find_project(cli) else {
+        return Ok(PreparedEnvironment::default());
     };
-    let Some(project) = &source.project else {
-        return Ok(Vec::new());
+    let files =
+        gather_env_file_candidates(Path::new("."), project, engine.env_file.as_deref());
+    let shell: Env = std::env::vars_os()
+        .filter_map(|(name, value)| {
+            Some((name.into_string().ok()?, value.into_string().ok()?))
+        })
+        .collect();
+    let read = read_env_files(&files, &shell);
+    for (name, (value, _)) in &read {
+        // SAFETY: called before any thread exists.
+        #[allow(unsafe_code)]
+        unsafe {
+            std::env::set_var(name, value)
+        };
+    }
+    // SAFETY: as above. The editor sets it too: the fork refuses SingleStore without.
+    #[allow(unsafe_code)]
+    unsafe {
+        std::env::set_var(EXPERIMENTAL_ADAPTERS_VARIABLE, "true")
     };
-    apply_offline_environment(&prepare_engine_options(&source.engine, project))
+    let placeholders =
+        apply_offline_environment(&prepare_engine_options(engine, project))?;
+    Ok(PreparedEnvironment {
+        placeholders,
+        from_files: read
+            .into_iter()
+            .map(|(name, (_, origin))| (name, origin))
+            .collect(),
+    })
+}
+
+/// The engine settings and project folder of a command that compiles a `--project`.
+fn find_project(cli: &Cli) -> Option<(&EngineArgs, &Path)> {
+    match &cli.command {
+        Command::Ping(args) => Some((&args.engine, args.project.as_path())),
+        Command::Preview(args) => Some((&args.engine, args.project.as_path())),
+        Command::Sync(args) => Some((&args.engine, args.project.as_path())),
+        command => {
+            let source = command.source()?;
+            Some((&source.engine, source.project.as_deref()?))
+        }
+    }
 }
 
 /// Sets the placeholders `options` need. Only sound while no other thread runs.

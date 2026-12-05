@@ -11,7 +11,9 @@ use miette::{IntoDiagnostic, miette};
 use s2_adbc::{
     AdbcWarehouse, ConnectionPlan, DriverLocation, locate_driver, prepare_connection,
 };
-use s2_engine::{ConnectionStatus, EngineProject};
+use s2_engine::{
+    ConnectionStatus, EngineOptions, EngineProject, gather_profile_variables,
+};
 use s2_lsp::{ConnectRequest, WarehouseConnector};
 use s2_warehouse::{
     Channel, ConnectionDetails, PrintSqlWarehouse, QueryLimits, SessionDetails,
@@ -21,7 +23,10 @@ use s2_warehouse::{
 use sha2::{Digest, Sha256};
 
 use crate::cli::{Cli, PingArgs};
-use crate::source::{engine_messages, find_cache_dir, prepare_engine_options};
+use crate::env_files::Origin;
+use crate::source::{
+    PreparedEnvironment, engine_messages, find_cache_dir, prepare_engine_options,
+};
 
 pub(crate) const CANNOT_CONNECT: u8 = 3;
 
@@ -47,22 +52,33 @@ impl WarehouseConnector for AdbcConnector {
     }
 }
 
-pub fn run_ping(cli: &Cli, args: &PingArgs) -> miette::Result<ExitCode> {
+pub fn run_ping(
+    cli: &Cli,
+    args: &PingArgs,
+    environment: &PreparedEnvironment,
+) -> miette::Result<ExitCode> {
     let options = prepare_engine_options(&args.engine, &args.project)
         .messages(engine_messages(cli));
+    let variables = describe_variables(&options, environment);
     let engine = EngineProject::open(options).into_diagnostic()?;
     let details = match engine.connection_details().into_diagnostic()? {
         ConnectionStatus::Ready(details) => details,
         refused => {
-            let message = refused.describe_refusal().unwrap_or_default();
+            if cli.verbose {
+                eprint!("{}", render_lines(&variables));
+            }
+            let message = refused
+                .describe_refusal_on_the_command_line()
+                .unwrap_or_default();
             return Err(miette!("{message}"));
         }
     };
     let plan = prepare_connection(&details).map_err(|error| miette!("{error}"))?;
     if args.print_sql {
-        return print_ping_sql(cli, &details, &plan);
+        return print_ping_sql(cli, &details, &plan, &variables);
     }
     let mut known = describe_profile(&details, &plan);
+    known.extend(variables);
     let executable = std::env::current_exe().into_diagnostic()?;
     let driver = match locate_driver(args.driver.as_deref(), &executable) {
         Ok(driver) => driver,
@@ -114,6 +130,7 @@ fn print_ping_sql(
     cli: &Cli,
     details: &ConnectionDetails,
     plan: &ConnectionPlan,
+    variables: &[Line],
 ) -> miette::Result<ExitCode> {
     println!(
         "-- dbt-s2 ping: what would be sent to {} as {}. No connection was opened.",
@@ -121,7 +138,9 @@ fn print_ping_sql(
         details.user()
     );
     if cli.verbose {
-        for line in render_lines(&describe_profile(details, plan)).lines() {
+        let mut known = describe_profile(details, plan);
+        known.extend(variables.iter().cloned());
+        for line in render_lines(&known).lines() {
             println!("-- {}", line.trim_start());
         }
     }
@@ -201,6 +220,26 @@ fn render_lines(lines: &[Line]) -> String {
         let _ = writeln!(text, "  {label:<12}{value}");
     }
     text
+}
+
+/// Where each variable the profile needs got its value: names and files, never a
+/// value.
+fn describe_variables(
+    options: &EngineOptions,
+    environment: &PreparedEnvironment,
+) -> Vec<Line> {
+    let names = gather_profile_variables(options).unwrap_or_default();
+    names
+        .into_iter()
+        .map(|name| {
+            let origin = match environment.find_origin(&name) {
+                Some(Origin::Shell) => "from the shell".to_string(),
+                Some(Origin::File(file)) => format!("from {}", file.display()),
+                None => "not set (an offline placeholder stands in)".to_string(),
+            };
+            ("variable", format!("{name} {origin}"))
+        })
+        .collect()
 }
 
 /// Key names and the connection string, never a value of the profile's secrets.
