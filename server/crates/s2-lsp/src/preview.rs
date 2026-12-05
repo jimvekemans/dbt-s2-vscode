@@ -27,9 +27,24 @@ use crate::protocol::{
 use crate::reports::name_of_variant;
 use crate::worker::WorkerEvent;
 
-/// How often a cancel is sent again while the statement has not ended: a cancel
-/// that arrives before the statement reaches the server finds nothing to stop.
-const CANCEL_REPEAT: Duration = Duration::from_millis(50);
+/// When a cancel is sent again while the statement has not ended: a cancel that
+/// arrives before the statement reaches the server finds nothing to stop. After the
+/// last step, every second.
+const CANCEL_BACKOFF: [Duration; 4] = [
+    Duration::from_millis(50),
+    Duration::from_millis(100),
+    Duration::from_millis(200),
+    Duration::from_millis(400),
+];
+const CANCEL_REPEAT: Duration = Duration::from_secs(1);
+
+/// The wait before the cancel after the `sent`-th one.
+fn wait_before_resending(sent: usize) -> Duration {
+    CANCEL_BACKOFF
+        .get(sent.saturating_sub(1))
+        .copied()
+        .unwrap_or(CANCEL_REPEAT)
+}
 
 /// The connection the metadata worker opened, shared with the live worker.
 pub struct LiveConnection {
@@ -79,15 +94,17 @@ impl CancelToken {
     /// again.
     fn watch(&self, warehouse: &dyn Warehouse) {
         let mut state = lock(&self.state);
+        let mut sent = 0;
         while !state.finished {
             if state.cancelled {
                 drop(state);
                 let _ = warehouse.cancel_running(Channel::Interactive);
+                sent += 1;
                 state = lock(&self.state);
                 if state.finished {
                     break;
                 }
-                state = wait(&self.wake, state, CANCEL_REPEAT);
+                state = wait(&self.wake, state, wait_before_resending(sent));
                 continue;
             }
             state = self
@@ -606,6 +623,14 @@ mod tests {
             describe_lost_connection(&details).message,
             golden("preview-connection-lost")
         );
+    }
+
+    #[test]
+    fn cancels_are_sent_again_ever_more_slowly() {
+        let waits: Vec<u128> = (1..=6)
+            .map(|sent| wait_before_resending(sent).as_millis())
+            .collect();
+        assert_eq!(waits, [50, 100, 200, 400, 1_000, 1_000]);
     }
 
     #[test]
