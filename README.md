@@ -14,6 +14,8 @@ Put the cursor on a column in a model and:
 
 Diagnostics appear where dbt or the SQL parser fails: Jinja errors at the template location, SQL errors at the mapped location or on the macro call that produced them.
 
+**Lints** (see [Lints](#lints)) find what a build would only tell you later, or never: key settings SingleStore refuses, chunked rebuilds that lose or repeat rows, YAML columns the SQL no longer returns. A model that is rebuilt in chunks says above its first line what each chunk reads.
+
 While live (see [Live mode](#live-mode)):
 
 - **Sync Catalog from Warehouse** reads the real columns of your sources, so columns the YAML does not list are traced too, and reports where YAML and warehouse differ.
@@ -47,6 +49,7 @@ All settings are optional; a fresh checkout works with none.
 | `dbtS2.env` | none | Environment variables for `env_var()`; they win over `.env` files and your shell. |
 | `dbtS2.envFile` | none | An extra `.env` file, read after `.env` and `.devcontainer/.env`. |
 | `dbtS2.lineage.depth` | 1 | Models shown on each side of the centre when the Lineage panel opens. |
+| `dbtS2.lint.disabledRules` | none | Lint rules that are not reported in this workspace, by id: `["shard-key", "select-star"]`. Takes effect at once. |
 | `dbtS2.server.path` | bundled binary | Path to another `dbt-s2` binary; else the bundled one, else `dbt-s2` on `PATH`. |
 | `dbtS2.live.rowLimit` | 200 | Rows a preview shows at most: 50, 200, 1,000 or 5,000. The Results panel can change it for the session. |
 | `dbtS2.live.timeoutSeconds` | 60 | Seconds (1 to 600) after which a preview is stopped, on the warehouse too. |
@@ -119,6 +122,64 @@ Exit codes of the live commands: 0 rows or report; 1 nothing sent, rejected or s
 
 The driver is the SingleStore ADBC driver, built unchanged from `singlestore-labs/singlestore-adbc-connector` and bundled as `server/lib/dbt/libadbc_driver_singlestore.so` with the licence texts of everything in it (`LICENSES.txt` beside it).
 
+## Lints
+
+dbt S2 checks three things that dbt and SingleStore only tell you when a build runs, or never tell you: key settings SingleStore refuses, chunked rebuilds that would lose or repeat rows, and YAML that no longer matches the SQL. It needs no warehouse. It reads the SQL that dbt S2 compiled, and runs again after every save.
+
+**In the editor.** A finding is underlined where it is written, in the model's SQL or on the line of the YAML file that holds the setting or the column, and listed in the Problems panel. A finding inside the SQL a macro call renders sits on the call, and on the argument that names the table when the finding is about one table. The light bulb offers *Explain <rule>*: what the rule checks, why it matters, what to do, and when dbt S2 can be wrong.
+
+**Chunked rebuilds.** A table or incremental model with `chunks` above 1 carries a line over its first line, for example `4 chunks · 3 inputs filtered on hub_customer_hkey · 2 read in full`. Click it for what each chunk reads, input by input; choosing an input goes to where the model reads it. The same from a terminal:
+
+```
+$ dbt-s2 chunks customer_orders --project .
+customer_orders · table · rebuilt in 4 chunks on every run, swapped in when all are loaded
+
+  input                 chunk filter        each chunk reads
+  hub_customer          hub_customer_hkey   its part
+  sat_customer          hub_customer_hkey   its part
+  link_customer_order   hub_customer_hkey   its part
+  sat_order             -                   all of it
+  ref_country           -                   all of it
+
+Checked: 4 joins, 1 GROUP BY, 1 window. No findings.
+```
+
+**The rules.**
+
+| Rule | Severity | Finds |
+|---|---|---|
+| `chunk-join` | warning | a join between two chunk-filtered inputs that does not match their filter columns |
+| `chunk-repeat` | warning | rows that every chunk of a rebuild returns again |
+| `chunk-group` | warning | a GROUP BY, DISTINCT or aggregate that leaves out the chunk key |
+| `chunk-window` | warning | a window that is not partitioned by the chunk key |
+| `chunk-limit` | warning | a LIMIT in a chunked rebuild |
+| `chunk-no-key` | error | chunks with nothing to split on |
+| `chunk-output` | warning | chunks that split the result instead of the inputs |
+| `key-column` | error | a key setting that names a column the model does not return |
+| `table-keys` | error | key settings that SingleStore refuses together |
+| `shard-key` | hint | a shard key that the joins on the table do not use |
+| `yaml-column` | warning | a column the YAML lists and the SQL does not return |
+| `contract-column` | error | an enforced contract whose columns differ from the SQL |
+| `select-star` | hint | a star over a table whose columns are not known |
+
+An error is something dbt or SingleStore refuses. A warning builds and may be wrong. A hint is advice.
+
+**Switching a rule off.** For the workspace: `dbtS2.lint.disabledRules`. For one model, where you know better than the rule: `meta: {dbt_s2: {allow: [chunk-join]}}` in its config; `dbt-s2 lint` then counts the finding as allowed instead of listing it.
+
+**What the chunk rules follow, and what they do not.** They follow a chunk filter (`chunk_where`, `chunk_and`) from the input it filters through CTEs, joins, GROUP BY, DISTINCT, windows, UNION and LIMIT, in the SQL of the model's first build. They do not follow a filter inside a subquery in a WHERE (`where id in (select …)`), a filter on an expression, a filter inside an ON or an OR, a table function, a recursive CTE, an EXCEPT or INTERSECT of filtered and unfiltered parts, or what happens to rows after a select list left their chunk key out. What was not followed is never reported as fine: the chunk plan ends with `Not checked: …` and the line it is on. Two columns that always go together (a business key and its hash key) look different to dbt S2; that is what the allow list is for.
+
+**From a terminal.**
+
+```
+dbt-s2 lint --project .                                  every model; exit 1 when a finding is an error
+dbt-s2 lint --project . customer_orders dim_customer     some models
+dbt-s2 lint --project . --only chunk-join --fail-on warning --format json
+dbt-s2 lint --explain chunk-join                         the rule in full; needs no project
+dbt-s2 chunks customer_orders --project . [--format json]
+```
+
+`--skip <rule>` and `--only <rule>` may be repeated. `--fail-on error|warning|hint|never` sets the least severe finding that makes the exit code 1 (default `error`).
+
 ## Known limits
 
 - **A preview needs the tables it reads.** When an upstream model is not built on the active target, the preview is not sent; reading a shared build instead, or computing the upstream model on the fly, is not in this version.
@@ -143,7 +204,7 @@ scripts/package.sh        # production bundles and extension/dbt-s2-linux-x64-<v
 scripts/e2e.sh            # the .vsix in a real VS Code under xvfb, in a container
 ```
 
-`scripts/e2e.sh` downloads VS Code with `@vscode/test-electron`, loads the extension from the unpacked `.vsix`, and drives it from an extension-host script (`extension/e2e/suite.cjs`), taking a screenshot at each step. Scenarios: `mini` (the synthetic `mini_vault` project: F12, Shift+F12, hover, Column Trace, Lineage panel, impact report, compiled SQL, diagnostics, killing the server), `packages` (missing `dbt_packages`), `editor` (two projects, rapid saves, renames, target switch, a git branch switch of 300 files) and `corpus` (any project you name in `E2E_CORPUS`, mounted read-only, cold then warm). Results and screenshots go to `~/.cache/dbt-s2/reports/e2e/<scenario>/`.
+`scripts/e2e.sh` downloads VS Code with `@vscode/test-electron`, loads the extension from the unpacked `.vsix`, and drives it from an extension-host script (`extension/e2e/suite.cjs`), taking a screenshot at each step. Scenarios: `mini` (the synthetic `mini_vault` project: F12, Shift+F12, hover, Column Trace, Lineage panel, impact report, compiled SQL, diagnostics, killing the server), `packages` (missing `dbt_packages`), `editor` (two projects, rapid saves, renames, target switch, a git branch switch of 300 files), `lint` (the lints on a copy of `lint_vault`: the chunk lens, a warning with the places it refers to, the explanation, the chunk plan, the YAML findings, a rule switched off, a fix that clears the warning) and `corpus` (any project you name in `E2E_CORPUS`, mounted read-only, cold then warm). Results and screenshots go to `~/.cache/dbt-s2/reports/e2e/<scenario>/`.
 
 Unit and integration tests:
 

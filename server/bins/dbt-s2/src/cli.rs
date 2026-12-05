@@ -39,8 +39,9 @@ Examples:
 
 Compiles the project offline, traces every model and checks it. A finding sits on the
 file the user edits: the model's template, or the YAML file that holds the setting or
-the column; a finding inside the SQL a macro call renders sits on the call. Under a
-finding: the places it refers to. Load errors of the project come first.
+the column; a finding inside the SQL a macro call renders sits on the call, or on the
+argument of the call that names the table it is about. Under a finding: the places it
+refers to. Load errors of the project come first.
 
 Rules:
 chunk-join       warning  a join between two chunk-filtered inputs that does not match their filter columns

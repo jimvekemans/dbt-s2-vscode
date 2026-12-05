@@ -5,8 +5,7 @@
 #   scripts/e2e.sh                 # mini (synthetic project) and packages (missing dbt_packages)
 #   scripts/e2e.sh mini            # one scenario
 #   scripts/e2e.sh editor          # break-it runs: two projects, saves, renames, target, branch
-#   scripts/e2e.sh lint            # the lints in the editor on lint_vault; runs extension/ as built
-#                                  # (npm run build, scripts/build-server.sh), no package needed
+#   scripts/e2e.sh lint            # the lints in the editor, on a copy of lint_vault
 #   E2E_CORPUS=/path/to/project E2E_CORPUS_SCENES=/a.json:/b.json scripts/e2e.sh corpus
 #                                  # a real project, mounted read-only, cold then warm start
 #   server/scripts/fixture-warehouse.sh run --as ro -- scripts/e2e.sh live
@@ -29,10 +28,7 @@ VSIX="$EXT/dbt-s2-linux-x64-$VERSION.vsix"
 SCENARIOS=("$@")
 [ ${#SCENARIOS[@]} -gt 0 ] || SCENARIOS=(mini packages)
 
-# Every scenario but lint runs the packaged extension.
-NEEDS_PACKAGE=0
-for scenario in "${SCENARIOS[@]}"; do [ "$scenario" = lint ] || NEEDS_PACKAGE=1; done
-[ "$NEEDS_PACKAGE" = 0 ] || [ -f "$VSIX" ] || { echo "No package at $VSIX. Run scripts/build-server.sh and scripts/package.sh first." >&2; exit 1; }
+[ -f "$VSIX" ] || { echo "No package at $VSIX. Run scripts/build-server.sh and scripts/package.sh first." >&2; exit 1; }
 [ -d "$EXT/node_modules/@vscode/test-electron" ] || { echo "Run npm ci in extension/ first (scripts/package.sh does)." >&2; exit 1; }
 mkdir -p "$CACHE" "$REPORTS"
 
@@ -58,11 +54,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 DOCKERFILE
 
 UNPACKED="$CACHE/unpacked/extension"
-if [ "$NEEDS_PACKAGE" = 1 ]; then
-  echo "==> unpack $(basename "$VSIX")"
-  rm -rf "$CACHE/unpacked" && mkdir -p "$CACHE/unpacked"
-  unzip -q "$VSIX" -d "$CACHE/unpacked"
-fi
+echo "==> unpack $(basename "$VSIX")"
+rm -rf "$CACHE/unpacked" && mkdir -p "$CACHE/unpacked"
+unzip -q "$VSIX" -d "$CACHE/unpacked"
 UNDER_TEST="$UNPACKED"
 
 # run <name> <workspace> <scenes> [xdg cache dir] [extra docker args...]
@@ -148,14 +142,9 @@ for scenario in "${SCENARIOS[@]}"; do
     live)
       live || status=1 ;;
     lint)
-      for built in out/extension.js server/bin/dbt-s2; do
-        [ -f "$EXT/$built" ] || { echo "lint runs extension/ as built: $EXT/$built is missing (npm run build, scripts/build-server.sh)" >&2; exit 1; }
-      done
       fresh_copy "$REPO/server/fixtures/lint_vault" "$CACHE/work/lint/lint_vault"
       rm -rf "$CACHE/xdg-lint"
-      UNDER_TEST="$EXT"
-      run lint "$CACHE/work/lint/lint_vault" "" "$CACHE/xdg-lint" "${NETWORK_ARGS[@]}" || status=1
-      UNDER_TEST="$UNPACKED" ;;
+      run lint "$CACHE/work/lint/lint_vault" "" "$CACHE/xdg-lint" "${NETWORK_ARGS[@]}" || status=1 ;;
     corpus)
       : "${E2E_CORPUS:?set E2E_CORPUS to a dbt project to mount read-only}"
       rm -rf "$CACHE/xdg-corpus"
