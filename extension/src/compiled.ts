@@ -2,6 +2,7 @@
 
 import * as path from "node:path";
 import * as vscode from "vscode";
+import { compiledViewsToRefresh } from "./analysed";
 import { noLineageOf } from "./bridge";
 import type { CompiledSql } from "./generated/CompiledSql";
 import type { CompiledSqlParams } from "./generated/CompiledSqlParams";
@@ -64,6 +65,10 @@ export class CompiledSqlViews implements vscode.TextDocumentContentProvider, vsc
   });
   private timer: NodeJS.Timeout | undefined;
   private sequence = 0;
+  /** Per view: the text it shows, a newer text fetched for it, and its newest fetch. */
+  private readonly shown = new Map<string, string>();
+  private readonly fetched = new Map<string, string>();
+  private readonly fetches = new Map<string, number>();
 
   constructor(private readonly projects: Projects) {
     this.disposables.push(
@@ -72,13 +77,20 @@ export class CompiledSqlViews implements vscode.TextDocumentContentProvider, vsc
       vscode.commands.registerCommand("dbtS2.switchCompiledVersion", () => this.switchVersion()),
       vscode.window.onDidChangeTextEditorSelection((event) => this.onSelection(event)),
       vscode.window.onDidChangeActiveTextEditor((editor) => this.updateContext(editor)),
-      // Follow saves: refresh once the project has been read again.
+      // Follow the model as it is typed, and the project once it has been read again.
+      projects.onDidAnalyse((params) => {
+        for (const view of compiledViewsToRefresh(params, this.views())) void this.refresh(vscode.Uri.parse(view));
+      }),
       projects.onDidChange((server) => {
         if (!server || server.status?.phase !== "ready") return;
-        for (const doc of vscode.workspace.textDocuments) {
-          const target = doc.uri.scheme === COMPILED_SCHEME ? targetOf(doc.uri) : undefined;
-          if (target && server.owns(vscode.Uri.parse(target.model))) this.changed.fire(doc.uri);
+        for (const { view, model } of this.views()) {
+          if (server.owns(vscode.Uri.parse(model))) void this.refresh(vscode.Uri.parse(view));
         }
+      }),
+      vscode.workspace.onDidCloseTextDocument((doc) => {
+        if (doc.uri.scheme !== COMPILED_SCHEME) return;
+        this.shown.delete(doc.uri.toString());
+        this.fetched.delete(doc.uri.toString());
       }),
       this.highlight,
       this.lineHighlight,
@@ -86,6 +98,43 @@ export class CompiledSqlViews implements vscode.TextDocumentContentProvider, vsc
   }
 
   async provideTextDocumentContent(uri: vscode.Uri): Promise<string> {
+    const key = uri.toString();
+    const text = this.fetched.get(key) ?? (await this.fetch(uri));
+    this.fetched.delete(key);
+    this.shown.set(key, text);
+    return text;
+  }
+
+  private views(): { view: string; model: string }[] {
+    return vscode.workspace.textDocuments.flatMap((doc) => {
+      const target = doc.uri.scheme === COMPILED_SCHEME ? targetOf(doc.uri) : undefined;
+      return target ? [{ view: doc.uri.toString(), model: target.model }] : [];
+    });
+  }
+
+  /** Fetches a view's text and changes the view only when the text differs, so it does not flicker. */
+  private async refresh(uri: vscode.Uri): Promise<void> {
+    const key = uri.toString();
+    const seq = (this.fetches.get(key) ?? 0) + 1;
+    this.fetches.set(key, seq);
+    const text = await this.fetch(uri);
+    if (this.fetches.get(key) !== seq || text === this.shown.get(key)) return;
+    this.fetched.set(key, text);
+    this.changed.fire(uri);
+    this.followAgain(uri);
+  }
+
+  /** The highlight of the model's selection, on the new text. */
+  private followAgain(uri: vscode.Uri): void {
+    const target = targetOf(uri);
+    const model = target && vscode.window.visibleTextEditors.find((e) => e.document.uri.toString() === target.model);
+    const view = vscode.window.visibleTextEditors.find((e) => e.document.uri.toString() === uri.toString());
+    if (!target || !model || !view) return;
+    clearTimeout(this.timer);
+    this.timer = setTimeout(() => void this.mirror("templateToCompiled", target, view, model.selection), 120);
+  }
+
+  private async fetch(uri: vscode.Uri): Promise<string> {
     const target = targetOf(uri);
     if (!target) return "";
     const model = vscode.Uri.parse(target.model);

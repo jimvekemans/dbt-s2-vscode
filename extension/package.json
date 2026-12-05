@@ -356,6 +356,12 @@
           "markdownDescription": "Open the `.sql` files of a dbt project's models, macros, tests, analyses and snapshots as Jinja SQL, with Jinja in its own colours.",
           "scope": "resource"
         },
+        "dbtS2.diagnostics.asYouType": {
+          "type": "boolean",
+          "default": true,
+          "markdownDescription": "Check a file while you type. Off: only when you save.",
+          "scope": "resource"
+        },
         "dbtS2.lineage.depth": {
           "type": "integer",
           "default": 1,

@@ -17,13 +17,15 @@ import {
   State,
   TransportKind,
 } from "vscode-languageclient/node";
+import { AnalysedTexts, TEXT_ANALYSED, type TextAnalysedParams } from "./analysed";
 import { assembleEnv, envFileCandidates, parseDotEnv, type Env } from "./env";
-import type { InitializationOptions } from "./generated/InitializationOptions";
 import type { LintOptions } from "./generated/LintOptions";
 import { INSTALL_PACKAGES, LINT_OPTIONS, STATUS } from "./generated/methods";
 import type { StatusParams } from "./generated/StatusParams";
+import { initializationOptions } from "./initOptions";
 import { DISABLED_RULES_SETTING } from "./lintText";
-import { chooseServerPath, expandPath } from "./serverPath";
+import { routeOf, syncFilters, type DocumentPlace, type ProjectPlace, type Route, type SyncFilter } from "./scratch";
+import { chooseServerPath } from "./serverPath";
 import { isProjectFolderEvent } from "./watch";
 
 export type ServerState =
@@ -59,6 +61,10 @@ export class ProjectServer implements vscode.Disposable {
   private packagesPrompted = false;
   private readonly changed = new vscode.EventEmitter<ProjectServer>();
   readonly onDidChange = this.changed.event;
+  private readonly analysed = new vscode.EventEmitter<TextAnalysedParams>();
+  readonly onDidAnalyse = this.analysed.event;
+  /** The document selector the running client was started with. */
+  filterKey: string | undefined;
   private generation = 0;
   /** Live across the client's own restarts after a crash; disposed by `stop`. */
   private watchers: vscode.Disposable[] = [];
@@ -68,6 +74,7 @@ export class ProjectServer implements vscode.Disposable {
     readonly folder: vscode.WorkspaceFolder,
     private readonly output: vscode.OutputChannel,
     private readonly extensionDir: string,
+    private readonly filters: () => SyncFilter[],
   ) {
     this.name = path.basename(projectDir);
   }
@@ -147,13 +154,20 @@ export class ProjectServer implements vscode.Disposable {
       return;
     }
 
-    const options: InitializationOptions = { projectDir: this.projectDir, lint: this.lintOptions() };
-    const profilesDir = config.get<string>("profilesDir")?.trim();
-    if (profilesDir) options.profilesDir = expandPath(profilesDir, this.folder.uri.fsPath, os.homedir());
-    const target = config.get<string>("target")?.trim();
-    if (target) options.target = target;
-    const vars = config.get<string>("vars")?.trim();
-    if (vars) options.vars = vars;
+    const options = initializationOptions(
+      this.projectDir,
+      this.lintOptions(),
+      {
+        profilesDir: config.get<string>("profilesDir"),
+        target: config.get<string>("target"),
+        vars: config.get<string>("vars"),
+        asYouType: config.get<boolean>("diagnostics.asYouType"),
+      },
+      this.folder.uri.fsPath,
+      os.homedir(),
+    );
+    const filters = this.filters();
+    this.filterKey = JSON.stringify(filters);
 
     const serverOptions: ServerOptions = {
       command: choice.path,
@@ -191,8 +205,10 @@ export class ProjectServer implements vscode.Disposable {
     };
     const clientOptions: LanguageClientOptions = {
       errorHandler,
-      // By path, so `sql` and `jinja-sql` language ids both work.
-      documentSelector: [{ scheme: "file", pattern: `${escapeGlob(this.projectDir)}/**/*.sql` }],
+      // Files by path, so `sql` and `jinja-sql` language ids both work.
+      documentSelector: filters.map((f) =>
+        f.scheme === "file" ? { scheme: "file", pattern: `${escapeGlob(f.under)}/**/*.sql` } : { scheme: "untitled", language: f.language },
+      ),
       workspaceFolder: this.folder,
       outputChannel: this.output,
       revealOutputChannelOn: RevealOutputChannelOn.Never,
@@ -211,6 +227,9 @@ export class ProjectServer implements vscode.Disposable {
       this.status = status;
       this.changed.fire(this);
       if (status.phase === "packagesMissing") void this.promptPackages();
+    });
+    client.onNotification(TEXT_ANALYSED, (params: TextAnalysedParams) => {
+      if (generation === this.generation) this.analysed.fire(params);
     });
     client.onDidChangeState((event) => {
       if (generation !== this.generation) return;
@@ -286,11 +305,12 @@ export class ProjectServer implements vscode.Disposable {
   dispose(): void {
     void this.stop();
     this.changed.dispose();
+    this.analysed.dispose();
   }
 }
 
 /** The settings a server is started with; live and panel settings are read when used. */
-const SERVER_SETTINGS = ["target", "profilesDir", "vars", "env", "envFile", "server.path"];
+const SERVER_SETTINGS = ["target", "profilesDir", "vars", "env", "envFile", "server.path", "diagnostics.asYouType"];
 
 function affectsServer(event: vscode.ConfigurationChangeEvent, scope: vscode.Uri): boolean {
   return SERVER_SETTINGS.some((key) => event.affectsConfiguration(`dbtS2.${key}`, scope));
@@ -302,6 +322,13 @@ export class Projects implements vscode.Disposable {
   private readonly servers = new Map<string, ProjectServer>();
   private readonly changed = new vscode.EventEmitter<ProjectServer | undefined>();
   readonly onDidChange = this.changed.event;
+  /** The newest outcome per open document, from every server. */
+  readonly analysed = new AnalysedTexts();
+  private readonly analysedEvent = new vscode.EventEmitter<TextAnalysedParams>();
+  readonly onDidAnalyse = this.analysedEvent.event;
+  /** A file's tooltip line came or went. */
+  private readonly lineEvent = new vscode.EventEmitter<string>();
+  readonly onDidChangeLine = this.lineEvent.event;
   private readonly disposables: vscode.Disposable[] = [];
   private envWatchers: vscode.Disposable[] = [];
   private restartTimers = new Map<string, NodeJS.Timeout>();
@@ -318,11 +345,15 @@ export class Projects implements vscode.Disposable {
         }
       }),
       vscode.window.onDidChangeActiveTextEditor((editor) => {
-        if (editor) void this.ensureFor(editor.document.uri);
+        if (editor) void this.ensureFor(editor.document);
         this.updateEditorContext();
         this.changed.fire(undefined);
       }),
-      vscode.workspace.onDidOpenTextDocument((doc) => void this.ensureFor(doc.uri)),
+      vscode.workspace.onDidOpenTextDocument((doc) => void this.ensureFor(doc)),
+      vscode.workspace.onDidCloseTextDocument((doc) => {
+        if (this.analysed.closed(doc.uri.toString())) this.lineEvent.fire(doc.uri.toString());
+      }),
+      vscode.workspace.onDidChangeWorkspaceFolders(() => void this.discover()),
     );
     const projectFiles = vscode.workspace.createFileSystemWatcher("**/dbt_project.yml");
     projectFiles.onDidCreate(() => void this.discover());
@@ -344,10 +375,31 @@ export class Projects implements vscode.Disposable {
     return best;
   }
 
-  /** The project of the active editor, else the only project. */
+  private places(): ProjectPlace[] {
+    return this.all().map((s) => ({ projectDir: s.projectDir, folderDir: s.folder.uri.fsPath, folderIndex: s.folder.index }));
+  }
+
+  private folderDirs(): string[] {
+    return (vscode.workspace.workspaceFolders ?? []).map((f) => f.uri.fsPath);
+  }
+
+  private filtersOf(server: ProjectServer): SyncFilter[] {
+    return syncFilters(server.projectDir, this.places(), this.folderDirs());
+  }
+
+  /** The one server an open document is sent to, and whether it is scratch SQL there. */
+  routeFor(doc: vscode.TextDocument | undefined): { server: ProjectServer; scratch: boolean } | undefined {
+    if (!doc) return undefined;
+    const place: DocumentPlace = { scheme: doc.uri.scheme, file: doc.uri.scheme === "file" ? doc.uri.fsPath : "", languageId: doc.languageId };
+    const route: Route | undefined = routeOf(place, this.places(), this.folderDirs());
+    const server = route && this.servers.get(route.projectDir);
+    return server && route ? { server, scratch: route.scratch } : undefined;
+  }
+
+  /** The project of the active editor (its scratch SQL included), else the only project. */
   active(): ProjectServer | undefined {
-    const editor = vscode.window.activeTextEditor;
-    const found = this.forUri(editor?.document.uri);
+    const doc = vscode.window.activeTextEditor?.document;
+    const found = this.routeFor(doc)?.server ?? this.forUri(doc?.uri);
     if (found) return found;
     return this.servers.size === 1 ? [...this.servers.values()][0] : undefined;
   }
@@ -365,16 +417,26 @@ export class Projects implements vscode.Disposable {
       if (this.servers.has(dir)) continue;
       const folder = vscode.workspace.getWorkspaceFolder(vscode.Uri.file(dir));
       if (!folder) continue;
-      const server = new ProjectServer(dir, folder, this.output, this.extensionDir);
+      const server: ProjectServer = new ProjectServer(dir, folder, this.output, this.extensionDir, () => this.filtersOf(server));
       server.onDidChange((s) => this.changed.fire(s));
+      server.onDidAnalyse((params) => {
+        if (this.analysed.note(params)) this.lineEvent.fire(params.uri);
+        this.analysedEvent.fire(params);
+      });
       this.servers.set(dir, server);
+    }
+    // Which server gets scratch SQL depends on all the projects.
+    for (const server of this.servers.values()) {
+      if (server.filterKey !== undefined && server.filterKey !== JSON.stringify(this.filtersOf(server))) {
+        this.scheduleRestart(server, "the projects of the workspace changed");
+      }
     }
     await vscode.commands.executeCommand("setContext", "dbtS2.active", this.servers.size > 0);
     this.updateEditorContext();
     this.watchEnvFiles();
     // A single project starts right away; with several, each starts when one of its files opens.
     if (this.servers.size === 1) await this.ensureStarted([...this.servers.values()][0]);
-    for (const editor of vscode.window.visibleTextEditors) await this.ensureFor(editor.document.uri);
+    for (const editor of vscode.window.visibleTextEditors) await this.ensureFor(editor.document);
     this.changed.fire(undefined);
   }
 
@@ -386,8 +448,8 @@ export class Projects implements vscode.Disposable {
     await server.start();
   }
 
-  async ensureFor(uri: vscode.Uri): Promise<void> {
-    const server = this.forUri(uri);
+  async ensureFor(doc: vscode.TextDocument): Promise<void> {
+    const server = this.routeFor(doc)?.server ?? this.forUri(doc.uri);
     if (server) await this.ensureStarted(server);
   }
 
@@ -458,5 +520,7 @@ export class Projects implements vscode.Disposable {
     for (const d of this.disposables) d.dispose();
     for (const server of this.servers.values()) server.dispose();
     this.changed.dispose();
+    this.analysedEvent.dispose();
+    this.lineEvent.dispose();
   }
 }
