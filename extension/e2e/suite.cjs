@@ -723,6 +723,19 @@ async function waitForHeader(test, timeoutMs, what) {
   }, timeoutMs, what);
 }
 
+/** The rows are on screen: not running any more, and the frame painted before a screenshot. */
+async function settled() {
+  await waitFor(() => inResults("(d) => !d.querySelector('.elapsed') && d.querySelectorAll('[role=row][aria-rowindex]').length > 1"), 15000, "the rows on screen");
+  await sleep(700);
+}
+
+/** The header is visible text, whole: not cut and not only in a tooltip. */
+async function headerWhole(expected) {
+  const shown = await inResults("(d) => { const h = d.querySelector('.header'); const r = h.getBoundingClientRect(); return { text: h.innerText, cut: h.scrollWidth > h.clientWidth, visible: r.width > 0 && r.height > 0, width: d.documentElement.clientWidth }; }");
+  check(shown.text === expected && !shown.cut && shown.visible, `the header in the Results view: ${JSON.stringify(shown)}`);
+  return shown.width;
+}
+
 /** Clicks the first button in the Results webview whose text is `label`. */
 const clickInResults = (label) =>
   inResults(`(d) => { const b = [...d.querySelectorAll('button')].find(b => b.innerText.trim() === ${JSON.stringify(label)}); if (!b) return false; b.click(); return true; }`);
@@ -808,7 +821,11 @@ async function liveChecks() {
     check(/^order_payments · default · 200 rows, more exist · [\d.]+ s$/.test(header), `header: ${header}`);
     const rows = await inResults("(d) => d.querySelectorAll('[role=row][aria-rowindex]').length");
     check(rows > 1, `${rows} rows in the grid`);
-    return { lenses, header, shot: shot("4 order_payments rows") };
+    const panelWidth = await headerWhole(header);
+    const tabs = await cdp.workbench("[...document.querySelectorAll('.part.panel .composite-bar .action-item .action-label')].map(e => (e.getAttribute('aria-label') || e.innerText || '').trim())");
+    check(tabs.some((t) => t.startsWith("Lineage")) && tabs.some((t) => t.startsWith("Results")), `panel tabs: ${JSON.stringify(tabs)}`);
+    await settled();
+    return { lenses, header, panelWidth, tabs, shot: shot("4 order_payments rows") };
   });
 
   await step("5 the trace icon of a column header opens Column Trace on that column", async () => {
@@ -843,6 +860,8 @@ async function liveChecks() {
     cursor(ed.document.getText().split("\n").findIndex((l) => l.includes("sum(paid_amount)")) + 1, "sum(paid_amount)");
     await previewCteKey();
     const header = await waitForHeader((h) => h.startsWith("paid · order_payments · default · "), 30000, "the paid header");
+    await headerWhole(header);
+    await settled();
     return { header, shot: shot("7 cte paid") };
   });
 
@@ -853,9 +872,12 @@ async function liveChecks() {
     check(header.includes("incremental run"), `header: ${header}`);
     const labels = await inResults("(d) => [...d.querySelectorAll('.segmented .button')].map(b => b.innerText.trim())");
     check(JSON.stringify(labels) === JSON.stringify(["incremental run", "full refresh"]), `toggle: ${JSON.stringify(labels)}`);
+    await headerWhole(header);
+    await sleep(700);
     const first = shot("8 incremental run");
     check(await clickInResults("full refresh"), "could not click full refresh");
     const after = await waitForHeader((h) => h.startsWith("orders_incremental · default · ") && !h.includes("incremental run") && h !== header, 30000, "the full refresh header");
+    await sleep(700);
     return { incremental: header, fullRefresh: after, shots: [first, shot("8 full refresh")] };
   });
 
@@ -868,7 +890,10 @@ async function liveChecks() {
     const clickedAt = Date.now();
     check(await clickInResults("Cancel"), "no Cancel button");
     const header = await waitForHeader((h) => /^slow_orders · default · cancelled after [\d.]+ s$/.test(h), 1500, "the cancelled header within 1.5 s");
-    return { header, msAfterClick: Date.now() - clickedAt, shots: [running, shot("9 cancelled")] };
+    const msAfterClick = Date.now() - clickedAt;
+    await headerWhole(header);
+    await sleep(700);
+    return { header, msAfterClick, shots: [running, shot("9 cancelled")] };
   });
 
   await step("10 customer_orders: the table-missing message and command equal the golden", async () => {
@@ -882,7 +907,10 @@ async function liveChecks() {
     );
     check(shown.message === message, `message: ${shown.message}`);
     check(shown.command === command, `command: ${shown.command}`);
-    return { ...shown, header: await resultsHeader(), shot: shot("10 table missing") };
+    const header = await resultsHeader();
+    await headerWhole(header);
+    await sleep(700);
+    return { ...shown, header, shot: shot("10 table missing") };
   });
 
   await step("11 Open SQL says what would have been sent", async () => {
