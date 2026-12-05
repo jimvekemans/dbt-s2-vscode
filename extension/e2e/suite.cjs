@@ -949,6 +949,173 @@ async function liveChecks() {
   await step("14 closing VS Code (checked after exit: no dbt-s2 server left)", async () => ({ servers: api.projects.all().length }));
 }
 
+// ---- the lints (scenario lint: lint_vault) -------------------------------------------
+
+const LINT_GOLDENS = path.join(__dirname, "../../server/fixtures/lint/goldens/messages.md");
+/** The fenced blocks of a section of the lint goldens. */
+function lintGolden(name) {
+  const section = fs.readFileSync(LINT_GOLDENS, "utf8").split(`\n## ${name}\n`)[1];
+  check(section, `no lint golden ${name}`);
+  return section
+    .split("\n## ")[0]
+    .split("```\n")
+    .filter((_, i) => i % 2 === 1)
+    .map((block) => block.trimEnd());
+}
+
+const LOST = "models/marts/customer_orders_lost.sql";
+const MARTS_YAML = "models/marts/_marts.yml";
+const SEVERITY = ["error", "warning", "information", "hint"];
+const codeOf = (d) => (typeof d.code === "object" && d.code !== null ? d.code.value : d.code);
+const lintDiagnostics = (file) =>
+  vscode.languages.getDiagnostics(vscode.Uri.file(path.join(root(), file))).filter((d) => d.source === "dbt S2" && /^[a-z]+(-[a-z]+)+$/.test(String(codeOf(d))));
+const chunkJoin = () => lintDiagnostics(LOST).find((d) => codeOf(d) === "chunk-join");
+
+async function chunkLensTitle(file) {
+  const lenses = await vscode.commands.executeCommand("vscode.executeCodeLensProvider", vscode.Uri.file(path.join(root(), file)));
+  return (lenses ?? []).find((lens) => lens.command?.command === "dbtS2.showChunkPlan")?.command.title;
+}
+
+/** Title, placeholder and rows (`label description`) of the open quick pick. */
+const quickPickShown = () =>
+  cdp.workbench(`(() => {
+    const widget = document.querySelector('.quick-input-widget');
+    if (!widget || widget.style.display === 'none') return undefined;
+    const rows = [...widget.querySelectorAll('.quick-input-list .monaco-list-row')].map(r => ({
+      label: (r.querySelector('.label-name')?.innerText || '').trim(),
+      description: (r.querySelector('.label-description')?.innerText || '').trim(),
+    }));
+    return {
+      title: (widget.querySelector('.quick-input-title')?.innerText || '').trim(),
+      placeholder: widget.querySelector('.quick-input-box input')?.getAttribute('placeholder') || '',
+      rows,
+    };
+  })()`);
+
+async function lintChecks() {
+  await step("lint 1: the chunk-join warning on line 16 and the chunk lens", async () => {
+    await open(LOST);
+    const join = await waitFor(chunkJoin, 30000, "the chunk-join warning");
+    check(join.range.start.line === 15, `the warning is on line ${join.range.start.line + 1}`);
+    check(join.severity === vscode.DiagnosticSeverity.Warning, `severity ${SEVERITY[join.severity]}`);
+    const related = (join.relatedInformation ?? []).map((r) => `${path.basename(r.location.uri.fsPath)}:${r.location.range.start.line + 1} ${r.message}`);
+    check(related.length === 2, `related places: ${JSON.stringify(related)}`);
+    const title = await waitFor(() => chunkLensTitle(LOST), 10000, "the chunk lens");
+    check(title === lintGolden("chunk-lens")[1], `lens title "${title}"`);
+    cursor(16, "sat_order.hub_order_hkey");
+    await focusEditor();
+    await vscode.commands.executeCommand("editor.action.showHover");
+    await sleep(1500);
+    const shotName = shot("lint 1 chunk-join warning and lens");
+    await escape();
+    return { message: join.message, related, lens: title, shot: shotName };
+  });
+
+  await step("lint 2: the light bulb opens the explanation", async () => {
+    const ed = await open(LOST);
+    const join = chunkJoin();
+    check(join, "no chunk-join warning");
+    const actions = await vscode.commands.executeCommand("vscode.executeCodeActionProvider", ed.document.uri, join.range);
+    const titles = (actions ?? []).map((a) => a.title);
+    const explain = (actions ?? []).find((a) => a.title === lintGolden("explain-action")[0]);
+    check(explain?.command, `actions: ${JSON.stringify(titles)}`);
+    await vscode.commands.executeCommand(explain.command.command, ...(explain.command.arguments ?? []));
+    const doc = await waitFor(
+      () => vscode.workspace.textDocuments.find((d) => d.uri.scheme === "dbt-s2-text" && d.uri.path === "/dbt S2: chunk-join" && d.getText()),
+      10000,
+      "the explanation document",
+    );
+    const firstLine = doc.lineAt(0).text;
+    check(firstLine === lintGolden("explain")[0].split("\n")[0], `first line "${firstLine}"`);
+    const tab = vscode.window.tabGroups.all.flatMap((g) => g.tabs).find((t) => t.input?.uri?.toString() === doc.uri.toString());
+    check(tab?.label === "dbt S2: chunk-join", `tab "${tab?.label}"`);
+    await sleep(1000);
+    const shotName = shot("lint 2 explanation beside");
+    await vscode.commands.executeCommand("workbench.action.closeEditorsInOtherGroups");
+    return { actions: titles, firstLine, tab: tab.label, shot: shotName };
+  });
+
+  await step("lint 3: the lens lists what each chunk reads and goes to sat_order", async () => {
+    const ed = await open(LOST);
+    ed.selection = new vscode.Selection(0, 0, 0, 0);
+    const done = vscode.commands.executeCommand("dbtS2.showChunkPlan", ed.document.uri.toString());
+    const shown = await waitFor(async () => {
+      const pick = await quickPickShown();
+      return pick?.rows.length ? pick : undefined;
+    }, 10000, "the quick pick");
+    const golden = {
+      title: lintGolden("chunk-lens-pick")[0].split("\n")[0].replace("customer_orders", "customer_orders_lost"),
+      placeholder: lintGolden("chunk-lens-pick-checked")[1],
+      rows: [
+        { label: "hub_customer", description: "its part, by hub_customer_hkey" },
+        { label: "link_customer_order", description: "its part, by hub_customer_hkey" },
+        { label: "sat_order", description: "its part, by hub_order_hkey" },
+      ],
+    };
+    await sleep(500);
+    const shotName = shot("lint 3 chunk plan pick");
+    check(JSON.stringify(shown) === JSON.stringify(golden), `the pick: ${JSON.stringify(shown)}`);
+    await pickQuick("sat_order");
+    await done;
+    const at = where();
+    check(at.file === LOST && at.line === 9, `the cursor is at ${JSON.stringify(at)}`);
+    return { pick: shown, at, shot: shotName };
+  });
+
+  await step("lint 4: the six findings of _marts.yml and the Problems panel", async () => {
+    await open(MARTS_YAML);
+    const expected = lintGolden("lint-output")[0]
+      .split("\n")
+      .filter((line) => line.startsWith(`${MARTS_YAML}:`))
+      .map((line) => {
+        const [place, severity, rule] = line.split(/\s{2,}/);
+        return `${place.split(":")[1]} ${severity === "hint" ? "information" : severity} ${rule}`;
+      });
+    const found = (await waitFor(() => (lintDiagnostics(MARTS_YAML).length === 6 ? lintDiagnostics(MARTS_YAML) : undefined), 10000, "six findings"))
+      .map((d) => `${d.range.start.line + 1} ${SEVERITY[d.severity]} ${codeOf(d)}`)
+      .sort((a, b) => parseInt(a) - parseInt(b));
+    check(JSON.stringify(found) === JSON.stringify(expected), `found ${JSON.stringify(found)}, expected ${JSON.stringify(expected)}`);
+    await vscode.commands.executeCommand("workbench.actions.view.problems");
+    await sleep(1200);
+    const shotName = shot("lint 4 marts yaml and problems");
+    await vscode.commands.executeCommand("workbench.action.closePanel");
+    return { found, shot: shotName };
+  });
+
+  await step("lint 5: disabling chunk-join hides the warning, resetting brings it back", async () => {
+    await open(LOST);
+    const config = () => vscode.workspace.getConfiguration("dbtS2", vscode.workspace.workspaceFolders[0].uri);
+    await config().update("lint.disabledRules", ["chunk-join"], vscode.ConfigurationTarget.Workspace);
+    const [, hiddenMs] = await timed(() => waitFor(() => !chunkJoin(), 10000, "the warning to go"));
+    await sleep(800);
+    const shotName = shot("lint 5 chunk-join disabled");
+    await config().update("lint.disabledRules", undefined, vscode.ConfigurationTarget.Workspace);
+    const [, backMs] = await timed(() => waitFor(chunkJoin, 10000, "the warning to come back"));
+    check(server().running && phase() === "ready", "the server was not restarted");
+    return { hiddenMs, backMs, shot: shotName };
+  });
+
+  await step("lint 6: reading sat_order in full clears the warning and changes the lens", async () => {
+    const ed = await open(LOST);
+    const line = ed.document.lineAt(8);
+    check(line.text.includes("import_chunked('sat_order'"), `line 9 is "${line.text}"`);
+    await ed.edit((edit) => edit.replace(line.range, "sat_order as (select * from {{ ref('sat_order') }})"));
+    const saved = Date.now();
+    await ed.document.save();
+    await waitFor(() => !chunkJoin(), 10000, "the warning to go");
+    const goneMs = Date.now() - saved;
+    const title = await waitFor(async () => {
+      const t = await chunkLensTitle(LOST);
+      return t && t !== lintGolden("chunk-lens")[1] ? t : undefined;
+    }, 10000, "the lens to change");
+    await sleep(1000);
+    const shotName = shot("lint 6 fixed");
+    check(goneMs <= 2000, `the warning went after ${goneMs} ms (limit 2000)`);
+    check(title === "4 chunks · 2 inputs filtered on hub_customer_hkey · 1 read in full", `lens title "${title}"`);
+    return { goneMs, lens: title, shot: shotName };
+  });
+}
+
 // ---- entry ---------------------------------------------------------------------------
 
 async function run() {
@@ -990,6 +1157,7 @@ async function run() {
     }
     if (SCENARIO === "mini") await syntheticChecks();
     if (SCENARIO === "live") await liveChecks();
+    if (SCENARIO === "lint") await lintChecks();
   }
   return finish();
 }
