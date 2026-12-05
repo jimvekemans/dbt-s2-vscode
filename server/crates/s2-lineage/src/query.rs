@@ -25,9 +25,9 @@ use crate::shape::{
     Window, gather_calls, locate_column, prepare_conditions, standardize_set_kind,
 };
 use crate::{
-    BaseColumn, ColumnInput, ColumnUsage, InputRole, IssueKind, LineageContext,
-    LineageIssue, ReadKind, RelationRead, Symbol, SymbolKind, SymbolTarget, Transform,
-    UsageRole,
+    BaseColumn, ColumnInput, ColumnLookup, ColumnUsage, InputRole, IssueKind,
+    LineageContext, LineageIssue, ReadKind, RelationLookup, RelationRead, Symbol,
+    SymbolKind, SymbolTarget, Transform, UsageRole,
 };
 
 /// A recursive CTE's lineage stops growing within a few passes; this bounds it.
@@ -177,6 +177,8 @@ struct Mark {
     issues: usize,
     reads: usize,
     blocks: usize,
+    column_lookups: usize,
+    relation_lookups: usize,
 }
 
 pub(crate) struct Tracer<'c> {
@@ -187,6 +189,8 @@ pub(crate) struct Tracer<'c> {
     pub reads: Vec<RelationRead>,
     pub unknown_column_reads: Vec<BaseColumn>,
     pub shape: ShapeBuilder,
+    pub column_lookups: Vec<ColumnLookup>,
+    pub relation_lookups: Vec<RelationLookup>,
 }
 
 /// End-to-end transform of a column that wraps `inner` in `outer`.
@@ -434,6 +438,8 @@ impl<'c> Tracer<'c> {
             reads: Vec::new(),
             unknown_column_reads: Vec::new(),
             shape: ShapeBuilder::default(),
+            column_lookups: Vec::new(),
+            relation_lookups: Vec::new(),
         }
     }
 
@@ -463,6 +469,8 @@ impl<'c> Tracer<'c> {
             issues: self.issues.len(),
             reads: self.reads.len(),
             blocks: self.shape.blocks.len(),
+            column_lookups: self.column_lookups.len(),
+            relation_lookups: self.relation_lookups.len(),
         }
     }
 
@@ -471,6 +479,8 @@ impl<'c> Tracer<'c> {
         self.issues.truncate(mark.issues);
         self.reads.truncate(mark.reads);
         self.shape.rollback(mark.blocks);
+        self.column_lookups.truncate(mark.column_lookups);
+        self.relation_lookups.truncate(mark.relation_lookups);
     }
 
     fn trace_opaque(&mut self, at: Span) -> TracedQuery {
@@ -1477,13 +1487,37 @@ impl<'c> Tracer<'c> {
                     );
                     cte.clone()
                 }
-                None => self.base_relation(&parts, name.span()),
+                None => self.read_base_relation(&parts, name.span(), frame),
             },
-            _ => self.base_relation(&parts, name.span()),
+            _ => self.read_base_relation(&parts, name.span(), frame),
         };
         if let Some(alias) = alias {
             relation.name = alias.name.value.clone();
             relation.defined_at = alias.name.span;
+        }
+        relation
+    }
+
+    /// A base relation; one the catalog lacks is recorded with the CTEs in sight.
+    fn read_base_relation(
+        &mut self,
+        parts: &[Ident],
+        name_at: Span,
+        frame: &Frame,
+    ) -> Relation {
+        let issues_before = self.issues.len();
+        let relation = self.base_relation(parts, name_at);
+        let unknown = self.issues[issues_before..]
+            .iter()
+            .any(|issue| issue.kind == IssueKind::UnknownRelation);
+        if unknown {
+            let written: Vec<&str> =
+                parts.iter().map(|part| part.value.as_str()).collect();
+            self.relation_lookups.push(RelationLookup {
+                written: written.join("."),
+                at: name_at,
+                visible_ctes: frame.visible_cte_names(),
+            });
         }
         relation
     }

@@ -717,3 +717,48 @@ fn records_unknown_column_reads_in_every_scope() {
         .collect();
     assert_eq!(reads, ["raw.o.dropped", "raw.o.flag", "raw.o.kept"]);
 }
+
+#[test]
+fn lookups_name_the_inputs_a_column_could_come_from() {
+    let relations: &[(&str, &[&str])] =
+        &[("dw.a", &["id", "x"]), ("dw.b", &["id", "y"])];
+    let sql = "with c as (select * from dw.a) \
+               select id, c.z, w from c join dw.b on c.id = b.id join no_such on 1 = 1";
+    let lineage = trace(sql, relations);
+    let lookups: Vec<(&str, Option<&str>, LookupOutcome, Vec<&str>)> = lineage
+        .column_lookups
+        .iter()
+        .map(|lookup| {
+            let inputs = lookup
+                .inputs
+                .iter()
+                .map(|input| input.name.as_str())
+                .collect();
+            (
+                lookup.name.as_str(),
+                lookup.qualifier.as_deref(),
+                lookup.outcome,
+                inputs,
+            )
+        })
+        .collect();
+    assert_eq!(
+        lookups,
+        [
+            ("id", None, LookupOutcome::Ambiguous, vec!["c", "b"]),
+            ("z", Some("c"), LookupOutcome::Unknown, vec!["c"]),
+        ]
+    );
+    assert_eq!(lineage.column_lookups[0].inputs[0].columns, ["id", "x"]);
+    assert_eq!(lineage.relation_lookups.len(), 1);
+    assert_eq!(lineage.relation_lookups[0].written, "no_such");
+    assert_eq!(lineage.relation_lookups[0].visible_ctes, ["c"]);
+    let closed = trace("select w from dw.a join dw.b on a.id = b.id", relations);
+    assert_eq!(closed.column_lookups[0].outcome, LookupOutcome::Unknown);
+    let names: Vec<&str> = closed.column_lookups[0]
+        .inputs
+        .iter()
+        .map(|input| input.name.as_str())
+        .collect();
+    assert_eq!(names, ["a", "b"]);
+}

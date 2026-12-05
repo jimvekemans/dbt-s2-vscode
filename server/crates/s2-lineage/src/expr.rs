@@ -15,7 +15,8 @@ use crate::query::Tracer;
 use crate::scope::{ColumnMatch, Frame, Lineage, ScopeColumn};
 use crate::shape::Subquery;
 use crate::{
-    ColumnInput, Confidence, InputRole, IssueKind, SymbolKind, SymbolTarget, Transform,
+    ColumnInput, ColumnLookup, Confidence, InputRole, IssueKind, LookupOutcome,
+    SymbolKind, SymbolTarget, Transform,
 };
 
 /// Named windows can refer to each other; this bounds a cycle.
@@ -503,6 +504,25 @@ impl Tracer<'_> {
                     "`{name}` is not a column of any relation in scope"
                 ))
             });
+        let lookup = match &found.issue {
+            Some((IssueKind::UnknownColumn, _)) => {
+                Some((LookupOutcome::Unknown, scope.frame.visible_relations()))
+            }
+            Some((IssueKind::AmbiguousColumn, _)) => {
+                let holders = scope.frame.find_known_holders(name);
+                (holders.len() > 1).then_some((LookupOutcome::Ambiguous, holders))
+            }
+            _ => None,
+        };
+        if let Some((outcome, inputs)) = lookup {
+            self.column_lookups.push(ColumnLookup {
+                name: name.to_string(),
+                at: ident.span,
+                qualifier: None,
+                outcome,
+                inputs: inputs.iter().map(|input| input.describe_input()).collect(),
+            });
+        }
         self.record_match(ident, found)
     }
 
@@ -533,6 +553,13 @@ impl Tracer<'_> {
                     targets,
                 );
                 relation.column_match(&column.value).unwrap_or_else(|| {
+                    self.column_lookups.push(ColumnLookup {
+                        name: column.value.clone(),
+                        at: column.span,
+                        qualifier: Some(written.clone()),
+                        outcome: LookupOutcome::Unknown,
+                        inputs: vec![relation.describe_input()],
+                    });
                     ColumnMatch::unresolved(format!(
                         "`{written}.{}` is not a column of {}",
                         column.value, relation.name
