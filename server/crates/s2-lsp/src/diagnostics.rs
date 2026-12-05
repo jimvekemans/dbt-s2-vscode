@@ -9,6 +9,8 @@ use s2_catalog::{Completeness, SchemaLookup};
 use s2_lineage::{IssueKind, QueryLineage};
 use s2_project::{LoadProblem, NodeId};
 use s2_sourcemap::{TemplateLocation, TextSpan};
+use s2_sql::sqlparser::keywords::Keyword;
+use s2_sql::sqlparser::tokenizer::Token;
 use s2_sql::{LineColumn, SqlText, locate_span, parse_statements};
 
 use crate::analysis::{Analysis, FileIndex, RenderIndex, range_of};
@@ -247,7 +249,12 @@ fn locate_compiled_problem(
                 .trim_start_matches("{{")
                 .trim_end_matches("}}")
                 .trim_matches(['-', ' ']);
-            let hint = describe_misplaced_chunk_macro(call_text, &message);
+            let rendered_from = render
+                .compiled_spans(call)
+                .first()
+                .map_or(at.start, |rendered| rendered.start);
+            let before = render.compiled.slice(TextSpan::new(0, rendered_from));
+            let hint = describe_misplaced_chunk_macro(call_text, before);
             prepare_diagnostic(
                 range_of(&file.template, call),
                 DiagnosticSeverity::ERROR,
@@ -267,20 +274,47 @@ fn locate_compiled_problem(
 const CHUNK_AND_HERE: &str = " This select already has a WHERE: use `chunk_and` here.";
 const CHUNK_WHERE_HERE: &str = " This select has no WHERE yet: use `chunk_where` here.";
 
-/// The other chunk macro, when the parser stumbles on the keyword this one writes.
-fn describe_misplaced_chunk_macro(call_text: &str, message: &str) -> &'static str {
-    let found = message
-        .rsplit_once("found: ")
-        .map(|(_, rest)| rest.split_whitespace().next().unwrap_or_default())
-        .unwrap_or_default();
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum WhereBefore {
+    Written,
+    Missing,
+}
+
+/// Whether the select that `before` ends in already has its WHERE.
+fn find_where_before(before: &str) -> WhereBefore {
+    let tokens = s2_sql::locate_tokens(before).unwrap_or_default();
+    let mut closed = 0usize;
+    for located in tokens.iter().rev() {
+        match &located.token {
+            Token::RParen => closed += 1,
+            Token::LParen if closed == 0 => return WhereBefore::Missing,
+            Token::LParen => closed -= 1,
+            Token::Word(word) if closed == 0 => match word.keyword {
+                Keyword::WHERE => return WhereBefore::Written,
+                Keyword::SELECT => return WhereBefore::Missing,
+                _ => {}
+            },
+            _ => {}
+        }
+    }
+    WhereBefore::Missing
+}
+
+/// The other chunk macro, when a syntax error sits in the SQL of one that stands on
+/// the wrong side of its select's WHERE. `before` is the compiled SQL up to the call.
+fn describe_misplaced_chunk_macro(call_text: &str, before: &str) -> &'static str {
     let called = |name: &str| {
         call_text
             .strip_prefix(name)
             .is_some_and(|rest| rest.trim_start().starts_with('('))
     };
-    match (called("chunk_where"), called("chunk_and")) {
-        (true, _) if found.eq_ignore_ascii_case("where") => CHUNK_AND_HERE,
-        (_, true) if found.eq_ignore_ascii_case("and") => CHUNK_WHERE_HERE,
+    match (
+        called("chunk_where"),
+        called("chunk_and"),
+        find_where_before(before),
+    ) {
+        (true, _, WhereBefore::Written) => CHUNK_AND_HERE,
+        (_, true, WhereBefore::Missing) => CHUNK_WHERE_HERE,
         _ => "",
     }
 }
@@ -399,22 +433,43 @@ mod tests {
             .map(|block| block.trim_end_matches('\n'))
             .collect();
         assert_eq!(blocks, [CHUNK_AND_HERE, CHUNK_WHERE_HERE]);
-        let found_where = "SQL syntax error: expected ), found: where";
-        assert_eq!(
-            describe_misplaced_chunk_macro("chunk_where('k')", found_where),
-            CHUNK_AND_HERE
-        );
-        assert_eq!(
-            describe_misplaced_chunk_macro("import_chunked('a', 'k')", found_where),
-            ""
-        );
-        assert_eq!(
-            describe_misplaced_chunk_macro(
-                "chunk_and('k')",
-                "SQL syntax error: expected end of statement, found: and"
+        let after_where = "select a from t where a is not null\n";
+        let no_where = "select a from t\n";
+        for (call, before, hint) in [
+            ("chunk_where('k')", after_where, CHUNK_AND_HERE),
+            ("chunk_where('k')", no_where, ""),
+            ("chunk_and('k')", no_where, CHUNK_WHERE_HERE),
+            ("chunk_and('k')", after_where, ""),
+            ("import_chunked('a', 'k')", after_where, ""),
+        ] {
+            assert_eq!(describe_misplaced_chunk_macro(call, before), hint, "{call}");
+        }
+    }
+
+    #[test]
+    fn a_where_counts_only_in_the_select_the_call_stands_in() {
+        for (before, expected) in [
+            ("select a from t where a > 1 ", WhereBefore::Written),
+            (
+                "select a from (select b from u where b > 1) t ",
+                WhereBefore::Missing,
             ),
-            CHUNK_WHERE_HERE
-        );
+            (
+                "select a from t where a in (select b from u ",
+                WhereBefore::Missing,
+            ),
+            (
+                "with c as (select a from t where a > 1) select a from c ",
+                WhereBefore::Missing,
+            ),
+            (
+                "select a from t where a in (1, 2) and b = 'where' ",
+                WhereBefore::Written,
+            ),
+            ("", WhereBefore::Missing),
+        ] {
+            assert_eq!(find_where_before(before), expected, "{before}");
+        }
     }
 
     #[test]

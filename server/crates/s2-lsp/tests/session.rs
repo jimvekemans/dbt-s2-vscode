@@ -1577,10 +1577,10 @@ where hub_customer_hkey is not null
 {{ chunk_where('hub_customer_hkey') }}
 ";
 
-/// With an alias: without one, the parser takes the `and` for the table's alias.
+/// Without an alias the parser takes the `and` for the table's alias and stumbles later.
 const CHUNK_AND_WITHOUT_WHERE: &str = "{{ config(materialized='table', chunks=4) }}
-select h.hub_customer_hkey
-from {{ ref('hub_customer') }} as h
+select hub_customer_hkey
+from {{ ref('hub_customer') }}
 {{ chunk_and('hub_customer_hkey') }}
 ";
 
