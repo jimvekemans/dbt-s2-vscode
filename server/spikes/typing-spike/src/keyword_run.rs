@@ -41,7 +41,13 @@ pub fn run_keywords(
     let largest = gather_models(indexed)
         .into_iter()
         .filter_map(|node| Some((node, node.find_render(RenderVariant::Normal)?)))
-        .max_by_key(|(_, render)| render.sql.len())
+        // By tokens: the largest by bytes can be one long literal.
+        .max_by_key(|(_, render)| {
+            Tokenizer::new(&SingleStoreDialect {}, &render.sql)
+                .tokenize()
+                .map(|tokens| tokens.len())
+                .unwrap_or_default()
+        })
         .ok_or("no model has compiled SQL")?;
     let (node, render) = largest;
     let sql = render.sql.as_str();
