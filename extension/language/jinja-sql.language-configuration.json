@@ -1,0 +1,43 @@
+{
+  "comments": {
+    "lineComment": "--",
+    "blockComment": ["/*", "*/"]
+  },
+  "brackets": [
+    ["(", ")"],
+    ["[", "]"],
+    ["{", "}"]
+  ],
+  "autoClosingPairs": [
+    { "open": "(", "close": ")" },
+    { "open": "[", "close": "]" },
+    { "open": "'", "close": "'", "notIn": ["string", "comment"] },
+    { "open": "\"", "close": "\"", "notIn": ["string", "comment"] },
+    { "open": "`", "close": "`", "notIn": ["string", "comment"] },
+    { "open": "{{", "close": " }}", "notIn": ["comment"] },
+    { "open": "{%", "close": " %}", "notIn": ["comment"] },
+    { "open": "{#", "close": " #}", "notIn": ["comment"] }
+  ],
+  "surroundingPairs": [
+    ["(", ")"],
+    ["[", "]"],
+    ["{", "}"],
+    ["%", "%"],
+    ["#", "#"],
+    ["'", "'"],
+    ["\"", "\""],
+    ["`", "`"]
+  ],
+  "wordPattern": "(-?\\d*\\.\\d\\w*)|([^`~!@#$%^&*()\\-=+\\[{\\]}\\\\|;:'\",.<>/?\\s]+)",
+  "indentationRules": {
+    "increaseIndentPattern": "^.*(\\(\\s*(--.*)?$|\\{%[-+]?\\s*(if|elif|else|for|macro|call|filter|raw|materialization|test|snapshot|docs|block)\\b(?!.*\\{%[-+]?\\s*end).*[-+]?%\\}\\s*$|\\{%[-+]?\\s*set\\s+[\\w\\s,]+[-+]?%\\}\\s*$)",
+    "decreaseIndentPattern": "^\\s*(\\)|\\{%[-+]?\\s*(end\\w+|elif|else)\\b)"
+  },
+  "folding": {
+    "offSide": true,
+    "markers": {
+      "start": "^\\s*(\\{%[-+]?\\s*(if|for|macro|call|filter|raw|materialization|test|snapshot|docs|block)\\b(?!.*\\{%[-+]?\\s*end)|\\{%[-+]?\\s*set\\s+[\\w\\s,]+[-+]?%\\}\\s*$|--\\s*#region\\b)",
+      "end": "^\\s*(\\{%[-+]?\\s*end(if|for|macro|call|filter|raw|materialization|test|snapshot|docs|block|set)\\b|--\\s*#endregion\\b)"
+    }
+  }
+}

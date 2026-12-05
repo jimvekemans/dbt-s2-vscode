@@ -6,6 +6,7 @@ import * as path from "node:path";
 import * as vscode from "vscode";
 import { COVERAGE, REINDEX } from "./generated/methods";
 import type { CoverageSummary } from "./generated/CoverageSummary";
+import { powerUserNote } from "./jinjaSql";
 import { listTargets, profileName } from "./profiles";
 import type { ProjectServer, Projects } from "./projects";
 import { coverageMarkdown } from "./reports";
@@ -24,6 +25,7 @@ export class StatusBar implements vscode.Disposable {
     this.item.command = "dbtS2.statusMenu";
     this.disposables.push(
       projects.onDidChange(() => this.render()),
+      vscode.extensions.onDidChange(() => this.render()),
       vscode.commands.registerCommand("dbtS2.statusMenu", () => this.menu()),
       vscode.commands.registerCommand("dbtS2.reindex", () => this.withServer((s) => s.request(REINDEX))),
       vscode.commands.registerCommand("dbtS2.installPackages", () => this.withServer((s) => s.installPackages())),
@@ -92,6 +94,11 @@ export class StatusBar implements vscode.Disposable {
         for (const file of status.staleFiles.slice(0, 5)) tooltip.appendMarkdown(`\n- ${file}`);
         if (status.staleFiles.length > 5) tooltip.appendMarkdown(`\n- and ${status.staleFiles.length - 5} more`);
       }
+    }
+    const note = powerUserNote(vscode.extensions.all.map((extension) => extension.id));
+    if (note) {
+      tooltip.appendMarkdown("\n\n");
+      tooltip.appendText(note);
     }
     tooltip.appendMarkdown("\n\n---\nClick for live mode, target, reindex, coverage and log.");
     this.item.tooltip = tooltip;

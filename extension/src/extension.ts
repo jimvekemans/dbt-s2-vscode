@@ -1,6 +1,7 @@
 import * as vscode from "vscode";
 import { CompiledSqlViews } from "./compiled";
 import { registerImpact } from "./impact";
+import { JinjaSqlLanguage } from "./language";
 import { LineagePanel } from "./lineagePanel";
 import { registerLint } from "./lint";
 import { LiveMode } from "./live";
@@ -26,6 +27,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<DbtS2A
   context.subscriptions.push(
     output,
     projects,
+    new JinjaSqlLanguage(projects),
     reports,
     new StatusBar(projects, reports),
     live,

@@ -24,6 +24,29 @@
   ],
   "main": "./out/extension.js",
   "contributes": {
+    "languages": [
+      {
+        "id": "jinja-sql",
+        "aliases": [
+          "Jinja SQL",
+          "jinja-sql"
+        ],
+        "configuration": "./language/jinja-sql.language-configuration.json"
+      }
+    ],
+    "grammars": [
+      {
+        "language": "jinja-sql",
+        "scopeName": "source.sql.jinja.dbt-s2",
+        "path": "./syntaxes/jinja-sql.tmLanguage.json"
+      }
+    ],
+    "snippets": [
+      {
+        "language": "jinja-sql",
+        "path": "./snippets/jinja-sql.json"
+      }
+    ],
     "commands": [
       {
         "command": "dbtS2.showLineage",
@@ -327,6 +350,12 @@
           "markdownDescription": "An extra `.env` file to read, after `.env` and `.devcontainer/.env`. Relative paths start at the workspace folder.",
           "scope": "resource"
         },
+        "dbtS2.language.auto": {
+          "type": "boolean",
+          "default": true,
+          "markdownDescription": "Open the `.sql` files of a dbt project's models, macros, tests, analyses and snapshots as Jinja SQL, with Jinja in its own colours.",
+          "scope": "resource"
+        },
         "dbtS2.lineage.depth": {
           "type": "integer",
           "default": 1,
@@ -416,8 +445,20 @@
         "when": "editorTextFocus && dbtS2.editorInProject && resourceExtname == .sql && !findWidgetVisible"
       },
       {
+        "command": "dbtS2.previewModel",
+        "key": "ctrl+enter",
+        "mac": "cmd+enter",
+        "when": "editorTextFocus && dbtS2.editorInProject && resourceExtname == .sql && !findWidgetVisible"
+      },
+      {
         "command": "dbtS2.previewCteAtCursor",
         "key": "alt+shift+enter",
+        "when": "editorTextFocus && dbtS2.editorInProject && resourceExtname == .sql && !findWidgetVisible"
+      },
+      {
+        "command": "dbtS2.openCompiledSql",
+        "key": "ctrl+'",
+        "mac": "cmd+'",
         "when": "editorTextFocus && dbtS2.editorInProject && resourceExtname == .sql && !findWidgetVisible"
       }
     ]
@@ -446,6 +487,8 @@
     "react": "^18.3.1",
     "react-dom": "^18.3.1",
     "typescript": "^5.9.3",
-    "vscode-languageclient": "^9.0.1"
+    "vscode-languageclient": "^9.0.1",
+    "vscode-oniguruma": "^2.0.1",
+    "vscode-textmate": "^9.4.0"
   }
 }

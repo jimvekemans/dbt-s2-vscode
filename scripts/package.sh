@@ -32,5 +32,8 @@ grep -qx 'extension/server/bin/dbt-s2' <<<"$LIST" || fail "server binary not in 
 unzip -Z "$VSIX" extension/server/bin/dbt-s2 | grep -q '^-rwx' || fail "server binary is not executable"
 grep -qx 'extension/server/lib/dbt/libadbc_driver_singlestore.so' <<<"$LIST" || fail "SingleStore driver not in the package"
 grep -qx 'extension/server/lib/dbt/LICENSES.txt' <<<"$LIST" || fail "the driver's licence texts are not in the package"
+for file in language/jinja-sql.language-configuration.json syntaxes/jinja-sql.tmLanguage.json snippets/jinja-sql.json; do
+  grep -qx "extension/$file" <<<"$LIST" || fail "$file not in the package"
+done
 ! grep -Eq '\.(ts|tsx|map)$|node_modules/|(^|/)(src|dev|test)/' <<<"$LIST" || fail "sources, maps, dev harness or node_modules in the package"
 echo "==> $VSIX ($(du -h "$VSIX" | cut -f1))"

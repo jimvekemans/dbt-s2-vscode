@@ -1,0 +1,67 @@
+{
+  "ref": {
+    "prefix": "ref",
+    "body": "{{ ref('$1') }}$0",
+    "description": "Select from another model"
+  },
+  "source": {
+    "prefix": "source",
+    "body": "{{ source('$1', '$2') }}$0",
+    "description": "Select from a source table"
+  },
+  "config": {
+    "prefix": "config",
+    "body": "{{ config($1) }}$0",
+    "description": "Settings of this model"
+  },
+  "var": {
+    "prefix": "var",
+    "body": "{{ var('$1') }}$0",
+    "description": "A project variable"
+  },
+  "if": {
+    "prefix": "if",
+    "body": ["{% if ${1:condition} %}", "$0", "{% endif %}"],
+    "description": "A block shown only when the condition holds"
+  },
+  "ifelse": {
+    "prefix": "ifelse",
+    "body": ["{% if ${1:condition} %}", "$2", "{% else %}", "$0", "{% endif %}"],
+    "description": "Two blocks: one when the condition holds, one when not"
+  },
+  "for": {
+    "prefix": "for",
+    "body": ["{% for ${1:item} in ${2:items} %}", "$0", "{% endfor %}"],
+    "description": "A block repeated for each item"
+  },
+  "set": {
+    "prefix": "set",
+    "body": "{% set ${1:name} = $2 %}$0",
+    "description": "A variable set to a value"
+  },
+  "setblock": {
+    "prefix": "setblock",
+    "body": ["{% set ${1:name} %}", "$0", "{% endset %}"],
+    "description": "A variable set to the text of a block"
+  },
+  "macro": {
+    "prefix": "macro",
+    "body": ["{% macro ${1:name}($2) %}", "$0", "{% endmacro %}"],
+    "description": "A new macro"
+  },
+  "call": {
+    "prefix": "call",
+    "body": ["{% call ${1:macro_name}($2) %}", "$0", "{% endcall %}"],
+    "description": "Call a macro and pass it a block"
+  },
+  "incremental": {
+    "prefix": "incremental",
+    "body": ["{% if is_incremental() %}", "$0", "{% endif %}"],
+    "description": "A block used only on incremental runs"
+  },
+  "comment": {
+    "prefix": "comment",
+    "body": "{# $1 #}$0",
+    "description": "A comment left out of the compiled SQL"
+  }
+}

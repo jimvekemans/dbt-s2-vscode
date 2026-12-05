@@ -1,6 +1,9 @@
 **
 !package.json
 !media/**
+!language/**
+!syntaxes/**
+!snippets/**
 !out/extension.js
 !out/webview/main.js
 !out/webview/main.css
