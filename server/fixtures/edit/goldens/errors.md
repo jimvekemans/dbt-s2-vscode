@@ -1,0 +1,216 @@
+# Errors as you type: the texts a user reads
+
+Golden texts for the editing core (L1). Tests compare against these blocks verbatim (the text
+inside each fence). Names come from the `lint_vault` fixture; unless a case says otherwise the
+file is `models/marts/customer_orders.sql`, changed in the editor and **not saved**. Words that
+never appear in any of them: draft, token, AST, parse tree, scope, lineage, rendered.
+
+What the user sees follows four rules.
+
+1. **The same answer before and after saving.** For a file whose text did not change, what is
+   underlined while typing is what is underlined after a save, at the same places.
+2. **One error per broken statement,** at the place a person would look: where text is missing
+   or wrong, not where the parser gave up.
+3. **Nothing about what is not known.** A column is only called unknown when every input it
+   could come from has all its columns known. Nothing is said about text inside a Jinja call
+   that changed since the last save.
+4. **An error under the cursor waits.** A problem at the place of the last change shows after one
+   second without a key; every other problem within 300 ms of the last key.
+
+A diagnostic has a code, a severity, one message, a place, and sometimes a fix (a light-bulb
+action). `error` is what SingleStore refuses for certain. `warning` builds wrong or fails for
+all we know. `hint` is advice. Positions are `line:column-line:column`, 1-based, end exclusive.
+
+## codes
+
+```
+sql-syntax        error    the statement cannot be read
+unknown-column    warning  a column none of the inputs has
+ambiguous-column  warning  a column more than one input has
+unknown-table     warning  a name after FROM or JOIN that is no CTE, model or source
+not-a-ref         warning  a model read by its table name instead of through ref()
+jinja             error    a Jinja tag that is not complete or does not render
+```
+
+## unknown-column
+
+Line 34, `links.hub_customer_hkey` typed as `links.hub_custmer_hkey`. Place `34:25-34:41`.
+
+```
+`links` has no column `hub_custmer_hkey`. Did you mean `hub_customer_hkey`?
+```
+
+Fix:
+
+```
+Change to `hub_customer_hkey`
+```
+
+Line 26, `orders.amount` typed as `amont`. Place `26:9-26:14`. Five inputs, one near match.
+
+```
+No input of this select has a column `amont`. Did you mean `amount`, from `orders`?
+```
+
+Fix:
+
+```
+Change to `amount`
+```
+
+Line 39, `hub_customer_hkey` typed as `customer_key` (one input, nothing near). Place `39:5-39:17`.
+No fix.
+
+```
+`joined` has no column `customer_key`. Its columns: `hub_customer_hkey`, `customer_bk`, `customer_name`, `country_name`, `amount`, `order_ts`, `order_rank`.
+```
+
+More than eight columns are not listed: the sentence then ends after the first.
+
+```
+`joined` has no column `customer_key`.
+```
+
+In `models/staging/stg_orders_stream.sql` (`select * from` a source whose columns are not
+declared), `select no_such_column from …` gives no diagnostic at all.
+
+## ambiguous-column
+
+Line 29, `customers.hub_customer_hkey` typed as `hub_customer_hkey`. Place `29:26-29:43`.
+
+```
+`hub_customer_hkey` is a column of `customers`, `details` and `links`. Say which one.
+```
+
+Fixes, one per input, at most three:
+
+```
+Qualify as `customers.hub_customer_hkey`
+```
+
+## unknown-table
+
+Line 32, `from customers` typed as `from custmers`. Place `32:10-32:18`.
+
+```
+There is no CTE, model or source named `custmers` here. Did you mean the CTE `customers`?
+```
+
+Fix:
+
+```
+Change to `customers`
+```
+
+Nothing near: no question, no fix, severity `hint`.
+
+```
+`archive.old_orders` is no CTE, model or source of this project, so dbt does not know this model reads it.
+```
+
+## not-a-ref
+
+Line 2, `{{ ref('hub_customer') }}` replaced by `hub_customer`. Place `2:19-2:31`.
+
+```
+`hub_customer` is a model of this project. Read it through `{{ ref('hub_customer') }}`, or dbt will not build it first.
+```
+
+Fix:
+
+```
+Wrap in ref()
+```
+
+## sql-syntax
+
+A comma is missing. Line 26, `orders.amount,` typed without its comma. Place `26:16-26:22`
+(the last word before the gap).
+
+```
+A comma is missing after `orders.amount`.
+```
+
+A comma too many. Line 31, `) as order_rank` typed as `) as order_rank,`. Place `31:24-31:25`.
+
+```
+Remove the comma before `from`, or add a column after it.
+```
+
+Something is missing. Line 36 typed up to `left join countries on`. Place `36:25-36:27`.
+
+```
+Something is missing after `on`.
+```
+
+A parenthesis is not closed. The `)` of line 37 removed. Place `38:1-38:7`, with the `(` of line
+20 (`20:11-20:12`) as a related place.
+
+```
+Expected `)` before `select`: the `(` on line 20 is not closed.
+```
+
+Related place:
+
+```
+This `(` is not closed.
+```
+
+A parenthesis too many. Line 37 typed as `))`. Place `37:2-37:3`.
+
+```
+This `)` closes nothing.
+```
+
+A misspelt keyword. Line 38, `select` typed as `selct`. Place `38:1-38:6`.
+
+```
+`selct` is not SQL here. Did you mean `select`?
+```
+
+Fix:
+
+```
+Change to `select`
+```
+
+Anything else keeps the parser's own words, at the word it stopped on:
+
+```
+SQL syntax error: expected end of statement, found `over`
+```
+
+A scratch file with `select 1; selct 2; select 3 from; select 4` has exactly two errors, on
+`selct` and after the second `from`; the first and last statements are fine.
+
+```
+Something is missing after `from`.
+```
+
+## jinja
+
+Line 2 typed up to `select * from {{ ref('hub_customer') `. Place `2:19-2:21` (the opening).
+
+```
+This `{{` is not closed.
+```
+
+A call to a macro that does not exist, `{{ chunk_were('hub_customer_hkey') }}` on line 3. Place
+`3:8-3:18`.
+
+```
+There is no macro `chunk_were`. Did you mean `chunk_where`?
+```
+
+Fix:
+
+```
+Change to `chunk_where`
+```
+
+While a Jinja error stands, the SQL of the file is not checked, and the status bar tooltip of the
+file says:
+
+```
+SQL checks wait until the Jinja of this file is complete.
+```
