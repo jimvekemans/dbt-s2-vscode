@@ -94,7 +94,7 @@ pub fn explain_previews(
         warehouse: &warehouse,
     };
     let existing = match tables.find_existing(&names) {
-        Ok(existing) => existing,
+        Ok(existing) => existing.iter().map(fold).collect(),
         Err(error) => {
             let _ = warehouse.close();
             return report_failure(cli, &[], error);
@@ -222,7 +222,14 @@ impl TableLookup for AskedTables {
     }
 }
 
-/// The answer of the one lookup made up front.
+fn fold(relation: &RelationKey) -> RelationKey {
+    RelationKey::new(
+        &relation.database.to_lowercase(),
+        &relation.table.to_lowercase(),
+    )
+}
+
+/// The answer of the one lookup made up front, its keys lowercased.
 struct KnownTables {
     existing: BTreeSet<RelationKey>,
 }
@@ -234,7 +241,7 @@ impl TableLookup for KnownTables {
     ) -> Result<BTreeSet<RelationKey>, WarehouseError> {
         Ok(relations
             .iter()
-            .filter(|relation| self.existing.contains(*relation))
+            .filter(|relation| self.existing.contains(&fold(relation)))
             .cloned()
             .collect())
     }

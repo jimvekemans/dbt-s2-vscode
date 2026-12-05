@@ -77,7 +77,8 @@ fn is_sendable(relation: &RelationKey) -> bool {
     clean(&relation.database) && clean(&relation.table)
 }
 
-/// The server compares names without case; the requested spelling is kept.
+/// Answers come back in the server's spelling; matched without case to what was
+/// asked, whose spelling is kept.
 fn fold(relation: &RelationKey) -> RelationKey {
     RelationKey::new(
         &relation.database.to_lowercase(),

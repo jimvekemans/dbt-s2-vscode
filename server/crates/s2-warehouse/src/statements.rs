@@ -6,7 +6,7 @@ use s2_catalog::RelationKey;
 
 use crate::guard::{NotReadOnly, ReadOnlySql, RefusalReason};
 
-/// Names per `table_name in (…)` list: cheap and stable on a cold plan cache.
+/// Names per `lower(table_name) in (…)` list: cheap and stable on a cold plan cache.
 pub const MAX_NAMES_PER_STATEMENT: usize = 500;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -61,7 +61,8 @@ pub fn show_profile_statement() -> ReadOnlySql {
     ReadOnlySql::new("show profile json".to_string(), StatementKind::ShowProfile)
 }
 
-/// Columns of the relations, one statement per database and 500 names.
+/// Columns of the relations, one statement per database and 500 names. The database
+/// is compared as written, the table without case: [`prepare_name_lists`].
 pub fn list_columns_statement(relations: &[RelationKey]) -> Vec<ReadOnlySql> {
     prepare_name_lists(relations)
         .into_iter()
@@ -70,7 +71,7 @@ pub fn list_columns_statement(relations: &[RelationKey]) -> Vec<ReadOnlySql> {
                 "select table_schema, table_name, column_name, ordinal_position, \
                  column_type, is_nullable\n\
                  from information_schema.columns\n\
-                 where table_schema = {} and table_name in ({})\n\
+                 where table_schema = {} and lower(table_name) in ({})\n\
                  order by table_schema, table_name, ordinal_position",
                 quote_text(&database),
                 names
@@ -80,7 +81,8 @@ pub fn list_columns_statement(relations: &[RelationKey]) -> Vec<ReadOnlySql> {
         .collect()
 }
 
-/// Which of the relations exist, one statement per database and 500 names.
+/// Which of the relations exist, one statement per database and 500 names; compared
+/// as in [`list_columns_statement`].
 pub fn list_tables_statement(relations: &[RelationKey]) -> Vec<ReadOnlySql> {
     prepare_name_lists(relations)
         .into_iter()
@@ -88,7 +90,7 @@ pub fn list_tables_statement(relations: &[RelationKey]) -> Vec<ReadOnlySql> {
             let text = format!(
                 "select table_schema, table_name, table_type\n\
                  from information_schema.tables\n\
-                 where table_schema = {} and table_name in ({})",
+                 where table_schema = {} and lower(table_name) in ({})",
                 quote_text(&database),
                 names
             );
@@ -135,13 +137,16 @@ fn require_select(statement: &ReadOnlySql) -> Result<&str, NotReadOnly> {
 }
 
 /// Per database, in name order without repeats: quoted name lists of at most 500.
+/// The server compares database names exactly, as it reads them in a statement
+/// (`information_schema` in any case); table names are lowercased, because the
+/// engine's own tables are listed in uppercase and a server may ignore their case.
 fn prepare_name_lists(relations: &[RelationKey]) -> Vec<(String, String)> {
-    let mut by_database: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    let mut by_database: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for relation in relations {
         by_database
-            .entry(relation.database.as_str())
+            .entry(standardize_database_name(&relation.database))
             .or_default()
-            .push(relation.table.as_str());
+            .push(relation.table.to_lowercase());
     }
     let mut lists = Vec::new();
     for (database, mut tables) in by_database {
@@ -150,10 +155,18 @@ fn prepare_name_lists(relations: &[RelationKey]) -> Vec<(String, String)> {
         for chunk in tables.chunks(MAX_NAMES_PER_STATEMENT) {
             let quoted: Vec<String> =
                 chunk.iter().map(|table| quote_text(table)).collect();
-            lists.push((database.to_string(), quoted.join(", ")));
+            lists.push((database.clone(), quoted.join(", ")));
         }
     }
     lists
+}
+
+/// `information_schema` is read in any case and listed in lowercase.
+pub fn standardize_database_name(database: &str) -> String {
+    match database.eq_ignore_ascii_case("information_schema") {
+        true => "information_schema".to_string(),
+        false => database.to_string(),
+    }
 }
 
 /// A string literal under the session's checked string rules (no `ANSI_QUOTES`, no

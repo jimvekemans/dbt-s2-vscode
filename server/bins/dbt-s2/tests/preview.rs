@@ -203,7 +203,7 @@ fn print_sql_opens_no_connection() {
 -- dbt-s2 preview: what would be sent to 127.0.0.1:3306 as dbt_s2_dev. No connection was opened; every table is assumed to exist.
 select table_schema, table_name, table_type
 from information_schema.tables
-where table_schema = 'dbt_s2_fixture' and table_name in ('stg_orders', 'stg_payments');
+where table_schema = 'dbt_s2_fixture' and lower(table_name) in ('stg_orders', 'stg_payments');
 with orders as (
     select order_id, customer_id, amount, ordered_at
     from `dbt_s2_fixture`.`stg_orders`
@@ -818,8 +818,114 @@ fn a_model_in_another_database_reads_unqualified_tables_from_the_session() {
     let database = std::env::var("SINGLESTORE_DB").unwrap();
     assert!(
         log.contains(&format!(
-            "where table_schema = '{database}' and table_name in ('raw_orders')"
+            "where table_schema = '{database}' and lower(table_name) in ('raw_orders')"
         )),
         "the lookup asks the session's database"
     );
+}
+
+#[test]
+#[ignore = "needs the local warehouse: server/scripts/fixture-warehouse.sh run"]
+fn a_model_reading_the_engines_own_tables_in_their_own_case_previews_rows() {
+    assert_eq!(std::env::var("DBT_S2_LIVE_TESTS").as_deref(), Ok("1"));
+    let database = std::env::var("SINGLESTORE_DB").unwrap();
+    let (project, cache) = prepare_copy("live_shop", "information-schema");
+    std::fs::write(
+        project.join("models/marts/known_tables.sql"),
+        format!(
+            "select table_name, table_type\nfrom information_schema.TABLES\n\
+             where table_schema = '{database}' and table_name = 'raw_orders'\n"
+        ),
+    )
+    .unwrap();
+    let ran = run(
+        &[
+            "preview",
+            "known_tables",
+            "--project",
+            text(&project),
+            "--cache-dir",
+            text(&cache),
+        ],
+        Profile::Live,
+    );
+    assert_eq!(ran.code, 0, "{}{}", ran.stdout, ran.stderr);
+    let header = ran.stdout.lines().next().unwrap();
+    assert!(
+        header.starts_with("known_tables · default · 1 row · "),
+        "{header}"
+    );
+    let log = std::fs::read_to_string(cache.join("live/statements.sql")).unwrap();
+    assert!(
+        log.contains(
+            "where table_schema = 'information_schema' and lower(table_name) in ('tables')"
+        ),
+        "{log}"
+    );
+}
+
+#[test]
+#[ignore = "needs the local warehouse: server/scripts/fixture-warehouse.sh run"]
+fn a_source_on_an_engine_table_declared_in_lowercase_gets_its_columns() {
+    assert_eq!(std::env::var("DBT_S2_LIVE_TESTS").as_deref(), Ok("1"));
+    let (project, cache) = prepare_copy("live_shop", "information-schema-source");
+    let sources = std::fs::read_to_string(project.join("models/sources.yml")).unwrap();
+    let engine_source = "  - name: engine\n    database: information_schema\n    \
+                         schema: information_schema\n    tables:\n      - name: tables\n";
+    std::fs::write(
+        project.join("models/sources.yml"),
+        format!("{sources}{engine_source}"),
+    )
+    .unwrap();
+    let report = cache.parent().unwrap().join("report.md");
+    let ran = run(
+        &[
+            "sync",
+            "--project",
+            text(&project),
+            "--cache-dir",
+            text(&cache),
+            "--report",
+            text(&report),
+        ],
+        Profile::Live,
+    );
+    assert_eq!(ran.code, 0, "{}{}", ran.stdout, ran.stderr);
+    assert!(
+        ran.stdout
+            .starts_with("6 tables asked for, 5 found, 1 not found."),
+        "only raw_regions is missing: {}",
+        ran.stdout
+    );
+}
+
+#[test]
+#[ignore = "needs the local warehouse: server/scripts/fixture-warehouse.sh run"]
+fn a_table_named_in_the_wrong_case_is_sent_and_the_engine_answers() {
+    assert_eq!(std::env::var("DBT_S2_LIVE_TESTS").as_deref(), Ok("1"));
+    let database = std::env::var("SINGLESTORE_DB").unwrap();
+    let (project, cache) = prepare_copy("live_shop", "wrong-case");
+    std::fs::write(
+        project.join("models/marts/shouting.sql"),
+        format!("select order_id\nfrom {database}.RAW_ORDERS\n"),
+    )
+    .unwrap();
+    let ran = run(
+        &[
+            "preview",
+            "shouting",
+            "--project",
+            text(&project),
+            "--cache-dir",
+            text(&cache),
+        ],
+        Profile::Live,
+    );
+    assert_eq!(ran.code, 1, "{}{}", ran.stdout, ran.stderr);
+    let header = ran.stdout.lines().next().unwrap();
+    assert!(
+        header.starts_with("shouting · default · failed after "),
+        "{header}"
+    );
+    assert!(ran.stderr.contains("(SingleStore 1146)"), "{}", ran.stderr);
 }

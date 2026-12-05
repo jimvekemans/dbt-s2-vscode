@@ -222,7 +222,8 @@ fn trace(project: &ProjectSnapshot) -> ProjectLineage {
     build_project_lineage(project, &mut catalog)
 }
 
-/// Knows which tables exist, and records every lookup.
+/// Knows which tables exist, and records every lookup. Compares as the server does:
+/// the database exactly, the table without case.
 struct FakeTables {
     existing: BTreeSet<RelationKey>,
     asked: RefCell<Vec<Vec<RelationKey>>>,
@@ -263,7 +264,12 @@ impl TableLookup for FakeTables {
         self.asked.borrow_mut().push(relations.to_vec());
         Ok(relations
             .iter()
-            .filter(|relation| self.existing.contains(*relation))
+            .filter(|asked| {
+                self.existing.iter().any(|known| {
+                    known.database == asked.database
+                        && known.table.eq_ignore_ascii_case(&asked.table)
+                })
+            })
             .cloned()
             .collect())
     }
@@ -660,6 +666,75 @@ fn spliced_statement_names_only_known_tables() {
     .unwrap();
     assert_eq!(reads.relations, [key("t1"), RelationKey::new("db2", "t2")]);
     assert_eq!(reads.unqualified, [key("t1")]);
+}
+
+/// `stg_customers` replaced by a model whose compiled SQL is `sql`.
+fn resolve_sql(
+    sql: &str,
+    tables: &FakeTables,
+) -> Result<ResolvedStatement, CannotResolve> {
+    let mut project = shop_project();
+    project
+        .nodes
+        .get_mut(&model_id("stg_customers"))
+        .unwrap()
+        .renders = vec![render(RenderVariant::Normal, sql)];
+    let lineage = trace(&project);
+    resolve_statement(
+        &request(&project, "stg_customers", StatementScope::Model),
+        &lineage,
+        tables,
+    )
+}
+
+#[test]
+fn a_table_with_uppercase_letters_is_found() {
+    let resolved = resolve_sql(
+        "select order_id from dbt_s2_fixture.RAW_ORDERS",
+        &FakeTables::fixture(),
+    )
+    .unwrap();
+    assert_eq!(resolved.reads, [RelationKey::new(DATABASE, "RAW_ORDERS")]);
+}
+
+#[test]
+fn a_database_in_another_case_is_not_found() {
+    let refused = resolve_sql(
+        "select order_id from DBT_S2_FIXTURE.raw_orders",
+        &FakeTables::fixture(),
+    )
+    .unwrap_err();
+    assert_eq!(
+        refused.message(),
+        "Cannot preview stg_customers: source shop.raw_orders was not found (no table \
+         DBT_S2_FIXTURE.raw_orders that dbt_s2_dev may read).",
+        "named as the statement spells it"
+    );
+}
+
+#[test]
+fn reads_of_information_schema_resolve_in_any_case() {
+    let mut tables = FakeTables::fixture();
+    tables
+        .existing
+        .insert(RelationKey::new("information_schema", "TABLES"));
+    for written in [
+        "information_schema.tables",
+        "INFORMATION_SCHEMA.TABLES",
+        "Information_Schema.Tables",
+    ] {
+        let sql = format!("select table_name from {written}");
+        let resolved = resolve_sql(&sql, &tables).unwrap();
+        assert_eq!(resolved.reads.len(), 1, "{written}");
+        assert_eq!(
+            resolved.reads[0].database, "information_schema",
+            "{written}"
+        );
+        assert!(
+            resolved.reads[0].table.eq_ignore_ascii_case("tables"),
+            "{written}"
+        );
+    }
 }
 
 #[test]

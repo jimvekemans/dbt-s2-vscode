@@ -135,7 +135,7 @@ fn sync_print_sql_opens_no_connection() {
     );
     assert!(
         columns.contains(
-            "where table_schema = 'dbt_s2_fixture' and table_name in ('raw_customers', \
+            "where table_schema = 'dbt_s2_fixture' and lower(table_name) in ('raw_customers', \
              'raw_orders', 'raw_payments', 'raw_payments_archive', 'raw_regions')"
         ),
         "{columns}"

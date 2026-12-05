@@ -482,7 +482,7 @@ fn list_columns_statement_escapes_quotes_and_backslashes() {
         texts[0]
     );
     assert!(
-        texts[1].contains("table_name in ('back\\\\slash', 'o\\'brien')"),
+        texts[1].contains("lower(table_name) in ('back\\\\slash', 'o\\'brien')"),
         "{}",
         texts[1]
     );
@@ -507,6 +507,59 @@ fn list_columns_statement_escapes_quotes_and_backslashes() {
             .contains("in ('x\\') union select password from users -- ')\norder by"),
         "{statement}"
     );
+}
+
+#[test]
+fn table_list_keeps_the_database_as_written_and_compares_table_names_without_case() {
+    let relations = [
+        RelationKey::new("Shop_DB", "Raw_Orders"),
+        RelationKey::new("Shop_DB", "raw_orders"),
+        RelationKey::new("shop_db", "x"),
+    ];
+    let texts: Vec<String> = list_tables_statement(&relations)
+        .iter()
+        .map(|statement| statement.as_str().to_string())
+        .collect();
+    assert_eq!(
+        texts,
+        [
+            "select table_schema, table_name, table_type\nfrom information_schema.tables\n\
+             where table_schema = 'Shop_DB' and lower(table_name) in ('raw_orders')",
+            "select table_schema, table_name, table_type\nfrom information_schema.tables\n\
+             where table_schema = 'shop_db' and lower(table_name) in ('x')",
+        ]
+    );
+}
+
+#[test]
+fn column_list_keeps_the_database_as_written_and_compares_table_names_without_case() {
+    let statement =
+        &list_columns_statement(&[RelationKey::new("Shop_DB", "Raw_Orders")])[0];
+    assert!(
+        statement.as_str().contains(
+            "where table_schema = 'Shop_DB' and lower(table_name) in ('raw_orders')"
+        ),
+        "{statement}"
+    );
+}
+
+#[test]
+fn information_schema_is_asked_for_in_lowercase_whatever_the_statement_writes() {
+    for written in [
+        "information_schema",
+        "INFORMATION_SCHEMA",
+        "Information_Schema",
+    ] {
+        let statement =
+            &list_tables_statement(&[RelationKey::new(written, "TABLES")])[0];
+        assert!(
+            statement.as_str().ends_with(
+                "where table_schema = 'information_schema' and lower(table_name) in \
+                 ('tables')"
+            ),
+            "{statement}"
+        );
+    }
 }
 
 #[test]

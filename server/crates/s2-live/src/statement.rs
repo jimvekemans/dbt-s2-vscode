@@ -1,7 +1,7 @@
 //! Statement resolution: which render, which part of it, and whether every table it
 //! reads exists. The statement is cut from the compiled text, never printed again.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ops::ControlFlow;
 
 use s2_catalog::RelationKey;
@@ -16,7 +16,7 @@ use s2_sql::sqlparser::ast::{
 use s2_sql::{ParsedSql, locate_span, parse_statements};
 use s2_warehouse::{
     Channel, NotReadOnly, QueryLimits, ReadOnlySql, Warehouse, WarehouseError,
-    list_tables_statement, prepare_read_only_statement,
+    list_tables_statement, prepare_read_only_statement, standardize_database_name,
 };
 
 use crate::relations::describe_source;
@@ -75,7 +75,7 @@ pub struct ResolvedStatement {
     pub variants: Vec<RenderVariant>,
     pub materialization: Materialization,
     pub statement: ReadOnlySql,
-    /// Every table the statement reads, lowercased.
+    /// Every table the statement reads, spelled as it reads them.
     pub reads: Vec<RelationKey>,
     /// Those of `reads` it names without a database.
     pub unqualified_reads: Vec<RelationKey>,
@@ -96,7 +96,8 @@ impl ResolvedStatement {
 
 /// Which of the relations exist and may be read.
 pub trait TableLookup {
-    /// Lowercased.
+    /// Compared as the server compares them: the database as written, the table
+    /// without case. The keys returned may be in any case.
     fn find_existing(
         &self,
         relations: &[RelationKey],
@@ -251,23 +252,30 @@ pub fn resolve_statement(
         })
         .collect();
     let own = fold(&node.relation);
-    let mut names: BTreeSet<RelationKey> = BTreeSet::new();
+    let mut names: BTreeMap<RelationKey, RelationKey> = BTreeMap::new();
     for (_, outcome) in &built {
         if let Ok(statement) = outcome {
-            names.extend(statement.reads.iter().cloned());
+            for read in &statement.reads {
+                names.entry(fold(read)).or_insert_with(|| read.clone());
+            }
         }
     }
     if candidates.contains(&RenderVariant::Normal)
         && node.config.materialization == Materialization::Incremental
     {
-        names.insert(own.clone());
+        names
+            .entry(own.clone())
+            .or_insert_with(|| node.relation.clone());
     }
-    let names: Vec<RelationKey> = names.into_iter().collect();
-    let existing = match names.is_empty() {
+    let names: Vec<RelationKey> = names.into_values().collect();
+    let existing: BTreeSet<RelationKey> = match names.is_empty() {
         true => BTreeSet::new(),
         false => tables
             .find_existing(&names)
-            .map_err(CannotResolve::Lookup)?,
+            .map_err(CannotResolve::Lookup)?
+            .iter()
+            .map(fold)
+            .collect(),
     };
     let chosen = match candidates.as_slice() {
         [only] => *only,
@@ -288,7 +296,7 @@ pub fn resolve_statement(
     let missing: Vec<RelationKey> = statement
         .reads
         .iter()
-        .filter(|relation| !existing.contains(*relation))
+        .filter(|relation| !existing.contains(&fold(relation)))
         .cloned()
         .collect();
     if !missing.is_empty() {
@@ -593,7 +601,8 @@ fn cut_cte_statement(
     Ok(text)
 }
 
-/// What a statement reads, lowercased: every table name that is no CTE of it.
+/// What a statement reads: every table name that is no CTE of it, spelled as
+/// written, once each without regard to case.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct TableReads {
     pub relations: Vec<RelationKey>,
@@ -610,23 +619,23 @@ pub fn gather_table_reads(sql: &str, session_database: &str) -> Option<TableRead
     let mut walk = TableWalk::default();
     let _ = statement.statement.visit(&mut walk);
     let mut reads = TableReads::default();
+    let mut seen: BTreeSet<RelationKey> = BTreeSet::new();
     for name in walk.names {
-        let parts: Vec<String> = name.iter().map(|part| part.to_lowercase()).collect();
-        let key = match parts.as_slice() {
-            [table] if walk.ctes.contains(table) => continue,
-            [table] => {
-                let key = RelationKey::new(&session_database.to_lowercase(), table);
-                if !reads.unqualified.contains(&key) {
-                    reads.unqualified.push(key.clone());
-                }
-                key
+        let key = match name.as_slice() {
+            [table] if walk.ctes.contains(&table.to_lowercase()) => continue,
+            [table] => RelationKey::new(session_database, table),
+            [.., database, table] => {
+                RelationKey::new(&standardize_database_name(database), table)
             }
-            [.., database, table] => RelationKey::new(database, table),
             [] => continue,
         };
-        if !reads.relations.contains(&key) {
-            reads.relations.push(key);
+        if !seen.insert(fold(&key)) {
+            continue;
         }
+        if name.len() == 1 {
+            reads.unqualified.push(key.clone());
+        }
+        reads.relations.push(key);
     }
     Some(reads)
 }
@@ -667,11 +676,11 @@ fn fold(key: &RelationKey) -> RelationKey {
     RelationKey::new(&key.database.to_lowercase(), &key.table.to_lowercase())
 }
 
-/// What reads a missing relation, and how to build it.
+/// Who writes a missing relation, with the relation as the statement spells it.
 enum Missing<'a> {
-    Source(&'a ProjectNode),
-    Built(&'a ProjectNode),
-    Unknown(RelationKey),
+    Source(&'a ProjectNode, &'a RelationKey),
+    Built(&'a ProjectNode, &'a RelationKey),
+    Unknown(&'a RelationKey),
 }
 
 /// A missing source comes first: no dbt command builds it.
@@ -685,25 +694,24 @@ fn describe_missing_tables(
         .iter()
         .map(|relation| find_writer(request.project, relation))
         .collect();
-    let not_built: Vec<RelationKey> = found
+    let not_built: Vec<&RelationKey> = found
         .iter()
         .filter_map(|missing| match missing {
-            Missing::Source(source) => Some(fold(&source.relation)),
-            Missing::Unknown(relation) => Some(relation.clone()),
-            Missing::Built(_) => None,
+            Missing::Source(_, read) | Missing::Unknown(read) => Some(*read),
+            Missing::Built(..) => None,
         })
         .collect();
     if !not_built.is_empty() {
         let names: Vec<String> = found
             .iter()
             .filter_map(|missing| match missing {
-                Missing::Source(source) => {
+                Missing::Source(source, _) => {
                     Some(format!("source {}", describe_source(source).display()))
                 }
-                Missing::Unknown(relation) => {
-                    Some(format!("table {}.{}", relation.database, relation.table))
+                Missing::Unknown(read) => {
+                    Some(format!("table {}.{}", read.database, read.table))
                 }
-                Missing::Built(_) => None,
+                Missing::Built(..) => None,
             })
             .collect();
         let tables: Vec<String> = not_built
@@ -730,19 +738,22 @@ fn describe_missing_tables(
             sql: String::new(),
         };
     }
-    let mut models: Vec<&ProjectNode> = found
+    let mut models: Vec<(&ProjectNode, &RelationKey)> = found
         .iter()
         .filter_map(|missing| match missing {
-            Missing::Built(model) => Some(*model),
+            Missing::Built(model, read) => Some((*model, *read)),
             _ => None,
         })
         .collect();
     let order: Vec<&NodeId> = lineage.nodes().map(|node| &node.summary.id).collect();
-    models.sort_by_key(|model| order.iter().position(|id| **id == model.id));
-    let names: Vec<&str> = models.iter().map(|model| model.name.as_str()).collect();
+    models.sort_by_key(|(model, _)| order.iter().position(|id| **id == model.id));
+    let names: Vec<&str> = models
+        .iter()
+        .map(|(model, _)| model.name.as_str())
+        .collect();
     let tables: Vec<String> = models
         .iter()
-        .map(|model| format!("{}.{}", model.relation.database, model.relation.table))
+        .map(|(_, read)| format!("{}.{}", read.database, read.table))
         .collect();
     let message = match models.len() {
         1 => format!(
@@ -757,7 +768,10 @@ fn describe_missing_tables(
             tables.join(", ")
         ),
     };
-    let verb = match models.iter().all(|model| model.kind == NodeKind::Model) {
+    let verb = match models
+        .iter()
+        .all(|(model, _)| model.kind == NodeKind::Model)
+    {
         true => "run",
         false => "build",
     };
@@ -768,17 +782,14 @@ fn describe_missing_tables(
     }
 }
 
-fn find_writer<'a>(
-    project: &'a ProjectSnapshot,
-    relation: &RelationKey,
-) -> Missing<'a> {
+fn find_writer<'a>(project: &'a ProjectSnapshot, read: &'a RelationKey) -> Missing<'a> {
     let writer = project
         .enabled_nodes()
-        .find(|node| fold(&node.relation) == *relation);
+        .find(|node| fold(&node.relation) == fold(read));
     match writer {
-        Some(node) if node.kind == NodeKind::Source => Missing::Source(node),
-        Some(node) => Missing::Built(node),
-        None => Missing::Unknown(relation.clone()),
+        Some(node) if node.kind == NodeKind::Source => Missing::Source(node, read),
+        Some(node) => Missing::Built(node, read),
+        None => Missing::Unknown(read),
     }
 }
 

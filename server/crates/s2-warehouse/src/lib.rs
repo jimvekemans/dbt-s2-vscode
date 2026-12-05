@@ -33,6 +33,7 @@ pub use statements::{
     MAX_NAMES_PER_STATEMENT, StatementKind, explain_statement, identify_statement,
     list_columns_statement, list_tables_statement, profile_statement,
     reading_check_statement, session_details_statement, show_profile_statement,
+    standardize_database_name,
 };
 
 /// Read-only access to the warehouse. There is no `execute`: every statement is a
