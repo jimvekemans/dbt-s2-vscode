@@ -287,6 +287,35 @@ env_var | environment variable | env_var('$1')
 Macros that dbt calls itself are not offered: materializations, tests, and the per-adapter
 versions of a macro (`default__…`, `singlestore__…`).
 
+## jinja-tag
+
+After line 11 two lines are typed: `    {% if is_incremental() %}` and `    {% ▮ %}` (the editor
+closed the tag itself).
+
+The tag that closes the open block, then what can stand inside it, then the tags that open one.
+
+```
+endif | closes the if on line 12
+elif | another condition | elif $1
+else | when no condition holds
+if | condition | if $1
+for | loop | for $1 in $2
+set | variable | set $1 = $2
+do | a call without output | do $1
+macro | new macro | macro $1($2)
+call | a call with a body | call $1
+filter | a filter over a block | filter $1
+raw | text Jinja leaves alone
+```
+
+When the tag is not closed yet (`    {% ▮` at the end of the line), ` %}` is added to what is
+inserted. With no block open, the list starts at `if`. In a `for`, `else` is offered and `elif`
+is not.
+
+Inside a tag, after its word (`{% if ▮ %}`, `{% elif ▮ %}`, `{% set x = ▮ %}`, `{% do ▮ %}`,
+`{% for x in ▮ %}`), the list is the one of section `jinja`; the quotes of `ref(`, `source(` and
+`var(` work in every tag.
+
 ## config
 
 A new first line is typed: `{{ config(▮) }}`.
@@ -304,6 +333,19 @@ chunks | rebuild in this many parts | chunks=$1
 chunk_output_by | column that splits the result | chunk_output_by='$1'
 unique_key | columns an incremental run matches on | unique_key=[$1]
 incremental_strategy | how an incremental run writes | incremental_strategy='$1'
+```
+
+Inside the brackets of a setting that takes columns (`shard_key=[▮]`), the columns the model
+returns, each inserted with its quotes; inside quotes (`shard_key=['▮']`) without them:
+
+```
+hub_customer_hkey | char(32) | 'hub_customer_hkey'
+customer_bk | varchar(40) | 'customer_bk'
+customer_name | varchar(120) | 'customer_name'
+country_name | varchar(80) | 'country_name'
+order_count | bigint | 'order_count'
+total_amount | decimal(40,2) | 'total_amount'
+last_order_ts | datetime(6) | 'last_order_ts'
 ```
 
 Inside the quotes of `materialized='▮'`:
