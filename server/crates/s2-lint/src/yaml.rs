@@ -1,6 +1,7 @@
 //! Where a setting or a column is written: in a model's YAML entry, or in the
 //! `{{ config(...) }}` call of its template. Line by line, not a YAML parser: the
-//! files are dbt properties files, written in block style.
+//! files are dbt properties files, written in block style; an entry in flow style
+//! (`- {name: x, ...}`) is found by its name.
 
 use s2_sql::TextSpan;
 
@@ -115,12 +116,70 @@ fn find_entry<'a>(lines: &[Line<'a>], model: &str) -> Option<Vec<Line<'a>>> {
         if line.indent != indent {
             continue;
         }
-        let name = item.trim_start().strip_prefix("name:").map(unquote);
-        if name == Some(model) {
+        if read_entry_name(item).map(|(name, _)| name) == Some(model) {
             found = Some((index, line.indent));
         }
     }
     found.map(|(start, _)| lines[start..].to_vec())
+}
+
+/// The name of a list item, `name: x` or `{name: x, ...}`, and its offset in `item`.
+fn read_entry_name(item: &str) -> Option<(&str, usize)> {
+    let trimmed = item.trim_start();
+    let flow = trimmed.strip_prefix('{').map(str::trim_start);
+    let rest = flow.unwrap_or(trimmed).strip_prefix("name:")?;
+    let value = match flow {
+        Some(_) => rest.split([',', '}']).next().unwrap_or(rest),
+        None => rest,
+    };
+    let name = unquote(value);
+    let at = item.len() - rest.len() + value.find(name)?;
+    Some((name, at))
+}
+
+/// The model's name in the first line of its entry.
+fn locate_entry_name(entry: &[Line]) -> Option<TextSpan> {
+    let line = entry.first()?;
+    let item = line.content().strip_prefix("- ")?;
+    let (name, at) = read_entry_name(item)?;
+    Some(line.span(line.indent + 2 + at, name.len()))
+}
+
+fn is_flow_entry(entry: &[Line]) -> bool {
+    entry.first().is_some_and(|line| {
+        line.content()
+            .strip_prefix("- ")
+            .is_some_and(|item| item.trim_start().starts_with('{'))
+    })
+}
+
+/// `key:` anywhere in the entry, as in `config: {shard_key: x}`; with `item`, that
+/// name after it on the same line.
+fn find_inline_key(entry: &[Line], key: &str, item: Option<&str>) -> Option<TextSpan> {
+    for line in entry {
+        let content = line.content();
+        let mut from = 0;
+        while let Some(found) = find_word(&content[from..], key) {
+            let at = from + found;
+            from = at + key.len();
+            let rest = &content[from..];
+            let unquoted = rest.trim_start_matches(['"', '\'']);
+            if !unquoted.trim_start().starts_with(':') {
+                continue;
+            }
+            let key_span = line.span(line.indent + at, key.len());
+            let Some(item) = item else {
+                return Some(key_span);
+            };
+            return match find_word(rest, item) {
+                Some(item_at) => {
+                    Some(line.span(line.indent + from + item_at, item.len()))
+                }
+                None => Some(key_span),
+            };
+        }
+    }
+    None
 }
 
 /// Where a key starts on its line: after a `- ` when it opens a list item.
@@ -190,7 +249,18 @@ pub fn locate_yaml_setting(
         let inside_columns =
             skipped.is_some_and(|(start, end)| *index > start && *index < end);
         !inside_columns && key_offset(&entry[*index], key).is_some()
-    })?;
+    });
+    let Some(key_index) = key_index else {
+        let outside_columns: Vec<Line> = entry
+            .iter()
+            .enumerate()
+            .filter(|(index, _)| {
+                !skipped.is_some_and(|(start, end)| *index > start && *index < end)
+            })
+            .map(|(_, line)| *line)
+            .collect();
+        return find_inline_key(&outside_columns, key, item);
+    };
     let line = entry[key_index];
     let (key_at, value_at) = key_offset(&line, key)?;
     let key_span = line.span(key_at, key.len());
@@ -214,6 +284,9 @@ pub fn locate_yaml_setting(
 pub fn locate_yaml_column(yaml: &str, model: &str, column: &str) -> Option<TextSpan> {
     let lines = split_lines(yaml);
     let entry = find_entry(&lines, model)?;
+    if is_flow_entry(&entry) {
+        return locate_entry_name(&entry);
+    }
     let columns_at = entry
         .iter()
         .position(|line| key_offset(line, "columns").is_some())?;
@@ -301,6 +374,31 @@ pub(crate) fn find_setting_value_end(
     Some(value_start + template[value_start..end].trim_end().len())
 }
 
+/// `key=`, else a dictionary key `'key':` as in `meta={'dbt_s2': {'allow': [...]}}`:
+/// where the key starts and where its value starts.
+fn find_config_key(text: &str, key: &str) -> Option<(usize, usize)> {
+    let mut from = 0;
+    while let Some(found) = find_word(&text[from..], key) {
+        let at = from + found;
+        from = at + key.len();
+        let rest = text[from..].trim_start();
+        if rest.starts_with('=') && !rest.starts_with("==") {
+            return Some((at, from + text[from..].find('=')? + 1));
+        }
+    }
+    for quote in ['\'', '"'] {
+        let quoted = format!("{quote}{key}{quote}");
+        let Some(found) = text.find(&quoted) else {
+            continue;
+        };
+        let after = found + quoted.len();
+        if text[after..].trim_start().starts_with(':') {
+            return Some((found + 1, after + text[after..].find(':')? + 1));
+        }
+    }
+    None
+}
+
 /// `key=` inside the template's `{{ config(...) }}`; with `item`, that name in the value.
 pub fn locate_config_call_setting(
     template: &str,
@@ -309,15 +407,7 @@ pub fn locate_config_call_setting(
 ) -> Option<TextSpan> {
     let arguments = find_config_arguments(template)?;
     let text = &template[arguments.start..arguments.end];
-    let mut from = 0;
-    let key_at = loop {
-        let at = from + find_word(&text[from..], key)?;
-        from = at + key.len();
-        let rest = text[from..].trim_start();
-        if rest.starts_with('=') && !rest.starts_with("==") {
-            break at;
-        }
-    };
+    let (key_at, value_start) = find_config_key(text, key)?;
     let key_span = TextSpan::new(
         arguments.start + key_at,
         arguments.start + key_at + key.len(),
@@ -325,7 +415,6 @@ pub fn locate_config_call_setting(
     let Some(item) = item else {
         return Some(key_span);
     };
-    let value_start = key_at + key.len() + text[key_at + key.len()..].find('=')? + 1;
     let value_end = find_closing(text, value_start, ',').unwrap_or(text.len());
     let value = &text[value_start..value_end];
     match find_word(value, item) {

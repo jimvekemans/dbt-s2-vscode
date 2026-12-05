@@ -328,3 +328,12 @@ pub const SETTING_ELSEWHERE: &str =
 pub(crate) fn filtered_here(input: &str) -> String {
     format!("`{input}` is filtered here")
 }
+
+/// A name in `meta.dbt_s2.allow` that is no rule.
+pub(crate) fn unknown_allowed_rule(name: &str, nearest: Option<&str>) -> String {
+    let first = format!("`{name}` is not a lint rule, so it allows nothing.");
+    match nearest {
+        Some(rule) => format!("{first} Did you mean `{rule}`?"),
+        None => format!("{first} See \"dbt S2: Explain Lint Rule\" for the names."),
+    }
+}
