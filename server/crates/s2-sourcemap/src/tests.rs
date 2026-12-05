@@ -561,3 +561,14 @@ fn text_in_a_branch_that_did_not_render_maps_nowhere() {
     assert_eq!(block_output.len(), 1);
     assert!(compiled[block_output[0].start..block_output[0].end].contains("`db`.`m`"));
 }
+
+#[test]
+fn what_jinja_wrote_is_everything_but_the_copied_text() {
+    let (_template, compiled, source_map) = model_with_ref().source_map();
+    let produced = source_map.gather_produced_spans(compiled.len());
+    let texts: Vec<&str> = produced
+        .iter()
+        .map(|span| &compiled[span.start..span.end])
+        .collect();
+    assert_eq!(texts, ["analytics.stg_customer"]);
+}
