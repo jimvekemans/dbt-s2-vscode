@@ -172,6 +172,30 @@ A missing source comes before missing models: no dbt command builds it.
 Cannot preview stg_orders: source shop.raw_orders was not found (no table dbt_s2_fixture.raw_orders that dbt_s2_dev may read).
 ```
 
+## preview-time-limit
+
+The problem of a preview whose outcome is `timedOut`.
+
+```
+Stopped after 60 s, the time limit in dbtS2.live.timeoutSeconds. The statement was cancelled on the server.
+```
+
+## preview-size-limit
+
+The problem of a preview that stopped at the byte cap: outcome `rows`, the rows read are shown, `moreRows` is true.
+
+```
+Stopped at 16 MB of rows: the page shows the rows read until then.
+```
+
+## preview-connection-lost
+
+The problem of a preview whose outcome is `connectionLost`.
+
+```
+The connection to 127.0.0.1:3306 was lost while the statement ran.
+```
+
 ## preview-offline
 
 ```

@@ -40,6 +40,9 @@ pub enum WorkerCommand {
     InstallPackages,
     /// Columns the metadata worker read; boxed, as they can be many.
     ApplyWarehouseColumns(Box<ApplyRequest>),
+    /// Deletes the kept warehouse columns of this connection and reads the project
+    /// again from YAML alone.
+    ForgetWarehouseColumns,
     Shutdown,
 }
 
@@ -140,6 +143,9 @@ impl Worker {
                 }
                 WorkerCommand::ApplyWarehouseColumns(request) => {
                     self.guard(|worker| worker.apply_warehouse_columns(*request))
+                }
+                WorkerCommand::ForgetWarehouseColumns => {
+                    self.guard(|worker| worker.forget_warehouse_columns())
                 }
                 WorkerCommand::Shutdown => return,
             }
@@ -251,6 +257,29 @@ impl Worker {
                 format!("The kept warehouse columns could not be used: {error}"),
             ),
         }
+    }
+
+    fn forget_warehouse_columns(&mut self) {
+        let Some(ConnectionStatus::Ready(details)) = self.find_connection_status()
+        else {
+            let message = "No warehouse columns are kept: the profile names no \
+                           connection yet.";
+            return self.log(MessageType::INFO, message.to_string());
+        };
+        let address = WarehouseAddress::of(&details);
+        let path = prepare_snapshot_path(&self.options.cache_dir(), &address);
+        match std::fs::remove_file(&path) {
+            Ok(()) => self.log(
+                MessageType::INFO,
+                format!("warehouse columns forgotten: {}", path.display()),
+            ),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => {
+                let message = format!("Cannot delete {}: {error}", path.display());
+                return self.log(MessageType::ERROR, message);
+            }
+        }
+        self.load(PackageInstall::Never);
     }
 
     fn find_connection_status(&self) -> Option<ConnectionStatus> {

@@ -11,7 +11,7 @@ use std::os::unix::net::{UnixListener, UnixStream};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -24,7 +24,8 @@ use s2_engine::{EngineOptions, gather_offline_environment};
 use s2_lsp::{ConnectRequest, WarehouseConnector};
 use s2_warehouse::{
     CancelOutcome, Channel, FakeAnswer, FakeWarehouse, QueryLimits, QueryResult,
-    ReadOnlySql, ResultShape, Warehouse, WarehouseError, list_columns_statement,
+    ReadOnlySql, ResultShape, StoppedBy, Warehouse, WarehouseError,
+    list_columns_statement,
 };
 use serde_json::{Value, json};
 
@@ -35,7 +36,7 @@ const FRESH_PROCESS: &str = "DBT_S2_TEST_FRESH_PROCESS";
 
 type Test = (&'static str, fn());
 
-const TESTS: [Test; 4] = [
+const TESTS: [Test; 13] = [
     (
         "nothing_connects_before_an_explicit_go_live",
         nothing_connects_before_an_explicit_go_live,
@@ -51,6 +52,39 @@ const TESTS: [Test; 4] = [
     (
         "a_fresh_offline_process_keeps_every_column_certain",
         a_fresh_offline_process_keeps_every_column_certain,
+    ),
+    (
+        "going_live_needs_the_accepted_host_port_and_user",
+        going_live_needs_the_accepted_host_port_and_user,
+    ),
+    (
+        "preview_rows_of_a_model_and_a_cte",
+        preview_rows_of_a_model_and_a_cte,
+    ),
+    (
+        "preview_of_a_model_whose_upstream_is_not_built_sends_nothing",
+        preview_of_a_model_whose_upstream_is_not_built_sends_nothing,
+    ),
+    ("preview_fails_while_offline", preview_fails_while_offline),
+    (
+        "preview_is_answered_later_while_hover_stays_fast",
+        preview_is_answered_later_while_hover_stays_fast,
+    ),
+    (
+        "new_preview_replaces_the_running_one",
+        new_preview_replaces_the_running_one,
+    ),
+    (
+        "go_offline_cancels_the_running_preview",
+        go_offline_cancels_the_running_preview,
+    ),
+    (
+        "code_lenses_appear_only_while_live",
+        code_lenses_appear_only_while_live,
+    ),
+    (
+        "forget_warehouse_columns_traces_from_yaml_again",
+        forget_warehouse_columns_traces_from_yaml_again,
     ),
 ];
 
@@ -250,9 +284,9 @@ fn shop_warehouse() -> FakeWarehouse {
         .answer(statement.as_str(), FakeAnswer::Rows(vec![columns_batch()]))
 }
 
-struct SharedFake(Arc<FakeWarehouse>);
+struct SharedShop(Arc<ShopWarehouse>);
 
-impl Warehouse for SharedFake {
+impl Warehouse for SharedShop {
     fn query(
         &self,
         statement: &ReadOnlySql,
@@ -284,7 +318,7 @@ impl Warehouse for SharedFake {
 
 /// Connects to the fake, or fails with the next queued error.
 struct FakeConnector {
-    warehouse: Arc<FakeWarehouse>,
+    warehouse: Arc<ShopWarehouse>,
     failures: Mutex<VecDeque<WarehouseError>>,
     connects: AtomicUsize,
 }
@@ -292,7 +326,7 @@ struct FakeConnector {
 impl FakeConnector {
     fn new() -> Arc<FakeConnector> {
         Arc::new(FakeConnector {
-            warehouse: Arc::new(shop_warehouse()),
+            warehouse: Arc::new(ShopWarehouse::new()),
             failures: Mutex::new(VecDeque::new()),
             connects: AtomicUsize::new(0),
         })
@@ -317,10 +351,169 @@ impl WarehouseConnector for FakeConnector {
         if let Some(error) = self.failures.lock().unwrap().pop_front() {
             return Err(error);
         }
-        let shared = SharedFake(self.warehouse.clone());
+        let shared = SharedShop(self.warehouse.clone());
         let logged =
             s2_warehouse::LoggedWarehouse::new(shared, request.statement_log.clone());
         Ok(Arc::new(logged))
+    }
+}
+
+/// The fixture warehouse: column lists from the fake; table lists of the tables
+/// `fixture-warehouse.sh up` builds; three rows for any preview; a statement holding
+/// `sleep(` runs until cancelled.
+/// Cancelled yet, and its wake-up.
+type Run = (Mutex<bool>, Condvar);
+
+struct ShopWarehouse {
+    columns: FakeWarehouse,
+    sent: Mutex<Vec<(Channel, String)>>,
+    running: Mutex<Option<Arc<Run>>>,
+}
+
+const BUILT: [&str; 10] = [
+    "raw_customers",
+    "raw_orders",
+    "raw_payments",
+    "raw_payments_archive",
+    "stg_orders",
+    "stg_payments",
+    "order_payments",
+    "daily_revenue",
+    "orders_incremental",
+    "payment_columns",
+];
+
+impl ShopWarehouse {
+    fn new() -> ShopWarehouse {
+        ShopWarehouse {
+            columns: shop_warehouse(),
+            sent: Mutex::new(Vec::new()),
+            running: Mutex::new(None),
+        }
+    }
+
+    fn sent(&self) -> Vec<(Channel, String)> {
+        self.sent.lock().unwrap().clone()
+    }
+
+    fn table_rows(sql: &str) -> RecordBatch {
+        let found: Vec<&str> = BUILT
+            .iter()
+            .copied()
+            .filter(|table| sql.contains(&format!("'{table}'")))
+            .collect();
+        let text = |name: &str| Field::new(name, DataType::Utf8, false);
+        let schema = Schema::new(vec![
+            text("TABLE_SCHEMA"),
+            text("TABLE_NAME"),
+            text("TABLE_TYPE"),
+        ]);
+        RecordBatch::try_new(
+            Arc::new(schema),
+            vec![
+                Arc::new(StringArray::from(vec![DATABASE; found.len()])),
+                Arc::new(StringArray::from(found.clone())),
+                Arc::new(StringArray::from(vec!["VIEW"; found.len()])),
+            ],
+        )
+        .unwrap()
+    }
+
+    fn three_rows() -> RecordBatch {
+        let schema = Schema::new(vec![
+            Field::new("order_id", DataType::UInt64, false),
+            Field::new("note", DataType::Utf8, true),
+        ]);
+        RecordBatch::try_new(
+            Arc::new(schema),
+            vec![
+                Arc::new(UInt64Array::from(vec![1, 2, 3])),
+                Arc::new(StringArray::from(vec![
+                    Some("x".repeat(2_500)),
+                    None,
+                    Some(String::new()),
+                ])),
+            ],
+        )
+        .unwrap()
+    }
+
+    fn run_until_cancelled(&self, limits: &QueryLimits) -> WarehouseError {
+        let run = Arc::new((Mutex::new(false), Condvar::new()));
+        *self.running.lock().unwrap() = Some(run.clone());
+        let started = Instant::now();
+        let mut cancelled = run.0.lock().unwrap();
+        while !*cancelled && started.elapsed() < limits.timeout {
+            let left = limits.timeout.saturating_sub(started.elapsed());
+            cancelled = run.1.wait_timeout(cancelled, left).unwrap().0;
+        }
+        let was_cancelled = *cancelled;
+        drop(cancelled);
+        *self.running.lock().unwrap() = None;
+        match was_cancelled {
+            true => WarehouseError::Cancelled,
+            false => WarehouseError::TimedOut {
+                after: started.elapsed(),
+            },
+        }
+    }
+}
+
+impl Warehouse for ShopWarehouse {
+    fn query(
+        &self,
+        statement: &ReadOnlySql,
+        channel: Channel,
+        limits: &QueryLimits,
+    ) -> Result<QueryResult, WarehouseError> {
+        let sql = statement.as_str();
+        if sql.contains("information_schema.columns") {
+            let result = self.columns.query(statement, channel, limits);
+            self.sent.lock().unwrap().push((channel, sql.to_string()));
+            return result;
+        }
+        self.sent.lock().unwrap().push((channel, sql.to_string()));
+        let batch = match sql {
+            _ if sql.contains("information_schema.tables") => Self::table_rows(sql),
+            _ if sql.contains("sleep(") => return Err(self.run_until_cancelled(limits)),
+            _ => Self::three_rows(),
+        };
+        Ok(QueryResult {
+            schema: batch.schema(),
+            rows: batch.num_rows(),
+            bytes: batch.get_array_memory_size(),
+            batches: vec![batch],
+            stopped_by: StoppedBy::EndOfResult,
+            elapsed: Duration::from_millis(400),
+        })
+    }
+
+    fn describe(
+        &self,
+        statement: &ReadOnlySql,
+        channel: Channel,
+    ) -> Result<ResultShape, WarehouseError> {
+        self.columns.describe(statement, channel)
+    }
+
+    fn cancel_running(
+        &self,
+        channel: Channel,
+    ) -> Result<CancelOutcome, WarehouseError> {
+        if channel != Channel::Interactive {
+            return Ok(CancelOutcome::NothingRunning);
+        }
+        let Some(run) = self.running.lock().unwrap().clone() else {
+            return Ok(CancelOutcome::NothingRunning);
+        };
+        *run.0.lock().unwrap() = true;
+        run.1.notify_all();
+        Ok(CancelOutcome::Cancelled)
+    }
+
+    fn close(&self) -> Result<(), WarehouseError> {
+        self.cancel_running(Channel::Interactive)?;
+        Ok(())
     }
 }
 
@@ -335,6 +528,10 @@ struct Client {
     writer: UnixStream,
     next_id: i32,
     notifications: Vec<Notification>,
+    /// Answers that arrived while another was awaited.
+    answers: Vec<(RequestId, Result<Value, String>)>,
+    /// Methods of the requests the server sent.
+    requests: Vec<String>,
     server: Option<JoinHandle<()>>,
 }
 
@@ -368,6 +565,8 @@ impl Client {
             writer: stream,
             next_id: 0,
             notifications: Vec::new(),
+            answers: Vec::new(),
+            requests: Vec::new(),
             server: Some(server),
         };
         let options = json!({
@@ -377,7 +576,8 @@ impl Client {
         });
         client.request(
             "initialize",
-            json!({"processId": null, "rootUri": null, "capabilities": {},
+            json!({"processId": null, "rootUri": null,
+                   "capabilities": {"workspace": {"codeLens": {"refreshSupport": true}}},
                    "initializationOptions": options}),
         );
         client.notify("initialized", json!({}));
@@ -408,18 +608,63 @@ impl Client {
 
     /// The result, or the error message.
     fn ask(&mut self, method: &str, params: Value) -> Result<Value, String> {
+        let id = self.send_request(method, params);
+        self.wait_for_answer(&id)
+    }
+
+    fn send_request(&mut self, method: &str, params: Value) -> RequestId {
         self.next_id += 1;
         let id = RequestId::from(self.next_id);
         self.send(Request::new(id.clone(), method.to_string(), params).into());
+        id
+    }
+
+    /// The answer to an earlier request; other answers that arrive are kept.
+    fn wait_for_answer(&mut self, id: &RequestId) -> Result<Value, String> {
+        if let Some(position) = self.answers.iter().position(|(known, _)| known == id) {
+            return self.answers.remove(position).1;
+        }
         loop {
             match self.receive() {
-                Message::Response(response) if response.id == id => {
+                Message::Response(response) if response.id == *id => {
                     return response.response_result.map_err(|error| error.message);
                 }
+                Message::Response(response) => self.answers.push((
+                    response.id,
+                    response.response_result.map_err(|error| error.message),
+                )),
                 Message::Notification(note) => self.notifications.push(note),
-                _ => {}
+                Message::Request(request) => self.requests.push(request.method),
             }
         }
+    }
+
+    fn cancel(&mut self, id: &RequestId) {
+        self.notify("$/cancelRequest", json!({ "id": id }));
+    }
+
+    fn uri(&self, relative: &str) -> String {
+        format!("file://{}", self.project.join(relative).display())
+    }
+
+    fn preview(&mut self, relative: &str, scope: Value) -> RequestId {
+        self.preview_within(relative, scope, 60)
+    }
+
+    fn preview_within(
+        &mut self,
+        relative: &str,
+        scope: Value,
+        seconds: u32,
+    ) -> RequestId {
+        let params = json!({
+            "textDocument": {"uri": self.uri(relative)},
+            "scope": scope,
+            "rowLimit": 2,
+            "timeoutSeconds": seconds,
+            "unsaved": false,
+        });
+        self.send_request("dbtS2/previewRows", params)
     }
 
     fn request(&mut self, method: &str, params: Value) -> Value {
@@ -519,7 +764,7 @@ fn nothing_connects_before_an_explicit_go_live() {
     assert!(!client.cache.join("live/statements.sql").exists());
     assert!(!client.cache.join("warehouse").exists());
 
-    let live = client.request("dbtS2/goLive", Value::Null);
+    let live = client.request("dbtS2/goLive", accepted());
     assert_eq!(live["connection"]["phase"], "live");
     assert_eq!(connector.connects(), 1);
     client.shutdown();
@@ -532,7 +777,7 @@ fn status_reports_offline_connecting_live_failed() {
     assert_eq!(ready["connection"]["phase"], "offline");
     assert_eq!(ready["connection"]["target"], "default");
 
-    client.request("dbtS2/goLive", json!({}));
+    client.request("dbtS2/goLive", accepted());
     let connecting = client.wait_for_connection("connecting");
     assert_eq!(
         connecting["connection"]["message"],
@@ -556,7 +801,7 @@ fn status_reports_offline_connecting_live_failed() {
         address: "127.0.0.1:3399".to_string(),
         reason: "connection refused".to_string(),
     });
-    let failed = client.request("dbtS2/goLive", Value::Null);
+    let failed = client.request("dbtS2/goLive", accepted());
     assert_eq!(failed["connection"]["phase"], "failed");
     assert_eq!(failed["sync"], Value::Null);
     client.wait_for_connection("connecting");
@@ -596,7 +841,7 @@ fn go_live_reads_the_warehouse_columns_and_every_column_becomes_certain() {
     assert!((before - 27.0 / 34.0).abs() < 1e-9, "{ready}");
     assert_eq!(ready["connection"]["columnsReadAt"], Value::Null);
 
-    let went_live = client.request("dbtS2/goLive", Value::Null);
+    let went_live = client.request("dbtS2/goLive", accepted());
     assert_eq!(went_live["connection"]["phase"], "live");
     let first = &went_live["sync"];
     assert_eq!(
@@ -660,7 +905,7 @@ fn a_fresh_offline_process_keeps_every_column_certain() {
     let connector = FakeConnector::new();
     let mut client = Client::start("fresh-process", connector.clone());
     client.wait_until_ready();
-    client.request("dbtS2/goLive", Value::Null);
+    client.request("dbtS2/goLive", accepted());
     client.wait_for_status("every column certain", |status| {
         status["certainShare"] == 1.0
     });
@@ -700,4 +945,357 @@ fn serve_the_kept_columns_offline(project: &Path, cache: &Path) {
     client.shutdown();
     assert_eq!(connector.connects(), 0);
     println!("served offline with every column certain");
+}
+
+// ----------------------------------------------------------------------------------
+// Preview
+// ----------------------------------------------------------------------------------
+
+fn accepted() -> Value {
+    json!({"accepted": {"host": "127.0.0.1", "port": "3306", "user": "dbt_s2_dev"}})
+}
+
+fn golden(name: &str) -> String {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fixtures/live/goldens/messages.md");
+    let text = std::fs::read_to_string(path).unwrap();
+    let section = text.split(&format!("\n## {name}\n")).nth(1).unwrap();
+    section
+        .split("```\n")
+        .nth(1)
+        .unwrap()
+        .trim_end()
+        .to_string()
+}
+
+/// The fixture plus a model that runs until cancelled, live on the fake.
+fn start_live_with_slow_model(name: &str) -> (Client, Arc<FakeConnector>) {
+    let scratch = scratch_root().join(name);
+    let _ = std::fs::remove_dir_all(&scratch);
+    let project = scratch.join("project");
+    copy_directory(&fixture(), &project);
+    std::fs::write(
+        project.join("models/marts/slow_orders.sql"),
+        "select sleep(30) as slept, order_id\nfrom {{ ref('stg_orders') }}\n",
+    )
+    .unwrap();
+    let connector = FakeConnector::new();
+    let mut client = Client::start_in(
+        &scratch,
+        &project,
+        &scratch.join("cache"),
+        connector.clone(),
+    );
+    client.wait_until_ready();
+    client.request("dbtS2/goLive", accepted());
+    (client, connector)
+}
+
+fn going_live_needs_the_accepted_host_port_and_user() {
+    let connector = FakeConnector::new();
+    let mut client = Client::start("accepted-target", connector.clone());
+    client.wait_until_ready();
+    let refused = client.ask("dbtS2/goLive", Value::Null).unwrap_err();
+    assert!(
+        refused.contains("needs the host, port and user"),
+        "{refused}"
+    );
+    let other = json!({"accepted": {"host": "127.0.0.1", "port": "3307", "user": "dbt_s2_dev"}});
+    let refused = client.ask("dbtS2/goLive", other).unwrap_err();
+    assert_eq!(
+        refused,
+        golden("target-changed").replace("3307", "3306"),
+        "the text names where the profile points now"
+    );
+    assert_eq!(connector.connects(), 0);
+    client.shutdown();
+}
+
+fn preview_rows_of_a_model_and_a_cte() {
+    let connector = FakeConnector::new();
+    let mut client = Client::start("preview-rows", connector.clone());
+    client.wait_until_ready();
+    client.request("dbtS2/goLive", accepted());
+
+    let id =
+        client.preview("models/marts/order_payments.sql", json!({"kind": "model"}));
+    let result = client.wait_for_answer(&id).unwrap();
+    assert_eq!(result["outcome"], "rows", "{result}");
+    assert_eq!(
+        result["header"],
+        "order_payments · default · 2 rows, more exist · 0.4 s"
+    );
+    assert_eq!(result["node"], "model.live_shop.order_payments");
+    assert_eq!(result["moreRows"], true);
+    assert_eq!(result["stale"], false);
+    let page = &result["page"];
+    assert_eq!(
+        page["columns"][0],
+        json!({"name": "order_id", "type": "uint64", "kind": "number"})
+    );
+    assert_eq!(page["rows"].as_array().unwrap().len(), 2);
+    assert_eq!(page["rows"][0][1]["length"], 2_500);
+    assert_eq!(page["rows"][1][1], Value::Null);
+    let sql = result["sql"].as_str().unwrap();
+    assert!(sql.starts_with("with orders as ("), "{sql}");
+    assert!(
+        sql.ends_with("left join paid p on p.order_id = o.order_id limit 3"),
+        "{sql}"
+    );
+
+    let cell = client.request(
+        "dbtS2/cellText",
+        json!({"resultId": result["resultId"], "row": 0, "column": 1}),
+    );
+    assert_eq!(cell["text"].as_str().unwrap().len(), 2_500);
+
+    let id = client.preview(
+        "models/marts/order_payments.sql",
+        json!({"kind": "at", "position": {"line": 12, "character": 8}}),
+    );
+    let result = client.wait_for_answer(&id).unwrap();
+    assert_eq!(result["cte"], "paid");
+    assert_eq!(result["node"], Value::Null);
+    assert!(
+        result["header"]
+            .as_str()
+            .unwrap()
+            .starts_with("paid · order_payments · default · "),
+        "{result}"
+    );
+    assert!(
+        result["sql"]
+            .as_str()
+            .unwrap()
+            .ends_with("select * from paid limit 3")
+    );
+    let replaced = client
+        .ask(
+            "dbtS2/cellText",
+            json!({"resultId": 1, "row": 0, "column": 1}),
+        )
+        .unwrap_err();
+    assert_eq!(replaced, "A newer preview replaced this result.");
+
+    let lookups: Vec<String> = connector
+        .warehouse
+        .sent()
+        .into_iter()
+        .filter(|(channel, sql)| {
+            *channel == Channel::Metadata && sql.contains("information_schema.tables")
+        })
+        .map(|(_, sql)| sql)
+        .collect();
+    assert_eq!(lookups.len(), 2, "one table lookup per preview");
+
+    let log = client.request("dbtS2/statementLog", Value::Null);
+    assert_eq!(log["exists"], true);
+    let logged = std::fs::read_to_string(log["path"].as_str().unwrap()).unwrap();
+    assert!(logged.contains("select * from paid limit 3;"), "{logged}");
+    client.shutdown();
+}
+
+fn preview_of_a_model_whose_upstream_is_not_built_sends_nothing() {
+    let connector = FakeConnector::new();
+    let mut client = Client::start("preview-missing", connector.clone());
+    client.wait_until_ready();
+    client.request("dbtS2/goLive", accepted());
+    let id =
+        client.preview("models/marts/customer_orders.sql", json!({"kind": "model"}));
+    let result = client.wait_for_answer(&id).unwrap();
+    assert_eq!(result["outcome"], "tableMissing");
+    assert_eq!(result["header"], golden("result-header-not-sent"));
+    let golden_text = golden("upstream-missing");
+    let (message, command) = golden_text.split_once('\n').unwrap();
+    assert_eq!(result["problem"]["message"], message);
+    assert_eq!(result["problem"]["command"], command);
+    let previews = connector
+        .warehouse
+        .sent()
+        .into_iter()
+        .filter(|(channel, _)| *channel == Channel::Interactive)
+        .count();
+    assert_eq!(previews, 0, "nothing was sent on the interactive session");
+    client.shutdown();
+}
+
+fn preview_fails_while_offline() {
+    let connector = FakeConnector::new();
+    let mut client = Client::start("preview-offline", connector.clone());
+    client.wait_until_ready();
+    let id =
+        client.preview("models/marts/order_payments.sql", json!({"kind": "model"}));
+    assert_eq!(
+        client.wait_for_answer(&id).unwrap_err(),
+        golden("preview-offline")
+    );
+    assert_eq!(connector.connects(), 0);
+    client.shutdown();
+}
+
+fn preview_is_answered_later_while_hover_stays_fast() {
+    let (mut client, connector) = start_live_with_slow_model("preview-later");
+    let id = client.preview("models/marts/slow_orders.sql", json!({"kind": "model"}));
+    std::thread::sleep(Duration::from_millis(300));
+    let started = Instant::now();
+    let hover = client.request(
+        "textDocument/hover",
+        json!({"textDocument": {"uri": client.uri("models/marts/order_payments.sql")},
+               "position": {"line": 1, "character": 12}}),
+    );
+    assert!(
+        started.elapsed() < Duration::from_millis(500),
+        "{:?}",
+        started.elapsed()
+    );
+    assert!(hover.is_object(), "{hover}");
+
+    let started = Instant::now();
+    client.cancel(&id);
+    let result = client.wait_for_answer(&id).unwrap();
+    assert!(
+        started.elapsed() < Duration::from_secs(1),
+        "{:?}",
+        started.elapsed()
+    );
+    assert_eq!(result["outcome"], "cancelled");
+    let header = result["header"].as_str().unwrap();
+    assert!(
+        header.starts_with("slow_orders · default · cancelled after "),
+        "{header}"
+    );
+    assert!(connector.warehouse.running.lock().unwrap().is_none());
+    client.shutdown();
+}
+
+fn new_preview_replaces_the_running_one() {
+    let (mut client, _connector) = start_live_with_slow_model("preview-replaced");
+    let slow = client.preview("models/marts/slow_orders.sql", json!({"kind": "model"}));
+    std::thread::sleep(Duration::from_millis(300));
+    let fast =
+        client.preview("models/marts/order_payments.sql", json!({"kind": "model"}));
+    let first = client.wait_for_answer(&slow).unwrap();
+    assert_eq!(first["outcome"], "cancelled");
+    let second = client.wait_for_answer(&fast).unwrap();
+    assert_eq!(second["outcome"], "rows");
+    assert_eq!(first["problem"], Value::Null, "the header says it");
+
+    let timed = client.preview_within(
+        "models/marts/slow_orders.sql",
+        json!({"kind": "model"}),
+        1,
+    );
+    let result = client.wait_for_answer(&timed).unwrap();
+    assert_eq!(result["outcome"], "timedOut");
+    assert_eq!(
+        result["header"],
+        "slow_orders · default · stopped after 1 s (time limit)"
+    );
+    assert_eq!(
+        result["problem"]["message"],
+        golden("preview-time-limit").replace("60 s", "1 s")
+    );
+    client.shutdown();
+}
+
+fn go_offline_cancels_the_running_preview() {
+    let (mut client, _connector) = start_live_with_slow_model("preview-offline-cancel");
+    let slow = client.preview("models/marts/slow_orders.sql", json!({"kind": "model"}));
+    std::thread::sleep(Duration::from_millis(300));
+    client.request("dbtS2/goOffline", Value::Null);
+    let result = client.wait_for_answer(&slow).unwrap();
+    assert_eq!(result["outcome"], "cancelled");
+
+    client.request("dbtS2/goLive", accepted());
+    let slow = client.preview("models/marts/slow_orders.sql", json!({"kind": "model"}));
+    std::thread::sleep(Duration::from_millis(300));
+    let started = Instant::now();
+    client.shutdown();
+    assert!(
+        started.elapsed() < Duration::from_secs(5),
+        "shutdown waited for it"
+    );
+    let _ = slow;
+}
+
+fn code_lenses_appear_only_while_live() {
+    let connector = FakeConnector::new();
+    let mut client = Client::start("code-lenses", connector);
+    client.wait_until_ready();
+    let params =
+        json!({"textDocument": {"uri": client.uri("models/marts/order_payments.sql")}});
+    assert_eq!(
+        client.request("textDocument/codeLens", params.clone()),
+        json!([])
+    );
+    client.request("dbtS2/goLive", accepted());
+    client.wait_for_connection("live");
+    let lenses = client.request("textDocument/codeLens", params);
+    let shown: Vec<(u64, String, Value)> = lenses
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|lens| {
+            (
+                lens["range"]["start"]["line"].as_u64().unwrap(),
+                lens["command"]["title"].as_str().unwrap().to_string(),
+                lens["command"]["arguments"].clone(),
+            )
+        })
+        .collect();
+    let uri = client.uri("models/marts/order_payments.sql");
+    assert_eq!(
+        shown,
+        [
+            (0, "Preview".to_string(), json!([uri])),
+            (0, "Preview orders".to_string(), json!([uri, "orders"])),
+            (5, "Preview payments".to_string(), json!([uri, "payments"])),
+            (10, "Preview paid".to_string(), json!([uri, "paid"])),
+        ]
+    );
+    assert_eq!(lenses[1]["command"]["command"], "dbtS2.previewCte");
+    assert!(
+        client
+            .requests
+            .iter()
+            .any(|method| method == "workspace/codeLens/refresh"),
+        "{:?}",
+        client.requests
+    );
+    client.shutdown();
+}
+
+fn forget_warehouse_columns_traces_from_yaml_again() {
+    let connector = FakeConnector::new();
+    let mut client = Client::start("forget-columns", connector);
+    client.wait_until_ready();
+    client.request("dbtS2/goLive", accepted());
+    client.wait_for_status("every column certain", |status| {
+        status["certainShare"] == 1.0
+    });
+    assert_eq!(
+        std::fs::read_dir(client.cache.join("warehouse"))
+            .unwrap()
+            .count(),
+        1
+    );
+    assert_eq!(
+        client.request("dbtS2/forgetWarehouseColumns", Value::Null),
+        Value::Null
+    );
+    let status = client.wait_for_status("traced from YAML", |status| {
+        status["phase"] == "ready" && status["certainShare"] != 1.0
+    });
+    assert!(
+        (certain_share(&status) - 27.0 / 34.0).abs() < 1e-9,
+        "{status}"
+    );
+    assert_eq!(status["connection"]["columnsReadAt"], Value::Null);
+    assert_eq!(
+        std::fs::read_dir(client.cache.join("warehouse"))
+            .unwrap()
+            .count(),
+        0
+    );
+    client.shutdown();
 }

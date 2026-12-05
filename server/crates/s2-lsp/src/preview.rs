@@ -1,0 +1,633 @@
+//! The live worker: runs one preview at a time on the interactive channel and answers
+//! its request when the rows are in, the statement was refused or failed, or the
+//! request was cancelled. The main thread never waits on it.
+
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+
+use crossbeam_channel::{Receiver, Sender};
+use lsp_server::{ErrorCode, RequestId, Response};
+use s2_live::{
+    CannotResolve, HeaderFacts, PreviewEnd, ResolvedStatement, SavedState,
+    StatementRequest, StatementScope, TemplateSpot, VariantChoice, WarehouseTables,
+    describe_rejection, render_result_header, resolve_statement,
+    shape_preview_statement, shape_result_page,
+};
+use s2_project::NodeId;
+use s2_warehouse::{
+    Channel, ConnectionDetails, QueryLimits, QueryResult, Warehouse, WarehouseError,
+};
+
+use crate::analysis::Analysis;
+use crate::protocol::{
+    CellKind, PreviewOutcome, PreviewParams, PreviewProblem, PreviewResult,
+    PreviewScope, RenderVariantName, ResultCell, ResultColumn, ResultPage,
+};
+use crate::reports::name_of_variant;
+use crate::worker::WorkerEvent;
+
+/// How often a cancel is sent again while the statement has not ended: a cancel
+/// that arrives before the statement reaches the server finds nothing to stop.
+const CANCEL_REPEAT: Duration = Duration::from_millis(50);
+
+/// The connection the metadata worker opened, shared with the live worker.
+pub struct LiveConnection {
+    pub warehouse: Arc<dyn Warehouse>,
+    pub details: ConnectionDetails,
+}
+
+pub type ConnectionSlot = Arc<Mutex<Option<Arc<LiveConnection>>>>;
+
+/// The rows of the last preview, so a shortened cell can be read whole.
+pub struct KeptResult {
+    pub result_id: u32,
+    pub result: QueryResult,
+}
+
+pub type KeptSlot = Arc<Mutex<Option<KeptResult>>>;
+
+/// Set by the main thread; watched while the statement runs.
+#[derive(Default)]
+pub struct CancelToken {
+    state: Mutex<TokenState>,
+    wake: Condvar,
+}
+
+#[derive(Default)]
+struct TokenState {
+    cancelled: bool,
+    finished: bool,
+}
+
+impl CancelToken {
+    pub fn cancel(&self) {
+        lock(&self.state).cancelled = true;
+        self.wake.notify_all();
+    }
+
+    pub fn is_cancelled(&self) -> bool {
+        lock(&self.state).cancelled
+    }
+
+    fn finish(&self) {
+        lock(&self.state).finished = true;
+        self.wake.notify_all();
+    }
+
+    /// Until the statement ends: once cancelled, cancels it on the server, again and
+    /// again.
+    fn watch(&self, warehouse: &dyn Warehouse) {
+        let mut state = lock(&self.state);
+        while !state.finished {
+            if state.cancelled {
+                drop(state);
+                let _ = warehouse.cancel_running(Channel::Interactive);
+                state = lock(&self.state);
+                if state.finished {
+                    break;
+                }
+                state = wait(&self.wake, state, CANCEL_REPEAT);
+                continue;
+            }
+            state = self
+                .wake
+                .wait(state)
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+        }
+    }
+}
+
+pub struct PreviewJob {
+    pub id: RequestId,
+    pub result_id: u32,
+    pub params: PreviewParams,
+    pub analysis: Analysis,
+    pub node: NodeId,
+    pub template: String,
+    /// The preview could not wait for the last save to be read.
+    pub stale: bool,
+    pub token: Arc<CancelToken>,
+}
+
+pub enum LiveCommand {
+    Preview(Box<PreviewJob>),
+    Shutdown,
+}
+
+pub fn spawn_live_worker(
+    connection: ConnectionSlot,
+    kept: KeptSlot,
+    events: Sender<WorkerEvent>,
+) -> std::io::Result<(Sender<LiveCommand>, JoinHandle<()>)> {
+    let (commands, received) = crossbeam_channel::unbounded();
+    let handle = std::thread::Builder::new()
+        .name("dbt-s2-live".to_string())
+        .spawn(move || run_live_worker(&received, &connection, &kept, &events))?;
+    Ok((commands, handle))
+}
+
+fn run_live_worker(
+    commands: &Receiver<LiveCommand>,
+    connection: &ConnectionSlot,
+    kept: &KeptSlot,
+    events: &Sender<WorkerEvent>,
+) {
+    for command in commands {
+        let LiveCommand::Preview(job) = command else {
+            return;
+        };
+        let live = lock(connection).clone();
+        let response = match live {
+            Some(live) => run_preview(&job, &live, kept),
+            None => Err(PREVIEW_OFFLINE.to_string()),
+        };
+        let response = match response {
+            Ok(result) => match serde_json::to_value(result) {
+                Ok(value) => Response::new_ok(job.id.clone(), value),
+                Err(error) => Response::new_err(
+                    job.id.clone(),
+                    ErrorCode::InternalError as i32,
+                    error.to_string(),
+                ),
+            },
+            Err(message) => Response::new_err(
+                job.id.clone(),
+                ErrorCode::RequestFailed as i32,
+                message,
+            ),
+        };
+        let _ = events.send(WorkerEvent::Answer(response));
+    }
+}
+
+pub const PREVIEW_OFFLINE: &str =
+    "dbt S2 is offline. Go live first: the warehouse is only read while live.";
+
+fn run_preview(
+    job: &PreviewJob,
+    live: &LiveConnection,
+    kept: &KeptSlot,
+) -> Result<PreviewResult, String> {
+    let started = Instant::now();
+    let project_node = job
+        .analysis
+        .find_project_node(&job.node)
+        .ok_or_else(|| "not a model of this project".to_string())?;
+    let mut result = prepare_result(job, &project_node.name, live.details.target());
+    if job.token.is_cancelled() {
+        return Ok(cancelled(result, &job.params, Duration::ZERO));
+    }
+    let request = StatementRequest {
+        project: &job.analysis.project.snapshot,
+        model: job.node.clone(),
+        variant: choose_variant(job.params.variant),
+        scope: prepare_scope(&job.params.scope, &job.template),
+        target: live.details.target().to_string(),
+        user: live.details.user(),
+    };
+    let tables = WarehouseTables {
+        warehouse: live.warehouse.as_ref(),
+    };
+    let resolved =
+        match resolve_statement(&request, &job.analysis.project.lineage, &tables) {
+            Ok(resolved) => resolved,
+            Err(_) if job.token.is_cancelled() => {
+                return Ok(cancelled(result, &job.params, started.elapsed()));
+            }
+            Err(refused) => {
+                return describe_refusal(result, &job.params, &live.details, refused);
+            }
+        };
+    fill_resolved(&mut result, &resolved);
+    if job.token.is_cancelled() {
+        return Ok(cancelled(result, &job.params, started.elapsed()));
+    }
+    let row_limit = job.params.row_limit.clamp(1, 5_000) as usize;
+    let statement = shape_preview_statement(&resolved, row_limit);
+    result.sql = Some(statement.as_str().to_string());
+    let limits = QueryLimits::preview()
+        .max_rows(row_limit + 1)
+        .timeout(Duration::from_secs(timeout_seconds(&job.params)));
+    let sent = Instant::now();
+    let outcome = std::thread::scope(|scope| {
+        let watcher = scope.spawn(|| job.token.watch(live.warehouse.as_ref()));
+        let outcome = live
+            .warehouse
+            .query(&statement, Channel::Interactive, &limits);
+        job.token.finish();
+        let _ = watcher.join();
+        outcome
+    });
+    let facts = header_facts(&result, &resolved, &job.params);
+    match outcome {
+        Ok(rows) => {
+            let end = PreviewEnd::of_rows(&rows, row_limit, limits.max_bytes);
+            result.outcome = PreviewOutcome::Rows;
+            result.header = render_result_header(&facts, &end);
+            result.page = Some(convert_page(shape_result_page(&rows, row_limit)));
+            result.more_rows = matches!(
+                end,
+                PreviewEnd::Rows {
+                    more: s2_live::MoreRows::Exist,
+                    ..
+                } | PreviewEnd::SizeLimit { .. }
+            );
+            if let PreviewEnd::SizeLimit { max_bytes, .. } = end {
+                result.problem = Some(describe_size_limit(max_bytes));
+            }
+            *lock(kept) = Some(KeptResult {
+                result_id: job.result_id,
+                result: rows,
+            });
+            Ok(result)
+        }
+        Err(_) if job.token.is_cancelled() => {
+            Ok(cancelled(result, &job.params, sent.elapsed()))
+        }
+        Err(error) => {
+            let end = PreviewEnd::of_error(
+                &error,
+                sent.elapsed(),
+                timeout_seconds(&job.params),
+            );
+            result.header = render_result_header(&facts, &end);
+            result.outcome = match end {
+                PreviewEnd::Cancelled { .. } => PreviewOutcome::Cancelled,
+                PreviewEnd::TimeLimit { .. } => PreviewOutcome::TimedOut,
+                PreviewEnd::Rejected { .. } => PreviewOutcome::Rejected,
+                _ => PreviewOutcome::ConnectionLost,
+            };
+            result.problem = match end {
+                PreviewEnd::Cancelled { .. } => None,
+                PreviewEnd::TimeLimit { timeout_seconds } => {
+                    Some(describe_time_limit(timeout_seconds))
+                }
+                PreviewEnd::Rejected { .. } => Some(describe_error(&error)),
+                _ => Some(describe_lost_connection(&live.details)),
+            };
+            Ok(result)
+        }
+    }
+}
+
+fn describe_size_limit(max_bytes: usize) -> PreviewProblem {
+    problem(format!(
+        "Stopped at {} of rows: the page shows the rows read until then.",
+        s2_live::describe_size(max_bytes)
+    ))
+}
+
+fn describe_time_limit(timeout_seconds: u64) -> PreviewProblem {
+    problem(format!(
+        "Stopped after {timeout_seconds} s, the time limit in dbtS2.live.timeoutSeconds. \
+         The statement was cancelled on the server."
+    ))
+}
+
+fn describe_lost_connection(details: &ConnectionDetails) -> PreviewProblem {
+    problem(format!(
+        "The connection to {} was lost while the statement ran.",
+        details.address()
+    ))
+}
+
+fn timeout_seconds(params: &PreviewParams) -> u64 {
+    u64::from(params.timeout_seconds.clamp(1, 600))
+}
+
+fn choose_variant(name: Option<RenderVariantName>) -> VariantChoice {
+    match name {
+        None => VariantChoice::Auto,
+        Some(RenderVariantName::Normal) => VariantChoice::Incremental,
+        Some(RenderVariantName::FullRefresh) => VariantChoice::FullRefresh,
+    }
+}
+
+fn prepare_scope(scope: &PreviewScope, template: &str) -> StatementScope {
+    match scope {
+        PreviewScope::Model => StatementScope::Model,
+        PreviewScope::Cte { name } => StatementScope::Cte(name.clone()),
+        PreviewScope::At { position } => {
+            let text = s2_sql::SqlText::new(template);
+            let offset = text.byte_offset_of_utf16(s2_sql::Utf16Position {
+                line: position.line,
+                character: position.character,
+            });
+            match offset {
+                Some(offset) => StatementScope::At(TemplateSpot {
+                    template: template.to_string(),
+                    offset,
+                }),
+                None => StatementScope::Model,
+            }
+        }
+    }
+}
+
+/// Before anything ran: the request's own facts.
+fn prepare_result(job: &PreviewJob, model: &str, target: &str) -> PreviewResult {
+    let variants: Vec<RenderVariantName> = job
+        .analysis
+        .find_project_node(&job.node)
+        .map(|node| {
+            node.renders
+                .iter()
+                .map(|render| name_of_variant(render.variant))
+                .collect()
+        })
+        .unwrap_or_default();
+    let cte = match &job.params.scope {
+        PreviewScope::Cte { name } => Some(name.clone()),
+        _ => None,
+    };
+    PreviewResult {
+        result_id: job.result_id,
+        outcome: PreviewOutcome::NotSent,
+        header: String::new(),
+        model: model.to_string(),
+        node: cte.is_none().then(|| job.node.0.clone()),
+        cte,
+        target: target.to_string(),
+        variant: job.params.variant.unwrap_or(RenderVariantName::Normal),
+        variants,
+        row_limit: job.params.row_limit,
+        page: None,
+        more_rows: false,
+        problem: None,
+        sql: None,
+        stale: job.stale,
+    }
+}
+
+fn fill_resolved(result: &mut PreviewResult, resolved: &ResolvedStatement) {
+    result.cte = resolved.cte.clone();
+    result.node = match resolved.cte {
+        Some(_) => None,
+        None => Some(resolved.model.0.clone()),
+    };
+    result.variant = name_of_variant(resolved.variant);
+    result.sql = Some(resolved.statement.as_str().to_string());
+}
+
+fn header_facts(
+    result: &PreviewResult,
+    resolved: &ResolvedStatement,
+    params: &PreviewParams,
+) -> HeaderFacts {
+    HeaderFacts {
+        model: result.model.clone(),
+        cte: result.cte.clone(),
+        target: result.target.clone(),
+        variant: resolved.describe_variant().map(str::to_string),
+        saved: saved_state(params),
+    }
+}
+
+fn saved_state(params: &PreviewParams) -> SavedState {
+    match params.unsaved {
+        true => SavedState::UnsavedChanges,
+        false => SavedState::Saved,
+    }
+}
+
+/// Header facts known before resolution.
+fn plain_facts(result: &PreviewResult, params: &PreviewParams) -> HeaderFacts {
+    HeaderFacts {
+        model: result.model.clone(),
+        cte: result.cte.clone(),
+        target: result.target.clone(),
+        variant: None,
+        saved: saved_state(params),
+    }
+}
+
+/// A preview answered as cancelled, before or while it ran.
+pub fn cancelled(
+    mut result: PreviewResult,
+    params: &PreviewParams,
+    after: Duration,
+) -> PreviewResult {
+    result.outcome = PreviewOutcome::Cancelled;
+    result.header = render_result_header(
+        &plain_facts(&result, params),
+        &PreviewEnd::Cancelled { after },
+    );
+    result.page = None;
+    result.more_rows = false;
+    result
+}
+
+/// The answer to a preview cancelled before it reached the live worker.
+pub fn prepare_cancelled_before_start(job: &PreviewJob, target: &str) -> PreviewResult {
+    let model = job
+        .analysis
+        .find_project_node(&job.node)
+        .map(|node| node.name.clone())
+        .unwrap_or_default();
+    cancelled(
+        prepare_result(job, &model, target),
+        &job.params,
+        Duration::ZERO,
+    )
+}
+
+fn describe_refusal(
+    mut result: PreviewResult,
+    params: &PreviewParams,
+    details: &ConnectionDetails,
+    refused: CannotResolve,
+) -> Result<PreviewResult, String> {
+    let outcome = match &refused {
+        CannotResolve::NotReadOnly { .. } => PreviewOutcome::NotSent,
+        CannotResolve::TableMissing(_) => PreviewOutcome::TableMissing,
+        CannotResolve::Lookup(error @ WarehouseError::Rejected { .. }) => {
+            result.outcome = PreviewOutcome::Rejected;
+            result.header = render_result_header(
+                &plain_facts(&result, params),
+                &PreviewEnd::Rejected {
+                    after: Duration::ZERO,
+                },
+            );
+            result.problem = Some(describe_error(error));
+            return Ok(result);
+        }
+        CannotResolve::Lookup(_) => {
+            result.outcome = PreviewOutcome::ConnectionLost;
+            result.header = render_result_header(
+                &plain_facts(&result, params),
+                &PreviewEnd::ConnectionLost {
+                    after: Duration::ZERO,
+                },
+            );
+            result.problem = Some(describe_lost_connection(details));
+            return Ok(result);
+        }
+        _ => return Err(refused.message()),
+    };
+    result.outcome = outcome;
+    result.header =
+        render_result_header(&plain_facts(&result, params), &PreviewEnd::NotSent);
+    result.sql = refused.sql().map(str::to_string);
+    result.problem = Some(PreviewProblem {
+        message: refused.message(),
+        code: None,
+        command: refused.command().map(str::to_string),
+    });
+    Ok(result)
+}
+
+fn describe_error(error: &WarehouseError) -> PreviewProblem {
+    match error {
+        WarehouseError::Rejected { code, message, .. } => PreviewProblem {
+            message: describe_rejection(*code, message),
+            code: u32::try_from(*code).ok().filter(|code| *code > 0),
+            command: None,
+        },
+        other => problem(sentence(other.to_string())),
+    }
+}
+
+fn sentence(text: String) -> String {
+    let mut characters = text.chars();
+    let mut sentence: String = match characters.next() {
+        Some(first) => first.to_uppercase().chain(characters).collect(),
+        None => return text,
+    };
+    if !sentence.ends_with('.') {
+        sentence.push('.');
+    }
+    sentence
+}
+
+fn problem(message: String) -> PreviewProblem {
+    PreviewProblem {
+        message,
+        code: None,
+        command: None,
+    }
+}
+
+/// The page s2-live shapes, as the protocol sends it.
+pub fn convert_page(page: s2_live::ResultPage) -> ResultPage {
+    ResultPage {
+        columns: page
+            .columns
+            .into_iter()
+            .map(|column| ResultColumn {
+                name: column.name,
+                type_name: column.type_name,
+                kind: match column.kind {
+                    s2_live::CellKind::Number => CellKind::Number,
+                    s2_live::CellKind::Text => CellKind::Text,
+                    s2_live::CellKind::Time => CellKind::Time,
+                    s2_live::CellKind::Json => CellKind::Json,
+                    s2_live::CellKind::Binary => CellKind::Binary,
+                },
+            })
+            .collect(),
+        rows: page
+            .rows
+            .into_iter()
+            .map(|row| {
+                row.into_iter()
+                    .map(|cell| match cell {
+                        s2_live::ResultCell::Null => ResultCell::Null,
+                        s2_live::ResultCell::Text(text) => ResultCell::Text(text),
+                        s2_live::ResultCell::Long { text, length } => {
+                            ResultCell::Long { text, length }
+                        }
+                    })
+                    .collect()
+            })
+            .collect(),
+    }
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+fn wait<'a, T>(
+    wake: &Condvar,
+    guard: MutexGuard<'a, T>,
+    timeout: Duration,
+) -> MutexGuard<'a, T> {
+    wake.wait_timeout(guard, timeout)
+        .map(|(guard, _)| guard)
+        .unwrap_or_else(|poisoned| poisoned.into_inner().0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_golden_page_converts_to_the_same_json() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/live/goldens/result_page_type_probe.json");
+        let golden = std::fs::read_to_string(path).unwrap();
+        let page: s2_live::ResultPage = serde_json::from_str(&golden).unwrap();
+        let converted = convert_page(page);
+        assert_eq!(s2_live::render_page_json(&converted), golden);
+        let read_back: ResultPage = serde_json::from_str(&golden).unwrap();
+        assert_eq!(read_back, converted);
+    }
+
+    fn golden(name: &str) -> String {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/live/goldens/messages.md");
+        let text = std::fs::read_to_string(path).unwrap();
+        let section = text.split(&format!("\n## {name}\n")).nth(1).unwrap();
+        section
+            .split("```\n")
+            .nth(1)
+            .unwrap()
+            .trim_end()
+            .to_string()
+    }
+
+    #[test]
+    fn limit_and_connection_problems_match_their_golden_texts() {
+        assert_eq!(
+            describe_time_limit(60).message,
+            golden("preview-time-limit")
+        );
+        assert_eq!(
+            describe_size_limit(16 * 1024 * 1024).message,
+            golden("preview-size-limit")
+        );
+        let details = ConnectionDetails::for_target("live_shop", "default")
+            .with_setting("host", s2_warehouse::SettingValue::Text("127.0.0.1".into()))
+            .with_setting("port", s2_warehouse::SettingValue::Number("3306".into()));
+        assert_eq!(
+            describe_lost_connection(&details).message,
+            golden("preview-connection-lost")
+        );
+    }
+
+    #[test]
+    fn engine_errors_read_as_sentences() {
+        let lost = WarehouseError::Lost {
+            reason: "broken pipe".to_string(),
+        };
+        assert_eq!(
+            describe_error(&lost).message,
+            "The connection to SingleStore was lost (broken pipe); the next statement \
+             reconnects."
+        );
+        let rejected = WarehouseError::Rejected {
+            code: 1054,
+            sqlstate: "42S22".to_string(),
+            message: "Unknown column 'o.statuss' in 'field list'".to_string(),
+        };
+        let described = describe_error(&rejected);
+        assert_eq!(
+            described.message,
+            "Unknown column 'o.statuss' in 'field list' (SingleStore 1054)"
+        );
+        assert_eq!(described.code, Some(1054));
+    }
+}

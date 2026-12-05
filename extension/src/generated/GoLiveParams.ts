@@ -11,4 +11,4 @@ driverPath?: string,
  * The host, port and user named in the consent prompt the user accepted. Going
  * live is refused when the profile now resolves to another one.
  */
-accepted?: AcceptedTarget, };
+accepted: AcceptedTarget, };

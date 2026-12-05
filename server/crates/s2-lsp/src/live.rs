@@ -19,6 +19,7 @@ use s2_live::{
 use s2_warehouse::{ConnectionDetails, StatementLog, Warehouse, WarehouseError};
 use serde::Serialize;
 
+use crate::preview::{ConnectionSlot, LiveConnection};
 use crate::protocol::{
     ConnectionPhase, ConnectionState, ConnectionTarget, GoLiveResult,
 };
@@ -58,6 +59,7 @@ pub fn spawn_meta_worker(
     connector: Arc<dyn WarehouseConnector>,
     events: Sender<WorkerEvent>,
     index: Sender<WorkerCommand>,
+    shared: ConnectionSlot,
 ) -> std::io::Result<(Sender<MetaCommand>, JoinHandle<()>)> {
     let (commands, received) = crossbeam_channel::unbounded();
     let handle = std::thread::Builder::new()
@@ -70,6 +72,7 @@ pub fn spawn_meta_worker(
                 index,
                 warehouse: None,
                 details: None,
+                shared,
             };
             worker.run(&received);
         })?;
@@ -116,6 +119,8 @@ struct MetaWorker {
     index: Sender<WorkerCommand>,
     warehouse: Option<Arc<dyn Warehouse>>,
     details: Option<ConnectionDetails>,
+    /// What the live worker previews on.
+    shared: ConnectionSlot,
 }
 
 impl MetaWorker {
@@ -164,6 +169,10 @@ impl MetaWorker {
                 return self.answer(id, Ok(went_live(state)));
             }
         };
+        *lock(&self.shared) = Some(Arc::new(LiveConnection {
+            warehouse: warehouse.clone(),
+            details: details.clone(),
+        }));
         self.warehouse = Some(warehouse);
         let refresh = is_refresh_due(&self.cache_dir, &details);
         self.details = Some(details);
@@ -238,6 +247,7 @@ impl MetaWorker {
     }
 
     fn close(&mut self) {
+        *lock(&self.shared) = None;
         if let Some(warehouse) = self.warehouse.take() {
             let _ = warehouse.close();
         }
@@ -293,6 +303,12 @@ pub fn prepare_response<T: Serialize>(
         }
         Err(message) => Response::new_err(id, ErrorCode::RequestFailed as i32, message),
     }
+}
+
+fn lock<T>(mutex: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
 fn is_refresh_due(cache_dir: &Path, details: &ConnectionDetails) -> bool {

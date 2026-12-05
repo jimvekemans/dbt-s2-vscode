@@ -40,7 +40,7 @@ pub mod method {
     /// No params → [`super::ConnectionTarget`]: what a consent prompt names. Sends
     /// nothing to the warehouse.
     pub const CONNECTION_TARGET: &str = "dbtS2/connectionTarget";
-    /// [`super::GoLiveParams`] (or null) → [`super::GoLiveResult`], once connected or
+    /// [`super::GoLiveParams`] → [`super::GoLiveResult`], once connected or
     /// failed, and once the warehouse columns are read when they were missing or older
     /// than a day; the steps arrive as status notifications.
     pub const GO_LIVE: &str = "dbtS2/goLive";
@@ -218,7 +218,7 @@ pub enum ConnectionTarget {
     },
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 #[ts(export_to = "GoLiveParams.ts")]
 pub struct GoLiveParams {
@@ -229,9 +229,7 @@ pub struct GoLiveParams {
     pub driver_path: Option<String>,
     /// The host, port and user named in the consent prompt the user accepted. Going
     /// live is refused when the profile now resolves to another one.
-    #[serde(default)]
-    #[ts(optional)]
-    pub accepted: Option<AcceptedTarget>,
+    pub accepted: AcceptedTarget,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]

@@ -13,6 +13,7 @@ mod live;
 mod navigate;
 mod no_lineage;
 mod paths;
+mod preview;
 pub mod protocol;
 mod reports;
 mod server;
@@ -28,9 +29,9 @@ use std::time::Duration;
 
 use lsp_server::{Message, RequestId, Response};
 use lsp_types::{
-    HoverProviderCapability, OneOf, SaveOptions, ServerCapabilities, ServerInfo,
-    TextDocumentSyncCapability, TextDocumentSyncKind, TextDocumentSyncOptions,
-    TextDocumentSyncSaveOptions,
+    CodeLensOptions, HoverProviderCapability, OneOf, SaveOptions, ServerCapabilities,
+    ServerInfo, TextDocumentSyncCapability, TextDocumentSyncKind,
+    TextDocumentSyncOptions, TextDocumentSyncSaveOptions,
 };
 use s2_engine::{EngineOptions, EnvPlaceholder, prepare_default_cache_dir};
 use s2_project::SourceColumns;
@@ -142,6 +143,14 @@ pub struct PendingSession {
     writer: UnixStream,
     initialize_id: RequestId,
     options: ServerOptions,
+    lens_refresh: LensRefresh,
+}
+
+/// Whether the client asks for code lenses again when told to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum LensRefresh {
+    Supported,
+    Unsupported,
 }
 
 /// Connects to the socket at `pipe` and reads the client's `initialize` request.
@@ -171,6 +180,13 @@ pub fn connect_to_pipe(pipe: &Path) -> Result<PendingSession, LspError> {
             options: ServerOptions::from_initialization(
                 InitializationOptions::default(),
             ),
+            lens_refresh: match request.params["capabilities"]["workspace"]["codeLens"]
+                ["refreshSupport"]
+                .as_bool()
+            {
+                Some(true) => LensRefresh::Supported,
+                _ => LensRefresh::Unsupported,
+            },
         };
         match read_initialization(&request.params) {
             Ok(options) => {
@@ -247,7 +263,13 @@ impl PendingSession {
         });
         let response = Response::new_ok(self.initialize_id, result);
         let _ = connection.sender.send(response.into());
-        let outcome = server::run(&connection, self.options, placeholders, connector);
+        let outcome = server::run(
+            &connection,
+            self.options,
+            placeholders,
+            connector,
+            self.lens_refresh,
+        );
         drop(connection);
         io_threads.join();
         outcome
@@ -279,6 +301,9 @@ fn prepare_capabilities() -> ServerCapabilities {
         references_provider: Some(OneOf::Left(true)),
         hover_provider: Some(HoverProviderCapability::Simple(true)),
         document_symbol_provider: Some(OneOf::Left(true)),
+        code_lens_provider: Some(CodeLensOptions {
+            resolve_provider: Some(false),
+        }),
         ..ServerCapabilities::default()
     }
 }
