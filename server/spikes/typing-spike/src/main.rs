@@ -2,6 +2,8 @@
 //! a formatter's output be checked token by token? Stdout carries counts and timings
 //! only; names go to `--details`.
 
+mod keyword_run;
+mod keywords;
 mod load;
 mod marker;
 mod replay;
@@ -47,6 +49,13 @@ enum Command {
         #[arg(long, default_value_t = 20_000)]
         positions: usize,
     },
+    /// Keywords the parser accepts at token boundaries of the largest model.
+    Keywords {
+        #[command(flatten)]
+        project: ProjectArgs,
+        #[arg(long, default_value_t = 300)]
+        positions: usize,
+    },
 }
 
 fn main() -> ExitCode {
@@ -75,6 +84,16 @@ fn run_command(command: Command) -> Result<(), String> {
                 details: project.details.as_deref(),
             };
             replay::run_replay(&indexed, &options)
+        }
+        Command::Keywords { project, positions } => {
+            let indexed =
+                load::load_artifacts(&project.artifacts, project.project.as_deref())?;
+            let options = keyword_run::KeywordOptions {
+                positions,
+                seed: project.seed,
+                details: project.details.as_deref(),
+            };
+            keyword_run::run_keywords(&indexed, &options)
         }
     }
 }

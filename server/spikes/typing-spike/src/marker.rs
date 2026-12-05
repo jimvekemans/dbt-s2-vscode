@@ -250,90 +250,133 @@ enum CastType {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ParenStart {
+    AfterCast,
+    Plain,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Open {
+    /// Decided by the token after the parenthesis.
+    Unread(ParenStart),
     Query(QueryBody),
     Cast(CastType),
     Paren,
     Case(CasePart),
 }
 
-/// What closes every parenthesis, `case` and `with` list left open, innermost first.
-fn close_open_constructs(tokens: &[LocatedToken]) -> String {
-    let mut top = match tokens.first().map(|located| &located.token) {
-        Some(Token::Word(word)) if word.keyword == Keyword::WITH => {
-            QueryBody::WithPending
+/// The parentheses, `case`s and `with` lists left open, fed one token at a time.
+#[derive(Debug, Clone)]
+pub struct OpenConstructs {
+    top: QueryBody,
+    stack: Vec<Open>,
+    started: bool,
+    previous: Keyword,
+}
+
+impl Default for OpenConstructs {
+    fn default() -> OpenConstructs {
+        OpenConstructs {
+            top: QueryBody::Plain,
+            stack: Vec::new(),
+            started: false,
+            previous: Keyword::NoKeyword,
         }
-        _ => QueryBody::Plain,
-    };
-    let mut stack: Vec<Open> = Vec::new();
-    for (position, located) in tokens.iter().enumerate() {
-        match &located.token {
-            Token::LParen => {
-                let previous = position.checked_sub(1).map(|at| &tokens[at].token);
-                let next = tokens.get(position + 1).map(|located| &located.token);
-                stack.push(classify_paren(previous, next));
+    }
+}
+
+impl OpenConstructs {
+    pub fn update(&mut self, token: &Token) {
+        let keyword = match token {
+            Token::Word(word) => word.keyword,
+            _ => Keyword::NoKeyword,
+        };
+        if !self.started {
+            self.started = true;
+            if keyword == Keyword::WITH {
+                self.top = QueryBody::WithPending;
             }
+        }
+        if let Some(open) = self.stack.last_mut()
+            && let Open::Unread(start) = *open
+        {
+            *open = match (keyword, start) {
+                (Keyword::SELECT, _) => Open::Query(QueryBody::Plain),
+                (Keyword::WITH, _) => Open::Query(QueryBody::WithPending),
+                (_, ParenStart::AfterCast) => Open::Cast(CastType::Missing),
+                (_, ParenStart::Plain) => Open::Paren,
+            };
+        }
+        match token {
+            Token::LParen => self.stack.push(Open::Unread(match self.previous {
+                Keyword::CAST => ParenStart::AfterCast,
+                _ => ParenStart::Plain,
+            })),
             Token::RParen => {
-                while let Some(open) = stack.pop() {
+                while let Some(open) = self.stack.pop() {
                     if !matches!(open, Open::Case(_)) {
                         break;
                     }
                 }
             }
-            Token::Word(word) => {
-                let innermost = stack.last_mut();
-                match (word.keyword, innermost) {
-                    (Keyword::CASE, _) => stack.push(Open::Case(CasePart::Case)),
-                    (Keyword::WHEN, Some(Open::Case(part))) => *part = CasePart::When,
-                    (Keyword::THEN | Keyword::ELSE, Some(Open::Case(part))) => {
-                        *part = CasePart::ThenOrElse
-                    }
-                    (Keyword::END, Some(Open::Case(_))) => {
-                        stack.pop();
-                    }
-                    (Keyword::AS, Some(Open::Cast(cast))) => *cast = CastType::Written,
-                    (Keyword::SELECT, Some(Open::Query(body)))
-                        if *body == QueryBody::WithPending =>
-                    {
-                        *body = QueryBody::WithDone
-                    }
-                    (Keyword::SELECT, None) if top == QueryBody::WithPending => {
-                        top = QueryBody::WithDone
-                    }
-                    _ => {}
-                }
+            Token::Word(_) => self.update_with_keyword(keyword),
+            _ => {}
+        }
+        self.previous = keyword;
+    }
+
+    fn update_with_keyword(&mut self, keyword: Keyword) {
+        match (keyword, self.stack.last_mut()) {
+            (Keyword::CASE, _) => self.stack.push(Open::Case(CasePart::Case)),
+            (Keyword::WHEN, Some(Open::Case(part))) => *part = CasePart::When,
+            (Keyword::THEN | Keyword::ELSE, Some(Open::Case(part))) => {
+                *part = CasePart::ThenOrElse
+            }
+            (Keyword::END, Some(Open::Case(_))) => {
+                self.stack.pop();
+            }
+            (Keyword::AS, Some(Open::Cast(cast))) => *cast = CastType::Written,
+            (Keyword::SELECT, Some(Open::Query(body)))
+                if *body == QueryBody::WithPending =>
+            {
+                *body = QueryBody::WithDone
+            }
+            (Keyword::SELECT, None) if self.top == QueryBody::WithPending => {
+                self.top = QueryBody::WithDone
             }
             _ => {}
         }
     }
-    let mut closing = String::new();
-    for open in stack.iter().rev() {
-        closing.push_str(match open {
-            Open::Case(CasePart::Case) => " when 1 then 1 end",
-            Open::Case(CasePart::When) => " then 1 end",
-            Open::Case(CasePart::ThenOrElse) => " end",
-            Open::Query(QueryBody::WithPending) => " select 1)",
-            Open::Cast(CastType::Missing) => " as char)",
-            Open::Query(_) | Open::Cast(_) | Open::Paren => ")",
-        });
+
+    /// The text that closes what is open, innermost first.
+    pub fn describe_closing(&self) -> String {
+        let mut closing = String::new();
+        for open in self.stack.iter().rev() {
+            closing.push_str(match open {
+                Open::Case(CasePart::Case) => " when 1 then 1 end",
+                Open::Case(CasePart::When) => " then 1 end",
+                Open::Case(CasePart::ThenOrElse) => " end",
+                Open::Query(QueryBody::WithPending) => " select 1)",
+                Open::Cast(CastType::Missing) | Open::Unread(ParenStart::AfterCast) => {
+                    " as char)"
+                }
+                Open::Query(_) | Open::Cast(_) | Open::Paren => ")",
+                Open::Unread(ParenStart::Plain) => ")",
+            });
+        }
+        if self.top == QueryBody::WithPending {
+            closing.push_str(" select 1");
+        }
+        closing
     }
-    if top == QueryBody::WithPending {
-        closing.push_str(" select 1");
-    }
-    closing
 }
 
-fn classify_paren(previous: Option<&Token>, next: Option<&Token>) -> Open {
-    let keyword_of = |token: Option<&Token>| match token {
-        Some(Token::Word(word)) => word.keyword,
-        _ => Keyword::NoKeyword,
-    };
-    match (keyword_of(previous), keyword_of(next)) {
-        (Keyword::CAST, _) => Open::Cast(CastType::Missing),
-        (_, Keyword::SELECT) => Open::Query(QueryBody::Plain),
-        (_, Keyword::WITH) => Open::Query(QueryBody::WithPending),
-        _ => Open::Paren,
+fn close_open_constructs(tokens: &[LocatedToken]) -> String {
+    let mut open = OpenConstructs::default();
+    for located in tokens {
+        open.update(&located.token);
     }
+    open.describe_closing()
 }
 
 const TABLE_STOP_KEYWORDS: &[Keyword] = &[
