@@ -11,8 +11,10 @@ Rules that hold for every card:
 1. **The first line says what the thing is:** its name in bold, then at most three facts
    separated by ` · `. A person who reads only that line knows what they are pointing at.
 2. **Then the one thing they most likely came for:** a column's origin, a table's columns and
-   keys, a function's parameters, what a macro renders to here. Never more than twelve lines; a
-   list stops at five (columns of a table: at twelve) and says how many more there are.
+   keys, a function's parameters, what a macro renders to here. Never more than twelve lines. A
+   list of columns (of a table, a CTE, a `*`) stops at twelve, because a list that is complete
+   answers "does it have this column?" and a cut one cannot; every other list stops at five. A
+   list that stops says how many more there are.
 3. **Every model, source, column and file named is a link.**
 4. **Nothing is guessed.** A type that is not known is left out of the first line, and the card
    of a column says so once. A row count or a key of a real table appears only when it was read
@@ -124,7 +126,7 @@ Line 46, `joined` after `from`: read by the last select of the file.
 ```
 **joined** · CTE · 7 columns
 
-hub_customer_hkey, customer_bk, customer_name, country_name, amount, +2 more
+hub_customer_hkey, customer_bk, customer_name, country_name, amount, order_ts, order_rank
 
 Reads [customers], [details], [links], [orders], [countries] · read by the final select
 ```
@@ -160,7 +162,7 @@ does is part of what it is.
 ```
 **customer_orders** · table in analytics · 7 columns
 
-hub_customer_hkey char(32), customer_bk varchar(40), customer_name varchar(120), country_name varchar(80), order_count bigint, +2 more
+hub_customer_hkey char(32), customer_bk varchar(40), customer_name varchar(120), country_name varchar(80), order_count bigint, total_amount decimal(40,2), last_order_ts datetime(6)
 
 Shard key hub_customer_hkey · rebuilt in 4 chunks, then swapped in
 Not read by any model · [models/marts/customer_orders.sql]
@@ -362,6 +364,39 @@ Here: swap
 ```
 
 A key dbt S2 has no words for has no card.
+
+## long lists
+
+The fixture has no table this wide, so the test builds these two from facts it writes itself.
+A table with fourteen columns: twelve, then how many more.
+
+```
+**sat_wide** · table in analytics · 14 columns
+
+c01 int, c02 int, c03 int, c04 int, c05 int, c06 int, c07 int, c08 int, c09 int, c10 int, c11 int, c12 int, +2 more
+
+Not read by any model · [models/raw_vault/sat_wide.sql]
+```
+
+A column that comes from seven columns: five, then how many more.
+
+```
+**full_key** · computed · varchar(70)
+
+```sql
+concat(a, b, c, d, e, f, g)
+```
+
+Comes from
+- [raw.wide.a]
+- [raw.wide.b]
+- [raw.wide.c]
+- [raw.wide.d]
+- [raw.wide.e]
+- +2 more
+
+Feeds no columns downstream
+```
 
 ## while typing
 
