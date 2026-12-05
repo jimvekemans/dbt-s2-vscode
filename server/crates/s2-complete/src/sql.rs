@@ -6,7 +6,7 @@ use s2_lineage::{
     VisibleInput, gather_visible_names,
 };
 use s2_sql::{
-    Clause, MarkedParse, Slot, TextSpan, gather_following_keywords, locate_open_call,
+    Clause, MarkedParse, Slot, TextSpan, gather_following_keywords_at,
     parse_with_cursor_marker,
 };
 
@@ -43,12 +43,12 @@ pub fn locate_sql_cursor(sql: &str, offset: usize, world: &World) -> SqlCursor {
     };
     let keywords = match (place.slot, place.qualifier.is_empty()) {
         (Slot::NewName, _) | (_, false) => Vec::new(),
-        _ => gather_following_keywords(&place.before),
+        _ => gather_following_keywords_at(place),
     };
     SqlCursor {
         typed: place.typed,
         keywords,
-        call: locate_open_call(&place.before),
+        call: place.call.clone(),
         item: locate_item_place(&place.before),
         visible,
         inert: None,

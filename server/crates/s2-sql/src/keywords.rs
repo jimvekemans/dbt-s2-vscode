@@ -6,7 +6,7 @@ use sqlparser::dialect::SingleStoreDialect;
 use sqlparser::parser::Parser;
 use sqlparser::tokenizer::{Location, Span, Token, TokenWithSpan, Tokenizer};
 
-use crate::cursor::{CURSOR_MARKER, OpenConstructs};
+use crate::cursor::{CURSOR_MARKER, CursorPlace, OpenConstructs};
 use crate::skeleton::prepare_skeleton;
 use crate::{RECURSION_LIMIT, extract_error_location};
 
@@ -61,6 +61,16 @@ pub fn gather_following_keywords(text_before_cursor: &str) -> Vec<&'static str> 
     let Some(tokens) = tokenize_statement_prefix(text_before_cursor) else {
         return Vec::new();
     };
+    gather_accepted_after(&prepare_skeleton(&tokens), FOLLOWING_KEYWORDS)
+}
+
+/// As [`gather_following_keywords`], on the tokens the marker parse already read.
+pub fn gather_following_keywords_at(place: &CursorPlace) -> Vec<&'static str> {
+    let tokens: Vec<TokenWithSpan> = place
+        .tokens
+        .iter()
+        .map(|token| TokenWithSpan::new(token.clone(), Span::empty()))
+        .collect();
     gather_accepted_after(&prepare_skeleton(&tokens), FOLLOWING_KEYWORDS)
 }
 

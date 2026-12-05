@@ -46,6 +46,26 @@ fn the_word_being_typed_is_replaced_by_the_marker() {
 }
 
 #[test]
+fn at_the_start_of_a_word_the_marker_goes_before_it() {
+    let parse = parse_at("select a from t join u on ▮u.k = t.k");
+    assert!(
+        marked_text(&parse).contains(&format!("on {CURSOR_MARKER} and u.k = t.k")),
+        "{}",
+        marked_text(&parse)
+    );
+}
+
+#[test]
+fn inside_a_cte_the_text_after_it_is_left_out() {
+    let parse =
+        parse_at("with a as (select ▮ from t), b as (select 1 from a) select * from b");
+    assert_eq!(
+        marked_text(&parse),
+        format!("with a as (select {CURSOR_MARKER} from t) select 1")
+    );
+}
+
+#[test]
 fn marker_in_an_unfinished_clause_parses_after_the_cut() {
     let parse = parse_at("select a from t where b = 1 and c between ▮");
     assert!(matches!(parse, MarkedParse::ParsedAfterCut(_)), "{parse:?}");
@@ -64,11 +84,17 @@ fn a_new_item_before_an_existing_one_gets_its_comma() {
     assert!(matches!(parse, MarkedParse::ParsedAfterCut(_)), "{parse:?}");
     assert_eq!(
         marked_text(&parse),
-        format!("select a,\n    {CURSOR_MARKER},\n    max(b) from t")
+        format!("select a,\n    {CURSOR_MARKER}, \n    max(b) from t")
     );
     let condition = parse_at("select a from t where ▮ b = 1");
+    let words: Vec<String> = marked_text(&condition)
+        .split_whitespace()
+        .map(str::to_string)
+        .collect();
     assert!(
-        marked_text(&condition).contains(&format!("where {CURSOR_MARKER} and b = 1"))
+        words
+            .join(" ")
+            .contains(&format!("where {CURSOR_MARKER} and b = 1"))
     );
 }
 

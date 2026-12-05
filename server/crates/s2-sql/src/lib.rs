@@ -16,7 +16,9 @@ pub use cursor::{
     CURSOR_MARKER, Clause, CursorPlace, Inert, MarkedParse, MarkedStatement, OpenCall,
     ScannedStatement, ScannedTable, Slot, locate_open_call, parse_with_cursor_marker,
 };
-pub use keywords::{FOLLOWING_KEYWORDS, gather_following_keywords};
+pub use keywords::{
+    FOLLOWING_KEYWORDS, gather_following_keywords, gather_following_keywords_at,
+};
 pub use names::{edit_distance, find_nearest};
 pub use sqlparser;
 pub use sqlparser::ast::{Query, Statement};

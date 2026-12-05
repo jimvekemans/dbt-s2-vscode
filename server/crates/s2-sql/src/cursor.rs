@@ -82,6 +82,10 @@ pub struct CursorPlace {
     pub slot: Slot,
     /// The text from the start of the statement to the typed word.
     pub before: String,
+    /// The call whose parentheses the cursor is in.
+    pub call: Option<OpenCall>,
+    /// The significant tokens of `before`, so it is tokenized once.
+    pub tokens: Vec<Token>,
 }
 
 /// The clause of the select the cursor is in.
@@ -140,22 +144,67 @@ pub fn parse_with_cursor_marker(sql: &str, cursor: usize) -> MarkedParse {
         .iter()
         .rposition(|located| located.token == Token::SemiColon)
         .map_or(0, |position| all_before[position].span.end);
-    let word_end = extend_word(sql, cursor);
-    let remainder = match isolate_statement_end(&sql[word_end..]) {
+    let before = &sql[statement_start..typed.start];
+    let tokens = keep_significant(all_before, statement_start, typed.start);
+    // At the start of a word the user inserts before it; inside one, replaces it.
+    let word_end = match typed.is_empty() {
+        true => cursor,
+        false => extend_word(sql, cursor),
+    };
+    let after = isolate_statement_end(&sql[word_end..]);
+    let shortened = shorten_to_enclosing_cte(&tokens, after);
+    let remainder = match shortened.as_deref().unwrap_or(after) {
         after if after.trim().is_empty() => Remainder::Absent,
         after => Remainder::Present(after),
     };
-
-    let before = &sql[statement_start..typed.start];
-    let tokens = keep_significant(all_before, statement_start, typed.start);
     let place = CursorPlace {
         typed,
         qualifier: read_qualifier(&tokens),
         clause: locate_clause(&tokens),
         slot: locate_slot(&tokens),
         before: before.to_string(),
+        call: find_open_call(&tokens),
+        tokens: tokens.iter().map(|located| located.token.clone()).collect(),
     };
     parse_marked_attempts(before, &tokens, remainder, place)
+}
+
+/// Inside a CTE of the statement's `with` list, what follows that CTE can be neither
+/// seen nor needed: the text after the cursor ends with the CTE and `select 1`.
+fn shorten_to_enclosing_cte(before: &[LocatedToken], after: &str) -> Option<String> {
+    let starts_with_with = before
+        .first()
+        .is_some_and(|located| keyword_of(&located.token) == Keyword::WITH);
+    if !starts_with_with {
+        return None;
+    }
+    let mut depth = 0usize;
+    for located in before {
+        match located.token {
+            Token::LParen => depth += 1,
+            Token::RParen => depth = depth.saturating_sub(1),
+            _ if depth == 0 && keyword_of(&located.token) == Keyword::SELECT => {
+                return None;
+            }
+            _ => {}
+        }
+    }
+    if depth == 0 {
+        return None;
+    }
+    for located in locate_tokens(after)? {
+        match located.token {
+            Token::LParen => depth += 1,
+            Token::RParen => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(format!("{} select 1", &after[..located.span.end]));
+                }
+            }
+            _ => {}
+        }
+    }
+    None
 }
 
 fn floor_char_boundary(text: &str, mut at: usize) -> usize {
@@ -497,7 +546,7 @@ fn parse_marked_attempts(
         && place.slot == Slot::Name
         && !joiner.is_empty()
     {
-        attempts.push((Step::AfterCut, before.into(), format!("{joiner}{after}")));
+        attempts.push((Step::AfterCut, before.into(), format!("{joiner} {after}")));
     }
     if let Remainder::Present(_) = remainder {
         attempts.push((Step::AfterCut, before.into(), close_all));
@@ -534,7 +583,13 @@ fn parse_marked_attempts(
 }
 
 fn parse_marked(head: &str, tail: &str) -> Option<(ParsedSql, TextSpan)> {
-    let text = format!("{head}{CURSOR_MARKER}{tail}");
+    let glued =
+        tail.starts_with(|next: char| next.is_alphanumeric() || "_`'".contains(next));
+    let gap = match glued {
+        true => " ",
+        false => "",
+    };
+    let text = format!("{head}{CURSOR_MARKER}{gap}{tail}");
     let marker = TextSpan::new(head.len(), head.len() + CURSOR_MARKER.len());
     let parsed = crate::parse_statements(&text);
     let one_query = parsed.problems.is_empty()
@@ -1013,6 +1068,10 @@ pub fn locate_open_call(before: &str) -> Option<OpenCall> {
         .into_iter()
         .filter(|located| !matches!(located.token, Token::Whitespace(_) | Token::EOF))
         .collect();
+    find_open_call(&tokens)
+}
+
+fn find_open_call(tokens: &[LocatedToken]) -> Option<OpenCall> {
     let mut depth = 0usize;
     let mut commas = 0usize;
     for position in (0..tokens.len()).rev() {
