@@ -14,6 +14,13 @@ const results = [];
 const facts = {};
 let shots = 0;
 
+/** The run's log: stdout under --extensionTestsPath, and driver.log when e2e/driver runs the suite. */
+const DRIVER_LOG = process.env.E2E_DRIVER === "1" && OUT ? path.join(OUT, "driver.log") : undefined;
+function say(line) {
+  console.log(line);
+  if (DRIVER_LOG) fs.appendFileSync(DRIVER_LOG, `${line}\n`);
+}
+
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const slug = (text) => text.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 50);
 
@@ -37,13 +44,13 @@ function shot(name) {
 
 async function step(name, fn) {
   const started = Date.now();
-  console.log(`[e2e] ${name}`);
+  say(`[e2e] ${name}`);
   try {
     const detail = await fn();
     results.push({ step: name, ok: true, ms: Date.now() - started, detail });
   } catch (error) {
     results.push({ step: name, ok: false, ms: Date.now() - started, detail: error.message, shot: shot(`FAIL ${name}`) });
-    console.log(`[e2e]   FAILED: ${error.message}`);
+    say(`[e2e]   FAILED: ${error.message}`);
   }
   flush();
 }
@@ -674,6 +681,246 @@ async function editorChecks() {
   });
 }
 
+// ---- live mode (scenario live: the fixture warehouse, run through fixture-warehouse.sh) ----
+
+const GOLDENS = path.join(__dirname, "../../server/fixtures/live/goldens/messages.md");
+function golden(name) {
+  const section = fs.readFileSync(GOLDENS, "utf8").split(/^## /m).find((s) => s.startsWith(`${name}\n`));
+  const match = section && /```\n([\s\S]*?)\n```/.exec(section);
+  check(match, `no golden ${name}`);
+  return match[1];
+}
+
+const LIVE_HOST = process.env.E2E_LIVE_HOST ?? "127.0.0.1";
+const LIVE_PORT = process.env.E2E_LIVE_PORT ?? "3306";
+const LIVE_USER = process.env.E2E_LIVE_USER ?? "dbt_s2_dev";
+const asRun = (text) => text.replaceAll("dbt_s2_dev", LIVE_USER).replaceAll("127.0.0.1:3306", `${LIVE_HOST}:${LIVE_PORT}`);
+const oneSpace = (text) => String(text ?? "").replace(/\s+/g, " ").trim();
+
+/** Runs `fn(document)` (source text) in the Results webview; undefined when it is not open. */
+async function inResults(fn) {
+  for (const target of (await cdp.targets()).filter(cdp.isDbtS2View)) {
+    const answer = await cdp.evaluate(
+      (t) => t.id === target.id,
+      `(async () => {
+        const frame = document.getElementById('active-frame');
+        const doc = frame && frame.contentDocument;
+        if (!doc || !doc.querySelector('.results')) return { found: false };
+        return { found: true, value: await (${fn})(doc) };
+      })()`,
+    );
+    if (answer?.found) return answer.value;
+  }
+  return undefined;
+}
+
+const resultsHeader = () => inResults("(d) => d.querySelector('.header')?.innerText ?? ''");
+
+async function waitForHeader(test, timeoutMs, what) {
+  return waitFor(async () => {
+    const header = await resultsHeader();
+    return header && test(header) ? header : undefined;
+  }, timeoutMs, what);
+}
+
+/** Clicks the first button in the Results webview whose text is `label`. */
+const clickInResults = (label) =>
+  inResults(`(d) => { const b = [...d.querySelectorAll('button')].find(b => b.innerText.trim() === ${JSON.stringify(label)}); if (!b) return false; b.click(); return true; }`);
+
+async function pressKeys(key, code, keyCode, modifiers) {
+  await focusEditor();
+  await cdp.press(key, code, keyCode, modifiers);
+}
+const ALT = 1;
+const SHIFT = 8;
+const previewModelKey = () => pressKeys("Enter", "Enter", 13, ALT);
+const previewCteKey = () => pressKeys("Enter", "Enter", 13, ALT | SHIFT);
+
+/** Picks an item of the quick pick that is open, by typing its label and pressing Enter. */
+async function pickQuick(label) {
+  await waitFor(() => cdp.workbench("!!document.querySelector('.quick-input-widget .quick-input-list .monaco-list-row')"), 5000, "the quick pick");
+  await cdp.type(label);
+  await sleep(300);
+  await cdp.press("Enter", "Enter", 13);
+}
+
+async function liveChecks() {
+  await step("1 start: offline, the share of certain columns", async () => {
+    const text = await waitFor(async () => {
+      const t = await statusBarText();
+      return /models · \d+\.\d% certain · offline/.test(t) ? t : undefined;
+    }, 20000, "the status bar to read … certain · offline");
+    facts.offlineStatus = text;
+    return { status: text, shot: shot("1 start offline") };
+  });
+
+  await step("2 Go Live from the status menu: the consent prompt equals the golden", async () => {
+    void vscode.commands.executeCommand("dbtS2.statusMenu");
+    await pickQuick("Go live");
+    const dialog = await waitFor(
+      () => cdp.workbench("(() => { const d = document.querySelector('.monaco-dialog-box'); return d ? { title: d.querySelector('.dialog-message-text')?.innerText ?? '', detail: d.querySelector('.dialog-message-detail')?.innerText ?? '', buttons: [...d.querySelectorAll('.dialog-buttons .monaco-button')].map(b => b.innerText.trim()) } : undefined; })()"),
+      15000,
+      "the consent prompt",
+    );
+    const shotName = shot("2 consent prompt");
+    const expected = asRun(golden("consent-prompt"));
+    const shown = `${dialog.title}\n\n${dialog.detail}`;
+    check(oneSpace(shown) === oneSpace(expected), `the prompt reads:\n${shown}\n--- expected:\n${expected}`);
+    check(dialog.buttons.includes("Go live"), `buttons: ${dialog.buttons.join(", ")}`);
+    const clicked = await cdp.workbench("(() => { const b = [...document.querySelectorAll('.monaco-dialog-box .dialog-buttons .monaco-button')].find(b => b.innerText.trim() === 'Go live'); if (!b) return false; b.click(); return true; })()");
+    check(clicked, "could not click Go live");
+    return { title: dialog.title, buttons: dialog.buttons, shot: shotName };
+  });
+
+  await step("3 live: 100.0% certain · live (default), the report tab and the notification", async () => {
+    const text = await waitFor(async () => {
+      const t = await statusBarText();
+      return /100\.0% certain · live \(default\)/.test(t) ? t : undefined;
+    }, 90000, "the status bar to read 100.0% certain · live (default)");
+    const tab = await waitFor(
+      () => vscode.window.tabGroups.all.flatMap((g) => g.tabs).map((t) => t.label).find((l) => l.includes("Warehouse columns") && l.includes("live_shop")),
+      15000,
+      "the report tab",
+    );
+    await sleep(1000);
+    const shotName = shot("3 live, report and notification");
+    const shown = await notifications();
+    const notice = shown.find((n) => /^Warehouse columns read: /.test(n));
+    check(notice, `no sync notification among ${JSON.stringify(shown)}`);
+    check(/\d+\.\d% of columns are now traced with certainty \(\d+\.\d% from YAML alone\)/.test(notice), `the notification reads: ${notice}`);
+    await clearNotifications();
+    return { status: text, tab, notification: notice, shot: shotName };
+  });
+
+  const payments = "models/marts/order_payments.sql";
+  await step("4 order_payments: code lenses, Alt+Enter shows rows", async () => {
+    const ed = await open(payments);
+    const lenses = await waitFor(async () => {
+      const found = await vscode.commands.executeCommand("vscode.executeCodeLensProvider", ed.document.uri, 10);
+      const titles = (found ?? []).map((l) => l.command?.title).filter(Boolean);
+      return titles.length > 0 ? titles : undefined;
+    }, 10000, "code lenses");
+    check(lenses.includes("Preview"), `code lenses: ${lenses.join(", ")}`);
+    for (const cte of ["orders", "payments", "paid"]) check(lenses.some((t) => t === `Preview ${cte}`), `no lens for CTE ${cte}: ${lenses.join(", ")}`);
+    cursor(1, "with");
+    await previewModelKey();
+    const header = await waitForHeader((h) => h.startsWith("order_payments · default · ") && !/Previewing/.test(h), 30000, "the order_payments header");
+    check(/^order_payments · default · 200 rows, more exist · [\d.]+ s$/.test(header), `header: ${header}`);
+    const rows = await inResults("(d) => d.querySelectorAll('[role=row][aria-rowindex]').length");
+    check(rows > 1, `${rows} rows in the grid`);
+    return { lenses, header, shot: shot("4 order_payments rows") };
+  });
+
+  await step("5 the trace icon of a column header opens Column Trace on that column", async () => {
+    const clicked = await inResults("(d) => { const h = [...d.querySelectorAll('.head-cell')].find(h => h.querySelector('.head-name')?.innerText === 'paid_amount'); const b = h && h.querySelector('.trace-button'); if (!b) return b === null ? 'no icon' : 'no header'; b.click(); return b.getAttribute('title'); }");
+    check(clicked === "Trace paid_amount in Column Trace", `the paid_amount header: ${clicked}`);
+    const description = await waitFor(
+      () => cdp.workbench("(() => { const p = [...document.querySelectorAll('.pane')].find(p => (p.querySelector('.pane-header')?.innerText || '').toUpperCase().includes('COLUMN TRACE')); return p?.querySelector('.pane-header .description')?.innerText || ''; })()").then((d) => (d.includes("paid_amount") ? d : undefined)),
+      10000,
+      "Column Trace on paid_amount",
+    );
+    await sleep(800);
+    return { description, trace: (await columnTraceText()).slice(0, 300), shot: shot("5 column trace from header") };
+  });
+
+  await step("6 Enter on a cell opens the detail pane", async () => {
+    const opened = await inResults(`async (d) => {
+      const grid = d.querySelector('.grid');
+      grid.focus();
+      for (const key of ['ArrowRight', 'Enter']) {
+        grid.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true }));
+        await new Promise(r => setTimeout(r, 50));
+      }
+      await new Promise(r => setTimeout(r, 200));
+      return d.querySelector('.detail')?.innerText ?? '';
+    }`);
+    check(opened, "no detail pane");
+    return { detail: opened.slice(0, 200), shot: shot("6 detail pane") };
+  });
+
+  await step("7 cursor in CTE paid, Alt+Shift+Enter previews paid", async () => {
+    const ed = await open(payments);
+    cursor(ed.document.getText().split("\n").findIndex((l) => l.includes("sum(paid_amount)")) + 1, "sum(paid_amount)");
+    await previewCteKey();
+    const header = await waitForHeader((h) => h.startsWith("paid · order_payments · default · "), 30000, "the paid header");
+    return { header, shot: shot("7 cte paid") };
+  });
+
+  await step("8 orders_incremental: incremental run, then full refresh", async () => {
+    await open("models/marts/orders_incremental.sql");
+    await previewModelKey();
+    const header = await waitForHeader((h) => h.startsWith("orders_incremental · default · "), 30000, "the orders_incremental header");
+    check(header.includes("incremental run"), `header: ${header}`);
+    const labels = await inResults("(d) => [...d.querySelectorAll('.segmented .button')].map(b => b.innerText.trim())");
+    check(JSON.stringify(labels) === JSON.stringify(["incremental run", "full refresh"]), `toggle: ${JSON.stringify(labels)}`);
+    const first = shot("8 incremental run");
+    check(await clickInResults("full refresh"), "could not click full refresh");
+    const after = await waitForHeader((h) => h.startsWith("orders_incremental · default · ") && !h.includes("incremental run") && h !== header, 30000, "the full refresh header");
+    return { incremental: header, fullRefresh: after, shots: [first, shot("8 full refresh")] };
+  });
+
+  await step("9 slow_orders: running, Cancel, cancelled within 1.5 s", async () => {
+    await open("models/marts/slow_orders.sql");
+    await previewModelKey();
+    await waitFor(() => inResults("(d) => !!d.querySelector('.elapsed')"), 15000, "the running state");
+    await sleep(1500);
+    const running = shot("9 running");
+    const clickedAt = Date.now();
+    check(await clickInResults("Cancel"), "no Cancel button");
+    const header = await waitForHeader((h) => /^slow_orders · default · cancelled after [\d.]+ s$/.test(h), 1500, "the cancelled header within 1.5 s");
+    return { header, msAfterClick: Date.now() - clickedAt, shots: [running, shot("9 cancelled")] };
+  });
+
+  await step("10 customer_orders: the table-missing message and command equal the golden", async () => {
+    await open("models/marts/customer_orders.sql");
+    await previewModelKey();
+    const [message, command] = golden("upstream-missing").split("\n");
+    const shown = await waitFor(
+      () => inResults("(d) => d.querySelector('.problem') ? { message: d.querySelector('.problem p')?.innerText ?? '', command: d.querySelector('.command code')?.innerText ?? '' } : undefined"),
+      30000,
+      "the table-missing message",
+    );
+    check(shown.message === message, `message: ${shown.message}`);
+    check(shown.command === command, `command: ${shown.command}`);
+    return { ...shown, header: await resultsHeader(), shot: shot("10 table missing") };
+  });
+
+  await step("11 Open SQL says what would have been sent", async () => {
+    check(await clickInResults("Open SQL"), "no Open SQL button");
+    const doc = await waitFor(() => vscode.window.visibleTextEditors.map((e) => e.document).find((d) => d.uri.scheme === "dbt-s2-sent"), 10000, "the SQL document");
+    const first = doc.getText().split("\n")[0];
+    check(first.startsWith("-- This is what would have been sent to the warehouse for customer_orders"), `first line: ${first}`);
+    return { firstLine: first, shot: shot("11 open sql") };
+  });
+
+  await step("12 Show Statement Log lists what was sent", async () => {
+    await vscode.commands.executeCommand("dbtS2.showStatementLog");
+    const doc = await waitFor(() => vscode.window.visibleTextEditors.map((e) => e.document).find((d) => d.uri.fsPath.endsWith("statements.sql")), 10000, "the statement log");
+    const text = doc.getText();
+    check(/information_schema/i.test(text), "the log has no column read from information_schema");
+    check(/sleep\(30\)/.test(text), "the log has no preview of slow_orders");
+    check(/stg_payments/.test(text), "the log has no preview of order_payments (it reads stg_payments)");
+    return { lines: text.split("\n").length, shot: shot("12 statement log") };
+  });
+
+  await step("13 Go Offline: 100.0% certain · offline, and the age in the tooltip", async () => {
+    await vscode.commands.executeCommand("dbtS2.goOffline");
+    const text = await waitFor(async () => {
+      const t = await statusBarText();
+      return /100\.0% certain · offline/.test(t) ? t : undefined;
+    }, 20000, "the status bar to read 100.0% certain · offline");
+    const box = await cdp.workbench("(() => { const e = [...document.querySelectorAll('.statusbar-item')].find(e => (e.getAttribute('aria-label') || e.innerText || '').includes('dbt S2')); if (!e) return undefined; const r = e.getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 }; })()");
+    check(box, "no status bar item");
+    const tooltip = await cdp.hoverText(box.x, box.y, "Source columns as of", 6000);
+    const shotName0 = shot("13 offline with kept columns");
+    check(tooltip, "the tooltip has no line about the columns' age");
+    await cdp.hover(5, 5);
+    return { status: text, tooltip, shot: shotName0 };
+  });
+
+  await step("14 closing VS Code (checked after exit: no dbt-s2 server left)", async () => ({ servers: api.projects.all().length }));
+}
+
 // ---- entry ---------------------------------------------------------------------------
 
 async function run() {
@@ -714,6 +961,7 @@ async function run() {
       await runScene(JSON.parse(fs.readFileSync(file, "utf8")));
     }
     if (SCENARIO === "mini") await syntheticChecks();
+    if (SCENARIO === "live") await liveChecks();
   }
   return finish();
 }
@@ -722,7 +970,7 @@ function finish() {
   facts.totalMs = Date.now() - T0;
   flush();
   const failed = results.filter((r) => !r.ok);
-  console.log(`[e2e] ${results.length - failed.length}/${results.length} steps passed`);
+  say(`[e2e] ${results.length - failed.length}/${results.length} steps passed`);
   if (failed.length > 0) throw new Error(`${failed.length} step(s) failed: ${failed.map((f) => f.step).join("; ")}`);
 }
 

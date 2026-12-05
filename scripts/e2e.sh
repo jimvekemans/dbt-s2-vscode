@@ -7,6 +7,12 @@
 #   scripts/e2e.sh editor          # break-it runs: two projects, saves, renames, target, branch
 #   E2E_CORPUS=/path/to/project E2E_CORPUS_SCENES=/a.json:/b.json scripts/e2e.sh corpus
 #                                  # a real project, mounted read-only, cold then warm start
+#   server/scripts/fixture-warehouse.sh run --as ro -- scripts/e2e.sh live
+#                                  # live mode on the fixture warehouse: consent, sync, preview,
+#                                  # cancel, offline; the 14 scenes of plan scene 1 and 2.
+#   E2E_NETWORK=none scripts/e2e.sh mini
+#                                  # offline scenarios with no network at all (VS Code pinned to the
+#                                  # cached version: E2E_VSCODE_VERSION, default the newest cached)
 #
 # Screenshots and results.json land in $E2E_REPORTS/<scenario>/ (default ~/.cache/dbt-s2/reports/e2e).
 set -euo pipefail
@@ -24,6 +30,16 @@ SCENARIOS=("$@")
 [ -f "$VSIX" ] || { echo "No package at $VSIX. Run scripts/build-server.sh and scripts/package.sh first." >&2; exit 1; }
 [ -d "$EXT/node_modules/@vscode/test-electron" ] || { echo "Run npm ci in extension/ first (scripts/package.sh does)." >&2; exit 1; }
 mkdir -p "$CACHE" "$REPORTS"
+
+# No network: VS Code cannot ask which version is newest, so use one already downloaded.
+NETWORK_ARGS=()
+if [ "${E2E_NETWORK:-}" = none ]; then
+  NETWORK_ARGS=(--network none)
+  if [ -z "${E2E_VSCODE_VERSION:-}" ]; then
+    E2E_VSCODE_VERSION="$(ls -d "$CACHE"/vscode/vscode-linux-x64-* 2>/dev/null | sed 's/.*-//' | sort -V | tail -n 1)"
+    [ -n "$E2E_VSCODE_VERSION" ] || { echo "E2E_NETWORK=none needs a VS Code in $CACHE/vscode; run once with the network." >&2; exit 1; }
+  fi
+fi
 
 echo "==> build image $IMAGE"
 docker build -q -t "$IMAGE" - <<'DOCKERFILE' >/dev/null
@@ -50,6 +66,7 @@ run() {
   local code=0
   docker run --rm --user "$(id -u):$(id -g)" --shm-size=2g --init \
     -v "$REPO:$REPO:ro" -v "$CACHE:$CACHE" -v "$REPORTS:$REPORTS" "$@" \
+    ${E2E_VSCODE_VERSION:+-e E2E_VSCODE_VERSION="$E2E_VSCODE_VERSION"} \
     -e HOME="$CACHE/home" -e XDG_CACHE_HOME="$xdg" \
     -e E2E_EXTENSION="$UNPACKED" -e E2E_WORKSPACE="$workspace" -e E2E_STATE="$state" \
     -e E2E_VSCODE_CACHE="$CACHE/vscode" -e E2E_OUT="$out" -e E2E_SCENARIO="${name%%-*}" -e E2E_SCENES="$scenes" \
@@ -58,11 +75,48 @@ run() {
              echo "[e2e] server processes left after VS Code closed: $(pgrep -fc "bin/dbt-s2 ls[p]")"; exit $code' \
     >"$out/console.log" 2>&1 || code=$?
   grep '^\[e2e\]' "$out/console.log" | tail -n 40 || true
+  local left; left="$(sed -n 's/^\[e2e\] server processes left after VS Code closed: //p' "$out/console.log")"
+  if [ "$left" != 0 ]; then echo "    FAILED: dbt-s2 server processes left after VS Code closed: ${left:-unknown}"; code=1; fi
   echo "    exit $code; results: $out/results.json"
   return $code
 }
 
 fresh_copy() { rm -rf "$2" && mkdir -p "$(dirname "$2")" && cp -r "$1" "$2"; }
+
+# Live mode against the fixture warehouse. The workspace reads the connection from its .env,
+# as a developer's would; the password is never passed on the command line or printed.
+live() {
+  local missing=() name
+  for name in SINGLESTORE_HOST SINGLESTORE_PORT SINGLESTORE_USER SINGLESTORE_PASS SINGLESTORE_DB; do
+    [ -n "${!name:-}" ] || missing+=("$name")
+  done
+  if [ ${#missing[@]} -gt 0 ]; then
+    echo "live needs ${missing[*]}: run it as server/scripts/fixture-warehouse.sh run --as ro -- scripts/e2e.sh live" >&2
+    return 1
+  fi
+  local ws="$CACHE/work/live/live_shop" code=0
+  fresh_copy "$REPO/server/fixtures/live_shop" "$ws"
+  printf 'select sleep(30) as waited\n' > "$ws/models/marts/slow_orders.sql"
+  (umask 077
+   for name in SINGLESTORE_HOST SINGLESTORE_PORT SINGLESTORE_USER SINGLESTORE_PASS SINGLESTORE_DB; do
+     printf '%s=%s\n' "$name" "${!name}"
+   done > "$ws/.env")
+  rm -rf "$CACHE/xdg-live" "$CACHE/home/.cache/dbt-s2"
+  run live "$ws" "" "$CACHE/xdg-live" \
+    --network "container:${SINGLESTORE_CONTAINER:-singlestore}" \
+    -e E2E_SETTINGS='{"window.dialogStyle":"custom"}' -e E2E_DRIVER=1 \
+    -e E2E_LIVE_HOST="$SINGLESTORE_HOST" -e E2E_LIVE_PORT="$SINGLESTORE_PORT" -e E2E_LIVE_USER="$SINGLESTORE_USER" || code=$?
+
+  # Everything the run wrote, except the .env it was given: the password must be in none of it.
+  local hits
+  hits="$(grep -rlaF -f <(printf '%s\n' "$SINGLESTORE_PASS") --exclude=.env \
+      "$REPORTS/live" "$CACHE/state-live" "$CACHE/xdg-live" "$CACHE/home" "$ws" 2>/dev/null | wc -l)"
+  local searched
+  searched="$(find "$REPORTS/live" "$CACHE/state-live" "$CACHE/xdg-live" "$CACHE/home" "$ws" -type f ! -name .env 2>/dev/null | wc -l)"
+  echo "    password search: $hits of $searched files written by the run contain it"
+  [ "$hits" = 0 ] || code=1
+  return $code
+}
 
 status=0
 for scenario in "${SCENARIOS[@]}"; do
@@ -70,25 +124,27 @@ for scenario in "${SCENARIOS[@]}"; do
     mini)
       fresh_copy "$REPO/server/fixtures/mini_vault" "$CACHE/work/mini/mini_vault"
       rm -rf "$CACHE/xdg-mini"
-      run mini "$CACHE/work/mini/mini_vault" "$EXT/e2e/scenes/mini_vault.json" || status=1 ;;
+      run mini "$CACHE/work/mini/mini_vault" "$EXT/e2e/scenes/mini_vault.json" "$CACHE/xdg-mini" "${NETWORK_ARGS[@]}" || status=1 ;;
     packages)
       fresh_copy "$REPO/server/fixtures/mini_vault" "$CACHE/work/packages/mini_vault"
       printf 'packages:\n  - package: dbt-labs/dbt_utils\n    version: [">=1.0.0", "<2.0.0"]\n' \
         > "$CACHE/work/packages/mini_vault/packages.yml"
       rm -rf "$CACHE/xdg-packages"
-      run packages "$CACHE/work/packages/mini_vault" "" || status=1 ;;
+      run packages "$CACHE/work/packages/mini_vault" "" "$CACHE/xdg-packages" "${NETWORK_ARGS[@]}" || status=1 ;;
     editor)
       rm -rf "$CACHE/work/editor"
       fresh_copy "$REPO/server/fixtures/mini_vault" "$CACHE/work/editor/ws/one"
       fresh_copy "$REPO/server/fixtures/mini_vault" "$CACHE/work/editor/ws/two"
       rm -rf "$CACHE/xdg-editor"
-      run editor "$CACHE/work/editor/ws" "" || status=1 ;;
+      run editor "$CACHE/work/editor/ws" "" "$CACHE/xdg-editor" "${NETWORK_ARGS[@]}" || status=1 ;;
+    live)
+      live || status=1 ;;
     corpus)
       : "${E2E_CORPUS:?set E2E_CORPUS to a dbt project to mount read-only}"
       rm -rf "$CACHE/xdg-corpus"
       run corpus-cold "$E2E_CORPUS" "${E2E_CORPUS_SCENES:-}" "$CACHE/xdg-corpus" -v "$E2E_CORPUS:$E2E_CORPUS:ro" || status=1
       run corpus-warm "$E2E_CORPUS" "${E2E_CORPUS_SCENES:-}" "$CACHE/xdg-corpus" -v "$E2E_CORPUS:$E2E_CORPUS:ro" || status=1 ;;
-    *) echo "unknown scenario $scenario (mini, packages, editor, corpus)" >&2; exit 2 ;;
+    *) echo "unknown scenario $scenario (mini, packages, editor, corpus, live)" >&2; exit 2 ;;
   esac
 done
 exit $status

@@ -49,13 +49,48 @@ async function session(pick) {
 const isWorkbench = (t) => t.type === "page" && /workbench(\.esm)?\.html/.test(t.url);
 const isMarkdownPreview = (t) => t.type === "iframe" && t.url.startsWith("vscode-webview://") && /markdown-language-features/.test(t.url);
 const isLineageView = (t) => t.type === "iframe" && t.url.startsWith("vscode-webview://") && /dbt-s2/.test(t.url);
+/** Lineage and Results are both dbt S2 webviews; callers tell them apart by content. */
+const isDbtS2View = isLineageView;
 
-async function evaluate(pick, expression) {
+/** A target that never answers must not hang the run. */
+function within(ms, promise, what) {
+  let timer;
+  return Promise.race([
+    promise,
+    new Promise((_, reject) => (timer = setTimeout(() => reject(new Error(`CDP: no answer to ${what} within ${ms} ms`)), ms))),
+  ]).finally(() => clearTimeout(timer));
+}
+
+async function evaluate(pick, expression, timeoutMs = 20000) {
   const s = await session(pick);
   if (!s) return undefined;
   try {
-    const r = await s.send("Runtime.evaluate", { expression, returnByValue: true, awaitPromise: true });
+    const r = await within(timeoutMs, s.send("Runtime.evaluate", { expression, returnByValue: true, awaitPromise: true }), "Runtime.evaluate");
     return r.result?.value;
+  } finally {
+    s.close();
+  }
+}
+
+/**
+ * Hovers a point and reads the text of the hover that opens, in one CDP session: attaching a
+ * new session hides an open hover.
+ */
+async function hoverText(x, y, text, waitMs = 4000) {
+  const s = await session(isWorkbench);
+  try {
+    await s.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: x - 2, y });
+    await s.send("Input.dispatchMouseEvent", { type: "mouseMoved", x, y });
+    const until = Date.now() + waitMs;
+    for (;;) {
+      // Hovers from MarkdownString.appendText use no-break spaces.
+      const r = await within(5000, s.send("Runtime.evaluate", { expression: "document.body.innerText.replace(/\\u00a0/g, ' ')", returnByValue: true }), "Runtime.evaluate");
+      const body = r.result?.value ?? "";
+      const at = body.indexOf(text);
+      if (at >= 0) return body.slice(at, body.indexOf("\n", at) < 0 ? undefined : body.indexOf("\n", at));
+      if (Date.now() > until) return undefined;
+      await new Promise((resolve) => setTimeout(resolve, 250));
+    }
   } finally {
     s.close();
   }
@@ -69,6 +104,26 @@ async function press(key, code, keyCode, modifiers = 0) {
   try {
     for (const type of ["rawKeyDown", "keyUp"])
       await s.send("Input.dispatchKeyEvent", { type, key, code, windowsVirtualKeyCode: keyCode, modifiers });
+  } finally {
+    s.close();
+  }
+}
+
+/** Types text into whatever has focus in the workbench window. */
+async function type(text) {
+  const s = await session(isWorkbench);
+  try {
+    await s.send("Input.insertText", { text });
+  } finally {
+    s.close();
+  }
+}
+
+/** Moves the mouse to a point of the workbench window, as for a hover. */
+async function hover(x, y) {
+  const s = await session(isWorkbench);
+  try {
+    await s.send("Input.dispatchMouseEvent", { type: "mouseMoved", x, y });
   } finally {
     s.close();
   }
@@ -98,4 +153,4 @@ async function messages(pick, waitMs = 800) {
   }
 }
 
-module.exports = { targets, workbench, evaluate, press, messages, isWorkbench, isLineageView, isMarkdownPreview };
+module.exports = { targets, workbench, evaluate, hoverText, press, type, hover, messages, isWorkbench, isLineageView, isDbtS2View, isMarkdownPreview };
