@@ -3042,6 +3042,7 @@ dependencies = [
  "clap",
  "kit-log",
  "lsp-server",
+ "lsp-types",
  "miette",
  "s2-adbc",
  "s2-catalog",

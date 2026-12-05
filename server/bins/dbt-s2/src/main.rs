@@ -3,6 +3,7 @@
 mod actual;
 mod cli;
 mod commands;
+mod diagnose;
 mod env_files;
 mod explain;
 mod guard_report;
@@ -59,6 +60,7 @@ fn main() -> miette::Result<ExitCode> {
         Command::Ping(args) => return live::run_ping(&cli, args, &environment),
         Command::Sync(args) => return sync::run_sync(&cli, args),
         Command::Preview(args) => return preview::run_preview(&cli, args),
+        Command::Diagnose(args) => return diagnose::run_diagnose(&cli, args),
     };
     done.map(|()| ExitCode::SUCCESS)
 }

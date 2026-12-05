@@ -23,6 +23,7 @@ s2-lint.workspace = true
 s2-sourcemap.workspace = true
 chrono = { version = "0.4", default-features = false, features = ["std", "clock"] }
 clap.workspace = true
+lsp-types = "0.97.0"
 miette.workspace = true
 serde_json.workspace = true
 sha2 = "0.10"
