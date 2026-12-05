@@ -16,6 +16,7 @@ use crate::buffer::{
 };
 use crate::diagnostics::gather_diagnostics;
 use crate::lint::{merge_diagnostics, run_lint};
+use crate::scratch::{FileRole, check_macro_text, check_scratch_text, find_file_role};
 
 pub use crate::buffer::{Blocked, StepTimes};
 
@@ -26,6 +27,8 @@ pub struct Diagnoser {
     project: IndexedProject,
     served: Analysis,
     saved: BTreeMap<String, Vec<Diagnostic>>,
+    /// The lint's part of `saved`.
+    served_lint: BTreeMap<String, Vec<Diagnostic>>,
     skipped_rules: BTreeSet<Rule>,
 }
 
@@ -61,12 +64,14 @@ impl Diagnoser {
         let skipped_rules = BTreeSet::new();
         let base = gather_diagnostics(&served);
         let lint = run_lint(served.project_index(), &skipped_rules);
+        let served_lint = lint.diagnostics.clone();
         let saved = merge_diagnostics(base, lint.diagnostics);
         Diagnoser {
             engine,
             project,
             served,
             saved,
+            served_lint,
             skipped_rules,
         }
     }
@@ -100,11 +105,14 @@ impl Diagnoser {
     /// The diagnostics of `text` as the text on screen of the file at `relative`.
     pub fn diagnose_text(&mut self, relative: &Path, text: &str) -> Typed {
         let path = self.served.root.join(relative);
+        let uri = self.served.file_uri(relative);
+        let served_lint = self.served_lint.get(&uri).cloned().unwrap_or_default();
         let mut context = BufferContext {
             engine: &self.engine,
             project: &mut self.project,
             served: &self.served,
             skipped_rules: &self.skipped_rules,
+            served_lint: &served_lint,
         };
         let analysis = analyse_buffer_safely(&mut context, &path, text);
         let mut typed = Typed {
@@ -137,7 +145,19 @@ impl Diagnoser {
                 typed.outcome = TypedOutcome::NotAnalysed(reason);
             }
             BufferOutcome::NotInProject | BufferOutcome::WaitingForProject => {
-                typed.outcome = TypedOutcome::NotInProject
+                let root = self.served.root.clone();
+                typed.diagnostics =
+                    match find_file_role(&path, &root, Some(&self.served)) {
+                        FileRole::Macro => check_macro_text(text),
+                        _ => {
+                            let uri = self.served.file_uri(relative);
+                            check_scratch_text(text, &uri, Some(&self.served))
+                        }
+                    };
+                typed.outcome = TypedOutcome::NotInProject;
+            }
+            BufferOutcome::TextOnly { diagnostics, .. } => {
+                typed.diagnostics = diagnostics
             }
         }
         typed

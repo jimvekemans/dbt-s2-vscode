@@ -22,9 +22,11 @@ mod paths;
 mod preview;
 pub mod protocol;
 mod reports;
+mod scratch;
 mod server;
 mod shown_sql;
 mod transport;
+mod waiting;
 mod worker;
 
 use std::io::BufReader;

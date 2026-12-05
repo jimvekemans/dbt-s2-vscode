@@ -483,6 +483,44 @@ fn locate_problem(
     diagnostic
 }
 
+/// A problem found in the text itself, at its place there, with its fixes.
+pub fn prepare_text_diagnostic(
+    template: &SqlText,
+    uri: &str,
+    problem: &Problem,
+) -> Diagnostic {
+    let mut diagnostic = prepare_problem_diagnostic(
+        range_of(template, problem.at),
+        problem,
+        problem.message.clone(),
+    );
+    let related: Vec<DiagnosticRelatedInformation> = problem
+        .related
+        .iter()
+        .filter_map(|related| {
+            Some(DiagnosticRelatedInformation {
+                location: Location {
+                    uri: uri.parse().ok()?,
+                    range: to_lsp_range(range_of(template, related.at)),
+                },
+                message: related.message.clone(),
+            })
+        })
+        .collect();
+    diagnostic.related_information = (!related.is_empty()).then_some(related);
+    let fixes: Vec<FixData> = problem
+        .fixes
+        .iter()
+        .map(|fix| FixData {
+            title: fix.title.clone(),
+            range: range_of(template, fix.replace),
+            new_text: fix.with.clone(),
+        })
+        .collect();
+    diagnostic.data = prepare_fix_data(&fixes);
+    diagnostic
+}
+
 /// The line inside the message is the template's, not the compiled SQL's.
 fn restate_unclosed_parenthesis(
     problem: &Problem,

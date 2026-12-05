@@ -55,6 +55,19 @@ pub enum BufferOutcome {
     NotInProject,
     /// The project is being read; the text is read when it is.
     WaitingForProject,
+    /// A file that is no model: only its own text is checked.
+    TextOnly {
+        diagnostics: Vec<Diagnostic>,
+        scratch: Scratch,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Scratch {
+    /// Scratch SQL: every request but code actions answers empty.
+    Sql,
+    /// A macro file: requests answer as for the saved file.
+    MacroFile,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -97,6 +110,8 @@ pub struct BufferContext<'a> {
     pub project: &'a mut IndexedProject,
     pub served: &'a Analysis,
     pub skipped_rules: &'a BTreeSet<Rule>,
+    /// This file's lint diagnostics of the last index run, at the saved text.
+    pub served_lint: &'a [Diagnostic],
 }
 
 pub fn analyse_buffer(
@@ -138,6 +153,11 @@ pub fn analyse_buffer(
     times.trace = started.elapsed();
 
     let started = Instant::now();
+    let saved_text = context
+        .served
+        .indexed_template(node.file_path.as_deref().unwrap_or(Path::new("")))
+        .unwrap_or_default();
+    let project_wide = move_diagnostics(context.served_lint, saved_text, text);
     let (lint, chunk_plan) =
         with_node_swapped(context.project, &node, &lineage, |project| {
             lint_buffer(
@@ -146,6 +166,7 @@ pub fn analyse_buffer(
                 &node.id,
                 text,
                 context.skipped_rules,
+                &project_wide,
             )
         });
     times.lint = started.elapsed();

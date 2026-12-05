@@ -10,7 +10,7 @@ use lsp_types::{
     DiagnosticRelatedInformation, DiagnosticSeverity, Location, NumberOrString,
     Position, Range,
 };
-use s2_graph::{IndexedProject, NodeLineage};
+use s2_graph::{CoverageReport, IndexedProject, NodeLineage};
 use s2_lint::{
     ChunkPlan, ChunkSetup, FilePlace, LintOptions, Locator, NotChunkedReason, Rule,
     SETTING_ELSEWHERE, Severity, Written, check_allowed_rule_names, check_project,
@@ -118,6 +118,7 @@ pub fn lint_buffer(
     node: &NodeId,
     text: &str,
     skipped: &BTreeSet<Rule>,
+    served: &[Diagnostic],
 ) -> (Vec<Diagnostic>, Option<ChunkPlanView>) {
     let Some(project_node) = project.snapshot.nodes.get(node) else {
         return (Vec::new(), None);
@@ -125,9 +126,20 @@ pub fn lint_buffer(
     let Some(relative) = project_node.file_path.as_deref() else {
         return (Vec::new(), None);
     };
-    let coverage = project.summarize_coverage();
+    // Only this model's coverage; the shard-key pass reads the joins of the whole
+    // project, and this file's text changes none of its findings here.
+    let coverage = CoverageReport {
+        nodes: project
+            .lineage
+            .summarize_node_coverage(node, &project.snapshot)
+            .into_iter()
+            .collect(),
+        ..CoverageReport::default()
+    };
+    let mut buffer_skipped = skipped.clone();
+    buffer_skipped.insert(Rule::ShardKey);
     let options = LintOptions {
-        skipped: skipped.clone(),
+        skipped: buffer_skipped,
         models: Some(BTreeSet::from([node.clone()])),
     };
     let report =
@@ -135,10 +147,19 @@ pub fn lint_buffer(
     let locator = prepare_buffer_locator(index, &project.snapshot, relative, text);
     let file_uri = |file: &Path| index.file_uri(file);
     let mut found = describe_findings(&report.findings, &locator, &file_uri);
+    let own_uri = index.file_uri(relative);
+    let shard_key = served
+        .iter()
+        .filter(|diagnostic| {
+            diagnostic.code
+                == Some(NumberOrString::String(Rule::ShardKey.id().to_string()))
+        })
+        .cloned();
+    found.entry(own_uri.clone()).or_default().extend(shard_key);
     for (uri, unknown) in describe_unknown_rules(&locator, &options, &file_uri) {
         found.entry(uri).or_default().extend(unknown);
     }
-    let diagnostics = found.remove(&index.file_uri(relative)).unwrap_or_default();
+    let diagnostics = found.remove(&own_uri).unwrap_or_default();
     let plan = (project_node.kind == NodeKind::Model).then(|| {
         let lineage = project.lineage.find_node(node);
         prepare_chunk_plan(
