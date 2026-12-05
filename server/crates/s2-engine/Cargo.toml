@@ -54,5 +54,9 @@ harness = false
 name = "introspected_relations"
 harness = false
 
+[[test]]
+name = "first_build"
+harness = false
+
 [dev-dependencies]
 s2-graph.workspace = true

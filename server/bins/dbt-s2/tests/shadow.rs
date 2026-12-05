@@ -23,14 +23,26 @@ fn copy_directory(from: &Path, to: &Path) {
 
 /// The DDL folder for a copy of the fixture, and what the command printed.
 fn write_ddl(fixture: &str) -> (PathBuf, String, String) {
+    write_ddl_with(fixture, fixture, &[])
+}
+
+/// As `write_ddl`, with extra files written into the copy.
+fn write_ddl_with(
+    fixture: &str,
+    name: &str,
+    extra_files: &[(&str, &str)],
+) -> (PathBuf, String, String) {
     let root = std::env::temp_dir()
         .join(format!("dbt-s2-shadow-tests-{}", std::process::id()))
-        .join(fixture);
+        .join(name);
     let _ = std::fs::remove_dir_all(&root);
     copy_directory(
         &server().join("fixtures").join(fixture),
         &root.join("project"),
     );
+    for (path, text) in extra_files {
+        std::fs::write(root.join("project").join(path), text).unwrap();
+    }
     let ddl = root.join("ddl");
     let output = Command::new(env!("CARGO_BIN_EXE_dbt-s2"))
         .args(["corpus", "--project"])
@@ -139,4 +151,42 @@ fn shadow_ddl_of_the_fixtures_passes_the_scripts_check_and_the_guard() {
                 .unwrap_or_else(|refused| panic!("{fixture}: {refused}"));
         }
     }
+}
+
+const OPTED_OUT: &str = "{{ config(materialized='incremental', full_refresh=false) }}
+
+select order_id, ordered_at
+from {{ ref('stg_orders') }}
+{% if is_incremental() %}
+where ordered_at > (select max(ordered_at) from {{ this }})
+{% endif %}
+";
+
+#[test]
+fn the_shadow_statement_of_a_model_never_reads_the_table_it_creates() {
+    let (ddl, _, _) = write_ddl_with(
+        "live_shop",
+        "opted-out",
+        &[("models/marts/opted_out.sql", OPTED_OUT)],
+    );
+    let models = std::fs::read_to_string(ddl.join("models.sql")).unwrap();
+    let body = models
+        .strip_prefix("delimiter //s2-shadow//\n")
+        .expect("the delimiter line first");
+    let mut engine_statements = 0;
+    for statement in body.split("\n//s2-shadow//\n") {
+        let Some((first, select)) = statement.split_once('\n') else {
+            continue;
+        };
+        let Some(table) = first
+            .strip_prefix("create table if not exists ")
+            .and_then(|rest| rest.strip_suffix(" as select * from ("))
+        else {
+            continue;
+        };
+        engine_statements += 1;
+        assert!(!select.contains(table), "{table} reads itself:\n{select}");
+    }
+    assert_eq!(engine_statements, 9, "the fixture's 8 models and opted_out");
+    assert!(models.contains("`dbt_s2_fixture`.`opted_out` as select * from ("));
 }

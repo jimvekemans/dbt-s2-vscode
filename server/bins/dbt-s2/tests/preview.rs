@@ -929,3 +929,65 @@ fn a_table_named_in_the_wrong_case_is_sent_and_the_engine_answers() {
     );
     assert!(ran.stderr.contains("(SingleStore 1146)"), "{}", ran.stderr);
 }
+
+const OPTED_OUT: &str = "{{ config(materialized='incremental', full_refresh=false) }}
+
+select order_id, ordered_at
+from {{ ref('stg_orders') }}
+{% if is_incremental() %}
+where ordered_at > (select max(ordered_at) from {{ this }})
+{% endif %}
+";
+
+#[test]
+#[ignore = "needs the local warehouse: server/scripts/fixture-warehouse.sh run"]
+fn a_model_that_opts_out_of_full_refresh_previews_its_first_build_while_unbuilt() {
+    assert_eq!(std::env::var("DBT_S2_LIVE_TESTS").as_deref(), Ok("1"));
+    let (project, cache) = prepare_copy("live_shop", "opted-out");
+    std::fs::write(project.join("models/marts/opted_out.sql"), OPTED_OUT).unwrap();
+    let ran = run(
+        &[
+            "preview",
+            "opted_out",
+            "--limit",
+            "3",
+            "--project",
+            text(&project),
+            "--cache-dir",
+            text(&cache),
+        ],
+        Profile::Live,
+    );
+    assert_eq!(ran.code, 0, "{}{}", ran.stdout, ran.stderr);
+    let header = ran.stdout.lines().next().unwrap();
+    assert!(
+        header
+            .starts_with("opted_out · default · full refresh · 3 rows, more exist · "),
+        "{header}"
+    );
+
+    let refused = run(
+        &[
+            "preview",
+            "opted_out",
+            "--variant",
+            "incremental",
+            "--project",
+            text(&project),
+            "--cache-dir",
+            text(&cache),
+        ],
+        Profile::Live,
+    );
+    assert_eq!(refused.code, 1, "{}{}", refused.stdout, refused.stderr);
+    let database = std::env::var("SINGLESTORE_DB").unwrap();
+    let said: Vec<&str> = refused.stderr.trim_end().lines().collect();
+    assert_eq!(
+        said[said.len() - 2..].join("\n"),
+        format!(
+            "Cannot preview opted_out as an incremental run: it is not built on target \
+             default (no table {database}.opted_out), so there is no table to run \
+             incrementally against.\ndbt run --select opted_out"
+        )
+    );
+}

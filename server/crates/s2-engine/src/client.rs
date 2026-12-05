@@ -76,6 +76,10 @@ struct Knowledge {
     /// By lowercased (database, table). SingleStore has no schema level: the fork's
     /// relation repeats the database as the schema (`relation_impl.rs:369`).
     relations: BTreeMap<(String, String), RelationEntry>,
+    /// Each model's or snapshot's own relation, lowercased, by its template file.
+    own_relations: BTreeMap<PathBuf, (String, String)>,
+    /// The relations of the incremental models, which the full-refresh pass renders.
+    first_built: BTreeSet<(String, String)>,
     catalog: Catalog,
 }
 
@@ -109,9 +113,14 @@ impl CatalogClient {
     }
 
     /// Every enabled model, seed, snapshot and source exists, so `is_incremental()` is
-    /// true and `{{ this }}` resolves; ephemeral models do not.
+    /// true and `{{ this }}` resolves; ephemeral models do not. The full-refresh pass
+    /// renders the first build: there a node's own relation does not exist. The fork
+    /// lists a schema once and answers later existence questions from that list, so
+    /// in that pass no incremental model's relation is listed.
     pub fn update_relations(&self, snapshot: &ProjectSnapshot) {
         let mut relations = BTreeMap::new();
+        let mut own_relations = BTreeMap::new();
+        let mut first_built = BTreeSet::new();
         for node in snapshot.enabled_nodes() {
             let kind = match (node.kind, node.config.materialization) {
                 (NodeKind::Model, Materialization::Ephemeral) => continue,
@@ -123,9 +132,21 @@ impl CatalogClient {
                 table: node.relation.table.clone(),
                 kind,
             };
-            relations.insert(fold(&entry.database, &entry.table), entry);
+            let key = fold(&entry.database, &entry.table);
+            if let Some(file) = &node.file_path
+                && matches!(node.kind, NodeKind::Model | NodeKind::Snapshot)
+            {
+                own_relations.insert(file.clone(), key.clone());
+            }
+            if node.config.materialization == Materialization::Incremental {
+                first_built.insert(key.clone());
+            }
+            relations.insert(key, entry);
         }
-        self.knowledge.write().unwrap().relations = relations;
+        let mut knowledge = self.knowledge.write().unwrap();
+        knowledge.relations = relations;
+        knowledge.own_relations = own_relations;
+        knowledge.first_built = first_built;
     }
 
     pub fn update_catalog(&self, catalog: Catalog) {
@@ -193,8 +214,12 @@ impl CatalogClient {
         let mut changed = Vec::new();
         let mut unattributed = 0;
         for ((variant, file), asked) in records.iter() {
+            let asker = Asker {
+                variant: *variant,
+                file: file.as_deref(),
+            };
             let differs = asked.iter().any(|(question, answer)| {
-                answer_question(&knowledge, question) != *answer
+                answer_question(&knowledge, asker, question) != *answer
             });
             match (differs, file) {
                 (false, _) => {}
@@ -219,9 +244,13 @@ impl CatalogClient {
     }
 
     fn ask(&self, question: Question) -> Answer {
-        let answer = answer_question(&self.knowledge.read().unwrap(), &question);
-        self.questions_answered.fetch_add(1, Ordering::Relaxed);
         let file = RENDERING.with_borrow(|stack| stack.last().cloned());
+        let asker = Asker {
+            variant: self.current_variant(),
+            file: file.as_deref(),
+        };
+        let answer = answer_question(&self.knowledge.read().unwrap(), asker, &question);
+        self.questions_answered.fetch_add(1, Ordering::Relaxed);
         let key = (self.current_variant(), file);
         let mut records = self.records.lock().unwrap();
         records
@@ -236,14 +265,45 @@ fn fold(database: &str, table: &str) -> (String, String) {
     (database.to_lowercase(), table.to_lowercase())
 }
 
-fn answer_question(knowledge: &Knowledge, question: &Question) -> Answer {
+/// Who asks: the pass, and the template being rendered.
+#[derive(Clone, Copy)]
+struct Asker<'a> {
+    variant: RenderVariant,
+    file: Option<&'a Path>,
+}
+
+impl Asker<'_> {
+    /// In the full-refresh pass, the relation the rendered node builds.
+    fn find_unbuilt<'k>(
+        &self,
+        knowledge: &'k Knowledge,
+    ) -> Option<&'k (String, String)> {
+        match self.variant {
+            RenderVariant::FullRefresh => knowledge.own_relations.get(self.file?),
+            RenderVariant::Normal => None,
+        }
+    }
+}
+
+fn answer_question(knowledge: &Knowledge, asker: Asker, question: &Question) -> Answer {
+    let unbuilt = asker.find_unbuilt(knowledge);
+    let is_unbuilt = |entry: &RelationEntry| {
+        unbuilt.is_some_and(|own| *own == fold(&entry.database, &entry.table))
+    };
     match question {
         Question::ListRelations { database, schema } => {
             let databases = [database.to_lowercase(), schema.to_lowercase()];
+            let listed = |entry: &&RelationEntry| match asker.variant {
+                RenderVariant::FullRefresh => !knowledge
+                    .first_built
+                    .contains(&fold(&entry.database, &entry.table)),
+                RenderVariant::Normal => true,
+            };
             let names = knowledge
                 .relations
                 .values()
                 .filter(|entry| databases.contains(&entry.database.to_lowercase()))
+                .filter(listed)
                 .map(|entry| entry.table.clone())
                 .collect();
             Answer::Relations(names)
@@ -253,7 +313,9 @@ fn answer_question(knowledge: &Knowledge, question: &Question) -> Answer {
             schema,
             table,
         } => Answer::RelationType(
-            find_entry(knowledge, database, schema, table).map(|entry| entry.kind),
+            find_entry(knowledge, database, schema, table)
+                .filter(|entry| !is_unbuilt(entry))
+                .map(|entry| entry.kind),
         ),
         Question::Columns { relation_name } => {
             let parts = split_relation_name(relation_name);
@@ -265,7 +327,14 @@ fn answer_question(knowledge: &Knowledge, question: &Question) -> Answer {
                 [table] => ("", "", table),
                 _ => return Answer::Columns(Vec::new()),
             };
-            Answer::Columns(gather_columns(knowledge, database, schema, table))
+            let built = find_entry(knowledge, database, schema, table)
+                .is_none_or(|entry| !is_unbuilt(&entry));
+            match built {
+                true => {
+                    Answer::Columns(gather_columns(knowledge, database, schema, table))
+                }
+                false => Answer::Columns(Vec::new()),
+            }
         }
     }
 }
@@ -447,13 +516,16 @@ impl SidecarClient for CatalogClient {
             database: database.to_string(),
             schema: schema.to_string(),
         };
-        self.ask(question);
+        let Answer::Relations(names) = self.ask(question) else {
+            return Ok(Vec::new());
+        };
         let knowledge = self.knowledge.read().unwrap();
         let databases = [database.to_lowercase(), schema.to_lowercase()];
         let relations = knowledge
             .relations
             .values()
             .filter(|entry| databases.contains(&entry.database.to_lowercase()))
+            .filter(|entry| names.contains(&entry.table))
             .map(|entry| {
                 let database = entry.database.clone();
                 (database.clone(), database, entry.table.clone(), entry.kind)
