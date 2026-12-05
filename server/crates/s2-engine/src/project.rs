@@ -664,7 +664,7 @@ impl EngineProject {
             span,
         );
         self.client.set_variant(variant);
-        let result = run_on_engine("rendering the text on screen", future);
+        let result = run_on_engine("reading the text on screen", future);
         self.client.set_variant(RenderVariant::Normal);
         match result.map_err(CannotRender::Engine)? {
             Ok(sql) => Ok(BufferRender {
