@@ -21,7 +21,7 @@ static PLACEHOLDERS: OnceLock<Vec<EnvPlaceholder>> = OnceLock::new();
 
 type Test = (&'static str, fn());
 
-const TESTS: [Test; 33] = [
+const TESTS: [Test; 44] = [
     (
         "definition_on_a_column_goes_one_hop_upstream",
         definition_on_a_column_goes_one_hop_upstream,
@@ -151,6 +151,47 @@ const TESTS: [Test; 33] = [
         "misplaced_chunk_where_gets_the_chunk_and_hint",
         misplaced_chunk_where_gets_the_chunk_and_hint,
     ),
+    ("unsaved_text_is_analysed", unsaved_text_is_analysed),
+    (
+        "a_buffer_equal_to_the_saved_file_answers_the_same",
+        a_buffer_equal_to_the_saved_file_answers_the_same,
+    ),
+    (
+        "hover_and_definition_answer_on_a_changed_line",
+        hover_and_definition_answer_on_a_changed_line,
+    ),
+    (
+        "a_cte_typed_but_not_saved_is_in_the_outline_and_reachable",
+        a_cte_typed_but_not_saved_is_in_the_outline_and_reachable,
+    ),
+    (
+        "undo_to_the_saved_text_restores_the_saved_diagnostics",
+        undo_to_the_saved_text_restores_the_saved_diagnostics,
+    ),
+    (
+        "closing_the_document_returns_to_the_saved_answers",
+        closing_the_document_returns_to_the_saved_answers,
+    ),
+    (
+        "incomplete_jinja_keeps_the_last_answers_outside_the_change",
+        incomplete_jinja_keeps_the_last_answers_outside_the_change,
+    ),
+    (
+        "typing_during_a_reindex_is_analysed_when_the_index_ends",
+        typing_during_a_reindex_is_analysed_when_the_index_ends,
+    ),
+    (
+        "only_the_newest_version_of_a_buffer_is_analysed",
+        only_the_newest_version_of_a_buffer_is_analysed,
+    ),
+    (
+        "diagnostics_of_other_files_are_untouched_by_typing",
+        diagnostics_of_other_files_are_untouched_by_typing,
+    ),
+    (
+        "as_you_type_can_be_switched_off",
+        as_you_type_can_be_switched_off,
+    ),
 ];
 
 fn main() {
@@ -165,6 +206,17 @@ fn main() {
         };
     }
     PLACEHOLDERS.set(placeholders).unwrap();
+    // The comparison of open and saved files also reads `live_shop`.
+    let live_shop =
+        gather_offline_environment(&EngineOptions::for_project(&live_shop()))
+            .expect("live_shop environment");
+    for placeholder in &live_shop {
+        // SAFETY: no other thread exists yet.
+        #[allow(unsafe_code)]
+        unsafe {
+            std::env::set_var(&placeholder.name, &placeholder.value)
+        };
+    }
 
     let filter = std::env::args()
         .skip(1)
@@ -1147,6 +1199,10 @@ fn a_project_that_does_not_load_shows_the_error_in_the_file() {
     client.shutdown();
 }
 
+fn live_shop() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/live_shop")
+}
+
 fn lint_vault() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/lint_vault")
 }
@@ -1605,5 +1661,479 @@ fn misplaced_chunk_where_gets_the_chunk_and_hint() {
         assert!(message.ends_with(hint.as_str()), "{relative}: {message}");
         assert_eq!(start_position(syntax), (line, 0), "{relative}");
     }
+    client.shutdown();
+}
+
+impl Client {
+    fn open(&mut self, relative: &str, text: &str) {
+        let uri = self.uri(relative);
+        self.notify(
+            "textDocument/didOpen",
+            json!({"textDocument": {"uri": uri, "languageId": "jinja-sql",
+                                    "version": 1, "text": text}}),
+        );
+    }
+
+    fn change(&mut self, relative: &str, version: i32, text: &str) {
+        let uri = self.uri(relative);
+        self.notify(
+            "textDocument/didChange",
+            json!({"textDocument": {"uri": uri, "version": version},
+                   "contentChanges": [{"text": text}]}),
+        );
+    }
+
+    fn close(&mut self, relative: &str) {
+        let uri = self.uri(relative);
+        self.notify(
+            "textDocument/didClose",
+            json!({"textDocument": {"uri": uri}}),
+        );
+    }
+
+    /// The diagnostics published for this version of the open file.
+    fn diagnostics_of_version(&mut self, relative: &str, version: i32) -> Vec<Value> {
+        let uri = self.uri(relative);
+        let deadline = Instant::now() + Duration::from_secs(120);
+        loop {
+            let found = self.notifications.iter().rev().find(|note| {
+                note.method == "textDocument/publishDiagnostics"
+                    && note.params["uri"] == uri.as_str()
+                    && note.params["version"] == version
+            });
+            if let Some(note) = found {
+                return note.params["diagnostics"].as_array().unwrap().clone();
+            }
+            assert!(
+                Instant::now() < deadline,
+                "no diagnostics of version {version}"
+            );
+            if let Message::Notification(note) = self.receive() {
+                self.notifications.push(note);
+            }
+        }
+    }
+
+    /// Diagnostics published for this version that `wanted` accepts: those of the
+    /// last analysis, moved to this version, may come first.
+    fn wait_for_diagnostics_of_version(
+        &mut self,
+        relative: &str,
+        version: i32,
+        wanted: impl Fn(&[Value]) -> bool,
+    ) -> Vec<Value> {
+        loop {
+            let found = self.diagnostics_of_version(relative, version);
+            if wanted(&found) {
+                return found;
+            }
+            self.forget_diagnostics(relative);
+        }
+    }
+
+    /// The versions of the diagnostics published for the file so far.
+    fn published_versions(&self, relative: &str) -> Vec<Value> {
+        let uri = self.uri(relative);
+        self.notifications
+            .iter()
+            .filter(|note| {
+                note.method == "textDocument/publishDiagnostics"
+                    && note.params["uri"] == uri.as_str()
+            })
+            .map(|note| note.params["version"].clone())
+            .collect()
+    }
+
+    /// The saved file's last published diagnostics; none when none were published.
+    fn saved_diagnostics(&self, relative: &str) -> Vec<Value> {
+        let uri = self.uri(relative);
+        self.notifications
+            .iter()
+            .rev()
+            .find(|note| {
+                note.method == "textDocument/publishDiagnostics"
+                    && note.params["uri"] == uri.as_str()
+            })
+            .map(|note| note.params["diagnostics"].as_array().unwrap().clone())
+            .unwrap_or_default()
+    }
+
+    /// `{textDocument, position}` at `marker` (plus `shift`) in `text`, the text on
+    /// screen of the file.
+    fn at_text(&self, relative: &str, text: &str, marker: &str, shift: usize) -> Value {
+        let offset = text
+            .find(marker)
+            .unwrap_or_else(|| panic!("{marker} in {text}"));
+        let (line, character) = position_of(text, offset + shift);
+        json!({"textDocument": {"uri": self.uri(relative)},
+               "position": {"line": line, "character": character}})
+    }
+
+    fn hover_text(&mut self, at: Value) -> Option<String> {
+        let hover = self.request("textDocument/hover", at);
+        hover["contents"]["value"].as_str().map(str::to_string)
+    }
+
+    /// Asks until the hover at `marker` in `text` answers.
+    fn wait_for_hover(&mut self, relative: &str, text: &str, marker: &str) -> String {
+        let deadline = Instant::now() + Duration::from_secs(60);
+        loop {
+            let at = self.at_text(relative, text, marker, 1);
+            if let Some(found) = self.hover_text(at) {
+                return found;
+            }
+            assert!(Instant::now() < deadline, "no hover on {marker}");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+}
+
+const DIM: &str = "models/marts/dim_customer.sql";
+const JINJA_NOTE: &str =
+    "_From before your last change: the Jinja of this file is not complete._";
+const READING_NOTE: &str =
+    "_From before your last change: the project is being read again._";
+
+fn codes(diagnostics: &[Value]) -> Vec<String> {
+    diagnostics
+        .iter()
+        .map(|diagnostic| diagnostic["code"].as_str().unwrap_or_default().to_string())
+        .collect()
+}
+
+fn unsaved_text_is_analysed() {
+    let mut client = Client::started_and_ready("typing-analysed", &[]);
+    let saved = client.text(DIM);
+    client.open(DIM, &saved);
+    assert!(client.diagnostics_of_version(DIM, 1).is_empty());
+    let typed = saved.replace("n.customer_name_uc", "n.customer_nmae_uc");
+    client.change(DIM, 2, &typed);
+    let found = client.diagnostics_of_version(DIM, 2);
+    assert_eq!(codes(&found), ["unknown-column"], "{found:#?}");
+    let message = found[0]["message"].as_str().unwrap();
+    assert!(message.contains("customer_nmae_uc"), "{message}");
+    assert_eq!(client.text(DIM), saved, "nothing is saved");
+    client.shutdown();
+}
+
+/// Every word of a file starts a hover.
+fn gather_word_starts(text: &str) -> Vec<usize> {
+    let is_word = |c: char| c.is_alphanumeric() || c == '_';
+    let mut starts = Vec::new();
+    let mut previous = ' ';
+    for (offset, character) in text.char_indices() {
+        if is_word(character) && !is_word(previous) {
+            starts.push(offset);
+        }
+        previous = character;
+    }
+    starts
+}
+
+fn gather_model_files(root: &Path) -> Vec<String> {
+    let mut files = Vec::new();
+    let mut folders = vec![root.join("models")];
+    while let Some(folder) = folders.pop() {
+        for entry in std::fs::read_dir(&folder).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                folders.push(path);
+            } else if path.extension().is_some_and(|extension| extension == "sql") {
+                let relative = path.strip_prefix(root).unwrap();
+                files.push(relative.display().to_string());
+            }
+        }
+    }
+    files.sort();
+    files
+}
+
+/// Diagnostics, outline, lenses and every hover of each model file, saved and then
+/// open with the same text.
+fn answer_everything(client: &mut Client, relative: &str, text: &str) -> Vec<Value> {
+    let uri = client.uri(relative);
+    let mut answers = vec![
+        client.request(
+            "textDocument/documentSymbol",
+            json!({"textDocument": {"uri": uri}}),
+        ),
+        client.request(
+            "textDocument/codeLens",
+            json!({"textDocument": {"uri": uri}}),
+        ),
+    ];
+    for offset in gather_word_starts(text) {
+        let (line, character) = position_of(text, offset);
+        let at = json!({"textDocument": {"uri": uri},
+                        "position": {"line": line, "character": character}});
+        answers.push(client.request("textDocument/hover", at.clone()));
+        answers.push(client.request("textDocument/definition", at));
+    }
+    answers
+}
+
+fn compare_open_with_saved(client: &mut Client) -> usize {
+    let mut compared = 0;
+    for relative in gather_model_files(&client.root) {
+        let text = client.text(&relative);
+        let saved_diagnostics = client.saved_diagnostics(&relative);
+        let saved_answers = answer_everything(client, &relative, &text);
+        client.open(&relative, &text);
+        let open_diagnostics = client.diagnostics_of_version(&relative, 1);
+        assert_eq!(open_diagnostics, saved_diagnostics, "{relative}");
+        let open_answers = answer_everything(client, &relative, &text);
+        assert_eq!(open_answers, saved_answers, "{relative}");
+        client.close(&relative);
+        compared += 1;
+    }
+    compared
+}
+
+fn a_buffer_equal_to_the_saved_file_answers_the_same() {
+    let extra = [
+        ("models/marts/broken_sql.sql", BROKEN_SQL),
+        ("models/marts/broken_jinja.sql", BROKEN_JINJA),
+        ("models/marts/customer_versions.sql", MACRO_STEP_MODEL),
+    ];
+    let mut client = Client::started_and_ready("typing-equal-mini", &extra);
+    assert!(compare_open_with_saved(&mut client) >= 12);
+    client.shutdown();
+    let mut client = start_lint_vault("typing-equal-lint", &[], json!({}));
+    assert!(compare_open_with_saved(&mut client) >= 18);
+    client.shutdown();
+    let live_shop =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/live_shop");
+    let mut client = Client::start_on(&live_shop, "typing-equal-shop", &[], json!({}));
+    client.wait_for_status("ready");
+    assert!(compare_open_with_saved(&mut client) >= 9);
+    client.shutdown();
+}
+
+fn hover_and_definition_answer_on_a_changed_line() {
+    let mut client = Client::started_and_ready("typing-hover", &[]);
+    let saved = client.text(DIM);
+    client.open(DIM, &saved);
+    client.diagnostics_of_version(DIM, 1);
+    let typed = saved.replace(
+        "n.customer_name_uc\n",
+        "n.customer_name_uc as typed_name, h.customer_bk as typed_key\n",
+    );
+    client.change(DIM, 2, &typed);
+    client.diagnostics_of_version(DIM, 2);
+    let hover = client.wait_for_hover(DIM, &typed, "typed_key");
+    assert!(hover.starts_with("**typed_key**"), "{hover}");
+    let at = client.at_text(DIM, &typed, "n.customer_name_uc as typed_name", 2);
+    let found = client.request("textDocument/definition", at);
+    let stg = client.uri("models/staging/stg_customer_names.sql");
+    assert_eq!(start_of(&found[0]).0, stg, "{found}");
+    let at = client.at_text(DIM, &typed, "typed_name", 1);
+    let mut references = at.clone();
+    references["context"] = json!({"includeDeclaration": true});
+    let found = client.request("textDocument/references", references);
+    let line = typed
+        .lines()
+        .position(|line| line.contains("typed_name"))
+        .unwrap();
+    assert!(
+        found.as_array().unwrap().iter().any(|location| {
+            let (uri, at_line, _) = start_of(location);
+            uri == client.uri(DIM) && at_line == line as u64
+        }),
+        "{found}"
+    );
+    client.shutdown();
+}
+
+const TYPED_CTE: &str = "with typed_cte as (
+    select h.hub_customer_hkey, h.customer_bk
+    from {{ ref('hub_customer') }} as h
+)
+select t.hub_customer_hkey, t.customer_bk
+from typed_cte as t
+";
+
+fn a_cte_typed_but_not_saved_is_in_the_outline_and_reachable() {
+    let mut client = Client::started_and_ready("typing-cte", &[]);
+    let saved = client.text(DIM);
+    client.open(DIM, &saved);
+    client.diagnostics_of_version(DIM, 1);
+    client.change(DIM, 2, TYPED_CTE);
+    client.diagnostics_of_version(DIM, 2);
+    let uri = client.uri(DIM);
+    let symbols = client.request(
+        "textDocument/documentSymbol",
+        json!({"textDocument": {"uri": uri}}),
+    );
+    let names: Vec<&str> = symbols
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|symbol| symbol["name"].as_str().unwrap())
+        .collect();
+    assert!(names.contains(&"typed_cte"), "{names:?}");
+    let at = client.at_text(DIM, TYPED_CTE, "typed_cte as t", 2);
+    let found = client.request("textDocument/definition", at);
+    assert_eq!(start_of(&found[0]), (uri, 0, 5), "{found}");
+    client.shutdown();
+}
+
+fn undo_to_the_saved_text_restores_the_saved_diagnostics() {
+    let mut client = Client::started_and_ready("typing-undo", &[]);
+    let saved = client.text(DIM);
+    client.open(DIM, &saved);
+    let at_open = client.diagnostics_of_version(DIM, 1);
+    let typed = saved.replace("h.customer_bk", "h.customer_bkk");
+    client.change(DIM, 2, &typed);
+    let typed_diagnostics = client.diagnostics_of_version(DIM, 2);
+    assert_ne!(typed_diagnostics, at_open);
+    client.change(DIM, 3, &saved);
+    assert_eq!(client.diagnostics_of_version(DIM, 3), at_open);
+    client.shutdown();
+}
+
+fn closing_the_document_returns_to_the_saved_answers() {
+    let mut client = Client::started_and_ready("typing-close", &[]);
+    let saved = client.text(DIM);
+    let at = client.at(DIM, "n.customer_name_uc", 2);
+    let saved_hover = client.hover_text(at.clone());
+    client.open(DIM, &saved);
+    client.diagnostics_of_version(DIM, 1);
+    let typed = saved.replace("n.customer_name_uc", "n.customer_nmae_uc");
+    client.change(DIM, 2, &typed);
+    assert!(!client.diagnostics_of_version(DIM, 2).is_empty());
+    client.forget_diagnostics(DIM);
+    client.close(DIM);
+    assert_eq!(client.diagnostics_for(DIM), Vec::<Value>::new());
+    assert_eq!(client.hover_text(at), saved_hover);
+    client.shutdown();
+}
+
+fn incomplete_jinja_keeps_the_last_answers_outside_the_change() {
+    let mut client = Client::started_and_ready("typing-jinja", &[]);
+    let saved = client.text(DIM);
+    client.open(DIM, &saved);
+    client.diagnostics_of_version(DIM, 1);
+    let hover_before = client
+        .hover_text(client.at(DIM, "h.customer_bk", 2))
+        .unwrap();
+    let typed = saved.replace(" as h\n", " as h {{ ref('\n");
+    client.change(DIM, 2, &typed);
+    let found = client.diagnostics_of_version(DIM, 2);
+    assert_eq!(codes(&found), ["jinja"], "{found:#?}");
+    let line = start_position(&found[0]).0;
+    assert!((1..=2).contains(&line), "{found:#?}");
+    let hover = client
+        .hover_text(client.at_text(DIM, &typed, "h.customer_bk", 2))
+        .unwrap();
+    assert_eq!(hover, format!("{hover_before}\n{JINJA_NOTE}\n"));
+    let inside = client.at_text(DIM, &typed, "as h {{ ref('", 9);
+    assert_eq!(client.hover_text(inside), None);
+    let after = client.at_text(DIM, &typed, "n.customer_name_uc", 2);
+    assert!(
+        client
+            .hover_text(after)
+            .unwrap()
+            .ends_with(&format!("{JINJA_NOTE}\n"))
+    );
+    client.change(DIM, 3, &saved);
+    assert!(client.diagnostics_of_version(DIM, 3).is_empty());
+    let hover = client
+        .hover_text(client.at(DIM, "h.customer_bk", 2))
+        .unwrap();
+    assert_eq!(hover, hover_before);
+    client.shutdown();
+}
+
+fn typing_during_a_reindex_is_analysed_when_the_index_ends() {
+    let mut client = Client::started_and_ready("typing-reindex", &[]);
+    let saved = client.text(DIM);
+    client.open(DIM, &saved);
+    client.diagnostics_of_version(DIM, 1);
+    client.request("dbtS2/reindex", Value::Null);
+    client.wait_for_status("indexing");
+    let typed = saved.replace("n.customer_name_uc", "n.customer_nmae_uc");
+    let changed = Instant::now();
+    client.change(DIM, 2, &typed);
+    let hover = client
+        .hover_text(client.at_text(DIM, &typed, "h.customer_bk", 2))
+        .unwrap();
+    assert!(hover.ends_with(&format!("{READING_NOTE}\n")), "{hover}");
+    let found =
+        client.wait_for_diagnostics_of_version(DIM, 2, |found| !found.is_empty());
+    assert_eq!(codes(&found), ["unknown-column"], "{found:#?}");
+    println!(
+        "    typed during a re-index: analysed {} ms after the change",
+        changed.elapsed().as_millis()
+    );
+    client.shutdown();
+}
+
+fn only_the_newest_version_of_a_buffer_is_analysed() {
+    let mut client = Client::started_and_ready("typing-newest", &[]);
+    let saved = client.text(DIM);
+    client.open(DIM, &saved);
+    client.diagnostics_of_version(DIM, 1);
+    client.forget_diagnostics(DIM);
+    for version in 2..=10 {
+        let typed = saved.replace("h.customer_bk", &format!("h.customer_bk_{version}"));
+        client.change(DIM, version, &typed);
+    }
+    let found = client.diagnostics_of_version(DIM, 10);
+    assert!(
+        found[0]["message"]
+            .as_str()
+            .unwrap()
+            .contains("customer_bk_10")
+    );
+    assert_eq!(client.published_versions(DIM), [json!(10)]);
+    client.shutdown();
+}
+
+fn diagnostics_of_other_files_are_untouched_by_typing() {
+    let mut client = Client::started_and_ready(
+        "typing-others",
+        &[("models/marts/broken_sql.sql", BROKEN_SQL)],
+    );
+    let broken = client.diagnostics_for("models/marts/broken_sql.sql");
+    assert!(!broken.is_empty());
+    let saved = client.text(DIM);
+    client.open(DIM, &saved);
+    client.diagnostics_of_version(DIM, 1);
+    client.notifications.clear();
+    let typed = saved.replace("n.customer_name_uc", "n.customer_nmae_uc");
+    client.change(DIM, 2, &typed);
+    client.diagnostics_of_version(DIM, 2);
+    let dim_uri = client.uri(DIM);
+    let others: Vec<&Notification> = client
+        .notifications
+        .iter()
+        .filter(|note| note.method == "textDocument/publishDiagnostics")
+        .filter(|note| note.params["uri"] != dim_uri.as_str())
+        .collect();
+    assert!(others.is_empty(), "{others:#?}");
+    client.shutdown();
+}
+
+fn as_you_type_can_be_switched_off() {
+    let options = json!({"diagnostics": {"asYouType": false}});
+    let mut client = Client::start_on(&fixture(), "typing-off", &[], options);
+    client.wait_for_status("ready");
+    let saved = client.text(DIM);
+    client.open(DIM, &saved);
+    let typed = saved.replace(
+        "n.customer_name_uc\n",
+        "n.customer_nmae_uc, h.customer_bk as typed_key\n",
+    );
+    client.change(DIM, 2, &typed);
+    let hover = client.wait_for_hover(DIM, &typed, "typed_key");
+    assert!(hover.starts_with("**typed_key**"), "{hover}");
+    let versions = client.published_versions(DIM);
+    assert!(
+        versions.iter().all(|version| version.is_null()),
+        "{versions:?}"
+    );
+    client.save(DIM, &typed);
+    let found = client.diagnostics_for(DIM);
+    assert_eq!(codes(&found), ["unknown-column"], "{found:#?}");
     client.shutdown();
 }

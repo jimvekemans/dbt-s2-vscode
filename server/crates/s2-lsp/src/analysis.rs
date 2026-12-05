@@ -5,9 +5,9 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
-use s2_graph::{ColumnId, IndexedProject, NodeLineage};
+use s2_graph::{ColumnEdge, ColumnId, IndexedProject, NodeLineage};
 use s2_lineage::{BaseColumn, QueryLineage, SymbolKind, SymbolTarget};
-use s2_project::{NodeId, NodeKind, ProjectNode, RenderVariant};
+use s2_project::{NodeId, NodeKind, ProjectNode, RenderProblem, RenderVariant};
 use s2_sourcemap::{SourceMap, TemplateLocation, TextSpan};
 use s2_sql::{SqlText, Utf16Position, locate_span};
 
@@ -32,12 +32,26 @@ impl Staleness {
     }
 }
 
-/// What the main thread serves: a project index and whether it is stale. Cheap to
-/// clone; the index is shared.
+/// What the main thread serves: a project index and whether it is stale, and for
+/// requests on an open file, that file as the text on screen has it. Cheap to clone;
+/// the index is shared.
 #[derive(Clone)]
 pub struct Analysis {
     index: Arc<ProjectIndex>,
     pub stale: Staleness,
+    buffer: Option<Arc<BufferIndex>>,
+}
+
+/// One model as the text on screen has it: what the project index has for a saved
+/// file, built from the render of that text.
+pub struct BufferIndex {
+    /// With the renders of the text on screen.
+    pub node: ProjectNode,
+    pub lineage: NodeLineage,
+    pub file: FileIndex,
+    pub column_edges: Vec<ColumnEdge>,
+    pub problems: Vec<RenderProblem>,
+    pub chunk_plan: Option<ChunkPlanView>,
 }
 
 impl std::ops::Deref for Analysis {
@@ -53,6 +67,7 @@ impl Analysis {
         Analysis {
             index: Arc::new(ProjectIndex::build(project, root)),
             stale,
+            buffer: None,
         }
     }
 
@@ -60,11 +75,168 @@ impl Analysis {
         Analysis {
             index: self.index.clone(),
             stale,
+            buffer: self.buffer.clone(),
+        }
+    }
+
+    /// This analysis, with one file as the text on screen has it.
+    pub fn with_buffer(&self, buffer: Arc<BufferIndex>) -> Analysis {
+        Analysis {
+            index: self.index.clone(),
+            stale: self.stale.clone(),
+            buffer: Some(buffer),
         }
     }
 
     pub fn is_stale(&self) -> bool {
         self.stale.is_stale()
+    }
+
+    pub fn project_index(&self) -> &ProjectIndex {
+        &self.index
+    }
+
+    fn buffer_of(&self, node: &NodeId) -> Option<&BufferIndex> {
+        self.buffer
+            .as_deref()
+            .filter(|buffer| buffer.node.id == *node)
+    }
+
+    pub fn file_index(&self, node: &NodeId) -> Option<&FileIndex> {
+        match self.buffer_of(node) {
+            Some(buffer) => Some(&buffer.file),
+            None => self.index.file_index(node),
+        }
+    }
+
+    pub fn file_index_of_path(&self, path: &Path) -> Option<&FileIndex> {
+        let node = self.node_of_file(path)?.clone();
+        self.file_index(&node)
+    }
+
+    pub fn find_lineage(&self, node: &NodeId) -> Option<&NodeLineage> {
+        match self.buffer_of(node) {
+            Some(buffer) => Some(&buffer.lineage),
+            None => self.index.find_lineage(node),
+        }
+    }
+
+    pub fn query_lineage(
+        &self,
+        node: &NodeId,
+        variant: RenderVariant,
+    ) -> Option<&QueryLineage> {
+        let lineage = self.find_lineage(node)?;
+        let found = lineage
+            .variants
+            .iter()
+            .find(|item| item.variant == variant)?;
+        Some(&found.lineage)
+    }
+
+    pub fn find_project_node(&self, node: &NodeId) -> Option<&ProjectNode> {
+        match self.buffer_of(node) {
+            Some(buffer) => Some(&buffer.node),
+            None => self.index.find_project_node(node),
+        }
+    }
+
+    pub fn chunk_plan(&self, node: &NodeId) -> Option<&ChunkPlanView> {
+        match self.buffer_of(node) {
+            Some(buffer) => buffer.chunk_plan.as_ref(),
+            None => self.index.chunk_plan(node),
+        }
+    }
+
+    /// Why renders of the node failed.
+    pub fn render_problems(&self, node: &NodeId) -> Vec<&RenderProblem> {
+        let problems = match self.buffer_of(node) {
+            Some(buffer) => &buffer.problems,
+            None => &self.index.project.snapshot.problems,
+        };
+        problems
+            .iter()
+            .filter(|problem| problem.node == *node)
+            .collect()
+    }
+
+    /// One hop up: the edges into `column`.
+    pub fn upstream_edges(&self, column: &ColumnId) -> Vec<&ColumnEdge> {
+        match self.buffer_of(&column.node) {
+            Some(buffer) => buffer
+                .column_edges
+                .iter()
+                .filter(|edge| edge.to == *column)
+                .collect(),
+            None => self.index.project.lineage.upstream_edges(column),
+        }
+    }
+
+    /// One hop upstream of a read: the select item computing it in the model's file,
+    /// or the column's line in the source YAML.
+    pub fn column_location(&self, column: &ColumnId) -> Option<FileLocation> {
+        let found = self.find_project_node(&column.node)?;
+        match found.kind {
+            NodeKind::Source | NodeKind::Seed => self
+                .yaml_location(found, Some(&column.column))
+                .or_else(|| self.node_location(&column.node)),
+            NodeKind::Model | NodeKind::Snapshot => self
+                .output_location(column)
+                .or_else(|| self.node_location(&column.node)),
+        }
+    }
+
+    pub fn output_location(&self, column: &ColumnId) -> Option<FileLocation> {
+        let file = self.file_index(&column.node)?;
+        file.renders.iter().find_map(|render| {
+            let output = render
+                .outputs
+                .iter()
+                .find(|output| output.name.eq_ignore_ascii_case(&column.column))?;
+            let span = match output.computed.is_empty() {
+                true => output.defined,
+                false => render.follow_copies(output.computed),
+            };
+            self.location_in_file(file, render, span)
+        })
+    }
+
+    /// Like `column_location`, but on the column's name inside the select item (its
+    /// alias, or the column it reads) when the name is written there, so a link lands
+    /// where hover and Column Trace recognise the column.
+    pub fn column_name_location(&self, column: &ColumnId) -> Option<FileLocation> {
+        let found = self.find_project_node(&column.node)?;
+        if !matches!(found.kind, NodeKind::Model | NodeKind::Snapshot) {
+            return self.column_location(column);
+        }
+        let named = || {
+            let file = self.file_index(&column.node)?;
+            file.renders.iter().find_map(|render| {
+                let output = render
+                    .outputs
+                    .iter()
+                    .find(|output| output.name.eq_ignore_ascii_case(&column.column))?;
+                let item = match output.computed.is_empty() {
+                    true => output.defined,
+                    false => render.follow_copies(output.computed),
+                };
+                let TemplateLocation::Exact(span) = render.template_location(item)
+                else {
+                    return None;
+                };
+                let text = file.template.as_str().get(span.start..span.end)?;
+                let at = find_last_word(text, &column.column)?;
+                let name = TextSpan {
+                    start: span.start + at,
+                    end: span.start + at + column.column.len(),
+                };
+                Some(FileLocation {
+                    uri: self.file_uri(&file.path),
+                    range: range_of(&file.template, name),
+                })
+            })
+        };
+        named().or_else(|| self.column_location(column))
     }
 }
 
@@ -233,11 +405,6 @@ impl ProjectIndex {
             .map(|node| node.id.clone())
     }
 
-    pub fn file_index_of_path(&self, path: &Path) -> Option<&FileIndex> {
-        let node = self.node_of_file(path)?.clone();
-        self.file_index(&node)
-    }
-
     pub fn file_index(&self, node: &NodeId) -> Option<&FileIndex> {
         let slot = self.indexes.get(node)?;
         slot.get_or_init(|| self.prepare_file_index(node)).as_ref()
@@ -256,19 +423,6 @@ impl ProjectIndex {
 
     pub fn find_project_node(&self, node: &NodeId) -> Option<&ProjectNode> {
         self.project.snapshot.nodes.get(node)
-    }
-
-    pub fn query_lineage(
-        &self,
-        node: &NodeId,
-        variant: RenderVariant,
-    ) -> Option<&QueryLineage> {
-        let lineage = self.find_lineage(node)?;
-        let found = lineage
-            .variants
-            .iter()
-            .find(|item| item.variant == variant)?;
-        Some(&found.lineage)
     }
 
     pub fn model_files(&self) -> impl Iterator<Item = (&PathBuf, &NodeId)> {
@@ -367,74 +521,7 @@ impl ProjectIndex {
         })
     }
 
-    /// One hop upstream of a read: the select item computing it in the model's file,
-    /// or the column's line in the source YAML.
-    pub fn column_location(&self, column: &ColumnId) -> Option<FileLocation> {
-        let found = self.find_project_node(&column.node)?;
-        match found.kind {
-            NodeKind::Source | NodeKind::Seed => self
-                .yaml_location(found, Some(&column.column))
-                .or_else(|| self.node_location(&column.node)),
-            NodeKind::Model | NodeKind::Snapshot => self
-                .output_location(column)
-                .or_else(|| self.node_location(&column.node)),
-        }
-    }
-
-    pub fn output_location(&self, column: &ColumnId) -> Option<FileLocation> {
-        let file = self.file_index(&column.node)?;
-        file.renders.iter().find_map(|render| {
-            let output = render
-                .outputs
-                .iter()
-                .find(|output| output.name.eq_ignore_ascii_case(&column.column))?;
-            let span = match output.computed.is_empty() {
-                true => output.defined,
-                false => render.follow_copies(output.computed),
-            };
-            self.location_in_file(file, render, span)
-        })
-    }
-
-    /// Like `column_location`, but on the column's name inside the select item (its
-    /// alias, or the column it reads) when the name is written there, so a link lands
-    /// where hover and Column Trace recognise the column.
-    pub fn column_name_location(&self, column: &ColumnId) -> Option<FileLocation> {
-        let found = self.find_project_node(&column.node)?;
-        if !matches!(found.kind, NodeKind::Model | NodeKind::Snapshot) {
-            return self.column_location(column);
-        }
-        let named = || {
-            let file = self.file_index(&column.node)?;
-            file.renders.iter().find_map(|render| {
-                let output = render
-                    .outputs
-                    .iter()
-                    .find(|output| output.name.eq_ignore_ascii_case(&column.column))?;
-                let item = match output.computed.is_empty() {
-                    true => output.defined,
-                    false => render.follow_copies(output.computed),
-                };
-                let TemplateLocation::Exact(span) = render.template_location(item)
-                else {
-                    return None;
-                };
-                let text = file.template.as_str().get(span.start..span.end)?;
-                let at = find_last_word(text, &column.column)?;
-                let name = TextSpan {
-                    start: span.start + at,
-                    end: span.start + at + column.column.len(),
-                };
-                Some(FileLocation {
-                    uri: self.file_uri(&file.path),
-                    range: range_of(&file.template, name),
-                })
-            })
-        };
-        named().or_else(|| self.column_location(column))
-    }
-
-    fn yaml_location(
+    pub(crate) fn yaml_location(
         &self,
         node: &ProjectNode,
         column: Option<&str>,
@@ -482,13 +569,32 @@ impl ProjectIndex {
 
     fn prepare_file_index(&self, node: &NodeId) -> Option<FileIndex> {
         let project_node = self.find_project_node(node)?;
-        let template = SqlText::new(self.templates.get(node)?);
-        let mut renders: Vec<RenderIndex> = project_node
+        let template = self.templates.get(node)?;
+        self.build_file_index(project_node, template, self.find_lineage(node))
+    }
+
+    /// The index of a model file: `node`'s renders over `template`, located with
+    /// `lineage`.
+    pub fn build_file_index(
+        &self,
+        node: &ProjectNode,
+        template: &str,
+        lineage: Option<&NodeLineage>,
+    ) -> Option<FileIndex> {
+        let template = SqlText::new(template);
+        let query_lineage = |variant: RenderVariant| {
+            let found = lineage?
+                .variants
+                .iter()
+                .find(|item| item.variant == variant)?;
+            Some(&found.lineage)
+        };
+        let mut renders: Vec<RenderIndex> = node
             .renders
             .iter()
             .map(|render| {
                 let compiled = SqlText::new(&render.sql);
-                let lineage = self.query_lineage(node, render.variant);
+                let lineage = query_lineage(render.variant);
                 RenderIndex {
                     variant: render.variant,
                     identical_to_template: render.sql == template.as_str(),
@@ -509,8 +615,8 @@ impl ProjectIndex {
             render.items = gather_items(render);
         }
         Some(FileIndex {
-            node: node.clone(),
-            path: project_node.file_path.clone()?,
+            node: node.id.clone(),
+            path: node.file_path.clone()?,
             template,
             renders,
         })

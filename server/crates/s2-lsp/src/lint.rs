@@ -10,13 +10,14 @@ use lsp_types::{
     DiagnosticRelatedInformation, DiagnosticSeverity, Location, NumberOrString,
     Position, Range,
 };
+use s2_graph::{IndexedProject, NodeLineage};
 use s2_lint::{
     ChunkPlan, ChunkSetup, FilePlace, LintOptions, Locator, NotChunkedReason, Rule,
     SETTING_ELSEWHERE, Severity, Written, check_project, describe_chunk_lens,
     describe_chunk_pick, describe_chunk_pick_checked, describe_chunk_plan,
     describe_chunk_plan_text, describe_chunk_read, describe_explain_action,
 };
-use s2_project::{NodeId, NodeKind, ProjectNode};
+use s2_project::{NodeId, NodeKind, ProjectNode, ProjectSnapshot};
 
 use crate::analysis::ProjectIndex;
 use crate::protocol::{ChunkPlanInputView, ChunkPlanView, command};
@@ -67,6 +68,23 @@ fn prepare_locator(index: &ProjectIndex) -> Locator<'_> {
     Locator::new(&index.project.snapshot, Box::new(read))
 }
 
+/// As `prepare_locator`, over `snapshot`, with `text` for the file at `relative`.
+fn prepare_buffer_locator<'a>(
+    index: &'a ProjectIndex,
+    snapshot: &'a ProjectSnapshot,
+    relative: &'a Path,
+    text: &'a str,
+) -> Locator<'a> {
+    let read = move |file: &Path| match file == relative {
+        true => Some(text.to_string()),
+        false => index
+            .indexed_template(file)
+            .map(str::to_string)
+            .or_else(|| std::fs::read_to_string(index.root.join(file)).ok()),
+    };
+    Locator::new(snapshot, Box::new(read))
+}
+
 pub fn run_lint(index: &ProjectIndex, skipped: &BTreeSet<Rule>) -> LintRun {
     let started = Instant::now();
     let project = &index.project;
@@ -78,9 +96,65 @@ pub fn run_lint(index: &ProjectIndex, skipped: &BTreeSet<Rule>) -> LintRun {
     let report =
         check_project(&project.snapshot, &project.lineage, &coverage, &options);
     let locator = prepare_locator(index);
+    let file_uri = |file: &Path| index.file_uri(file);
+    let diagnostics = describe_findings(&report.findings, &locator, &file_uri);
+    LintRun {
+        diagnostics,
+        checked: report.checked,
+        findings: report.findings.len(),
+        milliseconds: started.elapsed().as_millis(),
+    }
+}
+
+/// The lint of one model with the text on screen: `project` already holds that
+/// model's renders and lineage. Its diagnostics in its own file, and its chunk plan.
+pub fn lint_buffer(
+    index: &ProjectIndex,
+    project: &IndexedProject,
+    node: &NodeId,
+    text: &str,
+    skipped: &BTreeSet<Rule>,
+) -> (Vec<Diagnostic>, Option<ChunkPlanView>) {
+    let Some(project_node) = project.snapshot.nodes.get(node) else {
+        return (Vec::new(), None);
+    };
+    let Some(relative) = project_node.file_path.as_deref() else {
+        return (Vec::new(), None);
+    };
+    let coverage = project.summarize_coverage();
+    let options = LintOptions {
+        skipped: skipped.clone(),
+        models: Some(BTreeSet::from([node.clone()])),
+    };
+    let report =
+        check_project(&project.snapshot, &project.lineage, &coverage, &options);
+    let locator = prepare_buffer_locator(index, &project.snapshot, relative, text);
+    let file_uri = |file: &Path| index.file_uri(file);
+    let mut found = describe_findings(&report.findings, &locator, &file_uri);
+    let diagnostics = found.remove(&index.file_uri(relative)).unwrap_or_default();
+    let plan = (project_node.kind == NodeKind::Model).then(|| {
+        let lineage = project.lineage.find_node(node);
+        prepare_chunk_plan(
+            lineage,
+            &project.snapshot,
+            &locator,
+            &file_uri,
+            project_node,
+        )
+    });
+    (diagnostics, plan)
+}
+
+/// By file URI.
+fn describe_findings(
+    findings: &[s2_lint::Finding],
+    locator: &Locator,
+    file_uri: &dyn Fn(&Path) -> String,
+) -> BTreeMap<String, Vec<Diagnostic>> {
+    let snapshot = locator.snapshot();
     let mut diagnostics: BTreeMap<String, Vec<Diagnostic>> = BTreeMap::new();
-    for finding in &report.findings {
-        let Some(node) = project.snapshot.nodes.get(&finding.node) else {
+    for finding in findings {
+        let Some(node) = snapshot.nodes.get(&finding.node) else {
             continue;
         };
         let located = locator.locate(node, &finding.at);
@@ -92,19 +166,19 @@ pub fn run_lint(index: &ProjectIndex, skipped: &BTreeSet<Rule>) -> LintRun {
             .related
             .iter()
             .filter_map(|related| {
-                let holder = project.snapshot.nodes.get(&related.node)?;
+                let holder = snapshot.nodes.get(&related.node)?;
                 let place = locator.locate(holder, &related.place);
                 Some(DiagnosticRelatedInformation {
                     location: Location {
-                        uri: index.file_uri(&place.file).parse().ok()?,
-                        range: range_of_place(&locator, &place),
+                        uri: file_uri(&place.file).parse().ok()?,
+                        range: range_of_place(locator, &place),
                     },
                     message: related.message.clone(),
                 })
             })
             .collect();
         let diagnostic = Diagnostic {
-            range: range_of_place(&locator, &located),
+            range: range_of_place(locator, &located),
             severity: Some(match finding.severity {
                 Severity::Error => DiagnosticSeverity::ERROR,
                 Severity::Warning => DiagnosticSeverity::WARNING,
@@ -117,16 +191,11 @@ pub fn run_lint(index: &ProjectIndex, skipped: &BTreeSet<Rule>) -> LintRun {
             ..Diagnostic::default()
         };
         diagnostics
-            .entry(index.file_uri(&located.file))
+            .entry(file_uri(&located.file))
             .or_default()
             .push(diagnostic);
     }
-    LintRun {
-        diagnostics,
-        checked: report.checked,
-        findings: report.findings.len(),
-        milliseconds: started.elapsed().as_millis(),
-    }
+    diagnostics
 }
 
 /// The lint's diagnostics added to the others of each file.
@@ -164,22 +233,28 @@ fn range_of_place(locator: &Locator, place: &FilePlace) -> Range {
 /// The chunk plan of every model, by node.
 pub fn prepare_chunk_plans(index: &ProjectIndex) -> HashMap<NodeId, ChunkPlanView> {
     let locator = prepare_locator(index);
-    index
-        .project
-        .snapshot
+    let snapshot = &index.project.snapshot;
+    let file_uri = |file: &Path| index.file_uri(file);
+    snapshot
         .enabled_nodes()
         .filter(|node| node.kind == NodeKind::Model)
-        .map(|node| (node.id.clone(), prepare_chunk_plan(index, &locator, node)))
+        .map(|node| {
+            let lineage = index.find_lineage(&node.id);
+            let plan = prepare_chunk_plan(lineage, snapshot, &locator, &file_uri, node);
+            (node.id.clone(), plan)
+        })
         .collect()
 }
 
 fn prepare_chunk_plan(
-    index: &ProjectIndex,
+    lineage: Option<&NodeLineage>,
+    snapshot: &ProjectSnapshot,
     locator: &Locator,
+    file_uri: &dyn Fn(&Path) -> String,
     node: &ProjectNode,
 ) -> ChunkPlanView {
-    let plan = match index.find_lineage(&node.id) {
-        Some(lineage) => describe_chunk_plan(node, lineage, &index.project.snapshot),
+    let plan = match lineage {
+        Some(lineage) => describe_chunk_plan(node, lineage, snapshot),
         None => ChunkPlan {
             model: node.name.clone(),
             materialization: node.config.materialization,
@@ -203,7 +278,7 @@ fn prepare_chunk_plan(
                 ChunkPlanInputView {
                     name: input.name.clone(),
                     detail: describe_chunk_read(input),
-                    uri: index.file_uri(&place.file),
+                    uri: file_uri(&place.file),
                     range: to_text_range(range_of_place(locator, &place)),
                 }
             })

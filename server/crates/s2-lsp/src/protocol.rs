@@ -122,6 +122,21 @@ pub struct InitializationOptions {
     #[serde(default)]
     #[ts(optional)]
     pub lint: Option<LintOptions>,
+    #[serde(default)]
+    #[ts(optional)]
+    pub diagnostics: Option<DiagnosticsOptions>,
+}
+
+/// When problems are published.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "DiagnosticsOptions.ts")]
+pub struct DiagnosticsOptions {
+    /// Problems of the text on screen while typing; `false` publishes them on save
+    /// only. Default true.
+    #[serde(default)]
+    #[ts(optional)]
+    pub as_you_type: Option<bool>,
 }
 
 /// Which lint findings are published.

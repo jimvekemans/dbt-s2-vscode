@@ -28,16 +28,7 @@ pub fn gather_diagnostics(analysis: &Analysis) -> BTreeMap<String, Vec<Diagnosti
         let Some(file) = analysis.file_index(node) else {
             continue;
         };
-        let mut diagnostics = gather_engine_problems(analysis, file, path, node);
-        diagnostics.extend(gather_syntax_errors(analysis, file, node));
-        diagnostics.extend(gather_column_issues(analysis, file, node));
-        let mut seen = Vec::new();
-        diagnostics.retain(|diagnostic| {
-            let key = (diagnostic.range, diagnostic.message.clone());
-            let fresh = !seen.contains(&key);
-            seen.push(key);
-            fresh
-        });
+        let diagnostics = gather_file_diagnostics(analysis, file, path, node);
         by_file.insert(analysis.file_uri(path), diagnostics);
     }
     for path in analysis.orphan_files() {
@@ -72,6 +63,82 @@ pub fn gather_diagnostics(analysis: &Analysis) -> BTreeMap<String, Vec<Diagnosti
         diagnostics.extend(found);
     }
     by_file
+}
+
+/// One model file's problems, the lint's aside: the engine's, SQL syntax errors and
+/// columns that cannot be found.
+fn gather_file_diagnostics(
+    analysis: &Analysis,
+    file: &FileIndex,
+    path: &Path,
+    node: &NodeId,
+) -> Vec<Diagnostic> {
+    let mut diagnostics = gather_engine_problems(analysis, file, path, node);
+    diagnostics.extend(gather_syntax_errors(analysis, file, node));
+    diagnostics.extend(gather_column_issues(analysis, file, node));
+    let mut seen = Vec::new();
+    diagnostics.retain(|diagnostic| {
+        let key = (diagnostic.range, diagnostic.message.clone());
+        let fresh = !seen.contains(&key);
+        seen.push(key);
+        fresh
+    });
+    diagnostics
+}
+
+/// As `gather_diagnostics` has them for a saved file, for the file of `analysis`'s
+/// text on screen: its own problems, then the errors of the last load in that file.
+pub fn gather_buffer_diagnostics(
+    analysis: &Analysis,
+    file: &FileIndex,
+    node: &NodeId,
+) -> Vec<Diagnostic> {
+    let mut diagnostics = gather_file_diagnostics(analysis, file, &file.path, node);
+    let found: Vec<Diagnostic> = analysis
+        .project
+        .snapshot
+        .load_problems
+        .iter()
+        .filter(|problem| problem.file == file.path)
+        .map(|problem| {
+            let (message, _) = split_engine_message(&problem.message);
+            let range = locate_load_problem(&file.template, problem);
+            prepare_diagnostic(range, DiagnosticSeverity::ERROR, message, "load")
+        })
+        .collect();
+    diagnostics.retain(|diagnostic| {
+        !found
+            .iter()
+            .any(|load| load.range.start == diagnostic.range.start)
+    });
+    diagnostics.extend(found);
+    diagnostics
+}
+
+/// The `jinja` error for text on screen the engine could not render: at the place
+/// it gave in this file, else at `elsewhere`; a place in another file is named.
+pub fn prepare_jinja_diagnostic(
+    template: &SqlText,
+    path: &Path,
+    message: &str,
+    at: Option<(&Path, LineColumn)>,
+    elsewhere: TextRange,
+) -> Diagnostic {
+    let message = standardize_wording(message);
+    let (range, message) = match at {
+        Some((file, at)) if file == path => (range_at_word(template, at), message),
+        Some((file, at)) => (
+            elsewhere,
+            format!(
+                "{message} (in {}:{}:{})",
+                file.display(),
+                at.line,
+                at.column
+            ),
+        ),
+        None => (elsewhere, message),
+    };
+    prepare_diagnostic(range, DiagnosticSeverity::ERROR, message, "jinja")
 }
 
 /// By file URI: errors the engine reported while loading, where it located them.
@@ -131,11 +198,8 @@ fn gather_engine_problems(
     node: &NodeId,
 ) -> Vec<Diagnostic> {
     analysis
-        .project
-        .snapshot
-        .problems
-        .iter()
-        .filter(|problem| problem.node == *node)
+        .render_problems(node)
+        .into_iter()
         .map(|problem| {
             let (message, location) = split_engine_message(&problem.message);
             let here = location

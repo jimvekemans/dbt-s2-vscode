@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::PathBuf;
 use std::thread::JoinHandle;
-use std::time::SystemTime;
+use std::time::{Duration, Instant, SystemTime};
 
 use crossbeam_channel::{Receiver, RecvTimeoutError, Sender};
 use lsp_server::{RequestId, Response};
@@ -26,6 +26,7 @@ use s2_warehouse::ConnectionDetails;
 
 use crate::ServerOptions;
 use crate::analysis::{Analysis, Staleness};
+use crate::buffer::{BufferContext, BufferOutcome, analyse_buffer};
 use crate::diagnostics::{gather_diagnostics, gather_load_diagnostics};
 use crate::lint::{merge_diagnostics, parse_disabled_rules, run_lint};
 use crate::live::{LiveState, prepare_response};
@@ -38,6 +39,9 @@ use crate::reports::{count_columns, describe_counts, share};
 
 pub enum WorkerCommand {
     FilesChanged(Vec<PathBuf>),
+    /// The text on screen of an open file, newest version.
+    BufferChanged(BufferText),
+    BufferClosed(String),
     Reindex,
     InstallPackages,
     /// Columns the metadata worker read; boxed, as they can be many.
@@ -48,6 +52,15 @@ pub enum WorkerCommand {
     /// The lint rules the client turned off, by name.
     LintOptions(Vec<String>),
     Shutdown,
+}
+
+/// Quiet time after a change of an open file before its text is analysed.
+pub const BUFFER_DEBOUNCE: Duration = Duration::from_millis(120);
+
+enum Received {
+    Command(WorkerCommand),
+    BuffersDue,
+    Disconnected,
 }
 
 pub struct ApplyRequest {
@@ -63,8 +76,27 @@ pub enum SyncReply {
     GoLive(RequestId, ConnectionState),
 }
 
+/// One version of an open file's text.
+#[derive(Debug, Clone)]
+pub struct BufferText {
+    pub uri: String,
+    pub path: PathBuf,
+    pub version: i32,
+    pub text: String,
+    pub changed_at: Instant,
+}
+
+/// The analysis of one version of an open file.
+pub struct BufferReport {
+    pub uri: String,
+    pub version: i32,
+    pub text: String,
+    pub outcome: BufferOutcome,
+}
+
 pub enum WorkerEvent {
     Status(StatusParams),
+    BufferAnalysed(Box<BufferReport>),
     /// Serve this; when given, these are all the diagnostics (by file URI).
     Published {
         analysis: Analysis,
@@ -107,6 +139,7 @@ pub fn spawn_worker(
                 skipped_rules: BTreeSet::new(),
                 unknown_rules_logged: BTreeSet::new(),
                 lint_base: None,
+                buffers: BTreeMap::new(),
             };
             worker.run(&received);
         })?;
@@ -130,6 +163,13 @@ struct Worker {
     unknown_rules_logged: BTreeSet<String>,
     /// The last index run: what was linted, and the diagnostics besides the lint's.
     lint_base: Option<(Analysis, BTreeMap<String, Vec<Diagnostic>>)>,
+    /// Open files by URI: the newest text, and whether it still waits for analysis.
+    buffers: BTreeMap<String, OpenBuffer>,
+}
+
+struct OpenBuffer {
+    text: BufferText,
+    due: Option<Instant>,
 }
 
 impl Worker {
@@ -140,12 +180,23 @@ impl Worker {
         loop {
             let command = match pending.take() {
                 Some(command) => command,
-                None => match commands.recv() {
-                    Ok(command) => command,
-                    Err(_) => return,
+                None => match self.receive(commands) {
+                    Received::Command(command) => command,
+                    Received::BuffersDue => {
+                        pending = self.absorb_buffer_changes(commands);
+                        if pending.is_none() {
+                            self.guard(|worker| worker.analyse_due_buffers());
+                        }
+                        continue;
+                    }
+                    Received::Disconnected => return,
                 },
             };
             match command {
+                WorkerCommand::BufferChanged(text) => self.update_buffer(text),
+                WorkerCommand::BufferClosed(uri) => {
+                    self.buffers.remove(&uri);
+                }
                 WorkerCommand::FilesChanged(mut files) => {
                     pending = self.collect_more_changes(commands, &mut files);
                     self.guard(|worker| worker.refresh(&files));
@@ -169,6 +220,103 @@ impl Worker {
                 WorkerCommand::Shutdown => return,
             }
         }
+    }
+
+    /// The next command, or word that an open file's analysis is due.
+    fn receive(&self, commands: &Receiver<WorkerCommand>) -> Received {
+        let due = self.buffers.values().filter_map(|buffer| buffer.due).min();
+        let received = match due {
+            Some(due) => commands.recv_deadline(due),
+            None => commands.recv().map_err(|_| RecvTimeoutError::Disconnected),
+        };
+        match received {
+            Ok(command) => Received::Command(command),
+            Err(RecvTimeoutError::Timeout) => Received::BuffersDue,
+            Err(RecvTimeoutError::Disconnected) => Received::Disconnected,
+        }
+    }
+
+    /// Takes the changes already waiting, so that only the newest version of each
+    /// file is analysed; returns the first other command.
+    fn absorb_buffer_changes(
+        &mut self,
+        commands: &Receiver<WorkerCommand>,
+    ) -> Option<WorkerCommand> {
+        while let Ok(command) = commands.try_recv() {
+            match command {
+                WorkerCommand::BufferChanged(text) => self.update_buffer(text),
+                WorkerCommand::BufferClosed(uri) => {
+                    self.buffers.remove(&uri);
+                }
+                other => return Some(other),
+            }
+        }
+        None
+    }
+
+    fn update_buffer(&mut self, text: BufferText) {
+        let due = Some(text.changed_at + BUFFER_DEBOUNCE);
+        let newer = self
+            .buffers
+            .get(&text.uri)
+            .is_none_or(|known| known.text.version <= text.version);
+        if newer {
+            let uri = text.uri.clone();
+            self.buffers.insert(uri, OpenBuffer { text, due });
+        }
+    }
+
+    /// Every open file is analysed again at once: the project it is read against
+    /// changed.
+    fn mark_buffers_due(&mut self) {
+        let now = Instant::now();
+        for buffer in self.buffers.values_mut() {
+            buffer.due = Some(now);
+        }
+    }
+
+    fn analyse_due_buffers(&mut self) {
+        let now = Instant::now();
+        let due: Vec<String> = self
+            .buffers
+            .iter()
+            .filter(|(_, buffer)| buffer.due.is_some_and(|due| due <= now))
+            .map(|(uri, _)| uri.clone())
+            .collect();
+        for uri in due {
+            let Some(buffer) = self.buffers.get_mut(&uri) else {
+                continue;
+            };
+            buffer.due = None;
+            let text = buffer.text.clone();
+            self.analyse_buffer(text);
+        }
+    }
+
+    /// Nothing is sent while there is no project to read the text against; the next
+    /// load or refresh marks the file due again.
+    fn analyse_buffer(&mut self, text: BufferText) {
+        let (Some(engine), Some(project), Some((served, _))) =
+            (&self.engine, self.current.as_mut(), &self.lint_base)
+        else {
+            return;
+        };
+        let mut context = BufferContext {
+            engine,
+            project,
+            served,
+            skipped_rules: &self.skipped_rules,
+        };
+        let analysis = analyse_buffer(&mut context, &text.path, &text.text);
+        let report = BufferReport {
+            uri: text.uri,
+            version: text.version,
+            text: text.text,
+            outcome: analysis.outcome,
+        };
+        let _ = self
+            .events
+            .send(WorkerEvent::BufferAnalysed(Box::new(report)));
     }
 
     /// Waits for the debounce to pass without a new change; returns any other command
@@ -422,6 +570,7 @@ impl Worker {
         };
         match current.refresh_changed_files(engine, files) {
             Ok(report) => {
+                self.mark_buffers_due();
                 let retraced = report.retraced.len();
                 self.log(MessageType::INFO, format!("refreshed {retraced} nodes"));
                 self.log_engine_output();
@@ -483,6 +632,7 @@ impl Worker {
         let diagnostics = self.add_lint_diagnostics(&served, base.clone());
         self.lint_base = Some((served.clone(), base));
         self.send_published(served, Some(diagnostics));
+        self.mark_buffers_due();
     }
 
     /// Unknown names are logged once each.
@@ -515,6 +665,7 @@ impl Worker {
         };
         let diagnostics = self.add_lint_diagnostics(analysis, base.clone());
         let _ = self.events.send(WorkerEvent::Diagnostics(diagnostics));
+        self.mark_buffers_due();
     }
 
     /// Errors the engine reported against files before it gave up on the project.

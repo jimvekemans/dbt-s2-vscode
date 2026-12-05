@@ -429,7 +429,6 @@ pub fn summarize_model_column(
     column: &ColumnId,
     expression: Option<String>,
 ) -> ColumnSummary {
-    let lineage = &analysis.project.lineage;
     let found = analysis.find_lineage(&column.node);
     let node_column = found.and_then(|node| node.find_column(&column.column));
     let mut summary = ColumnSummary {
@@ -458,7 +457,7 @@ pub fn summarize_model_column(
             .filter(|expression| !expression.is_empty())
     });
     let mut from_columns: Vec<ColumnId> = Vec::new();
-    for edge in lineage.upstream_edges(column) {
+    for edge in analysis.upstream_edges(column) {
         if !from_columns.contains(&edge.from) {
             from_columns.push(edge.from.clone());
         }
