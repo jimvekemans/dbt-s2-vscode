@@ -181,7 +181,8 @@ SQL syntax error: expected end of statement, found `over`
 ```
 
 A scratch file with `select 1; selct 2; select 3 from; select 4` has exactly two errors, on
-`selct` and after the second `from`; the first and last statements are fine.
+`selct` (place `1:11-1:16`) and on the `from` nothing follows (place `1:29-1:33`); the first and
+last statements are fine.
 
 ```
 Something is missing after `from`.
