@@ -65,7 +65,7 @@ raw.sat_order | source | {{ source('raw', 'sat_order') }}
 The card of a model (the panel beside the list):
 
 ```
-sat_order · view
+sat_order · table · shard key hub_order_hkey
 models/raw_vault/sat_order.sql
 3 columns: hub_order_hkey, amount, order_ts
 Read by 7 models.
@@ -88,11 +88,11 @@ the left; then the columns of the joined input, then of the others.
 
 ```
 links.hub_customer_hkey = customers.hub_customer_hkey | join used in 2 other models
-links.link_customer_order_hkey | binary(16) · links
-links.hub_customer_hkey | binary(16) · links
-links.hub_order_hkey | binary(16) · links
+links.link_customer_order_hkey | char(32) · links
+links.hub_customer_hkey | char(32) · links
+links.hub_order_hkey | char(32) · links
 links.dv_load_ts | datetime(6) · links
-customers.hub_customer_hkey | binary(16) · customers
+customers.hub_customer_hkey | char(32) · customers
 customers.customer_bk | varchar(40) · customers
 customers.dv_load_ts | datetime(6) · customers
 ```
@@ -111,16 +111,16 @@ Line 26 is retyped as `        links.▮,`.
 The input's columns in the order the input returns them.
 
 ```
-link_customer_order_hkey | binary(16)
-hub_customer_hkey | binary(16)
-hub_order_hkey | binary(16)
+link_customer_order_hkey | char(32)
+hub_customer_hkey | char(32)
+hub_order_hkey | char(32)
 dv_load_ts | datetime(6)
 ```
 
 The card of a column:
 
 ```
-links.hub_customer_hkey · binary(16)
+links.hub_customer_hkey · char(32)
 Copied from link_customer_order.hub_customer_hkey (model),
 which copies raw.link_customer_order.hub_customer_hkey (source).
 ```
@@ -133,19 +133,19 @@ Columns input by input in the order of the FROM; then the inputs; then functions
 the project first; then the words the statement can continue with.
 
 ```
-customers.hub_customer_hkey | binary(16) · customers
+customers.hub_customer_hkey | char(32) · customers
 customer_bk | varchar(40) · customers
 customers.dv_load_ts | datetime(6) · customers
-details.hub_customer_hkey | binary(16) · details
+details.hub_customer_hkey | char(32) · details
 customer_name | varchar(120) · details
 details.country_code | char(2) · details
 segment | varchar(20) · details
 details.dv_load_ts | datetime(6) · details
-link_customer_order_hkey | binary(16) · links
-links.hub_customer_hkey | binary(16) · links
-links.hub_order_hkey | binary(16) · links
+link_customer_order_hkey | char(32) · links
+links.hub_customer_hkey | char(32) · links
+links.hub_order_hkey | char(32) · links
 links.dv_load_ts | datetime(6) · links
-orders.hub_order_hkey | binary(16) · orders
+orders.hub_order_hkey | char(32) · orders
 amount | decimal(18,2) · orders
 order_ts | datetime(6) · orders
 countries.country_code | char(2) · countries
@@ -206,7 +206,7 @@ Line 47 is retyped as `group by ▮`.
 
 ```
 hub_customer_hkey, customer_bk, customer_name, country_name | every column that is not aggregated
-hub_customer_hkey | binary(16) · joined
+hub_customer_hkey | char(32) · joined
 customer_bk | varchar(40) · joined
 customer_name | varchar(120) · joined
 country_name | varchar(80) · joined
@@ -222,7 +222,7 @@ Line 2 is retyped as `    select ▮ from {{ ref('hub_customer') }}`.
 
 ```
 hub_customer_hkey, customer_bk, dv_load_ts | all 3 columns of hub_customer
-hub_customer_hkey | binary(16) · hub_customer
+hub_customer_hkey | char(32) · hub_customer
 customer_bk | varchar(40) · hub_customer
 dv_load_ts | datetime(6) · hub_customer
 * | every column, also future ones
@@ -237,22 +237,22 @@ Line 2 is retyped as `    select * from {{ ref('▮') }}`.
 Models by use, then by name; the grey text is how the model is built.
 
 ```
-sat_order | view
-hub_customer | view
-link_customer_order | view
-sat_customer | view
-ref_country | view
+sat_order | table
+hub_customer | table
+link_customer_order | table
+sat_customer | table
+ref_country | reference table
 all_keys | table
 customer_orders_lost | table
 customers_with_orders | table
 dim_customer | table
 dim_order | table
 fct_order_contract | table
-order_amounts | table
+order_amounts | incremental
 order_facts | incremental
 orders_per_country | table
 orders_per_customer_bk | table
-ref_segment | table
+ref_segment | reference table
 stg_orders_stream | view
 ```
 
@@ -335,7 +335,7 @@ File `models/marts/_marts.yml`. Under the entry of `customer_orders`, `    colum
 The columns the model returns that the YAML does not list yet, in the model's order.
 
 ```
-hub_customer_hkey | binary(16)
+hub_customer_hkey | char(32)
 customer_bk | varchar(40)
 customer_name | varchar(120)
 country_name | varchar(80)
