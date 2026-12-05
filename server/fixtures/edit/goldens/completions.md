@@ -14,9 +14,10 @@ Rules that hold for every list:
    defined closest above the cursor (CTEs) or first in the FROM (inputs). Most used counts the
    other models of the project, not the file being edited. Ties go by name.
    One thing goes before every group: where a table is typed inside a CTE, a model or source
-   table **named like that CTE** (the same name, then a name that contains the CTE's name or is
-   contained in it). In the real project two import CTEs in three are named exactly like the
-   model they read.
+   table **named like that CTE**: the same name first, then a name whose words contain the
+   CTE's words in a row or the other way round (`customer` and `hub_customer`, not `cust`).
+   Models before sources, then by use. In the real project two import CTEs in three are named
+   exactly like the model they read, and one in six in the second way.
 2. **A name is offered only where it can be written.** A CTE defined below the cursor is not
    offered. The model being edited is not offered to itself. A keyword is offered only when the
    statement can continue with it.
@@ -71,14 +72,15 @@ raw.sat_order | source | {{ source('raw', 'sat_order') }}
 The panel beside the list shows the card of the item: the same card as its hover, word for
 word (`hovers.md`, sections `model`, `source`, `cte`, `column`, `function`, `macro`, `setting`).
 
-Line 2 retyped as `    select * from ▮` (inside the CTE `customers`): the model whose name
-contains the CTE's name leads, then the list as above, without the CTEs below the cursor and
-without repeating the model.
+After line 19 a new CTE is typed with the name of a model: `link_customer_order as (`,
+`    select * from ▮`, `),`. What is named like the CTE leads; the rest follows as above,
+without repeating it.
 
 ```
-hub_customer | model | {{ ref('hub_customer') }}
-sat_order | model | {{ ref('sat_order') }}
 link_customer_order | model | {{ ref('link_customer_order') }}
+raw.link_customer_order | source | {{ source('raw', 'link_customer_order') }}
+countries | CTE · 2 columns
+orders | CTE · 3 columns
 ```
 
 The same position in a scratch file (no Jinja there): the models insert their table names, the
