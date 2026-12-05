@@ -1758,42 +1758,39 @@ async function completionChecks() {
     });
   }
 
-  await step("completion from: the card of a model, and the select-item rules", async () => {
-    const e = expectations();
-    const blocks = completionGolden("from");
-    return withTyped(CUSTOMER_ORDERS, COMPLETION_CASES[0].edit, async (ed, pos) => {
-      const items = await completionItems(ed.document.uri, pos, undefined, 100);
-      const model = items.find((i) => (typeof i.label === "string" ? i.label : i.label.label) === "sat_order");
-      e.that(model, "no item sat_order");
-      if (model) e.that(plainMarkdown(model.documentation) === blocks[1], `card: ${JSON.stringify(plainMarkdown(model.documentation))}`);
-      return e.done({ card: model && plainMarkdown(model.documentation) });
+  /** The panel beside an item is the hover card of the same thing, word for word. */
+  const cardIsHover = (name, edit, trigger, label, hoverAt) =>
+    step(`completion ${name}: the card of ${label} is its hover card`, async () => {
+      const e = expectations();
+      const uri = vscode.Uri.file(path.join(root(), CUSTOMER_ORDERS));
+      const hover = hoverText(await vscode.commands.executeCommand("vscode.executeHoverProvider", uri, hoverAt));
+      e.that(hover, `no hover at ${hoverAt.line + 1}:${hoverAt.character + 1}`);
+      return withTyped(CUSTOMER_ORDERS, edit, async (ed, pos) => {
+        const items = await completionItems(ed.document.uri, pos, trigger, 100);
+        const item = items.find((i) => (typeof i.label === "string" ? i.label : i.label.label) === label);
+        e.that(item, `no item ${label}`);
+        const card = item && (typeof item.documentation === "string" ? item.documentation : item.documentation?.value);
+        if (item) e.that(card === hover, `card ${JSON.stringify(card)}, hover ${JSON.stringify(hover)}`);
+        return e.done({ card });
+      });
     });
-  });
-
-  await step("completion column-of-input: the card of a column", async () => {
-    const e = expectations();
-    const blocks = completionGolden("column-of-input");
-    return withTyped(CUSTOMER_ORDERS, COMPLETION_CASES[2].edit, async (ed, pos) => {
-      const items = await completionItems(ed.document.uri, pos, ".", 100);
-      const column = items.find((i) => (typeof i.label === "string" ? i.label : i.label.label) === "hub_customer_hkey");
-      e.that(column, "no item hub_customer_hkey");
-      if (column) e.that(plainMarkdown(column.documentation) === blocks[1], `card: ${JSON.stringify(plainMarkdown(column.documentation))}`);
-      return e.done({ card: column && plainMarkdown(column.documentation) });
-    });
-  });
+  // sat_order in `ref('sat_order')` of line 15; links.hub_customer_hkey of line 34.
+  await cardIsHover("from", COMPLETION_CASES[0].edit, undefined, "sat_order", new vscode.Position(14, 28));
+  await cardIsHover("column-of-input", COMPLETION_CASES[2].edit, ".", "hub_customer_hkey", new vscode.Position(33, 26));
 
   await step("completion select-item: distinct only directly after select", async () => {
     const e = expectations();
     const lines = await withTyped(CUSTOMER_ORDERS, COMPLETION_CASES[3].edit, async (ed, pos) => (await completionItems(ed.document.uri, pos)).map(itemLine));
     e.that(!lines.some((l) => l.startsWith("distinct |")), "distinct offered inside a select list");
-    const afterSelect = await withTyped(CUSTOMER_ORDERS, (l) => (l[38] = "select ▮"), async (ed, pos) => (await completionItems(ed.document.uri, pos)).map(itemLine));
-    e.that(afterSelect.includes("distinct | keyword"), "distinct not offered directly after select");
+    const afterSelect = await withTyped(CUSTOMER_ORDERS, (l) => (l[37] = "select ▮"), async (ed, pos) => (await completionItems(ed.document.uri, pos)).map(itemLine));
+    const at = afterSelect.indexOf("distinct | keyword");
+    e.that(at > 0 && afterSelect[at - 1].startsWith("cast |") && afterSelect[at + 1]?.startsWith("exists |"), `directly after select: ${JSON.stringify(afterSelect.slice(Math.max(0, at - 1), at + 2))}`);
     return e.done({ afterSelect: afterSelect.length });
   });
 
   await step("completion from in a scratch file: models insert their table names", async () => {
     const e = expectations();
-    const golden = completionGolden("from")[2];
+    const golden = completionGolden("from")[1];
     const doc = await vscode.workspace.openTextDocument({ language: "sql", content: "select * from " });
     await vscode.window.showTextDocument(doc, { viewColumn: vscode.ViewColumn.One, preview: false });
     try {
@@ -1818,7 +1815,7 @@ async function completionChecks() {
       await sleep(1000);
       const lines = await withTyped(CUSTOMER_ORDERS, COMPLETION_CASES[0].edit, async (ed, pos) => (await completionItems(ed.document.uri, pos)).map(itemLine));
       const satOrder = lines.find((l) => l.startsWith("sat_order |"));
-      e.that(satOrder === completionGolden("from")[2], `sat_order is "${satOrder}"`);
+      e.that(satOrder === completionGolden("from")[1], `sat_order is "${satOrder}"`);
       e.that(!restarted, "the server was restarted");
       return e.done({ satOrder });
     } finally {
