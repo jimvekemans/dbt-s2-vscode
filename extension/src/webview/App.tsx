@@ -107,6 +107,11 @@ export function App() {
           onPick={pick}
         />
       )}
+      {shown && !notice && shown.graph.nodes.length === 1 && (
+        <p className="lonely">
+          {shown.graph.column ? "This column is not read from, or fed into, any other model." : "No other model reads from or feeds this one."}
+        </p>
+      )}
       <div className={`progress${loading ? " progress-on" : ""}`} role="progressbar" aria-hidden={!loading} aria-label="Loading lineage" />
       <main className="stage">
         {notice ? (
@@ -116,11 +121,6 @@ export function App() {
             <ReactFlowProvider>
               <Graph graph={shown.graph} colours={colours} onOpen={open} onRecentre={recentre} onPick={pick} onLaidOut={onLaidOut} />
             </ReactFlowProvider>
-            {shown.graph.nodes.length === 1 && (
-              <p className="lonely">
-                {shown.graph.column ? "This column is not read from, or fed into, any other model." : "No other model reads from or feeds this one."}
-              </p>
-            )}
           </>
         ) : null}
       </main>

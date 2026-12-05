@@ -103,6 +103,10 @@ const STATES: Record<string, () => ResultsView> = {
   }),
   wide300: () => ({ kind: "result", result: result({ header: "wide_model · default · 5,000 rows, more exist · 2.9 s", page: generated(5000, 300), moreRows: true }) }),
   cancelling: () => STATES.running(),
+  narrow: () => ({
+    kind: "result",
+    result: result({ header: golden("result-header-cte-capped"), cte: "paid", node: null, page: generated(200, 7), moreRows: true }),
+  }),
   incrementalEmpty: () => ({
     kind: "result",
     result: result({

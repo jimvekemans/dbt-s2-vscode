@@ -642,12 +642,11 @@ button {
   stroke-dasharray: 4 3;
 }
 
+/* A caption under the toolbar: in the graph's area it would cover the node at narrow widths. */
 .lonely {
-  position: absolute;
-  left: 50%;
-  bottom: 64px;
-  transform: translateX(-50%);
+  flex-shrink: 0;
   margin: 0;
+  padding: 2px 12px 4px;
   color: var(--muted);
   font-size: 12px;
 }

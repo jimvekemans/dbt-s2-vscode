@@ -234,6 +234,11 @@
           "id": "dbtS2Panel",
           "title": "Lineage",
           "icon": "media/activity.svg"
+        },
+        {
+          "id": "dbtS2Results",
+          "title": "Results",
+          "icon": "media/activity.svg"
         }
       ]
     },
@@ -251,7 +256,9 @@
           "id": "dbtS2.lineage",
           "name": "Lineage",
           "when": "dbtS2.active"
-        },
+        }
+      ],
+      "dbtS2Results": [
         {
           "type": "webview",
           "id": "dbtS2.results",

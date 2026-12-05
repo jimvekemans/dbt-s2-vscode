@@ -7,7 +7,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { pathToFileURL } from "node:url";
 
-const ALL = "probe,stale,cancelling,incrementalEmpty,traceIcon,detailJson,detailText,selection,zero,incremental,wide50,wide300,sizeLimit,idle,idleLive,offline,running,error,notSent,tableMissing,sourceMissing,rejected,cancelled,timedOut,connectionLost";
+const ALL = "probe,narrow,stale,cancelling,incrementalEmpty,traceIcon,detailJson,detailText,selection,zero,incremental,wide50,wide300,sizeLimit,idle,idleLive,offline,running,error,notSent,tableMissing,sourceMissing,rejected,cancelled,timedOut,connectionLost";
 const outDir = path.resolve(process.argv[2] ?? path.join(os.homedir(), ".cache/dbt-s2/reports/results-screens"));
 const states = (process.argv[3] ?? ALL).split(",");
 const themes = (process.argv[4] ?? "light,dark").split(",");
@@ -110,6 +110,9 @@ const CHECKS = {
   ],
   wide50: [["5,000 × 50: only the cells in view are in the DOM", `document.querySelectorAll('.cell').length`, (v) => v > 0 && v < 1500]],
   wide300: [["5,000 × 300: only the cells in view are in the DOM", `document.querySelectorAll('.cell').length`, (v) => v > 0 && v < 1500]],
+  narrow: [
+    ["at 600 px the header is whole: not cut, wrapped if needed", `(() => { const h = document.querySelector('.header'); return JSON.stringify([h.innerText, h.scrollWidth <= h.clientWidth, document.documentElement.clientWidth]); })()`, (v) => v === JSON.stringify(["paid · order_payments · default · 200 rows, more exist · 1.8 s", true, 600])],
+  ],
   cancelling: [
     ["Cancel shows Cancelling… at once, disabled", `[...document.querySelectorAll('button')].filter(b => b.textContent === 'Cancelling…').map(b => b.disabled).join(',')`, (v) => v === "true,true"],
     ["the running line says Cancelling…", `document.querySelector('.elapsed').textContent`, (v) => String(v).startsWith("Cancelling… · ")],
@@ -127,10 +130,13 @@ const CHECKS = {
   incremental: [["the variant toggle shows both versions", `[...document.querySelectorAll('.segmented .button')].map(b => b.textContent).join('|')`, (v) => v === "incremental run|full refresh"]],
 };
 
+const SIZES = { narrow: [600, 420] };
 const files = [];
 for (const state of states) {
   for (const theme of themes) {
     consoleLines.length = 0;
+    const [w, h] = SIZES[state] ?? [width, height];
+    await send("Emulation.setDeviceMetricsOverride", { width: w, height: h, deviceScaleFactor: 1, mobile: false });
     await send("Page.navigate", { url: `${page}?theme=${theme}&state=${state}` });
     await sleep(state.startsWith("wide") ? 1500 : state.startsWith("detail") || state === "selection" ? 1200 : 700);
     await evaluate(CELL);
@@ -155,6 +161,26 @@ for (const state of states) {
     check(errors.length === 0, `${state}-${theme}: no console errors`, errors.map((e) => e.text).join("\n"));
   }
 }
+
+// The Lineage view, 600 px wide, a model without neighbours: the note must not cover the node.
+await send("Emulation.setDeviceMetricsOverride", { width: 600, height: 420, deviceScaleFactor: 1, mobile: false });
+for (const theme of themes) {
+  consoleLines.length = 0;
+  await send("Page.navigate", { url: `${pathToFileURL(path.resolve("out/dev/index.html")).href}?theme=${theme}&state=lonely` });
+  await sleep(1500);
+  const overlap = await evaluate(`(() => {
+    const note = document.querySelector('.lonely');
+    if (!note) return 'no note';
+    const n = note.getBoundingClientRect();
+    const hit = [...document.querySelectorAll('.react-flow__node')].some((e) => { const r = e.getBoundingClientRect(); return r.left < n.right && n.left < r.right && r.top < n.bottom && n.top < r.bottom; });
+    return hit ? 'overlaps a node' : 'clear';
+  })()`);
+  if (theme === themes[0]) check(overlap === "clear", "lineage, narrow, no neighbours: the note does not cover the node", overlap);
+  const shotFile = path.join(outDir, `lineage-lonely-narrow-${theme}.png`);
+  fs.writeFileSync(shotFile, Buffer.from((await send("Page.captureScreenshot", { format: "png" })).data, "base64"));
+  files.push(shotFile);
+}
+await send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 1, mobile: false });
 
 // Scrolling: frame times while scrolling down and across the two big pages.
 for (const state of ["wide50", "wide300"]) {

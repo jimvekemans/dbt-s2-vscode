@@ -55,22 +55,21 @@ select {
 
 /* Toolbar */
 
+/* The header on its own row, wrapped rather than cut; the actions on the row below. */
 .toolbar {
   display: flex;
-  align-items: center;
-  gap: 12px;
+  flex-direction: column;
+  gap: 6px;
   padding: 6px 10px;
   border-bottom: 1px solid var(--line);
-  min-height: 38px;
 }
 
 .header {
-  flex: 1;
   min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  white-space: normal;
+  overflow-wrap: anywhere;
   font-weight: 600;
+  line-height: 1.4;
 }
 
 .header.running {
@@ -85,6 +84,11 @@ select {
   align-items: center;
   gap: 6px;
   flex-shrink: 0;
+}
+
+.actions {
+  justify-content: flex-end;
+  flex-wrap: wrap;
 }
 
 .button {
@@ -256,6 +260,7 @@ select {
 .page-actions {
   padding: 6px 10px;
   justify-content: flex-end;
+  flex-wrap: wrap;
 }
 
 .count {
