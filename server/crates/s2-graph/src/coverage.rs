@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, HashSet};
 
 use s2_catalog::Completeness;
 use s2_lineage::{Confidence, IssueKind};
-use s2_project::{NodeKind, ProjectNode, ProjectSnapshot};
+use s2_project::{NodeId, NodeKind, ProjectNode, ProjectSnapshot};
 use s2_sql::sqlparser::tokenizer::Token;
 
 use crate::{
@@ -16,6 +16,16 @@ use crate::{
 impl ProjectLineage {
     /// Models and snapshots only; sources and seeds are where lineage starts. The
     /// snapshot's compiled SQL tells why a documented column is missing.
+    /// The coverage of one model or snapshot, as `summarize_coverage` has it.
+    pub fn summarize_node_coverage(
+        &self,
+        node: &NodeId,
+        snapshot: &ProjectSnapshot,
+    ) -> Option<NodeCoverage> {
+        let lineage = self.find_node(node)?;
+        Some(summarize_node(lineage, snapshot.nodes.get(node)))
+    }
+
     pub fn summarize_coverage(&self, snapshot: &ProjectSnapshot) -> CoverageReport {
         let mut report = CoverageReport::default();
         let traced_kinds = [NodeKind::Model, NodeKind::Snapshot];
