@@ -447,3 +447,117 @@ fn jinja_tags_map_to_no_compiled_text() {
     let tag = find(&template, "{% endfor %}");
     assert_eq!(source_map.locate_in_compiled(tag), Vec::new());
 }
+
+/// `{% if is_incremental() %}` that took its first branch: the fork records the
+/// whole block as one call, and `{{ this }}` inside it as nothing of its own.
+fn model_with_if_block() -> Fixture {
+    let mut fixture = Fixture::default();
+    fixture.literal("select a\nfrom t\n");
+    let block_start = fixture.template.len();
+    let output_start = fixture.rendered.len();
+    fixture.tag("{% if is_incremental() %}");
+    fixture.literal("\nwhere a > (select max(a) from ");
+    fixture.tag("{{ this }}");
+    fixture.push_rendered("`db`.`m`");
+    fixture.literal(")\n");
+    fixture.tag("{% else %}\nwhere a > 0\n{% endif %}");
+    let block = SpanPair {
+        template: TextSpan::new(block_start, fixture.template.len()),
+        rendered: TextSpan::new(output_start, fixture.rendered.len()),
+    };
+    fixture.spans.macro_calls.push(block);
+    fixture.literal("\n");
+    fixture
+}
+
+/// `{% for c in adapter.get_columns_in_relation(x) %}` over two columns.
+fn model_with_for_block() -> Fixture {
+    let mut fixture = Fixture::default();
+    fixture.literal("select\n");
+    let block_start = fixture.template.len();
+    let output_start = fixture.rendered.len();
+    fixture.tag("{% for c in adapter.get_columns_in_relation(x) %}");
+    let prefix = fixture.literal("    x_");
+    fixture.tag("{{ c }}");
+    fixture.push_rendered("a");
+    let suffix = fixture.literal(",\n");
+    fixture.tag("{% endfor %}");
+    fixture.repeat_literal(prefix);
+    fixture.push_rendered("b");
+    fixture.repeat_literal(suffix);
+    let block = SpanPair {
+        template: TextSpan::new(block_start, fixture.template.len()),
+        rendered: TextSpan::new(output_start, fixture.rendered.len()),
+    };
+    fixture.spans.macro_calls.push(block);
+    fixture.literal("    1 as one\nfrom t");
+    fixture
+}
+
+#[test]
+fn text_in_a_block_that_rendered_once_maps_exactly() {
+    let (template, compiled, source_map) = model_with_if_block().source_map();
+    let written = find(&template, "where a > (select max(a)");
+    let rendered = find(&compiled, "where a > (select max(a)");
+    assert_eq!(
+        source_map.locate_in_template(rendered),
+        TemplateLocation::Exact(written)
+    );
+    assert_eq!(source_map.locate_in_compiled(written), vec![rendered]);
+    let closing = find(&template, ")\n{% else");
+    let closing = TextSpan::new(closing.start, closing.start + 1);
+    let rendered_closing = find(&compiled, ")\n");
+    assert_eq!(
+        source_map.locate_in_compiled(closing),
+        vec![TextSpan::new(
+            rendered_closing.start,
+            rendered_closing.start + 1
+        )]
+    );
+    let block = TextSpan::new(
+        find(&template, "{% if").start,
+        find(&template, "{% endif %}").end,
+    );
+    assert_eq!(
+        source_map.locate_in_template(find(&compiled, "`db`.`m`")),
+        TemplateLocation::InsideMacroCall { call: block }
+    );
+}
+
+#[test]
+fn text_in_a_loop_body_maps_to_every_rendering() {
+    let (template, compiled, source_map) = model_with_for_block().source_map();
+    let written = find(&template, "x_");
+    let first = find(&compiled, "x_a");
+    let second = find(&compiled, "x_b");
+    for copy in [first, second] {
+        let rendered = TextSpan::new(copy.start, copy.start + 2);
+        assert_eq!(
+            source_map.locate_in_template(rendered),
+            TemplateLocation::Exact(written)
+        );
+    }
+    let copies = source_map.locate_in_compiled(written);
+    assert_eq!(
+        copies,
+        vec![
+            TextSpan::new(first.start, first.start + 2),
+            TextSpan::new(second.start, second.start + 2)
+        ]
+    );
+    let comma = find(&template, ",\n");
+    assert_eq!(source_map.locate_in_compiled(comma).len(), 2);
+}
+
+#[test]
+fn text_in_a_branch_that_did_not_render_maps_nowhere() {
+    let (template, compiled, source_map) = model_with_if_block().source_map();
+    let unrendered = find(&template, "where a > 0");
+    assert_eq!(source_map.locate_in_compiled(unrendered), Vec::new());
+    let word = TextSpan::new(unrendered.start + 6, unrendered.start + 6);
+    assert_eq!(source_map.locate_in_compiled(word), Vec::new());
+    let this = find(&template, "{{ this }}");
+    let block_output = source_map.locate_in_compiled(this);
+    assert_eq!(block_output.len(), 1);
+    assert!(compiled[block_output[0].start..block_output[0].end].contains("`db`.`m`"));
+}

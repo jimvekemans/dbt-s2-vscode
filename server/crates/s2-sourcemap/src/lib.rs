@@ -37,6 +37,9 @@ pub struct SourceMap {
     /// Verified pairs, `rendered` in compiled coordinates, sorted by it.
     exact: Vec<SpanPair>,
     macro_calls: Vec<SpanPair>,
+    /// Literal text inside `if` and `for` blocks: where it did not render, it maps
+    /// nowhere rather than to the whole block.
+    block_literals: Vec<TextSpan>,
 }
 
 impl SourceMap {
@@ -55,6 +58,7 @@ impl SourceMap {
                     rendered: whole,
                 }],
                 macro_calls: Vec::new(),
+                block_literals: Vec::new(),
             };
         }
 
@@ -72,18 +76,27 @@ impl SourceMap {
                 .copied()
                 .collect();
         macro_calls.sort_by_key(|call| call.rendered.start);
+        let (blocks, expressions): (Vec<SpanPair>, Vec<SpanPair>) = macro_calls
+            .iter()
+            .partition(|call| anchor::is_block_call(template, call.template));
 
         let literal_runs = anchor::anchor_literal_runs(
             &spans.literal_runs,
             &macro_calls,
+            &blocks,
             template,
             compiled,
         );
         let argument_links =
-            anchor::link_macro_arguments(&macro_calls, template, compiled);
+            anchor::link_macro_arguments(&expressions, template, compiled);
+        let block_literals = blocks
+            .iter()
+            .flat_map(|block| anchor::gather_literal_segments(template, block.template))
+            .collect();
         SourceMap {
             exact: merge_contiguous(literal_runs, argument_links),
             macro_calls,
+            block_literals,
         }
     }
 
@@ -110,8 +123,9 @@ impl SourceMap {
         }
     }
 
-    /// Every compiled copy of the template text; inside a macro call where no argument
-    /// matches, the whole output of each evaluation of that call.
+    /// Every compiled copy of the template text, the first rendering first; inside a
+    /// macro call where no argument matches, the whole output of each evaluation of
+    /// that call; nothing for literal text of an `if` or `for` body that did not render.
     pub fn locate_in_compiled(&self, template: TextSpan) -> Vec<TextSpan> {
         let copies: Vec<TextSpan> = self
             .exact
@@ -125,6 +139,13 @@ impl SourceMap {
             .collect();
         if !copies.is_empty() {
             return copies;
+        }
+        let in_block_literal = self
+            .block_literals
+            .iter()
+            .any(|literal| covers(*literal, template));
+        if in_block_literal {
+            return Vec::new();
         }
         self.macro_calls
             .iter()
