@@ -102,6 +102,18 @@ const STATES: Record<string, () => ResultsView> = {
     result: result({ header: golden("result-header-cte-capped").replace("200 rows", "5,000 rows"), cte: "paid", node: null, page: generated(5000, 50), moreRows: true }),
   }),
   wide300: () => ({ kind: "result", result: result({ header: "wide_model · default · 5,000 rows, more exist · 2.9 s", page: generated(5000, 300), moreRows: true }) }),
+  cancelling: () => STATES.running(),
+  incrementalEmpty: () => ({
+    kind: "result",
+    result: result({
+      header: "orders_incremental · default · incremental run · 0 rows · 0.3 s · last saved version",
+      model: "orders_incremental",
+      node: "model.live_shop.orders_incremental",
+      variants: ["normal", "fullRefresh"],
+      page: { columns: generated(1, 6).columns, rows: [] },
+    }),
+  }),
+  traceIcon: () => ({ kind: "result", result: result({ page: generated(37, 7) }) }),
   stale: () => ({ kind: "result", result: result({ stale: true, page: generated(37, 7) }) }),
   zero: () => ({ kind: "result", result: result({ header: golden("result-header-empty"), model: "stg_payments", page: { columns: probe.columns, rows: [] } }) }),
   incremental: () => ({
@@ -209,6 +221,10 @@ async function act(): Promise<void> {
     await keys(right(9));
     await keys(["ArrowRight", "ArrowRight", "ArrowDown", "ArrowDown"], true);
   }
+  if (state === "cancelling") {
+    const button = [...document.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === "Cancel");
+    button?.click();
+  }
   if (params.get("bench")) await bench();
 }
 
@@ -238,6 +254,7 @@ async function bench(): Promise<void> {
 (window as unknown as { acquireVsCodeApi: () => unknown }).acquireVsCodeApi = () => ({
   postMessage(message: ResultsWebviewMessage) {
     log(message);
+    ((window as unknown as { posted?: ResultsWebviewMessage[] }).posted ??= []).push(message);
     switch (message.type) {
       case "ready":
         setTimeout(() => {
@@ -253,6 +270,8 @@ async function bench(): Promise<void> {
         break;
       }
       case "cancel":
+        // Shows "Cancelling…" as a slow server would, until it answers.
+        if (state === "cancelling") break;
         show({ kind: "result", result: result({ outcome: "cancelled", header: golden("result-header-cancelled"), page: null }) });
         break;
       case "rowLimit":

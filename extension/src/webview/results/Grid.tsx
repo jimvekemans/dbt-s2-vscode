@@ -50,7 +50,8 @@ export const Grid = memo(function Grid(props: Props) {
   const { page, idPrefix, focus, anchor, canTrace } = props;
   const rows = page.rows.length;
   const cols = page.columns.length;
-  const widths = useMemo(() => columnWidths(page), [page]);
+  // Room for the trace icon.
+  const widths = useMemo(() => columnWidths(page).map((w) => (canTrace ? w + 20 : w)), [page, canTrace]);
   const offsets = useMemo(() => {
     const out: number[] = [];
     let x = 0;
@@ -273,11 +274,27 @@ export const Grid = memo(function Grid(props: Props) {
                 aria-colindex={c + 1}
                 className={`head-cell align-${column.kind === "number" ? "right" : "left"}${isFocus ? " focused" : ""}${canTrace ? " traceable" : ""}`}
                 style={{ left: offsets[c], width: widths[c] }}
-                title={canTrace ? `${column.name} (${column.type}): click to trace this column` : `${column.name} (${column.type})`}
-                onClick={canTrace ? () => props.onTrace(c) : undefined}
+                title={`${column.name} (${column.type})`}
               >
                 <span className="head-name">{column.name}</span>
                 <span className="head-type">{column.type}</span>
+                {canTrace && (
+                  <button
+                    className="trace-button"
+                    tabIndex={-1}
+                    title={`Trace ${column.name} in Column Trace`}
+                    aria-label={`Trace ${column.name} in Column Trace`}
+                    onMouseDown={(event) => event.stopPropagation()}
+                    onClick={(event) => {
+                      event.stopPropagation();
+                      props.onTrace(c);
+                    }}
+                  >
+                    <svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="true">
+                      <path d="M3 2v12M3 4h5M3 8h5M3 12h5M10 4h3M10 8h3M10 12h3" stroke="currentColor" strokeWidth="1.3" fill="none" />
+                    </svg>
+                  </button>
+                )}
               </div>
             );
           })}

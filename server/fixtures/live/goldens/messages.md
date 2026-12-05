@@ -196,10 +196,27 @@ The problem of a preview whose outcome is `connectionLost`.
 The connection to 127.0.0.1:3306 was lost while the statement ran.
 ```
 
+## columns-unknown
+
+A relation a macro asked about whose columns nothing knows. CLI: one line on stderr; language
+server: one log line. Once per relation per command.
+
+```
+No columns known for dbt_s2_fixture.raw_payments_archive: the YAML lists none. dbt-s2 sync (Sync Catalog in VS Code) reads them from the warehouse.
+```
+
 ## preview-offline
 
 ```
 dbt S2 is offline. Go live first: the warehouse is only read while live.
+```
+
+## preview-incremental-empty
+
+Above the empty grid, only when the incremental run was previewed. Button: `Preview full refresh`.
+
+```
+This is what the next incremental run would add to orders_incremental. Preview the full refresh to see the whole model.
 ```
 
 ## target-changed

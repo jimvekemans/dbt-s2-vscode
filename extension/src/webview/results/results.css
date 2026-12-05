@@ -108,7 +108,12 @@ select {
   color: var(--vscode-button-foreground);
 }
 
-.button.primary:hover {
+.button:disabled {
+  opacity: 0.7;
+  cursor: default;
+}
+
+.button.primary:hover:not(:disabled) {
   background: var(--vscode-button-hoverBackground);
 }
 
@@ -341,15 +346,41 @@ select {
 }
 
 .head-cell.traceable {
+  padding-right: 24px;
+}
+
+.head-cell.align-right.traceable .head-name,
+.head-cell.align-right.traceable .head-type {
+  margin-right: 0;
+}
+
+.trace-button {
+  position: absolute;
+  top: 50%;
+  right: 4px;
+  width: 18px;
+  height: 18px;
+  margin-top: -9px;
+  padding: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: none;
+  border-radius: 3px;
+  background: transparent;
+  color: var(--muted);
   cursor: pointer;
+  opacity: 0.55;
 }
 
-.head-cell.traceable:hover {
-  background: var(--hover);
+.head-cell:hover .trace-button,
+.trace-button:focus-visible {
+  opacity: 1;
 }
 
-.head-cell.traceable:hover .head-name {
-  text-decoration: underline;
+.trace-button:hover {
+  background: var(--vscode-toolbar-hoverBackground, var(--hover));
+  color: var(--fg);
 }
 
 .head-name,

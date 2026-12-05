@@ -91,6 +91,20 @@ export function panelHeader(view: ResultsView): string {
 
 export const PREVIEW_HINT = "Alt+Enter previews the model in the editor, Alt+Shift+Enter the CTE at the cursor.";
 export const STALE_NOTE = "This preview ran the version compiled before your last save, because dbt S2 was still compiling.";
+/** Above an empty grid when the incremental run was previewed. */
+export function incrementalEmptyText(model: string): string {
+  return `This is what the next incremental run would add to ${model}. Preview the full refresh to see the whole model.`;
+}
+
+export function isEmptyIncremental(result: Pick<PreviewResult, "variant" | "variants" | "page">): boolean {
+  return result.variant === "normal" && result.variants.includes("fullRefresh") && result.page !== null && result.page.rows.length === 0;
+}
+
+/** The running line: Cancel shows at once, before the server confirms it. */
+export function runningText(cancelling: boolean, elapsedMs: number): string {
+  return `${cancelling ? "Cancelling…" : "Running"} · ${elapsedText(elapsedMs)}`;
+}
+
 export const LIVE_HINT = "dbt S2 must be live: run dbt S2: Go Live first.";
 
 export type Tone = "info" | "warning" | "error";

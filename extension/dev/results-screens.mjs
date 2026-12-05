@@ -7,7 +7,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { pathToFileURL } from "node:url";
 
-const ALL = "probe,stale,detailJson,detailText,selection,zero,incremental,wide50,wide300,sizeLimit,idle,idleLive,offline,running,error,notSent,tableMissing,sourceMissing,rejected,cancelled,timedOut,connectionLost";
+const ALL = "probe,stale,cancelling,incrementalEmpty,traceIcon,detailJson,detailText,selection,zero,incremental,wide50,wide300,sizeLimit,idle,idleLive,offline,running,error,notSent,tableMissing,sourceMissing,rejected,cancelled,timedOut,connectionLost";
 const outDir = path.resolve(process.argv[2] ?? path.join(os.homedir(), ".cache/dbt-s2/reports/results-screens"));
 const states = (process.argv[3] ?? ALL).split(",");
 const themes = (process.argv[4] ?? "light,dark").split(",");
@@ -96,6 +96,7 @@ const CHECKS = {
     ["numbers are right-aligned in tabular figures", `(async () => { const s = getComputedStyle(await cellAt(0, 9)); return s.textAlign + ' ' + s.fontVariantNumeric; })()`, (v) => v === "right tabular-nums"],
     ["text is left-aligned", `getComputedStyle(await cellAt(0, 26)).textAlign`, (v) => v === "left" || v === "start"],
     ["headers show name and type", `(await cellAt(0, 10), document.querySelector('[role=columnheader][aria-colindex="11"]')?.innerText ?? "")`, (v) => String(v).replace(/\s+/g, " ") === "c_bigint_unsigned bigint unsigned"],
+    ["a preview without a model node has no trace icon", `document.querySelectorAll('.trace-button').length`, (v) => v === 0],
     ["the grid is a table to a screen reader", `(() => { const g = document.querySelector('[role=grid]'); return g.getAttribute('aria-rowcount') + ',' + g.getAttribute('aria-colcount'); })()`, (v) => v === "4,43"],
   ],
   detailJson: [
@@ -109,6 +110,18 @@ const CHECKS = {
   ],
   wide50: [["5,000 × 50: only the cells in view are in the DOM", `document.querySelectorAll('.cell').length`, (v) => v > 0 && v < 1500]],
   wide300: [["5,000 × 300: only the cells in view are in the DOM", `document.querySelectorAll('.cell').length`, (v) => v > 0 && v < 1500]],
+  cancelling: [
+    ["Cancel shows Cancelling… at once, disabled", `[...document.querySelectorAll('button')].filter(b => b.textContent === 'Cancelling…').map(b => b.disabled).join(',')`, (v) => v === "true,true"],
+    ["the running line says Cancelling…", `document.querySelector('.elapsed').textContent`, (v) => String(v).startsWith("Cancelling… · ")],
+  ],
+  incrementalEmpty: [
+    ["the empty incremental run says what it shows", `document.querySelector('.stale span').textContent`, (v) => v === "This is what the next incremental run would add to orders_incremental. Preview the full refresh to see the whole model."],
+    ["Preview full refresh asks for the full refresh", `(() => { [...document.querySelectorAll('button')].find(b => b.textContent === 'Preview full refresh').click(); return JSON.stringify(window.posted.at(-1)); })()`, (v) => v === '{"type":"variant","variant":"fullRefresh"}', "after"],
+  ],
+  traceIcon: [
+    ["the trace icon names the column", `document.querySelectorAll('.head-cell .trace-button')[1].getAttribute('title')`, (v) => v === "Trace amount in Column Trace"],
+    ["the trace icon posts the column's index", `(() => { document.querySelectorAll('.head-cell .trace-button')[1].click(); return JSON.stringify(window.posted.at(-1)); })()`, (v) => v === '{"type":"trace","column":1}'],
+  ],
   stale: [["the stale line offers Rerun", `document.querySelector('.stale').innerText`, (v) => String(v).startsWith("This preview ran the version compiled before your last save") && String(v).includes("Rerun")]],
   tableMissing: [["the command is in a copyable block", `document.querySelector('.command code').textContent`, (v) => v === "dbt run --select stg_customers"]],
   incremental: [["the variant toggle shows both versions", `[...document.querySelectorAll('.segmented .button')].map(b => b.textContent).join('|')`, (v) => v === "incremental run|full refresh"]],

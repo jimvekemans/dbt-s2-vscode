@@ -3,7 +3,8 @@ import type { PreviewResult } from "../../generated/PreviewResult";
 import type { ResultPage } from "../../generated/ResultPage";
 import {
   cellPlain,
-  elapsedText,
+  incrementalEmptyText,
+  isEmptyIncremental,
   LIVE_HINT,
   outcomeTone,
   panelHeader,
@@ -11,6 +12,7 @@ import {
   prettyJson,
   ROW_LIMITS,
   rowsWord,
+  runningText,
   STALE_NOTE,
   toMarkdown,
   toTsv,
@@ -28,12 +30,14 @@ export function ResultsApp() {
   const [view, setView] = useState<ResultsView | null>(null);
   const [rowLimit, setRowLimit] = useState(200);
   const [texts, setTexts] = useState<CellTexts>(() => new Map());
+  const [cancelling, setCancelling] = useState(false);
   useEffect(
     () =>
       onHostMessage((message) => {
         if (message.type === "view") {
           setView(message.view);
           setRowLimit(message.rowLimit);
+          setCancelling(false);
         } else {
           setTexts((old) => new Map(old).set(textKey(message.resultId, message.row, message.column), { text: message.text, error: message.error }));
         }
@@ -42,16 +46,29 @@ export function ResultsApp() {
   );
   useEffect(() => vscode.postMessage({ type: "ready" }), []);
 
+  const cancel = useCallback(() => {
+    setCancelling(true);
+    vscode.postMessage({ type: "cancel" });
+  }, []);
+
   if (!view) return <div className="results" />;
   return (
     <div className="results">
-      <Toolbar view={view} rowLimit={rowLimit} />
-      <Body view={view} texts={texts} />
+      <Toolbar view={view} rowLimit={rowLimit} cancelling={cancelling} onCancel={cancel} />
+      <Body view={view} texts={texts} cancelling={cancelling} onCancel={cancel} />
     </div>
   );
 }
 
-function Toolbar({ view, rowLimit }: { view: ResultsView; rowLimit: number }) {
+function CancelButton({ cancelling, onCancel }: { cancelling: boolean; onCancel(): void }) {
+  return (
+    <button className="button primary" disabled={cancelling} aria-busy={cancelling} onClick={onCancel}>
+      {cancelling ? "Cancelling…" : "Cancel"}
+    </button>
+  );
+}
+
+function Toolbar({ view, rowLimit, cancelling, onCancel }: { view: ResultsView; rowLimit: number; cancelling: boolean; onCancel(): void }) {
   const result = view.kind === "result" ? view.result : null;
   const header = panelHeader(view);
   return (
@@ -61,9 +78,7 @@ function Toolbar({ view, rowLimit }: { view: ResultsView; rowLimit: number }) {
       </div>
       <div className="actions">
         {view.kind === "running" ? (
-          <button className="button primary" onClick={() => vscode.postMessage({ type: "cancel" })}>
-            Cancel
-          </button>
+          <CancelButton cancelling={cancelling} onCancel={onCancel} />
         ) : (
           (view.kind === "result" || view.kind === "error") && (
             <button className="button" onClick={() => vscode.postMessage({ type: "rerun" })} title="Run this preview again">
@@ -105,7 +120,7 @@ function Toolbar({ view, rowLimit }: { view: ResultsView; rowLimit: number }) {
   );
 }
 
-function Body({ view, texts }: { view: ResultsView; texts: CellTexts }) {
+function Body({ view, texts, cancelling, onCancel }: { view: ResultsView; texts: CellTexts; cancelling: boolean; onCancel(): void }) {
   switch (view.kind) {
     case "idle":
       return (
@@ -125,7 +140,7 @@ function Body({ view, texts }: { view: ResultsView; texts: CellTexts }) {
         </div>
       );
     case "running":
-      return <Running startedAt={view.startedAt} />;
+      return <Running startedAt={view.startedAt} cancelling={cancelling} onCancel={onCancel} />;
     case "error":
       return (
         <div className="state tone-error" role="alert">
@@ -137,7 +152,7 @@ function Body({ view, texts }: { view: ResultsView; texts: CellTexts }) {
   }
 }
 
-function Running({ startedAt }: { startedAt: number }) {
+function Running({ startedAt, cancelling, onCancel }: { startedAt: number; cancelling: boolean; onCancel(): void }) {
   const [now, setNow] = useState(Date.now());
   useEffect(() => {
     const timer = setInterval(() => setNow(Date.now()), 100);
@@ -147,11 +162,9 @@ function Running({ startedAt }: { startedAt: number }) {
     <div className="state">
       <div className="progress" aria-hidden="true" />
       <p className="elapsed" aria-live="off">
-        Running · {elapsedText(now - startedAt)}
+        {runningText(cancelling, now - startedAt)}
       </p>
-      <button className="button primary" onClick={() => vscode.postMessage({ type: "cancel" })}>
-        Cancel
-      </button>
+      <CancelButton cancelling={cancelling} onCancel={onCancel} />
     </div>
   );
 }
@@ -184,6 +197,14 @@ function Result({ result, texts }: { result: PreviewResult; texts: CellTexts }) 
           <span>{STALE_NOTE}</span>
           <button className="button" onClick={() => vscode.postMessage({ type: "rerun" })}>
             Rerun
+          </button>
+        </div>
+      )}
+      {isEmptyIncremental(result) && (
+        <div className="stale" role="status">
+          <span>{incrementalEmptyText(result.model)}</span>
+          <button className="button" onClick={() => vscode.postMessage({ type: "variant", variant: "fullRefresh" })}>
+            Preview full refresh
           </button>
         </div>
       )}

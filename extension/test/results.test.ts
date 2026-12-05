@@ -9,11 +9,14 @@ import {
   cellView,
   columnWidths,
   elapsedText,
+  incrementalEmptyText,
+  isEmptyIncremental,
   Latest,
   LIVE_HINT,
   panelHeader,
   parseResultsMessage,
   prettyJson,
+  runningText,
   PREVIEW_HINT,
   sqlPreamble,
   STALE_NOTE,
@@ -203,4 +206,25 @@ test("nothing in the Results panel says ADBC, Arrow, sidecar or snapshot", () =>
     read("../../package.json"),
   ];
   for (const text of texts) assert.doesNotMatch(text, /\b(adbc|arrow|sidecar|snapshot)\b/i);
+});
+
+test("cancel_shows_cancelling_at_once", () => {
+  assert.equal(runningText(false, 3400), "Running · 3.4 s");
+  assert.equal(runningText(true, 3400), "Cancelling… · 3.4 s");
+});
+
+test("an_empty_incremental_run_offers_the_full_refresh", () => {
+  assert.equal(incrementalEmptyText("orders_incremental"), golden("preview-incremental-empty"));
+  const empty = { columns: [], rows: [] };
+  assert.equal(isEmptyIncremental({ variant: "normal", variants: ["normal", "fullRefresh"], page: empty }), true);
+  assert.equal(isEmptyIncremental({ variant: "fullRefresh", variants: ["normal", "fullRefresh"], page: empty }), false);
+  assert.equal(isEmptyIncremental({ variant: "normal", variants: ["normal"], page: empty }), false, "not an incremental model");
+  assert.equal(isEmptyIncremental({ variant: "normal", variants: ["normal", "fullRefresh"], page: { columns: [], rows: [[]] } }), false);
+  assert.equal(isEmptyIncremental({ variant: "normal", variants: ["normal", "fullRefresh"], page: null }), false);
+});
+
+test("the_trace_icon_posts_the_column_index", () => {
+  assert.deepEqual(parseResultsMessage({ type: "trace", column: 3 }), { type: "trace", column: 3 });
+  assert.equal(parseResultsMessage({ type: "trace", column: "order_id" }), undefined, "an index, never a name");
+  assert.equal(parseResultsMessage({ type: "trace", column: -1 }), undefined);
 });
