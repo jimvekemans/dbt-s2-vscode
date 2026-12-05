@@ -10,7 +10,9 @@ A finding has a rule, a severity (`error`, `warning` or `hint`), one message and
 
 Positions are `file:line:column`, 1-based, in the file the user edits: the model's template,
 or the YAML file that holds the setting or the column. A finding inside the SQL a macro call
-renders sits on the call.
+renders sits on the call. When it is about one table (the table a star reads, an input of a
+chunk plan) and exactly one quoted argument of the call is that table's name, it sits on that
+name: `{{ ref('hub_customer') }}` gives the `h`, a longer macro call the entry that names it.
 
 ## rules
 
@@ -209,9 +211,17 @@ None of the 7 joins with `link_customer_order` uses its shard key (`link_custome
 `link_customer_order` has no shard key, so its rows are spread at random and none of the 7 joins with it stays on one partition. 5 of them match `hub_customer_hkey` with the other table's shard key: `shard_key: hub_customer_hkey` would keep those joins on one partition.
 ```
 
+```
+None of the 5 joins with `link_customer_order` uses its shard key (`link_customer_order_hkey`), so SingleStore moves rows between partitions for each of them. 4 of them match `hub_customer_hkey` with the other table's shard key: `shard_key: hub_customer_hkey` would keep those joins on one partition. (1 matches `hub_order_hkey`.)
+```
+
 ## yaml-column
 
-On the column's name in the YAML.
+On the column's name in the YAML. The third text is for a name that ends in characters a
+column name cannot hold (a comma copied from a select list), when the rest of it is a column
+the SQL returns and the YAML does not list. The fourth: `Did you mean` is added to either of
+the first two when a returned column that the YAML does not list is at most two letters away
+from the name, and at most a third of the name's length.
 
 ```
 `dim_customer` does not return `customer_email`: the SQL never names it. The YAML still lists it.
@@ -219,6 +229,14 @@ On the column's name in the YAML.
 
 ```
 `dim_customer` does not return `customer_email`: the SQL uses it but leaves it out of the result. The YAML still lists it.
+```
+
+```
+`dim_customer` returns `customer_name`, not `customer_name,`. Remove the `,` from the name in the YAML.
+```
+
+```
+`dim_customer` does not return `customer_emial`: the SQL never names it. The YAML still lists it. Did you mean `customer_email`?
 ```
 
 ## contract-column
@@ -248,6 +266,19 @@ under the model in its YAML file. The finding then sits on the first line of the
 
 ```
  The setting comes from dbt_project.yml or another file.
+```
+
+## chunk-macro-misplaced
+
+In the editor, added to the syntax error on a `chunk_where` call that follows a WHERE, and
+on a `chunk_and` call that follows none.
+
+```
+ This select already has a WHERE: use `chunk_and` here.
+```
+
+```
+ This select has no WHERE yet: use `chunk_where` here.
 ```
 
 ## lint-output
@@ -405,6 +436,30 @@ sat_customer            its part, by hub_customer_hkey
 link_customer_order     its part, by hub_customer_hkey
 sat_order               all of it
 ref_country             all of it
+```
+
+## chunk-lens-pick-checked
+
+The line under the quick pick's title: what was checked, then what was found.
+
+```
+Checked: 4 joins, 1 GROUP BY, 1 window. No findings.
+```
+
+```
+Checked: 2 joins. 1 finding, listed in the Problems panel.
+```
+
+```
+Checked: 2 joins. Not checked: 1 subquery over chunk-filtered rows (line 14). No findings in what was checked.
+```
+
+## explain-action
+
+The light bulb on a finding in the editor. It opens the rule's explanation.
+
+```
+Explain chunk-join
 ```
 
 ## explain
