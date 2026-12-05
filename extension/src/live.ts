@@ -3,12 +3,12 @@
 import * as os from "node:os";
 import * as vscode from "vscode";
 import type { ConnectionTarget } from "./generated/ConnectionTarget";
-import type { GoLiveParams } from "./generated/GoLiveParams";
 import type { GoLiveResult } from "./generated/GoLiveResult";
 import { CONNECTION_TARGET, GO_LIVE, GO_OFFLINE, SYNC_CATALOG } from "./generated/methods";
 import type { SyncCatalogResult } from "./generated/SyncCatalogResult";
 import {
   consentPrompt,
+  goLiveParams,
   isConsented,
   NOT_LIVE,
   refusalText,
@@ -59,6 +59,12 @@ export class LiveMode implements vscode.Disposable {
     }
   }
 
+  /** Goes live for a preview; true when live afterwards. */
+  async goLiveFor(server: ProjectServer): Promise<boolean> {
+    await this.once(server, () => this.goLive(server));
+    return server.status?.connection.phase === "live";
+  }
+
   private async goLive(server: ProjectServer): Promise<void> {
     let target: ConnectionTarget;
     try {
@@ -79,9 +85,8 @@ export class LiveMode implements vscode.Disposable {
       if (answer !== prompt.button) return;
       await this.globalState.update(CONSENTS, withConsent(accepted, target));
     }
-    const params: GoLiveParams = {};
     const driverPath = vscode.workspace.getConfiguration("dbtS2").get<string>("live.driverPath")?.trim();
-    if (driverPath) params.driverPath = driverPath.startsWith("~") ? expandPath(driverPath, os.homedir(), os.homedir()) : driverPath;
+    const params = goLiveParams(target, driverPath?.startsWith("~") ? expandPath(driverPath, os.homedir(), os.homedir()) : driverPath);
     let result: GoLiveResult;
     try {
       result = await vscode.window.withProgress(

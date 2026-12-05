@@ -5,6 +5,7 @@ import { LineagePanel } from "./lineagePanel";
 import { LiveMode } from "./live";
 import { Projects } from "./projects";
 import { ReportDocuments } from "./reportDocuments";
+import { ResultsPanel } from "./resultsPanel";
 import { StatusBar } from "./status";
 import { ColumnTrace } from "./trace";
 
@@ -19,13 +20,16 @@ export async function activate(context: vscode.ExtensionContext): Promise<DbtS2A
   const output = vscode.window.createOutputChannel("dbt S2");
   projects = new Projects(output, context.extensionUri.fsPath);
   const reports = new ReportDocuments(context.globalStorageUri.fsPath);
+  const live = new LiveMode(projects, reports, context.globalState);
+  const trace = new ColumnTrace(projects);
   context.subscriptions.push(
     output,
     projects,
     reports,
     new StatusBar(projects, reports),
-    new LiveMode(projects, reports, context.globalState),
-    new ColumnTrace(projects),
+    live,
+    trace,
+    new ResultsPanel(context.extensionUri, projects, live, trace),
     new LineagePanel(context.extensionUri, projects),
     new CompiledSqlViews(projects),
     registerImpact(projects, reports),

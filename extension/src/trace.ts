@@ -97,6 +97,18 @@ export class ColumnTrace implements vscode.TreeDataProvider<Node>, vscode.Dispos
     this.changed.fire(undefined);
   }
 
+  /** Traces a column named elsewhere, such as a Results column header. */
+  async showColumn(server: ProjectServer, column: ColumnRef): Promise<void> {
+    await vscode.commands.executeCommand("dbtS2.columnTrace.focus");
+    this.sequence++;
+    this.current = { server, at: { name: column.column, kind: "output", columns: [column], stale: false } };
+    this.showingNoLineage = false;
+    this.stale = false;
+    this.view.message = undefined;
+    this.view.description = name(column);
+    this.changed.fire(undefined);
+  }
+
   private clear(): void {
     this.current = undefined;
     this.view.description = undefined;

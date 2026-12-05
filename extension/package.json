@@ -1,13 +1,19 @@
 {
   "name": "dbt-s2",
   "displayName": "dbt S2",
-  "description": "Column-level lineage for dbt projects on SingleStore, offline.",
-  "version": "0.1.0",
+  "description": "Column-level lineage for dbt projects on SingleStore, offline, and rows from the warehouse when you go live.",
+  "version": "0.2.0",
   "publisher": "dbt-s2",
   "private": true,
   "license": "UNLICENSED",
   "engines": {
     "vscode": "^1.82.0"
+  },
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": false,
+      "description": "dbt S2 compiles the project's models and macros, and can connect to the warehouse named in its dbt profile. It runs only in folders you trust."
+    }
   },
   "categories": [
     "Programming Languages",
@@ -103,6 +109,37 @@
         "command": "dbtS2.syncCatalog",
         "title": "Sync Catalog from Warehouse",
         "category": "dbt S2"
+      },
+      {
+        "command": "dbtS2.previewModel",
+        "title": "Preview Model",
+        "category": "dbt S2",
+        "icon": "$(table)"
+      },
+      {
+        "command": "dbtS2.previewCteAtCursor",
+        "title": "Preview CTE at Cursor",
+        "category": "dbt S2"
+      },
+      {
+        "command": "dbtS2.previewCte",
+        "title": "Preview CTE",
+        "category": "dbt S2"
+      },
+      {
+        "command": "dbtS2.cancelQuery",
+        "title": "Cancel Running Query",
+        "category": "dbt S2"
+      },
+      {
+        "command": "dbtS2.showStatementLog",
+        "title": "Show Statement Log",
+        "category": "dbt S2"
+      },
+      {
+        "command": "dbtS2.forgetWarehouseColumns",
+        "title": "Forget Warehouse Columns",
+        "category": "dbt S2"
       }
     ],
     "menus": {
@@ -118,6 +155,18 @@
         {
           "command": "dbtS2.copyImpactReport",
           "when": "dbtS2.hasImpactReport"
+        },
+        {
+          "command": "dbtS2.previewModel",
+          "when": "dbtS2.editorInProject && resourceExtname == .sql"
+        },
+        {
+          "command": "dbtS2.previewCteAtCursor",
+          "when": "dbtS2.editorInProject && resourceExtname == .sql"
+        },
+        {
+          "command": "dbtS2.previewCte",
+          "when": "false"
         }
       ],
       "editor/context": [
@@ -140,6 +189,16 @@
           "command": "dbtS2.openCompiledSql",
           "when": "dbtS2.active && resourceExtname == .sql && resourceScheme == file",
           "group": "dbtS2@4"
+        },
+        {
+          "command": "dbtS2.previewModel",
+          "when": "dbtS2.active && resourceExtname == .sql && resourceScheme == file",
+          "group": "dbtS2@5"
+        },
+        {
+          "command": "dbtS2.previewCteAtCursor",
+          "when": "dbtS2.active && resourceExtname == .sql && resourceScheme == file",
+          "group": "dbtS2@6"
         }
       ],
       "editor/title": [
@@ -191,6 +250,12 @@
           "type": "webview",
           "id": "dbtS2.lineage",
           "name": "Lineage",
+          "when": "dbtS2.active"
+        },
+        {
+          "type": "webview",
+          "id": "dbtS2.results",
+          "name": "Results",
           "when": "dbtS2.active"
         }
       ]
@@ -256,9 +321,41 @@
           "default": "",
           "markdownDescription": "The SingleStore driver file on this computer, used when going live. Empty: the one bundled with the extension, else the one in `/usr/local/lib/dbt`. Only your user settings can set this, not a workspace.",
           "scope": "machine"
+        },
+        "dbtS2.live.rowLimit": {
+          "type": "number",
+          "enum": [
+            50,
+            200,
+            1000,
+            5000
+          ],
+          "default": 200,
+          "markdownDescription": "How many rows a preview shows at most. The Results panel can change it for the session.",
+          "scope": "window"
+        },
+        "dbtS2.live.timeoutSeconds": {
+          "type": "integer",
+          "default": 60,
+          "minimum": 1,
+          "maximum": 600,
+          "markdownDescription": "Seconds after which a preview is stopped, on the warehouse too.",
+          "scope": "resource"
         }
       }
-    }
+    },
+    "keybindings": [
+      {
+        "command": "dbtS2.previewModel",
+        "key": "alt+enter",
+        "when": "editorTextFocus && dbtS2.editorInProject && resourceExtname == .sql && !findWidgetVisible"
+      },
+      {
+        "command": "dbtS2.previewCteAtCursor",
+        "key": "alt+shift+enter",
+        "when": "editorTextFocus && dbtS2.editorInProject && resourceExtname == .sql && !findWidgetVisible"
+      }
+    ]
   },
   "scripts": {
     "build": "node esbuild.mjs",

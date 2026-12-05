@@ -3,6 +3,7 @@
 
 import type { ConnectionState } from "./generated/ConnectionState";
 import type { ConnectionTarget } from "./generated/ConnectionTarget";
+import type { GoLiveParams } from "./generated/GoLiveParams";
 import type { StatusParams } from "./generated/StatusParams";
 import type { SyncCatalogResult } from "./generated/SyncCatalogResult";
 
@@ -32,6 +33,13 @@ export function isConsented(accepted: readonly string[], target: Ready): boolean
 
 export function withConsent(accepted: readonly string[], target: Ready): string[] {
   return isConsented(accepted, target) ? [...accepted] : [...accepted, consentKey(target)];
+}
+
+/** Names the host, port and user the user said yes to; the server refuses another. */
+export function goLiveParams(target: Pick<Ready, "host" | "port" | "user">, driverPath?: string): GoLiveParams {
+  const params: GoLiveParams = { accepted: { host: target.host, port: target.port, user: target.user } };
+  if (driverPath) params.driverPath = driverPath;
+  return params;
 }
 
 /** A modal shows `message` as its title and `detail` below it. */

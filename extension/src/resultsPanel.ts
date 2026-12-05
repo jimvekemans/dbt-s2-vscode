@@ -1,0 +1,348 @@
+// The Results panel: rows of a model or CTE, previewed through dbtS2/previewRows.
+
+import * as crypto from "node:crypto";
+import * as path from "node:path";
+import * as vscode from "vscode";
+import { noLineageOf } from "./bridge";
+import type { CellText } from "./generated/CellText";
+import type { CellTextParams } from "./generated/CellTextParams";
+import { CELL_TEXT, FORGET_WAREHOUSE_COLUMNS, PREVIEW_CTE_COMMAND, PREVIEW_MODEL_COMMAND, PREVIEW_ROWS, STATEMENT_LOG } from "./generated/methods";
+import type { PreviewParams } from "./generated/PreviewParams";
+import type { PreviewResult } from "./generated/PreviewResult";
+import type { PreviewScope } from "./generated/PreviewScope";
+import type { RenderVariantName } from "./generated/RenderVariantName";
+import type { StatementLog } from "./generated/StatementLog";
+import type { LiveMode } from "./live";
+import { NOT_LIVE } from "./liveText";
+import { NotRunning, type ProjectServer, type Projects } from "./projects";
+import { errorText } from "./reportDocuments";
+import {
+  Latest,
+  parseResultsMessage,
+  ROW_LIMITS,
+  sqlPreamble,
+  type ResultsHostMessage,
+  type ResultsView,
+  type ResultsWebviewMessage,
+} from "./results";
+import type { ColumnTrace } from "./trace";
+
+const SENT_SCHEME = "dbt-s2-sent";
+
+interface Preview {
+  server: ProjectServer;
+  uri: vscode.Uri;
+  scope: PreviewScope;
+  variant?: RenderVariantName;
+}
+
+function modelName(uri: vscode.Uri): string {
+  return path.basename(uri.fsPath, ".sql");
+}
+
+function describe(preview: Preview): string {
+  const model = modelName(preview.uri);
+  switch (preview.scope.kind) {
+    case "model":
+      return `Previewing ${model}…`;
+    case "cte":
+      return `Previewing ${preview.scope.name} in ${model}…`;
+    case "at":
+      return `Previewing the CTE at line ${preview.scope.position.line + 1} of ${model}…`;
+  }
+}
+
+/** A code lens passes a URI as text; menus and other commands pass a `Uri`. */
+function uriOf(arg: unknown): vscode.Uri | undefined {
+  if (arg instanceof vscode.Uri) return arg;
+  if (typeof arg === "string" && arg !== "") return vscode.Uri.parse(arg);
+  return vscode.window.activeTextEditor?.document.uri;
+}
+
+export class ResultsPanel implements vscode.WebviewViewProvider, vscode.TextDocumentContentProvider, vscode.Disposable {
+  private view: vscode.WebviewView | undefined;
+  private state: ResultsView = { kind: "idle", live: false };
+  private rowLimit: number;
+  private last: Preview | undefined;
+  private shown: { server: ProjectServer; result: PreviewResult } | undefined;
+  private waitingForLive: Preview | undefined;
+  private readonly latest = new Latest();
+  private running: { ticket: number; cancel: vscode.CancellationTokenSource } | undefined;
+  private readonly sent = new Map<string, string>();
+  private readonly disposables: vscode.Disposable[] = [];
+
+  constructor(
+    private readonly extensionUri: vscode.Uri,
+    private readonly projects: Projects,
+    private readonly live: LiveMode,
+    private readonly trace: ColumnTrace,
+  ) {
+    this.rowLimit = this.settingRowLimit();
+    this.disposables.push(
+      vscode.window.registerWebviewViewProvider("dbtS2.results", this, { webviewOptions: { retainContextWhenHidden: true } }),
+      vscode.workspace.registerTextDocumentContentProvider(SENT_SCHEME, this),
+      vscode.commands.registerCommand(PREVIEW_MODEL_COMMAND, (arg?: unknown) => this.previewIn(uriOf(arg), { kind: "model" })),
+      vscode.commands.registerCommand(PREVIEW_CTE_COMMAND, (arg: unknown, name: unknown) =>
+        typeof name === "string" ? this.previewIn(uriOf(arg), { kind: "cte", name }) : undefined,
+      ),
+      vscode.commands.registerCommand("dbtS2.previewCteAtCursor", () => {
+        const editor = vscode.window.activeTextEditor;
+        const position = editor?.selection.active;
+        return this.previewIn(editor?.document.uri, position ? { kind: "at", position: { line: position.line, character: position.character } } : { kind: "model" });
+      }),
+      vscode.commands.registerCommand("dbtS2.cancelQuery", () => this.cancel()),
+      vscode.commands.registerCommand("dbtS2.showStatementLog", () => this.showStatementLog()),
+      vscode.commands.registerCommand("dbtS2.forgetWarehouseColumns", () => this.forgetWarehouseColumns()),
+      vscode.workspace.onDidChangeConfiguration((event) => {
+        if (event.affectsConfiguration("dbtS2.live.rowLimit")) {
+          this.rowLimit = this.settingRowLimit();
+          this.post(this.state);
+        }
+      }),
+      projects.onDidChange(() => this.onServerChange()),
+    );
+  }
+
+  private settingRowLimit(): number {
+    const value = vscode.workspace.getConfiguration("dbtS2").get<number>("live.rowLimit") ?? 200;
+    return (ROW_LIMITS as readonly number[]).includes(value) ? value : 200;
+  }
+
+  private timeoutSeconds(server: ProjectServer): number {
+    const value = vscode.workspace.getConfiguration("dbtS2", server.folder.uri).get<number>("live.timeoutSeconds") ?? 60;
+    return Math.min(600, Math.max(1, Math.round(value)));
+  }
+
+  resolveWebviewView(view: vscode.WebviewView): void {
+    this.view = view;
+    const root = vscode.Uri.joinPath(this.extensionUri, "out", "webview");
+    view.webview.options = { enableScripts: true, localResourceRoots: [root] };
+    view.webview.html = this.html(view.webview, root);
+    view.webview.onDidReceiveMessage((raw) => {
+      const message = parseResultsMessage(raw);
+      if (message) void this.onMessage(message);
+    });
+    view.onDidDispose(() => (this.view = undefined));
+  }
+
+  private html(webview: vscode.Webview, root: vscode.Uri): string {
+    const nonce = crypto.randomBytes(16).toString("base64");
+    const script = webview.asWebviewUri(vscode.Uri.joinPath(root, "results.js"));
+    const style = webview.asWebviewUri(vscode.Uri.joinPath(root, "results.css"));
+    const csp = [
+      "default-src 'none'",
+      `style-src ${webview.cspSource}`,
+      `font-src ${webview.cspSource}`,
+      `script-src 'nonce-${nonce}'`,
+    ].join("; ");
+    return `<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta http-equiv="Content-Security-Policy" content="${csp}">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<link rel="stylesheet" href="${style}">
+<title>Results</title>
+</head>
+<body>
+<div id="root"></div>
+<script nonce="${nonce}" src="${script}"></script>
+</body>
+</html>`;
+  }
+
+  private post(view: ResultsView): void {
+    this.state = view;
+    void this.send({ type: "view", view, rowLimit: this.rowLimit });
+  }
+
+  private send(message: ResultsHostMessage): Thenable<boolean> | undefined {
+    return this.view?.webview.postMessage(message);
+  }
+
+  private isLive(server: ProjectServer | undefined): boolean {
+    return server?.status?.connection.phase === "live";
+  }
+
+  private onServerChange(): void {
+    const server = this.last?.server ?? this.projects.active();
+    if (this.state.kind === "idle" && this.state.live !== this.isLive(server)) this.post({ kind: "idle", live: this.isLive(server) });
+    else if (this.state.kind === "offline" && this.isLive(server)) this.post({ kind: "idle", live: true });
+  }
+
+  private async reveal(): Promise<void> {
+    if (this.view) {
+      this.view.show(true);
+      return;
+    }
+    await vscode.commands.executeCommand("dbtS2.results.focus");
+    await vscode.commands.executeCommand("workbench.action.focusActiveEditorGroup");
+  }
+
+  private async previewIn(uri: vscode.Uri | undefined, scope: PreviewScope): Promise<void> {
+    const server = this.projects.forUri(uri);
+    if (!uri || !server || !uri.fsPath.endsWith(".sql")) {
+      void vscode.window.showInformationMessage("dbt S2 previews a model: open a model's .sql file of a dbt project first.");
+      return;
+    }
+    await this.run({ server, uri, scope });
+  }
+
+  private async run(preview: Preview): Promise<void> {
+    const { server } = preview;
+    this.last = preview;
+    await this.reveal();
+    if (!server.running) return this.post({ kind: "error", message: new NotRunning(server).message });
+    if (!this.isLive(server)) {
+      this.waitingForLive = preview;
+      return this.post({ kind: "offline", message: NOT_LIVE });
+    }
+    const ticket = this.latest.begin();
+    const cancel = new vscode.CancellationTokenSource();
+    this.running = { ticket, cancel };
+    this.post({ kind: "running", what: describe(preview), startedAt: Date.now() });
+    const document = vscode.workspace.textDocuments.find((doc) => doc.uri.toString() === preview.uri.toString());
+    const params: PreviewParams = {
+      textDocument: { uri: preview.uri.toString() },
+      scope: preview.scope,
+      rowLimit: this.rowLimit,
+      timeoutSeconds: this.timeoutSeconds(server),
+      unsaved: document?.isDirty ?? false,
+    };
+    if (preview.variant) params.variant = preview.variant;
+    let result: PreviewResult;
+    try {
+      result = await server.request<PreviewResult>(PREVIEW_ROWS, params, cancel.token);
+    } catch (error) {
+      if (!this.latest.isCurrent(ticket)) return;
+      const message = noLineageOf(error)?.message ?? errorText(error);
+      if (message.includes(NOT_LIVE)) {
+        this.waitingForLive = preview;
+        return this.post({ kind: "offline", message: NOT_LIVE });
+      }
+      return this.post({ kind: "error", message });
+    } finally {
+      if (this.running?.ticket === ticket) this.running = undefined;
+      cancel.dispose();
+    }
+    // A newer preview replaced this one; the server has stopped it.
+    if (!this.latest.isCurrent(ticket)) return;
+    if (this.last === preview) {
+      this.last = { ...preview, scope: result.cte ? { kind: "cte", name: result.cte } : { kind: "model" } };
+    }
+    this.shown = { server, result };
+    this.post({ kind: "result", result });
+  }
+
+  private cancel(): void {
+    this.running?.cancel.cancel();
+  }
+
+  private async onMessage(message: ResultsWebviewMessage): Promise<void> {
+    switch (message.type) {
+      case "ready": {
+        if (this.state.kind === "idle") this.state = { kind: "idle", live: this.isLive(this.last?.server ?? this.projects.active()) };
+        this.post(this.state);
+        return;
+      }
+      case "rerun":
+        if (this.last) await this.run(this.last);
+        return;
+      case "cancel":
+        return this.cancel();
+      case "goLive": {
+        const preview = this.waitingForLive ?? this.last;
+        const server = preview?.server ?? (await this.projects.choose());
+        if (!server) return;
+        const live = await this.live.goLiveFor(server);
+        this.waitingForLive = undefined;
+        if (live && preview) await this.run(preview);
+        else if (live) this.post({ kind: "idle", live: true });
+        return;
+      }
+      case "rowLimit":
+        this.rowLimit = message.rowLimit;
+        if (this.last && this.state.kind === "result") await this.run(this.last);
+        else this.post(this.state);
+        return;
+      case "variant":
+        if (this.last) await this.run({ ...this.last, variant: message.variant });
+        return;
+      case "copy":
+        await vscode.env.clipboard.writeText(message.text);
+        vscode.window.setStatusBarMessage(`dbt S2: copied ${message.what}`, 3000);
+        return;
+      case "openSql":
+        return this.openSql();
+      case "trace": {
+        const shown = this.shown;
+        const column = shown?.result.page?.columns[message.column];
+        if (!shown || !column || !shown.result.node) return;
+        await this.trace.showColumn(shown.server, { node: shown.result.node, display: shown.result.model, column: column.name.toLowerCase() });
+        return;
+      }
+      case "cellText": {
+        const server = this.shown?.server;
+        if (!server) return;
+        const params: CellTextParams = { resultId: message.resultId, row: message.row, column: message.column };
+        try {
+          const answer = await server.request<CellText>(CELL_TEXT, params);
+          void this.send({ type: "cellText", ...params, text: answer.text });
+        } catch (error) {
+          void this.send({ type: "cellText", ...params, text: null, error: errorText(error) });
+        }
+        return;
+      }
+    }
+  }
+
+  provideTextDocumentContent(uri: vscode.Uri): string {
+    return this.sent.get(uri.toString()) ?? "-- This statement is no longer kept. Preview again to see it.\n";
+  }
+
+  private async openSql(): Promise<void> {
+    const result = this.shown?.result;
+    if (!result) return;
+    if (result.sql === null) {
+      void vscode.window.showInformationMessage("dbt S2 could not build a statement for this preview, so there is no SQL to show.");
+      return;
+    }
+    const name = result.cte ? `${result.model}.${result.cte}` : result.model;
+    const uri = vscode.Uri.from({ scheme: SENT_SCHEME, path: `/${name}.sql`, query: String(result.resultId) });
+    this.sent.set(uri.toString(), `${sqlPreamble(result)}\n${result.sql}\n`);
+    const document = await vscode.workspace.openTextDocument(uri);
+    await vscode.languages.setTextDocumentLanguage(document, "sql");
+    await vscode.window.showTextDocument(document, { preview: true, viewColumn: vscode.ViewColumn.Beside });
+  }
+
+  private async showStatementLog(): Promise<void> {
+    const server = await this.projects.choose();
+    if (!server) return;
+    try {
+      const log = await server.request<StatementLog>(STATEMENT_LOG);
+      if (!log.exists) {
+        void vscode.window.showInformationMessage(`Nothing was sent to the warehouse so far. dbt S2 writes every statement it sends to ${log.path}.`);
+        return;
+      }
+      await vscode.window.showTextDocument(vscode.Uri.file(log.path), { preview: true });
+    } catch (error) {
+      void vscode.window.showErrorMessage(errorText(error));
+    }
+  }
+
+  private async forgetWarehouseColumns(): Promise<void> {
+    const server = await this.projects.choose();
+    if (!server) return;
+    try {
+      await server.request(FORGET_WAREHOUSE_COLUMNS);
+      void vscode.window.showInformationMessage(`dbt S2 forgot the warehouse columns of ${server.name}: lineage is traced from YAML alone again.`);
+    } catch (error) {
+      void vscode.window.showErrorMessage(errorText(error));
+    }
+  }
+
+  dispose(): void {
+    this.running?.cancel.dispose();
+    for (const d of this.disposables) d.dispose();
+  }
+}

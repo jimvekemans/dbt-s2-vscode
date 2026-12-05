@@ -127,6 +127,9 @@ export class StatusBar implements vscode.Disposable {
         );
         break;
     }
+    if (server.status?.connection.phase === "live" || server.status?.connection.columnsReadAt) {
+      items.push({ label: "$(list-flat) Show statement log", run: () => vscode.commands.executeCommand("dbtS2.showStatementLog") });
+    }
     items.push(
       { label: "$(target) Choose target", description: target, run: () => this.selectTarget(server) },
       { label: "$(refresh) Reindex project", run: () => server.request(REINDEX) },

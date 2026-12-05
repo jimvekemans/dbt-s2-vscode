@@ -78,8 +78,10 @@ export class ProjectServer implements vscode.Disposable {
     return this.client !== undefined && this.client.state === State.Running;
   }
 
-  async request<R>(method: string, params?: unknown): Promise<R> {
+  /** With a token, cancelling sends `$/cancelRequest` and the server's answer still arrives. */
+  async request<R>(method: string, params?: unknown, token?: vscode.CancellationToken): Promise<R> {
     if (!this.client || !this.running) throw new NotRunning(this);
+    if (token) return this.client.sendRequest<R>(method, params ?? null, token);
     return params === undefined ? this.client.sendRequest<R>(method) : this.client.sendRequest<R>(method, params);
   }
 
@@ -274,6 +276,13 @@ export class ProjectServer implements vscode.Disposable {
   }
 }
 
+/** The settings a server is started with; live and panel settings are read when used. */
+const SERVER_SETTINGS = ["target", "profilesDir", "vars", "env", "envFile", "server.path"];
+
+function affectsServer(event: vscode.ConfigurationChangeEvent, scope: vscode.Uri): boolean {
+  return SERVER_SETTINGS.some((key) => event.affectsConfiguration(`dbtS2.${key}`, scope));
+}
+
 const IGNORED_DIRS = "**/{dbt_packages,dbt_internal_packages,node_modules,target,.venv,venv,logs}/**";
 
 export class Projects implements vscode.Disposable {
@@ -291,11 +300,12 @@ export class Projects implements vscode.Disposable {
     this.disposables.push(
       vscode.workspace.onDidChangeConfiguration((event) => {
         for (const server of this.servers.values()) {
-          if (event.affectsConfiguration("dbtS2", server.folder.uri)) this.scheduleRestart(server, "settings changed");
+          if (affectsServer(event, server.folder.uri)) this.scheduleRestart(server, "settings changed");
         }
       }),
       vscode.window.onDidChangeActiveTextEditor((editor) => {
         if (editor) void this.ensureFor(editor.document.uri);
+        this.updateEditorContext();
         this.changed.fire(undefined);
       }),
       vscode.workspace.onDidOpenTextDocument((doc) => void this.ensureFor(doc.uri)),
@@ -346,6 +356,7 @@ export class Projects implements vscode.Disposable {
       this.servers.set(dir, server);
     }
     await vscode.commands.executeCommand("setContext", "dbtS2.active", this.servers.size > 0);
+    this.updateEditorContext();
     this.watchEnvFiles();
     // A single project starts right away; with several, each starts when one of its files opens.
     if (this.servers.size === 1) await this.ensureStarted([...this.servers.values()][0]);
@@ -403,6 +414,12 @@ export class Projects implements vscode.Disposable {
   async restart(server: ProjectServer): Promise<void> {
     this.started.add(server);
     await server.restart();
+  }
+
+  /** For keys that only apply in files of a dbt S2 project. */
+  private updateEditorContext(): void {
+    const inProject = this.forUri(vscode.window.activeTextEditor?.document.uri) !== undefined;
+    void vscode.commands.executeCommand("setContext", "dbtS2.editorInProject", inProject);
   }
 
   /** The project of the active editor, else one the user picks; undefined when none. */
