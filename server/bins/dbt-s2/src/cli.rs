@@ -30,6 +30,61 @@ Exit codes:
   2  usage error (unknown flag or missing argument)
   3  cannot connect to SingleStore (dbt-s2 ping, dbt-s2 sync, dbt-s2 preview)";
 
+const LINT_HELP: &str = "\
+Examples:
+  dbt-s2 lint --project .
+  dbt-s2 lint --project . customer_orders dim_customer --skip shard-key
+  dbt-s2 lint --project . --only chunk-join --fail-on warning --format json
+  dbt-s2 lint --explain chunk-join
+
+Compiles the project offline, traces every model and checks it. A finding sits on the
+file the user edits: the model's template, or the YAML file that holds the setting or
+the column; a finding inside the SQL a macro call renders sits on the call. Under a
+finding: the places it refers to. Load errors of the project come first.
+
+Rules:
+chunk-join       warning  a join between two chunk-filtered inputs that does not match their filter columns
+chunk-repeat     warning  rows that every chunk of a rebuild returns again
+chunk-group      warning  a GROUP BY, DISTINCT or aggregate that leaves out the chunk key
+chunk-window     warning  a window that is not partitioned by the chunk key
+chunk-limit      warning  a LIMIT in a chunked rebuild
+chunk-no-key     error    chunks with nothing to split on
+chunk-output     warning  chunks that split the result instead of the inputs
+key-column       error    a key setting that names a column the model does not return
+table-keys       error    key settings that SingleStore refuses together
+shard-key        hint     a shard key that the joins on the table do not use
+yaml-column      warning  a column the YAML lists and the SQL does not return
+contract-column  error    an enforced contract whose columns differ from the SQL
+select-star      hint     a star over a table whose columns are not known
+
+dbt-s2 lint --explain <rule> says why a rule matters, what to do, and when it is
+wrong. To accept a finding on a model, allow its rule in the model's YAML:
+  config:
+    meta: {dbt_s2: {allow: [chunk-group]}}
+The summary counts the findings a model allows.
+
+Exit codes:
+  0  nothing at or above --fail-on (default: error)
+  1  a finding at or above --fail-on, a load error of the project, or the project
+     does not compile
+  2  usage error (an unknown rule names the rules)";
+
+const CHUNKS_HELP: &str = "\
+Examples:
+  dbt-s2 chunks --project . customer_orders
+  dbt-s2 chunks --project . order_amounts --format json
+
+Compiles the project offline and shows how a model with `chunks` is rebuilt: every
+relation its first build reads, with the column of the chunk filter each chunk reads
+its part by, or \"all of it\" for an input read in full; then what the chunk checks of
+dbt-s2 lint examined and what they could not follow. Without chunk filters, which
+column splits the result.
+
+Exit codes:
+  0  the plan was printed (also for a model that is not rebuilt in chunks)
+  1  the model is not in the project, or the project does not compile
+  2  usage error";
+
 const PREVIEW_HELP: &str = "\
 Examples:
   dbt-s2 preview --project . order_payments
@@ -250,6 +305,17 @@ pub enum Command {
     /// Show the first rows of a model, or of one CTE of it, from SingleStore
     #[command(after_long_help = PREVIEW_HELP)]
     Preview(PreviewArgs),
+
+    /// Check chunked rebuilds, key settings and YAML columns of a project's models
+    #[command(
+        after_long_help = LINT_HELP,
+        mut_group("source", |group| group.required(false))
+    )]
+    Lint(LintArgs),
+
+    /// Show what each chunk of a model's chunked rebuild reads
+    #[command(after_long_help = CHUNKS_HELP)]
+    Chunks(ChunksArgs),
 
     /// Print the compiled SQL of one model
     #[command(after_long_help = "Examples:\n  \
@@ -482,6 +548,72 @@ pub struct CompiledArgs {
     pub variant: VariantArg,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum FailOnArg {
+    /// Exit 1 on an error
+    Error,
+    /// Exit 1 on an error or a warning
+    Warning,
+    /// Exit 1 on any finding
+    Hint,
+    /// Always exit 0 once the project is checked
+    Never,
+}
+
+/// A rule by its name; an unknown name lists the rules.
+fn parse_rule(name: &str) -> Result<s2_lint::Rule, String> {
+    s2_lint::Rule::parse(name).ok_or_else(|| {
+        let known: Vec<&str> =
+            s2_lint::Rule::ALL.iter().map(|rule| rule.id()).collect();
+        format!("unknown rule {name:?}; the rules are: {}", known.join(", "))
+    })
+}
+
+#[derive(Debug, Args)]
+pub struct LintArgs {
+    #[command(flatten)]
+    pub source: SourceArgs,
+
+    /// Whether to use the warehouse columns kept for this project's connection (by
+    /// dbt-s2 sync or the editor); --project only
+    #[arg(long, env = "DBT_S2_WAREHOUSE_COLUMNS", default_value = "kept")]
+    pub warehouse_columns: WarehouseColumnsArg,
+
+    /// Models to report on, by name or unique id (default: every model)
+    pub models: Vec<String>,
+
+    /// Leave out a rule; repeat for several
+    #[arg(long = "skip", value_parser = parse_rule)]
+    pub skip: Vec<s2_lint::Rule>,
+
+    /// Check only this rule; repeat for several
+    #[arg(long = "only", value_parser = parse_rule)]
+    pub only: Vec<s2_lint::Rule>,
+
+    /// The least severe finding that makes the exit code 1
+    #[arg(long, env = "DBT_S2_FAIL_ON", default_value = "error")]
+    pub fail_on: FailOnArg,
+
+    /// Print what a rule checks, why it matters and what to do; needs no project, and
+    /// the other options are not used
+    #[arg(long, value_parser = parse_rule)]
+    pub explain: Option<s2_lint::Rule>,
+}
+
+#[derive(Debug, Args)]
+pub struct ChunksArgs {
+    #[command(flatten)]
+    pub source: SourceArgs,
+
+    /// Whether to use the warehouse columns kept for this project's connection (by
+    /// dbt-s2 sync or the editor); --project only
+    #[arg(long, env = "DBT_S2_WAREHOUSE_COLUMNS", default_value = "kept")]
+    pub warehouse_columns: WarehouseColumnsArg,
+
+    /// Model name or unique id, e.g. customer_orders
+    pub model: String,
+}
+
 #[derive(Debug, Args)]
 pub struct PingArgs {
     /// dbt project whose profile says where to connect (holds dbt_project.yml)
@@ -604,6 +736,9 @@ impl Command {
             Command::Impact(args) => Some(&args.source),
             Command::Corpus(args) => Some(&args.source),
             Command::Compiled(args) => Some(&args.source),
+            Command::Lint(args) if args.explain.is_some() => None,
+            Command::Lint(args) => Some(&args.source),
+            Command::Chunks(args) => Some(&args.source),
         }
     }
 }
@@ -723,6 +858,32 @@ mod tests {
     }
 
     #[test]
+    fn lint_help_lists_the_rules_exit_codes_and_allow() {
+        let mut lint = Cli::command().find_subcommand("lint").unwrap().clone();
+        let help = lint.render_long_help().to_string();
+        for expected in [
+            s2_lint::Rule::describe_table().as_str(),
+            "--explain",
+            "--fail-on",
+            "--skip",
+            "--only",
+            "meta: {dbt_s2: {allow: [chunk-group]}}",
+            "0  nothing at or above --fail-on",
+            "2  usage error",
+        ] {
+            assert!(
+                help.contains(expected),
+                "dbt-s2 lint --help lacks {expected}"
+            );
+        }
+        let examples = help
+            .lines()
+            .filter(|line| line.starts_with("  dbt-s2 lint"))
+            .count();
+        assert!(examples >= 3, "{help}");
+    }
+
+    #[test]
     fn version_is_the_extension_version() {
         let error = Cli::try_parse_from(["dbt-s2", "--version"]).unwrap_err();
         assert_eq!(error.to_string().trim(), "dbt-s2 0.2.0");
@@ -735,7 +896,7 @@ mod tests {
         for sub in root.get_subcommands() {
             names.push(vec!["dbt-s2", sub.get_name(), "--help"]);
         }
-        assert_eq!(names.len(), 10);
+        assert_eq!(names.len(), 12);
         for argv in names {
             let error = Cli::try_parse_from(&argv).unwrap_err();
             assert_eq!(

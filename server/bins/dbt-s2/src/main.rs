@@ -6,6 +6,7 @@ mod commands;
 mod env_files;
 mod explain;
 mod guard_report;
+mod lint;
 mod live;
 mod output;
 mod preview;
@@ -53,6 +54,8 @@ fn main() -> miette::Result<ExitCode> {
         Command::Impact(args) => commands::show_impact(&cli, args),
         Command::Corpus(args) => return commands::summarize_corpus(&cli, args),
         Command::Compiled(args) => commands::show_compiled(&cli, args),
+        Command::Lint(args) => return lint::run_lint(&cli, args),
+        Command::Chunks(args) => return lint::show_chunk_plan(&cli, args),
         Command::Ping(args) => return live::run_ping(&cli, args, &environment),
         Command::Sync(args) => return sync::run_sync(&cli, args),
         Command::Preview(args) => return preview::run_preview(&cli, args),
