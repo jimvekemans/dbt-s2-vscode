@@ -208,6 +208,10 @@ fn every_rule_has_an_explanation_that_matches_the_golden() {
         assert_eq!(Rule::parse(&rule.id().to_uppercase()), Some(rule));
     }
     assert_eq!(Rule::describe_table(), golden("rules"));
+    assert_eq!(
+        describe_explain_action(Rule::ChunkJoin),
+        golden("explain-action")
+    );
 }
 
 #[test]
@@ -266,4 +270,39 @@ fn chunk_lens_texts_match_the_goldens() {
     let (title, lines) = describe_chunk_pick(&customer_orders).unwrap();
     let pick = [vec![title], lines].concat().join("\n");
     assert_eq!(pick, golden("chunk-lens-pick"));
+}
+
+#[test]
+fn chunk_pick_checked_matches_the_goldens() {
+    use crate::plan::{FilteredInputs, NotCheckedNote, Rebuild, Swap};
+    let plan = |joins, groupings, windows, findings, not_checked| ChunkPlan {
+        model: "customer_orders".to_string(),
+        materialization: s2_project::Materialization::Table,
+        setup: ChunkSetup::FilteredInputs(FilteredInputs {
+            rebuild: Rebuild {
+                chunks: 4,
+                swap: Swap::SwappedIn,
+            },
+            inputs: Vec::new(),
+            joins,
+            groupings,
+            windows,
+            not_checked,
+            findings,
+        }),
+    };
+    let subquery = vec![NotCheckedNote {
+        kind: NotCheckedKind::SubqueryOverChunkedRows,
+        at: Place::Model,
+    }];
+    let line_of = |_: &Place| Some(14);
+    let checked: Vec<String> = [
+        plan(4, 1, 1, 0, Vec::new()),
+        plan(2, 0, 0, 1, Vec::new()),
+        plan(2, 0, 0, 0, subquery),
+    ]
+    .iter()
+    .map(|plan| describe_chunk_pick_checked(plan, &line_of).unwrap())
+    .collect();
+    assert_eq!(checked, golden_blocks("chunk-lens-pick-checked"));
 }

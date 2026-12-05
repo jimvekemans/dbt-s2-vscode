@@ -136,6 +136,11 @@ impl Rule {
     }
 }
 
+/// The title of the editor's action that opens the rule's explanation.
+pub fn describe_explain_action(rule: Rule) -> String {
+    format!("Explain {}", rule.id())
+}
+
 /// What the rule finds, why it matters, what to do, and when it is wrong.
 pub fn explain_rule(rule: Rule) -> &'static str {
     match rule {

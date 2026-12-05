@@ -580,23 +580,67 @@ pub fn describe_chunk_plan_text(
                     input.filter.as_deref().unwrap_or("-")
                 ));
             }
-            let mut last = vec![describe_checked(inputs)];
-            last.extend(describe_not_checked(&inputs.not_checked, line_of));
-            last.push(match (inputs.findings, inputs.not_checked.is_empty()) {
-                (0, true) => "No findings.".to_string(),
-                (0, false) => "No findings in what was checked.".to_string(),
-                (count, _) => format!(
-                    "{}: dbt-s2 lint {}",
-                    plural(count, "finding", "findings"),
-                    plan.model
-                ),
-            });
             text.push('\n');
-            text.push_str(&last.join(" "));
+            text.push_str(&describe_checked_line(
+                plan,
+                inputs,
+                line_of,
+                FindingsListed::ByTheCommand,
+            ));
             text.push('\n');
             text
         }
     }
+}
+
+/// Where the line under a chunk plan sends the user for its findings.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FindingsListed {
+    ByTheCommand,
+    InTheProblemsPanel,
+}
+
+/// What was checked, what was not, and what was found.
+fn describe_checked_line(
+    plan: &ChunkPlan,
+    inputs: &FilteredInputs,
+    line_of: &dyn Fn(&Place) -> Option<usize>,
+    listed: FindingsListed,
+) -> String {
+    let mut parts = vec![describe_checked(inputs)];
+    parts.extend(describe_not_checked(&inputs.not_checked, line_of));
+    parts.push(
+        match (inputs.findings, inputs.not_checked.is_empty(), listed) {
+            (0, true, _) => "No findings.".to_string(),
+            (0, false, _) => "No findings in what was checked.".to_string(),
+            (count, _, FindingsListed::ByTheCommand) => format!(
+                "{}: dbt-s2 lint {}",
+                plural(count, "finding", "findings"),
+                plan.model
+            ),
+            (count, _, FindingsListed::InTheProblemsPanel) => format!(
+                "{}, listed in the Problems panel.",
+                plural(count, "finding", "findings")
+            ),
+        },
+    );
+    parts.join(" ")
+}
+
+/// The line under the title of the quick pick the lens opens.
+pub fn describe_chunk_pick_checked(
+    plan: &ChunkPlan,
+    line_of: &dyn Fn(&Place) -> Option<usize>,
+) -> Option<String> {
+    let ChunkSetup::FilteredInputs(inputs) = &plan.setup else {
+        return None;
+    };
+    Some(describe_checked_line(
+        plan,
+        inputs,
+        line_of,
+        FindingsListed::InTheProblemsPanel,
+    ))
 }
 
 /// The CodeLens on the model's first line; `None` when it is not rebuilt in chunks.
@@ -671,13 +715,15 @@ pub fn describe_chunk_pick(plan: &ChunkPlan) -> Option<(String, Vec<String>)> {
     let lines = inputs
         .inputs
         .iter()
-        .map(|input| {
-            let reads = match &input.filter {
-                Some(key) => format!("its part, by {key}"),
-                None => "all of it".to_string(),
-            };
-            format!("{:<width$}{reads}", input.name)
-        })
+        .map(|input| format!("{:<width$}{}", input.name, describe_chunk_read(input)))
         .collect();
     Some((title, lines))
+}
+
+/// What each chunk reads of one input: `its part, by <key>` or `all of it`.
+pub fn describe_chunk_read(input: &ChunkPlanInput) -> String {
+    match &input.filter {
+        Some(key) => format!("its part, by {key}"),
+        None => "all of it".to_string(),
+    }
 }

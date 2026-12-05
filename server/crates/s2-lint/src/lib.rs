@@ -29,9 +29,10 @@ pub use messages::SETTING_ELSEWHERE;
 pub use plan::{
     ChunkPlan, ChunkPlanInput, ChunkSetup, FilteredInputs, NotCheckedKind,
     NotCheckedNote, NotChunkedReason, Rebuild, ResultSplit, Swap, describe_chunk_lens,
-    describe_chunk_pick, describe_chunk_plan, describe_chunk_plan_text,
+    describe_chunk_pick, describe_chunk_pick_checked, describe_chunk_plan,
+    describe_chunk_plan_text, describe_chunk_read,
 };
-pub use rules::{Rule, Severity, explain_rule};
+pub use rules::{Rule, Severity, describe_explain_action, explain_rule};
 pub use yaml::{locate_config_call_setting, locate_yaml_column, locate_yaml_setting};
 
 /// Where a finding sits.
