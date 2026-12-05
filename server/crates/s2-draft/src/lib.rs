@@ -13,8 +13,8 @@ pub use s2_sql::{TextFix, TextSpan};
 pub use check::{BLOCK_WORDS, check_jinja, describe_unknown_macro, suggest_name};
 pub use scan::scan_jinja;
 pub use scratch::{
-    PositionMap, ProjectNames, ScratchModel, ScratchSource, ScratchText, SqlReadiness,
-    prepare_scratch_text,
+    JINJA_PLACEHOLDER, PositionMap, ProjectNames, ScratchModel, ScratchSource,
+    ScratchText, SqlReadiness, prepare_scratch_text,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]

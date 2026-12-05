@@ -2,7 +2,8 @@ use std::path::{Path, PathBuf};
 
 use s2_catalog::{Catalog, Column, Completeness, RelationSchema};
 use s2_draft::{
-    ProjectNames, ScratchModel, ScratchSource, ScratchText, prepare_scratch_text,
+    ProjectNames, ScratchModel, ScratchSource, ScratchText, SqlReadiness,
+    prepare_scratch_text,
 };
 use s2_sql::parse_statements_tolerantly;
 
@@ -156,7 +157,10 @@ fn analyse(template: &str, kind: TextKind) -> Analysis {
         produced_by_jinja: &produced,
     };
     let text = SqlText::new(&scratch.sql);
-    let statements = parse_statements_tolerantly(&scratch.sql);
+    let statements = match scratch.readiness {
+        SqlReadiness::Ready => parse_statements_tolerantly(&scratch.sql),
+        SqlReadiness::WaitsForJinja => Vec::new(),
+    };
     let mut problems = gather_problems(&text, &statements, &world);
     for problem in &mut problems {
         problem.at = scratch.map.locate_in_original(problem.at);
@@ -584,4 +588,25 @@ fn a_fix_applied_removes_its_problem_for_every_shortened_name() {
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
     assert!(applied >= 20, "{applied}");
+}
+
+#[test]
+fn every_prefix_of_the_model_is_analysed() {
+    let template = std::fs::read_to_string(
+        fixtures().join("lint_vault/models/marts/customer_orders.sql"),
+    )
+    .unwrap();
+    let cuts: Vec<usize> = s2_sql::locate_tokens(&template)
+        .unwrap()
+        .iter()
+        .map(|located| located.span.end)
+        .collect();
+    for cut in cuts {
+        let problems = analyse(&template[..cut], model()).problems;
+        let errors = problems
+            .iter()
+            .filter(|problem| problem.severity == Severity::Error)
+            .count();
+        assert!(errors <= 1, "{:#?}", problems);
+    }
 }
