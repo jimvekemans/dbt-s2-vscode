@@ -26,7 +26,7 @@ use s2_warehouse::ConnectionDetails;
 
 use crate::ServerOptions;
 use crate::analysis::{Analysis, Staleness};
-use crate::buffer::{BufferContext, BufferOutcome, analyse_buffer};
+use crate::buffer::{Blocked, BufferContext, BufferOutcome, analyse_buffer_safely};
 use crate::diagnostics::{gather_diagnostics, gather_load_diagnostics};
 use crate::lint::{merge_diagnostics, parse_disabled_rules, run_lint};
 use crate::live::{LiveState, prepare_response};
@@ -299,6 +299,15 @@ impl Worker {
         let (Some(engine), Some(project), Some((served, _))) =
             (&self.engine, self.current.as_mut(), &self.lint_base)
         else {
+            let report = BufferReport {
+                uri: text.uri,
+                version: text.version,
+                text: text.text,
+                outcome: BufferOutcome::WaitingForProject,
+            };
+            let _ = self
+                .events
+                .send(WorkerEvent::BufferAnalysed(Box::new(report)));
             return;
         };
         let mut context = BufferContext {
@@ -307,7 +316,14 @@ impl Worker {
             served,
             skipped_rules: &self.skipped_rules,
         };
-        let analysis = analyse_buffer(&mut context, &text.path, &text.text);
+        let analysis = analyse_buffer_safely(&mut context, &text.path, &text.text);
+        if let BufferOutcome::Blocked(Blocked::Failed { message }) = &analysis.outcome {
+            let file = self.relative(&text.path);
+            let line = format!(
+                "the analysis of the text on screen of {file} failed: {message}"
+            );
+            let _ = self.events.send(WorkerEvent::Log(MessageType::ERROR, line));
+        }
         let report = BufferReport {
             uri: text.uri,
             version: text.version,

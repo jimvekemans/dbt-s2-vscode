@@ -9,6 +9,8 @@ mod analysis;
 mod buffer;
 mod describe;
 pub mod diagnose;
+#[doc(hidden)]
+pub use buffer::fail_analysis_of;
 mod diagnostics;
 mod documents;
 mod jinja;

@@ -12,7 +12,7 @@ use s2_lint::Rule;
 
 use crate::analysis::{Analysis, Staleness};
 use crate::buffer::{
-    BufferContext, BufferOutcome, analyse_buffer, compose_buffer_diagnostics,
+    BufferContext, BufferOutcome, analyse_buffer_safely, compose_buffer_diagnostics,
 };
 use crate::diagnostics::gather_diagnostics;
 use crate::lint::{merge_diagnostics, run_lint};
@@ -104,7 +104,7 @@ impl Diagnoser {
             served: &self.served,
             skipped_rules: &self.skipped_rules,
         };
-        let analysis = analyse_buffer(&mut context, &path, text);
+        let analysis = analyse_buffer_safely(&mut context, &path, text);
         let mut typed = Typed {
             diagnostics: Vec::new(),
             outcome: TypedOutcome::Analysed,
@@ -134,7 +134,9 @@ impl Diagnoser {
                 );
                 typed.outcome = TypedOutcome::NotAnalysed(reason);
             }
-            BufferOutcome::NotInProject => typed.outcome = TypedOutcome::NotInProject,
+            BufferOutcome::NotInProject | BufferOutcome::WaitingForProject => {
+                typed.outcome = TypedOutcome::NotInProject
+            }
         }
         typed
     }

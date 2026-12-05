@@ -363,6 +363,7 @@ fn describe_outcome(outcome: &TypedOutcome) -> &'static str {
         TypedOutcome::NotAnalysed(Blocked::TookTooLong) => {
             "not read: Jinja did not finish in time"
         }
+        TypedOutcome::NotAnalysed(Blocked::Failed { .. }) => "not read: dbt S2 failed",
         TypedOutcome::NotInProject => "not read: no model of the project",
     }
 }

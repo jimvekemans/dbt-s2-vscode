@@ -21,7 +21,7 @@ static PLACEHOLDERS: OnceLock<Vec<EnvPlaceholder>> = OnceLock::new();
 
 type Test = (&'static str, fn());
 
-const TESTS: [Test; 44] = [
+const TESTS: &[Test] = &[
     (
         "definition_on_a_column_goes_one_hop_upstream",
         definition_on_a_column_goes_one_hop_upstream,
@@ -191,6 +191,14 @@ const TESTS: [Test; 44] = [
     (
         "as_you_type_can_be_switched_off",
         as_you_type_can_be_switched_off,
+    ),
+    (
+        "a_crash_while_analysing_typed_text_keeps_the_project",
+        a_crash_while_analysing_typed_text_keeps_the_project,
+    ),
+    (
+        "text_analysed_is_sent_for_every_newest_version",
+        text_analysed_is_sent_for_every_newest_version,
     ),
 ];
 
@@ -1731,6 +1739,24 @@ impl Client {
         }
     }
 
+    /// The outcome of the attempt to read this version of the open file.
+    fn text_analysed(&mut self, relative: &str, version: i32) -> String {
+        let uri = self.uri(relative);
+        loop {
+            let found = self.notifications.iter().find(|note| {
+                note.method == "dbtS2/textAnalysed"
+                    && note.params["uri"] == uri.as_str()
+                    && note.params["version"] == version
+            });
+            if let Some(note) = found {
+                return note.params["outcome"].as_str().unwrap().to_string();
+            }
+            if let Message::Notification(note) = self.receive() {
+                self.notifications.push(note);
+            }
+        }
+    }
+
     /// The versions of the diagnostics published for the file so far.
     fn published_versions(&self, relative: &str) -> Vec<Value> {
         let uri = self.uri(relative);
@@ -2135,5 +2161,60 @@ fn as_you_type_can_be_switched_off() {
     client.save(DIM, &typed);
     let found = client.diagnostics_for(DIM);
     assert_eq!(codes(&found), ["unknown-column"], "{found:#?}");
+    client.shutdown();
+}
+
+fn a_crash_while_analysing_typed_text_keeps_the_project() {
+    let mut client = Client::started_and_ready("typing-crash", &[]);
+    let saved = client.text(DIM);
+    client.open(DIM, &saved);
+    assert_eq!(client.text_analysed(DIM, 1), "current");
+    let hover_before = client
+        .hover_text(client.at(DIM, "h.customer_bk", 2))
+        .unwrap();
+    s2_lsp::fail_analysis_of(Some("dim_customer"));
+    let typed = saved.replace("n.customer_name_uc", "n.customer_nmae_uc");
+    client.change(DIM, 2, &typed);
+    let outcome = client.text_analysed(DIM, 2);
+    s2_lsp::fail_analysis_of(None);
+    assert_eq!(outcome, "failed");
+    let logged = client.notifications.iter().any(|note| {
+        note.method == "window/logMessage"
+            && note.params["message"]
+                .as_str()
+                .is_some_and(|line| line.contains("models/marts/dim_customer.sql"))
+    });
+    assert!(logged, "a log line names the file");
+    let errors = client
+        .notifications
+        .iter()
+        .any(|note| note.method == "dbtS2/status" && note.params["phase"] == "error");
+    assert!(!errors, "the project stays");
+    let hover = client
+        .hover_text(client.at_text(DIM, &typed, "h.customer_bk", 2))
+        .unwrap();
+    assert_eq!(hover, hover_before, "the last answers stay");
+    let other = "models/marts/all_customers.sql";
+    assert!(
+        client
+            .hover_text(client.at(other, "customer_bk", 0))
+            .is_some()
+    );
+    client.change(DIM, 3, &typed);
+    assert_eq!(client.text_analysed(DIM, 3), "current");
+    let found = client.diagnostics_of_version(DIM, 3);
+    assert_eq!(codes(&found), ["unknown-column"], "{found:#?}");
+    client.shutdown();
+}
+
+fn text_analysed_is_sent_for_every_newest_version() {
+    let mut client = Client::started_and_ready("typing-analysed-note", &[]);
+    let saved = client.text(DIM);
+    client.open(DIM, &saved);
+    assert_eq!(client.text_analysed(DIM, 1), "current");
+    client.change(DIM, 2, &format!("{saved}{{{{ ref('"));
+    assert_eq!(client.text_analysed(DIM, 2), "jinjaIncomplete");
+    client.change(DIM, 3, &saved);
+    assert_eq!(client.text_analysed(DIM, 3), "current");
     client.shutdown();
 }

@@ -55,8 +55,8 @@ use crate::protocol::{
     ConnectionPhase, DocumentPosition, ExplainRuleParams, FileLocation, GoLiveParams,
     ImpactReportParams, LintOptions, MapDirection, MapRangeParams, MappedRanges,
     NeighbourhoodParams, NoLineage, NoLineageReason, PlaceholderInfo, PreviewParams,
-    RuleExplanation, StatementLog, StatusParams, StatusPhase, TextPosition, TextRange,
-    TraceLevelParams, command, method,
+    RuleExplanation, StatementLog, StatusParams, StatusPhase, TextAnalysedOutcome,
+    TextAnalysedParams, TextPosition, TextRange, TraceLevelParams, command, method,
 };
 use crate::reports::{
     map_range, prepare_compiled_sql, prepare_coverage, prepare_impact_report,
@@ -483,6 +483,7 @@ fn apply_buffer_report(
         return;
     }
     let uri = report.uri.clone();
+    let outcome = describe_text_outcome(&report.outcome);
     let buffer = state.buffers.entry(uri.clone()).or_default();
     match report.outcome {
         BufferOutcome::Analysed {
@@ -518,12 +519,49 @@ fn apply_buffer_report(
         }
         BufferOutcome::NotInProject => {
             state.buffers.remove(&uri);
-            return;
         }
+        BufferOutcome::WaitingForProject => {}
+    }
+    send_text_analysed(connection, &uri, report.version, outcome);
+    if !state.buffers.contains_key(&uri) {
+        return;
     }
     if let Some((diagnostics, version)) = prepare_buffer_diagnostics(state, &uri) {
         publish_file_diagnostics(connection, state, &uri, diagnostics, Some(version));
     }
+}
+
+fn describe_text_outcome(outcome: &BufferOutcome) -> TextAnalysedOutcome {
+    match outcome {
+        BufferOutcome::Analysed { .. } | BufferOutcome::NotInProject => {
+            TextAnalysedOutcome::Current
+        }
+        BufferOutcome::Blocked(Blocked::Jinja { .. }) => {
+            TextAnalysedOutcome::JinjaIncomplete
+        }
+        BufferOutcome::Blocked(Blocked::TookTooLong) => {
+            TextAnalysedOutcome::TookTooLong
+        }
+        BufferOutcome::Blocked(Blocked::Failed { .. }) => TextAnalysedOutcome::Failed,
+        BufferOutcome::WaitingForProject => TextAnalysedOutcome::WaitingForProject,
+    }
+}
+
+fn send_text_analysed(
+    connection: &Connection,
+    uri: &str,
+    version: i32,
+    outcome: TextAnalysedOutcome,
+) {
+    let params = TextAnalysedParams {
+        uri: uri.to_string(),
+        version,
+        outcome,
+    };
+    send(
+        connection,
+        Notification::new(method::TEXT_ANALYSED.to_string(), params),
+    );
 }
 
 /// The diagnostics of an open file's text on screen, with its version; `None` when
@@ -1476,7 +1514,12 @@ fn prepare_view(state: &State, analysis: &Analysis, uri: &str) -> DocumentView {
         }
     };
     let change = TextChange::between(&analysed_text, &document.text);
-    let blocked = buffer.is_some_and(|buffer| buffer.blocked.is_some());
+    let blocked = buffer.is_some_and(|buffer| {
+        buffer
+            .blocked
+            .as_ref()
+            .is_some_and(|blocked| !matches!(blocked.reason, Blocked::Failed { .. }))
+    });
     let note = match (change.is_none(), blocked, state.reading_again) {
         (true, _, _) => None,
         (false, true, _) => Some(JINJA_NOT_COMPLETE),

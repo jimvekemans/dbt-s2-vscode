@@ -2,8 +2,9 @@
 //! traced and linted as its saved file is, on the worker that owns the engine.
 
 use std::collections::BTreeSet;
+use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use lsp_types::Diagnostic;
@@ -48,6 +49,8 @@ pub enum BufferOutcome {
     Blocked(Blocked),
     /// No model of the project is defined by this file.
     NotInProject,
+    /// The project is being read; the text is read when it is.
+    WaitingForProject,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -57,12 +60,18 @@ pub enum Blocked {
         at: Option<TemplatePlace>,
     },
     TookTooLong,
+    /// The analysis stopped on a fault of dbt S2.
+    Failed {
+        message: String,
+    },
 }
 
 impl Blocked {
     pub fn message(&self) -> String {
         match self {
-            Blocked::Jinja { message, .. } => message.clone(),
+            Blocked::Jinja { message, .. } | Blocked::Failed { message } => {
+                message.clone()
+            }
             Blocked::TookTooLong => CannotRender::TookTooLong.to_string(),
         }
     }
@@ -110,6 +119,7 @@ pub fn analyse_buffer(
     };
 
     let started = Instant::now();
+    fail_on_request(&node.name);
     let lineage = context.project.trace_buffer(&node, &problems);
     times.trace = started.elapsed();
 
@@ -245,7 +255,7 @@ fn with_node_swapped<T>(
     let id: &NodeId = &node.id;
     let saved_node = project.snapshot.nodes.insert(id.clone(), node.clone());
     let saved_lineage = project.lineage.replace_node(lineage.clone());
-    let result = step(project);
+    let result = catch_unwind(AssertUnwindSafe(|| step(project)));
     match saved_node {
         Some(saved) => project.snapshot.nodes.insert(id.clone(), saved),
         None => project.snapshot.nodes.remove(id),
@@ -253,7 +263,51 @@ fn with_node_swapped<T>(
     if let Some(saved) = saved_lineage {
         project.lineage.replace_node(saved);
     }
-    result
+    result.unwrap_or_else(|panic| resume_unwind(panic))
+}
+
+/// The analysis of one file, where a panic costs that analysis only.
+pub fn analyse_buffer_safely(
+    context: &mut BufferContext,
+    path: &Path,
+    text: &str,
+) -> BufferAnalysis {
+    let outcome =
+        catch_unwind(AssertUnwindSafe(|| analyse_buffer(context, path, text)));
+    outcome.unwrap_or_else(|panic| BufferAnalysis {
+        outcome: BufferOutcome::Blocked(Blocked::Failed {
+            message: describe_panic(panic.as_ref()),
+        }),
+        times: StepTimes::default(),
+    })
+}
+
+pub fn describe_panic(payload: &(dyn std::any::Any + Send)) -> String {
+    payload
+        .downcast_ref::<String>()
+        .cloned()
+        .or_else(|| payload.downcast_ref::<&str>().map(|text| text.to_string()))
+        .unwrap_or_else(|| "no reason given".to_string())
+}
+
+static FAILING_MODEL: Mutex<Option<String>> = Mutex::new(None);
+
+/// For tests: the analysis of typed text of this model panics, as a fault would.
+#[doc(hidden)]
+pub fn fail_analysis_of(model: Option<&str>) {
+    *FAILING_MODEL
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner()) = model.map(str::to_string);
+}
+
+fn fail_on_request(model: &str) {
+    let failing = FAILING_MODEL
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if failing.as_deref() == Some(model) {
+        drop(failing);
+        panic!("the analysis of {model} was made to fail");
+    }
 }
 
 /// The diagnostics shown for text on screen that differs from the last analysed
@@ -270,6 +324,9 @@ pub fn compose_buffer_diagnostics(
     let Some((blocked_text, reason)) = blocked else {
         return moved;
     };
+    if matches!(reason, Blocked::Failed { .. }) {
+        return moved;
+    }
     let blocked_sql = SqlText::new(blocked_text);
     let changed = TextChange::between(analysed, blocked_text)
         .region()
@@ -277,7 +334,7 @@ pub fn compose_buffer_diagnostics(
     let elsewhere = range_of(&blocked_sql, changed);
     let (message, at) = match reason {
         Blocked::Jinja { message, at } => (message.clone(), at.as_ref()),
-        Blocked::TookTooLong => (reason.message(), None),
+        Blocked::TookTooLong | Blocked::Failed { .. } => (reason.message(), None),
     };
     let place = at.map(|place| {
         let at = LineColumn {
