@@ -180,6 +180,18 @@ impl EngineProject {
         &self.project_dir
     }
 
+    /// Every macro the project can call, its packages' and dbt's own included, by
+    /// name; empty before the first load.
+    pub fn gather_macro_names(&self) -> Vec<String> {
+        let Some(loaded) = &self.loaded else {
+            return Vec::new();
+        };
+        let macros = &loaded.compiled.project.resolved_state().macros.macros;
+        let names: BTreeSet<String> =
+            macros.values().map(|found| found.name.clone()).collect();
+        names.into_iter().collect()
+    }
+
     /// Template files the fork really rendered (not served from its render cache) in
     /// the last load, refresh or introspection re-render, project-relative.
     pub fn last_rendered_files(&self) -> &[(RenderVariant, PathBuf)] {
