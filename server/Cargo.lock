@@ -7785,6 +7785,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "s2-functions"
+version = "0.4.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "s2-graph"
 version = "0.4.0"
 dependencies = [
@@ -7882,6 +7890,16 @@ name = "s2-sql"
 version = "0.4.0"
 dependencies = [
  "sqlparser 0.64.0",
+]
+
+[[package]]
+name = "s2-types"
+version = "0.4.0"
+dependencies = [
+ "s2-functions",
+ "s2-sql",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
