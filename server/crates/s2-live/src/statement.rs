@@ -56,6 +56,9 @@ pub struct StatementRequest<'a> {
     pub model: NodeId,
     pub variant: VariantChoice,
     pub scope: StatementScope,
+    /// What one-part table names resolve to: the database of the session the
+    /// statement runs in (the profile's `database`). `None`: the model's own.
+    pub session_database: Option<String>,
     /// For messages: the dbt target and the warehouse user.
     pub target: String,
     pub user: String,
@@ -74,6 +77,8 @@ pub struct ResolvedStatement {
     pub statement: ReadOnlySql,
     /// Every table the statement reads, lowercased.
     pub reads: Vec<RelationKey>,
+    /// Those of `reads` it names without a database.
+    pub unqualified_reads: Vec<RelationKey>,
 }
 
 impl ResolvedStatement {
@@ -237,7 +242,13 @@ pub fn resolve_statement(
     let candidates = gather_candidate_variants(node, request.variant);
     let built: Vec<(RenderVariant, Result<Built, CannotResolve>)> = candidates
         .iter()
-        .map(|variant| (*variant, build_statement(node, *variant, &request.scope)))
+        .map(|variant| {
+            let session = request.session_database.as_deref();
+            (
+                *variant,
+                build_statement(node, *variant, &request.scope, session),
+            )
+        })
         .collect();
     let own = fold(&node.relation);
     let mut names: BTreeSet<RelationKey> = BTreeSet::new();
@@ -296,6 +307,7 @@ pub fn resolve_statement(
         materialization: node.config.materialization,
         statement: statement.statement,
         reads: statement.reads,
+        unqualified_reads: statement.unqualified_reads,
     })
 }
 
@@ -303,6 +315,7 @@ struct Built {
     cte: Option<String>,
     statement: ReadOnlySql,
     reads: Vec<RelationKey>,
+    unqualified_reads: Vec<RelationKey>,
 }
 
 fn find_model<'a>(
@@ -339,6 +352,7 @@ fn build_statement(
     node: &ProjectNode,
     variant: RenderVariant,
     scope: &StatementScope,
+    session_database: Option<&str>,
 ) -> Result<Built, CannotResolve> {
     let Some(render) = node.find_render(variant) else {
         return Err(CannotResolve::NotCompiled {
@@ -371,19 +385,17 @@ fn build_statement(
             refusal,
         }
     })?;
-    let default_database = default_database_of(node);
-    let reads = gather_table_reads(statement.as_str(), &default_database)
+    let session_database = session_database
+        .filter(|database| !database.is_empty())
+        .unwrap_or(&node.relation.database);
+    let reads = gather_table_reads(statement.as_str(), session_database)
         .ok_or_else(|| no_anchor("the statement could not be read again"))?;
     Ok(Built {
         cte: cte.map(|cte| cte.name),
         statement,
-        reads,
+        reads: reads.relations,
+        unqualified_reads: reads.unqualified,
     })
-}
-
-/// The database one-part names resolve to: the model's own.
-fn default_database_of(node: &ProjectNode) -> String {
-    node.relation.database.clone()
 }
 
 /// The model's statement, and its main query: the query itself, or the one dbt's
@@ -581,29 +593,39 @@ fn cut_cte_statement(
     Ok(text)
 }
 
-/// Every table name the statement reads that is no CTE of it, lowercased; `None`
-/// when it does not parse.
-pub fn gather_table_reads(
-    sql: &str,
-    default_database: &str,
-) -> Option<Vec<RelationKey>> {
+/// What a statement reads, lowercased: every table name that is no CTE of it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TableReads {
+    pub relations: Vec<RelationKey>,
+    /// Those named without a database, resolved in `session_database`.
+    pub unqualified: Vec<RelationKey>,
+}
+
+/// `None` when the statement does not parse.
+pub fn gather_table_reads(sql: &str, session_database: &str) -> Option<TableReads> {
     let parsed = parse_statements(sql);
     let [statement] = parsed.statements.as_slice() else {
         return None;
     };
     let mut walk = TableWalk::default();
     let _ = statement.statement.visit(&mut walk);
-    let mut reads: Vec<RelationKey> = Vec::new();
+    let mut reads = TableReads::default();
     for name in walk.names {
         let parts: Vec<String> = name.iter().map(|part| part.to_lowercase()).collect();
         let key = match parts.as_slice() {
             [table] if walk.ctes.contains(table) => continue,
-            [table] => RelationKey::new(&default_database.to_lowercase(), table),
+            [table] => {
+                let key = RelationKey::new(&session_database.to_lowercase(), table);
+                if !reads.unqualified.contains(&key) {
+                    reads.unqualified.push(key.clone());
+                }
+                key
+            }
             [.., database, table] => RelationKey::new(database, table),
             [] => continue,
         };
-        if !reads.contains(&key) {
-            reads.push(key);
+        if !reads.relations.contains(&key) {
+            reads.relations.push(key);
         }
     }
     Some(reads)

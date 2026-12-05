@@ -77,9 +77,11 @@ pub fn check_compiled_models(snapshot: &ProjectSnapshot) -> GuardReport {
     report
 }
 
+/// `session_database`: the profile's `database`, when it resolves.
 pub fn check_previews(
     snapshot: &ProjectSnapshot,
     lineage: &ProjectLineage,
+    session_database: Option<String>,
 ) -> PreviewCheck {
     let mut check = PreviewCheck {
         models: 0,
@@ -110,6 +112,7 @@ pub fn check_previews(
                     model: node.id.clone(),
                     variant,
                     scope,
+                    session_database: session_database.clone(),
                     target: "default".to_string(),
                     user: "dbt-s2".to_string(),
                 };

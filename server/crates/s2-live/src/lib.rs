@@ -56,8 +56,8 @@ pub use report::{ReportContext, render_sync_report};
 pub use shape::{PreviewShape, ShapedPreview, shape_preview, shape_preview_statement};
 pub use statement::{
     CannotResolve, MainQueryCte, MissingTables, ResolvedStatement, StatementRequest,
-    StatementScope, TableLookup, TemplateSpot, VariantChoice, WarehouseTables,
-    gather_main_query_ctes, gather_table_reads, resolve_statement,
+    StatementScope, TableLookup, TableReads, TemplateSpot, VariantChoice,
+    WarehouseTables, gather_main_query_ctes, gather_table_reads, resolve_statement,
 };
 pub use sync::sync_catalog;
 

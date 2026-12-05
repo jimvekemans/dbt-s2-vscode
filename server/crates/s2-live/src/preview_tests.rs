@@ -279,6 +279,7 @@ fn request<'a>(
         model: model_id(name),
         variant: VariantChoice::Auto,
         scope,
+        session_database: None,
         target: "default".to_string(),
         user: "dbt_s2_dev".to_string(),
     }
@@ -657,7 +658,36 @@ fn spliced_statement_names_only_known_tables() {
         "dbt_s2_fixture",
     )
     .unwrap();
-    assert_eq!(reads, [key("t1"), RelationKey::new("db2", "t2")]);
+    assert_eq!(reads.relations, [key("t1"), RelationKey::new("db2", "t2")]);
+    assert_eq!(reads.unqualified, [key("t1")]);
+}
+
+#[test]
+fn one_part_table_names_resolve_in_the_sessions_database() {
+    let mut project = shop_project();
+    let mut elsewhere = model(
+        "marts_orders",
+        "select order_id from raw_orders join `dbt_s2_fixture`.`raw_payments` using \
+         (order_id)",
+        &[],
+    );
+    elsewhere.relation = RelationKey::new("marts", "marts_orders");
+    project.nodes.insert(elsewhere.id.clone(), elsewhere);
+    let lineage = trace(&project);
+    let tables = FakeTables::fixture();
+    let mut asked = request(&project, "marts_orders", StatementScope::Model);
+    asked.session_database = Some(DATABASE.to_string());
+    let resolved = resolve_statement(&asked, &lineage, &tables).unwrap();
+    assert_eq!(resolved.reads, [key("raw_orders"), key("raw_payments")]);
+    assert_eq!(resolved.unqualified_reads, [key("raw_orders")]);
+
+    asked.session_database = None;
+    let refused = resolve_statement(&asked, &lineage, &tables).unwrap_err();
+    assert!(
+        refused.message().contains("(no table marts.raw_orders"),
+        "without a session the model's own database: {}",
+        refused.message()
+    );
 }
 
 // ----------------------------------------------------------------------------------
@@ -680,6 +710,7 @@ fn resolved_from(sql: &str) -> ResolvedStatement {
         materialization: Materialization::View,
         statement: prepare_read_only_statement(sql).unwrap(),
         reads: Vec::new(),
+        unqualified_reads: Vec::new(),
     }
 }
 

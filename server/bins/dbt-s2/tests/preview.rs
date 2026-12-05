@@ -744,6 +744,10 @@ fn explain_previews_counts_what_singlestore_accepts() {
          resolved, 3 accepted by SingleStore, 0 rejected"
     );
     assert_eq!(lines[3].trim(), "shapes: limit appended 11");
+    assert_eq!(
+        lines[4].trim(),
+        "statements naming a table without its database: 0"
+    );
     assert!(!ran.stdout.contains("stg_") && !ran.stderr.contains("stg_"));
     {
         use std::os::unix::fs::PermissionsExt;
@@ -760,4 +764,62 @@ fn explain_previews_counts_what_singlestore_accepts() {
         "one lookup"
     );
     assert_eq!(log.matches("explain json").count(), 11);
+}
+
+#[test]
+#[ignore = "needs the local warehouse: server/scripts/fixture-warehouse.sh run"]
+fn a_model_in_another_database_reads_unqualified_tables_from_the_session() {
+    assert_eq!(std::env::var("DBT_S2_LIVE_TESTS").as_deref(), Ok("1"));
+    let scale = std::env::var("DBT_S2_SCALE_DB").unwrap();
+    let (project, cache) = prepare_copy("live_shop", "session-database");
+    std::fs::write(
+        project.join("models/marts/elsewhere.sql"),
+        format!(
+            "{{{{ config(database='{scale}') }}}}\nselect order_id, status\nfrom raw_orders\n"
+        ),
+    )
+    .unwrap();
+    let compiled = run(
+        &[
+            "compiled",
+            "elsewhere",
+            "--project",
+            text(&project),
+            "--cache-dir",
+            text(&cache),
+        ],
+        Profile::Live,
+    );
+    assert!(
+        compiled.stdout.contains("from raw_orders"),
+        "{}",
+        compiled.stdout
+    );
+    let ran = run(
+        &[
+            "preview",
+            "elsewhere",
+            "--limit",
+            "3",
+            "--project",
+            text(&project),
+            "--cache-dir",
+            text(&cache),
+        ],
+        Profile::Live,
+    );
+    assert_eq!(ran.code, 0, "{}{}", ran.stdout, ran.stderr);
+    let header = ran.stdout.lines().next().unwrap();
+    assert!(
+        header.starts_with("elsewhere · default · 3 rows, more exist · "),
+        "{header}"
+    );
+    let log = std::fs::read_to_string(cache.join("live/statements.sql")).unwrap();
+    let database = std::env::var("SINGLESTORE_DB").unwrap();
+    assert!(
+        log.contains(&format!(
+            "where table_schema = '{database}' and table_name in ('raw_orders')"
+        )),
+        "the lookup asks the session's database"
+    );
 }

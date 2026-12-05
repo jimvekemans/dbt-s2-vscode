@@ -200,6 +200,7 @@ fn run_preview(
         model: job.node.clone(),
         variant: choose_variant(job.params.variant),
         scope: prepare_scope(&job.params.scope, &job.template),
+        session_database: Some(live.details.database()),
         target: live.details.target().to_string(),
         user: live.details.user(),
     };

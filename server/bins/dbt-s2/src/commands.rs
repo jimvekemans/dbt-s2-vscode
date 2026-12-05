@@ -176,9 +176,14 @@ fn summarize_coverage(cli: &Cli, args: &CorpusArgs) -> miette::Result<()> {
         .guard
         .then(|| guard_report::check_compiled_models(&project.indexed.snapshot));
     let previews = args.guard.then(|| {
+        let session_database = match &project.connection {
+            Some(ConnectionStatus::Ready(details)) => Some(details.database()),
+            _ => None,
+        };
         guard_report::check_previews(
             &project.indexed.snapshot,
             &project.indexed.lineage,
+            session_database,
         )
     });
     if let Some(report_path) = &args.report {

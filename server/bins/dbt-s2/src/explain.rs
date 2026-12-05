@@ -81,6 +81,7 @@ pub fn explain_previews(
             Some(name) => StatementScope::Cte(name.clone()),
             None => StatementScope::Model,
         },
+        session_database: Some(details.database()),
         target: details.target().to_string(),
         user: details.user(),
     };
@@ -103,6 +104,7 @@ pub fn explain_previews(
 
     let (mut models, mut ctes) = (Tally::default(), Tally::default());
     let mut shapes: BTreeMap<PreviewShape, usize> = BTreeMap::new();
+    let mut unqualified = 0;
     let mut entries: Vec<Value> = Vec::new();
     for item in &items {
         let tally = match item.cte {
@@ -140,6 +142,7 @@ pub fn explain_previews(
             }
         };
         tally.resolved += 1;
+        unqualified += usize::from(!resolved.unqualified_reads.is_empty());
         let shaped = shape_preview(&resolved, ROW_LIMIT);
         *shapes.entry(shaped.shape).or_default() += 1;
         let explain =
@@ -163,7 +166,13 @@ pub fn explain_previews(
     let _ = warehouse.close();
     print!(
         "{}",
-        render_counts(&models, &ctes, &shapes, started.elapsed().as_secs_f64())
+        render_counts(
+            &models,
+            &ctes,
+            &shapes,
+            unqualified,
+            started.elapsed().as_secs_f64()
+        )
     );
     if let Some(path) = report {
         write_private_report(path, &json!({"explain_previews": entries}))?;
@@ -235,6 +244,7 @@ fn render_counts(
     models: &Tally,
     ctes: &Tally,
     shapes: &BTreeMap<PreviewShape, usize>,
+    unqualified: usize,
     seconds: f64,
 ) -> String {
     let mut text = String::from("EXPLAIN of every preview statement\n");
@@ -263,6 +273,10 @@ fn render_counts(
         .map(|(shape, count)| format!("{} {count}", shape.name()))
         .collect();
     let _ = writeln!(text, "  shapes: {}", shown.join(", "));
+    let _ = writeln!(
+        text,
+        "  statements naming a table without its database: {unqualified}"
+    );
     let _ = writeln!(text, "  elapsed: {seconds:.1} s");
     text
 }

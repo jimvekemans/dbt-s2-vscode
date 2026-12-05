@@ -73,6 +73,7 @@ fn resolved_select(sql: &str) -> ResolvedStatement {
         materialization: Materialization::View,
         statement: prepare_read_only_statement(sql).unwrap(),
         reads: Vec::new(),
+        unqualified_reads: Vec::new(),
     }
 }
 

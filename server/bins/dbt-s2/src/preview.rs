@@ -73,6 +73,7 @@ pub fn run_preview(cli: &Cli, args: &PreviewArgs) -> miette::Result<ExitCode> {
             Some(name) => StatementScope::Cte(name.clone()),
             None => StatementScope::Model,
         },
+        session_database: Some(details.database()),
         target: details.target().to_string(),
         user: details.user(),
     };
@@ -476,6 +477,7 @@ mod tests {
                     model: node.id.clone(),
                     variant: VariantChoice::Auto,
                     scope: scope.clone(),
+                    session_database: Some(details.database()),
                     target: details.target().to_string(),
                     user: details.user(),
                 };
