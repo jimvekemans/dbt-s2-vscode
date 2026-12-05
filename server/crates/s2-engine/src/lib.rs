@@ -17,6 +17,8 @@ mod reported;
 mod runtime;
 mod snapshot;
 mod spans;
+#[cfg(feature = "spike")]
+mod unsaved;
 
 use std::path::PathBuf;
 
@@ -29,6 +31,8 @@ pub use notes::{COLUMNS_UNKNOWN_CODE, EngineNote, NoteLevel, take_engine_notes};
 pub use options::{
     EngineMessages, EngineOptions, PackageInstall, prepare_default_cache_dir,
 };
+#[cfg(feature = "spike")]
+pub use project::UnsavedRender;
 pub use project::{EngineProject, EngineStats};
 
 #[derive(Debug, thiserror::Error)]

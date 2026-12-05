@@ -38,6 +38,19 @@ dbt-yaml.workspace = true
 tokio.workspace = true
 tracing.workspace = true
 
+[features]
+# Measurement spike: rendering unsaved template text. Off in the shipped binary.
+spike = ["dep:dbt-state", "dep:petgraph"]
+
+[dependencies.dbt-state]
+git = "https://github.com/jimvekemans/dbt"
+rev = "47296345b0ddbbf4a9e7e4f2f5d3510884575dd5"
+optional = true
+
+[dependencies.petgraph]
+version = "0.8.1"
+optional = true
+
 [[test]]
 name = "mini_vault"
 harness = false
@@ -61,6 +74,11 @@ harness = false
 [[test]]
 name = "lint_vault"
 harness = false
+
+[[test]]
+name = "unsaved_render"
+harness = false
+required-features = ["spike"]
 
 [dev-dependencies]
 s2-graph.workspace = true

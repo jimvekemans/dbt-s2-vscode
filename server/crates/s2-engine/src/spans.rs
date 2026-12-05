@@ -42,6 +42,9 @@ pub(crate) struct SpanRecordingFactory {
     spans: Mutex<HashMap<SpanKey, RenderSpans>>,
     /// Files rendered since the last `take_rendered_files`.
     rendered: Mutex<Vec<(RenderVariant, PathBuf)>>,
+    /// The task context of the last render pass per variant.
+    #[cfg(feature = "spike")]
+    contexts: Mutex<HashMap<RenderVariant, dbt_tasks_core::context::TaskRunnerCtx>>,
 }
 
 impl SpanRecordingFactory {
@@ -52,7 +55,17 @@ impl SpanRecordingFactory {
             variant: Mutex::new(RenderVariant::Normal),
             spans: Mutex::new(HashMap::new()),
             rendered: Mutex::new(Vec::new()),
+            #[cfg(feature = "spike")]
+            contexts: Mutex::new(HashMap::new()),
         }
+    }
+
+    #[cfg(feature = "spike")]
+    pub fn find_context(
+        &self,
+        variant: RenderVariant,
+    ) -> Option<dbt_tasks_core::context::TaskRunnerCtx> {
+        self.contexts.lock().unwrap().get(&variant).cloned()
     }
 
     pub fn set_variant(&self, variant: RenderVariant) {
@@ -183,6 +196,74 @@ pub(crate) struct SpanCtxFactory {
 }
 
 impl TaskRunnerCtxFactory for SpanCtxFactory {
+    /// The inner factory's context with our listeners, kept for unsaved renders.
+    #[cfg(feature = "spike")]
+    fn build(
+        self: Arc<Self>,
+        run_task_args: Arc<RunTasksArgs>,
+        worker_id: String,
+        resolver_state: Arc<ResolverState>,
+        extended_ctx_factory: Box<
+            dyn dbt_tasks_core::context_factory::ExtendedTaskRunnerCtxFactory,
+        >,
+        generic_test_relationships: dbt_tasks_core::test_aggregation::GenericTestRelationships,
+        graph: &petgraph::graph::DiGraph<Arc<dyn dbt_tasks_core::task::Task>, ()>,
+        schema_store: Arc<dyn dbt_schema_store::SchemaStoreTrait>,
+        data_store: Arc<dyn dbt_schema_store::DataStoreTrait>,
+        compiled_sql_cache: Arc<dyn dbt_tasks_core::CompiledSqlCache>,
+        base_context: std::collections::BTreeMap<String, minijinja::Value>,
+        schedule: Schedule<String>,
+        jinja_env: Arc<JinjaEnv>,
+        freshness_results: Option<Box<dyn PreTaskRunData>>,
+        static_analysis_buckets: Arc<
+            dyn dbt_tasks_core::static_analysis_buckets::StaticAnalysisBuckets,
+        >,
+        adapter: Arc<dbt_adapter::Adapter>,
+        adapter_globals: dbt_jinja_utils::phases::NodeAdapterGlobals,
+        run_cache_lifecycle: Arc<
+            dbt_tasks_core::run_cache_lifecycle::RunCacheLifecycle,
+        >,
+        shared_event_order: Option<dbt_state::telemetry::SharedEventOrder>,
+    ) -> Pin<
+        Box<
+            dyn Future<
+                    Output = Result<
+                        dbt_tasks_core::context::TaskRunnerCtx,
+                        Box<FsError>,
+                    >,
+                > + Send,
+        >,
+    > {
+        let built = self.inner.clone().build(
+            run_task_args,
+            worker_id,
+            resolver_state,
+            extended_ctx_factory,
+            generic_test_relationships,
+            graph,
+            schema_store,
+            data_store,
+            compiled_sql_cache,
+            base_context,
+            schedule,
+            jinja_env,
+            freshness_results,
+            static_analysis_buckets,
+            adapter,
+            adapter_globals,
+            run_cache_lifecycle,
+            shared_event_order,
+        );
+        Box::pin(async move {
+            let mut ctx = built.await?;
+            ctx.rendering_listener_factory = self.listeners.clone();
+            let variant = *self.listeners.variant.lock().unwrap();
+            let mut contexts = self.listeners.contexts.lock().unwrap();
+            contexts.insert(variant, ctx.clone());
+            Ok(ctx)
+        })
+    }
+
     fn rendering_listener_factory(&self) -> Arc<dyn RenderingEventListenerFactory> {
         self.listeners.clone()
     }

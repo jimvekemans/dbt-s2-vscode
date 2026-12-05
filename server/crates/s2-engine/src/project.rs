@@ -625,6 +625,58 @@ impl EngineProject {
     }
 }
 
+/// The SQL a template's unsaved text renders to, with the spans of that render.
+#[cfg(feature = "spike")]
+#[derive(Debug, Clone)]
+pub struct UnsavedRender {
+    pub sql: String,
+    pub spans: Option<s2_sourcemap::RenderSpans>,
+}
+
+#[cfg(feature = "spike")]
+impl EngineProject {
+    /// Renders `text` as if it were the saved template of `node`, without saving it.
+    /// Models only, in the context of the last render pass of `variant`.
+    pub fn render_unsaved(
+        &self,
+        node: &NodeId,
+        variant: RenderVariant,
+        text: &str,
+    ) -> Result<UnsavedRender, EngineError> {
+        let Some(ctx) = self.spans.find_context(variant) else {
+            return Err(EngineError::Compile {
+                project: self.project_dir.clone(),
+                message: format!("no {variant:?} render pass to render in"),
+            });
+        };
+        let listeners =
+            Arc::new(crate::unsaved::UnsavedSpanFactory::new(self.client.clone()));
+        let span = dbt_common::tracing::create_root_info_span(
+            dbt_common::tracing::invocation::create_invocation_attributes(
+                "dbt",
+                &self.normal_args.arg,
+            ),
+        );
+        let future = tracing::Instrument::instrument(
+            crate::unsaved::render_unsaved_text(
+                ctx,
+                listeners.clone(),
+                node.0.clone(),
+                text.to_string(),
+            ),
+            span,
+        );
+        self.client.set_variant(variant);
+        let result = run_on_engine("rendering unsaved text", future);
+        self.client.set_variant(RenderVariant::Normal);
+        let sql = result?.map_err(|error| self.compile_error(&error))?;
+        Ok(UnsavedRender {
+            sql,
+            spans: Some(listeners.take_spans()),
+        })
+    }
+}
+
 impl ProjectSource for EngineProject {
     fn load_project(&mut self) -> Result<ProjectSnapshot, ProjectError> {
         Ok(self.load_everything()?)
