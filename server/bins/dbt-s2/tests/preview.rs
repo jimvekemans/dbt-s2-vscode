@@ -479,8 +479,8 @@ impl Session {
     }
 }
 
-/// Queries of other sessions of this user that are still running `sleep(`.
-fn count_sleeping_queries() -> usize {
+/// Queries of other sessions of this user whose text holds `marker`.
+fn count_running_queries(marker: &str) -> usize {
     use arrow::array::AsArray;
     use s2_warehouse::{
         Channel, ConnectionDetails, QueryLimits, SessionSetup, SettingValue, Warehouse,
@@ -500,9 +500,11 @@ fn count_sleeping_queries() -> usize {
     let warehouse =
         s2_adbc::AdbcWarehouse::connect(&details, &driver, &SessionSetup::default())
             .unwrap();
-    let sql = "select cast(count(*) as char) from information_schema.processlist \
-               where command = 'Query' and info like '%sleep(30)%' and id <> connection_id()";
-    let statement = prepare_read_only_statement(sql).unwrap();
+    let sql = format!(
+        "select cast(count(*) as char) from information_schema.processlist \
+         where command = 'Query' and info like '%{marker}%' and id <> connection_id()"
+    );
+    let statement = prepare_read_only_statement(&sql).unwrap();
     let result = warehouse
         .query(&statement, Channel::Metadata, &QueryLimits::catalog())
         .unwrap();
@@ -515,16 +517,16 @@ fn count_sleeping_queries() -> usize {
     column.parse().unwrap()
 }
 
-#[test]
-#[ignore = "needs the local warehouse: server/scripts/fixture-warehouse.sh run"]
-fn a_cancelled_preview_answers_within_a_second_and_leaves_the_server() {
+/// Previews `model_sql` as a new model over a language-server session, cancels it
+/// once it runs on the server, and measures: the answer, and the query's end there.
+fn cancel_over_a_session(
+    name: &str,
+    model_sql: &str,
+    marker: &str,
+) -> (Duration, Duration) {
     assert_eq!(std::env::var("DBT_S2_LIVE_TESTS").as_deref(), Ok("1"));
-    let (project, cache) = prepare_copy("live_shop", "lsp-cancel");
-    std::fs::write(
-        project.join("models/marts/slow_orders.sql"),
-        "select sleep(30) as slept\n",
-    )
-    .unwrap();
+    let (project, cache) = prepare_copy("live_shop", name);
+    std::fs::write(project.join("models/marts/slow_orders.sql"), model_sql).unwrap();
     let mut session = Session::start(&project, &cache);
     session.wait_until_ready();
     let accepted = json!({
@@ -546,16 +548,17 @@ fn a_cancelled_preview_answers_within_a_second_and_leaves_the_server() {
     let preview = session.send_request(
         "dbtS2/previewRows",
         json!({"textDocument": {"uri": uri}, "scope": {"kind": "model"},
-               "rowLimit": 10, "timeoutSeconds": 60, "unsaved": false}),
+               "rowLimit": 10, "timeoutSeconds": 30, "unsaved": false}),
     );
     let started = Instant::now();
-    while count_sleeping_queries() == 0 {
+    while count_running_queries(marker) == 0 {
         assert!(
             started.elapsed() < Duration::from_secs(20),
             "the statement never ran"
         );
         std::thread::sleep(Duration::from_millis(100));
     }
+    std::thread::sleep(Duration::from_millis(500));
     let cancelled_at = Instant::now();
     session.notify("$/cancelRequest", json!({"id": preview}));
     let result = session.wait_for(&preview).unwrap();
@@ -568,21 +571,48 @@ fn a_cancelled_preview_answers_within_a_second_and_leaves_the_server() {
             .starts_with("slow_orders · default · cancelled after "),
         "{result}"
     );
+    while count_running_queries(marker) > 0 {
+        assert!(
+            cancelled_at.elapsed() < Duration::from_secs(5),
+            "still on the server after {:?}",
+            cancelled_at.elapsed()
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let gone = cancelled_at.elapsed();
+    session.shutdown();
+    (answered, gone)
+}
+
+#[test]
+#[ignore = "needs the local warehouse: server/scripts/fixture-warehouse.sh run"]
+fn a_cancelled_preview_answers_within_a_second_and_leaves_the_server() {
+    let (answered, gone) =
+        cancel_over_a_session("lsp-cancel", "select sleep(30) as slept\n", "sleep(30)");
+    eprintln!(
+        "sleep: answered after {answered:?}, gone from the server after {gone:?}"
+    );
     assert!(
         answered < Duration::from_secs(1),
         "answered after {answered:?}"
     );
-    while count_sleeping_queries() > 0 {
-        assert!(
-            cancelled_at.elapsed() < Duration::from_secs(2),
-            "still on the server after {:?}",
-            cancelled_at.elapsed()
-        );
-        std::thread::sleep(Duration::from_millis(50));
-    }
-    let gone = cancelled_at.elapsed();
-    eprintln!("answered after {answered:?}, gone from the server after {gone:?}");
-    session.shutdown();
+    assert!(gone < Duration::from_secs(2), "gone after {gone:?}");
+}
+
+#[test]
+#[ignore = "needs the local warehouse: server/scripts/fixture-warehouse.sh run"]
+fn a_cancelled_join_on_the_leaves_leaves_the_server_within_two_seconds() {
+    let model = "select count(*) as s2_heavy_probe\n\
+                 from {{ ref('stg_orders') }} a\n\
+                 join {{ ref('stg_orders') }} b on a.amount < b.amount\n";
+    let (answered, gone) =
+        cancel_over_a_session("lsp-cancel-join", model, "s2_heavy_probe");
+    eprintln!("join: answered after {answered:?}, gone from the server after {gone:?}");
+    assert!(
+        answered < Duration::from_secs(2),
+        "answered after {answered:?}"
+    );
+    assert!(gone < Duration::from_secs(2), "gone after {gone:?}");
 }
 
 #[test]
@@ -617,4 +647,64 @@ fn the_engine_speaks_only_through_our_own_lines() {
             assert!(!said.contains(word), "{word}: {said}");
         }
     }
+}
+
+#[test]
+#[ignore = "needs the local warehouse: server/scripts/fixture-warehouse.sh run"]
+fn a_preview_that_reaches_16_mb_shows_the_rows_read_until_then() {
+    assert_eq!(std::env::var("DBT_S2_LIVE_TESTS").as_deref(), Ok("1"));
+    let (project, cache) = prepare_copy("live_shop", "size-limit");
+    std::fs::write(
+        project.join("models/marts/wide_orders.sql"),
+        "select order_id, lpad('', 20000, 'x') as filler\nfrom {{ ref('stg_orders') }}\n",
+    )
+    .unwrap();
+    let mut session = Session::start(&project, &cache);
+    session.wait_until_ready();
+    let accepted = json!({
+        "accepted": {
+            "host": std::env::var("SINGLESTORE_HOST").unwrap(),
+            "port": std::env::var("SINGLESTORE_PORT").unwrap(),
+            "user": std::env::var("SINGLESTORE_USER").unwrap(),
+        },
+        "driverPath": std::env::var("DBT_S2_DRIVER").unwrap(),
+    });
+    let id = session.send_request("dbtS2/goLive", accepted);
+    session.wait_for(&id).unwrap();
+    let uri = format!(
+        "file://{}",
+        project.join("models/marts/wide_orders.sql").display()
+    );
+    let preview = session.send_request(
+        "dbtS2/previewRows",
+        json!({"textDocument": {"uri": uri}, "scope": {"kind": "model"},
+               "rowLimit": 5000, "timeoutSeconds": 60, "unsaved": false}),
+    );
+    let result = session.wait_for(&preview).unwrap();
+    session.shutdown();
+    assert_eq!(result["outcome"], "rows", "{}", result["problem"]);
+    assert_eq!(result["moreRows"], true);
+    assert_eq!(result["problem"]["message"], golden("preview-size-limit"));
+    let shown = result["page"]["rows"].as_array().unwrap().len();
+    assert!(shown > 0 && shown < 5000, "{shown}");
+    let header = result["header"].as_str().unwrap();
+    let expected_start = format!(
+        "wide_orders · default · {} rows, stopped at 16 MB · ",
+        group(shown)
+    );
+    assert!(header.starts_with(&expected_start), "{header}");
+    assert!(header.ends_with(" s"), "{header}");
+    eprintln!("{header}");
+}
+
+fn group(number: usize) -> String {
+    let digits = number.to_string();
+    let mut grouped = String::new();
+    for (index, digit) in digits.chars().enumerate() {
+        if index > 0 && (digits.len() - index).is_multiple_of(3) {
+            grouped.push(',');
+        }
+        grouped.push(digit);
+    }
+    grouped
 }
