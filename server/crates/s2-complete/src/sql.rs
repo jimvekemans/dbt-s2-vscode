@@ -1,0 +1,868 @@
+//! Lists for a cursor in SQL: what the clause it is in can be continued with.
+
+use s2_catalog::{Completeness, RelationKey};
+use s2_lineage::{
+    BaseColumn, InputOrigin, LineageContext, Reading, Transform, VisibleColumn,
+    VisibleInput, gather_visible_names,
+};
+use s2_sql::{
+    Clause, MarkedParse, Slot, TextSpan, gather_following_keywords, locate_open_call,
+    parse_with_cursor_marker,
+};
+
+use crate::words::{self, KEYWORD_FORMS, KeywordRole, OPENS_NEXT_LIST};
+use crate::world::{FileKind, same_relation};
+use crate::{
+    Candidate, CandidateKind, CompletionList, NextList, SelectItemPlace, SqlCursor,
+    Subject, World,
+};
+
+/// Reads the statement around `offset` of `sql`.
+pub fn locate_sql_cursor(sql: &str, offset: usize, world: &World) -> SqlCursor {
+    let parse = parse_with_cursor_marker(sql, offset);
+    let context = LineageContext {
+        schemas: world.schemas,
+        default_database: world.default_database.clone(),
+        model: world.edited_relation().cloned(),
+        injected_models: world.injected_models,
+    };
+    let visible = gather_visible_names(&parse, &context);
+    let Some(place) = parse.place() else {
+        let inert = match parse {
+            MarkedParse::NothingHere(inert) => Some(inert),
+            _ => None,
+        };
+        return SqlCursor {
+            typed: TextSpan::new(offset, offset),
+            visible,
+            keywords: Vec::new(),
+            call: None,
+            item: SelectItemPlace::Elsewhere,
+            inert,
+        };
+    };
+    let keywords = match (place.slot, place.qualifier.is_empty()) {
+        (Slot::NewName, _) | (_, false) => Vec::new(),
+        _ => gather_following_keywords(&place.before),
+    };
+    SqlCursor {
+        typed: place.typed,
+        keywords,
+        call: locate_open_call(&place.before),
+        item: locate_item_place(&place.before),
+        visible,
+        inert: None,
+    }
+}
+
+fn locate_item_place(before: &str) -> SelectItemPlace {
+    let trimmed = before.trim_end();
+    let last_word_start = trimmed
+        .rfind(|character: char| !(character.is_alphanumeric() || character == '_'))
+        .map_or(0, |at| at + 1);
+    match trimmed[last_word_start..].eq_ignore_ascii_case("select") {
+        true => SelectItemPlace::FirstItem,
+        false => SelectItemPlace::Elsewhere,
+    }
+}
+
+pub(crate) fn gather_sql_candidates(
+    cursor: &SqlCursor,
+    world: &World,
+) -> CompletionList {
+    let visible = &cursor.visible;
+    if cursor.inert.is_some() || visible.reading == Reading::Nothing {
+        return CompletionList::empty(words::NOTHING_IN_TEXT);
+    }
+    let list = List { cursor, world };
+    if !visible.qualifier.is_empty() {
+        return list.gather_qualified_columns();
+    }
+    match visible.slot {
+        Slot::NewName => CompletionList::empty(words::NEW_NAME),
+        Slot::Continuation => {
+            let in_window = visible.clause == Clause::Window;
+            CompletionList::of(
+                list.gather_keywords(|role| role != KeywordRole::Window || in_window),
+                || words::NOTHING_FOLLOWS.to_string(),
+            )
+        }
+        Slot::Name => list.gather_names(),
+    }
+}
+
+struct List<'c, 'w> {
+    cursor: &'c SqlCursor,
+    world: &'c World<'w>,
+}
+
+impl List<'_, '_> {
+    fn item(
+        &self,
+        label: impl Into<String>,
+        grey: impl Into<String>,
+        insert: impl Into<String>,
+        kind: CandidateKind,
+        subject: Subject,
+    ) -> Candidate {
+        let label = label.into();
+        let filter = match &subject {
+            Subject::Column { column, .. } => column.name.clone(),
+            _ => label.clone(),
+        };
+        let insert = insert.into();
+        let next = match OPENS_NEXT_LIST.contains(&insert.as_str()) {
+            true => NextList::Opens,
+            false => NextList::Stays,
+        };
+        Candidate {
+            label,
+            grey: grey.into(),
+            insert,
+            replaces: self.cursor.typed,
+            filter,
+            rank: 0,
+            kind,
+            next,
+            subject,
+        }
+    }
+
+    fn gather_names(&self) -> CompletionList {
+        let visible = &self.cursor.visible;
+        let reason = || match visible.reading {
+            Reading::NotFound | Reading::Scanned => words::NOT_UNDERSTOOD.to_string(),
+            _ => words::NOTHING_FOLLOWS.to_string(),
+        };
+        let starts_expression =
+            |role: KeywordRole| role == KeywordRole::StartsExpression;
+        let items = match visible.clause {
+            Clause::From => self.gather_relations(),
+            Clause::QueryStart => self.gather_keywords(|_| true),
+            Clause::CteList => return CompletionList::empty(words::NEW_NAME),
+            Clause::Limit => return CompletionList::empty(words::NUMBER_HERE),
+            Clause::JoinCondition => {
+                let mut items = self.gather_join_conditions();
+                items.extend(self.gather_join_columns());
+                items
+            }
+            Clause::SelectList => {
+                let mut items = Vec::new();
+                if self.cursor.item == SelectItemPlace::FirstItem {
+                    items.extend(self.gather_all_columns());
+                }
+                items.extend(self.gather_columns());
+                if self.cursor.item == SelectItemPlace::FirstItem
+                    && !visible.inputs.is_empty()
+                {
+                    items.push(self.item(
+                        "*",
+                        words::EVERY_COLUMN,
+                        "*",
+                        CandidateKind::Suggestion,
+                        Subject::Plain,
+                    ));
+                }
+                items.extend(self.gather_inputs());
+                items.extend(self.gather_functions());
+                items.extend(self.gather_keywords(starts_expression));
+                items
+            }
+            Clause::Where | Clause::Having => {
+                let mut items = self.gather_columns();
+                if visible.clause == Clause::Having {
+                    items.extend(self.gather_aliases(AliasChoice::Every));
+                }
+                items.extend(self.gather_inputs());
+                items.extend(self.gather_functions());
+                items.extend(self.gather_keywords(starts_expression));
+                items
+            }
+            Clause::GroupBy => {
+                let mut items: Vec<Candidate> =
+                    self.gather_not_aggregated().into_iter().collect();
+                items.extend(self.gather_columns());
+                items.extend(self.gather_aliases(AliasChoice::NotAggregated));
+                items.extend(
+                    self.gather_keywords(|role| role == KeywordRole::GroupsAll),
+                );
+                items
+            }
+            Clause::OrderBy => {
+                let mut items = self.gather_aliases(AliasChoice::Every);
+                items.extend(self.gather_columns());
+                items
+            }
+            Clause::Window => self.gather_columns(),
+        };
+        CompletionList::of(items, reason)
+    }
+
+    /// CTEs above, nearest first; then models; then sources.
+    fn gather_relations(&self) -> Vec<Candidate> {
+        let world = self.world;
+        let visible = &self.cursor.visible;
+        let mut items: Vec<Candidate> = visible
+            .ctes
+            .iter()
+            .map(|cte| {
+                self.item(
+                    &cte.name,
+                    describe_cte(cte.columns.len(), cte.completeness),
+                    &cte.name,
+                    CandidateKind::Cte,
+                    Subject::Cte {
+                        name: cte.name.clone(),
+                        columns: cte.columns.clone(),
+                    },
+                )
+            })
+            .collect();
+        let mut models: Vec<_> = world
+            .models
+            .iter()
+            .filter(|model| Some(model.name.as_str()) != world.edited_model())
+            .map(|model| (world.usage.count_readers(&model.relation), model))
+            .collect();
+        models.sort_by(|(left_uses, left), (right_uses, right)| {
+            right_uses
+                .cmp(left_uses)
+                .then_with(|| left.name.cmp(&right.name))
+        });
+        for (_, model) in models {
+            let insert = match world.file {
+                FileKind::Scratch => write_relation(&model.relation),
+                _ => format!("{{{{ ref('{}') }}}}", model.name),
+            };
+            items.push(self.item(
+                &model.name,
+                "model",
+                insert,
+                CandidateKind::Model,
+                Subject::Model {
+                    name: model.name.clone(),
+                },
+            ));
+        }
+        let mut sources: Vec<_> = world
+            .sources
+            .iter()
+            .map(|source| (world.usage.count_readers(&source.relation), source))
+            .collect();
+        sources.sort_by(|(left_uses, left), (right_uses, right)| {
+            right_uses.cmp(left_uses).then_with(|| {
+                (&left.source, &left.table).cmp(&(&right.source, &right.table))
+            })
+        });
+        for (_, source) in sources {
+            let insert = match world.file {
+                FileKind::Scratch => write_relation(&source.relation),
+                _ => {
+                    format!("{{{{ source('{}', '{}') }}}}", source.source, source.table)
+                }
+            };
+            items.push(self.item(
+                format!("{}.{}", source.source, source.table),
+                "source",
+                insert,
+                CandidateKind::Source,
+                Subject::Source {
+                    source: source.source.clone(),
+                    table: source.table.clone(),
+                },
+            ));
+        }
+        items
+    }
+
+    fn gather_qualified_columns(&self) -> CompletionList {
+        let visible = &self.cursor.visible;
+        let written = visible.qualifier.join(".");
+        let Some(input) = &visible.qualified else {
+            return CompletionList::empty(words::describe_unknown_qualifier(&written));
+        };
+        let items = input
+            .columns
+            .iter()
+            .map(|column| {
+                let grey = column
+                    .data_type
+                    .clone()
+                    .unwrap_or_else(|| input.name.clone());
+                self.column_item(write_name(&column.name), grey, input, column)
+            })
+            .collect();
+        CompletionList::of(items, || words::describe_unknown_columns(&input.name))
+    }
+
+    fn column_item(
+        &self,
+        label: String,
+        grey: String,
+        input: &VisibleInput,
+        column: &VisibleColumn,
+    ) -> Candidate {
+        self.item(
+            label.clone(),
+            grey,
+            label,
+            CandidateKind::Column,
+            Subject::Column {
+                input: input.name.clone(),
+                column: column.clone(),
+            },
+        )
+    }
+
+    /// Input by input in the order of the FROM: bare when one input has the name, with
+    /// its input when more do; then the inputs of the selects around, always with
+    /// their input.
+    fn gather_columns(&self) -> Vec<Candidate> {
+        let visible = &self.cursor.visible;
+        let mut items = Vec::new();
+        for input in &visible.inputs {
+            for column in &input.columns {
+                let label = self.write_column(input, column, Qualify::WhenAmbiguous);
+                items.push(self.column_item(
+                    label,
+                    describe_column(input, column),
+                    input,
+                    column,
+                ));
+            }
+        }
+        for input in &visible.outer_inputs {
+            for column in &input.columns {
+                let label = self.write_column(input, column, Qualify::Always);
+                items.push(self.column_item(
+                    label,
+                    describe_column(input, column),
+                    input,
+                    column,
+                ));
+            }
+        }
+        items
+    }
+
+    fn write_column(
+        &self,
+        input: &VisibleInput,
+        column: &VisibleColumn,
+        qualify: Qualify,
+    ) -> String {
+        let holders = self
+            .cursor
+            .visible
+            .inputs
+            .iter()
+            .filter(|other| {
+                other
+                    .columns
+                    .iter()
+                    .any(|known| known.name.eq_ignore_ascii_case(&column.name))
+            })
+            .count();
+        match (qualify, holders > 1) {
+            (Qualify::Always, _) | (Qualify::WhenAmbiguous, true) => {
+                format!("{}.{}", write_name(&input.name), write_name(&column.name))
+            }
+            (Qualify::WhenAmbiguous, false) => write_name(&column.name),
+        }
+    }
+
+    /// `a, b, c | all 3 columns of x` for each input whose columns are all known.
+    fn gather_all_columns(&self) -> Vec<Candidate> {
+        let inputs = &self.cursor.visible.inputs;
+        inputs
+            .iter()
+            .filter(|input| {
+                input.completeness == Completeness::Closed && !input.columns.is_empty()
+            })
+            .map(|input| {
+                let written: Vec<String> = input
+                    .columns
+                    .iter()
+                    .map(|column| {
+                        self.write_column(input, column, Qualify::WhenAmbiguous)
+                    })
+                    .collect();
+                let label = written.join(", ");
+                self.item(
+                    label.clone(),
+                    words::describe_all_columns(input.columns.len(), &input.name),
+                    label,
+                    CandidateKind::Suggestion,
+                    Subject::Plain,
+                )
+            })
+            .collect()
+    }
+
+    fn gather_inputs(&self) -> Vec<Candidate> {
+        self.cursor
+            .visible
+            .inputs
+            .iter()
+            .filter(|input| !input.name.is_empty())
+            .map(|input| {
+                let (grey, subject) = self.describe_input(input);
+                self.item(
+                    write_name(&input.name),
+                    grey,
+                    write_name(&input.name),
+                    CandidateKind::Input,
+                    subject,
+                )
+            })
+            .collect()
+    }
+
+    fn describe_input(&self, input: &VisibleInput) -> (String, Subject) {
+        let count = || match input.completeness {
+            Completeness::Closed => words::count_columns(input.columns.len()),
+            Completeness::Open => "columns not known".to_string(),
+        };
+        match &input.origin {
+            InputOrigin::Cte(name) => (
+                describe_cte(input.columns.len(), input.completeness),
+                Subject::Cte {
+                    name: name.clone(),
+                    columns: input.columns.clone(),
+                },
+            ),
+            InputOrigin::Relation(key) => match (
+                self.world.find_model_of(key),
+                self.world.find_source_of(key),
+            ) {
+                (Some(model), _) => (
+                    format!("model · {}", count()),
+                    Subject::Model {
+                        name: model.name.clone(),
+                    },
+                ),
+                (None, Some(source)) => (
+                    format!("source · {}", count()),
+                    Subject::Source {
+                        source: source.source.clone(),
+                        table: source.table.clone(),
+                    },
+                ),
+                (None, None) => (format!("table · {}", count()), Subject::Plain),
+            },
+            InputOrigin::Derived | InputOrigin::Opaque => {
+                (format!("subquery · {}", count()), Subject::Plain)
+            }
+        }
+    }
+
+    /// Most called in the project first, then by name.
+    fn gather_functions(&self) -> Vec<Candidate> {
+        let catalogue = self.world.functions;
+        let mut names: Vec<(usize, &str)> = catalogue
+            .list_functions()
+            .into_iter()
+            .map(|name| (self.world.usage.count_function_calls(name), name))
+            .collect();
+        names.sort_by(|(left_calls, left), (right_calls, right)| {
+            right_calls.cmp(left_calls).then_with(|| left.cmp(right))
+        });
+        names
+            .into_iter()
+            .map(|(_, name)| {
+                self.item(
+                    name,
+                    catalogue.describe_kind(name),
+                    catalogue.prepare_snippet(name),
+                    CandidateKind::Function,
+                    Subject::Function {
+                        name: name.to_string(),
+                    },
+                )
+            })
+            .collect()
+    }
+
+    /// The accepted words, in the order of the keyword forms.
+    fn gather_keywords(&self, offer: impl Fn(KeywordRole) -> bool) -> Vec<Candidate> {
+        KEYWORD_FORMS
+            .iter()
+            .filter(|form| {
+                offer(form.role) && self.cursor.keywords.contains(&form.gate)
+            })
+            .map(|form| {
+                self.item(
+                    form.label,
+                    "keyword",
+                    form.insert,
+                    CandidateKind::Keyword,
+                    Subject::Plain,
+                )
+            })
+            .collect()
+    }
+
+    fn gather_aliases(&self, choice: AliasChoice) -> Vec<Candidate> {
+        let visible = &self.cursor.visible;
+        let is_column = |name: &str| {
+            visible.inputs.iter().any(|input| {
+                input
+                    .columns
+                    .iter()
+                    .any(|column| column.name.eq_ignore_ascii_case(name))
+            })
+        };
+        let mut seen: Vec<&str> = Vec::new();
+        let mut items = Vec::new();
+        for alias in &visible.aliases {
+            let aggregated =
+                matches!(alias.transform, Transform::Aggregated | Transform::Windowed);
+            let offered = match choice {
+                AliasChoice::Every => !is_column(&alias.name),
+                AliasChoice::NotAggregated => !aggregated && !is_column(&alias.name),
+            };
+            if offered && !seen.contains(&alias.name.as_str()) {
+                seen.push(&alias.name);
+                items.push(self.item(
+                    write_name(&alias.name),
+                    "select item",
+                    write_name(&alias.name),
+                    CandidateKind::Column,
+                    Subject::Plain,
+                ));
+            }
+        }
+        items
+    }
+
+    /// `a, b | every column that is not aggregated` when the select aggregates.
+    fn gather_not_aggregated(&self) -> Option<Candidate> {
+        let aliases = &self.cursor.visible.aliases;
+        let is_aggregated = |transform: Transform| {
+            matches!(transform, Transform::Aggregated | Transform::Windowed)
+        };
+        if !aliases.iter().any(|alias| is_aggregated(alias.transform)) {
+            return None;
+        }
+        let mut names: Vec<String> = Vec::new();
+        for alias in aliases
+            .iter()
+            .filter(|alias| !is_aggregated(alias.transform))
+        {
+            let name = write_name(&alias.name);
+            if !names.contains(&name) {
+                names.push(name);
+            }
+        }
+        (!names.is_empty()).then(|| {
+            let label = names.join(", ");
+            self.item(
+                label.clone(),
+                words::NOT_AGGREGATED,
+                label,
+                CandidateKind::Suggestion,
+                Subject::Plain,
+            )
+        })
+    }
+
+    /// The columns of the joined input, then of the others; always with their input.
+    fn gather_join_columns(&self) -> Vec<Candidate> {
+        let visible = &self.cursor.visible;
+        let joined = visible.join.as_ref().map(|join| join.joined);
+        let order = joined
+            .into_iter()
+            .chain((0..visible.inputs.len()).filter(|&index| Some(index) != joined));
+        let mut items = Vec::new();
+        for index in order {
+            let input = &visible.inputs[index];
+            for column in &input.columns {
+                let label = self.write_column(input, column, Qualify::Always);
+                items.push(self.column_item(
+                    label,
+                    describe_column(input, column),
+                    input,
+                    column,
+                ));
+            }
+        }
+        items
+    }
+
+    /// The conditions other models use between the joined input and an earlier one;
+    /// without any, the key columns both have.
+    fn gather_join_conditions(&self) -> Vec<Candidate> {
+        let visible = &self.cursor.visible;
+        let Some(join) = &visible.join else {
+            return Vec::new();
+        };
+        let joined = &visible.inputs[join.joined];
+        let usage = self.world.usage;
+        let except = self.world.edited_model();
+        let mut found: Vec<(usize, String)> = Vec::new();
+        for &earlier_index in &join.earlier {
+            let earlier = &visible.inputs[earlier_index];
+            for (first, second) in gather_relation_pairs(joined, earlier) {
+                for (left, right) in usage.gather_joins_between(&first, &second) {
+                    let (Some(left_column), Some(right_column)) =
+                        (find_copy(joined, &left), find_copy(earlier, &right))
+                    else {
+                        continue;
+                    };
+                    let label = format!(
+                        "{}.{} = {}.{}",
+                        write_name(&joined.name),
+                        write_name(&left_column.name),
+                        write_name(&earlier.name),
+                        write_name(&right_column.name)
+                    );
+                    let models = usage.count_joins(&left, &right, except);
+                    if models > 0 && !found.iter().any(|(_, known)| *known == label) {
+                        found.push((models, label));
+                    }
+                }
+            }
+        }
+        found.sort_by(|(left_models, left), (right_models, right)| {
+            right_models.cmp(left_models).then_with(|| left.cmp(right))
+        });
+        if !found.is_empty() {
+            return found
+                .into_iter()
+                .map(|(models, label)| {
+                    self.item(
+                        label.clone(),
+                        words::describe_join_use(models),
+                        label,
+                        CandidateKind::Suggestion,
+                        Subject::Plain,
+                    )
+                })
+                .collect();
+        }
+        let mut same = Vec::new();
+        for &earlier_index in &join.earlier {
+            let earlier = &visible.inputs[earlier_index];
+            for column in &joined.columns {
+                let Some(other) = earlier
+                    .columns
+                    .iter()
+                    .find(|other| other.name.eq_ignore_ascii_case(&column.name))
+                else {
+                    continue;
+                };
+                if self.is_key_column(column) || self.is_key_column(other) {
+                    let label = format!(
+                        "{}.{} = {}.{}",
+                        write_name(&joined.name),
+                        write_name(&column.name),
+                        write_name(&earlier.name),
+                        write_name(&other.name)
+                    );
+                    same.push(self.item(
+                        label.clone(),
+                        words::SAME_KEY_COLUMN,
+                        label,
+                        CandidateKind::Suggestion,
+                        Subject::Plain,
+                    ));
+                }
+            }
+        }
+        same
+    }
+
+    fn is_key_column(&self, column: &VisibleColumn) -> bool {
+        let name = column.name.to_lowercase();
+        if words::KEY_COLUMN_ENDINGS
+            .iter()
+            .any(|ending| name.ends_with(ending))
+        {
+            return true;
+        }
+        column.from.iter().any(|base| {
+            self.world
+                .find_model_of(&base.relation)
+                .is_some_and(|model| {
+                    model
+                        .key_columns
+                        .iter()
+                        .any(|key| key.eq_ignore_ascii_case(&base.column))
+                })
+        })
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Qualify {
+    WhenAmbiguous,
+    Always,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AliasChoice {
+    Every,
+    NotAggregated,
+}
+
+/// The relations behind the columns of each input, paired.
+fn gather_relation_pairs(
+    first: &VisibleInput,
+    second: &VisibleInput,
+) -> Vec<(RelationKey, RelationKey)> {
+    let relations = |input: &VisibleInput| {
+        let mut found: Vec<RelationKey> = Vec::new();
+        for column in &input.columns {
+            if let Some(base) = copied_base(column)
+                && !found
+                    .iter()
+                    .any(|known| same_relation(known, &base.relation))
+            {
+                found.push(base.relation.clone());
+            }
+        }
+        found
+    };
+    let seconds = relations(second);
+    relations(first)
+        .into_iter()
+        .flat_map(|left| {
+            seconds
+                .iter()
+                .map(move |right| (left.clone(), right.clone()))
+        })
+        .collect()
+}
+
+fn copied_base(column: &VisibleColumn) -> Option<&BaseColumn> {
+    match (column.transform, column.from.as_slice()) {
+        (Transform::Copied | Transform::Renamed, [only]) => Some(only),
+        _ => None,
+    }
+}
+
+fn find_copy<'i>(
+    input: &'i VisibleInput,
+    base: &BaseColumn,
+) -> Option<&'i VisibleColumn> {
+    input.columns.iter().find(|column| {
+        copied_base(column).is_some_and(|copied| {
+            same_relation(&copied.relation, &base.relation)
+                && copied.column.eq_ignore_ascii_case(&base.column)
+        })
+    })
+}
+
+fn describe_cte(columns: usize, completeness: Completeness) -> String {
+    match (completeness, columns) {
+        (Completeness::Open, 0) => "CTE".to_string(),
+        _ => format!("CTE · {}", words::count_columns(columns)),
+    }
+}
+
+/// `type · input`, or the input alone when the type is not known.
+fn describe_column(input: &VisibleInput, column: &VisibleColumn) -> String {
+    match &column.data_type {
+        Some(data_type) => format!("{data_type} · {}", input.name),
+        None => input.name.clone(),
+    }
+}
+
+/// Words SingleStore reserves: a column of that name needs backticks.
+const RESERVED: &[&str] = &[
+    "add",
+    "all",
+    "alter",
+    "and",
+    "as",
+    "asc",
+    "between",
+    "by",
+    "case",
+    "check",
+    "column",
+    "create",
+    "cross",
+    "current_date",
+    "current_time",
+    "current_timestamp",
+    "database",
+    "default",
+    "delete",
+    "desc",
+    "distinct",
+    "drop",
+    "else",
+    "end",
+    "exists",
+    "false",
+    "for",
+    "from",
+    "full",
+    "group",
+    "having",
+    "if",
+    "in",
+    "index",
+    "inner",
+    "insert",
+    "interval",
+    "into",
+    "is",
+    "join",
+    "key",
+    "keys",
+    "left",
+    "like",
+    "limit",
+    "match",
+    "natural",
+    "not",
+    "null",
+    "on",
+    "or",
+    "order",
+    "outer",
+    "partition",
+    "primary",
+    "range",
+    "rank",
+    "references",
+    "right",
+    "row",
+    "rows",
+    "select",
+    "set",
+    "table",
+    "then",
+    "to",
+    "true",
+    "union",
+    "unique",
+    "update",
+    "use",
+    "using",
+    "values",
+    "when",
+    "where",
+    "with",
+];
+
+/// A name as it must be written: in backticks when it is not a plain word.
+pub(crate) fn write_name(name: &str) -> String {
+    let plain = name
+        .chars()
+        .next()
+        .is_some_and(|first| first.is_ascii_alphabetic() || first == '_')
+        && name.chars().all(|character| {
+            character.is_ascii_alphanumeric() || character == '_' || character == '$'
+        });
+    match plain && !RESERVED.contains(&name.to_lowercase().as_str()) {
+        true => name.to_string(),
+        false => format!("`{}`", name.replace('`', "``")),
+    }
+}
+
+fn write_relation(key: &RelationKey) -> String {
+    format!("{}.{}", write_name(&key.database), write_name(&key.table))
+}
