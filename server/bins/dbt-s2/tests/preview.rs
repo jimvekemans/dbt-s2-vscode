@@ -1,0 +1,586 @@
+//! `dbt-s2 preview`, `corpus --guard` previews, and a preview over a language-server
+//! session. The tests marked ignored need the local warehouse: run them through
+//! `server/scripts/fixture-warehouse.sh run`.
+
+use std::io::BufReader;
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::time::{Duration, Instant};
+
+use lsp_server::{Message, Notification, Request, RequestId};
+use serde_json::{Value, json};
+
+const VARIABLES: [&str; 5] = [
+    "SINGLESTORE_HOST",
+    "SINGLESTORE_PORT",
+    "SINGLESTORE_USER",
+    "SINGLESTORE_PASS",
+    "SINGLESTORE_DB",
+];
+
+const OFFLINE_PROFILE: [(&str, &str); 4] = [
+    ("SINGLESTORE_HOST", "127.0.0.1"),
+    ("SINGLESTORE_USER", "dbt_s2_dev"),
+    ("SINGLESTORE_PASS", "not-used-77d2"),
+    ("SINGLESTORE_DB", "dbt_s2_fixture"),
+];
+
+struct Run {
+    code: i32,
+    stdout: String,
+    stderr: String,
+}
+
+fn fixtures() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures")
+}
+
+fn scratch(name: &str) -> PathBuf {
+    let root = std::env::temp_dir()
+        .join(format!("dbt-s2-preview-tests-{}", std::process::id()))
+        .join(name);
+    let _ = std::fs::remove_dir_all(&root);
+    root
+}
+
+/// A copy of the fixture project and a cache directory beside it.
+fn prepare_copy(fixture: &str, name: &str) -> (PathBuf, PathBuf) {
+    let root = scratch(name);
+    copy_directory(&fixtures().join(fixture), &root.join("project"));
+    (root.join("project"), root.join("cache"))
+}
+
+fn copy_directory(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for entry in std::fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        let target = to.join(entry.file_name());
+        if entry.file_type().unwrap().is_dir() {
+            copy_directory(&entry.path(), &target);
+        } else {
+            std::fs::copy(entry.path(), &target).unwrap();
+        }
+    }
+}
+
+/// `environment` set on top of the inherited one, or replacing every SINGLESTORE_*
+/// when `Profile::Offline`.
+fn run(arguments: &[&str], profile: Profile) -> Run {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_dbt-s2"));
+    command.args(arguments);
+    if profile == Profile::Offline {
+        command.env_remove("DBT_S2_DRIVER");
+        for name in VARIABLES {
+            command.env_remove(name);
+        }
+        for (name, value) in OFFLINE_PROFILE {
+            command.env(name, value);
+        }
+    }
+    let output = command.output().unwrap();
+    Run {
+        code: output.status.code().unwrap_or(-1),
+        stdout: without_engine_lines(&String::from_utf8(output.stdout).unwrap()),
+        stderr: String::from_utf8(output.stderr).unwrap(),
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Profile {
+    Offline,
+    Live,
+}
+
+/// Debug builds of the fork print a `debug:warning=` line, and the engine its
+/// warnings block, to stdout.
+fn without_engine_lines(text: &str) -> String {
+    let mut kept = String::new();
+    let mut in_block = false;
+    for line in text.lines() {
+        if line.starts_with("=================== Errors and Warnings") {
+            in_block = true;
+            continue;
+        }
+        if in_block {
+            in_block = !line.is_empty();
+            continue;
+        }
+        if line.starts_with("debug:warning=") || line.is_empty() {
+            continue;
+        }
+        kept.push_str(line);
+        kept.push('\n');
+    }
+    kept
+}
+
+fn golden(name: &str) -> String {
+    let text =
+        std::fs::read_to_string(fixtures().join("live/goldens/messages.md")).unwrap();
+    let section = text.split(&format!("\n## {name}\n")).nth(1).unwrap();
+    section
+        .split("```\n")
+        .nth(1)
+        .unwrap()
+        .trim_end()
+        .to_string()
+}
+
+fn text(path: &Path) -> &str {
+    path.to_str().unwrap()
+}
+
+#[test]
+fn every_fixture_model_and_cte_resolves_to_a_statement_that_passes_the_guard() {
+    for fixture in ["live_shop", "mini_vault", "oracle_probe"] {
+        let (project, cache) = prepare_copy(fixture, &format!("guard-{fixture}"));
+        let ran = run(
+            &[
+                "corpus",
+                "--project",
+                text(&project),
+                "--cache-dir",
+                text(&cache),
+                "--guard",
+                "--format",
+                "json",
+            ],
+            Profile::Offline,
+        );
+        assert_eq!(ran.code, 0, "{fixture}: {}", ran.stderr);
+        let totals: Value = serde_json::from_str(&ran.stdout).unwrap();
+        let previews = &totals["guard"]["previews"];
+        assert!(
+            previews["models"].as_u64().unwrap() > 0,
+            "{fixture}: {previews}"
+        );
+        assert_eq!(previews["models_passed"], previews["models"], "{fixture}");
+        assert_eq!(previews["ctes_passed"], previews["ctes"], "{fixture}");
+    }
+    let shop = fixtures().join("artifacts/shop");
+    let ran = run(
+        &[
+            "--project-dir",
+            text(&shop),
+            "corpus",
+            "--artifacts",
+            text(&shop.join("target")),
+            "--guard",
+            "--format",
+            "json",
+        ],
+        Profile::Offline,
+    );
+    assert_eq!(ran.code, 0, "{}", ran.stderr);
+    let totals: Value = serde_json::from_str(&ran.stdout).unwrap();
+    let previews = &totals["guard"]["previews"];
+    assert_eq!(previews["models_passed"], previews["models"], "{previews}");
+    assert_eq!(previews["ctes_passed"], previews["ctes"], "{previews}");
+}
+
+#[test]
+fn print_sql_opens_no_connection() {
+    let (project, cache) = prepare_copy("live_shop", "print-sql");
+    let ran = run(
+        &[
+            "preview",
+            "order_payments",
+            "--cte",
+            "paid",
+            "--limit",
+            "50",
+            "--project",
+            text(&project),
+            "--cache-dir",
+            text(&cache),
+            "--print-sql",
+        ],
+        Profile::Offline,
+    );
+    assert_eq!(ran.code, 0, "{}", ran.stderr);
+    let expected = "\
+-- dbt-s2 preview: what would be sent to 127.0.0.1:3306 as dbt_s2_dev. No connection was opened; every table is assumed to exist.
+select table_schema, table_name, table_type
+from information_schema.tables
+where table_schema = 'dbt_s2_fixture' and table_name in ('stg_orders', 'stg_payments');
+with orders as (
+    select order_id, customer_id, amount, ordered_at
+    from `dbt_s2_fixture`.`stg_orders`
+),
+payments as (
+    select order_id, paid_amount, paid_at
+    from `dbt_s2_fixture`.`stg_payments`
+),
+paid as (
+    select
+        order_id,
+        sum(paid_amount) as paid_amount,
+        max(paid_at) as last_paid_at
+    from payments
+    group by order_id
+)
+select * from paid limit 51;
+";
+    assert_eq!(ran.stdout, expected);
+    assert!(
+        !cache.join("live/statements.sql").exists(),
+        "nothing was sent"
+    );
+}
+
+#[test]
+fn an_unknown_cte_is_named_with_the_ones_there_are() {
+    let (project, cache) = prepare_copy("live_shop", "unknown-cte");
+    let ran = run(
+        &[
+            "preview",
+            "order_payments",
+            "--cte",
+            "nope",
+            "--project",
+            text(&project),
+            "--cache-dir",
+            text(&cache),
+            "--print-sql",
+        ],
+        Profile::Offline,
+    );
+    assert_eq!(ran.code, 1);
+    assert!(
+        ran.stderr.contains("order_payments has no CTE nope in its main query; it has orders, payments, paid."),
+        "{}",
+        ran.stderr
+    );
+}
+
+#[test]
+fn impact_and_compiled_take_warehouse_columns() {
+    let (project, cache) = prepare_copy("live_shop", "warehouse-columns");
+    for arguments in [
+        vec!["compiled", "--warehouse-columns", "ignore", "stg_orders"],
+        vec![
+            "impact",
+            "--warehouse-columns",
+            "kept",
+            "--model",
+            "stg_orders",
+            "--column",
+            "order_id",
+        ],
+    ] {
+        let mut full = arguments.clone();
+        full.extend(["--project", text(&project), "--cache-dir", text(&cache)]);
+        let ran = run(&full, Profile::Offline);
+        assert_eq!(ran.code, 0, "{arguments:?}: {}", ran.stderr);
+    }
+}
+
+// ----------------------------------------------------------------------------------
+// Live
+// ----------------------------------------------------------------------------------
+
+fn live_preview(name: &str, arguments: &[&str]) -> Run {
+    assert_eq!(std::env::var("DBT_S2_LIVE_TESTS").as_deref(), Ok("1"));
+    let (project, cache) = prepare_copy("live_shop", name);
+    let mut full = vec!["preview"];
+    full.extend(arguments);
+    full.extend(["--project", text(&project), "--cache-dir", text(&cache)]);
+    let ran = run(&full, Profile::Live);
+    let password = std::env::var("SINGLESTORE_PASS").unwrap();
+    assert!(!ran.stdout.contains(&password) && !ran.stderr.contains(&password));
+    let log =
+        std::fs::read_to_string(cache.join("live/statements.sql")).unwrap_or_default();
+    assert!(
+        !log.contains(&password),
+        "the statement log holds the password"
+    );
+    ran
+}
+
+/// The golden header with the time replaced by what ran.
+fn assert_header(line: &str, golden_form: &str) {
+    let (shown, _) = line.rsplit_once(" · ").unwrap();
+    let (expected, _) = golden_form.rsplit_once(" · ").unwrap();
+    assert_eq!(shown, expected, "{line}");
+    let time = line.rsplit_once(" · ").unwrap().1;
+    assert!(time.ends_with(" s"), "{line}");
+}
+
+#[test]
+#[ignore = "needs the local warehouse: server/scripts/fixture-warehouse.sh run"]
+fn preview_of_a_model_prints_its_header_and_rows() {
+    let ran = live_preview("live-model", &["order_payments", "--limit", "5"]);
+    assert_eq!(ran.code, 0, "{}", ran.stderr);
+    let mut lines = ran.stdout.lines();
+    let header = lines.next().unwrap();
+    assert_header(
+        header,
+        "order_payments · default · 5 rows, more exist · 0.4 s",
+    );
+    let columns = lines.next().unwrap();
+    assert!(columns.starts_with("order_id  customer_id"), "{columns}");
+    assert_eq!(ran.stdout.lines().count(), 1 + 2 + 5);
+    eprintln!("{}", ran.stdout);
+}
+
+#[test]
+#[ignore = "needs the local warehouse: server/scripts/fixture-warehouse.sh run"]
+fn preview_of_a_cte_names_it_first() {
+    let ran = live_preview(
+        "live-cte",
+        &["order_payments", "--cte", "paid", "--output", "json"],
+    );
+    assert_eq!(ran.code, 0, "{}", ran.stderr);
+    let (header, page) = ran.stdout.split_once('\n').unwrap();
+    assert_header(header, &golden("result-header-cte-capped"));
+    let page: Value = serde_json::from_str(page).unwrap();
+    assert_eq!(page["rows"].as_array().unwrap().len(), 200);
+    assert_eq!(page["columns"][1]["type"], "decimal(40,2)");
+}
+
+#[test]
+#[ignore = "needs the local warehouse: server/scripts/fixture-warehouse.sh run"]
+fn preview_of_an_incremental_model_runs_incrementally_when_its_table_exists() {
+    let ran = live_preview(
+        "live-incremental",
+        &["orders_incremental", "--output", "csv"],
+    );
+    assert_eq!(ran.code, 0, "{}", ran.stderr);
+    let header = ran.stdout.lines().next().unwrap();
+    assert!(
+        header
+            .starts_with("orders_incremental · default · incremental run · 0 rows · "),
+        "{header}"
+    );
+    let ran = live_preview(
+        "live-full-refresh",
+        &[
+            "orders_incremental",
+            "--variant",
+            "full-refresh",
+            "--limit",
+            "3",
+        ],
+    );
+    let header = ran.stdout.lines().next().unwrap();
+    assert!(
+        header.starts_with(
+            "orders_incremental · default · full refresh · 3 rows, more exist · "
+        ),
+        "{header}"
+    );
+}
+
+#[test]
+#[ignore = "needs the local warehouse: server/scripts/fixture-warehouse.sh run"]
+fn preview_of_a_model_whose_upstream_is_not_built_sends_nothing() {
+    let ran = live_preview("live-missing", &["customer_orders"]);
+    assert_eq!(ran.code, 1, "{}", ran.stderr);
+    assert_eq!(ran.stdout.trim_end(), golden("result-header-not-sent"));
+    let said: Vec<&str> = ran.stderr.trim_end().lines().collect();
+    assert_eq!(
+        said[said.len() - 2..].join("\n"),
+        golden("upstream-missing"),
+        "the last two lines, after the engine's warnings"
+    );
+}
+
+// ----------------------------------------------------------------------------------
+// Live, over a language-server session
+// ----------------------------------------------------------------------------------
+
+struct Session {
+    child: Child,
+    reader: BufReader<UnixStream>,
+    writer: UnixStream,
+    next_id: i32,
+}
+
+impl Session {
+    fn start(project: &Path, cache: &Path) -> Session {
+        let socket = cache.parent().unwrap().join("lsp.sock");
+        let _ = std::fs::remove_file(&socket);
+        let listener = UnixListener::bind(&socket).unwrap();
+        let child = Command::new(env!("CARGO_BIN_EXE_dbt-s2"))
+            .args(["lsp", "--pipe", text(&socket)])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let (stream, _) = listener.accept().unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(120)))
+            .unwrap();
+        let mut session = Session {
+            child,
+            reader: BufReader::new(stream.try_clone().unwrap()),
+            writer: stream,
+            next_id: 0,
+        };
+        let options = json!({"projectDir": text(project), "cacheDir": text(cache)});
+        let id = session.send_request(
+            "initialize",
+            json!({"processId": null, "rootUri": null, "capabilities": {},
+                   "initializationOptions": options}),
+        );
+        session.wait_for(&id).unwrap();
+        session.notify("initialized", json!({}));
+        session
+    }
+
+    fn send_request(&mut self, method: &str, params: Value) -> RequestId {
+        self.next_id += 1;
+        let id = RequestId::from(self.next_id);
+        Message::from(Request::new(id.clone(), method.to_string(), params))
+            .write(&mut self.writer)
+            .unwrap();
+        id
+    }
+
+    fn notify(&mut self, method: &str, params: Value) {
+        Message::from(Notification::new(method.to_string(), params))
+            .write(&mut self.writer)
+            .unwrap();
+    }
+
+    fn wait_for(&mut self, id: &RequestId) -> Result<Value, String> {
+        loop {
+            let message = Message::read(&mut self.reader)
+                .unwrap()
+                .expect("server left");
+            if let Message::Response(response) = message
+                && response.id == *id
+            {
+                return response.response_result.map_err(|error| error.message);
+            }
+        }
+    }
+
+    fn wait_until_ready(&mut self) {
+        loop {
+            let message = Message::read(&mut self.reader)
+                .unwrap()
+                .expect("server left");
+            if let Message::Notification(note) = message
+                && note.method == "dbtS2/status"
+                && note.params["phase"] == "ready"
+            {
+                return;
+            }
+        }
+    }
+
+    fn shutdown(mut self) {
+        let id = self.send_request("shutdown", Value::Null);
+        let _ = self.wait_for(&id);
+        self.notify("exit", Value::Null);
+        let _ = self.child.wait();
+    }
+}
+
+/// Queries of other sessions of this user that are still running `sleep(`.
+fn count_sleeping_queries() -> usize {
+    use arrow::array::AsArray;
+    use s2_warehouse::{
+        Channel, ConnectionDetails, QueryLimits, SessionSetup, SettingValue, Warehouse,
+        prepare_read_only_statement,
+    };
+    let env = |name: &str| std::env::var(name).unwrap();
+    let details = ConnectionDetails::for_target("live_shop", "default")
+        .with_setting("host", SettingValue::Text(env("SINGLESTORE_HOST")))
+        .with_setting("port", SettingValue::Number(env("SINGLESTORE_PORT")))
+        .with_setting("user", SettingValue::Text(env("SINGLESTORE_USER")))
+        .with_setting("password", SettingValue::Text(env("SINGLESTORE_PASS")))
+        .with_setting("database", SettingValue::Text(env("SINGLESTORE_DB")));
+    let driver_path = PathBuf::from(env("DBT_S2_DRIVER"));
+    let driver =
+        s2_adbc::locate_driver(Some(&driver_path), Path::new("/nonexistent/x"))
+            .unwrap();
+    let warehouse =
+        s2_adbc::AdbcWarehouse::connect(&details, &driver, &SessionSetup::default())
+            .unwrap();
+    let sql = "select cast(count(*) as char) from information_schema.processlist \
+               where command = 'Query' and info like '%sleep(30)%' and id <> connection_id()";
+    let statement = prepare_read_only_statement(sql).unwrap();
+    let result = warehouse
+        .query(&statement, Channel::Metadata, &QueryLimits::catalog())
+        .unwrap();
+    let _ = warehouse.close();
+    let column = result.batches[0]
+        .column(0)
+        .as_string::<i32>()
+        .value(0)
+        .to_string();
+    column.parse().unwrap()
+}
+
+#[test]
+#[ignore = "needs the local warehouse: server/scripts/fixture-warehouse.sh run"]
+fn a_cancelled_preview_answers_within_a_second_and_leaves_the_server() {
+    assert_eq!(std::env::var("DBT_S2_LIVE_TESTS").as_deref(), Ok("1"));
+    let (project, cache) = prepare_copy("live_shop", "lsp-cancel");
+    std::fs::write(
+        project.join("models/marts/slow_orders.sql"),
+        "select sleep(30) as slept, order_id\nfrom {{ ref('stg_orders') }}\nwhere order_id = 1\n",
+    )
+    .unwrap();
+    let mut session = Session::start(&project, &cache);
+    session.wait_until_ready();
+    let accepted = json!({
+        "accepted": {
+            "host": std::env::var("SINGLESTORE_HOST").unwrap(),
+            "port": std::env::var("SINGLESTORE_PORT").unwrap(),
+            "user": std::env::var("SINGLESTORE_USER").unwrap(),
+        },
+        "driverPath": std::env::var("DBT_S2_DRIVER").unwrap(),
+    });
+    let id = session.send_request("dbtS2/goLive", accepted);
+    let live = session.wait_for(&id).unwrap();
+    assert_eq!(live["connection"]["phase"], "live", "{live}");
+
+    let uri = format!(
+        "file://{}",
+        project.join("models/marts/slow_orders.sql").display()
+    );
+    let preview = session.send_request(
+        "dbtS2/previewRows",
+        json!({"textDocument": {"uri": uri}, "scope": {"kind": "model"},
+               "rowLimit": 10, "timeoutSeconds": 60, "unsaved": false}),
+    );
+    let started = Instant::now();
+    while count_sleeping_queries() == 0 {
+        assert!(
+            started.elapsed() < Duration::from_secs(20),
+            "the statement never ran"
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let cancelled_at = Instant::now();
+    session.notify("$/cancelRequest", json!({"id": preview}));
+    let result = session.wait_for(&preview).unwrap();
+    let answered = cancelled_at.elapsed();
+    assert_eq!(result["outcome"], "cancelled", "{result}");
+    assert!(
+        result["header"]
+            .as_str()
+            .unwrap()
+            .starts_with("slow_orders · default · cancelled after "),
+        "{result}"
+    );
+    assert!(
+        answered < Duration::from_secs(1),
+        "answered after {answered:?}"
+    );
+    while count_sleeping_queries() > 0 {
+        assert!(
+            cancelled_at.elapsed() < Duration::from_secs(2),
+            "still on the server after {:?}",
+            cancelled_at.elapsed()
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let gone = cancelled_at.elapsed();
+    eprintln!("answered after {answered:?}, gone from the server after {gone:?}");
+    session.shutdown();
+}

@@ -12,6 +12,7 @@ Examples:
   dbt-s2 trace --artifacts target --model dim_customer --column customer_name
   dbt-s2 ping --project .
   dbt-s2 sync --project . --report warehouse-columns.md
+  dbt-s2 preview --project . order_payments --cte paid
 
 Where the project comes from:
   --project <dir>    compile the project offline, in-process, with the embedded dbt
@@ -24,7 +25,44 @@ Exit codes:
   0  success
   1  error (the message names the file, node, relation or variable)
   2  usage error (unknown flag or missing argument)
-  3  cannot connect to SingleStore (dbt-s2 ping, dbt-s2 sync)";
+  3  cannot connect to SingleStore (dbt-s2 ping, dbt-s2 sync, dbt-s2 preview)";
+
+const PREVIEW_HELP: &str = "\
+Examples:
+  dbt-s2 preview --project . order_payments
+  dbt-s2 preview --project . order_payments --cte paid --limit 50
+  dbt-s2 preview --project . orders_incremental --variant full-refresh
+  dbt-s2 preview --project . order_payments --output csv > rows.csv
+  dbt-s2 preview --project . order_payments --print-sql
+
+Compiles the project offline, then sends one read-only SELECT: the model's compiled
+SQL as written, or the part of it up to one CTE of its main query followed by
+`select * from <cte>`. A row limit is appended (one row more than shown, so the
+header can say whether more exist); a statement with a LIMIT of its own is sent as
+written, and a UNION is wrapped in `select * from (...) limit N`. Before that, one
+read of information_schema.tables checks that every table it reads exists: a missing
+source, or an upstream model that is not built on the target, stops the preview with
+the dbt command that builds it. Nothing else is sent; the project is never run.
+
+--variant auto previews an incremental model as its incremental run when its own
+table exists, else as the full refresh.
+
+The first line printed is the header: scope, model, target, variant, rows and time.
+--output table aligns the rows (numbers right-aligned, NULL for null, long text
+shortened); csv writes every value whole; json writes the result page the editor
+shows. Statements sent are appended to <cache dir>/live/statements.sql.
+
+Environment:
+  DBT_S2_PROJECT, DBT_S2_PROFILES_DIR, DBT_S2_TARGET, DBT_S2_VARS, DBT_S2_CACHE_DIR,
+  DBT_S2_DRIVER, DBT_S2_PRINT_SQL, DBT_S2_ROW_LIMIT, DBT_S2_TIMEOUT_SECONDS, and the
+  variables profiles.yml reads (for example SINGLESTORE_HOST, SINGLESTORE_PASS).
+
+Exit codes:
+  0  the rows were read (or, with --print-sql, the statements were printed)
+  1  not sent (the read-only guard refused it, or a table it reads is missing),
+     rejected by SingleStore, stopped by the time limit, or cannot go live
+  2  usage error
+  3  cannot connect: host unreachable, login refused, encryption failed";
 
 const PING_HELP: &str = "\
 Examples:
@@ -67,6 +105,7 @@ const SYNC_HELP: &str = "\
 Examples:
   dbt-s2 sync --project .
   dbt-s2 sync --project . --report warehouse-columns.md
+  dbt-s2 preview --project . order_payments --cte paid
   dbt-s2 sync --project . --print-sql
 
 Compiles the project offline, then reads the columns of every source table, and of
@@ -192,6 +231,10 @@ pub enum Command {
     /// misses
     #[command(after_long_help = SYNC_HELP)]
     Sync(SyncArgs),
+
+    /// Show the first rows of a model, or of one CTE of it, from SingleStore
+    #[command(after_long_help = PREVIEW_HELP)]
+    Preview(PreviewArgs),
 
     /// Print the compiled SQL of one model
     #[command(after_long_help = "Examples:\n  \
@@ -336,6 +379,11 @@ pub struct ImpactArgs {
     #[command(flatten)]
     pub source: SourceArgs,
 
+    /// Whether to use the warehouse columns kept for this project's connection (by
+    /// dbt-s2 sync or the editor); --project only
+    #[arg(long, env = "DBT_S2_WAREHOUSE_COLUMNS", default_value = "kept")]
+    pub warehouse_columns: WarehouseColumnsArg,
+
     /// Model whose columns change: its name or unique id
     #[arg(long, env = "DBT_S2_MODEL")]
     pub model: String,
@@ -356,7 +404,8 @@ pub struct CorpusArgs {
     pub warehouse_columns: WarehouseColumnsArg,
 
     /// Also run every compiled model through live mode's read-only guard and count
-    /// the results per reason (details in --report)
+    /// the results per reason, and resolve every model and main-query CTE as a
+    /// preview without a connection (details in --report)
     #[arg(long, env = "DBT_S2_GUARD")]
     pub guard: bool,
 
@@ -382,6 +431,11 @@ pub enum VariantArg {
 pub struct CompiledArgs {
     #[command(flatten)]
     pub source: SourceArgs,
+
+    /// Whether to use the warehouse columns kept for this project's connection (by
+    /// dbt-s2 sync or the editor); --project only
+    #[arg(long, env = "DBT_S2_WAREHOUSE_COLUMNS", default_value = "kept")]
+    pub warehouse_columns: WarehouseColumnsArg,
 
     /// Model name or unique id, e.g. dim_customer
     pub model: String,
@@ -435,11 +489,79 @@ pub struct SyncArgs {
     pub report: Option<PathBuf>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum PreviewVariantArg {
+    /// The incremental run when the model's own table exists, else the full refresh
+    Auto,
+    /// As a normal run of an incremental model (`is_incremental()` true)
+    Incremental,
+    /// As `--full-refresh` renders it
+    FullRefresh,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum PreviewOutputArg {
+    /// Aligned columns, numbers right-aligned, NULL for null, long text shortened
+    Table,
+    /// Comma-separated, a header row first, every value whole, NULL as an empty field
+    Csv,
+    /// The result page the editor shows
+    Json,
+}
+
+#[derive(Debug, Args)]
+pub struct PreviewArgs {
+    /// Model name or unique id, e.g. order_payments
+    pub model: String,
+
+    /// dbt project whose model and profile are used (holds dbt_project.yml)
+    #[arg(long, env = "DBT_S2_PROJECT", default_value = ".")]
+    pub project: PathBuf,
+
+    #[command(flatten)]
+    pub engine: EngineArgs,
+
+    /// Preview this CTE of the model's main query instead of the whole model
+    #[arg(long)]
+    pub cte: Option<String>,
+
+    /// Which render of an incremental model to run
+    #[arg(long, default_value = "auto")]
+    pub variant: PreviewVariantArg,
+
+    /// Rows to show at most, 1 to 5,000
+    #[arg(long, env = "DBT_S2_ROW_LIMIT", default_value = "200",
+          value_parser = clap::value_parser!(u32).range(1..=5000))]
+    pub limit: u32,
+
+    /// Seconds after which the statement is stopped, 1 to 600
+    #[arg(long, env = "DBT_S2_TIMEOUT_SECONDS", default_value = "60",
+          value_parser = clap::value_parser!(u32).range(1..=600))]
+    pub timeout: u32,
+
+    /// How to print the rows
+    #[arg(long, default_value = "table")]
+    pub output: PreviewOutputArg,
+
+    /// The SingleStore driver file (libadbc_driver_singlestore.so), an absolute path;
+    /// searched before the bundled and the system location
+    #[arg(long, env = "DBT_S2_DRIVER")]
+    pub driver: Option<PathBuf>,
+
+    /// Print the statements that would be sent (the table lookup and the preview), as
+    /// SQL ending in `;`, and open no connection; every table is assumed to exist
+    #[arg(long, env = "DBT_S2_PRINT_SQL")]
+    pub print_sql: bool,
+}
+
 impl Command {
     /// The project source, for every command that reads a project.
     pub fn source(&self) -> Option<&SourceArgs> {
         match self {
-            Command::Lsp(_) | Command::Ping(_) | Command::Sync(_) => None,
+            Command::Lsp(_)
+            | Command::Ping(_)
+            | Command::Sync(_)
+            | Command::Preview(_) => None,
             Command::Lineage(args) => Some(&args.source),
             Command::Trace(args) => Some(&args.source),
             Command::Impact(args) => Some(&args.source),
@@ -531,13 +653,50 @@ mod tests {
     }
 
     #[test]
+    fn preview_help_documents_flags_exit_codes_and_plain_words() {
+        let mut preview = Cli::command().find_subcommand("preview").unwrap().clone();
+        let help = preview.render_long_help().to_string();
+        for expected in [
+            "--cte",
+            "--variant",
+            "--limit",
+            "--timeout",
+            "--output",
+            "--print-sql",
+            "--driver",
+            "auto",
+            "incremental",
+            "full-refresh",
+            "table",
+            "csv",
+            "json",
+            "3  cannot connect",
+            "information_schema.tables",
+        ] {
+            assert!(
+                help.contains(expected),
+                "dbt-s2 preview --help lacks {expected}"
+            );
+        }
+        for word in ["ADBC", "Arrow", "sidecar", "snapshot"] {
+            assert!(!help.contains(word), "dbt-s2 preview --help says {word}");
+        }
+    }
+
+    #[test]
+    fn version_is_the_extension_version() {
+        let error = Cli::try_parse_from(["dbt-s2", "--version"]).unwrap_err();
+        assert_eq!(error.to_string().trim(), "dbt-s2 0.2.0");
+    }
+
+    #[test]
     fn help_exists_at_every_level() {
         let root = Cli::command();
         let mut names = vec![vec!["dbt-s2", "--help"]];
         for sub in root.get_subcommands() {
             names.push(vec!["dbt-s2", sub.get_name(), "--help"]);
         }
-        assert_eq!(names.len(), 9);
+        assert_eq!(names.len(), 10);
         for argv in names {
             let error = Cli::try_parse_from(&argv).unwrap_err();
             assert_eq!(

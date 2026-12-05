@@ -36,7 +36,7 @@ const FRESH_PROCESS: &str = "DBT_S2_TEST_FRESH_PROCESS";
 
 type Test = (&'static str, fn());
 
-const TESTS: [Test; 13] = [
+const TESTS: [Test; 14] = [
     (
         "nothing_connects_before_an_explicit_go_live",
         nothing_connects_before_an_explicit_go_live,
@@ -66,6 +66,10 @@ const TESTS: [Test; 13] = [
         preview_of_a_model_whose_upstream_is_not_built_sends_nothing,
     ),
     ("preview_fails_while_offline", preview_fails_while_offline),
+    (
+        "preview_right_after_a_save_runs_the_saved_text",
+        preview_right_after_a_save_runs_the_saved_text,
+    ),
     (
         "preview_is_answered_later_while_hover_stays_fast",
         preview_is_answered_later_while_hover_stays_fast,
@@ -1297,5 +1301,34 @@ fn forget_warehouse_columns_traces_from_yaml_again() {
             .count(),
         0
     );
+    client.shutdown();
+}
+
+fn preview_right_after_a_save_runs_the_saved_text() {
+    let connector = FakeConnector::new();
+    let mut client = Client::start("preview-after-save", connector);
+    client.wait_until_ready();
+    client.request("dbtS2/goLive", accepted());
+    let file = client.project.join("models/staging/stg_payments.sql");
+    let saved = std::fs::read_to_string(&file)
+        .unwrap()
+        .replace("select *", "select payment_id, paid_amount");
+    std::fs::write(&file, saved).unwrap();
+    let uri = client.uri("models/staging/stg_payments.sql");
+    client.notify(
+        "textDocument/didSave",
+        json!({"textDocument": {"uri": uri}}),
+    );
+    let id =
+        client.preview("models/staging/stg_payments.sql", json!({"kind": "model"}));
+    let result = client.wait_for_answer(&id).unwrap();
+    assert!(
+        result["sql"]
+            .as_str()
+            .unwrap()
+            .starts_with("select payment_id, paid_amount"),
+        "{result}"
+    );
+    assert_eq!(result["stale"], false);
     client.shutdown();
 }

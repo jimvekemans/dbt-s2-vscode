@@ -6,6 +6,7 @@ mod commands;
 mod guard_report;
 mod live;
 mod output;
+mod preview;
 mod source;
 mod sync;
 
@@ -48,6 +49,7 @@ fn main() -> miette::Result<ExitCode> {
         Command::Compiled(args) => commands::show_compiled(&cli, args),
         Command::Ping(args) => return live::run_ping(&cli, args),
         Command::Sync(args) => return sync::run_sync(&cli, args),
+        Command::Preview(args) => return preview::run_preview(&cli, args),
     };
     done.map(|()| ExitCode::SUCCESS)
 }

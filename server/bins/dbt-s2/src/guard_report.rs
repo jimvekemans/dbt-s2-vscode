@@ -3,6 +3,11 @@
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
+use s2_graph::ProjectLineage;
+use s2_live::{
+    StatementRequest, StatementScope, VariantChoice, gather_main_query_ctes,
+    resolve_statement, shape_preview_statement,
+};
 use s2_project::{NodeKind, ProjectSnapshot, RenderVariant};
 use s2_sql::locate_tokens;
 use s2_sql::sqlparser::tokenizer::Token;
@@ -15,6 +20,17 @@ pub struct GuardReport {
     pub passed: usize,
     /// Renders whose `sql_header` statements were set aside before the guard.
     pub with_header_statements: usize,
+    pub refused: Vec<Refusal>,
+}
+
+/// Every model and every main-query CTE, resolved as `dbt-s2 preview --print-sql`
+/// would: no connection, every table assumed to exist.
+pub struct PreviewCheck {
+    pub models: usize,
+    /// Models whose every render resolves.
+    pub models_passed: usize,
+    pub ctes: usize,
+    pub ctes_passed: usize,
     pub refused: Vec<Refusal>,
 }
 
@@ -59,6 +75,89 @@ pub fn check_compiled_models(snapshot: &ProjectSnapshot) -> GuardReport {
         }
     }
     report
+}
+
+pub fn check_previews(
+    snapshot: &ProjectSnapshot,
+    lineage: &ProjectLineage,
+) -> PreviewCheck {
+    let mut check = PreviewCheck {
+        models: 0,
+        models_passed: 0,
+        ctes: 0,
+        ctes_passed: 0,
+        refused: Vec::new(),
+    };
+    let tables = crate::preview::EveryTableExists::<std::io::Sink> { printer: None };
+    let models = snapshot
+        .enabled_nodes()
+        .filter(|node| node.kind == NodeKind::Model && !node.renders.is_empty());
+    for node in models {
+        check.models += 1;
+        let mut model_passed = true;
+        for render in &node.renders {
+            let variant = match render.variant {
+                RenderVariant::Normal => VariantChoice::Incremental,
+                RenderVariant::FullRefresh => VariantChoice::FullRefresh,
+            };
+            let ctes = gather_main_query_ctes(&render.sql);
+            let scopes = std::iter::once(StatementScope::Model)
+                .chain(ctes.iter().map(|cte| StatementScope::Cte(cte.name.clone())));
+            for scope in scopes {
+                let is_cte = scope != StatementScope::Model;
+                let request = StatementRequest {
+                    project: snapshot,
+                    model: node.id.clone(),
+                    variant,
+                    scope,
+                    target: "default".to_string(),
+                    user: "dbt-s2".to_string(),
+                };
+                let outcome = resolve_statement(&request, lineage, &tables)
+                    .map(|resolved| shape_preview_statement(&resolved, 200));
+                if is_cte && render.variant == RenderVariant::Normal {
+                    check.ctes += 1;
+                    check.ctes_passed += usize::from(outcome.is_ok());
+                }
+                if let Err(refused) = outcome {
+                    if !is_cte {
+                        model_passed = false;
+                    }
+                    check.refused.push(Refusal {
+                        node: node.id.0.clone(),
+                        variant: render.variant,
+                        reason: "preview",
+                        message: refused.message(),
+                    });
+                }
+            }
+        }
+        check.models_passed += usize::from(model_passed);
+    }
+    check
+}
+
+pub fn render_previews(check: &PreviewCheck) -> String {
+    format!(
+        "Previews: {} of {} models and {} of {} main-query CTEs resolve to a statement \
+         the guard accepts\n",
+        check.models_passed, check.models, check.ctes_passed, check.ctes
+    )
+}
+
+pub fn previews_to_json(check: &PreviewCheck) -> Value {
+    let refused: Vec<Value> = check
+        .refused
+        .iter()
+        .map(|refusal| json!({"node": refusal.node, "message": refusal.message}))
+        .collect();
+    json!({
+        "models": check.models,
+        "models_passed": check.models_passed,
+        "ctes": check.ctes,
+        "ctes_passed": check.ctes_passed,
+        "refused": refused,
+    })
 }
 
 /// The text after the last `;` that is followed by more than comments, and how many

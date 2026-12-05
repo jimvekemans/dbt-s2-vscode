@@ -5,7 +5,7 @@ use s2_project::RenderVariant;
 use crate::actual;
 use crate::cli::{
     Cli, CompiledArgs, CorpusArgs, Direction, ImpactArgs, LineageArgs, LspArgs,
-    OutputFormat, TraceArgs, VariantArg, WarehouseColumnsArg,
+    OutputFormat, TraceArgs, VariantArg,
 };
 use crate::guard_report;
 use crate::output;
@@ -61,7 +61,7 @@ pub fn show_trace(cli: &Cli, args: &TraceArgs) -> miette::Result<()> {
 }
 
 pub fn show_impact(cli: &Cli, args: &ImpactArgs) -> miette::Result<()> {
-    let project = load_project(cli, &args.source, WarehouseColumnsArg::Ignore)?;
+    let project = load_project(cli, &args.source, args.warehouse_columns)?;
     let lineage = &project.indexed.lineage;
     let columns = args
         .columns
@@ -93,6 +93,12 @@ pub fn summarize_corpus(cli: &Cli, args: &CorpusArgs) -> miette::Result<()> {
     let guard = args
         .guard
         .then(|| guard_report::check_compiled_models(&project.indexed.snapshot));
+    let previews = args.guard.then(|| {
+        guard_report::check_previews(
+            &project.indexed.snapshot,
+            &project.indexed.lineage,
+        )
+    });
     if let Some(report_path) = &args.report {
         let mut report = output::corpus_to_json(&summary);
         if let Some(comparison) = &comparison {
@@ -100,6 +106,9 @@ pub fn summarize_corpus(cli: &Cli, args: &CorpusArgs) -> miette::Result<()> {
         }
         if let Some(guard) = &guard {
             report["guard"] = guard_report::guard_to_json(guard);
+        }
+        if let Some(previews) = &previews {
+            report["guard"]["previews"] = guard_report::previews_to_json(previews);
         }
         let text = serde_json::to_string_pretty(&report).into_diagnostic()?;
         std::fs::write(report_path, text)
@@ -115,6 +124,9 @@ pub fn summarize_corpus(cli: &Cli, args: &CorpusArgs) -> miette::Result<()> {
             if let Some(guard) = &guard {
                 print!("{}", guard_report::render_guard(guard));
             }
+            if let Some(previews) = &previews {
+                print!("{}", guard_report::render_previews(previews));
+            }
         }
         OutputFormat::Json => {
             let mut totals = output::corpus_totals_to_json(&summary);
@@ -124,6 +136,11 @@ pub fn summarize_corpus(cli: &Cli, args: &CorpusArgs) -> miette::Result<()> {
             if let Some(guard) = &guard {
                 let mut counts = guard_report::guard_to_json(guard);
                 counts["refused"] = serde_json::Value::Null;
+                if let Some(previews) = &previews {
+                    let mut checked = guard_report::previews_to_json(previews);
+                    checked["refused"] = serde_json::Value::Null;
+                    counts["previews"] = checked;
+                }
                 totals["guard"] = counts;
             }
             println!("{totals:#}")
@@ -149,7 +166,7 @@ pub fn show_compiled(cli: &Cli, args: &CompiledArgs) -> miette::Result<()> {
         VariantArg::Normal => RenderVariant::Normal,
         VariantArg::FullRefresh => RenderVariant::FullRefresh,
     };
-    let project = load_project(cli, &args.source, WarehouseColumnsArg::Ignore)?;
+    let project = load_project(cli, &args.source, args.warehouse_columns)?;
     let snapshot = &project.indexed.snapshot;
     let node = snapshot.find_node(&args.model).ok_or_else(|| {
         miette!(
