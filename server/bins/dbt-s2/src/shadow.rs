@@ -226,10 +226,24 @@ fn is_safe_for_the_client(sql: &str) -> bool {
     })
 }
 
-/// `` `db`.`table` ``, or `None` (counted) when a name would not be read back as is.
+/// Their tables exist on every server, and `shadow.sh` never touches them.
+fn is_engine_database(database: &str) -> bool {
+    ["information_schema", "memsql", "cluster"]
+        .contains(&database.to_lowercase().as_str())
+}
+
+/// `` `db`.`table` ``, or `None` (counted) when the table is the engine's own or a
+/// name would not be read back as is.
 fn name_table(node: &ProjectNode, counts: &mut ShadowCounts) -> Option<String> {
     let database = &node.relation.database;
     let table = &node.relation.table;
+    if is_engine_database(database) {
+        *counts
+            .skipped
+            .entry("in a database of SingleStore itself")
+            .or_default() += 1;
+        return None;
+    }
     let plain_database = !database.is_empty()
         && database
             .chars()
@@ -411,6 +425,15 @@ mod tests {
             "create table if not exists `db`.`t` (`s2_shadow_no_columns` text) comment \
              's2-shadow inferred'"
         );
+    }
+
+    #[test]
+    fn tables_of_the_engine_itself_are_left_out() {
+        assert!(is_engine_database("information_schema"));
+        assert!(is_engine_database("INFORMATION_SCHEMA"));
+        assert!(is_engine_database("memsql"));
+        assert!(is_engine_database("cluster"));
+        assert!(!is_engine_database("shop"));
     }
 
     #[test]
