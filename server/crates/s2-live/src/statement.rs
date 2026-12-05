@@ -246,7 +246,9 @@ pub fn resolve_statement(
             names.extend(statement.reads.iter().cloned());
         }
     }
-    if candidates.len() > 1 {
+    if candidates.contains(&RenderVariant::Normal)
+        && node.config.materialization == Materialization::Incremental
+    {
         names.insert(own.clone());
     }
     let names: Vec<RelationKey> = names.into_iter().collect();

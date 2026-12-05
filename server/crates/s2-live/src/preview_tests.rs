@@ -558,6 +558,13 @@ fn variant_is_full_refresh_when_the_own_table_is_missing() {
         refused.command(),
         Some("dbt run --select orders_incremental")
     );
+    let resolved =
+        resolve_statement(&forced, &lineage, &FakeTables::fixture()).unwrap();
+    assert_eq!(
+        resolved.variant,
+        RenderVariant::Normal,
+        "its own table exists"
+    );
     forced.variant = VariantChoice::FullRefresh;
     let resolved = resolve_statement(&forced, &lineage, &unbuilt).unwrap();
     assert_eq!(resolved.variant, RenderVariant::FullRefresh);
