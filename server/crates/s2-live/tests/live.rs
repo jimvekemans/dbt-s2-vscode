@@ -99,3 +99,20 @@ fn the_type_probe_page_equals_its_golden_file() {
         panic!("differs at line {first:?}");
     }
 }
+
+#[test]
+#[ignore = "needs the local warehouse: server/scripts/fixture-warehouse.sh run"]
+fn wrapped_shapes_run_on_the_engine_and_stop_one_row_past_the_page() {
+    let warehouse = connect_live();
+    for sql in [
+        "select order_id from stg_orders where order_id <= 5 \
+         union all select order_id from stg_orders where order_id <= 5 \
+         option (materialize_ctes = 'off')",
+        "(select order_id from stg_orders where order_id <= 5)",
+    ] {
+        let shaped = shape_preview_statement(&resolved_select(sql), 2);
+        assert!(shaped.as_str().starts_with("select * from (\n"), "{shaped}");
+        assert!(count_rows(&warehouse, shaped.as_str()) <= 3, "{shaped}");
+    }
+    let _ = warehouse.close();
+}

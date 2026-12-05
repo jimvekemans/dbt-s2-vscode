@@ -50,7 +50,7 @@ pub use page::{
 };
 pub use relations::gather_relations_to_sync;
 pub use report::{ReportContext, render_sync_report};
-pub use shape::shape_preview_statement;
+pub use shape::{PreviewShape, ShapedPreview, shape_preview, shape_preview_statement};
 pub use statement::{
     CannotResolve, MainQueryCte, MissingTables, ResolvedStatement, StatementRequest,
     StatementScope, TableLookup, TemplateSpot, VariantChoice, WarehouseTables,

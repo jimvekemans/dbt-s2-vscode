@@ -1,7 +1,8 @@
-//! The preview statement: the resolved one with a row limit, wrapped only when the
-//! limit cannot be appended, because a derived table loses its `ORDER BY`. A set
-//! operation is always wrapped: SingleStore binds a trailing `LIMIT` (and `ORDER BY`)
-//! to its last branch, where the parser binds it to the whole.
+//! The preview statement: the resolved one with a row limit. The limit is appended
+//! only to a plain SELECT, because a derived table loses its `ORDER BY`; every other
+//! body is wrapped. SingleStore binds a limit after a set operation to its last
+//! branch, and refuses one after a parenthesised query or inside a derived table
+//! before an `OPTION (…)`.
 
 use s2_sql::locate_tokens;
 use s2_sql::sqlparser::ast::{Expr, LimitClause, Query, SetExpr, Statement, Value};
@@ -11,31 +12,98 @@ use s2_warehouse::{ReadOnlySql, prepare_read_only_statement};
 
 use crate::ResolvedStatement;
 
-/// One row more than shown, so the page knows whether more exist. A statement with a
-/// limit of its own is sent as written; the fetch stops at the row cap.
+/// How the row limit was put on the statement.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum PreviewShape {
+    LimitAppended,
+    /// `select * from (…) as s2_preview limit N`, any `OPTION (…)` after it.
+    Wrapped,
+    /// It has a limit of its own; the fetch stops at the row cap.
+    OwnLimit,
+    /// No limit could be put on it safely; the fetch stops at the row cap.
+    AsWritten,
+}
+
+impl PreviewShape {
+    pub fn name(self) -> &'static str {
+        match self {
+            PreviewShape::LimitAppended => "limit appended",
+            PreviewShape::Wrapped => "wrapped",
+            PreviewShape::OwnLimit => "own limit, sent as written",
+            PreviewShape::AsWritten => "no limit, sent as written",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ShapedPreview {
+    pub statement: ReadOnlySql,
+    pub shape: PreviewShape,
+}
+
+/// One row more than shown, so the page knows whether more exist.
 pub fn shape_preview_statement(
     resolved: &ResolvedStatement,
     max_rows: usize,
 ) -> ReadOnlySql {
-    let sql = resolved.statement.as_str();
+    shape_preview(resolved, max_rows).statement
+}
+
+pub fn shape_preview(resolved: &ResolvedStatement, max_rows: usize) -> ShapedPreview {
     let wanted = max_rows.saturating_add(1);
+    let sql = resolved.statement.as_str();
+    let (limited, shape) = limit_text(sql, wanted, find_trailing_option);
+    ShapedPreview {
+        statement: limited.unwrap_or_else(|| resolved.statement.clone()),
+        shape,
+    }
+}
+
+/// The limited statement, or `None` when it is sent as written.
+fn limit_text(
+    sql: &str,
+    wanted: usize,
+    locate_option: fn(&str) -> Option<usize>,
+) -> (Option<ReadOnlySql>, PreviewShape) {
     let Some(query) = parse_query(sql) else {
-        return resolved.statement.clone();
+        return (None, PreviewShape::AsWritten);
     };
     if query.limit_clause.is_some() || query.fetch.is_some() {
-        return resolved.statement.clone();
+        return (None, PreviewShape::OwnLimit);
     }
-    let appended = match query.body.as_ref() {
-        SetExpr::SetOperation { .. } => None,
-        _ => append_limit(sql, &query, wanted),
+    let option_start = match query.options.is_empty() {
+        true => Some(sql.len()),
+        false => locate_option(sql),
     };
-    if let Some(statement) =
-        appended.and_then(|text| accept_limited(&text, &query, wanted))
-    {
-        return statement;
+    let Some(option_start) = option_start else {
+        return (None, PreviewShape::AsWritten);
+    };
+    let (body, options) = sql.split_at(option_start);
+    if let SetExpr::Select(_) = query.body.as_ref() {
+        let appended =
+            join_option(format!("{} limit {wanted}", body.trim_end()), options);
+        if let Some(statement) = accept_limited(&appended, &query, wanted) {
+            return (Some(statement), PreviewShape::LimitAppended);
+        }
     }
-    let wrapped = format!("select * from (\n{sql}\n) as s2_preview limit {wanted}");
-    prepare_read_only_statement(&wrapped).unwrap_or_else(|_| resolved.statement.clone())
+    let wrapped = join_option(
+        format!(
+            "select * from (\n{}\n) as s2_preview limit {wanted}",
+            body.trim_end()
+        ),
+        options,
+    );
+    match accept_limited(&wrapped, &query, wanted) {
+        Some(statement) => (Some(statement), PreviewShape::Wrapped),
+        None => (None, PreviewShape::AsWritten),
+    }
+}
+
+fn join_option(limited: String, options: &str) -> String {
+    match options.is_empty() {
+        true => limited,
+        false => format!("{limited} {options}"),
+    }
 }
 
 fn parse_query(sql: &str) -> Option<Query> {
@@ -47,19 +115,6 @@ fn parse_query(sql: &str) -> Option<Query> {
         },
         _ => None,
     }
-}
-
-/// ` limit N` at the end, or before a trailing `OPTION (…)`.
-fn append_limit(sql: &str, query: &Query, wanted: usize) -> Option<String> {
-    if query.options.is_empty() {
-        return Some(format!("{sql} limit {wanted}"));
-    }
-    let option_start = find_trailing_option(sql)?;
-    Some(format!(
-        "{}limit {wanted} {}",
-        &sql[..option_start],
-        &sql[option_start..]
-    ))
 }
 
 /// Where the last `OPTION` keyword starts, when only its parenthesised list follows.
@@ -91,8 +146,8 @@ fn find_trailing_option(sql: &str) -> Option<usize> {
     (depth == 0 && !rest.is_empty()).then_some(significant[option].span.start)
 }
 
-/// Guarded, and read again: the outermost query's limit is exactly `wanted` and its
-/// hints are unchanged.
+/// Guarded, and read again: the outermost query's limit is exactly `wanted` and it
+/// carries the same options as before.
 fn accept_limited(text: &str, before: &Query, wanted: usize) -> Option<ReadOnlySql> {
     let statement = prepare_read_only_statement(text).ok()?;
     let query = parse_query(statement.as_str())?;
@@ -108,6 +163,20 @@ fn accept_limited(text: &str, before: &Query, wanted: usize) -> Option<ReadOnlyS
         }
         _ => false,
     };
-    let same_hints = query.options == before.options && query.fetch.is_none();
-    (limit_is_wanted && same_hints).then_some(statement)
+    let same_options = query.options == before.options && query.fetch.is_none();
+    (limit_is_wanted && same_options).then_some(statement)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn options_that_cannot_be_located_send_the_statement_as_written() {
+        let sql = "select 1 as a union all select 2 option (materialize_ctes = 'off')";
+        let (limited, shape) = limit_text(sql, 5, |_| None);
+        assert_eq!((limited, shape), (None, PreviewShape::AsWritten));
+        assert_eq!(find_trailing_option("select 1 option (a = 1), 2"), None);
+        assert_eq!(find_trailing_option("select 1 option (a = 1)"), Some(9));
+    }
 }

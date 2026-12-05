@@ -665,7 +665,13 @@ fn spliced_statement_names_only_known_tables() {
 // ----------------------------------------------------------------------------------
 
 fn shaped(sql: &str, max_rows: usize) -> String {
-    let resolved = ResolvedStatement {
+    shape_preview_statement(&resolved_from(sql), max_rows)
+        .as_str()
+        .to_string()
+}
+
+fn resolved_from(sql: &str) -> ResolvedStatement {
+    ResolvedStatement {
         model: model_id("m"),
         model_name: "m".to_string(),
         cte: None,
@@ -674,10 +680,7 @@ fn shaped(sql: &str, max_rows: usize) -> String {
         materialization: Materialization::View,
         statement: prepare_read_only_statement(sql).unwrap(),
         reads: Vec::new(),
-    };
-    shape_preview_statement(&resolved, max_rows)
-        .as_str()
-        .to_string()
+    }
 }
 
 #[test]
@@ -721,7 +724,34 @@ fn a_limit_of_its_own_is_sent_as_written() {
 fn the_limit_goes_before_a_trailing_option_clause() {
     assert_eq!(
         shaped("select * from t\noption (interpreter_mode = compile)", 200),
-        "select * from t\nlimit 201 option (interpreter_mode = compile)"
+        "select * from t limit 201 option (interpreter_mode = compile)"
+    );
+}
+
+fn shape_of(sql: &str) -> PreviewShape {
+    shape_preview(&resolved_from(sql), 5).shape
+}
+
+#[test]
+fn parenthesised_query_is_wrapped() {
+    assert_eq!(
+        shaped("(select 1 as a)", 4),
+        "select * from (\n(select 1 as a)\n) as s2_preview limit 5"
+    );
+    assert_eq!(shape_of("(select 1 as a)"), PreviewShape::Wrapped);
+    assert_eq!(shape_of("select 1 as a"), PreviewShape::LimitAppended);
+    assert_eq!(shape_of("select 1 as a limit 2"), PreviewShape::OwnLimit);
+}
+
+#[test]
+fn wrapped_union_keeps_its_options_after_the_limit() {
+    assert_eq!(
+        shaped(
+            "select 1 as a union all select 2 option (materialize_ctes = 'off')",
+            4
+        ),
+        "select * from (\nselect 1 as a union all select 2\n) as s2_preview limit 5 \
+         option (materialize_ctes = 'off')"
     );
 }
 
