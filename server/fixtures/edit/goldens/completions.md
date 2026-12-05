@@ -63,14 +63,8 @@ raw.sat_customer | source | {{ source('raw', 'sat_customer') }}
 raw.sat_order | source | {{ source('raw', 'sat_order') }}
 ```
 
-The card of a model (the panel beside the list):
-
-```
-sat_order · table · shard key hub_order_hkey
-models/raw_vault/sat_order.sql
-3 columns: hub_order_hkey, amount, order_ts
-Read by 7 models.
-```
+The panel beside the list shows the card of the item: the same card as its hover, word for
+word (`hovers.md`, sections `model`, `source`, `cte`, `column`, `function`, `macro`, `setting`).
 
 The same position in a scratch file (no Jinja there): the models insert their table names, the
 grey text stays.
@@ -118,13 +112,7 @@ hub_order_hkey | char(32)
 dv_load_ts | datetime(6)
 ```
 
-The card of a column:
-
-```
-links.hub_customer_hkey · char(32)
-Copied from link_customer_order.hub_customer_hkey (model),
-which copies raw.link_customer_order.hub_customer_hkey (source).
-```
+Its card is the hover card of the column (`hovers.md`, section `column`).
 
 ## select-item
 

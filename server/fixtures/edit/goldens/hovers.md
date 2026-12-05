@@ -65,7 +65,7 @@ max(case when order_rank = 1 then order_ts end)
 Comes from
 - [raw.sat_order.order_ts]
 
-Feeds no columns downstream · used to filter or join in 0 models
+Feeds no columns downstream
 ```
 
 A column whose type is not known (line 31 `order_rank` would be one if `row_number` were not in
@@ -325,12 +325,20 @@ from the compile, the rest of the card is fixed.
 Set in [dbt_project.yml]
 ```
 
+A variable nobody sets, in a call that gives a default (`var('first_day', '2020-01-01')`):
+
+```
+**first_day** · project variable · not set, so '2020-01-01'
+
+The default of this call is used. Set it for every model under `vars:` in [dbt_project.yml].
+```
+
 A variable nobody sets and with no default in the call:
 
 ```
 **first_day** · project variable · not set
 
-dbt stops with an error when it compiles this, unless the call gives a default: `var('first_day', '2020-01-01')`.
+dbt stops with an error when it compiles this, unless the call gives a default: `var('first_day', 'a value')`.
 ```
 
 ## setting
@@ -364,6 +372,46 @@ Here: swap
 ```
 
 A key dbt S2 has no words for has no card.
+
+## described
+
+When the YAML describes a model, a source table or a column, the card says so right under the
+first line: the first paragraph of the description, at most 160 characters, cut at a word with
+` …`. The test builds these two from facts it writes itself.
+
+```
+**dim_customer** · table in analytics · 3 columns
+
+One row per customer, with the name and segment as they are today.
+
+hub_customer_hkey char(32), customer_name varchar(120), segment varchar(20)
+
+Read by 2 models · [models/marts/dim_customer.sql]
+```
+
+```
+**segment** · copied · varchar(20)
+
+The market segment sales assigned; empty for customers older than 2019.
+
+Read from [details], which takes it from [sat_customer.segment]
+
+Comes from
+- [raw.sat_customer.segment]
+```
+
+`{{ env_var('S2_HOST') }}`: whether it is set where the editor runs. Its value is never shown;
+it may be a secret.
+
+```
+**S2_HOST** · environment variable · set
+```
+
+```
+**S2_HOST** · environment variable · not set
+
+dbt stops with an error when it compiles this, unless the call gives a default.
+```
 
 ## long lists
 
