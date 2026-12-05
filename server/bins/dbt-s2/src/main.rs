@@ -3,10 +3,12 @@
 mod actual;
 mod cli;
 mod commands;
+mod explain;
 mod guard_report;
 mod live;
 mod output;
 mod preview;
+mod shadow;
 mod source;
 mod sync;
 
@@ -38,14 +40,14 @@ fn main() -> miette::Result<ExitCode> {
         json_lines_file: cli.log_file.clone(),
     };
     kit_log::init(log_settings).into_diagnostic()?;
-    source::report_placeholders(&placeholders);
+    source::report_placeholders(&placeholders, source::engine_output_of(&cli));
 
     let done = match &cli.command {
         Command::Lsp(args) => commands::run_lsp(&cli, args),
         Command::Lineage(args) => commands::export_lineage(&cli, args),
         Command::Trace(args) => commands::show_trace(&cli, args),
         Command::Impact(args) => commands::show_impact(&cli, args),
-        Command::Corpus(args) => commands::summarize_corpus(&cli, args),
+        Command::Corpus(args) => return commands::summarize_corpus(&cli, args),
         Command::Compiled(args) => commands::show_compiled(&cli, args),
         Command::Ping(args) => return live::run_ping(&cli, args),
         Command::Sync(args) => return sync::run_sync(&cli, args),

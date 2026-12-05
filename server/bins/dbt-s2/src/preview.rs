@@ -28,7 +28,7 @@ use s2_warehouse::{
 use crate::cli::{Cli, PreviewArgs, PreviewOutputArg, PreviewVariantArg};
 use crate::live::{CANNOT_CONNECT, describe_driver, describe_profile, report_failure};
 use crate::source::{
-    Unknown, engine_messages, find_cache_dir, prepare_engine_options,
+    EngineOutput, engine_messages, find_cache_dir, prepare_engine_options,
     report_engine_output,
 };
 
@@ -53,7 +53,7 @@ pub fn run_preview(cli: &Cli, args: &PreviewArgs) -> miette::Result<ExitCode> {
         cli,
         &project,
         &engine.gather_introspected_relations(),
-        Unknown::Named,
+        EngineOutput::Everything,
     );
     let node = project.snapshot.find_node(&args.model).ok_or_else(|| {
         miette!(

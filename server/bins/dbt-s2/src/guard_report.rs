@@ -162,7 +162,7 @@ pub fn previews_to_json(check: &PreviewCheck) -> Value {
 
 /// The text after the last `;` that is followed by more than comments, and how many
 /// statements came before it.
-fn split_off_header_statements(sql: &str) -> (&str, usize) {
+pub(crate) fn split_off_header_statements(sql: &str) -> (&str, usize) {
     let Some(tokens) = locate_tokens(sql) else {
         return (sql, 0);
     };

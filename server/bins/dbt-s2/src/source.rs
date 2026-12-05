@@ -32,6 +32,8 @@ pub struct LoadedProject {
     pub source_time: Duration,
     pub trace_time: Duration,
     pub engine: Option<EngineStats>,
+    /// Where live mode would connect; `--project` only.
+    pub connection: Option<ConnectionStatus>,
 }
 
 /// Sets an offline placeholder for every variable `--project` needs and the
@@ -82,10 +84,20 @@ pub fn apply_offline_environment(
 
 /// The variable the fork needs to accept SingleStore is set by dbt-s2 itself and
 /// not worth a word.
-pub fn report_placeholders(placeholders: &[EnvPlaceholder]) {
-    let worth_saying = placeholders
+pub fn report_placeholders(placeholders: &[EnvPlaceholder], output: EngineOutput) {
+    let worth_saying: Vec<&EnvPlaceholder> = placeholders
         .iter()
-        .filter(|placeholder| placeholder.name != EXPERIMENTAL_ADAPTERS_VARIABLE);
+        .filter(|placeholder| placeholder.name != EXPERIMENTAL_ADAPTERS_VARIABLE)
+        .collect();
+    if output == EngineOutput::Nothing {
+        if !worth_saying.is_empty() {
+            eprintln!(
+                "{} environment variables are not set; offline placeholders stand in.",
+                worth_saying.len()
+            );
+        }
+        return;
+    }
     for placeholder in worth_saying {
         kit_log::warn(
             "environment variable not set; using an offline placeholder",
@@ -103,7 +115,9 @@ pub fn load_project(
     cli: &Cli,
     source: &SourceArgs,
     warehouse_columns: WarehouseColumnsArg,
+    output: EngineOutput,
 ) -> miette::Result<LoadedProject> {
+    let mut connection = None;
     let source_columns = match source.source_columns {
         SourceColumnsArg::Auto => SourceColumns::Auto,
         SourceColumnsArg::Complete => SourceColumns::Complete,
@@ -131,8 +145,9 @@ pub fn load_project(
                 cli,
                 &indexed,
                 &engine.gather_introspected_relations(),
-                Unknown::Named,
+                output,
             );
+            connection = engine.connection_details().ok();
             (indexed, source_time, Some(engine.stats()))
         }
         (None, Some(artifacts)) => {
@@ -163,6 +178,7 @@ pub fn load_project(
         source_time,
         trace_time,
         engine,
+        connection,
     })
 }
 
@@ -210,11 +226,14 @@ fn index_timed(
     Ok((indexed, timed.spent))
 }
 
+/// What of the engine's findings a command prints.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Unknown {
-    /// Name relations whose columns nothing knows, once each.
-    Named,
-    Unnamed,
+pub enum EngineOutput {
+    /// Relations without known columns, and with --verbose the fork's notes.
+    Everything,
+    NotesOnly,
+    /// Nothing that could name the project's relations.
+    Nothing,
 }
 
 /// Our line for each relation a macro asked about without known columns, and with
@@ -223,16 +242,20 @@ pub fn report_engine_output(
     cli: &Cli,
     indexed: &IndexedProject,
     asked_by_macros: &[IntrospectedRelation],
-    unknown: Unknown,
+    output: EngineOutput,
 ) {
-    if unknown == Unknown::Named {
+    let notes = take_engine_notes();
+    if output == EngineOutput::Nothing {
+        return;
+    }
+    if output == EngineOutput::Everything {
         for relation in
             gather_relations_without_columns(&indexed.catalog, asked_by_macros)
         {
             eprintln!("{}", describe_relation_without_columns(&relation));
         }
     }
-    for note in take_engine_notes() {
+    for note in notes {
         if !cli.verbose || note.code == Some(COLUMNS_UNKNOWN_CODE) {
             continue;
         }
@@ -245,6 +268,17 @@ pub fn report_engine_output(
             .map(|code| format!(" dbt{code}"))
             .unwrap_or_default();
         eprintln!("dbt engine {level}{code}: {}", note.message);
+    }
+}
+
+/// `corpus --shadow-ddl` and `--explain-previews` may run on a project whose names
+/// must not reach the terminal.
+pub fn engine_output_of(cli: &Cli) -> EngineOutput {
+    match &cli.command {
+        Command::Corpus(args) if args.shadow_ddl.is_some() || args.explain_previews => {
+            EngineOutput::Nothing
+        }
+        _ => EngineOutput::Everything,
     }
 }
 
