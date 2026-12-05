@@ -1,5 +1,6 @@
 //! Live mode over the read-only port: catalog sync, the file that keeps its result,
-//! and the report of what the warehouse knows that the YAML does not.
+//! the report of what the warehouse knows that the YAML does not, and previews:
+//! statement resolution, result pages and their header.
 //!
 //! Nothing here connects: every statement goes through a [`s2_warehouse::Warehouse`]
 //! the caller hands in.
@@ -7,10 +8,16 @@
 mod apply;
 mod drift;
 mod file;
+mod header;
+mod page;
 mod relations;
 mod report;
+mod shape;
+mod statement;
 mod sync;
 
+#[cfg(test)]
+mod preview_tests;
 #[cfg(test)]
 mod tests;
 
@@ -33,8 +40,22 @@ pub use file::{
     SnapshotFileError, WarehouseAddress, prepare_snapshot_path,
     read_warehouse_snapshot, write_warehouse_snapshot,
 };
+pub use header::{
+    HeaderFacts, MoreRows, PreviewEnd, SavedState, describe_rejection, describe_rows,
+    describe_size, group_thousands, render_result_header,
+};
+pub use page::{
+    CELL_TEXT_LIMIT, CellKind, ResultCell, ResultColumn, ResultPage, read_cell_text,
+    render_page_json, shape_result_page,
+};
 pub use relations::gather_relations_to_sync;
 pub use report::{ReportContext, render_sync_report};
+pub use shape::shape_preview_statement;
+pub use statement::{
+    CannotResolve, MainQueryCte, MissingTables, ResolvedStatement, StatementRequest,
+    StatementScope, TableLookup, TemplateSpot, VariantChoice, WarehouseTables,
+    gather_main_query_ctes, gather_table_reads, resolve_statement,
+};
 pub use sync::sync_catalog;
 
 /// A relation sync reads, and why: a source declares it, a macro asked about it, or

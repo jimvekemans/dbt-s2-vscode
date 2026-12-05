@@ -7773,10 +7773,13 @@ version = "0.0.0"
 dependencies = [
  "arrow",
  "chrono",
+ "s2-adbc",
  "s2-catalog",
  "s2-graph",
  "s2-lineage",
  "s2-project",
+ "s2-sourcemap",
+ "s2-sql",
  "s2-warehouse",
  "serde",
  "serde_json",

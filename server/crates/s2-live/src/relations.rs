@@ -50,7 +50,7 @@ pub fn gather_relations_to_sync(
 }
 
 /// From the unique id `source.<project>.<source>.<table>`.
-fn describe_source(node: &ProjectNode) -> DeclaringSource {
+pub(crate) fn describe_source(node: &ProjectNode) -> DeclaringSource {
     let parts: Vec<&str> = node.id.0.splitn(4, '.').collect();
     let (source_name, table_name) = match parts.as_slice() {
         [_, _, source, table] => (source.to_string(), table.to_string()),

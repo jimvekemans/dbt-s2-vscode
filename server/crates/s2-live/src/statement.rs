@@ -1,0 +1,776 @@
+//! Statement resolution: which render, which part of it, and whether every table it
+//! reads exists. The statement is cut from the compiled text, never printed again.
+
+use std::collections::BTreeSet;
+use std::ops::ControlFlow;
+
+use s2_catalog::RelationKey;
+use s2_project::{
+    Materialization, NodeId, NodeKind, ProjectNode, ProjectSnapshot, RenderVariant,
+};
+use s2_sourcemap::TextSpan;
+use s2_sql::sqlparser::ast::{
+    ObjectName, ObjectNamePart, Query, SelectItem, SetExpr, Statement, TableFactor,
+    Visit, Visitor,
+};
+use s2_sql::{ParsedSql, locate_span, parse_statements};
+use s2_warehouse::{
+    Channel, NotReadOnly, QueryLimits, ReadOnlySql, Warehouse, WarehouseError,
+    list_tables_statement, prepare_read_only_statement,
+};
+
+use crate::relations::describe_source;
+
+const EPHEMERAL_CTE_PREFIX: &str = "__dbt__cte__";
+const WRAPPER_START: &str = "-- EPHEMERAL-SELECT-WRAPPER-START\nselect * from (\n";
+const WRAPPER_END: &str = "-- EPHEMERAL-SELECT-WRAPPER-END";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VariantChoice {
+    /// The incremental run when the model's own table exists, else the full refresh.
+    Auto,
+    Incremental,
+    FullRefresh,
+}
+
+/// A position in the model's template, with the template's text.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TemplateSpot {
+    pub template: String,
+    /// Byte offset.
+    pub offset: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StatementScope {
+    Model,
+    /// A CTE of the model's main query, by name.
+    Cte(String),
+    /// The main-query CTE at this spot, else the whole model.
+    At(TemplateSpot),
+}
+
+#[derive(Debug, Clone)]
+pub struct StatementRequest<'a> {
+    pub project: &'a ProjectSnapshot,
+    pub model: NodeId,
+    pub variant: VariantChoice,
+    pub scope: StatementScope,
+    /// For messages: the dbt target and the warehouse user.
+    pub target: String,
+    pub user: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResolvedStatement {
+    pub model: NodeId,
+    pub model_name: String,
+    /// The CTE previewed; `None` for the whole model.
+    pub cte: Option<String>,
+    pub variant: RenderVariant,
+    /// Every variant the model renders in.
+    pub variants: Vec<RenderVariant>,
+    pub materialization: Materialization,
+    pub statement: ReadOnlySql,
+    /// Every table the statement reads, lowercased.
+    pub reads: Vec<RelationKey>,
+}
+
+impl ResolvedStatement {
+    /// The header's variant segment: only incremental models have one.
+    pub fn describe_variant(&self) -> Option<&'static str> {
+        if self.materialization != Materialization::Incremental {
+            return None;
+        }
+        match self.variant {
+            RenderVariant::Normal => Some("incremental run"),
+            RenderVariant::FullRefresh => Some("full refresh"),
+        }
+    }
+}
+
+/// Which of the relations exist and may be read.
+pub trait TableLookup {
+    /// Lowercased.
+    fn find_existing(
+        &self,
+        relations: &[RelationKey],
+    ) -> Result<BTreeSet<RelationKey>, WarehouseError>;
+}
+
+/// `information_schema.tables` on the metadata channel.
+pub struct WarehouseTables<'a> {
+    pub warehouse: &'a dyn Warehouse,
+}
+
+impl TableLookup for WarehouseTables<'_> {
+    fn find_existing(
+        &self,
+        relations: &[RelationKey],
+    ) -> Result<BTreeSet<RelationKey>, WarehouseError> {
+        let mut existing = BTreeSet::new();
+        for statement in list_tables_statement(relations) {
+            let result = self.warehouse.query(
+                &statement,
+                Channel::Metadata,
+                &QueryLimits::catalog(),
+            )?;
+            existing.extend(crate::sync::read_table_rows(&result.batches)?);
+        }
+        Ok(existing)
+    }
+}
+
+/// Why nothing can be sent.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CannotResolve {
+    UnknownModel {
+        name: String,
+    },
+    NotCompiled {
+        model: String,
+        message: String,
+    },
+    NoSuchCte {
+        model: String,
+        cte: String,
+        known: Vec<String>,
+    },
+    /// The compiled text does not have the shape the cut relies on.
+    NoAnchor {
+        model: String,
+        reason: String,
+    },
+    /// The guard refused the statement.
+    NotReadOnly {
+        sql: String,
+        refusal: NotReadOnly,
+    },
+    TableMissing(MissingTables),
+    Lookup(WarehouseError),
+}
+
+/// A source, an upstream model, or the model's own table is not there.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MissingTables {
+    pub message: String,
+    /// A command that builds what is missing.
+    pub command: Option<String>,
+    /// The statement that was not sent.
+    pub sql: String,
+}
+
+impl CannotResolve {
+    pub fn message(&self) -> String {
+        match self {
+            CannotResolve::UnknownModel { name } => {
+                format!("{name} is not a model of this project (or is disabled).")
+            }
+            CannotResolve::NotCompiled { model, message } => {
+                format!("Cannot preview {model}: it did not compile ({message}).")
+            }
+            CannotResolve::NoSuchCte { model, cte, known } => match known.is_empty() {
+                true => format!("{model} has no CTE {cte}: its main query has none."),
+                false => format!(
+                    "{model} has no CTE {cte} in its main query; it has {}.",
+                    known.join(", ")
+                ),
+            },
+            CannotResolve::NoAnchor { model, reason } => {
+                format!("Cannot preview {model}: {reason}.")
+            }
+            CannotResolve::NotReadOnly { refusal, .. } => {
+                format!("Not sent: {refusal}")
+            }
+            CannotResolve::TableMissing(missing) => missing.message.clone(),
+            CannotResolve::Lookup(error) => error.to_string(),
+        }
+    }
+
+    pub fn command(&self) -> Option<&str> {
+        match self {
+            CannotResolve::TableMissing(missing) => missing.command.as_deref(),
+            _ => None,
+        }
+    }
+
+    /// The statement as it would have been sent, when one was built.
+    pub fn sql(&self) -> Option<&str> {
+        match self {
+            CannotResolve::NotReadOnly { sql, .. } => Some(sql),
+            CannotResolve::TableMissing(missing) => Some(&missing.sql),
+            _ => None,
+        }
+    }
+}
+
+/// A CTE of the model's main query, in compiled-text byte offsets.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MainQueryCte {
+    pub name: String,
+    /// The name as written.
+    pub name_span: TextSpan,
+    /// From the name through the closing parenthesis.
+    pub span: TextSpan,
+}
+
+/// The CTEs of the model's main query, ephemeral models' CTEs left out.
+pub fn gather_main_query_ctes(compiled: &str) -> Vec<MainQueryCte> {
+    let parsed = parse_statements(compiled);
+    let Ok(model) = find_model_statement(&parsed) else {
+        return Vec::new();
+    };
+    gather_ctes(&parsed, model.main)
+        .into_iter()
+        .filter(|cte| !is_ephemeral_cte(&cte.name))
+        .collect()
+}
+
+/// One table lookup for every name the statement may need; nothing is sent when a
+/// table is missing or the guard refuses.
+pub fn resolve_statement(
+    request: &StatementRequest,
+    lineage: &s2_graph::ProjectLineage,
+    tables: &dyn TableLookup,
+) -> Result<ResolvedStatement, CannotResolve> {
+    let node = find_model(request)?;
+    let candidates = gather_candidate_variants(node, request.variant);
+    let built: Vec<(RenderVariant, Result<Built, CannotResolve>)> = candidates
+        .iter()
+        .map(|variant| (*variant, build_statement(node, *variant, &request.scope)))
+        .collect();
+    let own = fold(&node.relation);
+    let mut names: BTreeSet<RelationKey> = BTreeSet::new();
+    for (_, outcome) in &built {
+        if let Ok(statement) = outcome {
+            names.extend(statement.reads.iter().cloned());
+        }
+    }
+    if candidates.len() > 1 {
+        names.insert(own.clone());
+    }
+    let names: Vec<RelationKey> = names.into_iter().collect();
+    let existing = match names.is_empty() {
+        true => BTreeSet::new(),
+        false => tables
+            .find_existing(&names)
+            .map_err(CannotResolve::Lookup)?,
+    };
+    let chosen = match candidates.as_slice() {
+        [only] => *only,
+        _ if existing.contains(&own) => RenderVariant::Normal,
+        _ => RenderVariant::FullRefresh,
+    };
+    let (_, outcome) = built
+        .into_iter()
+        .find(|(variant, _)| *variant == chosen)
+        .expect("the chosen variant is a candidate");
+    let statement = outcome?;
+    if request.variant == VariantChoice::Incremental
+        && node.config.materialization == Materialization::Incremental
+        && !existing.contains(&own)
+    {
+        return Err(describe_missing_own_table(request, node, &statement));
+    }
+    let missing: Vec<RelationKey> = statement
+        .reads
+        .iter()
+        .filter(|relation| !existing.contains(*relation))
+        .cloned()
+        .collect();
+    if !missing.is_empty() {
+        let problem = describe_missing_tables(request, node, lineage, &missing);
+        return Err(CannotResolve::TableMissing(MissingTables {
+            sql: statement.statement.as_str().to_string(),
+            ..problem
+        }));
+    }
+    Ok(ResolvedStatement {
+        model: node.id.clone(),
+        model_name: node.name.clone(),
+        cte: statement.cte,
+        variant: chosen,
+        variants: node.renders.iter().map(|render| render.variant).collect(),
+        materialization: node.config.materialization,
+        statement: statement.statement,
+        reads: statement.reads,
+    })
+}
+
+struct Built {
+    cte: Option<String>,
+    statement: ReadOnlySql,
+    reads: Vec<RelationKey>,
+}
+
+fn find_model<'a>(
+    request: &StatementRequest<'a>,
+) -> Result<&'a ProjectNode, CannotResolve> {
+    let node = request
+        .project
+        .nodes
+        .get(&request.model)
+        .filter(|node| node.config.enabled)
+        .filter(|node| matches!(node.kind, NodeKind::Model | NodeKind::Snapshot));
+    node.ok_or_else(|| CannotResolve::UnknownModel {
+        name: request.model.0.clone(),
+    })
+}
+
+/// An incremental model asked for `Auto` has two candidates; every other request
+/// one. A model that is not incremental renders once.
+fn gather_candidate_variants(
+    node: &ProjectNode,
+    choice: VariantChoice,
+) -> Vec<RenderVariant> {
+    if node.config.materialization != Materialization::Incremental {
+        return vec![RenderVariant::Normal];
+    }
+    match choice {
+        VariantChoice::Auto => vec![RenderVariant::Normal, RenderVariant::FullRefresh],
+        VariantChoice::Incremental => vec![RenderVariant::Normal],
+        VariantChoice::FullRefresh => vec![RenderVariant::FullRefresh],
+    }
+}
+
+fn build_statement(
+    node: &ProjectNode,
+    variant: RenderVariant,
+    scope: &StatementScope,
+) -> Result<Built, CannotResolve> {
+    let Some(render) = node.find_render(variant) else {
+        return Err(CannotResolve::NotCompiled {
+            model: node.name.clone(),
+            message: "it has no compiled SQL for this variant".to_string(),
+        });
+    };
+    let compiled = render.sql.as_str();
+    let parsed = parse_statements(compiled);
+    let no_anchor = |reason: &str| CannotResolve::NoAnchor {
+        model: node.name.clone(),
+        reason: reason.to_string(),
+    };
+    let model = find_model_statement(&parsed).map_err(no_anchor)?;
+    let ctes = gather_ctes(&parsed, model.main);
+    let cte = match scope {
+        StatementScope::Model => None,
+        StatementScope::Cte(name) => Some(find_cte_named(node, &ctes, name)?),
+        StatementScope::At(spot) => find_cte_at(render, &ctes, spot),
+    };
+    let text = match &cte {
+        None => compiled[model.statement.start..model.statement.end].to_string(),
+        Some(cte) => {
+            cut_cte_statement(compiled, &model, &parsed, cte).map_err(no_anchor)?
+        }
+    };
+    let statement = prepare_read_only_statement(&text).map_err(|refusal| {
+        CannotResolve::NotReadOnly {
+            sql: text.clone(),
+            refusal,
+        }
+    })?;
+    let default_database = default_database_of(node);
+    let reads = gather_table_reads(statement.as_str(), &default_database)
+        .ok_or_else(|| no_anchor("the statement could not be read again"))?;
+    Ok(Built {
+        cte: cte.map(|cte| cte.name),
+        statement,
+        reads,
+    })
+}
+
+/// The database one-part names resolve to: the model's own.
+fn default_database_of(node: &ProjectNode) -> String {
+    node.relation.database.clone()
+}
+
+/// The model's statement, and its main query: the query itself, or the one dbt's
+/// ephemeral wrapper holds.
+struct ModelStatement<'p> {
+    statement: TextSpan,
+    main: MainQuery<'p>,
+}
+
+#[derive(Clone, Copy)]
+struct MainQuery<'p> {
+    query: &'p Query,
+    span: TextSpan,
+}
+
+fn find_model_statement(
+    parsed: &ParsedSql,
+) -> Result<ModelStatement<'_>, &'static str> {
+    let found = parsed.statements.iter().rev().find_map(|parsed_statement| {
+        match &parsed_statement.statement {
+            Statement::Query(query) => Some((query.as_ref(), parsed_statement.span)),
+            _ => None,
+        }
+    });
+    let Some((query, statement)) = found else {
+        return Err("its compiled SQL holds no query");
+    };
+    let main = match find_wrapped_query(parsed, query, statement) {
+        Some(inner) => inner,
+        None => MainQuery {
+            query,
+            span: statement,
+        },
+    };
+    Ok(ModelStatement { statement, main })
+}
+
+/// `with __dbt__cte__… as (…) -- EPHEMERAL-SELECT-WRAPPER-START select * from (
+/// <model> -- EPHEMERAL-SELECT-WRAPPER-END ) as <name>`: the model is the inner query.
+fn find_wrapped_query<'p>(
+    parsed: &ParsedSql,
+    outer: &'p Query,
+    statement: TextSpan,
+) -> Option<MainQuery<'p>> {
+    let text = parsed.text.as_str();
+    let body = &text[statement.start..statement.end];
+    let start = statement.start + body.find(WRAPPER_START)? + WRAPPER_START.len();
+    let end = statement.start + body.rfind(WRAPPER_END)?;
+    if body.matches(WRAPPER_START).count() != 1 || start > end {
+        return None;
+    }
+    let SetExpr::Select(select) = outer.body.as_ref() else {
+        return None;
+    };
+    let [SelectItem::Wildcard(_)] = select.projection.as_slice() else {
+        return None;
+    };
+    let [from] = select.from.as_slice() else {
+        return None;
+    };
+    let TableFactor::Derived { subquery, .. } = &from.relation else {
+        return None;
+    };
+    let inner_end = start + text[start..end].trim_end().len();
+    Some(MainQuery {
+        query: subquery.as_ref(),
+        span: TextSpan::new(start, inner_end),
+    })
+}
+
+fn gather_ctes(parsed: &ParsedSql, main: MainQuery) -> Vec<MainQueryCte> {
+    let Some(with) = &main.query.with else {
+        return Vec::new();
+    };
+    let mut ctes = Vec::new();
+    for cte in &with.cte_tables {
+        let name = locate_span(&parsed.text, cte.alias.name.span);
+        let close = locate_span(&parsed.text, cte.closing_paren_token.0.span);
+        let (Some(name_span), Some(close)) = (name, close) else {
+            continue;
+        };
+        ctes.push(MainQueryCte {
+            name: cte.alias.name.value.clone(),
+            name_span,
+            span: TextSpan::new(name_span.start, close.end),
+        });
+    }
+    ctes
+}
+
+fn is_ephemeral_cte(name: &str) -> bool {
+    name.to_lowercase().starts_with(EPHEMERAL_CTE_PREFIX)
+}
+
+fn find_cte_named(
+    node: &ProjectNode,
+    ctes: &[MainQueryCte],
+    name: &str,
+) -> Result<MainQueryCte, CannotResolve> {
+    let found = ctes.iter().find(|cte| cte.name.eq_ignore_ascii_case(name));
+    found.cloned().ok_or_else(|| CannotResolve::NoSuchCte {
+        model: node.name.clone(),
+        cte: name.to_string(),
+        known: ctes
+            .iter()
+            .filter(|cte| !is_ephemeral_cte(&cte.name))
+            .map(|cte| cte.name.clone())
+            .collect(),
+    })
+}
+
+/// The CTE whose text holds the spot; for a spot that maps only to a macro call's
+/// whole output, the CTE that output lies in, else the one named by the word there.
+fn find_cte_at(
+    render: &s2_project::CompiledRender,
+    ctes: &[MainQueryCte],
+    spot: &TemplateSpot,
+) -> Option<MainQueryCte> {
+    let point = TextSpan::new(spot.offset, spot.offset);
+    let hits = match &render.source_map {
+        Some(source_map) => source_map.locate_in_compiled(point),
+        None if spot.template == render.sql => vec![point],
+        None => Vec::new(),
+    };
+    let word = find_word_at(&spot.template, spot.offset);
+    for hit in hits {
+        let holding: Vec<&MainQueryCte> = ctes
+            .iter()
+            .filter(|cte| match hit.is_empty() {
+                true => cte.span.start <= hit.start && hit.start < cte.span.end,
+                false => cte.span.start < hit.end && hit.start < cte.span.end,
+            })
+            .collect();
+        let inside_one = holding
+            .iter()
+            .find(|cte| cte.span.start <= hit.start && hit.end <= cte.span.end);
+        if let Some(cte) = inside_one {
+            return Some((*cte).clone());
+        }
+        let named = holding.iter().find(|cte| {
+            word.as_deref()
+                .is_some_and(|word| cte.name.eq_ignore_ascii_case(word))
+        });
+        if let Some(cte) = named {
+            return Some((*cte).clone());
+        }
+    }
+    None
+}
+
+/// The identifier under or just before the offset; quotes are not part of it.
+fn find_word_at(text: &str, offset: usize) -> Option<String> {
+    let offset = offset.min(text.len());
+    let is_word = |character: char| character.is_alphanumeric() || character == '_';
+    let start = text[..offset]
+        .char_indices()
+        .rev()
+        .take_while(|(_, character)| is_word(*character))
+        .last()
+        .map_or(offset, |(index, _)| index);
+    let end = text[offset..]
+        .char_indices()
+        .find(|(_, character)| !is_word(*character))
+        .map_or(text.len(), |(index, _)| offset + index);
+    (start < end).then(|| text[start..end].to_string())
+}
+
+/// Everything from the main query's `with` through the CTE's closing parenthesis,
+/// then `select * from <cte>`; the text around the main query stays as it is.
+fn cut_cte_statement(
+    compiled: &str,
+    model: &ModelStatement,
+    parsed: &ParsedSql,
+    cte: &MainQueryCte,
+) -> Result<String, &'static str> {
+    let with = model
+        .main
+        .query
+        .with
+        .as_ref()
+        .ok_or("its main query has no WITH")?;
+    let with_start = locate_span(&parsed.text, with.with_token.0.span)
+        .ok_or("the position of its WITH is unknown")?
+        .start;
+    let main = model.main.span;
+    if !(main.start <= with_start && cte.span.end <= main.end) {
+        return Err("its CTE lies outside its main query");
+    }
+    let mut text = String::new();
+    text.push_str(&compiled[model.statement.start..main.start]);
+    text.push_str(&compiled[with_start..cte.span.end]);
+    text.push_str("\nselect * from ");
+    text.push_str(&compiled[cte.name_span.start..cte.name_span.end]);
+    text.push_str(&compiled[main.end..model.statement.end]);
+    Ok(text)
+}
+
+/// Every table name the statement reads that is no CTE of it, lowercased; `None`
+/// when it does not parse.
+pub fn gather_table_reads(
+    sql: &str,
+    default_database: &str,
+) -> Option<Vec<RelationKey>> {
+    let parsed = parse_statements(sql);
+    let [statement] = parsed.statements.as_slice() else {
+        return None;
+    };
+    let mut walk = TableWalk::default();
+    let _ = statement.statement.visit(&mut walk);
+    let mut reads: Vec<RelationKey> = Vec::new();
+    for name in walk.names {
+        let parts: Vec<String> = name.iter().map(|part| part.to_lowercase()).collect();
+        let key = match parts.as_slice() {
+            [table] if walk.ctes.contains(table) => continue,
+            [table] => RelationKey::new(&default_database.to_lowercase(), table),
+            [.., database, table] => RelationKey::new(database, table),
+            [] => continue,
+        };
+        if !reads.contains(&key) {
+            reads.push(key);
+        }
+    }
+    Some(reads)
+}
+
+#[derive(Default)]
+struct TableWalk {
+    names: Vec<Vec<String>>,
+    ctes: BTreeSet<String>,
+}
+
+impl Visitor for TableWalk {
+    type Break = ();
+
+    fn pre_visit_query(&mut self, query: &Query) -> ControlFlow<()> {
+        if let Some(with) = &query.with {
+            for cte in &with.cte_tables {
+                self.ctes.insert(cte.alias.name.value.to_lowercase());
+            }
+        }
+        ControlFlow::Continue(())
+    }
+
+    fn pre_visit_relation(&mut self, relation: &ObjectName) -> ControlFlow<()> {
+        let parts = relation
+            .0
+            .iter()
+            .map(|part| match part {
+                ObjectNamePart::Identifier(ident) => ident.value.clone(),
+                other => other.to_string(),
+            })
+            .collect();
+        self.names.push(parts);
+        ControlFlow::Continue(())
+    }
+}
+
+fn fold(key: &RelationKey) -> RelationKey {
+    RelationKey::new(&key.database.to_lowercase(), &key.table.to_lowercase())
+}
+
+/// What reads a missing relation, and how to build it.
+enum Missing<'a> {
+    Source(&'a ProjectNode),
+    Built(&'a ProjectNode),
+    Unknown(RelationKey),
+}
+
+/// A missing source comes first: no dbt command builds it.
+fn describe_missing_tables(
+    request: &StatementRequest,
+    node: &ProjectNode,
+    lineage: &s2_graph::ProjectLineage,
+    missing: &[RelationKey],
+) -> MissingTables {
+    let found: Vec<Missing> = missing
+        .iter()
+        .map(|relation| find_writer(request.project, relation))
+        .collect();
+    let not_built: Vec<RelationKey> = found
+        .iter()
+        .filter_map(|missing| match missing {
+            Missing::Source(source) => Some(fold(&source.relation)),
+            Missing::Unknown(relation) => Some(relation.clone()),
+            Missing::Built(_) => None,
+        })
+        .collect();
+    if !not_built.is_empty() {
+        let names: Vec<String> = found
+            .iter()
+            .filter_map(|missing| match missing {
+                Missing::Source(source) => {
+                    Some(format!("source {}", describe_source(source).display()))
+                }
+                Missing::Unknown(relation) => {
+                    Some(format!("table {}.{}", relation.database, relation.table))
+                }
+                Missing::Built(_) => None,
+            })
+            .collect();
+        let tables: Vec<String> = not_built
+            .iter()
+            .map(|relation| format!("{}.{}", relation.database, relation.table))
+            .collect();
+        let message = match names.len() {
+            1 => format!(
+                "Cannot preview {}: {} was not found (no table {} that {} may read).",
+                node.name, names[0], tables[0], request.user
+            ),
+            count => format!(
+                "Cannot preview {}: {count} tables it reads were not found: {} (no tables \
+                 {} that {} may read).",
+                node.name,
+                names.join(", "),
+                tables.join(", "),
+                request.user
+            ),
+        };
+        return MissingTables {
+            message,
+            command: None,
+            sql: String::new(),
+        };
+    }
+    let mut models: Vec<&ProjectNode> = found
+        .iter()
+        .filter_map(|missing| match missing {
+            Missing::Built(model) => Some(*model),
+            _ => None,
+        })
+        .collect();
+    let order: Vec<&NodeId> = lineage.nodes().map(|node| &node.summary.id).collect();
+    models.sort_by_key(|model| order.iter().position(|id| **id == model.id));
+    let names: Vec<&str> = models.iter().map(|model| model.name.as_str()).collect();
+    let tables: Vec<String> = models
+        .iter()
+        .map(|model| format!("{}.{}", model.relation.database, model.relation.table))
+        .collect();
+    let message = match models.len() {
+        1 => format!(
+            "Cannot preview {}: upstream model {} is not built on target {} (no table {}).",
+            node.name, names[0], request.target, tables[0]
+        ),
+        count => format!(
+            "Cannot preview {}: {count} upstream models are not built on target {} (no \
+             tables {}).",
+            node.name,
+            request.target,
+            tables.join(", ")
+        ),
+    };
+    let verb = match models.iter().all(|model| model.kind == NodeKind::Model) {
+        true => "run",
+        false => "build",
+    };
+    MissingTables {
+        message,
+        command: Some(format!("dbt {verb} --select {}", names.join(" "))),
+        sql: String::new(),
+    }
+}
+
+fn find_writer<'a>(
+    project: &'a ProjectSnapshot,
+    relation: &RelationKey,
+) -> Missing<'a> {
+    let writer = project
+        .enabled_nodes()
+        .find(|node| fold(&node.relation) == *relation);
+    match writer {
+        Some(node) if node.kind == NodeKind::Source => Missing::Source(node),
+        Some(node) => Missing::Built(node),
+        None => Missing::Unknown(relation.clone()),
+    }
+}
+
+fn describe_missing_own_table(
+    request: &StatementRequest,
+    node: &ProjectNode,
+    statement: &Built,
+) -> CannotResolve {
+    let table = format!("{}.{}", node.relation.database, node.relation.table);
+    CannotResolve::TableMissing(MissingTables {
+        message: format!(
+            "Cannot preview {} as an incremental run: it is not built on target {} (no \
+             table {}), so there is no table to run incrementally against.",
+            node.name, request.target, table
+        ),
+        command: Some(format!("dbt run --select {}", node.name)),
+        sql: statement.statement.as_str().to_string(),
+    })
+}

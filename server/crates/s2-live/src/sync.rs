@@ -125,3 +125,42 @@ fn read_column_rows(
     }
     Ok(rows)
 }
+
+/// The `(table_schema, table_name)` rows of a table list, lowercased.
+pub(crate) fn read_table_rows(
+    batches: &[RecordBatch],
+) -> Result<Vec<RelationKey>, WarehouseError> {
+    let mut relations = Vec::new();
+    for batch in batches {
+        if batch.num_columns() <= TABLE_NAME {
+            return Err(WarehouseError::Rejected {
+                code: 0,
+                sqlstate: String::new(),
+                message: "unexpected answer to the table list: too few columns"
+                    .to_string(),
+            });
+        }
+        let schemas = text_column(batch, TABLE_SCHEMA)?;
+        let names = text_column(batch, TABLE_NAME)?;
+        for row in 0..batch.num_rows() {
+            relations.push(RelationKey::new(
+                &schemas.as_string::<i32>().value(row).to_lowercase(),
+                &names.as_string::<i32>().value(row).to_lowercase(),
+            ));
+        }
+    }
+    Ok(relations)
+}
+
+fn text_column(
+    batch: &RecordBatch,
+    index: usize,
+) -> Result<arrow::array::ArrayRef, WarehouseError> {
+    cast(batch.column(index), &DataType::Utf8).map_err(|error| {
+        WarehouseError::Rejected {
+            code: 0,
+            sqlstate: String::new(),
+            message: format!("unexpected answer to the table list: {error}"),
+        }
+    })
+}
