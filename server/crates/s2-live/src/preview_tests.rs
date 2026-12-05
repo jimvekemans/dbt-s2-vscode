@@ -1052,7 +1052,7 @@ fn times_are_shown_as_the_engine_holds_them() {
     assert_eq!(
         page.rows[0],
         [
-            text_cell("2026-12-04 10:14:03 UTC"),
+            text_cell("2026-12-04 10:14:03"),
             text_cell("1000-01-01 00:00:00.000000"),
             text_cell("23:59:58.123456"),
         ]

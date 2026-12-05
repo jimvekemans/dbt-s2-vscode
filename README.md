@@ -101,7 +101,7 @@ A statement is sent only when dbt S2's own SQL parser reads it as exactly one qu
 
 Everything sent is appended to the statement log, plain SQL with a comment line per statement: *dbt S2: Show Statement Log* opens it (`live/statements.sql` in the project's cache folder).
 
-**Times.** The driver sets the session time zone to UTC: a `TIMESTAMP` is shown as UTC and marked ` UTC`; a `DATETIME` is shown as stored. Nothing is converted.
+**Times.** A `TIMESTAMP` and a `DATETIME` are shown as SingleStore returns them, in the server's own time zone. Nothing is converted. (The driver asks for a UTC session, but SingleStore ignores a session time zone.)
 
 **From a terminal**, with the same profile and variables:
 

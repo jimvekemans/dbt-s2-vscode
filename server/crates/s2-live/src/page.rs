@@ -236,13 +236,10 @@ fn format_cell(array: &ArrayRef, row: usize) -> Option<String> {
             array.as_primitive::<Time64MicrosecondType>().value(row),
             TimeUnit::Microsecond,
         ),
-        DataType::Timestamp(unit, zone) => {
-            let ticks = read_timestamp(array, row, *unit);
-            let text = format_timestamp(ticks, *unit);
-            match zone {
-                Some(_) => format!("{text} UTC"),
-                None => text,
-            }
+        // The driver labels a TIMESTAMP as UTC, but SingleStore ignores the session
+        // time zone the driver sets: the value is in the server's own zone.
+        DataType::Timestamp(unit, _) => {
+            format_timestamp(read_timestamp(array, row, *unit), *unit)
         }
         _ => format_any(array, row),
     };

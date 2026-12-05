@@ -200,6 +200,7 @@ flag (or `1317` in the text), not from a status.
 | `select 1 /*!99999 + 1 */` | `1` |
 | `@@session.time_zone, @@sql_mode, current_user(), @@memsql_version` | `SYSTEM`, `STRICT_ALL_TABLES,NO_AUTO_CREATE_USER`, `dbt_s2_ro@%`, `10.10.0` |
 | `now(6), utc_timestamp(6)` | equal (the container runs in UTC, so whether the driver's `time_zone='+00:00'` took effect cannot be told here) |
+| `set time_zone = '+05:00'` on a session, then `@@session.time_zone` and `now()` (measured later, as admin) | accepted without an error; `@@session.time_zone` stays `SYSTEM` and `now()` does not move. A session time zone has no effect, so the driver's `time_zone='+00:00'` has none either: values come in the server's own zone (`@@system_time_zone`, `UTC` in this container) |
 | a second statement on the connection while the first result is open (1 of 400 batches read) | the second runs (33–43 ms) and returns `1`; the first result then **ends silently**: 0 more rows, no error (1,000 of 400,000 delivered). Repeated twice |
 
 Consequence: **pass**. One statement at a time per connection, and a result must be finished, or
