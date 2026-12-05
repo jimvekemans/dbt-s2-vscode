@@ -20,6 +20,7 @@ s2-lsp = { path = "crates/s2-lsp" }
 s2-warehouse = { path = "crates/s2-warehouse" }
 s2-adbc = { path = "crates/s2-adbc" }
 s2-live = { path = "crates/s2-live" }
+s2-lint = { path = "crates/s2-lint" }
 
 # The user's fork (branch singlestore-dialect @ e5f8b4f7); becomes a pinned git rev once those commits are pushed.
 sqlparser = { path = "/home/jim/Documents/sqlparser-rs", features = ["visitor"] }

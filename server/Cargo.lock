@@ -7771,6 +7771,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "s2-lint"
+version = "0.2.0"
+dependencies = [
+ "s2-catalog",
+ "s2-graph",
+ "s2-lineage",
+ "s2-project",
+ "s2-sql",
+]
+
+[[package]]
 name = "s2-live"
 version = "0.2.0"
 dependencies = [
