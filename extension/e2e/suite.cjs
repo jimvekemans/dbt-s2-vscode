@@ -1278,6 +1278,370 @@ async function languageChecks() {
   });
 }
 
+// ---- errors while you type (scenario typing: lint_vault) -----------------------------
+
+const ERRORS_GOLDENS = path.join(__dirname, "../../server/fixtures/edit/goldens/errors.md");
+/** The fenced blocks of a section of the editing goldens. */
+function errorsGolden(name) {
+  const section = fs.readFileSync(ERRORS_GOLDENS, "utf8").split(`\n## ${name}\n`)[1];
+  check(section, `no errors golden ${name}`);
+  return section
+    .split("\n## ")[0]
+    .split("```\n")
+    .filter((_, i) => i % 2 === 1)
+    .map((block) => block.trimEnd());
+}
+
+/** A screenshot under a fixed name, for the person who looks at them. */
+function namedShot(name) {
+  const file = path.join(OUT, name);
+  try {
+    execFileSync("import", ["-window", "root", file]);
+  } catch (error) {
+    return `screenshot failed: ${error.message}`;
+  }
+  return name;
+}
+
+/** As errors.md writes places: 1-based, end exclusive. */
+const placeOf = (d) => `${d.range.start.line + 1}:${d.range.start.character + 1}-${d.range.end.line + 1}:${d.range.end.character + 1}`;
+const problemKey = (d) => `${placeOf(d)} ${SEVERITY[d.severity]} ${codeOf(d)} ${d.message}`;
+const problemKeys = (uri) => vscode.languages.getDiagnostics(uri).map(problemKey).sort();
+/** Problems of `uri` that are not in `baseline` (a list of keys). */
+function newProblems(uri, baseline) {
+  const left = [...baseline];
+  return vscode.languages.getDiagnostics(uri).filter((d) => {
+    const i = left.indexOf(problemKey(d));
+    if (i < 0) return true;
+    left.splice(i, 1);
+    return false;
+  });
+}
+
+/** Records what a step expected and did not find, and goes on, so one run shows every step. */
+function expectations() {
+  const missed = [];
+  return {
+    missed,
+    that(condition, message) {
+      if (!condition) missed.push(message);
+      return condition;
+    },
+    async wait(probe, timeoutMs, what) {
+      try {
+        return await waitFor(probe, timeoutMs, what);
+      } catch (error) {
+        missed.push(error.message);
+        return undefined;
+      }
+    },
+    done(detail) {
+      check(missed.length === 0, `${missed.join("; ")} (${JSON.stringify(detail)})`);
+      return detail;
+    },
+  };
+}
+
+/** The server said the newest text of the document was analysed, with this outcome. */
+const analysedAs = (doc, outcome) =>
+  api.projects.analysed.version(doc.uri.toString()) >= doc.version && api.projects.analysed.outcome(doc.uri.toString()) === outcome;
+
+/** Centre of the dbt S2 status bar entry. */
+const statusBarPoint = () =>
+  cdp.workbench(`(() => {
+    const e = [...document.querySelectorAll('.statusbar-item')].find(e => (e.getAttribute('aria-label') || e.innerText || '').includes('dbt S2'));
+    const r = e && e.getBoundingClientRect();
+    return r ? { x: Math.round(r.x + r.width / 2), y: Math.round(r.y + r.height / 2) } : undefined;
+  })()`);
+
+/** Hovers the status bar entry and returns the tooltip's line holding `text`; the tooltip stays open. */
+async function statusTooltipLine(text) {
+  const at = await statusBarPoint();
+  const line = at ? await cdp.hoverText(at.x, at.y, text, 5000) : undefined;
+  // Done fading in before a screenshot.
+  await sleep(700);
+  return line;
+}
+
+/** The rows of the open light bulb menu, and the focused one. */
+const codeActionMenu = () =>
+  cdp.workbench(`(() => {
+    const rows = [...document.querySelectorAll('.action-widget .monaco-list-row.action')].filter(r => r.offsetParent !== null);
+    return rows.length ? { rows: rows.map(r => r.innerText.trim()), focused: (rows.find(r => r.classList.contains('focused'))?.innerText || '').trim() } : undefined;
+  })()`);
+
+async function typingChecks() {
+  const file = path.join(root(), CUSTOMER_ORDERS);
+  const uri = vscode.Uri.file(file);
+  const saved = fs.readFileSync(file, "utf8");
+  let baseline = [];
+  const unknownColumn = errorsGolden("unknown-column");
+  const sqlSyntax = errorsGolden("sql-syntax");
+  const jinja = errorsGolden("jinja");
+
+  /** customer_orders in front, as saved, and its problems once the server has seen that text. */
+  async function savedModel(e) {
+    const ed = await open(CUSTOMER_ORDERS);
+    if (ed.document.isDirty) await vscode.commands.executeCommand("workbench.action.files.revert");
+    await e.wait(() => analysedAs(ed.document, "current"), 20000, "the server to analyse the open text");
+    await sleep(500);
+    return ed;
+  }
+
+  /** Cursor after the `o` of `customer` in `links.hub_customer_hkey`, line 34. */
+  function atTypo(ed) {
+    const line = ed.document.lineAt(33).text;
+    const start = line.indexOf("links.hub_customer_hkey");
+    check(start >= 0, `line 34 is "${line}"`);
+    const pos = new vscode.Position(33, start + "links.hub_custo".length);
+    ed.selection = new vscode.Selection(pos, pos);
+    ed.revealRange(new vscode.Range(pos, pos), vscode.TextEditorRevealType.InCenter);
+  }
+
+  await step("typing 1: a mistyped column is underlined before saving", async () => {
+    const e = expectations();
+    const ed = await savedModel(e);
+    baseline = problemKeys(uri);
+    atTypo(ed);
+    await focusEditor();
+    const typed = Date.now();
+    await cdp.press("Backspace", "Backspace", 8);
+    await waitFor(() => ed.document.lineAt(33).text.includes("links.hub_custmer_hkey"), 2000, "the typo in the text");
+    const found = await e.wait(() => newProblems(uri, baseline).find((d) => codeOf(d) === "unknown-column"), 3000, "an unknown-column problem");
+    const ms = Date.now() - typed;
+    const fresh = newProblems(uri, baseline);
+    if (found) {
+      e.that(fresh.length === 1, `new problems: ${JSON.stringify(fresh.map(problemKey))}`);
+      e.that(found.message === unknownColumn[0], `message "${found.message}"`);
+      e.that(placeOf(found) === "34:25-34:41", `place ${placeOf(found)}`);
+      e.that(found.severity === vscode.DiagnosticSeverity.Warning, `severity ${SEVERITY[found.severity]}`);
+      e.that(found.source === "dbt S2", `source ${found.source}`);
+    }
+    ed.selection = new vscode.Selection(33, 30, 33, 30);
+    await focusEditor();
+    await vscode.commands.executeCommand("editor.action.showHover");
+    await sleep(1500);
+    const shotName = namedShot("typing-1-underlined.png");
+    await escape();
+    return e.done({ ms, problem: found && problemKey(found), baseline: baseline.length, shot: shotName });
+  });
+
+  await step("typing 2: Ctrl+. offers the fix and Enter applies it", async () => {
+    const e = expectations();
+    const ed = editor();
+    const typo = newProblems(uri, baseline).find((d) => codeOf(d) === "unknown-column");
+    let viaApi = false;
+    if (typo) {
+      const actions = (await vscode.commands.executeCommand("vscode.executeCodeActionProvider", uri, typo.range)) ?? [];
+      const fix = actions.find((a) => a.title === unknownColumn[1]);
+      e.that(fix, `actions: ${JSON.stringify(actions.map((a) => a.title))}`);
+      if (fix) {
+        e.that(fix.kind?.value === "quickfix", `kind ${fix.kind?.value}`);
+        e.that(fix.edit, "the fix has no edit");
+        e.that((fix.diagnostics ?? []).some((d) => codeOf(d) === "unknown-column"), "the fix is not attached to its problem");
+      }
+    } else e.that(false, "no unknown-column problem to fix");
+    ed.selection = new vscode.Selection(33, 30, 33, 30);
+    await focusEditor();
+    await cdp.press(".", "Period", 190, CTRL);
+    const menu = await e.wait(async () => {
+      const m = await codeActionMenu();
+      return m?.rows.some((r) => r.includes(unknownColumn[1])) ? m : undefined;
+    }, 5000, `the light bulb menu with ${unknownColumn[1]}`);
+    await sleep(400);
+    const shotName = namedShot("typing-2-fix.png");
+    if (menu) {
+      for (let i = 0; i < 10 && !(await codeActionMenu())?.focused.includes(unknownColumn[1]); i++) {
+        await cdp.press("ArrowDown", "ArrowDown", 40);
+        await sleep(150);
+      }
+      await cdp.press("Enter", "Enter", 13);
+    } else {
+      await escape();
+    }
+    if (!(await e.wait(() => ed.document.getText() === saved, 2000, "the text to equal the saved text"))) {
+      viaApi = true;
+      await vscode.commands.executeCommand("workbench.action.files.revert");
+    }
+    const back = await e.wait(() => JSON.stringify(problemKeys(uri)) === JSON.stringify(baseline), 3000, "the problems of the saved file");
+    return e.done({ menu: menu?.rows, viaApi, problemsBack: !!back, shot: shotName });
+  });
+
+  await step("typing 3: cutting the }} of line 2 is one Jinja error, and SQL checks wait", async () => {
+    const e = expectations();
+    const ed = await savedModel(e);
+    const line = ed.document.lineAt(1).text;
+    const close = line.lastIndexOf("}}");
+    check(close > 0, `line 2 is "${line}"`);
+    ed.selection = new vscode.Selection(1, close, 1, close + 2);
+    await focusEditor();
+    await cdp.press("x", "KeyX", 88, CTRL);
+    await waitFor(() => !ed.document.lineAt(1).text.includes("}}"), 2000, "the }} to be cut");
+    const found = await e.wait(() => newProblems(uri, baseline).find((d) => codeOf(d) === "jinja"), 3000, "a jinja problem");
+    if (found) {
+      e.that(found.message === jinja[0], `message "${found.message}"`);
+      e.that(placeOf(found) === "2:19-2:21", `place ${placeOf(found)}`);
+      e.that(found.severity === vscode.DiagnosticSeverity.Error, `severity ${SEVERITY[found.severity]}`);
+      e.that(newProblems(uri, baseline).length === 1, `new problems: ${JSON.stringify(newProblems(uri, baseline).map(problemKey))}`);
+    }
+    const now = problemKeys(uri);
+    const gone = baseline.filter((k) => !now.includes(k));
+    e.that(gone.length === 0, `problems of the saved file gone: ${JSON.stringify(gone)}`);
+    const wanted = jinja[jinja.length - 1];
+    await e.wait(() => api.projects.analysed.line(uri.toString()) === wanted, 3000, "the tooltip line");
+    const hovered = await statusTooltipLine(wanted);
+    if (!hovered) {
+      await vscode.commands.executeCommand("workbench.actions.view.problems");
+      await sleep(800);
+    }
+    const shotName = namedShot("typing-3-jinja.png");
+    e.that(!hovered || hovered.trim() === wanted, `tooltip line "${hovered}"`);
+    await vscode.commands.executeCommand("workbench.action.closePanel");
+    await cdp.hover(10, 10);
+    ed.selection = new vscode.Selection(1, close, 1, close);
+    await focusEditor();
+    await cdp.press("v", "KeyV", 86, CTRL);
+    const pasted = await e.wait(() => ed.document.getText() === saved, 2000, "the }} pasted back");
+    if (!pasted) await vscode.commands.executeCommand("workbench.action.files.revert");
+    await e.wait(() => JSON.stringify(problemKeys(uri)) === JSON.stringify(baseline), 3000, "the problems of the saved file");
+    await e.wait(() => api.projects.analysed.line(uri.toString()) === undefined, 3000, "the tooltip line to go");
+    return e.done({ problem: found && problemKey(found), tooltip: hovered ?? "not hovered: Problems panel instead", pasted: !!pasted, shot: shotName });
+  });
+
+  await step("typing 4: the compiled SQL follows typing", async () => {
+    const e = expectations();
+    const ed = await savedModel(e);
+    // Room for the model and its compiled SQL side by side.
+    await vscode.commands.executeCommand("workbench.action.closeSidebar");
+    cursor(39, "hub_customer_hkey");
+    await focusEditor();
+    await cdp.press("'", "Quote", 222, CTRL);
+    const compiled = await waitFor(
+      () => vscode.window.visibleTextEditors.find((v) => v.document.uri.scheme === "dbt-s2-compiled" && v.document.getText().includes("hub_customer_hkey")),
+      15000,
+      "the compiled SQL beside",
+    );
+    let changes = 0;
+    const counting = vscode.workspace.onDidChangeTextDocument((event) => {
+      if (event.document === compiled.document && event.contentChanges.length > 0) changes++;
+    });
+    try {
+      const last = ed.document.lineAt(44);
+      check(last.text.trim().endsWith("as last_order_ts"), `line 45 is "${last.text}"`);
+      ed.selection = new vscode.Selection(last.range.end, last.range.end);
+      await focusEditor();
+      const typed = Date.now();
+      await cdp.keys(", 1 as typed_now");
+      e.that(ed.document.lineAt(44).text.endsWith("as last_order_ts, 1 as typed_now"), `line 45 is "${ed.document.lineAt(44).text}"`);
+      const shown = await e.wait(() => compiled.document.getText().includes("typed_now"), 3000, "typed_now in the compiled SQL");
+      const ms = Date.now() - typed;
+      const at = compiled.document.getText().indexOf("typed_now");
+      if (at >= 0) compiled.revealRange(new vscode.Range(compiled.document.positionAt(at), compiled.document.positionAt(at)), vscode.TextEditorRevealType.InCenter);
+      await sleep(800);
+      const shotName = namedShot("typing-4-compiled.png");
+      // Nothing changes in the view once it holds the newest text.
+      const settledChanges = changes;
+      await sleep(2000);
+      e.that(changes === settledChanges, `the view changed ${changes - settledChanges} more times without new text`);
+      await vscode.commands.executeCommand("workbench.action.files.revert");
+      await e.wait(() => !compiled.document.getText().includes("typed_now"), 3000, "the compiled SQL to follow the revert");
+      return e.done({ ms: shown ? ms : undefined, changesWhileTyping: settledChanges, shot: shotName });
+    } finally {
+      counting.dispose();
+      await vscode.commands.executeCommand("workbench.action.closeEditorsInOtherGroups");
+      await vscode.commands.executeCommand("workbench.view.explorer");
+    }
+  });
+
+  await step("typing 5: an untitled SQL file is checked with the project's names", async () => {
+    const e = expectations();
+    const doc = await vscode.workspace.openTextDocument({ language: "sql" });
+    await vscode.window.showTextDocument(doc, { viewColumn: vscode.ViewColumn.One, preview: false });
+    try {
+      await focusEditor();
+      const text = "select 1; selct 2; select 3 from; select 4";
+      await cdp.keys(text);
+      e.that(doc.getText() === text, `the text is "${doc.getText()}"`);
+      e.that(doc.languageId === "sql", `language ${doc.languageId}: scratch SQL is not switched to Jinja SQL`);
+      const route = api.projects.routeFor(doc);
+      e.that(route?.scratch && route.server.name === "lint_vault", `route ${route && `${route.server.name} scratch ${route.scratch}`}`);
+      const found = await e.wait(() => {
+        const d = vscode.languages.getDiagnostics(doc.uri);
+        return d.length >= 2 ? d : undefined;
+      }, 3000, "two problems");
+      await sleep(1200);
+      const all = vscode.languages.getDiagnostics(doc.uri).map((d) => `${placeOf(d)} ${codeOf(d)} ${d.message}`).sort();
+      if (found) {
+        const misspelt = sqlSyntax[sqlSyntax.indexOf("`selct` is not SQL here. Did you mean `select`?")];
+        e.that(misspelt, "no golden for selct");
+        const expected = [`1:11-1:16 sql-syntax ${misspelt}`, `1:29-1:33 sql-syntax ${sqlSyntax[sqlSyntax.length - 1]}`];
+        e.that(JSON.stringify(all) === JSON.stringify(expected), `problems ${JSON.stringify(all)}, expected ${JSON.stringify(expected)}`);
+      }
+      const scratch = await statusTooltipLine("Scratch SQL:");
+      const shotName = namedShot("typing-5-scratch.png");
+      e.that(scratch?.trim() === "Scratch SQL: names come from the project lint_vault.", `tooltip line "${scratch}"`);
+      const status = await statusBarText();
+      e.that(/dbt S2/.test(status), "the status bar entry is hidden");
+      await cdp.hover(10, 10);
+      return e.done({ problems: all, tooltip: scratch, shot: shotName });
+    } finally {
+      await vscode.window.showTextDocument(doc);
+      await vscode.commands.executeCommand("workbench.action.revertAndCloseActiveEditor");
+    }
+  });
+
+  await step("typing 6: with dbtS2.diagnostics.asYouType off, the typo shows after saving only", async () => {
+    const e = expectations();
+    const config = () => vscode.workspace.getConfiguration("dbtS2", vscode.workspace.workspaceFolders[0].uri);
+    const restartedWith = async (value) => {
+      let restarted = false;
+      const sub = api.projects.onDidChange((s) => {
+        if (s && !s.status) restarted = true;
+      });
+      try {
+        await config().update("diagnostics.asYouType", value, vscode.ConfigurationTarget.Workspace);
+        await waitFor(() => restarted, 10000, "the server to restart");
+        await waitFor(() => phase() === "ready", 60000, "ready after the restart");
+      } finally {
+        sub.dispose();
+      }
+    };
+    await restartedWith(false);
+    try {
+      const ed = await open(CUSTOMER_ORDERS);
+      await sleep(2000);
+      const before = problemKeys(uri);
+      atTypo(ed);
+      await focusEditor();
+      await cdp.press("Backspace", "Backspace", 8);
+      await waitFor(() => ed.document.lineAt(33).text.includes("links.hub_custmer_hkey"), 2000, "the typo in the text");
+      await sleep(3000);
+      const unsaved = newProblems(uri, before);
+      e.that(unsaved.length === 0, `problems before saving: ${JSON.stringify(unsaved.map(problemKey))}`);
+      const unsavedShot = namedShot("typing-6-off-unsaved.png");
+      await focusEditor();
+      await cdp.press("s", "KeyS", 83, CTRL);
+      await waitFor(() => !ed.document.isDirty, 3000, "the save");
+      const found = await e.wait(() => newProblems(uri, before).find((d) => codeOf(d) === "unknown-column"), 10000, "the unknown-column problem after saving");
+      e.that(!found || placeOf(found) === "34:25-34:41", `place ${found && placeOf(found)}`);
+      e.that(!found || found.message === unknownColumn[0], `message "${found?.message}"`);
+      ed.selection = new vscode.Selection(33, 30, 33, 30);
+      await sleep(800);
+      const savedShot = namedShot("typing-6-off-saved.png");
+      return e.done({ unsaved: unsaved.length, saved: found && problemKey(found), unsavedShot, savedShot });
+    } finally {
+      // Back to the file and the setting the scenario started with.
+      const doc = await vscode.workspace.openTextDocument(uri);
+      const all = new vscode.WorkspaceEdit();
+      all.replace(uri, new vscode.Range(doc.positionAt(0), doc.positionAt(doc.getText().length)), saved);
+      await vscode.workspace.applyEdit(all);
+      await doc.save();
+      await restartedWith(undefined);
+      check(fs.readFileSync(file, "utf8") === saved, "customer_orders.sql differs from the fixture at the end");
+    }
+  });
+}
+
 // ---- entry ---------------------------------------------------------------------------
 
 async function run() {
@@ -1321,6 +1685,7 @@ async function run() {
     if (SCENARIO === "live") await liveChecks();
     if (SCENARIO === "lint") await lintChecks();
     if (SCENARIO === "language") await languageChecks();
+    if (SCENARIO === "typing") await typingChecks();
   }
   return finish();
 }

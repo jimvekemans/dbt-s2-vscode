@@ -7,6 +7,7 @@
 #   scripts/e2e.sh editor          # break-it runs: two projects, saves, renames, target, branch
 #   scripts/e2e.sh lint            # the lints in the editor, on a copy of lint_vault
 #   scripts/e2e.sh language        # Jinja SQL without files.associations, on a copy of lint_vault
+#   scripts/e2e.sh typing          # errors while you type, fixes, scratch SQL, on a copy of lint_vault
 #   E2E_CORPUS=/path/to/project E2E_CORPUS_SCENES=/a.json:/b.json scripts/e2e.sh corpus
 #                                  # a real project, mounted read-only, cold then warm start
 #   server/scripts/fixture-warehouse.sh run --as ro -- scripts/e2e.sh live
@@ -155,12 +156,19 @@ for scenario in "${SCENARIOS[@]}"; do
       # Zoomed out one step, so the 47 lines of customer_orders fit in one screenshot.
       run language "$CACHE/work/language/lint_vault" "" "$CACHE/xdg-language" "${NETWORK_ARGS[@]}" \
         -e E2E_SETTINGS='{"window.zoomLevel":-1}' || status=1 ;;
+    typing)
+      fresh_copy "$REPO/server/fixtures/lint_vault" "$CACHE/work/typing/lint_vault"
+      rm -rf "$CACHE/xdg-typing"
+      # No suggestions while keys are typed: a commit character could accept one. Zoomed out one
+      # step, so the model and its compiled SQL fit side by side.
+      run typing "$CACHE/work/typing/lint_vault" "" "$CACHE/xdg-typing" "${NETWORK_ARGS[@]}" \
+        -e E2E_SETTINGS='{"window.zoomLevel":-1,"editor.quickSuggestions":{"other":"off","comments":"off","strings":"off"},"editor.suggestOnTriggerCharacters":false}' || status=1 ;;
     corpus)
       : "${E2E_CORPUS:?set E2E_CORPUS to a dbt project to mount read-only}"
       rm -rf "$CACHE/xdg-corpus"
       run corpus-cold "$E2E_CORPUS" "${E2E_CORPUS_SCENES:-}" "$CACHE/xdg-corpus" -v "$E2E_CORPUS:$E2E_CORPUS:ro" || status=1
       run corpus-warm "$E2E_CORPUS" "${E2E_CORPUS_SCENES:-}" "$CACHE/xdg-corpus" -v "$E2E_CORPUS:$E2E_CORPUS:ro" || status=1 ;;
-    *) echo "unknown scenario $scenario (mini, packages, editor, corpus, live, lint, language)" >&2; exit 2 ;;
+    *) echo "unknown scenario $scenario (mini, packages, editor, corpus, live, lint, language, typing)" >&2; exit 2 ;;
   esac
 done
 exit $status

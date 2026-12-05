@@ -119,6 +119,20 @@ async function type(text) {
   }
 }
 
+/** Types text one key at a time, a key down and up per character, as a person types. */
+async function keys(text, delayMs = 40) {
+  const s = await session(isWorkbench);
+  try {
+    for (const ch of text) {
+      await s.send("Input.dispatchKeyEvent", { type: "keyDown", key: ch, text: ch, unmodifiedText: ch });
+      await s.send("Input.dispatchKeyEvent", { type: "keyUp", key: ch });
+      await new Promise((r) => setTimeout(r, delayMs));
+    }
+  } finally {
+    s.close();
+  }
+}
+
 /** Moves the mouse to a point of the workbench window, as for a hover. */
 async function hover(x, y) {
   const s = await session(isWorkbench);
@@ -153,4 +167,4 @@ async function messages(pick, waitMs = 800) {
   }
 }
 
-module.exports = { targets, workbench, evaluate, hoverText, press, type, hover, messages, isWorkbench, isLineageView, isDbtS2View, isMarkdownPreview };
+module.exports = { targets, workbench, evaluate, hoverText, press, type, keys, hover, messages, isWorkbench, isLineageView, isDbtS2View, isMarkdownPreview };
