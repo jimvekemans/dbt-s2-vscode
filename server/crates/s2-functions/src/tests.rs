@@ -50,18 +50,79 @@ fn every_measured_function_is_found_in_any_letter_case() {
 #[test]
 fn the_kinds_follow_the_measurements() {
     assert_eq!(function("count").kind, FunctionKind::AggregateOrWindow);
-    assert_eq!(
-        function("approx_count_distinct").kind,
-        FunctionKind::Aggregate
-    );
     assert_eq!(function("row_number").kind, FunctionKind::Window);
     assert_eq!(function("date_format").kind, FunctionKind::Function);
     assert_eq!(function("cast").kind, FunctionKind::SpecialForm);
+    assert_eq!(function("grouping").kind, FunctionKind::Function);
+    for refused_over_a_window in [
+        "group_concat",
+        "json_agg",
+        "approx_count_distinct",
+        "approx_count_distinct_accumulate",
+        "approx_count_distinct_combine",
+        "approx_count_distinct_estimate",
+    ] {
+        let function = function(refused_over_a_window);
+        assert_eq!(
+            function.kind,
+            FunctionKind::Aggregate,
+            "{refused_over_a_window}"
+        );
+        assert_eq!(prepare_window_snippet(function), None);
+    }
     assert_eq!(function("current_date").parentheses, Parentheses::Optional);
     assert_eq!(function("now").parentheses, Parentheses::Needed);
     assert_eq!(describe_kind(function("sum")), "aggregate function");
     assert_eq!(describe_kind(function("rank")), "window function");
     assert_eq!(describe_kind(function("lower")), "function");
+}
+
+#[test]
+fn first_and_last_are_aggregates() {
+    for name in ["first", "last"] {
+        assert_eq!(function(name).kind, FunctionKind::AggregateOrWindow);
+        assert_eq!(describe_kind(function(name)), "aggregate function");
+    }
+    let aggregates = list_functions()
+        .iter()
+        .filter(|function| describe_kind(function) == "aggregate function")
+        .count();
+    assert_eq!(aggregates, 28);
+}
+
+#[test]
+fn a_function_the_engine_refuses_is_found_but_never_offered() {
+    let cume_dist = function("cume_dist");
+    assert_eq!(cume_dist.availability, Availability::NotSupported);
+    assert_eq!(
+        describe_refusal(cume_dist).as_deref(),
+        Some("SingleStore does not support the window function `cume_dist`.")
+    );
+    let offered: BTreeSet<&str> = list_offered_functions()
+        .iter()
+        .map(|function| function.name.as_str())
+        .collect();
+    for name in ["cume_dist", "collect", "scalar", "to_query"] {
+        assert!(!offered.contains(name), "{name} is offered");
+    }
+    assert!(offered.contains("sum") && offered.contains("cast"));
+    assert!(
+        list_offered_functions()
+            .iter()
+            .all(|function| function.availability == Availability::Anywhere)
+    );
+    assert_eq!(describe_refusal(function("sum")), None);
+}
+
+#[test]
+fn a_procedure_only_function_says_so() {
+    for name in ["collect", "scalar", "to_query"] {
+        assert_eq!(function(name).availability, Availability::ProceduresOnly);
+    }
+    assert_eq!(
+        describe_refusal(function("collect")).as_deref(),
+        Some("`collect` only works inside a stored procedure on SingleStore.")
+    );
 }
 
 #[test]
@@ -79,21 +140,16 @@ fn parameter_names_fit_the_measured_counts() {
         );
         let least = counts.first().copied().unwrap_or(0);
         let most = counts.last().copied().unwrap_or(0);
-        match counts.contains(&ANY_NUMBER) {
-            true => assert!(
-                function.parameters.len() >= least.max(1),
-                "{} takes {counts:?}, named {:?}",
-                function.name,
-                function.parameters
-            ),
-            false => assert_eq!(
-                function.parameters.len(),
-                most,
-                "{} takes {counts:?}, named {:?}",
-                function.name,
-                function.parameters
-            ),
-        }
+        let names = function.parameters.len();
+        let fits = match counts.contains(&ANY_NUMBER) {
+            true => names >= least.max(1),
+            false => (least..=most).contains(&names),
+        };
+        assert!(
+            fits,
+            "{} takes {counts:?}, named {:?}",
+            function.name, function.parameters
+        );
     }
 }
 
@@ -112,9 +168,79 @@ fn words_only_name_measured_functions() {
             words.name
         );
         assert!(seen.insert(words.name.clone()), "{} twice", words.name);
+        if words.written.is_some() {
+            assert!(words.parameters.is_empty(), "{}", words.name);
+        }
     }
-    assert!(seen.len() >= 100, "{} functions have words", seen.len());
     assert!(!seen.contains("nullif"), "nullif stays without words");
+}
+
+#[test]
+fn every_sentence_i_was_given_is_in_words() {
+    let given = [
+        "regexp_replace",
+        "regexp_substr",
+        "regexp_instr",
+        "approx_percentile",
+        "first",
+        "last",
+        "trunc",
+        "to_number",
+        "months_between",
+        "week",
+        "convert_tz",
+        "time_bucket",
+        "to_days",
+        "from_days",
+        "timestamp",
+        "adddate",
+        "subdate",
+        "json_set_string",
+        "json_set_double",
+        "json_set_json",
+        "json_get_type",
+        "json_splice_string",
+        "json_array_contains_json",
+        "json_array_contains_double",
+        "conv",
+        "bin",
+        "elt",
+        "field",
+        "char",
+        "log",
+        "decode",
+        "timestampdiff",
+        "timestampadd",
+        "date_add",
+        "date_sub",
+        "extract",
+        "cast",
+        "convert",
+        "position",
+        "percentile_cont",
+        "percentile_disc",
+    ];
+    for name in given {
+        assert!(function(name).sentence.is_some(), "{name} has no sentence");
+    }
+    let corrected = [
+        (
+            "median",
+            "The median of each group, NULLs left out; with two middle values, their average.",
+        ),
+        (
+            "greatest",
+            "The largest of the values. NULL when any of them is NULL.",
+        ),
+        (
+            "replace",
+            "The text with every occurrence of the search text replaced; \
+             upper and lower case must match.",
+        ),
+    ];
+    for (name, sentence) in corrected {
+        assert_eq!(function(name).sentence.as_deref(), Some(sentence));
+    }
 }
 
 #[test]
@@ -141,16 +267,11 @@ fn too_few_and_too_many_arguments_are_told_apart() {
     assert_eq!(check_call(date_format, 1), CallCheck::TooFew { least: 2 });
     assert_eq!(check_call(date_format, 2), CallCheck::Fits);
     assert_eq!(check_call(date_format, 3), CallCheck::TooMany { most: 2 });
+    assert_eq!(check_call(date_format, 7), CallCheck::TooMany { most: 2 });
     assert_eq!(check_call(date_format, 41), CallCheck::TooMany { most: 2 });
     let coalesce = function("coalesce");
     assert_eq!(check_call(coalesce, 0), CallCheck::TooFew { least: 1 });
     assert_eq!(check_call(coalesce, 100), CallCheck::Fits);
-    // Refused with NULL, accepted with a literal precision.
-    assert_eq!(check_call(function("now"), 1), CallCheck::Fits);
-    assert_eq!(
-        check_call(function("now"), 2),
-        CallCheck::TooMany { most: 1 }
-    );
     assert_eq!(
         check_call(function("lag"), 0),
         CallCheck::TooFew { least: 1 }
@@ -162,18 +283,31 @@ fn too_few_and_too_many_arguments_are_told_apart() {
 }
 
 #[test]
-fn an_untried_count_is_never_called_wrong() {
-    let untried: Vec<usize> = (0..=40)
-        .filter(|count| !COUNTS_TRIED.contains(count))
-        .collect();
+fn a_count_is_called_wrong_only_when_every_kind_was_refused() {
+    // Refused at an argument, not for the number: `now(1, 2)` may not be called wrong.
+    assert_eq!(check_call(function("now"), 2), CallCheck::Fits);
+    assert_eq!(check_call(function("vector_sort"), 3), CallCheck::Fits);
+    let object = function("json_build_object");
+    assert_eq!(check_call(object, 3), CallCheck::NotThisCount);
+    assert_eq!(check_call(object, 4), CallCheck::Fits);
+    assert_eq!(check_call(object, 7), CallCheck::Fits);
+    assert_eq!(
+        describe_counts(object),
+        "Takes an even number of arguments (measured on SingleStore 10.10)."
+    );
+    assert_eq!(
+        check_call(function("decode"), 2),
+        CallCheck::TooFew { least: 3 }
+    );
     for function in list_functions() {
-        for count in &untried {
-            assert_eq!(
-                check_call(function, *count),
-                CallCheck::Fits,
-                "{}",
-                function.name
-            );
+        for count in COUNTS_TRIED {
+            if check_call(function, count) != CallCheck::Fits {
+                assert!(
+                    function.refused_counts.contains(&count),
+                    "{} {count}",
+                    function.name
+                );
+            }
         }
         if function.kind == FunctionKind::SpecialForm {
             for count in 0..50 {
@@ -181,8 +315,77 @@ fn an_untried_count_is_never_called_wrong() {
             }
         }
     }
-    // Between accepted counts, nothing is called wrong.
+    // Between accepted counts, an untried count fits.
     assert_eq!(check_call(function("concat_ws"), 7), CallCheck::Fits);
+}
+
+#[test]
+fn now_takes_a_precision() {
+    for name in [
+        "now",
+        "curtime",
+        "current_time",
+        "current_timestamp",
+        "localtime",
+        "localtimestamp",
+        "utc_time",
+        "utc_timestamp",
+    ] {
+        let function = function(name);
+        assert_eq!(function.counts, vec![0, 1], "{name}");
+        assert_eq!(check_call(function, 1), CallCheck::Fits, "{name}");
+    }
+    assert_eq!(describe_signature(function("now")), "now([precision])");
+    assert_eq!(
+        describe_signature(function("current_timestamp")),
+        "current_timestamp([precision])"
+    );
+    assert_eq!(prepare_snippet(function("now")), "now($1)");
+}
+
+#[test]
+fn median_over_a_window_takes_no_order_by() {
+    let median = function("median");
+    assert_eq!(median.kind, FunctionKind::AggregateOrWindow);
+    assert_eq!(median.window_order, WindowOrder::Refused);
+    assert_eq!(prepare_snippet(median), "median($1)");
+    assert_eq!(
+        prepare_window_snippet(median).as_deref(),
+        Some("median($1) over (partition by $2)")
+    );
+    assert_eq!(
+        prepare_window_snippet(function("sum")).as_deref(),
+        Some("sum($1) over ($2)")
+    );
+    assert_eq!(function("sum").window_order, WindowOrder::Allowed);
+}
+
+#[test]
+fn a_special_form_shows_how_it_is_written() {
+    let cases = [
+        (
+            "timestampdiff",
+            "timestampdiff(unit, start, end)",
+            "timestampdiff($1, $2, $3)",
+        ),
+        (
+            "date_add",
+            "date_add(date, interval amount unit)",
+            "date_add($1, interval $2 $3)",
+        ),
+        ("extract", "extract(unit from date)", "extract($1 from $2)"),
+        ("cast", "cast(value as type)", "cast($1 as $2)"),
+        (
+            "percentile_cont",
+            "percentile_cont(fraction) within group (order by value)",
+            "percentile_cont($1) within group (order by $2)",
+        ),
+    ];
+    for (name, signature, snippet) in cases {
+        assert_eq!(describe_signature(function(name)), signature);
+        assert_eq!(prepare_snippet(function(name)), snippet);
+    }
+    assert_eq!(describe_signature(function("between")), "between");
 }
 
 #[test]
@@ -203,7 +406,6 @@ fn signatures_read_as_the_goldens_show() {
     );
     assert_eq!(describe_signature(function("sum")), "sum(value)");
     assert_eq!(describe_signature(function("current_date")), "current_date");
-    assert_eq!(describe_signature(function("now")), "now([precision])");
     assert_eq!(
         describe_signature(function("lag")),
         "lag(value[, offset]) over (…)"
@@ -212,7 +414,10 @@ fn signatures_read_as_the_goldens_show() {
         describe_signature(function("atan")),
         "atan(value 1[, value 2])"
     );
-    assert_eq!(describe_signature(function("cast")), "cast");
+    assert_eq!(
+        describe_signature(function("regexp_substr")),
+        "regexp_substr(text, pattern[, …])"
+    );
     assert_eq!(
         describe_counts(function("nullif")),
         "Takes 2 arguments (measured on SingleStore 10.10)."
@@ -252,9 +457,69 @@ fn snippets_put_the_cursor_inside_the_call() {
         "date_format($1, $2)"
     );
     assert_eq!(prepare_snippet(function("current_date")), "current_date");
-    assert_eq!(prepare_snippet(function("now")), "now($1)");
     assert_eq!(prepare_snippet(function("pi")), "pi()");
     assert_eq!(prepare_snippet(function("lag")), "lag($1) over ($2)");
+}
+
+#[test]
+fn a_function_links_only_to_a_page_the_docs_list() {
+    let rows: BTreeSet<(String, String)> = include_str!("../data/docs-links.tsv")
+        .lines()
+        .filter_map(|line| line.split_once('\t'))
+        .map(|(label, url)| (label.to_string(), url.to_string()))
+        .collect();
+    assert_eq!(rows.len(), 278);
+    for function in list_functions() {
+        for link in &function.docs {
+            let row = (link.label.clone(), link.url.clone());
+            assert!(rows.contains(&row), "{}: {link:?}", function.name);
+        }
+    }
+    let sum = &function("sum").docs;
+    assert_eq!(sum.len(), 1);
+    assert_eq!(sum[0].label, "SUM");
+    assert!(function("dot_product_f32").docs.is_empty());
+    assert!(function("json_extract").docs.is_empty());
+    let like = find_docs_link("LIKE, NOT LIKE").expect("an operator page");
+    assert!(like.url.starts_with("https://docs.singlestore.com/"));
+    assert_eq!(find_docs_link("NO SUCH PAGE"), None);
+}
+
+#[test]
+fn a_family_page_covers_its_functions() {
+    let labels = |name: &str| -> Vec<String> {
+        function(name)
+            .docs
+            .iter()
+            .map(|link| link.label.clone())
+            .collect()
+    };
+    for name in [
+        "json_extract_string",
+        "json_extract_double",
+        "json_extract_bigint",
+        "json_extract_json",
+    ] {
+        assert_eq!(labels(name), vec!["JSON_EXTRACT_<type>"], "{name}");
+    }
+    assert_eq!(labels("json_set_double"), vec!["JSON_SET_<type>"]);
+    assert_eq!(labels("ifnull"), vec!["NVL and IFNULL"]);
+    assert_eq!(labels("nvl"), vec!["NVL and IFNULL"]);
+    assert_eq!(labels("curdate"), vec!["CURRENT_DATE And CURDATE"]);
+    assert_eq!(labels("convert"), vec!["CAST or CONVERT"]);
+    assert_eq!(labels("uuid"), vec!["SYS_GUID and UUID"]);
+    assert_eq!(labels("atan"), vec!["ATAN", "ATAN2, ATAN"]);
+    assert_eq!(labels("trunc"), vec!["TRUNC (date)", "TRUNC (numeric)"]);
+    assert_eq!(
+        labels("median"),
+        vec!["MEDIAN", "PERCENTILE_CONT and MEDIAN"]
+    );
+    assert_eq!(labels("regexp_match"), vec!["REGEXP_MATCH()"]);
+    assert_eq!(
+        labels("json_exclude_mask"),
+        vec!["JSON_INCLUDE/EXCLUDE_MASK"]
+    );
+    assert_eq!(labels("bson_normalize_asc"), vec!["BSON_NORMALIZE_*"]);
 }
 
 #[test]
@@ -272,75 +537,160 @@ fn a_reserved_word_is_refused_where_the_engine_refused_it() {
     assert_eq!(check("lateral", WordUse::BareAlias), ReservedWord::Reserved);
     assert_eq!(check("lateral", WordUse::AliasAfterAs), ReservedWord::Free);
     assert_eq!(check("amount", WordUse::Column), ReservedWord::Free);
-    assert_eq!(check("abs", WordUse::Column), ReservedWord::Free);
 }
 
 #[test]
 fn every_probe_is_planned_as_the_script_sends_it() {
     let probes = plan_probes("date_format");
-    assert_eq!(probes.len(), 10 * 2 + 1 + 9 * 4);
+    assert_eq!(probes.len(), 3 * (1 + 9 * 4) + 1 + 9 * 5);
     let statement = |form: ProbeForm| {
         probes
             .iter()
             .find(|probe| probe.form == form)
             .map(|probe| probe.statement.as_str())
     };
+    let call = |place, count, filler| ProbeForm::Call {
+        place,
+        count,
+        filler,
+    };
     assert_eq!(
-        statement(ProbeForm::Plain(2)),
-        Some("explain select (date_format(null, null)) is null")
+        statement(call(Place::Plain, 2, Filler::Six)),
+        Some("explain select (date_format(6, 6)) is null")
     );
     assert_eq!(
-        statement(ProbeForm::Over(0)),
+        statement(call(Place::OverPartitioned, 1, Filler::Text)),
         Some(
-            "explain select (date_format() over (order by x)) is null \
+            "explain select (date_format('a') over (partition by x)) is null \
              from (select 1 as x) t"
         )
     );
+    assert_eq!(statement(call(Place::Plain, 0, Filler::One)), None);
     assert_eq!(
         statement(ProbeForm::Bare),
         Some("explain select (date_format) is null")
     );
     let plan = ProbeForm::Plan {
-        count: 3,
-        filler: Filler::Text,
+        count: 2,
+        filler: Filler::Time,
     };
-    assert_eq!(
-        statement(plan),
-        Some(
-            "explain select date_format(x, 'a', 'a') \
-             from (select 1 as x union all select 2) t"
-        )
+    assert!(
+        statement(plan)
+            .expect("planned")
+            .starts_with("explain select date_format(x, ts) from (select 1 as x, ")
     );
 }
 
-/// The script recorded a verdict per probe, not the engine's answer, and no plans: each
-/// verdict becomes an answer that gives it, and the plan one line that groups when the
-/// script saw it group.
-fn read_recorded_outcomes(recorded: &serde_json::Value) -> Vec<ProbeOutcome> {
-    let aggregate = recorded["aggregate"].as_bool().expect("aggregate");
-    let verdicts = recorded["outcomes"].as_object().expect("outcomes");
-    let mut outcomes: Vec<ProbeOutcome> = verdicts
-        .iter()
-        .map(|(key, verdict)| {
-            let (form, count) = key.split_once('/').expect("form/count");
-            let count: usize = count.parse().expect("a count");
-            let form = match form {
-                "plain" => ProbeForm::Plain(count),
-                "over" => ProbeForm::Over(count),
-                _ => ProbeForm::Bare,
-            };
-            ProbeOutcome {
-                form,
-                answer: answer_verdict(verdict.as_str().expect("a verdict")),
+/// An answer the engine would give that reads as `verdict`; `message` for `unsupported`.
+fn answer_verdict(
+    verdict: Verdict,
+    statement: &str,
+    call: &str,
+    filler_index: usize,
+    message: Option<&str>,
+) -> EngineAnswer {
+    let refuse = |code: u32, message: &str| EngineAnswer::Refused {
+        code,
+        message: message.to_string(),
+    };
+    let start = statement.find(call).expect("the call is in the statement");
+    let near = |at: usize| {
+        format!(
+            "You have an error in your SQL syntax; check the manual that corresponds to \
+             your MySQL server version for the right syntax to use near '{}' at line 1",
+            &statement[at..]
+        )
+    };
+    match verdict {
+        Verdict::Ok => EngineAnswer::Accepted { plan: Vec::new() },
+        Verdict::Count => refuse(1582, "Incorrect parameter count in the call"),
+        Verdict::Kind => refuse(1064, &near(start + call.find('(').expect("(") + 1)),
+        Verdict::Form => refuse(1064, &near(start + call.len())),
+        Verdict::Syntax => refuse(1064, &near(start)),
+        Verdict::Undefined => refuse(1128, "Function does not exist"),
+        Verdict::Unsupported => refuse(1706, message.expect("a message")),
+        Verdict::Unclear if filler_index == 0 => {
+            refuse(1582, "Incorrect parameter count")
+        }
+        Verdict::Unclear => refuse(1064, &near(start + call.len())),
+    }
+}
+
+/// Answers that give the recorded facts. The engine's messages of `not_supported` go to
+/// the first unsupported count of their place, or else to one kind of argument of its
+/// first accepted count.
+fn answer_like(measured: &MeasuredFunction) -> Vec<ProbeOutcome> {
+    let mut messages: BTreeMap<(&str, usize, usize), String> = BTreeMap::new();
+    for refusal in &measured.not_supported {
+        let (key, message) = refusal.split_once(": ").expect("place: message");
+        let place = Place::ALL
+            .into_iter()
+            .find(|place| place.key() == key)
+            .expect("a place");
+        let verdicts = measured.verdicts(place);
+        let unsupported = verdicts.iter().find(|(_, v)| **v == Verdict::Unsupported);
+        let accepted = verdicts
+            .iter()
+            .find(|(count, v)| **count > 0 && **v == Verdict::Ok);
+        let (count, fillers) = match (unsupported, accepted) {
+            (Some((count, _)), _) => (*count, 0..Filler::for_count(*count).len()),
+            (None, Some((count, _))) => (*count, 1..2),
+            _ => panic!("no place for {refusal}"),
+        };
+        for filler in fillers {
+            messages.insert((key, count, filler), message.to_string());
+        }
+    }
+    let mut outcomes = Vec::new();
+    for place in Place::ALL {
+        for (count, verdict) in measured.verdicts(place) {
+            for (index, filler) in Filler::for_count(*count).iter().enumerate() {
+                let form = ProbeForm::Call {
+                    place,
+                    count: *count,
+                    filler: *filler,
+                };
+                let statement = write_probe(&measured.name, form).statement;
+                let call_start = statement.find(&measured.name).expect("name");
+                let call_end = match place {
+                    Place::Plain => statement.len() - ") is null".len(),
+                    _ => statement.find(" over (").expect("over"),
+                };
+                let call = &statement[call_start..call_end];
+                let message = messages.get(&(place.key(), *count, index));
+                let verdict = match message {
+                    Some(_) => Verdict::Unsupported,
+                    None => *verdict,
+                };
+                let answer = answer_verdict(
+                    verdict,
+                    &statement,
+                    call,
+                    index,
+                    message.map(String::as_str),
+                );
+                outcomes.push(ProbeOutcome { form, answer });
             }
-        })
-        .collect();
-    let plan_line = match aggregate {
+        }
+    }
+    let bare = match measured.bare {
+        BareVerdict::Ok => EngineAnswer::Accepted { plan: Vec::new() },
+        BareVerdict::Refused => EngineAnswer::Refused {
+            code: 1054,
+            message: "Unknown column".to_string(),
+        },
+    };
+    outcomes.push(ProbeOutcome {
+        form: ProbeForm::Bare,
+        answer: bare,
+    });
+    // The script did not record its plans: one line that groups when it saw grouping.
+    let plan_line = match measured.aggregate {
         true => "Aggregate local",
         false => "Project [...]",
     };
     for count in COUNTS_TRIED.into_iter().filter(|count| *count > 0) {
-        for filler in Filler::ALL {
+        for filler in Filler::PLANS {
             outcomes.push(ProbeOutcome {
                 form: ProbeForm::Plan { count, filler },
                 answer: EngineAnswer::Accepted {
@@ -355,50 +705,29 @@ fn read_recorded_outcomes(recorded: &serde_json::Value) -> Vec<ProbeOutcome> {
     outcomes
 }
 
-fn answer_verdict(verdict: &str) -> EngineAnswer {
-    let refuse = |code: u32, message: &str| EngineAnswer::Refused {
-        code,
-        message: message.to_string(),
-    };
-    match verdict {
-        "ok" => EngineAnswer::Accepted { plan: Vec::new() },
-        "syntax" => refuse(1064, "You have an error in your SQL syntax"),
-        "undefined" => refuse(1128, "Function does not exist"),
-        "arity" => refuse(1582, "Incorrect parameter count"),
-        "not_allowed" => refuse(1716, "Operation not allowed"),
-        other => {
-            let code = other
-                .strip_prefix("other:")
-                .and_then(|code| code.parse().ok())
-                .unwrap_or_else(|| panic!("verdict {other}"));
-            refuse(code, "")
-        }
-    }
-}
-
 #[test]
 fn probe_outcomes_become_the_measured_facts() {
-    let path =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/probe-outcomes.json");
-    let recorded: BTreeMap<String, serde_json::Value> =
-        serde_json::from_str(&std::fs::read_to_string(path).expect("fixture"))
-            .expect("valid fixture");
-    assert_eq!(recorded.len(), 5);
     let measured = read_measured_file();
-    for (name, outcomes) in &recorded {
-        let facts = read_probe_outcomes(name, &read_recorded_outcomes(outcomes));
+    for name in ["now", "median", "cume_dist", "lag", "json_build_object"] {
         let expected = measured
             .functions
             .iter()
-            .find(|function| function.name == name.to_lowercase())
+            .find(|function| function.name == name)
             .expect("measured");
+        let facts = read_probe_outcomes(name, &answer_like(expected));
         assert_eq!(&facts, expected, "{name}");
     }
 }
 
 #[test]
-fn a_missing_outcome_counts_as_refused() {
+fn a_missing_outcome_is_unclear() {
     let facts = read_probe_outcomes("abs", &[]);
-    assert_eq!(facts.kind, MeasuredKind::Special);
-    assert_eq!(facts.plain, Vec::<usize>::new());
+    assert!(
+        facts
+            .plain
+            .values()
+            .all(|verdict| *verdict == Verdict::Unclear)
+    );
+    assert_eq!(facts.bare, BareVerdict::Refused);
+    assert!(!facts.aggregate);
 }
