@@ -1,0 +1,383 @@
+# Completion: the lists a user reads
+
+Golden lists for completion and signature help (L2). Tests compare against these blocks verbatim
+(the text inside each fence). Names come from the `lint_vault` fixture, whose source columns carry
+types for this purpose. Unless a case says otherwise the file is
+`models/marts/customer_orders.sql`, changed in the editor and **not saved**; `▮` is the cursor.
+
+One line per item: `label | grey text | what is inserted`. The third part is left out when the
+label itself is inserted; `$1`, `$2` are the places the cursor visits.
+
+Rules that hold for every list:
+
+1. **Groups come in a fixed order; inside a group, nearest first, then most used.** Nearest means
+   defined closest above the cursor (CTEs) or first in the FROM (inputs). Most used counts the
+   other models of the project, not the file being edited. Ties go by name.
+2. **A name is offered only where it can be written.** A CTE defined below the cursor is not
+   offered. The model being edited is not offered to itself. A keyword is offered only when the
+   statement can continue with it.
+3. **A column is written the way it must be.** Bare when one input has it, with its input when
+   more than one does, in backticks when it needs them.
+4. **Nothing is offered** inside a string, a comment or a number, except inside the quotes of
+   `ref(`, `source(`, `var(` and a `config(` value.
+5. The list opens by itself after `from`, `join`, `on`, `by`, a dot, an opening quote inside
+   `ref(`, `source(`, `var(`, and after `{{ `. Everywhere else it opens on typing or Ctrl+Space.
+6. Grey text says what a thing is in at most four words. Types are SingleStore's own spelling;
+   a column whose type is not known shows its input alone.
+
+## from
+
+After line 19 a new CTE is typed: `recent as (`, `    select * from ▮`, `),`.
+
+CTEs above, nearest first; then models by use; then sources.
+
+```
+countries | CTE · 2 columns
+orders | CTE · 3 columns
+links | CTE · 4 columns
+details | CTE · 5 columns
+customers | CTE · 3 columns
+sat_order | model | {{ ref('sat_order') }}
+hub_customer | model | {{ ref('hub_customer') }}
+link_customer_order | model | {{ ref('link_customer_order') }}
+sat_customer | model | {{ ref('sat_customer') }}
+ref_country | model | {{ ref('ref_country') }}
+all_keys | model | {{ ref('all_keys') }}
+customer_orders_lost | model | {{ ref('customer_orders_lost') }}
+customers_with_orders | model | {{ ref('customers_with_orders') }}
+dim_customer | model | {{ ref('dim_customer') }}
+dim_order | model | {{ ref('dim_order') }}
+fct_order_contract | model | {{ ref('fct_order_contract') }}
+order_amounts | model | {{ ref('order_amounts') }}
+order_facts | model | {{ ref('order_facts') }}
+orders_per_country | model | {{ ref('orders_per_country') }}
+orders_per_customer_bk | model | {{ ref('orders_per_customer_bk') }}
+ref_segment | model | {{ ref('ref_segment') }}
+stg_orders_stream | model | {{ ref('stg_orders_stream') }}
+raw.countries | source | {{ source('raw', 'countries') }}
+raw.hub_customer | source | {{ source('raw', 'hub_customer') }}
+raw.link_customer_order | source | {{ source('raw', 'link_customer_order') }}
+raw.orders_stream | source | {{ source('raw', 'orders_stream') }}
+raw.sat_customer | source | {{ source('raw', 'sat_customer') }}
+raw.sat_order | source | {{ source('raw', 'sat_order') }}
+```
+
+The card of a model (the panel beside the list):
+
+```
+sat_order · view
+models/raw_vault/sat_order.sql
+3 columns: hub_order_hkey, amount, order_ts
+Read by 7 models.
+```
+
+The same position in a scratch file (no Jinja there): the models insert their table names, the
+grey text stays.
+
+```
+sat_order | model | raw_vault.sat_order
+```
+
+## join-condition
+
+After line 19 a new CTE is typed: `pairs as (`, `    select customers.customer_bk, links.hub_order_hkey`,
+`    from customers`, `    join links on ▮`, `),`.
+
+First the condition other models use between the two tables, written with the joined input on
+the left; then the columns of the joined input, then of the others.
+
+```
+links.hub_customer_hkey = customers.hub_customer_hkey | join used in 2 other models
+links.link_customer_order_hkey | binary(16) · links
+links.hub_customer_hkey | binary(16) · links
+links.hub_order_hkey | binary(16) · links
+links.dv_load_ts | datetime(6) · links
+customers.hub_customer_hkey | binary(16) · customers
+customers.customer_bk | varchar(40) · customers
+customers.dv_load_ts | datetime(6) · customers
+```
+
+When no model joins the two tables, the first line is a pair of key columns with the same name
+(a name in a key setting, or ending in `_hkey`, `_key`, `_id`, `_bk`), with this grey text:
+
+```
+same key column in both
+```
+
+## column-of-input
+
+Line 26 is retyped as `        links.▮,`.
+
+The input's columns in the order the input returns them.
+
+```
+link_customer_order_hkey | binary(16)
+hub_customer_hkey | binary(16)
+hub_order_hkey | binary(16)
+dv_load_ts | datetime(6)
+```
+
+The card of a column:
+
+```
+links.hub_customer_hkey · binary(16)
+Copied from link_customer_order.hub_customer_hkey (model),
+which copies raw.link_customer_order.hub_customer_hkey (source).
+```
+
+## select-item
+
+A new line 28 is typed inside `joined`, before `row_number()`: `        ▮`.
+
+Columns input by input in the order of the FROM; then the inputs; then functions, most called in
+the project first; then the words the statement can continue with.
+
+```
+customers.hub_customer_hkey | binary(16) · customers
+customer_bk | varchar(40) · customers
+customers.dv_load_ts | datetime(6) · customers
+details.hub_customer_hkey | binary(16) · details
+customer_name | varchar(120) · details
+details.country_code | char(2) · details
+segment | varchar(20) · details
+details.dv_load_ts | datetime(6) · details
+link_customer_order_hkey | binary(16) · links
+links.hub_customer_hkey | binary(16) · links
+links.hub_order_hkey | binary(16) · links
+links.dv_load_ts | datetime(6) · links
+orders.hub_order_hkey | binary(16) · orders
+amount | decimal(18,2) · orders
+order_ts | datetime(6) · orders
+countries.country_code | char(2) · countries
+country_name | varchar(80) · countries
+customers | CTE · 3 columns
+details | CTE · 5 columns
+links | CTE · 4 columns
+orders | CTE · 3 columns
+countries | CTE · 2 columns
+count | aggregate function | count($1)
+max | aggregate function | max($1)
+sum | aggregate function | sum($1)
+rank | window function | rank() over ($1)
+row_number | window function | row_number() over ($1)
+```
+
+After these come every other function of the catalogue by name, then:
+
+```
+case | keyword | case when $1 then $2 end
+cast | keyword | cast($1 as $2)
+distinct | keyword
+exists | keyword | exists ($1)
+false | keyword
+interval | keyword
+not | keyword
+null | keyword
+true | keyword
+```
+
+`distinct` is in that list only directly after `select`.
+
+## after-from
+
+Line 46 of the saved file, cursor after `from joined ▮` (line 47 removed).
+
+The words the statement can continue with, most likely first; then nothing else.
+
+```
+where | keyword
+group by | keyword
+order by | keyword
+limit | keyword
+join | keyword
+left join | keyword
+inner join | keyword
+cross join | keyword
+right join | keyword
+full outer join | keyword
+having | keyword
+union all | keyword
+union | keyword
+```
+
+## group-by
+
+Line 47 is retyped as `group by ▮`.
+
+```
+hub_customer_hkey, customer_bk, customer_name, country_name | every column that is not aggregated
+hub_customer_hkey | binary(16) · joined
+customer_bk | varchar(40) · joined
+customer_name | varchar(120) · joined
+country_name | varchar(80) · joined
+amount | decimal(18,2) · joined
+order_ts | datetime(6) · joined
+order_rank | joined
+all | keyword
+```
+
+## all-columns
+
+Line 2 is retyped as `    select ▮ from {{ ref('hub_customer') }}`.
+
+```
+hub_customer_hkey, customer_bk, dv_load_ts | all 3 columns of hub_customer
+hub_customer_hkey | binary(16) · hub_customer
+customer_bk | varchar(40) · hub_customer
+dv_load_ts | datetime(6) · hub_customer
+* | every column, also future ones
+```
+
+After these: `hub_customer` as an input, the functions and the words, as in `select-item`.
+
+## ref
+
+Line 2 is retyped as `    select * from {{ ref('▮') }}`.
+
+Models by use, then by name; the grey text is how the model is built.
+
+```
+sat_order | view
+hub_customer | view
+link_customer_order | view
+sat_customer | view
+ref_country | view
+all_keys | table
+customer_orders_lost | table
+customers_with_orders | table
+dim_customer | table
+dim_order | table
+fct_order_contract | table
+order_amounts | table
+order_facts | incremental
+orders_per_country | table
+orders_per_customer_bk | table
+ref_segment | table
+stg_orders_stream | view
+```
+
+## source
+
+Line 2 is retyped as `    select * from {{ source('▮') }}`.
+
+```
+raw | 6 tables
+```
+
+Then as `    select * from {{ source('raw', '▮') }}`.
+
+```
+countries | 2 columns
+hub_customer | 3 columns
+link_customer_order | 4 columns
+orders_stream | columns not declared
+sat_customer | 5 columns
+sat_order | 3 columns
+```
+
+## jinja
+
+Line 3 is retyped as `    {{ ▮ }}`.
+
+`ref` and `source`; the macros this project calls, most called first; what dbt gives every
+model; then every other macro by name. A macro shows its parameters after its name.
+
+```
+ref | model | ref('$1')
+source | source table | source('$1', '$2')
+chunk_where(column) | macro · dbt | chunk_where($1)
+chunk_and(column) | macro · dbt | chunk_and($1)
+import_chunked(model_name, chunk_key) | macro · macros/import_chunked.sql | import_chunked($1)
+config | settings of this model | config($1)
+var | project variable | var('$1')
+is_incremental() | true on an incremental run
+this | the table this model builds
+target | the connection in use
+env_var | environment variable | env_var('$1')
+```
+
+Macros that dbt calls itself are not offered: materializations, tests, and the per-adapter
+versions of a macro (`default__…`, `singlestore__…`).
+
+## config
+
+A new first line is typed: `{{ config(▮) }}`.
+
+How it is built; the table on SingleStore; how it is rebuilt; incremental runs; the rest by name.
+
+```
+materialized | view, table, incremental, ephemeral | materialized='$1'
+shard_key | columns rows are distributed by | shard_key=[$1]
+sort_key | columns the columnstore is sorted by | sort_key=[$1]
+primary_key | columns of the primary key | primary_key=[$1]
+unique_table_key | columns of a unique key | unique_table_key=[$1]
+full_refresh_strategy | how a full rebuild replaces the table | full_refresh_strategy='$1'
+chunks | rebuild in this many parts | chunks=$1
+chunk_output_by | column that splits the result | chunk_output_by='$1'
+unique_key | columns an incremental run matches on | unique_key=[$1]
+incremental_strategy | how an incremental run writes | incremental_strategy='$1'
+```
+
+Inside the quotes of `materialized='▮'`:
+
+```
+view
+table
+incremental
+ephemeral
+```
+
+## yaml-columns
+
+File `models/marts/_marts.yml`. Under the entry of `customer_orders`, `    columns:` and
+`      - name: ▮` are typed.
+
+The columns the model returns that the YAML does not list yet, in the model's order.
+
+```
+hub_customer_hkey | binary(16)
+customer_bk | varchar(40)
+customer_name | varchar(120)
+country_name | varchar(80)
+order_count | bigint
+total_amount | decimal(40,2)
+last_order_ts | datetime(6)
+```
+
+When every column is listed, the list is empty and says why:
+
+```
+Every column of customer_orders is listed.
+```
+
+## signature-function
+
+Line 45 is retyped up to `    max(date_format(order_ts, ▮`. The second parameter is the active one.
+
+```
+date_format(date, format)
+Formats a date or time as text, by a pattern such as '%Y-%m-%d'.
+```
+
+A function whose parameters nobody named yet shows how many it takes:
+
+```
+nullif(value 1, value 2)
+```
+
+A function that takes any number shows that:
+
+```
+coalesce(value, …)
+Returns the first value that is not NULL.
+```
+
+## signature-macro
+
+Line 3 is retyped up to `    {{ import_chunked('sat_order', ▮`. The second parameter is the active one.
+
+```
+import_chunked(model_name, chunk_key)
+An import CTE with a chunk filter, the way a project wraps the chunk macros.
+macros/import_chunked.sql
+```
