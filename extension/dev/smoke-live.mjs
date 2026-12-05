@@ -65,8 +65,22 @@ const previewParams = (file, scope) => ({
   timeoutSeconds: 60,
   unsaved: false,
 });
-/** Times vary from run to run; the rest of a header must match. */
-const withoutTimes = (header) => header.replace(/\d+(\.\d)? s\b|\d+ min \d{2} s/g, "<time>");
+
+const TIME = /^(\d\.\d s|[1-5]\d s|\d+ min \d{2} s)$/;
+const ROWS = /^(\d{1,3}(,\d{3})*) rows?(, more exist)?$/;
+/**
+ * A model header has the golden's shape: model · target · rows · time. The golden is a format
+ * example: its model and target must match, the row count is the fixture's own.
+ */
+function sameHeaderShape(actual, example) {
+  const a = actual.split(" · ");
+  const e = example.split(" · ");
+  if (a.length !== e.length || a.length !== 4) return `${a.length} segments, the golden has ${e.length}`;
+  if (a[0] !== e[0] || a[1] !== e[1]) return `model and target: ${a[0]} · ${a[1]}, golden ${e[0]} · ${e[1]}`;
+  if (!ROWS.test(a[2])) return `rows segment: ${a[2]}`;
+  if (!TIME.test(a[3])) return `time segment: ${a[3]}`;
+  return undefined;
+}
 
 async function previewSteps() {
   try {
@@ -78,7 +92,8 @@ async function previewSteps() {
     const model = await connection.sendRequest("dbtS2/previewRows", previewParams("models/marts/order_payments.sql", { kind: "model" }));
     say(model.header);
     check(model.outcome === "rows", "rows", `${model.outcome}: ${model.problem?.message}`);
-    check(withoutTimes(model.header) === withoutTimes(golden("result-header-model")), "the header reads as the golden", model.header);
+    const shape = sameHeaderShape(model.header, golden("result-header-model"));
+    check(shape === undefined, "the header has the golden's shape: model · target · rows · time", `${model.header}: ${shape}`);
     check(model.node !== null && model.cte === null, "a whole-model preview names its node", model.node);
     check(model.page !== null && model.page.rows.every((row) => row.length === model.page.columns.length), "every row has one cell per column");
     check(
