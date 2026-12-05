@@ -280,3 +280,9 @@ checked):
 ```
 In a scratch file only `ref` and `source` are filled in; this tag is read as a placeholder.
 ```
+
+The same hint when the file has more such tags: it is said once, on the first of them.
+
+```
+In a scratch file only `ref` and `source` are filled in; this tag and 3 more are read as placeholders.
+```
