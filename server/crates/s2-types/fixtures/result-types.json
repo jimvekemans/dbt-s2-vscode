@@ -1,0 +1,4098 @@
+{
+ "engine": "SingleStore 10.10 (local dev image)",
+ "probes": [
+  {
+   "function": "typed constant",
+   "arguments": [
+    "decimal(18,2)"
+   ],
+   "expression": "(1 :> decimal(18,2))",
+   "type": "NEWDECIMAL",
+   "collation": "binary (63)",
+   "length": "20",
+   "decimals": "2",
+   "flags": "BINARY NUM"
+  },
+  {
+   "function": "typed constant",
+   "arguments": [
+    "decimal(10,0)"
+   ],
+   "expression": "(1 :> decimal(10,0))",
+   "type": "NEWDECIMAL",
+   "collation": "binary (63)",
+   "length": "11",
+   "decimals": "0",
+   "flags": "BINARY NUM"
+  },
+  {
+   "function": "typed constant",
+   "arguments": [
+    "decimal(38,10)"
+   ],
+   "expression": "(1 :> decimal(38,10))",
+   "type": "NEWDECIMAL",
+   "collation": "binary (63)",
+   "length": "40",
+   "decimals": "10",
+   "flags": "BINARY NUM"
+  },
+  {
+   "function": "typed constant",
+   "arguments": [
+    "decimal(60,4)"
+   ],
+   "expression": "(1 :> decimal(60,4))",
+   "type": "NEWDECIMAL",
+   "collation": "binary (63)",
+   "length": "62",
+   "decimals": "4",
+   "flags": "BINARY NUM"
+  },
+  {
+   "function": "typed constant",
+   "arguments": [
+    "tinyint"
+   ],
+   "expression": "(1 :> tinyint)",
+   "type": "TINY",
+   "collation": "binary (63)",
+   "length": "4",
+   "decimals": "0",
+   "flags": "BINARY NUM"
+  },
+  {
+   "function": "typed constant",
+   "arguments": [
+    "smallint"
+   ],
+   "expression": "(1 :> smallint)",
+   "type": "SHORT",
+   "collation": "binary (63)",
+   "length": "6",
+   "decimals": "0",
+   "flags": "BINARY NUM"
+  },
+  {
+   "function": "typed constant",
+   "arguments": [
+    "int"
+   ],
+   "expression": "(1 :> int)",
+   "type": "LONG",
+   "collation": "binary (63)",
+   "length": "11",
+   "decimals": "0",
+   "flags": "BINARY NUM"
+  },
+  {
+   "function": "typed constant",
+   "arguments": [
+    "bigint"
+   ],
+   "expression": "(1 :> bigint)",
+   "type": "LONGLONG",
+   "collation": "binary (63)",
+   "length": "20",
+   "decimals": "0",
+   "flags": "BINARY NUM"
+  },
+  {
+   "function": "typed constant",
+   "arguments": [
+    "bigint unsigned"
+   ],
+   "expression": "(1 :> bigint unsigned)",
+   "type": "LONGLONG",
+   "collation": "binary (63)",
+   "length": "20",
+   "decimals": "0",
+   "flags": "UNSIGNED BINARY NUM"
+  },
+  {
+   "function": "typed constant",
+   "arguments": [
+    "float"
+   ],
+   "expression": "(1 :> float)",
+   "type": "FLOAT",
+   "collation": "binary (63)",
+   "length": "50",
+   "decimals": "31",
+   "flags": "BINARY NUM"
+  },
+  {
+   "function": "typed constant",
+   "arguments": [
+    "double"
+   ],
+   "expression": "(1 :> double)",
+   "type": "DOUBLE",
+   "collation": "binary (63)",
+   "length": "50",
+   "decimals": "31",
+   "flags": "BINARY NUM"
+  },
+  {
+   "function": "typed constant",
+   "arguments": [
+    "datetime"
+   ],
+   "expression": "('2020-01-01' :> datetime)",
+   "type": "DATETIME",
+   "collation": "binary (63)",
+   "length": "26",
+   "decimals": "0",
+   "flags": "BINARY"
+  },
+  {
+   "function": "typed constant",
+   "arguments": [
+    "datetime(6)"
+   ],
+   "expression": "('2020-01-01' :> datetime(6))",
+   "type": "DATETIME",
+   "collation": "binary (63)",
+   "length": "26",
+   "decimals": "6",
+   "flags": "BINARY"
+  },
+  {
+   "function": "typed constant",
+   "arguments": [
+    "timestamp"
+   ],
+   "expression": "('2020-01-01' :> timestamp)",
+   "type": "TIMESTAMP",
+   "collation": "binary (63)",
+   "length": "26",
+   "decimals": "0",
+   "flags": "UNSIGNED"
+  },
+  {
+   "function": "typed constant",
+   "arguments": [
+    "timestamp(6)"
+   ],
+   "expression": "('2020-01-01' :> timestamp(6))",
+   "type": "TIMESTAMP",
+   "collation": "binary (63)",
+   "length": "26",
+   "decimals": "6",
+   "flags": "UNSIGNED"
+  },
+  {
+   "function": "typed constant",
+   "arguments": [
+    "date"
+   ],
+   "expression": "('2020-01-01' :> date)",
+   "type": "DATE",
+   "collation": "utf8mb4_general_ci (45)",
+   "length": "40",
+   "decimals": "31",
+   "flags": ""
+  },
+  {
+   "function": "typed constant",
+   "arguments": [
+    "time"
+   ],
+   "expression": "('10:00:00' :> time)",
+   "type": "TIME",
+   "collation": "binary (63)",
+   "length": "18",
+   "decimals": "0",
+   "flags": "BINARY"
+  },
+  {
+   "function": "typed constant",
+   "arguments": [
+    "year"
+   ],
+   "expression": "(2020 :> year)",
+   "type": "YEAR",
+   "collation": "binary (63)",
+   "length": "4",
+   "decimals": "0",
+   "flags": "UNSIGNED ZEROFILL NUM"
+  },
+  {
+   "function": "typed constant",
+   "arguments": [
+    "varchar(40)"
+   ],
+   "expression": "('a' :> varchar(40))",
+   "type": "VAR_STRING",
+   "collation": "utf8mb4_general_ci (45)",
+   "length": "160",
+   "decimals": "0",
+   "flags": ""
+  },
+  {
+   "function": "typed constant",
+   "arguments": [
+    "char(32)"
+   ],
+   "expression": "('a' :> char(32))",
+   "type": "STRING",
+   "collation": "utf8mb4_general_ci (45)",
+   "length": "128",
+   "decimals": "0",
+   "flags": ""
+  },
+  {
+   "function": "typed constant",
+   "arguments": [
+    "text"
+   ],
+   "expression": "('a' :> text)",
+   "type": "BLOB",
+   "collation": "utf8mb4_general_ci (45)",
+   "length": "65535",
+   "decimals": "0",
+   "flags": ""
+  },
+  {
+   "function": "typed constant",
+   "arguments": [
+    "longtext"
+   ],
+   "expression": "('a' :> longtext)",
+   "type": "LONG_BLOB",
+   "collation": "utf8mb4_general_ci (45)",
+   "length": "4294967295",
+   "decimals": "0",
+   "flags": ""
+  },
+  {
+   "function": "typed constant",
+   "arguments": [
+    "binary(16)"
+   ],
+   "expression": "('a' :> binary(16))",
+   "type": "STRING",
+   "collation": "binary (63)",
+   "length": "16",
+   "decimals": "0",
+   "flags": "BINARY"
+  },
+  {
+   "function": "typed constant",
+   "arguments": [
+    "varbinary(40)"
+   ],
+   "expression": "('a' :> varbinary(40))",
+   "type": "VAR_STRING",
+   "collation": "binary (63)",
+   "length": "40",
+   "decimals": "0",
+   "flags": "BINARY"
+  },
+  {
+   "function": "typed constant",
+   "arguments": [
+    "blob"
+   ],
+   "expression": "('a' :> blob)",
+   "type": "BLOB",
+   "collation": "binary (63)",
+   "length": "65535",
+   "decimals": "0",
+   "flags": "BINARY"
+  },
+  {
+   "function": "typed constant",
+   "arguments": [
+    "json"
+   ],
+   "expression": "('{}' :> json)",
+   "type": "JSON",
+   "collation": "utf8mb4_general_ci (45)",
+   "length": "4294967295",
+   "decimals": "0",
+   "flags": ""
+  },
+  {
+   "function": "typed constant",
+   "arguments": [
+    "bool"
+   ],
+   "expression": "(1 :> bool)",
+   "type": "TINY",
+   "collation": "binary (63)",
+   "length": "4",
+   "decimals": "0",
+   "flags": "BINARY NUM"
+  },
+  {
+   "function": "typed constant",
+   "arguments": [
+    "bit(8)"
+   ],
+   "expression": "(1 :> bit(8))",
+   "type": "BIT",
+   "collation": "binary (63)",
+   "length": "8",
+   "decimals": "0",
+   "flags": "UNSIGNED"
+  },
+  {
+   "function": "sum",
+   "arguments": [
+    "decimal(18,2)"
+   ],
+   "expression": "sum((1 :> decimal(18,2)))",
+   "type": "NEWDECIMAL",
+   "collation": "binary (63)",
+   "length": "42",
+   "decimals": "2",
+   "flags": "BINARY NUM"
+  },
+  {
+   "function": "sum",
+   "arguments": [
+    "decimal(10,0)"
+   ],
+   "expression": "sum((1 :> decimal(10,0)))",
+   "type": "NEWDECIMAL",
+   "collation": "binary (63)",
+   "length": "33",
+   "decimals": "0",
+   "flags": "BINARY NUM"
+  },
+  {
+   "function": "sum",
+   "arguments": [
+    "decimal(38,10)"
+   ],
+   "expression": "sum((1 :> decimal(38,10)))",
+   "type": "NEWDECIMAL",
+   "collation": "binary (63)",
+   "length": "62",
+   "decimals": "10",
+   "flags": "BINARY NUM"
+  },
+  {
+   "function": "sum",
+   "arguments": [
+    "decimal(60,4)"
+   ],
+   "expression": "sum((1 :> decimal(60,4)))",
+   "type": "NEWDECIMAL",
+   "collation": "binary (63)",
+   "length": "67",
+   "decimals": "4",
+   "flags": "BINARY NUM"
+  },
+  {
+   "function": "sum",
+   "arguments": [
+    "tinyint"
+   ],
+   "expression": "sum((1 :> tinyint))",
+   "type": "NEWDECIMAL",
+   "collation": "binary (63)",
+   "length": "26",
+   "decimals": "0",
+   "flags": "BINARY NUM"
+  },
+  {
+   "function": "sum",
+   "arguments": [
+    "int"
+   ],
+   "expression": "sum((1 :> int))",
+   "type": "NEWDECIMAL",
+   "collation": "binary (63)",
+   "length": "33",
+   "decimals": "0",
+   "flags": "BINARY NUM"
+  },
+  {
+   "function": "sum",
+   "arguments": [
+    "bigint"
+   ],
+   "expression": "sum((1 :> bigint))",
+   "type": "NEWDECIMAL",
+   "collation": "binary (63)",
+   "length": "42",
+   "decimals": "0",
+   "flags": "BINARY NUM"
+  },
+  {
+   "function": "sum",
+   "arguments": [
+    "bigint unsigned"
+   ],
+   "expression": "sum((1 :> bigint unsigned))",
+   "type": "NEWDECIMAL",
+   "collation": "binary (63)",
+   "length": "43",
+   "decimals": "0",
+   "flags": "BINARY NUM"
+  },
+  {
+   "function": "sum",
+   "arguments": [
+    "float"
+   ],
+   "expression": "sum((1 :> float))",
+   "type": "DOUBLE",
+   "collation": "binary (63)",
+   "length": "50",
+   "decimals": "31",
+   "flags": "BINARY NUM"
+  },
+  {
+   "function": "sum",
+   "arguments": [
+    "double"
+   ],
+   "expression": "sum((1 :> double))",
+   "type": "DOUBLE",
+   "collation": "binary (63)",
+   "length": "50",
+   "decimals": "31",
+   "flags": "BINARY NUM"
+  },
+  {
+   "function": "avg",
+   "arguments": [
+    "decimal(18,2)"
+   ],
+   "expression": "avg((1 :> decimal(18,2)))",
+   "type": "NEWDECIMAL",
+   "collation": "binary (63)",
+   "length": "24",
+   "decimals": "6",
+   "flags": "BINARY NUM"
+  },
+  {
+   "function": "avg",
+   "arguments": [
+    "decimal(10,0)"
+   ],
+   "expression": "avg((1 :> decimal(10,0)))",
+   "type": "NEWDECIMAL",
+   "collation": "binary (63)",
+   "length": "16",
+   "decimals": "4",
+   "flags": "BINARY NUM"
+  },
+  {
+   "function": "avg",
+   "arguments": [
+    "decimal(38,10)"
+   ],
+   "expression": "avg((1 :> decimal(38,10)))",
+   "type": "NEWDECIMAL",
+   "collation": "binary (63)",
+   "length": "44",
+   "decimals": "14",
+   "flags": "BINARY NUM"
+  },
+  {
+   "function": "avg",
+   "arguments": [
+    "decimal(60,4)"
+   ],
+   "expression": "avg((1 :> decimal(60,4)))",
+   "type": "NEWDECIMAL",
+   "collation": "binary (63)",
+   "length": "66",
+   "decimals": "8",
+   "flags": "BINARY NUM"
+  },
+  {
+   "function": "avg",
+   "arguments": [
+    "tinyint"
+   ],
+   "expression": "avg((1 :> tinyint))",
+   "type": "NEWDECIMAL",
+   "collation": "binary (63)",
+   "length": "9",
+   "decimals": "4",
+   "flags": "BINARY NUM"
+  },
+  {
+   "function": "avg",
+   "arguments": [
+    "int"
+   ],
+   "expression": "avg((1 :> int))",
+   "type": "NEWDECIMAL",
+   "collation": "binary (63)",
+   "length": "16",
+   "decimals": "4",
+   "flags": "BINARY NUM"
+  },
+  {
+   "function": "avg",
+   "arguments": [
+    "bigint"
+   ],
+   "expression": "avg((1 :> bigint))",
+   "type": "NEWDECIMAL",
+   "collation": "binary (63)",
+   "length": "25",
+   "decimals": "4",
+   "flags": "BINARY NUM"
+  },
+  {
+   "function": "avg",
+   "arguments": [
+    "bigint unsigned"
+   ],
+   "expression": "avg((1 :> bigint unsigned))",
+   "type": "NEWDECIMAL",
+   "collation": "binary (63)",
+   "length": "26",
+   "decimals": "4",
+   "flags": "BINARY NUM"
+  },
+  {
+   "function": "avg",
+   "arguments": [
+    "float"
+   ],
+   "expression": "avg((1 :> float))",
+   "type": "DOUBLE",
+   "collation": "binary (63)",
+   "length": "50",
+   "decimals": "31",
+   "flags": "BINARY NUM"
+  },
+  {
+   "function": "avg",
+   "arguments": [
+    "double"
+   ],
+   "expression": "avg((1 :> double))",
+   "type": "DOUBLE",
+   "collation": "binary (63)",
+   "length": "50",
+   "decimals": "31",
+   "flags": "BINARY NUM"
+  },
+  {
+   "function": "stddev",
+   "arguments": [
+    "decimal(18,2)"
+   ],
+   "expression": "stddev((1 :> decimal(18,2)))",
+   "type": "DOUBLE",
+   "collation": "binary (63)",
+   "length": "50",
+   "decimals": "6",
+   "flags": "BINARY NUM"
+  },
+  {
+   "function": "stddev",
+   "arguments": [
+    "decimal(10,0)"
+   ],
+   "expression": "stddev((1 :> decimal(10,0)))",
+   "type": "DOUBLE",
+   "collation": "binary (63)",
+   "length": "50",
+   "decimals": "4",
+   "flags": "BINARY NUM"
+  },
+  {
+   "function": "stddev",
+   "arguments": [
+    "decimal(38,10)"
+   ],
+   "expression": "stddev((1 :> decimal(38,10)))",
+   "type": "DOUBLE",
+   "collation": "binary (63)",
+   "length": "50",
+   "decimals": "14",
+   "flags": "BINARY NUM"
+  },
+  {
+   "function": "stddev",
+   "arguments": [
+    "decimal(60,4)"
+   ],
+   "expression": "stddev((1 :> decimal(60,4)))",
+   "type": "DOUBLE",
+   "collation": "binary (63)",
+   "length": "50",
+   "decimals": "8",
+   "flags": "BINARY NUM"
+  },
+  {
+   "function": "stddev",
+   "arguments": [
+    "tinyint"
+   ],
+   "expression": "stddev((1 :> tinyint))",
+   "type": "DOUBLE",
+   "collation": "binary (63)",
+   "length": "50",
+   "decimals": "4",
+   "flags": "BINARY NUM"
+  },
+  {
+   "function": "stddev",
+   "arguments": [
+    "int"
+   ],
+   "expression": "stddev((1 :> int))",
+   "type": "DOUBLE",
+   "collation": "binary (63)",
+   "length": "50",
+   "decimals": "4",
+   "flags": "BINARY NUM"
+  },
+  {
+   "function": "stddev",
+   "arguments": [
+    "bigint"
+   ],
+   "expression": "stddev((1 :> bigint))",
+   "type": "DOUBLE",
+   "collation": "binary (63)",
+   "length": "50",
+   "decimals": "4",
+   "flags": "BINARY NUM"
+  },
+  {
+   "function": "stddev",
+   "arguments": [
+    "bigint unsigned"
+   ],
+   "expression": "stddev((1 :> bigint unsigned))",
+   "type": "DOUBLE",
+   "collation": "binary (63)",
+   "length": "50",
+   "decimals": "4",
+   "flags": "BINARY NUM"
+  },
+  {
+   "function": "stddev",
+   "arguments": [
+    "float"
+   ],
+   "expression": "stddev((1 :> float))",
+   "type": "DOUBLE",
+   "collation": "binary (63)",
+   "length": "50",
+   "decimals": "31",
+   "flags": "BINARY NUM"
+  },
+  {
+   "function": "stddev",
+   "arguments": [
+    "double"
+   ],
+   "expression": "stddev((1 :> double))",
+   "type": "DOUBLE",
+   "collation": "binary (63)",
+   "length": "50",
+   "decimals": "31",
+   "flags": "BINARY NUM"
+  },
+  {
+   "function": "variance",
+   "arguments": [
+    "decimal(18,2)"
+   ],
+   "expression": "variance((1 :> decimal(18,2)))",
+   "type": "DOUBLE",
+   "collation": "binary (63)",
+   "length": "50",
+   "decimals": "6",
+   "flags": "BINARY NUM"
+  },
+  {
+   "function": "variance",
+   "arguments": [
+    "decimal(10,0)"
+   ],
+   "expression": "variance((1 :> decimal(10,0)))",
+   "type": "DOUBLE",
+   "collation": "binary (63)",
+   "length": "50",
+   "decimals": "4",
+   "flags": "BINARY NUM"
+  },
+  {
+   "function": "variance",
+   "arguments": [
+    "decimal(38,10)"
+   ],
+   "expression": "variance((1 :> decimal(38,10)))",
+   "type": "DOUBLE",
+   "collation": "binary (63)",
+   "length": "50",
+   "decimals": "14",
+   "flags": "BINARY NUM"
+  },
+  {
+   "function": "variance",
+   "arguments": [
+    "decimal(60,4)"
+   ],
+   "expression": "variance((1 :> decimal(60,4)))",
+   "type": "DOUBLE",
+   "collation": "binary (63)",
+   "length": "50",
+   "decimals": "8",
+   "flags": "BINARY NUM"
+  },
+  {
+   "function": "variance",
+   "arguments": [
+    "tinyint"
+   ],
+   "expression": "variance((1 :> tinyint))",
+   "type": "DOUBLE",
+   "collation": "binary (63)",
+   "length": "50",
+   "decimals": "4",
+   "flags": "BINARY NUM"
+  },
+  {
+   "function": "variance",
+   "arguments": [
+    "int"
+   ],
+   "expression": "variance((1 :> int))",
+   "type": "DOUBLE",
+   "collation": "binary (63)",
+   "length": "50",
+   "decimals": "4",
+   "flags": "BINARY NUM"
+  },
+  {
+   "function": "variance",
+   "arguments": [
+    "bigint"
+   ],
+   "expression": "variance((1 :> bigint))",
+   "type": "DOUBLE",
+   "collation": "binary (63)",
+   "length": "50",
+   "decimals": "4",
+   "flags": "BINARY NUM"
+  },
+  {
+   "function": "variance",
+   "arguments": [
+    "bigint unsigned"
+   ],
+   "expression": "variance((1 :> bigint unsigned))",
+   "type": "DOUBLE",
+   "collation": "binary (63)",
+   "length": "50",
+   "decimals": "4",
+   "flags": "BINARY NUM"
+  },
+  {
+   "function": "variance",
+   "arguments": [
+    "float"
+   ],
+   "expression": "variance((1 :> float))",
+   "type": "DOUBLE",
+   "collation": "binary (63)",
+   "length": "50",
+   "decimals": "31",
+   "flags": "BINARY NUM"
+  },
+  {
+   "function": "variance",
+   "arguments": [
+    "double"
+   ],
+   "expression": "variance((1 :> double))",
+   "type": "DOUBLE",
+   "collation": "binary (63)",
+   "length": "50",
+   "decimals": "31",
+   "flags": "BINARY NUM"
+  },
+  {
+   "function": "median",
+   "arguments": [
+    "decimal(18,2)"
+   ],
+   "expression": "median((1 :> decimal(18,2)))",
+   "type": "NEWDECIMAL",
+   "collation": "binary (63)",
+   "length": "71",
+   "decimals": "6",
+   "flags": "BINARY NUM"
+  },
+  {
+   "function": "median",
+   "arguments": [
+    "decimal(10,0)"
+   ],
+   "expression": "median((1 :> decimal(10,0)))",
+   "type": "NEWDECIMAL",
+   "collation": "binary (63)",
+   "length": "71",
+   "decimals": "4",
+   "flags": "BINARY NUM"
+  },
+  {
+   "function": "median",
+   "arguments": [
+    "decimal(38,10)"
+   ],
+   "expression": "median((1 :> decimal(38,10)))",
+   "type": "NEWDECIMAL",
+   "collation": "binary (63)",
+   "length": "71",
+   "decimals": "14",
+   "flags": "BINARY NUM"
+  },
+  {
+   "function": "median",
+   "arguments": [
+    "decimal(60,4)"
+   ],
+   "expression": "median((1 :> decimal(60,4)))",
+   "type": "NEWDECIMAL",
+   "collation": "binary (63)",
+   "length": "71",
+   "decimals": "8",
+   "flags": "BINARY NUM"
+  },
+  {
+   "function": "median",
+   "arguments": [
+    "tinyint"
+   ],
+   "expression": "median((1 :> tinyint))",
+   "type": "NEWDECIMAL",
+   "collation": "binary (63)",
+   "length": "71",
+   "decimals": "4",
+   "flags": "BINARY NUM"
+  },
+  {
+   "function": "median",
+   "arguments": [
+    "int"
+   ],
+   "expression": "median((1 :> int))",
+   "type": "NEWDECIMAL",
+   "collation": "binary (63)",
+   "length": "71",
+   "decimals": "4",
+   "flags": "BINARY NUM"
+  },
+  {
+   "function": "median",
+   "arguments": [
+    "bigint"
+   ],
+   "expression": "median((1 :> bigint))",
+   "type": "NEWDECIMAL",
+   "collation": "binary (63)",
+   "length": "71",
+   "decimals": "4",
+   "flags": "BINARY NUM"
+  },
+  {
+   "function": "median",
+   "arguments": [
+    "bigint unsigned"
+   ],
+   "expression": "median((1 :> bigint unsigned))",
+   "type": "NEWDECIMAL",
+   "collation": "binary (63)",
+   "length": "71",
+   "decimals": "4",
+   "flags": "BINARY NUM"
+  },
+  {
+   "function": "median",
+   "arguments": [
+    "float"
+   ],
+   "expression": "median((1 :> float))",
+   "type": "DOUBLE",
+   "collation": "binary (63)",
+   "length": "50",
+   "decimals": "31",
+   "flags": "BINARY NUM"
+  },
+  {
+   "function": "median",
+   "arguments": [
+    "double"
+   ],
+   "expression": "median((1 :> double))",
+   "type": "DOUBLE",
+   "collation": "binary (63)",
+   "length": "50",
+   "decimals": "31",
+   "flags": "BINARY NUM"
+  },
+  {
+   "function": "min",
+   "arguments": [
+    "decimal(18,2)"
+   ],
+   "expression": "min((1 :> decimal(18,2)))",
+   "type": "NEWDECIMAL",
+   "collation": "binary (63)",
+   "length": "20",
+   "decimals": "2",
+   "flags": "BINARY NUM"
+  },
+  {
+   "function": "min",
+   "arguments": [
+    "decimal(10,0)"
+   ],
+   "expression": "min((1 :> decimal(10,0)))",
+   "type": "NEWDECIMAL",
+   "collation": "binary (63)",
+   "length": "11",
+   "decimals": "0",
+   "flags": "BINARY NUM"
+  },
+  {
+   "function": "min",
+   "arguments": [
+    "decimal(38,10)"
+   ],
+   "expression": "min((1 :> decimal(38,10)))",
+   "type": "NEWDECIMAL",
+   "collation": "binary (63)",
+   "length": "40",
+   "decimals": "10",
+   "flags": "BINARY NUM"
+  },
+  {
+   "function": "min",
+   "arguments": [
+    "decimal(60,4)"
+   ],
+   "expression": "min((1 :> decimal(60,4)))",
+   "type": "NEWDECIMAL",
+   "collation": "binary (63)",
+   "length": "62",
+   "decimals": "4",
+   "flags": "BINARY NUM"
+  },
+  {
+   "function": "min",
+   "arguments": [
+    "tinyint"
+   ],
+   "expression": "min((1 :> tinyint))",
+   "type": "TINY",
+   "collation": "binary (63)",
+   "length": "20",
+   "decimals": "0",
+   "flags": "BINARY NUM"
+  },
+  {
+   "function": "min",
+   "arguments": [
+    "smallint"
+   ],
+   "expression": "min((1 :> smallint))",
+   "type": "SHORT",
+   "collation": "binary (63)",
+   "length": "20",
+   "decimals": "0",
+   "flags": "BINARY NUM"
+  },
+  {
+   "function": "min",
+   "arguments": [
+    "int"
+   ],
+   "expression": "min((1 :> int))",
+   "type": "LONG",
+   "collation": "binary (63)",
+   "length": "20",
+   "decimals": "0",
+   "flags": "BINARY NUM"
+  },
+  {
+   "function": "min",
+   "arguments": [
+    "bigint"
+   ],
+   "expression": "min((1 :> bigint))",
+   "type": "LONGLONG",
+   "collation": "binary (63)",
+   "length": "20",
+   "decimals": "0",
+   "flags": "BINARY NUM"
+  },
+  {
+   "function": "min",
+   "arguments": [
+    "bigint unsigned"
+   ],
+   "expression": "min((1 :> bigint unsigned))",
+   "type": "LONGLONG",
+   "collation": "binary (63)",
+   "length": "20",
+   "decimals": "0",
+   "flags": "UNSIGNED BINARY NUM"
+  },
+  {
+   "function": "min",
+   "arguments": [
+    "float"
+   ],
+   "expression": "min((1 :> float))",
+   "type": "FLOAT",
+   "collation": "binary (63)",
+   "length": "50",
+   "decimals": "31",
+   "flags": "BINARY NUM"
+  },
+  {
+   "function": "min",
+   "arguments": [
+    "double"
+   ],
+   "expression": "min((1 :> double))",
+   "type": "DOUBLE",
+   "collation": "binary (63)",
+   "length": "50",
+   "decimals": "31",
+   "flags": "BINARY NUM"
+  },
+  {
+   "function": "min",
+   "arguments": [
+    "datetime"
+   ],
+   "expression": "min(('2020-01-01' :> datetime))",
+   "type": "DATETIME",
+   "collation": "utf8mb4_general_ci (45)",
+   "length": "104",
+   "decimals": "0",
+   "flags": ""
+  },
+  {
+   "function": "min",
+   "arguments": [
+    "datetime(6)"
+   ],
+   "expression": "min(('2020-01-01' :> datetime(6)))",
+   "type": "DATETIME",
+   "collation": "utf8mb4_general_ci (45)",
+   "length": "104",
+   "decimals": "6",
+   "flags": ""
+  },
+  {
+   "function": "min",
+   "arguments": [
+    "timestamp"
+   ],
+   "expression": "min(('2020-01-01' :> timestamp))",
+   "type": "TIMESTAMP",
+   "collation": "binary (63)",
+   "length": "104",
+   "decimals": "0",
+   "flags": "UNSIGNED"
+  },
+  {
+   "function": "min",
+   "arguments": [
+    "timestamp(6)"
+   ],
+   "expression": "min(('2020-01-01' :> timestamp(6)))",
+   "type": "TIMESTAMP",
+   "collation": "binary (63)",
+   "length": "104",
+   "decimals": "6",
+   "flags": "UNSIGNED"
+  },
+  {
+   "function": "min",
+   "arguments": [
+    "date"
+   ],
+   "expression": "min(('2020-01-01' :> date))",
+   "type": "DATE",
+   "collation": "utf8mb4_general_ci (45)",
+   "length": "40",
+   "decimals": "31",
+   "flags": ""
+  },
+  {
+   "function": "min",
+   "arguments": [
+    "time"
+   ],
+   "expression": "min(('10:00:00' :> time))",
+   "type": "TIME",
+   "collation": "utf8mb4_general_ci (45)",
+   "length": "72",
+   "decimals": "0",
+   "flags": ""
+  },
+  {
+   "function": "min",
+   "arguments": [
+    "year"
+   ],
+   "expression": "min((2020 :> year))",
+   "type": "YEAR",
+   "collation": "binary (63)",
+   "length": "20",
+   "decimals": "0",
+   "flags": "UNSIGNED ZEROFILL NUM"
+  },
+  {
+   "function": "min",
+   "arguments": [
+    "varchar(40)"
+   ],
+   "expression": "min(('a' :> varchar(40)))",
+   "type": "VAR_STRING",
+   "collation": "utf8mb4_general_ci (45)",
+   "length": "160",
+   "decimals": "0",
+   "flags": ""
+  },
+  {
+   "function": "min",
+   "arguments": [
+    "char(32)"
+   ],
+   "expression": "min(('a' :> char(32)))",
+   "type": "STRING",
+   "collation": "utf8mb4_general_ci (45)",
+   "length": "128",
+   "decimals": "0",
+   "flags": ""
+  },
+  {
+   "function": "min",
+   "arguments": [
+    "text"
+   ],
+   "expression": "min(('a' :> text))",
+   "type": "BLOB",
+   "collation": "utf8mb4_general_ci (45)",
+   "length": "65535",
+   "decimals": "0",
+   "flags": ""
+  },
+  {
+   "function": "min",
+   "arguments": [
+    "longtext"
+   ],
+   "expression": "min(('a' :> longtext))",
+   "type": "LONG_BLOB",
+   "collation": "utf8mb4_general_ci (45)",
+   "length": "4294967295",
+   "decimals": "0",
+   "flags": ""
+  },
+  {
+   "function": "min",
+   "arguments": [
+    "binary(16)"
+   ],
+   "expression": "min(('a' :> binary(16)))",
+   "type": "STRING",
+   "collation": "binary (63)",
+   "length": "16",
+   "decimals": "0",
+   "flags": "BINARY"
+  },
+  {
+   "function": "min",
+   "arguments": [
+    "varbinary(40)"
+   ],
+   "expression": "min(('a' :> varbinary(40)))",
+   "type": "VAR_STRING",
+   "collation": "binary (63)",
+   "length": "40",
+   "decimals": "0",
+   "flags": "BINARY"
+  },
+  {
+   "function": "min",
+   "arguments": [
+    "blob"
+   ],
+   "expression": "min(('a' :> blob))",
+   "type": "BLOB",
+   "collation": "binary (63)",
+   "length": "65535",
+   "decimals": "0",
+   "flags": "BINARY"
+  },
+  {
+   "function": "min",
+   "arguments": [
+    "json"
+   ],
+   "expression": "min(('{}' :> json))",
+   "type": "JSON",
+   "collation": "utf8mb4_general_ci (45)",
+   "length": "4294967292",
+   "decimals": "0",
+   "flags": ""
+  },
+  {
+   "function": "min",
+   "arguments": [
+    "bool"
+   ],
+   "expression": "min((1 :> bool))",
+   "type": "TINY",
+   "collation": "binary (63)",
+   "length": "20",
+   "decimals": "0",
+   "flags": "BINARY NUM"
+  },
+  {
+   "function": "min",
+   "arguments": [
+    "bit(8)"
+   ],
+   "expression": "min((1 :> bit(8)))",
+   "type": "BIT",
+   "collation": "binary (63)",
+   "length": "20",
+   "decimals": "0",
+   "flags": "UNSIGNED"
+  },
+  {
+   "function": "max",
+   "arguments": [
+    "decimal(18,2)"
+   ],
+   "expression": "max((1 :> decimal(18,2)))",
+   "type": "NEWDECIMAL",
+   "collation": "binary (63)",
+   "length": "20",
+   "decimals": "2",
+   "flags": "BINARY NUM"
+  },
+  {
+   "function": "max",
+   "arguments": [
+    "decimal(10,0)"
+   ],
+   "expression": "max((1 :> decimal(10,0)))",
+   "type": "NEWDECIMAL",
+   "collation": "binary (63)",
+   "length": "11",
+   "decimals": "0",
+   "flags": "BINARY NUM"
+  },
+  {
+   "function": "max",
+   "arguments": [
+    "decimal(38,10)"
+   ],
+   "expression": "max((1 :> decimal(38,10)))",
+   "type": "NEWDECIMAL",
+   "collation": "binary (63)",
+   "length": "40",
+   "decimals": "10",
+   "flags": "BINARY NUM"
+  },
+  {
+   "function": "max",
+   "arguments": [
+    "decimal(60,4)"
+   ],
+   "expression": "max((1 :> decimal(60,4)))",
+   "type": "NEWDECIMAL",
+   "collation": "binary (63)",
+   "length": "62",
+   "decimals": "4",
+   "flags": "BINARY NUM"
+  },
+  {
+   "function": "max",
+   "arguments": [
+    "tinyint"
+   ],
+   "expression": "max((1 :> tinyint))",
+   "type": "TINY",
+   "collation": "binary (63)",
+   "length": "20",
+   "decimals": "0",
+   "flags": "BINARY NUM"
+  },
+  {
+   "function": "max",
+   "arguments": [
+    "smallint"
+   ],
+   "expression": "max((1 :> smallint))",
+   "type": "SHORT",
+   "collation": "binary (63)",
+   "length": "20",
+   "decimals": "0",
+   "flags": "BINARY NUM"
+  },
+  {
+   "function": "max",
+   "arguments": [
+    "int"
+   ],
+   "expression": "max((1 :> int))",
+   "type": "LONG",
+   "collation": "binary (63)",
+   "length": "20",
+   "decimals": "0",
+   "flags": "BINARY NUM"
+  },
+  {
+   "function": "max",
+   "arguments": [
+    "bigint"
+   ],
+   "expression": "max((1 :> bigint))",
+   "type": "LONGLONG",
+   "collation": "binary (63)",
+   "length": "20",
+   "decimals": "0",
+   "flags": "BINARY NUM"
+  },
+  {
+   "function": "max",
+   "arguments": [
+    "bigint unsigned"
+   ],
+   "expression": "max((1 :> bigint unsigned))",
+   "type": "LONGLONG",
+   "collation": "binary (63)",
+   "length": "20",
+   "decimals": "0",
+   "flags": "UNSIGNED BINARY NUM"
+  },
+  {
+   "function": "max",
+   "arguments": [
+    "float"
+   ],
+   "expression": "max((1 :> float))",
+   "type": "FLOAT",
+   "collation": "binary (63)",
+   "length": "50",
+   "decimals": "31",
+   "flags": "BINARY NUM"
+  },
+  {
+   "function": "max",
+   "arguments": [
+    "double"
+   ],
+   "expression": "max((1 :> double))",
+   "type": "DOUBLE",
+   "collation": "binary (63)",
+   "length": "50",
+   "decimals": "31",
+   "flags": "BINARY NUM"
+  },
+  {
+   "function": "max",
+   "arguments": [
+    "datetime"
+   ],
+   "expression": "max(('2020-01-01' :> datetime))",
+   "type": "DATETIME",
+   "collation": "utf8mb4_general_ci (45)",
+   "length": "104",
+   "decimals": "0",
+   "flags": ""
+  },
+  {
+   "function": "max",
+   "arguments": [
+    "datetime(6)"
+   ],
+   "expression": "max(('2020-01-01' :> datetime(6)))",
+   "type": "DATETIME",
+   "collation": "utf8mb4_general_ci (45)",
+   "length": "104",
+   "decimals": "6",
+   "flags": ""
+  },
+  {
+   "function": "max",
+   "arguments": [
+    "timestamp"
+   ],
+   "expression": "max(('2020-01-01' :> timestamp))",
+   "type": "TIMESTAMP",
+   "collation": "binary (63)",
+   "length": "104",
+   "decimals": "0",
+   "flags": "UNSIGNED"
+  },
+  {
+   "function": "max",
+   "arguments": [
+    "timestamp(6)"
+   ],
+   "expression": "max(('2020-01-01' :> timestamp(6)))",
+   "type": "TIMESTAMP",
+   "collation": "binary (63)",
+   "length": "104",
+   "decimals": "6",
+   "flags": "UNSIGNED"
+  },
+  {
+   "function": "max",
+   "arguments": [
+    "date"
+   ],
+   "expression": "max(('2020-01-01' :> date))",
+   "type": "DATE",
+   "collation": "utf8mb4_general_ci (45)",
+   "length": "40",
+   "decimals": "31",
+   "flags": ""
+  },
+  {
+   "function": "max",
+   "arguments": [
+    "time"
+   ],
+   "expression": "max(('10:00:00' :> time))",
+   "type": "TIME",
+   "collation": "utf8mb4_general_ci (45)",
+   "length": "72",
+   "decimals": "0",
+   "flags": ""
+  },
+  {
+   "function": "max",
+   "arguments": [
+    "year"
+   ],
+   "expression": "max((2020 :> year))",
+   "type": "YEAR",
+   "collation": "binary (63)",
+   "length": "20",
+   "decimals": "0",
+   "flags": "UNSIGNED ZEROFILL NUM"
+  },
+  {
+   "function": "max",
+   "arguments": [
+    "varchar(40)"
+   ],
+   "expression": "max(('a' :> varchar(40)))",
+   "type": "VAR_STRING",
+   "collation": "utf8mb4_general_ci (45)",
+   "length": "160",
+   "decimals": "0",
+   "flags": ""
+  },
+  {
+   "function": "max",
+   "arguments": [
+    "char(32)"
+   ],
+   "expression": "max(('a' :> char(32)))",
+   "type": "STRING",
+   "collation": "utf8mb4_general_ci (45)",
+   "length": "128",
+   "decimals": "0",
+   "flags": ""
+  },
+  {
+   "function": "max",
+   "arguments": [
+    "text"
+   ],
+   "expression": "max(('a' :> text))",
+   "type": "BLOB",
+   "collation": "utf8mb4_general_ci (45)",
+   "length": "65535",
+   "decimals": "0",
+   "flags": ""
+  },
+  {
+   "function": "max",
+   "arguments": [
+    "longtext"
+   ],
+   "expression": "max(('a' :> longtext))",
+   "type": "LONG_BLOB",
+   "collation": "utf8mb4_general_ci (45)",
+   "length": "4294967295",
+   "decimals": "0",
+   "flags": ""
+  },
+  {
+   "function": "max",
+   "arguments": [
+    "binary(16)"
+   ],
+   "expression": "max(('a' :> binary(16)))",
+   "type": "STRING",
+   "collation": "binary (63)",
+   "length": "16",
+   "decimals": "0",
+   "flags": "BINARY"
+  },
+  {
+   "function": "max",
+   "arguments": [
+    "varbinary(40)"
+   ],
+   "expression": "max(('a' :> varbinary(40)))",
+   "type": "VAR_STRING",
+   "collation": "binary (63)",
+   "length": "40",
+   "decimals": "0",
+   "flags": "BINARY"
+  },
+  {
+   "function": "max",
+   "arguments": [
+    "blob"
+   ],
+   "expression": "max(('a' :> blob))",
+   "type": "BLOB",
+   "collation": "binary (63)",
+   "length": "65535",
+   "decimals": "0",
+   "flags": "BINARY"
+  },
+  {
+   "function": "max",
+   "arguments": [
+    "json"
+   ],
+   "expression": "max(('{}' :> json))",
+   "type": "JSON",
+   "collation": "utf8mb4_general_ci (45)",
+   "length": "4294967292",
+   "decimals": "0",
+   "flags": ""
+  },
+  {
+   "function": "max",
+   "arguments": [
+    "bool"
+   ],
+   "expression": "max((1 :> bool))",
+   "type": "TINY",
+   "collation": "binary (63)",
+   "length": "20",
+   "decimals": "0",
+   "flags": "BINARY NUM"
+  },
+  {
+   "function": "max",
+   "arguments": [
+    "bit(8)"
+   ],
+   "expression": "max((1 :> bit(8)))",
+   "type": "BIT",
+   "collation": "binary (63)",
+   "length": "20",
+   "decimals": "0",
+   "flags": "UNSIGNED"
+  },
+  {
+   "function": "any_value",
+   "arguments": [
+    "decimal(18,2)"
+   ],
+   "expression": "any_value((1 :> decimal(18,2)))",
+   "type": "NEWDECIMAL",
+   "collation": "binary (63)",
+   "length": "20",
+   "decimals": "2",
+   "flags": "BINARY NUM"
+  },
+  {
+   "function": "any_value",
+   "arguments": [
+    "decimal(10,0)"
+   ],
+   "expression": "any_value((1 :> decimal(10,0)))",
+   "type": "NEWDECIMAL",
+   "collation": "binary (63)",
+   "length": "11",
+   "decimals": "0",
+   "flags": "BINARY NUM"
+  },
+  {
+   "function": "any_value",
+   "arguments": [
+    "decimal(38,10)"
+   ],
+   "expression": "any_value((1 :> decimal(38,10)))",
+   "type": "NEWDECIMAL",
+   "collation": "binary (63)",
+   "length": "40",
+   "decimals": "10",
+   "flags": "BINARY NUM"
+  },
+  {
+   "function": "any_value",
+   "arguments": [
+    "decimal(60,4)"
+   ],
+   "expression": "any_value((1 :> decimal(60,4)))",
+   "type": "NEWDECIMAL",
+   "collation": "binary (63)",
+   "length": "62",
+   "decimals": "4",
+   "flags": "BINARY NUM"
+  },
+  {
+   "function": "any_value",
+   "arguments": [
+    "tinyint"
+   ],
+   "expression": "any_value((1 :> tinyint))",
+   "type": "TINY",
+   "collation": "binary (63)",
+   "length": "4",
+   "decimals": "0",
+   "flags": "BINARY NUM"
+  },
+  {
+   "function": "any_value",
+   "arguments": [
+    "smallint"
+   ],
+   "expression": "any_value((1 :> smallint))",
+   "type": "SHORT",
+   "collation": "binary (63)",
+   "length": "6",
+   "decimals": "0",
+   "flags": "BINARY NUM"
+  },
+  {
+   "function": "any_value",
+   "arguments": [
+    "int"
+   ],
+   "expression": "any_value((1 :> int))",
+   "type": "LONG",
+   "collation": "binary (63)",
+   "length": "11",
+   "decimals": "0",
+   "flags": "BINARY NUM"
+  },
+  {
+   "function": "any_value",
+   "arguments": [
+    "bigint"
+   ],
+   "expression": "any_value((1 :> bigint))",
+   "type": "LONGLONG",
+   "collation": "binary (63)",
+   "length": "20",
+   "decimals": "0",
+   "flags": "BINARY NUM"
+  },
+  {
+   "function": "any_value",
+   "arguments": [
+    "bigint unsigned"
+   ],
+   "expression": "any_value((1 :> bigint unsigned))",
+   "type": "LONGLONG",
+   "collation": "binary (63)",
+   "length": "20",
+   "decimals": "0",
+   "flags": "UNSIGNED BINARY NUM"
+  },
+  {
+   "function": "any_value",
+   "arguments": [
+    "float"
+   ],
+   "expression": "any_value((1 :> float))",
+   "type": "FLOAT",
+   "collation": "binary (63)",
+   "length": "50",
+   "decimals": "31",
+   "flags": "BINARY NUM"
+  },
+  {
+   "function": "any_value",
+   "arguments": [
+    "double"
+   ],
+   "expression": "any_value((1 :> double))",
+   "type": "DOUBLE",
+   "collation": "binary (63)",
+   "length": "50",
+   "decimals": "31",
+   "flags": "BINARY NUM"
+  },
+  {
+   "function": "any_value",
+   "arguments": [
+    "datetime"
+   ],
+   "expression": "any_value(('2020-01-01' :> datetime))",
+   "type": "DATETIME",
+   "collation": "binary (63)",
+   "length": "26",
+   "decimals": "0",
+   "flags": "BINARY"
+  },
+  {
+   "function": "any_value",
+   "arguments": [
+    "datetime(6)"
+   ],
+   "expression": "any_value(('2020-01-01' :> datetime(6)))",
+   "type": "DATETIME",
+   "collation": "binary (63)",
+   "length": "26",
+   "decimals": "6",
+   "flags": "BINARY"
+  },
+  {
+   "function": "any_value",
+   "arguments": [
+    "timestamp"
+   ],
+   "expression": "any_value(('2020-01-01' :> timestamp))",
+   "type": "TIMESTAMP",
+   "collation": "binary (63)",
+   "length": "26",
+   "decimals": "0",
+   "flags": "UNSIGNED"
+  },
+  {
+   "function": "any_value",
+   "arguments": [
+    "timestamp(6)"
+   ],
+   "expression": "any_value(('2020-01-01' :> timestamp(6)))",
+   "type": "TIMESTAMP",
+   "collation": "binary (63)",
+   "length": "26",
+   "decimals": "6",
+   "flags": "UNSIGNED"
+  },
+  {
+   "function": "any_value",
+   "arguments": [
+    "date"
+   ],
+   "expression": "any_value(('2020-01-01' :> date))",
+   "type": "DATE",
+   "collation": "utf8mb4_general_ci (45)",
+   "length": "40",
+   "decimals": "31",
+   "flags": ""
+  },
+  {
+   "function": "any_value",
+   "arguments": [
+    "time"
+   ],
+   "expression": "any_value(('10:00:00' :> time))",
+   "type": "TIME",
+   "collation": "binary (63)",
+   "length": "18",
+   "decimals": "0",
+   "flags": "BINARY"
+  },
+  {
+   "function": "any_value",
+   "arguments": [
+    "year"
+   ],
+   "expression": "any_value((2020 :> year))",
+   "type": "YEAR",
+   "collation": "binary (63)",
+   "length": "4",
+   "decimals": "0",
+   "flags": "UNSIGNED ZEROFILL NUM"
+  },
+  {
+   "function": "any_value",
+   "arguments": [
+    "varchar(40)"
+   ],
+   "expression": "any_value(('a' :> varchar(40)))",
+   "type": "VAR_STRING",
+   "collation": "utf8mb4_general_ci (45)",
+   "length": "160",
+   "decimals": "0",
+   "flags": ""
+  },
+  {
+   "function": "any_value",
+   "arguments": [
+    "char(32)"
+   ],
+   "expression": "any_value(('a' :> char(32)))",
+   "type": "STRING",
+   "collation": "utf8mb4_general_ci (45)",
+   "length": "128",
+   "decimals": "0",
+   "flags": ""
+  },
+  {
+   "function": "any_value",
+   "arguments": [
+    "text"
+   ],
+   "expression": "any_value(('a' :> text))",
+   "type": "BLOB",
+   "collation": "utf8mb4_general_ci (45)",
+   "length": "65535",
+   "decimals": "0",
+   "flags": ""
+  },
+  {
+   "function": "any_value",
+   "arguments": [
+    "longtext"
+   ],
+   "expression": "any_value(('a' :> longtext))",
+   "type": "LONG_BLOB",
+   "collation": "utf8mb4_general_ci (45)",
+   "length": "4294967295",
+   "decimals": "0",
+   "flags": ""
+  },
+  {
+   "function": "any_value",
+   "arguments": [
+    "binary(16)"
+   ],
+   "expression": "any_value(('a' :> binary(16)))",
+   "type": "STRING",
+   "collation": "binary (63)",
+   "length": "16",
+   "decimals": "0",
+   "flags": "BINARY"
+  },
+  {
+   "function": "any_value",
+   "arguments": [
+    "varbinary(40)"
+   ],
+   "expression": "any_value(('a' :> varbinary(40)))",
+   "type": "VAR_STRING",
+   "collation": "binary (63)",
+   "length": "40",
+   "decimals": "0",
+   "flags": "BINARY"
+  },
+  {
+   "function": "any_value",
+   "arguments": [
+    "blob"
+   ],
+   "expression": "any_value(('a' :> blob))",
+   "type": "BLOB",
+   "collation": "binary (63)",
+   "length": "65535",
+   "decimals": "0",
+   "flags": "BINARY"
+  },
+  {
+   "function": "any_value",
+   "arguments": [
+    "json"
+   ],
+   "expression": "any_value(('{}' :> json))",
+   "type": "JSON",
+   "collation": "utf8mb4_general_ci (45)",
+   "length": "4294967295",
+   "decimals": "0",
+   "flags": ""
+  },
+  {
+   "function": "any_value",
+   "arguments": [
+    "bool"
+   ],
+   "expression": "any_value((1 :> bool))",
+   "type": "TINY",
+   "collation": "binary (63)",
+   "length": "4",
+   "decimals": "0",
+   "flags": "BINARY NUM"
+  },
+  {
+   "function": "any_value",
+   "arguments": [
+    "bit(8)"
+   ],
+   "expression": "any_value((1 :> bit(8)))",
+   "type": "BIT",
+   "collation": "binary (63)",
+   "length": "8",
+   "decimals": "0",
+   "flags": "UNSIGNED"
+  },
+  {
+   "function": "coalesce",
+   "arguments": [
+    "decimal(18,2)"
+   ],
+   "expression": "coalesce((1 :> decimal(18,2)), (1 :> decimal(18,2)))",
+   "type": "NEWDECIMAL",
+   "collation": "binary (63)",
+   "length": "20",
+   "decimals": "2",
+   "flags": "BINARY NUM"
+  },
+  {
+   "function": "coalesce",
+   "arguments": [
+    "decimal(10,0)"
+   ],
+   "expression": "coalesce((1 :> decimal(10,0)), (1 :> decimal(10,0)))",
+   "type": "NEWDECIMAL",
+   "collation": "binary (63)",
+   "length": "11",
+   "decimals": "0",
+   "flags": "BINARY NUM"
+  },
+  {
+   "function": "coalesce",
+   "arguments": [
+    "decimal(38,10)"
+   ],
+   "expression": "coalesce((1 :> decimal(38,10)), (1 :> decimal(38,10)))",
+   "type": "NEWDECIMAL",
+   "collation": "binary (63)",
+   "length": "40",
+   "decimals": "10",
+   "flags": "BINARY NUM"
+  },
+  {
+   "function": "coalesce",
+   "arguments": [
+    "decimal(60,4)"
+   ],
+   "expression": "coalesce((1 :> decimal(60,4)), (1 :> decimal(60,4)))",
+   "type": "NEWDECIMAL",
+   "collation": "binary (63)",
+   "length": "62",
+   "decimals": "4",
+   "flags": "BINARY NUM"
+  },
+  {
+   "function": "coalesce",
+   "arguments": [
+    "tinyint"
+   ],
+   "expression": "coalesce((1 :> tinyint), (1 :> tinyint))",
+   "type": "LONGLONG",
+   "collation": "binary (63)",
+   "length": "4",
+   "decimals": "0",
+   "flags": "BINARY NUM"
+  },
+  {
+   "function": "coalesce",
+   "arguments": [
+    "int"
+   ],
+   "expression": "coalesce((1 :> int), (1 :> int))",
+   "type": "LONGLONG",
+   "collation": "binary (63)",
+   "length": "11",
+   "decimals": "0",
+   "flags": "BINARY NUM"
+  },
+  {
+   "function": "coalesce",
+   "arguments": [
+    "bigint"
+   ],
+   "expression": "coalesce((1 :> bigint), (1 :> bigint))",
+   "type": "LONGLONG",
+   "collation": "binary (63)",
+   "length": "20",
+   "decimals": "0",
+   "flags": "BINARY NUM"
+  },
+  {
+   "function": "coalesce",
+   "arguments": [
+    "bigint unsigned"
+   ],
+   "expression": "coalesce((1 :> bigint unsigned), (1 :> bigint unsigned))",
+   "type": "LONGLONG",
+   "collation": "binary (63)",
+   "length": "20",
+   "decimals": "0",
+   "flags": "UNSIGNED BINARY NUM"
+  },
+  {
+   "function": "coalesce",
+   "arguments": [
+    "float"
+   ],
+   "expression": "coalesce((1 :> float), (1 :> float))",
+   "type": "DOUBLE",
+   "collation": "binary (63)",
+   "length": "50",
+   "decimals": "31",
+   "flags": "BINARY NUM"
+  },
+  {
+   "function": "coalesce",
+   "arguments": [
+    "double"
+   ],
+   "expression": "coalesce((1 :> double), (1 :> double))",
+   "type": "DOUBLE",
+   "collation": "binary (63)",
+   "length": "50",
+   "decimals": "31",
+   "flags": "BINARY NUM"
+  },
+  {
+   "function": "abs",
+   "arguments": [
+    "decimal(18,2)"
+   ],
+   "expression": "abs((1 :> decimal(18,2)))",
+   "type": "NEWDECIMAL",
+   "collation": "binary (63)",
+   "length": "20",
+   "decimals": "2",
+   "flags": "BINARY NUM"
+  },
+  {
+   "function": "abs",
+   "arguments": [
+    "decimal(10,0)"
+   ],
+   "expression": "abs((1 :> decimal(10,0)))",
+   "type": "NEWDECIMAL",
+   "collation": "binary (63)",
+   "length": "11",
+   "decimals": "0",
+   "flags": "BINARY NUM"
+  },
+  {
+   "function": "abs",
+   "arguments": [
+    "decimal(38,10)"
+   ],
+   "expression": "abs((1 :> decimal(38,10)))",
+   "type": "NEWDECIMAL",
+   "collation": "binary (63)",
+   "length": "40",
+   "decimals": "10",
+   "flags": "BINARY NUM"
+  },
+  {
+   "function": "abs",
+   "arguments": [
+    "decimal(60,4)"
+   ],
+   "expression": "abs((1 :> decimal(60,4)))",
+   "type": "NEWDECIMAL",
+   "collation": "binary (63)",
+   "length": "62",
+   "decimals": "4",
+   "flags": "BINARY NUM"
+  },
+  {
+   "function": "abs",
+   "arguments": [
+    "tinyint"
+   ],
+   "expression": "abs((1 :> tinyint))",
+   "type": "LONGLONG",
+   "collation": "binary (63)",
+   "length": "4",
+   "decimals": "0",
+   "flags": "BINARY NUM"
+  },
+  {
+   "function": "abs",
+   "arguments": [
+    "int"
+   ],
+   "expression": "abs((1 :> int))",
+   "type": "LONGLONG",
+   "collation": "binary (63)",
+   "length": "11",
+   "decimals": "0",
+   "flags": "BINARY NUM"
+  },
+  {
+   "function": "abs",
+   "arguments": [
+    "bigint"
+   ],
+   "expression": "abs((1 :> bigint))",
+   "type": "LONGLONG",
+   "collation": "binary (63)",
+   "length": "20",
+   "decimals": "0",
+   "flags": "BINARY NUM"
+  },
+  {
+   "function": "abs",
+   "arguments": [
+    "bigint unsigned"
+   ],
+   "expression": "abs((1 :> bigint unsigned))",
+   "type": "LONGLONG",
+   "collation": "binary (63)",
+   "length": "20",
+   "decimals": "0",
+   "flags": "UNSIGNED BINARY NUM"
+  },
+  {
+   "function": "abs",
+   "arguments": [
+    "float"
+   ],
+   "expression": "abs((1 :> float))",
+   "type": "DOUBLE",
+   "collation": "binary (63)",
+   "length": "50",
+   "decimals": "31",
+   "flags": "BINARY NUM"
+  },
+  {
+   "function": "abs",
+   "arguments": [
+    "double"
+   ],
+   "expression": "abs((1 :> double))",
+   "type": "DOUBLE",
+   "collation": "binary (63)",
+   "length": "50",
+   "decimals": "31",
+   "flags": "BINARY NUM"
+  },
+  {
+   "function": "round",
+   "arguments": [
+    "decimal(18,2)"
+   ],
+   "expression": "round((1 :> decimal(18,2)))",
+   "type": "NEWDECIMAL",
+   "collation": "binary (63)",
+   "length": "18",
+   "decimals": "0",
+   "flags": "BINARY NUM"
+  },
+  {
+   "function": "round",
+   "arguments": [
+    "decimal(10,0)"
+   ],
+   "expression": "round((1 :> decimal(10,0)))",
+   "type": "NEWDECIMAL",
+   "collation": "binary (63)",
+   "length": "11",
+   "decimals": "0",
+   "flags": "BINARY NUM"
+  },
+  {
+   "function": "round",
+   "arguments": [
+    "decimal(38,10)"
+   ],
+   "expression": "round((1 :> decimal(38,10)))",
+   "type": "NEWDECIMAL",
+   "collation": "binary (63)",
+   "length": "30",
+   "decimals": "0",
+   "flags": "BINARY NUM"
+  },
+  {
+   "function": "round",
+   "arguments": [
+    "decimal(60,4)"
+   ],
+   "expression": "round((1 :> decimal(60,4)))",
+   "type": "NEWDECIMAL",
+   "collation": "binary (63)",
+   "length": "58",
+   "decimals": "0",
+   "flags": "BINARY NUM"
+  },
+  {
+   "function": "round",
+   "arguments": [
+    "tinyint"
+   ],
+   "expression": "round((1 :> tinyint))",
+   "type": "LONGLONG",
+   "collation": "binary (63)",
+   "length": "4",
+   "decimals": "0",
+   "flags": "BINARY NUM"
+  },
+  {
+   "function": "round",
+   "arguments": [
+    "int"
+   ],
+   "expression": "round((1 :> int))",
+   "type": "LONGLONG",
+   "collation": "binary (63)",
+   "length": "11",
+   "decimals": "0",
+   "flags": "BINARY NUM"
+  },
+  {
+   "function": "round",
+   "arguments": [
+    "bigint"
+   ],
+   "expression": "round((1 :> bigint))",
+   "type": "LONGLONG",
+   "collation": "binary (63)",
+   "length": "20",
+   "decimals": "0",
+   "flags": "BINARY NUM"
+  },
+  {
+   "function": "round",
+   "arguments": [
+    "bigint unsigned"
+   ],
+   "expression": "round((1 :> bigint unsigned))",
+   "type": "LONGLONG",
+   "collation": "binary (63)",
+   "length": "20",
+   "decimals": "0",
+   "flags": "UNSIGNED BINARY NUM"
+  },
+  {
+   "function": "round",
+   "arguments": [
+    "float"
+   ],
+   "expression": "round((1 :> float))",
+   "type": "DOUBLE",
+   "collation": "binary (63)",
+   "length": "50",
+   "decimals": "0",
+   "flags": "BINARY NUM"
+  },
+  {
+   "function": "round",
+   "arguments": [
+    "double"
+   ],
+   "expression": "round((1 :> double))",
+   "type": "DOUBLE",
+   "collation": "binary (63)",
+   "length": "50",
+   "decimals": "0",
+   "flags": "BINARY NUM"
+  },
+  {
+   "function": "floor",
+   "arguments": [
+    "decimal(18,2)"
+   ],
+   "expression": "floor((1 :> decimal(18,2)))",
+   "type": "LONGLONG",
+   "collation": "binary (63)",
+   "length": "19",
+   "decimals": "0",
+   "flags": "BINARY NUM"
+  },
+  {
+   "function": "floor",
+   "arguments": [
+    "decimal(10,0)"
+   ],
+   "expression": "floor((1 :> decimal(10,0)))",
+   "type": "LONGLONG",
+   "collation": "binary (63)",
+   "length": "13",
+   "decimals": "0",
+   "flags": "BINARY NUM"
+  },
+  {
+   "function": "floor",
+   "arguments": [
+    "decimal(38,10)"
+   ],
+   "expression": "floor((1 :> decimal(38,10)))",
+   "type": "NEWDECIMAL",
+   "collation": "binary (63)",
+   "length": "31",
+   "decimals": "0",
+   "flags": "BINARY NUM"
+  },
+  {
+   "function": "floor",
+   "arguments": [
+    "decimal(60,4)"
+   ],
+   "expression": "floor((1 :> decimal(60,4)))",
+   "type": "NEWDECIMAL",
+   "collation": "binary (63)",
+   "length": "50",
+   "decimals": "0",
+   "flags": "BINARY NUM"
+  },
+  {
+   "function": "floor",
+   "arguments": [
+    "tinyint"
+   ],
+   "expression": "floor((1 :> tinyint))",
+   "type": "LONGLONG",
+   "collation": "binary (63)",
+   "length": "6",
+   "decimals": "0",
+   "flags": "BINARY NUM"
+  },
+  {
+   "function": "floor",
+   "arguments": [
+    "int"
+   ],
+   "expression": "floor((1 :> int))",
+   "type": "LONGLONG",
+   "collation": "binary (63)",
+   "length": "13",
+   "decimals": "0",
+   "flags": "BINARY NUM"
+  },
+  {
+   "function": "floor",
+   "arguments": [
+    "bigint"
+   ],
+   "expression": "floor((1 :> bigint))",
+   "type": "NEWDECIMAL",
+   "collation": "binary (63)",
+   "length": "22",
+   "decimals": "0",
+   "flags": "BINARY NUM"
+  },
+  {
+   "function": "floor",
+   "arguments": [
+    "bigint unsigned"
+   ],
+   "expression": "floor((1 :> bigint unsigned))",
+   "type": "NEWDECIMAL",
+   "collation": "binary (63)",
+   "length": "22",
+   "decimals": "0",
+   "flags": "BINARY NUM"
+  },
+  {
+   "function": "floor",
+   "arguments": [
+    "float"
+   ],
+   "expression": "floor((1 :> float))",
+   "type": "DOUBLE",
+   "collation": "binary (63)",
+   "length": "50",
+   "decimals": "0",
+   "flags": "BINARY NUM"
+  },
+  {
+   "function": "floor",
+   "arguments": [
+    "double"
+   ],
+   "expression": "floor((1 :> double))",
+   "type": "DOUBLE",
+   "collation": "binary (63)",
+   "length": "50",
+   "decimals": "0",
+   "flags": "BINARY NUM"
+  },
+  {
+   "function": "ceil",
+   "arguments": [
+    "decimal(18,2)"
+   ],
+   "expression": "ceil((1 :> decimal(18,2)))",
+   "type": "LONGLONG",
+   "collation": "binary (63)",
+   "length": "19",
+   "decimals": "0",
+   "flags": "BINARY NUM"
+  },
+  {
+   "function": "ceil",
+   "arguments": [
+    "decimal(10,0)"
+   ],
+   "expression": "ceil((1 :> decimal(10,0)))",
+   "type": "LONGLONG",
+   "collation": "binary (63)",
+   "length": "13",
+   "decimals": "0",
+   "flags": "BINARY NUM"
+  },
+  {
+   "function": "ceil",
+   "arguments": [
+    "decimal(38,10)"
+   ],
+   "expression": "ceil((1 :> decimal(38,10)))",
+   "type": "NEWDECIMAL",
+   "collation": "binary (63)",
+   "length": "31",
+   "decimals": "0",
+   "flags": "BINARY NUM"
+  },
+  {
+   "function": "ceil",
+   "arguments": [
+    "decimal(60,4)"
+   ],
+   "expression": "ceil((1 :> decimal(60,4)))",
+   "type": "NEWDECIMAL",
+   "collation": "binary (63)",
+   "length": "50",
+   "decimals": "0",
+   "flags": "BINARY NUM"
+  },
+  {
+   "function": "ceil",
+   "arguments": [
+    "tinyint"
+   ],
+   "expression": "ceil((1 :> tinyint))",
+   "type": "LONGLONG",
+   "collation": "binary (63)",
+   "length": "6",
+   "decimals": "0",
+   "flags": "BINARY NUM"
+  },
+  {
+   "function": "ceil",
+   "arguments": [
+    "int"
+   ],
+   "expression": "ceil((1 :> int))",
+   "type": "LONGLONG",
+   "collation": "binary (63)",
+   "length": "13",
+   "decimals": "0",
+   "flags": "BINARY NUM"
+  },
+  {
+   "function": "ceil",
+   "arguments": [
+    "bigint"
+   ],
+   "expression": "ceil((1 :> bigint))",
+   "type": "NEWDECIMAL",
+   "collation": "binary (63)",
+   "length": "22",
+   "decimals": "0",
+   "flags": "BINARY NUM"
+  },
+  {
+   "function": "ceil",
+   "arguments": [
+    "bigint unsigned"
+   ],
+   "expression": "ceil((1 :> bigint unsigned))",
+   "type": "NEWDECIMAL",
+   "collation": "binary (63)",
+   "length": "22",
+   "decimals": "0",
+   "flags": "BINARY NUM"
+  },
+  {
+   "function": "ceil",
+   "arguments": [
+    "float"
+   ],
+   "expression": "ceil((1 :> float))",
+   "type": "DOUBLE",
+   "collation": "binary (63)",
+   "length": "50",
+   "decimals": "0",
+   "flags": "BINARY NUM"
+  },
+  {
+   "function": "ceil",
+   "arguments": [
+    "double"
+   ],
+   "expression": "ceil((1 :> double))",
+   "type": "DOUBLE",
+   "collation": "binary (63)",
+   "length": "50",
+   "decimals": "0",
+   "flags": "BINARY NUM"
+  },
+  {
+   "function": "count",
+   "arguments": [
+    "decimal(18,2)"
+   ],
+   "expression": "count((1 :> decimal(18,2)))",
+   "type": "LONGLONG",
+   "collation": "binary (63)",
+   "length": "21",
+   "decimals": "0",
+   "flags": "NOT_NULL BINARY NUM"
+  },
+  {
+   "function": "count distinct",
+   "arguments": [
+    "decimal(18,2)"
+   ],
+   "expression": "count(distinct (1 :> decimal(18,2)))",
+   "type": "LONGLONG",
+   "collation": "binary (63)",
+   "length": "21",
+   "decimals": "0",
+   "flags": "NOT_NULL BINARY NUM"
+  },
+  {
+   "function": "approx_count_distinct",
+   "arguments": [
+    "decimal(18,2)"
+   ],
+   "expression": "approx_count_distinct((1 :> decimal(18,2)))",
+   "type": "LONGLONG",
+   "collation": "binary (63)",
+   "length": "21",
+   "decimals": "0",
+   "flags": "NOT_NULL BINARY NUM"
+  },
+  {
+   "function": "group_concat",
+   "arguments": [
+    "decimal(18,2)"
+   ],
+   "expression": "group_concat((1 :> decimal(18,2)))",
+   "type": "VAR_STRING",
+   "collation": "utf8mb4_general_ci (45)",
+   "length": "4294967295",
+   "decimals": "0",
+   "flags": ""
+  },
+  {
+   "function": "lag",
+   "arguments": [
+    "decimal(18,2)"
+   ],
+   "expression": "lag((1 :> decimal(18,2))) over (order by 1)",
+   "type": "NEWDECIMAL",
+   "collation": "binary (63)",
+   "length": "20",
+   "decimals": "2",
+   "flags": "BINARY NUM"
+  },
+  {
+   "function": "lead",
+   "arguments": [
+    "decimal(18,2)"
+   ],
+   "expression": "lead((1 :> decimal(18,2))) over (order by 1)",
+   "type": "NEWDECIMAL",
+   "collation": "binary (63)",
+   "length": "20",
+   "decimals": "2",
+   "flags": "BINARY NUM"
+  },
+  {
+   "function": "first_value",
+   "arguments": [
+    "decimal(18,2)"
+   ],
+   "expression": "first_value((1 :> decimal(18,2))) over (order by 1)",
+   "type": "NEWDECIMAL",
+   "collation": "binary (63)",
+   "length": "20",
+   "decimals": "2",
+   "flags": "BINARY NUM"
+  },
+  {
+   "function": "last_value",
+   "arguments": [
+    "decimal(18,2)"
+   ],
+   "expression": "last_value((1 :> decimal(18,2))) over (order by 1)",
+   "type": "NEWDECIMAL",
+   "collation": "binary (63)",
+   "length": "20",
+   "decimals": "2",
+   "flags": "BINARY NUM"
+  },
+  {
+   "function": "ifnull",
+   "arguments": [
+    "decimal(18,2)",
+    "decimal(18,2)"
+   ],
+   "expression": "ifnull((1 :> decimal(18,2)), (1 :> decimal(18,2)))",
+   "type": "NEWDECIMAL",
+   "collation": "binary (63)",
+   "length": "20",
+   "decimals": "2",
+   "flags": "BINARY NUM"
+  },
+  {
+   "function": "nullif",
+   "arguments": [
+    "decimal(18,2)",
+    "decimal(18,2)"
+   ],
+   "expression": "nullif((1 :> decimal(18,2)), (1 :> decimal(18,2)))",
+   "type": "NEWDECIMAL",
+   "collation": "binary (63)",
+   "length": "20",
+   "decimals": "2",
+   "flags": "BINARY NUM"
+  },
+  {
+   "function": "if",
+   "arguments": [
+    "decimal(18,2)",
+    "decimal(18,2)"
+   ],
+   "expression": "if(1 = 1, (1 :> decimal(18,2)), (1 :> decimal(18,2)))",
+   "type": "NEWDECIMAL",
+   "collation": "binary (63)",
+   "length": "20",
+   "decimals": "2",
+   "flags": "BINARY NUM"
+  },
+  {
+   "function": "case",
+   "arguments": [
+    "decimal(18,2)",
+    "decimal(18,2)"
+   ],
+   "expression": "case when 1 = 1 then (1 :> decimal(18,2)) else (1 :> decimal(18,2)) end",
+   "type": "NEWDECIMAL",
+   "collation": "binary (63)",
+   "length": "20",
+   "decimals": "2",
+   "flags": "BINARY NUM"
+  },
+  {
+   "function": "greatest",
+   "arguments": [
+    "decimal(18,2)",
+    "decimal(18,2)"
+   ],
+   "expression": "greatest((1 :> decimal(18,2)), (1 :> decimal(18,2)))",
+   "type": "NEWDECIMAL",
+   "collation": "binary (63)",
+   "length": "20",
+   "decimals": "2",
+   "flags": "BINARY NUM"
+  },
+  {
+   "function": "least",
+   "arguments": [
+    "decimal(18,2)",
+    "decimal(18,2)"
+   ],
+   "expression": "least((1 :> decimal(18,2)), (1 :> decimal(18,2)))",
+   "type": "NEWDECIMAL",
+   "collation": "binary (63)",
+   "length": "20",
+   "decimals": "2",
+   "flags": "BINARY NUM"
+  },
+  {
+   "function": "count",
+   "arguments": [
+    "varchar(40)"
+   ],
+   "expression": "count(('a' :> varchar(40)))",
+   "type": "LONGLONG",
+   "collation": "binary (63)",
+   "length": "21",
+   "decimals": "0",
+   "flags": "NOT_NULL BINARY NUM"
+  },
+  {
+   "function": "count distinct",
+   "arguments": [
+    "varchar(40)"
+   ],
+   "expression": "count(distinct ('a' :> varchar(40)))",
+   "type": "LONGLONG",
+   "collation": "binary (63)",
+   "length": "21",
+   "decimals": "0",
+   "flags": "NOT_NULL BINARY NUM"
+  },
+  {
+   "function": "approx_count_distinct",
+   "arguments": [
+    "varchar(40)"
+   ],
+   "expression": "approx_count_distinct(('a' :> varchar(40)))",
+   "type": "LONGLONG",
+   "collation": "binary (63)",
+   "length": "21",
+   "decimals": "0",
+   "flags": "NOT_NULL BINARY NUM"
+  },
+  {
+   "function": "group_concat",
+   "arguments": [
+    "varchar(40)"
+   ],
+   "expression": "group_concat(('a' :> varchar(40)))",
+   "type": "VAR_STRING",
+   "collation": "utf8mb4_general_ci (45)",
+   "length": "4294967295",
+   "decimals": "0",
+   "flags": ""
+  },
+  {
+   "function": "lag",
+   "arguments": [
+    "varchar(40)"
+   ],
+   "expression": "lag(('a' :> varchar(40))) over (order by 1)",
+   "type": "VAR_STRING",
+   "collation": "utf8mb4_general_ci (45)",
+   "length": "160",
+   "decimals": "0",
+   "flags": ""
+  },
+  {
+   "function": "lead",
+   "arguments": [
+    "varchar(40)"
+   ],
+   "expression": "lead(('a' :> varchar(40))) over (order by 1)",
+   "type": "VAR_STRING",
+   "collation": "utf8mb4_general_ci (45)",
+   "length": "160",
+   "decimals": "0",
+   "flags": ""
+  },
+  {
+   "function": "first_value",
+   "arguments": [
+    "varchar(40)"
+   ],
+   "expression": "first_value(('a' :> varchar(40))) over (order by 1)",
+   "type": "VAR_STRING",
+   "collation": "utf8mb4_general_ci (45)",
+   "length": "160",
+   "decimals": "0",
+   "flags": ""
+  },
+  {
+   "function": "last_value",
+   "arguments": [
+    "varchar(40)"
+   ],
+   "expression": "last_value(('a' :> varchar(40))) over (order by 1)",
+   "type": "VAR_STRING",
+   "collation": "utf8mb4_general_ci (45)",
+   "length": "160",
+   "decimals": "0",
+   "flags": ""
+  },
+  {
+   "function": "ifnull",
+   "arguments": [
+    "varchar(40)",
+    "varchar(40)"
+   ],
+   "expression": "ifnull(('a' :> varchar(40)), ('a' :> varchar(40)))",
+   "type": "VAR_STRING",
+   "collation": "utf8mb4_general_ci (45)",
+   "length": "160",
+   "decimals": "0",
+   "flags": ""
+  },
+  {
+   "function": "nullif",
+   "arguments": [
+    "varchar(40)",
+    "varchar(40)"
+   ],
+   "expression": "nullif(('a' :> varchar(40)), ('a' :> varchar(40)))",
+   "type": "VAR_STRING",
+   "collation": "utf8mb4_general_ci (45)",
+   "length": "640",
+   "decimals": "0",
+   "flags": ""
+  },
+  {
+   "function": "if",
+   "arguments": [
+    "varchar(40)",
+    "varchar(40)"
+   ],
+   "expression": "if(1 = 1, ('a' :> varchar(40)), ('a' :> varchar(40)))",
+   "type": "VAR_STRING",
+   "collation": "utf8mb4_general_ci (45)",
+   "length": "160",
+   "decimals": "0",
+   "flags": ""
+  },
+  {
+   "function": "case",
+   "arguments": [
+    "varchar(40)",
+    "varchar(40)"
+   ],
+   "expression": "case when 1 = 1 then ('a' :> varchar(40)) else ('a' :> varchar(40)) end",
+   "type": "VAR_STRING",
+   "collation": "utf8mb4_general_ci (45)",
+   "length": "160",
+   "decimals": "0",
+   "flags": ""
+  },
+  {
+   "function": "greatest",
+   "arguments": [
+    "varchar(40)",
+    "varchar(40)"
+   ],
+   "expression": "greatest(('a' :> varchar(40)), ('a' :> varchar(40)))",
+   "type": "VAR_STRING",
+   "collation": "utf8mb4_general_ci (45)",
+   "length": "160",
+   "decimals": "0",
+   "flags": ""
+  },
+  {
+   "function": "least",
+   "arguments": [
+    "varchar(40)",
+    "varchar(40)"
+   ],
+   "expression": "least(('a' :> varchar(40)), ('a' :> varchar(40)))",
+   "type": "VAR_STRING",
+   "collation": "utf8mb4_general_ci (45)",
+   "length": "160",
+   "decimals": "0",
+   "flags": ""
+  },
+  {
+   "function": "count",
+   "arguments": [
+    "datetime(6)"
+   ],
+   "expression": "count(('2020-01-01' :> datetime(6)))",
+   "type": "LONGLONG",
+   "collation": "binary (63)",
+   "length": "21",
+   "decimals": "0",
+   "flags": "NOT_NULL BINARY NUM"
+  },
+  {
+   "function": "count distinct",
+   "arguments": [
+    "datetime(6)"
+   ],
+   "expression": "count(distinct ('2020-01-01' :> datetime(6)))",
+   "type": "LONGLONG",
+   "collation": "binary (63)",
+   "length": "21",
+   "decimals": "0",
+   "flags": "NOT_NULL BINARY NUM"
+  },
+  {
+   "function": "approx_count_distinct",
+   "arguments": [
+    "datetime(6)"
+   ],
+   "expression": "approx_count_distinct(('2020-01-01' :> datetime(6)))",
+   "type": "LONGLONG",
+   "collation": "binary (63)",
+   "length": "21",
+   "decimals": "0",
+   "flags": "NOT_NULL BINARY NUM"
+  },
+  {
+   "function": "group_concat",
+   "arguments": [
+    "datetime(6)"
+   ],
+   "expression": "group_concat(('2020-01-01' :> datetime(6)))",
+   "type": "VAR_STRING",
+   "collation": "utf8mb4_general_ci (45)",
+   "length": "4294967295",
+   "decimals": "0",
+   "flags": ""
+  },
+  {
+   "function": "lag",
+   "arguments": [
+    "datetime(6)"
+   ],
+   "expression": "lag(('2020-01-01' :> datetime(6))) over (order by 1)",
+   "type": "DATETIME",
+   "collation": "binary (63)",
+   "length": "26",
+   "decimals": "6",
+   "flags": "BINARY"
+  },
+  {
+   "function": "lead",
+   "arguments": [
+    "datetime(6)"
+   ],
+   "expression": "lead(('2020-01-01' :> datetime(6))) over (order by 1)",
+   "type": "DATETIME",
+   "collation": "binary (63)",
+   "length": "26",
+   "decimals": "6",
+   "flags": "BINARY"
+  },
+  {
+   "function": "first_value",
+   "arguments": [
+    "datetime(6)"
+   ],
+   "expression": "first_value(('2020-01-01' :> datetime(6))) over (order by 1)",
+   "type": "DATETIME",
+   "collation": "binary (63)",
+   "length": "26",
+   "decimals": "6",
+   "flags": "BINARY"
+  },
+  {
+   "function": "last_value",
+   "arguments": [
+    "datetime(6)"
+   ],
+   "expression": "last_value(('2020-01-01' :> datetime(6))) over (order by 1)",
+   "type": "DATETIME",
+   "collation": "binary (63)",
+   "length": "26",
+   "decimals": "6",
+   "flags": "BINARY"
+  },
+  {
+   "function": "ifnull",
+   "arguments": [
+    "datetime(6)",
+    "datetime(6)"
+   ],
+   "expression": "ifnull(('2020-01-01' :> datetime(6)), ('2020-01-01' :> datetime(6)))",
+   "type": "DATETIME",
+   "collation": "utf8mb4_general_ci (45)",
+   "length": "104",
+   "decimals": "6",
+   "flags": ""
+  },
+  {
+   "function": "nullif",
+   "arguments": [
+    "datetime(6)",
+    "datetime(6)"
+   ],
+   "expression": "nullif(('2020-01-01' :> datetime(6)), ('2020-01-01' :> datetime(6)))",
+   "type": "VAR_STRING",
+   "collation": "utf8mb4_general_ci (45)",
+   "length": "104",
+   "decimals": "0",
+   "flags": ""
+  },
+  {
+   "function": "if",
+   "arguments": [
+    "datetime(6)",
+    "datetime(6)"
+   ],
+   "expression": "if(1 = 1, ('2020-01-01' :> datetime(6)), ('2020-01-01' :> datetime(6)))",
+   "type": "DATETIME",
+   "collation": "utf8mb4_general_ci (45)",
+   "length": "104",
+   "decimals": "6",
+   "flags": ""
+  },
+  {
+   "function": "case",
+   "arguments": [
+    "datetime(6)",
+    "datetime(6)"
+   ],
+   "expression": "case when 1 = 1 then ('2020-01-01' :> datetime(6)) else ('2020-01-01' :> datetime(6)) end",
+   "type": "DATETIME",
+   "collation": "utf8mb4_general_ci (45)",
+   "length": "104",
+   "decimals": "6",
+   "flags": ""
+  },
+  {
+   "function": "greatest",
+   "arguments": [
+    "datetime(6)",
+    "datetime(6)"
+   ],
+   "expression": "greatest(('2020-01-01' :> datetime(6)), ('2020-01-01' :> datetime(6)))",
+   "type": "DATETIME",
+   "collation": "utf8mb4_general_ci (45)",
+   "length": "104",
+   "decimals": "6",
+   "flags": ""
+  },
+  {
+   "function": "least",
+   "arguments": [
+    "datetime(6)",
+    "datetime(6)"
+   ],
+   "expression": "least(('2020-01-01' :> datetime(6)), ('2020-01-01' :> datetime(6)))",
+   "type": "DATETIME",
+   "collation": "utf8mb4_general_ci (45)",
+   "length": "104",
+   "decimals": "6",
+   "flags": ""
+  },
+  {
+   "function": "count",
+   "arguments": [
+    "*"
+   ],
+   "expression": "count(*)",
+   "type": "LONGLONG",
+   "collation": "binary (63)",
+   "length": "21",
+   "decimals": "0",
+   "flags": "NOT_NULL BINARY NUM"
+  },
+  {
+   "function": "row_number",
+   "arguments": [],
+   "expression": "row_number() over (order by 1)",
+   "type": "LONGLONG",
+   "collation": "binary (63)",
+   "length": "19",
+   "decimals": "0",
+   "flags": "NOT_NULL BINARY NUM"
+  },
+  {
+   "function": "rank",
+   "arguments": [],
+   "expression": "rank() over (order by 1)",
+   "type": "LONGLONG",
+   "collation": "binary (63)",
+   "length": "19",
+   "decimals": "0",
+   "flags": "NOT_NULL BINARY NUM"
+  },
+  {
+   "function": "dense_rank",
+   "arguments": [],
+   "expression": "dense_rank() over (order by 1)",
+   "type": "LONGLONG",
+   "collation": "binary (63)",
+   "length": "19",
+   "decimals": "0",
+   "flags": "NOT_NULL BINARY NUM"
+  },
+  {
+   "function": "percent_rank",
+   "arguments": [],
+   "expression": "percent_rank() over (order by 1)",
+   "type": "DOUBLE",
+   "collation": "binary (63)",
+   "length": "50",
+   "decimals": "31",
+   "flags": "BINARY NUM"
+  },
+  {
+   "function": "cume_dist",
+   "arguments": [],
+   "expression": "cume_dist() over (order by 1)",
+   "error": "1706: Feature 'CUME_DIST window function' is not supported by SingleStore."
+  },
+  {
+   "function": "ntile",
+   "arguments": [
+    "int"
+   ],
+   "expression": "ntile(4) over (order by 1)",
+   "type": "LONGLONG",
+   "collation": "binary (63)",
+   "length": "19",
+   "decimals": "0",
+   "flags": "NOT_NULL BINARY NUM"
+  },
+  {
+   "function": "round",
+   "arguments": [
+    "decimal(18,2)",
+    "int"
+   ],
+   "expression": "round((1 :> decimal(18,2)), 1)",
+   "type": "NEWDECIMAL",
+   "collation": "binary (63)",
+   "length": "20",
+   "decimals": "1",
+   "flags": "BINARY NUM"
+  },
+  {
+   "function": "truncate",
+   "arguments": [
+    "decimal(18,2)",
+    "int"
+   ],
+   "expression": "truncate((1 :> decimal(18,2)), 1)",
+   "type": "NEWDECIMAL",
+   "collation": "binary (63)",
+   "length": "20",
+   "decimals": "1",
+   "flags": "BINARY NUM"
+  },
+  {
+   "function": "length",
+   "arguments": [
+    "varchar(40)"
+   ],
+   "expression": "length(('a' :> varchar(40)))",
+   "type": "LONGLONG",
+   "collation": "binary (63)",
+   "length": "10",
+   "decimals": "0",
+   "flags": "BINARY NUM"
+  },
+  {
+   "function": "char_length",
+   "arguments": [
+    "varchar(40)"
+   ],
+   "expression": "char_length(('a' :> varchar(40)))",
+   "type": "LONGLONG",
+   "collation": "binary (63)",
+   "length": "10",
+   "decimals": "0",
+   "flags": "BINARY NUM"
+  },
+  {
+   "function": "concat",
+   "arguments": [
+    "varchar(40)",
+    "varchar(40)"
+   ],
+   "expression": "concat(('a' :> varchar(40)), ('a' :> varchar(40)))",
+   "type": "VAR_STRING",
+   "collation": "utf8mb4_general_ci (45)",
+   "length": "320",
+   "decimals": "0",
+   "flags": ""
+  },
+  {
+   "function": "concat",
+   "arguments": [
+    "char(32)",
+    "varchar(40)"
+   ],
+   "expression": "concat(('a' :> char(32)), ('a' :> varchar(40)))",
+   "type": "VAR_STRING",
+   "collation": "utf8mb4_general_ci (45)",
+   "length": "288",
+   "decimals": "0",
+   "flags": ""
+  },
+  {
+   "function": "concat_ws",
+   "arguments": [
+    "varchar(40)",
+    "varchar(40)"
+   ],
+   "expression": "concat_ws('-', ('a' :> varchar(40)), ('a' :> varchar(40)))",
+   "type": "LONG_BLOB",
+   "collation": "utf8mb4_general_ci (45)",
+   "length": "4294967295",
+   "decimals": "0",
+   "flags": ""
+  },
+  {
+   "function": "lower",
+   "arguments": [
+    "varchar(40)"
+   ],
+   "expression": "lower(('a' :> varchar(40)))",
+   "type": "VAR_STRING",
+   "collation": "utf8mb4_general_ci (45)",
+   "length": "160",
+   "decimals": "0",
+   "flags": ""
+  },
+  {
+   "function": "upper",
+   "arguments": [
+    "char(32)"
+   ],
+   "expression": "upper(('a' :> char(32)))",
+   "type": "VAR_STRING",
+   "collation": "utf8mb4_general_ci (45)",
+   "length": "128",
+   "decimals": "0",
+   "flags": ""
+  },
+  {
+   "function": "trim",
+   "arguments": [
+    "varchar(40)"
+   ],
+   "expression": "trim(('a' :> varchar(40)))",
+   "type": "VAR_STRING",
+   "collation": "utf8mb4_general_ci (45)",
+   "length": "160",
+   "decimals": "0",
+   "flags": ""
+  },
+  {
+   "function": "substring",
+   "arguments": [
+    "varchar(40)",
+    "int",
+    "int"
+   ],
+   "expression": "substring(('a' :> varchar(40)), 1, 2)",
+   "type": "VAR_STRING",
+   "collation": "utf8mb4_general_ci (45)",
+   "length": "640",
+   "decimals": "0",
+   "flags": ""
+  },
+  {
+   "function": "left",
+   "arguments": [
+    "varchar(40)",
+    "int"
+   ],
+   "expression": "left(('a' :> varchar(40)), 2)",
+   "type": "VAR_STRING",
+   "collation": "utf8mb4_general_ci (45)",
+   "length": "640",
+   "decimals": "0",
+   "flags": ""
+  },
+  {
+   "function": "replace",
+   "arguments": [
+    "varchar(40)"
+   ],
+   "expression": "replace(('a' :> varchar(40)), 'a', 'b')",
+   "type": "VAR_STRING",
+   "collation": "utf8mb4_general_ci (45)",
+   "length": "4294967295",
+   "decimals": "0",
+   "flags": ""
+  },
+  {
+   "function": "lpad",
+   "arguments": [
+    "varchar(40)"
+   ],
+   "expression": "lpad(('a' :> varchar(40)), 10, '0')",
+   "type": "VAR_STRING",
+   "collation": "utf8mb4_general_ci (45)",
+   "length": "40",
+   "decimals": "0",
+   "flags": ""
+  },
+  {
+   "function": "md5",
+   "arguments": [
+    "varchar(40)"
+   ],
+   "expression": "md5(('a' :> varchar(40)))",
+   "type": "VAR_STRING",
+   "collation": "utf8mb4_general_ci (45)",
+   "length": "128",
+   "decimals": "0",
+   "flags": ""
+  },
+  {
+   "function": "sha1",
+   "arguments": [
+    "varchar(40)"
+   ],
+   "expression": "sha1(('a' :> varchar(40)))",
+   "type": "VAR_STRING",
+   "collation": "utf8mb4_general_ci (45)",
+   "length": "160",
+   "decimals": "0",
+   "flags": ""
+  },
+  {
+   "function": "sha2",
+   "arguments": [
+    "varchar(40)"
+   ],
+   "expression": "sha2(('a' :> varchar(40)), 256)",
+   "type": "VAR_STRING",
+   "collation": "utf8mb4_general_ci (45)",
+   "length": "512",
+   "decimals": "0",
+   "flags": ""
+  },
+  {
+   "function": "hex",
+   "arguments": [
+    "varchar(40)"
+   ],
+   "expression": "hex(('a' :> varchar(40)))",
+   "type": "VAR_STRING",
+   "collation": "utf8mb4_general_ci (45)",
+   "length": "1280",
+   "decimals": "0",
+   "flags": ""
+  },
+  {
+   "function": "unhex",
+   "arguments": [
+    "varchar(40)"
+   ],
+   "expression": "unhex(('a' :> varchar(40)))",
+   "type": "VAR_STRING",
+   "collation": "binary (63)",
+   "length": "80",
+   "decimals": "0",
+   "flags": "BINARY"
+  },
+  {
+   "function": "date_format",
+   "arguments": [
+    "datetime(6)"
+   ],
+   "expression": "date_format(('2020-01-01' :> datetime(6)), '%Y-%m-%d')",
+   "type": "VAR_STRING",
+   "collation": "utf8mb4_general_ci (45)",
+   "length": "40",
+   "decimals": "0",
+   "flags": ""
+  },
+  {
+   "function": "to_char",
+   "arguments": [
+    "datetime(6)"
+   ],
+   "expression": "to_char(('2020-01-01' :> datetime(6)), 'YYYY-MM-DD')",
+   "type": "LONG_BLOB",
+   "collation": "utf8mb4_general_ci (45)",
+   "length": "4294967295",
+   "decimals": "0",
+   "flags": ""
+  },
+  {
+   "function": "now",
+   "arguments": [],
+   "expression": "now()",
+   "type": "DATETIME",
+   "collation": "binary (63)",
+   "length": "19",
+   "decimals": "0",
+   "flags": "NOT_NULL BINARY"
+  },
+  {
+   "function": "now",
+   "arguments": [
+    "int"
+   ],
+   "expression": "now(6)",
+   "type": "DATETIME",
+   "collation": "binary (63)",
+   "length": "25",
+   "decimals": "6",
+   "flags": "NOT_NULL BINARY"
+  },
+  {
+   "function": "current_timestamp",
+   "arguments": [],
+   "expression": "current_timestamp()",
+   "type": "DATETIME",
+   "collation": "binary (63)",
+   "length": "19",
+   "decimals": "0",
+   "flags": "NOT_NULL BINARY"
+  },
+  {
+   "function": "current_timestamp",
+   "arguments": [
+    "int"
+   ],
+   "expression": "current_timestamp(6)",
+   "type": "DATETIME",
+   "collation": "binary (63)",
+   "length": "25",
+   "decimals": "6",
+   "flags": "NOT_NULL BINARY"
+  },
+  {
+   "function": "current_date",
+   "arguments": [],
+   "expression": "current_date()",
+   "type": "DATE",
+   "collation": "binary (63)",
+   "length": "10",
+   "decimals": "31",
+   "flags": "NOT_NULL BINARY"
+  },
+  {
+   "function": "curdate",
+   "arguments": [],
+   "expression": "curdate()",
+   "type": "DATE",
+   "collation": "binary (63)",
+   "length": "10",
+   "decimals": "31",
+   "flags": "NOT_NULL BINARY"
+  },
+  {
+   "function": "utc_timestamp",
+   "arguments": [],
+   "expression": "utc_timestamp()",
+   "type": "DATETIME",
+   "collation": "binary (63)",
+   "length": "19",
+   "decimals": "0",
+   "flags": "NOT_NULL BINARY"
+  },
+  {
+   "function": "date_add",
+   "arguments": [
+    "datetime(6)"
+   ],
+   "expression": "date_add(('2020-01-01' :> datetime(6)), interval 1 day)",
+   "type": "DATETIME",
+   "collation": "binary (63)",
+   "length": "29",
+   "decimals": "6",
+   "flags": "BINARY"
+  },
+  {
+   "function": "date_add",
+   "arguments": [
+    "date"
+   ],
+   "expression": "date_add(('2020-01-01' :> date), interval 1 day)",
+   "type": "DATE",
+   "collation": "binary (63)",
+   "length": "29",
+   "decimals": "31",
+   "flags": "BINARY"
+  },
+  {
+   "function": "date_sub",
+   "arguments": [
+    "date"
+   ],
+   "expression": "date_sub(('2020-01-01' :> date), interval 1 day)",
+   "type": "DATE",
+   "collation": "binary (63)",
+   "length": "29",
+   "decimals": "31",
+   "flags": "BINARY"
+  },
+  {
+   "function": "datediff",
+   "arguments": [
+    "datetime(6)",
+    "datetime(6)"
+   ],
+   "expression": "datediff(('2020-01-01' :> datetime(6)), ('2020-01-01' :> datetime(6)))",
+   "type": "LONGLONG",
+   "collation": "binary (63)",
+   "length": "7",
+   "decimals": "0",
+   "flags": "BINARY NUM"
+  },
+  {
+   "function": "timestampdiff",
+   "arguments": [
+    "datetime(6)",
+    "datetime(6)"
+   ],
+   "expression": "timestampdiff(day, ('2020-01-01' :> datetime(6)), ('2020-01-01' :> datetime(6)))",
+   "type": "LONGLONG",
+   "collation": "binary (63)",
+   "length": "19",
+   "decimals": "0",
+   "flags": "BINARY NUM"
+  },
+  {
+   "function": "year",
+   "arguments": [
+    "datetime(6)"
+   ],
+   "expression": "year(('2020-01-01' :> datetime(6)))",
+   "type": "LONGLONG",
+   "collation": "binary (63)",
+   "length": "5",
+   "decimals": "0",
+   "flags": "BINARY NUM"
+  },
+  {
+   "function": "month",
+   "arguments": [
+    "datetime(6)"
+   ],
+   "expression": "month(('2020-01-01' :> datetime(6)))",
+   "type": "LONGLONG",
+   "collation": "binary (63)",
+   "length": "3",
+   "decimals": "0",
+   "flags": "BINARY NUM"
+  },
+  {
+   "function": "day",
+   "arguments": [
+    "datetime(6)"
+   ],
+   "expression": "day(('2020-01-01' :> datetime(6)))",
+   "type": "LONGLONG",
+   "collation": "binary (63)",
+   "length": "3",
+   "decimals": "0",
+   "flags": "BINARY NUM"
+  },
+  {
+   "function": "hour",
+   "arguments": [
+    "datetime(6)"
+   ],
+   "expression": "hour(('2020-01-01' :> datetime(6)))",
+   "type": "LONGLONG",
+   "collation": "binary (63)",
+   "length": "3",
+   "decimals": "0",
+   "flags": "BINARY NUM"
+  },
+  {
+   "function": "quarter",
+   "arguments": [
+    "datetime(6)"
+   ],
+   "expression": "quarter(('2020-01-01' :> datetime(6)))",
+   "type": "LONGLONG",
+   "collation": "binary (63)",
+   "length": "2",
+   "decimals": "0",
+   "flags": "BINARY NUM"
+  },
+  {
+   "function": "dayofweek",
+   "arguments": [
+    "datetime(6)"
+   ],
+   "expression": "dayofweek(('2020-01-01' :> datetime(6)))",
+   "type": "LONGLONG",
+   "collation": "binary (63)",
+   "length": "2",
+   "decimals": "0",
+   "flags": "BINARY NUM"
+  },
+  {
+   "function": "weekofyear",
+   "arguments": [
+    "datetime(6)"
+   ],
+   "expression": "weekofyear(('2020-01-01' :> datetime(6)))",
+   "type": "LONGLONG",
+   "collation": "binary (63)",
+   "length": "2",
+   "decimals": "0",
+   "flags": "BINARY NUM"
+  },
+  {
+   "function": "unix_timestamp",
+   "arguments": [
+    "datetime(6)"
+   ],
+   "expression": "unix_timestamp(('2020-01-01' :> datetime(6)))",
+   "type": "NEWDECIMAL",
+   "collation": "binary (63)",
+   "length": "18",
+   "decimals": "6",
+   "flags": "BINARY NUM"
+  },
+  {
+   "function": "from_unixtime",
+   "arguments": [
+    "int"
+   ],
+   "expression": "from_unixtime(1)",
+   "type": "DATETIME",
+   "collation": "binary (63)",
+   "length": "26",
+   "decimals": "0",
+   "flags": "BINARY"
+  },
+  {
+   "function": "to_date",
+   "arguments": [
+    "varchar(40)"
+   ],
+   "expression": "to_date('2020-01-01', 'YYYY-MM-DD')",
+   "type": "DATE",
+   "collation": "binary (63)",
+   "length": "10",
+   "decimals": "0",
+   "flags": "BINARY"
+  },
+  {
+   "function": "str_to_date",
+   "arguments": [
+    "varchar(40)"
+   ],
+   "expression": "str_to_date('2020-01-01', '%Y-%m-%d')",
+   "type": "STRING",
+   "collation": "binary (63)",
+   "length": "29",
+   "decimals": "0",
+   "flags": "BINARY"
+  },
+  {
+   "function": "date_trunc",
+   "arguments": [
+    "datetime(6)"
+   ],
+   "expression": "date_trunc('month', ('2020-01-01' :> datetime(6)))",
+   "type": "DATETIME",
+   "collation": "binary (63)",
+   "length": "29",
+   "decimals": "6",
+   "flags": "BINARY"
+  },
+  {
+   "function": "last_day",
+   "arguments": [
+    "datetime(6)"
+   ],
+   "expression": "last_day(('2020-01-01' :> datetime(6)))",
+   "type": "DATE",
+   "collation": "binary (63)",
+   "length": "10",
+   "decimals": "0",
+   "flags": "BINARY"
+  },
+  {
+   "function": "date",
+   "arguments": [
+    "datetime(6)"
+   ],
+   "expression": "date(('2020-01-01' :> datetime(6)))",
+   "type": "DATE",
+   "collation": "binary (63)",
+   "length": "10",
+   "decimals": "31",
+   "flags": "BINARY"
+  },
+  {
+   "function": "isnull",
+   "arguments": [
+    "decimal(18,2)"
+   ],
+   "expression": "isnull((1 :> decimal(18,2)))",
+   "type": "LONGLONG",
+   "collation": "binary (63)",
+   "length": "2",
+   "decimals": "0",
+   "flags": "NOT_NULL BINARY NUM"
+  },
+  {
+   "function": "json_extract_string",
+   "arguments": [
+    "json"
+   ],
+   "expression": "json_extract_string('{}', 'a')",
+   "type": "LONG_BLOB",
+   "collation": "utf8mb4_general_ci (45)",
+   "length": "4294967295",
+   "decimals": "0",
+   "flags": ""
+  },
+  {
+   "function": "json_extract_double",
+   "arguments": [
+    "json"
+   ],
+   "expression": "json_extract_double('{}', 'a')",
+   "type": "DOUBLE",
+   "collation": "binary (63)",
+   "length": "50",
+   "decimals": "31",
+   "flags": "BINARY NUM"
+  },
+  {
+   "function": "json_extract_bigint",
+   "arguments": [
+    "json"
+   ],
+   "expression": "json_extract_bigint('{}', 'a')",
+   "type": "LONGLONG",
+   "collation": "binary (63)",
+   "length": "21",
+   "decimals": "0",
+   "flags": "BINARY NUM"
+  },
+  {
+   "function": "json_extract_json",
+   "arguments": [
+    "json"
+   ],
+   "expression": "json_extract_json('{}', 'a')",
+   "type": "JSON",
+   "collation": "utf8mb4_general_ci (45)",
+   "length": "16777216",
+   "decimals": "0",
+   "flags": ""
+  },
+  {
+   "function": "to_json",
+   "arguments": [
+    "int"
+   ],
+   "expression": "to_json(1)",
+   "type": "JSON",
+   "collation": "utf8_general_ci (33)",
+   "length": "16777216",
+   "decimals": "0",
+   "flags": ""
+  },
+  {
+   "function": "json ::",
+   "arguments": [
+    "json"
+   ],
+   "expression": "('{}' :> json)::a",
+   "error": "1064: You have an error in your SQL syntax; check the manual that corresponds to your MySQL serv"
+  },
+  {
+   "function": "json ::$",
+   "arguments": [
+    "json"
+   ],
+   "expression": "('{}' :> json)::$a",
+   "error": "1064: You have an error in your SQL syntax; check the manual that corresponds to your MySQL serv"
+  },
+  {
+   "function": "json ::%",
+   "arguments": [
+    "json"
+   ],
+   "expression": "('{}' :> json)::%a",
+   "error": "1064: You have an error in your SQL syntax; check the manual that corresponds to your MySQL serv"
+  },
+  {
+   "function": "+",
+   "arguments": [
+    "decimal(18,2)",
+    "decimal(18,2)"
+   ],
+   "expression": "(1 :> decimal(18,2)) + (1 :> decimal(18,2))",
+   "type": "NEWDECIMAL",
+   "collation": "binary (63)",
+   "length": "21",
+   "decimals": "2",
+   "flags": "BINARY NUM"
+  },
+  {
+   "function": "*",
+   "arguments": [
+    "decimal(18,2)",
+    "decimal(18,2)"
+   ],
+   "expression": "(1 :> decimal(18,2)) * (1 :> decimal(18,2))",
+   "type": "NEWDECIMAL",
+   "collation": "binary (63)",
+   "length": "38",
+   "decimals": "4",
+   "flags": "BINARY NUM"
+  },
+  {
+   "function": "/",
+   "arguments": [
+    "decimal(18,2)",
+    "decimal(18,2)"
+   ],
+   "expression": "(1 :> decimal(18,2)) / (1 :> decimal(18,2))",
+   "type": "NEWDECIMAL",
+   "collation": "binary (63)",
+   "length": "26",
+   "decimals": "6",
+   "flags": "BINARY NUM"
+  },
+  {
+   "function": "+",
+   "arguments": [
+    "int",
+    "int"
+   ],
+   "expression": "(1 :> int) + (1 :> int)",
+   "type": "LONGLONG",
+   "collation": "binary (63)",
+   "length": "12",
+   "decimals": "0",
+   "flags": "BINARY NUM"
+  },
+  {
+   "function": "/",
+   "arguments": [
+    "int",
+    "int"
+   ],
+   "expression": "(1 :> int) / (1 :> int)",
+   "type": "NEWDECIMAL",
+   "collation": "binary (63)",
+   "length": "16",
+   "decimals": "4",
+   "flags": "BINARY NUM"
+  },
+  {
+   "function": "*",
+   "arguments": [
+    "int",
+    "decimal(18,2)"
+   ],
+   "expression": "(1 :> int) * (1 :> decimal(18,2))",
+   "type": "NEWDECIMAL",
+   "collation": "binary (63)",
+   "length": "30",
+   "decimals": "2",
+   "flags": "BINARY NUM"
+  },
+  {
+   "function": "+",
+   "arguments": [
+    "bigint",
+    "double"
+   ],
+   "expression": "(1 :> bigint) + (1 :> double)",
+   "type": "DOUBLE",
+   "collation": "binary (63)",
+   "length": "50",
+   "decimals": "31",
+   "flags": "BINARY NUM"
+  },
+  {
+   "function": "=",
+   "arguments": [
+    "int",
+    "int"
+   ],
+   "expression": "(1 :> int) = (1 :> int)",
+   "type": "LONGLONG",
+   "collation": "binary (63)",
+   "length": "2",
+   "decimals": "0",
+   "flags": "BINARY NUM"
+  },
+  {
+   "function": "and",
+   "arguments": [
+    "bool",
+    "bool"
+   ],
+   "expression": "1 = 1 and 2 = 2",
+   "type": "LONGLONG",
+   "collation": "binary (63)",
+   "length": "2",
+   "decimals": "0",
+   "flags": "NOT_NULL BINARY NUM"
+  },
+  {
+   "function": "is null",
+   "arguments": [
+    "int"
+   ],
+   "expression": "(1 :> int) is null",
+   "type": "LONGLONG",
+   "collation": "binary (63)",
+   "length": "2",
+   "decimals": "0",
+   "flags": "NOT_NULL BINARY NUM"
+  },
+  {
+   "function": "like",
+   "arguments": [
+    "varchar(40)"
+   ],
+   "expression": "('a' :> varchar(40)) like 'a%'",
+   "type": "LONGLONG",
+   "collation": "binary (63)",
+   "length": "2",
+   "decimals": "0",
+   "flags": "BINARY NUM"
+  },
+  {
+   "function": "literal",
+   "arguments": [
+    "1"
+   ],
+   "expression": "1",
+   "type": "LONGLONG",
+   "collation": "binary (63)",
+   "length": "20",
+   "decimals": "0",
+   "flags": "NOT_NULL BINARY NUM"
+  },
+  {
+   "function": "literal",
+   "arguments": [
+    "1.5"
+   ],
+   "expression": "1.5",
+   "type": "NEWDECIMAL",
+   "collation": "binary (63)",
+   "length": "85",
+   "decimals": "1",
+   "flags": "NOT_NULL BINARY NUM"
+  },
+  {
+   "function": "literal",
+   "arguments": [
+    "'a'"
+   ],
+   "expression": "'a'",
+   "type": "VAR_STRING",
+   "collation": "utf8mb4_general_ci (45)",
+   "length": "4294967295",
+   "decimals": "0",
+   "flags": "NOT_NULL"
+  },
+  {
+   "function": "literal",
+   "arguments": [
+    "true"
+   ],
+   "expression": "true",
+   "type": "LONGLONG",
+   "collation": "binary (63)",
+   "length": "20",
+   "decimals": "0",
+   "flags": "NOT_NULL BINARY NUM"
+  },
+  {
+   "function": "literal",
+   "arguments": [
+    "null"
+   ],
+   "expression": "null",
+   "type": "NULL",
+   "collation": "binary (63)",
+   "length": "0",
+   "decimals": "0",
+   "flags": "BINARY NUM"
+  },
+  {
+   "function": "literal",
+   "arguments": [
+    "1e0"
+   ],
+   "expression": "1e0",
+   "type": "DOUBLE",
+   "collation": "binary (63)",
+   "length": "50",
+   "decimals": "31",
+   "flags": "NOT_NULL BINARY NUM"
+  },
+  {
+   "function": "literal",
+   "arguments": [
+    "12345678901"
+   ],
+   "expression": "12345678901",
+   "type": "LONGLONG",
+   "collation": "binary (63)",
+   "length": "20",
+   "decimals": "0",
+   "flags": "NOT_NULL BINARY NUM"
+  },
+  {
+   "function": "cast as signed",
+   "arguments": [
+    "varchar(40)"
+   ],
+   "expression": "cast(('a' :> varchar(40)) as signed)",
+   "type": "LONGLONG",
+   "collation": "binary (63)",
+   "length": "19",
+   "decimals": "0",
+   "flags": "BINARY NUM"
+  },
+  {
+   "function": "cast as char",
+   "arguments": [
+    "int"
+   ],
+   "expression": "cast((1 :> int) as char)",
+   "type": "VAR_STRING",
+   "collation": "utf8mb4_general_ci (45)",
+   "length": "44",
+   "decimals": "0",
+   "flags": ""
+  },
+  {
+   "function": "cast as char(10)",
+   "arguments": [
+    "int"
+   ],
+   "expression": "cast((1 :> int) as char(10))",
+   "type": "VAR_STRING",
+   "collation": "utf8mb4_general_ci (45)",
+   "length": "40",
+   "decimals": "0",
+   "flags": ""
+  },
+  {
+   "function": "cast as decimal(18,2)",
+   "arguments": [
+    "int"
+   ],
+   "expression": "cast((1 :> int) as decimal(18,2))",
+   "type": "NEWDECIMAL",
+   "collation": "binary (63)",
+   "length": "20",
+   "decimals": "2",
+   "flags": "BINARY NUM"
+  },
+  {
+   "function": "cast as date",
+   "arguments": [
+    "datetime(6)"
+   ],
+   "expression": "cast(('2020-01-01' :> datetime(6)) as date)",
+   "type": "DATE",
+   "collation": "binary (63)",
+   "length": "10",
+   "decimals": "31",
+   "flags": "BINARY"
+  },
+  {
+   "function": "cast as datetime(6)",
+   "arguments": [
+    "varchar(40)"
+   ],
+   "expression": "cast(('a' :> varchar(40)) as datetime(6))",
+   "type": "DATETIME",
+   "collation": "binary (63)",
+   "length": "29",
+   "decimals": "6",
+   "flags": "BINARY"
+  }
+ ]
+}
