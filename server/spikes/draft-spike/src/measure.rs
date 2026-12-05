@@ -121,6 +121,8 @@ pub struct Summary {
     models_without_literal_text: usize,
     literal_words: usize,
     literal_words_exact: usize,
+    /// In a loop body: maps to every rendering, the first first.
+    literal_words_each_rendering: usize,
     unmapped: BTreeMap<Unmapped, usize>,
 }
 
@@ -147,7 +149,7 @@ pub fn measure_models(
 
     for model in models {
         let started = Instant::now();
-        let result = engine.render_unsaved(
+        let result = engine.render_buffer(
             &model.node.id,
             RenderVariant::Normal,
             &model.template,
@@ -191,7 +193,7 @@ pub fn measure_models(
             let text = format!("{}{suffix}", model.template);
             let started = Instant::now();
             let result =
-                engine.render_unsaved(&model.node.id, RenderVariant::Normal, &text);
+                engine.render_buffer(&model.node.id, RenderVariant::Normal, &text);
             let tally = match broken {
                 0 => &mut summary.broken_ref,
                 _ => &mut summary.broken_macro,
@@ -255,8 +257,7 @@ fn measure_probes(
         draft.insert_str(compiled_at, &inserted);
 
         let started = Instant::now();
-        let result =
-            engine.render_unsaved(&model.node.id, RenderVariant::Normal, &text);
+        let result = engine.render_buffer(&model.node.id, RenderVariant::Normal, &text);
         summary.probe_times.push(started.elapsed());
         let (count, transfer) = match &result {
             Ok(unsaved) => {
@@ -355,6 +356,10 @@ fn measure_literal_share(
                 exact += 1;
                 continue;
             }
+            (2.., Enclosure::Conditional) => {
+                summary.literal_words_each_rendering += 1;
+                continue;
+            }
             (_, Enclosure::TagBody) => Unmapped::InsideTagRendering,
             (0, Enclosure::Conditional) => {
                 let region = regions
@@ -400,7 +405,7 @@ fn count_renders(engine: &EngineProject, model: &Model, at: usize) -> Option<usi
     let mut text = model.template.clone();
     text.insert_str(at, &format!("{marker} "));
     let unsaved = engine
-        .render_unsaved(&model.node.id, RenderVariant::Normal, &text)
+        .render_buffer(&model.node.id, RenderVariant::Normal, &text)
         .ok()?;
     Some(unsaved.sql.matches(marker).count())
 }
@@ -458,7 +463,10 @@ fn classify_error(message: &str) -> &'static str {
     let message = message.to_lowercase();
     match message {
         m if m.contains("render pass to render in") => "no render context",
-        m if m.contains("not a model") => "not a model",
+        m if m.contains("not a model") || m.contains("no model of the project") => {
+            "not a model"
+        }
+        m if m.contains("did not finish in time") => "took too long",
         m if m.contains("stopped unexpectedly") => "engine crashed",
         m if m.contains("unknown function") || m.contains("undefined") => {
             "undefined macro or name"
@@ -613,6 +621,10 @@ pub fn print_summary(summary: &Summary) {
     println!(
         "  overall                 {:>6} of {} ({share:.1}%)",
         summary.literal_words_exact, summary.literal_words
+    );
+    println!(
+        "  in a loop body, mapping Exact to each rendering {:>6}",
+        summary.literal_words_each_rendering
     );
     println!("  not mapping, by reason:");
     println!(

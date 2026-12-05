@@ -21,6 +21,9 @@ use s2_project::{
     gather_declared_schemas,
 };
 
+use crate::buffer::{
+    BufferFailure, BufferSpanFactory, describe_render_failure, render_buffer_text,
+};
 use crate::client::{CatalogAdapterFactory, CatalogClient};
 use crate::connection::{
     ConnectionStatus, ProfileCapture, ResolvedProfile, prepare_connection_status,
@@ -40,8 +43,8 @@ use crate::snapshot::{
     gather_rendered_nodes, gather_schedule, has_incremental_models,
     prepare_base_snapshot, prepare_compiled_path, prepare_render,
 };
-use crate::spans::{SpanCtxFactory, SpanRecordingFactory};
-use crate::{EngineError, EngineOptions};
+use crate::spans::{Selection, SpanCtxFactory, SpanRecordingFactory};
+use crate::{BufferRender, CannotRender, EngineError, EngineOptions};
 
 const NORMAL_TARGET: &str = "target";
 const FULL_REFRESH_TARGET: &str = "target_full_refresh";
@@ -246,16 +249,22 @@ impl EngineProject {
             .update_catalog(self.prepare_introspection_catalog(&base));
         let compiled = Arc::new(compiled);
         let mut store = RenderStore::default();
+        self.spans.set_selection(Selection::Record);
         let normal = self
             .render(RenderVariant::Normal, &compiled, Schedule::Selected, None)
-            .map_err(|error| attach_problems(error, &base.load_problems))?;
+            .map_err(|error| attach_problems(error, &base.load_problems));
+        self.spans.set_selection(Selection::KeepRecorded);
+        let normal = normal?;
         self.update_store(&mut store, &base, RenderVariant::Normal, &normal);
         let mut full_refresh_cache = None;
         if has_incremental_models(&base) {
             let schedule = schedule_variant(&base, RenderVariant::FullRefresh);
+            self.spans.set_selection(Selection::Record);
             let pass = self
                 .render(RenderVariant::FullRefresh, &compiled, schedule, None)
-                .map_err(|error| attach_problems(error, &base.load_problems))?;
+                .map_err(|error| attach_problems(error, &base.load_problems));
+            self.spans.set_selection(Selection::KeepRecorded);
+            let pass = pass?;
             self.update_store(&mut store, &base, RenderVariant::FullRefresh, &pass);
             full_refresh_cache = Some(pass.cache);
         }
@@ -625,32 +634,20 @@ impl EngineProject {
     }
 }
 
-/// The SQL a template's unsaved text renders to, with the spans of that render.
-#[cfg(feature = "spike")]
-#[derive(Debug, Clone)]
-pub struct UnsavedRender {
-    pub sql: String,
-    pub spans: Option<s2_sourcemap::RenderSpans>,
-}
-
-#[cfg(feature = "spike")]
 impl EngineProject {
-    /// Renders `text` as if it were the saved template of `node`, without saving it.
-    /// Models only, in the context of the last render pass of `variant`.
-    pub fn render_unsaved(
+    /// Renders `text` as if it were the saved template of `node`, without saving it:
+    /// in the context of the last render pass of `variant`, writing nothing. Call it
+    /// from the thread that loads and refreshes the project, never during a pass.
+    pub fn render_buffer(
         &self,
         node: &NodeId,
         variant: RenderVariant,
         text: &str,
-    ) -> Result<UnsavedRender, EngineError> {
-        let Some(ctx) = self.spans.find_context(variant) else {
-            return Err(EngineError::Compile {
-                project: self.project_dir.clone(),
-                message: format!("no {variant:?} render pass to render in"),
-            });
+    ) -> Result<BufferRender, CannotRender> {
+        let Some(kept) = self.spans.find_context(variant) else {
+            return Err(CannotRender::NotInProject);
         };
-        let listeners =
-            Arc::new(crate::unsaved::UnsavedSpanFactory::new(self.client.clone()));
+        let listeners = Arc::new(BufferSpanFactory::new(self.client.clone()));
         let span = dbt_common::tracing::create_root_info_span(
             dbt_common::tracing::invocation::create_invocation_attributes(
                 "dbt",
@@ -658,8 +655,8 @@ impl EngineProject {
             ),
         );
         let future = tracing::Instrument::instrument(
-            crate::unsaved::render_unsaved_text(
-                ctx,
+            render_buffer_text(
+                kept,
                 listeners.clone(),
                 node.0.clone(),
                 text.to_string(),
@@ -667,13 +664,18 @@ impl EngineProject {
             span,
         );
         self.client.set_variant(variant);
-        let result = run_on_engine("rendering unsaved text", future);
+        let result = run_on_engine("rendering the text on screen", future);
         self.client.set_variant(RenderVariant::Normal);
-        let sql = result?.map_err(|error| self.compile_error(&error))?;
-        Ok(UnsavedRender {
-            sql,
-            spans: Some(listeners.take_spans()),
-        })
+        match result.map_err(CannotRender::Engine)? {
+            Ok(sql) => Ok(BufferRender {
+                sql,
+                spans: listeners.take_spans(),
+            }),
+            Err(BufferFailure::NotAModel) => Err(CannotRender::NotInProject),
+            Err(BufferFailure::Fork(error)) => {
+                Err(describe_render_failure(&error, &self.project_dir))
+            }
+        }
     }
 }
 

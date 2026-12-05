@@ -90,19 +90,16 @@ thread_local! {
 }
 
 // Renders of unsaved text on this thread: answered, never recorded.
-#[cfg(feature = "spike")]
 thread_local! {
     static UNRECORDED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// Until dropped, questions on this thread are answered but not recorded; the
 /// files it opened are closed again even when a render failed half-way.
-#[cfg(feature = "spike")]
 pub(crate) struct UnrecordedGuard {
     depth: usize,
 }
 
-#[cfg(feature = "spike")]
 impl Drop for UnrecordedGuard {
     fn drop(&mut self) {
         RENDERING.with_borrow_mut(|stack| stack.truncate(self.depth));
@@ -212,7 +209,6 @@ impl CatalogClient {
         *self.variant.lock().unwrap() = variant;
     }
 
-    #[cfg(feature = "spike")]
     pub fn enter_unrecorded(&self) -> UnrecordedGuard {
         UNRECORDED.set(true);
         UnrecordedGuard {
@@ -223,7 +219,6 @@ impl CatalogClient {
     /// A file starts rendering on this thread: its old answers no longer apply.
     pub fn begin_render(&self, file: &Path) {
         RENDERING.with_borrow_mut(|stack| stack.push(file.to_path_buf()));
-        #[cfg(feature = "spike")]
         if UNRECORDED.get() {
             return;
         }
@@ -284,7 +279,6 @@ impl CatalogClient {
         };
         let answer = answer_question(&self.knowledge.read().unwrap(), asker, &question);
         self.questions_answered.fetch_add(1, Ordering::Relaxed);
-        #[cfg(feature = "spike")]
         if UNRECORDED.get() {
             return answer;
         }

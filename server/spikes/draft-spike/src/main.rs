@@ -102,7 +102,7 @@ fn main() {
         skipped
     );
     println!(
-        "  method         R = in-memory re-render (EngineProject::render_unsaved), T = transfer draft from the stored render"
+        "  method         R = in-memory re-render (EngineProject::render_buffer), T = transfer draft from the stored render"
     );
     println!(
         "  load           {:>8.1} s (open + index), {} offline placeholders, seed {}",

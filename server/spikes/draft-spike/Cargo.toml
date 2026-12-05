@@ -9,7 +9,7 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
-s2-engine = { workspace = true, features = ["spike"] }
+s2-engine.workspace = true
 s2-graph.workspace = true
 s2-project.workspace = true
 s2-sourcemap.workspace = true
