@@ -102,6 +102,7 @@ const STATES: Record<string, () => ResultsView> = {
     result: result({ header: golden("result-header-cte-capped").replace("200 rows", "5,000 rows"), cte: "paid", node: null, page: generated(5000, 50), moreRows: true }),
   }),
   wide300: () => ({ kind: "result", result: result({ header: "wide_model · default · 5,000 rows, more exist · 2.9 s", page: generated(5000, 300), moreRows: true }) }),
+  stale: () => ({ kind: "result", result: result({ stale: true, page: generated(37, 7) }) }),
   zero: () => ({ kind: "result", result: result({ header: golden("result-header-empty"), model: "stg_payments", page: { columns: probe.columns, rows: [] } }) }),
   incremental: () => ({
     kind: "result",

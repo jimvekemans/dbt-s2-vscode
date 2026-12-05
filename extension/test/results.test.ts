@@ -16,6 +16,7 @@ import {
   prettyJson,
   PREVIEW_HINT,
   sqlPreamble,
+  STALE_NOTE,
   toMarkdown,
   toTsv,
   VARIANT_LABELS,
@@ -193,6 +194,7 @@ test("nothing in the Results panel says ADBC, Arrow, sidecar or snapshot", () =>
   const texts = [
     PREVIEW_HINT,
     LIVE_HINT,
+    STALE_NOTE,
     ...Object.values(VARIANT_LABELS),
     sqlPreamble(result({})),
     read("../../src/resultsPanel.ts"),

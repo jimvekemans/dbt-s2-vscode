@@ -7,7 +7,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { pathToFileURL } from "node:url";
 
-const ALL = "probe,detailJson,detailText,selection,zero,incremental,wide50,wide300,sizeLimit,idle,idleLive,offline,running,error,notSent,tableMissing,sourceMissing,rejected,cancelled,timedOut,connectionLost";
+const ALL = "probe,stale,detailJson,detailText,selection,zero,incremental,wide50,wide300,sizeLimit,idle,idleLive,offline,running,error,notSent,tableMissing,sourceMissing,rejected,cancelled,timedOut,connectionLost";
 const outDir = path.resolve(process.argv[2] ?? path.join(os.homedir(), ".cache/dbt-s2/reports/results-screens"));
 const states = (process.argv[3] ?? ALL).split(",");
 const themes = (process.argv[4] ?? "light,dark").split(",");
@@ -109,6 +109,7 @@ const CHECKS = {
   ],
   wide50: [["5,000 × 50: only the cells in view are in the DOM", `document.querySelectorAll('.cell').length`, (v) => v > 0 && v < 1500]],
   wide300: [["5,000 × 300: only the cells in view are in the DOM", `document.querySelectorAll('.cell').length`, (v) => v > 0 && v < 1500]],
+  stale: [["the stale line offers Rerun", `document.querySelector('.stale').innerText`, (v) => String(v).startsWith("This preview ran the version compiled before your last save") && String(v).includes("Rerun")]],
   tableMissing: [["the command is in a copyable block", `document.querySelector('.command code').textContent`, (v) => v === "dbt run --select stg_customers"]],
   incremental: [["the variant toggle shows both versions", `[...document.querySelectorAll('.segmented .button')].map(b => b.textContent).join('|')`, (v) => v === "incremental run|full refresh"]],
 };

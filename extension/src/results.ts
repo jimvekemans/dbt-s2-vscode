@@ -90,6 +90,7 @@ export function panelHeader(view: ResultsView): string {
 }
 
 export const PREVIEW_HINT = "Alt+Enter previews the model in the editor, Alt+Shift+Enter the CTE at the cursor.";
+export const STALE_NOTE = "This preview ran the version compiled before your last save, because dbt S2 was still compiling.";
 export const LIVE_HINT = "dbt S2 must be live: run dbt S2: Go Live first.";
 
 export type Tone = "info" | "warning" | "error";
