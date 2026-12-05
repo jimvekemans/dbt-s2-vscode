@@ -98,16 +98,14 @@ test("a_scratch_file_names_its_project_in_the_tooltip", () => {
 test("as_you_type_off_is_sent_to_the_server", () => {
   const lint = { disabledRules: [] };
   const start = (asYouType?: boolean) => initializationOptions("/w/shop", lint, { asYouType }, "/w", "/home/me");
-  assert.equal(start(false).diagnosticsAsYouType, false);
   assert.deepEqual(start(false).diagnostics, { asYouType: false });
-  assert.equal(start(true).diagnosticsAsYouType, true);
-  assert.equal(start(undefined).diagnosticsAsYouType, true);
+  assert.deepEqual(start(true).diagnostics, { asYouType: true });
   assert.deepEqual(start(undefined).diagnostics, { asYouType: true });
+  assert.ok(!("diagnosticsAsYouType" in start(false)));
   // The other settings as before.
   assert.deepEqual(initializationOptions("/w/shop", lint, { profilesDir: " ~/.dbt ", target: " ", vars: "{a: 1}" }, "/w", "/home/me"), {
     projectDir: "/w/shop",
     lint,
-    diagnosticsAsYouType: true,
     diagnostics: { asYouType: true },
     profilesDir: "/home/me/.dbt",
     vars: "{a: 1}",
