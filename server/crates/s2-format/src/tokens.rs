@@ -39,23 +39,40 @@ pub(crate) enum RefusalReason {
 const PLACEHOLDER_PREFIX: &str = "s2jinja";
 
 /// SQL is tokenised with each tag replaced by a placeholder name, so that a tag inside
-/// a string, quoted name or comment stays inside it.
-pub(crate) fn split_template_tokens(text: &str) -> Result<Vec<TemplateToken>, RefusalReason> {
+/// a string, quoted name or comment stays inside it. A space stands beside a tag where
+/// its `-` strips the white space on that side, so that white space there never counts.
+pub(crate) fn split_template_tokens(
+    text: &str,
+) -> Result<Vec<TemplateToken>, RefusalReason> {
     let pieces = split_jinja_pieces(text)?;
     let mut sql = String::with_capacity(text.len());
     let mut segments = Vec::with_capacity(pieces.len());
-    for (index, piece) in pieces.iter().enumerate() {
+    let mut add = |sql: &mut String, added: &str, maps_to: MapsTo| {
         let start = sql.len();
-        match piece {
-            Piece::Sql(range) => sql.push_str(&text[range.start..range.end]),
-            Piece::Jinja(_) => {
-                sql.push_str(&format!("__{PLACEHOLDER_PREFIX}{index}__"))
-            }
-        }
+        sql.push_str(added);
         segments.push(Segment {
             in_sql: TextSpan::new(start, sql.len()),
-            piece: *piece,
+            maps_to,
         });
+    };
+    for (index, piece) in pieces.iter().enumerate() {
+        match *piece {
+            Piece::Sql(range) => {
+                add(&mut sql, &text[range.start..range.end], MapsTo::Text(range))
+            }
+            Piece::Jinja(range) => {
+                let tag = &text[range.start..range.end];
+                if tag.get(2..3) == Some("-") {
+                    add(&mut sql, " ", MapsTo::Point(range.start));
+                }
+                let placeholder = format!("__{PLACEHOLDER_PREFIX}{index}__");
+                add(&mut sql, &placeholder, MapsTo::Tag(range));
+                if tag.len() >= 5 && tag.get(tag.len() - 3..tag.len() - 2) == Some("-")
+                {
+                    add(&mut sql, " ", MapsTo::Point(range.end));
+                }
+            }
+        }
     }
     let located = locate_tokens(&sql).ok_or(RefusalReason::SqlTokenizerRefused)?;
 
@@ -126,9 +143,17 @@ pub(crate) enum Piece {
     Jinja(TextSpan),
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MapsTo {
+    Text(TextSpan),
+    Tag(TextSpan),
+    /// An added space: all of it is one point of the text.
+    Point(usize),
+}
+
 struct Segment {
     in_sql: TextSpan,
-    piece: Piece,
+    maps_to: MapsTo,
 }
 
 /// A placeholder's start and end map to its tag's; a point inside it maps nowhere.
@@ -136,12 +161,13 @@ fn map_offset(segments: &[Segment], offset: usize) -> Result<usize, RefusalReaso
     let found = segments
         .iter()
         .find(|segment| segment.in_sql.start <= offset && offset <= segment.in_sql.end);
-    match found.map(|segment| (segment.in_sql, segment.piece)) {
-        Some((in_sql, Piece::Sql(range))) => Ok(range.start + (offset - in_sql.start)),
-        Some((in_sql, Piece::Jinja(range))) if offset == in_sql.start => {
-            Ok(range.start)
+    match found.map(|segment| (segment.in_sql, segment.maps_to)) {
+        Some((in_sql, MapsTo::Text(range))) => {
+            Ok(range.start + (offset - in_sql.start))
         }
-        Some((in_sql, Piece::Jinja(range))) if offset == in_sql.end => Ok(range.end),
+        Some((in_sql, MapsTo::Tag(range))) if offset == in_sql.start => Ok(range.start),
+        Some((in_sql, MapsTo::Tag(range))) if offset == in_sql.end => Ok(range.end),
+        Some((_, MapsTo::Point(at))) => Ok(at),
         Some(_) => Err(RefusalReason::TagSplitBySql),
         None if segments.is_empty() && offset == 0 => Ok(0),
         None => Err(RefusalReason::TagSplitBySql),
