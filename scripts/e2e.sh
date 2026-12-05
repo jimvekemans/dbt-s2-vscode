@@ -8,6 +8,9 @@
 #   scripts/e2e.sh lint            # the lints in the editor, on a copy of lint_vault
 #   scripts/e2e.sh language        # Jinja SQL without files.associations, on a copy of lint_vault
 #   scripts/e2e.sh typing          # errors while you type, fixes, scratch SQL, on a copy of lint_vault
+#   scripts/e2e.sh completion      # the lists and signatures of completions.md, on a copy of lint_vault
+#   scripts/e2e.sh reading         # colours, folds, selection, symbols, links, hints of reading.md
+#   scripts/e2e.sh format          # format.md with stand-ins for sqlfmt, on a copy of lint_vault
 #   E2E_CORPUS=/path/to/project E2E_CORPUS_SCENES=/a.json:/b.json scripts/e2e.sh corpus
 #                                  # a real project, mounted read-only, cold then warm start
 #   server/scripts/fixture-warehouse.sh run --as ro -- scripts/e2e.sh live
@@ -163,12 +166,33 @@ for scenario in "${SCENARIOS[@]}"; do
       # step, so the model and its compiled SQL fit side by side.
       run typing "$CACHE/work/typing/lint_vault" "" "$CACHE/xdg-typing" "${NETWORK_ARGS[@]}" \
         -e E2E_SETTINGS='{"window.zoomLevel":-1,"editor.quickSuggestions":{"other":"off","comments":"off","strings":"off"},"editor.suggestOnTriggerCharacters":false}' || status=1 ;;
+    completion|reading)
+      fresh_copy "$REPO/server/fixtures/lint_vault" "$CACHE/work/$scenario/lint_vault"
+      rm -rf "$CACHE/xdg-$scenario"
+      # Zoomed out one step, so the 47 lines of customer_orders fit in one screenshot.
+      run "$scenario" "$CACHE/work/$scenario/lint_vault" "" "$CACHE/xdg-$scenario" "${NETWORK_ARGS[@]}" \
+        -e E2E_SETTINGS='{"window.zoomLevel":-1}' || status=1 ;;
+    format)
+      fresh_copy "$REPO/server/fixtures/lint_vault" "$CACHE/work/format/lint_vault"
+      FORMAT="$REPO/server/fixtures/edit/format"
+      cp "$FORMAT/before.sql" "$CACHE/work/format/lint_vault/models/marts/format_me.sql"
+      # Stand-ins for sqlfmt: each reads the text, then answers as sqlfmt would (or would not).
+      BIN="$CACHE/work/format/bin" && rm -rf "$BIN" && mkdir -p "$BIN" && cp "$FORMAT/after.sql" "$BIN/after.sql"
+      printf '#!/bin/sh\ncat >/dev/null\ncat "%s"\n' "$BIN/after.sql" > "$BIN/sqlfmt-good"
+      # Line 25 of after.sql is line 12 of before.sql: `sum(orders.amount)`.
+      printf '#!/bin/sh\ncat >/dev/null\nsed "25s/orders.amount/orders.amont/" "%s"\n' "$BIN/after.sql" > "$BIN/sqlfmt-amont"
+      printf '#!/bin/sh\ncat >/dev/null\nsleep 2\ncat "%s"\n' "$BIN/after.sql" > "$BIN/sqlfmt-slow2"
+      printf '#!/bin/sh\ncat >/dev/null\nsleep 12\ncat "%s"\n' "$BIN/after.sql" > "$BIN/sqlfmt-slow12"
+      chmod +x "$BIN"/sqlfmt-*
+      rm -rf "$CACHE/xdg-format"
+      run format "$CACHE/work/format/lint_vault" "" "$CACHE/xdg-format" "${NETWORK_ARGS[@]}" \
+        -e E2E_SETTINGS='{"[jinja-sql]":{"editor.formatOnSave":true}}' || status=1 ;;
     corpus)
       : "${E2E_CORPUS:?set E2E_CORPUS to a dbt project to mount read-only}"
       rm -rf "$CACHE/xdg-corpus"
       run corpus-cold "$E2E_CORPUS" "${E2E_CORPUS_SCENES:-}" "$CACHE/xdg-corpus" -v "$E2E_CORPUS:$E2E_CORPUS:ro" || status=1
       run corpus-warm "$E2E_CORPUS" "${E2E_CORPUS_SCENES:-}" "$CACHE/xdg-corpus" -v "$E2E_CORPUS:$E2E_CORPUS:ro" || status=1 ;;
-    *) echo "unknown scenario $scenario (mini, packages, editor, corpus, live, lint, language, typing)" >&2; exit 2 ;;
+    *) echo "unknown scenario $scenario (mini, packages, editor, corpus, live, lint, language, typing, completion, reading, format)" >&2; exit 2 ;;
   esac
 done
 exit $status
