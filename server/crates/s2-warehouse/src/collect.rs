@@ -43,6 +43,7 @@ impl ResultCollector {
         }
         let batch_bytes = batch.get_array_memory_size();
         if self.bytes + batch_bytes > self.limits.max_bytes {
+            self.take_what_fits(&batch, batch_bytes);
             return Collected::Stop(StoppedBy::ByteCap);
         }
         let room = self.limits.max_rows - self.rows;
@@ -55,6 +56,23 @@ impl ResultCollector {
         match kept < batch.num_rows() {
             true => Collected::Stop(StoppedBy::RowCap),
             false => Collected::ReadMore,
+        }
+    }
+
+    /// The first rows of a batch that would pass the byte cap, by its average row
+    /// size: a batch of wide rows can be larger than the whole cap.
+    fn take_what_fits(&mut self, batch: &RecordBatch, batch_bytes: usize) {
+        let per_row = batch_bytes.div_ceil(batch.num_rows()).max(1);
+        let room_bytes = self.limits.max_bytes.saturating_sub(self.bytes);
+        let room_rows = self.limits.max_rows - self.rows;
+        let kept = (room_bytes / per_row).min(room_rows).min(batch.num_rows());
+        if kept == 0 {
+            return;
+        }
+        self.rows += kept;
+        self.bytes += kept * per_row;
+        if self.limits.rows == RowHandling::Keep {
+            self.batches.push(batch.slice(0, kept));
         }
     }
 

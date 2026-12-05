@@ -702,6 +702,36 @@ fn numbers_batch(from: i64, count: i64) -> RecordBatch {
 }
 
 #[test]
+fn byte_cap_keeps_the_rows_of_a_batch_that_fit() {
+    let batches: Vec<RecordBatch> =
+        (0..4).map(|n| numbers_batch(n * 1000, 1000)).collect();
+    let batch_bytes = batches[0].get_array_memory_size();
+    let fake =
+        FakeWarehouse::new().answer("select n from numbers", FakeAnswer::Rows(batches));
+    let statement = prepare_read_only_statement("select n from numbers").unwrap();
+    for (max_bytes, at_least, at_most) in [
+        (batch_bytes / 2, 1, 999),
+        (batch_bytes * 5 / 2, 2_001, 2_999),
+    ] {
+        let limits = QueryLimits::preview()
+            .max_rows(usize::MAX)
+            .max_bytes(max_bytes);
+        let result = fake
+            .query(&statement, Channel::Interactive, &limits)
+            .unwrap();
+        assert_eq!(result.stopped_by, StoppedBy::ByteCap);
+        let kept: usize = result.batches.iter().map(|batch| batch.num_rows()).sum();
+        assert_eq!(kept, result.rows);
+        assert!(
+            (at_least..=at_most).contains(&result.rows),
+            "{}",
+            result.rows
+        );
+        assert!(result.bytes <= max_bytes);
+    }
+}
+
+#[test]
 fn byte_cap_stops_before_the_batch_that_would_pass_it() {
     let batches: Vec<RecordBatch> =
         (0..10).map(|n| numbers_batch(n * 1000, 1000)).collect();
