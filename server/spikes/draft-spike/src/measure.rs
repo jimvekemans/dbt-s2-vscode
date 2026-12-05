@@ -166,6 +166,12 @@ pub fn measure_models(
                     model.node.id.0,
                     elapsed.as_secs_f64() * 1000.0
                 ));
+                if unsaved.sql != model.render.sql {
+                    details.write(&describe_first_difference(
+                        &unsaved.sql,
+                        &model.render.sql,
+                    ));
+                }
             }
             Err(error) => {
                 summary.saved_errors += 1;
@@ -419,6 +425,31 @@ fn significant_tokens(sql: &str) -> Option<Vec<Token>> {
             .map(|located| located.token)
             .filter(|token| !matches!(token, Token::Whitespace(_)))
             .collect(),
+    )
+}
+
+/// Both texts around the first byte that differs; for the details file only.
+fn describe_first_difference(unsaved: &str, stored: &str) -> String {
+    let at = unsaved
+        .bytes()
+        .zip(stored.bytes())
+        .position(|(left, right)| left != right)
+        .unwrap_or(unsaved.len().min(stored.len()));
+    let around = |text: &str| {
+        let from = (at.saturating_sub(80)..=at)
+            .find(|&index| text.is_char_boundary(index))
+            .unwrap_or(0);
+        let to = (at.saturating_add(80).min(text.len())..=text.len())
+            .find(|&index| text.is_char_boundary(index))
+            .unwrap_or(text.len());
+        text[from..to].to_string()
+    };
+    format!(
+        "A-diff\tat byte {at} of {} unsaved, {} stored\t{}\t{}",
+        unsaved.len(),
+        stored.len(),
+        around(unsaved),
+        around(stored)
     )
 }
 

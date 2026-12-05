@@ -121,7 +121,9 @@ fn find_close(
                 }
                 at += 1;
             }
-            _ if template[at..].starts_with(closer) => return Some(at + closer.len()),
+            _ if bytes[at..].starts_with(closer.as_bytes()) => {
+                return Some(at + closer.len());
+            }
             _ => at += 1,
         }
     }
