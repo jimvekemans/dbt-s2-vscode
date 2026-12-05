@@ -13,6 +13,10 @@ Rules that hold for every list:
 1. **Groups come in a fixed order; inside a group, nearest first, then most used.** Nearest means
    defined closest above the cursor (CTEs) or first in the FROM (inputs). Most used counts the
    other models of the project, not the file being edited. Ties go by name.
+   One thing goes before every group: where a table is typed inside a CTE, a model or source
+   table **named like that CTE** (the same name, then a name that contains the CTE's name or is
+   contained in it). In the real project two import CTEs in three are named exactly like the
+   model they read.
 2. **A name is offered only where it can be written.** A CTE defined below the cursor is not
    offered. The model being edited is not offered to itself. A keyword is offered only when the
    statement can continue with it.
@@ -30,7 +34,8 @@ Rules that hold for every list:
 
 After line 19 a new CTE is typed: `recent as (`, `    select * from ▮`, `),`.
 
-CTEs above, nearest first; then models by use; then sources.
+CTEs above, nearest first; then models by use; then sources. No model is named like `recent`,
+so nothing goes before the CTEs.
 
 ```
 countries | CTE · 2 columns
@@ -65,6 +70,16 @@ raw.sat_order | source | {{ source('raw', 'sat_order') }}
 
 The panel beside the list shows the card of the item: the same card as its hover, word for
 word (`hovers.md`, sections `model`, `source`, `cte`, `column`, `function`, `macro`, `setting`).
+
+Line 2 retyped as `    select * from ▮` (inside the CTE `customers`): the model whose name
+contains the CTE's name leads, then the list as above, without the CTEs below the cursor and
+without repeating the model.
+
+```
+hub_customer | model | {{ ref('hub_customer') }}
+sat_order | model | {{ ref('sat_order') }}
+link_customer_order | model | {{ ref('link_customer_order') }}
+```
 
 The same position in a scratch file (no Jinja there): the models insert their table names, the
 grey text stays.
