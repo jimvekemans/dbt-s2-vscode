@@ -1,0 +1,587 @@
+use std::path::{Path, PathBuf};
+
+use s2_catalog::{Catalog, Column, Completeness, RelationSchema};
+use s2_draft::{
+    ProjectNames, ScratchModel, ScratchSource, ScratchText, prepare_scratch_text,
+};
+use s2_sql::parse_statements_tolerantly;
+
+use super::*;
+
+fn fixtures() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures")
+}
+
+/// The fenced blocks of one section of `fixtures/edit/goldens/errors.md`, in order.
+fn golden_blocks(section: &str) -> Vec<String> {
+    let text =
+        std::fs::read_to_string(fixtures().join("edit/goldens/errors.md")).unwrap();
+    let section = text
+        .split(&format!("\n## {section}\n"))
+        .nth(1)
+        .unwrap_or_else(|| panic!("no section {section}"));
+    let section = section.split("\n## ").next().unwrap();
+    section
+        .split("```\n")
+        .skip(1)
+        .step_by(2)
+        .map(|block| block.trim_end().to_string())
+        .collect()
+}
+
+const MODELS: &[(&str, &[&str])] = &[
+    (
+        "hub_customer",
+        &["hub_customer_hkey", "customer_bk", "dv_load_ts"],
+    ),
+    (
+        "sat_customer",
+        &[
+            "hub_customer_hkey",
+            "customer_name",
+            "country_code",
+            "segment",
+            "dv_load_ts",
+        ],
+    ),
+    (
+        "link_customer_order",
+        &[
+            "link_customer_order_hkey",
+            "hub_customer_hkey",
+            "hub_order_hkey",
+            "dv_load_ts",
+        ],
+    ),
+    ("sat_order", &["hub_order_hkey", "amount", "order_ts"]),
+    ("ref_country", &["country_code", "country_name"]),
+    ("customer_orders", &[]),
+];
+
+const SOURCES: &[(&str, &[&str])] = &[
+    (
+        "hub_customer",
+        &["hub_customer_hkey", "customer_bk", "dv_load_ts"],
+    ),
+    ("countries", &["country_code", "country_name"]),
+    ("orders", &["hub_order_hkey", "amount"]),
+    ("orders_stream", &[]),
+];
+
+/// `lint_vault` as the server would know it: models in `analytics`, sources in
+/// `raw_vault`.
+struct Project {
+    catalog: Catalog,
+    models: Vec<KnownModel>,
+    sources: Vec<KnownSource>,
+}
+
+fn lint_vault() -> Project {
+    let mut catalog = Catalog::new();
+    let schema = |columns: &[&str]| {
+        let columns: Vec<Column> =
+            columns.iter().map(|name| Column::named(name)).collect();
+        match columns.is_empty() {
+            true => RelationSchema::open(),
+            false => RelationSchema::inferred(columns, Completeness::Closed),
+        }
+    };
+    let mut models = Vec::new();
+    for (name, columns) in MODELS {
+        let relation = RelationKey::new("analytics", name);
+        catalog.update_or_create_relation(relation.clone(), schema(columns));
+        models.push(KnownModel {
+            name: name.to_string(),
+            relation,
+        });
+    }
+    let mut sources = Vec::new();
+    for (table, columns) in SOURCES {
+        let relation = RelationKey::new("raw_vault", table);
+        catalog.update_or_create_relation(relation.clone(), schema(columns));
+        sources.push(KnownSource {
+            source: "raw".to_string(),
+            table: table.to_string(),
+            relation,
+        });
+    }
+    Project {
+        catalog,
+        models,
+        sources,
+    }
+}
+
+impl Project {
+    fn names(&self) -> ProjectNames {
+        let sql = |key: &RelationKey| format!("{}.{}", key.database, key.table);
+        ProjectNames {
+            models: self
+                .models
+                .iter()
+                .map(|model| ScratchModel {
+                    name: model.name.clone(),
+                    relation: sql(&model.relation),
+                })
+                .collect(),
+            sources: self
+                .sources
+                .iter()
+                .map(|source| ScratchSource {
+                    source: source.source.clone(),
+                    table: source.table.clone(),
+                    relation: sql(&source.relation),
+                })
+                .collect(),
+        }
+    }
+}
+
+/// What a template gives, with places in the template.
+struct Analysis {
+    scratch: ScratchText,
+    problems: Vec<Problem>,
+}
+
+fn analyse(template: &str, kind: TextKind) -> Analysis {
+    let project = lint_vault();
+    let scratch = prepare_scratch_text(template, &project.names());
+    let produced = scratch.map.produced_spans();
+    let world = World {
+        schemas: &project.catalog,
+        default_database: DatabaseName("analytics".to_string()),
+        kind,
+        models: &project.models,
+        sources: &project.sources,
+        produced_by_jinja: &produced,
+    };
+    let text = SqlText::new(&scratch.sql);
+    let statements = parse_statements_tolerantly(&scratch.sql);
+    let mut problems = gather_problems(&text, &statements, &world);
+    for problem in &mut problems {
+        problem.at = scratch.map.locate_in_original(problem.at);
+        for related in &mut problem.related {
+            related.at = scratch.map.locate_in_original(related.at);
+        }
+        for fix in &mut problem.fixes {
+            fix.replace = scratch.map.locate_in_original(fix.replace);
+        }
+    }
+    problems.extend(convert_jinja_problems(&scratch.problems));
+    Analysis { scratch, problems }
+}
+
+fn model() -> TextKind {
+    TextKind::Model {
+        relation: RelationKey::new("analytics", "customer_orders"),
+    }
+}
+
+/// `customer_orders.sql` without its three chunk macros; the lines stay where they are.
+fn customer_orders() -> String {
+    let text = std::fs::read_to_string(
+        fixtures().join("lint_vault/models/marts/customer_orders.sql"),
+    )
+    .unwrap();
+    [3, 7, 12]
+        .iter()
+        .fold(text, |text, line| change_line(&text, *line, ""))
+}
+
+fn change_line(text: &str, line: usize, new_text: &str) -> String {
+    text.split_inclusive('\n')
+        .enumerate()
+        .map(|(index, old)| match index + 1 == line {
+            true => format!("{new_text}\n"),
+            false => old.to_string(),
+        })
+        .collect()
+}
+
+fn place(text: &str, span: TextSpan) -> String {
+    let text = SqlText::new(text);
+    let start = text.line_column(span.start);
+    let end = text.line_column(span.end);
+    format!(
+        "{}:{}-{}:{}",
+        start.line, start.column, end.line, end.column
+    )
+}
+
+fn only_problem(template: &str) -> Problem {
+    let mut problems = analyse(template, model()).problems;
+    assert_eq!(problems.len(), 1, "{problems:#?}");
+    problems.remove(0)
+}
+
+fn fix_titles(problem: &Problem) -> Vec<&str> {
+    problem.fixes.iter().map(|fix| fix.title.as_str()).collect()
+}
+
+#[test]
+fn the_unchanged_model_has_no_problem() {
+    let analysis = analyse(&customer_orders(), model());
+    assert!(analysis.problems.is_empty(), "{:#?}", analysis.problems);
+    assert!(analysis.scratch.sql.contains("from analytics.hub_customer"));
+}
+
+#[test]
+fn unknown_column_names_the_input_and_the_near_name() {
+    let template = change_line(
+        &customer_orders(),
+        34,
+        "    join links on links.hub_custmer_hkey = customers.hub_customer_hkey",
+    );
+    let problem = only_problem(&template);
+    assert_eq!(problem.code, ProblemCode::UnknownColumn);
+    assert_eq!(problem.severity, Severity::Warning);
+    assert_eq!(
+        problem.message,
+        "`links` has no column `hub_custmer_hkey`. Did you mean `hub_customer_hkey`?"
+    );
+    assert_eq!(place(&template, problem.at), "34:25-34:41");
+    assert_eq!(fix_titles(&problem), ["Change to `hub_customer_hkey`"]);
+}
+
+#[test]
+fn unknown_column_among_several_inputs_says_where_the_near_name_is() {
+    let template = change_line(&customer_orders(), 26, "        amont,");
+    let problem = only_problem(&template);
+    assert_eq!(
+        problem.message,
+        "No input of this select has a column `amont`. Did you mean `amount`, from `orders`?"
+    );
+    assert_eq!(place(&template, problem.at), "26:9-26:14");
+    assert_eq!(fix_titles(&problem), ["Change to `amount`"]);
+    let template = change_line(&customer_orders(), 26, "        hub_customer_hkeyy,");
+    let problem = only_problem(&template);
+    assert_eq!(
+        problem.message,
+        "No input of this select has a column `hub_customer_hkeyy`. Did you mean `hub_customer_hkey`, from `customers`, `details` or `links`?"
+    );
+    assert!(problem.fixes.is_empty());
+}
+
+#[test]
+fn unknown_column_lists_up_to_eight_columns() {
+    let template = change_line(&customer_orders(), 39, "    customer_key,");
+    let problem = only_problem(&template);
+    assert_eq!(
+        problem.message,
+        "`joined` has no column `customer_key`. Its columns: `hub_customer_hkey`, `customer_bk`, `customer_name`, `country_name`, `amount`, `order_ts`, `order_rank`."
+    );
+    assert_eq!(place(&template, problem.at), "39:5-39:17");
+    assert!(problem.fixes.is_empty());
+    let wide = "with wide as (select 1 as c1, 2 as c2, 3 as c3, 4 as c4, 5 as c5, \
+                6 as c6, 7 as c7, 8 as c8, 9 as c9) select customer_key from wide";
+    let problems = analyse(wide, model()).problems;
+    assert_eq!(problems[0].message, "`wide` has no column `customer_key`.");
+}
+
+#[test]
+fn nothing_is_said_when_an_input_has_unknown_columns() {
+    let stream = "select no_such_column from {{ source('raw', 'orders_stream') }}";
+    assert!(analyse(stream, model()).problems.is_empty());
+    let unknown = "select no_such_column from {{ source('raw', 'not_declared') }}";
+    let problems = analyse(unknown, model()).problems;
+    let codes: Vec<ProblemCode> = problems.iter().map(|problem| problem.code).collect();
+    assert_eq!(codes, [ProblemCode::Jinja]);
+    let joined =
+        "select x from analytics.sat_order join raw_vault.orders_stream on true";
+    let problems = analyse(joined, TextKind::Scratch).problems;
+    assert!(problems.is_empty(), "{problems:#?}");
+}
+
+#[test]
+fn ambiguous_column_lists_its_inputs_and_offers_to_qualify() {
+    let template = change_line(
+        &customer_orders(),
+        29,
+        "            partition by hub_customer_hkey",
+    );
+    let problem = only_problem(&template);
+    assert_eq!(problem.code, ProblemCode::AmbiguousColumn);
+    assert_eq!(
+        problem.message,
+        "`hub_customer_hkey` is a column of `customers`, `details` and `links`. Say which one."
+    );
+    assert_eq!(place(&template, problem.at), "29:26-29:43");
+    assert_eq!(
+        fix_titles(&problem),
+        [
+            "Qualify as `customers.hub_customer_hkey`",
+            "Qualify as `details.hub_customer_hkey`",
+            "Qualify as `links.hub_customer_hkey`",
+        ]
+    );
+}
+
+#[test]
+fn unknown_table_suggests_a_cte_model_or_source() {
+    let template = change_line(&customer_orders(), 32, "    from custmers");
+    let problem = only_problem(&template);
+    assert_eq!(problem.code, ProblemCode::UnknownTable);
+    assert_eq!(problem.severity, Severity::Warning);
+    assert_eq!(
+        problem.message,
+        "There is no CTE, model or source named `custmers` here. Did you mean the CTE `customers`?"
+    );
+    assert_eq!(place(&template, problem.at), "32:10-32:18");
+    assert_eq!(fix_titles(&problem), ["Change to `customers`"]);
+    let model_near = only_problem("select * from hub_custmer");
+    assert_eq!(
+        model_near.message,
+        "There is no CTE, model or source named `hub_custmer` here. Did you mean the model `hub_customer`?"
+    );
+    assert_eq!(model_near.fixes[0].with, "{{ ref('hub_customer') }}");
+    let source_near = only_problem("select * from raw.ordrs");
+    assert_eq!(
+        source_near.message,
+        "There is no CTE, model or source named `raw.ordrs` here. Did you mean the source `raw.orders`?"
+    );
+    assert_eq!(source_near.fixes[0].with, "{{ source('raw', 'orders') }}");
+}
+
+#[test]
+fn a_table_nobody_knows_is_a_hint() {
+    let template = change_line(&customer_orders(), 32, "    from archive.old_orders");
+    let problem = only_problem(&template);
+    assert_eq!(problem.severity, Severity::Hint);
+    assert_eq!(
+        problem.message,
+        "`archive.old_orders` is no CTE, model or source of this project, so dbt does not know this model reads it."
+    );
+    assert!(problem.fixes.is_empty());
+    let scratch = analyse("select * from archive.old_orders", TextKind::Scratch);
+    assert!(scratch.problems.is_empty());
+}
+
+#[test]
+fn a_model_read_by_its_table_name_is_not_a_ref() {
+    let template = change_line(&customer_orders(), 2, "    select * from hub_customer");
+    let problem = only_problem(&template);
+    assert_eq!(problem.code, ProblemCode::NotARef);
+    assert_eq!(
+        problem.message,
+        "`hub_customer` is a model of this project. Read it through `{{ ref('hub_customer') }}`, or dbt will not build it first."
+    );
+    assert_eq!(place(&template, problem.at), "2:19-2:31");
+    assert_eq!(fix_titles(&problem), ["Wrap in ref()"]);
+    assert_eq!(problem.fixes[0].with, "{{ ref('hub_customer') }}");
+    let scratch = analyse("select * from hub_customer", TextKind::Scratch);
+    assert!(scratch.problems.is_empty());
+}
+
+#[test]
+fn a_name_produced_by_jinja_is_never_not_a_ref() {
+    let analysis = analyse(&customer_orders(), model());
+    assert!(analysis.problems.is_empty(), "{:#?}", analysis.problems);
+    let produced = analysis.scratch.map.produced_spans();
+    assert_eq!(produced.len(), 5);
+    let read = "select * from {{ ref('hub_customer') }} join analytics.sat_customer using (hub_customer_hkey)";
+    let problems = analyse(read, model()).problems;
+    assert_eq!(problems.len(), 1, "{problems:#?}");
+    assert_eq!(
+        problems[0].message,
+        "`analytics.sat_customer` is a model of this project. Read it through `{{ ref('sat_customer') }}`, or dbt will not build it first."
+    );
+}
+
+/// The template with the fix applied.
+fn apply_fix(template: &str, fix: &Fix) -> String {
+    format!(
+        "{}{}{}",
+        &template[..fix.replace.start],
+        fix.with,
+        &template[fix.replace.end..]
+    )
+}
+
+fn summarize(problems: &[Problem]) -> Vec<(ProblemCode, String)> {
+    let mut summary: Vec<(ProblemCode, String)> = problems
+        .iter()
+        .map(|problem| (problem.code, problem.message.clone()))
+        .collect();
+    summary.sort();
+    summary
+}
+
+#[test]
+fn a_fix_applied_removes_its_problem() {
+    let base = customer_orders();
+    let templates = [
+        change_line(
+            &base,
+            34,
+            "    join links on links.hub_custmer_hkey = customers.hub_customer_hkey",
+        ),
+        change_line(&base, 26, "        amont,"),
+        change_line(&base, 29, "            partition by hub_customer_hkey"),
+        change_line(&base, 32, "    from custmers"),
+        change_line(&base, 2, "    select * from hub_customer"),
+        change_line(&base, 6, "    select * from sat_custmer"),
+        change_line(
+            &change_line(&base, 26, "        amont,"),
+            2,
+            "    select * from hub_customer",
+        ),
+        "select * from raw.ordrs".to_string(),
+        "select hub_customer_hkey frm {{ ref('hub_customer') }}".to_string(),
+    ];
+    let mut applied = 0;
+    for template in &templates {
+        let before = analyse(template, model()).problems;
+        for problem in &before {
+            for fix in &problem.fixes {
+                let fixed = apply_fix(template, fix);
+                let after = analyse(&fixed, model()).problems;
+                let mut expected = before.clone();
+                expected.retain(|other| other != problem);
+                assert_eq!(
+                    summarize(&after),
+                    summarize(&expected),
+                    "after `{}`:\n{fixed}",
+                    fix.title
+                );
+                applied += 1;
+            }
+        }
+    }
+    assert!(applied >= 10, "{applied}");
+}
+
+#[test]
+fn the_scratch_example_has_exactly_two_errors() {
+    let analysis = analyse(
+        "select 1; selct 2; select 3 from; select 4",
+        TextKind::Scratch,
+    );
+    let errors: Vec<&Problem> = analysis
+        .problems
+        .iter()
+        .filter(|problem| problem.severity == Severity::Error)
+        .collect();
+    assert_eq!(errors.len(), 2, "{errors:#?}");
+    assert_eq!(
+        errors[0].message,
+        "`selct` is not SQL here. Did you mean `select`?"
+    );
+    assert_eq!(errors[1].message, golden_blocks("sql-syntax")[9]);
+    assert!(
+        errors
+            .iter()
+            .all(|error| error.code == ProblemCode::SqlSyntax)
+    );
+}
+
+#[test]
+fn every_problem_matches_its_golden() {
+    let codes: Vec<String> = ProblemCode::ALL
+        .iter()
+        .map(|code| {
+            let severity = match code.severity() {
+                Severity::Error => "error",
+                Severity::Warning => "warning",
+                Severity::Hint => "hint",
+            };
+            format!("{:<18}{severity:<9}{}", code.id(), code.describe())
+        })
+        .collect();
+    assert_eq!(codes.join("\n"), golden_blocks("codes")[0]);
+
+    let base = customer_orders();
+    let unknown = golden_blocks("unknown-column");
+    let cases = [
+        (
+            change_line(
+                &base,
+                34,
+                "    join links on links.hub_custmer_hkey = customers.hub_customer_hkey",
+            ),
+            0,
+            Some(1),
+        ),
+        (change_line(&base, 26, "        amont,"), 2, Some(3)),
+        (change_line(&base, 39, "    customer_key,"), 4, None),
+    ];
+    for (template, message, fix) in cases {
+        let problem = only_problem(&template);
+        assert_eq!(problem.message, unknown[message]);
+        let titles: Vec<String> =
+            problem.fixes.iter().map(|fix| fix.title.clone()).collect();
+        let expected: Vec<String> = fix
+            .map(|block| unknown[block].clone())
+            .into_iter()
+            .collect();
+        assert_eq!(titles, expected);
+    }
+    let wide = "with joined as (select 1 as c1, 2 as c2, 3 as c3, 4 as c4, 5 as c5, \
+                6 as c6, 7 as c7, 8 as c8, 9 as c9) select customer_key from joined";
+    assert_eq!(analyse(wide, model()).problems[0].message, unknown[5]);
+
+    let ambiguous = golden_blocks("ambiguous-column");
+    let problem = only_problem(&change_line(
+        &base,
+        29,
+        "            partition by hub_customer_hkey",
+    ));
+    assert_eq!(problem.message, ambiguous[0]);
+    assert_eq!(problem.fixes[0].title, ambiguous[1]);
+
+    let table = golden_blocks("unknown-table");
+    let problem = only_problem(&change_line(&base, 32, "    from custmers"));
+    assert_eq!(problem.message, table[0]);
+    assert_eq!(problem.fixes[0].title, table[1]);
+    let problem = only_problem(&change_line(&base, 32, "    from archive.old_orders"));
+    assert_eq!(problem.message, table[2]);
+
+    let not_a_ref = golden_blocks("not-a-ref");
+    let problem =
+        only_problem(&change_line(&base, 2, "    select * from hub_customer"));
+    assert_eq!(problem.message, not_a_ref[0]);
+    assert_eq!(problem.fixes[0].title, not_a_ref[1]);
+
+    let jinja = golden_blocks("jinja");
+    assert_eq!(SQL_WAITS_FOR_JINJA, jinja[3]);
+}
+
+/// Every name of the model with its last letter dropped, and every fix offered then.
+#[test]
+fn a_fix_applied_removes_its_problem_for_every_shortened_name() {
+    let base = customer_orders();
+    let word_ends: Vec<usize> = s2_sql::locate_tokens(&base)
+        .unwrap()
+        .into_iter()
+        .filter(|located| {
+            matches!(&located.token, s2_sql::sqlparser::tokenizer::Token::Word(word)
+                if word.keyword == s2_sql::sqlparser::keywords::Keyword::NoKeyword
+                    && word.value.len() > 4)
+        })
+        .map(|located| located.span.end)
+        .collect();
+    let mut applied = 0;
+    let mut failures = Vec::new();
+    for end in word_ends {
+        let template = format!("{}{}", &base[..end - 1], &base[end..]);
+        let before = analyse(&template, model()).problems;
+        for problem in &before {
+            for fix in &problem.fixes {
+                let fixed = apply_fix(&template, fix);
+                let after = analyse(&fixed, model()).problems;
+                let mut expected = before.clone();
+                expected.retain(|other| other != problem);
+                if summarize(&after) != summarize(&expected) {
+                    failures.push(format!(
+                        "{}: {:?} -> {:?}",
+                        fix.title,
+                        summarize(&before),
+                        summarize(&after)
+                    ));
+                }
+                applied += 1;
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+    assert!(applied >= 20, "{applied}");
+}
