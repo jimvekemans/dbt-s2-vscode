@@ -391,7 +391,8 @@ total_amount | decimal(40,2)
 last_order_ts | datetime(6)
 ```
 
-When every column is listed, the list is empty and says why:
+When every column is listed, the list is empty. The editor then shows its own "No suggestions";
+`dbt-s2 complete` says why:
 
 ```
 Every column of customer_orders is listed.
