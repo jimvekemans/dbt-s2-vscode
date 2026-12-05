@@ -1,4 +1,7 @@
+use std::process::ExitCode;
+
 use miette::{IntoDiagnostic, WrapErr, miette};
+use s2_engine::ConnectionStatus;
 use s2_graph::{ColumnId, Depth, NodeLineage, ProjectLineage};
 use s2_project::RenderVariant;
 
@@ -9,7 +12,11 @@ use crate::cli::{
 };
 use crate::guard_report;
 use crate::output;
-use crate::source::{apply_offline_environment, load_project, report_placeholders};
+use crate::source::{
+    EngineOutput, apply_offline_environment, engine_output_of, find_cache_dir,
+    load_project, report_placeholders,
+};
+use crate::{explain, shadow};
 
 pub fn run_lsp(_cli: &Cli, args: &LspArgs) -> miette::Result<()> {
     let session = s2_lsp::connect_to_pipe(&args.pipe).into_diagnostic()?;
@@ -22,7 +29,7 @@ pub fn run_lsp(_cli: &Cli, args: &LspArgs) -> miette::Result<()> {
             Vec::new()
         }
     };
-    report_placeholders(&placeholders);
+    report_placeholders(&placeholders, EngineOutput::Everything);
     let placeholders: Vec<_> = placeholders
         .into_iter()
         .filter(|placeholder| {
@@ -34,7 +41,12 @@ pub fn run_lsp(_cli: &Cli, args: &LspArgs) -> miette::Result<()> {
 }
 
 pub fn export_lineage(cli: &Cli, args: &LineageArgs) -> miette::Result<()> {
-    let project = load_project(cli, &args.source, args.warehouse_columns)?;
+    let project = load_project(
+        cli,
+        &args.source,
+        args.warehouse_columns,
+        engine_output_of(cli),
+    )?;
     let export = output::lineage_to_json(&project.indexed);
     let text = serde_json::to_string_pretty(&export).into_diagnostic()?;
     match &args.output {
@@ -50,7 +62,12 @@ pub fn export_lineage(cli: &Cli, args: &LineageArgs) -> miette::Result<()> {
 
 pub fn show_trace(cli: &Cli, args: &TraceArgs) -> miette::Result<()> {
     let depth = parse_depth(&args.depth)?;
-    let project = load_project(cli, &args.source, args.warehouse_columns)?;
+    let project = load_project(
+        cli,
+        &args.source,
+        args.warehouse_columns,
+        engine_output_of(cli),
+    )?;
     let lineage = &project.indexed.lineage;
     let start = find_column(lineage, &args.model, &args.column)?;
     let trace = match args.direction {
@@ -67,7 +84,12 @@ pub fn show_trace(cli: &Cli, args: &TraceArgs) -> miette::Result<()> {
 }
 
 pub fn show_impact(cli: &Cli, args: &ImpactArgs) -> miette::Result<()> {
-    let project = load_project(cli, &args.source, args.warehouse_columns)?;
+    let project = load_project(
+        cli,
+        &args.source,
+        args.warehouse_columns,
+        engine_output_of(cli),
+    )?;
     let lineage = &project.indexed.lineage;
     let columns = args
         .columns
@@ -82,13 +104,67 @@ pub fn show_impact(cli: &Cli, args: &ImpactArgs) -> miette::Result<()> {
     Ok(())
 }
 
-pub fn summarize_corpus(cli: &Cli, args: &CorpusArgs) -> miette::Result<()> {
+pub fn summarize_corpus(cli: &Cli, args: &CorpusArgs) -> miette::Result<ExitCode> {
+    if args.shadow_ddl.is_some() || args.explain_previews {
+        return run_without_names(cli, args);
+    }
+    summarize_coverage(cli, args).map(|()| ExitCode::SUCCESS)
+}
+
+/// The shadow's DDL and the EXPLAIN check: counts on stdout, names only in files.
+fn run_without_names(cli: &Cli, args: &CorpusArgs) -> miette::Result<ExitCode> {
+    let Some(project_dir) = &args.source.project else {
+        return Err(miette!(
+            "--shadow-ddl and --explain-previews need --project"
+        ));
+    };
+    let project = load_project(
+        cli,
+        &args.source,
+        args.warehouse_columns,
+        EngineOutput::Nothing,
+    )?;
+    if let Some(dir) = &args.shadow_ddl {
+        let counts =
+            shadow::write_shadow_ddl(&project.indexed, dir).into_diagnostic()?;
+        print!("{}", shadow::render_shadow_counts(&counts));
+    }
+    if !args.explain_previews {
+        return Ok(ExitCode::SUCCESS);
+    }
+    let details = match project.connection {
+        Some(ConnectionStatus::Ready(details)) => details,
+        Some(refused) => {
+            return Err(miette!(
+                "{}",
+                refused.describe_refusal().unwrap_or_default()
+            ));
+        }
+        None => return Err(miette!("the profile names no connection")),
+    };
+    let cache_dir = find_cache_dir(&args.source.engine, project_dir);
+    explain::explain_previews(
+        cli,
+        &project.indexed,
+        &details,
+        args.driver.as_deref(),
+        &cache_dir,
+        args.report.as_deref(),
+    )
+}
+
+fn summarize_coverage(cli: &Cli, args: &CorpusArgs) -> miette::Result<()> {
     let actual = args
         .actual_columns
         .as_deref()
         .map(actual::read_actual_columns)
         .transpose()?;
-    let project = load_project(cli, &args.source, args.warehouse_columns)?;
+    let project = load_project(
+        cli,
+        &args.source,
+        args.warehouse_columns,
+        engine_output_of(cli),
+    )?;
     let coverage = project.indexed.summarize_coverage();
     let comparison =
         actual.map(|actual| actual::compare_columns(&project.indexed.lineage, &actual));
@@ -172,7 +248,12 @@ pub fn show_compiled(cli: &Cli, args: &CompiledArgs) -> miette::Result<()> {
         VariantArg::Normal => RenderVariant::Normal,
         VariantArg::FullRefresh => RenderVariant::FullRefresh,
     };
-    let project = load_project(cli, &args.source, args.warehouse_columns)?;
+    let project = load_project(
+        cli,
+        &args.source,
+        args.warehouse_columns,
+        engine_output_of(cli),
+    )?;
     let snapshot = &project.indexed.snapshot;
     let node = snapshot.find_node(&args.model).ok_or_else(|| {
         miette!(

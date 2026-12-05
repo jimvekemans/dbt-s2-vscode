@@ -220,7 +220,11 @@ pub enum Command {
         singlestore --batch -e \"select table_schema, table_name, column_name, \
         ordinal_position from information_schema.columns \
         where table_schema = '<database>'\" > columns.tsv\n  \
-        dbt-s2 corpus --project . --actual-columns columns.tsv")]
+        dbt-s2 corpus --project . --actual-columns columns.tsv\n\n\
+        --shadow-ddl <dir> writes the DDL of an empty copy of the project's tables for \
+        server/scripts/shadow.sh, and --explain-previews asks SingleStore to EXPLAIN \
+        every preview statement (exit 1 when it rejects one, 3 when it cannot \
+        connect). Both print counts only.")]
     Corpus(CorpusArgs),
 
     /// Connect to SingleStore with the project's profile and report what answered
@@ -417,6 +421,23 @@ pub struct CorpusArgs {
     /// information_schema.columns (tab-separated, with a header); exit 1 if any differ
     #[arg(long, env = "DBT_S2_ACTUAL_COLUMNS")]
     pub actual_columns: Option<PathBuf>,
+
+    /// Write the DDL of an empty copy of the project's tables into this folder
+    /// (databases.txt, sources.sql, models.sql) for server/scripts/shadow.sh; --project
+    /// only. Prints counts only, never a name of the project
+    #[arg(long, env = "DBT_S2_SHADOW_DDL", conflicts_with = "artifacts")]
+    pub shadow_ddl: Option<PathBuf>,
+
+    /// Go live and send EXPLAIN of the preview statement of every model and every CTE
+    /// of its main query (no rows are read); --project only. Prints counts only;
+    /// --report holds one entry per statement, readable by you only
+    #[arg(long, env = "DBT_S2_EXPLAIN_PREVIEWS", conflicts_with = "artifacts")]
+    pub explain_previews: bool,
+
+    /// The SingleStore driver file (libadbc_driver_singlestore.so), an absolute path,
+    /// for --explain-previews; searched before the bundled and the system location
+    #[arg(long, env = "DBT_S2_DRIVER")]
+    pub driver: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]

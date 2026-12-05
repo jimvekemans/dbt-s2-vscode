@@ -708,3 +708,56 @@ fn group(number: usize) -> String {
     }
     grouped
 }
+
+#[test]
+#[ignore = "needs the local warehouse: server/scripts/fixture-warehouse.sh run"]
+fn explain_previews_counts_what_singlestore_accepts() {
+    assert_eq!(std::env::var("DBT_S2_LIVE_TESTS").as_deref(), Ok("1"));
+    let (project, cache) = prepare_copy("live_shop", "explain-previews");
+    let report = cache.parent().unwrap().join("report.json");
+    let driver = std::env::var("DBT_S2_DRIVER").unwrap();
+    let ran = run(
+        &[
+            "corpus",
+            "--project",
+            text(&project),
+            "--cache-dir",
+            text(&cache),
+            "--explain-previews",
+            "--report",
+            text(&report),
+            "--driver",
+            &driver,
+        ],
+        Profile::Live,
+    );
+    assert_eq!(ran.code, 0, "{}", ran.stderr);
+    let lines: Vec<&str> = ran.stdout.lines().collect();
+    assert_eq!(
+        lines[1].trim(),
+        "models: 9 total, 8 resolved, 0 not sent, 1 table missing, 0 not resolved, 8 \
+         accepted by SingleStore, 0 rejected"
+    );
+    assert_eq!(
+        lines[2].trim(),
+        "main-query CTEs: 3 total, 3 resolved, 0 not sent, 0 table missing, 0 not \
+         resolved, 3 accepted by SingleStore, 0 rejected"
+    );
+    assert_eq!(lines[3].trim(), "shapes: limit appended 11");
+    assert!(!ran.stdout.contains("stg_") && !ran.stderr.contains("stg_"));
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(&report).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+    }
+    let entries: Value =
+        serde_json::from_str(&std::fs::read_to_string(&report).unwrap()).unwrap();
+    assert_eq!(entries["explain_previews"].as_array().unwrap().len(), 12);
+    let log = std::fs::read_to_string(cache.join("live/statements.sql")).unwrap();
+    assert_eq!(
+        log.matches("from information_schema.tables").count(),
+        1,
+        "one lookup"
+    );
+    assert_eq!(log.matches("explain json").count(), 11);
+}
