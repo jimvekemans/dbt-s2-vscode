@@ -3,6 +3,7 @@
 use s2_catalog::{ColumnOrder, Completeness, RelationKey, RelationSchema};
 use s2_sql::sqlparser::tokenizer::Span;
 
+use crate::shape::InputSource;
 use crate::{
     BaseColumn, ColumnInput, ColumnUsage, Confidence, InputRole, IssueKind,
     SymbolTarget, Transform,
@@ -122,6 +123,7 @@ pub(crate) struct Relation {
     pub defined_at: Span,
     /// Of the scopes inside it (a CTE or derived table); added wherever it is read.
     pub row_dependencies: Vec<ColumnUsage>,
+    pub source: InputSource,
 }
 
 impl Relation {
@@ -153,6 +155,7 @@ impl Relation {
         };
         Relation {
             name: key.table.clone(),
+            source: InputSource::Relation(key.clone()),
             key: Some(key),
             columns,
             unknown,
@@ -171,6 +174,7 @@ impl Relation {
             order: ColumnOrder::Untrusted,
             defined_at,
             row_dependencies: Vec::new(),
+            source: InputSource::Opaque,
         }
     }
 

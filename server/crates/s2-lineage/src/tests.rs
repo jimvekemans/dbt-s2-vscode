@@ -1,4 +1,5 @@
 mod golden;
+mod shape;
 
 use s2_catalog::{Catalog, Column, ColumnOrder, Completeness, DatabaseName};
 

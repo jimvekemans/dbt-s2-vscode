@@ -1,7 +1,7 @@
 //! The names SingleStore gives select items written without an alias.
 
 use s2_sql::sqlparser::ast::{Expr, Select, UnaryOperator, Value};
-use s2_sql::sqlparser::tokenizer::{Token, Whitespace};
+use s2_sql::sqlparser::tokenizer::{Location, Span, Token, Whitespace};
 use s2_sql::{LocatedToken, SqlText, TextSpan, locate_span};
 
 /// SingleStore cuts longer derived names to this many bytes.
@@ -20,6 +20,8 @@ const SELECT_MODIFIERS: &[&str] = &[
     "SQL_NO_CACHE",
     "SQL_CALC_FOUND_ROWS",
 ];
+
+const SET_OPERATORS: &[&str] = &["UNION", "EXCEPT", "MINUS", "INTERSECT"];
 
 /// Words that end the select list outside parentheses; all reserved in SingleStore,
 /// so never a bare column name.
@@ -140,6 +142,49 @@ impl<'t> SourceText<'t> {
             spans.push(TextSpan::new(start, item_end));
         }
         spans
+    }
+
+    /// The DISTINCT keyword right after `select`.
+    pub fn locate_distinct(&self, select: &Select) -> Option<Span> {
+        let select_at = locate_span(self.text, select.select_token.0.span)?;
+        let index = self
+            .tokens
+            .iter()
+            .position(|located| located.span.start == select_at.start)?;
+        let next = self.tokens.get(self.skip_insignificant(index + 1))?;
+        match &next.token {
+            Token::Word(word)
+                if word.quote_style.is_none()
+                    && is_one_of(&word.value, &["DISTINCT", "DISTINCTROW"]) =>
+            {
+                Some(self.to_span(next.span))
+            }
+            _ => None,
+        }
+    }
+
+    /// The first UNION, EXCEPT, MINUS or INTERSECT after the left part.
+    pub fn locate_set_operator(&self, left: Span) -> Option<Span> {
+        let left_at = locate_span(self.text, left)?;
+        let operator = self.tokens.iter().find(|located| {
+            located.span.start >= left_at.end
+                && matches!(&located.token, Token::Word(word)
+                    if word.quote_style.is_none()
+                        && is_one_of(&word.value, SET_OPERATORS))
+        })?;
+        Some(self.to_span(operator.span))
+    }
+
+    /// Without the whitespace a located token carries after it.
+    fn to_span(&self, located: TextSpan) -> Span {
+        let text = self.text.slice(located);
+        let end = located.start + text.trim_end().len();
+        let start = self.text.line_column(located.start);
+        let end = self.text.line_column(end);
+        Span::new(
+            Location::new(start.line, start.column),
+            Location::new(end.line, end.column),
+        )
     }
 
     fn skip_insignificant(&self, mut index: usize) -> usize {

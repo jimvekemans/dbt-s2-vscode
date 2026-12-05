@@ -6,13 +6,14 @@ use std::ops::ControlFlow;
 use s2_sql::sqlparser::ast::{
     Expr, Function, FunctionArg, FunctionArgExpr, FunctionArgumentClause,
     FunctionArguments, Ident, InTarget, NamedWindowDefinition, NamedWindowExpr, Query,
-    Visit, Visitor, WindowSpec, WindowType,
+    Spanned, Visit, Visitor, WindowSpec, WindowType,
 };
 
 use s2_sql::sqlparser::tokenizer::Span;
 
 use crate::query::Tracer;
 use crate::scope::{ColumnMatch, Frame, Lineage, ScopeColumn};
+use crate::shape::Subquery;
 use crate::{
     ColumnInput, Confidence, InputRole, IssueKind, SymbolKind, SymbolTarget, Transform,
 };
@@ -23,7 +24,7 @@ const MAX_WINDOW_CHAIN: usize = 8;
 /// Functions whose first argument is a bare unit word, as in `timestampdiff(second, ...)`.
 const UNIT_FIRST_FUNCTIONS: &[&str] = &["timestampdiff", "timestampadd"];
 
-const AGGREGATE_FUNCTIONS: &[&str] = &[
+pub(crate) const AGGREGATE_FUNCTIONS: &[&str] = &[
     "count",
     "sum",
     "avg",
@@ -142,7 +143,7 @@ pub(crate) fn outermost_cast_type(expr: &Expr) -> Option<String> {
     }
 }
 
-fn function_name(function: &Function) -> String {
+pub(crate) fn function_name(function: &Function) -> String {
     function
         .name
         .0
@@ -170,7 +171,7 @@ fn find_alias<'a>(aliases: &'a [ScopeColumn], name: &str) -> Option<&'a ScopeCol
         .find(|alias| alias.name.eq_ignore_ascii_case(name))
 }
 
-fn find_window<'w>(
+pub(crate) fn find_window<'w>(
     name: &Ident,
     windows: &'w [NamedWindowDefinition],
 ) -> Option<&'w WindowSpec> {
@@ -311,6 +312,10 @@ impl Tracer<'_> {
         outputs: SubqueryOutputs,
     ) {
         let traced = self.trace_query(subquery, Some(scope.frame));
+        self.shape.add_subquery(Subquery {
+            block: traced.block,
+            at: subquery.span(),
+        });
         if outputs == SubqueryOutputs::FeedTheValue {
             for column in traced.columns {
                 out.add(column.lineage.inputs, role);

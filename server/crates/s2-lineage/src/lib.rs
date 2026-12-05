@@ -7,6 +7,7 @@ mod expr;
 mod naming;
 mod query;
 mod scope;
+mod shape;
 
 #[cfg(test)]
 mod tests;
@@ -22,6 +23,12 @@ use s2_sql::{Query, SqlText};
 
 use crate::query::{TracedQuery, Tracer};
 use crate::scope::ScopeColumn;
+
+pub use shape::{
+    Block, BlockId, BlockInput, BlockOutput, ColumnRef, Condition, GroupKey, Grouping,
+    InputSource, Join, JoinKind, NullHandling, OutputSource, QueryShape, SelectBlock,
+    SetKind, SetOperationBlock, Subquery, Window,
+};
 
 /// What the resolver needs besides the query.
 pub struct LineageContext<'a> {
@@ -210,6 +217,7 @@ pub struct QueryLineage {
     /// References in any scope that only a relation's unknown columns can supply,
     /// whether or not they reach the result; sorted, deduplicated.
     pub unknown_column_reads: Vec<BaseColumn>,
+    pub shape: QueryShape,
 }
 
 /// `text` is what the query was parsed from: unaliased select items are named by it.
@@ -233,6 +241,10 @@ pub fn trace_query(
         symbols,
         issues: tracer.issues,
         unknown_column_reads: standardize_unknown_reads(tracer.unknown_column_reads),
+        shape: QueryShape {
+            blocks: tracer.shape.blocks,
+            root: traced.block,
+        },
     }
 }
 
