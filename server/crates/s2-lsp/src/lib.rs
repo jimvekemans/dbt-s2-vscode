@@ -9,6 +9,7 @@ mod analysis;
 mod describe;
 mod diagnostics;
 mod jinja;
+mod lint;
 mod live;
 mod navigate;
 mod no_lineage;
@@ -29,9 +30,10 @@ use std::time::Duration;
 
 use lsp_server::{Message, RequestId, Response};
 use lsp_types::{
-    CodeLensOptions, HoverProviderCapability, OneOf, SaveOptions, ServerCapabilities,
-    ServerInfo, TextDocumentSyncCapability, TextDocumentSyncKind,
-    TextDocumentSyncOptions, TextDocumentSyncSaveOptions,
+    CodeActionKind, CodeActionOptions, CodeActionProviderCapability, CodeLensOptions,
+    HoverProviderCapability, OneOf, SaveOptions, ServerCapabilities, ServerInfo,
+    TextDocumentSyncCapability, TextDocumentSyncKind, TextDocumentSyncOptions,
+    TextDocumentSyncSaveOptions,
 };
 use s2_engine::{
     EngineMessages, EngineOptions, EnvPlaceholder, prepare_default_cache_dir,
@@ -55,6 +57,8 @@ pub struct ServerOptions {
     pub cache_dir: Option<PathBuf>,
     pub source_columns: SourceColumns,
     pub debounce: Duration,
+    /// Lint rule names, as the client gave them.
+    pub disabled_rules: Vec<String>,
 }
 
 impl ServerOptions {
@@ -74,6 +78,10 @@ impl ServerOptions {
             debounce: options
                 .debounce_ms
                 .map_or(DEFAULT_DEBOUNCE, |ms| Duration::from_millis(ms.into())),
+            disabled_rules: options
+                .lint
+                .map(|lint| lint.disabled_rules)
+                .unwrap_or_default(),
         }
     }
 
@@ -307,6 +315,12 @@ fn prepare_capabilities() -> ServerCapabilities {
         code_lens_provider: Some(CodeLensOptions {
             resolve_provider: Some(false),
         }),
+        code_action_provider: Some(CodeActionProviderCapability::Options(
+            CodeActionOptions {
+                code_action_kinds: Some(vec![CodeActionKind::QUICKFIX]),
+                ..CodeActionOptions::default()
+            },
+        )),
         ..ServerCapabilities::default()
     }
 }

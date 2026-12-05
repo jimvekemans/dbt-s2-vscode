@@ -12,6 +12,7 @@ use lsp_server::{RequestId, Response};
 use lsp_types::{Diagnostic, MessageType};
 use s2_engine::{ConnectionStatus, EngineError, EngineProject, PackageInstall};
 use s2_graph::{IndexedProject, NodeStatus, index_project};
+use s2_lint::Rule;
 use s2_live::{
     CertainShare, RelationToSync, ReportContext, WarehouseAddress, WarehouseSnapshot,
     apply_snapshot_to_project, compare_declared_with_warehouse,
@@ -26,6 +27,7 @@ use s2_warehouse::ConnectionDetails;
 use crate::ServerOptions;
 use crate::analysis::{Analysis, Staleness};
 use crate::diagnostics::{gather_diagnostics, gather_load_diagnostics};
+use crate::lint::{merge_diagnostics, parse_disabled_rules, run_lint};
 use crate::live::{LiveState, prepare_response};
 use crate::paths::shorten_paths;
 use crate::protocol::{
@@ -43,6 +45,8 @@ pub enum WorkerCommand {
     /// Deletes the kept warehouse columns of this connection and reads the project
     /// again from YAML alone.
     ForgetWarehouseColumns,
+    /// The lint rules the client turned off, by name.
+    LintOptions(Vec<String>),
     Shutdown,
 }
 
@@ -100,6 +104,9 @@ pub fn spawn_worker(
                 columns_read_at: None,
                 from_yaml: None,
                 named_without_columns: BTreeSet::new(),
+                skipped_rules: BTreeSet::new(),
+                unknown_rules_logged: BTreeSet::new(),
+                lint_base: None,
             };
             worker.run(&received);
         })?;
@@ -119,10 +126,15 @@ struct Worker {
     from_yaml: Option<CertainShare>,
     /// Relations already named in the log as having no known columns.
     named_without_columns: BTreeSet<s2_catalog::RelationKey>,
+    skipped_rules: BTreeSet<Rule>,
+    unknown_rules_logged: BTreeSet<String>,
+    /// The last index run: what was linted, and the diagnostics besides the lint's.
+    lint_base: Option<(Analysis, BTreeMap<String, Vec<Diagnostic>>)>,
 }
 
 impl Worker {
     fn run(&mut self, commands: &Receiver<WorkerCommand>) {
+        self.apply_disabled_rules(&self.options.disabled_rules.clone());
         self.guard(|worker| worker.load(PackageInstall::Never));
         let mut pending: Option<WorkerCommand> = None;
         loop {
@@ -149,6 +161,10 @@ impl Worker {
                 }
                 WorkerCommand::ForgetWarehouseColumns => {
                     self.guard(|worker| worker.forget_warehouse_columns())
+                }
+                WorkerCommand::LintOptions(rules) => {
+                    self.apply_disabled_rules(&rules);
+                    self.guard(|worker| worker.relint());
                 }
                 WorkerCommand::Shutdown => return,
             }
@@ -199,6 +215,7 @@ impl Worker {
     fn load(&mut self, package_install: PackageInstall) {
         self.engine = None;
         self.current = None;
+        self.lint_base = None;
         self.columns_read_at = None;
         self.from_yaml = None;
         self.send_status(StatusPhase::Indexing, "Reading the project…".to_string());
@@ -424,14 +441,15 @@ impl Worker {
     }
 
     /// Serves the current project, unless it broke models that the last good one had
-    /// working: then the last good lineage stays, marked stale.
+    /// working: then the last good lineage stays, marked stale, and so do the lint's
+    /// findings.
     fn publish_current(&mut self) {
         let Some(current) = &self.current else {
             return;
         };
         let root = self.options.project_root();
         let fresh = Analysis::build(current.clone(), root, Staleness::default());
-        let diagnostics = gather_diagnostics(&fresh);
+        let base = gather_diagnostics(&fresh);
         let newly_broken: BTreeSet<PathBuf> = match &self.last_good {
             Some(last_good) => {
                 let before = gather_broken_files(last_good);
@@ -462,7 +480,41 @@ impl Worker {
                 fresh
             }
         };
+        let diagnostics = self.add_lint_diagnostics(&served, base.clone());
+        self.lint_base = Some((served.clone(), base));
         self.send_published(served, Some(diagnostics));
+    }
+
+    /// Unknown names are logged once each.
+    fn apply_disabled_rules(&mut self, names: &[String]) {
+        let (rules, unknown) = parse_disabled_rules(names);
+        self.skipped_rules = rules;
+        for name in unknown {
+            if self.unknown_rules_logged.insert(name.clone()) {
+                let message =
+                    format!("dbtS2.lint.disabledRules: no rule is named {name:?}");
+                self.log(MessageType::WARNING, message);
+            }
+        }
+    }
+
+    fn add_lint_diagnostics(
+        &self,
+        analysis: &Analysis,
+        diagnostics: BTreeMap<String, Vec<Diagnostic>>,
+    ) -> BTreeMap<String, Vec<Diagnostic>> {
+        let run = run_lint(analysis, &self.skipped_rules);
+        self.log(MessageType::LOG, run.describe());
+        merge_diagnostics(diagnostics, run.diagnostics)
+    }
+
+    /// The lint again on the last index run, without compiling anything.
+    fn relint(&mut self) {
+        let Some((analysis, base)) = &self.lint_base else {
+            return;
+        };
+        let diagnostics = self.add_lint_diagnostics(analysis, base.clone());
+        let _ = self.events.send(WorkerEvent::Diagnostics(diagnostics));
     }
 
     /// Errors the engine reported against files before it gave up on the project.

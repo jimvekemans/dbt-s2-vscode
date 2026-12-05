@@ -247,10 +247,11 @@ fn locate_compiled_problem(
                 .trim_start_matches("{{")
                 .trim_end_matches("}}")
                 .trim_matches(['-', ' ']);
+            let hint = describe_misplaced_chunk_macro(call_text, &message);
             prepare_diagnostic(
                 range_of(&file.template, call),
                 DiagnosticSeverity::ERROR,
-                format!("{message} (in the SQL that `{call_text}` renders to)"),
+                format!("{message} (in the SQL that `{call_text}` renders to){hint}"),
                 "sql",
             )
         }
@@ -260,6 +261,27 @@ fn locate_compiled_problem(
             format!("{message} (in SQL dbt added to this model)"),
             "sql",
         ),
+    }
+}
+
+const CHUNK_AND_HERE: &str = " This select already has a WHERE: use `chunk_and` here.";
+const CHUNK_WHERE_HERE: &str = " This select has no WHERE yet: use `chunk_where` here.";
+
+/// The other chunk macro, when the parser stumbles on the keyword this one writes.
+fn describe_misplaced_chunk_macro(call_text: &str, message: &str) -> &'static str {
+    let found = message
+        .rsplit_once("found: ")
+        .map(|(_, rest)| rest.split_whitespace().next().unwrap_or_default())
+        .unwrap_or_default();
+    let called = |name: &str| {
+        call_text
+            .strip_prefix(name)
+            .is_some_and(|rest| rest.trim_start().starts_with('('))
+    };
+    match (called("chunk_where"), called("chunk_and")) {
+        (true, _) if found.eq_ignore_ascii_case("where") => CHUNK_AND_HERE,
+        (_, true) if found.eq_ignore_ascii_case("and") => CHUNK_WHERE_HERE,
+        _ => "",
     }
 }
 
@@ -356,6 +378,43 @@ mod tests {
         };
         let range = locate_load_problem(&text, &problem);
         assert_eq!((range.start.line, range.end.line), (1, 2));
+    }
+
+    #[test]
+    fn misplaced_chunk_macro_hints_match_the_golden() {
+        let golden = std::fs::read_to_string(
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../fixtures/lint/goldens/messages.md"),
+        )
+        .unwrap();
+        let section = golden
+            .split("\n## chunk-macro-misplaced\n")
+            .nth(1)
+            .and_then(|rest| rest.split("\n## ").next())
+            .unwrap();
+        let blocks: Vec<&str> = section
+            .split("```\n")
+            .skip(1)
+            .step_by(2)
+            .map(|block| block.trim_end_matches('\n'))
+            .collect();
+        assert_eq!(blocks, [CHUNK_AND_HERE, CHUNK_WHERE_HERE]);
+        let found_where = "SQL syntax error: expected ), found: where";
+        assert_eq!(
+            describe_misplaced_chunk_macro("chunk_where('k')", found_where),
+            CHUNK_AND_HERE
+        );
+        assert_eq!(
+            describe_misplaced_chunk_macro("import_chunked('a', 'k')", found_where),
+            ""
+        );
+        assert_eq!(
+            describe_misplaced_chunk_macro(
+                "chunk_and('k')",
+                "SQL syntax error: expected end of statement, found: and"
+            ),
+            CHUNK_WHERE_HERE
+        );
     }
 
     #[test]

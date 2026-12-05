@@ -1,0 +1,292 @@
+//! The findings of `s2-lint` as diagnostics, the chunk plan of each model, and the
+//! action that explains a rule.
+
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::path::Path;
+use std::time::Instant;
+
+use lsp_types::{
+    CodeAction, CodeActionKind, CodeActionOrCommand, Command, Diagnostic,
+    DiagnosticRelatedInformation, DiagnosticSeverity, Location, NumberOrString,
+    Position, Range,
+};
+use s2_lint::{
+    ChunkPlan, ChunkSetup, FilePlace, LintOptions, Locator, NotChunkedReason, Rule,
+    SETTING_ELSEWHERE, Severity, Written, check_project, describe_chunk_lens,
+    describe_chunk_pick, describe_chunk_pick_checked, describe_chunk_plan,
+    describe_chunk_plan_text, describe_chunk_read, describe_explain_action,
+};
+use s2_project::{NodeId, NodeKind, ProjectNode};
+
+use crate::analysis::ProjectIndex;
+use crate::protocol::{ChunkPlanInputView, ChunkPlanView, command};
+
+const SOURCE: &str = "dbt S2";
+
+/// The rules a client turned off, and the names it gave that are no rule.
+pub fn parse_disabled_rules(names: &[String]) -> (BTreeSet<Rule>, Vec<String>) {
+    let mut rules = BTreeSet::new();
+    let mut unknown = Vec::new();
+    for name in names {
+        match Rule::parse(name) {
+            Some(rule) => {
+                rules.insert(rule);
+            }
+            None => unknown.push(name.clone()),
+        }
+    }
+    (rules, unknown)
+}
+
+/// One run of the lint over the whole project.
+pub struct LintRun {
+    /// By file URI.
+    pub diagnostics: BTreeMap<String, Vec<Diagnostic>>,
+    pub checked: usize,
+    pub findings: usize,
+    pub milliseconds: u128,
+}
+
+impl LintRun {
+    pub fn describe(&self) -> String {
+        format!(
+            "lint: {} models checked, {} findings, {} ms",
+            self.checked, self.findings, self.milliseconds
+        )
+    }
+}
+
+/// Templates as the index read them; every other file from disk.
+fn prepare_locator(index: &ProjectIndex) -> Locator<'_> {
+    let read = |relative: &Path| {
+        index
+            .indexed_template(relative)
+            .map(str::to_string)
+            .or_else(|| std::fs::read_to_string(index.root.join(relative)).ok())
+    };
+    Locator::new(&index.project.snapshot, Box::new(read))
+}
+
+pub fn run_lint(index: &ProjectIndex, skipped: &BTreeSet<Rule>) -> LintRun {
+    let started = Instant::now();
+    let project = &index.project;
+    let coverage = project.summarize_coverage();
+    let options = LintOptions {
+        skipped: skipped.clone(),
+        models: None,
+    };
+    let report =
+        check_project(&project.snapshot, &project.lineage, &coverage, &options);
+    let locator = prepare_locator(index);
+    let mut diagnostics: BTreeMap<String, Vec<Diagnostic>> = BTreeMap::new();
+    for finding in &report.findings {
+        let Some(node) = project.snapshot.nodes.get(&finding.node) else {
+            continue;
+        };
+        let located = locator.locate(node, &finding.at);
+        let mut message = finding.message.clone();
+        if located.written == Written::Elsewhere {
+            message.push_str(SETTING_ELSEWHERE);
+        }
+        let related: Vec<DiagnosticRelatedInformation> = finding
+            .related
+            .iter()
+            .filter_map(|related| {
+                let holder = project.snapshot.nodes.get(&related.node)?;
+                let place = locator.locate(holder, &related.place);
+                Some(DiagnosticRelatedInformation {
+                    location: Location {
+                        uri: index.file_uri(&place.file).parse().ok()?,
+                        range: range_of_place(&locator, &place),
+                    },
+                    message: related.message.clone(),
+                })
+            })
+            .collect();
+        let diagnostic = Diagnostic {
+            range: range_of_place(&locator, &located),
+            severity: Some(match finding.severity {
+                Severity::Error => DiagnosticSeverity::ERROR,
+                Severity::Warning => DiagnosticSeverity::WARNING,
+                Severity::Hint => DiagnosticSeverity::INFORMATION,
+            }),
+            code: Some(NumberOrString::String(finding.rule.id().to_string())),
+            source: Some(SOURCE.to_string()),
+            message,
+            related_information: (!related.is_empty()).then_some(related),
+            ..Diagnostic::default()
+        };
+        diagnostics
+            .entry(index.file_uri(&located.file))
+            .or_default()
+            .push(diagnostic);
+    }
+    LintRun {
+        diagnostics,
+        checked: report.checked,
+        findings: report.findings.len(),
+        milliseconds: started.elapsed().as_millis(),
+    }
+}
+
+/// The lint's diagnostics added to the others of each file.
+pub fn merge_diagnostics(
+    mut diagnostics: BTreeMap<String, Vec<Diagnostic>>,
+    lint: BTreeMap<String, Vec<Diagnostic>>,
+) -> BTreeMap<String, Vec<Diagnostic>> {
+    for (uri, found) in lint {
+        diagnostics.entry(uri).or_default().extend(found);
+    }
+    diagnostics
+}
+
+/// 1-based line and character column to LSP's UTF-16 range.
+fn range_of_place(locator: &Locator, place: &FilePlace) -> Range {
+    let fallback = |at: s2_sql::LineColumn| {
+        Position::new(
+            at.line.saturating_sub(1) as u32,
+            at.column.saturating_sub(1) as u32,
+        )
+    };
+    let Some(text) = locator.read(&place.file) else {
+        return Range::new(fallback(place.start), fallback(place.end));
+    };
+    let convert = |at: s2_sql::LineColumn| match text.byte_offset(at) {
+        Some(offset) => {
+            let position = text.utf16_position(offset);
+            Position::new(position.line, position.character)
+        }
+        None => fallback(at),
+    };
+    Range::new(convert(place.start), convert(place.end))
+}
+
+/// The chunk plan of every model, by node.
+pub fn prepare_chunk_plans(index: &ProjectIndex) -> HashMap<NodeId, ChunkPlanView> {
+    let locator = prepare_locator(index);
+    index
+        .project
+        .snapshot
+        .enabled_nodes()
+        .filter(|node| node.kind == NodeKind::Model)
+        .map(|node| (node.id.clone(), prepare_chunk_plan(index, &locator, node)))
+        .collect()
+}
+
+fn prepare_chunk_plan(
+    index: &ProjectIndex,
+    locator: &Locator,
+    node: &ProjectNode,
+) -> ChunkPlanView {
+    let plan = match index.find_lineage(&node.id) {
+        Some(lineage) => describe_chunk_plan(node, lineage, &index.project.snapshot),
+        None => ChunkPlan {
+            model: node.name.clone(),
+            materialization: node.config.materialization,
+            setup: ChunkSetup::NotChunked(match node.config.chunks {
+                None => NotChunkedReason::ChunksNotSet,
+                Some(_) => NotChunkedReason::NoFirstBuild,
+            }),
+        },
+    };
+    let line_of = |place: &s2_lint::Place| {
+        usize::try_from(locator.locate(node, place).start.line).ok()
+    };
+    let text = describe_chunk_plan_text(&plan, &line_of);
+    let summary = text.lines().next().unwrap_or_default().to_string();
+    let inputs = match &plan.setup {
+        ChunkSetup::FilteredInputs(inputs) => inputs
+            .inputs
+            .iter()
+            .map(|input| {
+                let place = locator.locate(node, &input.read_at);
+                ChunkPlanInputView {
+                    name: input.name.clone(),
+                    detail: describe_chunk_read(input),
+                    uri: index.file_uri(&place.file),
+                    range: to_text_range(range_of_place(locator, &place)),
+                }
+            })
+            .collect(),
+        _ => Vec::new(),
+    };
+    let checked = match &plan.setup {
+        ChunkSetup::FilteredInputs(_) => {
+            describe_chunk_pick_checked(&plan, &line_of).unwrap_or_default()
+        }
+        ChunkSetup::SplitResult { .. } => {
+            text.lines().nth(2).unwrap_or_default().trim().to_string()
+        }
+        ChunkSetup::NotChunked(_) => String::new(),
+    };
+    ChunkPlanView {
+        model: plan.model.clone(),
+        not_chunked: matches!(plan.setup, ChunkSetup::NotChunked(_))
+            .then(|| summary.clone()),
+        summary,
+        lens: describe_chunk_lens(&plan).unwrap_or_default(),
+        pick_title: describe_chunk_pick(&plan)
+            .map(|(title, _)| title)
+            .unwrap_or_default(),
+        checked,
+        inputs,
+    }
+}
+
+fn to_text_range(range: Range) -> crate::protocol::TextRange {
+    let position = |at: Position| crate::protocol::TextPosition {
+        line: at.line,
+        character: at.character,
+    };
+    crate::protocol::TextRange {
+        start: position(range.start),
+        end: position(range.end),
+    }
+}
+
+/// The lens on line 1 of a model rebuilt in chunks.
+pub fn prepare_chunk_lens(
+    plan: &ChunkPlanView,
+    uri: &str,
+) -> Option<lsp_types::CodeLens> {
+    if plan.lens.is_empty() {
+        return None;
+    }
+    Some(lsp_types::CodeLens {
+        range: Range::new(Position::new(0, 0), Position::new(0, 0)),
+        command: Some(Command {
+            title: plan.lens.clone(),
+            command: command::SHOW_CHUNK_PLAN.to_string(),
+            arguments: Some(vec![serde_json::Value::String(uri.to_string())]),
+        }),
+        data: None,
+    })
+}
+
+/// One action per lint finding among the diagnostics: open its rule's explanation.
+pub fn prepare_explain_actions(diagnostics: &[Diagnostic]) -> Vec<CodeActionOrCommand> {
+    diagnostics
+        .iter()
+        .filter(|diagnostic| diagnostic.source.as_deref() == Some(SOURCE))
+        .filter_map(|diagnostic| {
+            let NumberOrString::String(code) = diagnostic.code.as_ref()? else {
+                return None;
+            };
+            let rule = Rule::ALL.into_iter().find(|rule| rule.id() == code)?;
+            let title = describe_explain_action(rule);
+            Some(CodeActionOrCommand::CodeAction(CodeAction {
+                title: title.clone(),
+                kind: Some(CodeActionKind::QUICKFIX),
+                diagnostics: Some(vec![diagnostic.clone()]),
+                command: Some(Command {
+                    title,
+                    command: command::EXPLAIN_RULE.to_string(),
+                    arguments: Some(vec![serde_json::Value::String(
+                        rule.id().to_string(),
+                    )]),
+                }),
+                ..CodeAction::default()
+            }))
+        })
+        .collect()
+}

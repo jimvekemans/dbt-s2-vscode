@@ -17,21 +17,23 @@ use lsp_types::notification::{
     PublishDiagnostics,
 };
 use lsp_types::request::{
-    CodeLensRequest, DocumentSymbolRequest, GotoDefinition, HoverRequest, References,
-    Request as _,
+    CodeActionRequest, CodeLensRequest, DocumentSymbolRequest, GotoDefinition,
+    HoverRequest, References, Request as _,
 };
 use lsp_types::{
-    CodeLens, CodeLensParams, Command, Diagnostic, DocumentSymbol,
+    CodeActionParams, CodeLens, CodeLensParams, Command, Diagnostic, DocumentSymbol,
     DocumentSymbolParams, GotoDefinitionParams, Hover, HoverContents, HoverParams,
-    Location, LogMessageParams, MarkupContent, MarkupKind, Position,
+    Location, LogMessageParams, MarkupContent, MarkupKind, MessageType, Position,
     PublishDiagnosticsParams, Range, ReferenceParams, SymbolKind, Uri,
 };
+use s2_lint::Rule;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 
 use crate::analysis::{Analysis, FileIndex};
 use crate::describe::hover_for_spot;
+use crate::lint::{prepare_chunk_lens, prepare_explain_actions};
 use crate::live::{
     LiveState, MetaCommand, describe_connection_target, find_target, spawn_meta_worker,
 };
@@ -45,11 +47,12 @@ use crate::preview::{
     prepare_cancelled_before_start, spawn_live_worker,
 };
 use crate::protocol::{
-    CellText, CellTextParams, CompiledSqlParams, ConnectionPhase, DocumentPosition,
-    FileLocation, GoLiveParams, ImpactReportParams, MapRangeParams,
-    NeighbourhoodParams, NoLineage, NoLineageReason, PlaceholderInfo, PreviewParams,
-    StatementLog, StatusParams, StatusPhase, TextPosition, TextRange, TraceLevelParams,
-    command, method,
+    CellText, CellTextParams, ChunkPlanParams, CompiledSqlParams, ConnectionPhase,
+    DocumentPosition, ExplainRuleParams, FileLocation, GoLiveParams,
+    ImpactReportParams, LintOptions, MapRangeParams, NeighbourhoodParams, NoLineage,
+    NoLineageReason, PlaceholderInfo, PreviewParams, RuleExplanation, StatementLog,
+    StatusParams, StatusPhase, TextPosition, TextRange, TraceLevelParams, command,
+    method,
 };
 use crate::reports::{
     map_range, prepare_compiled_sql, prepare_coverage, prepare_impact_report,
@@ -228,6 +231,26 @@ fn handle_message(
                 serde_json::from_value::<RequestId>(note.params["id"].clone())
             {
                 cancel_preview(connection, state, &id);
+            }
+        }
+        Message::Notification(note) if note.method == method::LINT_OPTIONS => {
+            match serde_json::from_value::<LintOptions>(note.params) {
+                Ok(options) => {
+                    let _ = commands
+                        .send(WorkerCommand::LintOptions(options.disabled_rules));
+                }
+                Err(error) => {
+                    let message =
+                        format!("invalid params for {}: {error}", note.method);
+                    let params = LogMessageParams {
+                        typ: MessageType::WARNING,
+                        message,
+                    };
+                    send(
+                        connection,
+                        Notification::new(LogMessage::METHOD.to_string(), params),
+                    );
+                }
             }
         }
         Message::Notification(note) => {
@@ -543,6 +566,14 @@ fn dispatch(
             let params: CellTextParams = parse(request)?;
             return read_cell(state, params);
         }
+        method::EXPLAIN_RULE => {
+            let params: ExplainRuleParams = parse(request)?;
+            return explain_rule(&params.rule);
+        }
+        CodeActionRequest::METHOD => {
+            let params: CodeActionParams = parse(request)?;
+            return reply(prepare_explain_actions(&params.context.diagnostics));
+        }
         _ => {}
     }
     let Some(analysis) = state.analysis.as_ref() else {
@@ -659,19 +690,43 @@ fn dispatch(
             ))
         }
         method::COVERAGE => reply(prepare_coverage(analysis)),
+        method::CHUNK_PLAN => {
+            let params: ChunkPlanParams = parse(request)?;
+            let plan = find_node_of_uri(analysis, &params.uri)
+                .and_then(|node| analysis.chunk_plan(&node));
+            reply(plan)
+        }
         CodeLensRequest::METHOD => {
             let params: CodeLensParams = parse(request)?;
             let uri = params.text_document.uri.as_str();
-            match state.live.phase {
-                ConnectionPhase::Live => reply(prepare_code_lenses(analysis, uri)),
-                _ => Ok(Value::Array(Vec::new())),
-            }
+            let mut lenses = match state.live.phase {
+                ConnectionPhase::Live => prepare_code_lenses(analysis, uri),
+                _ => Vec::new(),
+            };
+            let chunk_lens = find_node_of_uri(analysis, uri)
+                .and_then(|node| analysis.chunk_plan(&node))
+                .and_then(|plan| prepare_chunk_lens(plan, uri));
+            lenses.extend(chunk_lens);
+            reply(lenses)
         }
         other => Err(Refusal::Plain(
             ErrorCode::MethodNotFound,
             format!("unknown method {other}"),
         )),
     }
+}
+
+fn explain_rule(name: &str) -> Answer {
+    let Some(rule) = Rule::parse(name) else {
+        let known: Vec<&str> = Rule::ALL.iter().map(|rule| rule.id()).collect();
+        let message =
+            format!("unknown rule {name:?}; the rules are: {}", known.join(", "));
+        return Err(Refusal::Plain(ErrorCode::InvalidParams, message));
+    };
+    reply(RuleExplanation {
+        rule: rule.id().to_string(),
+        text: s2_lint::explain_rule(rule).to_string(),
+    })
 }
 
 fn parse<T: DeserializeOwned>(request: &Request) -> Result<T, Refusal> {

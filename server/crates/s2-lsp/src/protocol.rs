@@ -62,19 +62,32 @@ pub mod method {
     /// connection and traces from YAML alone again; progress arrives as status
     /// notifications.
     pub const FORGET_WAREHOUSE_COLUMNS: &str = "dbtS2/forgetWarehouseColumns";
+    /// [`super::ChunkPlanParams`] → [`super::ChunkPlanView`], or null when the file is
+    /// not a model of the project.
+    pub const CHUNK_PLAN: &str = "dbtS2/chunkPlan";
+    /// [`super::ExplainRuleParams`] → [`super::RuleExplanation`]. Fails for a rule
+    /// that does not exist, naming the rules.
+    pub const EXPLAIN_RULE: &str = "dbtS2/explainRule";
+    /// Notification, client to server: [`super::LintOptions`]. The lint runs again on
+    /// the current project and its diagnostics are published again.
+    pub const LINT_OPTIONS: &str = "dbtS2/lintOptions";
 
     /// The error code of a request about a file without lineage; the error's `data`
     /// is a [`super::NoLineage`].
     pub const NO_LINEAGE_ERROR: i32 = -32803;
 }
 
-/// Commands the server's code lenses invoke (`textDocument/codeLens`, offered while
-/// live); the extension registers them.
+/// Commands the server's code lenses and code actions invoke; the extension registers
+/// them.
 pub mod command {
-    /// Arguments: the model file's URI.
+    /// Arguments: the model file's URI. A lens while live.
     pub const PREVIEW_MODEL: &str = "dbtS2.previewModel";
-    /// Arguments: the model file's URI, the name of a top-level CTE.
+    /// Arguments: the model file's URI, the name of a top-level CTE. A lens while live.
     pub const PREVIEW_CTE: &str = "dbtS2.previewCte";
+    /// Arguments: the model file's URI. The lens of a model rebuilt in chunks.
+    pub const SHOW_CHUNK_PLAN: &str = "dbtS2.showChunkPlan";
+    /// Arguments: a lint rule's name. The code action on a lint finding.
+    pub const EXPLAIN_RULE: &str = "dbtS2.explainRule";
 }
 
 /// `initializationOptions` of the `initialize` request.
@@ -106,6 +119,19 @@ pub struct InitializationOptions {
     #[serde(default)]
     #[ts(optional)]
     pub debounce_ms: Option<u32>,
+    #[serde(default)]
+    #[ts(optional)]
+    pub lint: Option<LintOptions>,
+}
+
+/// Which lint findings are published.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "LintOptions.ts")]
+pub struct LintOptions {
+    /// Rule names, such as `chunk-join`; unknown names are ignored.
+    #[serde(default)]
+    pub disabled_rules: Vec<String>,
 }
 
 /// How far to trust the columns a source's YAML lists.
@@ -823,6 +849,56 @@ pub struct PartialSourceItem {
     pub location: Option<FileLocation>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "ChunkPlanParams.ts")]
+pub struct ChunkPlanParams {
+    pub uri: String,
+}
+
+/// What each chunk of a model's rebuild reads: the lens and the quick pick it opens.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "ChunkPlanView.ts")]
+pub struct ChunkPlanView {
+    pub model: String,
+    /// Why the model is not rebuilt in chunks; null when it is.
+    pub not_chunked: Option<String>,
+    /// The first line of `dbt-s2 chunks`.
+    pub summary: String,
+    /// The lens title; empty when the model is not rebuilt in chunks.
+    pub lens: String,
+    /// The quick pick's title; empty when there is no input to list.
+    pub pick_title: String,
+    /// What was checked and what was found; for a rebuild that splits its result,
+    /// how it splits it.
+    pub checked: String,
+    pub inputs: Vec<ChunkPlanInputView>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "ChunkPlanInputView.ts")]
+pub struct ChunkPlanInputView {
+    pub name: String,
+    /// `its part, by <key>` or `all of it`.
+    pub detail: String,
+    /// Where the model reads it, in the template.
+    pub uri: String,
+    pub range: TextRange,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "ExplainRuleParams.ts")]
+pub struct ExplainRuleParams {
+    pub rule: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "RuleExplanation.ts")]
+pub struct RuleExplanation {
+    pub rule: String,
+    pub text: String,
+}
+
 /// Writes one `.ts` file per payload type, plus `methods.ts` with the method names.
 pub fn export_typescript(out_dir: &Path) -> Result<(), ts_rs::ExportError> {
     let config = ts_rs::Config::new().with_out_dir(out_dir);
@@ -851,6 +927,11 @@ pub fn export_typescript(out_dir: &Path) -> Result<(), ts_rs::ExportError> {
     CellTextParams::export_all(&config)?;
     CellText::export_all(&config)?;
     StatementLog::export_all(&config)?;
+    LintOptions::export_all(&config)?;
+    ChunkPlanParams::export_all(&config)?;
+    ChunkPlanView::export_all(&config)?;
+    ExplainRuleParams::export_all(&config)?;
+    RuleExplanation::export_all(&config)?;
     std::fs::write(out_dir.join("methods.ts"), render_method_names())?;
     Ok(())
 }
@@ -875,8 +956,13 @@ fn render_method_names() -> String {
         ("CELL_TEXT", method::CELL_TEXT),
         ("STATEMENT_LOG", method::STATEMENT_LOG),
         ("FORGET_WAREHOUSE_COLUMNS", method::FORGET_WAREHOUSE_COLUMNS),
+        ("CHUNK_PLAN", method::CHUNK_PLAN),
+        ("EXPLAIN_RULE", method::EXPLAIN_RULE),
+        ("LINT_OPTIONS", method::LINT_OPTIONS),
         ("PREVIEW_MODEL_COMMAND", command::PREVIEW_MODEL),
         ("PREVIEW_CTE_COMMAND", command::PREVIEW_CTE),
+        ("SHOW_CHUNK_PLAN_COMMAND", command::SHOW_CHUNK_PLAN),
+        ("EXPLAIN_RULE_COMMAND", command::EXPLAIN_RULE),
     ];
     let mut text = String::from(
         "// Generated by `cargo run -p s2-lsp --example export_typescript`. Do not edit.\n\n",

@@ -21,7 +21,7 @@ static PLACEHOLDERS: OnceLock<Vec<EnvPlaceholder>> = OnceLock::new();
 
 type Test = (&'static str, fn());
 
-const TESTS: [Test; 18] = [
+const TESTS: [Test; 33] = [
     (
         "definition_on_a_column_goes_one_hop_upstream",
         definition_on_a_column_goes_one_hop_upstream,
@@ -93,6 +93,63 @@ const TESTS: [Test; 18] = [
     (
         "a_project_that_does_not_load_shows_the_error_in_the_file",
         a_project_that_does_not_load_shows_the_error_in_the_file,
+    ),
+    (
+        "lint_findings_are_published_on_sql_and_yaml_files",
+        lint_findings_are_published_on_sql_and_yaml_files,
+    ),
+    (
+        "hint_findings_are_published_as_information",
+        hint_findings_are_published_as_information,
+    ),
+    (
+        "related_places_become_related_information",
+        related_places_become_related_information,
+    ),
+    (
+        "a_fixed_model_clears_its_lint_diagnostic",
+        a_fixed_model_clears_its_lint_diagnostic,
+    ),
+    (
+        "a_fixed_setting_clears_the_diagnostic_on_the_yaml_file",
+        a_fixed_setting_clears_the_diagnostic_on_the_yaml_file,
+    ),
+    (
+        "yaml_load_problems_and_lint_findings_share_a_file",
+        yaml_load_problems_and_lint_findings_share_a_file,
+    ),
+    (
+        "disabled_rules_are_not_published",
+        disabled_rules_are_not_published,
+    ),
+    (
+        "lint_options_change_without_a_restart",
+        lint_options_change_without_a_restart,
+    ),
+    (
+        "chunk_plan_is_answered_for_a_chunked_model",
+        chunk_plan_is_answered_for_a_chunked_model,
+    ),
+    (
+        "chunk_plan_of_an_unchunked_model_says_so",
+        chunk_plan_of_an_unchunked_model_says_so,
+    ),
+    (
+        "chunk_lens_shows_offline_and_matches_the_golden",
+        chunk_lens_shows_offline_and_matches_the_golden,
+    ),
+    ("chunk_lens_follows_an_edit", chunk_lens_follows_an_edit),
+    (
+        "code_action_offers_the_explanation_of_a_lint_rule",
+        code_action_offers_the_explanation_of_a_lint_rule,
+    ),
+    (
+        "explain_rule_answers_the_golden_text",
+        explain_rule_answers_the_golden_text,
+    ),
+    (
+        "misplaced_chunk_where_gets_the_chunk_and_hint",
+        misplaced_chunk_where_gets_the_chunk_and_hint,
     ),
 ];
 
@@ -209,10 +266,20 @@ impl Client {
     /// A fresh copy of the fixture, with `extra_files` written into it, served by a
     /// server thread that connects to our socket.
     fn start(name: &str, extra_files: &[(&str, &str)]) -> Client {
+        Client::start_on(&fixture(), name, extra_files, json!({}))
+    }
+
+    /// Like `start`, on another fixture, with more `initializationOptions`.
+    fn start_on(
+        fixture: &Path,
+        name: &str,
+        extra_files: &[(&str, &str)],
+        more_options: Value,
+    ) -> Client {
         let scratch = scratch_root().join(name);
         let _ = std::fs::remove_dir_all(&scratch);
         let project = scratch.join("project");
-        copy_directory(&fixture(), &project);
+        copy_directory(fixture, &project);
         for (path, text) in extra_files {
             std::fs::write(project.join(path), text).unwrap();
         }
@@ -238,11 +305,14 @@ impl Client {
             notifications: Vec::new(),
             server: Some(server),
         };
-        let options = json!({
+        let mut options = json!({
             "projectDir": project.display().to_string(),
             "cacheDir": scratch.join("cache").display().to_string(),
             "debounceMs": 50,
         });
+        for (key, value) in more_options.as_object().unwrap() {
+            options[key] = value.clone();
+        }
         let initialized = client.request(
             "initialize",
             json!({"processId": null, "rootUri": null, "capabilities": {},
@@ -360,6 +430,34 @@ impl Client {
             }
             if let Message::Notification(note) = self.receive() {
                 self.notifications.push(note);
+            }
+        }
+    }
+
+    /// Drops the diagnostics received for the file, so the next ones can be awaited.
+    fn forget_diagnostics(&mut self, relative: &str) {
+        let uri = self.uri(relative);
+        self.notifications.retain(|note| {
+            note.method != "textDocument/publishDiagnostics"
+                || note.params["uri"] != uri.as_str()
+        });
+    }
+
+    /// The message of the error a request must fail with.
+    fn request_error(&mut self, method: &str, params: Value) -> String {
+        self.next_id += 1;
+        let id = RequestId::from(self.next_id);
+        self.send(Request::new(id.clone(), method.to_string(), params).into());
+        loop {
+            match self.receive() {
+                Message::Response(response) if response.id == id => {
+                    match response.response_result {
+                        Ok(result) => panic!("{method} answered {result}"),
+                        Err(error) => return error.message,
+                    }
+                }
+                Message::Notification(note) => self.notifications.push(note),
+                _ => {}
             }
         }
     }
@@ -1046,5 +1144,466 @@ fn a_project_that_does_not_load_shows_the_error_in_the_file() {
     let found = client.diagnostics_for(dim);
     assert_eq!(found.len(), 1, "{found:?}");
     assert_eq!(found[0]["range"]["start"]["line"], 3, "{found:?}");
+    client.shutdown();
+}
+
+fn lint_vault() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/lint_vault")
+}
+
+/// A ready session on a copy of `lint_vault`.
+fn start_lint_vault(
+    name: &str,
+    extra_files: &[(&str, &str)],
+    more_options: Value,
+) -> Client {
+    let mut client = Client::start_on(&lint_vault(), name, extra_files, more_options);
+    client.wait_for_status("ready");
+    client
+}
+
+/// The fenced blocks of a section of the lint goldens.
+fn lint_golden_blocks(name: &str) -> Vec<String> {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fixtures/lint/goldens/messages.md");
+    let text = std::fs::read_to_string(path).unwrap();
+    let section = text.split(&format!("\n## {name}\n")).nth(1).unwrap();
+    let section = section.split("\n## ").next().unwrap();
+    section
+        .split("```\n")
+        .skip(1)
+        .step_by(2)
+        .map(|block| block.trim_end().to_string())
+        .collect()
+}
+
+#[derive(Debug)]
+struct GoldenFinding {
+    file: String,
+    line: u64,
+    column: u64,
+    severity: String,
+    rule: String,
+    message: String,
+}
+
+/// The findings of the golden `lint-output`.
+fn golden_findings() -> Vec<GoldenFinding> {
+    let block = lint_golden_blocks("lint-output").remove(0);
+    let lines: Vec<&str> = block.lines().collect();
+    let mut findings = Vec::new();
+    for (index, line) in lines.iter().enumerate() {
+        if line.starts_with(' ') || !line.contains(".yml:") && !line.contains(".sql:") {
+            continue;
+        }
+        let parts: Vec<&str> = line.split("  ").collect();
+        let mut place = parts[0].rsplitn(3, ':');
+        let column = place.next().unwrap().parse().unwrap();
+        let line_number = place.next().unwrap().parse().unwrap();
+        findings.push(GoldenFinding {
+            file: place.next().unwrap().to_string(),
+            line: line_number,
+            column,
+            severity: parts[1].to_string(),
+            rule: parts[2].to_string(),
+            message: lines[index + 1].trim().to_string(),
+        });
+    }
+    findings
+}
+
+fn is_lint_diagnostic(diagnostic: &Value) -> bool {
+    diagnostic["code"]
+        .as_str()
+        .is_some_and(|code| s2_lint::Rule::parse(code).is_some())
+}
+
+/// The latest lint diagnostics of the file, waiting for them if needed.
+fn lint_diagnostics(client: &mut Client, relative: &str) -> Vec<Value> {
+    client
+        .diagnostics_for(relative)
+        .into_iter()
+        .filter(is_lint_diagnostic)
+        .collect()
+}
+
+fn start_position(diagnostic: &Value) -> (u64, u64) {
+    let start = &diagnostic["range"]["start"];
+    (
+        start["line"].as_u64().unwrap(),
+        start["character"].as_u64().unwrap(),
+    )
+}
+
+fn find_rule<'a>(diagnostics: &'a [Value], rule: &str) -> Option<&'a Value> {
+    diagnostics
+        .iter()
+        .find(|diagnostic| diagnostic["code"] == rule)
+}
+
+const LOST: &str = "models/marts/customer_orders_lost.sql";
+const MARTS_YAML: &str = "models/marts/_marts.yml";
+const SAT_ORDER_IN_FULL: &str = "sat_order as (select * from {{ ref('sat_order') }})";
+
+/// Line 9 of `customer_orders_lost` reads `sat_order` in full.
+fn fix_lost_model(client: &mut Client) {
+    let text = client.text(LOST);
+    let fixed = text.replace(
+        "{{ import_chunked('sat_order', 'hub_order_hkey') }}",
+        SAT_ORDER_IN_FULL,
+    );
+    assert_ne!(fixed, text);
+    client.save(LOST, &fixed);
+    client.wait_for_status("ready");
+}
+
+fn lint_findings_are_published_on_sql_and_yaml_files() {
+    let mut client = start_lint_vault("lint-published", &[], json!({}));
+    let goldens = golden_findings();
+    assert_eq!(goldens.len(), 15);
+    let mut files: Vec<&str> =
+        goldens.iter().map(|golden| golden.file.as_str()).collect();
+    files.dedup();
+    for file in files {
+        let found = lint_diagnostics(&mut client, file);
+        let expected: Vec<&GoldenFinding> = goldens
+            .iter()
+            .filter(|golden| golden.file == file)
+            .collect();
+        assert_eq!(found.len(), expected.len(), "{file}: {found:#?}");
+        for golden in expected {
+            let at = (golden.line - 1, golden.column - 1);
+            let diagnostic = found
+                .iter()
+                .find(|found| {
+                    found["code"] == golden.rule.as_str() && start_position(found) == at
+                })
+                .unwrap_or_else(|| panic!("{golden:?} in {found:#?}"));
+            assert_eq!(diagnostic["message"], golden.message.as_str());
+            assert_eq!(diagnostic["source"], "dbt S2");
+        }
+    }
+    client.shutdown();
+}
+
+fn hint_findings_are_published_as_information() {
+    let mut client = start_lint_vault("lint-severity", &[], json!({}));
+    for golden in golden_findings() {
+        let expected = match golden.severity.as_str() {
+            "error" => 1,
+            "warning" => 2,
+            _ => 3,
+        };
+        let found = lint_diagnostics(&mut client, &golden.file);
+        let diagnostic = find_rule(&found, &golden.rule).unwrap();
+        assert_eq!(diagnostic["severity"], expected, "{golden:?}");
+    }
+    client.shutdown();
+}
+
+fn related_places_become_related_information() {
+    let mut client = start_lint_vault("lint-related", &[], json!({}));
+    let found = lint_diagnostics(&mut client, LOST);
+    let join = find_rule(&found, "chunk-join").unwrap();
+    let line = client.text(LOST).lines().nth(15).unwrap().len() as u64;
+    let end = &join["range"]["end"];
+    assert_eq!(
+        (end["line"].as_u64(), end["character"].as_u64()),
+        (Some(15), Some(line))
+    );
+    let related: Vec<(String, u64, u64, String)> = join["relatedInformation"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|related| {
+            let (uri, line, character) = start_of(&related["location"]);
+            (
+                uri,
+                line,
+                character,
+                related["message"].as_str().unwrap().to_string(),
+            )
+        })
+        .collect();
+    let uri = client.uri(LOST);
+    assert_eq!(
+        related,
+        [
+            (
+                uri.clone(),
+                8,
+                0,
+                "`sat_order` is filtered here".to_string()
+            ),
+            (uri, 6, 4, "`links` is filtered here".to_string()),
+        ]
+    );
+    client.shutdown();
+}
+
+fn a_fixed_model_clears_its_lint_diagnostic() {
+    let mut client = start_lint_vault("lint-fixed-model", &[], json!({}));
+    assert!(find_rule(&lint_diagnostics(&mut client, LOST), "chunk-join").is_some());
+    fix_lost_model(&mut client);
+    let found = client.diagnostics_for(LOST);
+    assert!(found.is_empty(), "{found:#?}");
+    client.shutdown();
+}
+
+fn a_fixed_setting_clears_the_diagnostic_on_the_yaml_file() {
+    let mut client = start_lint_vault("lint-fixed-setting", &[], json!({}));
+    assert_eq!(lint_diagnostics(&mut client, MARTS_YAML).len(), 6);
+    let fixed = client
+        .text(MARTS_YAML)
+        .replace("shard_key: customer_hkey", "shard_key: hub_customer_hkey");
+    client.save(MARTS_YAML, &fixed);
+    client.wait_for_status("ready");
+    let found = lint_diagnostics(&mut client, MARTS_YAML);
+    assert!(find_rule(&found, "key-column").is_none(), "{found:#?}");
+    assert_eq!(found.len(), 5, "{found:#?}");
+    client.shutdown();
+}
+
+fn yaml_load_problems_and_lint_findings_share_a_file() {
+    let mut client = start_lint_vault("lint-load-problem", &[], json!({}));
+    let broken = format!(
+        "{}  - name: broken_entry\n    bad: [\n",
+        client.text(MARTS_YAML)
+    );
+    client.forget_diagnostics(MARTS_YAML);
+    client.save(MARTS_YAML, &broken);
+    client.wait_for_status("stale");
+    let found = client.diagnostics_for(MARTS_YAML);
+    assert!(
+        found.iter().any(|diagnostic| diagnostic["code"] == "load"),
+        "{found:#?}"
+    );
+    assert!(find_rule(&found, "key-column").is_some(), "{found:#?}");
+    client.shutdown();
+}
+
+fn disabled_rules_are_not_published() {
+    let options = json!({"lint": {"disabledRules": ["chunk-join", "no-such-rule"]}});
+    let mut client = start_lint_vault("lint-disabled", &[], options);
+    assert_eq!(lint_diagnostics(&mut client, MARTS_YAML).len(), 6);
+    let lost = client.uri(LOST);
+    let published_on_lost = client.notifications.iter().any(|note| {
+        note.method == "textDocument/publishDiagnostics"
+            && note.params["uri"] == lost.as_str()
+    });
+    assert!(!published_on_lost, "the file has nothing else to show");
+    let named = client
+        .notifications
+        .iter()
+        .filter(|note| note.method == "window/logMessage")
+        .filter(|note| {
+            note.params["message"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("no-such-rule")
+        })
+        .count();
+    assert_eq!(named, 1);
+    client.shutdown();
+}
+
+fn lint_options_change_without_a_restart() {
+    let mut client = start_lint_vault("lint-options", &[], json!({}));
+    assert!(find_rule(&lint_diagnostics(&mut client, LOST), "chunk-join").is_some());
+    client.forget_diagnostics(LOST);
+    client.notify(
+        "dbtS2/lintOptions",
+        json!({"disabledRules": ["chunk-join"]}),
+    );
+    assert!(lint_diagnostics(&mut client, LOST).is_empty());
+    client.forget_diagnostics(LOST);
+    client.notify("dbtS2/lintOptions", json!({"disabledRules": []}));
+    assert!(find_rule(&lint_diagnostics(&mut client, LOST), "chunk-join").is_some());
+    let reindexed = client.notifications.iter().any(|note| {
+        note.method == "dbtS2/status" && note.params["phase"] == "indexing"
+    });
+    assert!(!reindexed, "nothing is compiled again");
+    client.shutdown();
+}
+
+fn chunk_plan_is_answered_for_a_chunked_model() {
+    let mut client = start_lint_vault("chunk-plan", &[], json!({}));
+    let uri = client.uri("models/marts/customer_orders.sql");
+    let plan = client.request("dbtS2/chunkPlan", json!({"uri": uri}));
+    assert_eq!(plan["model"], "customer_orders");
+    assert_eq!(plan["notChunked"], Value::Null);
+    let summary = lint_golden_blocks("chunk-plan").remove(0);
+    assert_eq!(plan["summary"], summary.lines().next().unwrap());
+    assert_eq!(plan["lens"], lint_golden_blocks("chunk-lens")[0].as_str());
+    let pick = lint_golden_blocks("chunk-lens-pick").remove(0);
+    let mut pick_lines = pick.lines();
+    assert_eq!(plan["pickTitle"], pick_lines.next().unwrap());
+    let checked = lint_golden_blocks("chunk-lens-pick-checked");
+    assert_eq!(plan["checked"], checked[0].as_str());
+    let inputs: Vec<String> = plan["inputs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|input| {
+            let name = input["name"].as_str().unwrap();
+            format!("{name:<24}{}", input["detail"].as_str().unwrap())
+        })
+        .collect();
+    assert_eq!(inputs, pick_lines.collect::<Vec<_>>());
+    let first = &plan["inputs"][0];
+    assert_eq!(first["uri"], uri.as_str());
+    assert_eq!(first["range"]["start"], json!({"line": 1, "character": 26}));
+    assert_eq!(first["range"]["end"], json!({"line": 1, "character": 38}));
+
+    let lost = client.request("dbtS2/chunkPlan", json!({"uri": client.uri(LOST)}));
+    assert_eq!(lost["checked"], checked[1].as_str());
+    let macro_file = client.uri("macros/import_chunked.sql");
+    let none = client.request("dbtS2/chunkPlan", json!({"uri": macro_file}));
+    assert_eq!(none, Value::Null);
+    client.shutdown();
+}
+
+fn chunk_plan_of_an_unchunked_model_says_so() {
+    let mut client = start_lint_vault("chunk-plan-none", &[], json!({}));
+    let uri = client.uri("models/marts/dim_customer.sql");
+    let plan = client.request("dbtS2/chunkPlan", json!({"uri": uri}));
+    let golden = lint_golden_blocks("chunk-plan-none").remove(0);
+    assert_eq!(plan["notChunked"], golden.as_str());
+    assert_eq!(plan["lens"], "");
+    assert_eq!(plan["inputs"], json!([]));
+    client.shutdown();
+}
+
+fn chunk_lenses(client: &mut Client, relative: &str) -> Vec<(u64, String, Value)> {
+    let uri = client.uri(relative);
+    let lenses = client.request(
+        "textDocument/codeLens",
+        json!({"textDocument": {"uri": uri}}),
+    );
+    lenses
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|lens| {
+            let command = &lens["command"];
+            assert_eq!(command["command"], "dbtS2.showChunkPlan");
+            assert_eq!(command["arguments"], json!([uri]));
+            (
+                lens["range"]["start"]["line"].as_u64().unwrap(),
+                command["title"].as_str().unwrap().to_string(),
+                command["arguments"].clone(),
+            )
+        })
+        .collect()
+}
+
+fn chunk_lens_shows_offline_and_matches_the_golden() {
+    let mut client = start_lint_vault("chunk-lens", &[], json!({}));
+    let lens = lint_golden_blocks("chunk-lens");
+    for (relative, golden) in [
+        ("models/marts/customer_orders.sql", &lens[0]),
+        (LOST, &lens[1]),
+        ("models/marts/order_amounts.sql", &lens[2]),
+    ] {
+        let found = chunk_lenses(&mut client, relative);
+        assert_eq!(found.len(), 1, "{relative}");
+        assert_eq!(
+            (found[0].0, found[0].1.as_str()),
+            (0, golden.as_str()),
+            "{relative}"
+        );
+    }
+    assert!(chunk_lenses(&mut client, "models/marts/dim_customer.sql").is_empty());
+    client.shutdown();
+}
+
+fn chunk_lens_follows_an_edit() {
+    let mut client = start_lint_vault("chunk-lens-edit", &[], json!({}));
+    assert_eq!(
+        chunk_lenses(&mut client, LOST)[0].1,
+        lint_golden_blocks("chunk-lens")[1]
+    );
+    fix_lost_model(&mut client);
+    assert_eq!(
+        chunk_lenses(&mut client, LOST)[0].1,
+        "4 chunks · 2 inputs filtered on hub_customer_hkey · 1 read in full"
+    );
+    client.shutdown();
+}
+
+fn code_action_offers_the_explanation_of_a_lint_rule() {
+    let mut client = start_lint_vault("lint-action", &[], json!({}));
+    let found = lint_diagnostics(&mut client, LOST);
+    let join = find_rule(&found, "chunk-join").unwrap().clone();
+    let syntax = json!({"range": join["range"], "message": "SQL syntax error", "code": "sql",
+                        "source": "dbt S2"});
+    let actions = client.request(
+        "textDocument/codeAction",
+        json!({"textDocument": {"uri": client.uri(LOST)}, "range": join["range"],
+               "context": {"diagnostics": [join, syntax]}}),
+    );
+    let actions = actions.as_array().unwrap();
+    assert_eq!(actions.len(), 1, "{actions:#?}");
+    let action = &actions[0];
+    assert_eq!(
+        action["title"],
+        lint_golden_blocks("explain-action")[0].as_str()
+    );
+    assert_eq!(action["kind"], "quickfix");
+    assert_eq!(action["command"]["command"], "dbtS2.explainRule");
+    assert_eq!(action["command"]["arguments"], json!(["chunk-join"]));
+    assert_eq!(action["edit"], Value::Null);
+    client.shutdown();
+}
+
+fn explain_rule_answers_the_golden_text() {
+    let mut client = start_lint_vault("lint-explain", &[], json!({}));
+    let explained = client.request("dbtS2/explainRule", json!({"rule": "chunk-join"}));
+    assert_eq!(explained["rule"], "chunk-join");
+    assert_eq!(explained["text"], lint_golden_blocks("explain")[0].as_str());
+    let error =
+        client.request_error("dbtS2/explainRule", json!({"rule": "chunk-joins"}));
+    assert!(
+        error.contains("the rules are: chunk-join, chunk-repeat, chunk-group"),
+        "{error}"
+    );
+    client.shutdown();
+}
+
+const CHUNK_WHERE_AFTER_WHERE: &str = "{{ config(materialized='table', chunks=4) }}
+select hub_customer_hkey
+from {{ ref('hub_customer') }}
+where hub_customer_hkey is not null
+{{ chunk_where('hub_customer_hkey') }}
+";
+
+/// With an alias: without one, the parser takes the `and` for the table's alias.
+const CHUNK_AND_WITHOUT_WHERE: &str = "{{ config(materialized='table', chunks=4) }}
+select h.hub_customer_hkey
+from {{ ref('hub_customer') }} as h
+{{ chunk_and('hub_customer_hkey') }}
+";
+
+fn misplaced_chunk_where_gets_the_chunk_and_hint() {
+    let extra = [
+        ("models/marts/where_twice.sql", CHUNK_WHERE_AFTER_WHERE),
+        ("models/marts/and_alone.sql", CHUNK_AND_WITHOUT_WHERE),
+    ];
+    let mut client = start_lint_vault("chunk-misplaced", &extra, json!({}));
+    let hints = lint_golden_blocks("chunk-macro-misplaced");
+    for (relative, hint, line) in [
+        ("models/marts/where_twice.sql", &hints[0], 4),
+        ("models/marts/and_alone.sql", &hints[1], 3),
+    ] {
+        let found = client.diagnostics_for(relative);
+        let syntax = found
+            .iter()
+            .find(|diagnostic| diagnostic["code"] == "sql")
+            .unwrap_or_else(|| panic!("{relative}: {found:#?}"));
+        let message = syntax["message"].as_str().unwrap();
+        assert!(message.starts_with("SQL syntax error"), "{message}");
+        assert!(message.ends_with(hint.as_str()), "{relative}: {message}");
+        assert_eq!(start_position(syntax), (line, 0), "{relative}");
+    }
     client.shutdown();
 }

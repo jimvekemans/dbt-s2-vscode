@@ -11,9 +11,12 @@ use s2_project::{NodeId, NodeKind, ProjectNode, RenderVariant};
 use s2_sourcemap::{SourceMap, TemplateLocation, TextSpan};
 use s2_sql::{SqlText, Utf16Position, locate_span};
 
+use crate::lint::prepare_chunk_plans;
 use crate::navigate::{name_of_item, split_alias};
 use crate::paths::uri_from_path;
-use crate::protocol::{ColumnRef, FileLocation, TextPosition, TextRange};
+use crate::protocol::{
+    ChunkPlanView, ColumnRef, FileLocation, TextPosition, TextRange,
+};
 
 /// Lineage older than the files it was traced from, and why.
 #[derive(Debug, Clone, Default)]
@@ -77,6 +80,7 @@ pub struct ProjectIndex {
     /// `.sql` files under `models/` that are no enabled model and that dbt reported no
     /// error for: disabled.
     orphans: Vec<PathBuf>,
+    chunk_plans: HashMap<NodeId, ChunkPlanView>,
 }
 
 #[derive(Debug, Clone)]
@@ -176,7 +180,7 @@ impl ProjectIndex {
             .into_iter()
             .filter(|path| !broken.contains(&path))
             .collect();
-        ProjectIndex {
+        let mut index = ProjectIndex {
             project,
             root,
             files,
@@ -185,7 +189,20 @@ impl ProjectIndex {
             children,
             macros,
             orphans,
-        }
+            chunk_plans: HashMap::new(),
+        };
+        index.chunk_plans = prepare_chunk_plans(&index);
+        index
+    }
+
+    /// The text of a model's template as it was read for this index.
+    pub fn indexed_template(&self, relative: &Path) -> Option<&str> {
+        let node = self.files.get(relative)?;
+        self.templates.get(node).map(String::as_str)
+    }
+
+    pub fn chunk_plan(&self, node: &NodeId) -> Option<&ChunkPlanView> {
+        self.chunk_plans.get(node)
     }
 
     pub fn relative_path(&self, path: &Path) -> Option<PathBuf> {
