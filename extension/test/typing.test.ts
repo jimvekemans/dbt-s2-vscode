@@ -4,7 +4,7 @@ import * as path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { AnalysedTexts, compiledViewsToRefresh, outcomeLine } from "../src/analysed";
-import { initializationOptions } from "../src/initOptions";
+import { editorOptions, initializationOptions } from "../src/initOptions";
 import { filterMatches, routeOf, scratchLine, syncFilters, type DocumentPlace, type ProjectPlace } from "../src/scratch";
 
 // Runs as out/test/typing.test.mjs.
@@ -97,16 +97,18 @@ test("a_scratch_file_names_its_project_in_the_tooltip", () => {
 
 test("as_you_type_off_is_sent_to_the_server", () => {
   const lint = { disabledRules: [] };
-  const start = (asYouType?: boolean) => initializationOptions("/w/shop", lint, { asYouType }, "/w", "/home/me");
+  const editor = editorOptions({}, "/w", "/home/me");
+  const start = (asYouType?: boolean) => initializationOptions("/w/shop", lint, { asYouType }, editor, "/w", "/home/me");
   assert.deepEqual(start(false).diagnostics, { asYouType: false });
   assert.deepEqual(start(true).diagnostics, { asYouType: true });
   assert.deepEqual(start(undefined).diagnostics, { asYouType: true });
   assert.ok(!("diagnosticsAsYouType" in start(false)));
   // The other settings as before.
-  assert.deepEqual(initializationOptions("/w/shop", lint, { profilesDir: " ~/.dbt ", target: " ", vars: "{a: 1}" }, "/w", "/home/me"), {
+  assert.deepEqual(initializationOptions("/w/shop", lint, { profilesDir: " ~/.dbt ", target: " ", vars: "{a: 1}" }, editor, "/w", "/home/me"), {
     projectDir: "/w/shop",
     lint,
     diagnostics: { asYouType: true },
+    editor,
     profilesDir: "/home/me/.dbt",
     vars: "{a: 1}",
   });

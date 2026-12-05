@@ -17,13 +17,16 @@ import {
   State,
   TransportKind,
 } from "vscode-languageclient/node";
-import { AnalysedTexts, TEXT_ANALYSED, type TextAnalysedParams } from "./analysed";
+import { AnalysedTexts } from "./analysed";
+import type { TextAnalysedParams } from "./generated/TextAnalysedParams";
 import { assembleEnv, envFileCandidates, parseDotEnv, type Env } from "./env";
 import type { LintOptions } from "./generated/LintOptions";
-import { INSTALL_PACKAGES, LINT_OPTIONS, STATUS } from "./generated/methods";
+import { INSTALL_PACKAGES, LINT_OPTIONS, STATUS, TEXT_ANALYSED } from "./generated/methods";
 import type { StatusParams } from "./generated/StatusParams";
-import { initializationOptions } from "./initOptions";
+import { formatReaction, SaveWindow } from "./format";
+import { EDITOR_SETTINGS, editorOptions, initializationOptions } from "./initOptions";
 import { DISABLED_RULES_SETTING } from "./lintText";
+import { EDITOR_OPTIONS, FORMAT_DOCUMENT, type EditorOptions, type FormatDocumentResult } from "./pendingProtocol";
 import { routeOf, syncFilters, type DocumentPlace, type ProjectPlace, type Route, type SyncFilter } from "./scratch";
 import { chooseServerPath } from "./serverPath";
 import { isProjectFolderEvent } from "./watch";
@@ -33,6 +36,13 @@ export type ServerState =
   | { kind: "running" }
   | { kind: "missing"; problem: string }
   | { kind: "failed"; message: string };
+
+/** What a server needs from all the projects to answer formatting. */
+export interface FormatHooks {
+  isSaving(uri: string): boolean;
+  /** The file's note in the status bar: a message, or `null` to clear it. */
+  setNote(uri: string, note: string | null): void;
+}
 
 export class NotRunning extends Error {
   constructor(readonly server: ProjectServer) {
@@ -75,6 +85,7 @@ export class ProjectServer implements vscode.Disposable {
     private readonly output: vscode.OutputChannel,
     private readonly extensionDir: string,
     private readonly filters: () => SyncFilter[],
+    private readonly formatting: FormatHooks,
   ) {
     this.name = path.basename(projectDir);
   }
@@ -98,6 +109,44 @@ export class ProjectServer implements vscode.Disposable {
   lintOptions(): LintOptions {
     const disabledRules = vscode.workspace.getConfiguration(undefined, this.folder.uri).get<string[]>(DISABLED_RULES_SETTING);
     return { disabledRules: disabledRules ?? [] };
+  }
+
+  /** The editor options of the settings, sent without a restart when they change. */
+  editorOptions(): EditorOptions {
+    const config = vscode.workspace.getConfiguration("dbtS2", this.folder.uri);
+    return editorOptions(
+      {
+        modelsAsRef: config.get<boolean>("completion.modelsAsRef"),
+        sqlfmtPath: config.get<string>("format.sqlfmtPath"),
+        sqlfmtArgs: config.get<string[]>("format.sqlfmtArgs"),
+        starColumns: config.get<boolean>("inlayHints.starColumns"),
+      },
+      this.folder.uri.fsPath,
+      os.homedir(),
+    );
+  }
+
+  async sendEditorOptions(): Promise<void> {
+    if (!this.client || !this.running) return;
+    await this.client.sendNotification(EDITOR_OPTIONS, this.editorOptions());
+  }
+
+  /** Format Document and format on save: the server's verdict, shown where the user expects it. */
+  private async format(document: vscode.TextDocument, token: vscode.CancellationToken): Promise<vscode.TextEdit[]> {
+    const uri = document.uri.toString();
+    const onSave = this.formatting.isSaving(uri);
+    let result: FormatDocumentResult | undefined;
+    try {
+      result = await this.request<FormatDocumentResult>(FORMAT_DOCUMENT, { uri }, token);
+    } catch (error) {
+      // Saving goes on with the text as typed.
+      this.output.appendLine(`[dbt S2] ${this.name}: formatting ${document.uri.fsPath} failed: ${(error as Error).message ?? String(error)}`);
+    }
+    const reaction = formatReaction(result, onSave);
+    if (reaction.note !== undefined) this.formatting.setNote(uri, reaction.note);
+    if (reaction.notify) void vscode.window.showWarningMessage(reaction.notify);
+    if (!reaction.apply || result?.outcome !== "formatted" || !this.client) return [];
+    return this.client.protocol2CodeConverter.asTextEdits(result.edits);
   }
 
   async sendLintOptions(): Promise<void> {
@@ -163,6 +212,7 @@ export class ProjectServer implements vscode.Disposable {
         vars: config.get<string>("vars"),
         asYouType: config.get<boolean>("diagnostics.asYouType"),
       },
+      this.editorOptions(),
       this.folder.uri.fsPath,
       os.homedir(),
     );
@@ -213,6 +263,9 @@ export class ProjectServer implements vscode.Disposable {
       outputChannel: this.output,
       revealOutputChannelOn: RevealOutputChannelOn.Never,
       initializationOptions: options,
+      middleware: {
+        provideDocumentFormattingEdits: (document, _options, token) => this.format(document, token),
+      },
       synchronize: { fileEvents: watcher },
       initializationFailedHandler: (error) => {
         this.output.appendLine(`[dbt S2] ${this.name}: the server failed to start: ${String(error)}`);
@@ -326,6 +379,9 @@ export class Projects implements vscode.Disposable {
   readonly analysed = new AnalysedTexts();
   private readonly analysedEvent = new vscode.EventEmitter<TextAnalysedParams>();
   readonly onDidAnalyse = this.analysedEvent.event;
+  /** Per file: why its last format on save wrote nothing. */
+  private readonly formatNotes = new Map<string, string>();
+  private readonly saves = new SaveWindow();
   /** A file's tooltip line came or went. */
   private readonly lineEvent = new vscode.EventEmitter<string>();
   readonly onDidChangeLine = this.lineEvent.event;
@@ -342,6 +398,7 @@ export class Projects implements vscode.Disposable {
         for (const server of this.servers.values()) {
           if (affectsServer(event, server.folder.uri)) this.scheduleRestart(server, "settings changed");
           else if (event.affectsConfiguration(DISABLED_RULES_SETTING, server.folder.uri)) void server.sendLintOptions();
+          if (EDITOR_SETTINGS.some((key) => event.affectsConfiguration(`dbtS2.${key}`, server.folder.uri))) void server.sendEditorOptions();
         }
       }),
       vscode.window.onDidChangeActiveTextEditor((editor) => {
@@ -351,8 +408,12 @@ export class Projects implements vscode.Disposable {
       }),
       vscode.workspace.onDidOpenTextDocument((doc) => void this.ensureFor(doc)),
       vscode.workspace.onDidCloseTextDocument((doc) => {
-        if (this.analysed.closed(doc.uri.toString())) this.lineEvent.fire(doc.uri.toString());
+        const uri = doc.uri.toString();
+        const hadNote = this.formatNotes.delete(uri);
+        if (this.analysed.closed(uri) || hadNote) this.lineEvent.fire(uri);
       }),
+      vscode.workspace.onWillSaveTextDocument((event) => this.saves.willSave(event.document.uri.toString(), Date.now())),
+      vscode.workspace.onDidSaveTextDocument((doc) => this.saves.didSave(doc.uri.toString())),
       vscode.workspace.onDidChangeWorkspaceFolders(() => void this.discover()),
     );
     const projectFiles = vscode.workspace.createFileSystemWatcher("**/dbt_project.yml");
@@ -373,6 +434,18 @@ export class Projects implements vscode.Disposable {
       if (server.owns(uri) && (!best || server.projectDir.length > best.projectDir.length)) best = server;
     }
     return best;
+  }
+
+  /** Why the last format on save of a file wrote nothing, until it formats or closes. */
+  formatNote(uri: string): string | undefined {
+    return this.formatNotes.get(uri);
+  }
+
+  private setFormatNote(uri: string, note: string | null): void {
+    if ((this.formatNotes.get(uri) ?? null) === note) return;
+    if (note === null) this.formatNotes.delete(uri);
+    else this.formatNotes.set(uri, note);
+    this.lineEvent.fire(uri);
   }
 
   private places(): ProjectPlace[] {
@@ -417,7 +490,10 @@ export class Projects implements vscode.Disposable {
       if (this.servers.has(dir)) continue;
       const folder = vscode.workspace.getWorkspaceFolder(vscode.Uri.file(dir));
       if (!folder) continue;
-      const server: ProjectServer = new ProjectServer(dir, folder, this.output, this.extensionDir, () => this.filtersOf(server));
+      const server: ProjectServer = new ProjectServer(dir, folder, this.output, this.extensionDir, () => this.filtersOf(server), {
+        isSaving: (uri) => this.saves.isSaving(uri, Date.now()),
+        setNote: (uri, note) => this.setFormatNote(uri, note),
+      });
       server.onDidChange((s) => this.changed.fire(s));
       server.onDidAnalyse((params) => {
         if (this.analysed.note(params)) this.lineEvent.fire(params.uri);
