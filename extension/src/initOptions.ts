@@ -1,0 +1,56 @@
+// The `initializationOptions` a server starts with, from the settings. No `vscode` import: unit-tested.
+
+import type { InitializationOptions } from "./generated/InitializationOptions";
+import type { LintOptions } from "./generated/LintOptions";
+import type { EditorOptions } from "./pendingProtocol";
+import { expandPath } from "./serverPath";
+
+/** `editor` is hand-written until the server's protocol export holds it. */
+export type StartOptions = InitializationOptions & { diagnostics: { asYouType: boolean }; editor: EditorOptions };
+
+export interface StartSettings {
+  profilesDir?: string;
+  target?: string;
+  vars?: string;
+  asYouType?: boolean;
+}
+
+/** The settings that reach a running server without a restart, under `dbtS2.`. */
+export const EDITOR_SETTINGS = ["completion.modelsAsRef", "format.sqlfmtPath", "format.sqlfmtArgs", "inlayHints.starColumns"];
+
+export interface EditorSettings {
+  modelsAsRef?: boolean;
+  sqlfmtPath?: string;
+  sqlfmtArgs?: string[];
+  starColumns?: boolean;
+}
+
+export function editorOptions(settings: EditorSettings, workspaceDir: string, home: string): EditorOptions {
+  const sqlfmtPath = settings.sqlfmtPath?.trim() ?? "";
+  return {
+    completion: { modelsAsRef: settings.modelsAsRef ?? true },
+    format: {
+      sqlfmtPath: sqlfmtPath === "" ? "" : expandPath(sqlfmtPath, workspaceDir, home),
+      sqlfmtArgs: (settings.sqlfmtArgs ?? []).filter((arg) => typeof arg === "string"),
+    },
+    inlayHints: { starColumns: settings.starColumns ?? true },
+  };
+}
+
+export function initializationOptions(
+  projectDir: string,
+  lint: LintOptions,
+  settings: StartSettings,
+  editor: EditorOptions,
+  workspaceDir: string,
+  home: string,
+): StartOptions {
+  const options: StartOptions = { projectDir, lint, diagnostics: { asYouType: settings.asYouType ?? true }, editor };
+  const profilesDir = settings.profilesDir?.trim();
+  if (profilesDir) options.profilesDir = expandPath(profilesDir, workspaceDir, home);
+  const target = settings.target?.trim();
+  if (target) options.target = target;
+  const vars = settings.vars?.trim();
+  if (vars) options.vars = vars;
+  return options;
+}

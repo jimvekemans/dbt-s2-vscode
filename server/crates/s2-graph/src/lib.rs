@@ -1,5 +1,6 @@
 //! Project-wide column lineage graph with trace, impact and coverage queries.
 
+mod buffer;
 mod build;
 mod coverage;
 mod index;

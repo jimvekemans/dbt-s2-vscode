@@ -13,6 +13,7 @@ Examples:
   dbt-s2 ping --project .
   dbt-s2 sync --project . --report warehouse-columns.md
   dbt-s2 preview --project . order_payments --cte paid
+  dbt-s2 diagnose --project . models/marts/dim_customer.sql
 
 Where the project comes from:
   --project <dir>    compile the project offline, in-process, with the embedded dbt
@@ -29,6 +30,39 @@ Exit codes:
   1  error (the message names the file, node, relation or variable)
   2  usage error (unknown flag or missing argument)
   3  cannot connect to SingleStore (dbt-s2 ping, dbt-s2 sync, dbt-s2 preview)";
+
+const DIAGNOSE_HELP: &str = "\
+Examples:
+  dbt-s2 diagnose --project . models/marts/dim_customer.sql
+  cat edited.sql | dbt-s2 diagnose --project . models/marts/dim_customer.sql --stdin
+  dbt-s2 diagnose --project . --all --details diagnose-details.txt
+
+Compiles the project offline and reads each file as the editor reads the text on
+screen, without saving it.
+
+With files: one line per problem the editor would underline,
+  <file>:<line>:<column>-<line>:<column> <severity> <code> <message>
+lines and columns from 1, the end just past the problem, sorted; then a count line.
+--stdin reads the text of the one file named from standard input instead of the disk.
+
+With --all: every model, its text as saved, read as if it were typed, and compared
+with what the editor shows for the saved file. Printed are counts and times only,
+never a model name, path or SQL:
+  models read, models equal, models that differ by kind: only typed (problems
+  the saved file does not have), only saved (the reverse), other place (the same
+  problems at other places), other text (anything else); how the texts were read;
+  problems by code and severity, and the fixes offered; time per model (p50, p95,
+  max) in total and per step, and the same for the ten largest templates.
+Steps: jinja (dbt turning the Jinja into SQL), parse (the SQL parsed once more on its
+own, part of trace), trace (the rest of tracing columns), lint, index (positions and
+problems of the file).
+--details writes the names: per model its result, times and differing problems.
+
+Exit codes:
+  0  no error among the problems (with --all: every model equal)
+  1  an error among the problems (with --all: a model differs), or the project does
+     not compile
+  2  usage error";
 
 const LINT_HELP: &str = "\
 Examples:
@@ -317,6 +351,10 @@ pub enum Command {
     /// Show what each chunk of a model's chunked rebuild reads
     #[command(after_long_help = CHUNKS_HELP)]
     Chunks(ChunksArgs),
+
+    /// What the editor would underline for a file, without saving it
+    #[command(after_long_help = DIAGNOSE_HELP)]
+    Diagnose(DiagnoseArgs),
 
     /// Print the compiled SQL of one model
     #[command(after_long_help = "Examples:\n  \
@@ -616,6 +654,37 @@ pub struct ChunksArgs {
 }
 
 #[derive(Debug, Args)]
+pub struct DiagnoseArgs {
+    /// Model files, as paths from the current folder or the project
+    #[arg(required_unless_present = "all", conflicts_with = "all")]
+    pub files: Vec<PathBuf>,
+
+    /// dbt project the files belong to (holds dbt_project.yml)
+    #[arg(long, env = "DBT_S2_PROJECT", default_value = ".")]
+    pub project: PathBuf,
+
+    #[command(flatten)]
+    pub engine: EngineArgs,
+
+    /// Read the text of the one file named from standard input
+    #[arg(long, requires = "files")]
+    pub stdin: bool,
+
+    /// Every model: its saved text read as if typed, compared with the saved file
+    #[arg(long)]
+    pub all: bool,
+
+    /// With --all: write model names, results and differing problems to this file
+    #[arg(long, requires = "all")]
+    pub details: Option<PathBuf>,
+
+    /// Whether to use the warehouse columns kept for this project's connection (by
+    /// dbt-s2 sync or the editor)
+    #[arg(long, env = "DBT_S2_WAREHOUSE_COLUMNS", default_value = "kept")]
+    pub warehouse_columns: WarehouseColumnsArg,
+}
+
+#[derive(Debug, Args)]
 pub struct PingArgs {
     /// dbt project whose profile says where to connect (holds dbt_project.yml)
     #[arg(long, env = "DBT_S2_PROJECT", default_value = ".")]
@@ -731,7 +800,8 @@ impl Command {
             Command::Lsp(_)
             | Command::Ping(_)
             | Command::Sync(_)
-            | Command::Preview(_) => None,
+            | Command::Preview(_)
+            | Command::Diagnose(_) => None,
             Command::Lineage(args) => Some(&args.source),
             Command::Trace(args) => Some(&args.source),
             Command::Impact(args) => Some(&args.source),
@@ -885,6 +955,25 @@ mod tests {
     }
 
     #[test]
+    fn diagnose_help_documents_both_forms_in_plain_words() {
+        let mut diagnose = Cli::command().find_subcommand("diagnose").unwrap().clone();
+        let help = diagnose.render_long_help().to_string();
+        for expected in ["--stdin", "--all", "--details", "only typed", "Exit codes:"] {
+            assert!(
+                help.contains(expected),
+                "dbt-s2 diagnose --help lacks {expected}"
+            );
+        }
+        let lowered = help.to_lowercase();
+        for word in ["render", "buffer", "draft", "token", "lsp", "scope"] {
+            assert!(
+                !lowered.contains(word),
+                "dbt-s2 diagnose --help says {word}"
+            );
+        }
+    }
+
+    #[test]
     fn version_is_the_extension_version() {
         let error = Cli::try_parse_from(["dbt-s2", "--version"]).unwrap_err();
         assert_eq!(error.to_string().trim(), "dbt-s2 0.4.0");
@@ -897,7 +986,7 @@ mod tests {
         for sub in root.get_subcommands() {
             names.push(vec!["dbt-s2", sub.get_name(), "--help"]);
         }
-        assert_eq!(names.len(), 12);
+        assert_eq!(names.len(), 13);
         for argv in names {
             let error = Cli::try_parse_from(&argv).unwrap_err();
             assert_eq!(

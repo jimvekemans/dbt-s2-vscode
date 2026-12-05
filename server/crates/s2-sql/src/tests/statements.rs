@@ -247,10 +247,7 @@ fn an_unclosed_parenthesis_points_at_its_opening() {
     assert_eq!(place(&sql, problem.related[0].0), "20:11-20:12");
     assert_eq!(problem.related[0].1, "This `(` is not closed.");
     let problem = only_problem("select a from t where (a = 1");
-    assert_eq!(
-        problem.message,
-        "Expected `)` at the end: the `(` on line 1 is not closed."
-    );
+    assert_eq!(problem.message, golden_blocks("also said")[0]);
 }
 
 #[test]

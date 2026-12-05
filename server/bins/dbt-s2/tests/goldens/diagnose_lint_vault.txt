@@ -1,0 +1,5 @@
+models/marts/fct_order_contract.sql:1:32-1:40 error contract-column `fct_order_contract` has an enforced contract, and the SQL returns `order_ts`, which the YAML does not list. dbt refuses to build the model.
+models/marts/orders_per_country.sql:15:14-15:34 warning chunk-group This GROUP BY leaves out the chunk key (`hub_customer_hkey`): rows of one group can sit in different chunks, and each chunk returns its own part of the group.
+models/marts/orders_per_country.sql:20:5-20:9 warning chunk-window This window has no PARTITION BY: in a chunked rebuild it only sees the rows of one chunk at a time.
+models/marts/orders_per_country.sql:23:7-23:9 warning chunk-limit In a chunked rebuild this LIMIT applies to each chunk on its own, so the table can end up with 4 times as many rows.
+4 problems: 1 error, 3 warnings, 0 information, 0 hints

@@ -6,8 +6,13 @@
 //! and then serves one project.
 
 mod analysis;
+mod buffer;
 mod describe;
+pub mod diagnose;
+#[doc(hidden)]
+pub use buffer::fail_analysis_of;
 mod diagnostics;
+mod documents;
 mod jinja;
 mod lint;
 mod live;
@@ -17,9 +22,11 @@ mod paths;
 mod preview;
 pub mod protocol;
 mod reports;
+mod scratch;
 mod server;
 mod shown_sql;
 mod transport;
+mod waiting;
 mod worker;
 
 use std::io::BufReader;
@@ -59,6 +66,14 @@ pub struct ServerOptions {
     pub debounce: Duration,
     /// Lint rule names, as the client gave them.
     pub disabled_rules: Vec<String>,
+    pub as_you_type: AsYouType,
+}
+
+/// Whether problems follow the text on screen or the last save.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AsYouType {
+    Diagnostics,
+    OnSave,
 }
 
 impl ServerOptions {
@@ -82,6 +97,10 @@ impl ServerOptions {
                 .lint
                 .map(|lint| lint.disabled_rules)
                 .unwrap_or_default(),
+            as_you_type: match options.diagnostics.and_then(|found| found.as_you_type) {
+                Some(false) => AsYouType::OnSave,
+                _ => AsYouType::Diagnostics,
+            },
         }
     }
 
@@ -301,7 +320,7 @@ fn prepare_capabilities() -> ServerCapabilities {
         text_document_sync: Some(TextDocumentSyncCapability::Options(
             TextDocumentSyncOptions {
                 open_close: Some(true),
-                change: Some(TextDocumentSyncKind::NONE),
+                change: Some(TextDocumentSyncKind::FULL),
                 save: Some(TextDocumentSyncSaveOptions::SaveOptions(SaveOptions {
                     include_text: Some(false),
                 })),

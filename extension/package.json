@@ -356,6 +356,39 @@
           "markdownDescription": "Open the `.sql` files of a dbt project's models, macros, tests, analyses and snapshots as Jinja SQL, with Jinja in its own colours.",
           "scope": "resource"
         },
+        "dbtS2.diagnostics.asYouType": {
+          "type": "boolean",
+          "default": true,
+          "markdownDescription": "Check a file while you type. Off: only when you save.",
+          "scope": "resource"
+        },
+        "dbtS2.completion.modelsAsRef": {
+          "type": "boolean",
+          "default": true,
+          "markdownDescription": "In a model file, insert a model as `{{ ref('…') }}`. Off: as its table name.",
+          "scope": "resource"
+        },
+        "dbtS2.format.sqlfmtPath": {
+          "type": "string",
+          "default": "",
+          "markdownDescription": "Path to the `sqlfmt` that formats on save and with Format Document. Empty: `sqlfmt` on `PATH`. Only your user settings can set this, not a workspace.",
+          "scope": "machine"
+        },
+        "dbtS2.format.sqlfmtArgs": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": [],
+          "markdownDescription": "Extra arguments for `sqlfmt`, given before `-`.",
+          "scope": "resource"
+        },
+        "dbtS2.inlayHints.starColumns": {
+          "type": "boolean",
+          "default": true,
+          "markdownDescription": "After a `*` whose columns are known, show how many columns it stands for.",
+          "scope": "resource"
+        },
         "dbtS2.lineage.depth": {
           "type": "integer",
           "default": 1,
@@ -435,6 +468,17 @@
           "maximum": 600,
           "markdownDescription": "Seconds after which a preview is stopped, on the warehouse too.",
           "scope": "resource"
+        }
+      }
+    },
+    "configurationDefaults": {
+      "[jinja-sql]": {
+        "editor.defaultFormatter": "dbt-s2.dbt-s2",
+        "editor.semanticHighlighting.enabled": true,
+        "editor.quickSuggestions": {
+          "other": "offWhenInlineCompletions",
+          "comments": "off",
+          "strings": "on"
         }
       }
     },

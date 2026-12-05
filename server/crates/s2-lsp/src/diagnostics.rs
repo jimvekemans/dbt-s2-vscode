@@ -4,14 +4,21 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use lsp_types::{Diagnostic, DiagnosticSeverity, NumberOrString, Position, Range};
-use s2_catalog::{Completeness, SchemaLookup};
-use s2_lineage::{IssueKind, QueryLineage};
+use lsp_types::{
+    Diagnostic, DiagnosticRelatedInformation, DiagnosticSeverity, Location,
+    NumberOrString, Position, Range,
+};
+use s2_diagnose::{Problem, Severity, TextKind, World, gather_problems};
+use s2_draft::{JinjaProblem, check_jinja, describe_unknown_macro, scan_jinja};
 use s2_project::{LoadProblem, NodeId};
 use s2_sourcemap::{TemplateLocation, TextSpan};
 use s2_sql::sqlparser::keywords::Keyword;
 use s2_sql::sqlparser::tokenizer::Token;
-use s2_sql::{LineColumn, SqlText, locate_span, parse_statements};
+use s2_sql::{
+    LineColumn, SqlText, describe_unclosed_parenthesis, parse_statements_tolerantly,
+};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
 
 use crate::analysis::{Analysis, FileIndex, RenderIndex, range_of};
 use crate::describe::standardize_wording;
@@ -28,16 +35,7 @@ pub fn gather_diagnostics(analysis: &Analysis) -> BTreeMap<String, Vec<Diagnosti
         let Some(file) = analysis.file_index(node) else {
             continue;
         };
-        let mut diagnostics = gather_engine_problems(analysis, file, path, node);
-        diagnostics.extend(gather_syntax_errors(analysis, file, node));
-        diagnostics.extend(gather_column_issues(analysis, file, node));
-        let mut seen = Vec::new();
-        diagnostics.retain(|diagnostic| {
-            let key = (diagnostic.range, diagnostic.message.clone());
-            let fresh = !seen.contains(&key);
-            seen.push(key);
-            fresh
-        });
+        let diagnostics = gather_file_diagnostics(analysis, file, path, node);
         by_file.insert(analysis.file_uri(path), diagnostics);
     }
     for path in analysis.orphan_files() {
@@ -72,6 +70,81 @@ pub fn gather_diagnostics(analysis: &Analysis) -> BTreeMap<String, Vec<Diagnosti
         diagnostics.extend(found);
     }
     by_file
+}
+
+/// One model file's problems, the lint's aside: the engine's, SQL syntax errors and
+/// columns that cannot be found.
+fn gather_file_diagnostics(
+    analysis: &Analysis,
+    file: &FileIndex,
+    path: &Path,
+    node: &NodeId,
+) -> Vec<Diagnostic> {
+    let mut diagnostics = gather_engine_problems(analysis, file, path, node);
+    diagnostics.extend(gather_sql_problems(analysis, file, node));
+    let mut seen = Vec::new();
+    diagnostics.retain(|diagnostic| {
+        let key = (diagnostic.range, diagnostic.message.clone());
+        let fresh = !seen.contains(&key);
+        seen.push(key);
+        fresh
+    });
+    diagnostics
+}
+
+/// As `gather_diagnostics` has them for a saved file, for the file of `analysis`'s
+/// text on screen: its own problems, then the errors of the last load in that file.
+pub fn gather_buffer_diagnostics(
+    analysis: &Analysis,
+    file: &FileIndex,
+    node: &NodeId,
+) -> Vec<Diagnostic> {
+    let mut diagnostics = gather_file_diagnostics(analysis, file, &file.path, node);
+    let found: Vec<Diagnostic> = analysis
+        .project
+        .snapshot
+        .load_problems
+        .iter()
+        .filter(|problem| problem.file == file.path)
+        .map(|problem| {
+            let (message, _) = split_engine_message(&problem.message);
+            let range = locate_load_problem(&file.template, problem);
+            prepare_diagnostic(range, DiagnosticSeverity::ERROR, message, "load")
+        })
+        .collect();
+    diagnostics.retain(|diagnostic| {
+        !found
+            .iter()
+            .any(|load| load.range.start == diagnostic.range.start)
+    });
+    diagnostics.extend(found);
+    diagnostics
+}
+
+/// The `jinja` error for text on screen the engine could not render: at the place
+/// it gave in this file, else at `elsewhere`; a place in another file is named.
+pub fn prepare_jinja_diagnostic(
+    template: &SqlText,
+    path: &Path,
+    message: &str,
+    at: Option<(&Path, LineColumn)>,
+    elsewhere: TextRange,
+) -> Diagnostic {
+    let message = standardize_wording(message);
+    let (range, message) = match at {
+        Some((file, at)) if file == path => (range_at_word(template, at), message),
+        Some((file, at)) => (
+            elsewhere,
+            format!(
+                "{message} (in {}:{}:{})",
+                file.display(),
+                at.line,
+                at.column
+            ),
+        ),
+        None => (elsewhere, message),
+    };
+    prepare_diagnostic(range, DiagnosticSeverity::ERROR, message, "jinja")
 }
 
 /// By file URI: errors the engine reported while loading, where it located them.
@@ -131,12 +204,18 @@ fn gather_engine_problems(
     node: &NodeId,
 ) -> Vec<Diagnostic> {
     analysis
-        .project
-        .snapshot
-        .problems
-        .iter()
-        .filter(|problem| problem.node == *node)
+        .render_problems(node)
+        .into_iter()
         .map(|problem| {
+            let names = analysis.macro_names();
+            let own = describe_jinja_problem(
+                file.template.as_str(),
+                Some(&problem.message),
+                &names,
+            );
+            if let Some(own) = own {
+                return prepare_jinja_problem_diagnostic(&file.template, &own);
+            }
             let (message, location) = split_engine_message(&problem.message);
             let here = location
                 .as_ref()
@@ -154,6 +233,58 @@ fn gather_engine_problems(
             prepare_diagnostic(range, DiagnosticSeverity::ERROR, message, "jinja")
         })
         .collect()
+}
+
+/// A Jinja problem of a template in dbt S2's words when it has them: the first tag
+/// that is not complete, else a call of a macro that does not exist.
+pub fn describe_jinja_problem(
+    template: &str,
+    engine_message: Option<&str>,
+    macro_names: &[String],
+) -> Option<JinjaProblem> {
+    let scan = scan_jinja(template);
+    if let Some(first) = check_jinja(&scan).into_iter().next() {
+        return Some(first);
+    }
+    let name = find_unknown_macro(engine_message?)?;
+    let call = scan
+        .tags
+        .iter()
+        .flat_map(|tag| &tag.calls)
+        .find(|call| call.name == name)?;
+    Some(describe_unknown_macro(call, macro_names))
+}
+
+/// `nope` of the engine's "Jinja macro or function `nope` is unknown".
+fn find_unknown_macro(message: &str) -> Option<&str> {
+    let rest = message.split_once("macro or function `")?.1;
+    let (name, rest) = rest.split_once('`')?;
+    rest.trim_start().starts_with("is unknown").then_some(name)
+}
+
+pub fn prepare_jinja_problem_diagnostic(
+    template: &SqlText,
+    problem: &JinjaProblem,
+) -> Diagnostic {
+    let severity = match problem.severity {
+        Severity::Error => DiagnosticSeverity::ERROR,
+        Severity::Warning => DiagnosticSeverity::WARNING,
+        Severity::Hint => DiagnosticSeverity::HINT,
+    };
+    let range = range_of(template, problem.at);
+    let mut diagnostic =
+        prepare_diagnostic(range, severity, problem.message.clone(), "jinja");
+    let fixes: Vec<FixData> = problem
+        .fix
+        .iter()
+        .map(|fix| FixData {
+            title: fix.title.clone(),
+            range: range_of(template, fix.replace),
+            new_text: fix.with.clone(),
+        })
+        .collect();
+    diagnostic.data = prepare_fix_data(&fixes);
+    diagnostic
 }
 
 /// The engine's message without its location line and boilerplate prefix, and the
@@ -191,84 +322,6 @@ fn range_at_word(template: &SqlText, at: LineColumn) -> TextRange {
         .find(|c: char| !(c.is_alphanumeric() || c == '_'))
         .unwrap_or(template.as_str().len() - start);
     range_of(template, TextSpan::new(start, start + word.max(1)))
-}
-
-fn gather_syntax_errors(
-    analysis: &Analysis,
-    file: &FileIndex,
-    node: &NodeId,
-) -> Vec<Diagnostic> {
-    let has_problems = analysis
-        .find_lineage(node)
-        .is_some_and(|lineage| !lineage.problems.is_empty());
-    if !has_problems {
-        return Vec::new();
-    }
-    let mut diagnostics = Vec::new();
-    for render in &file.renders {
-        let parsed = parse_statements(render.compiled.as_str());
-        for problem in &parsed.problems {
-            let offset = problem.error_offset.unwrap_or(problem.statement_span.start);
-            let at =
-                TextSpan::new(offset, (offset + 1).min(render.compiled.as_str().len()));
-            let message = standardize_syntax_message(&problem.message);
-            diagnostics.push(locate_compiled_problem(file, render, at, message));
-        }
-    }
-    diagnostics
-}
-
-fn standardize_syntax_message(message: &str) -> String {
-    let text = match message.find(" at Line: ") {
-        Some(position) => &message[..position],
-        None => message,
-    };
-    let text = text
-        .trim_start_matches("sql parser error: ")
-        .replace("Expected: ", "expected ");
-    format!("SQL syntax error: {text}")
-}
-
-/// At the template text, or on the `{{ ... }}` call that produced it.
-fn locate_compiled_problem(
-    file: &FileIndex,
-    render: &RenderIndex,
-    at: TextSpan,
-    message: String,
-) -> Diagnostic {
-    match render.template_location(at) {
-        TemplateLocation::Exact(span) => prepare_diagnostic(
-            range_of(&file.template, span),
-            DiagnosticSeverity::ERROR,
-            message,
-            "sql",
-        ),
-        TemplateLocation::InsideMacroCall { call } => {
-            let call_text = file.template.slice(call);
-            let call_text = call_text
-                .trim_start_matches("{{")
-                .trim_end_matches("}}")
-                .trim_matches(['-', ' ']);
-            let rendered_from = render
-                .compiled_spans(call)
-                .first()
-                .map_or(at.start, |rendered| rendered.start);
-            let before = render.compiled.slice(TextSpan::new(0, rendered_from));
-            let hint = describe_misplaced_chunk_macro(call_text, before);
-            prepare_diagnostic(
-                range_of(&file.template, call),
-                DiagnosticSeverity::ERROR,
-                format!("{message} (in the SQL that `{call_text}` renders to){hint}"),
-                "sql",
-            )
-        }
-        TemplateLocation::Injected => prepare_diagnostic(
-            TextRange::default(),
-            DiagnosticSeverity::ERROR,
-            format!("{message} (in SQL dbt added to this model)"),
-            "sql",
-        ),
-    }
 }
 
 const CHUNK_AND_HERE: &str = " This select already has a WHERE: use `chunk_and` here.";
@@ -319,48 +372,238 @@ fn describe_misplaced_chunk_macro(call_text: &str, before: &str) -> &'static str
     }
 }
 
-fn gather_column_issues(
+/// The SQL problems of every render, found in the compiled SQL and shown in the
+/// template: at the text the person wrote, else on the Jinja call that wrote it.
+fn gather_sql_problems(
     analysis: &Analysis,
     file: &FileIndex,
     node: &NodeId,
 ) -> Vec<Diagnostic> {
+    let Some(project_node) = analysis.find_project_node(node) else {
+        return Vec::new();
+    };
     let mut diagnostics = Vec::new();
     for render in &file.renders {
-        let Some(lineage) = analysis.query_lineage(node, render.variant) else {
-            continue;
+        let statements = parse_statements_tolerantly(render.compiled.as_str());
+        let produced = render.produced_spans();
+        let world = World {
+            schemas: &analysis.project.catalog,
+            default_database: analysis.project.snapshot.default_database.clone(),
+            kind: TextKind::Model {
+                relation: project_node.relation.clone(),
+            },
+            models: analysis.known_models(),
+            sources: analysis.known_sources(),
+            produced_by_jinja: &produced,
         };
-        let severity = match reads_only_known_relations(analysis, lineage) {
-            true => DiagnosticSeverity::WARNING,
-            false => DiagnosticSeverity::HINT,
-        };
-        for issue in &lineage.issues {
-            let code = match issue.kind {
-                IssueKind::UnknownColumn => "unknown-column",
-                IssueKind::AmbiguousColumn => "ambiguous-column",
-                _ => continue,
-            };
-            let Some(at) = locate_span(&render.compiled, issue.at) else {
-                continue;
-            };
-            let message = standardize_wording(&issue.message);
-            let mut diagnostic = locate_compiled_problem(file, render, at, message);
-            diagnostic.severity = Some(severity);
-            diagnostic.code = Some(NumberOrString::String(code.to_string()));
-            diagnostics.push(diagnostic);
+        for problem in gather_problems(&render.compiled, &statements, &world) {
+            diagnostics.push(locate_problem(analysis, file, render, problem));
         }
     }
     diagnostics
 }
 
-/// Every relation the query reads has all its columns known.
-fn reads_only_known_relations(analysis: &Analysis, lineage: &QueryLineage) -> bool {
-    lineage.relations_read.iter().all(|read| {
-        analysis
-            .project
-            .catalog
-            .find_relation(&read.relation)
-            .is_some_and(|(_, schema)| schema.completeness == Completeness::Closed)
-    })
+/// A problem of the compiled SQL in the template; its fixes only where the text they
+/// replace is the person's own.
+fn locate_problem(
+    analysis: &Analysis,
+    file: &FileIndex,
+    render: &RenderIndex,
+    problem: Problem,
+) -> Diagnostic {
+    let exact = |at: TextSpan| match render.template_location(at) {
+        TemplateLocation::Exact(span) => Some(span),
+        _ => None,
+    };
+    let message = restate_unclosed_parenthesis(&problem, file, &exact);
+    let mut diagnostic = match render.template_location(problem.at) {
+        TemplateLocation::Exact(span) => prepare_problem_diagnostic(
+            range_of(&file.template, span),
+            &problem,
+            message,
+        ),
+        TemplateLocation::InsideMacroCall { call } => {
+            let call_text = file.template.slice(call);
+            let call_text = call_text
+                .trim_start_matches("{{")
+                .trim_end_matches("}}")
+                .trim_matches(['-', ' ']);
+            let rendered_from = render
+                .compiled_spans(call)
+                .first()
+                .map_or(problem.at.start, |rendered| rendered.start);
+            let before = render.compiled.slice(TextSpan::new(0, rendered_from));
+            let hint = describe_misplaced_chunk_macro(call_text, before);
+            let message =
+                format!("{message} (in the SQL that `{call_text}` renders to){hint}");
+            let mut diagnostic = prepare_problem_diagnostic(
+                range_of(&file.template, call),
+                &problem,
+                message,
+            );
+            diagnostic.data = None;
+            return diagnostic;
+        }
+        TemplateLocation::Injected => {
+            let message = format!("{message} (in SQL dbt added to this model)");
+            let mut diagnostic =
+                prepare_problem_diagnostic(TextRange::default(), &problem, message);
+            diagnostic.data = None;
+            return diagnostic;
+        }
+    };
+    let uri = analysis.file_uri(&file.path);
+    let related: Vec<DiagnosticRelatedInformation> = problem
+        .related
+        .iter()
+        .filter_map(|related| {
+            let span = exact(related.at)?;
+            Some(DiagnosticRelatedInformation {
+                location: Location {
+                    uri: uri.parse().ok()?,
+                    range: to_lsp_range(range_of(&file.template, span)),
+                },
+                message: related.message.clone(),
+            })
+        })
+        .collect();
+    diagnostic.related_information = (!related.is_empty()).then_some(related);
+    let fixes: Vec<FixData> = problem
+        .fixes
+        .iter()
+        .filter_map(|fix| {
+            Some(FixData {
+                title: fix.title.clone(),
+                range: range_of(&file.template, exact(fix.replace)?),
+                new_text: fix.with.clone(),
+            })
+        })
+        .collect();
+    diagnostic.data = prepare_fix_data(&fixes);
+    diagnostic
+}
+
+/// A problem found in the text itself, at its place there, with its fixes.
+pub fn prepare_text_diagnostic(
+    template: &SqlText,
+    uri: &str,
+    problem: &Problem,
+) -> Diagnostic {
+    let mut diagnostic = prepare_problem_diagnostic(
+        range_of(template, problem.at),
+        problem,
+        problem.message.clone(),
+    );
+    let related: Vec<DiagnosticRelatedInformation> = problem
+        .related
+        .iter()
+        .filter_map(|related| {
+            Some(DiagnosticRelatedInformation {
+                location: Location {
+                    uri: uri.parse().ok()?,
+                    range: to_lsp_range(range_of(template, related.at)),
+                },
+                message: related.message.clone(),
+            })
+        })
+        .collect();
+    diagnostic.related_information = (!related.is_empty()).then_some(related);
+    let fixes: Vec<FixData> = problem
+        .fixes
+        .iter()
+        .map(|fix| FixData {
+            title: fix.title.clone(),
+            range: range_of(template, fix.replace),
+            new_text: fix.with.clone(),
+        })
+        .collect();
+    diagnostic.data = prepare_fix_data(&fixes);
+    diagnostic
+}
+
+/// The line inside the message is the template's, not the compiled SQL's.
+fn restate_unclosed_parenthesis(
+    problem: &Problem,
+    file: &FileIndex,
+    exact: &dyn Fn(TextSpan) -> Option<TextSpan>,
+) -> String {
+    let message = &problem.message;
+    let unclosed =
+        message.starts_with("Expected `)` ") && message.ends_with("is not closed.");
+    let opening = problem
+        .related
+        .first()
+        .and_then(|related| exact(related.at));
+    let (true, Some(opening)) = (unclosed, opening) else {
+        return message.clone();
+    };
+    let line = file.template.line_column(opening.start).line;
+    let stop = message
+        .strip_prefix("Expected `)` before `")
+        .and_then(|rest| rest.split_once('`'))
+        .map(|(word, _)| word);
+    describe_unclosed_parenthesis(stop, line)
+}
+
+fn prepare_problem_diagnostic(
+    range: TextRange,
+    problem: &Problem,
+    message: String,
+) -> Diagnostic {
+    let severity = match problem.severity {
+        Severity::Error => DiagnosticSeverity::ERROR,
+        Severity::Warning => DiagnosticSeverity::WARNING,
+        Severity::Hint => DiagnosticSeverity::HINT,
+    };
+    prepare_diagnostic(range, severity, message, problem.code.id())
+}
+
+/// A fix offered for a diagnostic, kept in its `data`: an edit of the template.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FixData {
+    pub title: String,
+    pub range: TextRange,
+    pub new_text: String,
+}
+
+fn prepare_fix_data(fixes: &[FixData]) -> Option<Value> {
+    (!fixes.is_empty()).then(|| json!({ "fixes": fixes }))
+}
+
+pub fn read_fix_data(diagnostic: &Diagnostic) -> Vec<FixData> {
+    diagnostic
+        .data
+        .as_ref()
+        .and_then(|data| serde_json::from_value(data["fixes"].clone()).ok())
+        .unwrap_or_default()
+}
+
+/// The diagnostic with its fixes kept, moved by `move_range`; those that cannot be
+/// moved are left out.
+pub fn move_fix_data(
+    diagnostic: &mut Diagnostic,
+    move_range: &dyn Fn(TextRange) -> Option<TextRange>,
+) {
+    let fixes: Vec<FixData> = read_fix_data(diagnostic)
+        .into_iter()
+        .filter_map(|fix| {
+            Some(FixData {
+                range: move_range(fix.range)?,
+                ..fix
+            })
+        })
+        .collect();
+    if diagnostic.data.is_some() {
+        diagnostic.data = prepare_fix_data(&fixes);
+    }
+}
+
+fn to_lsp_range(range: TextRange) -> Range {
+    Range {
+        start: Position::new(range.start.line, range.start.character),
+        end: Position::new(range.end.line, range.end.character),
+    }
 }
 
 fn prepare_diagnostic(
@@ -470,14 +713,5 @@ mod tests {
         ] {
             assert_eq!(find_where_before(before), expected, "{before}");
         }
-    }
-
-    #[test]
-    fn syntax_message_loses_the_compiled_position() {
-        let message = "Expected: an expression, found: * at Line: 2, Column: 83";
-        assert_eq!(
-            standardize_syntax_message(message),
-            "SQL syntax error: expected an expression, found: *"
-        );
     }
 }

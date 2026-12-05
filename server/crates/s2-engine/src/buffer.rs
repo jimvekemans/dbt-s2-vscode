@@ -1,13 +1,13 @@
-//! Rendering text that is not saved: one model's template, in the task context of
-//! the last render pass, the way `renderable/default.rs` renders it, minus every
-//! write (compiled-SQL cache, ephemeral files) and minus the shared span records.
+//! Rendering the text on screen: one model's template, in the task context of the
+//! last render pass, the way `renderable/default.rs` renders it, minus every write
+//! (compiled-SQL cache, ephemeral files) and minus the shared span records.
 
 use std::path::Path;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 
 use dbt_common::constants::DBT_EPHEMERAL_DIR_NAME;
-use dbt_common::{CompiledSpans, ErrorCode, FsResult, MacroSpan, fs_err};
+use dbt_common::{CompiledSpans, FsError, FsResult, MacroSpan};
 use dbt_jinja_utils::edit_mapping::EditMapping;
 use dbt_jinja_utils::listener::{
     DefaultRenderingEventListener, DefaultRenderingEventListenerFactory,
@@ -28,18 +28,20 @@ use minijinja::{MacroSpans, OutputTrackerLocation};
 use s2_sourcemap::{RenderSpans, SpanPair, TextSpan};
 
 use crate::client::CatalogClient;
+use crate::spans::KeptContext;
+use crate::{CannotRender, TemplatePlace};
 
-/// Listeners for one unsaved render: spans kept here, questions answered by the
+/// Listeners for one render of the text on screen: spans kept here, questions answered by the
 /// client without being recorded.
-pub(crate) struct UnsavedSpanFactory {
+pub(crate) struct BufferSpanFactory {
     inner: DefaultRenderingEventListenerFactory,
     client: Arc<CatalogClient>,
     spans: Mutex<RenderSpans>,
 }
 
-impl UnsavedSpanFactory {
-    pub fn new(client: Arc<CatalogClient>) -> UnsavedSpanFactory {
-        UnsavedSpanFactory {
+impl BufferSpanFactory {
+    pub fn new(client: Arc<CatalogClient>) -> BufferSpanFactory {
+        BufferSpanFactory {
             inner: DefaultRenderingEventListenerFactory::default(),
             client,
             spans: Mutex::new(RenderSpans::default()),
@@ -51,7 +53,7 @@ impl UnsavedSpanFactory {
     }
 }
 
-impl RenderingEventListenerFactory for UnsavedSpanFactory {
+impl RenderingEventListenerFactory for BufferSpanFactory {
     fn create_listeners(
         &self,
         filename: &Path,
@@ -119,31 +121,42 @@ impl RenderingEventListenerFactory for UnsavedSpanFactory {
     }
 }
 
+/// Why a render of the text on screen produced no SQL.
+pub(crate) enum BufferFailure {
+    NotAModel,
+    Fork(Box<FsError>),
+}
+
+impl From<Box<FsError>> for BufferFailure {
+    fn from(error: Box<FsError>) -> BufferFailure {
+        BufferFailure::Fork(error)
+    }
+}
+
 /// On the fork's blocking pool, as the task runner renders a node.
-pub(crate) async fn render_unsaved_text(
-    ctx: TaskRunnerCtx,
-    listeners: Arc<UnsavedSpanFactory>,
+pub(crate) async fn render_buffer_text(
+    kept: KeptContext,
+    listeners: Arc<BufferSpanFactory>,
     unique_id: String,
     text: String,
-) -> FsResult<String> {
-    let render = move || render_text(&ctx, &listeners, &unique_id, &text);
+) -> Result<String, BufferFailure> {
+    let render = move || render_text(&kept, &listeners, &unique_id, &text);
     run_blocking_task_operation_with_wait_parents(render, None).await?
 }
 
 fn render_text(
-    ctx: &TaskRunnerCtx,
-    listeners: &Arc<UnsavedSpanFactory>,
+    kept: &KeptContext,
+    listeners: &Arc<BufferSpanFactory>,
     unique_id: &str,
     text: &str,
-) -> FsResult<String> {
+) -> Result<String, BufferFailure> {
     let _unrecorded = listeners.client.enter_unrecorded();
+    let ctx = &kept.ctx;
     let node = ctx
         .nodes()
         .get_node_owned(unique_id)
         .filter(|node| node.resource_type() == NodeType::Model)
-        .ok_or_else(|| {
-            fs_err!(ErrorCode::Generic, "not a model of the last render pass")
-        })?;
+        .ok_or(BufferFailure::NotAModel)?;
     let base_context = ctx.run_base_context(node.as_ref())?;
     // Unvalidated: a `ref` typed since the last compile is not in `depends_on` yet.
     let (compile_context, _) = ctx.build_compile_node_context(
@@ -157,7 +170,7 @@ fn render_text(
         .into_owned();
     let rendered = render_sql(
         text,
-        &ctx.env,
+        &kept.limited_env(),
         &compile_context,
         listeners.as_ref(),
         &filename,
@@ -196,3 +209,38 @@ fn rewrite_sql(
     mapping.remap_macro_spans(macro_spans, &edited);
     Ok(edited)
 }
+
+/// The engine's message without the boilerplate in front and the place behind it.
+pub(crate) fn describe_render_failure(
+    error: &FsError,
+    project_dir: &Path,
+) -> CannotRender {
+    let text = error.to_string();
+    if text.contains(OUT_OF_FUEL) {
+        return CannotRender::TookTooLong;
+    }
+    let text = match text.rfind("(in ") {
+        Some(start) if text.trim_end().ends_with(')') => &text[..start],
+        _ => text.as_str(),
+    };
+    let text = text.trim();
+    let message = text
+        .strip_prefix(RENDER_PREFIX)
+        .unwrap_or(text)
+        .trim()
+        .to_string();
+    let at = error.location.as_ref().map(|location| TemplatePlace {
+        file: location
+            .file
+            .strip_prefix(project_dir)
+            .unwrap_or(&location.file)
+            .to_path_buf(),
+        line: location.line,
+        column: location.col,
+    });
+    CannotRender::Jinja { message, at }
+}
+
+/// minijinja's `ErrorKind::OutOfFuel`, as the fork's error shows it.
+const OUT_OF_FUEL: &str = "engine ran out of fuel";
+const RENDER_PREFIX: &str = "Failed to render SQL";

@@ -12,6 +12,7 @@ import type { ProjectServer, Projects } from "./projects";
 import { coverageMarkdown } from "./reports";
 import { describeStatus, percent } from "./liveText";
 import { errorText, type ReportDocuments } from "./reportDocuments";
+import { scratchLine } from "./scratch";
 
 export class StatusBar implements vscode.Disposable {
   private readonly item = vscode.window.createStatusBarItem("dbtS2.status", vscode.StatusBarAlignment.Left, 10);
@@ -25,6 +26,7 @@ export class StatusBar implements vscode.Disposable {
     this.item.command = "dbtS2.statusMenu";
     this.disposables.push(
       projects.onDidChange(() => this.render()),
+      projects.onDidChangeLine(() => this.render()),
       vscode.extensions.onDidChange(() => this.render()),
       vscode.commands.registerCommand("dbtS2.statusMenu", () => this.menu()),
       vscode.commands.registerCommand("dbtS2.reindex", () => this.withServer((s) => s.request(REINDEX))),
@@ -94,6 +96,19 @@ export class StatusBar implements vscode.Disposable {
         for (const file of status.staleFiles.slice(0, 5)) tooltip.appendMarkdown(`\n- ${file}`);
         if (status.staleFiles.length > 5) tooltip.appendMarkdown(`\n- and ${status.staleFiles.length - 5} more`);
       }
+    }
+    const doc = vscode.window.activeTextEditor?.document;
+    const route = this.projects.routeFor(doc);
+    const formatNote = doc ? this.projects.formatNote(doc.uri.toString()) : undefined;
+    if (formatNote && !this.item.text.endsWith("$(warning)")) this.item.text += " $(warning)";
+    const lines = [
+      route?.scratch && route.server === server ? scratchLine(server.name) : undefined,
+      doc ? this.projects.analysed.line(doc.uri.toString()) : undefined,
+      formatNote,
+    ];
+    for (const line of lines.filter((l) => l !== undefined)) {
+      tooltip.appendMarkdown("\n\n");
+      tooltip.appendText(line);
     }
     const note = powerUserNote(vscode.extensions.all.map((extension) => extension.id));
     if (note) {

@@ -15,6 +15,9 @@ use ts_rs::TS;
 pub mod method {
     /// Notification, server to client: [`super::StatusParams`].
     pub const STATUS: &str = "dbtS2/status";
+    /// Notification, server to client, after each attempt to read the newest text of
+    /// an open file: [`super::TextAnalysedParams`].
+    pub const TEXT_ANALYSED: &str = "dbtS2/textAnalysed";
     /// [`super::DocumentPosition`] → [`super::ColumnAt`], or null off a column.
     /// Fails with [`super::NoLineage`] when the file has no lineage.
     pub const COLUMN_AT: &str = "dbtS2/columnAt";
@@ -122,6 +125,45 @@ pub struct InitializationOptions {
     #[serde(default)]
     #[ts(optional)]
     pub lint: Option<LintOptions>,
+    #[serde(default)]
+    #[ts(optional)]
+    pub diagnostics: Option<DiagnosticsOptions>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "TextAnalysedParams.ts")]
+pub struct TextAnalysedParams {
+    pub uri: String,
+    pub version: i32,
+    pub outcome: TextAnalysedOutcome,
+}
+
+/// How the newest text of an open file was read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "TextAnalysedOutcome.ts")]
+pub enum TextAnalysedOutcome {
+    /// Every answer on this file is about this text.
+    Current,
+    /// Its Jinja is not complete; answers come from the last text that was read.
+    JinjaIncomplete,
+    TookTooLong,
+    /// The project is being read; this text is read when it is.
+    WaitingForProject,
+    /// dbt S2 failed on this text; answers come from the last text that was read.
+    Failed,
+}
+
+/// When problems are published.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "DiagnosticsOptions.ts")]
+pub struct DiagnosticsOptions {
+    /// Problems of the text on screen while typing; `false` publishes them on save
+    /// only. Default true.
+    #[serde(default)]
+    #[ts(optional)]
+    pub as_you_type: Option<bool>,
 }
 
 /// Which lint findings are published.
@@ -928,6 +970,7 @@ pub fn export_typescript(out_dir: &Path) -> Result<(), ts_rs::ExportError> {
     CellText::export_all(&config)?;
     StatementLog::export_all(&config)?;
     LintOptions::export_all(&config)?;
+    TextAnalysedParams::export_all(&config)?;
     ChunkPlanParams::export_all(&config)?;
     ChunkPlanView::export_all(&config)?;
     ExplainRuleParams::export_all(&config)?;
@@ -939,6 +982,7 @@ pub fn export_typescript(out_dir: &Path) -> Result<(), ts_rs::ExportError> {
 fn render_method_names() -> String {
     let names = [
         ("STATUS", method::STATUS),
+        ("TEXT_ANALYSED", method::TEXT_ANALYSED),
         ("COLUMN_AT", method::COLUMN_AT),
         ("TRACE_LEVEL", method::TRACE_LEVEL),
         ("NEIGHBOURHOOD", method::NEIGHBOURHOOD),

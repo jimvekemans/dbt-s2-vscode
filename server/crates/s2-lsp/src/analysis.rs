@@ -5,9 +5,12 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
-use s2_graph::{ColumnId, IndexedProject, NodeLineage};
+use s2_diagnose::{KnownModel, KnownSource};
+use s2_graph::{ColumnEdge, ColumnId, IndexedProject, NodeLineage};
 use s2_lineage::{BaseColumn, QueryLineage, SymbolKind, SymbolTarget};
-use s2_project::{NodeId, NodeKind, ProjectNode, RenderVariant};
+use s2_project::{
+    NodeId, NodeKind, ProjectNode, ProjectSnapshot, RenderProblem, RenderVariant,
+};
 use s2_sourcemap::{SourceMap, TemplateLocation, TextSpan};
 use s2_sql::{SqlText, Utf16Position, locate_span};
 
@@ -32,12 +35,26 @@ impl Staleness {
     }
 }
 
-/// What the main thread serves: a project index and whether it is stale. Cheap to
-/// clone; the index is shared.
+/// What the main thread serves: a project index and whether it is stale, and for
+/// requests on an open file, that file as the text on screen has it. Cheap to clone;
+/// the index is shared.
 #[derive(Clone)]
 pub struct Analysis {
     index: Arc<ProjectIndex>,
     pub stale: Staleness,
+    buffer: Option<Arc<BufferIndex>>,
+}
+
+/// One model as the text on screen has it: what the project index has for a saved
+/// file, built from the render of that text.
+pub struct BufferIndex {
+    /// With the renders of the text on screen.
+    pub node: ProjectNode,
+    pub lineage: NodeLineage,
+    pub file: FileIndex,
+    pub column_edges: Vec<ColumnEdge>,
+    pub problems: Vec<RenderProblem>,
+    pub chunk_plan: Option<ChunkPlanView>,
 }
 
 impl std::ops::Deref for Analysis {
@@ -49,10 +66,19 @@ impl std::ops::Deref for Analysis {
 }
 
 impl Analysis {
-    pub fn build(project: IndexedProject, root: PathBuf, stale: Staleness) -> Analysis {
+    /// `macro_names` are the macros the engine knows, dbt's own included.
+    pub fn build(
+        project: IndexedProject,
+        root: PathBuf,
+        stale: Staleness,
+        macro_names: Vec<String>,
+    ) -> Analysis {
+        let mut index = ProjectIndex::build(project, root);
+        index.engine_macros = macro_names;
         Analysis {
-            index: Arc::new(ProjectIndex::build(project, root)),
+            index: Arc::new(index),
             stale,
+            buffer: None,
         }
     }
 
@@ -60,11 +86,168 @@ impl Analysis {
         Analysis {
             index: self.index.clone(),
             stale,
+            buffer: self.buffer.clone(),
+        }
+    }
+
+    /// This analysis, with one file as the text on screen has it.
+    pub fn with_buffer(&self, buffer: Arc<BufferIndex>) -> Analysis {
+        Analysis {
+            index: self.index.clone(),
+            stale: self.stale.clone(),
+            buffer: Some(buffer),
         }
     }
 
     pub fn is_stale(&self) -> bool {
         self.stale.is_stale()
+    }
+
+    pub fn project_index(&self) -> &ProjectIndex {
+        &self.index
+    }
+
+    fn buffer_of(&self, node: &NodeId) -> Option<&BufferIndex> {
+        self.buffer
+            .as_deref()
+            .filter(|buffer| buffer.node.id == *node)
+    }
+
+    pub fn file_index(&self, node: &NodeId) -> Option<&FileIndex> {
+        match self.buffer_of(node) {
+            Some(buffer) => Some(&buffer.file),
+            None => self.index.file_index(node),
+        }
+    }
+
+    pub fn file_index_of_path(&self, path: &Path) -> Option<&FileIndex> {
+        let node = self.node_of_file(path)?.clone();
+        self.file_index(&node)
+    }
+
+    pub fn find_lineage(&self, node: &NodeId) -> Option<&NodeLineage> {
+        match self.buffer_of(node) {
+            Some(buffer) => Some(&buffer.lineage),
+            None => self.index.find_lineage(node),
+        }
+    }
+
+    pub fn query_lineage(
+        &self,
+        node: &NodeId,
+        variant: RenderVariant,
+    ) -> Option<&QueryLineage> {
+        let lineage = self.find_lineage(node)?;
+        let found = lineage
+            .variants
+            .iter()
+            .find(|item| item.variant == variant)?;
+        Some(&found.lineage)
+    }
+
+    pub fn find_project_node(&self, node: &NodeId) -> Option<&ProjectNode> {
+        match self.buffer_of(node) {
+            Some(buffer) => Some(&buffer.node),
+            None => self.index.find_project_node(node),
+        }
+    }
+
+    pub fn chunk_plan(&self, node: &NodeId) -> Option<&ChunkPlanView> {
+        match self.buffer_of(node) {
+            Some(buffer) => buffer.chunk_plan.as_ref(),
+            None => self.index.chunk_plan(node),
+        }
+    }
+
+    /// Why renders of the node failed.
+    pub fn render_problems(&self, node: &NodeId) -> Vec<&RenderProblem> {
+        let problems = match self.buffer_of(node) {
+            Some(buffer) => &buffer.problems,
+            None => &self.index.project.snapshot.problems,
+        };
+        problems
+            .iter()
+            .filter(|problem| problem.node == *node)
+            .collect()
+    }
+
+    /// One hop up: the edges into `column`.
+    pub fn upstream_edges(&self, column: &ColumnId) -> Vec<&ColumnEdge> {
+        match self.buffer_of(&column.node) {
+            Some(buffer) => buffer
+                .column_edges
+                .iter()
+                .filter(|edge| edge.to == *column)
+                .collect(),
+            None => self.index.project.lineage.upstream_edges(column),
+        }
+    }
+
+    /// One hop upstream of a read: the select item computing it in the model's file,
+    /// or the column's line in the source YAML.
+    pub fn column_location(&self, column: &ColumnId) -> Option<FileLocation> {
+        let found = self.find_project_node(&column.node)?;
+        match found.kind {
+            NodeKind::Source | NodeKind::Seed => self
+                .yaml_location(found, Some(&column.column))
+                .or_else(|| self.node_location(&column.node)),
+            NodeKind::Model | NodeKind::Snapshot => self
+                .output_location(column)
+                .or_else(|| self.node_location(&column.node)),
+        }
+    }
+
+    pub fn output_location(&self, column: &ColumnId) -> Option<FileLocation> {
+        let file = self.file_index(&column.node)?;
+        file.renders.iter().find_map(|render| {
+            let output = render
+                .outputs
+                .iter()
+                .find(|output| output.name.eq_ignore_ascii_case(&column.column))?;
+            let span = match output.computed.is_empty() {
+                true => output.defined,
+                false => render.follow_copies(output.computed),
+            };
+            self.location_in_file(file, render, span)
+        })
+    }
+
+    /// Like `column_location`, but on the column's name inside the select item (its
+    /// alias, or the column it reads) when the name is written there, so a link lands
+    /// where hover and Column Trace recognise the column.
+    pub fn column_name_location(&self, column: &ColumnId) -> Option<FileLocation> {
+        let found = self.find_project_node(&column.node)?;
+        if !matches!(found.kind, NodeKind::Model | NodeKind::Snapshot) {
+            return self.column_location(column);
+        }
+        let named = || {
+            let file = self.file_index(&column.node)?;
+            file.renders.iter().find_map(|render| {
+                let output = render
+                    .outputs
+                    .iter()
+                    .find(|output| output.name.eq_ignore_ascii_case(&column.column))?;
+                let item = match output.computed.is_empty() {
+                    true => output.defined,
+                    false => render.follow_copies(output.computed),
+                };
+                let TemplateLocation::Exact(span) = render.template_location(item)
+                else {
+                    return None;
+                };
+                let text = file.template.as_str().get(span.start..span.end)?;
+                let at = find_last_word(text, &column.column)?;
+                let name = TextSpan {
+                    start: span.start + at,
+                    end: span.start + at + column.column.len(),
+                };
+                Some(FileLocation {
+                    uri: self.file_uri(&file.path),
+                    range: range_of(&file.template, name),
+                })
+            })
+        };
+        named().or_else(|| self.column_location(column))
     }
 }
 
@@ -81,6 +264,9 @@ pub struct ProjectIndex {
     /// error for: disabled.
     orphans: Vec<PathBuf>,
     chunk_plans: HashMap<NodeId, ChunkPlanView>,
+    known_models: Vec<KnownModel>,
+    known_sources: Vec<KnownSource>,
+    engine_macros: Vec<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -190,7 +376,12 @@ impl ProjectIndex {
             macros,
             orphans,
             chunk_plans: HashMap::new(),
+            known_models: Vec::new(),
+            known_sources: Vec::new(),
+            engine_macros: Vec::new(),
         };
+        (index.known_models, index.known_sources) =
+            gather_known_names(&index.project.snapshot);
         index.chunk_plans = prepare_chunk_plans(&index);
         index
     }
@@ -203,6 +394,25 @@ impl ProjectIndex {
 
     pub fn chunk_plan(&self, node: &NodeId) -> Option<&ChunkPlanView> {
         self.chunk_plans.get(node)
+    }
+
+    /// The enabled models, by name, as `ref` names them.
+    pub fn known_models(&self) -> &[KnownModel] {
+        &self.known_models
+    }
+
+    pub fn known_sources(&self) -> &[KnownSource] {
+        &self.known_sources
+    }
+
+    /// Every macro the project can call: the engine's, and those found in the
+    /// project's and its packages' files.
+    pub fn macro_names(&self) -> Vec<String> {
+        let mut names: Vec<String> = self.macros.keys().cloned().collect();
+        names.extend(self.engine_macros.iter().cloned());
+        names.sort();
+        names.dedup();
+        names
     }
 
     pub fn relative_path(&self, path: &Path) -> Option<PathBuf> {
@@ -233,11 +443,6 @@ impl ProjectIndex {
             .map(|node| node.id.clone())
     }
 
-    pub fn file_index_of_path(&self, path: &Path) -> Option<&FileIndex> {
-        let node = self.node_of_file(path)?.clone();
-        self.file_index(&node)
-    }
-
     pub fn file_index(&self, node: &NodeId) -> Option<&FileIndex> {
         let slot = self.indexes.get(node)?;
         slot.get_or_init(|| self.prepare_file_index(node)).as_ref()
@@ -256,19 +461,6 @@ impl ProjectIndex {
 
     pub fn find_project_node(&self, node: &NodeId) -> Option<&ProjectNode> {
         self.project.snapshot.nodes.get(node)
-    }
-
-    pub fn query_lineage(
-        &self,
-        node: &NodeId,
-        variant: RenderVariant,
-    ) -> Option<&QueryLineage> {
-        let lineage = self.find_lineage(node)?;
-        let found = lineage
-            .variants
-            .iter()
-            .find(|item| item.variant == variant)?;
-        Some(&found.lineage)
     }
 
     pub fn model_files(&self) -> impl Iterator<Item = (&PathBuf, &NodeId)> {
@@ -367,74 +559,7 @@ impl ProjectIndex {
         })
     }
 
-    /// One hop upstream of a read: the select item computing it in the model's file,
-    /// or the column's line in the source YAML.
-    pub fn column_location(&self, column: &ColumnId) -> Option<FileLocation> {
-        let found = self.find_project_node(&column.node)?;
-        match found.kind {
-            NodeKind::Source | NodeKind::Seed => self
-                .yaml_location(found, Some(&column.column))
-                .or_else(|| self.node_location(&column.node)),
-            NodeKind::Model | NodeKind::Snapshot => self
-                .output_location(column)
-                .or_else(|| self.node_location(&column.node)),
-        }
-    }
-
-    pub fn output_location(&self, column: &ColumnId) -> Option<FileLocation> {
-        let file = self.file_index(&column.node)?;
-        file.renders.iter().find_map(|render| {
-            let output = render
-                .outputs
-                .iter()
-                .find(|output| output.name.eq_ignore_ascii_case(&column.column))?;
-            let span = match output.computed.is_empty() {
-                true => output.defined,
-                false => render.follow_copies(output.computed),
-            };
-            self.location_in_file(file, render, span)
-        })
-    }
-
-    /// Like `column_location`, but on the column's name inside the select item (its
-    /// alias, or the column it reads) when the name is written there, so a link lands
-    /// where hover and Column Trace recognise the column.
-    pub fn column_name_location(&self, column: &ColumnId) -> Option<FileLocation> {
-        let found = self.find_project_node(&column.node)?;
-        if !matches!(found.kind, NodeKind::Model | NodeKind::Snapshot) {
-            return self.column_location(column);
-        }
-        let named = || {
-            let file = self.file_index(&column.node)?;
-            file.renders.iter().find_map(|render| {
-                let output = render
-                    .outputs
-                    .iter()
-                    .find(|output| output.name.eq_ignore_ascii_case(&column.column))?;
-                let item = match output.computed.is_empty() {
-                    true => output.defined,
-                    false => render.follow_copies(output.computed),
-                };
-                let TemplateLocation::Exact(span) = render.template_location(item)
-                else {
-                    return None;
-                };
-                let text = file.template.as_str().get(span.start..span.end)?;
-                let at = find_last_word(text, &column.column)?;
-                let name = TextSpan {
-                    start: span.start + at,
-                    end: span.start + at + column.column.len(),
-                };
-                Some(FileLocation {
-                    uri: self.file_uri(&file.path),
-                    range: range_of(&file.template, name),
-                })
-            })
-        };
-        named().or_else(|| self.column_location(column))
-    }
-
-    fn yaml_location(
+    pub(crate) fn yaml_location(
         &self,
         node: &ProjectNode,
         column: Option<&str>,
@@ -482,13 +607,32 @@ impl ProjectIndex {
 
     fn prepare_file_index(&self, node: &NodeId) -> Option<FileIndex> {
         let project_node = self.find_project_node(node)?;
-        let template = SqlText::new(self.templates.get(node)?);
-        let mut renders: Vec<RenderIndex> = project_node
+        let template = self.templates.get(node)?;
+        self.build_file_index(project_node, template, self.find_lineage(node))
+    }
+
+    /// The index of a model file: `node`'s renders over `template`, located with
+    /// `lineage`.
+    pub fn build_file_index(
+        &self,
+        node: &ProjectNode,
+        template: &str,
+        lineage: Option<&NodeLineage>,
+    ) -> Option<FileIndex> {
+        let template = SqlText::new(template);
+        let query_lineage = |variant: RenderVariant| {
+            let found = lineage?
+                .variants
+                .iter()
+                .find(|item| item.variant == variant)?;
+            Some(&found.lineage)
+        };
+        let mut renders: Vec<RenderIndex> = node
             .renders
             .iter()
             .map(|render| {
                 let compiled = SqlText::new(&render.sql);
-                let lineage = self.query_lineage(node, render.variant);
+                let lineage = query_lineage(render.variant);
                 RenderIndex {
                     variant: render.variant,
                     identical_to_template: render.sql == template.as_str(),
@@ -509,8 +653,8 @@ impl ProjectIndex {
             render.items = gather_items(render);
         }
         Some(FileIndex {
-            node: node.clone(),
-            path: project_node.file_path.clone()?,
+            node: node.id.clone(),
+            path: node.file_path.clone()?,
             template,
             renders,
         })
@@ -579,6 +723,16 @@ impl FileIndex {
 }
 
 impl RenderIndex {
+    /// The parts of the compiled SQL that Jinja wrote.
+    pub fn produced_spans(&self) -> Vec<TextSpan> {
+        let length = self.compiled.as_str().len();
+        match &self.source_map {
+            Some(source_map) => source_map.gather_produced_spans(length),
+            None if self.identical_to_template => Vec::new(),
+            None => vec![TextSpan::new(0, length)],
+        }
+    }
+
     pub fn compiled_hits(&self, template_offset: usize) -> Vec<CompiledHit> {
         let point = TextSpan::new(template_offset, template_offset);
         let Some(source_map) = &self.source_map else {
@@ -898,6 +1052,35 @@ pub fn find_yaml_line(yaml: &str, table: &str, column: Option<&str>) -> Option<u
         }
     }
     None
+}
+
+/// Models by their dbt name, and source tables by source and table name.
+fn gather_known_names(
+    snapshot: &ProjectSnapshot,
+) -> (Vec<KnownModel>, Vec<KnownSource>) {
+    let mut models = Vec::new();
+    let mut sources = Vec::new();
+    for node in snapshot.enabled_nodes() {
+        match node.kind {
+            NodeKind::Model => models.push(KnownModel {
+                name: node.name.clone(),
+                relation: node.relation.clone(),
+            }),
+            NodeKind::Source => {
+                let parts: Vec<&str> = node.id.0.splitn(4, '.').collect();
+                let [_, _, source, table] = parts.as_slice() else {
+                    continue;
+                };
+                sources.push(KnownSource {
+                    source: source.to_string(),
+                    table: table.to_string(),
+                    relation: node.relation.clone(),
+                });
+            }
+            _ => {}
+        }
+    }
+    (models, sources)
 }
 
 fn gather_orphan_files(root: &Path, files: &HashMap<PathBuf, NodeId>) -> Vec<PathBuf> {

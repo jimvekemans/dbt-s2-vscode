@@ -7,10 +7,12 @@ use crate::{SpanPair, TextSpan};
 ///
 /// A second, backward pass retries the runs before an anchored run with that run's
 /// shift (text injected at the start moves everything after it by the same amount).
-/// Every placement is verified by text equality and may not overlap a macro output.
+/// Every placement is verified by text equality and may not overlap a macro output,
+/// except the output of an `if` or `for` block that holds the run.
 pub(crate) fn anchor_literal_runs(
     literal_runs: &[SpanPair],
     macro_calls: &[SpanPair],
+    blocks: &[SpanPair],
     template: &str,
     compiled: &str,
 ) -> Vec<SpanPair> {
@@ -20,7 +22,7 @@ pub(crate) fn anchor_literal_runs(
             Some((*run, template.get(run.template.start..run.template.end)?))
         })
         .filter(|(run, text)| {
-            !text.is_empty() && !inside_any_call(run.template, macro_calls)
+            !text.is_empty() && !inside_an_expression(run.template, macro_calls, blocks)
         })
         .collect();
     runs.sort_by_key(|(run, _)| run.rendered.start);
@@ -28,6 +30,7 @@ pub(crate) fn anchor_literal_runs(
     let placement = Placement {
         compiled,
         macro_calls,
+        blocks,
     };
     let mut anchored: Vec<Option<usize>> = vec![None; runs.len()];
     let mut shift: isize = 0;
@@ -35,9 +38,9 @@ pub(crate) fn anchor_literal_runs(
     for (index, (run, text)) in runs.iter().enumerate() {
         let expected = run.rendered.start as isize + shift;
         let found = placement
-            .verify(expected, text, cursor)
+            .verify(expected, run.template, text, cursor)
             .or_else(|| placement.next_to_a_call(run.template, text, cursor))
-            .or_else(|| placement.only_occurrence(text, cursor));
+            .or_else(|| placement.only_occurrence(run.template, text, cursor));
         if let Some(start) = found {
             anchored[index] = Some(start);
             shift = start as isize - run.rendered.start as isize;
@@ -67,7 +70,7 @@ pub(crate) fn anchor_literal_runs(
                     .unwrap_or(0);
                 let expected = run.rendered.start as isize + next_shift;
                 let found = placement
-                    .verify(expected, text, previous_end)
+                    .verify(expected, run.template, text, previous_end)
                     .filter(|start| start + text.len() <= next_start);
                 if let Some(start) = found {
                     anchored[index] = Some(start);
@@ -129,17 +132,26 @@ pub(crate) fn link_macro_arguments(
 struct Placement<'a> {
     compiled: &'a str,
     macro_calls: &'a [SpanPair],
+    blocks: &'a [SpanPair],
 }
 
 impl Placement<'_> {
-    fn verify(&self, start: isize, text: &str, not_before: usize) -> Option<usize> {
+    fn verify(
+        &self,
+        start: isize,
+        run: TextSpan,
+        text: &str,
+        not_before: usize,
+    ) -> Option<usize> {
         let start = usize::try_from(start).ok()?;
         let span = TextSpan::new(start, start + text.len());
         let same_text = self.compiled.get(span.start..span.end) == Some(text);
+        let holds_run =
+            |call: &SpanPair| self.blocks.contains(call) && call.template.contains(run);
         let free = !self
             .macro_calls
             .iter()
-            .any(|call| overlaps(call.rendered, span));
+            .any(|call| overlaps(call.rendered, span) && !holds_run(call));
         (start >= not_before && same_text && free).then_some(start)
     }
 
@@ -161,11 +173,16 @@ impl Placement<'_> {
         candidates.sort_unstable();
         candidates
             .into_iter()
-            .find_map(|start| self.verify(start as isize, text, not_before))
+            .find_map(|start| self.verify(start as isize, run, text, not_before))
     }
 
     /// Whitespace-only text is never searched for: it matches anywhere.
-    fn only_occurrence(&self, text: &str, not_before: usize) -> Option<usize> {
+    fn only_occurrence(
+        &self,
+        run: TextSpan,
+        text: &str,
+        not_before: usize,
+    ) -> Option<usize> {
         if text.trim().is_empty() {
             return None;
         }
@@ -173,7 +190,9 @@ impl Placement<'_> {
         let mut free_occurrences = rest
             .match_indices(text)
             .map(|(offset, _)| not_before + offset)
-            .filter(|&start| self.verify(start as isize, text, not_before).is_some());
+            .filter(|&start| {
+                self.verify(start as isize, run, text, not_before).is_some()
+            });
         let first = free_occurrences.next()?;
         free_occurrences.next().is_none().then_some(first)
     }
@@ -183,8 +202,92 @@ fn overlaps(a: TextSpan, b: TextSpan) -> bool {
     a.start < b.end && b.start < a.end
 }
 
-fn inside_any_call(span: TextSpan, macro_calls: &[SpanPair]) -> bool {
-    macro_calls.iter().any(|call| overlaps(call.template, span))
+/// Inside a `{{ ... }}` call, or a block that is not an `if` or `for` holding it.
+fn inside_an_expression(
+    span: TextSpan,
+    macro_calls: &[SpanPair],
+    blocks: &[SpanPair],
+) -> bool {
+    macro_calls.iter().any(|call| {
+        let held = blocks.contains(call) && call.template.contains(span);
+        overlaps(call.template, span) && !held
+    })
+}
+
+/// The fork records an `if` or `for` block whose tag calls a function as one call
+/// spanning the whole block.
+pub(crate) fn is_block_call(template: &str, call: TextSpan) -> bool {
+    let Some(text) = template.get(call.start..call.end) else {
+        return false;
+    };
+    let Some(tag) = text.strip_prefix("{%") else {
+        return false;
+    };
+    let tag = tag.trim_start_matches(['-', '+']).trim_start();
+    let name: String = tag
+        .chars()
+        .take_while(|c| c.is_alphanumeric() || *c == '_')
+        .collect();
+    name == "if" || name == "for"
+}
+
+/// Text outside `{{ }}`, `{% %}` and `{# #}` within `span`; quoted strings inside a
+/// tag do not close it.
+pub(crate) fn gather_literal_segments(template: &str, span: TextSpan) -> Vec<TextSpan> {
+    let bytes = template.as_bytes();
+    let end = span.end.min(bytes.len());
+    let mut segments = Vec::new();
+    let mut start = span.start;
+    let mut at = span.start;
+    while at + 1 < end {
+        let closer: &[u8] = match (bytes[at], bytes[at + 1]) {
+            (b'{', b'{') => b"}}",
+            (b'{', b'%') => b"%}",
+            (b'{', b'#') => b"#}",
+            _ => {
+                at += 1;
+                continue;
+            }
+        };
+        if at > start {
+            segments.push(TextSpan::new(start, at));
+        }
+        let quoted = closer != b"#}";
+        let Some(after) = find_closer(bytes, at + 2, end, closer, quoted) else {
+            return segments;
+        };
+        start = after;
+        at = after;
+    }
+    if start < end {
+        segments.push(TextSpan::new(start, end));
+    }
+    segments
+}
+
+/// The offset just past `closer`.
+fn find_closer(
+    bytes: &[u8],
+    from: usize,
+    end: usize,
+    closer: &[u8],
+    quoted: bool,
+) -> Option<usize> {
+    let mut at = from;
+    while at < end {
+        match bytes[at] {
+            quote @ (b'\'' | b'"') if quoted => {
+                at += 1;
+                while at < end && bytes[at] != quote {
+                    at += if bytes[at] == b'\\' { 2 } else { 1 };
+                }
+                at += 1;
+            }
+            _ if bytes[at..end].starts_with(closer) => return Some(at + closer.len()),
+            _ => at += 1,
+        }
+    }
+    None
 }
 
 /// Content spans of `'...'` and `"..."` strings that look like identifiers.

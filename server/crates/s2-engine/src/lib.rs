@@ -5,6 +5,7 @@
 //! (dispatch config, tracing), so a second project opened in the same process may see
 //! the first one's settings. Open one [`EngineProject`] and keep it.
 
+mod buffer;
 mod client;
 mod connection;
 mod driver;
@@ -17,8 +18,6 @@ mod reported;
 mod runtime;
 mod snapshot;
 mod spans;
-#[cfg(feature = "spike")]
-mod unsaved;
 
 use std::path::PathBuf;
 
@@ -31,9 +30,39 @@ pub use notes::{COLUMNS_UNKNOWN_CODE, EngineNote, NoteLevel, take_engine_notes};
 pub use options::{
     EngineMessages, EngineOptions, PackageInstall, prepare_default_cache_dir,
 };
-#[cfg(feature = "spike")]
-pub use project::UnsavedRender;
 pub use project::{EngineProject, EngineStats};
+
+/// The SQL the text on screen renders to, with the spans of that render.
+#[derive(Debug, Clone)]
+pub struct BufferRender {
+    pub sql: String,
+    pub spans: s2_sourcemap::RenderSpans,
+}
+
+/// Where the engine places a Jinja error: 1-based, project-relative when the file is
+/// in the project.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TemplatePlace {
+    pub file: PathBuf,
+    pub line: u32,
+    pub column: u32,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum CannotRender {
+    /// Incomplete or failing Jinja, in the engine's words.
+    #[error("{message}")]
+    Jinja {
+        message: String,
+        at: Option<TemplatePlace>,
+    },
+    #[error("no model of the project is defined by this file")]
+    NotInProject,
+    #[error("the Jinja of this file did not finish in time")]
+    TookTooLong,
+    #[error(transparent)]
+    Engine(EngineError),
+}
 
 #[derive(Debug, thiserror::Error)]
 pub enum EngineError {

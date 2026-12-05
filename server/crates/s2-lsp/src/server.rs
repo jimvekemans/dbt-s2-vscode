@@ -13,7 +13,8 @@ use lsp_server::{
     ResponseError,
 };
 use lsp_types::notification::{
-    DidChangeWatchedFiles, DidSaveTextDocument, LogMessage, Notification as _,
+    DidChangeTextDocument, DidChangeWatchedFiles, DidCloseTextDocument,
+    DidOpenTextDocument, DidSaveTextDocument, LogMessage, Notification as _,
     PublishDiagnostics,
 };
 use lsp_types::request::{
@@ -21,18 +22,27 @@ use lsp_types::request::{
     HoverRequest, References, Request as _,
 };
 use lsp_types::{
-    CodeActionParams, CodeLens, CodeLensParams, Command, Diagnostic, DocumentSymbol,
+    CodeAction, CodeActionKind, CodeActionOrCommand, CodeActionParams, CodeLens,
+    CodeLensParams, Command, Diagnostic, DocumentChanges, DocumentSymbol,
     DocumentSymbolParams, GotoDefinitionParams, Hover, HoverContents, HoverParams,
-    Location, LogMessageParams, MarkupContent, MarkupKind, MessageType, Position,
-    PublishDiagnosticsParams, Range, ReferenceParams, SymbolKind, Uri,
+    Location, LogMessageParams, MarkupContent, MarkupKind, MessageType, OneOf,
+    OptionalVersionedTextDocumentIdentifier, Position, PublishDiagnosticsParams, Range,
+    ReferenceParams, SymbolKind, TextDocumentEdit, TextEdit, Uri, WorkspaceEdit,
 };
 use s2_lint::Rule;
+use s2_sql::{SqlText, Utf16Position};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 
-use crate::analysis::{Analysis, FileIndex};
+use crate::analysis::{Analysis, BufferIndex, FileIndex, range_of};
+use crate::buffer::{
+    Blocked, BufferOutcome, Scratch, compose_buffer_diagnostics, move_diagnostics,
+    move_range,
+};
 use crate::describe::hover_for_spot;
+use crate::diagnostics::read_fix_data;
+use crate::documents::{DocumentStore, TextChange};
 use crate::lint::{prepare_chunk_lens, prepare_explain_actions};
 use crate::live::{
     LiveState, MetaCommand, describe_connection_target, find_target, spawn_meta_worker,
@@ -47,19 +57,23 @@ use crate::preview::{
     prepare_cancelled_before_start, spawn_live_worker,
 };
 use crate::protocol::{
-    CellText, CellTextParams, ChunkPlanParams, CompiledSqlParams, ConnectionPhase,
-    DocumentPosition, ExplainRuleParams, FileLocation, GoLiveParams,
-    ImpactReportParams, LintOptions, MapRangeParams, NeighbourhoodParams, NoLineage,
-    NoLineageReason, PlaceholderInfo, PreviewParams, RuleExplanation, StatementLog,
-    StatusParams, StatusPhase, TextPosition, TextRange, TraceLevelParams, command,
-    method,
+    CellText, CellTextParams, ChunkPlanParams, ChunkPlanView, CompiledSqlParams,
+    ConnectionPhase, DocumentPosition, ExplainRuleParams, FileLocation, GoLiveParams,
+    ImpactReportParams, LintOptions, MapDirection, MapRangeParams, MappedRanges,
+    NeighbourhoodParams, NoLineage, NoLineageReason, PlaceholderInfo, PreviewParams,
+    RuleExplanation, StatementLog, StatusParams, StatusPhase, TextAnalysedOutcome,
+    TextAnalysedParams, TextPosition, TextRange, TraceLevelParams, command, method,
 };
 use crate::reports::{
     map_range, prepare_compiled_sql, prepare_coverage, prepare_impact_report,
     prepare_neighbourhood, prepare_trace_level, reach_of, variant_of,
 };
-use crate::worker::{WorkerCommand, WorkerEvent, spawn_worker};
-use crate::{LensRefresh, LspError, ServerOptions, WarehouseConnector};
+use crate::scratch::{FileRole, check_scratch_text, find_file_role};
+use crate::waiting::{Moment, select_published};
+use crate::worker::{
+    BufferReport, BufferText, WorkerCommand, WorkerEvent, spawn_worker,
+};
+use crate::{AsYouType, LensRefresh, LspError, ServerOptions, WarehouseConnector};
 
 /// How long a preview waits for a save of its model to be read.
 const SAVE_WAIT: Duration = Duration::from_secs(5);
@@ -90,7 +104,57 @@ struct State {
     next_result_id: u32,
     kept: KeptSlot,
     live_commands: Sender<LiveCommand>,
+    documents: DocumentStore,
+    /// By URI, for open files.
+    buffers: BTreeMap<String, BufferState>,
+    /// The last diagnostics of the saved files, by URI.
+    saved_diagnostics: BTreeMap<String, Vec<Diagnostic>>,
+    as_you_type: AsYouType,
+    /// The worker is reading the whole project again.
+    reading_again: bool,
+    /// The project folder, as the engine reports paths under it.
+    root: PathBuf,
+    /// By URI: the document version the last diagnostics were published for.
+    published_versions: BTreeMap<String, Option<i32>>,
 }
+
+/// The analyses of one open file's text on screen.
+#[derive(Default)]
+struct BufferState {
+    /// The last analysis whose SQL parsed: what requests answer from.
+    analysed: Option<AnalysedText>,
+    /// The newest analysis, when its SQL does not parse.
+    incomplete: Option<AnalysedText>,
+    /// The newest text, when the engine could not render it.
+    blocked: Option<BlockedText>,
+    /// The diagnostics last published, and the text they were published for.
+    published: Option<(String, Vec<Diagnostic>)>,
+    changed_at: Option<Instant>,
+    /// When the problems that wait are published.
+    settle_at: Option<Instant>,
+    /// A file that is no model: its text's own problems.
+    text_only: Option<(String, Vec<Diagnostic>, Scratch)>,
+}
+
+struct AnalysedText {
+    version: i32,
+    text: String,
+    buffer: Arc<BufferIndex>,
+    diagnostics: Vec<Diagnostic>,
+}
+
+struct BlockedText {
+    version: i32,
+    text: String,
+    reason: Blocked,
+}
+
+const JINJA_NOT_COMPLETE: &str =
+    "\n_From before your last change: the Jinja of this file is not complete._\n";
+const SQL_NOT_COMPLETE: &str =
+    "\n_From before your last change: the SQL of this file is not complete._\n";
+const READING_AGAIN: &str =
+    "\n_From before your last change: the project is being read again._\n";
 
 struct WaitingPreview {
     id: RequestId,
@@ -111,6 +175,8 @@ pub fn run(
     wait_for_initialized(connection)?;
     let (event_sender, events) = crossbeam_channel::unbounded();
     let cache_dir = options.cache_dir();
+    let as_you_type = options.as_you_type;
+    let root = options.project_root();
     let (commands, worker) = spawn_worker(options, placeholders, event_sender.clone())
         .map_err(|error| LspError::Io(error.to_string()))?;
     let shared: ConnectionSlot = Arc::new(Mutex::new(None));
@@ -148,10 +214,19 @@ pub fn run(
         next_result_id: 0,
         kept,
         live_commands,
+        documents: DocumentStore::default(),
+        buffers: BTreeMap::new(),
+        saved_diagnostics: BTreeMap::new(),
+        as_you_type,
+        reading_again: false,
+        published_versions: BTreeMap::new(),
+        root,
     };
     let mut events: Receiver<WorkerEvent> = events;
     loop {
-        let timer = match state.waiting.iter().map(|waiting| waiting.deadline).min() {
+        let settle = state.buffers.values().filter_map(|buffer| buffer.settle_at);
+        let previews = state.waiting.iter().map(|waiting| waiting.deadline);
+        let timer = match previews.chain(settle).min() {
             Some(deadline) => crossbeam_channel::at(deadline),
             None => crossbeam_channel::never(),
         };
@@ -166,7 +241,10 @@ pub fn run(
                 Ok(event) => apply_event(connection, &mut state, event),
                 Err(_) => events = crossbeam_channel::never(),
             },
-            recv(timer) -> _ => start_expired_previews(connection, &mut state),
+            recv(timer) -> _ => {
+                start_expired_previews(connection, &mut state);
+                publish_settled_diagnostics(connection, &mut state);
+            }
         }
     }
     cancel_previews(connection, &mut state);
@@ -253,7 +331,22 @@ fn handle_message(
                 }
             }
         }
+        Message::Notification(note) if is_document_sync(&note) => {
+            update_document(connection, state, commands, note);
+        }
         Message::Notification(note) => {
+            if note.method == DidSaveTextDocument::METHOD
+                && let Some(uri) = note.params["textDocument"]["uri"].as_str()
+                && state.buffers.contains_key(uri)
+            {
+                publish_buffer_diagnostics(connection, state, uri, Moment::Settled);
+            }
+            let uri = note.params["textDocument"]["uri"]
+                .as_str()
+                .unwrap_or_default();
+            if is_scratch_sql(state, uri) {
+                return false;
+            }
             if let Some(files) = gather_changed_files(&note) {
                 state.unread_saves.extend(files.iter().cloned());
                 let _ = commands.send(WorkerCommand::FilesChanged(files));
@@ -359,6 +452,339 @@ fn route_live_request(
     None
 }
 
+fn is_scratch_sql(state: &State, uri: &str) -> bool {
+    state
+        .buffers
+        .get(uri)
+        .is_some_and(|buffer| matches!(buffer.text_only, Some((_, _, Scratch::Sql))))
+}
+
+fn is_document_sync(note: &Notification) -> bool {
+    [
+        DidOpenTextDocument::METHOD,
+        DidChangeTextDocument::METHOD,
+        DidCloseTextDocument::METHOD,
+    ]
+    .contains(&note.method.as_str())
+}
+
+/// Keeps the text on screen and hands it to the worker; a closed file gets its
+/// saved diagnostics back.
+fn update_document(
+    connection: &Connection,
+    state: &mut State,
+    commands: &Sender<WorkerCommand>,
+    note: Notification,
+) {
+    let document = &note.params["textDocument"];
+    let Some(uri) = document["uri"].as_str().map(str::to_string) else {
+        return;
+    };
+    let version = document["version"].as_i64().unwrap_or(0) as i32;
+    let text = match note.method.as_str() {
+        DidOpenTextDocument::METHOD => document["text"].as_str().map(str::to_string),
+        DidChangeTextDocument::METHOD => note.params["contentChanges"]
+            .as_array()
+            .and_then(|changes| changes.last())
+            .and_then(|change| change["text"].as_str())
+            .map(str::to_string),
+        _ => None,
+    };
+    let Some(text) = text else {
+        state.documents.close(&uri);
+        state.buffers.remove(&uri);
+        let _ = commands.send(WorkerCommand::BufferClosed(uri.clone()));
+        let saved = state
+            .saved_diagnostics
+            .get(&uri)
+            .cloned()
+            .unwrap_or_default();
+        return publish_file_diagnostics(connection, state, &uri, saved, None);
+    };
+    match note.method.as_str() {
+        DidOpenTextDocument::METHOD => {
+            state.documents.open(&uri, version, text.clone())
+        }
+        _ => {
+            if !state.documents.change(&uri, version, text.clone()) {
+                state.documents.open(&uri, version, text.clone());
+            }
+            let buffer = state.buffers.entry(uri.clone()).or_default();
+            buffer.changed_at = Some(Instant::now());
+        }
+    }
+    let path = path_from_uri(&uri).unwrap_or_else(|| PathBuf::from(&uri));
+    let scratch = find_file_role(&path, &state.root, None) == FileRole::Scratch;
+    if scratch && state.analysis.is_none() {
+        // Its syntax and Jinja need no project: checked here while the worker reads it.
+        let report = BufferReport {
+            uri: uri.clone(),
+            version,
+            text: text.clone(),
+            outcome: BufferOutcome::TextOnly {
+                diagnostics: check_scratch_text(&text, &uri, None),
+                scratch: Scratch::Sql,
+            },
+        };
+        apply_buffer_report(connection, state, report);
+    }
+    let buffer = BufferText {
+        uri,
+        path,
+        version,
+        text,
+        changed_at: Instant::now(),
+    };
+    let _ = commands.send(WorkerCommand::BufferChanged(buffer));
+}
+
+/// Keeps the analysis of an open file's text, and publishes its diagnostics.
+fn apply_buffer_report(
+    connection: &Connection,
+    state: &mut State,
+    report: BufferReport,
+) {
+    if state.documents.find(&report.uri).is_none() {
+        return;
+    }
+    let uri = report.uri.clone();
+    let outcome = describe_text_outcome(&report.outcome);
+    let buffer = state.buffers.entry(uri.clone()).or_default();
+    match report.outcome {
+        BufferOutcome::Analysed {
+            buffer: index,
+            diagnostics,
+        } => {
+            let parsed = !diagnostics
+                .iter()
+                .any(|diagnostic| has_code(diagnostic, SYNTAX_CODE));
+            let analysed = AnalysedText {
+                version: report.version,
+                text: report.text,
+                buffer: index,
+                diagnostics,
+            };
+            match parsed {
+                true => {
+                    buffer.analysed = Some(analysed);
+                    buffer.incomplete = None;
+                }
+                false => buffer.incomplete = Some(analysed),
+            }
+            if buffer
+                .blocked
+                .as_ref()
+                .is_some_and(|blocked| blocked.version <= report.version)
+            {
+                buffer.blocked = None;
+            }
+        }
+        BufferOutcome::Blocked(reason) => {
+            let newer = buffer
+                .analysed
+                .as_ref()
+                .is_none_or(|analysed| analysed.version <= report.version);
+            if newer {
+                buffer.blocked = Some(BlockedText {
+                    version: report.version,
+                    text: report.text,
+                    reason,
+                });
+                buffer.incomplete = None;
+            }
+        }
+        BufferOutcome::NotInProject => {
+            state.buffers.remove(&uri);
+        }
+        BufferOutcome::WaitingForProject => {}
+        BufferOutcome::TextOnly {
+            diagnostics,
+            scratch,
+        } => {
+            buffer.text_only = Some((report.text, diagnostics, scratch));
+        }
+    }
+    send_text_analysed(connection, &uri, report.version, outcome);
+    if state.buffers.contains_key(&uri) {
+        publish_buffer_diagnostics(
+            connection,
+            state,
+            &uri,
+            Moment::Typing(Duration::ZERO),
+        );
+    }
+}
+
+const SYNTAX_CODE: &str = "sql-syntax";
+const JINJA_CODE: &str = "jinja";
+
+fn has_code(diagnostic: &Diagnostic, code: &str) -> bool {
+    diagnostic.code == Some(lsp_types::NumberOrString::String(code.to_string()))
+}
+
+/// Publishes what rule 4 allows now, and keeps when to publish the rest. A
+/// `Moment::Typing` is measured from the file's last change.
+fn publish_buffer_diagnostics(
+    connection: &Connection,
+    state: &mut State,
+    uri: &str,
+    moment: Moment,
+) {
+    let Some((found, version)) = prepare_buffer_diagnostics(state, uri) else {
+        return;
+    };
+    let Some(document) = state.documents.find(uri) else {
+        return;
+    };
+    let on_screen = document.text.clone();
+    let Some(buffer) = state.buffers.get_mut(uri) else {
+        return;
+    };
+    let (published, changed) = match &buffer.published {
+        Some((text, published)) => {
+            let changed = TextChange::between(text, &on_screen)
+                .region()
+                .map(|region| range_of(&SqlText::new(&on_screen), region.after));
+            let changed = changed.map(|range| {
+                Range::new(
+                    Position::new(range.start.line, range.start.character),
+                    Position::new(range.end.line, range.end.character),
+                )
+            });
+            (move_diagnostics(published, text, &on_screen), changed)
+        }
+        None => (Vec::new(), None),
+    };
+    let moment = match (moment, buffer.changed_at) {
+        (Moment::Typing(_), Some(changed_at)) => Moment::Typing(changed_at.elapsed()),
+        (Moment::Typing(_), None) => Moment::Settled,
+        (Moment::Settled, _) => Moment::Settled,
+    };
+    let publication = select_published(&published, &found, changed, moment);
+    buffer.published = Some((on_screen, publication.now.clone()));
+    buffer.settle_at = publication
+        .look_again_in
+        .map(|after| Instant::now() + after);
+    publish_file_diagnostics(connection, state, uri, publication.now, Some(version));
+}
+
+/// The open files whose waiting problems are due.
+fn publish_settled_diagnostics(connection: &Connection, state: &mut State) {
+    let now = Instant::now();
+    let due: Vec<String> = state
+        .buffers
+        .iter()
+        .filter(|(_, buffer)| buffer.settle_at.is_some_and(|at| at <= now))
+        .map(|(uri, _)| uri.clone())
+        .collect();
+    for uri in due {
+        publish_buffer_diagnostics(connection, state, &uri, Moment::Settled);
+    }
+}
+
+fn describe_text_outcome(outcome: &BufferOutcome) -> TextAnalysedOutcome {
+    match outcome {
+        BufferOutcome::Analysed { .. }
+        | BufferOutcome::NotInProject
+        | BufferOutcome::TextOnly { .. } => TextAnalysedOutcome::Current,
+        BufferOutcome::Blocked(Blocked::Jinja { .. } | Blocked::JinjaText(_)) => {
+            TextAnalysedOutcome::JinjaIncomplete
+        }
+        BufferOutcome::Blocked(Blocked::TookTooLong) => {
+            TextAnalysedOutcome::TookTooLong
+        }
+        BufferOutcome::Blocked(Blocked::Failed { .. }) => TextAnalysedOutcome::Failed,
+        BufferOutcome::WaitingForProject => TextAnalysedOutcome::WaitingForProject,
+    }
+}
+
+fn send_text_analysed(
+    connection: &Connection,
+    uri: &str,
+    version: i32,
+    outcome: TextAnalysedOutcome,
+) {
+    let params = TextAnalysedParams {
+        uri: uri.to_string(),
+        version,
+        outcome,
+    };
+    send(
+        connection,
+        Notification::new(method::TEXT_ANALYSED.to_string(), params),
+    );
+}
+
+/// The diagnostics of an open file's text on screen, with its version; `None` when
+/// the saved ones apply.
+fn prepare_buffer_diagnostics(
+    state: &State,
+    uri: &str,
+) -> Option<(Vec<Diagnostic>, i32)> {
+    if state.as_you_type == AsYouType::OnSave {
+        return None;
+    }
+    let document = state.documents.find(uri)?;
+    let buffer = state.buffers.get(uri)?;
+    if let Some((text, diagnostics, _)) = &buffer.text_only {
+        let moved = move_diagnostics(diagnostics, text, &document.text);
+        return Some((moved, document.version));
+    }
+    let saved_file = state
+        .analysis
+        .as_ref()
+        .and_then(|analysis| analysis.file_index_of_path(&path_from_uri(uri)?));
+    let path = saved_file.map(|file| file.path.clone()).or_else(|| {
+        buffer
+            .analysed
+            .as_ref()
+            .map(|found| found.buffer.file.path.clone())
+    })?;
+    let saved_diagnostics = state
+        .saved_diagnostics
+        .get(uri)
+        .cloned()
+        .unwrap_or_default();
+    let waiting = buffer.blocked.is_some() || buffer.incomplete.is_some();
+    let (analysed_text, mut diagnostics) = match &buffer.analysed {
+        Some(analysed) => (analysed.text.as_str(), analysed.diagnostics.clone()),
+        None if waiting => (saved_file?.template.as_str(), saved_diagnostics),
+        None => return None,
+    };
+    let blocked = buffer
+        .blocked
+        .as_ref()
+        .map(|blocked| (blocked.text.as_str(), &blocked.reason));
+    if let Some(incomplete) = &buffer.incomplete {
+        diagnostics.retain(|diagnostic| {
+            !has_code(diagnostic, SYNTAX_CODE) && !has_code(diagnostic, JINJA_CODE)
+        });
+        let mut composed = compose_buffer_diagnostics(
+            analysed_text,
+            &diagnostics,
+            None,
+            &document.text,
+            &path,
+        );
+        let syntax: Vec<Diagnostic> = incomplete
+            .diagnostics
+            .iter()
+            .filter(|diagnostic| has_code(diagnostic, SYNTAX_CODE))
+            .cloned()
+            .collect();
+        composed.extend(move_diagnostics(&syntax, &incomplete.text, &document.text));
+        return Some((composed, document.version));
+    }
+    let composed = compose_buffer_diagnostics(
+        analysed_text,
+        &diagnostics,
+        blocked,
+        &document.text,
+        &path,
+    );
+    Some((composed, document.version))
+}
+
 fn gather_changed_files(note: &Notification) -> Option<Vec<std::path::PathBuf>> {
     let uris: Vec<String> = match note.method.as_str() {
         DidSaveTextDocument::METHOD => {
@@ -375,8 +801,8 @@ fn gather_changed_files(note: &Notification) -> Option<Vec<std::path::PathBuf>> 
     (!files.is_empty()).then_some(files)
 }
 
-/// `diagnostics` are all there are: a file that had problems and is not listed has
-/// none now.
+/// `diagnostics` are all there are for the saved files: a file that had problems
+/// and is not listed has none now. An open file shows those of its text on screen.
 fn publish_diagnostics(
     connection: &Connection,
     state: &mut State,
@@ -385,31 +811,57 @@ fn publish_diagnostics(
     for uri in &state.files_with_problems {
         diagnostics.entry(uri.clone()).or_default();
     }
+    state.saved_diagnostics = diagnostics.clone();
     for (uri, found) in diagnostics {
-        let had_problems = state.files_with_problems.contains(&uri);
-        if found.is_empty() && !had_problems {
-            continue;
+        match prepare_buffer_diagnostics(state, &uri) {
+            Some((on_screen, version)) => publish_file_diagnostics(
+                connection,
+                state,
+                &uri,
+                on_screen,
+                Some(version),
+            ),
+            None => publish_file_diagnostics(connection, state, &uri, found, None),
         }
-        match found.is_empty() {
-            true => state.files_with_problems.remove(&uri),
-            false => state.files_with_problems.insert(uri.clone()),
-        };
-        let Ok(uri) = uri.parse::<Uri>() else {
-            continue;
-        };
-        let params = PublishDiagnosticsParams {
-            uri,
-            diagnostics: found,
-            version: None,
-        };
-        let note = Notification::new(PublishDiagnostics::METHOD.to_string(), params);
-        send(connection, note);
     }
+}
+
+/// Nothing is sent for a file that had no problems and has none.
+fn publish_file_diagnostics(
+    connection: &Connection,
+    state: &mut State,
+    uri: &str,
+    found: Vec<Diagnostic>,
+    version: Option<i32>,
+) {
+    state.published_versions.insert(uri.to_string(), version);
+    let had_problems = state.files_with_problems.contains(uri);
+    if found.is_empty() && !had_problems && version.is_none() {
+        return;
+    }
+    match found.is_empty() {
+        true => state.files_with_problems.remove(uri),
+        false => state.files_with_problems.insert(uri.to_string()),
+    };
+    let Ok(uri) = uri.parse::<Uri>() else {
+        return;
+    };
+    let params = PublishDiagnosticsParams {
+        uri,
+        diagnostics: found,
+        version,
+    };
+    let note = Notification::new(PublishDiagnostics::METHOD.to_string(), params);
+    send(connection, note);
 }
 
 fn apply_event(connection: &Connection, state: &mut State, event: WorkerEvent) {
     match event {
+        WorkerEvent::BufferAnalysed(report) => {
+            apply_buffer_report(connection, state, *report);
+        }
         WorkerEvent::Status(status) => {
+            state.reading_again = status.phase == StatusPhase::Indexing;
             if status.phase == StatusPhase::Error {
                 state.unread_saves.clear();
                 start_waiting_previews(connection, state, true);
@@ -572,9 +1024,24 @@ fn dispatch(
         }
         CodeActionRequest::METHOD => {
             let params: CodeActionParams = parse(request)?;
-            return reply(prepare_explain_actions(&params.context.diagnostics));
+            let uri = &params.text_document.uri;
+            let mut actions =
+                prepare_fix_actions(state, uri, &params.context.diagnostics);
+            actions.extend(prepare_explain_actions(&params.context.diagnostics));
+            return reply(actions);
         }
         _ => {}
+    }
+    let document_uri = request.params["textDocument"]["uri"]
+        .as_str()
+        .or(request.params["uri"].as_str());
+    if document_uri.is_some_and(|uri| is_scratch_sql(state, uri)) {
+        return Ok(match request.method.as_str() {
+            DocumentSymbolRequest::METHOD | CodeLensRequest::METHOD => {
+                Value::Array(Vec::new())
+            }
+            _ => Value::Null,
+        });
     }
     let Some(analysis) = state.analysis.as_ref() else {
         let not_ready = describe_project_not_ready(state.phase, &state.status_message);
@@ -596,48 +1063,70 @@ fn dispatch(
         GotoDefinition::METHOD => {
             let params: GotoDefinitionParams = parse(request)?;
             let at = &params.text_document_position_params;
-            let found =
-                with_spot(analysis, &at.text_document.uri, at.position, |spot| {
-                    find_definitions(analysis, spot)
-                });
-            reply(found.map(to_locations))
+            let view = prepare_view(state, analysis, at.text_document.uri.as_str());
+            let Some(position) = view.position_back(at.position) else {
+                return Ok(Value::Null);
+            };
+            let analysis = &view.analysis;
+            let found = with_spot(analysis, &at.text_document.uri, position, |spot| {
+                find_definitions(analysis, spot)
+            });
+            let found = found.map(|locations| view.locations_forward(locations));
+            reply(found.and_then(to_locations))
         }
         References::METHOD => {
             let params: ReferenceParams = parse(request)?;
             let at = &params.text_document_position;
             let include = params.context.include_declaration;
-            let found =
-                with_spot(analysis, &at.text_document.uri, at.position, |spot| {
-                    find_references(analysis, spot, include)
-                });
-            reply(found.map(to_locations))
+            let view = prepare_view(state, analysis, at.text_document.uri.as_str());
+            let Some(position) = view.position_back(at.position) else {
+                return Ok(Value::Null);
+            };
+            let analysis = &view.analysis;
+            let found = with_spot(analysis, &at.text_document.uri, position, |spot| {
+                find_references(analysis, spot, include)
+            });
+            let found = found.map(|locations| view.locations_forward(locations));
+            reply(found.and_then(to_locations))
         }
         HoverRequest::METHOD => {
             let params: HoverParams = parse(request)?;
             let at = &params.text_document_position_params;
-            let found =
-                with_spot(analysis, &at.text_document.uri, at.position, |spot| {
-                    hover_for_spot(analysis, spot)
-                });
+            let uri = at.text_document.uri.as_str();
+            let view = prepare_view(state, analysis, uri);
+            let Some(position) = view.position_back(at.position) else {
+                return Ok(Value::Null);
+            };
+            let analysis = &view.analysis;
+            let found = with_spot(analysis, &at.text_document.uri, position, |spot| {
+                hover_for_spot(analysis, spot)
+            });
             let markdown = match found.flatten() {
-                Some(markdown) => Some(markdown),
-                None => find_hover_reason(analysis, at.text_document.uri.as_str()),
+                Some(markdown) => Some(view.add_note(view.links_forward(markdown))),
+                None => find_hover_reason(analysis, uri),
             };
             reply(markdown.map(prepare_hover))
         }
         DocumentSymbolRequest::METHOD => {
             let params: DocumentSymbolParams = parse(request)?;
-            let file = find_file(analysis, params.text_document.uri.as_str());
-            reply(
-                file.map(|file| gather_document_symbols(analysis, file))
-                    .unwrap_or_default(),
-            )
+            let uri = params.text_document.uri.as_str();
+            let view = prepare_view(state, analysis, uri);
+            let file = find_file(&view.analysis, uri);
+            let symbols = file
+                .map(|file| gather_document_symbols(&view.analysis, file))
+                .unwrap_or_default();
+            reply(view.symbols_forward(symbols))
         }
         method::COLUMN_AT => {
             let params: DocumentPosition = parse(request)?;
             let position = to_lsp_position(params.position);
             let uri = parse_uri(&params.text_document.uri)?;
             refuse_without_lineage(analysis, uri.as_str())?;
+            let view = prepare_view(state, analysis, uri.as_str());
+            let Some(position) = view.position_back(position) else {
+                return Ok(Value::Null);
+            };
+            let analysis = &view.analysis;
             let found = with_spot(analysis, &uri, position, |spot| {
                 describe_column_at(analysis, spot)
             });
@@ -646,7 +1135,8 @@ fn dispatch(
         method::TRACE_LEVEL => {
             let params: TraceLevelParams = parse(request)?;
             let column = analysis.column_id(&params.column);
-            reply(prepare_trace_level(analysis, &column, params.direction))
+            let analysis = prepare_node_view(state, analysis, &column.node);
+            reply(prepare_trace_level(&analysis, &column, params.direction))
         }
         method::NEIGHBOURHOOD => {
             let params: NeighbourhoodParams = parse(request)?;
@@ -669,6 +1159,8 @@ fn dispatch(
         method::COMPILED_SQL => {
             let params: CompiledSqlParams = parse(request)?;
             refuse_without_lineage(analysis, &params.text_document.uri)?;
+            let view = prepare_view(state, analysis, &params.text_document.uri);
+            let analysis = &view.analysis;
             let node = find_node_of_uri(analysis, &params.text_document.uri);
             let variant = variant_of(params.variant);
             reply(node.and_then(|node| prepare_compiled_sql(analysis, &node, variant)))
@@ -680,25 +1172,44 @@ fn dispatch(
                     ErrorCode::InvalidParams,
                     "not a model file of this project".to_string(),
                 ))?;
+            let view = prepare_view(state, analysis, &params.text_document.uri);
             let variant = variant_of(params.variant);
-            reply(map_range(
-                analysis,
-                &node,
-                variant,
-                params.direction,
-                params.range,
-            ))
+            let from_template = params.direction == MapDirection::TemplateToCompiled;
+            let range = match from_template {
+                true => view.range_back(params.range),
+                false => Some(params.range),
+            };
+            let Some(range) = range else {
+                return reply(MappedRanges {
+                    ranges: Vec::new(),
+                    exact: false,
+                });
+            };
+            let mut mapped =
+                map_range(&view.analysis, &node, variant, params.direction, range);
+            if !from_template {
+                mapped.ranges = mapped
+                    .ranges
+                    .into_iter()
+                    .filter_map(|range| view.range_forward(range))
+                    .collect();
+            }
+            reply(mapped)
         }
         method::COVERAGE => reply(prepare_coverage(analysis)),
         method::CHUNK_PLAN => {
             let params: ChunkPlanParams = parse(request)?;
-            let plan = find_node_of_uri(analysis, &params.uri)
-                .and_then(|node| analysis.chunk_plan(&node));
+            let view = prepare_view(state, analysis, &params.uri);
+            let plan = find_node_of_uri(&view.analysis, &params.uri)
+                .and_then(|node| view.analysis.chunk_plan(&node))
+                .map(|plan| view.chunk_plan_forward(&params.uri, plan.clone()));
             reply(plan)
         }
         CodeLensRequest::METHOD => {
             let params: CodeLensParams = parse(request)?;
             let uri = params.text_document.uri.as_str();
+            let view = prepare_view(state, analysis, uri);
+            let analysis = &view.analysis;
             let mut lenses = match state.live.phase {
                 ConnectionPhase::Live => prepare_code_lenses(analysis, uri),
                 _ => Vec::new(),
@@ -707,7 +1218,7 @@ fn dispatch(
                 .and_then(|node| analysis.chunk_plan(&node))
                 .and_then(|plan| prepare_chunk_lens(plan, uri));
             lenses.extend(chunk_lens);
-            reply(lenses)
+            reply(view.lenses_forward(lenses))
         }
         other => Err(Refusal::Plain(
             ErrorCode::MethodNotFound,
@@ -1154,4 +1665,293 @@ fn prepare_code_lenses(analysis: &Analysis, uri: &str) -> Vec<CodeLens> {
         ));
     }
     lenses
+}
+
+/// One quick fix per fix a diagnostic carries, as an edit of the document version its
+/// diagnostics were published for; none when the text moved on since.
+fn prepare_fix_actions(
+    state: &State,
+    uri: &Uri,
+    diagnostics: &[Diagnostic],
+) -> Vec<CodeActionOrCommand> {
+    let version = match state.documents.find(uri.as_str()) {
+        Some(document) => {
+            let published = state.published_versions.get(uri.as_str());
+            if published != Some(&Some(document.version)) {
+                return Vec::new();
+            }
+            Some(document.version)
+        }
+        None => None,
+    };
+    let mut actions = Vec::new();
+    for diagnostic in diagnostics {
+        let fixes = read_fix_data(diagnostic);
+        let preferred = fixes.len() == 1;
+        for fix in fixes {
+            let edit = TextDocumentEdit {
+                text_document: OptionalVersionedTextDocumentIdentifier {
+                    uri: uri.clone(),
+                    version,
+                },
+                edits: vec![OneOf::Left(TextEdit {
+                    range: to_lsp_range(fix.range),
+                    new_text: fix.new_text,
+                })],
+            };
+            actions.push(CodeActionOrCommand::CodeAction(CodeAction {
+                title: fix.title,
+                kind: Some(CodeActionKind::QUICKFIX),
+                diagnostics: Some(vec![diagnostic.clone()]),
+                edit: Some(WorkspaceEdit {
+                    document_changes: Some(DocumentChanges::Edits(vec![edit])),
+                    ..WorkspaceEdit::default()
+                }),
+                is_preferred: preferred.then_some(true),
+                ..CodeAction::default()
+            }));
+        }
+    }
+    actions
+}
+
+/// What a request on one file is answered from: the analysis of its text on screen
+/// when there is one, and how the text that analysis read maps to the text on screen.
+struct DocumentView {
+    analysis: Analysis,
+    /// `None` when nothing maps: the file is not open, or its text is the analysed one.
+    texts: Option<(SqlText, SqlText)>,
+    change: TextChange,
+    uri: String,
+    note: Option<&'static str>,
+}
+
+fn prepare_view(state: &State, analysis: &Analysis, uri: &str) -> DocumentView {
+    let saved = DocumentView {
+        analysis: analysis.clone(),
+        texts: None,
+        change: TextChange::between("", ""),
+        uri: uri.to_string(),
+        note: None,
+    };
+    let Some(document) = state.documents.find(uri) else {
+        return saved;
+    };
+    let buffer = state.buffers.get(uri);
+    let analysed = buffer.and_then(|buffer| buffer.analysed.as_ref());
+    let (overlaid, analysed_text) = match analysed {
+        Some(analysed) => (
+            analysis.with_buffer(analysed.buffer.clone()),
+            analysed.text.clone(),
+        ),
+        None => {
+            let Some(file) = find_file(analysis, uri) else {
+                return saved;
+            };
+            (analysis.clone(), file.template.as_str().to_string())
+        }
+    };
+    let change = TextChange::between(&analysed_text, &document.text);
+    let blocked = buffer.is_some_and(|buffer| {
+        buffer
+            .blocked
+            .as_ref()
+            .is_some_and(|blocked| !matches!(blocked.reason, Blocked::Failed { .. }))
+    });
+    let incomplete = buffer.is_some_and(|buffer| buffer.incomplete.is_some());
+    let note = match (change.is_none(), blocked, incomplete, state.reading_again) {
+        (true, ..) => None,
+        (false, true, _, _) => Some(JINJA_NOT_COMPLETE),
+        (false, false, true, _) => Some(SQL_NOT_COMPLETE),
+        (false, false, false, true) => Some(READING_AGAIN),
+        (false, false, false, false) => None,
+    };
+    DocumentView {
+        analysis: overlaid,
+        texts: (!change.is_none())
+            .then(|| (SqlText::new(&analysed_text), SqlText::new(&document.text))),
+        change,
+        uri: uri.to_string(),
+        note,
+    }
+}
+
+/// The analysis with the text on screen of the open file defining `node`, if any.
+fn prepare_node_view(
+    state: &State,
+    analysis: &Analysis,
+    node: &s2_project::NodeId,
+) -> Analysis {
+    let open = state.buffers.iter().find_map(|(uri, buffer)| {
+        let analysed = buffer.analysed.as_ref()?;
+        (analysed.buffer.node.id == *node && state.documents.find(uri).is_some())
+            .then(|| analysed.buffer.clone())
+    });
+    match open {
+        Some(buffer) => analysis.with_buffer(buffer),
+        None => analysis.clone(),
+    }
+}
+
+impl DocumentView {
+    /// From the text on screen to the analysed text; `None` inside the change.
+    fn position_back(&self, position: Position) -> Option<Position> {
+        let Some((analysed, on_screen)) = &self.texts else {
+            return Some(position);
+        };
+        let offset = on_screen.byte_offset_of_utf16(Utf16Position {
+            line: position.line,
+            character: position.character,
+        })?;
+        let moved = analysed.utf16_position(self.change.back(offset)?);
+        Some(Position::new(moved.line, moved.character))
+    }
+
+    fn range_back(&self, range: TextRange) -> Option<TextRange> {
+        let Some((analysed, on_screen)) = &self.texts else {
+            return Some(range);
+        };
+        let span = span_of(on_screen, range)?;
+        Some(range_of(analysed, self.change.back_span(span)?))
+    }
+
+    fn range_forward(&self, range: TextRange) -> Option<TextRange> {
+        let Some((analysed, on_screen)) = &self.texts else {
+            return Some(range);
+        };
+        let span = span_of(analysed, range)?;
+        Some(range_of(on_screen, self.change.forward_span(span)?))
+    }
+
+    fn lsp_range_forward(&self, range: Range) -> Option<Range> {
+        let Some((analysed, on_screen)) = &self.texts else {
+            return Some(range);
+        };
+        move_range(&self.change, analysed, on_screen, range)
+    }
+
+    /// Places in this file move with the text; those on changed text are left out.
+    fn locations_forward(&self, locations: Vec<FileLocation>) -> Vec<FileLocation> {
+        locations
+            .into_iter()
+            .filter_map(|location| match location.uri == self.uri {
+                true => Some(FileLocation {
+                    range: self.range_forward(location.range)?,
+                    ..location
+                }),
+                false => Some(location),
+            })
+            .collect()
+    }
+
+    fn symbols_forward(&self, symbols: Vec<DocumentSymbol>) -> Vec<DocumentSymbol> {
+        symbols
+            .into_iter()
+            .filter_map(|symbol| {
+                Some(DocumentSymbol {
+                    range: self.lsp_range_forward(symbol.range)?,
+                    selection_range: self.lsp_range_forward(symbol.selection_range)?,
+                    ..symbol
+                })
+            })
+            .collect()
+    }
+
+    fn lenses_forward(&self, lenses: Vec<CodeLens>) -> Vec<CodeLens> {
+        lenses
+            .into_iter()
+            .filter_map(|lens| {
+                Some(CodeLens {
+                    range: self.lsp_range_forward(lens.range)?,
+                    ..lens
+                })
+            })
+            .collect()
+    }
+
+    fn chunk_plan_forward(&self, uri: &str, mut plan: ChunkPlanView) -> ChunkPlanView {
+        for input in &mut plan.inputs {
+            if input.uri != uri {
+                continue;
+            }
+            if let Some(range) = self.range_forward(input.range) {
+                input.range = range;
+            }
+        }
+        plan
+    }
+
+    /// Links into this file move with the text; one into the change becomes plain
+    /// text.
+    fn links_forward(&self, markdown: String) -> String {
+        let Some((analysed, on_screen)) = &self.texts else {
+            return markdown;
+        };
+        let target = format!("]({}#L", self.uri);
+        let mut moved = String::with_capacity(markdown.len());
+        let mut rest = markdown.as_str();
+        while let Some(found) = rest.find(&target) {
+            let Some(name_start) = rest[..found].rfind('[') else {
+                break;
+            };
+            let after = &rest[found + target.len()..];
+            let Some(close) = after.find(')') else {
+                break;
+            };
+            let place = &after[..close];
+            let (line, character) = match place.split_once(',') {
+                Some((line, character)) => (line, character),
+                None => (place, "1"),
+            };
+            let (Ok(line), Ok(character)) =
+                (line.parse::<u32>(), character.parse::<u32>())
+            else {
+                break;
+            };
+            let name = &rest[name_start + 1..found];
+            let offset = analysed.byte_offset_of_utf16(Utf16Position {
+                line: line.saturating_sub(1),
+                character: character.saturating_sub(1),
+            });
+            let point =
+                offset.map(|offset| s2_sourcemap::TextSpan::new(offset, offset));
+            let mapped = point.and_then(|point| self.change.forward_span(point));
+            moved.push_str(&rest[..name_start]);
+            match mapped {
+                Some(point) => {
+                    let at = on_screen.utf16_position(point.start);
+                    moved.push_str(&format!(
+                        "[{name}]({}#L{},{})",
+                        self.uri,
+                        at.line + 1,
+                        at.character + 1
+                    ));
+                }
+                None => moved.push_str(name),
+            }
+            rest = &after[close + 1..];
+        }
+        moved.push_str(rest);
+        moved
+    }
+
+    fn add_note(&self, mut markdown: String) -> String {
+        if let Some(note) = self.note {
+            markdown.push_str(note);
+        }
+        markdown
+    }
+}
+
+fn span_of(text: &SqlText, range: TextRange) -> Option<s2_sourcemap::TextSpan> {
+    let offset = |position: TextPosition| {
+        text.byte_offset_of_utf16(Utf16Position {
+            line: position.line,
+            character: position.character,
+        })
+    };
+    Some(s2_sourcemap::TextSpan::new(
+        offset(range.start)?,
+        offset(range.end)?,
+    ))
 }

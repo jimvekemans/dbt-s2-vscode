@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::PathBuf;
 use std::thread::JoinHandle;
-use std::time::SystemTime;
+use std::time::{Duration, Instant, SystemTime};
 
 use crossbeam_channel::{Receiver, RecvTimeoutError, Sender};
 use lsp_server::{RequestId, Response};
@@ -26,6 +26,10 @@ use s2_warehouse::ConnectionDetails;
 
 use crate::ServerOptions;
 use crate::analysis::{Analysis, Staleness};
+use crate::buffer::{
+    Blocked, BufferContext, BufferOutcome, Scratch, analyse_buffer_safely,
+    describe_panic,
+};
 use crate::diagnostics::{gather_diagnostics, gather_load_diagnostics};
 use crate::lint::{merge_diagnostics, parse_disabled_rules, run_lint};
 use crate::live::{LiveState, prepare_response};
@@ -35,9 +39,13 @@ use crate::protocol::{
     SyncCatalogResult,
 };
 use crate::reports::{count_columns, describe_counts, share};
+use crate::scratch::{FileRole, check_macro_text, check_scratch_text, find_file_role};
 
 pub enum WorkerCommand {
     FilesChanged(Vec<PathBuf>),
+    /// The text on screen of an open file, newest version.
+    BufferChanged(BufferText),
+    BufferClosed(String),
     Reindex,
     InstallPackages,
     /// Columns the metadata worker read; boxed, as they can be many.
@@ -48,6 +56,29 @@ pub enum WorkerCommand {
     /// The lint rules the client turned off, by name.
     LintOptions(Vec<String>),
     Shutdown,
+}
+
+/// A check of an open file's own text.
+type CheckText = fn(&BufferText, Option<&Analysis>) -> Vec<Diagnostic>;
+
+fn check_macro_text_of(
+    text: &BufferText,
+    _served: Option<&Analysis>,
+) -> Vec<Diagnostic> {
+    check_macro_text(&text.text)
+}
+
+fn check_scratch(text: &BufferText, served: Option<&Analysis>) -> Vec<Diagnostic> {
+    check_scratch_text(&text.text, &text.uri, served)
+}
+
+/// Quiet time after a change of an open file before its text is analysed.
+pub const BUFFER_DEBOUNCE: Duration = Duration::from_millis(120);
+
+enum Received {
+    Command(WorkerCommand),
+    BuffersDue,
+    Disconnected,
 }
 
 pub struct ApplyRequest {
@@ -63,8 +94,27 @@ pub enum SyncReply {
     GoLive(RequestId, ConnectionState),
 }
 
+/// One version of an open file's text.
+#[derive(Debug, Clone)]
+pub struct BufferText {
+    pub uri: String,
+    pub path: PathBuf,
+    pub version: i32,
+    pub text: String,
+    pub changed_at: Instant,
+}
+
+/// The analysis of one version of an open file.
+pub struct BufferReport {
+    pub uri: String,
+    pub version: i32,
+    pub text: String,
+    pub outcome: BufferOutcome,
+}
+
 pub enum WorkerEvent {
     Status(StatusParams),
+    BufferAnalysed(Box<BufferReport>),
     /// Serve this; when given, these are all the diagnostics (by file URI).
     Published {
         analysis: Analysis,
@@ -107,6 +157,8 @@ pub fn spawn_worker(
                 skipped_rules: BTreeSet::new(),
                 unknown_rules_logged: BTreeSet::new(),
                 lint_base: None,
+                buffers: BTreeMap::new(),
+                served_lint: std::sync::Mutex::new(BTreeMap::new()),
             };
             worker.run(&received);
         })?;
@@ -130,6 +182,15 @@ struct Worker {
     unknown_rules_logged: BTreeSet<String>,
     /// The last index run: what was linted, and the diagnostics besides the lint's.
     lint_base: Option<(Analysis, BTreeMap<String, Vec<Diagnostic>>)>,
+    /// Open files by URI: the newest text, and whether it still waits for analysis.
+    buffers: BTreeMap<String, OpenBuffer>,
+    /// The lint's diagnostics of the last index run, by file URI.
+    served_lint: std::sync::Mutex<BTreeMap<String, Vec<Diagnostic>>>,
+}
+
+struct OpenBuffer {
+    text: BufferText,
+    due: Option<Instant>,
 }
 
 impl Worker {
@@ -140,12 +201,23 @@ impl Worker {
         loop {
             let command = match pending.take() {
                 Some(command) => command,
-                None => match commands.recv() {
-                    Ok(command) => command,
-                    Err(_) => return,
+                None => match self.receive(commands) {
+                    Received::Command(command) => command,
+                    Received::BuffersDue => {
+                        pending = self.absorb_buffer_changes(commands);
+                        if pending.is_none() {
+                            self.guard(|worker| worker.analyse_due_buffers());
+                        }
+                        continue;
+                    }
+                    Received::Disconnected => return,
                 },
             };
             match command {
+                WorkerCommand::BufferChanged(text) => self.update_buffer(text),
+                WorkerCommand::BufferClosed(uri) => {
+                    self.buffers.remove(&uri);
+                }
                 WorkerCommand::FilesChanged(mut files) => {
                     pending = self.collect_more_changes(commands, &mut files);
                     self.guard(|worker| worker.refresh(&files));
@@ -169,6 +241,162 @@ impl Worker {
                 WorkerCommand::Shutdown => return,
             }
         }
+    }
+
+    /// The next command, or word that an open file's analysis is due.
+    fn receive(&self, commands: &Receiver<WorkerCommand>) -> Received {
+        let due = self.buffers.values().filter_map(|buffer| buffer.due).min();
+        let received = match due {
+            Some(due) => commands.recv_deadline(due),
+            None => commands.recv().map_err(|_| RecvTimeoutError::Disconnected),
+        };
+        match received {
+            Ok(command) => Received::Command(command),
+            Err(RecvTimeoutError::Timeout) => Received::BuffersDue,
+            Err(RecvTimeoutError::Disconnected) => Received::Disconnected,
+        }
+    }
+
+    /// Takes the changes already waiting, so that only the newest version of each
+    /// file is analysed; returns the first other command.
+    fn absorb_buffer_changes(
+        &mut self,
+        commands: &Receiver<WorkerCommand>,
+    ) -> Option<WorkerCommand> {
+        while let Ok(command) = commands.try_recv() {
+            match command {
+                WorkerCommand::BufferChanged(text) => self.update_buffer(text),
+                WorkerCommand::BufferClosed(uri) => {
+                    self.buffers.remove(&uri);
+                }
+                other => return Some(other),
+            }
+        }
+        None
+    }
+
+    fn update_buffer(&mut self, text: BufferText) {
+        let due = Some(text.changed_at + BUFFER_DEBOUNCE);
+        let newer = self
+            .buffers
+            .get(&text.uri)
+            .is_none_or(|known| known.text.version <= text.version);
+        if newer {
+            let uri = text.uri.clone();
+            self.buffers.insert(uri, OpenBuffer { text, due });
+        }
+    }
+
+    /// Every open file is analysed again at once: the project it is read against
+    /// changed.
+    fn mark_buffers_due(&mut self) {
+        let now = Instant::now();
+        for buffer in self.buffers.values_mut() {
+            buffer.due = Some(now);
+        }
+    }
+
+    fn analyse_due_buffers(&mut self) {
+        let now = Instant::now();
+        let due: Vec<String> = self
+            .buffers
+            .iter()
+            .filter(|(_, buffer)| buffer.due.is_some_and(|due| due <= now))
+            .map(|(uri, _)| uri.clone())
+            .collect();
+        for uri in due {
+            let Some(buffer) = self.buffers.get_mut(&uri) else {
+                continue;
+            };
+            buffer.due = None;
+            let text = buffer.text.clone();
+            self.analyse_buffer(text);
+        }
+    }
+
+    /// Nothing is sent while there is no project to read the text against; the next
+    /// load or refresh marks the file due again.
+    fn analyse_buffer(&mut self, text: BufferText) {
+        let root = self.options.project_root();
+        let served = self.lint_base.as_ref().map(|(analysis, _)| analysis);
+        let text_only = match find_file_role(&text.path, &root, served) {
+            FileRole::Model => None,
+            FileRole::Macro => {
+                Some((Scratch::MacroFile, check_macro_text_of as CheckText))
+            }
+            FileRole::UnknownProjectFile if served.is_none() => None,
+            FileRole::UnknownProjectFile | FileRole::Scratch => {
+                Some((Scratch::Sql, check_scratch as CheckText))
+            }
+        };
+        if let Some((scratch, check)) = text_only {
+            let checked = catch_unwind(AssertUnwindSafe(|| check(&text, served)));
+            let outcome = match checked {
+                Ok(diagnostics) => BufferOutcome::TextOnly {
+                    diagnostics,
+                    scratch,
+                },
+                Err(panic) => BufferOutcome::Blocked(Blocked::Failed {
+                    message: describe_panic(panic.as_ref()),
+                }),
+            };
+            let report = BufferReport {
+                uri: text.uri,
+                version: text.version,
+                text: text.text,
+                outcome,
+            };
+            let _ = self
+                .events
+                .send(WorkerEvent::BufferAnalysed(Box::new(report)));
+            return;
+        }
+        let relative = self.relative_path_of(&text.path);
+        let (Some(engine), Some(project), Some((served, _))) =
+            (&self.engine, self.current.as_mut(), &self.lint_base)
+        else {
+            let report = BufferReport {
+                uri: text.uri,
+                version: text.version,
+                text: text.text,
+                outcome: BufferOutcome::WaitingForProject,
+            };
+            let _ = self
+                .events
+                .send(WorkerEvent::BufferAnalysed(Box::new(report)));
+            return;
+        };
+        let served_lint = self
+            .served_lint
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .get(&served.file_uri(&relative))
+            .cloned()
+            .unwrap_or_default();
+        let mut context = BufferContext {
+            engine,
+            project,
+            served,
+            skipped_rules: &self.skipped_rules,
+            served_lint: &served_lint,
+        };
+        let analysis = analyse_buffer_safely(&mut context, &text.path, &text.text);
+        if let BufferOutcome::Blocked(Blocked::Failed { message }) = &analysis.outcome {
+            let file = self.relative(&text.path);
+            let line = format!(
+                "the analysis of the text on screen of {file} failed: {message}"
+            );
+            let _ = self.events.send(WorkerEvent::Log(MessageType::ERROR, line));
+        }
+        let report = BufferReport {
+            uri: text.uri,
+            version: text.version,
+            text: text.text,
+            outcome: analysis.outcome,
+        };
+        let _ = self
+            .events
+            .send(WorkerEvent::BufferAnalysed(Box::new(report)));
     }
 
     /// Waits for the debounce to pass without a new change; returns any other command
@@ -422,6 +650,7 @@ impl Worker {
         };
         match current.refresh_changed_files(engine, files) {
             Ok(report) => {
+                self.mark_buffers_due();
                 let retraced = report.retraced.len();
                 self.log(MessageType::INFO, format!("refreshed {retraced} nodes"));
                 self.log_engine_output();
@@ -448,7 +677,13 @@ impl Worker {
             return;
         };
         let root = self.options.project_root();
-        let fresh = Analysis::build(current.clone(), root, Staleness::default());
+        let macro_names = self
+            .engine
+            .as_ref()
+            .map(EngineProject::gather_macro_names)
+            .unwrap_or_default();
+        let fresh =
+            Analysis::build(current.clone(), root, Staleness::default(), macro_names);
         let base = gather_diagnostics(&fresh);
         let newly_broken: BTreeSet<PathBuf> = match &self.last_good {
             Some(last_good) => {
@@ -483,6 +718,7 @@ impl Worker {
         let diagnostics = self.add_lint_diagnostics(&served, base.clone());
         self.lint_base = Some((served.clone(), base));
         self.send_published(served, Some(diagnostics));
+        self.mark_buffers_due();
     }
 
     /// Unknown names are logged once each.
@@ -505,6 +741,10 @@ impl Worker {
     ) -> BTreeMap<String, Vec<Diagnostic>> {
         let run = run_lint(analysis, &self.skipped_rules);
         self.log(MessageType::LOG, run.describe());
+        *self
+            .served_lint
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = run.diagnostics.clone();
         merge_diagnostics(diagnostics, run.diagnostics)
     }
 
@@ -515,6 +755,7 @@ impl Worker {
         };
         let diagnostics = self.add_lint_diagnostics(analysis, base.clone());
         let _ = self.events.send(WorkerEvent::Diagnostics(diagnostics));
+        self.mark_buffers_due();
     }
 
     /// Errors the engine reported against files before it gave up on the project.
@@ -628,6 +869,11 @@ impl Worker {
 
     fn log(&self, level: MessageType, message: String) {
         let _ = self.events.send(WorkerEvent::Log(level, message));
+    }
+
+    fn relative_path_of(&self, file: &std::path::Path) -> PathBuf {
+        let root = self.options.project_root();
+        file.strip_prefix(&root).unwrap_or(file).to_path_buf()
     }
 
     fn relative(&self, file: &std::path::Path) -> String {

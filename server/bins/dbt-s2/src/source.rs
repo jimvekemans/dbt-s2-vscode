@@ -102,6 +102,7 @@ fn find_project(cli: &Cli) -> Option<(&EngineArgs, &Path)> {
         Command::Ping(args) => Some((&args.engine, args.project.as_path())),
         Command::Preview(args) => Some((&args.engine, args.project.as_path())),
         Command::Sync(args) => Some((&args.engine, args.project.as_path())),
+        Command::Diagnose(args) => Some((&args.engine, args.project.as_path())),
         command => {
             let source = command.source()?;
             Some((&source.engine, source.project.as_deref()?))
@@ -226,7 +227,7 @@ pub fn load_project(
 
 /// Applies the kept file that matches the resolved connection; `None` when there is
 /// none (or the profile cannot connect), and nothing changes.
-fn apply_kept_columns(
+pub fn apply_kept_columns(
     indexed: &mut IndexedProject,
     engine: &mut EngineProject,
     cache_dir: &Path,
@@ -320,6 +321,7 @@ pub fn engine_output_of(cli: &Cli) -> EngineOutput {
         Command::Corpus(args) if args.shadow_ddl.is_some() || args.explain_previews => {
             EngineOutput::Nothing
         }
+        Command::Diagnose(args) if args.all => EngineOutput::Nothing,
         _ => EngineOutput::Everything,
     }
 }

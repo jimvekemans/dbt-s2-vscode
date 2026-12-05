@@ -2,12 +2,12 @@
 //! on, keeps each file's spans, and tells the client which file is rendering; plus the
 //! ctx-factory decorator needed to install it.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::rc::Rc;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use dbt_common::collections::SccHashMap;
 use dbt_common::sources_extractor::SourcesExtractor;
@@ -19,7 +19,7 @@ use dbt_jinja_utils::listener::{
     RenderingEventListenerFactory,
 };
 use dbt_schemas::state::ResolverState;
-use dbt_tasks_core::context::ExtendedCtx;
+use dbt_tasks_core::context::{ExtendedCtx, TaskRunnerCtx};
 use dbt_tasks_core::context_factory::TaskRunnerCtxFactory;
 use dbt_tasks_core::sql_rewriter::SqlRewriter;
 use dbt_tasks_core::{PreTaskRunData, RunTasksArgs};
@@ -33,6 +33,39 @@ use crate::client::CatalogClient;
 
 type SpanKey = (RenderVariant, PathBuf);
 
+const SELECTED_RESOURCES: &str = "selected_resources";
+
+/// What a pass does with `selected_resources`: a full load sets it, every other
+/// pass renders with the one the full load set.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Selection {
+    Record,
+    KeepRecorded,
+}
+
+/// The task context of a render pass, and a copy of its Jinja environment that
+/// stops a render after a fixed amount of work.
+#[derive(Clone)]
+pub(crate) struct KeptContext {
+    pub ctx: TaskRunnerCtx,
+    limited_env: Arc<OnceLock<Arc<JinjaEnv>>>,
+}
+
+impl KeptContext {
+    pub fn limited_env(&self) -> Arc<JinjaEnv> {
+        self.limited_env
+            .get_or_init(|| {
+                let mut env = JinjaEnv::clone(&self.ctx.env);
+                env.env.set_fuel(Some(BUFFER_RENDER_FUEL));
+                Arc::new(env)
+            })
+            .clone()
+    }
+}
+
+/// Jinja instructions a render of the text on screen may execute.
+pub(crate) const BUFFER_RENDER_FUEL: u64 = 20_000_000;
+
 pub(crate) struct SpanRecordingFactory {
     inner: DefaultRenderingEventListenerFactory,
     client: Arc<CatalogClient>,
@@ -43,8 +76,10 @@ pub(crate) struct SpanRecordingFactory {
     /// Files rendered since the last `take_rendered_files`.
     rendered: Mutex<Vec<(RenderVariant, PathBuf)>>,
     /// The task context of the last render pass per variant.
-    #[cfg(feature = "spike")]
-    contexts: Mutex<HashMap<RenderVariant, dbt_tasks_core::context::TaskRunnerCtx>>,
+    contexts: Mutex<HashMap<RenderVariant, KeptContext>>,
+    selection: Mutex<Selection>,
+    /// `selected_resources` of the last full load, per variant.
+    full_selection: Mutex<HashMap<RenderVariant, BTreeSet<String>>>,
 }
 
 impl SpanRecordingFactory {
@@ -55,17 +90,43 @@ impl SpanRecordingFactory {
             variant: Mutex::new(RenderVariant::Normal),
             spans: Mutex::new(HashMap::new()),
             rendered: Mutex::new(Vec::new()),
-            #[cfg(feature = "spike")]
             contexts: Mutex::new(HashMap::new()),
+            selection: Mutex::new(Selection::KeepRecorded),
+            full_selection: Mutex::new(HashMap::new()),
         }
     }
 
-    #[cfg(feature = "spike")]
-    pub fn find_context(
-        &self,
-        variant: RenderVariant,
-    ) -> Option<dbt_tasks_core::context::TaskRunnerCtx> {
+    pub fn find_context(&self, variant: RenderVariant) -> Option<KeptContext> {
         self.contexts.lock().unwrap().get(&variant).cloned()
+    }
+
+    pub fn set_selection(&self, selection: Selection) {
+        *self.selection.lock().unwrap() = selection;
+    }
+
+    /// Records the selection of a full load, or puts the recorded one in place of the
+    /// pass's own (only the nodes it re-renders).
+    fn standardize_selection(&self, variant: RenderVariant, ctx: &mut TaskRunnerCtx) {
+        let selected = &ctx.inner.schedule.selected_nodes;
+        let mut recorded = self.full_selection.lock().unwrap();
+        let full = match *self.selection.lock().unwrap() {
+            Selection::Record => {
+                recorded.insert(variant, selected.clone());
+                return;
+            }
+            Selection::KeepRecorded => match recorded.get(&variant) {
+                Some(full) if full != selected => full.clone(),
+                _ => return,
+            },
+        };
+        // Built just now, so nothing else holds it yet.
+        let Some(inner) = Arc::get_mut(&mut ctx.inner) else {
+            return;
+        };
+        Arc::make_mut(&mut inner.base_context).insert(
+            SELECTED_RESOURCES.to_string(),
+            minijinja::Value::from_iter(full),
+        );
     }
 
     pub fn set_variant(&self, variant: RenderVariant) {
@@ -197,7 +258,6 @@ pub(crate) struct SpanCtxFactory {
 
 impl TaskRunnerCtxFactory for SpanCtxFactory {
     /// The inner factory's context with our listeners, kept for unsaved renders.
-    #[cfg(feature = "spike")]
     fn build(
         self: Arc<Self>,
         run_task_args: Arc<RunTasksArgs>,
@@ -258,8 +318,16 @@ impl TaskRunnerCtxFactory for SpanCtxFactory {
             let mut ctx = built.await?;
             ctx.rendering_listener_factory = self.listeners.clone();
             let variant = *self.listeners.variant.lock().unwrap();
-            let mut contexts = self.listeners.contexts.lock().unwrap();
-            contexts.insert(variant, ctx.clone());
+            self.listeners.standardize_selection(variant, &mut ctx);
+            let kept = KeptContext {
+                ctx: ctx.clone(),
+                limited_env: Arc::new(OnceLock::new()),
+            };
+            self.listeners
+                .contexts
+                .lock()
+                .unwrap()
+                .insert(variant, kept);
             Ok(ctx)
         })
     }

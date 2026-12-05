@@ -13,6 +13,11 @@ Rules that hold for every list:
 1. **Groups come in a fixed order; inside a group, nearest first, then most used.** Nearest means
    defined closest above the cursor (CTEs) or first in the FROM (inputs). Most used counts the
    other models of the project, not the file being edited. Ties go by name.
+   One thing goes before every group: where a table is typed inside a CTE, a model or source
+   table **named like that CTE**: the same name first, then a name whose words contain the
+   CTE's words in a row or the other way round (`customer` and `hub_customer`, not `cust`).
+   Models before sources, then by use. In the real project two import CTEs in three are named
+   exactly like the model they read, and one in six in the second way.
 2. **A name is offered only where it can be written.** A CTE defined below the cursor is not
    offered. The model being edited is not offered to itself. A keyword is offered only when the
    statement can continue with it.
@@ -22,14 +27,16 @@ Rules that hold for every list:
    `ref(`, `source(`, `var(` and a `config(` value.
 5. The list opens by itself after `from`, `join`, `on`, `by`, a dot, an opening quote inside
    `ref(`, `source(`, `var(`, and after `{{ `. Everywhere else it opens on typing or Ctrl+Space.
-6. Grey text says what a thing is in at most four words. Types are SingleStore's own spelling;
-   a column whose type is not known shows its input alone.
+6. Grey text says what a thing is in at most four words; a setting, which has no kind to name,
+   gets one short phrase instead. Types are SingleStore's own spelling; a column whose type is
+   not known shows its input alone.
 
 ## from
 
 After line 19 a new CTE is typed: `recent as (`, `    select * from ▮`, `),`.
 
-CTEs above, nearest first; then models by use; then sources.
+CTEs above, nearest first; then models by use; then sources. No model is named like `recent`,
+so nothing goes before the CTEs.
 
 ```
 countries | CTE · 2 columns
@@ -62,20 +69,25 @@ raw.sat_customer | source | {{ source('raw', 'sat_customer') }}
 raw.sat_order | source | {{ source('raw', 'sat_order') }}
 ```
 
-The card of a model (the panel beside the list):
+The panel beside the list shows the card of the item: the same card as its hover, word for
+word (`hovers.md`, sections `model`, `source`, `cte`, `column`, `function`, `macro`, `setting`).
+
+After line 19 a new CTE is typed with the name of a model: `link_customer_order as (`,
+`    select * from ▮`, `),`. What is named like the CTE leads; the rest follows as above,
+without repeating it.
 
 ```
-sat_order · view
-models/raw_vault/sat_order.sql
-3 columns: hub_order_hkey, amount, order_ts
-Read by 7 models.
+link_customer_order | model | {{ ref('link_customer_order') }}
+raw.link_customer_order | source | {{ source('raw', 'link_customer_order') }}
+countries | CTE · 2 columns
+orders | CTE · 3 columns
 ```
 
 The same position in a scratch file (no Jinja there): the models insert their table names, the
 grey text stays.
 
 ```
-sat_order | model | raw_vault.sat_order
+sat_order | model | analytics.sat_order
 ```
 
 ## join-condition
@@ -87,12 +99,12 @@ First the condition other models use between the two tables, written with the jo
 the left; then the columns of the joined input, then of the others.
 
 ```
-links.hub_customer_hkey = customers.hub_customer_hkey | join used in 2 other models
-links.link_customer_order_hkey | binary(16) · links
-links.hub_customer_hkey | binary(16) · links
-links.hub_order_hkey | binary(16) · links
+links.hub_customer_hkey = customers.hub_customer_hkey | join used in 3 other models
+links.link_customer_order_hkey | char(32) · links
+links.hub_customer_hkey | char(32) · links
+links.hub_order_hkey | char(32) · links
 links.dv_load_ts | datetime(6) · links
-customers.hub_customer_hkey | binary(16) · customers
+customers.hub_customer_hkey | char(32) · customers
 customers.customer_bk | varchar(40) · customers
 customers.dv_load_ts | datetime(6) · customers
 ```
@@ -111,19 +123,13 @@ Line 26 is retyped as `        links.▮,`.
 The input's columns in the order the input returns them.
 
 ```
-link_customer_order_hkey | binary(16)
-hub_customer_hkey | binary(16)
-hub_order_hkey | binary(16)
+link_customer_order_hkey | char(32)
+hub_customer_hkey | char(32)
+hub_order_hkey | char(32)
 dv_load_ts | datetime(6)
 ```
 
-The card of a column:
-
-```
-links.hub_customer_hkey · binary(16)
-Copied from link_customer_order.hub_customer_hkey (model),
-which copies raw.link_customer_order.hub_customer_hkey (source).
-```
+Its card is the hover card of the column (`hovers.md`, section `column`).
 
 ## select-item
 
@@ -133,19 +139,19 @@ Columns input by input in the order of the FROM; then the inputs; then functions
 the project first; then the words the statement can continue with.
 
 ```
-customers.hub_customer_hkey | binary(16) · customers
+customers.hub_customer_hkey | char(32) · customers
 customer_bk | varchar(40) · customers
 customers.dv_load_ts | datetime(6) · customers
-details.hub_customer_hkey | binary(16) · details
+details.hub_customer_hkey | char(32) · details
 customer_name | varchar(120) · details
 details.country_code | char(2) · details
 segment | varchar(20) · details
 details.dv_load_ts | datetime(6) · details
-link_customer_order_hkey | binary(16) · links
-links.hub_customer_hkey | binary(16) · links
-links.hub_order_hkey | binary(16) · links
+link_customer_order_hkey | char(32) · links
+links.hub_customer_hkey | char(32) · links
+links.hub_order_hkey | char(32) · links
 links.dv_load_ts | datetime(6) · links
-orders.hub_order_hkey | binary(16) · orders
+orders.hub_order_hkey | char(32) · orders
 amount | decimal(18,2) · orders
 order_ts | datetime(6) · orders
 countries.country_code | char(2) · countries
@@ -167,7 +173,6 @@ After these come every other function of the catalogue by name, then:
 ```
 case | keyword | case when $1 then $2 end
 cast | keyword | cast($1 as $2)
-distinct | keyword
 exists | keyword | exists ($1)
 false | keyword
 interval | keyword
@@ -176,7 +181,7 @@ null | keyword
 true | keyword
 ```
 
-`distinct` is in that list only directly after `select`.
+Directly after `select` the list also has `distinct | keyword`, between `cast` and `exists`.
 
 ## after-from
 
@@ -206,7 +211,7 @@ Line 47 is retyped as `group by ▮`.
 
 ```
 hub_customer_hkey, customer_bk, customer_name, country_name | every column that is not aggregated
-hub_customer_hkey | binary(16) · joined
+hub_customer_hkey | char(32) · joined
 customer_bk | varchar(40) · joined
 customer_name | varchar(120) · joined
 country_name | varchar(80) · joined
@@ -222,7 +227,7 @@ Line 2 is retyped as `    select ▮ from {{ ref('hub_customer') }}`.
 
 ```
 hub_customer_hkey, customer_bk, dv_load_ts | all 3 columns of hub_customer
-hub_customer_hkey | binary(16) · hub_customer
+hub_customer_hkey | char(32) · hub_customer
 customer_bk | varchar(40) · hub_customer
 dv_load_ts | datetime(6) · hub_customer
 * | every column, also future ones
@@ -237,22 +242,22 @@ Line 2 is retyped as `    select * from {{ ref('▮') }}`.
 Models by use, then by name; the grey text is how the model is built.
 
 ```
-sat_order | view
-hub_customer | view
-link_customer_order | view
-sat_customer | view
-ref_country | view
+sat_order | table
+hub_customer | table
+link_customer_order | table
+sat_customer | table
+ref_country | reference table
 all_keys | table
 customer_orders_lost | table
 customers_with_orders | table
 dim_customer | table
 dim_order | table
 fct_order_contract | table
-order_amounts | table
+order_amounts | incremental
 order_facts | incremental
 orders_per_country | table
 orders_per_customer_bk | table
-ref_segment | table
+ref_segment | reference table
 stg_orders_stream | view
 ```
 
@@ -299,6 +304,35 @@ env_var | environment variable | env_var('$1')
 Macros that dbt calls itself are not offered: materializations, tests, and the per-adapter
 versions of a macro (`default__…`, `singlestore__…`).
 
+## jinja-tag
+
+After line 11 two lines are typed: `    {% if is_incremental() %}` and `    {% ▮ %}` (the editor
+closed the tag itself).
+
+The tag that closes the open block, then what can stand inside it, then the tags that open one.
+
+```
+endif | closes the if on line 12
+elif | another condition | elif $1
+else | when no condition holds
+if | condition | if $1
+for | loop | for $1 in $2
+set | variable | set $1 = $2
+do | a call without output | do $1
+macro | new macro | macro $1($2)
+call | a call with a body | call $1
+filter | a filter over a block | filter $1
+raw | text Jinja leaves alone
+```
+
+When the tag is not closed yet (`    {% ▮` at the end of the line), ` %}` is added to what is
+inserted. With no block open, the list starts at `if`. In a `for`, `else` is offered and `elif`
+is not.
+
+Inside a tag, after its word (`{% if ▮ %}`, `{% elif ▮ %}`, `{% set x = ▮ %}`, `{% do ▮ %}`,
+`{% for x in ▮ %}`), the list is the one of section `jinja`; the quotes of `ref(`, `source(` and
+`var(` work in every tag.
+
 ## config
 
 A new first line is typed: `{{ config(▮) }}`.
@@ -318,6 +352,19 @@ unique_key | columns an incremental run matches on | unique_key=[$1]
 incremental_strategy | how an incremental run writes | incremental_strategy='$1'
 ```
 
+Inside the brackets of a setting that takes columns (`shard_key=[▮]`), the columns the model
+returns, each inserted with its quotes; inside quotes (`shard_key=['▮']`) without them:
+
+```
+hub_customer_hkey | char(32) | 'hub_customer_hkey'
+customer_bk | varchar(40) | 'customer_bk'
+customer_name | varchar(120) | 'customer_name'
+country_name | varchar(80) | 'country_name'
+order_count | bigint | 'order_count'
+total_amount | decimal(40,2) | 'total_amount'
+last_order_ts | datetime(6) | 'last_order_ts'
+```
+
 Inside the quotes of `materialized='▮'`:
 
 ```
@@ -335,7 +382,7 @@ File `models/marts/_marts.yml`. Under the entry of `customer_orders`, `    colum
 The columns the model returns that the YAML does not list yet, in the model's order.
 
 ```
-hub_customer_hkey | binary(16)
+hub_customer_hkey | char(32)
 customer_bk | varchar(40)
 customer_name | varchar(120)
 country_name | varchar(80)

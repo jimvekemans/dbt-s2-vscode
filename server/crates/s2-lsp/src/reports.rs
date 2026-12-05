@@ -37,7 +37,7 @@ pub fn prepare_trace_level(
     let lineage = &analysis.project.lineage;
     let mut items: Vec<TraceItem> = Vec::new();
     let edges = match direction {
-        TraceDirection::Upstream => lineage.upstream_edges(column),
+        TraceDirection::Upstream => analysis.upstream_edges(column),
         TraceDirection::Downstream => lineage.downstream_edges(column),
     };
     for edge in edges {
@@ -109,7 +109,7 @@ fn has_next_level(
 ) -> bool {
     let lineage = &analysis.project.lineage;
     match direction {
-        TraceDirection::Upstream => !lineage.upstream_edges(column).is_empty(),
+        TraceDirection::Upstream => !analysis.upstream_edges(column).is_empty(),
         TraceDirection::Downstream => {
             !lineage.downstream_edges(column).is_empty()
                 || !lineage.row_uses_of(column).is_empty()

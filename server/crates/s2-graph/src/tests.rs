@@ -1,8 +1,8 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use s2_catalog::Completeness;
 use s2_catalog::{Catalog, DatabaseName, RelationKey};
+use s2_catalog::{Completeness, SchemaLookup};
 use s2_lineage::{Confidence, InputRole, IssueKind, UsageRole};
 use s2_project::{
     ArtifactProject, CompiledRender, DeclaredColumn, Materialization, NodeConfig,
@@ -1069,4 +1069,96 @@ fn children_of_lists_the_direct_readers() {
     let source = NodeId("source.shop.raw.orders".to_string());
     assert_eq!(lineage.children_of(&source), [model_id("stg_orders")]);
     assert!(lineage.children_of(&model_id("nothing")).is_empty());
+}
+
+/// `fct_orders` reads its own relation, as an incremental model does.
+fn incremental_orders(fct_sql: &str) -> ProjectSnapshot {
+    let mut fct = model("fct_orders", fct_sql, &["model.shop.stg_orders"]);
+    fct.config = config(Materialization::Incremental);
+    snapshot(vec![
+        source("orders", &["id", "amount"]),
+        model(
+            "stg_orders",
+            "select id, amount from raw.orders",
+            &["source.shop.raw.orders"],
+        ),
+        fct,
+    ])
+}
+
+const FCT_ORDERS: &str = "select id, amount from dw.stg_orders where id > (select max(id) from dw.fct_orders)";
+
+fn with_sql(node: &ProjectNode, sql: &str) -> ProjectNode {
+    let mut edited = node.clone();
+    edited.renders[0].sql = sql.to_string();
+    edited
+}
+
+#[test]
+fn a_buffer_equal_to_the_saved_file_traces_as_the_saved_file() {
+    let (project, _) = index_auto(vec![incremental_orders(FCT_ORDERS)]);
+    for node in project.snapshot.enabled_nodes() {
+        if node.kind != NodeKind::Model {
+            continue;
+        }
+        let saved = project.lineage.find_node(&node.id).unwrap();
+        assert_eq!(&project.trace_buffer(node, &[]), saved, "{}", node.name);
+    }
+}
+
+#[test]
+fn a_buffer_trace_leaves_the_project_as_it_was() {
+    let (project, _) = index_auto(vec![incremental_orders(FCT_ORDERS)]);
+    let before = project.clone();
+    let fct = &project.snapshot.nodes[&model_id("fct_orders")];
+    let edited = with_sql(
+        fct,
+        "select id, amount, amount * 2 as doubled from dw.stg_orders where id > (select max(id) from dw.fct_orders)",
+    );
+    let traced = project.trace_buffer(&edited, &[]);
+    assert!(traced.find_column("doubled").is_some());
+    let fct_id = model_id("fct_orders");
+    assert_eq!(
+        project.lineage.find_node(&fct_id),
+        before.lineage.find_node(&fct_id)
+    );
+    assert_eq!(
+        project.catalog.find_relation(&fct.relation),
+        before.catalog.find_relation(&fct.relation)
+    );
+}
+
+#[test]
+fn replacing_a_node_keeps_the_index_as_a_rebuild_would() {
+    let (project, _) = index_auto(vec![incremental_orders(FCT_ORDERS)]);
+    let mut lineage = project.lineage.clone();
+    let original = lineage.clone();
+    let stg = &project.snapshot.nodes[&model_id("stg_orders")];
+    let edited = project.trace_buffer(
+        &with_sql(stg, "select id, amount, id as order_key from raw.orders"),
+        &[],
+    );
+    let mut rebuilt = lineage.clone();
+    rebuilt.nodes.insert(model_id("stg_orders"), edited.clone());
+    rebuilt.rebuild_index();
+
+    let previous = lineage.replace_node(edited).unwrap();
+    assert_same_index(&lineage, &rebuilt);
+    assert_eq!(
+        lineage
+            .upstream_edges(&column("stg_orders", "order_key"))
+            .len(),
+        1
+    );
+    lineage.replace_node(previous);
+    assert_same_index(&lineage, &original);
+}
+
+fn assert_same_index(left: &ProjectLineage, right: &ProjectLineage) {
+    assert_eq!(left.nodes, right.nodes);
+    assert_eq!(left.column_edges, right.column_edges);
+    assert_eq!(left.row_edges, right.row_edges);
+    assert_eq!(left.upstream, right.upstream);
+    assert_eq!(left.downstream, right.downstream);
+    assert_eq!(left.row_uses, right.row_uses);
 }

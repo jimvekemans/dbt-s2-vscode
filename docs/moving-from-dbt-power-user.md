@@ -1,0 +1,93 @@
+# Moving from dbt Power User
+
+dbt S2 takes over what dbt Power User did in this project: the `jinja-sql` language, completion,
+hover, lineage, compiled SQL, running a query, format on save, and building a model from the
+editor. The two keys you know still work: **Ctrl+Enter** shows rows, **Ctrl+'** shows the compiled
+SQL. This page says where everything else went, and what is gone.
+
+Rows marked 0.5.0 arrive with that version. Until then, build with your terminal and your tasks as
+before; they are untouched.
+
+## The edits (once per repository)
+
+In `.vscode/settings.json`, or the `settings` block of `devcontainer.json`:
+
+```jsonc
+"[jinja-sql]": {
+    "editor.defaultFormatter": "dbt-s2.dbt-s2",   // was "innoverio.vscode-dbt-power-user"
+    "editor.formatOnSave": true
+},
+"files.associations": { "*.sql": "jinja-sql" }    // may stay; dbt S2 brings the language itself
+```
+
+Remove every setting that starts with `dbt.`: dbt S2 reads none of them (the table at the end names
+the ones that have a successor). In `devcontainer.json`, take `innoverio.vscode-dbt-power-user`
+out of the extensions list and install dbt S2 as the [README](../README.md#install) says.
+
+Do not keep both: the two would answer the same keys, and lists and formatting may double. When
+dbt S2 finds dbt Power User enabled, the tooltip of its status bar entry says so.
+
+## What you did, and what you do now
+
+| In dbt Power User | In dbt S2 | From |
+|---|---|---|
+| **Ctrl+Enter**, *Execute dbt SQL* | **Ctrl+Enter**, *Preview Model*: the first 200 rows in the **Results** panel. **Alt+Shift+Enter** previews the CTE under the cursor. Once per session you choose *Go Live* first. | 0.4.0 |
+| Run the selected text | A selection is not run on its own. Preview the CTE under the cursor, or put the statement in a scratch SQL file and press Ctrl+Enter there. | 0.5.0 |
+| **Ctrl+'**, *Compiled dbt Preview* | **Ctrl+'**, *Open Compiled SQL*: beside the model, follows what you type, needs no warehouse. *Switch Normal / Full-Refresh Version* shows the other variant. | 0.4.0 |
+| *Compile dbt Model*, *Open dbt target folder compiled SQL* | Not needed: every model is compiled as you type. *Open Compiled SQL* shows the result. | 0.4.0 |
+| Format on save (`sqlfmt`) | The same `sqlfmt`, on save and with **Shift+Alt+F**. If the result would change more than layout, nothing is written and a message says why. | 0.4.0 |
+| The **Lineage** panel | The **Lineage** panel, with every column. **Column Trace** in the activity bar follows one column to its sources and its uses. *Show Column Impact* writes the list for a merge request. | 0.4.0 |
+| **Query Results** panel, row limit, export | **Results** panel; the limit is in its header (50, 200, 1,000 or 5,000); *Save as CSV…*, copy as TSV or Markdown. *Open SQL* shows exactly what was sent. | 0.4.0 |
+| Query history and bookmarks | *Show Statement Log*: everything dbt S2 sent, as SQL. No bookmarks. | 0.4.0 |
+| Completion of models, sources and macros | The same, and also columns with their types, CTEs, functions with their parameters, and the keywords SingleStore accepts at that place. | 0.4.0 |
+| Go to a model, source or macro | **F12**, as before. On a column, F12 goes to where it comes from and **Shift+F12** lists what uses it. | 0.4.0 |
+| Hover on a model or macro | A card on every name: columns with types, keys, what a macro renders to here. | 0.4.0 |
+| Parent and children trees in the side bar | The **Lineage** panel, and *Show Call Hierarchy* on a model. | 0.4.0 |
+| *Validate SQL* | Errors appear while you type, on the line of your template. Live, *Check Model Against Warehouse* asks SingleStore itself. | 0.4.0, check 0.5.0 |
+| *Project Healthcheck* | The lints: key settings SingleStore refuses, chunked rebuilds that lose or repeat rows, YAML columns the SQL no longer returns. | 0.4.0 |
+| *Re-parse project* | *Reindex Project*. Rarely needed: dbt S2 follows your saves. | 0.4.0 |
+| Packages installed when the project opens | One question when packages are missing, or *Install Packages*. | 0.4.0 |
+| *Build dbt Model*, *Run dbt Model*, *Test dbt Model* | *Build Model*, *Run Model*, *Test Model*: in the run menu of the editor title and above the model's first line. They run your own `dbt` in a terminal you can read. | 0.5.0 |
+| *Build Upstream Models (+model)*, *Build Downstream Models (model+)*, *Build Upstream and Downstream Models (+model+)* | *Build with Upstream*, *Build with Downstream*, *Build with Both* | 0.5.0 |
+| *Run Upstream Models*, *Run Downstream Models* | Use the build commands above; there is no run-only variant with neighbours. | 0.5.0 |
+| *Build dbt Project* | *Build Project* | 0.5.0 |
+| *Re-run Command*, run history | *Show Runs*: what ran, how it ended, run it again. | 0.5.0 |
+| *Apply defer configuration* | The setting `dbtS2.dbt.buildArgs`, for example `["--defer", "--state", "<folder>"]`. | 0.5.0 |
+| *Profile CTEs* | *Explain Model* shows the plan with the costly steps marked; *Profile Model* shows where the time went. | 0.5.0 |
+| *Generate Documentation YML* | The light bulb in a model: *Create the YAML entry of this model*, *Add the columns the YAML lacks*. | 0.5.0 |
+
+## What is gone
+
+| In dbt Power User | Instead |
+|---|---|
+| The documentation editor panel, *View in dbt docs*, *Run Dbt Docs Generate* | Edit the YAML; the lint `yaml-column` says where it no longer matches the SQL. `dbt docs generate` in the terminal. |
+| *Convert to dbt Model*, generating a base model from a source | Nothing. |
+| *Clean dbt Project* | `dbt clean` in the terminal. |
+| *Copy model name to clipboard* | Nothing. |
+| Everything with Altimate in its name, notebooks, comments on docs, the BigQuery cost estimate | Nothing. They need an Altimate account or another warehouse. |
+
+## What works differently
+
+- **dbt S2 cannot change your warehouse.** Its own connection is read-only: it sends a single
+  SELECT, the plan of one, or a read of the catalogue, and refuses anything else before it is
+  sent. Building is your `dbt`, in a terminal, started by you.
+- **It compiles with the dbt this project runs** (the v2 engine), not with a Python dbt beside it.
+  The compiled SQL you see is the SQL a run sends.
+- **It works without a connection.** Lineage, completion, errors and compiled SQL need no
+  warehouse. *Go Live* adds rows, the engine's types and the engine's own verdict.
+- **A preview shows 200 rows** by default, where dbt Power User showed 500.
+- **`.sql` files outside a dbt project** stay plain SQL. Inside a project they are `jinja-sql`,
+  whether or not `files.associations` says so (`dbtS2.language.auto`).
+
+## Settings that have a successor
+
+| dbt Power User | dbt S2 |
+|---|---|
+| `dbt.queryLimit` | `dbtS2.live.rowLimit` |
+| `dbt.lineage.defaultExpansion` | `dbtS2.lineage.depth` |
+| `dbt.sqlFmtPath`, `dbt.sqlFmtAdditionalParams` | `dbtS2.format.sqlfmtPath`, `dbtS2.format.sqlfmtArgs`; with neither set, the `sqlfmt` on your `PATH` and its own configuration |
+| `dbt.buildModelCommandAdditionalParams`, `dbt.runModelCommandAdditionalParams`, `dbt.deferConfigPerProject` | `dbtS2.dbt.buildArgs` (0.5.0) |
+| `dbt.dbtPythonPathOverride`, `dbt.dbtIntegration` | None needed. To build, dbt S2 calls `dbt` from your `PATH`, or `dbtS2.dbt.path` (0.5.0) |
+| `dbt.queryTemplate` | None. The statement is fixed and *Open SQL* shows it |
+
+Every other `dbt.*` setting has no meaning in dbt S2.
