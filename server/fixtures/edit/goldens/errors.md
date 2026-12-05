@@ -215,3 +215,68 @@ file says:
 ```
 SQL checks wait until the Jinja of this file is complete.
 ```
+
+## also said
+
+Texts for cases the examples above do not reach. Each fenced block is one whole message.
+
+A parenthesis is not closed and nothing follows it:
+
+```
+Expected `)` at the end: the `(` on line 1 is not closed.
+```
+
+A near column that more than one input has (at most three inputs are named):
+
+```
+No input of this select has a column `hub_customer_hkeyy`. Did you mean `hub_customer_hkey`, from `customers`, `details` or `links`?
+```
+
+An unknown table with a model near it. The fix is ``Change to `{{ ref('hub_customer') }}` ``:
+
+```
+There is no CTE, model or source named `hub_custmer` here. Did you mean the model `hub_customer`?
+```
+
+An unknown table with a source table near it. The fix is ``Change to `{{ source('raw', 'orders') }}` ``:
+
+```
+There is no CTE, model or source named `raw.ordrs` here. Did you mean the source `raw.orders`?
+```
+
+A block that is not closed, a closing tag without its block, and a comment that is not closed:
+
+```
+This `{% for %}` has no `{% endfor %}`.
+```
+
+```
+This `{% endfor %}` closes nothing.
+```
+
+```
+This `{#` is not closed.
+```
+
+A macro that does not exist, with no name near it (no fix):
+
+```
+There is no macro `zzz`.
+```
+
+In a scratch file, a `ref` or `source` that names nothing (fix `Change to …` when a name is near):
+
+```
+There is no model `hub_custmer`. Did you mean `hub_customer`?
+```
+
+```
+There is no source table `raw.ordrs`. Did you mean `raw.orders`?
+```
+
+In a scratch file, any other Jinja tag (severity `hint`, on the tag; the SQL around it is still
+checked):
+
+```
+In a scratch file only `ref` and `source` are filled in; this tag is read as a placeholder.
+```
