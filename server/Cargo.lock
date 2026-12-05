@@ -9276,6 +9276,7 @@ version = "0.4.0"
 dependencies = [
  "clap",
  "s2-catalog",
+ "s2-complete",
  "s2-graph",
  "s2-lineage",
  "s2-project",

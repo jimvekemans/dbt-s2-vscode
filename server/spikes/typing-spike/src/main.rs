@@ -11,7 +11,6 @@ mod skeleton;
 mod stats;
 mod template;
 mod tokens_run;
-mod visible;
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -45,7 +44,7 @@ struct ProjectArgs {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Replay name positions forward and in place through the cursor marker.
+    /// Replay name positions forward and in place through s2-complete.
     Replay {
         #[command(flatten)]
         project: ProjectArgs,
@@ -114,6 +113,7 @@ fn run_command(command: Command) -> Result<(), String> {
                 positions,
                 seed: project.seed,
                 details: project.details.as_deref(),
+                project: project.project.as_deref(),
             };
             replay::run_replay(&indexed, &options)
         }

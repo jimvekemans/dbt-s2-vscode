@@ -1,49 +1,38 @@
-//! `replay`: name positions of real models, replayed as if typed, through the marker
-//! procedure; is the original name among what would be offered there?
+//! `replay`: name positions of real models, replayed as if typed, through
+//! `s2-complete`: is the original name offered, and at which rank once the first 0 to
+//! 3 characters are typed?
 
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, HashSet};
 use std::ops::ControlFlow;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use s2_catalog::{RelationKey, SchemaLookup};
+use s2_catalog::{Completeness, RelationKey, SchemaLookup};
+use s2_complete::{
+    Candidate, CompletionList, Cursor, DeclaredColumns, FileKind, FunctionCatalogue,
+    ModelColumn, ModelInfo, ModelUse, SourceInfo, Subject, UsageCounts, World,
+    gather_candidates, gather_usage_counts, locate_sql_cursor, prepare_model_use,
+};
 use s2_graph::IndexedProject;
 use s2_lineage::{InjectedModel, Symbol, SymbolKind, SymbolTarget};
-use s2_project::{ProjectNode, RenderVariant};
-use s2_sql::sqlparser::ast::{Query, Select, Spanned, Visit, Visitor};
-use s2_sql::sqlparser::tokenizer::Token;
-use s2_sql::{SqlText, TextSpan, find_model_query, locate_span, locate_tokens};
+use s2_project::{Materialization, NodeKind, ProjectNode, RenderVariant};
+use s2_sql::sqlparser::ast::{Query, Visit, Visitor};
+use s2_sql::{Clause, SqlText, TextSpan, find_model_query, locate_span};
 
-use crate::load::{
-    fold_key, gather_injected_models, gather_known_relations, gather_models,
-    prepare_context, trace_safely,
-};
-use crate::marker::{
-    MarkerOutcome, MarkerStep, Remainder, ScannedScope, parse_with_cursor_marker,
-};
+use crate::load::{gather_injected_models, gather_models};
 use crate::stats::{
-    DetailsFile, SeededRandom, describe_times, find_percentile,
-    prepare_context as prepare_sql_context, split_fair_shares,
+    DetailsFile, SeededRandom, describe_times, prepare_context as prepare_sql_context,
+    split_fair_shares,
 };
-use crate::visible::{KnownColumns, VisibleInput, gather_visible_names};
+
+/// Ranks are measured after this many characters typed, from none on.
+const TYPED_STEPS: usize = 4;
+const TOP: [usize; 3] = [1, 5, 10];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum PositionKind {
-    Relation,
-    CteUse,
-    QualifiedColumn,
-    BareColumn,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum Clause {
-    SelectList,
-    JoinCondition,
-    Where,
-    GroupBy,
-    OrderBy,
-    Other,
-    From,
+pub enum NameKind {
+    Table,
+    Column,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -52,50 +41,92 @@ pub enum Way {
     InPlace,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-enum Offer {
-    Offered,
-    NotOffered,
-    ColumnsNotKnown,
-    NoFromYet,
-    Never,
-}
-
-/// Whether the select around a select-list position has its FROM after it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum FromClause {
-    Before,
-    After,
+/// What the wanted item is.
+enum Wanted {
+    Relation(RelationKey),
+    Cte(String),
+    Column(String),
 }
 
 struct Position<'p> {
     node: &'p ProjectNode,
     sql: &'p str,
-    symbol: &'p Symbol,
     span: TextSpan,
-    kind: PositionKind,
-    clause: Clause,
-    qualifier: Vec<String>,
-    from_clause: FromClause,
-}
-
-#[derive(Default)]
-struct Row {
-    steps: BTreeMap<MarkerStep, usize>,
-    offers: BTreeMap<Offer, usize>,
-    candidates: Vec<usize>,
+    kind: NameKind,
+    /// The name as typed: the model, the source table, the CTE or the column.
+    typed_name: String,
+    wanted: Wanted,
 }
 
 pub struct ReplayOptions<'a> {
     pub positions: usize,
     pub seed: u64,
     pub details: Option<&'a Path>,
+    pub project: Option<&'a Path>,
 }
 
+/// What the project gives `s2-complete`.
 struct Project<'p> {
     indexed: &'p IndexedProject,
+    models: Vec<ModelInfo>,
+    sources: Vec<SourceInfo>,
+    usage: UsageCounts,
     injected: Vec<InjectedModel>,
-    relations: HashSet<RelationKey>,
+}
+
+/// The replay measures names; functions only follow them in a list.
+struct NoFunctions;
+
+impl FunctionCatalogue for NoFunctions {
+    fn find_function(&self, _name: &str) -> Option<&str> {
+        None
+    }
+    fn list_functions(&self) -> Vec<&str> {
+        Vec::new()
+    }
+    fn describe_signature(&self, _name: &str) -> String {
+        String::new()
+    }
+    fn prepare_snippet(&self, _name: &str) -> String {
+        String::new()
+    }
+    fn describe_kind(&self, _name: &str) -> String {
+        String::new()
+    }
+    fn list_parameters(&self, _name: &str) -> Vec<String> {
+        Vec::new()
+    }
+    fn describe_purpose(&self, _name: &str) -> Option<String> {
+        None
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Columns {
+    Known,
+    NotKnown,
+    /// Typed forward in a select list whose FROM is not written yet.
+    NoFromYet,
+}
+
+struct Measured {
+    columns: Columns,
+    offered: bool,
+    /// Per characters typed: `None` when the name is shorter; else the rank, if found.
+    ranks: [Option<Option<usize>>; TYPED_STEPS],
+    times: Vec<Duration>,
+}
+
+#[derive(Default)]
+struct Row {
+    positions: usize,
+    no_from_yet: usize,
+    known: usize,
+    offered: usize,
+    offered_known: usize,
+    /// Per characters typed: positions measured, and how many in each top.
+    measured: [usize; TYPED_STEPS],
+    top: [[usize; TOP.len()]; TYPED_STEPS],
 }
 
 pub fn run_replay(
@@ -119,49 +150,45 @@ pub fn run_replay(
         sampled.extend(positions);
     }
 
-    let project = Project {
-        indexed,
-        injected: gather_injected_models(indexed),
-        relations: gather_known_relations(indexed),
-    };
+    let project = prepare_project(indexed, options.project);
     println!(
-        "replay: {} models, {} eligible positions, {} sampled (seed {}), {} known relations",
+        "replay: {} models, {} eligible positions, {} sampled (seed {})",
         models.len(),
         available.iter().sum::<usize>(),
         sampled.len(),
         options.seed,
-        project.relations.len()
     );
     let mut panics = 0;
     for way in [Way::Forward, Way::InPlace] {
-        let mut rows: BTreeMap<(PositionKind, Option<Clause>), Row> = BTreeMap::new();
+        let mut rows: BTreeMap<NameKind, Row> = BTreeMap::new();
         let mut times = Vec::new();
         for position in &sampled {
-            let started = Instant::now();
-            let replayed =
+            let measured =
                 std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    replay_position(&project, position, way)
+                    measure_position(&project, position, way, &mut details)
                 }));
-            times.push(started.elapsed());
-            let (step, offer, candidates) = replayed.unwrap_or_else(|_| {
+            let Ok(measured) = measured else {
                 panics += 1;
-                (MarkerStep::Never, Offer::Never, Vec::new())
-            });
-            if matches!(offer, Offer::NotOffered | Offer::Never) && details.is_open() {
-                write_case(&mut details, position, way, step, offer, &candidates);
-            }
-            for key in [
-                (position.kind, None),
-                (position.kind, Some(position.clause)),
-            ] {
-                let row = rows.entry(key).or_default();
-                *row.steps.entry(step).or_default() += 1;
-                *row.offers.entry(offer).or_default() += 1;
-                if matches!(
-                    step,
-                    MarkerStep::AtOnce | MarkerStep::AfterCut | MarkerStep::TokenScan
-                ) {
-                    row.candidates.push(candidates.len());
+                continue;
+            };
+            times.extend(measured.times.iter().copied());
+            let row = rows.entry(position.kind).or_default();
+            row.positions += 1;
+            row.offered += usize::from(measured.offered);
+            row.no_from_yet += usize::from(measured.columns == Columns::NoFromYet);
+            if measured.columns == Columns::Known {
+                row.known += 1;
+                row.offered_known += usize::from(measured.offered);
+                for (typed, rank) in measured.ranks.iter().enumerate() {
+                    let Some(rank) = rank else {
+                        continue;
+                    };
+                    row.measured[typed] += 1;
+                    for (index, top) in TOP.iter().enumerate() {
+                        if rank.is_some_and(|rank| rank < *top) {
+                            row.top[typed][index] += 1;
+                        }
+                    }
                 }
             }
         }
@@ -169,6 +196,134 @@ pub fn run_replay(
     }
     println!("panics caught: {panics}");
     Ok(())
+}
+
+fn prepare_project<'p>(
+    indexed: &'p IndexedProject,
+    folder: Option<&Path>,
+) -> Project<'p> {
+    let snapshot = &indexed.snapshot;
+    let mut models = Vec::new();
+    let mut sources = Vec::new();
+    let mut uses = Vec::new();
+    for node in snapshot.enabled_nodes() {
+        match node.kind {
+            NodeKind::Model => {
+                models.push(describe_model(indexed, node));
+                if let Some(model_use) = describe_use(indexed, node, folder) {
+                    uses.push(model_use);
+                }
+            }
+            NodeKind::Source => sources.push(describe_source(indexed, node)),
+            NodeKind::Seed | NodeKind::Snapshot => {}
+        }
+    }
+    Project {
+        indexed,
+        models,
+        sources,
+        usage: gather_usage_counts(&uses),
+        injected: gather_injected_models(indexed),
+    }
+}
+
+fn describe_model(indexed: &IndexedProject, node: &ProjectNode) -> ModelInfo {
+    let config = &node.config;
+    let materialized = match config.materialization {
+        Materialization::Table => "table",
+        Materialization::View => "view",
+        Materialization::Incremental => "incremental",
+        Materialization::Ephemeral => "ephemeral",
+        Materialization::Seed => "seed",
+        Materialization::Other => "model",
+    };
+    let key_columns = [
+        &config.shard_key,
+        &config.sort_key,
+        &config.primary_key,
+        &config.unique_key,
+        &config.unique_table_key,
+    ]
+    .into_iter()
+    .flatten()
+    .cloned()
+    .collect();
+    let columns = indexed
+        .catalog
+        .find_relation(&node.relation)
+        .map(|(_, schema)| {
+            schema
+                .columns
+                .iter()
+                .map(|column| ModelColumn {
+                    name: column.name.clone(),
+                    data_type: column.data_type.clone(),
+                    copies: None,
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    ModelInfo {
+        name: node.name.clone(),
+        relation: node.relation.clone(),
+        materialized: materialized.to_string(),
+        key_columns,
+        file: node
+            .file_path
+            .as_ref()
+            .map(|path| path.display().to_string())
+            .unwrap_or_default(),
+        columns,
+    }
+}
+
+/// `source.<package>.<source>.<table>`.
+fn describe_source(indexed: &IndexedProject, node: &ProjectNode) -> SourceInfo {
+    let parts: Vec<&str> = node.id.0.split('.').collect();
+    let source = parts.get(2).copied().unwrap_or_default().to_string();
+    let columns = match indexed.catalog.find_relation(&node.relation) {
+        Some((_, schema)) if !schema.columns.is_empty() => DeclaredColumns::Declared(
+            schema
+                .columns
+                .iter()
+                .map(|column| column.name.clone())
+                .collect(),
+        ),
+        _ => DeclaredColumns::NotDeclared,
+    };
+    SourceInfo {
+        source,
+        table: node.name.clone(),
+        relation: node.relation.clone(),
+        columns,
+    }
+}
+
+fn describe_use(
+    indexed: &IndexedProject,
+    node: &ProjectNode,
+    folder: Option<&Path>,
+) -> Option<ModelUse> {
+    let render = node.find_render(RenderVariant::Normal)?;
+    let lineage = indexed.lineage.find_node(&node.id)?;
+    let variant = lineage
+        .variants
+        .iter()
+        .find(|variant| variant.variant == RenderVariant::Normal)?;
+    let parsed = s2_sql::parse_statements(&render.sql);
+    let query = find_model_query(&parsed)?;
+    let template = match (folder, &node.file_path) {
+        (Some(folder), Some(path)) => {
+            std::fs::read_to_string(folder.join(path)).unwrap_or_default()
+        }
+        _ => String::new(),
+    };
+    Some(prepare_model_use(
+        &node.name,
+        &template,
+        query,
+        &variant.lineage,
+    ))
 }
 
 fn gather_positions<'p>(
@@ -193,431 +348,278 @@ fn gather_positions<'p>(
     let Some(query) = find_model_query(&parsed) else {
         return Vec::new();
     };
-    let facts = gather_query_facts(query, &parsed.text);
-    let tokens: Vec<(Token, TextSpan)> = locate_tokens(sql)
-        .unwrap_or_default()
-        .into_iter()
-        .filter(|located| !matches!(located.token, Token::Whitespace(_)))
-        .map(|located| (located.token, located.span))
-        .collect();
-
-    let mut positions = Vec::new();
-    for symbol in &variant.lineage.symbols {
-        let Some(span) = locate_span(&parsed.text, symbol.at) else {
-            continue;
-        };
-        let kind = match symbol.kind {
-            SymbolKind::Relation if facts.cte_names.contains(&span) => continue,
-            SymbolKind::Relation => PositionKind::Relation,
-            SymbolKind::Cte => PositionKind::CteUse,
-            SymbolKind::Column => PositionKind::BareColumn,
-            _ => continue,
-        };
-        let qualifier = match kind {
-            PositionKind::BareColumn => read_qualifier(&tokens, span.start),
-            _ => Vec::new(),
-        };
-        let kind = match qualifier.is_empty() {
-            true => kind,
-            false => PositionKind::QualifiedColumn,
-        };
-        let clause = match kind {
-            PositionKind::Relation | PositionKind::CteUse => Clause::From,
-            _ => facts.classify(span),
-        };
-        positions.push(Position {
-            node,
-            sql,
-            symbol,
-            span,
-            kind,
-            clause,
-            qualifier,
-            from_clause: facts.find_from_clause(span),
-        });
-    }
-    positions
-}
-
-fn read_qualifier(tokens: &[(Token, TextSpan)], start: usize) -> Vec<String> {
-    let mut position = tokens.partition_point(|(_, span)| span.start < start);
-    let mut parts = Vec::new();
-    while position >= 2
-        && tokens[position - 1].0 == Token::Period
-        && let Token::Word(word) = &tokens[position - 2].0
-    {
-        parts.insert(0, word.value.clone());
-        position -= 2;
-    }
-    parts
-}
-
-#[derive(Default)]
-struct QueryFacts {
-    clauses: Vec<(TextSpan, Clause)>,
-    /// Each select's extent and where its FROM starts.
-    selects: Vec<(TextSpan, Option<usize>)>,
-    cte_names: Vec<TextSpan>,
-}
-
-impl QueryFacts {
-    fn classify(&self, span: TextSpan) -> Clause {
-        self.clauses
-            .iter()
-            .filter(|(range, _)| range.contains(span))
-            .min_by_key(|(range, _)| range.len())
-            .map_or(Clause::Other, |(_, clause)| *clause)
-    }
-
-    fn find_from_clause(&self, span: TextSpan) -> FromClause {
-        let innermost = self
-            .selects
-            .iter()
-            .filter(|(extent, _)| extent.contains(span))
-            .min_by_key(|(extent, _)| extent.len());
-        match innermost {
-            Some((_, Some(from_start))) if *from_start < span.start => {
-                FromClause::Before
-            }
-            Some(_) => FromClause::After,
-            None => FromClause::Before,
-        }
-    }
-}
-
-fn gather_query_facts(query: &Query, text: &SqlText) -> QueryFacts {
-    struct Gatherer<'t> {
-        text: &'t SqlText,
-        facts: QueryFacts,
-    }
-    impl Gatherer<'_> {
-        fn add(&mut self, span: s2_sql::sqlparser::tokenizer::Span, clause: Clause) {
-            if let Some(range) = locate_span(self.text, span) {
-                self.facts.clauses.push((range, clause));
-            }
-        }
-    }
-    impl Visitor for Gatherer<'_> {
-        type Break = ();
-        fn pre_visit_query(&mut self, query: &Query) -> ControlFlow<()> {
-            if let Some(order_by) = &query.order_by {
-                self.add(order_by.span(), Clause::OrderBy);
-            }
-            for cte in query.with.iter().flat_map(|with| &with.cte_tables) {
-                if let Some(name) = locate_span(self.text, cte.alias.name.span) {
-                    self.facts.cte_names.push(name);
+    let cte_names = gather_cte_names(query, &parsed.text);
+    let snapshot = &indexed.snapshot;
+    variant
+        .lineage
+        .symbols
+        .iter()
+        .filter_map(|symbol| {
+            let span = locate_span(&parsed.text, symbol.at)?;
+            let (kind, typed_name, wanted) = match symbol.kind {
+                SymbolKind::Relation if cte_names.contains(&span) => return None,
+                SymbolKind::Relation => {
+                    let key = relation_target(symbol)?;
+                    // `{{ this }}`: never offered, the model is not offered to itself.
+                    if same_key(&key, &node.relation) {
+                        return None;
+                    }
+                    let named = snapshot.enabled_nodes().find(|known| {
+                        known.relation.database.eq_ignore_ascii_case(&key.database)
+                            && known.relation.table.eq_ignore_ascii_case(&key.table)
+                    })?;
+                    (NameKind::Table, named.name.clone(), Wanted::Relation(key))
                 }
-            }
-            ControlFlow::Continue(())
-        }
-        fn pre_visit_select(&mut self, select: &Select) -> ControlFlow<()> {
-            for item in &select.projection {
-                self.add(item.span(), Clause::SelectList);
-            }
-            for table in &select.from {
-                for join in &table.joins {
-                    let relation_end = join.relation.span().end;
-                    let join_end = join.span().end;
-                    let condition =
-                        s2_sql::sqlparser::tokenizer::Span::new(relation_end, join_end);
-                    self.add(condition, Clause::JoinCondition);
-                }
-            }
-            if let Some(selection) = &select.selection {
-                self.add(selection.span(), Clause::Where);
-            }
-            self.add(select.group_by.span(), Clause::GroupBy);
-            if let Some(extent) = locate_span(self.text, select.span()) {
-                let from_start = select
-                    .from
-                    .first()
-                    .and_then(|table| locate_span(self.text, table.span()))
-                    .map(|span| span.start);
-                self.facts.selects.push((extent, from_start));
-            }
-            ControlFlow::Continue(())
-        }
-    }
-    let mut gatherer = Gatherer {
-        text,
-        facts: QueryFacts::default(),
-    };
-    let _ = query.visit(&mut gatherer);
-    gatherer.facts
-}
-
-/// The step that succeeded, whether the name is offered, and the candidates.
-fn replay_position(
-    project: &Project,
-    position: &Position,
-    way: Way,
-) -> (MarkerStep, Offer, Vec<String>) {
-    let before = &position.sql[..position.span.start];
-    let remainder = match way {
-        Way::Forward => Remainder::Absent,
-        Way::InPlace => Remainder::Present(&position.sql[position.span.end..]),
-    };
-    let outcome = parse_with_cursor_marker(before, remainder);
-    let step = outcome.step();
-    let inputs_and_ctes = match &outcome {
-        MarkerOutcome::Parsed { statement, .. } => {
-            let context =
-                prepare_context(project.indexed, position.node, &project.injected);
-            let traced = find_model_query(&statement.parsed).and_then(|query| {
-                trace_safely(query, &statement.parsed.text, &context)
-            });
-            traced.map(|lineage| {
-                let visible =
-                    gather_visible_names(statement, &lineage, &project.indexed.catalog);
-                (visible.inputs, visible.ctes)
-            })
-        }
-        MarkerOutcome::Scanned(scope) => Some(prepare_scanned_inputs(project, scope)),
-        MarkerOutcome::Never => None,
-    };
-    let Some((inputs, ctes)) = inputs_and_ctes else {
-        return (step, Offer::Never, Vec::new());
-    };
-    let no_from_yet = way == Way::Forward
-        && position.clause == Clause::SelectList
-        && position.from_clause == FromClause::After;
-    let (offer, candidates) = match position.kind {
-        PositionKind::Relation | PositionKind::CteUse => {
-            decide_relation_offer(project, position, &ctes)
-        }
-        PositionKind::QualifiedColumn => {
-            let input = find_qualified_input(&inputs, &position.qualifier);
-            let columns = input.map_or(&KnownColumns::Unknown, |input| &input.columns);
-            let offer = match input {
-                Some(_) => decide_column_offer(&position.symbol.name, [columns]),
-                None => Offer::NotOffered,
+                SymbolKind::Cte => (
+                    NameKind::Table,
+                    symbol.name.clone(),
+                    Wanted::Cte(symbol.name.clone()),
+                ),
+                SymbolKind::Column => (
+                    NameKind::Column,
+                    symbol.name.clone(),
+                    Wanted::Column(symbol.name.clone()),
+                ),
+                _ => return None,
             };
-            (offer, columns.listed().to_vec())
-        }
-        PositionKind::BareColumn => {
-            let offer = decide_column_offer(
-                &position.symbol.name,
-                inputs.iter().map(|input| &input.columns),
-            );
-            let names: BTreeSet<String> = inputs
-                .iter()
-                .flat_map(|input| input.columns.listed())
-                .map(|name| name.to_lowercase())
-                .collect();
-            (offer, names.into_iter().collect())
-        }
-    };
-    let offer = match (no_from_yet, position.kind) {
-        (true, PositionKind::QualifiedColumn | PositionKind::BareColumn)
-            if offer != Offer::Offered =>
-        {
-            Offer::NoFromYet
-        }
-        _ => offer,
-    };
-    (step, offer, candidates)
+            Some(Position {
+                node,
+                sql,
+                span,
+                kind,
+                typed_name,
+                wanted,
+            })
+        })
+        .collect()
 }
 
-fn decide_relation_offer(
-    project: &Project,
-    position: &Position,
-    ctes: &[String],
-) -> (Offer, Vec<String>) {
-    let mut candidates: Vec<String> =
-        ctes.iter().map(|name| name.to_lowercase()).collect();
-    let relation_count = project.relations.len();
-    let offered = match position.kind {
-        PositionKind::CteUse => ctes
-            .iter()
-            .any(|name| name.eq_ignore_ascii_case(&position.symbol.name)),
-        _ => position.symbol.targets.iter().any(|target| match target {
-            SymbolTarget::Relation(key) => project.relations.contains(&fold_key(key)),
-            _ => false,
-        }),
-    };
-    // Relation names stand in by count only: the list is the same at every position.
-    candidates.extend((0..relation_count).map(|_| String::new()));
-    let offer = match offered {
-        true => Offer::Offered,
-        false => Offer::NotOffered,
-    };
-    (offer, candidates)
-}
-
-fn find_qualified_input<'v>(
-    inputs: &'v [VisibleInput],
-    qualifier: &[String],
-) -> Option<&'v VisibleInput> {
-    inputs.iter().find(|input| match qualifier {
-        [alias] => input.name.eq_ignore_ascii_case(alias),
-        [database, table] => input.relation.as_ref().is_some_and(|key| {
-            key.database.eq_ignore_ascii_case(database)
-                && key.table.eq_ignore_ascii_case(table)
-        }),
-        _ => false,
+fn relation_target(symbol: &Symbol) -> Option<RelationKey> {
+    symbol.targets.iter().find_map(|target| match target {
+        SymbolTarget::Relation(key) => Some(key.clone()),
+        _ => None,
     })
 }
 
-fn decide_column_offer<'c>(
-    name: &str,
-    columns: impl IntoIterator<Item = &'c KnownColumns>,
-) -> Offer {
-    let mut all_closed = true;
-    for known in columns {
-        if known
-            .listed()
-            .iter()
-            .any(|listed| listed.eq_ignore_ascii_case(name))
-        {
-            return Offer::Offered;
-        }
-        all_closed &= known.is_closed();
+fn gather_cte_names(query: &Query, text: &SqlText) -> HashSet<TextSpan> {
+    struct Names<'t> {
+        text: &'t SqlText,
+        found: HashSet<TextSpan>,
     }
-    match all_closed {
-        true => Offer::NotOffered,
-        false => Offer::ColumnsNotKnown,
+    impl Visitor for Names<'_> {
+        type Break = ();
+        fn pre_visit_query(&mut self, query: &Query) -> ControlFlow<()> {
+            for cte in query.with.iter().flat_map(|with| &with.cte_tables) {
+                if let Some(name) = locate_span(self.text, cte.alias.name.span) {
+                    self.found.insert(name);
+                }
+            }
+            ControlFlow::Continue(())
+        }
+    }
+    let mut names = Names {
+        text,
+        found: HashSet::new(),
+    };
+    let _ = query.visit(&mut names);
+    names.found
+}
+
+fn measure_position(
+    project: &Project,
+    position: &Position,
+    way: Way,
+    details: &mut DetailsFile,
+) -> Measured {
+    let world = World {
+        schemas: &project.indexed.catalog,
+        default_database: project.indexed.snapshot.default_database.clone(),
+        file: FileKind::Model {
+            name: position.node.name.clone(),
+            relation: position.node.relation.clone(),
+        },
+        models: &project.models,
+        sources: &project.sources,
+        macros: &[],
+        variables: &[],
+        usage: &project.usage,
+        functions: &NoFunctions,
+        injected_models: &project.injected,
+    };
+    let before = &position.sql[..position.span.start];
+    let after = match way {
+        Way::Forward => "",
+        Way::InPlace => &position.sql[position.span.end..],
+    };
+    let name: Vec<char> = position.typed_name.chars().collect();
+    let mut measured = Measured {
+        columns: Columns::Known,
+        offered: false,
+        ranks: [None; TYPED_STEPS],
+        times: Vec::new(),
+    };
+    for typed_count in 0..TYPED_STEPS {
+        if typed_count > name.len() {
+            break;
+        }
+        let typed: String = name[..typed_count].iter().collect();
+        let text = format!("{before}{typed}{after}");
+        let started = Instant::now();
+        let cursor = Cursor::Sql(Box::new(locate_sql_cursor(
+            &text,
+            before.len() + typed.len(),
+            &world,
+        )));
+        let list = gather_candidates(&cursor, &world);
+        measured.times.push(started.elapsed());
+        let matching: Vec<&Candidate> = list
+            .items
+            .iter()
+            .filter(|item| starts_with_typed(item, &typed))
+            .collect();
+        let rank = matching
+            .iter()
+            .position(|item| is_wanted(item, &position.wanted, &world));
+        if typed_count == 0 {
+            measured.offered = rank.is_some();
+            if rank.is_none()
+                && let Cursor::Sql(cursor) = &cursor
+            {
+                measured.columns = decide_columns(cursor);
+            }
+            if rank.is_none() && details.is_open() {
+                write_case(details, position, way, &list);
+            }
+        }
+        measured.ranks[typed_count] = Some(rank);
+    }
+    measured
+}
+
+/// Whether a name that is not offered could still be one nobody knows.
+fn decide_columns(cursor: &s2_complete::SqlCursor) -> Columns {
+    let visible = &cursor.visible;
+    let no_from_yet = visible.clause == Clause::SelectList
+        && visible.inputs.is_empty()
+        && visible.qualified.is_none();
+    let open = match &visible.qualified {
+        Some(input) => input.completeness == Completeness::Open,
+        None => visible
+            .inputs
+            .iter()
+            .chain(&visible.outer_inputs)
+            .any(|input| input.completeness == Completeness::Open),
+    };
+    match (no_from_yet, open) {
+        (true, _) => Columns::NoFromYet,
+        (false, true) => Columns::NotKnown,
+        (false, false) => Columns::Known,
     }
 }
 
-fn prepare_scanned_inputs(
-    project: &Project,
-    scope: &ScannedScope,
-) -> (Vec<VisibleInput>, Vec<String>) {
-    let default_database = &project.indexed.snapshot.default_database.0;
-    let inputs = scope
-        .tables
-        .iter()
-        .map(|table| {
-            let is_cte = matches!(table.name.as_slice(), [single] if scope.ctes.iter().any(|cte| cte.eq_ignore_ascii_case(single)));
-            let relation = match (is_cte, table.name.as_slice()) {
-                (false, [single]) => Some(RelationKey::new(default_database, single)),
-                (false, [database, single]) => Some(RelationKey::new(database, single)),
-                _ => None,
-            };
-            let columns = match relation.as_ref().and_then(|key| project.indexed.catalog.find_relation(key)) {
-                Some((_, schema)) => {
-                    let names = schema.columns.iter().map(|column| column.name.clone()).collect();
-                    match schema.completeness {
-                        s2_catalog::Completeness::Closed => KnownColumns::Closed(names),
-                        s2_catalog::Completeness::Open => KnownColumns::Open(names),
-                    }
-                }
-                None => KnownColumns::Unknown,
-            };
-            let name = table
-                .alias
-                .clone()
-                .or_else(|| table.name.last().cloned())
-                .unwrap_or_default();
-            VisibleInput { name, relation, columns }
-        })
-        .collect();
-    (inputs, scope.ctes.clone())
+/// As an editor filters: the start of the name, or of a part after a dot.
+fn starts_with_typed(item: &Candidate, typed: &str) -> bool {
+    let typed = typed.to_lowercase();
+    let starts = |text: &str| text.trim_matches('`').to_lowercase().starts_with(&typed);
+    starts(&item.filter) || item.label.split('.').any(starts)
+}
+
+fn is_wanted(item: &Candidate, wanted: &Wanted, world: &World) -> bool {
+    match (wanted, &item.subject) {
+        (Wanted::Column(name), Subject::Column { column, .. }) => {
+            column.name.eq_ignore_ascii_case(name)
+        }
+        (Wanted::Column(name), Subject::Plain) => item.label.eq_ignore_ascii_case(name),
+        (Wanted::Cte(name), Subject::Cte { name: cte, .. }) => {
+            cte.eq_ignore_ascii_case(name)
+        }
+        (Wanted::Relation(key), Subject::Model { name }) => world
+            .models
+            .iter()
+            .any(|model| model.name == *name && same_key(&model.relation, key)),
+        (Wanted::Relation(key), Subject::Source { source, table }) => {
+            world.sources.iter().any(|known| {
+                known.source == *source
+                    && known.table == *table
+                    && same_key(&known.relation, key)
+            })
+        }
+        (Wanted::Relation(key), Subject::Cte { .. }) => {
+            item.label.eq_ignore_ascii_case(&key.table)
+        }
+        _ => false,
+    }
+}
+
+fn same_key(left: &RelationKey, right: &RelationKey) -> bool {
+    left.database.eq_ignore_ascii_case(&right.database)
+        && left.table.eq_ignore_ascii_case(&right.table)
 }
 
 fn write_case(
     details: &mut DetailsFile,
     position: &Position,
     way: Way,
-    step: MarkerStep,
-    offer: Offer,
-    candidates: &[String],
+    list: &CompletionList,
 ) {
-    let shown: Vec<&str> = candidates
+    let shown: Vec<&str> = list
+        .items
         .iter()
-        .filter(|name| !name.is_empty())
         .take(30)
-        .map(String::as_str)
+        .map(|item| item.label.as_str())
         .collect();
     details.write_line(&format!(
-        "{way:?} {offer:?} {step:?} {:?} {:?} model={} name={}{} candidates({})=[{}]\n    {}",
+        "{way:?} {:?} not offered: model={} name={} items({})=[{}] empty_because={:?}\n    {}",
         position.kind,
-        position.clause,
         position.node.id.0,
-        match position.qualifier.is_empty() {
-            true => String::new(),
-            false => format!("{}.", position.qualifier.join(".")),
-        },
-        position.symbol.name,
-        candidates.len(),
+        position.typed_name,
+        list.items.len(),
         shown.join(", "),
+        list.empty_because,
         prepare_sql_context(position.sql, position.span.start, position.span.end, 160),
     ));
 }
 
-fn describe_row_label(kind: PositionKind, clause: Option<Clause>) -> String {
-    let kind = match kind {
-        PositionKind::Relation => "relation",
-        PositionKind::CteUse => "cte use",
-        PositionKind::QualifiedColumn => "qualified column",
-        PositionKind::BareColumn => "bare column",
-    };
-    match clause {
-        None => kind.to_string(),
-        Some(clause) => format!(
-            "  {}",
-            match clause {
-                Clause::SelectList => "select list",
-                Clause::JoinCondition => "join condition",
-                Clause::Where => "where",
-                Clause::GroupBy => "group by",
-                Clause::OrderBy => "order by",
-                Clause::Other => "other",
-                Clause::From => "from",
-            }
-        ),
+fn share(part: usize, whole: usize) -> String {
+    match whole {
+        0 => "-".to_string(),
+        whole => format!("{:.1}%", part as f64 * 100.0 / whole as f64),
     }
 }
 
-fn print_rows(
-    way: Way,
-    rows: &BTreeMap<(PositionKind, Option<Clause>), Row>,
-    times: &[Duration],
-) {
+fn print_rows(way: Way, rows: &BTreeMap<NameKind, Row>, times: &[Duration]) {
     let title = match way {
         Way::Forward => "forward (text up to the cursor only)",
         Way::InPlace => "in place (the name removed, the rest kept)",
     };
     println!("\n{title}");
-    println!(
-        "  {:<20} {:>6} {:>7} {:>6} {:>6} {:>6} | {:>7} {:>7} {:>8} {:>7} | {:>8} {:>8}",
-        "position",
-        "n",
-        "at_once",
-        "cut",
-        "scan",
-        "never",
-        "offered",
-        "not",
-        "cols_unk",
-        "no_from",
-        "cand_p50",
-        "cand_p95"
-    );
-    for ((kind, clause), row) in rows {
-        if matches!(clause, Some(Clause::From)) {
-            continue;
-        }
-        let step = |step: MarkerStep| row.steps.get(&step).copied().unwrap_or_default();
-        let offer = |offer: Offer| row.offers.get(&offer).copied().unwrap_or_default();
+    for (kind, row) in rows {
+        let kind = match kind {
+            NameKind::Table => "table",
+            NameKind::Column => "column",
+        };
         println!(
-            "  {:<20} {:>6} {:>7} {:>6} {:>6} {:>6} | {:>7} {:>7} {:>8} {:>7} | {:>8} {:>8}",
-            describe_row_label(*kind, *clause),
-            row.steps.values().sum::<usize>(),
-            step(MarkerStep::AtOnce),
-            step(MarkerStep::AfterCut),
-            step(MarkerStep::TokenScan),
-            step(MarkerStep::Never),
-            offer(Offer::Offered),
-            offer(Offer::NotOffered),
-            offer(Offer::ColumnsNotKnown),
-            offer(Offer::NoFromYet),
-            find_percentile(&row.candidates, 50),
-            find_percentile(&row.candidates, 95),
+            "  {kind}: {} positions, offered {} ({}); no FROM yet at {}; columns known at {}, offered there {} ({})",
+            row.positions,
+            row.offered,
+            share(row.offered, row.positions),
+            row.no_from_yet,
+            row.known,
+            row.offered_known,
+            share(row.offered_known, row.known),
         );
+        for typed in 0..TYPED_STEPS {
+            let measured = row.measured[typed];
+            println!(
+                "    {typed} typed: {measured} positions; first 1 {}, first 5 {}, first 10 {}",
+                share(row.top[typed][0], measured),
+                share(row.top[typed][1], measured),
+                share(row.top[typed][2], measured),
+            );
+        }
     }
     println!(
-        "  time per position (marker, trace, candidates): {}",
+        "  time per request (cursor and list): {}",
         describe_times(times)
     );
 }
