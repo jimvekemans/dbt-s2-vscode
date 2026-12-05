@@ -22,8 +22,9 @@ Rules that hold for every list:
    `ref(`, `source(`, `var(` and a `config(` value.
 5. The list opens by itself after `from`, `join`, `on`, `by`, a dot, an opening quote inside
    `ref(`, `source(`, `var(`, and after `{{ `. Everywhere else it opens on typing or Ctrl+Space.
-6. Grey text says what a thing is in at most four words. Types are SingleStore's own spelling;
-   a column whose type is not known shows its input alone.
+6. Grey text says what a thing is in at most four words; a setting, which has no kind to name,
+   gets one short phrase instead. Types are SingleStore's own spelling; a column whose type is
+   not known shows its input alone.
 
 ## from
 
@@ -75,7 +76,7 @@ The same position in a scratch file (no Jinja there): the models insert their ta
 grey text stays.
 
 ```
-sat_order | model | raw_vault.sat_order
+sat_order | model | analytics.sat_order
 ```
 
 ## join-condition
@@ -87,7 +88,7 @@ First the condition other models use between the two tables, written with the jo
 the left; then the columns of the joined input, then of the others.
 
 ```
-links.hub_customer_hkey = customers.hub_customer_hkey | join used in 2 other models
+links.hub_customer_hkey = customers.hub_customer_hkey | join used in 3 other models
 links.link_customer_order_hkey | char(32) · links
 links.hub_customer_hkey | char(32) · links
 links.hub_order_hkey | char(32) · links
@@ -167,7 +168,6 @@ After these come every other function of the catalogue by name, then:
 ```
 case | keyword | case when $1 then $2 end
 cast | keyword | cast($1 as $2)
-distinct | keyword
 exists | keyword | exists ($1)
 false | keyword
 interval | keyword
@@ -176,7 +176,7 @@ null | keyword
 true | keyword
 ```
 
-`distinct` is in that list only directly after `select`.
+Directly after `select` the list also has `distinct | keyword`, between `cast` and `exists`.
 
 ## after-from
 
