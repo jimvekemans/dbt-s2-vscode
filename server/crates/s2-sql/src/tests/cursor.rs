@@ -59,6 +59,20 @@ fn marker_in_an_unfinished_clause_parses_after_the_cut() {
 }
 
 #[test]
+fn a_new_item_before_an_existing_one_gets_its_comma() {
+    let parse = parse_at("select a,\n    ▮\n    max(b) from t");
+    assert!(matches!(parse, MarkedParse::ParsedAfterCut(_)), "{parse:?}");
+    assert_eq!(
+        marked_text(&parse),
+        format!("select a,\n    {CURSOR_MARKER},\n    max(b) from t")
+    );
+    let condition = parse_at("select a from t where ▮ b = 1");
+    assert!(
+        marked_text(&condition).contains(&format!("where {CURSOR_MARKER} and b = 1"))
+    );
+}
+
+#[test]
 fn only_the_statement_around_the_cursor_is_parsed() {
     let parse = parse_at("set x = 1; select ▮ from t; select 2");
     assert_eq!(

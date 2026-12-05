@@ -383,6 +383,8 @@ const NAME_BEFORE: &[Keyword] = &[
     Keyword::ANY,
     Keyword::SOME,
     Keyword::RETURN,
+    Keyword::LIMIT,
+    Keyword::OFFSET,
 ];
 
 /// After these a new name is made up.
@@ -484,6 +486,18 @@ fn parse_marked_attempts(
             Remainder::Absent => close_open_constructs(kept),
         };
         attempts.push((Step::AfterCut, head.clone(), tail));
+    }
+    // A new item typed in front of an existing one, which still lacks its comma.
+    let joiner = match place.clause {
+        Clause::SelectList | Clause::GroupBy | Clause::OrderBy | Clause::Window => ",",
+        Clause::Where | Clause::Having | Clause::JoinCondition => " and",
+        _ => "",
+    };
+    if let Remainder::Present(after) = remainder
+        && place.slot == Slot::Name
+        && !joiner.is_empty()
+    {
+        attempts.push((Step::AfterCut, before.into(), format!("{joiner}{after}")));
     }
     if let Remainder::Present(_) = remainder {
         attempts.push((Step::AfterCut, before.into(), close_all));

@@ -50,11 +50,9 @@ pub const FOLLOWING_KEYWORDS: &[&str] = &[
     "cast",
     "distinct",
     "exists",
-    "false",
     "interval",
     "not",
     "null",
-    "true",
 ];
 
 /// The words of [`FOLLOWING_KEYWORDS`] the statement can continue with after
@@ -130,6 +128,8 @@ fn prepare_continuation(keyword: &str) -> &'static str {
         "between" => " @ and @",
         "exists" => " (select 1)",
         "cast" => " (@ as char)",
+        // `group by all`, `select all`, `union all`: nothing needs to follow.
+        "all" => "",
         _ => " @",
     }
 }
