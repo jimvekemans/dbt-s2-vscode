@@ -16,15 +16,16 @@ use lsp_server::{
 use lsp_types::notification::{
     DidChangeTextDocument, DidChangeWatchedFiles, DidCloseTextDocument,
     DidOpenTextDocument, DidSaveTextDocument, LogMessage, Notification as _,
-    PublishDiagnostics,
+    PublishDiagnostics, ShowMessage,
 };
 use lsp_types::request::{
     CallHierarchyIncomingCalls, CallHierarchyOutgoingCalls, CallHierarchyPrepare,
     CodeActionRequest, CodeLensRequest, Completion, DocumentHighlightRequest,
     DocumentLinkRequest, DocumentSymbolRequest, FoldingRangeRequest, Formatting,
-    GotoDefinition, HoverRequest, InlayHintRequest, References, Request as _,
-    ResolveCompletionItem, SelectionRangeRequest, SemanticTokensFullRequest,
-    SignatureHelpRequest, WorkspaceSymbolRequest,
+    GotoDefinition, HoverRequest, InlayHintRequest, PrepareRenameRequest, References,
+    Rename, Request as _, ResolveCompletionItem, SelectionRangeRequest,
+    SemanticTokensFullRequest, SignatureHelpRequest, WillRenameFiles,
+    WorkspaceSymbolRequest,
 };
 use lsp_types::{
     CallHierarchyIncomingCallsParams, CallHierarchyOutgoingCallsParams,
@@ -38,7 +39,8 @@ use lsp_types::{
     DocumentSymbolParams, GotoDefinitionParams, Hover, HoverContents, HoverParams,
     Location, LogMessageParams, MarkupContent, MarkupKind, MessageType, OneOf,
     OptionalVersionedTextDocumentIdentifier, Position, PublishDiagnosticsParams, Range,
-    ReferenceParams, SymbolKind, TextDocumentEdit, TextEdit, Uri, WorkspaceEdit,
+    ReferenceParams, RenameFilesParams, RenameParams, ShowMessageParams, SymbolKind,
+    TextDocumentEdit, TextDocumentPositionParams, TextEdit, Uri, WorkspaceEdit,
 };
 use lsp_types::{
     CompletionContext, CompletionItem, CompletionParams, CompletionResponse,
@@ -96,6 +98,7 @@ use crate::reading::{
     gather_highlights, gather_macro_symbols, gather_readers, gather_reads,
     gather_selection_ranges, gather_star_hints, node_of_item, prepare_model_item,
 };
+use crate::refactor::{OpenText, RefactorAsk, RefactorJob, RefactorKind, ScreenText};
 use crate::reports::{
     map_range, prepare_compiled_sql, prepare_coverage, prepare_impact_report,
     prepare_neighbourhood, prepare_trace_level, reach_of, variant_of,
@@ -166,6 +169,11 @@ struct State {
     placeholder_names: BTreeSet<String>,
     /// `--vars`, as the client gave it.
     vars: Option<String>,
+    /// Renames and code actions handed to the worker and not answered yet.
+    refactors: HashMap<RequestId, (RefactorKind, Arc<AtomicBool>)>,
+    /// `(old, new)` URIs of files a rename answered with: the editor announces them as
+    /// file renames, and their `ref`s are changed already.
+    planned_renames: Vec<(String, String)>,
 }
 
 /// What a file's colours were made from: the version of its text on screen, the
@@ -336,6 +344,8 @@ pub fn run(
         placeholder_names,
         vars,
         root,
+        refactors: HashMap::new(),
+        planned_renames: Vec::new(),
     };
     let mut events: Receiver<WorkerEvent> = events;
     loop {
@@ -409,6 +419,9 @@ fn handle_message(
         Message::Request(request) if is_format_request(&request) => {
             start_format(connection, state, request);
         }
+        Message::Request(request) if is_refactor_request(&request) => {
+            start_refactor(connection, state, commands, request);
+        }
         Message::Request(request) if is_live_request(&request) => {
             if request.method == method::GO_OFFLINE {
                 cancel_previews(connection, state);
@@ -428,6 +441,9 @@ fn handle_message(
             {
                 cancel_preview(connection, state, &id);
                 cancel_format(connection, state, &id);
+                if let Some((_, cancel)) = state.refactors.get(&id) {
+                    cancel.store(true, Ordering::Relaxed);
+                }
             }
         }
         Message::Notification(note) if note.method == method::EDITOR_OPTIONS => {
@@ -1045,6 +1061,9 @@ fn apply_event(connection: &Connection, state: &mut State, event: WorkerEvent) {
             state.running.remove(&response.id);
             send(connection, response)
         }
+        WorkerEvent::Refactored(outcome) => {
+            apply_refactored(connection, state, *outcome)
+        }
         WorkerEvent::Published {
             analysis,
             diagnostics,
@@ -1175,14 +1194,6 @@ fn dispatch(
         method::EXPLAIN_RULE => {
             let params: ExplainRuleParams = parse(request)?;
             return explain_rule(&params.rule);
-        }
-        CodeActionRequest::METHOD => {
-            let params: CodeActionParams = parse(request)?;
-            let uri = &params.text_document.uri;
-            let mut actions =
-                prepare_fix_actions(state, uri, &params.context.diagnostics);
-            actions.extend(prepare_explain_actions(&params.context.diagnostics));
-            return reply(actions);
         }
         _ => {}
     }
@@ -2559,6 +2570,223 @@ fn answer_reading_request(state: &State, request: &Request) -> Answer {
         )),
     }
 }
+
+fn is_refactor_request(request: &Request) -> bool {
+    [
+        PrepareRenameRequest::METHOD,
+        Rename::METHOD,
+        WillRenameFiles::METHOD,
+        CodeActionRequest::METHOD,
+    ]
+    .contains(&request.method.as_str())
+}
+
+/// Hands a rename or a code action to the worker, which renders; answers at once what
+/// needs no project. A newer rename cancels the older one; code actions are asked for
+/// by several parts of the editor at once, and each cancels its own.
+fn start_refactor(
+    connection: &Connection,
+    state: &mut State,
+    commands: &Sender<WorkerCommand>,
+    request: Request,
+) {
+    let id = request.id.clone();
+    let ask = match read_refactor_ask(state, &request) {
+        Ok(ask) => ask,
+        Err(response) => return send(connection, response),
+    };
+    let Some(analysis) = state.analysis.clone() else {
+        let why = PROJECT_NOT_READ.to_string();
+        return send(connection, answer_without_project(id, ask, why));
+    };
+    let kind = ask.kind();
+    for (running, cancel) in state.refactors.values() {
+        if kind == RefactorKind::Rename && *running == kind {
+            cancel.store(true, Ordering::Relaxed);
+        }
+    }
+    let cancel = Arc::new(AtomicBool::new(false));
+    state.refactors.insert(id.clone(), (kind, cancel.clone()));
+    let job = RefactorJob {
+        id,
+        ask,
+        on_screen: gather_open_texts(state, &analysis),
+        analysis,
+        cancel,
+    };
+    let _ = commands.send(WorkerCommand::Refactor(Box::new(job)));
+}
+
+/// What the worker is asked; `Err` is the answer when nothing is to be asked.
+fn read_refactor_ask(
+    state: &mut State,
+    request: &Request,
+) -> Result<RefactorAsk, Response> {
+    let id = request.id.clone();
+    if state.shutdown_requested {
+        let message = "shutting down".to_string();
+        return Err(Response::new_err(
+            id,
+            ErrorCode::InvalidRequest as i32,
+            message,
+        ));
+    }
+    let invalid = |error: serde_json::Error| {
+        let message = format!("invalid params for {}: {error}", request.method);
+        Response::new_err(request.id.clone(), ErrorCode::InvalidParams as i32, message)
+    };
+    let params = request.params.clone();
+    let ask = match request.method.as_str() {
+        PrepareRenameRequest::METHOD => {
+            let at: TextDocumentPositionParams =
+                serde_json::from_value(params).map_err(invalid)?;
+            RefactorAsk::PrepareRename {
+                uri: at.text_document.uri.to_string(),
+                position: at.position,
+            }
+        }
+        Rename::METHOD => {
+            let rename: RenameParams =
+                serde_json::from_value(params).map_err(invalid)?;
+            let at = rename.text_document_position;
+            RefactorAsk::Rename {
+                uri: at.text_document.uri.to_string(),
+                position: at.position,
+                new_name: rename.new_name,
+            }
+        }
+        WillRenameFiles::METHOD => {
+            let renames: RenameFilesParams =
+                serde_json::from_value(params).map_err(invalid)?;
+            let files = forget_planned_renames(state, renames.files);
+            if files.is_empty() {
+                return Err(Response::new_ok(id, Value::Null));
+            }
+            RefactorAsk::RenameFiles(files)
+        }
+        _ => {
+            let params: CodeActionParams =
+                serde_json::from_value(params).map_err(invalid)?;
+            let uri = &params.text_document.uri;
+            let mut fixes =
+                prepare_fix_actions(state, uri, &params.context.diagnostics);
+            fixes.extend(prepare_explain_actions(&params.context.diagnostics));
+            RefactorAsk::CodeActions { params, fixes }
+        }
+    };
+    let uri = match &ask {
+        RefactorAsk::PrepareRename { uri, .. } | RefactorAsk::Rename { uri, .. } => {
+            Some(uri.clone())
+        }
+        RefactorAsk::CodeActions { params, .. } => {
+            Some(params.text_document.uri.to_string())
+        }
+        RefactorAsk::RenameFiles(_) => None,
+    };
+    match uri.is_some_and(|uri| is_scratch_sql(state, &uri)) {
+        true => {
+            let why = s2_refactor::describe_refusal(&s2_refactor::Refusal::NoName);
+            Err(answer_without_project(id, ask, why))
+        }
+        false => Ok(ask),
+    }
+}
+
+/// Renames the editor announces that a rename already answered for.
+fn forget_planned_renames(
+    state: &mut State,
+    files: Vec<lsp_types::FileRename>,
+) -> Vec<lsp_types::FileRename> {
+    files
+        .into_iter()
+        .filter(|file| {
+            let pair = (file.old_uri.clone(), file.new_uri.clone());
+            let planned = state
+                .planned_renames
+                .iter()
+                .position(|known| *known == pair);
+            if let Some(position) = planned {
+                state.planned_renames.remove(position);
+            }
+            planned.is_none()
+        })
+        .collect()
+}
+
+/// Before the project is read, and for scratch SQL: no rename, the quick fixes alone.
+fn answer_without_project(id: RequestId, ask: RefactorAsk, why: String) -> Response {
+    match ask {
+        RefactorAsk::PrepareRename { .. } | RefactorAsk::Rename { .. } => {
+            Response::new_err(id, ErrorCode::RequestFailed as i32, why)
+        }
+        RefactorAsk::RenameFiles(_) => Response::new_ok(id, Value::Null),
+        RefactorAsk::CodeActions { fixes, .. } => {
+            Response::new_ok(id, serde_json::to_value(fixes).unwrap_or_default())
+        }
+    }
+}
+
+/// Every open file of the project, with the analysis of its text when it is current.
+fn gather_open_texts(state: &State, analysis: &Analysis) -> Vec<OpenText> {
+    state
+        .documents
+        .gather_open()
+        .filter_map(|(uri, document)| {
+            let path = analysis.relative_path(&path_from_uri(uri)?)?;
+            let analysed = state
+                .buffers
+                .get(uri)
+                .and_then(|buffer| buffer.analysed.as_ref())
+                .filter(|analysed| analysed.text == document.text)
+                .map(|analysed| analysed.buffer.clone());
+            Some(OpenText {
+                screen: ScreenText {
+                    path,
+                    version: Some(document.version),
+                    text: document.text.clone(),
+                },
+                analysed,
+            })
+        })
+        .collect()
+}
+
+/// The places a change leaves go out before its answer, so that the client knows them
+/// when the editor makes the change.
+fn apply_refactored(
+    connection: &Connection,
+    state: &mut State,
+    outcome: crate::refactor::RefactorOutcome,
+) {
+    state.refactors.remove(&outcome.response.id);
+    state.planned_renames.extend(outcome.renamed_files);
+    let kept = state
+        .planned_renames
+        .len()
+        .saturating_sub(PLANNED_RENAMES_KEPT);
+    state.planned_renames.drain(..kept);
+    if let Some(places) = outcome.places {
+        send(
+            connection,
+            Notification::new(method::CHANGE_PLACES.to_string(), places),
+        );
+    }
+    for message in outcome.messages {
+        let params = ShowMessageParams {
+            typ: MessageType::WARNING,
+            message,
+        };
+        send(
+            connection,
+            Notification::new(ShowMessage::METHOD.to_string(), params),
+        );
+    }
+    send(connection, outcome.response);
+}
+
+const PLANNED_RENAMES_KEPT: usize = 32;
+const PROJECT_NOT_READ: &str =
+    "dbt S2 is still reading the project; try again when it is ready.";
 
 fn is_format_request(request: &Request) -> bool {
     request.method == method::FORMAT_DOCUMENT || request.method == Formatting::METHOD

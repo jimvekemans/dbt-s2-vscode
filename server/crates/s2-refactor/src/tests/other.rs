@@ -343,3 +343,14 @@ fn words_are_found_at_the_offsets_of_the_text_whatever_lowercasing_does_to_it() 
     assert!(find_words("\u{130}", "i").is_empty());
     assert!(find_words("old", "").is_empty());
 }
+
+#[test]
+fn the_model_entry_at_a_place_of_a_properties_file() {
+    let vault = Vault::rename_vault();
+    let text = vault.text("models/marts/marts.yml");
+    let at = |marker: &str| text.find(marker).unwrap();
+    let found = |offset| crate::find_model_entry_at(text, offset);
+    assert_eq!(found(at("chunks: 4")), Some("customer_orders".to_string()));
+    assert_eq!(found(at("all_keys")), Some("all_keys".to_string()));
+    assert_eq!(found(at("version")), None);
+}

@@ -2663,6 +2663,257 @@ async function formatChecks() {
   });
 }
 
+// ---- rename and the other changes, on a copy of rename_vault ---------------------------
+
+const FIXTURE = path.join(__dirname, "../../server/fixtures/rename_vault");
+const HUB = "models/raw_vault/hub_customer.sql";
+const ORDERS_RV = "models/marts/customer_orders.sql";
+const LOST_RV = "models/marts/customer_orders_lost.sql";
+const SAT_ORDER = "models/raw_vault/sat_order.sql";
+
+/** The fenced blocks of a section of changes.md. */
+function changesGolden(section, index) {
+  const text = fs.readFileSync(path.join(__dirname, "../../server/fixtures/edit/goldens/changes.md"), "utf8");
+  const part = text.split(`\n## ${section}\n`)[1].split("\n## ")[0];
+  return part.split("```\n").filter((_, i) => i % 2 === 1).map((b) => b.trimEnd())[index];
+}
+
+const oneLine = (text) => text.split(/\s+/).filter(Boolean).join(" ");
+
+/** `file line:column old → new` for each edit of a report. */
+function goldenEdits(report) {
+  const edits = [];
+  let file = "";
+  for (const line of report.split("\n")) {
+    if (!line.startsWith(" ") && /\.(sql|yml)$/.test(line) && !line.includes(" → ")) {
+      file = line;
+      continue;
+    }
+    const m = /^  +(\d+):(\d+) +(\S+) → (.+?)(?:   +.*)?$/.exec(line);
+    if (m) edits.push(`${file} ${m[1]}:${m[2]} ${m[3]} → ${m[4].trim()}`);
+  }
+  return edits;
+}
+
+/** The text edits of a workspace edit in the same form. */
+async function describeEdits(edit) {
+  const lines = [];
+  for (const [uri, edits] of edit.entries()) {
+    const doc = await vscode.workspace.openTextDocument(uri);
+    const file = path.relative(root(), uri.fsPath);
+    for (const e of edits) {
+      if (!e.range) continue;
+      lines.push(`${file} ${e.range.start.line + 1}:${e.range.start.character + 1} ${doc.getText(e.range)} → ${oneLine(e.newText)}`);
+    }
+  }
+  return lines;
+}
+
+/** Every .sql and .yml file of the project that differs from the fixture, or is missing. */
+function differingFromFixture() {
+  const differ = [];
+  const walk = (dir) => {
+    for (const entry of fs.readdirSync(path.join(FIXTURE, dir), { withFileTypes: true })) {
+      const relative = path.join(dir, entry.name);
+      if (entry.isDirectory()) walk(relative);
+      else if (/\.(sql|yml)$/.test(entry.name)) {
+        const here = path.join(root(), relative);
+        if (!fs.existsSync(here) || fs.readFileSync(here, "utf8") !== fs.readFileSync(path.join(FIXTURE, relative), "utf8")) differ.push(relative);
+      }
+    }
+  };
+  walk("");
+  return differ;
+}
+
+/** F2 at the cursor, the new name typed over the old, then Enter. */
+async function renameByKeys(newName) {
+  await focusEditor();
+  await cdp.press("F2", "F2", 113);
+  await sleep(1200);
+  await cdp.type(newName);
+  await sleep(300);
+  await cdp.press("Enter", "Enter", 13);
+}
+
+const bodyText = () => cdp.workbench("document.body.innerText");
+
+/** Clicks a button of the workbench by its text. */
+const clickButton = (label) =>
+  cdp.workbench(`(() => {
+    const button = [...document.querySelectorAll('.monaco-button')].find(b => b.innerText.trim() === ${JSON.stringify(label)});
+    if (!button) return false;
+    button.click();
+    return true;
+  })()`);
+
+/** Every changed document read again from its file. */
+async function revertAll() {
+  for (const doc of vscode.workspace.textDocuments.filter((d) => d.isDirty)) {
+    await vscode.window.showTextDocument(doc, { preview: false });
+    await vscode.commands.executeCommand("workbench.action.files.revert");
+  }
+}
+
+/** Replaces `from` by `to` on a 1-based line of a file and saves it: a change by hand. */
+async function changeByHand(file, line, from, to) {
+  const ed = await open(file);
+  const text = ed.document.lineAt(line - 1);
+  check(text.text.includes(from), `line ${line} of ${file} is "${text.text}"`);
+  await ed.edit((edit) => edit.replace(text.range, text.text.replace(from, to)));
+  await ed.document.save();
+}
+
+/** A model file renamed as the explorer does, and the message the change leaves. */
+async function renameModelFile(from, to) {
+  if (api.changes) api.changes.lastMessage = undefined;
+  await clearNotifications();
+  const edit = new vscode.WorkspaceEdit();
+  edit.renameFile(vscode.Uri.file(path.join(root(), from)), vscode.Uri.file(path.join(root(), to)));
+  check(await vscode.workspace.applyEdit(edit), `${from} was not renamed`);
+}
+
+const allRead = () => waitFor(() => phase() === "ready", 60000, "the project read again");
+
+async function renameChecks() {
+  await step("rename 1: F2 on the hub key gives the golden's edits in the preview", async () => {
+    const report = changesGolden("a column of a model", 0);
+    const title = report.split("\n")[0];
+    api.changes.lastMessage = undefined;
+    await open(HUB);
+    const pos = cursor(1, "hub_customer_hkey");
+    const [edit, ms] = await timed(() => vscode.commands.executeCommand("vscode.executeDocumentRenameProvider", editor().document.uri, pos, "customer_hkey"));
+    const found = (await describeEdits(edit)).filter((line) => !/ 0?\d+:\d+  → $/.test(line));
+    // The editor's edit groups its changes by file, the places left to the user first.
+    const expected = goldenEdits(report);
+    check(JSON.stringify([...found].sort()) === JSON.stringify([...expected].sort()), `edits ${JSON.stringify(found)}`);
+    await open(HUB);
+    cursor(1, "hub_customer_hkey");
+    await renameByKeys("customer_hkey");
+    await waitFor(async () => (await bodyText())?.includes("Refactor Preview"), 20000, "the preview");
+    await vscode.commands.executeCommand("refactorPreview.groupByType");
+    const shown = await waitFor(async () => {
+      const text = await bodyText();
+      return text?.includes(title) && text.includes("Change by hand: models/marts/customers_with_orders.sql:3:5") ? text : undefined;
+    }, 10000, "the report's first line and the place to change by hand in the preview");
+    await sleep(800);
+    const shotName = shot("rename 1 preview of the hub key");
+    check(api.changes.lastMessage === undefined, "the message came before the change was made");
+    check(await clickButton("Apply"), "no Apply button");
+    const changed = await waitFor(() => (differingFromFixture().length === 11 ? differingFromFixture() : undefined), 10000, "11 files changed");
+    const hub = vscode.workspace.textDocuments.find((d) => d.uri.fsPath === path.join(root(), HUB));
+    check(hub.lineAt(0).text.startsWith("select hub_customer_hkey as customer_hkey,"), `line 1: ${hub.lineAt(0).text}`);
+    const message = await waitFor(() => api.changes.lastMessage, 10000, "the message after the change");
+    check(message === "Renamed. 1 place to change by hand, 1 to look at.", `message "${message}"`);
+    // VS Code saves the files of a refactoring; the place to change by hand keeps the rename
+    // from being undone by another, so the fixture's files are put back.
+    for (const file of changed) fs.copyFileSync(path.join(FIXTURE, file), path.join(root(), file));
+    await revertAll();
+    await allRead();
+    check(differingFromFixture().length === 0, `differ: ${differingFromFixture()}`);
+    return { edits: found.length, providerMs: ms, changed: changed.length, message, groupedByType: shown.includes(title), shot: shotName };
+  });
+
+  await step("rename 2: the light bulb offers Expand `*`", async () => {
+    await open(ORDERS_RV);
+    const pos = cursor(2, "*");
+    const at = new vscode.Position(pos.line, pos.character - 1);
+    // A request made while VS Code reloads a file the last step put back is cancelled.
+    const ask = () =>
+      vscode.commands.executeCommand("vscode.executeCodeActionProvider", editor().document.uri, new vscode.Range(at, at)).then(
+        (actions) => actions,
+        () => undefined,
+      );
+    const actions = await waitFor(ask, 10000, "the code actions at the star");
+    const titles = actions.map((a) => a.title);
+    check(titles.includes("Expand `*` to 3 columns"), `actions ${JSON.stringify(titles)}`);
+    editor().selection = new vscode.Selection(at, at);
+    await focusEditor();
+    await vscode.commands.executeCommand("editor.action.quickFix");
+    await sleep(1500);
+    const menu = await bodyText();
+    const shotName = shot("rename 2 light bulb expand star");
+    await escape();
+    check(menu.includes("Expand `*` to 3 columns"), "the light bulb menu does not offer it");
+    return { titles, shot: shotName };
+  });
+
+  await step("rename 3: a CTE rename applies at once, and renaming back restores the file", async () => {
+    const ed = await open(ORDERS_RV);
+    cursor(1, "customers");
+    await renameByKeys("hubs");
+    await waitFor(() => ed.document.lineAt(0).text === "with hubs as (", 10000, "the CTE renamed in the editor");
+    const count = (ed.document.getText().match(/\bhubs\b/g) ?? []).length;
+    await sleep(500);
+    const shotName = shot("rename 3 CTE renamed at once");
+    check(count === 7, `${count} places say hubs`);
+    check(!(await bodyText()).includes("Refactor Preview"), "no preview for a change inside one file");
+    cursor(1, "hubs");
+    await renameByKeys("customers");
+    await waitFor(() => ed.document.lineAt(0).text === "with customers as (", 10000, "the CTE renamed back");
+    await ed.document.save();
+    check(differingFromFixture().length === 0, `differ: ${differingFromFixture()}`);
+    return { count, shot: shotName };
+  });
+
+  await step("rename 4: a refusal shows its sentence in place", async () => {
+    await open(LOST_RV);
+    cursor(12, "sat_order");
+    await focusEditor();
+    await cdp.press("F2", "F2", 113);
+    const expected = oneLine(changesGolden("refused", 2));
+    const shown = await waitFor(
+      async () => {
+        const text = await cdp.workbench("[...document.querySelectorAll('.monaco-editor-overlaymessage')].map(e => e.innerText).join(' ')");
+        return text && oneLine(text).includes(expected) ? oneLine(text) : undefined;
+      },
+      10000,
+      "the refusal under the name",
+    );
+    const shotName = shot("rename 4 refusal in place");
+    await escape();
+    return { shown, shot: shotName };
+  });
+
+  await step("rename 5: a model file renamed updates its refs, says what is left, and Show goes there", async () => {
+    await renameModelFile(SAT_ORDER, "models/raw_vault/sat_order_v2.sql");
+    const orders = await vscode.workspace.openTextDocument(path.join(root(), ORDERS_RV));
+    await waitFor(() => orders.getText().includes("ref('sat_order_v2')"), 20000, "the ref in customer_orders");
+    const message = await waitFor(() => api.changes.lastMessage, 10000, "the message after the change");
+    check(message === "Renamed. 1 place to change by hand.", `message "${message}"`);
+    await sleep(800);
+    const listed = await notifications();
+    check(listed.some((n) => n.includes(message)), `notifications ${JSON.stringify(listed)}`);
+    check(await clickNotificationButton("Show"), "no Show button");
+    const pick = await waitFor(async () => {
+      const q = await quickPickShown();
+      return q?.rows.length ? q : undefined;
+    }, 10000, "the places");
+    await sleep(500);
+    const shotName = shot("rename 5 places of the model rename");
+    check(pick.rows[0].label === "models/marts/customer_orders_lost.sql:9:1", `places ${JSON.stringify(pick.rows)}`);
+    await pickQuick("models/marts/customer_orders_lost.sql:9:1");
+    await waitFor(() => where()?.file === LOST_RV && where().line === 9, 10000, "the editor at the place");
+    await vscode.commands.executeCommand("workbench.action.files.saveAll");
+    await changeByHand(LOST_RV, 9, "'sat_order'", "'sat_order_v2'");
+    await allRead();
+    return { message, places: pick.rows, shot: shotName };
+  });
+
+  await step("rename 6: the model file renamed back restores the files byte for byte", async () => {
+    await sleep(2000);
+    await renameModelFile("models/raw_vault/sat_order_v2.sql", SAT_ORDER);
+    const orders = await vscode.workspace.openTextDocument(path.join(root(), ORDERS_RV));
+    await waitFor(() => orders.getText().includes("ref('sat_order')"), 20000, "the ref back in customer_orders");
+    await vscode.commands.executeCommand("workbench.action.files.saveAll");
+    await changeByHand(LOST_RV, 9, "'sat_order_v2'", "'sat_order'");
+    await allRead();
+    const differ = differingFromFixture();
+    check(differ.length === 0, `differ from the fixture: ${differ}`);
+    return { differ };
+  });
+}
+
 // ---- entry ---------------------------------------------------------------------------
 
 async function run() {
@@ -2714,6 +2965,7 @@ async function run() {
       await readingBeforeSqlFolds();
     }
     if (SCENARIO === "format") await formatChecks();
+    if (SCENARIO === "rename") await renameChecks();
     if (SCENARIO === "corpus") await corpusChecks();
   }
   return finish();
