@@ -70,6 +70,10 @@ name = "lint_vault"
 harness = false
 
 [[test]]
+name = "macro_facts"
+harness = false
+
+[[test]]
 name = "buffer_render"
 harness = false
 

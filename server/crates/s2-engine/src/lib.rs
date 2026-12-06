@@ -30,7 +30,7 @@ pub use notes::{COLUMNS_UNKNOWN_CODE, EngineNote, NoteLevel, take_engine_notes};
 pub use options::{
     EngineMessages, EngineOptions, PackageInstall, prepare_default_cache_dir,
 };
-pub use project::{EngineProject, EngineStats};
+pub use project::{EngineProject, EngineStats, MacroFact, MacroFactKind};
 
 /// The SQL the text on screen renders to, with the spans of that render.
 #[derive(Debug, Clone)]

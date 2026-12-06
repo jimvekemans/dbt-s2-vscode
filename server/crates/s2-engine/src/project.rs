@@ -66,6 +66,24 @@ const INCREMENTAL_MODELS: [&str; 5] = [
     "empty",
 ];
 
+/// A macro the project can call, as the engine read it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MacroFact {
+    pub name: String,
+    /// `dbt` for what dbt itself defines, else the package's or the project's name.
+    pub package: String,
+    pub kind: MacroFactKind,
+    /// As the header writes them: `model_name`, `key='a'`.
+    pub parameters: Vec<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MacroFactKind {
+    Macro,
+    Materialization,
+    Test,
+}
+
 /// What the engine did, for reports and the status bar.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct EngineStats {
@@ -211,6 +229,32 @@ impl EngineProject {
         let names: BTreeSet<String> =
             macros.values().map(|found| found.name.clone()).collect();
         names.into_iter().collect()
+    }
+
+    /// Every macro the project can call, with the package it comes from and the
+    /// parameters as its header writes them; by name, then package; empty before the
+    /// first load.
+    pub fn gather_macro_facts(&self) -> Vec<MacroFact> {
+        let Some(loaded) = &self.loaded else {
+            return Vec::new();
+        };
+        let macros = &loaded.compiled.project.resolved_state().macros.macros;
+        let mut facts: Vec<MacroFact> = macros
+            .values()
+            .map(|found| MacroFact {
+                name: found.name.clone(),
+                package: found.package_name.clone(),
+                kind: read_macro_kind(&found.macro_sql),
+                parameters: read_macro_parameters(&found.macro_sql, &found.name)
+                    .unwrap_or_else(|| {
+                        found.args.iter().map(|arg| arg.name.clone()).collect()
+                    }),
+            })
+            .collect();
+        facts.sort_by(|left, right| {
+            (&left.name, &left.package).cmp(&(&right.name, &right.package))
+        });
+        facts
     }
 
     /// Template files the fork really rendered (not served from its render cache) in
@@ -894,4 +938,96 @@ fn prepare_feature_stack(
         send_anonymous_usage_stats: false,
     };
     stack.configure(&config).into()
+}
+
+/// What a macro file's block defines: a macro, a materialization or a test.
+fn read_macro_kind(macro_sql: &str) -> MacroFactKind {
+    let word = macro_sql
+        .trim_start()
+        .strip_prefix("{%")
+        .map(|rest| rest.trim_start_matches('-').trim_start())
+        .and_then(|rest| rest.split_whitespace().next());
+    match word {
+        Some("materialization") => MacroFactKind::Materialization,
+        Some("test") => MacroFactKind::Test,
+        _ => MacroFactKind::Macro,
+    }
+}
+
+/// The parameters of `{% macro name(a, b=1) %}` as written, each trimmed.
+fn read_macro_parameters(macro_sql: &str, name: &str) -> Option<Vec<String>> {
+    let header_at = macro_sql.find(name)?;
+    let after = &macro_sql[header_at + name.len()..];
+    let open = after.find('(')?;
+    if !after[..open].trim().is_empty() {
+        return None;
+    }
+    let mut depth = 0usize;
+    let mut quote: Option<char> = None;
+    let mut parameters = Vec::new();
+    let mut current = String::new();
+    for character in after[open + 1..].chars() {
+        match (quote, character) {
+            (Some(opened), c) if c == opened => quote = None,
+            (Some(_), _) => {}
+            (None, '\'' | '"') => quote = Some(character),
+            (None, '(' | '[' | '{') => depth += 1,
+            (None, ')' | ']' | '}') if depth == 0 => {
+                parameters.push(current);
+                return Some(
+                    parameters
+                        .iter()
+                        .map(|parameter| {
+                            parameter.split_whitespace().collect::<Vec<_>>().join(" ")
+                        })
+                        .filter(|parameter| !parameter.is_empty())
+                        .collect(),
+                );
+            }
+            (None, ')' | ']' | '}') => depth -= 1,
+            (None, ',') if depth == 0 => {
+                parameters.push(std::mem::take(&mut current));
+                continue;
+            }
+            _ => {}
+        }
+        current.push(character);
+    }
+    None
+}
+
+#[cfg(test)]
+mod macro_tests {
+    use super::*;
+
+    #[test]
+    fn parameters_are_read_as_written() {
+        let sql = "{% macro generate(model_name, key='a,b', limit=none, parts=[1, 2]) -%}\nx\n{%- endmacro %}";
+        assert_eq!(
+            read_macro_parameters(sql, "generate").unwrap(),
+            ["model_name", "key='a,b'", "limit=none", "parts=[1, 2]"]
+        );
+        let none = "{% macro is_incremental() %}x{% endmacro %}";
+        assert_eq!(
+            read_macro_parameters(none, "is_incremental").unwrap(),
+            Vec::<String>::new()
+        );
+        assert_eq!(read_macro_parameters("select 1", "x"), None);
+    }
+
+    #[test]
+    fn a_block_is_a_macro_a_materialization_or_a_test() {
+        assert_eq!(
+            read_macro_kind("{% macro a() %}{% endmacro %}"),
+            MacroFactKind::Macro
+        );
+        assert_eq!(
+            read_macro_kind("{%- materialization table, adapter='x' -%}"),
+            MacroFactKind::Materialization
+        );
+        assert_eq!(
+            read_macro_kind("{% test unique(model) %}"),
+            MacroFactKind::Test
+        );
+    }
 }
