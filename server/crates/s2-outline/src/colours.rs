@@ -501,13 +501,13 @@ pub fn gather_call_colours(sql: &str, builtin: &dyn Fn(&str) -> bool) -> Vec<Col
             marks: Marks::NONE,
         })
         .collect();
-    for index in 0..lexemes.len() {
+    for (index, lexeme) in lexemes.iter().enumerate() {
         if types.contains(&index) || !words.is_call(index) {
             continue;
         }
         let name = words.text(index).to_lowercase();
         colours.push(Colour {
-            at: lexemes[index].at,
+            at: lexeme.at,
             kind: TokenKind::Function,
             marks: match builtin(&name) {
                 true => Marks::DEFAULT_LIBRARY,

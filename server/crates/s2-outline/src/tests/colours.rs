@@ -2,6 +2,9 @@ use super::*;
 
 const BUILTINS: &[&str] = &["row_number", "max", "count", "sum", "coalesce", "date"];
 
+/// Names the server would find, at their golden places.
+type GivenNames<'n> = &'n [(&'n str, NameKind, NameRole)];
+
 fn is_builtin(name: &str) -> bool {
     BUILTINS.contains(&name)
 }
@@ -83,7 +86,7 @@ fn every_name_gets_the_kind_of_the_golden() {
     ];
     let dim_customer = read_fixture("lint_vault/models/marts/dim_customer.sql");
     let dim_customer_names = [("6:35-6:44", TableAlias, Defined)];
-    let cases: [(&str, &[(&str, NameKind, NameRole)], &[u32]); 7] = [
+    let cases: [(&str, GivenNames, &[u32]); 7] = [
         (&customer_orders, &customer_orders_names, &[1]),
         (&customer_orders, &customer_orders_names, &[2]),
         (&customer_orders, &customer_orders_names, &[3]),
