@@ -131,8 +131,12 @@ pub(crate) fn is_rebuilt_in_chunks(node: &ProjectNode) -> bool {
 }
 
 /// The first-build SQL has a chunk tag.
+/// What every chunk filter comment starts with.
+const CHUNK_TAG: &str = "dbt_chunk:";
+
 pub(crate) fn has_chunk_tags(sql: &str) -> bool {
-    locate_tags(sql).is_some_and(|tags| !tags.is_empty())
+    sql.contains(CHUNK_TAG)
+        && TokenDepths::of(sql).is_some_and(|depths| !locate_tags(&depths).is_empty())
 }
 
 /// `None` unless the model is rebuilt in chunks and its first build has chunk tags.
@@ -160,7 +164,8 @@ pub(crate) fn analyze_query(
     chunks: i64,
     model: &str,
 ) -> Option<ChunkAnalysis> {
-    let tags = locate_tags(sql)?;
+    let depths = TokenDepths::of(sql)?;
+    let tags = locate_tags(&depths);
     if tags.is_empty() {
         return None;
     }
@@ -181,7 +186,7 @@ pub(crate) fn analyze_query(
     };
     let mut not_followed = false;
     for tag in &tags {
-        match follow_tag(tag, shape, &text) {
+        match follow_tag(tag, shape, &text, &depths) {
             Followed::Filter(filter) => walker.filters.push(filter),
             Followed::Not { kind, block, at } => {
                 not_followed = true;
@@ -224,13 +229,22 @@ pub(crate) fn check_chunks(
     lineage: &NodeLineage,
     _snapshot: &ProjectSnapshot,
 ) -> Vec<Finding> {
-    let Some(analysis) = analyze_node(node, lineage) else {
-        return Vec::new();
-    };
+    match analyze_node(node, lineage) {
+        Some(analysis) => describe_chunk_findings(node, &analysis),
+        None => Vec::new(),
+    }
+}
+
+/// The findings of an analysis, as the lint reports them.
+pub(crate) fn describe_chunk_findings(
+    node: &ProjectNode,
+    analysis: &ChunkAnalysis,
+) -> Vec<Finding> {
     let variant = analysis.variant;
     analysis
         .findings
-        .into_iter()
+        .iter()
+        .cloned()
         .map(|finding| Finding {
             rule: finding.rule,
             severity: finding.rule.severity(),
@@ -293,9 +307,11 @@ impl TokenDepths {
     }
 
     fn position_at(&self, offset: usize) -> Option<usize> {
-        self.tokens
-            .iter()
-            .position(|located| located.span.start == offset)
+        let index = self
+            .tokens
+            .partition_point(|located| located.span.start < offset);
+        let found = self.tokens.get(index)?;
+        (found.span.start == offset).then_some(index)
     }
 
     /// The depth outside the parentheses that open right before `offset`.
@@ -313,8 +329,7 @@ impl TokenDepths {
     }
 }
 
-fn locate_tags(sql: &str) -> Option<Vec<Tag>> {
-    let depths = TokenDepths::of(sql)?;
+fn locate_tags(depths: &TokenDepths) -> Vec<Tag> {
     let mut tags = Vec::new();
     for (index, located) in depths.tokens.iter().enumerate() {
         let Token::Whitespace(Whitespace::MultiLineComment(comment)) = &located.token
@@ -337,7 +352,7 @@ fn locate_tags(sql: &str) -> Option<Vec<Tag>> {
             depth: depths.depths[index],
         });
     }
-    Some(tags)
+    tags
 }
 
 enum Followed {
@@ -350,7 +365,12 @@ enum Followed {
 }
 
 /// The WHERE condition that ends right before the tag, at the WHERE's own level.
-fn follow_tag(tag: &Tag, shape: &QueryShape, text: &SqlText) -> Followed {
+fn follow_tag(
+    tag: &Tag,
+    shape: &QueryShape,
+    text: &SqlText,
+    depths: &TokenDepths,
+) -> Followed {
     let tag_at = span_of(text, tag.at);
     let Some(before) = tag.before else {
         return Followed::Not {
@@ -400,10 +420,8 @@ fn follow_tag(tag: &Tag, shape: &QueryShape, text: &SqlText) -> Followed {
         unreachable!("the condition came from a select");
     };
     let condition = &select.conditions[position];
-    let level = TokenDepths::of(text.as_str()).and_then(|depths| {
-        let start = locate_span(text, condition.at())?.start;
-        depths.depth_outside(start)
-    });
+    let level = locate_span(text, condition.at())
+        .and_then(|located| depths.depth_outside(located.start));
     if level != Some(tag.depth) {
         return Followed::Not {
             kind: NotCheckedKind::FilterOutsideWhere,
