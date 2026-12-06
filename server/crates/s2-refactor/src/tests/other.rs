@@ -208,3 +208,116 @@ fn a_star_after_a_distinct_on_one_line_is_expanded_in_place() {
         "select distinct\n    hub_customer_hkey,\n    customer_bk,\n    dv_load_ts\nfrom {{ ref('hub_customer') }} limit 5\n"
     );
 }
+
+/// The `name:` of each column of the one entry of `models:`, as a YAML reader has them.
+fn read_column_names(yaml: &str) -> Vec<String> {
+    let document: dbt_yaml::Value = dbt_yaml::from_str(yaml)
+        .unwrap_or_else(|error| panic!("{error}: not YAML:\n{yaml}"));
+    let columns = document["models"][0]["columns"]
+        .as_sequence()
+        .unwrap_or_else(|| panic!("no columns in\n{yaml}"));
+    columns
+        .iter()
+        .map(|column| match &column["name"] {
+            dbt_yaml::Value::String(name, ..) => name.clone(),
+            other => panic!("a name that reads as {other:?} in\n{yaml}"),
+        })
+        .collect()
+}
+
+const ODD_NAMES: &str = "select hub_customer_hkey as `#id`, customer_bk as `% share`, dv_load_ts as `a: b`, customer_bk as `null`, customer_bk as `1st`, customer_bk as `it's \"x\"`, customer_bk as `yes`, customer_bk as `a #b`, customer_bk as `- x`, customer_bk as `é ü` from {{ ref('hub_customer') }}\n";
+const ODD_COLUMNS: [&str; 10] = [
+    "#id",
+    "% share",
+    "a: b",
+    "null",
+    "1st",
+    "it's \"x\"",
+    "yes",
+    "a #b",
+    "- x",
+    "é ü",
+];
+
+#[test]
+fn a_new_yaml_file_reads_back_the_names_it_was_written_from() {
+    let vault =
+        Vault::rename_vault().with_files(&[("models/marts/odd_names.sql", ODD_NAMES)]);
+    let changes = plan_yaml_columns(&vault.world(), &model_id("odd_names")).unwrap();
+    let text = &changes.new_files[0].text;
+    assert_eq!(read_column_names(text), ODD_COLUMNS, "{text}");
+}
+
+#[test]
+fn columns_added_to_an_entry_read_back_the_names_they_were_written_from() {
+    let yaml = "version: 2\n\nmodels:\n  - name: odd_names\n    columns:\n      - name: plain\n";
+    let vault = Vault::rename_vault().with_files(&[
+        ("models/marts/odd_names.sql", ODD_NAMES),
+        ("models/marts/odd_names.yml", yaml),
+    ]);
+    let changes = plan_yaml_columns(&vault.world(), &model_id("odd_names")).unwrap();
+    let after = apply_change(&vault, &changes);
+    let text = after.text("models/marts/odd_names.yml");
+    let mut expected = vec!["plain"];
+    expected.extend(ODD_COLUMNS);
+    assert_eq!(read_column_names(text), expected, "{text}");
+}
+
+#[test]
+fn a_value_that_yaml_would_not_read_back_as_the_same_string_is_quoted() {
+    use crate::yaml_columns::write_scalar;
+    for value in [
+        "datetime(6)",
+        "decimal(18,2)",
+        "varchar(20)",
+        "bigint unsigned",
+        "enum('a','b')",
+        "enum('a: b')",
+        "varchar(20) # note",
+        "null",
+        "Null",
+        "~",
+        "true",
+        "yes",
+        "No",
+        "on",
+        "0x1f",
+        "1e3",
+        "12",
+        "2020-01-01",
+        "12:30",
+        ".inf",
+        "- a",
+        "? a",
+        "a:",
+        "a ",
+        " a",
+        "",
+        "@a",
+        "`a`",
+        "{a}",
+        "[a]",
+        "*a",
+        "&a",
+        "!a",
+        "|a",
+        ">a",
+        "%a",
+        "tab\there",
+        "new\nline",
+        "back\\slash",
+        "q\"uote",
+        "bell\u{7}",
+        "line\u{2028}break",
+        "日本",
+    ] {
+        let written = write_scalar(value);
+        let yaml = format!("key: {written}\n");
+        let read: dbt_yaml::Value = dbt_yaml::from_str(&yaml)
+            .unwrap_or_else(|error| panic!("{value:?} as {written}: {error}"));
+        assert_eq!(read["key"].as_str(), Some(value), "{value:?} as {written}");
+    }
+    assert_eq!(write_scalar("datetime(6)"), "datetime(6)");
+    assert_eq!(write_scalar("decimal(18,2)"), "decimal(18,2)");
+    assert_eq!(write_scalar("hub_customer_hkey"), "hub_customer_hkey");
+}
