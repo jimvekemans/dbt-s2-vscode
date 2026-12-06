@@ -18,7 +18,10 @@ use s2_sql::TextSpan;
 
 pub use jinja::locate_jinja_cursor;
 pub use sql::locate_sql_cursor;
-pub use usage::{ModelUse, UsageCounts, gather_usage_counts, prepare_model_use};
+pub use usage::{
+    ModelUse, UsageCounts, gather_function_calls, gather_macro_calls,
+    gather_usage_counts, prepare_model_use, prepare_model_use_from,
+};
 pub use world::{
     DeclaredColumns, FileKind, FunctionCatalogue, MacroHome, MacroInfo, MacroKind,
     ModelColumn, ModelInfo, ModelKind, ProjectVariable, SourceInfo, World,

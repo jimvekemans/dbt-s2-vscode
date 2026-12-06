@@ -705,9 +705,19 @@ impl Worker {
             .engine
             .as_ref()
             .and_then(EngineProject::gather_project_folders);
+        let macros = self
+            .engine
+            .as_ref()
+            .map(EngineProject::gather_macro_facts)
+            .unwrap_or_default();
         let facts = EngineFacts {
             macro_names,
+            macros,
             folders,
+            previous: self
+                .lint_base
+                .as_ref()
+                .map(|(served, _)| served.completion_arc()),
         };
         let fresh = Analysis::build(current.clone(), root, Staleness::default(), facts);
         let base = gather_diagnostics(&fresh);

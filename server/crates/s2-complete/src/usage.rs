@@ -197,6 +197,22 @@ pub fn prepare_model_use(
     query: &Query,
     lineage: &QueryLineage,
 ) -> ModelUse {
+    prepare_model_use_from(
+        model,
+        lineage,
+        gather_function_calls(query),
+        gather_macro_calls(template),
+    )
+}
+
+/// As `prepare_model_use`, for a caller that kept the calls of a query and a template
+/// it read before: only the traced query is read again.
+pub fn prepare_model_use_from(
+    model: &str,
+    lineage: &QueryLineage,
+    functions: Vec<String>,
+    macros: Vec<String>,
+) -> ModelUse {
     let mut reads: Vec<RelationKey> = Vec::new();
     for read in &lineage.relations_read {
         if read.kind == ReadKind::Upstream && !reads.contains(&read.relation) {
@@ -206,12 +222,8 @@ pub fn prepare_model_use(
     ModelUse {
         model: model.to_string(),
         reads,
-        functions: gather_function_calls(query),
-        macros: s2_draft::scan_jinja(template)
-            .tags
-            .iter()
-            .flat_map(|tag| tag.calls.iter().map(|call| call.name.clone()))
-            .collect(),
+        functions,
+        macros,
         join_pairs: lineage
             .join_pairs
             .iter()
@@ -221,7 +233,17 @@ pub fn prepare_model_use(
     }
 }
 
-fn gather_function_calls(query: &Query) -> Vec<String> {
+/// Every macro call in a template.
+pub fn gather_macro_calls(template: &str) -> Vec<String> {
+    s2_draft::scan_jinja(template)
+        .tags
+        .iter()
+        .flat_map(|tag| tag.calls.iter().map(|call| call.name.clone()))
+        .collect()
+}
+
+/// Every function call of a query, lowercased.
+pub fn gather_function_calls(query: &Query) -> Vec<String> {
     struct Calls(Vec<String>);
     impl Visitor for Calls {
         type Break = ();

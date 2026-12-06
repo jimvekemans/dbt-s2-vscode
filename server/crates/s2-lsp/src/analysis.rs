@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
 use s2_diagnose::{KnownModel, KnownSource};
-use s2_engine::ProjectFolders;
+use s2_engine::{MacroFact, ProjectFolders};
 use s2_graph::{ColumnEdge, ColumnId, IndexedProject, NodeLineage};
 use s2_lineage::{BaseColumn, QueryLineage, SymbolKind, SymbolTarget};
 use s2_project::{
@@ -15,6 +15,7 @@ use s2_project::{
 use s2_sourcemap::{SourceMap, TemplateLocation, TextSpan};
 use s2_sql::{SqlText, Utf16Position, locate_span};
 
+use crate::completion::CompletionIndex;
 use crate::lint::prepare_chunk_plans;
 use crate::navigate::{name_of_item, split_alias};
 use crate::paths::uri_from_path;
@@ -83,6 +84,9 @@ impl Analysis {
             .as_ref()
             .map(|folders| folders.packages.clone());
         index.symbols = gather_project_symbols(&index, packages.as_deref());
+        index.completion = Arc::new(
+            CompletionIndex::build(&index, &facts.macros, facts.previous.as_deref()).0,
+        );
         Analysis {
             index: Arc::new(index),
             stale,
@@ -277,6 +281,7 @@ pub struct ProjectIndex {
     engine_macros: Vec<String>,
     folders: Option<ProjectFolders>,
     symbols: ProjectSymbols,
+    completion: Arc<CompletionIndex>,
 }
 
 /// What only the engine knows about the project.
@@ -284,7 +289,12 @@ pub struct ProjectIndex {
 pub struct EngineFacts {
     /// Every macro the project can call, dbt's own included.
     pub macro_names: Vec<String>,
+    /// The same, with their packages and parameters.
+    pub macros: Vec<MacroFact>,
     pub folders: Option<ProjectFolders>,
+    /// What completion knew before this read: models that did not change are not
+    /// counted again.
+    pub previous: Option<Arc<CompletionIndex>>,
 }
 
 #[derive(Debug, Clone)]
@@ -399,6 +409,7 @@ impl ProjectIndex {
             engine_macros: Vec::new(),
             folders: None,
             symbols: ProjectSymbols::default(),
+            completion: Arc::new(CompletionIndex::default()),
         };
         (index.known_models, index.known_sources) =
             gather_known_names(&index.project.snapshot);
@@ -647,6 +658,26 @@ impl ProjectIndex {
 
     pub fn project_symbols(&self) -> &ProjectSymbols {
         &self.symbols
+    }
+
+    pub fn completion(&self) -> &CompletionIndex {
+        &self.completion
+    }
+
+    pub fn completion_arc(&self) -> Arc<CompletionIndex> {
+        self.completion.clone()
+    }
+
+    /// The text of a model's template as it was read for this index.
+    pub fn find_template(&self, node: &NodeId) -> Option<&str> {
+        self.templates.get(node).map(String::as_str)
+    }
+
+    /// Where packages are installed, project-relative.
+    pub fn packages_folder(&self) -> Option<&Path> {
+        self.folders
+            .as_ref()
+            .map(|folders| folders.packages.as_path())
     }
 
     pub fn has_macro(&self, name: &str) -> bool {

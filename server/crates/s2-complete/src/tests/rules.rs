@@ -896,3 +896,35 @@ fn a_join_group_in_brackets_offers_tables_and_columns() {
         labels(&followed)
     );
 }
+
+#[test]
+fn a_use_made_from_kept_calls_is_the_use_made_from_the_query() {
+    let fixture = prepare_fixture();
+    let template = &fixture.templates["customer_orders"];
+    let sql = fixture.render(template).sql;
+    let parsed = s2_sql::parse_statements(&sql);
+    let query = s2_sql::find_model_query(&parsed).unwrap();
+    let context = s2_lineage::LineageContext {
+        schemas: &fixture.catalog,
+        default_database: s2_catalog::DatabaseName(MODEL_DATABASE_NAME.into()),
+        model: Some(RelationKey::new(MODEL_DATABASE_NAME, "customer_orders")),
+        injected_models: &[],
+    };
+    let lineage = s2_lineage::trace_query(query, &parsed.text, &context);
+    let whole = prepare_model_use("customer_orders", template, query, &lineage);
+    let kept = prepare_model_use_from(
+        "customer_orders",
+        &lineage,
+        gather_function_calls(query),
+        gather_macro_calls(template),
+    );
+    assert_eq!(whole, kept);
+    assert!(
+        whole.macros.contains(&"chunk_where".to_string()),
+        "{whole:?}"
+    );
+    assert!(
+        whole.functions.contains(&"row_number".to_string()),
+        "{whole:?}"
+    );
+}

@@ -222,7 +222,7 @@ fn is_package_folder(analysis: &Analysis, first: &str) -> bool {
 }
 
 /// The parameters of `{% macro name(…) %}` as written, and the comment right above it.
-fn read_macro(text: &str, name: &str) -> (Vec<String>, Option<String>) {
+pub fn read_macro(text: &str, name: &str) -> (Vec<String>, Option<String>) {
     let scan = scan_jinja(text);
     let tag = scan.tags.iter().find(|tag| {
         let inner = &text[tag.inner.start..tag.inner.end];
@@ -342,9 +342,34 @@ fn find_given_var(vars: &ProjectVars, name: &str) -> Option<String> {
 /// variable of the project's own name (`vars: {my_project: {x: 1}}`) wins over a
 /// global one, as in dbt.
 fn find_project_var(vars: &ProjectVars, name: &str) -> Option<(String, u32)> {
-    let text = std::fs::read_to_string(vars.root.join("dbt_project.yml")).ok()?;
+    read_project_vars(vars.root, vars.project_name)
+        .into_iter()
+        .find(|(known, _, _)| known == name)
+        .map(|(_, value, line)| (value, line))
+}
+
+/// The variables of the project as `dbt_project.yml` writes them, for a list.
+pub fn gather_project_variables(
+    root: &Path,
+    project_name: &str,
+) -> Vec<s2_complete::ProjectVariable> {
+    let mut seen = BTreeSet::new();
+    read_project_vars(root, project_name)
+        .into_iter()
+        .filter(|(name, _, _)| seen.insert(name.clone()))
+        .map(|(name, value, _)| s2_complete::ProjectVariable { name, value })
+        .collect()
+}
+
+/// `(name, value as written, 0-based line)`, the project's own first.
+fn read_project_vars(root: &Path, project_name: &str) -> Vec<(String, String, u32)> {
+    let Ok(text) = std::fs::read_to_string(root.join("dbt_project.yml")) else {
+        return Vec::new();
+    };
     let lines: Vec<&str> = text.lines().collect();
-    let header = lines.iter().position(|line| line.trim_end() == "vars:")?;
+    let Some(header) = lines.iter().position(|line| line.trim_end() == "vars:") else {
+        return Vec::new();
+    };
     let block: Vec<(usize, &str)> = lines[header + 1..]
         .iter()
         .enumerate()
@@ -355,27 +380,39 @@ fn find_project_var(vars: &ProjectVars, name: &str) -> Option<(String, u32)> {
         })
         .collect();
     let indent = |line: &str| line.len() - line.trim_start().len();
-    let top = block.first().map(|(_, line)| indent(line))?;
-    let read = |line: &str, wanted: &str| -> Option<String> {
-        let (key, value) = line.trim_start().split_once(':')?;
-        (key.trim().trim_matches(['\'', '"']) == wanted)
-            .then(|| value.split(" #").next().unwrap_or(value).trim().to_string())
+    let Some(top) = block.first().map(|(_, line)| indent(line)) else {
+        return Vec::new();
     };
+    let read = |line: &str| -> Option<(String, String)> {
+        let (key, value) = line.trim_start().split_once(':')?;
+        let value = value.split(" #").next().unwrap_or(value).trim();
+        Some((
+            key.trim().trim_matches(['\'', '"']).to_string(),
+            value.to_string(),
+        ))
+    };
+    let mut found = Vec::new();
     let project = block.iter().position(|(_, line)| {
-        indent(line) == top && read(line, vars.project_name).is_some()
+        indent(line) == top && read(line).is_some_and(|(key, _)| key == project_name)
     });
-    let nested = project.and_then(|position| {
-        block[position + 1..]
+    if let Some(position) = project {
+        for (at, line) in block[position + 1..]
             .iter()
             .take_while(|(_, line)| indent(line) > top)
-            .find_map(|(at, line)| Some((read(line, name)?, *at as u32)))
-    });
-    nested.or_else(|| {
-        block
-            .iter()
-            .filter(|(_, line)| indent(line) == top)
-            .find_map(|(at, line)| Some((read(line, name)?, *at as u32)))
-    })
+        {
+            if let Some((key, value)) = read(line) {
+                found.push((key, value, *at as u32));
+            }
+        }
+    }
+    for (at, line) in block.iter().filter(|(_, line)| indent(line) == top) {
+        if let Some((key, value)) = read(line)
+            && !value.is_empty()
+        {
+            found.push((key, value, *at as u32));
+        }
+    }
+    found
 }
 
 pub fn describe_env_var(

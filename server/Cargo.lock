@@ -7881,6 +7881,7 @@ dependencies = [
  "lsp-types",
  "s2-cards",
  "s2-catalog",
+ "s2-complete",
  "s2-diagnose",
  "s2-draft",
  "s2-engine",

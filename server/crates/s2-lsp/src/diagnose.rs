@@ -78,7 +78,9 @@ impl Diagnoser {
         let macro_names = engine.gather_macro_names();
         let facts = EngineFacts {
             macro_names,
+            macros: engine.gather_macro_facts(),
             folders: engine.gather_project_folders(),
+            previous: None,
         };
         let served =
             Analysis::build(project.clone(), root, Staleness::default(), facts);

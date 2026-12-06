@@ -1,0 +1,403 @@
+//! What completion knows of the project: the parts of `s2_complete::World` that do
+//! not depend on the file, made when the project is read and carried from one read
+//! to the next, so a save counts only the models that changed.
+
+use std::collections::BTreeMap;
+use std::hash::{DefaultHasher, Hash, Hasher};
+use std::path::Path;
+
+use s2_catalog::SchemaLookup;
+use s2_complete::{
+    DeclaredColumns, MacroHome, MacroInfo, MacroKind, ModelColumn, ModelInfo,
+    ModelKind, ModelUse, ProjectVariable, SourceInfo, UsageCounts,
+    gather_function_calls, gather_macro_calls, prepare_model_use_from,
+};
+use s2_draft::{ProjectNames, ScratchModel, ScratchSource};
+use s2_engine::{MacroFact, MacroFactKind};
+use s2_lineage::{InjectedModel, Transform};
+use s2_project::{
+    Materialization, NodeId, NodeKind, ProjectNode, RenderVariant, TableKind,
+};
+use s2_sql::{find_model_query, parse_statements};
+
+use crate::analysis::ProjectIndex;
+use crate::hover::{gather_project_variables, read_macro};
+use crate::symbols::display_path;
+
+const EPHEMERAL_CTE_PREFIX: &str = "__dbt__cte__";
+
+/// What one model's counts were made from.
+#[derive(Debug, Clone)]
+struct KeptUse {
+    sql: u64,
+    template: u64,
+    functions: Vec<String>,
+    macros: Vec<String>,
+    used: ModelUse,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct CompletionIndex {
+    pub models: Vec<ModelInfo>,
+    pub sources: Vec<SourceInfo>,
+    pub macros: Vec<MacroInfo>,
+    pub variables: Vec<ProjectVariable>,
+    pub usage: UsageCounts,
+    /// What `ref` and `source` name, for filling in a text that was not analysed.
+    pub names: ProjectNames,
+    pub injected: Vec<InjectedModel>,
+    kept: BTreeMap<NodeId, KeptUse>,
+}
+
+/// How much of a read was done again; for the report of a save.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct CountWork {
+    pub models: usize,
+    /// Models whose SQL was parsed again.
+    pub parsed: usize,
+    /// Models whose counts were taken out and put in again.
+    pub recounted: usize,
+}
+
+impl CompletionIndex {
+    /// `previous` is the index of the read before: models whose SQL and template did
+    /// not change are not parsed again, and only the models whose use changed are
+    /// counted again.
+    pub fn build(
+        project: &ProjectIndex,
+        engine_macros: &[MacroFact],
+        previous: Option<&CompletionIndex>,
+    ) -> (CompletionIndex, CountWork) {
+        let snapshot = &project.project.snapshot;
+        let mut models = Vec::new();
+        let mut sources = Vec::new();
+        let mut names = ProjectNames::default();
+        for node in snapshot.enabled_nodes() {
+            match node.kind {
+                NodeKind::Source => {
+                    let source = describe_source(project, node);
+                    names.sources.push(ScratchSource {
+                        source: source.source.clone(),
+                        table: source.table.clone(),
+                        relation: format!(
+                            "{}.{}",
+                            source.relation.database, source.relation.table
+                        ),
+                    });
+                    sources.push(source);
+                }
+                kind => {
+                    let kind = match kind {
+                        NodeKind::Seed => ModelKind::Seed,
+                        NodeKind::Snapshot => ModelKind::Snapshot,
+                        _ => ModelKind::Model,
+                    };
+                    names.models.push(ScratchModel {
+                        name: node.name.clone(),
+                        relation: format!(
+                            "{}.{}",
+                            node.relation.database, node.relation.table
+                        ),
+                    });
+                    models.push(describe_model(project, node, kind));
+                }
+            }
+        }
+        let mut index = CompletionIndex {
+            models,
+            sources,
+            macros: gather_macros(project, engine_macros),
+            variables: gather_project_variables(
+                &project.root,
+                &project.project.snapshot.project_name,
+            ),
+            usage: UsageCounts::default(),
+            names,
+            injected: gather_injected_models(project),
+            kept: BTreeMap::new(),
+        };
+        let work = index.count_uses(project, previous);
+        (index, work)
+    }
+
+    fn count_uses(
+        &mut self,
+        project: &ProjectIndex,
+        previous: Option<&CompletionIndex>,
+    ) -> CountWork {
+        let mut work = CountWork::default();
+        let empty = BTreeMap::new();
+        let before = previous.map_or(&empty, |previous| &previous.kept);
+        self.usage = previous
+            .map_or_else(UsageCounts::default, |previous| previous.usage.clone());
+        for node in project
+            .project
+            .snapshot
+            .enabled_nodes()
+            .filter(|node| node.kind == NodeKind::Model)
+        {
+            let Some(render) = node.find_render(RenderVariant::Normal) else {
+                continue;
+            };
+            let Some(variant) =
+                project
+                    .project
+                    .lineage
+                    .find_node(&node.id)
+                    .and_then(|lineage| {
+                        lineage
+                            .variants
+                            .iter()
+                            .find(|variant| variant.variant == RenderVariant::Normal)
+                    })
+            else {
+                continue;
+            };
+            work.models += 1;
+            let template = project.find_template(&node.id).unwrap_or_default();
+            let (sql_hash, template_hash) = (hash_of(&render.sql), hash_of(template));
+            let old = before.get(&node.id);
+            let (functions, macros) = match old {
+                Some(old) if old.sql == sql_hash && old.template == template_hash => {
+                    (old.functions.clone(), old.macros.clone())
+                }
+                _ => {
+                    work.parsed += 1;
+                    let parsed = parse_statements(&render.sql);
+                    let functions = find_model_query(&parsed)
+                        .map(gather_function_calls)
+                        .unwrap_or_default();
+                    (functions, gather_macro_calls(template))
+                }
+            };
+            let used = prepare_model_use_from(
+                &node.name,
+                &variant.lineage,
+                functions.clone(),
+                macros.clone(),
+            );
+            if old.is_none_or(|old| old.used != used) {
+                work.recounted += 1;
+                if let Some(old) = old {
+                    self.usage.remove_model(&old.used);
+                }
+                self.usage.add_model(&used);
+            }
+            self.kept.insert(
+                node.id.clone(),
+                KeptUse {
+                    sql: sql_hash,
+                    template: template_hash,
+                    functions,
+                    macros,
+                    used,
+                },
+            );
+        }
+        for (id, old) in before {
+            if !self.kept.contains_key(id) {
+                work.recounted += 1;
+                self.usage.remove_model(&old.used);
+            }
+        }
+        work
+    }
+}
+
+fn hash_of(text: &str) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    text.hash(&mut hasher);
+    hasher.finish()
+}
+
+fn describe_model(
+    project: &ProjectIndex,
+    node: &ProjectNode,
+    kind: ModelKind,
+) -> ModelInfo {
+    let config = &node.config;
+    let materialized = match (config.materialization, config.table_kind) {
+        (Materialization::Table, TableKind::Reference) => "reference table",
+        (Materialization::Table, _) => "table",
+        (Materialization::View, _) => "view",
+        (Materialization::Incremental, _) => "incremental",
+        (Materialization::Ephemeral, _) => "ephemeral",
+        (Materialization::Seed, _) => "seed",
+        (Materialization::Other, _) => "model",
+    };
+    let key_columns = [
+        &config.shard_key,
+        &config.sort_key,
+        &config.primary_key,
+        &config.unique_key,
+        &config.unique_table_key,
+    ]
+    .into_iter()
+    .flatten()
+    .cloned()
+    .collect();
+    let copies = |name: &str| {
+        let lineage = project.find_lineage(&node.id)?;
+        let output = lineage
+            .variants
+            .first()?
+            .lineage
+            .outputs
+            .iter()
+            .find(|output| output.name.eq_ignore_ascii_case(name))?;
+        match (output.transform, output.inputs.as_slice()) {
+            (Transform::Copied | Transform::Renamed, [only]) => {
+                Some(only.column.clone())
+            }
+            _ => None,
+        }
+    };
+    let columns = project
+        .project
+        .catalog
+        .find_relation(&node.relation)
+        .map(|(_, schema)| {
+            schema
+                .columns
+                .iter()
+                .map(|column| ModelColumn {
+                    name: column.name.clone(),
+                    data_type: column.data_type.clone(),
+                    copies: copies(&column.name),
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    ModelInfo {
+        name: node.name.clone(),
+        kind,
+        relation: node.relation.clone(),
+        materialized: materialized.to_string(),
+        key_columns,
+        file: node
+            .file_path
+            .as_ref()
+            .map(|path| display_path(path))
+            .unwrap_or_default(),
+        columns,
+    }
+}
+
+/// `source.<package>.<source>.<table>`.
+fn describe_source(project: &ProjectIndex, node: &ProjectNode) -> SourceInfo {
+    let source = node.id.0.split('.').nth(2).unwrap_or_default().to_string();
+    let columns = match project.project.catalog.find_relation(&node.relation) {
+        Some((_, schema)) if !schema.columns.is_empty() => DeclaredColumns::Declared(
+            schema
+                .columns
+                .iter()
+                .map(|column| column.name.clone())
+                .collect(),
+        ),
+        _ => DeclaredColumns::NotDeclared,
+    };
+    SourceInfo {
+        source,
+        table: node.name.clone(),
+        relation: node.relation.clone(),
+        columns,
+    }
+}
+
+/// As `s2-graph` makes them: an ephemeral model is read as a CTE of this name.
+fn gather_injected_models(project: &ProjectIndex) -> Vec<InjectedModel> {
+    let mut injected: Vec<InjectedModel> = Vec::new();
+    for node in project
+        .project
+        .snapshot
+        .enabled_nodes()
+        .filter(|node| node.is_ephemeral())
+    {
+        for name in [&node.relation.table, &node.name] {
+            let cte_name = format!("{EPHEMERAL_CTE_PREFIX}{name}");
+            if !injected.iter().any(|known| known.cte_name == cte_name) {
+                injected.push(InjectedModel {
+                    cte_name,
+                    relation: node.relation.clone(),
+                });
+            }
+        }
+    }
+    injected
+}
+
+/// The macros the engine knows, each with the file of the project or package that
+/// defines it, or the package the fork ships it in. Without the engine's facts the
+/// project's and packages' files stand in.
+fn gather_macros(project: &ProjectIndex, engine: &[MacroFact]) -> Vec<MacroInfo> {
+    let mut macros: Vec<MacroInfo> = Vec::new();
+    for fact in engine {
+        let file = project.find_macro_definition(&fact.name);
+        let kind = match fact.kind {
+            MacroFactKind::Macro => MacroKind::Macro,
+            MacroFactKind::Materialization => MacroKind::Materialization,
+            MacroFactKind::Test => MacroKind::Test,
+        };
+        let (home, comment) = match file {
+            Some((path, _)) => {
+                describe_home_of_file(project, path, &fact.name, &fact.package)
+            }
+            None => (MacroHome::Package(fact.package.clone()), None),
+        };
+        macros.push(MacroInfo {
+            name: fact.name.clone(),
+            parameters: fact.parameters.clone(),
+            home,
+            kind,
+            comment: comment.filter(|_| kind == MacroKind::Macro),
+        });
+    }
+    if engine.is_empty() {
+        for (name, path, _) in project.macro_definitions() {
+            let (home, comment) = describe_home_of_file(project, path, name, "");
+            let parameters = std::fs::read_to_string(path)
+                .ok()
+                .map(|text| read_macro(&text, name).0)
+                .unwrap_or_default();
+            macros.push(MacroInfo {
+                name: name.to_string(),
+                parameters,
+                home,
+                kind: MacroKind::Macro,
+                comment,
+            });
+        }
+    }
+    macros.sort_by(|left, right| left.name.cmp(&right.name));
+    macros
+}
+
+/// A file of the project, or a package's name; and the comment above the macro.
+fn describe_home_of_file(
+    project: &ProjectIndex,
+    path: &Path,
+    name: &str,
+    package: &str,
+) -> (MacroHome, Option<String>) {
+    let text = std::fs::read_to_string(path).unwrap_or_default();
+    let comment = read_macro(&text, name).1;
+    let Some(relative) = project.relative_path(path) else {
+        return (MacroHome::Package(package.to_string()), comment);
+    };
+    let mut parts = relative.components();
+    let first = parts.next().map(|part| part.as_os_str().to_string_lossy());
+    let is_package = first.as_deref().is_some_and(|folder| {
+        folder == "dbt_packages"
+            || folder == "dbt_modules"
+            || project
+                .packages_folder()
+                .is_some_and(|folder| relative.starts_with(folder))
+    });
+    match (is_package, parts.next()) {
+        (true, Some(name)) => (
+            MacroHome::Package(name.as_os_str().to_string_lossy().to_string()),
+            comment,
+        ),
+        _ => (MacroHome::File(display_path(&relative)), comment),
+    }
+}

@@ -19,14 +19,19 @@ use s2_sourcemap::TextSpan;
 
 use crate::analysis::Analysis;
 use crate::reading::{ModelView, OnScreen};
-use column::{ItemView, describe_item, describe_star_column};
+use column::describe_star_column;
 use find::{SqlSubject, TextSubject, find_sql_subject, find_text_subject};
-use steps::{describe_alias, describe_cte, describe_star};
-use table::describe_table;
+use steps::{describe_alias, describe_star};
 use typing::ItemTypes;
-use words::{
-    ProjectVars, describe_env_var, describe_function, describe_macro, describe_setting,
-    describe_sign, describe_variable, describe_written_type,
+use words::{describe_env_var, describe_sign, describe_written_type};
+
+/// What other features build cards from: the cards of a hover are built by these.
+pub(crate) use column::{ItemView, describe_column, describe_item};
+pub(crate) use steps::describe_cte;
+pub(crate) use table::describe_table;
+pub(crate) use words::{
+    ProjectVars, describe_function, describe_macro, describe_setting,
+    describe_variable, gather_project_variables, read_macro,
 };
 use yaml::find_yaml_card;
 

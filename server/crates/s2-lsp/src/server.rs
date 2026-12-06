@@ -20,10 +20,11 @@ use lsp_types::notification::{
 };
 use lsp_types::request::{
     CallHierarchyIncomingCalls, CallHierarchyOutgoingCalls, CallHierarchyPrepare,
-    CodeActionRequest, CodeLensRequest, DocumentHighlightRequest, DocumentLinkRequest,
-    DocumentSymbolRequest, FoldingRangeRequest, Formatting, GotoDefinition,
-    HoverRequest, InlayHintRequest, References, Request as _, SelectionRangeRequest,
-    SemanticTokensFullRequest, WorkspaceSymbolRequest,
+    CodeActionRequest, CodeLensRequest, Completion, DocumentHighlightRequest,
+    DocumentLinkRequest, DocumentSymbolRequest, FoldingRangeRequest, Formatting,
+    GotoDefinition, HoverRequest, InlayHintRequest, References, Request as _,
+    ResolveCompletionItem, SelectionRangeRequest, SemanticTokensFullRequest,
+    SignatureHelpRequest, WorkspaceSymbolRequest,
 };
 use lsp_types::{
     CallHierarchyIncomingCallsParams, CallHierarchyOutgoingCallsParams,
@@ -39,6 +40,11 @@ use lsp_types::{
     OptionalVersionedTextDocumentIdentifier, Position, PublishDiagnosticsParams, Range,
     ReferenceParams, SymbolKind, TextDocumentEdit, TextEdit, Uri, WorkspaceEdit,
 };
+use lsp_types::{
+    CompletionContext, CompletionItem, CompletionParams, CompletionResponse,
+    CompletionTriggerKind, Documentation, ParameterInformation, ParameterLabel,
+    SignatureHelpParams, SignatureInformation,
+};
 use s2_cards::{Stale, add_stale_line, render_card};
 use s2_lint::Rule;
 use s2_sql::{SqlText, Utf16Position};
@@ -50,6 +56,10 @@ use crate::analysis::{Analysis, BufferIndex, FileIndex, range_of, read_macro_nam
 use crate::buffer::{
     Blocked, BufferOutcome, Scratch, compose_buffer_diagnostics, move_diagnostics,
     move_range,
+};
+use crate::completion::{
+    CardContext, CompletionRequest, Trigger, describe_card, gather_completion,
+    prepare_help, prepare_item, read_subject,
 };
 use crate::diagnostics::read_fix_data;
 use crate::documents::{DocumentStore, TextChange};
@@ -1167,8 +1177,12 @@ fn dispatch(
         }
         _ => {}
     }
-    if request.method == HoverRequest::METHOD {
-        return answer_hover(state, request);
+    match request.method.as_str() {
+        HoverRequest::METHOD => return answer_hover(state, request),
+        Completion::METHOD => return answer_completion(state, request),
+        ResolveCompletionItem::METHOD => return answer_resolve(state, request),
+        SignatureHelpRequest::METHOD => return answer_signature_help(state, request),
+        _ => {}
     }
     if let Some(answer) = answer_reading(state, request) {
         return answer;
@@ -2209,6 +2223,128 @@ fn find_problems(state: &State, uri: &str) -> (Vec<Diagnostic>, Vec<Diagnostic>)
         None => saved_moved,
     };
     (found, shown)
+}
+
+/// The list at the cursor, on any file, from what the last analysis left.
+fn answer_completion(state: &State, request: &Request) -> Answer {
+    let params: CompletionParams = parse(request)?;
+    let at = &params.text_document_position;
+    let uri = at.text_document.uri.as_str();
+    let trigger = match &params.context {
+        Some(CompletionContext {
+            trigger_kind: CompletionTriggerKind::TRIGGER_CHARACTER,
+            trigger_character: Some(character),
+        }) => character
+            .chars()
+            .next()
+            .map_or(Trigger::Invoked, Trigger::Character),
+        _ => Trigger::Invoked,
+    };
+    let path = path_from_uri(uri).unwrap_or_default();
+    let unread: Vec<PathBuf> = state.unread_saves.iter().cloned().collect();
+    let items = with_on_screen(state, uri, |on_screen| {
+        let request = CompletionRequest {
+            on_screen,
+            position: at.position,
+            file: &path,
+            root: &state.root,
+            trigger,
+            models_as_ref: state.editor.completion.models_as_ref,
+            unread: &unread,
+        };
+        let completion = gather_completion(&request);
+        let text = on_screen.sql_text();
+        completion
+            .items
+            .iter()
+            .map(|(candidate, span)| prepare_item(candidate, *span, &text, uri))
+            .collect::<Vec<CompletionItem>>()
+    });
+    reply(CompletionResponse::List(lsp_types::CompletionList {
+        is_incomplete: false,
+        items,
+    }))
+}
+
+/// The card of an item, built as the hover of what it is.
+fn answer_resolve(state: &State, request: &Request) -> Answer {
+    let mut item: CompletionItem = parse(request)?;
+    let Some((uri, thing)) = item.data.as_ref().and_then(read_subject) else {
+        return reply(item);
+    };
+    let markdown = with_view(state, &uri, |on_screen, view| {
+        let context = CardContext {
+            project: on_screen.project,
+            model: on_screen.model.as_ref(),
+            root: &state.root,
+            vars: state.vars.as_deref(),
+        };
+        let markdown = render_card(&describe_card(&thing, &context)?);
+        Some(match view {
+            Some(view) => view.add_note(view.links_forward(markdown)),
+            None => markdown,
+        })
+    });
+    item.documentation = markdown.map(|value| {
+        Documentation::MarkupContent(MarkupContent {
+            kind: MarkupKind::Markdown,
+            value,
+        })
+    });
+    reply(item)
+}
+
+/// The parameters of the call around the cursor, the one being written marked.
+fn answer_signature_help(state: &State, request: &Request) -> Answer {
+    let params: SignatureHelpParams = parse(request)?;
+    let at = &params.text_document_position_params;
+    let uri = at.text_document.uri.as_str();
+    let path = path_from_uri(uri).unwrap_or_default();
+    let unread: Vec<PathBuf> = state.unread_saves.iter().cloned().collect();
+    let help = with_on_screen(state, uri, |on_screen| {
+        prepare_help(&CompletionRequest {
+            on_screen,
+            position: at.position,
+            file: &path,
+            root: &state.root,
+            trigger: Trigger::Invoked,
+            models_as_ref: state.editor.completion.models_as_ref,
+            unread: &unread,
+        })
+    });
+    reply(help.map(|help| {
+        let units =
+            |label: &str, byte: usize| label[..byte].encode_utf16().count() as u32;
+        let documentation: Vec<&str> = help
+            .purpose
+            .iter()
+            .chain(help.home.iter())
+            .map(String::as_str)
+            .collect();
+        let active = help.active as u32;
+        lsp_types::SignatureHelp {
+            signatures: vec![SignatureInformation {
+                parameters: Some(
+                    help.parameters
+                        .iter()
+                        .map(|span| ParameterInformation {
+                            label: ParameterLabel::LabelOffsets([
+                                units(&help.label, span.start),
+                                units(&help.label, span.end),
+                            ]),
+                            documentation: None,
+                        })
+                        .collect(),
+                ),
+                documentation: (!documentation.is_empty())
+                    .then(|| Documentation::String(documentation.join("\n"))),
+                active_parameter: Some(active),
+                label: help.label.clone(),
+            }],
+            active_signature: Some(0),
+            active_parameter: Some(active),
+        }
+    }))
 }
 
 /// The card under the mouse, on any file; the editor shows a problem's own sentence
