@@ -19,6 +19,7 @@ pub use cursor::{
 };
 pub use keywords::{
     FOLLOWING_KEYWORDS, gather_following_keywords, gather_following_keywords_at,
+    gather_following_keywords_unreduced,
 };
 pub use names::{edit_distance, find_nearest};
 pub use sqlparser;
