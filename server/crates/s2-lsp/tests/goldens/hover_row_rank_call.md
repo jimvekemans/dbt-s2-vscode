@@ -1,4 +1,4 @@
-**rn** · window
+**rn** · window · bigint
 
 ```sql
 row_number() over (partition by s.hub_customer_hkey order by s.dv_cdc_ts desc)
