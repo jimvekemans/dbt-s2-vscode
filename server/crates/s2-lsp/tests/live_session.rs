@@ -36,7 +36,7 @@ const FRESH_PROCESS: &str = "DBT_S2_TEST_FRESH_PROCESS";
 
 type Test = (&'static str, fn());
 
-const TESTS: [Test; 25] = [
+const TESTS: [Test; 26] = [
     (
         "nothing_connects_before_an_explicit_go_live",
         nothing_connects_before_an_explicit_go_live,
@@ -89,6 +89,10 @@ const TESTS: [Test; 25] = [
     (
         "a_newer_save_cancels_the_older_check",
         a_newer_save_cancels_the_older_check,
+    ),
+    (
+        "a_check_asked_before_the_save_notification_waits_for_it",
+        a_check_asked_before_the_save_notification_waits_for_it,
     ),
     (
         "a_scratch_select_runs_through_the_guard",
@@ -1492,6 +1496,34 @@ fn lineage_differing_from_the_warehouse_is_said() {
     assert_eq!(
         problems[0]["range"]["start"],
         json!({"line": 0, "character": 0})
+    );
+    client.shutdown();
+}
+
+fn a_check_asked_before_the_save_notification_waits_for_it() {
+    let (mut client, _) = start_live_client("check-before-save");
+    let file = "models/staging/stg_orders.sql";
+    let clean = client.check(file);
+    let started = Instant::now();
+    assert_eq!(client.wait_for_answer(&clean).unwrap()["outcome"], "clean");
+    assert!(
+        started.elapsed() < Duration::from_secs(3),
+        "an unchanged file does not wait"
+    );
+    let path = client.project.join(file);
+    let text = std::fs::read_to_string(&path).unwrap();
+    std::fs::write(&path, text.replace("    status,\n", "    statuss,\n")).unwrap();
+    let id = client.check(file);
+    std::thread::sleep(Duration::from_millis(300));
+    let uri = client.uri(file);
+    client.notify(
+        "textDocument/didSave",
+        json!({"textDocument": {"uri": uri}}),
+    );
+    let result = client.wait_for_answer(&id).unwrap();
+    assert_eq!(
+        result["outcome"], "rejected",
+        "the saved text was checked: {result}"
     );
     client.shutdown();
 }

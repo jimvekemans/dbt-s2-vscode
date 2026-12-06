@@ -189,14 +189,15 @@ struct State {
     dbt: DbtRunState,
     /// Checks of models against the warehouse.
     checks: CheckState,
-    /// Explains and profiles waiting for a save of their model to be read.
-    waiting_plans: Vec<(PathBuf, PlanJob)>,
+    /// Explains and profiles waiting for a save of their model to be read, until the
+    /// deadline.
+    waiting_plans: Vec<(Instant, PlanJob)>,
 }
 
 #[derive(Default)]
 struct CheckState {
-    /// Waiting for a save of their model to be read.
-    waiting: Vec<CheckJob>,
+    /// Waiting for a save of their model to be read, until the deadline.
+    waiting: Vec<(Instant, CheckJob)>,
     /// Handed to the live worker, by request: the file and the token.
     running: HashMap<RequestId, (String, Arc<CancelToken>)>,
     /// By URI: the last check's problems and the compiled SQL they are for.
@@ -415,7 +416,9 @@ pub fn run(
     loop {
         let settle = state.buffers.values().filter_map(|buffer| buffer.settle_at);
         let previews = state.waiting.iter().map(|waiting| waiting.deadline);
-        let timer = match previews.chain(settle).min() {
+        let checks = state.checks.waiting.iter().map(|(deadline, _)| *deadline);
+        let plans = state.waiting_plans.iter().map(|(deadline, _)| *deadline);
+        let timer = match previews.chain(checks).chain(plans).chain(settle).min() {
             Some(deadline) => crossbeam_channel::at(deadline),
             None => crossbeam_channel::never(),
         };
@@ -432,6 +435,7 @@ pub fn run(
             },
             recv(timer) -> _ => {
                 start_expired_previews(connection, &mut state);
+                start_expired_checks_and_plans(&mut state);
                 publish_settled_diagnostics(connection, &mut state);
             }
         }
@@ -1883,28 +1887,30 @@ fn start_plan(
     };
     cancel_previews(connection, state);
     state.running.insert(id, job.token.clone());
-    let unread = path_from_uri(&uri).filter(|path| state.unread_saves.contains(path));
+    let unread = path_from_uri(&uri).is_some_and(|path| is_save_unread(state, &path));
     match unread {
-        Some(path) => state.waiting_plans.push((path, job)),
-        None => {
-            let _ = state.live_commands.send(LiveCommand::Plan(Box::new(job)));
-        }
+        true => state.waiting_plans.push((Instant::now() + SAVE_WAIT, job)),
+        false => send_plan_job(state, job),
     }
     None
 }
 
-/// With the analysis that read the save they waited for.
 fn start_waiting_plans(state: &mut State) {
     for (_, job) in std::mem::take(&mut state.waiting_plans) {
-        let job = match state.analysis.as_ref() {
-            Some(analysis) => PlanJob {
-                analysis: analysis.clone(),
-                ..job
-            },
-            None => job,
-        };
-        let _ = state.live_commands.send(LiveCommand::Plan(Box::new(job)));
+        send_plan_job(state, job);
     }
+}
+
+/// With the newest analysis, which read the save it may have waited for.
+fn send_plan_job(state: &mut State, job: PlanJob) {
+    let job = match state.analysis.as_ref() {
+        Some(analysis) => PlanJob {
+            analysis: analysis.clone(),
+            ..job
+        },
+        None => job,
+    };
+    let _ = state.live_commands.send(LiveCommand::Plan(Box::new(job)));
 }
 
 /// The statement on the line, through the guard here and sent by the live worker;
@@ -2019,11 +2025,49 @@ fn start_check(
         token: Arc::new(CancelToken::default()),
         full_reads: state.full_reads,
     };
-    match state.unread_saves.contains(&path) {
-        true => state.checks.waiting.push(job),
+    match is_save_unread(state, &path) {
+        true => state.checks.waiting.push((Instant::now() + SAVE_WAIT, job)),
         false => hand_check_to_live_worker(state, job),
     }
     None
+}
+
+/// The save was announced and not read yet, or the file on disk is not the text the
+/// analysis read: the editor may ask before its save notification arrives.
+fn is_save_unread(state: &State, path: &std::path::Path) -> bool {
+    if state.unread_saves.contains(path) {
+        return true;
+    }
+    let analysed = state.analysis.as_ref().and_then(|analysis| {
+        let node = analysis.node_of_file(path)?;
+        analysis
+            .file_index(node)
+            .map(|file| file.template.as_str().to_string())
+    });
+    match (analysed, std::fs::read_to_string(path)) {
+        (Some(analysed), Ok(on_disk)) => analysed != on_disk,
+        _ => false,
+    }
+}
+
+/// Those whose save was not read in time run on what was read.
+fn start_expired_checks_and_plans(state: &mut State) {
+    let now = Instant::now();
+    let (expired, waiting): (Vec<_>, Vec<_>) =
+        std::mem::take(&mut state.checks.waiting)
+            .into_iter()
+            .partition(|(deadline, _)| *deadline <= now);
+    state.checks.waiting = waiting;
+    for (_, job) in expired {
+        hand_check_to_live_worker(state, job);
+    }
+    let (expired, waiting): (Vec<_>, Vec<_>) = std::mem::take(&mut state.waiting_plans)
+        .into_iter()
+        .partition(|(deadline, _)| *deadline <= now);
+    state.waiting_plans = waiting;
+    for (_, job) in expired {
+        send_plan_job(state, job);
+    }
 }
 
 fn hand_check_to_live_worker(state: &mut State, job: CheckJob) {
@@ -2042,7 +2086,7 @@ fn hand_check_to_live_worker(state: &mut State, job: CheckJob) {
 }
 
 fn start_waiting_checks(state: &mut State) {
-    for job in std::mem::take(&mut state.checks.waiting) {
+    for (_, job) in std::mem::take(&mut state.checks.waiting) {
         hand_check_to_live_worker(state, job);
     }
 }
@@ -2055,19 +2099,23 @@ fn cancel_checks(connection: &Connection, state: &mut State, uri: Option<&str>) 
             token.cancel();
         }
     }
-    let (cancelled, kept): (Vec<CheckJob>, Vec<CheckJob>) =
-        std::mem::take(&mut state.checks.waiting)
-            .into_iter()
-            .partition(|job| applies(&job.uri));
+    let (cancelled, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut state.checks.waiting)
+        .into_iter()
+        .partition(|(_, job)| applies(&job.uri));
     state.checks.waiting = kept;
-    for job in cancelled {
+    for (_, job) in cancelled {
         send(connection, answer_check_cancelled(job.id));
     }
 }
 
 fn cancel_check(connection: &Connection, state: &mut State, id: &RequestId) {
-    if let Some(position) = state.checks.waiting.iter().position(|job| job.id == *id) {
-        let job = state.checks.waiting.remove(position);
+    if let Some(position) = state
+        .checks
+        .waiting
+        .iter()
+        .position(|(_, job)| job.id == *id)
+    {
+        let (_, job) = state.checks.waiting.remove(position);
         return send(connection, answer_check_cancelled(job.id));
     }
     if let Some((_, token)) = state.checks.running.get(id) {

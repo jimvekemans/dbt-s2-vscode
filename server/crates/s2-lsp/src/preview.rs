@@ -234,6 +234,7 @@ impl ScratchJob {
 pub fn describe_scratch_file(uri: &str) -> String {
     let path = uri.split(['?', '#']).next().unwrap_or(uri);
     let name = path.rsplit('/').next().unwrap_or(path);
+    let name = name.rsplit(':').next().unwrap_or(name);
     match name.is_empty() {
         true => uri.to_string(),
         false => name.replace("%20", " "),
@@ -948,6 +949,19 @@ mod tests {
         assert_eq!(
             describe_lost_connection(&details).message,
             golden("preview-connection-lost")
+        );
+    }
+
+    #[test]
+    fn a_scratch_file_is_named_by_its_file_name() {
+        assert_eq!(
+            describe_scratch_file("file:///work/shop/scratch.sql"),
+            "scratch.sql"
+        );
+        assert_eq!(describe_scratch_file("untitled:Untitled-1"), "Untitled-1");
+        assert_eq!(
+            describe_scratch_file("file:///work/my%20query.sql"),
+            "my query.sql"
         );
     }
 

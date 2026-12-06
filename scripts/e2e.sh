@@ -17,7 +17,8 @@
 #                                  # a real project, mounted read-only, cold then warm start
 #   server/scripts/fixture-warehouse.sh run --as ro -- scripts/e2e.sh live
 #                                  # live mode on the fixture warehouse: consent, sync, preview,
-#                                  # cancel, offline; the 14 scenes of plan scene 1 and 2.
+#                                  # cancel, upstream computed on the fly, check on save, scratch run,
+#                                  # explain, offline: 17 scenes.
 #   server/scripts/fixture-warehouse.sh run --as dev -- scripts/e2e.sh running
 #                                  # running dbt from the editor on a copy of fixtures/edit/running/shop:
 #                                  # a failing build, test problems, Ctrl+C, Show Runs (running.md).

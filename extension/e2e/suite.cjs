@@ -903,29 +903,23 @@ async function liveChecks() {
     return { header, msAfterClick, shots: [running, shot("9 cancelled")] };
   });
 
-  await step("10 customer_orders: the table-missing message and command equal the golden", async () => {
+  await step("10 customer_orders: stg_customers is not built, so it is computed on the fly", async () => {
     await open("models/marts/customer_orders.sql");
     await previewModelKey();
-    const [message, command] = golden("upstream-missing").split("\n");
-    const shown = await waitFor(
-      () => inResults("(d) => d.querySelector('.problem') ? { message: d.querySelector('.problem p')?.innerText ?? '', command: d.querySelector('.command code')?.innerText ?? '' } : undefined"),
-      30000,
-      "the table-missing message",
-    );
-    check(shown.message === message, `message: ${shown.message}`);
-    check(shown.command === command, `command: ${shown.command}`);
-    const header = await resultsHeader();
+    const header = await waitForHeader((h) => h.startsWith("customer_orders · default · ") && !/Previewing/.test(h), 30000, "the customer_orders header");
+    check(/^customer_orders · default · \d+ rows? · [\d.]+ s · 1 computed on the fly$/.test(header), `header: ${header}`);
     await headerWhole(header);
-    await sleep(700);
-    return { ...shown, header, shot: shot("10 table missing") };
+    await settled();
+    return { header, shot: shot("10 computed on the fly") };
   });
 
-  await step("11 Open SQL says what would have been sent", async () => {
+  await step("11 Open SQL shows the upstream model as a CTE of what was sent", async () => {
     check(await clickInResults("Open SQL"), "no Open SQL button");
     const doc = await waitFor(() => vscode.window.visibleTextEditors.map((e) => e.document).find((d) => d.uri.scheme === "dbt-s2-sent"), 10000, "the SQL document");
-    const first = doc.getText().split("\n")[0];
-    check(first.startsWith("-- This is what would have been sent to the warehouse for customer_orders"), `first line: ${first}`);
-    return { firstLine: first, shot: shot("11 open sql") };
+    const lines = doc.getText().split("\n");
+    check(lines[0].startsWith("-- This is what was sent to the warehouse for customer_orders"), `first line: ${lines[0]}`);
+    check(lines.some((l) => l.startsWith("with `__s2__stg_customers` as (")), `no CTE for stg_customers: ${lines.slice(0, 4).join(" / ")}`);
+    return { firstLine: lines[0], shot: shot("11 open sql") };
   });
 
   await step("12 Show Statement Log lists what was sent", async () => {
@@ -934,11 +928,71 @@ async function liveChecks() {
     const text = doc.getText();
     check(/information_schema/i.test(text), "the log has no column read from information_schema");
     check(/sleep\(30\)/.test(text), "the log has no preview of slow_orders");
+    check(/`__s2__stg_customers`/.test(text), "the log has no preview of customer_orders computing stg_customers");
     check(/stg_payments/.test(text), "the log has no preview of order_payments (it reads stg_payments)");
     return { lines: text.split("\n").length, shot: shot("12 statement log") };
   });
 
-  await step("13 Go Offline: 100.0% certain · offline, and the age in the tooltip", async () => {
+  await step("13 check on save: an unknown column lands on its line of the template", async () => {
+    const file = "models/marts/customer_orders.sql";
+    const ed = await open(file);
+    const uri = ed.document.uri;
+    const line = ed.document.getText().split("\n").findIndex((l) => l.trim() === "c.region,");
+    check(line >= 0, "no line c.region, in customer_orders");
+    const whole = ed.document.lineAt(line).range;
+    const fromWarehouse = () => vscode.languages.getDiagnostics(uri).filter((d) => d.source === "dbt S2 (warehouse)");
+    await ed.edit((edit) => edit.replace(whole, "    c.regionn,"));
+    await ed.document.save();
+    const [found] = await waitFor(() => (fromWarehouse().length > 0 ? fromWarehouse() : undefined), 30000, "the warehouse's problem on customer_orders");
+    check(/^Unknown column '(c\.)?regionn' in 'field list' \(SingleStore 1054\)$/.test(found.message), `message: ${found.message}`);
+    check(found.range.start.line === line && found.range.start.character === 6, `placed at ${found.range.start.line + 1}:${found.range.start.character + 1}, expected ${line + 1}:7`);
+    await vscode.commands.executeCommand("workbench.actions.view.problems");
+    await sleep(1200);
+    const problemShot = shot("13 check on save");
+    await ed.edit((edit) => edit.replace(ed.document.lineAt(line).range, "    c.region,"));
+    await ed.document.save();
+    await waitFor(() => fromWarehouse().length === 0 || undefined, 30000, "the problem to go once fixed");
+    await vscode.commands.executeCommand("workbench.action.closePanel");
+    return { message: found.message, line: line + 1, shot: problemShot };
+  });
+
+  await step("14 scratch SQL: Ctrl+Enter runs the SELECT under the cursor", async () => {
+    const content = "select 1 as one;\n\nselect order_id, amount\nfrom {{ ref('stg_orders') }}\nwhere amount > 100\n";
+    const doc = await vscode.workspace.openTextDocument({ language: "sql", content });
+    const ed = await vscode.window.showTextDocument(doc, { viewColumn: vscode.ViewColumn.One, preview: false });
+    ed.selection = new vscode.Selection(3, 4, 3, 4);
+    const lenses = await waitFor(async () => {
+      const found = await vscode.commands.executeCommand("vscode.executeCodeLensProvider", doc.uri);
+      const titles = (found ?? []).map((l) => l.command?.title).filter(Boolean);
+      return titles.length >= 4 ? titles : undefined;
+    }, 20000, "the Run and Explain lenses of the scratch file");
+    check(JSON.stringify(lenses) === JSON.stringify(["Run", "Explain", "Run", "Explain"]), `lenses: ${lenses.join(", ")}`);
+    await pressKeys("Enter", "Enter", 13, CTRL);
+    const name = path.basename(doc.uri.path);
+    const header = await waitForHeader((h) => h.startsWith(`${name} · line 3 · default · `), 30000, "the scratch header");
+    check(/ · 200 rows, more exist · [\d.]+ s$/.test(header), `header: ${header}`);
+    await headerWhole(header);
+    await settled();
+    return { header, lenses, shot: shot("14 scratch run") };
+  });
+
+  await step("15 Explain: the plan of customer_orders in Query Plan, flagged steps first", async () => {
+    await open("models/marts/customer_orders.sql");
+    await vscode.commands.executeCommand("dbtS2.explain");
+    const pane = () =>
+      cdp.workbench("(() => { const p = [...document.querySelectorAll('.pane')].find(p => (p.querySelector('.pane-header')?.innerText || '').toUpperCase().includes('QUERY PLAN')); if (!p) return undefined; return { rows: [...p.querySelectorAll('.monaco-list-row')].map(r => r.innerText.replace(/\\s+/g, ' ').trim()), message: p.querySelector('.message, .tree-explorer-viewlet-tree-view-message')?.innerText || '' }; })()");
+    const shown = await waitFor(async () => {
+      const p = await pane();
+      return p && p.rows.some((r) => r.startsWith("Repartition")) ? p : undefined;
+    }, 30000, "the plan in Query Plan");
+    check(shown.rows[0] === "2 steps move rows between leaves", `first row: ${shown.rows[0]}`);
+    check(shown.rows.some((r) => r.startsWith("Broadcast")), `rows: ${shown.rows.join(" | ")}`);
+    check(shown.rows.some((r) => r.startsWith("ColumnStoreScan dbt_s2_fixture.raw_orders")), `rows: ${shown.rows.join(" | ")}`);
+    await sleep(800);
+    return { rows: shown.rows.slice(0, 8), message: shown.message, shot: shot("15 query plan") };
+  });
+
+  await step("16 Go Offline: 100.0% certain · offline, and the age in the tooltip", async () => {
     await vscode.commands.executeCommand("dbtS2.goOffline");
     const text = await waitFor(async () => {
       const t = await statusBarText();
@@ -947,13 +1001,13 @@ async function liveChecks() {
     const box = await cdp.workbench("(() => { const e = [...document.querySelectorAll('.statusbar-item')].find(e => (e.getAttribute('aria-label') || e.innerText || '').includes('dbt S2')); if (!e) return undefined; const r = e.getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 }; })()");
     check(box, "no status bar item");
     const tooltip = await cdp.hoverText(box.x, box.y, "Source columns as of", 6000);
-    const shotName0 = shot("13 offline with kept columns");
+    const shotName0 = shot("16 offline with kept columns");
     check(tooltip, "the tooltip has no line about the columns' age");
     await cdp.hover(5, 5);
     return { status: text, tooltip, shot: shotName0 };
   });
 
-  await step("14 closing VS Code (checked after exit: no dbt-s2 server left)", async () => ({ servers: api.projects.all().length }));
+  await step("17 closing VS Code (checked after exit: no dbt-s2 server left)", async () => ({ servers: api.projects.all().length }));
 }
 
 // ---- the lints (scenario lint: lint_vault) -------------------------------------------
