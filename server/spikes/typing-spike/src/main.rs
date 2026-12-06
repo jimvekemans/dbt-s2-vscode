@@ -11,6 +11,7 @@ mod skeleton;
 mod stats;
 mod template;
 mod tokens_run;
+mod types_run;
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -77,6 +78,18 @@ enum Command {
         project: PathBuf,
         #[arg(long, default_value_t = 1)]
         seed: u64,
+        #[arg(long)]
+        details: Option<PathBuf>,
+    },
+    /// How many columns of models have a type offline, and why the others have none.
+    Types {
+        /// The dbt target directory with manifest.json and compiled/.
+        #[arg(long)]
+        artifacts: PathBuf,
+        /// The project folder, for templates and seed headers.
+        #[arg(long)]
+        project: Option<PathBuf>,
+        /// One line per column without a type: never printed on stdout.
         #[arg(long)]
         details: Option<PathBuf>,
     },
@@ -152,6 +165,15 @@ fn run_command(command: Command) -> Result<(), String> {
             seed,
             details,
         } => tokens_run::run_tokens(&project, seed, details.as_deref()),
+        Command::Types {
+            artifacts,
+            project,
+            details,
+        } => types_run::run_types(&types_run::TypesOptions {
+            artifacts: &artifacts,
+            project: project.as_deref(),
+            details: details.as_deref(),
+        }),
         Command::Compare {
             before,
             after,

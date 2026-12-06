@@ -236,7 +236,7 @@ customer_name | varchar(120) · joined
 country_name | varchar(80) · joined
 amount | decimal(18,2) · joined
 order_ts | datetime(6) · joined
-order_rank | joined
+order_rank | bigint · joined
 all | keyword
 ```
 

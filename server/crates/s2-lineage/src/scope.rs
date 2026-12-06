@@ -2,8 +2,10 @@
 
 use s2_catalog::{ColumnOrder, Completeness, RelationKey, RelationSchema};
 use s2_sql::sqlparser::tokenizer::Span;
+use s2_types::WhyNot;
 
 use crate::shape::InputSource;
+use crate::typing::ColumnType;
 use crate::{
     BaseColumn, ColumnInput, ColumnUsage, Confidence, InputRole, IssueKind,
     LookupInput, SymbolTarget, Transform,
@@ -14,7 +16,7 @@ use crate::{
 pub(crate) struct Lineage {
     pub inputs: Vec<ColumnInput>,
     pub transform: Transform,
-    pub data_type: Option<String>,
+    pub data_type: ColumnType,
 }
 
 impl Lineage {
@@ -27,7 +29,7 @@ impl Lineage {
         Lineage {
             inputs: vec![input],
             transform: Transform::Copied,
-            data_type,
+            data_type: data_type.ok_or(WhyNot::ColumnTypeNotKnown),
         }
     }
 
@@ -35,7 +37,7 @@ impl Lineage {
         Lineage {
             inputs: Vec::new(),
             transform: Transform::Computed,
-            data_type: None,
+            data_type: Err(WhyNot::ColumnTypeNotKnown),
         }
     }
 }
@@ -223,7 +225,7 @@ impl Relation {
             lineage: Lineage {
                 inputs: unknown.inputs_for(name, confidence),
                 transform: Transform::Copied,
-                data_type: None,
+                data_type: Err(WhyNot::ColumnTypeNotKnown),
             },
             targets: unknown.targets_for(name),
             issue,
@@ -256,7 +258,8 @@ impl ColumnMatch {
         }
     }
 
-    /// Several matches feeding one name: all inputs, with the given confidence.
+    /// Several matches feeding one name: all inputs, with the given confidence, and no
+    /// type: what the engine gives a merged column is not measured.
     fn combined(matches: Vec<ColumnMatch>, confidence: Confidence) -> ColumnMatch {
         let mut inputs = Vec::new();
         let mut targets = Vec::new();
@@ -271,7 +274,7 @@ impl ColumnMatch {
             lineage: Lineage {
                 inputs,
                 transform: Transform::Copied,
-                data_type: None,
+                data_type: Err(WhyNot::ExpressionNotCovered),
             },
             targets,
             issue: None,

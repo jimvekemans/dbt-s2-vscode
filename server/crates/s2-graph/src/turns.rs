@@ -15,8 +15,9 @@ use s2_project::{NodeId, NodeKind, ProjectNode, ProjectSnapshot};
 
 use crate::NodeLineage;
 use crate::build::{
-    differs_in_shape, fold_key, prepare_declared_lineage, prepare_fallback_schema,
-    prepare_model_schema, prepare_summary, reads_own_relation, trace_model,
+    apply_warehouse_types, differs_for_readers, differs_in_columns, fold_key,
+    prepare_declared_lineage, prepare_fallback_schema, prepare_model_schema,
+    prepare_summary, reads_own_relation, trace_model,
 };
 
 pub(crate) const MAX_THREADS: usize = 8;
@@ -303,6 +304,7 @@ impl Turns<'_> {
         let mut lineage =
             trace_model(node, summary.clone(), self.snapshot, &view, self.injected);
         view.check_turn()?;
+        apply_warehouse_types(&mut lineage, self.catalog, &node.relation);
         let mut registered = prepare_model_schema(node, &lineage);
         let seen = fallback
             .as_ref()
@@ -312,10 +314,11 @@ impl Turns<'_> {
             true => SchemaChange::Changed,
             false => SchemaChange::Unchanged,
         };
-        if change == SchemaChange::Changed && reads_own_relation(&lineage) {
+        if differs_in_columns(seen, &registered) && reads_own_relation(&lineage) {
             let view = self.view(position, node, Some(registered.clone()));
             lineage = trace_model(node, summary, self.snapshot, &view, self.injected);
             view.check_turn()?;
+            apply_warehouse_types(&mut lineage, self.catalog, &node.relation);
             registered = prepare_model_schema(node, &lineage);
         }
         let change = match before {
@@ -346,7 +349,7 @@ impl Turns<'_> {
 
     fn differs_from_previous(&self, lineage: &NodeLineage) -> bool {
         match self.previous.get(&lineage.summary.id) {
-            Some(previous) => differs_in_shape(previous, lineage),
+            Some(previous) => differs_for_readers(previous, lineage),
             None => true,
         }
     }

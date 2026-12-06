@@ -1,10 +1,10 @@
 {
   "outputs": [
-    { "name": "bike_hk", "transform": "Computed", "type": "BINARY(16)", "inputs": ["raw.bikes.serial_no"] },
+    { "name": "bike_hk", "transform": "Computed", "type": "binary(16)", "inputs": ["raw.bikes.serial_no"] },
     { "name": "serial_no", "transform": "Copied", "inputs": ["raw.bikes.serial_no"] },
     { "name": "model_name", "transform": "Copied", "inputs": ["raw.bikes.model_name"] },
-    { "name": "load_ts", "transform": "Cast", "type": "DATETIME(6)", "inputs": ["raw.bikes.loaded_at"] },
-    { "name": "record_source", "transform": "Constant", "inputs": [] }
+    { "name": "load_ts", "transform": "Cast", "type": "datetime(6)", "inputs": ["raw.bikes.loaded_at"] },
+    { "name": "record_source", "transform": "Constant", "type": "longtext", "inputs": [] }
   ],
   "schema": { "completeness": "Closed", "order": "Trusted", "unknown_columns_from": [] },
   "row_dependencies": [],

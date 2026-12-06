@@ -1,5 +1,6 @@
 mod golden;
 mod shape;
+mod typing;
 mod visible;
 
 use s2_catalog::{Catalog, Column, ColumnOrder, Completeness, DatabaseName};
@@ -372,7 +373,7 @@ fn output_schema_records_types_from_outermost_casts() {
         .iter()
         .map(|column| column.data_type.as_deref())
         .collect();
-    assert_eq!(types, [Some("INT"), None]);
+    assert_eq!(types, [Some("int"), None]);
     assert_eq!(output(&lineage, "a").transform, Transform::Cast);
     assert_eq!(lineage.schema.order, ColumnOrder::Trusted);
 }

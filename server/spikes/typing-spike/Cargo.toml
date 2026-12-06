@@ -12,7 +12,11 @@ s2-lineage.workspace = true
 s2-project.workspace = true
 s2-graph.workspace = true
 s2-complete.workspace = true
+s2-types.workspace = true
 clap.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
 
 [lints]
 workspace = true

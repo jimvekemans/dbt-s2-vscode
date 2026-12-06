@@ -5,6 +5,7 @@
     {
       "name": "ride_seq",
       "transform": "Windowed",
+      "type": "bigint",
       "inputs": ["raw.rides.rider_id (condition)", "raw.rides.started_at (condition)"]
     },
     {

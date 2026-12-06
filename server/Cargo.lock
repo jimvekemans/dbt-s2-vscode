@@ -7833,6 +7833,7 @@ version = "0.4.0"
 dependencies = [
  "s2-catalog",
  "s2-sql",
+ "s2-types",
  "serde_json",
 ]
 
@@ -9327,6 +9328,8 @@ dependencies = [
  "s2-lineage",
  "s2-project",
  "s2-sql",
+ "s2-types",
+ "serde_json",
 ]
 
 [[package]]
