@@ -2575,7 +2575,8 @@ fn is_refactor_request(request: &Request) -> bool {
 }
 
 /// Hands a rename or a code action to the worker, which renders; answers at once what
-/// needs no project. A newer request of the same kind cancels the older one.
+/// needs no project. A newer rename cancels the older one; code actions are asked for
+/// by several parts of the editor at once, and each cancels its own.
 fn start_refactor(
     connection: &Connection,
     state: &mut State,
@@ -2593,7 +2594,7 @@ fn start_refactor(
     };
     let kind = ask.kind();
     for (running, cancel) in state.refactors.values() {
-        if *running == kind {
+        if kind == RefactorKind::Rename && *running == kind {
             cancel.store(true, Ordering::Relaxed);
         }
     }

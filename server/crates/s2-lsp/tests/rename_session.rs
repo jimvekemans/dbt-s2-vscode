@@ -881,6 +881,18 @@ fn code_actions_are_offered_or_greyed_out_with_their_reason() {
     );
     assert!(greyed["edit"].is_null());
 
+    let position = json!({"line": star.0, "character": star.1});
+    let params = json!({"textDocument": {"uri": client.uri(ORDERS)},
+                        "range": {"start": position, "end": position},
+                        "context": {"diagnostics": []}});
+    let light_bulb = client.send_request("textDocument/codeAction", params.clone());
+    let menu = client.send_request("textDocument/codeAction", params);
+    assert!(
+        client.response(&light_bulb).is_ok(),
+        "a second request cancelled the first"
+    );
+    assert!(client.response(&menu).is_ok());
+
     let nothing = client.code_actions(ORDERS, (37, 1), plain);
     assert!(
         !titles(&nothing)
