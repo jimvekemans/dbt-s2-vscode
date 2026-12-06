@@ -6,6 +6,7 @@ use chrono::{DateTime, FixedOffset};
 use serde::{Deserialize, Serialize};
 
 use crate::command::DbtCommand;
+use crate::text::write_time_of_day;
 
 pub const KEPT_RUNS: usize = 20;
 
@@ -25,34 +26,45 @@ pub struct RunEntry {
 impl RunEntry {
     /// `Build Model stg_orders`.
     pub fn label(&self) -> String {
-        String::new()
+        match &self.model {
+            Some(model) => format!("{} {model}", self.command.title()),
+            None => self.command.title().to_string(),
+        }
     }
 
     /// `1 failed, 1 skipped · 14:05`.
     pub fn description(&self) -> String {
-        String::new()
+        format!("{} · {}", self.summary, write_time_of_day(&self.ended))
     }
 }
 
 /// Newest first; empty when there is no list yet or it cannot be read.
 pub fn read_runs(path: &Path) -> Vec<RunEntry> {
-    let _ = path;
-    Vec::new()
+    std::fs::read_to_string(path)
+        .ok()
+        .and_then(|text| serde_json::from_str(&text).ok())
+        .unwrap_or_default()
 }
 
 /// `runs` with `entry` first, at most [`KEPT_RUNS`].
 pub fn keep_run(runs: Vec<RunEntry>, entry: RunEntry) -> Vec<RunEntry> {
-    let _ = entry;
-    runs
+    std::iter::once(entry).chain(runs).take(KEPT_RUNS).collect()
 }
 
+/// Written whole to a file beside it, then moved over it.
 pub fn write_runs(path: &Path, runs: &[RunEntry]) -> std::io::Result<()> {
-    let _ = (path, runs);
-    Ok(())
+    if let Some(folder) = path.parent() {
+        std::fs::create_dir_all(folder)?;
+    }
+    let text = serde_json::to_string_pretty(runs).map_err(std::io::Error::other)?;
+    let fresh = path.with_extension("json.new");
+    std::fs::write(&fresh, text)?;
+    std::fs::rename(&fresh, path)
 }
 
 /// One line per run: the label, then the description from the 42nd column.
 pub fn write_runs_rows(runs: &[RunEntry]) -> String {
-    let _ = runs;
-    String::new()
+    runs.iter()
+        .map(|run| format!("{:<40} {}\n", run.label(), run.description()))
+        .collect()
 }

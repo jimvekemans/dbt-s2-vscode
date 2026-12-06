@@ -36,8 +36,6 @@ pub struct NodeResult {
     pub execution_time: Option<f64>,
     #[serde(default)]
     pub message: Option<String>,
-    #[serde(default)]
-    pub failures: Option<i64>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
