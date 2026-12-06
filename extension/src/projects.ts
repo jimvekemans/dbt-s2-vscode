@@ -28,7 +28,7 @@ import { formatReaction, SaveWindow } from "./format";
 import { EDITOR_SETTINGS, editorOptions, initializationOptions } from "./initOptions";
 import { DISABLED_RULES_SETTING } from "./lintText";
 import { EDITOR_OPTIONS, FORMAT_DOCUMENT, type EditorOptions, type FormatDocumentParams, type FormatDocumentResult } from "./pendingProtocol";
-import { routeOf, syncFilters, type DocumentPlace, type ProjectPlace, type Route, type SyncFilter } from "./scratch";
+import { PROJECT_YAML_TO_SERVER, routeOf, syncFilters, type DocumentPlace, type ProjectPlace, type Route, type SyncFilter } from "./scratch";
 import { chooseServerPath } from "./serverPath";
 import { isProjectFolderEvent } from "./watch";
 
@@ -259,7 +259,9 @@ export class ProjectServer implements vscode.Disposable {
       errorHandler,
       // Files by path, so `sql` and `jinja-sql` language ids both work.
       documentSelector: filters.map((f) =>
-        f.scheme === "file" ? { scheme: "file", pattern: `${escapeGlob(f.under)}/**/*.sql` } : { scheme: "untitled", language: f.language },
+        f.scheme === "file"
+          ? { scheme: "file", pattern: `${escapeGlob(f.under)}/**/*.${f.files === "sql" ? "sql" : "{yml,yaml}"}` }
+          : { scheme: "untitled", language: f.language },
       ),
       workspaceFolder: this.folder,
       outputChannel: this.output,
@@ -378,6 +380,8 @@ export class Projects implements vscode.Disposable {
   private readonly servers = new Map<string, ProjectServer>();
   private readonly changed = new vscode.EventEmitter<ProjectServer | undefined>();
   readonly onDidChange = this.changed.event;
+  /** For the end-to-end tests: whether YAML completion can be asked for. */
+  readonly sendsYaml = PROJECT_YAML_TO_SERVER;
   /** The newest outcome per open document, from every server. */
   readonly analysed = new AnalysedTexts();
   private readonly analysedEvent = new vscode.EventEmitter<TextAnalysedParams>();

@@ -2,6 +2,9 @@
 
 import * as path from "node:path";
 
+/** The project's YAML goes to its server (completion and hover), once the server reads it as YAML. */
+export const PROJECT_YAML_TO_SERVER = false;
+
 /** Untitled documents in these languages are scratch SQL. */
 export const SCRATCH_LANGUAGES = ["sql", "jinja-sql"];
 
@@ -19,8 +22,8 @@ export interface DocumentPlace {
   languageId: string;
 }
 
-/** What a server's document selector holds: `.sql` files under a folder, or untitled documents of a language. */
-export type SyncFilter = { scheme: "file"; under: string } | { scheme: "untitled"; language: string };
+/** What a server's document selector holds: `.sql` or YAML files under a folder, or untitled documents of a language. */
+export type SyncFilter = { scheme: "file"; under: string; files: "sql" | "yaml" } | { scheme: "untitled"; language: string };
 
 export interface Route {
   projectDir: string;
@@ -34,6 +37,7 @@ function isInside(file: string, dir: string): boolean {
 }
 
 const isSqlFile = (doc: DocumentPlace) => doc.scheme === "file" && doc.file.endsWith(".sql");
+const isYamlFile = (doc: DocumentPlace) => doc.scheme === "file" && (doc.file.endsWith(".yml") || doc.file.endsWith(".yaml"));
 
 /** By workspace folder, then by path. */
 export function inWindowOrder(projects: readonly ProjectPlace[]): ProjectPlace[] {
@@ -47,17 +51,25 @@ function looseOwner(folder: string, projects: readonly ProjectPlace[]): string |
 }
 
 /** The one project server a document goes to, or none. */
-export function routeOf(doc: DocumentPlace, projects: readonly ProjectPlace[], folders: readonly string[]): Route | undefined {
+export function routeOf(
+  doc: DocumentPlace,
+  projects: readonly ProjectPlace[],
+  folders: readonly string[],
+  yaml = PROJECT_YAML_TO_SERVER,
+): Route | undefined {
   if (doc.scheme === "untitled") {
     const first = inWindowOrder(projects)[0];
     return first && SCRATCH_LANGUAGES.includes(doc.languageId) ? { projectDir: first.projectDir, scratch: true } : undefined;
   }
-  if (!isSqlFile(doc)) return undefined;
+  const sql = isSqlFile(doc);
+  if (!sql && !(yaml && isYamlFile(doc))) return undefined;
   let deepest: ProjectPlace | undefined;
   for (const p of projects) {
     if (isInside(doc.file, p.projectDir) && (!deepest || p.projectDir.length > deepest.projectDir.length)) deepest = p;
   }
   if (deepest) return { projectDir: deepest.projectDir, scratch: false };
+  // YAML outside every project is no one's.
+  if (!sql) return undefined;
   // Nested workspace folders agree: a folder holding the owner of an inner one holds no other project.
   const owners = new Set(folders.filter((f) => isInside(doc.file, f)).map((f) => looseOwner(f, projects)));
   owners.delete(undefined);
@@ -69,10 +81,16 @@ export function routeOf(doc: DocumentPlace, projects: readonly ProjectPlace[], f
  * The document selector of a project's server: what `routeOf` sends it. A project inside another
  * project is the exception: both get its files, as a glob cannot leave out a folder.
  */
-export function syncFilters(projectDir: string, projects: readonly ProjectPlace[], folders: readonly string[]): SyncFilter[] {
-  const filters: SyncFilter[] = [{ scheme: "file", under: projectDir }];
+export function syncFilters(
+  projectDir: string,
+  projects: readonly ProjectPlace[],
+  folders: readonly string[],
+  yaml = PROJECT_YAML_TO_SERVER,
+): SyncFilter[] {
+  const filters: SyncFilter[] = [{ scheme: "file", under: projectDir, files: "sql" }];
+  if (yaml) filters.push({ scheme: "file", under: projectDir, files: "yaml" });
   for (const folder of folders) {
-    if (looseOwner(folder, projects) === projectDir) filters.push({ scheme: "file", under: folder });
+    if (looseOwner(folder, projects) === projectDir) filters.push({ scheme: "file", under: folder, files: "sql" });
   }
   if (inWindowOrder(projects)[0]?.projectDir === projectDir) {
     for (const language of SCRATCH_LANGUAGES) filters.push({ scheme: "untitled", language });
@@ -80,10 +98,10 @@ export function syncFilters(projectDir: string, projects: readonly ProjectPlace[
   return filters;
 }
 
-/** As VS Code matches a filter of `syncFilters` (a `<under>/**\/*.sql` pattern, or scheme and language). */
+/** As VS Code matches a filter of `syncFilters` (a `<under>/**\/*.sql` or `*.{yml,yaml}` pattern, or scheme and language). */
 export function filterMatches(filter: SyncFilter, doc: DocumentPlace): boolean {
   if (filter.scheme === "untitled") return doc.scheme === "untitled" && doc.languageId === filter.language;
-  return isSqlFile(doc) && isInside(doc.file, filter.under);
+  return (filter.files === "sql" ? isSqlFile(doc) : isYamlFile(doc)) && isInside(doc.file, filter.under);
 }
 
 /** The status bar tooltip's line while a scratch file is in front. */
