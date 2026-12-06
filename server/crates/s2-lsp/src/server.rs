@@ -2287,9 +2287,10 @@ fn answer_resolve(state: &State, request: &Request) -> Answer {
             root: &state.root,
             vars: state.vars.as_deref(),
         };
+        // The card is about the item, not about the text being typed: no stale line.
         let markdown = render_card(&describe_card(&thing, &context)?);
         Some(match view {
-            Some(view) => view.add_note(view.links_forward(markdown)),
+            Some(view) => view.links_forward(markdown),
             None => markdown,
         })
     });

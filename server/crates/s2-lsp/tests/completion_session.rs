@@ -26,6 +26,10 @@ type Test = (&'static str, fn());
 
 const TESTS: &[Test] = &[
     (
+        "a_card_has_no_stale_line_while_the_file_is_mid_typing",
+        a_card_has_no_stale_line_while_the_file_is_mid_typing,
+    ),
+    (
         "scratch_sql_gets_completion_and_errors",
         scratch_sql_gets_completion_and_errors,
     ),
@@ -1264,6 +1268,87 @@ fn the_card_of_an_item_is_the_card_of_its_hover() {
         .hover_in(CUSTOMER_ORDERS, &text, "materialized", 3)
         .expect("a hover for a setting");
     assert_eq!(card, hover, "the card of the setting");
+    editing.client.shutdown();
+}
+
+/// The text is analysed while it is incomplete, as it is almost always while typing: the
+/// hover of the text says so, the card of an item is about the item and does not.
+fn a_card_has_no_stale_line_while_the_file_is_mid_typing() {
+    const STALE: &str =
+        "_From before your last change: the SQL of this file is not complete._";
+    let mut editing = Editing::start("card-mid-typing", json!({}));
+    let base = editing.base();
+    let cases = [
+        (
+            "model",
+            insert_after(
+                base.clone(),
+                19,
+                &["recent as (", "    select * from ▮", "),"],
+            ),
+            "sat_order",
+            "sat_order') }}",
+            2,
+        ),
+        (
+            "cte",
+            insert_after(
+                base.clone(),
+                19,
+                &["recent as (", "    select * from ▮", "),"],
+            ),
+            "customers",
+            "from customers\n",
+            6,
+        ),
+        (
+            "column after a dot",
+            replace_line(base.clone(), 26, "        links.▮,"),
+            "hub_customer_hkey",
+            "links.hub_customer_hkey =",
+            8,
+        ),
+    ];
+    for (kind, lines, label, needle, shift) in cases {
+        let text = editing.type_text(&lines);
+        editing
+            .client
+            .text_analysed(CUSTOMER_ORDERS, editing.version);
+        let typed = text.replacen('▮', "", 1);
+        let hover = editing.client.hover_in(
+            CUSTOMER_ORDERS,
+            &typed,
+            needle.trim_end_matches('\n'),
+            shift,
+        );
+        if kind == "cte" {
+            // The hover keeps its rule: it says the text is not complete.
+            assert!(
+                hover.as_deref().is_some_and(|card| card.contains(STALE)),
+                "the hover of the typed text: {hover:?}"
+            );
+        }
+        let items = editing.client.items_at(CUSTOMER_ORDERS, &text);
+        let card = editing
+            .client
+            .resolve_card(find_item(&items, label))
+            .unwrap_or_else(|| panic!("a card for the {kind} `{label}`"));
+        assert!(!card.contains(STALE), "the card of the {kind}: {card}");
+
+        let saved = editing.type_text(&base);
+        editing
+            .client
+            .text_analysed(CUSTOMER_ORDERS, editing.version);
+        let settled = editing
+            .client
+            .hover_in(CUSTOMER_ORDERS, &saved, needle, shift)
+            .unwrap_or_else(|| panic!("a hover for the {kind} `{label}`"));
+        assert_eq!(
+            card,
+            without_the_call_site(&settled),
+            "the card of the {kind} `{label}` is the hover card in the saved file"
+        );
+    }
     editing.client.shutdown();
 }
 
