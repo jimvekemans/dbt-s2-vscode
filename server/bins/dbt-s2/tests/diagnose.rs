@@ -39,7 +39,21 @@ struct Ran {
 
 /// `dbt-s2 diagnose --project <copy> --cache-dir <cache> <more>`, with `stdin`.
 fn diagnose(name: &str, more: &[&str], stdin: Option<&str>) -> Ran {
+    diagnose_with(name, &[], more, stdin)
+}
+
+/// As `diagnose`, with `extra_files` written into the copy of the fixture first.
+fn diagnose_with(
+    name: &str,
+    extra_files: &[(&str, &str)],
+    more: &[&str],
+    stdin: Option<&str>,
+) -> Ran {
     let (project, cache) = prepare_copy(name);
+    for (path, text) in extra_files {
+        std::fs::create_dir_all(project.join(path).parent().unwrap()).unwrap();
+        std::fs::write(project.join(path), text).unwrap();
+    }
     let mut command = Command::new(env!("CARGO_BIN_EXE_dbt-s2"));
     command
         .args(["diagnose", "--project", project.to_str().unwrap()])
@@ -533,4 +547,49 @@ fn an_env_file_that_is_not_there_is_refused() {
         "{}",
         ran.stderr
     );
+}
+
+#[test]
+fn a_model_with_no_text_is_told_the_same_typed_saved_and_with_all() {
+    let said = "error jinja the engine produced no SQL for it";
+    let files = [
+        ("models/bk/empty_disk.sql", ""),
+        ("models/bk/blank_disk.sql", "\n  \n"),
+    ];
+    for (file, _) in files {
+        let ran = diagnose_with("no-text", &files, &[file], None);
+        assert_eq!(ran.code, 1, "{file}: {}", ran.stdout);
+        assert!(
+            ran.stdout.contains(&format!("{file}:1:1-1:1 {said}")),
+            "{file}: {}",
+            ran.stdout
+        );
+        assert!(ran.stdout.contains("1 problem: 1 error"), "{}", ran.stdout);
+    }
+    let ran = diagnose_with(
+        "no-text-typed",
+        &files,
+        &["models/bk/empty_disk.sql", "--stdin"],
+        Some("\n\n"),
+    );
+    assert_eq!(ran.code, 1);
+    assert!(ran.stdout.contains(said), "{}", ran.stdout);
+    let details = std::env::temp_dir()
+        .join(format!("dbt-s2-diagnose-empty-{}.txt", std::process::id()));
+    let ran = diagnose_with(
+        "no-text-all",
+        &files,
+        &["--all", "--details", details.to_str().unwrap()],
+        None,
+    );
+    let written = std::fs::read_to_string(&details).unwrap();
+    let _ = std::fs::remove_file(&details);
+    assert_eq!(ran.code, 0, "{}", ran.stdout);
+    for (file, _) in files {
+        let row = written
+            .lines()
+            .find(|line| line.starts_with(&format!("{file}\t")))
+            .unwrap_or_else(|| panic!("{file} in {written}"));
+        assert!(row.contains("\tequal\t"), "{row}");
+    }
 }

@@ -20,7 +20,7 @@ use s2_sourcemap::SourceMap;
 
 type Test = (&'static str, fn());
 
-const TESTS: [Test; 9] = [
+const TESTS: [Test; 10] = [
     (
         "saved_text_renders_the_stored_sql",
         saved_text_renders_the_stored_sql,
@@ -41,6 +41,10 @@ const TESTS: [Test; 9] = [
     (
         "a_render_that_does_not_end_is_stopped",
         a_render_that_does_not_end_is_stopped,
+    ),
+    (
+        "a_text_of_nothing_but_white_space_has_no_sql",
+        a_text_of_nothing_but_white_space_has_no_sql,
     ),
     (
         "rendering_a_buffer_writes_nothing",
@@ -352,6 +356,26 @@ fn broken_jinja_is_an_error_with_its_place() {
         fine,
         stored_sql(&loaded.snapshot, "dim_customer", RenderVariant::Normal)
     );
+}
+
+fn a_text_of_nothing_but_white_space_has_no_sql() {
+    let loaded = load("no_sql");
+    for text in ["", "\n", "  \n\t\n"] {
+        let result = loaded.engine.render_buffer(
+            &model_id("dim_customer"),
+            RenderVariant::Normal,
+            text,
+        );
+        let (message, at) = expect_jinja(result);
+        assert_eq!(message, "the engine produced no SQL for it", "{text:?}");
+        assert_eq!(at, None);
+    }
+    let comment = loaded.engine.render_buffer(
+        &model_id("dim_customer"),
+        RenderVariant::Normal,
+        "-- nothing yet\n",
+    );
+    assert!(comment.is_ok(), "{comment:?}");
 }
 
 fn a_render_that_does_not_end_is_stopped() {

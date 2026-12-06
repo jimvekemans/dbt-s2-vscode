@@ -124,6 +124,8 @@ impl RenderingEventListenerFactory for BufferSpanFactory {
 /// Why a render of the text on screen produced no SQL.
 pub(crate) enum BufferFailure {
     NotAModel,
+    /// The text is empty or white space only: the fork renders nothing for such a file.
+    NoSql,
     Fork(Box<FsError>),
 }
 
@@ -151,6 +153,9 @@ fn render_text(
     text: &str,
 ) -> Result<String, BufferFailure> {
     let _unrecorded = listeners.client.enter_unrecorded();
+    if text.trim().is_empty() {
+        return Err(BufferFailure::NoSql);
+    }
     let ctx = &kept.ctx;
     let node = ctx
         .nodes()
