@@ -12,7 +12,9 @@ Put the cursor on a column in a model and:
 - **Show Column Impact** (editor context menu) writes a report of everything downstream, grouped by layer and split into "value flows into" and "used to filter or join", ready to paste into a merge request.
 - **Open Compiled SQL** shows what the model compiles to, beside it, and follows your saves.
 
-Diagnostics appear where dbt or the SQL parser fails: Jinja errors at the template location, SQL errors at the mapped location or on the macro call that produced them.
+Diagnostics appear where dbt or the SQL parser fails: Jinja errors at the template location, SQL errors at the mapped location or on the macro call that produced them. They appear while you type, before you save (see [Writing models](#writing-models)).
+
+While you write (see [Writing models](#writing-models)): completion of tables, columns, CTEs, functions and `ref`/`source`/macro names, signature help, a card under the mouse on everything, colours that tell a CTE from a column from a function, folding, Expand Selection by what the SQL means, Go to Symbol across the project, the model graph as a call hierarchy, and Format Document with your team's `sqlfmt`, checked so that it changes nothing but the layout.
 
 **Lints** (see [Lints](#lints)) find what a build would only tell you later, or never: key settings SingleStore refuses, chunked rebuilds that lose or repeat rows, YAML columns the SQL no longer returns. A model that is rebuilt in chunks says above its first line what each chunk reads.
 
@@ -28,7 +30,7 @@ The extension starts a language server, `dbt-s2`, written in Rust. It embeds the
 The package is built for Linux on x86-64 (glibc 2.34 or newer: Debian 12, Ubuntu 22.04, RHEL/UBI 9 and 10, and the team's devcontainer).
 
 ```sh
-code --install-extension dbt-s2-linux-x64-0.2.0.vsix
+code --install-extension dbt-s2-linux-x64-0.4.0.vsix
 ```
 
 or, in VS Code: Extensions view, `...` menu, *Install from VSIX...*. Inside a devcontainer, install it in the container (the Extensions view offers *Install in Dev Container*).
@@ -36,6 +38,29 @@ or, in VS Code: Extensions view, `...` menu, *Install from VSIX...*. Inside a de
 Open a folder that holds a `dbt_project.yml`. The status bar shows `dbt S2 · reading`, then `dbt S2 · <n> models · <share> certain · offline`: the share of columns traced with certainty. Click it for target, reindex, coverage report, log and *Go live*.
 
 If the project declares packages that are not in `dbt_packages`, one notification offers to install them (the same download as `dbt deps`; the only time dbt S2 uses the network).
+
+## Writing models
+
+dbt S2 brings the `jinja-sql` language: the `.sql` files of a project's models, macros, tests, analyses and snapshots open as Jinja SQL (`dbtS2.language.auto`), with Jinja in its own colours, bracket and comment rules, and snippets for `ref`, `source`, `config`, `if`, `for`, `macro` and `set`. It replaces dbt Power User; *Moving from dbt Power User* (`docs/moving-from-dbt-power-user.md` in the repository) says where each of its commands went.
+
+- **Errors as you type.** The text on screen is compiled by the embedded engine on each pause and checked: Jinja errors on the template line, SQL errors where the compiled SQL maps back to, unknown tables and columns with the nearest name, functions SingleStore refuses or calls with a number of arguments it never takes. A problem at the cursor waits until you move on. `dbtS2.diagnostics.asYouType: false` checks on save only.
+- **Completion.** After `from` and `join` the models (inserted as `{{ ref('…') }}`), sources and CTEs; after a dot the columns of that input; in a select list the columns of every input, ranked by how this project uses them; functions with their arguments, keywords the statement can take next, and inside `ref('`, `source('`, `var('`, `config(` the names that fit. The list opens by itself where a name must come next, and Ctrl+Space always asks. **Signature help** marks the argument you are in, for SingleStore's functions and for macros. In a model's YAML file, under `columns:`, the list holds the columns the SQL returns that the YAML does not list yet.
+- **Hover** on a column (how it is made, its type, where it comes from and what it feeds), a `*` (what it stands for), a CTE, an alias, a model or source (how it is built, its keys, who reads it), a function (what it returns here, with a link to SingleStore's page), a type, SingleStore's own signs such as `:>` and `::$`, a macro (what this call renders to), `var()`, `env_var()` (set or not, never its value), and the settings of a `config()` call or a model's YAML; in a YAML file also on a model's or a source table's name and on its columns. Every model, source and column named in a card is a link.
+- **Reading aids.** Colours for CTEs, columns, functions, models and macros; folding of CTEs, `config()` calls and Jinja blocks; Expand Selection (Shift+Alt+Right) by what the SQL means: the name, the qualified name, the condition, the join, the clause, the CTE, the statement; every place of the name under the cursor; `ref( )` and `source( )` open what they name; after a `*` how many columns it stands for (`dbtS2.inlayHints.starColumns`); the outline and breadcrumbs by CTE and column.
+- **Go to Symbol in Workspace** (Ctrl+T) finds models, sources, seeds, snapshots and macros by any part of their name, and a column as `model.column`.
+- **Show Call Hierarchy** on a model (or on its name in `ref( )`) lists the models that read it and the ones it reads.
+- **Format Document** and format on save run your team's `sqlfmt` (from `PATH`, or `dbtS2.format.sqlfmtPath` with `dbtS2.format.sqlfmtArgs`) and write its result only when it changes nothing but the layout: white space, line breaks, the case of SQL words, wrapped comments. A result that would change a name is refused with the reason, as a notification when you format by hand and in the status bar when you save; a save never waits longer than 3 seconds for it.
+- **Scratch SQL.** An untitled SQL editor, a `.sql` file of the project that is no model, or a loose `.sql` file next to the project gets completion, hover and errors against the project's tables, with `ref` and `source` filled in.
+
+From a terminal, the same answers:
+
+```sh
+dbt-s2 diagnose --project . models/marts/dim_customer.sql   # the problems of a file, as typed (--stdin for unsaved text)
+dbt-s2 hover --project . models/marts/dim_customer.sql --at 12:9
+dbt-s2 complete --project . models/marts/dim_customer.sql --at 12:9  # the list the editor would show
+dbt-s2 functions [<name>]                                     # SingleStore's functions, as measured
+dbt-s2 format --project . models/marts/*.sql --check        # exit 1 when a file would change
+```
 
 ## Settings
 
@@ -48,6 +73,12 @@ All settings are optional; a fresh checkout works with none.
 | `dbtS2.vars` | none | Project variables, as `dbt --vars` takes them: `{run_date: '2024-01-01'}`. |
 | `dbtS2.env` | none | Environment variables for `env_var()`; they win over `.env` files and your shell. |
 | `dbtS2.envFile` | none | An extra `.env` file, read after `.env` and `.devcontainer/.env`. |
+| `dbtS2.language.auto` | true | Open the `.sql` files of models, macros, tests, analyses and snapshots as Jinja SQL. |
+| `dbtS2.diagnostics.asYouType` | true | Check a file while you type; off: when you save. |
+| `dbtS2.completion.modelsAsRef` | true | In a model, insert a model as `{{ ref('…') }}`; off: as its table name. |
+| `dbtS2.format.sqlfmtPath` | `sqlfmt` on `PATH` | The `sqlfmt` that Format Document and format on save run. |
+| `dbtS2.format.sqlfmtArgs` | none | Extra arguments for `sqlfmt`, before the `-` that makes it read standard input. |
+| `dbtS2.inlayHints.starColumns` | true | After a `*` whose columns are known, how many columns it stands for. |
 | `dbtS2.lineage.depth` | 1 | Models shown on each side of the centre when the Lineage panel opens. |
 | `dbtS2.lint.disabledRules` | none | Lint rules that are not reported in this workspace, by id: `["shard-key", "select-star"]`. Takes effect at once. |
 | `dbtS2.server.path` | bundled binary | Path to another `dbt-s2` binary; else the bundled one, else `dbt-s2` on `PATH`. |
@@ -55,7 +86,9 @@ All settings are optional; a fresh checkout works with none.
 | `dbtS2.live.timeoutSeconds` | 60 | Seconds (1 to 600) after which a preview is stopped, on the warehouse too. |
 | `dbtS2.live.driverPath` | bundled driver | The SingleStore driver file used when going live; else the bundled one, else the one in `/usr/local/lib/dbt`. |
 
-`dbtS2.server.path` and `dbtS2.live.driverPath` name code that dbt S2 runs, so only your user settings can set them; a workspace, and so a cloned repository, cannot.
+`dbtS2.server.path`, `dbtS2.live.driverPath` and `dbtS2.format.sqlfmtPath` name code that dbt S2 runs, so only your user settings can set them; a workspace, and so a cloned repository, cannot.
+
+The editing settings (`completion.modelsAsRef`, `format.*`, `inlayHints.starColumns`) take effect at once, without a restart.
 
 Changing `dbtS2.target`, `profilesDir`, `vars`, `env`, `envFile` or `server.path`, or one of the `.env` files, restarts the server; a new driver path is used after *dbt S2: Restart Server*. A restarted server is offline until you go live again.
 
@@ -189,7 +222,11 @@ dbt-s2 chunks customer_orders --project . [--format json]
 - **The SQL parser is a local path dependency.** `server/Cargo.toml` points at a checkout of the SingleStore dialect branch of `sqlparser-rs` (`/home/jim/Documents/sqlparser-rs`) until those commits are pushed; building the server needs that checkout at that path (or `DBT_S2_PARSER_DIR` for `scripts/build-server.sh`, mounted at the path `Cargo.toml` names).
 - **One project per window** is the supported setup. A workspace with several `dbt_project.yml` files starts one server per project as you open its files; that works, at the cost of one server process and index per project.
 - **Linux x86-64 only** for the bundled server.
-- **Second visits re-read the project.** On a project of about 1,900 models, opening takes about 3 seconds, the first time and later ones alike.
+- **Second visits re-read the project.** On a project of about 1,900 models the status bar reaches ready about 5 seconds after opening, the first time and later ones alike.
+- **Types offline come from what the project declares.** A column copied from a source has a type only when the source's YAML gives its `data_type`; a computed one when SingleStore's result was measured for that function and those argument types. On a real project of 1,881 models that is 30% of model columns offline; *Sync Catalog from Warehouse* gives the rest their warehouse type. A card says "Type not known offline" rather than guess.
+- **A table card shows no row count yet.** The warehouse's row count, after a sync, is not read in this version.
+- **Loose `.sql` files in a folder with several projects** are not served: dbt S2 cannot tell which project they belong to. A project inside another project's folder gets its files from both servers.
+- **Go to Symbol lists in VS Code's order.** dbt S2 sends the best matches first; the picker sorts them by its own score.
 - **Another dbt extension answering F12 as well.** VS Code then shows a peek with both answers. To keep only dbt S2's in one workspace, disable the other extension there (Extensions view, the extension's gear menu, *Disable (Workspace)*), or keep both and set `"editor.gotoLocation.multipleDefinitions": "goto"` in the workspace settings to jump to the first answer without the peek.
 
 ## Build, test and package
@@ -204,7 +241,7 @@ scripts/package.sh        # production bundles and extension/dbt-s2-linux-x64-<v
 scripts/e2e.sh            # the .vsix in a real VS Code under xvfb, in a container
 ```
 
-`scripts/e2e.sh` downloads VS Code with `@vscode/test-electron`, loads the extension from the unpacked `.vsix`, and drives it from an extension-host script (`extension/e2e/suite.cjs`), taking a screenshot at each step. Scenarios: `mini` (the synthetic `mini_vault` project: F12, Shift+F12, hover, Column Trace, Lineage panel, impact report, compiled SQL, diagnostics, killing the server), `packages` (missing `dbt_packages`), `editor` (two projects, rapid saves, renames, target switch, a git branch switch of 300 files), `lint` (the lints on a copy of `lint_vault`: the chunk lens, a warning with the places it refers to, the explanation, the chunk plan, the YAML findings, a rule switched off, a fix that clears the warning) and `corpus` (any project you name in `E2E_CORPUS`, mounted read-only, cold then warm). Results and screenshots go to `~/.cache/dbt-s2/reports/e2e/<scenario>/`.
+`scripts/e2e.sh` downloads VS Code with `@vscode/test-electron`, loads the extension from the unpacked `.vsix`, and drives it from an extension-host script (`extension/e2e/suite.cjs`), taking a screenshot at each step. Scenarios: `mini` (the synthetic `mini_vault` project: F12, Shift+F12, hover, Column Trace, Lineage panel, impact report, compiled SQL, diagnostics, killing the server), `packages` (missing `dbt_packages`), `editor` (two projects, rapid saves, renames, target switch, a git branch switch of 300 files), `lint` (the lints on a copy of `lint_vault`: the chunk lens, a warning with the places it refers to, the explanation, the chunk plan, the YAML findings, a rule switched off, a fix that clears the warning), `language` (Jinja SQL without `files.associations`), `typing` (errors while you type, fixes, scratch SQL), `completion` (the lists and signatures of `completions.md`), `reading` (colours in two themes, folds, selection, symbols, links, hints, the model graph and every card of `hovers.md`), `format` (`format.md` with stand-ins for `sqlfmt`) and `corpus` (any project you name in `E2E_CORPUS`, mounted read-only, cold then warm: time to ready, symbol search, colours and hovers on its largest model, counts and times only). Results and screenshots go to `~/.cache/dbt-s2/reports/e2e/<scenario>/`.
 
 Unit and integration tests:
 
