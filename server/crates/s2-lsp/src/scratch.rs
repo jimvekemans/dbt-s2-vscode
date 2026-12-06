@@ -62,15 +62,17 @@ pub fn find_file_role(
         return FileRole::Scratch;
     };
     let folders = served.and_then(|analysis| analysis.project_folders());
-    let under =
-        |folders: &[PathBuf]| folders.iter().any(|folder| relative.starts_with(folder));
+    // The engine may give a folder absolute or relative; an empty one names nothing.
+    let under = |folders: &[PathBuf]| {
+        folders.iter().any(|folder| {
+            let folder = folder.strip_prefix(root).unwrap_or(folder);
+            !folder.as_os_str().is_empty() && relative.starts_with(folder)
+        })
+    };
     match folders {
         Some(folders) => {
-            let packages = folders
-                .packages
-                .strip_prefix(root)
-                .unwrap_or(&folders.packages);
-            if under(&folders.macros) || relative.starts_with(packages) {
+            if under(&folders.macros) || under(std::slice::from_ref(&folders.packages))
+            {
                 return FileRole::Definitions;
             }
             let project_files = [
