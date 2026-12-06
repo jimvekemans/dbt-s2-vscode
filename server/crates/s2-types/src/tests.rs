@@ -61,6 +61,7 @@ fn column_types_of_every_kind_are_read() {
         ("double", "double"),
         ("date", "date"),
         ("time", "time"),
+        ("time(6)", "time(6)"),
         ("datetime", "datetime"),
         ("datetime(6)", "datetime(6)"),
         ("timestamp", "timestamp"),
@@ -142,7 +143,13 @@ impl Probe {
 }
 
 fn read_probes() -> Vec<Probe> {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/result-types.json");
+    read_probe_file("result-types.json")
+}
+
+fn read_probe_file(name: &str) -> Vec<Probe> {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("fixtures")
+        .join(name);
     let text = std::fs::read_to_string(path).expect("fixture");
     serde_json::from_str::<ResultTypes>(&text)
         .expect("valid fixture")
@@ -169,12 +176,13 @@ fn wire_answers_become_singlestore_spelling() {
     }
 }
 
-#[test]
-fn every_claimed_rule_matches_the_engine() {
-    let no_columns = Columns(Vec::new());
+/// How many probes the rules answer, each answer checked against the engine's; the
+/// JSON probes read the column `payload`, which is `json`.
+fn answer_probes(probes: &[Probe]) -> (usize, BTreeMap<String, usize>) {
+    let columns = Columns(vec![("payload", SqlType::Json)]);
     let mut answered = 0;
     let mut not_known: BTreeMap<String, usize> = BTreeMap::new();
-    for probe in read_probes() {
+    for probe in probes {
         let parsed = Parser::new(&SingleStoreDialect {})
             .try_with_sql(&probe.expression)
             .and_then(|mut parser| parser.parse_expr());
@@ -182,7 +190,7 @@ fn every_claimed_rule_matches_the_engine() {
             assert_eq!(probe.read_answer(), None, "{}", probe.expression);
             continue;
         };
-        match infer_expression_type(&expression, &no_columns) {
+        match infer_expression_type(&expression, &columns) {
             TypeAnswer::Known(sql_type) => {
                 let answer = probe.read_answer();
                 assert_eq!(Some(sql_type), answer, "{}", probe.expression);
@@ -194,8 +202,22 @@ fn every_claimed_rule_matches_the_engine() {
             }
         }
     }
-    // Of 341 probes; the rest are listed in `not_known`.
-    assert_eq!(answered, 305, "answered; not known: {not_known:#?}");
+    (answered, not_known)
+}
+
+#[test]
+fn every_claimed_rule_matches_the_engine() {
+    let (answered, not_known) = answer_probes(&read_probes());
+    assert_eq!(answered, 315, "of 341; not known: {not_known:#?}");
+}
+
+#[test]
+fn both_measurement_files_are_answered_or_not_known() {
+    let mut probes = read_probes();
+    probes.extend(read_probe_file("result-types-more.json"));
+    assert_eq!(probes.len(), 499);
+    let (answered, not_known) = answer_probes(&probes);
+    assert_eq!(answered, 463, "of 499; not known: {not_known:#?}");
 }
 
 #[test]
@@ -255,17 +277,20 @@ fn an_unknown_type_says_why() {
         ("no_such_function(amount)", WhyNot::NotAFunction),
         ("reverse(customer_bk)", WhyNot::NoRuleForFunction),
         ("sum(customer_bk)", WhyNot::ArgumentsNotMeasured),
-        ("round(amount, 1)", WhyNot::ArgumentsNotMeasured),
+        ("round(amount, 5)", WhyNot::ArgumentsNotMeasured),
+        ("now(3)", WhyNot::ArgumentsNotMeasured),
         ("sum(order_rank)", WhyNot::ArgumentNotKnown),
-        ("sum(amount) over ()", WhyNot::WindowNotMeasured),
+        ("min(amount) over ()", WhyNot::WindowNotMeasured),
         (
             "case when 1 = 1 then amount else 1 end",
             WhyNot::BranchesDiffer,
         ),
         ("cast(amount as time)", WhyNot::CastTargetNotMeasured),
+        ("cast(amount as double)", WhyNot::CastTargetNotMeasured),
         ("amount :> mediumint", WhyNot::CastTargetNotMeasured),
-        ("amount - amount", WhyNot::OperatorNotMeasured),
-        ("amount + quantity", WhyNot::ArgumentsNotMeasured),
+        ("amount ^ amount", WhyNot::OperatorNotMeasured),
+        ("quantity + order_ts", WhyNot::ArgumentsNotMeasured),
+        ("customer_bk::$name", WhyNot::ArgumentsNotMeasured),
         ("exists (select 1)", WhyNot::ExpressionNotCovered),
     ];
     for (expression, why) in cases {

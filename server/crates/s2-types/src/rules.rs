@@ -1,5 +1,6 @@
-//! What a function call returns, as far as the probes in `fixtures/result-types.json`
-//! show it. A rule covers the argument types that were probed and nothing beyond.
+//! What a function call returns, as far as the probes in `fixtures/result-types.json` and
+//! `fixtures/result-types-more.json` show it. A rule covers the argument types that were
+//! probed and nothing beyond; lengths stop at the largest probed.
 
 use s2_sql::sqlparser::ast::{DateTimeField, Expr, Value};
 
@@ -10,8 +11,12 @@ use crate::types::{Fraction, IntegerSize, Sign, SqlType};
 const SUM_DIGITS: u32 = 22;
 /// Digits `avg` and `/` add after the point (the default `div_precision_increment`).
 pub(crate) const DIVISION_DIGITS: u32 = 4;
-/// The longest `concat` result answered: below any point where text could change kind.
-const LONGEST_CONCAT: u32 = 255;
+/// The longest `concat` result probed.
+const LONGEST_CONCAT: u32 = 400;
+/// The longest text probed with `substring`, `left`, `right` and `hex`.
+const LONGEST_CUT_TEXT: u32 = 100;
+/// The longest `lpad` and `rpad` length probed.
+const LONGEST_PAD: u32 = 20;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Argument<'e> {
@@ -52,20 +57,20 @@ impl<'e> Call<'e> {
 
 type InferArgument<'a> = &'a dyn Fn(&Expr) -> Result<SqlType, WhyNot>;
 
-/// Which form a rule was measured in; `None`: no rule for the name.
-fn find_rule_window(name: &str) -> Option<Window> {
-    let window = match name {
+/// The forms a rule was measured in; `None`: no rule for the name.
+fn find_rule_windows(name: &str) -> Option<&'static [Window]> {
+    const PLAIN: &[Window] = &[Window::Plain];
+    const OVER: &[Window] = &[Window::Over];
+    const BOTH: &[Window] = &[Window::Plain, Window::Over];
+    let windows = match name {
+        "sum" | "avg" | "count" | "max" => BOTH,
         "lag" | "lead" | "first_value" | "last_value" | "row_number" | "rank"
-        | "dense_rank" | "ntile" | "percent_rank" => Window::Over,
-        "sum"
-        | "avg"
-        | "stddev"
+        | "dense_rank" | "ntile" | "percent_rank" => OVER,
+        "stddev"
         | "variance"
         | "median"
         | "min"
-        | "max"
         | "any_value"
-        | "count"
         | "approx_count_distinct"
         | "group_concat"
         | "coalesce"
@@ -76,6 +81,7 @@ fn find_rule_window(name: &str) -> Option<Window> {
         | "least"
         | "abs"
         | "round"
+        | "truncate"
         | "floor"
         | "ceil"
         | "length"
@@ -85,7 +91,14 @@ fn find_rule_window(name: &str) -> Option<Window> {
         | "lower"
         | "upper"
         | "trim"
+        | "substring"
+        | "left"
+        | "right"
+        | "lpad"
+        | "rpad"
+        | "hex"
         | "replace"
+        | "regexp_replace"
         | "md5"
         | "sha1"
         | "sha2"
@@ -93,10 +106,20 @@ fn find_rule_window(name: &str) -> Option<Window> {
         | "now"
         | "current_timestamp"
         | "utc_timestamp"
+        | "localtime"
+        | "localtimestamp"
+        | "curtime"
+        | "current_time"
+        | "utc_time"
         | "current_date"
         | "curdate"
+        | "unix_timestamp"
+        | "uuid"
+        | "rand"
+        | "pi"
         | "date_add"
         | "date_sub"
+        | "timestampadd"
         | "datediff"
         | "timestampdiff"
         | "year"
@@ -106,10 +129,10 @@ fn find_rule_window(name: &str) -> Option<Window> {
         | "quarter"
         | "dayofweek"
         | "weekofyear"
-        | "unix_timestamp"
         | "from_unixtime"
         | "to_date"
         | "date_trunc"
+        | "time_bucket"
         | "last_day"
         | "date"
         | "isnull"
@@ -117,10 +140,10 @@ fn find_rule_window(name: &str) -> Option<Window> {
         | "json_extract_double"
         | "json_extract_bigint"
         | "json_extract_json"
-        | "to_json" => Window::Plain,
+        | "to_json" => PLAIN,
         _ => return None,
     };
-    Some(window)
+    Some(windows)
 }
 
 pub(crate) fn apply_rule(
@@ -128,8 +151,8 @@ pub(crate) fn apply_rule(
     call: &Call,
     infer_argument: InferArgument,
 ) -> Result<SqlType, WhyNot> {
-    let window = find_rule_window(name).ok_or(WhyNot::NoRuleForFunction)?;
-    if call.window != window {
+    let windows = find_rule_windows(name).ok_or(WhyNot::NoRuleForFunction)?;
+    if !windows.contains(&call.window) {
         return Err(WhyNot::WindowNotMeasured);
     }
     if call.duplicates == Duplicates::Removed && name != "count" {
@@ -146,6 +169,7 @@ pub(crate) fn apply_rule(
         }
         _ => Err(WhyNot::ArgumentsNotMeasured),
     };
+    let literal = |index: usize| read_whole_literal(call.arguments.get(index));
     let measured = |answer: Option<SqlType>| answer.ok_or(WhyNot::ArgumentsNotMeasured);
     match name {
         "sum" => {
@@ -158,7 +182,10 @@ pub(crate) fn apply_rule(
         }
         "stddev" | "variance" => {
             takes(&[1])?;
-            let numeric = is_probed_number(&argument(0)?);
+            let argument = argument(0)?;
+            let numeric = matches!(argument, SqlType::Decimal { .. })
+                || widen_integer(&argument).is_some()
+                || is_approximate(&argument);
             measured(numeric.then_some(SqlType::Double))
         }
         "median" => {
@@ -176,7 +203,12 @@ pub(crate) fn apply_rule(
             let argument = argument(0)?;
             measured((!matches!(argument, SqlType::Other(_))).then_some(argument))
         }
-        "lag" | "lead" | "first_value" | "last_value" => {
+        "lag" => {
+            takes(&[1, 2])?;
+            let argument = argument(0)?;
+            measured(is_common_kind(&argument).then_some(argument))
+        }
+        "lead" | "first_value" | "last_value" => {
             takes(&[1])?;
             let argument = argument(0)?;
             measured(is_common_kind(&argument).then_some(argument))
@@ -201,41 +233,31 @@ pub(crate) fn apply_rule(
             takes(&[0])?;
             Ok(SqlType::Double)
         }
-        "coalesce" => {
+        "coalesce" | "ifnull" | "nullif" | "greatest" | "least" => {
             takes(&[2])?;
             let common = same_type(argument(0)?, argument(1)?)?;
-            measured(match common {
-                SqlType::Decimal { .. } => Some(common),
-                SqlType::Float | SqlType::Double => Some(SqlType::Double),
-                _ => widen_integer(&common),
-            })
-        }
-        "ifnull" | "greatest" | "least" => {
-            takes(&[2])?;
-            let common = same_type(argument(0)?, argument(1)?)?;
-            measured(is_common_kind(&common).then_some(common))
+            measured(choose_common_type(name, &common))
         }
         "if" => {
             takes(&[3])?;
             let common = same_type(argument(1)?, argument(2)?)?;
-            measured(is_common_kind(&common).then_some(common))
-        }
-        "nullif" => {
-            takes(&[2])?;
-            let common = same_type(argument(0)?, argument(1)?)?;
-            measured(matches!(common, SqlType::Decimal { .. }).then_some(common))
+            measured(choose_common_type(name, &common))
         }
         "abs" => {
             takes(&[1])?;
             measured(keep_or_widen(argument(0)?))
         }
-        "round" => {
-            takes(&[1])?;
-            measured(match argument(0)? {
-                SqlType::Decimal { precision, scale } => {
-                    SqlType::decimal(precision - scale + u32::from(scale > 0), 0)
+        "round" if count == 1 => measured(match argument(0)? {
+            SqlType::Decimal { precision, scale } => round_decimal(precision, scale, 0),
+            other => keep_or_widen(other),
+        }),
+        "round" | "truncate" => {
+            takes(&[2])?;
+            measured(match (argument(0)?, literal(1)) {
+                (SqlType::Decimal { precision, scale }, Some(digits)) => {
+                    round_decimal(precision, scale, digits)
                 }
-                other => keep_or_widen(other),
+                _ => None,
             })
         }
         "floor" | "ceil" => {
@@ -248,30 +270,45 @@ pub(crate) fn apply_rule(
         }
         "concat" => {
             takes(&[2])?;
-            measured(
-                text_length(&argument(0)?)
-                    .zip(text_length(&argument(1)?))
-                    .map(|(left, right)| left + right)
-                    .filter(|length| *length <= LONGEST_CONCAT)
-                    .map(SqlType::VarChar),
-            )
+            measured(concat_type(&argument(0)?, &argument(1)?))
         }
         "concat_ws" => {
             takes(&[3])?;
             Ok(SqlType::LongText)
         }
-        "lower" | "upper" => {
+        "lower" | "upper" | "trim" => {
             takes(&[1])?;
-            measured(text_length(&argument(0)?).map(SqlType::VarChar))
+            measured(count_characters(&argument(0)?).map(SqlType::VarChar))
         }
-        "trim" => {
-            takes(&[1])?;
+        // Four times the characters, as the engine reports it.
+        "substring" | "left" | "right" => {
+            takes(&[2, 3])?;
             measured(match argument(0)? {
-                SqlType::VarChar(length) => Some(SqlType::VarChar(length)),
+                SqlType::VarChar(length) if length <= LONGEST_CUT_TEXT => {
+                    Some(SqlType::VarChar(4 * length))
+                }
                 _ => None,
             })
         }
-        "replace" => {
+        "lpad" | "rpad" => {
+            takes(&[3])?;
+            let text = matches!(argument(0)?, SqlType::VarChar(_));
+            measured(
+                literal(1)
+                    .filter(|length| text && *length <= LONGEST_PAD)
+                    .map(SqlType::VarChar),
+            )
+        }
+        "hex" => {
+            takes(&[1])?;
+            measured(match argument(0)? {
+                SqlType::VarChar(length) if length <= LONGEST_CUT_TEXT => {
+                    Some(SqlType::VarChar(8 * length))
+                }
+                _ => None,
+            })
+        }
+        "replace" | "regexp_replace" => {
             takes(&[3])?;
             Ok(SqlType::LongText)
         }
@@ -292,31 +329,51 @@ pub(crate) fn apply_rule(
             takes(&[2])?;
             Ok(SqlType::LongText)
         }
-        "now" | "current_timestamp" | "utc_timestamp" => {
-            let microseconds =
-                name != "utc_timestamp" && is_literal(call.arguments.first(), "6");
-            match (count, microseconds) {
-                (0, _) => Ok(SqlType::DateTime(Fraction::Seconds)),
-                (1, true) => Ok(SqlType::DateTime(Fraction::Microseconds)),
+        "now" | "current_timestamp" | "utc_timestamp" | "localtime"
+        | "localtimestamp" => {
+            let probed_without =
+                matches!(name, "now" | "current_timestamp" | "utc_timestamp");
+            match (count, literal(0)) {
+                (0, _) if probed_without => Ok(SqlType::DateTime(Fraction::Seconds)),
+                (1, Some(6)) => Ok(SqlType::DateTime(Fraction::Microseconds)),
                 _ => Err(WhyNot::ArgumentsNotMeasured),
             }
         }
+        "curtime" | "current_time" | "utc_time" => match (count, literal(0)) {
+            (1, Some(6)) => Ok(SqlType::Time(Fraction::Microseconds)),
+            _ => Err(WhyNot::ArgumentsNotMeasured),
+        },
         "current_date" | "curdate" => {
             takes(&[0])?;
             Ok(SqlType::Date)
         }
+        "unix_timestamp" if count == 0 => Ok(SqlType::BIGINT),
+        "unix_timestamp" => {
+            takes(&[1])?;
+            let microseconds =
+                argument(0)? == SqlType::DateTime(Fraction::Microseconds);
+            measured(microseconds.then(|| SqlType::decimal(16, 6)).flatten())
+        }
+        "uuid" => {
+            takes(&[0])?;
+            Ok(SqlType::VarChar(36))
+        }
+        "rand" | "pi" => {
+            takes(&[0])?;
+            Ok(SqlType::Double)
+        }
         "date_add" | "date_sub" => {
             takes(&[2])?;
-            if !is_interval_of_days(call.arguments[1]) {
-                return Err(WhyNot::ArgumentsNotMeasured);
-            }
-            measured(match (name, argument(0)?) {
-                ("date_add", SqlType::DateTime(fraction)) => {
-                    Some(SqlType::DateTime(fraction))
-                }
-                (_, SqlType::Date) => Some(SqlType::Date),
-                _ => None,
-            })
+            let unit = read_interval_unit(call.arguments[1])
+                .ok_or(WhyNot::ArgumentsNotMeasured)?;
+            measured(shift_date_type(name, &argument(0)?, unit))
+        }
+        "timestampadd" => {
+            takes(&[3])?;
+            let in_days = is_word(call.arguments[0], "day");
+            let date = argument(2)?;
+            let microseconds = date == SqlType::DateTime(Fraction::Microseconds);
+            measured((in_days && microseconds).then_some(date))
         }
         "datediff" => {
             takes(&[2])?;
@@ -328,15 +385,8 @@ pub(crate) fn apply_rule(
         }
         "year" | "month" | "day" | "hour" | "quarter" | "dayofweek" | "weekofyear" => {
             takes(&[1])?;
-            measured(
-                matches!(argument(0)?, SqlType::DateTime(_)).then_some(SqlType::BIGINT),
-            )
-        }
-        "unix_timestamp" => {
-            takes(&[1])?;
-            let microseconds =
-                argument(0)? == SqlType::DateTime(Fraction::Microseconds);
-            measured(microseconds.then(|| SqlType::decimal(16, 6)).flatten())
+            let date_and_time = matches!(argument(0)?, SqlType::DateTime(_));
+            measured(date_and_time.then_some(SqlType::BIGINT))
         }
         "from_unixtime" => {
             takes(&[1])?;
@@ -347,18 +397,19 @@ pub(crate) fn apply_rule(
             takes(&[2])?;
             Ok(SqlType::Date)
         }
-        "date_trunc" => {
+        "date_trunc" | "time_bucket" => {
             takes(&[2])?;
-            measured(match argument(1)? {
-                SqlType::DateTime(fraction) => Some(SqlType::DateTime(fraction)),
-                _ => None,
-            })
+            let truncated = matches!(
+                (name, argument(1)?),
+                (_, SqlType::DateTime(Fraction::Microseconds))
+                    | ("date_trunc", SqlType::Date)
+            );
+            measured(truncated.then_some(SqlType::DateTime(Fraction::Microseconds)))
         }
         "last_day" | "date" => {
             takes(&[1])?;
-            measured(
-                matches!(argument(0)?, SqlType::DateTime(_)).then_some(SqlType::Date),
-            )
+            let date_and_time = matches!(argument(0)?, SqlType::DateTime(_));
+            measured(date_and_time.then_some(SqlType::Date))
         }
         "isnull" => {
             takes(&[1])?;
@@ -386,13 +437,67 @@ pub(crate) fn apply_rule(
     }
 }
 
-/// The kinds `case`, `if`, `ifnull`, `greatest`, `least`, `lag` and the like were probed
-/// with, each giving back its argument's type.
-pub(crate) fn is_common_kind(sql_type: &SqlType) -> bool {
+/// The kinds `lag`, `lead`, `first_value`, `last_value` and `group_concat` were probed
+/// with, each giving back its argument's type or `longtext`.
+fn is_common_kind(sql_type: &SqlType) -> bool {
     matches!(
         sql_type,
         SqlType::Decimal { .. } | SqlType::VarChar(_) | SqlType::DateTime(_)
     )
+}
+
+/// What `case`, `coalesce`, `if`, `ifnull`, `nullif`, `greatest` and `least` give for
+/// arguments of one type, each for the types it was probed with.
+pub(crate) fn choose_common_type(name: &str, common: &SqlType) -> Option<SqlType> {
+    let integer = match common {
+        SqlType::Integer { size, sign } => Some((*size, *sign)),
+        _ => None,
+    };
+    let widened_signed = matches!(
+        integer,
+        Some((
+            IntegerSize::Small | IntegerSize::Int | IntegerSize::Big,
+            Sign::Signed
+        ))
+    );
+    let int_unsigned = integer == Some((IntegerSize::Int, Sign::Unsigned));
+    let bigint_unsigned = SqlType::Integer {
+        size: IntegerSize::Big,
+        sign: Sign::Unsigned,
+    };
+    let answer = match (name, common) {
+        (_, SqlType::Decimal { .. }) => common.clone(),
+        ("nullif", SqlType::VarChar(length) | SqlType::Char(length)) => {
+            SqlType::VarChar(4 * length)
+        }
+        ("nullif", _) if widened_signed => SqlType::BIGINT,
+        ("nullif", _) if int_unsigned => bigint_unsigned,
+        ("nullif", _) => return None,
+        ("least", SqlType::VarChar(_) | SqlType::DateTime(Fraction::Microseconds)) => {
+            common.clone()
+        }
+        ("least", _) => return None,
+        ("coalesce", SqlType::VarChar(_) | SqlType::DateTime(_)) => return None,
+        (
+            _,
+            SqlType::VarChar(_)
+            | SqlType::DateTime(Fraction::Microseconds)
+            | SqlType::Date,
+        ) => common.clone(),
+        (_, SqlType::Char(length)) => SqlType::VarChar(*length),
+        ("coalesce", SqlType::Float | SqlType::Double) => SqlType::Double,
+        ("coalesce", _) if integer == Some((IntegerSize::Tiny, Sign::Signed)) => {
+            SqlType::BIGINT
+        }
+        ("coalesce", _) if integer == Some((IntegerSize::Big, Sign::Unsigned)) => {
+            common.clone()
+        }
+        _ if widened_signed => SqlType::BIGINT,
+        ("greatest", _) if int_unsigned => SqlType::BIGINT,
+        _ if int_unsigned => bigint_unsigned,
+        _ => return None,
+    };
+    Some(answer)
 }
 
 fn same_type(left: SqlType, right: SqlType) -> Result<SqlType, WhyNot> {
@@ -402,12 +507,13 @@ fn same_type(left: SqlType, right: SqlType) -> Result<SqlType, WhyNot> {
     }
 }
 
-/// The integers the numeric functions were probed with, and the digits each holds.
+/// Digits each integer holds, for `sum` and `avg`, which were probed with all of these.
 fn count_integer_digits(sql_type: &SqlType) -> Option<u32> {
     match sql_type {
         SqlType::Integer { size, sign } => match (size, sign) {
             (IntegerSize::Tiny, Sign::Signed) => Some(3),
-            (IntegerSize::Int, Sign::Signed) => Some(10),
+            (IntegerSize::Small, Sign::Signed) => Some(5),
+            (IntegerSize::Int, _) => Some(10),
             (IntegerSize::Big, Sign::Signed) => Some(19),
             (IntegerSize::Big, Sign::Unsigned) => Some(20),
             _ => None,
@@ -420,21 +526,18 @@ fn is_approximate(sql_type: &SqlType) -> bool {
     matches!(sql_type, SqlType::Float | SqlType::Double)
 }
 
-fn is_probed_number(sql_type: &SqlType) -> bool {
-    matches!(sql_type, SqlType::Decimal { .. })
-        || count_integer_digits(sql_type).is_some()
-        || is_approximate(sql_type)
-}
-
-/// `tinyint`, `int` and `bigint` become `bigint`; `bigint unsigned` stays.
+/// `tinyint`, `int` and `bigint` become `bigint`; `bigint unsigned` stays. The integers
+/// `abs`, `round`, `floor`, `ceil`, `stddev` and `variance` were probed with.
 fn widen_integer(sql_type: &SqlType) -> Option<SqlType> {
-    count_integer_digits(sql_type)?;
-    match sql_type {
-        SqlType::Integer {
-            sign: Sign::Unsigned,
-            ..
-        } => Some(sql_type.clone()),
-        _ => Some(SqlType::BIGINT),
+    let SqlType::Integer { size, sign } = sql_type else {
+        return None;
+    };
+    match (size, sign) {
+        (IntegerSize::Tiny | IntegerSize::Int | IntegerSize::Big, Sign::Signed) => {
+            Some(SqlType::BIGINT)
+        }
+        (IntegerSize::Big, Sign::Unsigned) => Some(sql_type.clone()),
+        _ => None,
     }
 }
 
@@ -471,46 +574,136 @@ fn average_type(sql_type: &SqlType) -> Option<SqlType> {
     }
 }
 
-/// `floor` and `ceil`. A decimal with up to 16 digits before the point gives `bigint`;
-/// past that the probes show no single rule.
-fn round_to_whole(sql_type: &SqlType) -> Option<SqlType> {
-    const DIGITS_IN_BIGINT_ANSWER: u32 = 16;
-    match sql_type {
-        SqlType::Decimal { precision, scale } => {
-            (precision - scale <= DIGITS_IN_BIGINT_ANSWER).then_some(SqlType::BIGINT)
+/// `round` and `truncate` of a decimal to `digits` after the point: while digits are
+/// dropped, one is kept for the carry. Probed up to one digit more than the decimal has.
+fn round_decimal(precision: u32, scale: u32, digits: u32) -> Option<SqlType> {
+    if digits > scale + 1 {
+        return None;
+    }
+    match digits.cmp(&scale) {
+        std::cmp::Ordering::Less => {
+            SqlType::decimal(precision - scale + 1 + digits, digits)
         }
+        std::cmp::Ordering::Equal => SqlType::decimal(precision, scale),
+        std::cmp::Ordering::Greater => {
+            SqlType::decimal(precision + digits - scale, digits)
+        }
+    }
+}
+
+/// `floor` and `ceil`. A decimal with up to 16 digits before the point gives `bigint`,
+/// one with 18 to 28 a decimal two digits longer; 17 and past 28 were not answered alike.
+fn round_to_whole(sql_type: &SqlType) -> Option<SqlType> {
+    match sql_type {
+        SqlType::Decimal { precision, scale } => match precision - scale {
+            0..=16 => Some(SqlType::BIGINT),
+            whole @ 18..=28 => SqlType::decimal(whole + 2, 0),
+            _ => None,
+        },
         SqlType::Float | SqlType::Double => Some(SqlType::Double),
         SqlType::Integer {
             size: IntegerSize::Big,
             ..
         } => {
-            count_integer_digits(sql_type)?;
+            widen_integer(sql_type)?;
             SqlType::decimal(21, 0)
         }
-        other => {
-            count_integer_digits(other)?;
-            Some(SqlType::BIGINT)
-        }
+        other => widen_integer(other),
     }
 }
 
-fn text_length(sql_type: &SqlType) -> Option<u32> {
+fn count_characters(sql_type: &SqlType) -> Option<u32> {
     match sql_type {
         SqlType::Char(length) | SqlType::VarChar(length) => Some(*length),
         _ => None,
     }
 }
 
-fn is_literal(argument: Option<&Argument>, digits: &str) -> bool {
-    let Some(Argument::Expr(Expr::Value(value))) = argument else {
-        return false;
-    };
-    matches!(&value.value, Value::Number(number, _) if number == digits)
+/// The characters a value takes as text, for the types probed in `concat` and
+/// `cast(x as char)`: an `int` 11, a decimal its digits, sign and point.
+pub(crate) fn count_text_length(sql_type: &SqlType) -> Option<u32> {
+    match sql_type {
+        SqlType::Char(length) | SqlType::VarChar(length) => Some(*length),
+        SqlType::Integer {
+            size: IntegerSize::Int,
+            sign: Sign::Signed,
+        } => Some(11),
+        SqlType::Decimal { precision, scale } => {
+            Some(precision + 1 + u32::from(*scale > 0))
+        }
+        _ => None,
+    }
 }
 
-fn is_interval_of_days(argument: Argument) -> bool {
+/// A text and a text or number give a `varchar` of both lengths; with a `longtext` (a
+/// string literal is one) the result is `longtext`.
+fn concat_type(left: &SqlType, right: &SqlType) -> Option<SqlType> {
+    match (left, right) {
+        (SqlType::LongText, other) | (other, SqlType::LongText) => {
+            count_characters(other).map(|_| SqlType::LongText)
+        }
+        _ => {
+            let text =
+                count_characters(left).is_some() || count_characters(right).is_some();
+            let length = count_text_length(left)? + count_text_length(right)?;
+            (text && length <= LONGEST_CONCAT).then_some(SqlType::VarChar(length))
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum IntervalUnit {
+    Day,
+    Month,
+    Hour,
+}
+
+fn shift_date_type(name: &str, date: &SqlType, unit: IntervalUnit) -> Option<SqlType> {
+    let microseconds = SqlType::DateTime(Fraction::Microseconds);
+    match (name, date, unit) {
+        ("date_add", SqlType::Date, IntervalUnit::Day | IntervalUnit::Month) => {
+            Some(SqlType::Date)
+        }
+        ("date_add", SqlType::Date, IntervalUnit::Hour) => Some(microseconds),
+        ("date_sub", SqlType::Date, IntervalUnit::Day) => Some(SqlType::Date),
+        (_, SqlType::DateTime(Fraction::Microseconds), IntervalUnit::Day) => {
+            Some(microseconds)
+        }
+        _ => None,
+    }
+}
+
+fn read_interval_unit(argument: Argument) -> Option<IntervalUnit> {
     let Argument::Expr(Expr::Interval(interval)) = argument else {
-        return false;
+        return None;
     };
-    interval.leading_field == Some(DateTimeField::Day) && interval.last_field.is_none()
+    if interval.last_field.is_some() {
+        return None;
+    }
+    match interval.leading_field {
+        Some(DateTimeField::Day) => Some(IntervalUnit::Day),
+        Some(DateTimeField::Month) => Some(IntervalUnit::Month),
+        Some(DateTimeField::Hour) => Some(IntervalUnit::Hour),
+        _ => None,
+    }
+}
+
+fn is_word(argument: Argument, word: &str) -> bool {
+    match argument {
+        Argument::Expr(Expr::Identifier(ident)) => {
+            ident.value.eq_ignore_ascii_case(word)
+        }
+        _ => false,
+    }
+}
+
+/// A whole number written as such: `6` in `now(6)`.
+fn read_whole_literal(argument: Option<&Argument>) -> Option<u32> {
+    let Some(Argument::Expr(Expr::Value(value))) = argument else {
+        return None;
+    };
+    match &value.value {
+        Value::Number(digits, _) => digits.parse().ok(),
+        _ => None,
+    }
 }

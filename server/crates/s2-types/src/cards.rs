@@ -57,7 +57,7 @@ pub fn describe_type(sql_type: &SqlType) -> TypeCard {
             ),
         ),
         SqlType::Date => (Some("date"), Some("A day, without a time of day.".into())),
-        SqlType::Time => (Some("hours, minutes and seconds"), None),
+        SqlType::Time(_) => (Some("hours, minutes and seconds"), None),
         SqlType::DateTime(fraction) => (
             Some("date and time"),
             Some(format!(
