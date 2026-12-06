@@ -10,6 +10,9 @@ use crate::text::write_time_of_day;
 
 pub const KEPT_RUNS: usize = 20;
 
+/// The list's file in the project's cache folder.
+pub const RUNS_FILE: &str = "dbt-runs.json";
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RunEntry {

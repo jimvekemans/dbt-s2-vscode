@@ -16,6 +16,7 @@ Examples:
   dbt-s2 diagnose --project . models/marts/dim_customer.sql
   dbt-s2 format --project . models/marts/dim_customer.sql --check
   dbt-s2 rename --project . hub_customer.hub_customer_hkey customer_hkey --dry-run
+  dbt-s2 runs --project .
 
 Where the project comes from:
   --project <dir>    compile the project offline, in-process, with the embedded dbt
@@ -132,6 +133,45 @@ error.
 Exit codes:
   0  renamed (with --dry-run: the rename can be made)
   1  the rename cannot be made, or the project does not compile
+  2  usage error";
+
+const RUNS_HELP: &str = "\
+Examples:
+  dbt-s2 runs --project .
+
+The last 20 runs of dbt the editor started for the project, newest first, as Show
+Runs lists them: one line per run,
+  <command> <model>   <outcome> · <time it ended, HH:MM>
+the outcome from the 42nd column. The list is kept in the project's cache folder
+(--cache-dir). No run yet prints nothing.
+
+Exit codes:
+  0  printed
+  2  usage error";
+
+const OUTCOME_HELP: &str = "\
+Examples:
+  dbt-s2 outcome --project . --target-path target --started 2026-12-06T14:01:50+01:00 --exit 1
+  dbt-s2 outcome --project . --target-path target --started 2026-12-06T13:01:50Z --exit 130 \\
+    --ended 2026-12-06T13:01:54Z
+
+What the editor puts on each model after a run of dbt that has ended: reads
+run_results.json and manifest.json in --target-path, and only a results file written
+after --started. Prints one line per model the run included,
+  <model>  <the lens beside Build>
+then one line per problem,
+  <file>:<line>:<column>-<line>:<column> <severity> <code> <message>
+lines and columns from 1, then the message at the end of the run, if there is one.
+--exit is dbt's exit code: 130 is a run that was stopped, 127 a dbt that was not
+found. The time of day is the end's (--ended, default: when the results file was
+written, else now), in this computer's time zone.
+
+The place of a name SingleStore refused is found in the template through the
+compiled SQL, so the project is compiled offline when a problem needs it.
+
+Exit codes:
+  0  printed
+  1  the project does not compile
   2  usage error";
 
 const FUNCTIONS_HELP: &str = "\
@@ -483,6 +523,14 @@ pub enum Command {
     /// The functions of SingleStore, or the card of one
     #[command(after_long_help = FUNCTIONS_HELP)]
     Functions(FunctionsArgs),
+
+    /// The last runs of dbt the editor started for a project
+    #[command(after_long_help = RUNS_HELP)]
+    Runs(RunsArgs),
+
+    /// What the editor puts on each model after a run of dbt
+    #[command(after_long_help = OUTCOME_HELP)]
+    Outcome(OutcomeArgs),
 
     /// Format SQL files with the team's sqlfmt, changing nothing but the layout
     #[command(after_long_help = FORMAT_HELP)]
@@ -873,6 +921,50 @@ pub struct RenameArgs {
 }
 
 #[derive(Debug, Args)]
+pub struct RunsArgs {
+    /// dbt project whose runs to list (holds dbt_project.yml)
+    #[arg(long, env = "DBT_S2_PROJECT", default_value = ".")]
+    pub project: PathBuf,
+
+    /// The project's cache folder, where the list is kept
+    /// (default: ~/.cache/dbt-s2/projects/<project>-<hash>)
+    #[arg(long, env = "DBT_S2_CACHE_DIR")]
+    pub cache_dir: Option<PathBuf>,
+}
+
+#[derive(Debug, Args)]
+pub struct OutcomeArgs {
+    /// The run's target folder, with run_results.json and manifest.json
+    #[arg(long)]
+    pub target_path: PathBuf,
+
+    /// When the run started, RFC 3339 (2026-12-06T14:01:50+01:00)
+    #[arg(long, value_parser = read_time)]
+    pub started: chrono::DateTime<chrono::FixedOffset>,
+
+    /// When the run ended, RFC 3339 (default: when the results file was written, else
+    /// now)
+    #[arg(long, value_parser = read_time)]
+    pub ended: Option<chrono::DateTime<chrono::FixedOffset>>,
+
+    /// dbt's exit code
+    #[arg(long = "exit")]
+    pub exit_code: i32,
+
+    /// dbt project the run built (holds dbt_project.yml)
+    #[arg(long, env = "DBT_S2_PROJECT", default_value = ".")]
+    pub project: PathBuf,
+
+    #[command(flatten)]
+    pub engine: EngineArgs,
+}
+
+fn read_time(text: &str) -> Result<chrono::DateTime<chrono::FixedOffset>, String> {
+    chrono::DateTime::parse_from_rfc3339(text)
+        .map_err(|error| format!("{text:?} is no RFC 3339 time: {error}"))
+}
+
+#[derive(Debug, Args)]
 pub struct FunctionsArgs {
     /// A function; without one, every function is listed
     pub name: Option<String>,
@@ -1046,6 +1138,8 @@ impl Command {
             | Command::Complete(_)
             | Command::Rename(_)
             | Command::Functions(_)
+            | Command::Runs(_)
+            | Command::Outcome(_)
             | Command::Diagnose(_) => None,
             Command::Lineage(args) => Some(&args.source),
             Command::Trace(args) => Some(&args.source),
@@ -1253,7 +1347,7 @@ mod tests {
         for sub in root.get_subcommands() {
             names.push(vec!["dbt-s2", sub.get_name(), "--help"]);
         }
-        assert_eq!(names.len(), 18);
+        assert_eq!(names.len(), 20);
         for argv in names {
             let error = Cli::try_parse_from(&argv).unwrap_err();
             assert_eq!(

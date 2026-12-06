@@ -22,7 +22,6 @@ use crate::protocol::{
     DbtRunEndedParams, DbtRunRow, DbtRuns, command,
 };
 
-const RUNS_FILE: &str = "dbt-runs.json";
 const SOURCE: &str = "dbt";
 const DEFAULT_TARGET_PATH: &str = "target";
 
@@ -60,7 +59,7 @@ impl DbtRunState {
             target: options.target.clone(),
             profiles_dir: options.profiles_dir.clone(),
             vars: options.vars.clone(),
-            runs_path: cache_dir.join(RUNS_FILE),
+            runs_path: cache_dir.join(s2_dbt::RUNS_FILE),
             outcomes: BTreeMap::new(),
             problems: Vec::new(),
         }

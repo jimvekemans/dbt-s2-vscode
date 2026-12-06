@@ -23,7 +23,9 @@ pub use outcome::{
     DbtRun, ModelOutcome, ModelState, NameLocator, Place, Point, Problem, ProblemCode,
     RunEnd, RunStop, Severity, SkipCause, TestCounts, read_run,
 };
-pub use runs::{KEPT_RUNS, RunEntry, keep_run, read_runs, write_runs, write_runs_rows};
+pub use runs::{
+    KEPT_RUNS, RUNS_FILE, RunEntry, keep_run, read_runs, write_runs, write_runs_rows,
+};
 pub use text::{
     EndMessage, EndSeverity, Since, write_build_project_question, write_duration,
     write_end_message, write_lens, write_place, write_run_summary, write_time_of_day,
