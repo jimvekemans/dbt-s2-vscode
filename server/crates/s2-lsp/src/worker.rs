@@ -38,7 +38,7 @@ use crate::protocol::{
     ConnectionState, GoLiveResult, PlaceholderInfo, StatusParams, StatusPhase,
     SyncCatalogResult,
 };
-use crate::refactor::{RefactorJob, RefactorOutcome, answer_refactor};
+use crate::refactor::{RefactorJob, RefactorKind, RefactorOutcome, answer_refactor};
 use crate::reports::{count_columns, describe_counts, share};
 use crate::scratch::{
     FileRole, check_macro_text, check_scratch_text, check_turned_off_text,
@@ -447,14 +447,14 @@ impl Worker {
                     })
             }
         };
-        self.log(
-            MessageType::LOG,
-            format!(
+        if job.ask.kind() != RefactorKind::CodeActions {
+            let line = format!(
                 "{} answered in {} ms",
                 job.ask.describe(),
                 started.elapsed().as_millis()
-            ),
-        );
+            );
+            self.log(MessageType::LOG, line);
+        }
         let _ = self.events.send(WorkerEvent::Refactored(Box::new(outcome)));
     }
 
