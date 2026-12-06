@@ -103,7 +103,7 @@ fn nothing_is_offered_inside_a_string() {
 }
 
 #[test]
-fn order_is_nearest_then_most_used_then_name() {
+fn order_is_unread_ctes_then_most_used_then_name() {
     let fixture = prepare_fixture();
     let list = list_at(
         &fixture,
@@ -112,7 +112,10 @@ fn order_is_nearest_then_most_used_then_name() {
     );
     let found = labels(&list);
     let at = |label: &str| found.iter().position(|known| *known == label).unwrap();
-    assert!(at("countries") < at("customers"), "nearest CTE first");
+    assert!(
+        at("customers") < at("countries"),
+        "not read yet: as defined"
+    );
     assert!(at("customers") < at("sat_order"), "CTEs before models");
     assert!(
         at("sat_order") < at("hub_customer"),
@@ -425,7 +428,7 @@ fn a_model_named_like_the_cte_comes_first() {
     );
     assert_eq!(in_cte("dim_customer_extra")[0], "dim_customer");
     // A part of a word is not a word.
-    assert_eq!(in_cte("cust")[0], "countries");
+    assert_eq!(in_cte("cust")[0], "customers");
 }
 
 /// Each kind of item says which thing it is, the same way everywhere.
@@ -567,4 +570,188 @@ fn a_half_typed_statement_still_offers_its_columns() {
         before_from.empty_because.as_deref(),
         Some("Nothing named s can be read here.")
     );
+}
+
+#[test]
+fn ctes_already_read_come_after_the_others_nearest_first() {
+    let fixture = prepare_fixture();
+    let text = customer_orders_with(
+        &fixture,
+        19,
+        &[
+            "p as (",
+            "    select 1 from customers join links on 1 = 1",
+            "    join ▮",
+            "),",
+        ],
+    );
+    let list = list_at(&fixture, &text, fixture.model_file("customer_orders"));
+    let ctes: Vec<&str> = list
+        .items
+        .iter()
+        .filter(|item| item.kind == CandidateKind::Cte)
+        .map(|item| item.label.as_str())
+        .collect();
+    assert_eq!(
+        ctes,
+        ["details", "orders", "countries", "links", "customers"]
+    );
+}
+
+fn with_seed_and_snapshot() -> Fixture {
+    let mut fixture = prepare_fixture();
+    for (name, kind) in [
+        ("country_codes", ModelKind::Seed),
+        ("customers_snapshot", ModelKind::Snapshot),
+    ] {
+        let relation = RelationKey::new("analytics", name);
+        fixture.catalog.update_or_create_relation(
+            relation.clone(),
+            RelationSchema::declared(vec![Column::named("code")]),
+        );
+        fixture.models.push(ModelInfo {
+            name: name.into(),
+            kind,
+            relation,
+            materialized: "table".into(),
+            key_columns: Vec::new(),
+            file: format!("seeds/{name}.csv"),
+            columns: Vec::new(),
+        });
+    }
+    fixture
+}
+
+fn assert_read_through_ref(name: &str, grey: &str) {
+    let fixture = with_seed_and_snapshot();
+    let edited = fixture.model_file("customer_orders");
+    let from =
+        render_list(&list_at(&fixture, &from_position(&fixture), edited.clone()));
+    let line = format!("{name} | {grey} | {{{{ ref('{name}') }}}}");
+    assert!(from.contains(&line), "{from:#?}");
+    let joined = render_list(&list_at(
+        &fixture,
+        "select 1 from {{ ref('sat_order') }} as s join ▮",
+        edited.clone(),
+    ));
+    assert!(joined.contains(&line), "{joined:#?}");
+    let references = render_list(&list_at(
+        &fixture,
+        "select * from {{ ref('▮') }}",
+        edited.clone(),
+    ));
+    assert!(
+        references.contains(&format!("{name} | {grey}")),
+        "{references:#?}"
+    );
+    let named = customer_orders_with(
+        &fixture,
+        19,
+        &[&format!("{name} as ("), "    select * from ▮", "),"],
+    );
+    let first = render_list(&list_at(&fixture, &named, edited));
+    assert_eq!(first[0], line, "named like the CTE");
+    let input = render_list(&list_at(
+        &fixture,
+        &format!("select ▮ from {{{{ ref('{name}') }}}}"),
+        FileKind::Scratch,
+    ));
+    assert!(
+        input.contains(&format!("{name} | {grey} · 1 column")),
+        "{input:#?}"
+    );
+}
+
+#[test]
+fn a_seed_is_offered_through_ref() {
+    assert_read_through_ref("country_codes", "seed");
+}
+
+#[test]
+fn a_snapshot_is_offered_through_ref() {
+    assert_read_through_ref("customers_snapshot", "snapshot");
+}
+
+fn shop_list(model: &str, text: &str) -> Vec<String> {
+    let shop = super::live_shop::prepare_live_shop();
+    render_list(&list_at(&shop, text, shop.model_file(model)))
+}
+
+#[test]
+fn a_source_that_lists_nothing_offers_what_models_read() {
+    let list = shop_list(
+        "daily_revenue",
+        "select ▮ from {{ source('shop', 'raw_payments') }}",
+    );
+    assert_eq!(
+        list[0], "* | every column, also future ones",
+        "nobody reads raw_payments by name"
+    );
+    let list = shop_list(
+        "daily_revenue",
+        "select p.▮ from {{ ref('stg_payments') }} as p",
+    );
+    assert_eq!(
+        list,
+        [
+            "paid_amount | p · read by 2 models",
+            "order_id | p · read by 1 model",
+            "paid_at | p · read by 1 model",
+            "payment_id | p · read by 1 model",
+        ]
+    );
+}
+
+#[test]
+fn declared_columns_come_before_the_ones_only_read() {
+    let list = shop_list(
+        "daily_revenue",
+        "select ▮ from {{ source('shop', 'raw_orders') }}",
+    );
+    assert_eq!(
+        list[..5],
+        [
+            "order_id | raw_orders",
+            "customer_id | raw_orders",
+            "amount | raw_orders",
+            "ordered_at | raw_orders · read by 1 model",
+            "status | raw_orders · read by 1 model",
+        ]
+    );
+}
+
+#[test]
+fn an_input_not_fully_known_has_no_all_columns_item() {
+    let list = shop_list("daily_revenue", "select ▮ from {{ ref('stg_payments') }}");
+    assert!(
+        !list.iter().any(|line| line.contains("| all ")),
+        "{list:#?}"
+    );
+    assert!(list.contains(&"* | every column, also future ones".to_string()));
+    assert!(list.contains(&"stg_payments | model · columns not all known".to_string()));
+    let cte = shop_list(
+        "daily_revenue",
+        "with p as (select * from {{ ref('stg_payments') }}) select * from ▮",
+    );
+    assert_eq!(cte[0], "p | CTE · columns not all known");
+}
+
+#[test]
+fn a_column_only_read_shows_how_many_models_read_it() {
+    // Through a CTE that only imports: the reads of what it imports.
+    let list = shop_list(
+        "daily_revenue",
+        "with p as (select * from {{ ref('stg_payments') }}) select ▮ from p",
+    );
+    assert_eq!(list[0], "paid_amount | p · read by 2 models");
+    assert_eq!(list[1], "order_id | p · read by 1 model");
+    // A column nobody declared is never called unknown.
+    let shop = super::live_shop::prepare_live_shop();
+    let world = shop.world(shop.model_file("daily_revenue"));
+    let cursor = locate_in_template(
+        &shop,
+        "with p as (select * from {{ ref('stg_payments') }}) select p.▮ from p",
+        &world,
+    );
+    assert!(!gather_candidates(&cursor, &world).items.is_empty());
 }

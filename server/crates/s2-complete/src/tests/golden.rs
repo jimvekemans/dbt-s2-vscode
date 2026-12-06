@@ -30,6 +30,7 @@ const SECTIONS: &[&str] = &[
     "after-from",
     "group-by",
     "all-columns",
+    "not-all-columns-known",
     "ref",
     "source",
     "jinja",
@@ -223,6 +224,36 @@ fn every_completion_matches_its_golden_all_columns() {
         .position(|line| line.starts_with("hub_customer | "));
     let first_function = list.iter().position(|line| line.starts_with("count | "));
     assert!(input.is_some() && input < first_function, "{list:#?}");
+}
+
+#[test]
+fn every_completion_matches_its_golden_not_all_columns_known() {
+    let shop = super::live_shop::prepare_live_shop();
+    let payments =
+        replace_line(template_lines(&shop, "order_payments"), 7, "    select ▮");
+    let list = render_list(&candidates_at(
+        &shop,
+        &payments,
+        shop.model_file("order_payments"),
+    ));
+    assert_starts_with("not-all-columns-known", 0, &list);
+    assert!(
+        list.contains(&"stg_payments | model · columns not all known".to_string()),
+        "{list:#?}"
+    );
+    assert!(
+        !list.iter().any(|line| line.contains("all 4 columns")),
+        "{list:#?}"
+    );
+
+    let mut orders = template_lines(&shop, "stg_orders");
+    orders.splice(1..6, ["    ▮".to_string()]);
+    let list = render_list(&candidates_at(
+        &shop,
+        &orders,
+        shop.model_file("stg_orders"),
+    ));
+    assert_starts_with("not-all-columns-known", 1, &list);
 }
 
 #[test]

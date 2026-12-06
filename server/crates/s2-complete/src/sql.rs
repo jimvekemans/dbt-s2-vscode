@@ -5,13 +5,15 @@ use s2_lineage::{
     BaseColumn, InputOrigin, LineageContext, Reading, Transform, VisibleColumn,
     VisibleInput, gather_visible_names,
 };
+use s2_sql::sqlparser::keywords::Keyword;
+use s2_sql::sqlparser::tokenizer::Token;
 use s2_sql::{
     Clause, MarkedParse, Slot, TextSpan, gather_following_keywords_at,
     parse_with_cursor_marker,
 };
 
 use crate::words::{self, KEYWORD_FORMS, KeywordRole, OPENS_NEXT_LIST};
-use crate::world::{FileKind, same_relation};
+use crate::world::{FileKind, ModelKind, same_relation};
 use crate::{
     Candidate, CandidateKind, CompletionList, NextList, ParseStep, SelectItemPlace,
     SqlCursor, Subject, World, Writing,
@@ -39,6 +41,7 @@ pub fn locate_sql_cursor(sql: &str, offset: usize, world: &World) -> SqlCursor {
             call: None,
             item: SelectItemPlace::Elsewhere,
             cte: None,
+            read: Vec::new(),
             parse: ParseStep::NothingHere,
             inert,
         };
@@ -59,10 +62,27 @@ pub fn locate_sql_cursor(sql: &str, offset: usize, world: &World) -> SqlCursor {
         call: place.call.clone(),
         item: locate_item_place(&place.before),
         cte: place.cte.clone(),
+        read: gather_read_names(&place.tokens),
         parse: step,
         visible,
         inert: None,
     }
+}
+
+/// The word after each `from` and `join`.
+fn gather_read_names(tokens: &[Token]) -> Vec<String> {
+    let mut read: Vec<String> = Vec::new();
+    for pair in tokens.windows(2) {
+        let reads = matches!(&pair[0], Token::Word(word)
+            if matches!(word.keyword, Keyword::FROM | Keyword::JOIN | Keyword::STRAIGHT_JOIN));
+        if let (true, Token::Word(name)) = (reads, &pair[1]) {
+            let name = name.value.to_lowercase();
+            if !read.contains(&name) {
+                read.push(name);
+            }
+        }
+    }
+    read
 }
 
 fn locate_item_place(before: &str) -> SelectItemPlace {
@@ -208,12 +228,16 @@ impl List<'_, '_> {
         CompletionList::of(items, reason)
     }
 
-    /// CTEs above, nearest first; then models; then sources. Inside a CTE, the models
-    /// and source tables named like it go first.
+    /// CTEs above; then models; then sources. Inside a CTE, the models and source
+    /// tables named like it go first.
     fn gather_relations(&self) -> Vec<Candidate> {
         let world = self.world;
         let visible = &self.cursor.visible;
-        let ctes = visible.ctes.iter().map(|cte| {
+        // Not read yet, in the order they are defined; then read, nearest first.
+        let is_read = |name: &str| self.cursor.read.contains(&name.to_lowercase());
+        let unread = visible.ctes.iter().rev().filter(|cte| !is_read(&cte.name));
+        let read = visible.ctes.iter().filter(|cte| is_read(&cte.name));
+        let ctes = unread.chain(read).map(|cte| {
             self.item(
                 &cte.name,
                 describe_cte(cte.columns.len(), cte.completeness),
@@ -245,7 +269,7 @@ impl List<'_, '_> {
                 };
                 let item = self.item(
                     &model.name,
-                    "model",
+                    describe_model_kind(model.kind),
                     insert,
                     CandidateKind::Model,
                     Subject::Model {
@@ -316,15 +340,16 @@ impl List<'_, '_> {
         let Some(input) = &visible.qualified else {
             return CompletionList::empty(words::describe_unknown_qualifier(&written));
         };
-        let items = input
-            .columns
-            .iter()
-            .map(|column| {
-                let grey = column
-                    .data_type
-                    .clone()
-                    .unwrap_or_else(|| input.name.clone());
-                self.column_item(write_name(&column.name), grey, input, column)
+        let items = self
+            .gather_known_columns(input)
+            .into_iter()
+            .map(|(column, grey)| {
+                let grey = match (&column.data_type, input.columns.contains(&column)) {
+                    (Some(data_type), true) => data_type.clone(),
+                    (None, true) => input.name.clone(),
+                    (_, false) => grey,
+                };
+                self.column_item(write_name(&column.name), grey, input, &column)
             })
             .collect();
         CompletionList::of(items, || words::describe_unknown_columns(&input.name))
@@ -357,28 +382,62 @@ impl List<'_, '_> {
         let visible = &self.cursor.visible;
         let mut items = Vec::new();
         for input in &visible.inputs {
-            for column in &input.columns {
-                let label = self.write_column(input, column, Qualify::WhenAmbiguous);
-                items.push(self.column_item(
-                    label,
-                    describe_column(input, column),
-                    input,
-                    column,
-                ));
+            for (column, grey) in self.gather_known_columns(input) {
+                let label = self.write_column(input, &column, Qualify::WhenAmbiguous);
+                items.push(self.column_item(label, grey, input, &column));
             }
         }
         for input in &visible.outer_inputs {
-            for column in &input.columns {
-                let label = self.write_column(input, column, Qualify::Always);
-                items.push(self.column_item(
-                    label,
-                    describe_column(input, column),
-                    input,
-                    column,
-                ));
+            for (column, grey) in self.gather_known_columns(input) {
+                let label = self.write_column(input, &column, Qualify::Always);
+                items.push(self.column_item(label, grey, input, &column));
             }
         }
         items
+    }
+
+    /// The columns of an input with their grey text. When not all are known: the
+    /// declared ones, then those the project's models read, most read first.
+    fn gather_known_columns(
+        &self,
+        input: &VisibleInput,
+    ) -> Vec<(VisibleColumn, String)> {
+        let mut columns: Vec<(VisibleColumn, String)> = input
+            .columns
+            .iter()
+            .map(|column| (column.clone(), describe_column(input, column)))
+            .collect();
+        if !is_partly_known(input) {
+            return columns;
+        }
+        let relations = match (&input.unknown_from[..], &input.origin) {
+            ([], InputOrigin::Relation(key)) => vec![key.clone()],
+            (keys, _) => keys.to_vec(),
+        };
+        let Some(first) = relations.first() else {
+            return columns;
+        };
+        for (name, models) in self.world.usage.gather_columns_read(&relations) {
+            let declared = input
+                .columns
+                .iter()
+                .any(|column| column.name.eq_ignore_ascii_case(&name));
+            if declared {
+                continue;
+            }
+            let column = VisibleColumn {
+                name: name.clone(),
+                data_type: None,
+                transform: Transform::Copied,
+                from: vec![BaseColumn {
+                    relation: first.clone(),
+                    column: name,
+                }],
+            };
+            let grey = format!("{} · {}", input.name, words::describe_readers(models));
+            columns.push((column, grey));
+        }
+        columns
     }
 
     fn write_column(
@@ -393,10 +452,11 @@ impl List<'_, '_> {
             .inputs
             .iter()
             .filter(|other| {
-                other
-                    .columns
-                    .iter()
-                    .any(|known| known.name.eq_ignore_ascii_case(&column.name))
+                std::ptr::eq(*other, input)
+                    || other
+                        .columns
+                        .iter()
+                        .any(|known| known.name.eq_ignore_ascii_case(&column.name))
             })
             .count();
         match (qualify, holders > 1) {
@@ -461,9 +521,9 @@ impl List<'_, '_> {
             name: input.name.clone(),
             origin: input.origin.clone(),
         };
-        let count = || match input.completeness {
-            Completeness::Closed => words::count_columns(input.columns.len()),
-            Completeness::Open => "columns not known".to_string(),
+        let count = || match is_partly_known(input) {
+            false => words::count_columns(input.columns.len()),
+            true => words::NOT_ALL_KNOWN.to_string(),
         };
         match &input.origin {
             InputOrigin::Cte(name) => (
@@ -478,7 +538,7 @@ impl List<'_, '_> {
                 self.world.find_source_of(key),
             ) {
                 (Some(model), _) => (
-                    format!("model · {}", count()),
+                    format!("{} · {}", describe_model_kind(model.kind), count()),
                     Subject::Model {
                         name: model.name.clone(),
                     },
@@ -622,14 +682,9 @@ impl List<'_, '_> {
         let mut items = Vec::new();
         for index in order {
             let input = &visible.inputs[index];
-            for column in &input.columns {
-                let label = self.write_column(input, column, Qualify::Always);
-                items.push(self.column_item(
-                    label,
-                    describe_column(input, column),
-                    input,
-                    column,
-                ));
+            for (column, grey) in self.gather_known_columns(input) {
+                let label = self.write_column(input, &column, Qualify::Always);
+                items.push(self.column_item(label, grey, input, &column));
             }
         }
         items
@@ -829,9 +884,25 @@ fn find_copy<'i>(
 
 fn describe_cte(columns: usize, completeness: Completeness) -> String {
     match (completeness, columns) {
-        (Completeness::Open, 0) => "CTE".to_string(),
-        _ => format!("CTE · {}", words::count_columns(columns)),
+        (Completeness::Closed, 1..) => {
+            format!("CTE · {}", words::count_columns(columns))
+        }
+        _ => format!("CTE · {}", words::NOT_ALL_KNOWN),
     }
+}
+
+pub(crate) fn describe_model_kind(kind: ModelKind) -> &'static str {
+    match kind {
+        ModelKind::Model => "model",
+        ModelKind::Seed => "seed",
+        ModelKind::Snapshot => "snapshot",
+    }
+}
+
+/// An input may have columns beyond the ones listed; a relation without any column
+/// is one nobody described.
+fn is_partly_known(input: &VisibleInput) -> bool {
+    input.completeness == Completeness::Open || input.columns.is_empty()
 }
 
 /// `type · input`, or the input alone when the type is not known.

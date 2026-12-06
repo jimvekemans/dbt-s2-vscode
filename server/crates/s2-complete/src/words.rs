@@ -407,6 +407,15 @@ pub(crate) fn describe_join_use(models: usize) -> String {
     }
 }
 
+pub(crate) const NOT_ALL_KNOWN: &str = "columns not all known";
+
+pub(crate) fn describe_readers(models: usize) -> String {
+    match models {
+        1 => "read by 1 model".to_string(),
+        models => format!("read by {models} models"),
+    }
+}
+
 pub(crate) const SAME_KEY_COLUMN: &str = "same key column in both";
 pub(crate) const NOT_AGGREGATED: &str = "every column that is not aggregated";
 pub(crate) const EVERY_COLUMN: &str = "every column, also future ones";

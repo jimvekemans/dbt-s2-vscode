@@ -20,6 +20,8 @@ pub struct ModelUse {
     pub macros: Vec<String>,
     /// Columns compared with `=` in its join conditions.
     pub join_pairs: Vec<(BaseColumn, BaseColumn)>,
+    /// Columns it reads that no one declared on their relation.
+    pub columns_read: Vec<BaseColumn>,
 }
 
 /// Counted over the models of the project.
@@ -29,36 +31,105 @@ pub struct UsageCounts {
     function_calls: BTreeMap<String, usize>,
     macro_calls: BTreeMap<String, usize>,
     joins: BTreeMap<(BaseColumn, BaseColumn), BTreeSet<String>>,
+    /// Relation, then column, then the models that read it.
+    columns_read: BTreeMap<RelationKey, BTreeMap<String, BTreeSet<String>>>,
 }
 
 pub fn gather_usage_counts(models: &[ModelUse]) -> UsageCounts {
     let mut counts = UsageCounts::default();
     for model in models {
-        for relation in &model.reads {
-            counts
-                .readers
-                .entry(fold_key(relation))
-                .or_default()
-                .insert(model.model.clone());
-        }
-        for function in &model.functions {
-            *counts
-                .function_calls
-                .entry(function.to_lowercase())
-                .or_default() += 1;
-        }
-        for name in &model.macros {
-            *counts.macro_calls.entry(name.clone()).or_default() += 1;
-        }
-        for (left, right) in &model.join_pairs {
-            counts
-                .joins
-                .entry(order_pair(left, right))
-                .or_default()
-                .insert(model.model.clone());
-        }
+        counts.add_model(model);
     }
     counts
+}
+
+/// One more, or one less, of a counter.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Step {
+    Add,
+    Remove,
+}
+
+impl UsageCounts {
+    pub fn add_model(&mut self, model: &ModelUse) {
+        self.count_model(model, Step::Add);
+    }
+
+    /// Leaves one model's uses out, e.g. the one being edited.
+    pub fn remove_model(&mut self, model: &ModelUse) {
+        self.count_model(model, Step::Remove);
+    }
+
+    fn count_model(&mut self, model: &ModelUse, step: Step) {
+        let name = &model.model;
+        let mark = |models: &mut BTreeSet<String>| match step {
+            Step::Add => {
+                models.insert(name.clone());
+            }
+            Step::Remove => {
+                models.remove(name);
+            }
+        };
+        let tally = |count: &mut usize| match step {
+            Step::Add => *count += 1,
+            Step::Remove => *count = count.saturating_sub(1),
+        };
+        for relation in &model.reads {
+            mark(self.readers.entry(fold_key(relation)).or_default());
+        }
+        for function in &model.functions {
+            tally(
+                self.function_calls
+                    .entry(function.to_lowercase())
+                    .or_default(),
+            );
+        }
+        for macro_name in &model.macros {
+            tally(self.macro_calls.entry(macro_name.clone()).or_default());
+        }
+        for (left, right) in &model.join_pairs {
+            mark(self.joins.entry(order_pair(left, right)).or_default());
+        }
+        for column in &model.columns_read {
+            let column = fold_column(column);
+            mark(
+                self.columns_read
+                    .entry(column.relation)
+                    .or_default()
+                    .entry(column.column)
+                    .or_default(),
+            );
+        }
+    }
+
+    /// The columns models read from these relations that no one declared, with how
+    /// many models read each: most read first, ties by name.
+    pub fn gather_columns_read(
+        &self,
+        relations: &[RelationKey],
+    ) -> Vec<(String, usize)> {
+        let mut found: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
+        for relation in relations {
+            let Some(columns) = self.columns_read.get(&fold_key(relation)) else {
+                continue;
+            };
+            for (column, models) in columns {
+                found
+                    .entry(column)
+                    .or_default()
+                    .extend(models.iter().map(String::as_str));
+            }
+        }
+        let mut columns: Vec<(String, usize)> = found
+            .into_iter()
+            .map(|(column, models)| (column.to_string(), models.len()))
+            .filter(|(_, models)| *models > 0)
+            .collect();
+        columns.sort_by(|(left, left_models), (right, right_models)| {
+            right_models.cmp(left_models).then_with(|| left.cmp(right))
+        });
+        columns
+    }
 }
 
 impl UsageCounts {
@@ -146,6 +217,7 @@ pub fn prepare_model_use(
             .iter()
             .map(|pair| (pair.left.clone(), pair.right.clone()))
             .collect(),
+        columns_read: lineage.unknown_column_reads.clone(),
     }
 }
 

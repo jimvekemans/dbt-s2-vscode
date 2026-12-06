@@ -21,7 +21,7 @@ pub use sql::locate_sql_cursor;
 pub use usage::{ModelUse, UsageCounts, gather_usage_counts, prepare_model_use};
 pub use world::{
     DeclaredColumns, FileKind, FunctionCatalogue, MacroHome, MacroInfo, MacroKind,
-    ModelColumn, ModelInfo, ProjectVariable, SourceInfo, World,
+    ModelColumn, ModelInfo, ModelKind, ProjectVariable, SourceInfo, World,
 };
 
 /// Where the cursor is: in the SQL, or inside a Jinja tag of the template.
@@ -44,6 +44,8 @@ pub struct SqlCursor {
     pub item: SelectItemPlace,
     /// The CTE whose body the cursor is in.
     pub cte: Option<String>,
+    /// The names the text above the cursor reads after `from` or `join`, lowercased.
+    pub read: Vec<String>,
     /// How the statement around the cursor was read.
     pub parse: ParseStep,
     /// Inside a string, a comment or a number.

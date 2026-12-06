@@ -123,6 +123,8 @@ impl Fixture {
         for tag in &scan.tags {
             let called = tag.calls.first().map(|call| call.name.as_str());
             let replacement = match called {
+                // What live_shop's macro returns: a count.
+                Some("count_shared_columns") => "0".to_string(),
                 Some("chunk_where" | "chunk_and") => {
                     " ".repeat(template[tag.span.start..tag.span.end].chars().count())
                 }
@@ -194,6 +196,7 @@ pub(crate) fn prepare_fixture() -> Fixture {
         let setting = settings.get(&name).cloned().unwrap_or_default();
         templates.insert(name.clone(), std::fs::read_to_string(path).unwrap());
         models.push(ModelInfo {
+            kind: ModelKind::Model,
             relation: RelationKey::new(MODEL_DATABASE, &name),
             materialized: match (setting.materialized.as_deref(), setting.reference) {
                 (Some("table"), true) => "reference table".into(),
@@ -243,7 +246,7 @@ pub(crate) fn prepare_fixture() -> Fixture {
 }
 
 /// Three passes: a model is traced after the models it reads.
-fn trace_models(fixture: &mut Fixture) {
+pub(crate) fn trace_models(fixture: &mut Fixture) {
     let mut uses = Vec::new();
     for pass in 0..3 {
         uses.clear();
@@ -358,11 +361,11 @@ fn read_model_settings(files: &[PathBuf]) -> BTreeMap<String, ModelSetting> {
     settings
 }
 
-fn has_extension(path: &Path, extension: &str) -> bool {
+pub(crate) fn has_extension(path: &Path, extension: &str) -> bool {
     path.extension().is_some_and(|found| found == extension)
 }
 
-fn gather_files(folder: &Path, found: &mut Vec<PathBuf>) {
+pub(crate) fn gather_files(folder: &Path, found: &mut Vec<PathBuf>) {
     for entry in std::fs::read_dir(folder).unwrap().flatten() {
         let path = entry.path();
         match path.is_dir() {
@@ -453,6 +456,8 @@ fn prepare_macros() -> Vec<MacroInfo> {
 
 /// A few functions with the texts of the golden.
 pub(crate) struct TestFunctions;
+
+pub(crate) const MODEL_DATABASE_NAME: &str = MODEL_DATABASE;
 
 struct Function {
     name: &'static str,

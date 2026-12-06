@@ -34,9 +34,18 @@ pub enum FileKind {
     Macros,
 }
 
+/// What `ref` can read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ModelKind {
+    Model,
+    Seed,
+    Snapshot,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ModelInfo {
     pub name: String,
+    pub kind: ModelKind,
     pub relation: RelationKey,
     /// `view`, `table`, `incremental`, `ephemeral`, …
     pub materialized: String,

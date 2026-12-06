@@ -7,7 +7,9 @@ use s2_sql::TextSpan;
 use crate::words::{
     self, BUILTIN_NAMES, CONFIG_KEYS, DBT_BUILTINS, OPENING_TAGS, SettingTakes,
 };
-use crate::world::{DeclaredColumns, FileKind, MacroHome, MacroInfo, MacroKind};
+use crate::world::{
+    DeclaredColumns, FileKind, MacroHome, MacroInfo, MacroKind, ModelKind,
+};
 use crate::{
     Candidate, CandidateKind, CompletionList, JinjaCursor, JinjaPlace, NextList,
     Subject, TagClosing, World,
@@ -381,7 +383,10 @@ impl List<'_, '_> {
             .map(|(_, model)| {
                 self.item(
                     &model.name,
-                    &model.materialized,
+                    match model.kind {
+                        ModelKind::Model => model.materialized.as_str(),
+                        kind => crate::sql::describe_model_kind(kind),
+                    },
                     &model.name,
                     CandidateKind::Model,
                     Subject::Model {

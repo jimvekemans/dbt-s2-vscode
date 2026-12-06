@@ -67,6 +67,8 @@ pub struct VisibleInput {
     pub columns: Vec<VisibleColumn>,
     /// `Open` when it may have columns beyond `columns`.
     pub completeness: Completeness,
+    /// The relations whose columns nobody declared it carries.
+    pub unknown_from: Vec<RelationKey>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -83,6 +85,8 @@ pub struct VisibleCte {
     pub name: String,
     pub columns: Vec<VisibleColumn>,
     pub completeness: Completeness,
+    /// The relations whose columns nobody declared it carries.
+    pub unknown_from: Vec<RelationKey>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -141,6 +145,7 @@ pub(crate) fn capture_marker_scope(scope: &ExprScope) -> MarkerScope {
                 name: cte.name.clone(),
                 columns: cte.columns.iter().map(describe_column).collect(),
                 completeness: completeness_of(cte),
+                unknown_from: unknown_keys(cte),
             })
             .collect(),
         aliases,
@@ -168,6 +173,16 @@ fn gather_cte_relations<'f>(frame: &'f Frame<'f>) -> Vec<&'f Relation> {
         current = frame.parent;
     }
     found
+}
+
+fn unknown_keys(relation: &Relation) -> Vec<RelationKey> {
+    let mut keys: Vec<RelationKey> = Vec::new();
+    for key in relation.unknown.iter().flat_map(|unknown| unknown.keys()) {
+        if !keys.contains(key) {
+            keys.push(key.clone());
+        }
+    }
+    keys
 }
 
 fn completeness_of(relation: &Relation) -> Completeness {
@@ -208,6 +223,7 @@ fn describe_relation(relation: &Relation, ctes: &[&Relation]) -> VisibleInput {
         origin,
         columns: relation.columns.iter().map(describe_column).collect(),
         completeness: completeness_of(relation),
+        unknown_from: unknown_keys(relation),
     }
 }
 
@@ -298,6 +314,7 @@ fn prepare_scanned_names(
             name: name.clone(),
             columns: Vec::new(),
             completeness: Completeness::Open,
+            unknown_from: Vec::new(),
         })
         .collect();
     let inputs = scanned
@@ -327,6 +344,7 @@ fn prepare_scanned_names(
                     origin: InputOrigin::Cte(cte.name.clone()),
                     columns: Vec::new(),
                     completeness: Completeness::Open,
+                    unknown_from: Vec::new(),
                 },
                 (None, Some(key)) => describe_base(name, &key, context.schemas),
                 (None, None) => VisibleInput {
@@ -334,6 +352,7 @@ fn prepare_scanned_names(
                     origin: InputOrigin::Derived,
                     columns: Vec::new(),
                     completeness: Completeness::Open,
+                    unknown_from: Vec::new(),
                 },
             }
         })
@@ -368,12 +387,17 @@ fn describe_base(
                 })
                 .collect(),
             completeness: schema.completeness,
+            unknown_from: match schema.completeness {
+                Completeness::Open => vec![stored.clone()],
+                Completeness::Closed => Vec::new(),
+            },
         },
         None => VisibleInput {
             name,
             origin: InputOrigin::Relation(key.clone()),
             columns: Vec::new(),
             completeness: Completeness::Open,
+            unknown_from: vec![key.clone()],
         },
     }
 }
@@ -413,6 +437,7 @@ fn find_qualified(
                     origin: InputOrigin::Cte(cte.name.clone()),
                     columns: cte.columns.clone(),
                     completeness: cte.completeness,
+                    unknown_from: cte.unknown_from.clone(),
                 }),
                 None => {
                     let key = RelationKey::new(&context.default_database.0, single);

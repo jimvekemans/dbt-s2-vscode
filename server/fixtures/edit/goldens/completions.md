@@ -45,11 +45,11 @@ CTEs above, nearest first; then models by use; then sources. No model is named l
 so nothing goes before the CTEs.
 
 ```
-countries | CTE · 2 columns
-orders | CTE · 3 columns
-links | CTE · 4 columns
-details | CTE · 5 columns
 customers | CTE · 3 columns
+details | CTE · 5 columns
+links | CTE · 4 columns
+orders | CTE · 3 columns
+countries | CTE · 2 columns
 sat_order | model | {{ ref('sat_order') }}
 hub_customer | model | {{ ref('hub_customer') }}
 link_customer_order | model | {{ ref('link_customer_order') }}
@@ -85,8 +85,8 @@ without repeating it.
 ```
 link_customer_order | model | {{ ref('link_customer_order') }}
 raw.link_customer_order | source | {{ source('raw', 'link_customer_order') }}
-countries | CTE · 2 columns
-orders | CTE · 3 columns
+customers | CTE · 3 columns
+details | CTE · 5 columns
 ```
 
 The same position in a scratch file (no Jinja there): the models insert their table names, the
