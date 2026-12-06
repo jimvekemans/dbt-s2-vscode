@@ -291,3 +291,50 @@ fn json_is_refused_on_the_command_line_and_not_when_only_the_environment_says_it
             .starts_with("abs | function")
     );
 }
+
+#[test]
+fn complete_answers_on_the_line_after_the_last_line_break() {
+    let ran = run(
+        "empty-file",
+        &["complete", "scratch.sql", "--at", "1:1", "--stdin"],
+        Some(""),
+    );
+    assert_eq!(ran.code, 0, "{}", ran.stderr);
+    assert!(
+        ran.stdout
+            .lines()
+            .any(|line| line.starts_with("select | keyword")),
+        "{}",
+        ran.stdout
+    );
+    let ran = run(
+        "after-the-last-break",
+        &["complete", "scratch.sql", "--at", "2:1", "--stdin"],
+        Some("select 1;\n"),
+    );
+    assert_eq!(ran.code, 0, "{}", ran.stderr);
+    assert!(
+        ran.stdout
+            .lines()
+            .any(|line| line.starts_with("select | keyword")),
+        "{}",
+        ran.stdout
+    );
+    let ran = run(
+        "beyond",
+        &["complete", "scratch.sql", "--at", "3:1", "--stdin"],
+        Some("select 1;\n"),
+    );
+    assert_eq!(ran.code, 1);
+    assert!(
+        ran.stderr.contains("the file has no line 3"),
+        "{}",
+        ran.stderr
+    );
+    let ran = run(
+        "crlf",
+        &["complete", "scratch.sql", "--at", "1:10", "--stdin"],
+        Some("select 1;\r\n"),
+    );
+    assert_eq!(ran.code, 0, "{}", ran.stderr);
+}

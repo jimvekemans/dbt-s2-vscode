@@ -36,6 +36,7 @@ fn copy_directory(from: &Path, to: &Path) {
 struct Ran {
     code: i32,
     stdout: String,
+    stderr: String,
 }
 
 /// `dbt-s2 hover --project <copy> <file> --at <at> <more>`, with `stdin`.
@@ -64,6 +65,7 @@ fn hover(name: &str, file: &str, at: &str, more: &[&str], stdin: Option<&str>) -
     Ran {
         code: output.status.code().unwrap_or(-1),
         stdout: String::from_utf8(output.stdout).unwrap(),
+        stderr: String::from_utf8(output.stderr).unwrap(),
     }
 }
 
@@ -140,5 +142,16 @@ fn hover_does_not_abort_on_a_chain_of_operators_it_cannot_read() {
         );
         assert_eq!(ran.code, 1, "{index}: no card in a text that does not read");
         assert_eq!(ran.stdout, "", "{index}");
+    }
+}
+
+#[test]
+fn hover_accepts_the_line_after_the_last_line_break() {
+    for (name, text, at) in [("empty", "", "1:1"), ("last-line", "select 1\n", "2:1")] {
+        let ran = hover(name, "scratch.sql", at, &["--stdin"], Some(text));
+        assert_eq!(
+            ran.code, 1,
+            "{name}: no card, and no complaint about the line"
+        );
     }
 }

@@ -56,9 +56,11 @@ pub fn find_utf16_place(
     line: u32,
     column: u32,
 ) -> miette::Result<(u32, u32)> {
+    // The editor has one more line after the last line break: where a statement starts.
     let text_line = text
-        .lines()
+        .split('\n')
         .nth(line as usize - 1)
+        .map(|found| found.strip_suffix('\r').unwrap_or(found))
         .ok_or_else(|| miette!("the file has no line {line}"))?;
     let characters = column as usize - 1;
     if characters > text_line.chars().count() {
