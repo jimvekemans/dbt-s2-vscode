@@ -107,6 +107,10 @@ const TESTS: &[Test] = &[
         no_card_shows_the_value_of_an_environment_variable_in_compiled_sql,
     ),
     (
+        "a_macro_card_has_the_parameters_of_the_macro_and_not_of_one_with_a_longer_name",
+        a_macro_card_has_the_parameters_of_the_macro_and_not_of_one_with_a_longer_name,
+    ),
+    (
         "a_table_card_shows_warehouse_rows_only_after_a_sync",
         a_table_card_shows_warehouse_rows_only_after_a_sync,
     ),
@@ -1366,6 +1370,29 @@ fn no_card_shows_the_value_of_an_environment_variable_in_compiled_sql() {
         assert!(!found.contains(PLAIN_VALUE), "{marker}: {found}");
         assert!(found.contains(call), "{marker}: {found}");
     }
+    client.shutdown();
+}
+
+fn a_macro_card_has_the_parameters_of_the_macro_and_not_of_one_with_a_longer_name() {
+    const MODEL: &str = "models/marts/macro_names.sql";
+    let macros = "{% macro get_columns_in_relation(relation, extra) %}1{% endmacro %}\n{% macro get_columns(a) %}2{% endmacro %}\n";
+    let text = "select {{ get_columns(1) }} as one, {{ get_columns_in_relation(1, 2) }} as two\n";
+    let mut client = Client::start(
+        "macro-names",
+        &[(MODEL, text), ("macros/macro_names.sql", macros)],
+        json!({}),
+    );
+    client.open(MODEL, text);
+    client.text_analysed(MODEL, 1);
+    let found = client.hover_in(MODEL, text, "get_columns(1)", 2).unwrap();
+    assert!(found.starts_with("**get_columns**(a)"), "{found}");
+    let found = client
+        .hover_in(MODEL, text, "get_columns_in_relation(", 2)
+        .unwrap();
+    assert!(
+        found.starts_with("**get_columns_in_relation**(relation, extra)"),
+        "{found}"
+    );
     client.shutdown();
 }
 

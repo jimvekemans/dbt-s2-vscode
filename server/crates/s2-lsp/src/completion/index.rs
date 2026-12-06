@@ -402,8 +402,8 @@ fn gather_macros(project: &ProjectIndex, engine: &[MacroFact]) -> Vec<MacroInfo>
             MacroFactKind::Test => MacroKind::Test,
         };
         let (home, comment) = match file {
-            Some((path, _)) => {
-                describe_home_of_file(project, path, &fact.name, &fact.package)
+            Some((path, line)) => {
+                describe_home_of_file(project, path, line, &fact.name, &fact.package)
             }
             None => (MacroHome::Package(fact.package.clone()), None),
         };
@@ -416,11 +416,11 @@ fn gather_macros(project: &ProjectIndex, engine: &[MacroFact]) -> Vec<MacroInfo>
         });
     }
     if engine.is_empty() {
-        for (name, path, _) in project.macro_definitions() {
-            let (home, comment) = describe_home_of_file(project, path, name, "");
+        for (name, path, line) in project.macro_definitions() {
+            let (home, comment) = describe_home_of_file(project, path, line, name, "");
             let parameters = std::fs::read_to_string(path)
                 .ok()
-                .map(|text| read_macro(&text, name).0)
+                .map(|text| read_macro(&text, name, line).0)
                 .unwrap_or_default();
             macros.push(MacroInfo {
                 name: name.to_string(),
@@ -439,11 +439,12 @@ fn gather_macros(project: &ProjectIndex, engine: &[MacroFact]) -> Vec<MacroInfo>
 fn describe_home_of_file(
     project: &ProjectIndex,
     path: &Path,
+    line: u32,
     name: &str,
     package: &str,
 ) -> (MacroHome, Option<String>) {
     let text = std::fs::read_to_string(path).unwrap_or_default();
-    let comment = read_macro(&text, name).1;
+    let comment = read_macro(&text, name, line).1;
     let Some(relative) = project.relative_path(path) else {
         return (MacroHome::Package(package.to_string()), comment);
     };
