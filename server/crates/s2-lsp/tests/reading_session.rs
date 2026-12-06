@@ -870,7 +870,8 @@ fn a_ref_that_names_nothing_has_no_link() {
     client.shutdown();
 }
 
-/// `name  kind  file[:line]`, as the golden lists them.
+/// `name  kind  file[:line]`, as the golden lists them; the kind is the word the picker
+/// shows, and the icon has to agree with it.
 fn describe_symbols(client: &Client, found: &Value) -> Vec<String> {
     let root = format!("{}/", client.uri(""));
     let root = root.trim_end_matches('/').to_string() + "/";
@@ -879,7 +880,8 @@ fn describe_symbols(client: &Client, found: &Value) -> Vec<String> {
         .unwrap()
         .iter()
         .map(|symbol| {
-            let kind = match symbol["kind"].as_u64().unwrap() {
+            let kind = symbol["containerName"].as_str().unwrap();
+            let icon = match symbol["kind"].as_u64().unwrap() {
                 5 => "model",
                 23 => "source",
                 1 => "seed",
@@ -888,6 +890,7 @@ fn describe_symbols(client: &Client, found: &Value) -> Vec<String> {
                 8 => "column",
                 other => panic!("kind {other}"),
             };
+            assert_eq!(icon, kind, "{symbol}");
             let uri = symbol["location"]["uri"].as_str().unwrap();
             let file = uri.strip_prefix(root.as_str()).unwrap_or(uri);
             let line = symbol["location"]["range"]["start"]["line"]

@@ -6,7 +6,9 @@ use std::path::{Component, Path, PathBuf};
 
 use lsp_types::{Location, Position, Range, SymbolInformation, SymbolKind as LspKind};
 use s2_catalog::SchemaLookup;
-use s2_outline::{Owner, ProjectSymbol, SymbolKind, SymbolTable, search_symbols};
+use s2_outline::{
+    Owner, ProjectSymbol, SymbolKind, SymbolTable, describe_kind, search_symbols,
+};
 use s2_project::{NodeKind, ProjectNode};
 
 use crate::analysis::{ProjectIndex, find_yaml_line};
@@ -258,7 +260,7 @@ pub fn answer_workspace_symbols(
                     uri: uri_from_path(&root.join(&symbol.file)).parse().ok()?,
                     range: Range::new(at, at),
                 },
-                container_name: None,
+                container_name: Some(describe_kind(symbol.kind).to_string()),
             })
         })
         .collect()

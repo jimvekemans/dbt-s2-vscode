@@ -2,6 +2,18 @@
 
 use crate::{ProjectSymbol, SymbolKind};
 
+/// In words, as the symbol picker shows it beside the path.
+pub fn describe_kind(kind: SymbolKind) -> &'static str {
+    match kind {
+        SymbolKind::Model => "model",
+        SymbolKind::Source => "source",
+        SymbolKind::Seed => "seed",
+        SymbolKind::Snapshot => "snapshot",
+        SymbolKind::Macro => "macro",
+        SymbolKind::Column(_) => "column",
+    }
+}
+
 /// Built once per project; searched on every keystroke.
 #[derive(Debug, Clone, Default)]
 pub struct SymbolTable {

@@ -100,17 +100,6 @@ fn lint_vault_symbols() -> SymbolTable {
     SymbolTable::new(symbols)
 }
 
-fn describe_kind(kind: SymbolKind) -> &'static str {
-    match kind {
-        SymbolKind::Model => "model",
-        SymbolKind::Source => "source",
-        SymbolKind::Seed => "seed",
-        SymbolKind::Snapshot => "snapshot",
-        SymbolKind::Macro => "macro",
-        SymbolKind::Column(_) => "column",
-    }
-}
-
 fn describe_found(found: &[&ProjectSymbol]) -> Vec<String> {
     found
         .iter()

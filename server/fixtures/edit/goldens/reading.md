@@ -181,6 +181,9 @@ Expand Selection (Shift+Alt+Right) grows by what the text means. With the cursor
 In text that does not read as SQL yet, the steps are: the word, the parentheses around it (each
 pair in turn), the statement.
 
+VS Code adds steps of its own (the part of a name between underscores, and each step again with
+its indentation); dbt S2 turns both off for `jinja-sql`, so each press gives one of these steps.
+
 ## symbols
 
 Go to Symbol in Workspace (Ctrl+T). Models, sources, seeds, snapshots and the project's macros
@@ -188,7 +191,8 @@ are found by any part of their name; a source table also by `source.table` (`raw
 are searched only when the text has a dot: `model.column`. Order: a name that starts with the
 text before one that only contains it; then models, sources, seeds, snapshots, macros, columns
 (the columns of models before those of sources, seeds and snapshots); then by name. At most 200
-answers.
+answers. That order is the server's; the picker sorts the answers by its own score. Each row
+says in words what it is (model, source, macro, column) beside the file.
 
 `hub_cust`:
 
