@@ -65,6 +65,26 @@ Exit codes:
      not compile
   2  usage error";
 
+const HOVER_HELP: &str = "\
+Examples:
+  dbt-s2 hover --project . models/marts/customer_orders.sql --at 44:5
+  cat edited.sql | dbt-s2 hover --project . models/marts/dim_customer.sql --at 2:6 --stdin
+
+Compiles the project offline and prints the card the editor shows when the mouse rests
+at --at, as Markdown with its link targets: the same card as the hover and the panel
+beside a completion item. --at is a line and a column, both from 1, the column in
+characters. --stdin reads the text of the file from standard input instead of the disk,
+as the text on screen.
+
+A place without a card prints nothing. A problem the editor already shows at the place
+has no card either: its sentence stands in the editor's hover, and `dbt-s2 diagnose`
+lists it.
+
+Exit codes:
+  0  a card was printed
+  1  no card at that place, or the project does not compile
+  2  usage error";
+
 const FORMAT_HELP: &str = "\
 Examples:
   dbt-s2 format --project . models/marts/dim_customer.sql
@@ -383,6 +403,10 @@ pub enum Command {
     /// What the editor would underline for a file, without saving it
     #[command(after_long_help = DIAGNOSE_HELP)]
     Diagnose(DiagnoseArgs),
+
+    /// The card the editor shows under the mouse at a place of a file
+    #[command(after_long_help = HOVER_HELP)]
+    Hover(HoverArgs),
 
     /// Format SQL files with the team's sqlfmt, changing nothing but the layout
     #[command(after_long_help = FORMAT_HELP)]
@@ -717,6 +741,50 @@ pub struct DiagnoseArgs {
 }
 
 #[derive(Debug, Args)]
+pub struct HoverArgs {
+    /// A file of the project, as a path from the current folder or the project
+    pub file: PathBuf,
+
+    /// The place, as <line>:<column>, both from 1
+    #[arg(long, value_parser = read_place)]
+    pub at: Place,
+
+    /// dbt project the file belongs to (holds dbt_project.yml)
+    #[arg(long, env = "DBT_S2_PROJECT", default_value = ".")]
+    pub project: PathBuf,
+
+    #[command(flatten)]
+    pub engine: EngineArgs,
+
+    /// Read the text of the file from standard input
+    #[arg(long)]
+    pub stdin: bool,
+
+    /// Whether to use the warehouse columns kept for this project's connection (by
+    /// dbt-s2 sync or the editor)
+    #[arg(long, env = "DBT_S2_WAREHOUSE_COLUMNS", default_value = "kept")]
+    pub warehouse_columns: WarehouseColumnsArg,
+}
+
+/// A line and a column, both from 1.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Place {
+    pub line: u32,
+    pub column: u32,
+}
+
+fn read_place(text: &str) -> Result<Place, String> {
+    let wrong = || format!("{text:?} is no <line>:<column>, both from 1");
+    let (line, column) = text.split_once(':').ok_or_else(wrong)?;
+    let line: u32 = line.trim().parse().map_err(|_| wrong())?;
+    let column: u32 = column.trim().parse().map_err(|_| wrong())?;
+    match (line, column) {
+        (0, _) | (_, 0) => Err(wrong()),
+        _ => Ok(Place { line, column }),
+    }
+}
+
+#[derive(Debug, Args)]
 pub struct FormatArgs {
     /// SQL files, as paths from the current folder or the project
     #[arg(required = true)]
@@ -862,6 +930,7 @@ impl Command {
             | Command::Sync(_)
             | Command::Preview(_)
             | Command::Format(_)
+            | Command::Hover(_)
             | Command::Diagnose(_) => None,
             Command::Lineage(args) => Some(&args.source),
             Command::Trace(args) => Some(&args.source),

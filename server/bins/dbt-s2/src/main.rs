@@ -8,6 +8,7 @@ mod env_files;
 mod explain;
 mod format;
 mod guard_report;
+mod hover;
 mod lint;
 mod live;
 mod output;
@@ -63,6 +64,7 @@ fn main() -> miette::Result<ExitCode> {
         Command::Preview(args) => return preview::run_preview(&cli, args),
         Command::Diagnose(args) => return diagnose::run_diagnose(&cli, args),
         Command::Format(args) => return format::run_format(args),
+        Command::Hover(args) => return hover::run_hover(&cli, args, &environment),
     };
     done.map(|()| ExitCode::SUCCESS)
 }

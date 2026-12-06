@@ -15,7 +15,7 @@ use s2_graph::index_project;
 use s2_lsp::diagnose::{Blocked, Diagnoser, StepTimes, Typed, TypedOutcome};
 use s2_project::SourceColumns;
 
-use crate::cli::{Cli, DiagnoseArgs, WarehouseColumnsArg};
+use crate::cli::{Cli, DiagnoseArgs, EngineArgs, WarehouseColumnsArg};
 use crate::source::{
     apply_kept_columns, engine_messages, find_cache_dir, prepare_engine_options,
 };
@@ -31,15 +31,28 @@ pub fn run_diagnose(cli: &Cli, args: &DiagnoseArgs) -> miette::Result<ExitCode> 
 }
 
 fn open_project(cli: &Cli, args: &DiagnoseArgs) -> miette::Result<Opened> {
-    let options = prepare_engine_options(&args.engine, &args.project)
-        .messages(engine_messages(cli));
+    let engine = &args.engine;
+    let columns = args.warehouse_columns;
+    open_project_of(cli, engine, &args.project, columns, args.all)
+}
+
+/// The project as the language server reads it; `brief` says less about kept columns.
+pub fn open_project_of(
+    cli: &Cli,
+    engine_args: &EngineArgs,
+    project: &Path,
+    warehouse_columns: WarehouseColumnsArg,
+    brief: bool,
+) -> miette::Result<Opened> {
+    let options =
+        prepare_engine_options(engine_args, project).messages(engine_messages(cli));
     let mut engine = EngineProject::open(options).into_diagnostic()?;
     let mut indexed =
         index_project(&mut engine, SourceColumns::Auto).into_diagnostic()?;
-    if args.warehouse_columns == WarehouseColumnsArg::Kept {
-        let cache_dir = find_cache_dir(&args.engine, &args.project);
+    if warehouse_columns == WarehouseColumnsArg::Kept {
+        let cache_dir = find_cache_dir(engine_args, project);
         let note = apply_kept_columns(&mut indexed, &mut engine, &cache_dir)?;
-        match (note, args.all) {
+        match (note, brief) {
             (Some(_), true) => eprintln!("Kept warehouse columns are used."),
             (Some(note), false) => eprintln!("{note}"),
             (None, _) => {}
@@ -52,9 +65,9 @@ fn open_project(cli: &Cli, args: &DiagnoseArgs) -> miette::Result<Opened> {
     })
 }
 
-struct Opened {
-    diagnoser: Diagnoser,
-    root: PathBuf,
+pub struct Opened {
+    pub diagnoser: Diagnoser,
+    pub root: PathBuf,
 }
 
 fn diagnose_files(
@@ -93,7 +106,7 @@ fn diagnose_files(
 }
 
 /// From the current folder first, then from the project.
-fn find_relative_path(root: &Path, file: &Path) -> miette::Result<PathBuf> {
+pub fn find_relative_path(root: &Path, file: &Path) -> miette::Result<PathBuf> {
     if let Ok(absolute) = file.canonicalize()
         && let Ok(relative) = absolute.strip_prefix(root)
     {
@@ -109,7 +122,7 @@ fn find_relative_path(root: &Path, file: &Path) -> miette::Result<PathBuf> {
     ))
 }
 
-fn read_stdin() -> miette::Result<String> {
+pub fn read_stdin() -> miette::Result<String> {
     let mut text = String::new();
     std::io::stdin()
         .read_to_string(&mut text)
