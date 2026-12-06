@@ -1,0 +1,207 @@
+//! Why nothing is changed, one sentence each.
+
+use std::path::PathBuf;
+
+/// A place in a file, 1-based, the column counted in characters.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FileLine {
+    pub file: PathBuf,
+    pub line: u64,
+    pub column: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Refusal {
+    NotAName {
+        new: String,
+    },
+    ReservedWord {
+        new: String,
+    },
+    SameName {
+        name: String,
+    },
+    ColumnExists {
+        model: String,
+        column: String,
+    },
+    CteExists {
+        new: String,
+    },
+    AliasExists {
+        new: String,
+    },
+    NoName,
+    Function {
+        name: String,
+    },
+    Package {
+        name: String,
+        package: String,
+    },
+    ComesWithDbt {
+        name: String,
+    },
+    Seed {
+        seed: String,
+        column: String,
+        file: PathBuf,
+    },
+    FileError {
+        file: PathBuf,
+        line: u64,
+    },
+    ColumnsNotDeclared {
+        model: String,
+        relation: String,
+    },
+    Unsaved {
+        file: PathBuf,
+    },
+    /// A name that stands where it is would read something else after the rename.
+    Captured {
+        name: String,
+        at: FileLine,
+        other: String,
+    },
+    /// A name that stands where it is could be a column of either of two inputs.
+    Ambiguous {
+        name: String,
+        at: FileLine,
+        holders: Vec<String>,
+    },
+    /// A CTE that a macro writes, not the file.
+    CteWrittenByMacro {
+        cte: String,
+        call: String,
+        line: u64,
+    },
+    ModelExists {
+        new: String,
+    },
+    MacroExists {
+        new: String,
+    },
+    /// The model does not render after the edits.
+    NotRendered {
+        file: PathBuf,
+        message: String,
+    },
+    /// The edits do not give what the model gave before.
+    NotWhatItWas {
+        model: String,
+        at: FileLine,
+    },
+    /// A name that would read no column of what the select reads.
+    NotAColumnOfAnything {
+        name: String,
+        at: FileLine,
+    },
+    /// YAML or `config()` that would list a column the model does not return.
+    NamesNoColumn {
+        name: String,
+        model: String,
+        at: FileLine,
+    },
+    /// A `*` over relations whose columns are not all known.
+    StarGuess {
+        relation: String,
+    },
+    NothingToDo {
+        what: String,
+    },
+}
+
+pub fn describe_refusal(refusal: &Refusal) -> String {
+    match refusal {
+        Refusal::NotAName { new } => format!(
+            "`{new}` is not a name dbt S2 writes: use letters, digits and _, and do not \
+             start with a digit."
+        ),
+        Refusal::ReservedWord { new } => {
+            format!("`{new}` is a reserved word of SingleStore.")
+        }
+        Refusal::SameName { name } => format!("`{name}` is its name already."),
+        Refusal::ColumnExists { model, column } => {
+            format!("{model} already has a column {column}.")
+        }
+        Refusal::CteExists { new } => {
+            format!("This statement already has a CTE {new}.")
+        }
+        Refusal::AliasExists { new } => {
+            format!("{new} already names a table in this select.")
+        }
+        Refusal::NoName => "There is no name here to rename.".to_string(),
+        Refusal::Function { name } => format!("{name} is a function of SingleStore."),
+        Refusal::Package { name, package } => format!(
+            "{name} belongs to the package {package}: only what this project defines is \
+             renamed."
+        ),
+        Refusal::ComesWithDbt { name } => format!("{name} comes with dbt."),
+        Refusal::Seed { seed, column, file } => format!(
+            "{seed}.{column} is named by the first line of {}. Change it there.",
+            file.display()
+        ),
+        Refusal::FileError { file, line } => format!(
+            "{} has an error on line {line}. Fix it first: a rename is only proven on \
+             models that are read without one.",
+            file.display()
+        ),
+        Refusal::ColumnsNotDeclared { model, relation } => format!(
+            "{model} reads {relation}, whose columns are not declared: which names are \
+             this column cannot be told."
+        ),
+        Refusal::Unsaved { file } => format!(
+            "{} has changes that are not saved. A rename that leaves the file reads the \
+             saved project.",
+            file.display()
+        ),
+        Refusal::Captured { name, at, other } => format!(
+            "After the rename, {name} at {}:{}:{} would read {other} instead.",
+            at.file.display(),
+            at.line,
+            at.column
+        ),
+        Refusal::Ambiguous { name, at, holders } => format!(
+            "After the rename, {name} at {}:{}:{} could be a column of {}.",
+            at.file.display(),
+            at.line,
+            at.column,
+            holders.join(" or of ")
+        ),
+        Refusal::CteWrittenByMacro { cte, call, line } => format!(
+            "The CTE {cte} is written by {call} on line {line}, not in this file."
+        ),
+        Refusal::ModelExists { new } => format!("There is a model {new} already."),
+        Refusal::MacroExists { new } => format!("There is a macro {new} already."),
+        Refusal::NotRendered { file, message } => format!(
+            "After the edits {} does not render: {message}",
+            file.display()
+        ),
+        Refusal::NotWhatItWas { model, at } => format!(
+            "After the rename, {model} would not return what it returned before, at \
+             {}:{}:{}.",
+            at.file.display(),
+            at.line,
+            at.column
+        ),
+        Refusal::NotAColumnOfAnything { name, at } => format!(
+            "After the rename, {name} at {}:{}:{} would not be a column of anything the \
+             select reads.",
+            at.file.display(),
+            at.line,
+            at.column
+        ),
+        Refusal::NamesNoColumn { name, model, at } => format!(
+            "After the rename, {name} at {}:{}:{} would name a column that {model} does \
+             not return.",
+            at.file.display(),
+            at.line,
+            at.column
+        ),
+        Refusal::StarGuess { relation } => {
+            format!("{relation} declares no columns: the list would be a guess.")
+        }
+        Refusal::NothingToDo { what } => what.clone(),
+    }
+}

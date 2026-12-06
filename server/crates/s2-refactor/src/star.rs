@@ -1,0 +1,310 @@
+//! Write a `*` out as the columns it stands for, and put the table name before column
+//! names: edits of the text that keep what the model returns.
+
+use std::path::Path;
+
+use s2_catalog::{Completeness, SchemaLookup};
+use s2_lineage::{Block, BlockId, BlockOutput, InputSource};
+use s2_sql::TextSpan;
+
+use crate::World;
+use crate::changes::{ChangeSet, Edit, Proof};
+use crate::column::{display_node, find_error_line};
+use crate::names::is_plain_name;
+use crate::refusal::Refusal;
+use crate::syntax::{Item, ItemShape};
+use crate::verify::{prepare_check, refuse_difference, verify_model};
+use crate::view::{ModelView, Place, RenderView};
+
+/// A column a `*` stands for, and the table that has it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct StarColumn {
+    table: String,
+    name: String,
+}
+
+/// The `*` at `offset`, written out; or why it cannot be.
+pub fn plan_expand_star(
+    world: &World,
+    file: &Path,
+    offset: usize,
+) -> Result<ChangeSet, Refusal> {
+    let view = world.find_view_of_file(file).ok_or(Refusal::NoName)?;
+    if let Some(line) = find_error_line(&view) {
+        return Err(Refusal::FileError {
+            file: view.path.clone(),
+            line,
+        });
+    }
+    let (render, item) = find_star_item(&view, offset)
+        .ok_or_else(|| nothing("There is no `*` here to expand."))?;
+    let Place::Written(star) = view.find_place(render, item.span) else {
+        return Err(nothing(
+            "This `*` is written by a macro: its columns are not written out here.",
+        ));
+    };
+    let columns = find_star_columns(world, render, item.span)?;
+    let edits = write_columns(&view, render, item, star, &columns)?;
+    let title = format!("Expand `*` to {} columns", columns.len());
+    let mut changes = ChangeSet::new(title, Proof::SameResult);
+    changes.edits = edits;
+    prove(world, &view, &changes)?;
+    Ok(changes)
+}
+
+/// How many columns the `*` at `offset` stands for, or why they are not all known.
+pub fn count_star_columns(
+    world: &World,
+    file: &Path,
+    offset: usize,
+) -> Result<usize, Refusal> {
+    let view = world.find_view_of_file(file).ok_or(Refusal::NoName)?;
+    let (render, item) = find_star_item(&view, offset)
+        .ok_or_else(|| nothing("There is no `*` here to expand."))?;
+    Ok(find_star_columns(world, render, item.span)?.len())
+}
+
+pub(crate) fn nothing(text: &str) -> Refusal {
+    Refusal::NothingToDo {
+        what: text.to_string(),
+    }
+}
+
+pub(crate) fn prove(
+    world: &World,
+    view: &ModelView,
+    changes: &ChangeSet,
+) -> Result<(), Refusal> {
+    let check = prepare_check(world, changes);
+    match verify_model(&check, view.node, None).first() {
+        Some(first) => Err(refuse_difference(first)),
+        None => Ok(()),
+    }
+}
+
+/// The wildcard item that the offset is on, in the first render that has one.
+fn find_star_item<'v, 'w>(
+    view: &'v ModelView<'w>,
+    offset: usize,
+) -> Option<(&'v RenderView<'w>, &'v Item)> {
+    for render in &view.renders {
+        for copy in render.gather_compiled_copies(TextSpan::new(offset, offset)) {
+            let item = render.syntax.items.iter().find(|item| {
+                item.shape == ItemShape::Wildcard
+                    && item.span.start <= copy.start
+                    && copy.start <= item.span.end
+            });
+            if let Some(item) = item {
+                return Some((render, item));
+            }
+        }
+    }
+    None
+}
+
+/// The columns, in order, of every input the star at `star` reads.
+fn find_star_columns(
+    world: &World,
+    render: &RenderView,
+    star: TextSpan,
+) -> Result<Vec<StarColumn>, Refusal> {
+    let shape = &render.lineage.shape;
+    let mut columns = Vec::new();
+    for block in &shape.blocks {
+        let Block::Select(select) = block else {
+            continue;
+        };
+        for output in &select.outputs {
+            let BlockOutput::Star { input, at } = output else {
+                continue;
+            };
+            if s2_sql::locate_span(&render.compiled, *at) != Some(star) {
+                continue;
+            }
+            let Some(read) = select.inputs.get(*input) else {
+                continue;
+            };
+            for name in read_input_columns(world, render, &read.source)? {
+                columns.push(StarColumn {
+                    table: read.name.clone(),
+                    name,
+                });
+            }
+        }
+    }
+    Ok(columns)
+}
+
+fn read_input_columns(
+    world: &World,
+    render: &RenderView,
+    source: &InputSource,
+) -> Result<Vec<String>, Refusal> {
+    match source {
+        InputSource::Relation(key) => {
+            let found = world.project.catalog.find_relation(key);
+            let node = world.project.snapshot.enabled_nodes().find(|node| {
+                node.relation.database.eq_ignore_ascii_case(&key.database)
+                    && node.relation.table.eq_ignore_ascii_case(&key.table)
+            });
+            let shown = node
+                .map(display_node)
+                .unwrap_or(format!("{}.{}", key.database, key.table));
+            match found {
+                Some((_, schema))
+                    if schema.completeness == Completeness::Closed
+                        && !schema.columns.is_empty() =>
+                {
+                    Ok(schema
+                        .columns
+                        .iter()
+                        .map(|column| column.name.clone())
+                        .collect())
+                }
+                _ => Err(Refusal::StarGuess { relation: shown }),
+            }
+        }
+        InputSource::Block(id) => read_block_columns(world, render, *id),
+        InputSource::Opaque => Err(Refusal::StarGuess {
+            relation: "this input".to_string(),
+        }),
+    }
+}
+
+fn read_block_columns(
+    world: &World,
+    render: &RenderView,
+    block: BlockId,
+) -> Result<Vec<String>, Refusal> {
+    match render.lineage.shape.block(block) {
+        Some(Block::Select(select)) => {
+            let mut names = Vec::new();
+            for output in &select.outputs {
+                match output {
+                    BlockOutput::Column { name, .. } => names.push(name.clone()),
+                    BlockOutput::Star { input, .. } => {
+                        let read = select.inputs.get(*input).ok_or(Refusal::NoName)?;
+                        names.extend(read_input_columns(world, render, &read.source)?);
+                    }
+                }
+            }
+            Ok(names)
+        }
+        Some(Block::SetOperation(operation)) => match operation.branches.first() {
+            Some(first) => read_block_columns(world, render, *first),
+            None => Err(Refusal::NoName),
+        },
+        _ => Err(Refusal::StarGuess {
+            relation: "this input".to_string(),
+        }),
+    }
+}
+
+/// A name written the way it can stand in a select.
+fn write_name(name: &str) -> String {
+    match is_plain_name(name) {
+        true => name.to_string(),
+        false => format!("`{}`", name.replace('`', "``")),
+    }
+}
+
+fn write_columns(
+    view: &ModelView,
+    render: &RenderView,
+    item: &Item,
+    star: TextSpan,
+    columns: &[StarColumn],
+) -> Result<Vec<Edit>, Refusal> {
+    let item_text = render.compiled.slice(item.span).to_string();
+    let qualified = item_text
+        .trim_end()
+        .strip_suffix('*')
+        .filter(|rest| !rest.is_empty())
+        .map(str::to_string);
+    let several_tables = columns
+        .windows(2)
+        .any(|pair| pair[0].table != pair[1].table);
+    let written: Vec<String> = columns
+        .iter()
+        .map(|column| match (&qualified, several_tables) {
+            (Some(prefix), _) => format!("{prefix}{}", write_name(&column.name)),
+            (None, true) => {
+                format!("{}.{}", write_name(&column.table), write_name(&column.name))
+            }
+            (None, false) => write_name(&column.name),
+        })
+        .collect();
+    let select_span = find_select_keyword(view, render, item.span);
+    let alone = render
+        .syntax
+        .items
+        .iter()
+        .filter(|other| {
+            select_of_item(render, other.span) == select_of_item(render, item.span)
+        })
+        .count()
+        == 1;
+    let text = view.template.as_str();
+    let (span, replacement) = match (alone, select_span) {
+        (true, Some(keyword)) => {
+            let indent = line_indent(text, keyword.start);
+            let inner = format!("{indent}    ");
+            let after =
+                star.end + text[star.end..].len() - text[star.end..].trim_start().len();
+            let more = after < text.len() && !text[after..].starts_with([')', ';']);
+            let list = written.join(&format!(",\n{inner}"));
+            let tail = match more {
+                true => format!("\n{indent}"),
+                false => String::new(),
+            };
+            let end = match more {
+                true => after,
+                false => star.end,
+            };
+            (
+                TextSpan::new(keyword.end, end),
+                format!("\n{inner}{list}{tail}"),
+            )
+        }
+        _ => (star, written.join(", ")),
+    };
+    Ok(vec![Edit::replace(
+        view.path.clone(),
+        &view.template,
+        span,
+        &replacement,
+        None,
+    )])
+}
+
+fn select_of_item(render: &RenderView, span: TextSpan) -> Option<TextSpan> {
+    render
+        .syntax
+        .selects
+        .iter()
+        .filter(|select| select.span.contains(span))
+        .min_by_key(|select| select.span.len())
+        .map(|select| select.span)
+}
+
+/// The `select` keyword of the select that holds the item, in the template.
+fn find_select_keyword(
+    view: &ModelView,
+    render: &RenderView,
+    item: TextSpan,
+) -> Option<TextSpan> {
+    let select = select_of_item(render, item)?;
+    let word = TextSpan::new(select.start, select.start + "select".len());
+    match view.find_place(render, word) {
+        Place::Written(at) => Some(at),
+        _ => None,
+    }
+}
+
+fn line_indent(text: &str, offset: usize) -> String {
+    let start = text[..offset].rfind('\n').map_or(0, |at| at + 1);
+    text[start..]
+        .chars()
+        .take_while(|character| *character == ' ' || *character == '\t')
+        .collect()
+}
