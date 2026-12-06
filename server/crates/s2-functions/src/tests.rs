@@ -1211,3 +1211,16 @@ fn differing_facts_are_named_with_both_answers_and_at_most_forty_names() {
     assert!(message.starts_with("50 of 379"), "{message}");
     assert!(message.ends_with("and 10 more"), "{message}");
 }
+
+#[test]
+fn how_many_arguments_a_function_takes_is_a_phrase() {
+    let how_many = |name: &str| describe_how_many(function(name));
+    assert_eq!(how_many("sum"), "1 argument");
+    assert_eq!(how_many("nullif"), "2 arguments");
+    assert_eq!(how_many("substring"), "2 or 3 arguments");
+    assert_eq!(how_many("row_number"), "no arguments");
+    assert_eq!(
+        describe_counts(function("nullif")),
+        format!("Takes 2 arguments (measured on {}).", measured_on())
+    );
+}

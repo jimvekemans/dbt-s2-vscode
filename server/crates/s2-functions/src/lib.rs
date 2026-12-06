@@ -515,14 +515,24 @@ pub fn describe_kind(function: &Function) -> &'static str {
 /// What a card claims when nobody wrote words: `Takes 2 arguments (measured on
 /// SingleStore 10.10).`
 pub fn describe_counts(function: &Function) -> String {
+    match describe_how_many(function).as_str() {
+        "" => String::new(),
+        how_many => format!("Takes {how_many} (measured on {}).", measured_on()),
+    }
+}
+
+/// How many arguments the usual form takes, as a phrase: `2 arguments`, `2 or 3
+/// arguments`, `1 or more arguments`, `an even number of arguments`, `no arguments`;
+/// empty when no count was measured.
+pub fn describe_how_many(function: &Function) -> String {
     let counts = function.usual_counts();
     let only_even = counts.iter().all(|count| count % 2 == 0)
         && COUNTS_TRIED
             .into_iter()
             .filter(|count| count % 2 == 1 && *count < function.most_count())
             .all(|count| function.is_refused(count));
-    let how_many = match counts {
-        [] => return String::new(),
+    match counts {
+        [] => String::new(),
         [0] => "no arguments".to_string(),
         [1] => "1 argument".to_string(),
         [only] => format!("{only} arguments"),
@@ -534,6 +544,5 @@ pub fn describe_counts(function: &Function) -> String {
             let others: Vec<String> = others.iter().map(usize::to_string).collect();
             format!("{} or {last} arguments", others.join(", "))
         }
-    };
-    format!("Takes {how_many} (measured on {}).", measured_on())
+    }
 }
