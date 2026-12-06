@@ -24,7 +24,8 @@ pub use outcome::{
     RunEnd, RunStop, Severity, SkipCause, TestCounts, read_run,
 };
 pub use runs::{
-    KEPT_RUNS, RUNS_FILE, RunEntry, keep_run, read_runs, write_runs, write_runs_rows,
+    KEPT_RUNS, KeptModel, OUTCOMES_FILE, RUNS_FILE, RunEntry, keep_run, read_outcomes,
+    read_runs, write_outcomes, write_runs, write_runs_rows,
 };
 pub use text::{
     EndMessage, EndSeverity, Since, write_build_project_question, write_duration,

@@ -1140,6 +1140,9 @@ fn apply_event(connection: &Connection, state: &mut State, event: WorkerEvent) {
             if let Some(diagnostics) = diagnostics {
                 publish_diagnostics(connection, state, diagnostics);
             }
+            for uri in state.dbt.take_restored() {
+                republish_diagnostics(connection, state, &uri);
+            }
             state.unread_saves.clear();
             start_waiting_previews(connection, state, false);
             refresh_code_lenses(connection, state);

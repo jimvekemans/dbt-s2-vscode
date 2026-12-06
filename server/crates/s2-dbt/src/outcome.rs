@@ -5,6 +5,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use chrono::{DateTime, FixedOffset};
+use serde::{Deserialize, Serialize};
 
 use crate::files::{
     ManifestFile, ManifestNode, NodeResult, read_manifest, read_results,
@@ -51,7 +52,7 @@ pub enum RunStop {
     NotFound,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ModelOutcome {
     pub unique_id: String,
     pub name: String,
@@ -61,7 +62,7 @@ pub struct ModelOutcome {
     pub tests: TestCounts,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum ModelState {
     Built {
         seconds: f64,
@@ -77,7 +78,7 @@ pub enum ModelState {
 }
 
 /// What failed before a skipped model.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum SkipCause {
     ModelFailed(String),
     TestFailed(String),
@@ -85,7 +86,7 @@ pub enum SkipCause {
 }
 
 /// Of the tests attached to a model that ran; skipped tests are not counted.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TestCounts {
     pub passed: usize,
     pub failed: usize,
@@ -99,7 +100,7 @@ impl TestCounts {
 }
 
 /// A problem to publish, with `dbt` as its source.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Problem {
     /// The model it belongs to: a newer run that includes it takes it away.
     pub model: String,
@@ -111,13 +112,13 @@ pub struct Problem {
     pub message: String,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Severity {
     Error,
     Warning,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ProblemCode {
     BuildFailed,
     TestFailed,
@@ -133,13 +134,15 @@ impl ProblemCode {
 }
 
 /// From 0; characters in UTF-16 units, as LSP counts them.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize,
+)]
 pub struct Point {
     pub line: u32,
     pub character: u32,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Place {
     pub start: Point,
     pub end: Point,

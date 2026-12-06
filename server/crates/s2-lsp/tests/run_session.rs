@@ -37,6 +37,10 @@ const TESTS: &[Test] = &[
     ),
     ("runs_survive_a_restart", runs_survive_a_restart),
     (
+        "lenses_and_problems_survive_a_restart",
+        lenses_and_problems_survive_a_restart,
+    ),
+    (
         "the_command_line_comes_from_the_server",
         the_command_line_comes_from_the_server,
     ),
@@ -667,6 +671,41 @@ fn a_refusal_in_a_macros_output_is_placed_on_the_macro_call() {
             "1:7-1:22 1 dbt build-failed {}",
             golden("problems", 0)
         )]
+    );
+    client.shutdown();
+}
+
+fn lenses_and_problems_survive_a_restart() {
+    let mut client = Client::start("restart-lenses", json!({}));
+    let ended = chrono::Utc::now().to_rfc3339();
+    client.end_run("runModel", "broken_orders", "refused", &ended);
+    client.end_run("testModel", "stg_orders", "test_warned", &ended);
+    let before = (client.lenses(BROKEN), client.lenses(STAGING));
+    let broken_problems = client.problems(BROKEN).unwrap();
+    assert_eq!(client.problems(STAGING_YAML).unwrap().len(), 2);
+    let scratch = client.shutdown();
+    // Saved after the run, while dbt S2 was not running.
+    std::thread::sleep(Duration::from_millis(1100));
+    let project = scratch.join("running/shop");
+    for file in [STAGING, STAGING_YAML] {
+        let text = std::fs::read_to_string(project.join(file)).unwrap();
+        std::fs::write(project.join(file), text).unwrap();
+    }
+    let mut client = Client::resume(scratch, json!({}));
+    assert_eq!(client.lenses(BROKEN), before.0);
+    assert_eq!(client.problems(BROKEN).unwrap(), broken_problems);
+    assert_eq!(
+        client.lenses(STAGING),
+        vec![
+            before.1[0].clone(),
+            format!("{} · changed since", before.1[1])
+        ]
+    );
+    assert!(
+        client
+            .problems(STAGING_YAML)
+            .is_none_or(|problems| problems.is_empty()),
+        "the problems of a file saved since the run are not read back"
     );
     client.shutdown();
 }

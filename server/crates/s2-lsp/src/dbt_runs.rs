@@ -34,9 +34,14 @@ pub struct DbtRunState {
     /// By URI of the model's file.
     outcomes: BTreeMap<String, KeptOutcome>,
     problems: Vec<KeptProblem>,
+    outcomes_path: PathBuf,
+    /// Files whose problems were read back from the last session and not yet published.
+    restored: BTreeSet<String>,
 }
 
 struct KeptOutcome {
+    /// Project-relative.
+    file: String,
     outcome: ModelOutcome,
     ended: DateTime<FixedOffset>,
     since: Since,
@@ -46,6 +51,7 @@ struct KeptProblem {
     model: String,
     uri: String,
     diagnostic: Diagnostic,
+    problem: s2_dbt::Problem,
 }
 
 impl DbtRunState {
@@ -54,7 +60,7 @@ impl DbtRunState {
         root: PathBuf,
         cache_dir: &Path,
     ) -> DbtRunState {
-        DbtRunState {
+        let mut state = DbtRunState {
             root,
             target: options.target.clone(),
             profiles_dir: options.profiles_dir.clone(),
@@ -62,7 +68,77 @@ impl DbtRunState {
             runs_path: cache_dir.join(s2_dbt::RUNS_FILE),
             outcomes: BTreeMap::new(),
             problems: Vec::new(),
+            outcomes_path: cache_dir.join(s2_dbt::OUTCOMES_FILE),
+            restored: BTreeSet::new(),
+        };
+        state.restore_outcomes();
+        state
+    }
+
+    /// The outcomes the last session kept; a file saved since its run has `changed
+    /// since` on its lens and none of its problems.
+    fn restore_outcomes(&mut self) {
+        let saved_after = |file: &str, ended: &DateTime<FixedOffset>| {
+            std::fs::metadata(self.root.join(file))
+                .and_then(|found| found.modified())
+                .is_ok_and(|modified| DateTime::<Local>::from(modified) > *ended)
+        };
+        for kept in s2_dbt::read_outcomes(&self.outcomes_path) {
+            let since = match saved_after(&kept.file, &kept.ended) {
+                true => Since::Changed,
+                false => Since::Unchanged,
+            };
+            let problems: Vec<KeptProblem> = kept
+                .problems
+                .iter()
+                .filter(|problem| !saved_after(&problem.file, &kept.ended))
+                .map(|problem| self.keep_problem(problem))
+                .collect();
+            self.restored
+                .extend(problems.iter().map(|problem| problem.uri.clone()));
+            self.problems.extend(problems);
+            let uri = uri_from_path(&self.root.join(&kept.file));
+            let outcome = KeptOutcome {
+                file: kept.file,
+                outcome: kept.outcome,
+                ended: kept.ended,
+                since,
+            };
+            self.outcomes.insert(uri, outcome);
         }
+    }
+
+    /// The files whose problems were read back, once: published with the project.
+    pub fn take_restored(&mut self) -> BTreeSet<String> {
+        std::mem::take(&mut self.restored)
+    }
+
+    fn keep_problem(&self, problem: &s2_dbt::Problem) -> KeptProblem {
+        KeptProblem {
+            model: problem.model.clone(),
+            uri: uri_from_path(&self.root.join(&problem.file)),
+            diagnostic: convert_problem(problem),
+            problem: problem.clone(),
+        }
+    }
+
+    fn write_outcomes(&self) -> std::io::Result<()> {
+        let models: Vec<s2_dbt::KeptModel> = self
+            .outcomes
+            .values()
+            .map(|kept| s2_dbt::KeptModel {
+                file: kept.file.clone(),
+                outcome: kept.outcome.clone(),
+                ended: kept.ended,
+                problems: self
+                    .problems
+                    .iter()
+                    .filter(|problem| problem.model == kept.outcome.unique_id)
+                    .map(|problem| problem.problem.clone())
+                    .collect(),
+            })
+            .collect();
+        s2_dbt::write_outcomes(&self.outcomes_path, &models)
     }
 
     /// `profile_target` is the default target live mode found, for the question.
@@ -172,7 +248,13 @@ impl DbtRunState {
             let Some(uri) = self.find_model_uri(analysis, model) else {
                 continue;
             };
+            let Some(file) = path_from_uri(&uri).and_then(|path| {
+                Some(path.strip_prefix(&self.root).ok()?.to_path_buf())
+            }) else {
+                continue;
+            };
             let kept = KeptOutcome {
+                file: file.display().to_string(),
                 outcome: model.clone(),
                 ended: run.ended,
                 since: Since::Unchanged,
@@ -180,13 +262,9 @@ impl DbtRunState {
             self.outcomes.insert(uri, kept);
         }
         for problem in &run.problems {
-            let uri = uri_from_path(&self.root.join(&problem.file));
-            touched.insert(uri.clone());
-            self.problems.push(KeptProblem {
-                model: problem.model.clone(),
-                uri,
-                diagnostic: convert_problem(problem),
-            });
+            let kept = self.keep_problem(problem);
+            touched.insert(kept.uri.clone());
+            self.problems.push(kept);
         }
         let entry = RunEntry {
             command,
@@ -198,6 +276,9 @@ impl DbtRunState {
         let runs = s2_dbt::keep_run(s2_dbt::read_runs(&self.runs_path), entry);
         s2_dbt::write_runs(&self.runs_path, &runs).map_err(|error| {
             format!("cannot write {}: {error}", self.runs_path.display())
+        })?;
+        self.write_outcomes().map_err(|error| {
+            format!("cannot write {}: {error}", self.outcomes_path.display())
         })?;
         let message = s2_dbt::write_end_message(&run);
         let ended = DbtRunEnded {
