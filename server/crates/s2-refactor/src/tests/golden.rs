@@ -82,3 +82,15 @@ fn explore_every_column() {
         }
     }
 }
+
+#[test]
+fn renaming_a_column_follows_it_downstream_and_into_yaml() {
+    let vault = Vault::rename_vault();
+    let world = vault.world();
+    let thing = find_column(&world, "sat_customer", "dv_load_ts").unwrap();
+    let changes = match plan_rename(&world, &thing, "loaded_at") {
+        Ok(changes) => changes,
+        Err(refusal) => panic!("{}", describe_refusal(&refusal)),
+    };
+    assert_eq!(describe_change_set(&changes), golden("a column in YAML only", 0));
+}

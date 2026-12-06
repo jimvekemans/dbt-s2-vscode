@@ -10,6 +10,7 @@ use s2_sql::TextSpan;
 use crate::World;
 use crate::column::{display_node, plan_column_rename, plan_file_column_rename};
 use crate::inline::plan_name_rename;
+use crate::model::{plan_macro_rename, plan_model_rename};
 use crate::syntax::DefinitionKind;
 use crate::changes::ChangeSet;
 use crate::origin::Origin;
@@ -114,8 +115,14 @@ pub(crate) fn find_passed_from(world: &World, column: &ColumnId) -> Option<Colum
 
 /// The change that renames `thing` to `new`, proven, or why it cannot be.
 pub fn plan_rename(world: &World, thing: &Thing, new: &str) -> Result<ChangeSet, Refusal> {
+    let saved = World {
+        open: None,
+        ..*world
+    };
     match thing {
-        Thing::Column(column) => plan_column_rename(world, column, new),
+        Thing::Column(column) => {
+            refuse_unsaved(world, plan_column_rename(&saved, column, new)?)
+        }
         Thing::Cte { file, name, defined } => {
             plan_name_rename(world, file, DefinitionKind::Cte, name, *defined, new)
         }
@@ -125,6 +132,22 @@ pub fn plan_rename(world: &World, thing: &Thing, new: &str) -> Result<ChangeSet,
         Thing::FileColumn { file, name, defined } => {
             plan_file_column_rename(world, file, name, *defined, new)
         }
-        _ => Err(Refusal::NoName),
+        Thing::Model(model) => refuse_unsaved(world, plan_model_rename(&saved, model, new, None)?),
+        Thing::Macro(name) => refuse_unsaved(world, plan_macro_rename(&saved, name, new)?),
+    }
+}
+
+/// A change that leaves the file reads the saved project: the files it changes must
+/// be saved.
+fn refuse_unsaved(world: &World, changes: ChangeSet) -> Result<ChangeSet, Refusal> {
+    let unsaved = changes
+        .edits
+        .iter()
+        .map(|edit| &edit.file)
+        .chain(changes.renamed_files.iter().map(|rename| &rename.from))
+        .find(|file| world.unsaved.contains(file));
+    match unsaved {
+        Some(file) => Err(Refusal::Unsaved { file: file.clone() }),
+        None => Ok(changes),
     }
 }

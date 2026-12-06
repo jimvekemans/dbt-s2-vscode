@@ -175,7 +175,8 @@ fn describe_edits(changes: &ChangeSet) -> Vec<String> {
         .iter()
         .map(|edit| edit.at.line.to_string().len())
         .max()
-        .unwrap_or(1);
+        .unwrap_or(1)
+        .max(2);
     let column_width = changes
         .edits
         .iter()

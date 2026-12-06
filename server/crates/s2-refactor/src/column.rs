@@ -45,6 +45,16 @@ pub(crate) fn check_new_name(
     Ok(())
 }
 
+/// A name that dbt S2 writes: letters, digits and `_`.
+pub(crate) fn check_new_name_plain(new: &str) -> Result<(), Refusal> {
+    match is_plain_name(new) {
+        true => Ok(()),
+        false => Err(Refusal::NotAName {
+            new: new.to_string(),
+        }),
+    }
+}
+
 /// What the models name a node: a model by name, a source as `source.table`.
 pub(crate) fn display_node(node: &ProjectNode) -> String {
     match node.kind {

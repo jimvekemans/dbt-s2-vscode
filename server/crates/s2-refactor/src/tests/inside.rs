@@ -37,3 +37,21 @@ fn explore_inside() {
     let changes = rename(&vault, ORDERS, 45, 19, "nth_order").unwrap();
     println!("{}", describe_change_set(&changes));
 }
+
+#[test]
+fn renaming_a_model_file_updates_every_ref() {
+    let vault = Vault::rename_vault();
+    let found = find_at(&vault, "models/marts/customer_orders.sql", 15, 27).unwrap();
+    let changes = plan_rename(&vault.world(), &found.thing, "sat_order_v2").unwrap();
+    assert_eq!(describe_change_set(&changes), golden("a model's name", 0));
+}
+
+#[test]
+fn renaming_a_macro_changes_its_definition_and_its_calls() {
+    let vault = Vault::rename_vault();
+    for (file, line, column) in [("macros/import_chunked.sql", 2, 10), ("models/marts/customer_orders_lost.sql", 9, 4)] {
+        let found = find_at(&vault, file, line, column).unwrap();
+        let changes = plan_rename(&vault.world(), &found.thing, "import_cte").unwrap();
+        assert_eq!(describe_change_set(&changes), golden("a macro's name", 0));
+    }
+}

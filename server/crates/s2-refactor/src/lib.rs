@@ -7,6 +7,7 @@ mod column;
 mod find;
 mod inline;
 mod macros;
+mod model;
 mod names;
 mod origin;
 mod ports;
