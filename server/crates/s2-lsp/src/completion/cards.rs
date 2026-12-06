@@ -5,15 +5,16 @@ use std::path::Path;
 
 use s2_cards::Card;
 use s2_graph::ColumnId;
-use s2_lineage::BaseColumn;
+use s2_lineage::{BaseColumn, SymbolKind};
 use s2_project::{NodeId, NodeKind};
 use s2_sourcemap::TextSpan;
 
-use crate::analysis::Analysis;
+use crate::analysis::{Analysis, LocatedTarget};
 use crate::completion::CardOf;
 use crate::hover::{
     ItemView, ProjectVars, describe_column, describe_cte, describe_function,
-    describe_item, describe_macro, describe_setting, describe_table, describe_variable,
+    describe_item, describe_macro, describe_setting, describe_star_column,
+    describe_table, describe_variable,
 };
 use crate::names::gather_cte_names;
 use crate::navigate::name_of_item;
@@ -65,11 +66,24 @@ pub fn describe_card(of: &CardOf, context: &CardContext) -> Option<Card> {
         CardOf::CteColumn { cte, column } => {
             let (view, definition) = find_cte(context, cte)?;
             let body = view.render.find_cte_body(definition)?;
-            let item = view.render.items.iter().copied().find(|item| {
+            let written = view.render.items.iter().copied().find(|item| {
                 body.contains(*item)
                     && name_of_item(view.render, *item).eq_ignore_ascii_case(column)
+            });
+            if let Some(item) = written {
+                return Some(Card::Column(describe_item(&view, item, None)));
+            }
+            // A star passes it on: the card of a line that reads it.
+            let read = view.render.symbols.iter().find(|symbol| {
+                symbol.kind == SymbolKind::Column
+                    && symbol.name.eq_ignore_ascii_case(column)
+                    && matches!(
+                        symbol.targets.first(),
+                        Some(LocatedTarget::Definition(star))
+                            if view.render.is_star(*star) && body.contains(*star)
+                    )
             })?;
-            Some(Card::Column(describe_item(&view, item, None)))
+            Some(Card::Column(describe_star_column(&view, read)))
         }
         CardOf::ModelColumn { model, column } => {
             let project = project?;

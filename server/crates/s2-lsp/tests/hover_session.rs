@@ -722,14 +722,8 @@ fn macro_cards_say_what_the_call_renders_to() {
 
     let found = client.hover(CUSTOMER_ORDERS, "chunk_where", 3).unwrap();
     let chunk_where = compiled_chunk_where(&mut client);
-    let expected = golden("a macro of the adapter")
-        .replace("**chunk_where**(column)", "**chunk_where**")
-        .replace("{rendered}", &chunk_where);
-    assert_eq!(
-        plain(&found),
-        expected,
-        "the engine tells no parameters of its own macros"
-    );
+    let expected = golden("a macro of the adapter").replace("{rendered}", &chunk_where);
+    assert_eq!(plain(&found), expected);
 
     let found = client
         .hover(CUSTOMER_ORDERS, "ref('hub_customer')", 1)

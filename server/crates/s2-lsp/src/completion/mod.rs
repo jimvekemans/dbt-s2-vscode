@@ -256,12 +256,6 @@ fn write_as_table_name(item: &mut Candidate, known: &Known) {
             .iter()
             .find(|model| model.name == *name)
             .map(|model| model.relation.clone()),
-        Subject::Source { source, table } => known
-            .index
-            .sources
-            .iter()
-            .find(|found| found.source == *source && found.table == *table)
-            .map(|found| found.relation.clone()),
         _ => None,
     };
     if let Some(relation) = relation

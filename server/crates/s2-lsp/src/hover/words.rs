@@ -176,7 +176,12 @@ pub fn describe_macro(
         Some((path, line)) => describe_written_macro(analysis, name, path, line)?,
         None if analysis.has_engine_macro(name) => DefinedMacro {
             name: name.to_string(),
-            parameters: None,
+            parameters: analysis
+                .completion()
+                .macros
+                .iter()
+                .find(|info| info.name == name)
+                .map(|info| info.parameters.clone()),
             origin: MacroOrigin::Adapter,
             description: None,
             rendered: None,
