@@ -102,25 +102,41 @@ select t.hub_order_hkey, t.order_ts, {{ col("T.amount") }}
 from orders as t
 "#;
 
-/// A stand-in for `sqlfmt`: a shell script run by `/bin/sh` (not executed itself, so
-/// no "text file busy" while other tests start processes), in a folder of its own.
-fn stand_in(name: &str, script: &str) -> SqlfmtCommand {
-    let folder = prepare_folder(name);
-    let path = folder.join("sqlfmt.sh");
+/// A stand-in for `sqlfmt`: the shell script `name.sh` in `folder`, run by `/bin/sh`
+/// (not executed itself, so no "text file busy" while other tests start processes),
+/// started in `folder`.
+fn stand_in(folder: &Path, name: &str, script: &str) -> SqlfmtCommand {
+    let path = folder.join(format!("{name}.sh"));
     std::fs::write(&path, script).unwrap();
     SqlfmtCommand::new("/bin/sh")
         .with_arguments([path.to_string_lossy().into_owned()])
-        .in_folder(&folder)
+        .in_folder(folder)
 }
 
-/// An empty folder of its own for one test.
-fn prepare_folder(name: &str) -> PathBuf {
+/// An empty folder for one test, removed when it goes out of scope, a failed
+/// assertion included.
+struct TestFolder(PathBuf);
+
+impl std::ops::Deref for TestFolder {
+    type Target = Path;
+
+    fn deref(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for TestFolder {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn prepare_folder(name: &str) -> TestFolder {
     let folder = std::env::temp_dir()
-        .join(format!("s2-format-tests-{}", std::process::id()))
-        .join(name);
+        .join(format!("s2-format-tests-{}-{name}", std::process::id()));
     let _ = std::fs::remove_dir_all(&folder);
     std::fs::create_dir_all(&folder).unwrap();
-    folder
+    TestFolder(folder)
 }
 
 #[test]
@@ -134,7 +150,8 @@ fn a_file_checked_against_itself_is_unchanged() {
     let (before, after) = golden_pair();
     assert_layout_only(&before, &before);
     assert_layout_only(&after, &after);
-    let echo = stand_in("itself", "exec cat\n");
+    let folder = prepare_folder("itself");
+    let echo = stand_in(&folder, "itself", "exec cat\n");
     assert_eq!(format_text(&before, &echo), FormatOutcome::Unchanged);
 }
 
@@ -143,8 +160,7 @@ fn a_layout_only_result_is_applied() {
     let (before, after) = golden_pair();
     let folder = prepare_folder("applied");
     std::fs::write(folder.join("after.sql"), &after).unwrap();
-    let writes_after = stand_in("applied-script", "cat > /dev/null\ncat after.sql\n")
-        .in_folder(&folder);
+    let writes_after = stand_in(&folder, "applied", "cat > /dev/null\ncat after.sql\n");
     assert_eq!(
         format_text(&before, &writes_after),
         FormatOutcome::Formatted(after)
@@ -472,6 +488,10 @@ fn every_refusal_reads_as_the_golden_shows() {
         },
         refuse(TABLE_BEFORE, TABLE_AFTER),
         refuse(ALIAS_BEFORE, ALIAS_AFTER),
+        refuse(
+            "with Orders as (select 1) select * from orders",
+            "with orders as (select 1) select * from orders",
+        ),
         NotFormatted::SqlfmtRefused {
             message: "{its message}".to_string(),
         },
@@ -479,6 +499,15 @@ fn every_refusal_reads_as_the_golden_shows() {
         NotFormatted::NoAnswer {
             limit: Duration::from_secs(10),
         },
+        NotFormatted::NoAnswer {
+            limit: Duration::from_secs(3),
+        },
+        NotFormatted::CouldNotStart {
+            program: "{program}".to_string(),
+            reason: "{reason}".to_string(),
+        },
+        NotFormatted::Unreadable(Side::Text),
+        NotFormatted::Unreadable(Side::Result),
     ];
     let described: Vec<String> = reasons.iter().map(describe_refusal).collect();
     assert_eq!(
@@ -488,40 +517,38 @@ fn every_refusal_reads_as_the_golden_shows() {
 }
 
 #[test]
-fn messages_the_golden_does_not_show_read_the_same_way() {
-    assert_eq!(
-        describe_refusal(&NotFormatted::CteTakesTable {
-            cte: "Orders".to_string(),
-            sqlfmt_writes: "orders".to_string(),
-        }),
-        "Not formatted: sqlfmt would write the CTE `Orders` as `orders`, the name of a table this file reads, and SingleStore tells the two apart. The file is unchanged."
-    );
-    assert_eq!(
-        describe_refusal(&NotFormatted::NoAnswer {
-            limit: Duration::from_secs(1),
-        }),
-        "Not formatted: sqlfmt did not answer within 1 second."
-    );
-    assert_eq!(
-        describe_refusal(&NotFormatted::NoAnswer {
-            limit: Duration::from_millis(750),
-        }),
-        "Not formatted: sqlfmt did not answer within 750 milliseconds."
-    );
-    for reason in [
-        NotFormatted::JinjaIncomplete,
-        NotFormatted::Unreadable(Side::Text),
-        NotFormatted::Unreadable(Side::Result),
-        NotFormatted::CouldNotStart {
-            program: "sqlfmt".to_string(),
-            reason: "permission denied".to_string(),
-        },
-    ] {
-        let line = describe_refusal(&reason);
-        assert!(line.starts_with("Not formatted: "), "{line}");
-        assert!(line.ends_with(" The file is unchanged."), "{line}");
-        assert!(!line.contains('\n'), "{line}");
+fn a_short_limit_says_what_format_document_gives() {
+    let cases = [
+        (
+            Duration::from_secs(3),
+            "3 seconds. Format Document gives it 10.",
+        ),
+        (
+            Duration::from_secs(1),
+            "1 second. Format Document gives it 10.",
+        ),
+        (
+            Duration::from_millis(750),
+            "750 milliseconds. Format Document gives it 10.",
+        ),
+        (Duration::from_secs(10), "10 seconds."),
+        (Duration::from_secs(30), "30 seconds."),
+    ];
+    for (limit, end) in cases {
+        assert_eq!(
+            describe_refusal(&NotFormatted::NoAnswer { limit }),
+            format!("Not formatted: sqlfmt did not answer within {end}")
+        );
     }
+}
+
+#[test]
+fn the_jinja_message_reads_like_the_others() {
+    let line = describe_refusal(&NotFormatted::JinjaIncomplete);
+    assert_eq!(
+        line,
+        "Not formatted: the Jinja of this file is not complete. The file is unchanged."
+    );
 }
 
 #[test]
@@ -584,7 +611,9 @@ fn sqlfmt_is_found_in_the_setting_first_then_on_the_path() {
 #[test]
 fn a_file_sqlfmt_refuses_keeps_its_first_line() {
     // What sqlfmt 0.30.0 writes to standard error for `select a)`, with exit code 2.
+    let folder = prepare_folder("refuses");
     let refusing = stand_in(
+        &folder,
         "refuses",
         r#"cat > /dev/null
 echo '1 file had errors while formatting.' >&2
@@ -603,6 +632,7 @@ exit 2
         "Not formatted: sqlfmt could not read this file: Closing bracket ')' found at 8 before bracket was opened."
     );
     let crashing = stand_in(
+        &folder,
         "crashes",
         "cat > /dev/null\necho 'Traceback (most recent call last):' >&2\necho '  File x' >&2\necho 'ValueError: no' >&2\nexit 1\n",
     );
@@ -612,7 +642,7 @@ exit 2
             message: "ValueError: no".to_string(),
         })
     );
-    let silent = stand_in("silent", "cat > /dev/null\nexit 3\n");
+    let silent = stand_in(&folder, "silent", "cat > /dev/null\nexit 3\n");
     assert_eq!(
         format_text("select 1\n", &silent),
         FormatOutcome::NotFormatted(NotFormatted::SqlfmtRefused {
@@ -623,12 +653,18 @@ exit 2
 
 #[test]
 fn an_answer_that_is_not_utf8_does_not_panic() {
-    let bytes = stand_in("not-utf8", "cat > /dev/null\nprintf 'select \\377\\n'\n");
+    let folder = prepare_folder("not-utf8");
+    let bytes = stand_in(
+        &folder,
+        "not-utf8",
+        "cat > /dev/null\nprintf 'select \\377\\n'\n",
+    );
     assert_eq!(
         format_text("select 1\n", &bytes),
         FormatOutcome::NotFormatted(NotFormatted::Unreadable(Side::Result))
     );
     let error_bytes = stand_in(
+        &folder,
         "not-utf8-error",
         "cat > /dev/null\nprintf 'bad \\377\\n' >&2\nexit 1\n",
     );
@@ -641,8 +677,7 @@ fn an_answer_that_is_not_utf8_does_not_panic() {
 #[test]
 fn an_answer_that_does_not_come_is_stopped_and_reaped() {
     let folder = prepare_folder("slow");
-    let slow = stand_in("slow-script", "echo $$ > pid\nexec sleep 30\n")
-        .in_folder(&folder)
+    let slow = stand_in(&folder, "slow", "echo $$ > pid\nexec sleep 30\n")
         .with_time_limit(Duration::from_millis(300));
     let started = Instant::now();
     let outcome = format_text("select 1\n", &slow);
@@ -670,9 +705,11 @@ fn a_large_file_does_not_deadlock() {
     let line = "select customers.hub_customer_hkey, orders.amount from customers\n";
     let text = line.repeat(2 * 1024 * 1024 / line.len() + 1);
     assert!(text.len() >= 2 * 1024 * 1024);
-    let echo = stand_in("large", "exec cat\n").with_time_limit(Duration::from_secs(60));
+    let folder = prepare_folder("large");
+    let echo = stand_in(&folder, "large", "exec cat\n")
+        .with_time_limit(Duration::from_secs(60));
     assert_eq!(format_text(&text, &echo), FormatOutcome::Unchanged);
-    let keywords = stand_in("large-keywords", "exec sed 's/ from / FROM /'\n")
+    let keywords = stand_in(&folder, "large-keywords", "exec sed 's/ from / FROM /'\n")
         .with_time_limit(Duration::from_secs(60));
     assert_eq!(
         format_text(&text, &keywords),
@@ -683,8 +720,7 @@ fn a_large_file_does_not_deadlock() {
 #[test]
 fn text_with_incomplete_jinja_is_not_sent() {
     let folder = prepare_folder("incomplete");
-    let marking =
-        stand_in("incomplete-script", "touch sent\nexec cat\n").in_folder(&folder);
+    let marking = stand_in(&folder, "incomplete", "touch sent\nexec cat\n");
     for text in ["select {{ ref('a') from b", "{% if x %}select 1"] {
         assert_eq!(
             format_text(text, &marking),
@@ -698,8 +734,7 @@ fn text_with_incomplete_jinja_is_not_sent() {
 #[test]
 fn text_the_sql_tokenizer_cannot_read_is_not_sent() {
     let folder = prepare_folder("unreadable");
-    let marking =
-        stand_in("unreadable-script", "touch sent\nexec cat\n").in_folder(&folder);
+    let marking = stand_in(&folder, "unreadable", "touch sent\nexec cat\n");
     assert_eq!(
         format_text("select 'open\n", &marking),
         FormatOutcome::NotFormatted(NotFormatted::Unreadable(Side::Text))
@@ -774,38 +809,183 @@ fn the_real_sqlfmt_refusal_is_reported() {
 }
 
 #[test]
-fn white_space_a_jinja_dash_strips_is_layout() {
+fn white_space_on_the_dash_side_of_a_tag_is_layout() {
     // What sqlfmt 0.30.0 does to `fixtures/mini_vault/macros/generate_hub.sql`.
     assert_layout_only(
-        "{%- if a -%}{%- set b = 1 -%}{%- endif -%}\nselect x{{- y -}}z",
-        "{%- if a -%}\n    {%- set b = 1 -%}\n{%- endif -%}\nselect x {{- y -}} z",
+        "{%- if a -%}{%- set b = 1 -%}{%- endif -%}\nselect 1",
+        "{%- if a -%}\n    {%- set b = 1 -%}\n{%- endif -%}\nselect 1",
     );
-    // Without the dash the space is in the SQL: `{{ a }}{{ b }}` is one name.
-    assert!(matches!(
-        refuse("select {{ a }}{{ b }}", "select {{ a }} {{ b }}"),
-        NotFormatted::MoreThanLayout { line: 1, .. }
-    ));
-    assert!(matches!(
-        refuse(
+    // Added and taken away, on the left and on the right.
+    assert_layout_only("select x{{- y }} z", "select x\n    {{- y }} z");
+    assert_layout_only("select x {{ y -}}z", "select x {{ y -}}\n z");
+    assert_layout_only("select x\n{{- y -}}\nz", "select x{{- y -}}z");
+}
+
+#[test]
+fn white_space_on_the_side_without_a_dash_is_refused() {
+    // Jinja keeps it: `{{ a }}{{ b }}` is one name, `{{ a }} {{ b }}` two.
+    let refused = [
+        ("select {{ a }}{{ b }}", "select {{ a }} {{ b }}"),
+        ("select x{{- y }}z", "select x{{- y }} z"),
+        ("select x{{ y -}}z", "select x {{ y -}}z"),
+        ("select {{ a }} {{ b }}", "select {{ a }}{{ b }}"),
+        (
             "{%- if d %}{{ d }}{%- endif %}{{ ',' }}",
-            "{%- if d %}{{ d }}{%- endif %} {{ ',' }}"
+            "{%- if d %}{{ d }}{%- endif %} {{ ',' }}",
         ),
-        NotFormatted::MoreThanLayout { line: 1, .. }
-    ));
+    ];
+    for (before, after) in refused {
+        assert!(
+            matches!(
+                refuse(before, after),
+                NotFormatted::MoreThanLayout { line: 1, .. }
+            ),
+            "{before}"
+        );
+    }
 }
 
 #[test]
 fn a_double_dash_without_a_space_is_no_comment_on_singlestore() {
     // sqlfmt writes `-- @`, which turns SQL into a comment.
+    let became = NotFormatted::MoreThanLayout {
+        line: 2,
+        change: Change::Became {
+            written: "--@ note".to_string(),
+            sqlfmt_writes: "-- @ note".to_string(),
+        },
+    };
     assert_eq!(
-        describe("select 1\n--@ note\n", "select 1\n-- @ note\n"),
-        "Not formatted: sqlfmt's result would change more than the layout (line 2: `-` became `-- @ note`). The file is unchanged."
+        refuse("select 1\n--@ note\n", "select 1\n-- @ note\n"),
+        became
     );
     assert_eq!(
         refuse("-- a\n--@ note\nselect 1", "-- a\n-- @ note\nselect 1"),
+        became
+    );
+}
+
+#[test]
+fn a_comment_may_move_past_sql_words() {
+    // What sqlfmt 0.30.0 does in `fixtures/oracle_probe/models/unaliased/`.
+    assert_layout_only("select /* keep */ 1", "select 1  /* keep */");
+    assert_layout_only(
+        "select\n    qty /* inline */ - 1,\n    qty * 4 -- trailing\n    ,\n    code\nfrom t",
+        "select qty  /* inline */\n    - 1,\n    qty * 4,  -- trailing\n    code\nfrom t",
+    );
+}
+
+#[test]
+fn a_comment_never_crosses_a_jinja_tag() {
+    assert_eq!(
+        refuse(
+            "select 1 -- one\n{{ more() }}\nfrom t",
+            "select 1\n{{ more() }}  -- one\nfrom t",
+        ),
         NotFormatted::MoreThanLayout {
             line: 1,
-            change: Change::IsNew("-- @ note".to_string()),
+            change: Change::Moved {
+                moved: "-- one".to_string(),
+                past: "{{ more() }}".to_string(),
+            },
         }
     );
+    assert_eq!(
+        refuse(
+            "select 1;\n-- two\nselect 2",
+            "select 1  -- two\n;\nselect 2",
+        ),
+        NotFormatted::MoreThanLayout {
+            line: 2,
+            change: Change::Moved {
+                moved: "-- two".to_string(),
+                past: ";".to_string(),
+            },
+        }
+    );
+}
+
+#[test]
+fn an_executable_comment_stays_where_it_is() {
+    assert_eq!(
+        refuse("select 1 /*! + 1 */ from t", "select 1 from t  /*! + 1 */"),
+        NotFormatted::MoreThanLayout {
+            line: 1,
+            change: Change::Moved {
+                moved: "/*! + 1 */".to_string(),
+                past: "from t".to_string(),
+            },
+        }
+    );
+    assert_layout_only(
+        "select 1 /*! + 1 */ from t",
+        "select 1 /*!  +  1 */\nfrom t",
+    );
+}
+
+#[test]
+fn a_hint_comment_stays_where_it_is() {
+    assert_eq!(
+        describe(
+            "select /*+ broadcast */ a from t",
+            "select a  /*+ broadcast */\nfrom t"
+        ),
+        "Not formatted: sqlfmt's result would change more than the layout (line 1: `/*+ broadcast */` moved past `a`). The file is unchanged."
+    );
+}
+
+#[test]
+fn a_comment_holding_jinja_stays_where_it_is() {
+    assert_eq!(
+        refuse(
+            "select a /* {{ note() }} */, b from t",
+            "select a, b  /* {{ note() }} */\nfrom t",
+        ),
+        NotFormatted::MoreThanLayout {
+            line: 1,
+            change: Change::Moved {
+                moved: "/* {{ note() }} */".to_string(),
+                past: ", b".to_string(),
+            },
+        }
+    );
+}
+
+#[test]
+fn comments_keep_their_order() {
+    assert_eq!(
+        refuse(
+            "-- one\nselect a -- two\nfrom t",
+            "-- two\nselect a -- one\nfrom t",
+        ),
+        NotFormatted::MoreThanLayout {
+            line: 1,
+            change: Change::Moved {
+                moved: "-- one".to_string(),
+                past: "-- two".to_string(),
+            },
+        }
+    );
+}
+
+#[test]
+fn a_lost_comment_is_refused() {
+    assert_eq!(
+        describe("select a, -- why\n b\nfrom t", "select a, b\nfrom t"),
+        "Not formatted: sqlfmt's result would change more than the layout (line 1: `-- why` is gone). The file is unchanged."
+    );
+    assert_eq!(
+        refuse("select a, b\nfrom t", "select a,\nb -- why\nfrom t"),
+        NotFormatted::MoreThanLayout {
+            line: 1,
+            change: Change::IsNew("-- why".to_string()),
+        }
+    );
+    assert!(matches!(
+        refuse("select a -- one two\nfrom t", "select a -- one\nfrom t"),
+        NotFormatted::MoreThanLayout {
+            line: 1,
+            change: Change::Became { .. }
+        }
+    ));
 }
