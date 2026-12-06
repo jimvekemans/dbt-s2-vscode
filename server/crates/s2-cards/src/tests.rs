@@ -1619,3 +1619,30 @@ fn the_engines_words_of_a_caveat_stay_in_one_paragraph_without_markup() {
         "{card}"
     );
 }
+
+#[test]
+fn a_value_is_hidden_only_where_it_stands_as_a_whole_token() {
+    let hide = |text: &str| {
+        hide_values(
+            text,
+            &[hidden("prod", "ENVIRONMENT"), hidden("tok-9f8e", "TOKEN")],
+        )
+    };
+    let call = "env_var('ENVIRONMENT')";
+    assert_eq!(
+        hide(
+            "select product, prod_orders, producer, 'prod', x_prod, prod2, 'a prod b', prod.orders, `prod`"
+        ),
+        format!(
+            "select product, prod_orders, producer, '{call}', x_prod, prod2, 'a {call} b', {call}.orders, `{call}`"
+        )
+    );
+    assert_eq!(hide("'prod'"), format!("'{call}'"));
+    assert_eq!(hide("prod"), call);
+    assert_eq!(hide("reproduce prodigy"), "reproduce prodigy");
+    let token = "env_var('TOKEN')";
+    assert_eq!(
+        hide("'tok-9f8e' xtok-9f8e tok-9f8ex a-tok-9f8e"),
+        format!("'{token}' xtok-9f8e tok-9f8ex a-{token}")
+    );
+}
