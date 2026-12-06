@@ -19,6 +19,7 @@ import {
 } from "vscode-languageclient/node";
 import { AnalysedTexts } from "./analysed";
 import type { TextAnalysedParams } from "./generated/TextAnalysedParams";
+import { CARD_COMMANDS } from "./cardCommands";
 import { assembleEnv, envFileCandidates, parseDotEnv, type Env } from "./env";
 import type { LintOptions } from "./generated/LintOptions";
 import { INSTALL_PACKAGES, LINT_OPTIONS, STATUS, TEXT_ANALYSED } from "./generated/methods";
@@ -264,6 +265,7 @@ export class ProjectServer implements vscode.Disposable {
       outputChannel: this.output,
       revealOutputChannelOn: RevealOutputChannelOn.Never,
       initializationOptions: options,
+      markdown: { isTrusted: { enabledCommands: CARD_COMMANDS } },
       middleware: {
         provideDocumentFormattingEdits: (document, _options, token) => this.format(document, token),
       },

@@ -4,6 +4,7 @@ import * as path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { AnalysedTexts } from "../src/analysed";
+import { CARD_COMMANDS } from "../src/cardCommands";
 import { formatReaction, SaveWindow } from "../src/format";
 import { EDITOR_SETTINGS, editorOptions } from "../src/initOptions";
 
@@ -96,6 +97,19 @@ test("formatting_by_hand_says_why_in_a_notification_on_save_in_the_status_bar", 
   assert.deepEqual(formatReaction({ outcome: "unchanged" }, false), { apply: false, note: null });
   // A failed or missing server: no edits, nothing said, the save goes on.
   assert.deepEqual(formatReaction(undefined, true), { apply: false });
+});
+
+test("hover_cards_may_run_only_listed_dbt_s2_commands", () => {
+  const commands = new Set(manifest.contributes.commands.map((c: { command: string }) => c.command));
+  assert.ok(CARD_COMMANDS.includes("dbtS2.showChunkPlan"));
+  for (const command of CARD_COMMANDS) {
+    assert.ok(command.startsWith("dbtS2."), command);
+    assert.ok(commands.has(command), `${command} is not in package.json`);
+  }
+  // Never every command.
+  const projects = fs.readFileSync(path.join(extensionDir, "src/projects.ts"), "utf8");
+  assert.match(projects, /markdown: \{ isTrusted: \{ enabledCommands: CARD_COMMANDS \} \}/);
+  assert.doesNotMatch(projects, /isTrusted: true/);
 });
 
 // ---- docs/moving-from-dbt-power-user.md ----------------------------------------------
