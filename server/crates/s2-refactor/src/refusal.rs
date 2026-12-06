@@ -12,35 +12,93 @@ pub struct FileLine {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Refusal {
-    NotAName { new: String },
-    ReservedWord { new: String },
-    SameName { name: String },
-    ColumnExists { model: String, column: String },
-    CteExists { new: String },
-    AliasExists { new: String },
+    NotAName {
+        new: String,
+    },
+    ReservedWord {
+        new: String,
+    },
+    SameName {
+        name: String,
+    },
+    ColumnExists {
+        model: String,
+        column: String,
+    },
+    CteExists {
+        new: String,
+    },
+    AliasExists {
+        new: String,
+    },
     NoName,
-    Function { name: String },
-    Package { name: String, package: String },
-    ComesWithDbt { name: String },
-    Seed { seed: String, column: String, file: PathBuf },
-    FileError { file: PathBuf, line: u64 },
-    ColumnsNotDeclared { model: String, relation: String },
-    Unsaved { file: PathBuf },
+    Function {
+        name: String,
+    },
+    Package {
+        name: String,
+        package: String,
+    },
+    ComesWithDbt {
+        name: String,
+    },
+    Seed {
+        seed: String,
+        column: String,
+        file: PathBuf,
+    },
+    FileError {
+        file: PathBuf,
+        line: u64,
+    },
+    ColumnsNotDeclared {
+        model: String,
+        relation: String,
+    },
+    Unsaved {
+        file: PathBuf,
+    },
     /// A name that stands where it is would read something else after the rename.
-    Captured { name: String, at: FileLine, other: String },
+    Captured {
+        name: String,
+        at: FileLine,
+        other: String,
+    },
     /// A name that stands where it is could be a column of either of two inputs.
-    Ambiguous { name: String, at: FileLine, holders: Vec<String> },
+    Ambiguous {
+        name: String,
+        at: FileLine,
+        holders: Vec<String>,
+    },
     /// A CTE that a macro writes, not the file.
-    CteWrittenByMacro { cte: String, call: String, line: u64 },
-    ModelExists { new: String },
-    MacroExists { new: String },
+    CteWrittenByMacro {
+        cte: String,
+        call: String,
+        line: u64,
+    },
+    ModelExists {
+        new: String,
+    },
+    MacroExists {
+        new: String,
+    },
     /// The model does not render after the edits.
-    NotRendered { file: PathBuf, message: String },
+    NotRendered {
+        file: PathBuf,
+        message: String,
+    },
     /// The edits do not give what the model gave before.
-    NotProven { at: FileLine, what: String },
+    NotProven {
+        at: FileLine,
+        what: String,
+    },
     /// A `*` over relations whose columns are not all known.
-    StarGuess { relation: String },
-    NothingToDo { what: String },
+    StarGuess {
+        relation: String,
+    },
+    NothingToDo {
+        what: String,
+    },
 }
 
 pub fn describe_refusal(refusal: &Refusal) -> String {
@@ -56,7 +114,9 @@ pub fn describe_refusal(refusal: &Refusal) -> String {
         Refusal::ColumnExists { model, column } => {
             format!("{model} already has a column {column}.")
         }
-        Refusal::CteExists { new } => format!("This statement already has a CTE {new}."),
+        Refusal::CteExists { new } => {
+            format!("This statement already has a CTE {new}.")
+        }
         Refusal::AliasExists { new } => {
             format!("{new} already names a table in this select.")
         }

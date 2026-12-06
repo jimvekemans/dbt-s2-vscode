@@ -164,7 +164,11 @@ fn describe_new_files(changes: &ChangeSet) -> Option<String> {
     }
     let mut blocks = Vec::new();
     for file in &changes.new_files {
-        blocks.push(format!("New file {}\n\n{}", file.path.display(), file.text.trim_end()));
+        blocks.push(format!(
+            "New file {}\n\n{}",
+            file.path.display(),
+            file.text.trim_end()
+        ));
     }
     Some(blocks.join("\n\n"))
 }
@@ -190,7 +194,8 @@ fn describe_edits(changes: &ChangeSet) -> Vec<String> {
         .max()
         .unwrap_or(0);
     let reason_at = REASON_COLUMN.max(widest);
-    let files: Vec<PathBuf> = changes.gather_edited_files().into_iter().cloned().collect();
+    let files: Vec<PathBuf> =
+        changes.gather_edited_files().into_iter().cloned().collect();
     let mut blocks = Vec::new();
     for file in files {
         let mut lines = vec![file.display().to_string()];
@@ -271,7 +276,8 @@ pub(crate) fn wrap(text: &str, first: usize, rest: usize) -> String {
     let mut current = " ".repeat(first);
     let mut empty = true;
     for word in text.split_whitespace() {
-        let joined = current.chars().count() + usize::from(!empty) + word.chars().count();
+        let joined =
+            current.chars().count() + usize::from(!empty) + word.chars().count();
         if !empty && joined > WIDTH {
             lines.push(current);
             current = " ".repeat(rest);

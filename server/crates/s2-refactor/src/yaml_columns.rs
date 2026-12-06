@@ -22,10 +22,22 @@ struct Style {
 
 /// The columns of the model that its YAML entry does not list, or the whole entry.
 pub fn plan_yaml_columns(world: &World, model: &NodeId) -> Result<ChangeSet, Refusal> {
-    let node = world.project.snapshot.nodes.get(model).ok_or(Refusal::NoName)?;
-    let lineage = world.project.lineage.find_node(model).ok_or(Refusal::NoName)?;
+    let node = world
+        .project
+        .snapshot
+        .nodes
+        .get(model)
+        .ok_or(Refusal::NoName)?;
+    let lineage = world
+        .project
+        .lineage
+        .find_node(model)
+        .ok_or(Refusal::NoName)?;
     if lineage.columns.is_empty() {
-        return Err(nothing(&format!("{} returns no column that is known.", node.name)));
+        return Err(nothing(&format!(
+            "{} returns no column that is known.",
+            node.name
+        )));
     }
     match find_entry_file(world, node) {
         Some((path, text)) => add_columns(world, node, lineage, &path, &text),
@@ -71,15 +83,31 @@ fn add_columns(
     let missing: Vec<&s2_graph::NodeColumn> = lineage
         .columns
         .iter()
-        .filter(|column| !listed.iter().any(|known| same_column(&known.name, &column.name)))
+        .filter(|column| {
+            !listed
+                .iter()
+                .any(|known| same_column(&known.name, &column.name))
+        })
         .collect();
     if missing.is_empty() {
-        let name = path.file_name().map(|name| name.to_string_lossy().to_string()).unwrap_or_default();
-        return Err(nothing(&format!("{name} lists every column of {}.", node.name)));
+        let name = path
+            .file_name()
+            .map(|name| name.to_string_lossy().to_string())
+            .unwrap_or_default();
+        return Err(nothing(&format!(
+            "{name} lists every column of {}.",
+            node.name
+        )));
     }
     let style = Style {
-        description: node.declared_columns.iter().any(|column| !column.description.is_empty()),
-        data_type: node.declared_columns.iter().any(|column| column.data_type.is_some()),
+        description: node
+            .declared_columns
+            .iter()
+            .any(|column| !column.description.is_empty()),
+        data_type: node
+            .declared_columns
+            .iter()
+            .any(|column| column.data_type.is_some()),
     };
     let sql = SqlText::new(text);
     let (offset, mut written) = match listed.last() {
@@ -109,8 +137,14 @@ fn add_columns(
     }
     let count = missing.len();
     let noun = if count == 1 { "column" } else { "columns" };
-    let file_name = path.file_name().map(|name| name.to_string_lossy().to_string()).unwrap_or_default();
-    let mut changes = ChangeSet::new(format!("Add {count} {noun} to {file_name}"), Proof::NothingRead);
+    let file_name = path
+        .file_name()
+        .map(|name| name.to_string_lossy().to_string())
+        .unwrap_or_default();
+    let mut changes = ChangeSet::new(
+        format!("Add {count} {noun} to {file_name}"),
+        Proof::NothingRead,
+    );
     changes.edits.push(Edit::replace(
         path.to_path_buf(),
         &sql,
@@ -142,7 +176,9 @@ fn column_lines(
         if style.description {
             lines.push_str(&format!("{inner}description: \"\"\n"));
         }
-        let typed = (style.data_type || every_type).then_some(column.data_type.as_ref()).flatten();
+        let typed = (style.data_type || every_type)
+            .then_some(column.data_type.as_ref())
+            .flatten();
         if let Some(data_type) = typed {
             lines.push_str(&format!("{inner}data_type: {data_type}\n"));
         }
@@ -182,8 +218,14 @@ fn describe_model(
             if at == text.len() && !text.is_empty() && !text.ends_with('\n') {
                 written.insert(0, '\n');
             }
-            let name = path.file_name().map(|name| name.to_string_lossy().to_string()).unwrap_or_default();
-            let mut changes = ChangeSet::new(format!("Describe {} in {name}", node.name), Proof::NothingRead);
+            let name = path
+                .file_name()
+                .map(|name| name.to_string_lossy().to_string())
+                .unwrap_or_default();
+            let mut changes = ChangeSet::new(
+                format!("Describe {} in {name}", node.name),
+                Proof::NothingRead,
+            );
             changes.edits.push(Edit::replace(
                 path.clone(),
                 &SqlText::new(text),
@@ -234,7 +276,10 @@ fn write_entry(
 ) -> String {
     let pad = " ".repeat(indent);
     let inner = " ".repeat(indent + 2);
-    let mut text = format!("{pad}- name: {}\n{inner}description: \"\"\n{inner}columns:\n", node.name);
+    let mut text = format!(
+        "{pad}- name: {}\n{inner}description: \"\"\n{inner}columns:\n",
+        node.name
+    );
     text.push_str(&column_lines(columns, style, indent + 4, every_type));
     text
 }

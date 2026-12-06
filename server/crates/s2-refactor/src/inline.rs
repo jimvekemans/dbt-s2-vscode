@@ -5,6 +5,7 @@ use std::path::Path;
 
 use s2_sql::TextSpan;
 
+use crate::World;
 use crate::changes::{ChangeSet, Edit, HandPlace, Proof};
 use crate::column::{check_new_name, find_error_line};
 use crate::names::TABLE_USES;
@@ -12,7 +13,6 @@ use crate::refusal::Refusal;
 use crate::syntax::DefinitionKind;
 use crate::verify::{RenamedName, prepare_check, verify_model};
 use crate::view::{ModelView, Place, Target};
-use crate::World;
 
 /// What is renamed: the CTE or the alias that is written at `defined`.
 pub(crate) fn plan_name_rename(
@@ -68,11 +68,9 @@ fn refuse_taken_name(
     new: &str,
 ) -> Result<(), Refusal> {
     for render in &view.renders {
-        let cte = render
-            .syntax
-            .definitions
-            .iter()
-            .any(|definition| definition.kind == DefinitionKind::Cte && definition.name == new);
+        let cte = render.syntax.definitions.iter().any(|definition| {
+            definition.kind == DefinitionKind::Cte && definition.name == new
+        });
         if cte {
             return Err(Refusal::CteExists {
                 new: new.to_string(),
@@ -91,11 +89,9 @@ fn refuse_taken_name(
             }
         }
         if kind == DefinitionKind::TableAlias {
-            let alias = render
-                .syntax
-                .definitions
-                .iter()
-                .any(|definition| definition.kind == DefinitionKind::TableAlias && definition.name == new);
+            let alias = render.syntax.definitions.iter().any(|definition| {
+                definition.kind == DefinitionKind::TableAlias && definition.name == new
+            });
             let _ = alias;
         }
     }

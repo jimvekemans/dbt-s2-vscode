@@ -15,7 +15,11 @@ use crate::view::{ModelView, Place, RenderView, Target};
 
 /// The columns of the select at `offset` that one of its tables has, with the table
 /// name before them.
-pub fn plan_qualify(world: &World, file: &Path, offset: usize) -> Result<ChangeSet, Refusal> {
+pub fn plan_qualify(
+    world: &World,
+    file: &Path,
+    offset: usize,
+) -> Result<ChangeSet, Refusal> {
     let view = world.find_view_of_file(file).ok_or(Refusal::NoName)?;
     if let Some(line) = find_error_line(&view) {
         return Err(Refusal::FileError {
@@ -26,7 +30,10 @@ pub fn plan_qualify(world: &World, file: &Path, offset: usize) -> Result<ChangeS
     let edits = find_unqualified(&view, offset)?;
     let count = edits.len();
     let noun = if count == 1 { "column" } else { "columns" };
-    let mut changes = ChangeSet::new(format!("Add the table name to {count} {noun}"), Proof::SameResult);
+    let mut changes = ChangeSet::new(
+        format!("Add the table name to {count} {noun}"),
+        Proof::SameResult,
+    );
     changes.edits = edits;
     prove(world, &view, &changes)?;
     Ok(changes)
@@ -54,10 +61,16 @@ fn find_select_around(render: &RenderView, at: usize) -> Option<TextSpan> {
         .map(|select| select.span)
 }
 
-fn find_in_select(view: &ModelView, render: &RenderView, select: TextSpan) -> Result<Vec<Edit>, Refusal> {
+fn find_in_select(
+    view: &ModelView,
+    render: &RenderView,
+    select: TextSpan,
+) -> Result<Vec<Edit>, Refusal> {
     let tables = tables_of(render, select);
     if tables.len() < 2 {
-        return Err(nothing("This select reads one table: its columns need no table name."));
+        return Err(nothing(
+            "This select reads one table: its columns need no table name.",
+        ));
     }
     let mut edits = Vec::new();
     for symbol in &render.symbols {
@@ -67,7 +80,13 @@ fn find_in_select(view: &ModelView, render: &RenderView, select: TextSpan) -> Re
             continue;
         }
         let before = render.compiled.as_str()[..symbol.at.start].trim_end();
-        if before.ends_with('.') || render.syntax.usings.iter().any(|using| using.at == symbol.at) {
+        if before.ends_with('.')
+            || render
+                .syntax
+                .usings
+                .iter()
+                .any(|using| using.at == symbol.at)
+        {
             continue;
         }
         let Some(table) = find_table_with(render, &tables, symbol) else {
@@ -90,13 +109,17 @@ fn find_in_select(view: &ModelView, render: &RenderView, select: TextSpan) -> Re
 }
 
 /// The inputs of the select, by the name that qualifies their columns.
-fn tables_of(render: &RenderView, select: TextSpan) -> Vec<(String, s2_lineage::InputSource)> {
+fn tables_of(
+    render: &RenderView,
+    select: TextSpan,
+) -> Vec<(String, s2_lineage::InputSource)> {
     for block in &render.lineage.shape.blocks {
         let Block::Select(found) = block else {
             continue;
         };
         let at = s2_sql::locate_span(&render.compiled, found.at);
-        let within = at.is_some_and(|at| select.start <= at.start && at.end <= select.end);
+        let within =
+            at.is_some_and(|at| select.start <= at.start && at.end <= select.end);
         let first = at.is_some_and(|at| select.start == at.start);
         if within && first {
             return found
@@ -140,7 +163,11 @@ fn find_table_with(
 
 /// Whether the item or star a symbol reads is written inside the CTE or the derived
 /// table the input stands for.
-fn holds_definition(render: &RenderView, source: &s2_lineage::InputSource, at: TextSpan) -> bool {
+fn holds_definition(
+    render: &RenderView,
+    source: &s2_lineage::InputSource,
+    at: TextSpan,
+) -> bool {
     let s2_lineage::InputSource::Block(id) = source else {
         return false;
     };
@@ -158,7 +185,9 @@ fn holds_definition(render: &RenderView, source: &s2_lineage::InputSource, at: T
                     }
                 }
             }
-            Some(Block::SetOperation(operation)) => blocks.extend(operation.branches.iter().copied()),
+            Some(Block::SetOperation(operation)) => {
+                blocks.extend(operation.branches.iter().copied())
+            }
             _ => {}
         }
     }

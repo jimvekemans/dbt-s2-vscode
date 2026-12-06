@@ -4,7 +4,7 @@ use std::path::Path;
 
 use s2_draft::{CallArgument, TagKind, scan_jinja};
 use s2_graph::ColumnId;
-use s2_project::{NodeId, NodeKind, ProjectNode};
+use s2_project::{NodeKind, ProjectNode};
 use s2_sql::TextSpan;
 
 use crate::World;
@@ -58,9 +58,9 @@ fn find_macro_definition_at(
     file: &Path,
     offset: usize,
 ) -> Option<Result<Found, Refusal>> {
-    let definition = find_macro_definitions(world)
-        .into_iter()
-        .find(|found| found.file == file && found.at.start <= offset && offset <= found.at.end)?;
+    let definition = find_macro_definitions(world).into_iter().find(|found| {
+        found.file == file && found.at.start <= offset && offset <= found.at.end
+    })?;
     Some(Ok(Found {
         thing: Thing::Macro(definition.name.clone()),
         name: definition.name,
@@ -152,7 +152,10 @@ fn find_model_argument(
     })
 }
 
-pub(crate) fn find_model_named<'w>(world: &World<'w>, name: &str) -> Option<&'w ProjectNode> {
+pub(crate) fn find_model_named<'w>(
+    world: &World<'w>,
+    name: &str,
+) -> Option<&'w ProjectNode> {
     world
         .project
         .snapshot
@@ -235,7 +238,11 @@ fn find_name_at(
 }
 
 /// The place in the template of a name of the compiled SQL, when it is written there.
-fn locate_name(view: &ModelView, render: &RenderView, compiled: TextSpan) -> Option<TextSpan> {
+fn locate_name(
+    view: &ModelView,
+    render: &RenderView,
+    compiled: TextSpan,
+) -> Option<TextSpan> {
     match view.find_place(render, compiled) {
         Place::Written(span) => Some(span),
         _ => None,
@@ -248,8 +255,8 @@ fn find_symbol_thing(
     render: &RenderView,
     symbol: &Symbol,
 ) -> Result<Found, Refusal> {
-    use s2_lineage::SymbolKind;
     use crate::view::Target;
+    use s2_lineage::SymbolKind;
     let at = locate_name(view, render, symbol.at).ok_or(Refusal::NoName)?;
     let written = |thing: Thing| Found {
         thing,
@@ -353,9 +360,9 @@ fn find_item_thing(
     match item.reader {
         Reader::Model => Ok(Thing::Column(ColumnId::new(&view.node.id, name))),
         Reader::Named(_) | Reader::Compared | Reader::Nobody => {
-            let through = find_star_outputs(world, render).into_iter().find(|(_, origin)| {
-                *origin == Origin::Item(item.span)
-            });
+            let through = find_star_outputs(world, render)
+                .into_iter()
+                .find(|(_, origin)| *origin == Origin::Item(item.span));
             match through {
                 Some((model_column, _)) => {
                     Ok(Thing::Column(ColumnId::new(&view.node.id, &model_column)))
@@ -405,7 +412,8 @@ fn find_column_thing(
                         }
                     }
                     ItemShape::Aliased { alias, .. } => {
-                        let at = locate_name(view, render, *alias).ok_or(Refusal::NoName)?;
+                        let at =
+                            locate_name(view, render, *alias).ok_or(Refusal::NoName)?;
                         let name = render.compiled.slice(*alias).to_string();
                         return find_item_thing(world, view, render, item, &name, at);
                     }
@@ -459,9 +467,9 @@ fn find_in_yaml(
     }
     if let Some((source, table, entry)) = yaml.find_table_entry_at(line) {
         let columns = yaml.find_columns(entry);
-        let hit = columns
-            .iter()
-            .find(|column| column.name_span.start <= offset && offset <= column.name_span.end);
+        let hit = columns.iter().find(|column| {
+            column.name_span.start <= offset && offset <= column.name_span.end
+        });
         let Some(hit) = hit else {
             return Err(Refusal::NoName);
         };
@@ -477,9 +485,15 @@ fn find_in_yaml(
     Err(Refusal::NoName)
 }
 
-fn find_source_node<'w>(world: &World<'w>, source: &str, table: &str) -> Option<&'w ProjectNode> {
+fn find_source_node<'w>(
+    world: &World<'w>,
+    source: &str,
+    table: &str,
+) -> Option<&'w ProjectNode> {
     world.project.snapshot.enabled_nodes().find(|node| {
-        node.kind == NodeKind::Source && node.name == table && display_node(node) == format!("{source}.{table}")
+        node.kind == NodeKind::Source
+            && node.name == table
+            && display_node(node) == format!("{source}.{table}")
     })
 }
 
@@ -513,7 +527,9 @@ fn find_in_model_entry(
     let columns = yaml.find_columns(entry);
     let hit = columns
         .iter()
-        .find(|column| column.name_span.start <= offset && offset <= column.name_span.end)
+        .find(|column| {
+            column.name_span.start <= offset && offset <= column.name_span.end
+        })
         .ok_or(Refusal::NoName)?;
     let column = ColumnId::new(&node.id, &hit.name);
     let thing = match node.kind {
@@ -535,8 +551,4 @@ fn node_in_section(node: &ProjectNode, section: &str) -> bool {
         "seeds" => node.kind == NodeKind::Seed,
         _ => false,
     }
-}
-
-pub(crate) fn id_of_model(world: &World, name: &str) -> Option<NodeId> {
-    find_model_named(world, name).map(|node| node.id.clone())
 }

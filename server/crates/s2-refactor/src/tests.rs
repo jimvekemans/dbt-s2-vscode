@@ -36,24 +36,3 @@ fn the_test_renderer_writes_what_the_engine_writes() {
     let on_disk = std::fs::read_dir(&compiled).unwrap().count();
     assert_eq!(checked, on_disk);
 }
-
-#[test]
-#[ignore]
-fn explore() {
-    let vault = Vault::rename_vault();
-    let name = std::env::var("MODEL").unwrap_or("customer_orders".into());
-    let lineage = vault.lineage(&name);
-    for variant in &lineage.variants {
-        println!("== {:?}", variant.variant);
-        let l = &variant.lineage;
-        for s in &l.symbols {
-            println!("{:?} {:?} at {}:{}-{}:{} {:?}", s.kind, s.name, s.at.start.line, s.at.start.column, s.at.end.line, s.at.end.column, s.targets);
-        }
-        for o in &l.outputs {
-            println!("OUT {} def {:?} comp {:?} {:?}", o.name, o.defined_at, o.computed_at, o.transform);
-        }
-        println!("{:#?}", l.shape);
-        println!("issues {:?}", l.issues);
-        println!("usages {:?}", l.row_dependencies);
-    }
-}

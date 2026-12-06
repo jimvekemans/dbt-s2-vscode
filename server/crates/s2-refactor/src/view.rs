@@ -172,8 +172,12 @@ impl<'w> RenderView<'w> {
                         SymbolTarget::Definition(span) => {
                             locate_span(&parsed.text, *span).map(Target::Definition)
                         }
-                        SymbolTarget::Column(column) => Some(Target::Column(column.clone())),
-                        SymbolTarget::Relation(key) => Some(Target::Relation(key.clone())),
+                        SymbolTarget::Column(column) => {
+                            Some(Target::Column(column.clone()))
+                        }
+                        SymbolTarget::Relation(key) => {
+                            Some(Target::Relation(key.clone()))
+                        }
                     })
                     .collect();
                 Some(Symbol {
@@ -194,7 +198,10 @@ impl<'w> RenderView<'w> {
         }
     }
 
-    pub(crate) fn find_template_location(&self, compiled: TextSpan) -> TemplateLocation {
+    pub(crate) fn find_template_location(
+        &self,
+        compiled: TextSpan,
+    ) -> TemplateLocation {
         match &self.render.source_map {
             Some(map) => map.locate_in_template(compiled),
             None => TemplateLocation::Injected,

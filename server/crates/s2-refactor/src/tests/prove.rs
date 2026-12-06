@@ -7,7 +7,9 @@ use s2_sql::{SqlText, TextSpan};
 
 use super::column::{NEW, OLD, hub_key, other_places};
 use super::vault::{Vault, model_id};
-use crate::{ChangeSet, Edit, Proof, RenamedColumn, Verdict, verify_change_set};
+use crate::{
+    ChangeSet, Edit, Proof, RenamedColumn, Standing, Verdict, verify_change_set,
+};
 
 fn verify(vault: &Vault, changes: &ChangeSet) -> Verdict {
     verify_change_set(&vault.world(), changes)
@@ -31,12 +33,19 @@ fn verification_fails_when_any_one_edit_is_left_out() {
         let mut fewer = changes.clone();
         let left_out = fewer.edits.remove(index);
         let verdict = verify(&vault, &fewer);
-        let place = format!("{}:{}:{}", left_out.file.display(), left_out.at.line, left_out.at.column);
-        assert!(!verdict.is_proven(), "{place} was left out and nothing differs");
-        let named = verdict
-            .differences
-            .iter()
-            .any(|difference| difference.file == left_out.file || difference.placed);
+        let place = format!(
+            "{}:{}:{}",
+            left_out.file.display(),
+            left_out.at.line,
+            left_out.at.column
+        );
+        assert!(
+            !verdict.is_proven(),
+            "{place} was left out and nothing differs"
+        );
+        let named = verdict.differences.iter().any(|difference| {
+            difference.file == left_out.file || difference.stands == Standing::AtPlace
+        });
         assert!(named, "{place}: {:?}", verdict.differences);
     }
 }
@@ -48,20 +57,31 @@ fn verification_fails_when_any_other_place_is_edited_too() {
     let mut tried = 0;
     for place in other_places(&vault, &changes) {
         let mut parts = place.rsplitn(3, ':');
-        let (column, line, file) = (parts.next().unwrap(), parts.next().unwrap(), parts.next().unwrap());
+        let (column, line, file) = (
+            parts.next().unwrap(),
+            parts.next().unwrap(),
+            parts.next().unwrap(),
+        );
         let in_models = file.starts_with("models/") && file.ends_with(".sql");
         if !in_models {
             continue;
         }
         let text = SqlText::new(vault.text(file));
         let at = text
-            .byte_offset(s2_sql::LineColumn { line: line.parse().unwrap(), column: column.parse().unwrap() })
+            .byte_offset(s2_sql::LineColumn {
+                line: line.parse().unwrap(),
+                column: column.parse().unwrap(),
+            })
             .unwrap();
         let mut more = changes.clone();
         let span = TextSpan::new(at, at + OLD.len());
-        more.edits.push(Edit::replace(file.into(), &text, span, NEW, None));
+        more.edits
+            .push(Edit::replace(file.into(), &text, span, NEW, None));
         let verdict = verify(&vault, &more);
-        assert!(!verdict.is_proven(), "{place} was edited too and nothing differs");
+        assert!(
+            !verdict.is_proven(),
+            "{place} was edited too and nothing differs"
+        );
         tried += 1;
     }
     // 10 places in SQL, 4 in the arguments of chunk filters.
@@ -82,11 +102,32 @@ fn by_hand(vault: &Vault) -> ChangeSet {
         let text = vault.text(file);
         let found = text.find(before).unwrap() + before.find(from).unwrap();
         let sql = SqlText::new(text);
-        Edit::replace(file.into(), &sql, TextSpan::new(found, found + from.len()), to, None)
+        Edit::replace(
+            file.into(),
+            &sql,
+            TextSpan::new(found, found + from.len()),
+            to,
+            None,
+        )
     };
-    changes.edits.push(edit("models/raw_vault/sat_order.sql", "amount, order_ts", "amount", "amount as total"));
-    changes.edits.push(edit("models/marts/customer_orders.sql", "orders.amount,", "amount", "total as amount"));
-    changes.edits.push(edit("models/marts/customer_orders_lost.sql", "sat_order.amount\n", "amount", "total as amount"));
+    changes.edits.push(edit(
+        "models/raw_vault/sat_order.sql",
+        "amount, order_ts",
+        "amount",
+        "amount as total",
+    ));
+    changes.edits.push(edit(
+        "models/marts/customer_orders.sql",
+        "orders.amount,",
+        "amount",
+        "total as amount",
+    ));
+    changes.edits.push(edit(
+        "models/marts/customer_orders_lost.sql",
+        "sat_order.amount\n",
+        "amount",
+        "total as amount",
+    ));
     changes
 }
 

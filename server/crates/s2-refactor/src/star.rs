@@ -24,7 +24,11 @@ struct StarColumn {
 }
 
 /// The `*` at `offset`, written out; or why it cannot be.
-pub fn plan_expand_star(world: &World, file: &Path, offset: usize) -> Result<ChangeSet, Refusal> {
+pub fn plan_expand_star(
+    world: &World,
+    file: &Path,
+    offset: usize,
+) -> Result<ChangeSet, Refusal> {
     let view = world.find_view_of_file(file).ok_or(Refusal::NoName)?;
     if let Some(line) = find_error_line(&view) {
         return Err(Refusal::FileError {
@@ -32,9 +36,12 @@ pub fn plan_expand_star(world: &World, file: &Path, offset: usize) -> Result<Cha
             line,
         });
     }
-    let (render, item) = find_star_item(&view, offset).ok_or_else(|| nothing("There is no `*` here to expand."))?;
+    let (render, item) = find_star_item(&view, offset)
+        .ok_or_else(|| nothing("There is no `*` here to expand."))?;
     let Place::Written(star) = view.find_place(render, item.span) else {
-        return Err(nothing("This `*` is written by a macro: its columns are not written out here."));
+        return Err(nothing(
+            "This `*` is written by a macro: its columns are not written out here.",
+        ));
     };
     let columns = find_star_columns(world, render, item.span)?;
     let edits = write_columns(&view, render, item, star, &columns)?;
@@ -46,9 +53,14 @@ pub fn plan_expand_star(world: &World, file: &Path, offset: usize) -> Result<Cha
 }
 
 /// How many columns the `*` at `offset` stands for, or why they are not all known.
-pub fn count_star_columns(world: &World, file: &Path, offset: usize) -> Result<usize, Refusal> {
+pub fn count_star_columns(
+    world: &World,
+    file: &Path,
+    offset: usize,
+) -> Result<usize, Refusal> {
     let view = world.find_view_of_file(file).ok_or(Refusal::NoName)?;
-    let (render, item) = find_star_item(&view, offset).ok_or_else(|| nothing("There is no `*` here to expand."))?;
+    let (render, item) = find_star_item(&view, offset)
+        .ok_or_else(|| nothing("There is no `*` here to expand."))?;
     Ok(find_star_columns(world, render, item.span)?.len())
 }
 
@@ -58,7 +70,11 @@ pub(crate) fn nothing(text: &str) -> Refusal {
     }
 }
 
-pub(crate) fn prove(world: &World, view: &ModelView, changes: &ChangeSet) -> Result<(), Refusal> {
+pub(crate) fn prove(
+    world: &World,
+    view: &ModelView,
+    changes: &ChangeSet,
+) -> Result<(), Refusal> {
     let check = prepare_check(world, changes);
     match verify_model(&check, view.node, None).first() {
         Some(first) => Err(refuse_difference(first)),
@@ -127,17 +143,23 @@ fn read_input_columns(
     match source {
         InputSource::Relation(key) => {
             let found = world.project.catalog.find_relation(key);
-            let node = world
-                .project
-                .snapshot
-                .enabled_nodes()
-                .find(|node| node.relation.database.eq_ignore_ascii_case(&key.database) && node.relation.table.eq_ignore_ascii_case(&key.table));
-            let shown = node.map(display_node).unwrap_or(format!("{}.{}", key.database, key.table));
+            let node = world.project.snapshot.enabled_nodes().find(|node| {
+                node.relation.database.eq_ignore_ascii_case(&key.database)
+                    && node.relation.table.eq_ignore_ascii_case(&key.table)
+            });
+            let shown = node
+                .map(display_node)
+                .unwrap_or(format!("{}.{}", key.database, key.table));
             match found {
                 Some((_, schema))
-                    if schema.completeness == Completeness::Closed && !schema.columns.is_empty() =>
+                    if schema.completeness == Completeness::Closed
+                        && !schema.columns.is_empty() =>
                 {
-                    Ok(schema.columns.iter().map(|column| column.name.clone()).collect())
+                    Ok(schema
+                        .columns
+                        .iter()
+                        .map(|column| column.name.clone())
+                        .collect())
                 }
                 _ => Err(Refusal::StarGuess { relation: shown }),
             }
@@ -194,13 +216,21 @@ fn write_columns(
     columns: &[StarColumn],
 ) -> Result<Vec<Edit>, Refusal> {
     let item_text = render.compiled.slice(item.span).to_string();
-    let qualified = item_text.trim_end().strip_suffix('*').filter(|rest| !rest.is_empty()).map(str::to_string);
-    let several_tables = columns.windows(2).any(|pair| pair[0].table != pair[1].table);
+    let qualified = item_text
+        .trim_end()
+        .strip_suffix('*')
+        .filter(|rest| !rest.is_empty())
+        .map(str::to_string);
+    let several_tables = columns
+        .windows(2)
+        .any(|pair| pair[0].table != pair[1].table);
     let written: Vec<String> = columns
         .iter()
         .map(|column| match (&qualified, several_tables) {
             (Some(prefix), _) => format!("{prefix}{}", write_name(&column.name)),
-            (None, true) => format!("{}.{}", write_name(&column.table), write_name(&column.name)),
+            (None, true) => {
+                format!("{}.{}", write_name(&column.table), write_name(&column.name))
+            }
             (None, false) => write_name(&column.name),
         })
         .collect();
@@ -209,7 +239,9 @@ fn write_columns(
         .syntax
         .items
         .iter()
-        .filter(|other| select_of_item(render, other.span) == select_of_item(render, item.span))
+        .filter(|other| {
+            select_of_item(render, other.span) == select_of_item(render, item.span)
+        })
         .count()
         == 1;
     let text = view.template.as_str();
@@ -217,7 +249,8 @@ fn write_columns(
         (true, Some(keyword)) => {
             let indent = line_indent(text, keyword.start);
             let inner = format!("{indent}    ");
-            let after = star.end + text[star.end..].len() - text[star.end..].trim_start().len();
+            let after =
+                star.end + text[star.end..].len() - text[star.end..].trim_start().len();
             let more = after < text.len() && !text[after..].starts_with([')', ';']);
             let list = written.join(&format!(",\n{inner}"));
             let tail = match more {
@@ -228,7 +261,10 @@ fn write_columns(
                 true => after,
                 false => star.end,
             };
-            (TextSpan::new(keyword.end, end), format!("\n{inner}{list}{tail}"))
+            (
+                TextSpan::new(keyword.end, end),
+                format!("\n{inner}{list}{tail}"),
+            )
         }
         _ => (star, written.join(", ")),
     };
@@ -252,7 +288,11 @@ fn select_of_item(render: &RenderView, span: TextSpan) -> Option<TextSpan> {
 }
 
 /// The `select` keyword of the select that holds the item, in the template.
-fn find_select_keyword(view: &ModelView, render: &RenderView, item: TextSpan) -> Option<TextSpan> {
+fn find_select_keyword(
+    view: &ModelView,
+    render: &RenderView,
+    item: TextSpan,
+) -> Option<TextSpan> {
     let select = select_of_item(render, item)?;
     let word = TextSpan::new(select.start, select.start + "select".len());
     match view.find_place(render, word) {

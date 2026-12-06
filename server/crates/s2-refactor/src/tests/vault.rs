@@ -22,10 +22,6 @@ pub(crate) fn fixtures() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures")
 }
 
-pub(crate) fn path(text: &str) -> PathBuf {
-    PathBuf::from(text)
-}
-
 pub(crate) struct Vault {
     pub files: BTreeMap<PathBuf, String>,
     pub project: IndexedProject,
@@ -106,7 +102,8 @@ impl Vault {
             if in_models && path.extension().is_some_and(|ext| ext == "sql") {
                 let name = path.file_stem().unwrap().to_string_lossy().to_string();
                 let yaml = facts.models.iter().find(|model| model.name == name);
-                let incremental = yaml.is_some_and(|model| model.materialized == "incremental");
+                let incremental =
+                    yaml.is_some_and(|model| model.materialized == "incremental");
                 let chunks = yaml.and_then(|model| model.chunks);
                 let id = model_id(&name);
                 renderer.models.insert(
@@ -157,10 +154,6 @@ impl Vault {
             open: None,
             unsaved: &[],
         }
-    }
-
-    pub fn node(&self, name: &str) -> &ProjectNode {
-        &self.project.snapshot.nodes[&model_id(name)]
     }
 
     pub fn lineage(&self, name: &str) -> &NodeLineage {
@@ -381,7 +374,8 @@ fn read_pair(content: &str) -> Option<(&str, &str)> {
 fn read_properties(files: &BTreeMap<PathBuf, String>) -> Properties {
     let mut properties = Properties::default();
     for (path, text) in files {
-        if path.extension().is_none_or(|ext| ext != "yml") || path.starts_with("tests") {
+        if path.extension().is_none_or(|ext| ext != "yml") || path.starts_with("tests")
+        {
             continue;
         }
         let file_name = path.file_name().unwrap().to_string_lossy();
@@ -404,8 +398,24 @@ fn read_properties(files: &BTreeMap<PathBuf, String>) -> Properties {
             let (key, value) = read_pair(content).unwrap_or((content, ""));
             let is_item = content.starts_with("- ");
             match section {
-                "models" => read_model_line(&mut properties, path, indent, is_item, key, value, &mut place),
-                "sources" => read_source_line(&mut properties, path, indent, is_item, key, value, &mut place),
+                "models" => read_model_line(
+                    &mut properties,
+                    path,
+                    indent,
+                    is_item,
+                    key,
+                    value,
+                    &mut place,
+                ),
+                "sources" => read_source_line(
+                    &mut properties,
+                    path,
+                    indent,
+                    is_item,
+                    key,
+                    value,
+                    &mut place,
+                ),
                 _ => {}
             }
         }
@@ -505,7 +515,10 @@ fn read_source_line(
             }
         }
         (12, "data_type") => {
-            let column = source.tables.last_mut().and_then(|table| table.columns.last_mut());
+            let column = source
+                .tables
+                .last_mut()
+                .and_then(|table| table.columns.last_mut());
             if let Some(column) = column {
                 column.data_type = Some(value.to_string());
             }

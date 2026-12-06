@@ -2,7 +2,7 @@
 //! model that does not exist yet cannot be rendered.
 
 use std::collections::BTreeSet;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use s2_draft::{CallArgument, scan_jinja};
 use s2_project::{NodeId, NodeKind};
@@ -27,7 +27,12 @@ pub(crate) fn plan_model_rename(
     new: &str,
     new_file: Option<&Path>,
 ) -> Result<ChangeSet, Refusal> {
-    let node = world.project.snapshot.nodes.get(model).ok_or(Refusal::NoName)?;
+    let node = world
+        .project
+        .snapshot
+        .nodes
+        .get(model)
+        .ok_or(Refusal::NoName)?;
     let old = node.name.clone();
     check_new_name_plain(new)?;
     if old == new {
@@ -58,13 +63,18 @@ pub(crate) fn plan_model_rename(
             Some("sql") => {
                 scan_refs(&file, &text, &old, new, &project_name, &mut changes);
             }
-            Some("yml") => scan_yaml_names(world, &file, &text, node, new, &mut changes),
+            Some("yml") => {
+                scan_yaml_names(world, &file, &text, node, new, &mut changes)
+            }
             _ => {}
         }
     }
     if let Some(file) = &node.file_path {
         let target = new_file.map(Path::to_path_buf).unwrap_or_else(|| {
-            let extension = file.extension().and_then(|ext| ext.to_str()).unwrap_or("sql");
+            let extension = file
+                .extension()
+                .and_then(|ext| ext.to_str())
+                .unwrap_or("sql");
             file.with_file_name(format!("{new}.{extension}"))
         });
         changes.renamed_files.push(FileRename {
@@ -73,9 +83,14 @@ pub(crate) fn plan_model_rename(
         });
     }
     if let Some(yaml) = &node.yaml_path
-        && yaml.file_stem().is_some_and(|stem| stem.to_string_lossy() == old)
+        && yaml
+            .file_stem()
+            .is_some_and(|stem| stem.to_string_lossy() == old)
     {
-        let extension = yaml.extension().and_then(|ext| ext.to_str()).unwrap_or("yml");
+        let extension = yaml
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .unwrap_or("yml");
         changes.renamed_files.push(FileRename {
             from: yaml.clone(),
             to: yaml.with_file_name(format!("{new}.{extension}")),
@@ -118,9 +133,13 @@ fn scan_refs(
                     _ => false,
                 };
                 if let (true, Some((_, at))) = (ours, texts.last()) {
-                    changes
-                        .edits
-                        .push(Edit::replace(file.to_path_buf(), &sql, *at, new, Some("ref")));
+                    changes.edits.push(Edit::replace(
+                        file.to_path_buf(),
+                        &sql,
+                        *at,
+                        new,
+                        Some("ref"),
+                    ));
                 }
             } else if !BUILT_IN_CALLS.contains(&called.name.as_str()) {
                 changes.by_hand.push(HandPlace {
@@ -150,16 +169,23 @@ fn scan_yaml_names(
     let yaml = YamlText::new(text);
     let sql = SqlText::new(text);
     if node.yaml_path.as_deref() == Some(file) {
-        let entry = [("models", NodeKind::Model), ("snapshots", NodeKind::Snapshot)]
-            .into_iter()
-            .filter(|(_, kind)| *kind == node.kind)
-            .find_map(|(section, _)| yaml.find_entry(section, &node.name));
+        let entry = [
+            ("models", NodeKind::Model),
+            ("snapshots", NodeKind::Snapshot),
+        ]
+        .into_iter()
+        .filter(|(_, kind)| *kind == node.kind)
+        .find_map(|(section, _)| yaml.find_entry(section, &node.name));
         if let Some(entry) = entry
             && let Some((_, at)) = yaml.find_entry_name(&entry)
         {
-            changes
-                .edits
-                .push(Edit::replace(file.to_path_buf(), &sql, at, new, Some("name")));
+            changes.edits.push(Edit::replace(
+                file.to_path_buf(),
+                &sql,
+                at,
+                new,
+                Some("name"),
+            ));
         }
     }
     let _ = world;
@@ -177,8 +203,19 @@ fn scan_yaml_names(
 }
 
 /// A model that depends on the renamed one and has no edit and no line of its own.
-fn list_readers_without_ref(world: &World, model: NodeId, old: &str, changes: &mut ChangeSet) {
-    let readers: BTreeSet<NodeId> = world.project.lineage.children_of(&model).iter().cloned().collect();
+fn list_readers_without_ref(
+    world: &World,
+    model: NodeId,
+    old: &str,
+    changes: &mut ChangeSet,
+) {
+    let readers: BTreeSet<NodeId> = world
+        .project
+        .lineage
+        .children_of(&model)
+        .iter()
+        .cloned()
+        .collect();
     for reader in readers {
         let Some(node) = world.project.snapshot.nodes.get(&reader) else {
             continue;
@@ -195,7 +232,9 @@ fn list_readers_without_ref(world: &World, model: NodeId, old: &str, changes: &m
             file,
             span: TextSpan::new(0, 0),
             at: s2_sql::LineColumn { line: 1, column: 1 },
-            reason: format!("reads the model, and no ref('{old}') is written in the file."),
+            reason: format!(
+                "reads the model, and no ref('{old}') is written in the file."
+            ),
         });
     }
 }
@@ -231,7 +270,9 @@ pub(crate) fn plan_macro_rename(
             continue;
         };
         match file.extension().and_then(|ext| ext.to_str()) {
-            Some("sql") => scan_macro_uses(&file, &text, old, new, &definitions, &mut changes),
+            Some("sql") => {
+                scan_macro_uses(&file, &text, old, new, &definitions, &mut changes)
+            }
             Some("yml") => look_at_words(&file, &text, old, &mut changes),
             _ => {}
         }
@@ -250,18 +291,29 @@ fn scan_macro_uses(
 ) {
     let sql = SqlText::new(text);
     let mut named: Vec<TextSpan> = Vec::new();
-    for definition in definitions.iter().filter(|d| d.file == file && d.name == old) {
-        changes
-            .edits
-            .push(Edit::replace(file.to_path_buf(), &sql, definition.at, new, None));
+    for definition in definitions
+        .iter()
+        .filter(|d| d.file == file && d.name == old)
+    {
+        changes.edits.push(Edit::replace(
+            file.to_path_buf(),
+            &sql,
+            definition.at,
+            new,
+            None,
+        ));
         named.push(definition.at);
     }
     for tag in scan_jinja(text).tags {
         for called in &tag.calls {
             if called.name == old {
-                changes
-                    .edits
-                    .push(Edit::replace(file.to_path_buf(), &sql, called.at, new, None));
+                changes.edits.push(Edit::replace(
+                    file.to_path_buf(),
+                    &sql,
+                    called.at,
+                    new,
+                    None,
+                ));
                 named.push(called.at);
                 continue;
             }
@@ -288,7 +340,12 @@ fn look_at_words(file: &Path, text: &str, old: &str, changes: &mut ChangeSet) {
 
 fn look_place(file: &Path, sql: &SqlText, span: TextSpan) -> LookPlace {
     let at = sql.line_column(span.start);
-    let line = sql.as_str().lines().nth(at.line as usize - 1).unwrap_or("").trim();
+    let line = sql
+        .as_str()
+        .lines()
+        .nth(at.line as usize - 1)
+        .unwrap_or("")
+        .trim();
     LookPlace {
         file: file.to_path_buf(),
         span,
@@ -299,14 +356,16 @@ fn look_place(file: &Path, sql: &SqlText, span: TextSpan) -> LookPlace {
 
 /// Edits and places by path, the places of a file in text order.
 fn sort_places(changes: &mut ChangeSet) {
-    changes.edits.sort_by_key(|edit| (edit.file.clone(), edit.span.start));
-    changes.edits.dedup_by(|left, right| left.file == right.file && left.span == right.span);
-    changes.by_hand.sort_by_key(|place| (place.file.clone(), place.span.start));
-    changes.look_at.sort_by_key(|place| (place.file.clone(), place.span.start));
-}
-
-/// The path of a file that gets another name.
-pub(crate) fn path_with_stem(file: &Path, stem: &str) -> PathBuf {
-    let extension = file.extension().and_then(|ext| ext.to_str()).unwrap_or("sql");
-    file.with_file_name(format!("{stem}.{extension}"))
+    changes
+        .edits
+        .sort_by_key(|edit| (edit.file.clone(), edit.span.start));
+    changes
+        .edits
+        .dedup_by(|left, right| left.file == right.file && left.span == right.span);
+    changes
+        .by_hand
+        .sort_by_key(|place| (place.file.clone(), place.span.start));
+    changes
+        .look_at
+        .sort_by_key(|place| (place.file.clone(), place.span.start));
 }

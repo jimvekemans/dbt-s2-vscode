@@ -72,7 +72,10 @@ impl RenderModel for VaultRenderer {
             return Ok(write(text));
         }
         let variants: &[(RenderVariant, bool)] = match facts.incremental {
-            true => &[(RenderVariant::Normal, true), (RenderVariant::FullRefresh, false)],
+            true => &[
+                (RenderVariant::Normal, true),
+                (RenderVariant::FullRefresh, false),
+            ],
             false => &[(RenderVariant::Normal, false)],
         };
         let mut renders = Vec::new();
@@ -166,7 +169,10 @@ impl VaultRenderer {
                         let start = out.text.len();
                         out.text.push_str(line);
                         out.runs.push(SpanPair {
-                            template: TextSpan::new(line_start, line_start + line.len()),
+                            template: TextSpan::new(
+                                line_start,
+                                line_start + line.len(),
+                            ),
                             rendered: TextSpan::new(start, out.text.len()),
                         });
                         line_start += line.len();
@@ -199,7 +205,14 @@ impl VaultRenderer {
                     let start = out.text.len();
                     if self.evaluate_condition(condition.trim(), incremental)? {
                         let body = &pieces[index + 1..end];
-                        self.render_pieces(facts, template, body, incremental, out, false)?;
+                        self.render_pieces(
+                            facts,
+                            template,
+                            body,
+                            incremental,
+                            out,
+                            false,
+                        )?;
                     }
                     if top {
                         out.calls.push(SpanPair {
@@ -244,7 +257,11 @@ impl VaultRenderer {
             return fail(format!("{expression} is not a call"));
         };
         let mut values = Vec::new();
-        for argument in arguments.split(',').map(str::trim).filter(|a| !a.is_empty()) {
+        for argument in arguments
+            .split(',')
+            .map(str::trim)
+            .filter(|a| !a.is_empty())
+        {
             values.push(unquote(argument, env)?);
         }
         match (name.trim(), values.as_slice()) {
@@ -267,7 +284,10 @@ impl VaultRenderer {
             return fail(format!("the renderer has no macro {name}"));
         };
         if definition.params.len() != values.len() {
-            return fail(format!("{name} takes {} arguments", definition.params.len()));
+            return fail(format!(
+                "{name} takes {} arguments",
+                definition.params.len()
+            ));
         }
         let env: Env = definition
             .params
@@ -278,7 +298,9 @@ impl VaultRenderer {
         let mut written = String::new();
         for piece in &definition.body {
             match piece {
-                Piece::Text(span) => written.push_str(&definition.text[span.start..span.end]),
+                Piece::Text(span) => {
+                    written.push_str(&definition.text[span.start..span.end])
+                }
                 Piece::Tag(tag) if tag.kind == TagKind::Expression => {
                     let inner = &definition.text[tag.inner.start..tag.inner.end];
                     written.push_str(&self.evaluate(facts, inner.trim(), &env)?);
@@ -294,7 +316,9 @@ impl VaultRenderer {
         if !known {
             return fail(format!("Model '{model}' was not found"));
         }
-        self.reads.borrow_mut().insert(Read::Model(model.to_string()));
+        self.reads
+            .borrow_mut()
+            .insert(Read::Model(model.to_string()));
         Ok(self.quote_relation(&self.model_database, model))
     }
 
@@ -415,7 +439,9 @@ fn find_close(body: &str, from: usize, closer: &str) -> Option<usize> {
             Some(open) if character == open => quote = None,
             Some(_) => {}
             None if character == '\'' || character == '"' => quote = Some(character),
-            None if body[from + offset..].starts_with(closer) => return Some(from + offset),
+            None if body[from + offset..].starts_with(closer) => {
+                return Some(from + offset);
+            }
             None => {}
         }
     }
@@ -427,17 +453,19 @@ fn trim_texts(body: &str, pieces: &mut [Piece]) {
         let Piece::Tag(tag) = pieces[index].clone() else {
             continue;
         };
-        if tag.trim_before && index > 0 {
-            if let Piece::Text(span) = &mut pieces[index - 1] {
-                let kept = body[span.start..span.end].trim_end().len();
-                span.end = span.start + kept;
-            }
+        if tag.trim_before
+            && index > 0
+            && let Piece::Text(span) = &mut pieces[index - 1]
+        {
+            let kept = body[span.start..span.end].trim_end().len();
+            span.end = span.start + kept;
         }
-        if tag.trim_after && index + 1 < pieces.len() {
-            if let Piece::Text(span) = &mut pieces[index + 1] {
-                let text = &body[span.start..span.end];
-                span.start += text.len() - text.trim_start().len();
-            }
+        if tag.trim_after
+            && index + 1 < pieces.len()
+            && let Piece::Text(span) = &mut pieces[index + 1]
+        {
+            let text = &body[span.start..span.end];
+            span.start += text.len() - text.trim_start().len();
         }
     }
 }

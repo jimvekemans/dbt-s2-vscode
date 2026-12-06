@@ -1154,7 +1154,10 @@ fn a_buffer_traced_against_other_schemas_reads_the_names_they_carry() {
     assert_eq!(amount.name, "amount");
     assert_eq!(amount.inputs[0].column.column, "total");
     assert_eq!(
-        project.trace_buffer(&edited, &[]).variants[0].lineage.issues.len(),
+        project.trace_buffer(&edited, &[]).variants[0]
+            .lineage
+            .issues
+            .len(),
         1
     );
 }

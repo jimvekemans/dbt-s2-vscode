@@ -11,7 +11,12 @@ use crate::{ChangeSet, Refusal, Thing, find_column, plan_rename};
 pub(crate) const OLD: &str = "hub_customer_hkey";
 pub(crate) const NEW: &str = "customer_hkey";
 
-pub(crate) fn rename_column(vault: &Vault, model: &str, column: &str, new: &str) -> Result<ChangeSet, Refusal> {
+pub(crate) fn rename_column(
+    vault: &Vault,
+    model: &str,
+    column: &str,
+    new: &str,
+) -> Result<ChangeSet, Refusal> {
     let world = vault.world();
     let thing: Thing = find_column(&world, model, column)?;
     plan_rename(&world, &thing, new)
@@ -30,19 +35,29 @@ pub(crate) fn other_places(vault: &Vault, changes: &ChangeSet) -> Vec<String> {
     let mut found = Vec::new();
     for (file, text) in &vault.files {
         let sql = SqlText::new(text);
-        for at in crate::names_for_tests::find_words(text, OLD) {
+        for at in crate::names::find_words(text, OLD) {
             let span = s2_sql::TextSpan::new(at, at + OLD.len());
-            let taken = changes.edits.iter().any(|edit| &edit.file == file && edit.span.contains(span))
-                || changes.look_at.iter().any(|place| &place.file == file && place.span.contains(span));
+            let taken = changes
+                .edits
+                .iter()
+                .any(|edit| &edit.file == file && edit.span.contains(span))
+                || changes
+                    .look_at
+                    .iter()
+                    .any(|place| &place.file == file && place.span.contains(span));
             if !taken {
                 let place = sql.line_column(at);
-                found.push(format!("{}:{}:{}", file.display(), place.line, place.column));
+                found.push(format!(
+                    "{}:{}:{}",
+                    file.display(),
+                    place.line,
+                    place.column
+                ));
             }
         }
     }
     found
 }
-
 
 pub(crate) use super::golden::apply_change as apply_change_for_tests;
 
@@ -83,7 +98,10 @@ fn a_same_named_column_of_another_table_is_never_touched() {
     assert_eq!(changes.other_places.as_ref().unwrap().count, 23);
     let after = apply_change(&vault, &changes);
     for place in STAY {
-        let (file, rest) = place.split_once(".sql:").or_else(|| place.split_once(".yml:")).unwrap();
+        let (file, rest) = place
+            .split_once(".sql:")
+            .or_else(|| place.split_once(".yml:"))
+            .unwrap();
         let extension = &place[file.len()..file.len() + 4];
         let (line, _) = rest.split_once(':').unwrap();
         let line: usize = line.parse().unwrap();
@@ -105,7 +123,14 @@ fn a_reader_keeps_its_own_column_names() {
             .lineage(model)
             .variants
             .iter()
-            .map(|variant| variant.lineage.outputs.iter().map(|output| output.name.clone()).collect())
+            .map(|variant| {
+                variant
+                    .lineage
+                    .outputs
+                    .iter()
+                    .map(|output| output.name.clone())
+                    .collect()
+            })
             .collect()
     };
     for reader in [
@@ -118,7 +143,10 @@ fn a_reader_keeps_its_own_column_names() {
     ] {
         assert_eq!(names(&vault, reader), names(&after, reader), "{reader}");
     }
-    assert_eq!(names(&after, "hub_customer")[0], ["customer_hkey", "customer_bk", "dv_load_ts"]);
+    assert_eq!(
+        names(&after, "hub_customer")[0],
+        ["customer_hkey", "customer_bk", "dv_load_ts"]
+    );
 }
 
 #[test]
@@ -134,10 +162,17 @@ fn a_star_at_the_end_of_a_model_passes_the_new_name_on() {
         shown,
         [
             ("hub_customer.hub_customer_hkey", None),
-            ("customers_current.hub_customer_hkey", Some("reads it with select *")),
+            (
+                "customers_current.hub_customer_hkey",
+                Some("reads it with select *")
+            ),
         ]
     );
-    let files: Vec<&Path> = changes.edits.iter().map(|edit| edit.file.as_path()).collect();
+    let files: Vec<&Path> = changes
+        .edits
+        .iter()
+        .map(|edit| edit.file.as_path())
+        .collect();
     assert!(!files.contains(&Path::new("models/marts/customers_current.sql")));
     assert!(files.contains(&Path::new("models/marts/customers_current.yml")));
     let after = apply_change(&vault, &changes);
@@ -153,11 +188,20 @@ fn a_star_at_the_end_of_a_model_passes_the_new_name_on() {
     assert_eq!(plan_rename(&vault.world(), &thing, NEW).unwrap(), changes);
 }
 
-fn reason_of<'c>(changes: &'c ChangeSet, file: &str, line: u64, column: u64) -> Option<&'c str> {
+fn reason_of<'c>(
+    changes: &'c ChangeSet,
+    file: &str,
+    line: u64,
+    column: u64,
+) -> Option<&'c str> {
     let edit = changes
         .edits
         .iter()
-        .find(|edit| edit.file == Path::new(file) && edit.at.line == line && edit.at.column == column)
+        .find(|edit| {
+            edit.file == Path::new(file)
+                && edit.at.line == line
+                && edit.at.column == column
+        })
         .unwrap_or_else(|| panic!("no edit at {file}:{line}:{column}"));
     edit.reason.as_deref()
 }
@@ -171,34 +215,60 @@ fn a_name_in_a_macro_argument_is_changed_when_rendering_proves_it() {
         ("models/marts/customer_orders.sql", 3),
         ("models/marts/customer_orders_lost.sql", 3),
     ] {
-        assert_eq!(reason_of(&changes, file, line, 21), Some("argument of chunk_where"));
+        assert_eq!(
+            reason_of(&changes, file, line, 21),
+            Some("argument of chunk_where")
+        );
     }
     // The chunk filters of the other tables spell the name and stay.
-    for (file, line) in [("models/marts/customer_orders.sql", 7), ("models/marts/customer_orders.sql", 12)] {
-        assert!(!changes.edits.iter().any(|edit| edit.file == Path::new(file) && edit.at.line == line));
+    for (file, line) in [
+        ("models/marts/customer_orders.sql", 7),
+        ("models/marts/customer_orders.sql", 12),
+    ] {
+        assert!(
+            !changes
+                .edits
+                .iter()
+                .any(|edit| edit.file == Path::new(file) && edit.at.line == line)
+        );
     }
     // A macro that takes the column as an argument of its own.
-    let changes = rename_column(&vault, "sat_order", "hub_order_hkey", "order_hkey").unwrap();
+    let changes =
+        rename_column(&vault, "sat_order", "hub_order_hkey", "order_hkey").unwrap();
     let lost = changes
         .edits
         .iter()
         .find(|edit| edit.reason.as_deref() == Some("argument of import_chunked"))
         .unwrap();
-    assert_eq!((lost.file.as_path(), lost.at.line, lost.old.as_str()), (Path::new("models/marts/customer_orders_lost.sql"), 9, "hub_order_hkey"));
+    assert_eq!(
+        (lost.file.as_path(), lost.at.line, lost.old.as_str()),
+        (
+            Path::new("models/marts/customer_orders_lost.sql"),
+            9,
+            "hub_order_hkey"
+        )
+    );
     let after = apply_change(&vault, &changes);
     let sql = &after.lineage("customer_orders_lost").variants[0].lineage;
     assert!(sql.issues.is_empty(), "{:?}", sql.issues);
-    assert!(after.project.snapshot.nodes[&super::vault::model_id("customer_orders_lost")].renders[0]
-        .sql
-        .contains("crc32(order_hkey)"));
+    assert!(
+        after.project.snapshot.nodes[&super::vault::model_id("customer_orders_lost")]
+            .renders[0]
+            .sql
+            .contains("crc32(order_hkey)")
+    );
 }
 
 #[test]
 fn an_argument_that_does_not_prove_is_listed_and_not_edited() {
     let vault = Vault::rename_vault();
     let both = "select h.customer_bk, s.customer_name\nfrom {{ ref('hub_customer') }} as h\njoin {{ ref('sat_customer') }} as s on {{ key_equal('hub_customer_hkey') }}\n";
-    let key_equal = "{% macro key_equal(name) -%}\nh.{{ name }} = s.{{ name }}\n{%- endmacro %}\n";
-    let vault = vault.with_files(&[("models/marts/both.sql", both), ("macros/key_equal.sql", key_equal)]);
+    let key_equal =
+        "{% macro key_equal(name) -%}\nh.{{ name }} = s.{{ name }}\n{%- endmacro %}\n";
+    let vault = vault.with_files(&[
+        ("models/marts/both.sql", both),
+        ("macros/key_equal.sql", key_equal),
+    ]);
     let renders_before = vault.renderer.renders.get();
     let changes = hub_key(&vault);
     let renders = vault.renderer.renders.get() - renders_before;
@@ -207,8 +277,19 @@ fn an_argument_that_does_not_prove_is_listed_and_not_edited() {
         .iter()
         .find(|place| place.file == Path::new("models/marts/both.sql"))
         .unwrap();
-    assert!(place.reason.starts_with("{{ key_equal('hub_customer_hkey') }} writes hub_customer_hkey here"), "{}", place.reason);
-    assert!(!changes.edits.iter().any(|edit| edit.file == Path::new("models/marts/both.sql")));
+    assert!(
+        place.reason.starts_with(
+            "{{ key_equal('hub_customer_hkey') }} writes hub_customer_hkey here"
+        ),
+        "{}",
+        place.reason
+    );
+    assert!(
+        !changes
+            .edits
+            .iter()
+            .any(|edit| edit.file == Path::new("models/marts/both.sql"))
+    );
     // The 7 files with edits once, and this one once, with its argument changed.
     assert_eq!(renders, 7 + 1);
 }
@@ -219,10 +300,22 @@ fn a_use_inside_a_macro_rendering_is_listed_not_edited() {
     let changes = hub_key(&vault);
     assert_eq!(changes.by_hand.len(), 1);
     let place = &changes.by_hand[0];
-    assert_eq!(place.file, Path::new("models/marts/customers_with_orders.sql"));
+    assert_eq!(
+        place.file,
+        Path::new("models/marts/customers_with_orders.sql")
+    );
     assert_eq!((place.at.line, place.at.column), (3, 5));
-    assert!(place.reason.contains("macros/without_ghost_customer.sql:3:7"));
-    assert!(!changes.edits.iter().any(|edit| edit.file.starts_with("macros")));
+    assert!(
+        place
+            .reason
+            .contains("macros/without_ghost_customer.sql:3:7")
+    );
+    assert!(
+        !changes
+            .edits
+            .iter()
+            .any(|edit| edit.file.starts_with("macros"))
+    );
 }
 
 #[test]
@@ -232,12 +325,17 @@ fn an_incremental_model_reads_its_own_new_name_and_says_what_to_rebuild() {
     let own = changes
         .edits
         .iter()
-        .find(|edit| edit.file == Path::new("models/raw_vault/hub_customer.sql") && edit.at.line == 4)
+        .find(|edit| {
+            edit.file == Path::new("models/raw_vault/hub_customer.sql")
+                && edit.at.line == 4
+        })
         .unwrap();
     assert_eq!((own.at.column, own.text.as_str()), (40, NEW));
     assert_eq!(
         changes.notes,
-        ["hub_customer is built incrementally and its table still has hub_customer_hkey: build it once with --full-refresh."]
+        [
+            "hub_customer is built incrementally and its table still has hub_customer_hkey: build it once with --full-refresh."
+        ]
     );
     let after = apply_change(&vault, &changes);
     for variant in &after.lineage("hub_customer").variants {
@@ -255,7 +353,14 @@ fn a_subquery_that_is_only_compared_gets_no_alias() {
         .edits
         .iter()
         .filter(|edit| edit.file == Path::new("models/marts/compared.sql"))
-        .map(|edit| (edit.at.line, edit.at.column, edit.text.as_str(), edit.reason.as_deref()))
+        .map(|edit| {
+            (
+                edit.at.line,
+                edit.at.column,
+                edit.text.as_str(),
+                edit.reason.as_deref(),
+            )
+        })
         .collect();
     // Line 3 reads the link's column, line 4 the hub's: no `as` after it.
     assert_eq!(edits, [(3, 9, NEW, None), (4, 22, NEW, None)]);
@@ -269,7 +374,7 @@ fn fix_macros(vault: &Vault, from: &str, to: &str) -> Vault {
         if !path.starts_with("macros") {
             continue;
         }
-        for at in crate::names_for_tests::find_words(text, from).into_iter().rev() {
+        for at in crate::names::find_words(text, from).into_iter().rev() {
             text.replace_range(at..at + from.len(), to);
         }
     }
@@ -279,9 +384,17 @@ fn fix_macros(vault: &Vault, from: &str, to: &str) -> Vault {
 /// Rename, change by hand what is listed, rename back, change by hand again: the
 /// project in the middle and the project at the end. `None` when something listed is
 /// not a macro.
-pub(crate) fn round_trip(vault: &Vault, node: &str, column: &str, new: &str) -> Option<(Vault, Vault)> {
+pub(crate) fn round_trip(
+    vault: &Vault,
+    node: &str,
+    column: &str,
+    new: &str,
+) -> Option<(Vault, Vault)> {
     let changes = rename_column(vault, node, column, new).unwrap();
-    let only_macros = changes.by_hand.iter().all(|place| place.reason.contains("macros/"));
+    let only_macros = changes
+        .by_hand
+        .iter()
+        .all(|place| place.reason.contains("macros/"));
     if !only_macros {
         return None;
     }
@@ -292,7 +405,10 @@ pub(crate) fn round_trip(vault: &Vault, node: &str, column: &str, new: &str) -> 
     };
     let back = match rename_column(&middle, node, new, column) {
         Ok(back) => back,
-        Err(refusal) => panic!("{node}.{column}: back: {}", crate::describe_refusal(&refusal)),
+        Err(refusal) => panic!(
+            "{node}.{column}: back: {}",
+            crate::describe_refusal(&refusal)
+        ),
     };
     let end = apply_change(&middle, &back);
     let end = match back.by_hand.is_empty() {
@@ -304,7 +420,10 @@ pub(crate) fn round_trip(vault: &Vault, node: &str, column: &str, new: &str) -> 
 
 /// A `x as x` in the text: an alias that repeats the name before it.
 pub(crate) fn find_x_as_x(text: &str) -> Option<String> {
-    let words: Vec<&str> = text.split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '.')).filter(|word| !word.is_empty()).collect();
+    let words: Vec<&str> = text
+        .split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '.'))
+        .filter(|word| !word.is_empty())
+        .collect();
     words.windows(3).find_map(|three| {
         let bare = three[0].rsplit('.').next().unwrap_or(three[0]);
         (three[1].eq_ignore_ascii_case("as") && bare.eq_ignore_ascii_case(three[2]))
@@ -337,9 +456,14 @@ fn x_as_x_is_never_written() {
     let all_keys = changes
         .edits
         .iter()
-        .find(|edit| edit.file == Path::new("models/marts/all_keys.sql") && edit.at.line == 5)
+        .find(|edit| {
+            edit.file == Path::new("models/marts/all_keys.sql") && edit.at.line == 5
+        })
         .unwrap();
-    assert_eq!((all_keys.old.as_str(), all_keys.text.as_str()), ("hub_customer_hkey as hkey", "hkey"));
+    assert_eq!(
+        (all_keys.old.as_str(), all_keys.text.as_str()),
+        ("hub_customer_hkey as hkey", "hkey")
+    );
     let after = apply_change(&vault, &changes);
     for (path, text) in &after.files {
         assert_eq!(find_x_as_x(text), None, "{}", path.display());
@@ -349,7 +473,8 @@ fn x_as_x_is_never_written() {
 #[test]
 fn a_relationships_test_elsewhere_follows_the_column() {
     let vault = Vault::rename_vault();
-    let changes = rename_column(&vault, "sat_order", "hub_order_hkey", "order_hkey").unwrap();
+    let changes =
+        rename_column(&vault, "sat_order", "hub_order_hkey", "order_hkey").unwrap();
     let edit = changes
         .edits
         .iter()
@@ -358,10 +483,9 @@ fn a_relationships_test_elsewhere_follows_the_column() {
     assert_eq!((edit.at.line, edit.at.column), (20, 24));
     assert_eq!(edit.reason.as_deref(), Some("relationships test, field"));
     // The test of the same column name that points at the hub stays.
-    assert!(!changes
-        .edits
-        .iter()
-        .any(|edit| edit.file == Path::new("models/raw_vault/link_customer_order.yml") && edit.at.line == 14));
+    assert!(!changes.edits.iter().any(|edit| edit.file
+        == Path::new("models/raw_vault/link_customer_order.yml")
+        && edit.at.line == 14));
 }
 
 #[test]
@@ -401,7 +525,10 @@ fn other_text_in_the_yaml_entry_is_listed_to_look_at() {
     let place = &changes.look_at[0];
     assert_eq!(place.file, Path::new("models/raw_vault/hub_customer.yml"));
     assert_eq!((place.at.line, place.at.column), (5, 40));
-    assert_eq!(place.text, "description: One row per customer. hub_customer_hkey is the MD5 of customer_bk.");
+    assert_eq!(
+        place.text,
+        "description: One row per customer. hub_customer_hkey is the MD5 of customer_bk."
+    );
 }
 
 /// A template and its render written by hand, with the spans a renderer records.
@@ -469,7 +596,10 @@ fn looped(second: &str, column: &str) -> (String, s2_project::CompiledRender) {
     written.literal("select 1 as one\nfrom ");
     written.call("{{ ref('hub_customer') }}", "`analytics`.`hub_customer`");
     written.literal(" as a join ");
-    written.call("{{ ref('sat_customer') }}", &format!("`analytics`.`{second}`"));
+    written.call(
+        "{{ ref('sat_customer') }}",
+        &format!("`analytics`.`{second}`"),
+    );
     written.literal(" as b on 1 = 1\nwhere 1 = 1");
     written.tag("{% for t in ['a', 'b'] %}");
     let before = written.literal(" and ");
@@ -480,7 +610,11 @@ fn looped(second: &str, column: &str) -> (String, s2_project::CompiledRender) {
     written.repeat_call(name, "b");
     written.repeat_literal(after);
     written.literal("\n");
-    let source_map = s2_sourcemap::SourceMap::from_render_spans(&written.spans, &written.template, &written.compiled);
+    let source_map = s2_sourcemap::SourceMap::from_render_spans(
+        &written.spans,
+        &written.template,
+        &written.compiled,
+    );
     let render = s2_project::CompiledRender {
         variant: s2_project::RenderVariant::Normal,
         sql: written.compiled,
@@ -495,13 +629,25 @@ fn a_place_rendered_more_than_once_is_an_edit_only_when_every_rendering_means_it
     use super::renderer::Read;
     let mut overrides = std::collections::BTreeMap::new();
     let mut files = super::vault::read_fixture_files("rename_vault");
-    for (name, second) in [("looped_mixed", "sat_customer"), ("looped_same", "hub_customer")] {
+    for (name, second) in [
+        ("looped_mixed", "sat_customer"),
+        ("looped_same", "hub_customer"),
+    ] {
         let (template, _) = looped(second, OLD);
         files.insert(format!("models/marts/{name}.sql").into(), template);
-        let reads = vec![Read::Model("hub_customer".into()), Read::Model(second.into())];
+        let reads = vec![
+            Read::Model("hub_customer".into()),
+            Read::Model(second.into()),
+        ];
         // The text is a template of a loop: its render is written again for the name in it.
         let write: super::renderer::Override = std::rc::Rc::new(move |text: &str| {
-            let column = text.split("{{ t }}.").nth(1).unwrap().split(" is not null").next().unwrap();
+            let column = text
+                .split("{{ t }}.")
+                .nth(1)
+                .unwrap()
+                .split(" is not null")
+                .next()
+                .unwrap();
             vec![looped(second, column).1]
         });
         overrides.insert(name.to_string(), (write, reads));
@@ -521,7 +667,13 @@ fn a_place_rendered_more_than_once_is_an_edit_only_when_every_rendering_means_it
         .iter()
         .find(|place| place.file == Path::new("models/marts/looped_mixed.sql"))
         .unwrap();
-    assert!(place.reason.contains("does not mean hub_customer_hkey in every rendering"), "{}", place.reason);
+    assert!(
+        place
+            .reason
+            .contains("does not mean hub_customer_hkey in every rendering"),
+        "{}",
+        place.reason
+    );
     // With the loop over the same table twice, one edit renames both renderings.
     assert_eq!(in_file("looped_same").len(), 1);
     assert!(super::prove::verify_for_tests(&vault, &changes).is_proven());
@@ -532,7 +684,8 @@ use s2_sql::TextSpan;
 #[test]
 fn a_file_is_rendered_again_only_for_the_arguments_that_do_not_prove() {
     let vault = Vault::rename_vault();
-    let key_equal = "{% macro key_equal(name) -%}\nh.{{ name }} = s.{{ name }}\n{%- endmacro %}\n";
+    let key_equal =
+        "{% macro key_equal(name) -%}\nh.{{ name }} = s.{{ name }}\n{%- endmacro %}\n";
     let mixed = "with h as (\n    select * from {{ ref('hub_customer') }}\n    {{ chunk_where('hub_customer_hkey') }}\n)\nselect h.customer_bk\nfrom h\njoin {{ ref('sat_customer') }} as s on {{ key_equal('hub_customer_hkey') }}\n";
     let marts = format!(
         "{}  - name: mixed\n    config:\n      materialized: table\n      chunks: 4\n",
@@ -555,5 +708,11 @@ fn a_file_is_rendered_again_only_for_the_arguments_that_do_not_prove() {
         .map(|edit| edit.reason.as_deref().unwrap())
         .collect();
     assert_eq!(edits, ["argument of chunk_where"]);
-    assert!(changes.by_hand.iter().any(|place| place.file == Path::new("models/marts/mixed.sql") && place.at.line == 7));
+    assert!(
+        changes
+            .by_hand
+            .iter()
+            .any(|place| place.file == Path::new("models/marts/mixed.sql")
+                && place.at.line == 7)
+    );
 }

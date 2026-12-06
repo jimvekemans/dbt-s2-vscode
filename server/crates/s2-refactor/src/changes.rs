@@ -160,13 +160,16 @@ pub fn apply_edits(text: &str, edits: &[Edit]) -> String {
     let mut written = String::new();
     let mut copied = 0;
     for edit in ordered {
-        if edit.span.start < copied {
+        let Some(kept) = text.get(copied..edit.span.start) else {
+            continue;
+        };
+        if text.get(edit.span.start..edit.span.end).is_none() {
             continue;
         }
-        written.push_str(&text[copied..edit.span.start]);
+        written.push_str(kept);
         written.push_str(&edit.text);
         copied = edit.span.end;
     }
-    written.push_str(&text[copied..]);
+    written.push_str(text.get(copied..).unwrap_or_default());
     written
 }

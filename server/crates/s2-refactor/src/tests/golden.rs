@@ -1,7 +1,5 @@
 //! The texts of `fixtures/edit/goldens/changes.md`.
 
-use s2_catalog::SchemaLookup;
-
 use super::vault::fixtures;
 use super::*;
 
@@ -61,29 +59,6 @@ pub(crate) fn apply_change(vault: &Vault, changes: &crate::ChangeSet) -> Vault {
 }
 
 #[test]
-#[ignore]
-fn explore_every_column() {
-    let vault = Vault::rename_vault();
-    let world = vault.world();
-    for node in vault.project.snapshot.enabled_nodes() {
-        for column in vault.project.catalog.find_relation(&node.relation).map(|(_, s)| s.columns.clone()).unwrap_or_default() {
-            let Ok(thing) = find_column(&world, &node.name, &column.name) else {
-                println!("{}.{} -> not found", node.name, column.name);
-                continue;
-            };
-            let new = format!("{}_x", column.name);
-            match plan_rename(&world, &thing, &new) {
-                Ok(changes) => {
-                    let ok = crate::verify_change_set(&world, &changes);
-                    println!("{}.{} -> {} edits, {} by hand, {} models, verdict {} differences", node.name, column.name, changes.edits.len(), changes.by_hand.len(), ok.models, ok.differences.len());
-                }
-                Err(refusal) => println!("{}.{} -> {}", node.name, column.name, describe_refusal(&refusal)),
-            }
-        }
-    }
-}
-
-#[test]
 fn renaming_a_column_follows_it_downstream_and_into_yaml() {
     let vault = Vault::rename_vault();
     let world = vault.world();
@@ -92,5 +67,8 @@ fn renaming_a_column_follows_it_downstream_and_into_yaml() {
         Ok(changes) => changes,
         Err(refusal) => panic!("{}", describe_refusal(&refusal)),
     };
-    assert_eq!(describe_change_set(&changes), golden("a column in YAML only", 0));
+    assert_eq!(
+        describe_change_set(&changes),
+        golden("a column in YAML only", 0)
+    );
 }

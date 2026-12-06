@@ -23,7 +23,11 @@ pub(crate) enum Origin {
 }
 
 /// What a `*` of the query stands for: the select it is in and the input it reads.
-fn find_star(shape: &QueryShape, star: TextSpan, view: &RenderView) -> Option<InputSource> {
+fn find_star(
+    shape: &QueryShape,
+    star: TextSpan,
+    view: &RenderView,
+) -> Option<InputSource> {
     for block in &shape.blocks {
         let Block::Select(select) = block else {
             continue;
@@ -76,9 +80,9 @@ pub(crate) fn find_block_origin(
         Some(Block::Select(select)) => {
             for output in &select.outputs {
                 match output {
-                    BlockOutput::Column { name: written, at, .. }
-                        if same_column(written, name) =>
-                    {
+                    BlockOutput::Column {
+                        name: written, at, ..
+                    } if same_column(written, name) => {
                         return match s2_sql::locate_span(&view.compiled, *at) {
                             Some(item) => Origin::Item(item),
                             None => Origin::Unknown,
@@ -105,7 +109,12 @@ pub(crate) fn find_block_origin(
     }
 }
 
-fn input_supplies(world: &World, view: &RenderView, source: &InputSource, name: &str) -> bool {
+fn input_supplies(
+    world: &World,
+    view: &RenderView,
+    source: &InputSource,
+    name: &str,
+) -> bool {
     match source {
         InputSource::Relation(key) => world
             .project

@@ -44,7 +44,8 @@ pub(crate) fn find_words(text: &str, word: &str) -> Vec<usize> {
         .filter(|at| {
             let before = text[..*at].chars().next_back();
             let after = text[at + word.len()..].chars().next();
-            !before.is_some_and(is_word_character) && !after.is_some_and(is_word_character)
+            !before.is_some_and(is_word_character)
+                && !after.is_some_and(is_word_character)
         })
         .collect()
 }

@@ -8,13 +8,13 @@ use s2_project::{NodeId, NodeKind, ProjectNode};
 use s2_sql::TextSpan;
 
 use crate::World;
+use crate::changes::ChangeSet;
 use crate::column::{display_node, plan_column_rename, plan_file_column_rename};
 use crate::inline::plan_name_rename;
 use crate::model::{plan_macro_rename, plan_model_rename};
-use crate::syntax::DefinitionKind;
-use crate::changes::ChangeSet;
 use crate::origin::Origin;
 use crate::refusal::Refusal;
+use crate::syntax::DefinitionKind;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Thing {
@@ -64,11 +64,7 @@ pub fn find_named_node<'w>(world: &World<'w>, name: &str) -> Option<&'w ProjectN
 
 /// The column `column` of the model or source `node`: where it was named, which is a
 /// model or a source other than `node` when the model passes it on with a `*`.
-pub fn find_column(
-    world: &World,
-    node: &str,
-    column: &str,
-) -> Result<Thing, Refusal> {
+pub fn find_column(world: &World, node: &str, column: &str) -> Result<Thing, Refusal> {
     let found = find_named_node(world, node).ok_or(Refusal::NoName)?;
     let mut column = ColumnId::new(&found.id, column);
     let schema = world.project.catalog.find_relation(&found.relation);
@@ -81,7 +77,13 @@ pub fn find_column(
             None => break,
         }
     }
-    match world.project.snapshot.nodes.get(&column.node).map(|node| node.kind) {
+    match world
+        .project
+        .snapshot
+        .nodes
+        .get(&column.node)
+        .map(|node| node.kind)
+    {
         Some(NodeKind::Seed) => Err(refuse_seed(world, &column)),
         _ => Ok(Thing::Column(column)),
     }
@@ -114,7 +116,11 @@ pub(crate) fn find_passed_from(world: &World, column: &ColumnId) -> Option<Colum
 }
 
 /// The change that renames `thing` to `new`, proven, or why it cannot be.
-pub fn plan_rename(world: &World, thing: &Thing, new: &str) -> Result<ChangeSet, Refusal> {
+pub fn plan_rename(
+    world: &World,
+    thing: &Thing,
+    new: &str,
+) -> Result<ChangeSet, Refusal> {
     let saved = World {
         open: None,
         ..*world
@@ -123,17 +129,34 @@ pub fn plan_rename(world: &World, thing: &Thing, new: &str) -> Result<ChangeSet,
         Thing::Column(column) => {
             refuse_unsaved(world, plan_column_rename(&saved, column, new)?)
         }
-        Thing::Cte { file, name, defined } => {
-            plan_name_rename(world, file, DefinitionKind::Cte, name, *defined, new)
+        Thing::Cte {
+            file,
+            name,
+            defined,
+        } => plan_name_rename(world, file, DefinitionKind::Cte, name, *defined, new),
+        Thing::Alias {
+            file,
+            name,
+            defined,
+        } => plan_name_rename(
+            world,
+            file,
+            DefinitionKind::TableAlias,
+            name,
+            *defined,
+            new,
+        ),
+        Thing::FileColumn {
+            file,
+            name,
+            defined,
+        } => plan_file_column_rename(world, file, name, *defined, new),
+        Thing::Model(model) => {
+            refuse_unsaved(world, plan_model_rename(&saved, model, new, None)?)
         }
-        Thing::Alias { file, name, defined } => {
-            plan_name_rename(world, file, DefinitionKind::TableAlias, name, *defined, new)
+        Thing::Macro(name) => {
+            refuse_unsaved(world, plan_macro_rename(&saved, name, new)?)
         }
-        Thing::FileColumn { file, name, defined } => {
-            plan_file_column_rename(world, file, name, *defined, new)
-        }
-        Thing::Model(model) => refuse_unsaved(world, plan_model_rename(&saved, model, new, None)?),
-        Thing::Macro(name) => refuse_unsaved(world, plan_macro_rename(&saved, name, new)?),
     }
 }
 
@@ -153,7 +176,11 @@ fn refuse_unsaved(world: &World, changes: ChangeSet) -> Result<ChangeSet, Refusa
 }
 
 /// The change that renames the file of a model: the model gets the name of the file.
-pub fn plan_rename_file(world: &World, from: &std::path::Path, to: &std::path::Path) -> Result<ChangeSet, Refusal> {
+pub fn plan_rename_file(
+    world: &World,
+    from: &std::path::Path,
+    to: &std::path::Path,
+) -> Result<ChangeSet, Refusal> {
     let saved = World {
         open: None,
         ..*world

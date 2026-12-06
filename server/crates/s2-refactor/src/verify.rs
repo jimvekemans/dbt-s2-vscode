@@ -9,19 +9,17 @@ use std::path::PathBuf;
 
 use s2_catalog::{Catalog, RelationKey, SchemaLookup};
 use s2_graph::ColumnId;
-use s2_lineage::{
-    BaseColumn, ColumnInput, IssueKind, ReadKind, SymbolKind, UsageRole,
-};
+use s2_lineage::{BaseColumn, ColumnInput, IssueKind, ReadKind, SymbolKind, UsageRole};
 use s2_project::{NodeId, ProjectNode, RenderVariant};
 use s2_sourcemap::TemplateLocation;
 use s2_sql::{LineColumn, SqlText, TextSpan};
 
+use crate::World;
 use crate::changes::{ChangeSet, Edit, Proof, apply_edits};
 use crate::names::{find_words, same_column};
+use crate::refusal::{FileLine, Refusal};
 use crate::view::{ModelView, RenderView, Symbol, Target, has_template};
 use crate::yaml::{YamlText, find_column_entry};
-use crate::World;
-use crate::refusal::{FileLine, Refusal};
 
 /// Where and how a model differs after the edits.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -29,31 +27,61 @@ pub struct Difference {
     pub model: NodeId,
     pub file: PathBuf,
     pub variant: Option<RenderVariant>,
-    /// Whether the difference stands at a place of the file: some are of the model
-    /// as a whole.
-    pub placed: bool,
+    /// Some differences are of the model as a whole.
+    pub stands: Standing,
     /// In the file with the edits applied.
     pub at: LineColumn,
     pub span: TextSpan,
     pub kind: DifferenceKind,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Standing {
+    /// At the place of `at` in the file.
+    AtPlace,
+    WholeModel,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DifferenceKind {
-    NotRendered { message: String },
+    NotRendered {
+        message: String,
+    },
     NotTraced,
     Variants,
-    Outputs { what: String },
-    Schema { what: String },
-    RowDependencies { what: String },
-    RelationsRead { what: String },
-    Issues { what: String },
-    Unresolved { name: String },
-    ReadsOther { name: String, other: String },
-    Ambiguous { name: String, holders: Vec<String> },
-    Symbols { what: String },
+    Outputs {
+        what: String,
+    },
+    Schema {
+        what: String,
+    },
+    RowDependencies {
+        what: String,
+    },
+    RelationsRead {
+        what: String,
+    },
+    Issues {
+        what: String,
+    },
+    Unresolved {
+        name: String,
+    },
+    ReadsOther {
+        name: String,
+        other: String,
+    },
+    Ambiguous {
+        name: String,
+        holders: Vec<String>,
+    },
+    Symbols {
+        what: String,
+    },
     /// A place in YAML or in `config()` still names a column the model no longer has.
-    StaleName { name: String },
+    StaleName {
+        name: String,
+    },
 }
 
 impl DifferenceKind {
@@ -123,7 +151,10 @@ pub fn verify_change_set(world: &World, changes: &ChangeSet) -> Verdict {
         models += 1;
     }
     differences.extend(check_stale_names(&check));
-    Verdict { models, differences }
+    Verdict {
+        models,
+        differences,
+    }
 }
 
 pub(crate) fn prepare_check<'w>(world: &World<'w>, changes: &ChangeSet) -> Check<'w> {
@@ -134,7 +165,10 @@ pub(crate) fn prepare_check<'w>(world: &World<'w>, changes: &ChangeSet) -> Check
         .collect();
     let mut by_hand: BTreeMap<PathBuf, Vec<TextSpan>> = BTreeMap::new();
     for place in &changes.by_hand {
-        by_hand.entry(place.file.clone()).or_default().push(place.span);
+        by_hand
+            .entry(place.file.clone())
+            .or_default()
+            .push(place.span);
     }
     Check {
         world: *world,
@@ -154,7 +188,10 @@ pub(crate) fn prepare_check<'w>(world: &World<'w>, changes: &ChangeSet) -> Check
 pub(crate) fn group_edits(edits: &[Edit]) -> BTreeMap<PathBuf, Vec<Edit>> {
     let mut grouped: BTreeMap<PathBuf, Vec<Edit>> = BTreeMap::new();
     for edit in edits {
-        grouped.entry(edit.file.clone()).or_default().push(edit.clone());
+        grouped
+            .entry(edit.file.clone())
+            .or_default()
+            .push(edit.clone());
     }
     grouped
 }
@@ -173,7 +210,8 @@ fn rename_in_schemas(world: &World, renames: &BTreeMap<ColumnId, String>) -> Cat
             .push((&column.column, new));
     }
     for (relation, pairs) in by_relation {
-        let Some((stored, schema)) = world.project.catalog.find_relation(&relation) else {
+        let Some((stored, schema)) = world.project.catalog.find_relation(&relation)
+        else {
             continue;
         };
         let mut schema = schema.clone();
@@ -266,12 +304,16 @@ pub(crate) fn verify_model(
     compare_model(check, &old, &new_node, &traced, &template, &edits)
 }
 
-fn at_start(node: &ProjectNode, file: &std::path::Path, kind: DifferenceKind) -> Difference {
+fn at_start(
+    node: &ProjectNode,
+    file: &std::path::Path,
+    kind: DifferenceKind,
+) -> Difference {
     Difference {
         model: node.id.clone(),
         file: file.to_path_buf(),
         variant: None,
-        placed: false,
+        stands: Standing::WholeModel,
         at: LineColumn { line: 1, column: 1 },
         span: TextSpan::new(0, 0),
         kind,
@@ -287,7 +329,8 @@ fn compare_model(
     edits: &[Edit],
 ) -> Vec<Difference> {
     let mut found = Vec::new();
-    let old_variants: Vec<RenderVariant> = old.renders.iter().map(|r| r.variant).collect();
+    let old_variants: Vec<RenderVariant> =
+        old.renders.iter().map(|r| r.variant).collect();
     let new_variants: Vec<RenderVariant> =
         traced.variants.iter().map(|v| v.variant).collect();
     if traced.status != s2_graph::NodeStatus::Traced || old_variants != new_variants {
@@ -307,7 +350,8 @@ fn compare_model(
         let Some(new_render) = new_node.find_render(new_variant.variant) else {
             continue;
         };
-        let new_view = RenderView::new(new_render, &new_variant.lineage, new_variant.variant);
+        let new_view =
+            RenderView::new(new_render, &new_variant.lineage, new_variant.variant);
         let sides = Sides {
             check,
             node: old.node,
@@ -332,7 +376,9 @@ pub(crate) fn sort_differences(found: &mut [Difference]) {
         let (_, cause) = match difference.kind {
             DifferenceKind::Ambiguous { .. } => (0, 0),
             DifferenceKind::ReadsOther { .. } => (0, 1),
-            DifferenceKind::Unresolved { .. } | DifferenceKind::StaleName { .. } => (0, 2),
+            DifferenceKind::Unresolved { .. } | DifferenceKind::StaleName { .. } => {
+                (0, 2)
+            }
             DifferenceKind::Issues { .. } => (0, 3),
             DifferenceKind::Symbols { .. } => (0, 4),
             DifferenceKind::NotRendered { .. }
@@ -340,7 +386,12 @@ pub(crate) fn sort_differences(found: &mut [Difference]) {
             | DifferenceKind::Variants => (0, 5),
             _ => (1, 5),
         };
-        (follows, !difference.placed, difference.span.start, cause)
+        (
+            follows,
+            difference.stands == Standing::WholeModel,
+            difference.span.start,
+            cause,
+        )
     });
 }
 
@@ -357,7 +408,9 @@ fn shift_span(span: TextSpan, edits: &[Edit]) -> TextSpan {
     for edit in edits {
         let inside = edit.span.start >= span.start && edit.span.end <= span.end;
         if inside && edit.span.start != edit.span.end {
-            end = end.saturating_add_signed(edit.text.len() as isize - edit.span.len() as isize);
+            end = end.saturating_add_signed(
+                edit.text.len() as isize - edit.span.len() as isize,
+            );
         }
     }
     TextSpan::new(start, end.max(start))
@@ -376,7 +429,9 @@ struct Sides<'a> {
 
 fn is_excused(location: &TemplateLocation, allowed: &[TextSpan]) -> bool {
     match location {
-        TemplateLocation::Exact(span) => allowed.iter().any(|place| place.contains(*span)),
+        TemplateLocation::Exact(span) => {
+            allowed.iter().any(|place| place.contains(*span))
+        }
         TemplateLocation::InsideMacroCall { call } => {
             allowed.iter().any(|place| place.contains(*call))
         }
@@ -397,7 +452,9 @@ impl Sides<'_> {
     fn place_of(&self, compiled: TextSpan) -> TextSpan {
         match self.new.find_template_location(compiled) {
             TemplateLocation::Exact(span) => span,
-            TemplateLocation::InsideMacroCall { call } => TextSpan::new(call.start, call.start),
+            TemplateLocation::InsideMacroCall { call } => {
+                TextSpan::new(call.start, call.start)
+            }
             TemplateLocation::Injected => TextSpan::new(0, 0),
         }
     }
@@ -408,7 +465,10 @@ impl Sides<'_> {
             model: self.node.id.clone(),
             file: self.file.to_path_buf(),
             variant: Some(self.new.variant),
-            placed: compiled.is_some(),
+            stands: match compiled {
+                Some(_) => Standing::AtPlace,
+                None => Standing::WholeModel,
+            },
             at: self.template.line_column(span.start),
             span,
             kind,
@@ -483,7 +543,11 @@ impl Sides<'_> {
     fn compare_outputs(&self, found: &mut Vec<Difference>) {
         let (old, new) = (&self.old.lineage.outputs, &self.new.lineage.outputs);
         if old.len() != new.len() {
-            let what = format!("it returned {} columns and returns {}", old.len(), new.len());
+            let what = format!(
+                "it returned {} columns and returns {}",
+                old.len(),
+                new.len()
+            );
             found.push(self.report(None, DifferenceKind::Outputs { what }));
             return;
         }
@@ -495,25 +559,32 @@ impl Sides<'_> {
             let expected = renamed_outputs(&before.name).unwrap_or(before.name.clone());
             let mut problems = Vec::new();
             if !same_column(&expected, &after.name) {
-                problems.push(format!("the column {} is now named {}", expected, after.name));
+                problems.push(format!(
+                    "the column {} is now named {}",
+                    expected, after.name
+                ));
             }
-            let inputs = |side: &[ColumnInput], map: bool| -> Vec<(BaseColumn, u8, u8)> {
-                side.iter()
-                    .map(|input| match map {
-                        true => self.map_input(input),
-                        false => {
-                            let column = BaseColumn {
-                                relation: lower_key(&input.column.relation),
-                                column: input.column.column.to_lowercase(),
-                            };
-                            (column, input.role as u8, input.confidence as u8)
-                        }
-                    })
-                    .collect()
-            };
+            let inputs =
+                |side: &[ColumnInput], map: bool| -> Vec<(BaseColumn, u8, u8)> {
+                    side.iter()
+                        .map(|input| match map {
+                            true => self.map_input(input),
+                            false => {
+                                let column = BaseColumn {
+                                    relation: lower_key(&input.column.relation),
+                                    column: input.column.column.to_lowercase(),
+                                };
+                                (column, input.role as u8, input.confidence as u8)
+                            }
+                        })
+                        .collect()
+                };
             let expected_transform = self.map_transform(before, &expected);
             if expected_transform != after.transform {
-                problems.push(format!("the column {} is now {:?}", after.name, after.transform));
+                problems.push(format!(
+                    "the column {} is now {:?}",
+                    after.name, after.transform
+                ));
             }
             if inputs(&before.inputs, true) != inputs(&after.inputs, false) {
                 problems.push(format!(
@@ -577,9 +648,10 @@ impl Sides<'_> {
         after.sort();
         if before != after {
             let what = "the rows depend on other columns".to_string();
-            let at = self.new.lineage.row_dependencies.first().and_then(|usage| {
-                s2_sql::locate_span(&self.new.compiled, usage.at)
-            });
+            let at =
+                self.new.lineage.row_dependencies.first().and_then(|usage| {
+                    s2_sql::locate_span(&self.new.compiled, usage.at)
+                });
             found.push(self.report(at, DifferenceKind::RowDependencies { what }));
         }
     }
@@ -588,22 +660,18 @@ impl Sides<'_> {
     fn excused_old_at(&self, at: s2_sql::sqlparser::tokenizer::Span) -> bool {
         s2_sql::locate_span(&self.old.compiled, at).is_some_and(|span| {
             self.old_excused(span)
-                || self
-                    .old
-                    .symbols
-                    .iter()
-                    .any(|symbol| span.contains(symbol.at) && self.old_excused(symbol.at))
+                || self.old.symbols.iter().any(|symbol| {
+                    span.contains(symbol.at) && self.old_excused(symbol.at)
+                })
         })
     }
 
     fn excused_new_at(&self, at: s2_sql::sqlparser::tokenizer::Span) -> bool {
         s2_sql::locate_span(&self.new.compiled, at).is_some_and(|span| {
             self.new_excused(span)
-                || self
-                    .new
-                    .symbols
-                    .iter()
-                    .any(|symbol| span.contains(symbol.at) && self.new_excused(symbol.at))
+                || self.new.symbols.iter().any(|symbol| {
+                    span.contains(symbol.at) && self.new_excused(symbol.at)
+                })
         })
     }
 
@@ -647,9 +715,9 @@ impl Sides<'_> {
             return;
         }
         for (kind, at, message) in &after {
-            let known = before
-                .iter()
-                .any(|(old_kind, _, old_message)| old_kind == kind && mapped(old_message) == *message);
+            let known = before.iter().any(|(old_kind, _, old_message)| {
+                old_kind == kind && mapped(old_message) == *message
+            });
             if known {
                 continue;
             }
@@ -657,11 +725,17 @@ impl Sides<'_> {
             if *kind == IssueKind::AmbiguousColumn
                 && let Some(holders) = self.find_holders(*at)
             {
-                let name = self.new.lineage.column_lookups.iter()
+                let name = self
+                    .new
+                    .lineage
+                    .column_lookups
+                    .iter()
                     .find(|lookup| lookup.at == *at)
                     .map(|lookup| lookup.name.clone())
                     .unwrap_or_default();
-                found.push(self.report(span, DifferenceKind::Ambiguous { name, holders }));
+                found.push(
+                    self.report(span, DifferenceKind::Ambiguous { name, holders }),
+                );
                 continue;
             }
             let what = format!("{kind:?}: {message}");
@@ -673,14 +747,23 @@ impl Sides<'_> {
         }
     }
 
-    fn find_holders(&self, at: s2_sql::sqlparser::tokenizer::Span) -> Option<Vec<String>> {
+    fn find_holders(
+        &self,
+        at: s2_sql::sqlparser::tokenizer::Span,
+    ) -> Option<Vec<String>> {
         let lookup = self
             .new
             .lineage
             .column_lookups
             .iter()
             .find(|lookup| lookup.at == at)?;
-        Some(lookup.inputs.iter().map(|input| input.name.clone()).collect())
+        Some(
+            lookup
+                .inputs
+                .iter()
+                .map(|input| input.name.clone())
+                .collect(),
+        )
     }
 
     /// Issue messages name columns: the renamed ones under their new names.
@@ -713,7 +796,9 @@ impl Sides<'_> {
         for (before, after) in old.iter().zip(&new) {
             if before.kind != after.kind {
                 let what = format!("{} is now read as a {:?}", after.name, after.kind);
-                found.push(self.report(Some(after.at), DifferenceKind::Symbols { what }));
+                found.push(
+                    self.report(Some(after.at), DifferenceKind::Symbols { what }),
+                );
                 reported.insert(after.at);
                 continue;
             }
@@ -731,7 +816,9 @@ impl Sides<'_> {
                 let spelled = self.expect_spelling(before);
                 if !same_column(&spelled, &after.name) {
                     let what = format!("{} is now spelled {}", spelled, after.name);
-                    found.push(self.report(Some(after.at), DifferenceKind::Symbols { what }));
+                    found.push(
+                        self.report(Some(after.at), DifferenceKind::Symbols { what }),
+                    );
                 }
                 continue;
             }
@@ -761,14 +848,16 @@ impl Sides<'_> {
     /// The name the symbol is written with after the edits: the new name of the column it
     /// spells, or of the thing of the file that is renamed, else the one it had.
     fn expect_spelling(&self, before: &Symbol) -> String {
-        let renamed = crate::origin::find_symbol_origin(&self.check.world, self.old, before);
+        let renamed =
+            crate::origin::find_symbol_origin(&self.check.world, self.old, before);
         if let crate::origin::Origin::Project(column) = renamed
             && let Some(new) = self.check.renames.get(&column)
         {
             return new.clone();
         }
         let file_rename = self.check.renamed_names.iter().find(|rename| {
-            rename.file == self.file && rename.old.to_lowercase() == before.name.to_lowercase()
+            rename.file == self.file
+                && rename.old.to_lowercase() == before.name.to_lowercase()
         });
         match file_rename {
             Some(rename) => rename.new.clone(),
@@ -776,7 +865,12 @@ impl Sides<'_> {
         }
     }
 
-    fn identify(&self, target: &Target, identities: &Identities, before: bool) -> Identity {
+    fn identify(
+        &self,
+        target: &Target,
+        identities: &Identities,
+        before: bool,
+    ) -> Identity {
         match target {
             Target::Definition(span) => Identity::Definition(identities.find(*span)),
             Target::Column(column) => {
@@ -784,7 +878,10 @@ impl Sides<'_> {
                     true => self.map_base(column),
                     false => column.clone(),
                 };
-                Identity::Column(lower_key(&column.relation), column.column.to_lowercase())
+                Identity::Column(
+                    lower_key(&column.relation),
+                    column.column.to_lowercase(),
+                )
             }
             Target::Relation(key) => Identity::Relation(lower_key(key)),
         }
@@ -792,7 +889,9 @@ impl Sides<'_> {
 
     fn describe_target(&self, target: &Target) -> String {
         match target {
-            Target::Column(column) => format!("{}.{}", column.relation.table, column.column),
+            Target::Column(column) => {
+                format!("{}.{}", column.relation.table, column.column)
+            }
             Target::Relation(key) => key.table.clone(),
             Target::Definition(span) => {
                 let text = self.new.compiled.slice(*span);
@@ -825,8 +924,14 @@ struct Identities {
 
 impl Identities {
     fn of(view: &RenderView) -> Identities {
-        let mut spans: Vec<TextSpan> = view.syntax.items.iter().map(|item| item.span).collect();
-        spans.extend(view.syntax.definitions.iter().map(|definition| definition.at));
+        let mut spans: Vec<TextSpan> =
+            view.syntax.items.iter().map(|item| item.span).collect();
+        spans.extend(
+            view.syntax
+                .definitions
+                .iter()
+                .map(|definition| definition.at),
+        );
         spans.sort();
         spans.dedup();
         Identities { spans }
@@ -849,7 +954,7 @@ pub(crate) fn check_stale_names(check: &Check) -> Vec<Difference> {
             None => Some(text),
         }
     };
-    for (column, _) in &check.renames {
+    for column in check.renames.keys() {
         let Some(node) = world.project.snapshot.nodes.get(&column.node) else {
             continue;
         };
@@ -876,18 +981,11 @@ pub(crate) fn check_stale_names(check: &Check) -> Vec<Difference> {
         let template = SqlText::new(&text);
         for test in yaml.find_relationships() {
             let Some(field) = &test.field else { continue };
-            for (column, _) in &check.renames {
+            for column in check.renames.keys() {
                 let Some(node) = world.project.snapshot.nodes.get(&column.node) else {
                     continue;
                 };
-                let points = match &test.to {
-                    crate::yaml::TestTarget::Model(name) => {
-                        node.name == *name && has_template(node)
-                    }
-                    crate::yaml::TestTarget::Source(_, table) => {
-                        node.name == *table && !has_template(node)
-                    }
-                };
+                let points = crate::column::points_at(&test.to, node);
                 if points && same_column(&field.name, &column.column) {
                     found.push(stale(node, &file, &template, field.span, &field.name));
                 }
@@ -908,7 +1006,7 @@ fn stale(
         model: node.id.clone(),
         file: file.to_path_buf(),
         variant: None,
-        placed: true,
+        stands: Standing::AtPlace,
         at: text.line_column(span.start),
         span,
         kind: DifferenceKind::StaleName {
@@ -953,7 +1051,7 @@ pub(crate) fn find_source_table(
     id: &NodeId,
     table: &str,
 ) -> Option<std::ops::Range<usize>> {
-    let source = id.0.splitn(4, '.').nth(2)?;
+    let source = id.0.split('.').nth(2)?;
     yaml.find_table_entry(source, table)
 }
 
@@ -966,7 +1064,8 @@ fn stale_in_config(
     let sql = SqlText::new(text);
     let mut found = Vec::new();
     for key in crate::yaml::KEY_SETTINGS {
-        let Some(span) = s2_lint::locate_config_call_setting(text, key, Some(column)) else {
+        let Some(span) = s2_lint::locate_config_call_setting(text, key, Some(column))
+        else {
             continue;
         };
         if same_column(sql.slice(span), column) {
@@ -1002,14 +1101,16 @@ pub(crate) fn refuse_difference(difference: &Difference) -> Refusal {
             at: at.clone(),
             other: other.clone(),
         },
-        DifferenceKind::Unresolved { name } => {
-            said(format!("{name} would not be a column of anything the select reads"))
-        }
-        DifferenceKind::StaleName { name } => {
-            said(format!("{name} would name a column that is not there any more"))
-        }
+        DifferenceKind::Unresolved { name } => said(format!(
+            "{name} would not be a column of anything the select reads"
+        )),
+        DifferenceKind::StaleName { name } => said(format!(
+            "{name} would name a column that is not there any more"
+        )),
         DifferenceKind::NotTraced => said("the model would not be traced".to_string()),
-        DifferenceKind::Variants => said("the model would render differently".to_string()),
+        DifferenceKind::Variants => {
+            said("the model would render differently".to_string())
+        }
         DifferenceKind::Outputs { what }
         | DifferenceKind::Schema { what }
         | DifferenceKind::RowDependencies { what }

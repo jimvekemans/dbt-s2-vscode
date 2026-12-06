@@ -143,14 +143,19 @@ impl<'a> YamlText<'a> {
                     return false;
                 }
                 let deeper = self.indent(*index) > indent;
-                let dash = self.indent(*index) == indent && self.code(*index).starts_with("- ");
+                let dash = self.indent(*index) == indent
+                    && self.code(*index).starts_with("- ");
                 !(deeper || dash)
             })
             .unwrap_or(limit);
         key + 1..end
     }
 
-    fn find_item_named(&self, within: Range<usize>, name: &str) -> Option<Range<usize>> {
+    fn find_item_named(
+        &self,
+        within: Range<usize>,
+        name: &str,
+    ) -> Option<Range<usize>> {
         let mut item_indent: Option<usize> = None;
         let mut found: Option<usize> = None;
         for index in within.clone() {
@@ -229,8 +234,9 @@ impl<'a> YamlText<'a> {
             .clone()
             .find(|index| key_of(self.code(*index)) == Some("columns"))
             .map(|index| self.find_block_under(index, entry.end));
-        let outside =
-            |index: usize| !skipped.as_ref().is_some_and(|under| under.contains(&index));
+        let outside = |index: usize| {
+            !skipped.as_ref().is_some_and(|under| under.contains(&index))
+        };
         let mut found = Vec::new();
         for index in entry.clone().filter(|index| outside(*index)) {
             let Some(key) = key_of(self.code(index)) else {
@@ -274,7 +280,13 @@ impl<'a> YamlText<'a> {
     }
 
     /// One scalar or a list in brackets; `at` is where `value` starts in the text.
-    fn read_value_items(&self, value: &str, at: usize, label: &str, items: &mut Vec<KeyItem>) {
+    fn read_value_items(
+        &self,
+        value: &str,
+        at: usize,
+        label: &str,
+        items: &mut Vec<KeyItem>,
+    ) {
         let trimmed = value.trim_start();
         let lead = value.len() - trimmed.len();
         let inner = trimmed.trim_end();
@@ -309,7 +321,9 @@ impl<'a> YamlText<'a> {
                 Some(content) => (content, lead + 1),
                 None => (word, lead),
             };
-            if word.is_empty() || word.contains(|c: char| c.is_whitespace() || "{}:".contains(c)) {
+            if word.is_empty()
+                || word.contains(|c: char| c.is_whitespace() || "{}:".contains(c))
+            {
                 continue;
             }
             let begin = offset + start + shift;
@@ -326,9 +340,9 @@ impl<'a> YamlText<'a> {
         let mut found = Vec::new();
         for index in 0..self.lines.len() {
             let code = self.code(index);
-            let is_test = code.strip_prefix("- ").is_some_and(|rest| {
-                rest.trim_start().starts_with("relationships:")
-            });
+            let is_test = code
+                .strip_prefix("- ")
+                .is_some_and(|rest| rest.trim_start().starts_with("relationships:"));
             if !is_test {
                 continue;
             }
@@ -371,7 +385,8 @@ impl<'a> YamlText<'a> {
         let open = value.find('(')?;
         let function = value[..open].trim();
         let arguments = value[open + 1..].trim_end().strip_suffix(')')?;
-        let base = self.lines[line].start + self.indent(line) + code.find(value)? + open + 1;
+        let base =
+            self.lines[line].start + self.indent(line) + code.find(value)? + open + 1;
         let mut names = Vec::new();
         let mut at = 0;
         for part in arguments.split(',') {
@@ -469,7 +484,10 @@ impl<'a> YamlText<'a> {
     }
 
     /// The source and table whose entry holds the line.
-    pub fn find_table_entry_at(&self, line: usize) -> Option<(String, String, Range<usize>)> {
+    pub fn find_table_entry_at(
+        &self,
+        line: usize,
+    ) -> Option<(String, String, Range<usize>)> {
         let (first, last) = self.find_section("sources")?;
         let indent = self.item_indent(first, last);
         for index in first..last {
@@ -586,5 +604,7 @@ pub(crate) fn find_column_entry<'e>(
     columns: &'e [ColumnEntry],
     column: &str,
 ) -> Option<&'e ColumnEntry> {
-    columns.iter().find(|entry| same_column(&entry.name, column))
+    columns
+        .iter()
+        .find(|entry| same_column(&entry.name, column))
 }

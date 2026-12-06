@@ -9,13 +9,18 @@ use s2_catalog::SchemaLookup;
 use super::column::{apply_change_for_tests, round_trip};
 use super::golden::golden;
 use super::vault::{Vault, read_fixture_files};
-use crate::{Refusal, describe_refusal, find_column, find_thing, plan_rename, verify_change_set};
+use crate::{
+    Refusal, describe_refusal, find_column, find_thing, plan_rename, verify_change_set,
+};
 
 /// Whether a sentence is one of the golden's, with its blanks filled in.
 fn is_golden_sentence(sentence: &str) -> bool {
-    let mut templates: Vec<String> = golden("refused", 3).lines().map(str::to_string).collect();
+    let mut templates: Vec<String> =
+        golden("refused", 3).lines().map(str::to_string).collect();
     // The two sentences the golden shows with their words, and their blanks.
-    templates.push("The CTE {cte} is written by {call} on line {line}, not in this file.".into());
+    templates.push(
+        "The CTE {cte} is written by {call} on line {line}, not in this file.".into(),
+    );
     templates.push(
         "After the rename, {name} at {file}:{line}:{column} could be a column of {a} or of {b}."
             .into(),
@@ -45,7 +50,7 @@ fn every_column_of_the_fixture_renames_or_is_refused_with_a_sentence() {
     let world = vault.world();
     let (mut proven, mut refused, mut round_trips) = (0, 0, 0);
     for node in vault.project.snapshot.enabled_nodes() {
-        let shown = crate::display_node_for_tests(node);
+        let shown = crate::column::display_node(node);
         let columns = vault
             .project
             .catalog
@@ -62,7 +67,9 @@ fn every_column_of_the_fixture_renames_or_is_refused_with_a_sentence() {
                     proven += 1;
                     let verdict = verify_change_set(&world, &changes);
                     assert!(verdict.is_proven(), "{place}: {:?}", verdict.differences);
-                    if let Some((_, end)) = round_trip(&vault, &shown, &column.name, &new) {
+                    if let Some((_, end)) =
+                        round_trip(&vault, &shown, &column.name, &new)
+                    {
                         round_trips += 1;
                         assert_eq!(end.files, vault.files, "{place} renamed back");
                     }
@@ -81,15 +88,14 @@ fn every_column_of_the_fixture_renames_or_is_refused_with_a_sentence() {
 
 #[test]
 fn every_place_of_every_fixture_file_answers() {
-    let sentences = [
-        "There is no name here to rename.",
-    ];
+    let sentences = ["There is no name here to rename."];
     let mut answered = (0usize, 0usize);
     for project in ["rename_vault", "lint_vault"] {
         let vault = Vault::from_files(read_fixture_files(project));
         let world = vault.world();
         for (file, text) in &vault.files {
-            let mut offsets: Vec<usize> = text.char_indices().map(|(at, _)| at).collect();
+            let mut offsets: Vec<usize> =
+                text.char_indices().map(|(at, _)| at).collect();
             offsets.push(text.len());
             for offset in offsets {
                 match find_thing(&world, file, offset) {
@@ -97,7 +103,8 @@ fn every_place_of_every_fixture_file_answers() {
                     Err(refusal) => {
                         answered.1 += 1;
                         let sentence = describe_refusal(&refusal);
-                        let known = sentences.contains(&sentence.as_str()) || is_golden_sentence(&sentence);
+                        let known = sentences.contains(&sentence.as_str())
+                            || is_golden_sentence(&sentence);
                         assert!(known, "{}@{offset}: {sentence}", file.display());
                     }
                 }
@@ -115,7 +122,10 @@ fn wide_project(readers: usize) -> Vault {
         "models/sources.yml".into(),
         "version: 2\n\nsources:\n  - name: raw\n    database: raw_vault\n    tables:\n      - name: t\n        columns:\n          - name: k\n          - name: v\n".into(),
     );
-    files.insert("models/hub.sql".into(), "select k, v from {{ source('raw', 't') }}\n".into());
+    files.insert(
+        "models/hub.sql".into(),
+        "select k, v from {{ source('raw', 't') }}\n".into(),
+    );
     for index in 0..readers {
         files.insert(
             format!("models/reader_{index}.sql").into(),

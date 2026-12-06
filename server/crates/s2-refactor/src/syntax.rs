@@ -10,7 +10,9 @@ use s2_sql::sqlparser::ast::{
     SelectItem, SetExpr, Spanned, TableFactor, Visit, Visitor,
 };
 use s2_sql::sqlparser::tokenizer::Span;
-use s2_sql::{ParsedSql, SqlText, TextSpan, find_model_query, locate_span, parse_statements};
+use s2_sql::{
+    ParsedSql, SqlText, TextSpan, find_model_query, locate_span, parse_statements,
+};
 
 /// Who reads the names of the items of a select.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -30,7 +32,9 @@ pub(crate) enum Reader {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum ItemShape {
     /// A column name and nothing else: `x` or `t.x`.
-    Bare { name: TextSpan },
+    Bare {
+        name: TextSpan,
+    },
     /// `bare` is the column name when the expression is only that.
     Aliased {
         alias: TextSpan,
@@ -95,7 +99,9 @@ impl Syntax {
     }
 
     pub fn find_definition_at(&self, at: TextSpan) -> Option<&Definition> {
-        self.definitions.iter().find(|definition| definition.at == at)
+        self.definitions
+            .iter()
+            .find(|definition| definition.at == at)
     }
 }
 
@@ -125,7 +131,9 @@ fn collect_syntax(query: &Query, parsed: &ParsedSql) -> Syntax {
         statement_span: locate_span(&parsed.text, query.span())
             .unwrap_or(TextSpan::new(0, 0)),
     };
-    collector.query_readers.insert(address(query), Reader::Model);
+    collector
+        .query_readers
+        .insert(address(query), Reader::Model);
     let _ = query.visit(&mut collector);
     collector.syntax
 }
@@ -217,7 +225,10 @@ impl Collector<'_> {
                 self.collect_using(&join.join_operator);
             }
         }
-        self.syntax.selects.push(SelectInfo { span: scope, inputs });
+        self.syntax.selects.push(SelectInfo {
+            span: scope,
+            inputs,
+        });
     }
 
     fn read_shape(&self, expr: &Expr) -> ItemShape {
@@ -234,7 +245,9 @@ impl Collector<'_> {
 
     fn collect_factor(&mut self, factor: &TableFactor, scope: TextSpan) {
         let alias = match factor {
-            TableFactor::Table { alias, .. } | TableFactor::Derived { alias, .. } => alias,
+            TableFactor::Table { alias, .. } | TableFactor::Derived { alias, .. } => {
+                alias
+            }
             _ => &None,
         };
         if let Some(alias) = alias {
@@ -253,7 +266,8 @@ impl Collector<'_> {
             | JoinOperator::FullOuter(constraint) => constraint,
             _ => return,
         };
-        let (JoinConstraint::Using(names) | JoinConstraint::UsingAlias(names, _)) = constraint
+        let (JoinConstraint::Using(names) | JoinConstraint::UsingAlias(names, _)) =
+            constraint
         else {
             return;
         };
@@ -284,8 +298,10 @@ impl Visitor for Collector<'_> {
             .unwrap_or(Reader::Nobody);
         if let Some(with) = &query.with {
             for cte in &with.cte_tables {
-                self.query_readers
-                    .insert(address(cte.query.as_ref()), Reader::Named(cte.alias.name.value.clone()));
+                self.query_readers.insert(
+                    address(cte.query.as_ref()),
+                    Reader::Named(cte.alias.name.value.clone()),
+                );
                 let scope = self.statement_span;
                 self.define(DefinitionKind::Cte, &cte.alias.name, scope);
             }
@@ -305,26 +321,35 @@ impl Visitor for Collector<'_> {
     }
 
     fn pre_visit_table_factor(&mut self, factor: &TableFactor) -> ControlFlow<()> {
-        if let TableFactor::Derived { subquery, alias, .. } = factor {
+        if let TableFactor::Derived {
+            subquery, alias, ..
+        } = factor
+        {
             let reader = match alias {
                 Some(alias) => Reader::Named(alias.name.value.clone()),
                 None => Reader::Nobody,
             };
-            self.query_readers.insert(address(subquery.as_ref()), reader);
+            self.query_readers
+                .insert(address(subquery.as_ref()), reader);
         }
         ControlFlow::Continue(())
     }
 
     fn pre_visit_expr(&mut self, expr: &Expr) -> ControlFlow<()> {
         match expr {
-            Expr::Subquery(query) | Expr::Exists { subquery: query, .. } => {
-                self.query_readers.insert(address(query.as_ref()), Reader::Compared);
+            Expr::Subquery(query)
+            | Expr::Exists {
+                subquery: query, ..
+            } => {
+                self.query_readers
+                    .insert(address(query.as_ref()), Reader::Compared);
             }
             Expr::In {
                 target: InTarget::Subquery(query),
                 ..
             } => {
-                self.query_readers.insert(address(query.as_ref()), Reader::Compared);
+                self.query_readers
+                    .insert(address(query.as_ref()), Reader::Compared);
             }
             Expr::Function(function) => {
                 let written: Vec<&Ident> = function
