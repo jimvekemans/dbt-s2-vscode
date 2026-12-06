@@ -140,6 +140,7 @@ pub fn spawn_live_worker(
     let (commands, received) = crossbeam_channel::unbounded();
     let handle = std::thread::Builder::new()
         .name("dbt-s2-live".to_string())
+        .stack_size(s2_sql::WORK_STACK_BYTES)
         .spawn(move || run_live_worker(&received, &connection, &kept, &events))?;
     Ok((commands, handle))
 }

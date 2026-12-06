@@ -146,3 +146,112 @@ fn locate_tokens_gives_byte_spans_across_lines_and_multibyte_text() {
 
 mod cursor;
 mod statements;
+
+fn chain_of(operator: &str, links: usize) -> String {
+    format!("select 1 {}", format!("{operator} 1 ").repeat(links))
+}
+
+#[test]
+fn parse_statements_refuses_a_chain_longer_than_the_limit_without_walking_it() {
+    for operator in ["+", "||", "and", "or", "=", "is not", "->", "in", "like"] {
+        let sql = chain_of(operator, MAX_CHAIN + 1);
+        let parsed = parse_statements(&sql);
+        assert!(parsed.statements.is_empty(), "{operator}");
+        let [problem] = parsed.problems.as_slice() else {
+            panic!("{operator}: {:?}", parsed.problems);
+        };
+        assert!(
+            problem
+                .message
+                .starts_with("expression chains more than 5000 operators"),
+            "{operator}: {}",
+            problem.message
+        );
+        let error_offset = problem.error_offset.unwrap();
+        assert!(error_offset > sql.len() / 2, "{operator}: {error_offset}");
+    }
+}
+
+#[test]
+fn parse_statements_refuses_a_union_chain_and_a_cast_chain() {
+    let unions = format!("select 1 {}", "union all select 1 ".repeat(MAX_CHAIN + 1));
+    let casts = format!("select 1{}", "::int".repeat(MAX_CHAIN + 1));
+    let subscripts = format!("select a{}", "[1]".repeat(MAX_CHAIN + 1));
+    for sql in [unions, casts, subscripts] {
+        let parsed = parse_statements(&sql);
+        assert_eq!(parsed.statements.len(), 0);
+        assert!(parsed.problems[0].message.contains("chains more than"));
+    }
+}
+
+#[test]
+fn parse_statements_reads_a_chain_at_the_limit() {
+    run_with_large_stack(|| {
+        let sql = chain_of("+", MAX_CHAIN);
+        let parsed = parse_statements(&sql);
+        assert_eq!(parsed.problems, Vec::new());
+        let printed = parsed.statements[0].statement.to_string();
+        assert!(
+            printed.starts_with("SELECT 1 + 1 + 1"),
+            "{}",
+            &printed[..40]
+        );
+    });
+}
+
+#[test]
+fn parse_statements_counts_the_operators_around_an_expression_too() {
+    let inner = "1 + ".repeat(MAX_CHAIN / 2 + 1);
+    let sql = format!("select ({inner}1) + ({inner}1)");
+    assert_eq!(parse_statements(&sql).problems, Vec::new());
+    let nested = format!("select 1 + ({inner}1 + ({inner}1))");
+    let parsed = parse_statements(&nested);
+    assert!(parsed.problems[0].message.contains("chains more than"));
+}
+
+#[test]
+fn parse_statements_counts_siblings_apart() {
+    let items = "a + b + c, ".repeat(MAX_CHAIN);
+    let joins = "join t on t.a = u.a and t.b = u.b ".repeat(MAX_CHAIN);
+    let branches = "when a = 1 and b = 2 then 1 ".repeat(MAX_CHAIN);
+    let cases = "1 + case when a then b end + ".repeat(MAX_CHAIN / 2);
+    for sql in [
+        format!("select {items} 1 from t {joins} where a or b or c"),
+        format!("select case {branches} else 0 end from t"),
+        format!("select {cases} 1 from t"),
+    ] {
+        assert_eq!(
+            parse_statements(&sql).problems,
+            Vec::new(),
+            "{}",
+            &sql[..60]
+        );
+    }
+}
+
+#[test]
+fn parse_statements_counts_a_chain_across_the_cases_in_it() {
+    let sql = format!(
+        "select {}1 from t",
+        "1 + case when a then b end + ".repeat(MAX_CHAIN)
+    );
+    let parsed = parse_statements(&sql);
+    assert!(parsed.problems[0].message.contains("chains more than"));
+}
+
+#[test]
+fn parse_statements_tolerantly_says_where_the_chain_is_too_long() {
+    let sql = chain_of("or", MAX_CHAIN + 1);
+    let outcomes = parse_statements_tolerantly(&sql);
+    let [StatementOutcome::Broken { problem, .. }] = outcomes.as_slice() else {
+        panic!("{outcomes:?}");
+    };
+    assert_eq!(
+        problem.message,
+        "SQL syntax error: expression chains more than 5000 operators"
+    );
+    assert_eq!(problem.kind, SyntaxProblemKind::Other);
+    assert_eq!(problem.fix, None);
+    assert_eq!(&sql[problem.at.start..problem.at.end], "or");
+    assert!(problem.at.start > sql.len() - 20, "{:?}", problem.at);
+}

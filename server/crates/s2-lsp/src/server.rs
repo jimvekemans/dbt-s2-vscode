@@ -2623,6 +2623,7 @@ fn start_format(connection: &Connection, state: &mut State, request: Request) {
     let job_uri = uri.clone();
     let started = std::thread::Builder::new()
         .name("dbt-s2-sqlfmt".to_string())
+        .stack_size(s2_sql::WORK_STACK_BYTES)
         .spawn(move || {
             let outcome = format_file_text(&path, &job_text, &command, &job_stop);
             let _ = events.send(WorkerEvent::Formatted {

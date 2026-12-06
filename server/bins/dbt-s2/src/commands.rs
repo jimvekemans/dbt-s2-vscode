@@ -20,7 +20,7 @@ use crate::{explain, shadow};
 
 pub fn run_lsp(_cli: &Cli, args: &LspArgs) -> miette::Result<()> {
     let session = s2_lsp::connect_to_pipe(&args.pipe).into_diagnostic()?;
-    // Still the only thread, and only now is the project known.
+    // Still no other thread runs, and only now is the project known.
     let engine_options = session.options().engine_options();
     let placeholders = match apply_offline_environment(&engine_options) {
         Ok(placeholders) => placeholders,

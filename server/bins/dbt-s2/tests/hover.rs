@@ -113,3 +113,32 @@ fn hover_exits_one_where_there_is_no_card() {
     assert_eq!(ran.code, 1, "`select` has no card");
     assert_eq!(ran.stdout, "");
 }
+
+/// What overflowed the stack: a chain of operators the parser reads in a loop, and the
+/// same in a Jinja expression.
+fn chains_too_long_to_read() -> Vec<String> {
+    let filter = "customer_bk = 'a' or ".repeat(12_000);
+    vec![
+        format!(
+            "select 1 from {{{{ ref('hub_customer') }}}} where {filter}customer_bk = 'a'\n"
+        ),
+        format!("select 1{}\n", " + 1".repeat(10_000)),
+        format!("select 'a'{}\n", " || 'a'".repeat(20_000)),
+        format!("select {{{{ 1{} }}}}\n", " + 1".repeat(20_000)),
+    ]
+}
+
+#[test]
+fn hover_does_not_abort_on_a_chain_of_operators_it_cannot_read() {
+    for (index, text) in chains_too_long_to_read().into_iter().enumerate() {
+        let ran = hover(
+            &format!("chain-{index}"),
+            CUSTOMER_ORDERS,
+            "1:10",
+            &["--stdin"],
+            Some(&text),
+        );
+        assert_eq!(ran.code, 1, "{index}: no card in a text that does not read");
+        assert_eq!(ran.stdout, "", "{index}");
+    }
+}

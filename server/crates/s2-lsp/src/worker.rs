@@ -158,6 +158,7 @@ pub fn spawn_worker(
     let (commands, received) = crossbeam_channel::unbounded();
     let handle = std::thread::Builder::new()
         .name("dbt-s2-index".to_string())
+        .stack_size(s2_sql::WORK_STACK_BYTES)
         .spawn(move || {
             let mut worker = Worker {
                 options,

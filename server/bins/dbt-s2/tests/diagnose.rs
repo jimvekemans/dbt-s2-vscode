@@ -431,3 +431,61 @@ fn diagnose_reads_macro_files_anywhere_and_turned_off_models() {
     assert!(lines[0].contains("turned off"), "{stdout}");
     assert!(!stdout.contains("s2_jinja"));
 }
+
+/// What overflowed the stack: a chain of operators the parser reads in a loop, and the
+/// same in a Jinja expression.
+fn chains_too_long_to_read() -> Vec<(&'static str, String)> {
+    let filter = "customer_bk = 'a' or ".repeat(12_000);
+    vec![
+        (
+            "sql-syntax",
+            format!(
+                "select 1 from {{{{ ref('hub_customer') }}}} where {filter}customer_bk = 'a'\n"
+            ),
+        ),
+        ("sql-syntax", format!("select 1{}\n", " + 1".repeat(10_000))),
+        (
+            "sql-syntax",
+            format!("select 'a'{}\n", " || 'a'".repeat(20_000)),
+        ),
+        (
+            "sql-syntax",
+            format!(
+                "select 1 from {{{{ ref('hub_customer') }}}} where {}\n",
+                "customer_bk = 'a' and ".repeat(20_000) + "customer_bk = 'a'"
+            ),
+        ),
+        (
+            "jinja",
+            format!("select {{{{ 1{} }}}}\n", " + 1".repeat(20_000)),
+        ),
+    ]
+}
+
+#[test]
+fn diagnose_names_a_chain_of_operators_it_cannot_read_instead_of_aborting() {
+    for (index, (code, text)) in chains_too_long_to_read().into_iter().enumerate() {
+        let ran = diagnose(
+            &format!("chain-{index}"),
+            &[ORDERS_PER_COUNTRY, "--stdin"],
+            Some(&text),
+        );
+        assert_eq!(ran.code, 1, "{index}: {}", ran.stdout);
+        let lines: Vec<&str> = ran
+            .stdout
+            .lines()
+            .filter(|line| line.contains("expression chains more than 5000 operators"))
+            .collect();
+        assert_eq!(lines.len(), 1, "{index}: {}", ran.stdout);
+        assert!(
+            lines[0].starts_with(&format!("{ORDERS_PER_COUNTRY}:1:")),
+            "{}",
+            lines[0]
+        );
+        assert!(
+            lines[0].contains(&format!(" error {code} ")),
+            "{}",
+            lines[0]
+        );
+    }
+}

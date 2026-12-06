@@ -119,6 +119,7 @@ fn parse_tokens(
         .last()
         .map_or(Span::empty().end, |token| token.span.end);
     tokens.push(TokenWithSpan::new(Token::EOF, Span::new(end, end)));
+    crate::chain::refuse_overlong_chain(&tokens)?;
     let mut parser = Parser::new(dialect)
         .with_recursion_limit(RECURSION_LIMIT)
         .with_tokens_with_locations(tokens);

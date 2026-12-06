@@ -26,7 +26,7 @@ use crate::diagnostics::{
 use crate::documents::TextChange;
 use crate::lint::lint_buffer;
 use crate::protocol::{TextPosition, TextRange};
-use s2_draft::{JinjaProblem, check_jinja, scan_jinja};
+use s2_draft::{JinjaProblem, check_chains, check_jinja, scan_jinja};
 
 /// Time spent per step of one analysis.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -134,7 +134,12 @@ pub fn analyse_buffer(
     };
     let started = Instant::now();
     let macro_names = context.served.project_index().macro_names();
-    if let Some(problem) = check_jinja(&scan_jinja(text)).into_iter().next() {
+    let scan = scan_jinja(text);
+    let found = check_jinja(&scan)
+        .into_iter()
+        .next()
+        .or_else(|| check_chains(text, &scan).into_iter().next());
+    if let Some(problem) = found {
         return BufferAnalysis {
             outcome: BufferOutcome::Blocked(Blocked::JinjaText(problem)),
             times,

@@ -254,6 +254,14 @@ const TESTS: &[Test] = &[
     ),
     ("one_typo_gives_one_problem", one_typo_gives_one_problem),
     (
+        "a_chain_too_long_to_read_gets_a_sentence_and_the_server_lives",
+        a_chain_too_long_to_read_gets_a_sentence_and_the_server_lives,
+    ),
+    (
+        "a_project_holding_a_chain_too_long_to_read_starts_and_serves_the_rest",
+        a_project_holding_a_chain_too_long_to_read_starts_and_serves_the_rest,
+    ),
+    (
         "a_fix_names_the_problem_it_fixes",
         a_fix_names_the_problem_it_fixes,
     ),
@@ -2936,5 +2944,108 @@ fn a_fix_names_the_problem_it_fixes() {
             assert_eq!(action["diagnostics"], json!([diagnostic]), "{action}");
         }
     }
+    client.shutdown();
+}
+
+const OVERLONG_CHAIN: &str = "expression chains more than 5000 operators";
+
+/// The texts that stood for the stack overflow: a chain of operators the parser reads
+/// in a loop, and the same in a Jinja expression.
+fn chains_too_long_to_read() -> Vec<(&'static str, String)> {
+    let filter = "customer_bk = 'a' or ".repeat(12_000);
+    vec![
+        (
+            "sql-syntax",
+            format!(
+                "select 1 from {{{{ ref('hub_customer') }}}} where {filter}customer_bk = 'a'\n"
+            ),
+        ),
+        ("sql-syntax", format!("select 1{}\n", " + 1".repeat(10_000))),
+        (
+            "sql-syntax",
+            format!("select 'a'{}\n", " || 'a'".repeat(20_000)),
+        ),
+        (
+            "jinja",
+            format!("select {{{{ 1{} }}}}\n", " + 1".repeat(20_000)),
+        ),
+    ]
+}
+
+fn a_chain_too_long_to_read_gets_a_sentence_and_the_server_lives() {
+    let mut client = Client::started_and_ready("chain-too-long", &[]);
+    let saved = client.text(DIM);
+    client.open(DIM, &saved);
+    assert_eq!(client.text_analysed(DIM, 1), "current");
+    let other = "models/marts/all_customers.sql";
+    let mut version = 1;
+    for (code, typed) in chains_too_long_to_read() {
+        version += 1;
+        client.change(DIM, version, &typed);
+        let found = client.wait_for_diagnostics_of_version(DIM, version, |found| {
+            found.iter().any(|diagnostic| {
+                diagnostic["message"]
+                    .as_str()
+                    .is_some_and(|message| message.contains(OVERLONG_CHAIN))
+            })
+        });
+        let sentences: Vec<&Value> = found
+            .iter()
+            .filter(|diagnostic| {
+                diagnostic["message"]
+                    .as_str()
+                    .is_some_and(|message| message.contains(OVERLONG_CHAIN))
+            })
+            .collect();
+        assert_eq!(sentences.len(), 1, "{found:#?}");
+        assert_eq!(sentences[0]["code"], code, "{found:#?}");
+        let on_the_line = sentences[0]["range"]["start"]["line"].as_u64();
+        assert_eq!(on_the_line, Some(0), "{found:#?}");
+        assert!(
+            client
+                .hover_text(client.at(other, "customer_bk", 0))
+                .is_some(),
+            "the server answers about other files"
+        );
+        let inside = json!({"textDocument": {"uri": client.uri(DIM)},
+                            "position": {"line": 0, "character": 8}});
+        client.request("textDocument/hover", inside.clone());
+        client.request(
+            "textDocument/completion",
+            json!({"textDocument": inside["textDocument"],
+                   "position": inside["position"]}),
+        );
+    }
+    version += 1;
+    client.change(DIM, version, &saved);
+    assert_eq!(client.text_analysed(DIM, version), "current");
+    client.shutdown();
+}
+
+fn a_project_holding_a_chain_too_long_to_read_starts_and_serves_the_rest() {
+    let chains = chains_too_long_to_read();
+    let sql_chain = chains[0].1.clone();
+    let jinja_chain = chains[3].1.clone();
+    let big_sql = "models/marts/big_chain_sql.sql";
+    let big_jinja = "models/marts/big_chain_jinja.sql";
+    let mut client = Client::started_and_ready(
+        "chain-on-disk",
+        &[(big_sql, &sql_chain), (big_jinja, &jinja_chain)],
+    );
+    let found = client.diagnostics_for(big_sql);
+    assert!(
+        found.iter().any(|diagnostic| diagnostic["message"]
+            .as_str()
+            .is_some_and(|message| message.contains(OVERLONG_CHAIN))),
+        "{found:#?}"
+    );
+    let other = "models/marts/all_customers.sql";
+    assert!(
+        client
+            .hover_text(client.at(other, "customer_bk", 0))
+            .is_some()
+    );
+    client.open(other, &client.text(other));
+    assert_eq!(client.text_analysed(other, 1), "current");
     client.shutdown();
 }

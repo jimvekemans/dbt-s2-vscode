@@ -16,7 +16,8 @@ use crate::notes::EngineNoteCollector;
 use crate::reported::ReportedErrorCollector;
 use crate::{EngineError, EngineMessages};
 
-const STACK_SIZE: usize = 8 * 1024 * 1024;
+/// Deep templates recurse deeply in the template compiler.
+const STACK_SIZE: usize = 64 * 1024 * 1024;
 const MAX_BLOCKING_THREADS: usize = 512;
 
 thread_local! {

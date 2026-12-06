@@ -202,9 +202,6 @@ fn parse_probe(
     }
     probe.push(TokenWithSpan::new(Token::EOF, at(column, column)));
 
-    let mut parser = Parser::new(&dialect)
-        .with_recursion_limit(RECURSION_LIMIT)
-        .with_tokens_with_locations(probe);
     let failed = |message: String| {
         let past_keyword = match extract_error_location(&message) {
             Some(at) => at.line > line || (at.line == line && at.column > word_start),
@@ -219,6 +216,12 @@ fn parse_probe(
             message: message.replace('`', ""),
         }
     };
+    if let Err(message) = crate::chain::refuse_overlong_chain(&probe) {
+        return failed(message);
+    }
+    let mut parser = Parser::new(&dialect)
+        .with_recursion_limit(RECURSION_LIMIT)
+        .with_tokens_with_locations(probe);
     match parser.parse_statement() {
         Ok(statement) => match &parser.peek_token().token {
             Token::EOF => Outcome::Parsed(statement.to_string().replace('`', "")),

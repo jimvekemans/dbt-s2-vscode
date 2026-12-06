@@ -5,6 +5,7 @@
 use sqlparser::keywords::Keyword;
 use sqlparser::tokenizer::Token;
 
+use crate::chain::is_overlong_chain_message;
 use crate::names::edit_distance;
 use crate::statements::parse_statement_alone;
 use crate::{LocatedToken, SqlText, TextSpan, extract_error_location, locate_tokens};
@@ -268,7 +269,8 @@ pub(crate) fn describe_syntax_problem(
             fix: None,
         }
     };
-    let Some(stop_offset) = stop_offset else {
+    let Some(stop_offset) = stop_offset.filter(|_| !is_overlong_chain_message(message))
+    else {
         return fallback();
     };
     let stop = match message.contains("found: EOF") {

@@ -381,3 +381,37 @@ fn calls_of_the_fixture_model_are_found() {
         CallArgument::Other { .. }
     ));
 }
+
+#[test]
+fn a_tag_that_chains_too_many_operators_is_named_at_the_operator() {
+    let chain = "1 + ".repeat(s2_sql::MAX_CHAIN + 1);
+    for tag in [
+        format!("select {{{{ {chain}1 }}}}"),
+        format!("select {{% set x = {chain}1 %}}"),
+        format!("select {{{{ x{} }}}}", ".y".repeat(s2_sql::MAX_CHAIN + 1)),
+        format!("select {{{{ x{} }}}}", " | f".repeat(s2_sql::MAX_CHAIN + 1)),
+        format!("select {{{{ {} 1 }}}}", "1 ~".repeat(s2_sql::MAX_CHAIN + 1)),
+    ] {
+        let problems = check_chains(&tag, &scan_jinja(&tag));
+        let [problem] = problems.as_slice() else {
+            panic!("{problems:?}");
+        };
+        assert_eq!(problem.message, s2_sql::OVERLONG_CHAIN);
+        assert_eq!(problem.severity, Severity::Error);
+        assert!(problem.at.start > tag.len() / 2, "{:?}", problem.at);
+        assert_eq!(problem.at.len(), 1);
+    }
+}
+
+#[test]
+fn a_chain_the_engine_reads_is_not_named() {
+    let chain = "1 + ".repeat(s2_sql::MAX_CHAIN);
+    let many_tags = "{{ 1 + 1 }}".repeat(s2_sql::MAX_CHAIN);
+    let commas = format!("{{{{ f({}1) }}}}", "g(1), ".repeat(s2_sql::MAX_CHAIN));
+    let text = format!("{{{{ {chain}1 }}}} {many_tags} {commas}");
+    assert_eq!(check_chains(&text, &scan_jinja(&text)), Vec::new());
+    let raw = format!("{{% raw %}}{{{{ {chain}{chain}1 }}}}{{% endraw %}}");
+    assert_eq!(check_chains(&raw, &scan_jinja(&raw)), Vec::new());
+    let comment = format!("{{# {chain}{chain}1 #}}");
+    assert_eq!(check_chains(&comment, &scan_jinja(&comment)), Vec::new());
+}

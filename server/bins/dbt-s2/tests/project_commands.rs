@@ -457,3 +457,66 @@ fn trace_and_lineage_use_kept_warehouse_columns() {
         "{stderr}"
     );
 }
+
+#[test]
+fn a_model_with_a_chain_of_operators_too_long_to_read_stops_no_command() {
+    let (project, cache) = prepare_copy("chain-on-disk");
+    let models = project.join("models/breakit");
+    std::fs::create_dir_all(&models).unwrap();
+    let filter = "customer_bk = 'a' or ".repeat(12_000);
+    std::fs::write(
+        models.join("big_filter.sql"),
+        format!(
+            "select customer_bk from {{{{ ref('hub_customer') }}}} where {filter}customer_bk = 'a'\n"
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        models.join("big_sum.sql"),
+        format!("select 1{} as one\n", " + 1".repeat(10_000)),
+    )
+    .unwrap();
+    std::fs::write(
+        models.join("big_jinja.sql"),
+        format!("select {{{{ 1{} }}}} as one\n", " + 1".repeat(20_000)),
+    )
+    .unwrap();
+    for command in ["corpus", "lineage", "lint"] {
+        let (code, stdout, stderr) = run(&[
+            command,
+            "--project",
+            text(&project),
+            "--cache-dir",
+            text(&cache),
+        ]);
+        assert!(code == 0 || code == 1, "{command}: {code} {stderr}");
+        if command == "corpus" {
+            for model in ["big_filter", "big_sum"] {
+                let line = format!("      model.mini_vault.{model}: ");
+                assert!(stdout.contains(&line), "{model}: {stdout}");
+            }
+            assert!(
+                stdout.contains("expression chains more than 5000 operators"),
+                "{stdout}"
+            );
+        }
+    }
+    let (code, stdout, stderr) = run(&[
+        "diagnose",
+        "--project",
+        text(&project),
+        "--cache-dir",
+        text(&cache),
+        "models/breakit/big_filter.sql",
+        "models/marts/customer_profile.sql",
+    ]);
+    assert_eq!(code, 1, "{stderr}");
+    assert!(
+        stdout.contains("models/breakit/big_filter.sql:1:"),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("expression chains more than 5000 operators"),
+        "{stdout}"
+    );
+}

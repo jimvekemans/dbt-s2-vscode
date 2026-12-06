@@ -27,6 +27,10 @@ use miette::IntoDiagnostic;
 use cli::{Cli, Command};
 
 fn main() -> miette::Result<ExitCode> {
+    s2_sql::run_with_large_stack(run)
+}
+
+fn run() -> miette::Result<ExitCode> {
     // Piped or logged, a wrapped error would split paths across lines.
     if !std::io::stderr().is_terminal() {
         let _ = miette::set_hook(Box::new(|_| {
@@ -34,7 +38,7 @@ fn main() -> miette::Result<ExitCode> {
         }));
     }
     let cli = Cli::parse();
-    // First, while this is the only thread: the embedded engine reads environment
+    // First, while no other thread runs: the embedded engine reads environment
     // variables, and setting them once other threads run is undefined behaviour.
     let environment = source::prepare_environment(&cli)?;
 
