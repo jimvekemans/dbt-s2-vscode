@@ -85,7 +85,9 @@ Type not known offline.
 ````
 
 A name no input has (line 26 typed as `orders.amont`, not saved): the card is the diagnostic's own
-sentence, so the two never disagree.
+sentence, so the two never disagree. It is given only while the problem itself is not shown (it
+waits under the cursor, or errors while typing are off): the editor puts a shown problem's
+sentence in the hover already, and the same sentence never stands there twice.
 
 ````
 `orders` has no column `amont`. Did you mean `amount`?
