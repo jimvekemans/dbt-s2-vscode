@@ -17,6 +17,7 @@ fn prepare_copy(name: &str) -> (PathBuf, PathBuf) {
     let _ = std::fs::remove_dir_all(&root);
     copy_directory(&fixtures().join("lint_vault"), &root.join("project"));
     std::fs::write(root.join("project/scratch.sql"), "select 1\n").unwrap();
+    std::fs::write(root.join("project/empty.sql"), "").unwrap();
     (root.join("project"), root.join("cache"))
 }
 
@@ -296,8 +297,8 @@ fn json_is_refused_on_the_command_line_and_not_when_only_the_environment_says_it
 fn complete_answers_on_the_line_after_the_last_line_break() {
     let ran = run(
         "empty-file",
-        &["complete", "scratch.sql", "--at", "1:1", "--stdin"],
-        Some(""),
+        &["complete", "empty.sql", "--at", "1:1"],
+        None,
     );
     assert_eq!(ran.code, 0, "{}", ran.stderr);
     assert!(
@@ -337,4 +338,21 @@ fn complete_answers_on_the_line_after_the_last_line_break() {
         Some("select 1;\r\n"),
     );
     assert_eq!(ran.code, 0, "{}", ran.stderr);
+}
+
+#[test]
+fn complete_says_so_when_standard_input_was_empty() {
+    let ran = run(
+        "nothing-read",
+        &["complete", "scratch.sql", "--at", "1:1", "--stdin"],
+        None,
+    );
+    assert_eq!(ran.code, 1);
+    assert!(
+        ran.stderr.contains(
+            "Standard input was empty: --stdin reads the text of the file from it."
+        ),
+        "{}",
+        ran.stderr
+    );
 }

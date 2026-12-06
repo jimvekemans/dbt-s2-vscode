@@ -65,6 +65,15 @@ pub fn prepare_environment(cli: &Cli) -> miette::Result<PreparedEnvironment> {
     let Some((engine, project)) = find_project(cli) else {
         return Ok(PreparedEnvironment::default());
     };
+    if let Some(file) = engine
+        .env_file
+        .as_deref()
+        .filter(|file| !file.as_os_str().is_empty())
+    {
+        std::fs::read_to_string(file).map_err(|error| {
+            miette::miette!("cannot read the env file {}: {error}", file.display())
+        })?;
+    }
     let files =
         gather_env_file_candidates(Path::new("."), project, engine.env_file.as_deref());
     let shell: Env = std::env::vars_os()

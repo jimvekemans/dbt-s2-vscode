@@ -127,7 +127,12 @@ pub fn read_stdin() -> miette::Result<String> {
     std::io::stdin()
         .read_to_string(&mut text)
         .into_diagnostic()?;
-    Ok(text)
+    match text.is_empty() {
+        true => Err(miette!(
+            "Standard input was empty: --stdin reads the text of the file from it."
+        )),
+        false => Ok(text),
+    }
 }
 
 /// `path:line:col-line:col severity code message`, from 1, the end exclusive.

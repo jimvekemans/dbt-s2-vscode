@@ -64,7 +64,7 @@ problems of the file).
 Exit codes:
   0  no error among the problems (with --all: every model equal)
   1  an error among the problems (with --all: a model differs), or the project does
-     not compile
+     not compile, or --stdin read nothing
   2  usage error";
 
 const HOVER_HELP: &str = "\
@@ -84,7 +84,7 @@ lists it.
 
 Exit codes:
   0  a card was printed
-  1  no card at that place, or the project does not compile
+  1  no card at that place, or the project does not compile, or --stdin read nothing
   2  usage error";
 
 const COMPLETE_HELP: &str = "\
@@ -104,7 +104,7 @@ An empty list prints nothing, and the reason on standard error.
 
 Exit codes:
   0  a list was printed
-  1  the list is empty, or the project does not compile
+  1  the list is empty, or the project does not compile, or --stdin read nothing
   2  usage error";
 
 const FUNCTIONS_HELP: &str = "\
@@ -769,7 +769,7 @@ pub struct DiagnoseArgs {
     pub engine: EngineArgs,
 
     /// Read the text of the one file named from standard input
-    #[arg(long, requires = "files")]
+    #[arg(long, requires = "files", conflicts_with = "all")]
     pub stdin: bool,
 
     /// Every model: its saved text read as if typed, compared with the saved file

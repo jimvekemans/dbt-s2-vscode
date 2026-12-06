@@ -34,6 +34,7 @@ fn copy_directory(from: &Path, to: &Path) {
 struct Ran {
     code: i32,
     stdout: String,
+    stderr: String,
 }
 
 /// `dbt-s2 diagnose --project <copy> --cache-dir <cache> <more>`, with `stdin`.
@@ -61,6 +62,7 @@ fn diagnose(name: &str, more: &[&str], stdin: Option<&str>) -> Ran {
     Ran {
         code: output.status.code().unwrap_or(-1),
         stdout: String::from_utf8(output.stdout).unwrap(),
+        stderr: String::from_utf8(output.stderr).unwrap(),
     }
 }
 
@@ -488,4 +490,47 @@ fn diagnose_names_a_chain_of_operators_it_cannot_read_instead_of_aborting() {
             lines[0]
         );
     }
+}
+
+#[test]
+fn diagnose_says_so_when_standard_input_was_empty() {
+    let ran = diagnose("nothing-read", &[ORDERS_PER_COUNTRY, "--stdin"], None);
+    assert_eq!(ran.code, 1);
+    assert_eq!(ran.stdout, "");
+    assert!(
+        ran.stderr.contains(
+            "Standard input was empty: --stdin reads the text of the file from it."
+        ),
+        "{}",
+        ran.stderr
+    );
+}
+
+#[test]
+fn diagnose_refuses_stdin_together_with_all() {
+    let ran = diagnose("all-and-stdin", &["--all", "--stdin"], Some("select 1"));
+    assert_eq!(ran.code, 2);
+    assert!(
+        ran.stderr
+            .contains("the argument '--all' cannot be used with '--stdin'"),
+        "{}",
+        ran.stderr
+    );
+}
+
+#[test]
+fn an_env_file_that_is_not_there_is_refused() {
+    let ran = diagnose(
+        "env-file",
+        &[ORDERS_PER_COUNTRY, "--env-file", "/nonexistent.env"],
+        None,
+    );
+    assert_eq!(ran.code, 1);
+    assert!(
+        ran.stderr.contains(
+            "cannot read the env file /nonexistent.env: No such file or directory"
+        ),
+        "{}",
+        ran.stderr
+    );
 }

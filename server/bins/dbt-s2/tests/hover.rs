@@ -17,6 +17,7 @@ fn prepare_copy(name: &str) -> (PathBuf, PathBuf) {
     let _ = std::fs::remove_dir_all(&root);
     copy_directory(&fixtures().join("lint_vault"), &root.join("project"));
     std::fs::write(root.join("project/scratch.sql"), "select 1\n").unwrap();
+    std::fs::write(root.join("project/empty.sql"), "").unwrap();
     (root.join("project"), root.join("cache"))
 }
 
@@ -147,11 +148,27 @@ fn hover_does_not_abort_on_a_chain_of_operators_it_cannot_read() {
 
 #[test]
 fn hover_accepts_the_line_after_the_last_line_break() {
-    for (name, text, at) in [("empty", "", "1:1"), ("last-line", "select 1\n", "2:1")] {
-        let ran = hover(name, "scratch.sql", at, &["--stdin"], Some(text));
+    for (name, file, at) in [
+        ("empty", "empty.sql", "1:1"),
+        ("last-line", "scratch.sql", "2:1"),
+    ] {
+        let ran = hover(name, file, at, &[], None);
         assert_eq!(
             ran.code, 1,
             "{name}: no card, and no complaint about the line"
         );
     }
+}
+
+#[test]
+fn hover_says_so_when_standard_input_was_empty() {
+    let ran = hover("nothing-read", CUSTOMER_ORDERS, "1:1", &["--stdin"], None);
+    assert_eq!(ran.code, 1);
+    assert!(
+        ran.stderr.contains(
+            "Standard input was empty: --stdin reads the text of the file from it."
+        ),
+        "{}",
+        ran.stderr
+    );
 }
