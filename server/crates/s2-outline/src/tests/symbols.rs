@@ -172,7 +172,7 @@ fn columns_are_searched_only_with_a_dot() {
         with_dot,
         [
             "sat_customer.segment column models/raw_vault/sat_customer.sql",
-            "raw.sat_customer.segment column models/sources.yml:18",
+            "raw.sat_customer.segment column models/sources.yml:24",
         ]
     );
     let source = describe_found(&search_symbols("raw.hub", &table, 200));

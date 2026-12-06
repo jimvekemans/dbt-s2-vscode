@@ -191,7 +191,7 @@ import_chunked        macro    macros/import_chunked.sql:2
 
 ```
 sat_customer.segment      column   models/raw_vault/sat_customer.sql
-raw.sat_customer.segment  column   models/sources.yml:18
+raw.sat_customer.segment  column   models/sources.yml:24
 ```
 
 ## highlights
