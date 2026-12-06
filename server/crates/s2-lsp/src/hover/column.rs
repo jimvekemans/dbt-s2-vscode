@@ -215,8 +215,10 @@ fn describe_lineage_column(analysis: &Analysis, column: &ColumnId) -> ColumnFact
     ColumnFacts {
         name: node_column.map_or(column.column.clone(), |found| found.name.clone()),
         made,
-        data_type: node_column
-            .and_then(|found| found.data_type.clone())
+        data_type: analysis
+            .find_engine_type(&column.node, &column.column)
+            .map(str::to_string)
+            .or_else(|| node_column.and_then(|found| found.data_type.clone()))
             .or_else(|| declared.and_then(|declared| declared.data_type.clone())),
         description,
         expression: output

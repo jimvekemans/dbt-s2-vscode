@@ -145,6 +145,11 @@
         "category": "dbt S2"
       },
       {
+        "command": "dbtS2.checkModel",
+        "title": "Check Model Against Warehouse",
+        "category": "dbt S2"
+      },
+      {
         "command": "dbtS2.previewCte",
         "title": "Preview CTE",
         "category": "dbt S2"
@@ -236,6 +241,10 @@
         },
         {
           "command": "dbtS2.previewCteAtCursor",
+          "when": "dbtS2.editorInProject && resourceExtname == .sql"
+        },
+        {
+          "command": "dbtS2.checkModel",
           "when": "dbtS2.editorInProject && resourceExtname == .sql"
         },
         {
@@ -598,6 +607,12 @@
           "type": "string",
           "default": "",
           "markdownDescription": "A target of your dbt profile whose tables a preview reads when an upstream model is not built on the active target, for example the team's nightly build `run`. Empty: none; a missing upstream model is then computed on the fly, at most 20. Does not switch live mode on.",
+          "scope": "resource"
+        },
+        "dbtS2.live.checkOnSave": {
+          "type": "boolean",
+          "default": true,
+          "markdownDescription": "While live, ask SingleStore after each save of a model whether it accepts the model's SQL, and with which columns: its problems appear on the template, its types in hover. Does not switch live mode on.",
           "scope": "resource"
         }
       }

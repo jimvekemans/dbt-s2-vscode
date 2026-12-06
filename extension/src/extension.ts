@@ -9,6 +9,7 @@ import { registerLint } from "./lint";
 import { LiveMode } from "./live";
 import { Projects } from "./projects";
 import { ReportDocuments } from "./reportDocuments";
+import { Checks } from "./check";
 import { ResultsPanel } from "./resultsPanel";
 import { StatusBar } from "./status";
 import { ColumnTrace } from "./trace";
@@ -40,6 +41,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<DbtS2A
     new StatusBar(projects, reports),
     live,
     trace,
+    new Checks(projects),
     new ResultsPanel(context.extensionUri, projects, live, trace),
     new LineagePanel(context.extensionUri, projects),
     new CompiledSqlViews(projects),

@@ -55,10 +55,12 @@ use serde::de::DeserializeOwned;
 use serde_json::Value;
 
 use crate::analysis::{Analysis, BufferIndex, FileIndex, range_of, read_macro_names};
+use crate::analysis::{EngineTypes, hash_compiled_sql};
 use crate::buffer::{
     Blocked, BufferOutcome, Scratch, compose_buffer_diagnostics, move_diagnostics,
     move_range,
 };
+use crate::check::{CheckDone, CheckJob};
 use crate::completion::{
     CardContext, CompletionRequest, Trigger, describe_card, gather_completion,
     prepare_help, prepare_item, read_subject,
@@ -86,14 +88,14 @@ use crate::preview::{
     SharedBuilds, prepare_cancelled_before_start, spawn_live_worker,
 };
 use crate::protocol::{
-    CellText, CellTextParams, ChunkPlanParams, ChunkPlanView, CompiledSqlParams,
-    ConnectionPhase, DbtCommandParams, DbtRunEndedParams, DocumentPosition,
-    EditorOptions, ExplainRuleParams, FileLocation, FormatDocumentParams,
-    FormatDocumentResult, GoLiveParams, ImpactReportParams, LintOptions, MapDirection,
-    MapRangeParams, MappedRanges, NeighbourhoodParams, NoLineage, NoLineageReason,
-    PlaceholderInfo, PreviewParams, RuleExplanation, StatementLog, StatusParams,
-    StatusPhase, TextAnalysedOutcome, TextAnalysedParams, TextPosition, TextRange,
-    TraceLevelParams, command, method,
+    CellText, CellTextParams, CheckParams, ChunkPlanParams, ChunkPlanView,
+    CompiledSqlParams, ConnectionPhase, DbtCommandParams, DbtRunEndedParams,
+    DocumentPosition, EditorOptions, ExplainRuleParams, FileLocation,
+    FormatDocumentParams, FormatDocumentResult, GoLiveParams, ImpactReportParams,
+    LintOptions, MapDirection, MapRangeParams, MappedRanges, NeighbourhoodParams,
+    NoLineage, NoLineageReason, PlaceholderInfo, PreviewParams, RuleExplanation,
+    StatementLog, StatusParams, StatusPhase, TextAnalysedOutcome, TextAnalysedParams,
+    TextPosition, TextRange, TraceLevelParams, command, method,
 };
 use crate::reading::{
     ModelView, OnScreen, gather_colours, gather_document_links, gather_folding_ranges,
@@ -181,6 +183,35 @@ struct State {
     planned_renames: Vec<(String, String)>,
     /// Runs of dbt: their lenses, problems and list.
     dbt: DbtRunState,
+    /// Checks of models against the warehouse.
+    checks: CheckState,
+}
+
+#[derive(Default)]
+struct CheckState {
+    /// Waiting for a save of their model to be read.
+    waiting: Vec<CheckJob>,
+    /// Handed to the live worker, by request: the file and the token.
+    running: HashMap<RequestId, (String, Arc<CancelToken>)>,
+    /// By URI: the last check's problems and the compiled SQL they are for.
+    problems: BTreeMap<String, (s2_project::NodeId, u64, Vec<Diagnostic>)>,
+    engine: Arc<EngineTypes>,
+}
+
+impl CheckState {
+    /// Those of the last check, while the model's compiled SQL is the one checked.
+    fn problems_of(&self, uri: &str, analysis: Option<&Analysis>) -> Vec<Diagnostic> {
+        let Some((node, sql_hash, problems)) = self.problems.get(uri) else {
+            return Vec::new();
+        };
+        let current = analysis
+            .and_then(|analysis| analysis.project_index().find_project_node(node))
+            .map(hash_compiled_sql);
+        match current == Some(*sql_hash) {
+            true => problems.clone(),
+            false => Vec::new(),
+        }
+    }
 }
 
 /// What a file's colours were made from: the version of its text on screen, the
@@ -361,6 +392,7 @@ pub fn run(
         as_you_type,
         reading_again: false,
         full_reads: 0,
+        checks: CheckState::default(),
         published_versions: BTreeMap::new(),
         macros_before_project: OnceLock::new(),
         analysis_epoch: 0,
@@ -441,6 +473,11 @@ fn handle_message(
                 send(connection, response);
             }
         }
+        Message::Request(request) if request.method == method::CHECK_MODEL => {
+            if let Some(response) = start_check(connection, state, request) {
+                send(connection, response);
+            }
+        }
         Message::Request(request) if is_format_request(&request) => {
             start_format(connection, state, request);
         }
@@ -454,6 +491,7 @@ fn handle_message(
         Message::Request(request) if is_live_request(&request) => {
             if request.method == method::GO_OFFLINE {
                 cancel_previews(connection, state);
+                cancel_checks(connection, state, None);
             }
             if let Some(response) = route_live_request(state, meta, request) {
                 send(connection, response);
@@ -469,6 +507,7 @@ fn handle_message(
                 serde_json::from_value::<RequestId>(note.params["id"].clone())
             {
                 cancel_preview(connection, state, &id);
+                cancel_check(connection, state, &id);
                 cancel_format(connection, state, &id);
                 if let Some((_, cancel)) = state.refactors.get(&id) {
                     cancel.store(true, Ordering::Relaxed);
@@ -1033,6 +1072,7 @@ fn publish_file_diagnostics(
     version: Option<i32>,
 ) {
     found.extend(state.dbt.problems_of(uri));
+    found.extend(state.checks.problems_of(uri, state.analysis.as_ref()));
     state.published_versions.insert(uri.to_string(), version);
     let had_problems = state.files_with_problems.contains(uri);
     if found.is_empty() && !had_problems && version.is_none() {
@@ -1123,6 +1163,7 @@ fn apply_event(connection: &Connection, state: &mut State, event: WorkerEvent) {
             if status.phase == StatusPhase::Error {
                 state.unread_saves.clear();
                 start_waiting_previews(connection, state, true);
+                start_waiting_checks(state);
             }
             state.phase = Some(status.phase);
             state.status_message = status.message.clone();
@@ -1134,6 +1175,7 @@ fn apply_event(connection: &Connection, state: &mut State, event: WorkerEvent) {
             state.live = live;
             if changed && state.live.phase != ConnectionPhase::Live {
                 cancel_previews(connection, state);
+                cancel_checks(connection, state, None);
             }
             send_status(connection, state);
             if changed {
@@ -1151,6 +1193,7 @@ fn apply_event(connection: &Connection, state: &mut State, event: WorkerEvent) {
             state.running.remove(&response.id);
             send(connection, response)
         }
+        WorkerEvent::Checked(done) => finish_check(connection, state, *done),
         WorkerEvent::Refactored(outcome) => {
             apply_refactored(connection, state, *outcome)
         }
@@ -1158,7 +1201,8 @@ fn apply_event(connection: &Connection, state: &mut State, event: WorkerEvent) {
             analysis,
             diagnostics,
         } => {
-            state.analysis = Some(analysis);
+            state.analysis =
+                Some(analysis.with_engine_types(state.checks.engine.clone()));
             state.analysis_epoch += 1;
             if let Some(diagnostics) = diagnostics {
                 publish_diagnostics(connection, state, diagnostics);
@@ -1168,6 +1212,7 @@ fn apply_event(connection: &Connection, state: &mut State, event: WorkerEvent) {
             }
             state.unread_saves.clear();
             start_waiting_previews(connection, state, false);
+            start_waiting_checks(state);
             refresh_code_lenses(connection, state);
             refresh_reading_aids(connection, state);
         }
@@ -1723,6 +1768,159 @@ fn start_preview(
         false => hand_to_live_worker(connection, state, waiting, false),
     }
     None
+}
+
+/// Hands the check to the live worker, or holds it while a save of its model is being
+/// read; a newer check of the same file cancels the older one. `Some` when it is
+/// answered at once.
+fn start_check(
+    connection: &Connection,
+    state: &mut State,
+    request: Request,
+) -> Option<Response> {
+    let id = request.id.clone();
+    let failed = |code: ErrorCode, message: String| {
+        Some(Response::new_err(id.clone(), code as i32, message))
+    };
+    if state.shutdown_requested {
+        return failed(ErrorCode::InvalidRequest, "shutting down".to_string());
+    }
+    let params: CheckParams = match serde_json::from_value(request.params) {
+        Ok(params) => params,
+        Err(error) => {
+            let message = format!("invalid params for {}: {error}", request.method);
+            return failed(ErrorCode::InvalidParams, message);
+        }
+    };
+    if state.live.phase != ConnectionPhase::Live {
+        return failed(ErrorCode::RequestFailed, PREVIEW_OFFLINE.to_string());
+    }
+    let uri = params.text_document.uri.clone();
+    let Some(path) = path_from_uri(&uri) else {
+        return failed(ErrorCode::InvalidParams, format!("not a file: {uri}"));
+    };
+    let Some(analysis) = state.analysis.as_ref() else {
+        let not_ready = describe_project_not_ready(state.phase, &state.status_message);
+        return Some(refuse_no_lineage(id, not_ready));
+    };
+    if let Some(no_lineage) = find_no_lineage(analysis, &path) {
+        return Some(refuse_no_lineage(id, no_lineage));
+    }
+    let Some(node) = analysis.node_of_file(&path).cloned() else {
+        return failed(
+            ErrorCode::RequestFailed,
+            "not a model of this project".to_string(),
+        );
+    };
+    let analysis = analysis.clone();
+    cancel_checks(connection, state, Some(&uri));
+    let job = CheckJob {
+        id,
+        uri,
+        node,
+        params,
+        analysis,
+        token: Arc::new(CancelToken::default()),
+        full_reads: state.full_reads,
+    };
+    match state.unread_saves.contains(&path) {
+        true => state.checks.waiting.push(job),
+        false => hand_check_to_live_worker(state, job),
+    }
+    None
+}
+
+fn hand_check_to_live_worker(state: &mut State, job: CheckJob) {
+    let job = match state.analysis.as_ref() {
+        Some(analysis) => CheckJob {
+            analysis: analysis.clone(),
+            ..job
+        },
+        None => job,
+    };
+    state
+        .checks
+        .running
+        .insert(job.id.clone(), (job.uri.clone(), job.token.clone()));
+    let _ = state.live_commands.send(LiveCommand::Check(Box::new(job)));
+}
+
+fn start_waiting_checks(state: &mut State) {
+    for job in std::mem::take(&mut state.checks.waiting) {
+        hand_check_to_live_worker(state, job);
+    }
+}
+
+/// Of one file, or of every file.
+fn cancel_checks(connection: &Connection, state: &mut State, uri: Option<&str>) {
+    let applies = |of: &str| uri.is_none_or(|uri| uri == of);
+    for (of, token) in state.checks.running.values() {
+        if applies(of) {
+            token.cancel();
+        }
+    }
+    let (cancelled, kept): (Vec<CheckJob>, Vec<CheckJob>) =
+        std::mem::take(&mut state.checks.waiting)
+            .into_iter()
+            .partition(|job| applies(&job.uri));
+    state.checks.waiting = kept;
+    for job in cancelled {
+        send(connection, answer_check_cancelled(job.id));
+    }
+}
+
+fn cancel_check(connection: &Connection, state: &mut State, id: &RequestId) {
+    if let Some(position) = state.checks.waiting.iter().position(|job| job.id == *id) {
+        let job = state.checks.waiting.remove(position);
+        return send(connection, answer_check_cancelled(job.id));
+    }
+    if let Some((_, token)) = state.checks.running.get(id) {
+        token.cancel();
+    }
+}
+
+fn answer_check_cancelled(id: RequestId) -> Response {
+    Response::new_err(
+        id,
+        ErrorCode::RequestCanceled as i32,
+        "A newer check of this file replaced this one.".to_string(),
+    )
+}
+
+/// Keeps the engine's columns and problems, publishes them, and answers.
+fn finish_check(connection: &Connection, state: &mut State, done: CheckDone) {
+    state.checks.running.remove(&done.id);
+    if let Some(engine) = done.engine {
+        let mut types = (*state.checks.engine).clone();
+        types.insert(done.node.clone(), engine);
+        state.checks.engine = Arc::new(types);
+        state.analysis = state
+            .analysis
+            .as_ref()
+            .map(|analysis| analysis.with_engine_types(state.checks.engine.clone()));
+    }
+    if let Some(diagnostics) = done.diagnostics {
+        let sql_hash = state
+            .analysis
+            .as_ref()
+            .and_then(|analysis| analysis.project_index().find_project_node(&done.node))
+            .map(hash_compiled_sql)
+            .unwrap_or_default();
+        state
+            .checks
+            .problems
+            .insert(done.uri.clone(), (done.node.clone(), sql_hash, diagnostics));
+        republish_diagnostics(connection, state, &done.uri);
+    }
+    let response = match done.answer {
+        Ok(result) => {
+            Response::new_ok(done.id, serde_json::to_value(result).unwrap_or_default())
+        }
+        Err(message) => {
+            Response::new_err(done.id, ErrorCode::RequestFailed as i32, message)
+        }
+    };
+    send(connection, response);
 }
 
 fn refuse_no_lineage(id: RequestId, no_lineage: NoLineage) -> Response {

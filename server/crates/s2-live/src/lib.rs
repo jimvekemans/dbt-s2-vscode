@@ -6,6 +6,7 @@
 //! the caller hands in.
 
 mod apply;
+mod check;
 mod drift;
 mod file;
 mod header;
@@ -32,6 +33,10 @@ use s2_project::NodeId;
 pub use apply::{
     CertainShare, SnapshotChanges, apply_snapshot_to_project, apply_warehouse_snapshot,
     measure_certain_share,
+};
+pub use check::{
+    CheckOutcome, ColumnDifference, EngineColumn, ErrorTarget, check_against_warehouse,
+    compare_engine_columns, find_near_text, locate_warehouse_error,
 };
 pub use drift::{
     AbsentColumn, DriftReport, MissingRelation, OutsideRelation, UndeclaredColumn,

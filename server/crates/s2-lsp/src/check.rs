@@ -1,0 +1,259 @@
+//! A check of a saved model on the live worker: SingleStore's result shape without
+//! rows, a rejection placed on the template, and lineage's columns compared with the
+//! engine's.
+
+use std::sync::Arc;
+
+use lsp_server::RequestId;
+use lsp_types::{Diagnostic, DiagnosticSeverity, NumberOrString, Position, Range};
+use s2_catalog::Completeness;
+use s2_live::{
+    CannotResolve, CheckOutcome, ErrorTarget, ResolvedStatement, StatementRequest,
+    StatementScope, UpstreamPolicy, VariantChoice, WarehouseTables,
+    check_against_warehouse, find_near_text, locate_warehouse_error, resolve_statement,
+};
+use s2_project::NodeId;
+use s2_sourcemap::TextSpan;
+
+use crate::analysis::{Analysis, CheckedColumns, FileIndex, hash_compiled_sql};
+use crate::dbt_runs::locate_name_in;
+use crate::preview::{CancelToken, LiveConnection};
+use crate::protocol::{CheckOutcomeName, CheckParams, CheckResult, ResultColumnType};
+
+/// The source of every problem a check publishes.
+pub const WAREHOUSE_SOURCE: &str = "dbt S2 (warehouse)";
+const REJECTED_CODE: &str = "warehouse-rejected";
+const DIFFERS_CODE: &str = "lineage-differs";
+
+pub struct CheckJob {
+    pub id: RequestId,
+    pub uri: String,
+    pub node: NodeId,
+    pub params: CheckParams,
+    pub analysis: Analysis,
+    pub token: Arc<CancelToken>,
+    pub full_reads: u64,
+}
+
+/// What the main thread publishes and answers.
+pub struct CheckDone {
+    pub id: RequestId,
+    pub uri: String,
+    pub node: NodeId,
+    pub answer: Result<CheckResult, String>,
+    /// On the model's template; `None` when nothing was asked, so the last ones stay.
+    pub diagnostics: Option<Vec<Diagnostic>>,
+    pub engine: Option<CheckedColumns>,
+}
+
+pub fn run_check(
+    job: &CheckJob,
+    live: &LiveConnection,
+    upstream: UpstreamPolicy,
+) -> CheckDone {
+    let done = |answer, diagnostics, engine| CheckDone {
+        id: job.id.clone(),
+        uri: job.uri.clone(),
+        node: job.node.clone(),
+        answer,
+        diagnostics,
+        engine,
+    };
+    let Some(node) = job.analysis.find_project_node(&job.node) else {
+        let message = "This file is no model of the project any more.".to_string();
+        return done(Err(message), None, None);
+    };
+    let sql_hash = hash_compiled_sql(node);
+    let mut result = CheckResult {
+        outcome: CheckOutcomeName::Cancelled,
+        model: node.name.clone(),
+        message: None,
+        columns: Vec::new(),
+        sql: None,
+    };
+    if job.token.is_cancelled() {
+        return done(Ok(result), None, None);
+    }
+    let request = StatementRequest {
+        project: &job.analysis.project.snapshot,
+        model: job.node.clone(),
+        variant: VariantChoice::Auto,
+        scope: StatementScope::Model,
+        session_database: Some(live.details.database()),
+        target: live.details.target().to_string(),
+        user: live.details.user(),
+        upstream,
+    };
+    let tables = WarehouseTables {
+        warehouse: live.warehouse.as_ref(),
+    };
+    let resolved =
+        match resolve_statement(&request, &job.analysis.project.lineage, &tables) {
+            Ok(resolved) => resolved,
+            Err(_) if job.token.is_cancelled() => return done(Ok(result), None, None),
+            Err(CannotResolve::Lookup(error)) => {
+                return done(Err(error.to_string()), None, None);
+            }
+            Err(refused) => {
+                result.outcome = CheckOutcomeName::NotSent;
+                result.message = Some(refused.message());
+                result.sql = refused.sql().map(str::to_string);
+                return done(Ok(result), Some(Vec::new()), None);
+            }
+        };
+    result.sql = Some(resolved.statement.as_str().to_string());
+    let traced = gather_traced_columns(&job.analysis, &job.node);
+    let outcome = std::thread::scope(|scope| {
+        let watcher = scope.spawn(|| job.token.watch(live.warehouse.as_ref()));
+        let outcome =
+            check_against_warehouse(live.warehouse.as_ref(), &resolved, &traced);
+        job.token.finish();
+        let _ = watcher.join();
+        outcome
+    });
+    let outcome = match outcome {
+        Ok(outcome) => outcome,
+        Err(_) if job.token.is_cancelled() => return done(Ok(result), None, None),
+        Err(error) => return done(Err(error.to_string()), None, None),
+    };
+    result.message = outcome.describe();
+    result.columns = outcome
+        .columns()
+        .iter()
+        .map(|column| ResultColumnType {
+            name: column.name.clone(),
+            type_name: column.engine_type.clone(),
+        })
+        .collect();
+    let engine = (!result.columns.is_empty()).then(|| CheckedColumns {
+        sql_hash,
+        columns: result
+            .columns
+            .iter()
+            .map(|column| (column.name.clone(), column.type_name.clone()))
+            .collect(),
+    });
+    let file = job.analysis.file_index(&job.node);
+    let diagnostics = match (&outcome, file) {
+        (CheckOutcome::Clean { .. }, _) | (_, None) => Vec::new(),
+        (CheckOutcome::Differs { difference, .. }, Some(file)) => {
+            vec![prepare_diagnostic(
+                first_line(file),
+                DiagnosticSeverity::WARNING,
+                DIFFERS_CODE,
+                difference.describe(),
+            )]
+        }
+        (CheckOutcome::Rejected { code, message }, Some(file)) => {
+            let range =
+                locate_rejection(&job.analysis, file, &resolved, *code, message);
+            vec![prepare_diagnostic(
+                range,
+                DiagnosticSeverity::ERROR,
+                REJECTED_CODE,
+                result.message.clone().unwrap_or_default(),
+            )]
+        }
+    };
+    result.outcome = match outcome {
+        CheckOutcome::Clean { .. } => CheckOutcomeName::Clean,
+        CheckOutcome::Differs { .. } => CheckOutcomeName::Differs,
+        CheckOutcome::Rejected { .. } => CheckOutcomeName::Rejected,
+    };
+    done(Ok(result), Some(diagnostics), engine)
+}
+
+/// Lineage's output columns, when it knows all of them.
+pub(crate) fn gather_traced_columns(analysis: &Analysis, node: &NodeId) -> Vec<String> {
+    let Some(lineage) = analysis.find_lineage(node) else {
+        return Vec::new();
+    };
+    if lineage.completeness != Completeness::Closed {
+        return Vec::new();
+    }
+    lineage
+        .columns
+        .iter()
+        .map(|column| column.name.clone())
+        .collect()
+}
+
+/// 1054 on the column it names, 1146 on the `ref` or `source` that wrote the table,
+/// 1064 on the template line of the text after `near`; else the model's first line.
+pub(crate) fn locate_rejection(
+    analysis: &Analysis,
+    file: &FileIndex,
+    resolved: &ResolvedStatement,
+    code: i32,
+    message: &str,
+) -> Range {
+    let located = match locate_warehouse_error(code, message) {
+        ErrorTarget::Name(name) => {
+            locate_name_in(analysis, &file.path, &name).map(|place| {
+                Range::new(
+                    Position::new(place.start.line, place.start.character),
+                    Position::new(place.end.line, place.end.character),
+                )
+            })
+        }
+        ErrorTarget::Near { text, line } => {
+            locate_near(analysis, file, resolved, &text, line)
+        }
+        ErrorTarget::Model => None,
+    };
+    located.unwrap_or_else(|| first_line(file))
+}
+
+fn locate_near(
+    analysis: &Analysis,
+    file: &FileIndex,
+    resolved: &ResolvedStatement,
+    text: &str,
+    line: Option<usize>,
+) -> Option<Range> {
+    let render = file
+        .renders
+        .iter()
+        .find(|render| render.variant == resolved.variant)
+        .or_else(|| file.renders.first())?;
+    let compiled = render.compiled.as_str();
+    let statement_start = compiled.find(resolved.statement.as_str()).unwrap_or(0);
+    let found = find_near_text(compiled, statement_start, text, line)?;
+    let word_end = compiled[found.clone()]
+        .find(char::is_whitespace)
+        .map_or(found.end, |at| found.start + at);
+    let location = analysis.location_in_file(
+        file,
+        render,
+        TextSpan::new(found.start, word_end),
+    )?;
+    let point =
+        |at: &crate::protocol::TextPosition| Position::new(at.line, at.character);
+    Some(Range::new(
+        point(&location.range.start),
+        point(&location.range.end),
+    ))
+}
+
+pub(crate) fn first_line(file: &FileIndex) -> Range {
+    let text = file.template.as_str();
+    let line = text.lines().next().unwrap_or_default();
+    let end = line.encode_utf16().count() as u32;
+    Range::new(Position::new(0, 0), Position::new(0, end))
+}
+
+fn prepare_diagnostic(
+    range: Range,
+    severity: DiagnosticSeverity,
+    code: &str,
+    message: String,
+) -> Diagnostic {
+    Diagnostic {
+        range,
+        severity: Some(severity),
+        code: Some(NumberOrString::String(code.to_string())),
+        source: Some(WAREHOUSE_SOURCE.to_string()),
+        message,
+        ..Diagnostic::default()
+    }
+}

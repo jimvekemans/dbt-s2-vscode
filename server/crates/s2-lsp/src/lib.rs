@@ -7,6 +7,7 @@
 
 mod analysis;
 mod buffer;
+mod check;
 mod completion;
 mod dbt_runs;
 mod describe;

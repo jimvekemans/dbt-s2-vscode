@@ -272,6 +272,32 @@ Exit codes:
   1  the model is not in the project, or the project does not compile
   2  usage error";
 
+const CHECK_HELP: &str = "\
+Examples:
+  dbt-s2 check --project . order_payments
+  dbt-s2 check --project . --all
+  dbt-s2 check --project . --all --fallback-target run
+
+Asks SingleStore for the result shape of each model's compiled SQL, without rows:
+the statement a preview of the whole model sends, with missing upstream models read
+from --fallback-target or computed on the fly, as a preview does. One line per model:
+
+  <model> · clean · <n> columns
+  <model> · rejected, then <file>:<line>:<column>: SingleStore's message and number
+  <model> · differs, then the columns lineage traced and SingleStore returns
+  <model> · not sent, then why (a missing source, more than 20 missing models)
+
+A rejection is placed on the template as the editor places it: an unknown column
+(1054) on its reference, a missing table (1146) on its ref() or source() call, a
+syntax error (1064) on the line of the text after `near`. Statements sent are
+appended to <cache dir>/live/statements.sql.
+
+Exit codes:
+  0  every model checked is clean (or, with --print-sql, the statements were printed)
+  1  a model was rejected, differs from lineage, or was not sent; or cannot go live
+  2  usage error
+  3  cannot connect: host unreachable, login refused, encryption failed";
+
 const RELATIONS_HELP: &str = "\
 Examples:
   dbt-s2 relations --project . --target run
@@ -509,6 +535,10 @@ pub enum Command {
     /// Show the first rows of a model, or of one CTE of it, from SingleStore
     #[command(after_long_help = PREVIEW_HELP)]
     Preview(PreviewArgs),
+
+    /// Ask SingleStore whether it accepts a model's SQL, and with which columns
+    #[command(after_long_help = CHECK_HELP)]
+    Check(CheckArgs),
 
     /// Where each model lives under a target; resolves the project, renders nothing
     #[command(after_long_help = RELATIONS_HELP)]
@@ -1158,6 +1188,40 @@ pub struct PreviewArgs {
 }
 
 #[derive(Debug, Args)]
+#[group(id = "which", required = true, multiple = false)]
+pub struct CheckArgs {
+    /// Model name or unique id, e.g. order_payments
+    #[arg(group = "which")]
+    pub model: Option<String>,
+
+    /// Check every model of the project that is not ephemeral
+    #[arg(long, group = "which")]
+    pub all: bool,
+
+    /// dbt project whose models and profile are used (holds dbt_project.yml)
+    #[arg(long, env = "DBT_S2_PROJECT", default_value = ".")]
+    pub project: PathBuf,
+
+    #[command(flatten)]
+    pub engine: EngineArgs,
+
+    /// The SingleStore driver file (libadbc_driver_singlestore.so), an absolute path;
+    /// searched before the bundled and the system location
+    #[arg(long, env = "DBT_S2_DRIVER")]
+    pub driver: Option<PathBuf>,
+
+    /// Print the statements whose columns would be asked for, as SQL ending in `;`,
+    /// and open no connection; every table is assumed to exist
+    #[arg(long, env = "DBT_S2_PRINT_SQL")]
+    pub print_sql: bool,
+
+    /// Read a missing upstream model from its table under this target (the team's
+    /// shared build), when that table exists
+    #[arg(long, env = "DBT_S2_FALLBACK_TARGET")]
+    pub fallback_target: Option<String>,
+}
+
+#[derive(Debug, Args)]
 pub struct RelationsArgs {
     /// dbt project to resolve (holds dbt_project.yml)
     #[arg(long, env = "DBT_S2_PROJECT", default_value = ".")]
@@ -1188,6 +1252,7 @@ impl Command {
             | Command::Sync(_)
             | Command::Preview(_)
             | Command::Relations(_)
+            | Command::Check(_)
             | Command::Format(_)
             | Command::Hover(_)
             | Command::Complete(_)
@@ -1402,7 +1467,7 @@ mod tests {
         for sub in root.get_subcommands() {
             names.push(vec!["dbt-s2", sub.get_name(), "--help"]);
         }
-        assert_eq!(names.len(), 20);
+        assert_eq!(names.len(), 22);
         for argv in names {
             let error = Cli::try_parse_from(&argv).unwrap_err();
             assert_eq!(

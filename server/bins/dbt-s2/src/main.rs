@@ -1,6 +1,7 @@
 //! `dbt-s2`: column lineage for dbt v2 + SingleStore, as a CLI and a language server.
 
 mod actual;
+mod check;
 mod cli;
 mod commands;
 mod complete;
@@ -67,6 +68,7 @@ fn main() -> miette::Result<ExitCode> {
         Command::Sync(args) => return sync::run_sync(&cli, args),
         Command::Preview(args) => return preview::run_preview(&cli, args),
         Command::Relations(args) => return relations::run_relations(&cli, args),
+        Command::Check(args) => return check::run_check(&cli, args),
         Command::Diagnose(args) => return diagnose::run_diagnose(&cli, args),
         Command::Format(args) => return format::run_format(args),
         Command::Hover(args) => return hover::run_hover(&cli, args, &environment),

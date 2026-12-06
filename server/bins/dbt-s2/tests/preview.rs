@@ -440,6 +440,76 @@ fn a_missing_upstream_uses_the_shared_build() {
     assert!(log.contains("`dbt_s2_fixture`.`raw_customers` c"), "{log}");
 }
 
+/// `dbt-s2 check` with the probe model's SQL, on the live warehouse.
+fn live_check(name: &str, probe: &str, arguments: &[&str]) -> Run {
+    assert_eq!(std::env::var("DBT_S2_LIVE_TESTS").as_deref(), Ok("1"));
+    let (project, cache) = prepare_copy("live_shop", name);
+    std::fs::write(project.join("models/staging/probe.sql"), probe).unwrap();
+    let mut full = vec!["check"];
+    full.extend(arguments);
+    full.extend(["--project", text(&project), "--cache-dir", text(&cache)]);
+    run(&full, Profile::Live)
+}
+
+#[test]
+#[ignore = "needs the local warehouse: server/scripts/fixture-warehouse.sh run"]
+fn a_rejected_check_is_placed_on_the_template_from_the_command_line() {
+    let unknown = "select\n    order_id,\n    statuss\nfrom {{ ref('stg_orders') }}\n";
+    let ran = live_check("check-1054", unknown, &["probe"]);
+    assert_eq!(ran.code, 1, "{}", ran.stderr);
+    assert_eq!(
+        ran.stdout.trim_end(),
+        "probe · rejected\n  models/staging/probe.sql:3:5: Unknown column 'statuss' in \
+         'field list' (SingleStore 1054)"
+    );
+    let syntax = "select order_id\nfrom {{ ref('stg_orders') }}\n\
+                  qualify row_number() over (order by order_id) = 1\n";
+    let ran = live_check("check-1064", syntax, &["probe"]);
+    assert_eq!(
+        ran.stdout.trim_end(),
+        "probe · rejected\n  models/staging/probe.sql:3:9: Syntax error near \
+         'row_number() over (order by order_id) = 1' (SingleStore 1064)"
+    );
+}
+
+#[test]
+#[ignore = "needs the local warehouse: server/scripts/fixture-warehouse.sh run"]
+fn check_all_passes_the_fixture_and_computes_what_is_not_built() {
+    let ran = live_check("check-all", "select 1 as one\n", &["--all"]);
+    assert_eq!(ran.code, 0, "{}\n{}", ran.stdout, ran.stderr);
+    let lines: Vec<&str> = ran.stdout.lines().collect();
+    assert_eq!(lines.len(), 9, "{}", ran.stdout);
+    assert!(lines.contains(&"customer_orders · clean · 3 columns"));
+    assert!(lines.contains(&"probe · clean · 1 column"));
+}
+
+#[test]
+fn check_print_sql_opens_no_connection() {
+    let (project, cache) = prepare_copy("live_shop", "check-print-sql");
+    let ran = run(
+        &[
+            "check",
+            "stg_orders",
+            "--print-sql",
+            "--project",
+            text(&project),
+            "--cache-dir",
+            text(&cache),
+        ],
+        Profile::Offline,
+    );
+    assert_eq!(ran.code, 0, "{}", ran.stderr);
+    assert!(
+        ran.stdout
+            .starts_with("-- dbt-s2 check: what would be sent to 127.0.0.1:3306")
+    );
+    assert!(
+        ran.stdout.contains("from `dbt_s2_fixture`.`raw_orders`;"),
+        "{}",
+        ran.stdout
+    );
+}
+
 #[test]
 fn relations_for_another_target_are_listed_without_rendering() {
     let (project, cache) = prepare_copy("live_shop", "relations");

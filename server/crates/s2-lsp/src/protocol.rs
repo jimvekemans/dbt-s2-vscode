@@ -56,6 +56,10 @@ pub mod method {
     /// `$/cancelRequest`. A newer preview cancels the one that is running. Fails while
     /// offline, and with [`super::NoLineage`] when the file has no lineage.
     pub const PREVIEW_ROWS: &str = "dbtS2/previewRows";
+    /// [`super::CheckParams`] → [`super::CheckResult`]: SingleStore's result shape of
+    /// the saved model, without rows. Its problems are published on the template; a
+    /// newer check of the same file cancels the older one. Fails while offline.
+    pub const CHECK_MODEL: &str = "dbtS2/checkModel";
     /// [`super::CellTextParams`] → [`super::CellText`]: the whole value of a cell the
     /// page shows shortened. Fails once a newer result replaced it.
     pub const CELL_TEXT: &str = "dbtS2/cellText";
@@ -573,6 +577,55 @@ pub struct PreviewProblem {
     pub code: Option<u32>,
     /// A shell command that fixes it, to copy: `dbt run --select stg_customers`.
     pub command: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "CheckParams.ts")]
+pub struct CheckParams {
+    pub text_document: DocumentRef,
+    /// As for a preview: `dbtS2.live.fallbackTarget`.
+    #[serde(default)]
+    #[ts(optional)]
+    pub fallback_target: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "CheckOutcomeName.ts")]
+pub enum CheckOutcomeName {
+    /// SingleStore accepts the SQL, with the columns lineage traced.
+    Clean,
+    /// SingleStore accepts the SQL, with other columns than lineage traced.
+    Differs,
+    Rejected,
+    /// Nothing was sent: the guard refused it, or a table it reads is missing.
+    NotSent,
+    /// A newer check of the file replaced this one, or the connection went.
+    Cancelled,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "CheckResult.ts")]
+pub struct CheckResult {
+    pub outcome: CheckOutcomeName,
+    pub model: String,
+    /// The problem published, or why nothing was sent.
+    pub message: Option<String>,
+    /// SingleStore's columns, when it accepted the SQL.
+    pub columns: Vec<ResultColumnType>,
+    /// The statement as sent, or as it would have been.
+    pub sql: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "ResultColumnType.ts")]
+pub struct ResultColumnType {
+    pub name: String,
+    #[serde(rename = "type")]
+    pub type_name: String,
 }
 
 /// The shape of `fixtures/live/goldens/result_page_type_probe.json`.
@@ -1256,6 +1309,8 @@ pub fn export_typescript(out_dir: &Path) -> Result<(), ts_rs::ExportError> {
     SyncCatalogResult::export_all(&config)?;
     PreviewParams::export_all(&config)?;
     PreviewResult::export_all(&config)?;
+    CheckParams::export_all(&config)?;
+    CheckResult::export_all(&config)?;
     CellTextParams::export_all(&config)?;
     CellText::export_all(&config)?;
     StatementLog::export_all(&config)?;
@@ -1297,6 +1352,7 @@ fn render_method_names() -> String {
         ("GO_OFFLINE", method::GO_OFFLINE),
         ("SYNC_CATALOG", method::SYNC_CATALOG),
         ("PREVIEW_ROWS", method::PREVIEW_ROWS),
+        ("CHECK_MODEL", method::CHECK_MODEL),
         ("CELL_TEXT", method::CELL_TEXT),
         ("STATEMENT_LOG", method::STATEMENT_LOG),
         ("FORGET_WAREHOUSE_COLUMNS", method::FORGET_WAREHOUSE_COLUMNS),

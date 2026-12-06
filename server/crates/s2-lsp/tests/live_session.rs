@@ -36,7 +36,7 @@ const FRESH_PROCESS: &str = "DBT_S2_TEST_FRESH_PROCESS";
 
 type Test = (&'static str, fn());
 
-const TESTS: [Test; 16] = [
+const TESTS: [Test; 20] = [
     (
         "nothing_connects_before_an_explicit_go_live",
         nothing_connects_before_an_explicit_go_live,
@@ -74,6 +74,22 @@ const TESTS: [Test; 16] = [
         a_missing_upstream_uses_the_shared_build,
     ),
     ("preview_fails_while_offline", preview_fails_while_offline),
+    (
+        "a_clean_check_feeds_the_engine_types_to_hover",
+        a_clean_check_feeds_the_engine_types_to_hover,
+    ),
+    (
+        "a_rejected_check_is_placed_on_the_template",
+        a_rejected_check_is_placed_on_the_template,
+    ),
+    (
+        "lineage_differing_from_the_warehouse_is_said",
+        lineage_differing_from_the_warehouse_is_said,
+    ),
+    (
+        "a_newer_save_cancels_the_older_check",
+        a_newer_save_cancels_the_older_check,
+    ),
     (
         "preview_right_after_a_save_runs_the_saved_text",
         preview_right_after_a_save_runs_the_saved_text,
@@ -399,6 +415,10 @@ struct ShopWarehouse {
     columns: FakeWarehouse,
     sent: Mutex<Vec<(Channel, String)>>,
     running: Mutex<Option<Arc<Run>>>,
+    /// Statements whose columns were asked for.
+    described: Mutex<Vec<String>>,
+    /// A table dropped since the lookup said it exists.
+    dropped: Mutex<Option<String>>,
 }
 
 const BUILT: [&str; 11] = [
@@ -421,6 +441,8 @@ impl ShopWarehouse {
             columns: shop_warehouse(),
             sent: Mutex::new(Vec::new()),
             running: Mutex::new(None),
+            described: Mutex::new(Vec::new()),
+            dropped: Mutex::new(None),
         }
     }
 
@@ -520,12 +542,76 @@ impl Warehouse for ShopWarehouse {
         })
     }
 
+    /// The checks' answers: rejections for the statements the tests write, the
+    /// columns of stg_orders and stg_payments (with one more than lineage traces).
     fn describe(
         &self,
         statement: &ReadOnlySql,
         channel: Channel,
     ) -> Result<ResultShape, WarehouseError> {
-        self.columns.describe(statement, channel)
+        let sql = statement.as_str();
+        self.described.lock().unwrap().push(sql.to_string());
+        let rejected = |code: i32, message: &str| WarehouseError::Rejected {
+            code,
+            sqlstate: "42000".to_string(),
+            message: message.to_string(),
+        };
+        let dropped = self.dropped.lock().unwrap().clone();
+        if let Some(table) = dropped.filter(|table| sql.contains(table.as_str())) {
+            let message = format!("Table '{DATABASE}.{table}' doesn't exist");
+            return Err(rejected(1146, &message));
+        }
+        if sql.contains("sleep(") {
+            return Err(self.run_until_cancelled(&QueryLimits::preview()));
+        }
+        if sql.contains("statuss") {
+            return Err(rejected(1054, "Unknown column 'statuss' in 'field list'"));
+        }
+        if sql.contains("state_name") {
+            let message = "You have an error in your SQL syntax; check the manual that \
+                           corresponds to your MySQL server version for the right syntax \
+                           to use near 'state_name\nfrom `dbt_s2_fixture`.`raw_orders`' at \
+                           line 6";
+            return Err(rejected(1064, message));
+        }
+        let engine = |name: &str, data_type: DataType, engine_type: &str| {
+            Field::new(name, data_type, true).with_metadata(
+                [(
+                    "sql.database_type_name".to_string(),
+                    engine_type.to_string(),
+                )]
+                .into(),
+            )
+        };
+        let fields = match sql {
+            _ if sql.contains("raw_orders") => vec![
+                engine("order_id", DataType::Int64, "BIGINT"),
+                engine("customer_id", DataType::Int64, "BIGINT"),
+                engine("amount", DataType::Decimal128(20, 4), "DECIMAL").with_metadata(
+                    [
+                        ("sql.database_type_name", "DECIMAL"),
+                        ("sql.precision", "20"),
+                        ("sql.scale", "4"),
+                    ]
+                    .map(|(key, value)| (key.to_string(), value.to_string()))
+                    .into(),
+                ),
+                engine("status", DataType::Utf8, "VARCHAR"),
+                engine("ordered_at", DataType::Utf8, "DATETIME"),
+            ],
+            _ if sql.contains("raw_payments") => vec![
+                engine("payment_id", DataType::Int64, "BIGINT"),
+                engine("order_id", DataType::Int64, "BIGINT"),
+                engine("paid_amount", DataType::Decimal128(18, 2), "DECIMAL"),
+                engine("method", DataType::Utf8, "VARCHAR"),
+                engine("paid_at", DataType::Utf8, "DATETIME"),
+                engine("note", DataType::Utf8, "TEXT"),
+            ],
+            _ => return self.columns.describe(statement, channel),
+        };
+        Ok(ResultShape {
+            schema: Arc::new(Schema::new(fields)),
+        })
     }
 
     fn cancel_running(
@@ -705,6 +791,39 @@ impl Client {
             params[key] = value.clone();
         }
         self.send_request("dbtS2/previewRows", params)
+    }
+
+    /// Saves the file with `from` replaced by `to`, and tells the server.
+    fn save_replacing(&mut self, relative: &str, from: &str, to: &str) {
+        let file = self.project.join(relative);
+        let text = std::fs::read_to_string(&file).unwrap();
+        assert!(text.contains(from), "{relative} lacks {from:?}");
+        std::fs::write(&file, text.replace(from, to)).unwrap();
+        let uri = self.uri(relative);
+        self.notify(
+            "textDocument/didSave",
+            json!({"textDocument": {"uri": uri}}),
+        );
+    }
+
+    fn check(&mut self, relative: &str) -> RequestId {
+        let params = json!({"textDocument": {"uri": self.uri(relative)}});
+        self.send_request("dbtS2/checkModel", params)
+    }
+
+    /// The last diagnostics published for the file from the warehouse.
+    fn warehouse_problems(&self, relative: &str) -> Vec<Value> {
+        let uri = self.uri(relative);
+        let published = self.notifications.iter().rev().find(|note| {
+            note.method == "textDocument/publishDiagnostics"
+                && note.params["uri"] == uri
+        });
+        published
+            .and_then(|note| note.params["diagnostics"].as_array().cloned())
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|diagnostic| diagnostic["source"] == "dbt S2 (warehouse)")
+            .collect()
     }
 
     fn request(&mut self, method: &str, params: Value) -> Value {
@@ -1228,6 +1347,154 @@ fn a_missing_upstream_uses_the_shared_build() {
         1,
         "read once until the project is read whole again"
     );
+    client.shutdown();
+}
+
+fn start_live_client(name: &str) -> (Client, Arc<FakeConnector>) {
+    let connector = FakeConnector::new();
+    let mut client = Client::start(name, connector.clone());
+    client.wait_until_ready();
+    client.request("dbtS2/goLive", accepted());
+    (client, connector)
+}
+
+fn a_clean_check_feeds_the_engine_types_to_hover() {
+    let (mut client, _) = start_live_client("check-clean");
+    let file = "models/staging/stg_orders.sql";
+    let hover_on_amount = |client: &mut Client| {
+        let at = json!({"textDocument": {"uri": client.uri(file)},
+                        "position": {"line": 3, "character": 6}});
+        client.request("textDocument/hover", at)["contents"]["value"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string()
+    };
+    assert!(!hover_on_amount(&mut client).contains("decimal(20,4)"));
+    let id = client.check(file);
+    let result = client.wait_for_answer(&id).unwrap();
+    assert_eq!(result["outcome"], "clean", "{result}");
+    assert_eq!(
+        result["columns"][2],
+        json!({"name": "amount", "type": "decimal(20,4)"})
+    );
+    assert!(client.warehouse_problems(file).is_empty());
+    let card = hover_on_amount(&mut client);
+    assert!(card.contains("decimal(20,4)"), "{card}");
+    client.shutdown();
+}
+
+fn a_rejected_check_is_placed_on_the_template() {
+    let (mut client, connector) = start_live_client("check-rejected");
+    let file = "models/staging/stg_orders.sql";
+    client.save_replacing(file, "    status,\n", "    statuss,\n");
+    let id = client.check(file);
+    let result = client.wait_for_answer(&id).unwrap();
+    assert_eq!(result["outcome"], "rejected", "{result}");
+    let problems = client.warehouse_problems(file);
+    assert_eq!(problems.len(), 1, "{problems:?}");
+    assert_eq!(
+        problems[0]["message"],
+        "Unknown column 'statuss' in 'field list' (SingleStore 1054)"
+    );
+    assert_eq!(problems[0]["severity"], 1);
+    assert_eq!(
+        problems[0]["range"],
+        json!({"start": {"line": 4, "character": 4}, "end": {"line": 4, "character": 11}})
+    );
+
+    client.save_replacing(file, "    statuss,\n", "    status as state_name,\n");
+    let id = client.check(file);
+    client.wait_for_answer(&id).unwrap();
+    let problems = client.warehouse_problems(file);
+    assert_eq!(
+        problems[0]["message"],
+        "Syntax error near 'state_name\nfrom `dbt_s2_fixture`.`raw_orders`' (SingleStore 1064)"
+    );
+    assert_eq!(
+        problems[0]["range"]["start"],
+        json!({"line": 4, "character": 14})
+    );
+
+    *connector.warehouse.dropped.lock().unwrap() = Some("raw_payments".to_string());
+    let payments = "models/staging/stg_payments.sql";
+    let id = client.check(payments);
+    client.wait_for_answer(&id).unwrap();
+    let problems = client.warehouse_problems(payments);
+    assert_eq!(
+        problems[0]["message"],
+        "Table 'dbt_s2_fixture.raw_payments' doesn't exist (SingleStore 1146)"
+    );
+    let line = std::fs::read_to_string(client.project.join(payments))
+        .unwrap()
+        .lines()
+        .position(|line| line.contains("source("))
+        .unwrap();
+    assert_eq!(
+        problems[0]["range"]["start"]["line"], line as u64,
+        "on the source call"
+    );
+
+    client.save_replacing(file, "    status as state_name,\n", "    status,\n");
+    let id = client.check(file);
+    assert_eq!(client.wait_for_answer(&id).unwrap()["outcome"], "clean");
+    assert!(
+        client.warehouse_problems(file).is_empty(),
+        "fixed, then gone"
+    );
+    client.shutdown();
+}
+
+fn lineage_differing_from_the_warehouse_is_said() {
+    let (mut client, _) = start_live_client("check-differs");
+    let file = "models/staging/stg_payments.sql";
+    let id = client.check(file);
+    let result = client.wait_for_answer(&id).unwrap();
+    assert_eq!(result["outcome"], "differs", "{result}");
+    let problems = client.warehouse_problems(file);
+    assert_eq!(problems[0]["message"], golden("diagnostic-lineage-differs"));
+    assert_eq!(problems[0]["severity"], 2);
+    assert_eq!(
+        problems[0]["range"]["start"],
+        json!({"line": 0, "character": 0})
+    );
+    client.shutdown();
+}
+
+fn a_newer_save_cancels_the_older_check() {
+    let (mut client, connector) = start_live_client("check-newer");
+    let file = "models/staging/stg_orders.sql";
+    client.save_replacing(
+        file,
+        "    ordered_at\n",
+        "    ordered_at,\n    sleep(30) as nap\n",
+    );
+    let older = client.check(file);
+    let started = Instant::now();
+    while !connector
+        .warehouse
+        .described
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|sql| sql.contains("sleep("))
+    {
+        assert!(
+            started.elapsed() < Duration::from_secs(20),
+            "the check never ran"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    client.save_replacing(
+        file,
+        "    ordered_at,\n    sleep(30) as nap\n",
+        "    ordered_at\n",
+    );
+    let newer = client.check(file);
+    let cancelled = client.wait_for_answer(&older).unwrap();
+    assert_eq!(cancelled["outcome"], "cancelled", "{cancelled}");
+    assert!(started.elapsed() < Duration::from_secs(10));
+    let result = client.wait_for_answer(&newer).unwrap();
+    assert_eq!(result["outcome"], "clean", "{result}");
     client.shutdown();
 }
 

@@ -196,6 +196,10 @@ pub fn group_thousands(number: usize) -> String {
     grouped
 }
 
+/// How the driver ends the statement it wraps to ask for columns only; the engine's
+/// `near` text can hold it.
+pub(crate) const DRIVER_WRAPPER_END: &str = ") AS subquery LIMIT 0";
+
 /// The engine's message as a diagnostic shows it: `… (SingleStore 1054)`, without
 /// the MySQL manual's boilerplate and the statement's own line number.
 pub fn describe_rejection(code: i32, message: &str) -> String {
@@ -207,6 +211,10 @@ pub fn describe_rejection(code: i32, message: &str) -> String {
             let near = match near.rfind(" at line ") {
                 Some(line) => &near[..line],
                 None => near,
+            };
+            let near = match near.strip_suffix(&format!("{DRIVER_WRAPPER_END}'")) {
+                Some(inside) => format!("{inside}'"),
+                None => near.to_string(),
             };
             format!("Syntax error near {near}")
         }

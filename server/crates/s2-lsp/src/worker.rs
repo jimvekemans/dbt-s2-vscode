@@ -151,6 +151,8 @@ pub enum WorkerEvent {
     Connection(LiveState),
     /// The answer to a request the main thread handed on.
     Answer(Response),
+    /// A check of a model ended: its problems to publish, its answer to send.
+    Checked(Box<crate::check::CheckDone>),
     /// The answer to a rename or another change, with what the client is told besides.
     Refactored(Box<RefactorOutcome>),
 }

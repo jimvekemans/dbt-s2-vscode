@@ -16,6 +16,7 @@ export const GO_LIVE = "dbtS2/goLive";
 export const GO_OFFLINE = "dbtS2/goOffline";
 export const SYNC_CATALOG = "dbtS2/syncCatalog";
 export const PREVIEW_ROWS = "dbtS2/previewRows";
+export const CHECK_MODEL = "dbtS2/checkModel";
 export const CELL_TEXT = "dbtS2/cellText";
 export const STATEMENT_LOG = "dbtS2/statementLog";
 export const FORGET_WAREHOUSE_COLUMNS = "dbtS2/forgetWarehouseColumns";

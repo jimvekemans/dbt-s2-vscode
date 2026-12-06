@@ -22,6 +22,7 @@ use s2_warehouse::{
 };
 
 use crate::analysis::Analysis;
+use crate::check::{CheckDone, CheckJob, run_check};
 use crate::protocol::{
     CellKind, PreviewOutcome, PreviewParams, PreviewProblem, PreviewResult,
     PreviewScope, RenderVariantName, ResultCell, ResultColumn, ResultPage,
@@ -88,14 +89,14 @@ impl CancelToken {
         lock(&self.state).cancelled
     }
 
-    fn finish(&self) {
+    pub(crate) fn finish(&self) {
         lock(&self.state).finished = true;
         self.wake.notify_all();
     }
 
     /// Until the statement ends: once cancelled, cancels it on the server, again and
     /// again.
-    fn watch(&self, warehouse: &dyn Warehouse) {
+    pub(crate) fn watch(&self, warehouse: &dyn Warehouse) {
         let mut state = lock(&self.state);
         let mut sent = 0;
         while !state.finished {
@@ -172,6 +173,7 @@ pub struct PreviewJob {
 
 pub enum LiveCommand {
     Preview(Box<PreviewJob>),
+    Check(Box<CheckJob>),
     Shutdown,
 }
 
@@ -206,21 +208,45 @@ struct LiveWorker {
 impl LiveWorker {
     fn run(&self, commands: &Receiver<LiveCommand>) {
         for command in commands {
-            let LiveCommand::Preview(job) = command else {
-                return;
-            };
-            self.answer_preview(&job);
+            match command {
+                LiveCommand::Preview(job) => self.answer_preview(&job),
+                LiveCommand::Check(job) => self.answer_check(&job),
+                LiveCommand::Shutdown => return,
+            }
         }
     }
 
+    fn answer_check(&self, job: &CheckJob) {
+        let live = lock(&self.connection).clone();
+        let done = match live {
+            Some(live) => {
+                let shared = self.find_shared_build(
+                    job.params.fallback_target.as_deref(),
+                    job.full_reads,
+                );
+                let upstream = prepare_upstream(None, shared);
+                run_check(job, &live, upstream)
+            }
+            None => CheckDone {
+                id: job.id.clone(),
+                uri: job.uri.clone(),
+                node: job.node.clone(),
+                answer: Err(PREVIEW_OFFLINE.to_string()),
+                diagnostics: None,
+                engine: None,
+            },
+        };
+        let _ = self.events.send(WorkerEvent::Checked(Box::new(done)));
+    }
+
     /// The fallback target's names, when the request names one and they can be read.
-    fn find_shared_build(&self, job: &PreviewJob) -> Option<SharedBuild> {
-        let target = job
-            .params
-            .fallback_target
-            .as_deref()
-            .filter(|target| !target.trim().is_empty())?;
-        match self.shared_builds.read(target, job.full_reads) {
+    fn find_shared_build(
+        &self,
+        target: Option<&str>,
+        full_reads: u64,
+    ) -> Option<SharedBuild> {
+        let target = target.filter(|target| !target.trim().is_empty())?;
+        match self.shared_builds.read(target, full_reads) {
             Ok(shared) => Some(shared),
             Err(reason) => {
                 let message = format!(
@@ -240,8 +266,11 @@ impl LiveWorker {
         let live = lock(connection).clone();
         let response = match live {
             Some(live) => {
-                let upstream =
-                    prepare_upstream(&job.params, self.find_shared_build(job));
+                let shared = self.find_shared_build(
+                    job.params.fallback_target.as_deref(),
+                    job.full_reads,
+                );
+                let upstream = prepare_upstream(job.params.inline_limit, shared);
                 run_preview(job, &live, kept, upstream)
             }
             None => Err(PREVIEW_OFFLINE.to_string()),
@@ -266,10 +295,10 @@ impl LiveWorker {
 }
 
 fn prepare_upstream(
-    params: &PreviewParams,
+    inline_limit: Option<u32>,
     shared: Option<SharedBuild>,
 ) -> UpstreamPolicy {
-    let on_the_fly = match params.inline_limit {
+    let on_the_fly = match inline_limit {
         Some(0) => OnTheFly::Off,
         Some(limit) => OnTheFly::UpTo(limit.min(100) as usize),
         None => OnTheFly::UpTo(INLINE_LIMIT),
