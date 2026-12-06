@@ -25,7 +25,8 @@ import type { LintOptions } from "./generated/LintOptions";
 import type { EditorOptions } from "./generated/EditorOptions";
 import type { FormatDocumentParams } from "./generated/FormatDocumentParams";
 import type { FormatDocumentResult } from "./generated/FormatDocumentResult";
-import { EDITOR_OPTIONS, FORMAT_DOCUMENT, INSTALL_PACKAGES, LINT_OPTIONS, STATUS, TEXT_ANALYSED } from "./generated/methods";
+import type { ChangePlacesParams } from "./generated/ChangePlacesParams";
+import { CHANGE_PLACES, EDITOR_OPTIONS, FORMAT_DOCUMENT, INSTALL_PACKAGES, LINT_OPTIONS, STATUS, TEXT_ANALYSED } from "./generated/methods";
 import type { StatusParams } from "./generated/StatusParams";
 import { formatReaction, SaveWindow } from "./format";
 import { EDITOR_SETTINGS, editorOptions, initializationOptions } from "./initOptions";
@@ -76,6 +77,9 @@ export class ProjectServer implements vscode.Disposable {
   readonly onDidChange = this.changed.event;
   private readonly analysed = new vscode.EventEmitter<TextAnalysedParams>();
   readonly onDidAnalyse = this.analysed.event;
+  private readonly planned = new vscode.EventEmitter<ChangePlacesParams>();
+  /** A rename the server answered leaves places to the user. */
+  readonly onDidPlanChange = this.planned.event;
   /** The document selector the running client was started with. */
   filterKey: string | undefined;
   private generation = 0;
@@ -291,6 +295,9 @@ export class ProjectServer implements vscode.Disposable {
     client.onNotification(TEXT_ANALYSED, (params: TextAnalysedParams) => {
       if (generation === this.generation) this.analysed.fire(params);
     });
+    client.onNotification(CHANGE_PLACES, (params: ChangePlacesParams) => {
+      if (generation === this.generation) this.planned.fire(params);
+    });
     client.onDidChangeState((event) => {
       if (generation !== this.generation) return;
       if (event.newState === State.Running) this.state = { kind: "running" };
@@ -388,6 +395,9 @@ export class Projects implements vscode.Disposable {
   readonly analysed = new AnalysedTexts();
   private readonly analysedEvent = new vscode.EventEmitter<TextAnalysedParams>();
   readonly onDidAnalyse = this.analysedEvent.event;
+  private readonly plannedEvent = new vscode.EventEmitter<ChangePlacesParams>();
+  /** A rename leaves places to the user, from any server. */
+  readonly onDidPlanChange = this.plannedEvent.event;
   /** Per file: why its last format on save wrote nothing. */
   private readonly formatNotes = new Map<string, string>();
   private readonly saves = new SaveWindow();
@@ -508,6 +518,7 @@ export class Projects implements vscode.Disposable {
         if (this.analysed.note(params)) this.lineEvent.fire(params.uri);
         this.analysedEvent.fire(params);
       });
+      server.onDidPlanChange((params) => this.plannedEvent.fire(params));
       this.servers.set(dir, server);
     }
     // Which server gets scratch SQL depends on all the projects.

@@ -1,4 +1,5 @@
 import * as vscode from "vscode";
+import { ChangePlaces } from "./changes";
 import { CompiledSqlViews } from "./compiled";
 import { registerImpact } from "./impact";
 import { JinjaSqlLanguage } from "./language";
@@ -16,6 +17,7 @@ let projects: Projects | undefined;
 /** What `activate` returns, for other extensions and the end-to-end tests. */
 export interface DbtS2Api {
   projects: Projects;
+  changes: ChangePlaces;
 }
 
 export async function activate(context: vscode.ExtensionContext): Promise<DbtS2Api> {
@@ -24,7 +26,9 @@ export async function activate(context: vscode.ExtensionContext): Promise<DbtS2A
   const reports = new ReportDocuments(context.globalStorageUri.fsPath);
   const live = new LiveMode(projects, reports, context.globalState);
   const trace = new ColumnTrace(projects);
+  const changes = new ChangePlaces(projects);
   context.subscriptions.push(
+    changes,
     output,
     projects,
     new JinjaSqlLanguage(projects),
@@ -39,7 +43,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<DbtS2A
     registerLint(context.extension, projects, reports),
   );
   await projects.discover();
-  return { projects };
+  return { projects, changes };
 }
 
 export async function deactivate(): Promise<void> {
