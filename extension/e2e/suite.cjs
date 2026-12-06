@@ -1756,7 +1756,7 @@ const fromCte = (name) => (l) => l.splice(19, 0, `${name} as (`, "    select * f
  * each named by the sentence above it, all of it or its first or last lines.
  */
 const COMPLETION_CASES = [
-  { name: "from", edit: fromCte("recent"), blocks: [["CTEs above, nearest first", "all"]] },
+  { name: "from", edit: fromCte("recent"), blocks: [["The CTEs above, in the order they are defined", "all"]] },
   { name: "from", label: "a CTE named like a model", edit: fromCte("link_customer_order"), blocks: [["What is named like the CTE leads", "prefix"]] },
   {
     name: "join-condition",
