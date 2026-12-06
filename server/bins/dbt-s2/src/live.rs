@@ -117,10 +117,10 @@ pub fn run_ping(
         format_ms(timings.connect),
         format_ms(first_query)
     );
-    print!("{}", render_connected(&details, &identity, &driver, timing));
+    say!("{}", render_connected(&details, &identity, &driver, timing));
     if let Some(session) = session {
         known.push(("session", describe_session(&session, &identity)));
-        print!("{}", render_lines(&known));
+        say!("{}", render_lines(&known));
     }
     let _ = warehouse.close();
     Ok(ExitCode::SUCCESS)
@@ -132,7 +132,7 @@ fn print_ping_sql(
     plan: &ConnectionPlan,
     variables: &[Line],
 ) -> miette::Result<ExitCode> {
-    println!(
+    sayln!(
         "-- dbt-s2 ping: what would be sent to {} as {}. No connection was opened.",
         details.address(),
         details.user()
@@ -141,7 +141,7 @@ fn print_ping_sql(
         let mut known = describe_profile(details, plan);
         known.extend(variables.iter().cloned());
         for line in render_lines(&known).lines() {
-            println!("-- {}", line.trim_start());
+            sayln!("-- {}", line.trim_start());
         }
     }
     let printer = PrintSqlWarehouse::new(std::io::stdout());

@@ -1,5 +1,8 @@
 //! `dbt-s2`: column lineage for dbt v2 + SingleStore, as a CLI and a language server.
 
+#[macro_use]
+mod console;
+
 mod actual;
 mod cli;
 mod commands;
@@ -21,13 +24,14 @@ mod sync;
 use std::io::IsTerminal;
 use std::process::ExitCode;
 
-use clap::Parser;
 use miette::IntoDiagnostic;
 
-use cli::{Cli, Command};
+use cli::Command;
 
 fn main() -> miette::Result<ExitCode> {
-    s2_sql::run_with_large_stack(run)
+    let done = s2_sql::run_with_large_stack(run);
+    console::flush();
+    done
 }
 
 fn run() -> miette::Result<ExitCode> {
@@ -37,7 +41,10 @@ fn run() -> miette::Result<ExitCode> {
             Box::new(miette::MietteHandlerOpts::new().wrap_lines(false).build())
         }));
     }
-    let cli = Cli::parse();
+    let cli = match cli::read_arguments(std::env::args_os()) {
+        Ok(cli) => cli,
+        Err(error) => error.exit(),
+    };
     // First, while no other thread runs: the embedded engine reads environment
     // variables, and setting them once other threads run is undefined behaviour.
     let environment = source::prepare_environment(&cli)?;

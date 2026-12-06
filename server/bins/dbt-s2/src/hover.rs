@@ -1,7 +1,6 @@
 //! `dbt-s2 hover`: the card the editor shows under the mouse, for a place of a file.
 
 use std::collections::BTreeSet;
-use std::io::Write;
 use std::process::ExitCode;
 
 use miette::miette;
@@ -43,7 +42,7 @@ pub fn run_hover(
         .hover_text(&relative, &text, at, &environment)
     {
         Some(card) => {
-            let _ = std::io::stdout().write_all(card.as_bytes());
+            say!("{card}");
             Ok(ExitCode::SUCCESS)
         }
         None => Ok(ExitCode::from(1)),

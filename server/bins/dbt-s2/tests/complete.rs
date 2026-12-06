@@ -257,3 +257,37 @@ fn complete_does_not_abort_on_a_chain_of_operators_it_cannot_read() {
         assert!(!ran.stdout.is_empty() || !ran.stderr.is_empty(), "{index}");
     }
 }
+
+#[test]
+fn json_is_refused_on_the_command_line_and_not_when_only_the_environment_says_it() {
+    let command = |format: &[&str], environment: Option<&str>| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_dbt-s2"));
+        command
+            .arg("functions")
+            .args(format)
+            .env_remove("DBT_S2_FORMAT");
+        if let Some(value) = environment {
+            command.env("DBT_S2_FORMAT", value);
+        }
+        command.output().unwrap()
+    };
+    let refused = command(&["--format", "json"], None);
+    assert_eq!(refused.status.code(), Some(2));
+    let stderr = String::from_utf8(refused.stderr).unwrap();
+    assert!(
+        stderr.contains(
+            "`dbt-s2 functions` does not write JSON: it prints one line per function, \
+             or the card of one as Markdown. `--format json` is for trace, impact, \
+             corpus, lint and chunks."
+        ),
+        "{stderr}"
+    );
+    assert!(refused.stdout.is_empty());
+    let from_environment = command(&[], Some("json"));
+    assert_eq!(from_environment.status.code(), Some(0));
+    assert!(
+        String::from_utf8(from_environment.stdout)
+            .unwrap()
+            .starts_with("abs | function")
+    );
+}

@@ -96,9 +96,9 @@ fn diagnose_files(
     }
     lines.sort();
     for line in &lines {
-        println!("{line}");
+        sayln!("{line}");
     }
-    println!("{}", counts.describe());
+    sayln!("{}", counts.describe());
     match counts.errors {
         0 => Ok(ExitCode::SUCCESS),
         _ => Ok(ExitCode::from(1)),
@@ -435,13 +435,13 @@ fn print_summary(summary: &Summary) {
     let count = |comparison: Comparison| {
         summary.comparisons.get(&comparison).copied().unwrap_or(0)
     };
-    println!("dbt-s2 diagnose --all: each model's saved text, read as if typed");
-    println!("  models read                 {models:>7}");
-    println!(
+    sayln!("dbt-s2 diagnose --all: each model's saved text, read as if typed");
+    sayln!("  models read                 {models:>7}");
+    sayln!(
         "  problems equal to saved     {:>7}",
         count(Comparison::Equal)
     );
-    println!(
+    sayln!(
         "  differ                      {:>7}",
         models - count(Comparison::Equal)
     );
@@ -451,29 +451,29 @@ fn print_summary(summary: &Summary) {
         Comparison::OtherPlace,
         Comparison::OtherText,
     ] {
-        println!("    {:<25} {:>7}", comparison.label(), count(comparison));
+        sayln!("    {:<25} {:>7}", comparison.label(), count(comparison));
     }
-    println!();
-    println!("  how the texts were read");
+    sayln!();
+    sayln!("  how the texts were read");
     for (outcome, count) in &summary.outcomes {
-        println!("    {outcome:<40} {count:>7}");
+        sayln!("    {outcome:<40} {count:>7}");
     }
-    println!();
-    println!("  problems of the typed texts, by code and severity");
+    sayln!();
+    sayln!("  problems of the typed texts, by code and severity");
     if summary.by_code.is_empty() {
-        println!("    none");
+        sayln!("    none");
     }
     for ((code, severity), count) in &summary.by_code {
-        println!("    {code:<20} {severity:<12} {count:>7}");
+        sayln!("    {code:<20} {severity:<12} {count:>7}");
     }
-    println!("  fixes offered               {:>7}", summary.fixes);
-    println!();
+    sayln!("  fixes offered               {:>7}", summary.fixes);
+    sayln!();
     print_times("time per model", &summary.measured);
     let mut largest: Vec<&Measured> = summary.measured.iter().collect();
     largest.sort_by_key(|measured| std::cmp::Reverse(measured.size));
     largest.truncate(LARGEST_TEMPLATES);
     let largest: Vec<Measured> = largest.into_iter().copied().collect();
-    println!();
+    sayln!();
     print_times(
         &format!("time per model, the {} largest templates", largest.len()),
         &largest,
@@ -484,8 +484,8 @@ fn print_summary(summary: &Summary) {
 type StepOf = fn(&Measured) -> Duration;
 
 fn print_times(title: &str, measured: &[Measured]) {
-    println!("  {title} (ms)");
-    println!("    {:<28} {:>8}  {:>8}  {:>8}", "", "p50", "p95", "max");
+    sayln!("  {title} (ms)");
+    sayln!("    {:<28} {:>8}  {:>8}  {:>8}", "", "p50", "p95", "max");
     let steps: [(&str, StepOf); 6] = [
         ("total", |measured| measured.total),
         ("jinja", |measured| measured.times.render),
@@ -499,7 +499,7 @@ fn print_times(title: &str, measured: &[Measured]) {
     for (name, step) in steps {
         let mut times: Vec<Duration> = measured.iter().map(step).collect();
         times.sort();
-        println!(
+        sayln!(
             "    {name:<28} {:>8.1}  {:>8.1}  {:>8.1}",
             milliseconds(percentile(&times, 50)),
             milliseconds(percentile(&times, 95)),
