@@ -2,7 +2,7 @@
 //! one alone, so a broken statement costs one problem and hides nothing else.
 
 use sqlparser::dialect::SingleStoreDialect;
-use sqlparser::parser::Parser;
+use sqlparser::parser::{Parser, ParserError};
 use sqlparser::tokenizer::{Location, Span, Token, TokenWithSpan, Tokenizer};
 
 use crate::syntax::{SyntaxProblem, describe_syntax_problem};
@@ -110,7 +110,10 @@ pub(crate) fn parse_statement_alone(sql: &str) -> Result<Statement, String> {
     parse_tokens(&dialect, tokens)
 }
 
-fn parse_tokens(
+/// The parser's recursion limit costs a little more than a level per level of nesting.
+const NESTING_CLOSE_TO_THE_LIMIT: usize = RECURSION_LIMIT - 10;
+
+pub(crate) fn parse_tokens(
     dialect: &SingleStoreDialect,
     mut tokens: Vec<TokenWithSpan>,
 ) -> Result<Statement, String> {
@@ -120,6 +123,22 @@ fn parse_tokens(
         .map_or(Span::empty().end, |token| token.span.end);
     tokens.push(TokenWithSpan::new(Token::EOF, Span::new(end, end)));
     crate::chain::refuse_overlong_chain(&tokens)?;
+    let nested_to_the_limit =
+        crate::chain::measure_nesting(&tokens) >= NESTING_CLOSE_TO_THE_LIMIT;
+    match parse_within(dialect, tokens) {
+        // The parser drops its recursion error in a few places (a `not` or `case` that
+        // is too deep) and fails further on with words about something else.
+        Err(_) if nested_to_the_limit => {
+            Err(describe_parser_error(ParserError::RecursionLimitExceeded))
+        }
+        outcome => outcome,
+    }
+}
+
+fn parse_within(
+    dialect: &SingleStoreDialect,
+    tokens: Vec<TokenWithSpan>,
+) -> Result<Statement, String> {
     let mut parser = Parser::new(dialect)
         .with_recursion_limit(RECURSION_LIMIT)
         .with_tokens_with_locations(tokens);

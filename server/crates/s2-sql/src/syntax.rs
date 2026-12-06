@@ -255,6 +255,14 @@ pub(crate) fn describe_syntax_problem(
     let fallback = || {
         let at = match stop_offset.and_then(|offset| find_token_at(&tokens, offset)) {
             Some(index) => tokens[index].span,
+            // The text does not tokenize: the place is where the reader stopped.
+            None if tokens.is_empty() => {
+                stop_offset.map_or(TextSpan::new(0, source.len()), |offset| {
+                    let width =
+                        source[offset..].chars().next().map_or(0, char::len_utf8);
+                    TextSpan::new(offset, offset + width)
+                })
+            }
             None => tokens
                 .last()
                 .filter(|_| message.contains("found: EOF"))

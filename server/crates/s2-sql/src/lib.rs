@@ -11,7 +11,7 @@ mod syntax;
 mod text;
 
 use sqlparser::dialect::SingleStoreDialect;
-use sqlparser::parser::{Parser, ParserError};
+use sqlparser::parser::ParserError;
 use sqlparser::tokenizer::{Location, Span, Token, TokenWithSpan, Tokenizer};
 
 pub use chain::{MAX_CHAIN, OVERLONG_CHAIN, Reading, find_overlong_chain};
@@ -86,7 +86,7 @@ pub fn parse_statements(sql: &str) -> ParsedSql {
         let Some(span) = locate_statement(&text, &statement_tokens) else {
             continue;
         };
-        match parse_one_statement(&dialect, statement_tokens) {
+        match statements::parse_tokens(&dialect, statement_tokens) {
             Ok(statement) => statements.push(ParsedStatement { statement, span }),
             Err(message) => problems.push(prepare_problem(&text, message, span)),
         }
@@ -203,31 +203,6 @@ fn locate_statement(text: &SqlText, tokens: &[TokenWithSpan]) -> Option<TextSpan
     let first = significant.next()?;
     let last = significant.next_back().unwrap_or(first);
     locate_span(text, Span::new(first.span.start, last.span.end))
-}
-
-fn parse_one_statement(
-    dialect: &SingleStoreDialect,
-    mut tokens: Vec<TokenWithSpan>,
-) -> Result<Statement, String> {
-    // An explicit EOF with a location, so "found: EOF" errors say where.
-    let end = tokens
-        .last()
-        .map_or(Span::empty().end, |token| token.span.end);
-    tokens.push(TokenWithSpan::new(Token::EOF, Span::new(end, end)));
-
-    chain::refuse_overlong_chain(&tokens)?;
-    let mut parser = Parser::new(dialect)
-        .with_recursion_limit(RECURSION_LIMIT)
-        .with_tokens_with_locations(tokens);
-    let statement = parser.parse_statement().map_err(describe_parser_error)?;
-    let next = parser.peek_token();
-    if next.token != Token::EOF {
-        return Err(format!(
-            "Expected: end of statement, found: {}{}",
-            next.token, next.span.start
-        ));
-    }
-    Ok(statement)
 }
 
 pub(crate) fn describe_parser_error(error: ParserError) -> String {

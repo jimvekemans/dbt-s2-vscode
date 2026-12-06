@@ -293,30 +293,41 @@ pub fn prepare_jinja_problem_diagnostic(
 }
 
 /// The engine's message without its location line and boilerplate prefix, and the
-/// location `(in path:line:column)` it names.
+/// first location `(in path:line:column)` it names: the template that was rendered.
+/// Places further in, the macros the error passed through, stay in the text.
 pub fn split_engine_message(message: &str) -> (String, Option<(String, LineColumn)>) {
-    let location = message.rfind("(in ").and_then(|start| {
-        let inside = &message[start + 4..];
-        let inside = &inside[..inside.find(')')?];
+    let mut rest = message.trim_end();
+    let mut places = Vec::new();
+    while rest.ends_with(')') {
+        let Some(start) = rest.rfind("(in ") else {
+            break;
+        };
+        let inside = &rest[start + 4..rest.len() - 1];
         let mut parts = inside.rsplitn(3, ':');
-        let column = parts.next()?.trim().parse().ok()?;
-        let line = parts.next()?.trim().parse().ok()?;
-        let path = parts.next()?.trim().to_string();
-        Some((start, path, LineColumn { line, column }))
-    });
-    let text = match &location {
-        Some((start, ..)) => &message[..*start],
-        None => message,
-    };
-    let text = text.trim();
+        let (Some(column), Some(line), Some(path)) =
+            (parts.next(), parts.next(), parts.next())
+        else {
+            break;
+        };
+        let (Ok(column), Ok(line)) = (column.trim().parse(), line.trim().parse())
+        else {
+            break;
+        };
+        places.push((path.trim().to_string(), LineColumn { line, column }));
+        rest = rest[..start].trim_end();
+    }
+    places.reverse();
+    let text = rest.trim();
     let text = text
         .strip_prefix("Failed to render SQL")
         .unwrap_or(text)
         .trim();
-    (
-        standardize_wording(text),
-        location.map(|(_, path, at)| (path, at)),
-    )
+    let mut places = places.into_iter();
+    let first = places.next();
+    let text = places.fold(text.to_string(), |text, (path, at)| {
+        format!("{text} (in {path}:{}:{})", at.line, at.column)
+    });
+    (standardize_wording(&text), first)
 }
 
 fn range_at_word(template: &SqlText, at: LineColumn) -> TextRange {
@@ -646,6 +657,20 @@ mod tests {
         let (path, at) = location.unwrap();
         assert_eq!(path, "models/marts/a.sql");
         assert_eq!((at.line, at.column), (1, 27));
+    }
+
+    #[test]
+    fn engine_message_names_the_template_and_keeps_the_macros_it_passed_through() {
+        let message = "Failed to render SQL invalid operation: it raised\n\
+                       (in models/bk/a.sql:1:16)\n(in macros/raises.sql:4:19)";
+        let (text, location) = split_engine_message(message);
+        assert_eq!(
+            text,
+            "invalid operation: it raised (in macros/raises.sql:4:19)"
+        );
+        let (path, at) = location.unwrap();
+        assert_eq!(path, "models/bk/a.sql");
+        assert_eq!((at.line, at.column), (1, 16));
     }
 
     #[test]

@@ -146,6 +146,33 @@ pub fn find_overlong_chain<'t>(
     None
 }
 
+/// How deep the parser recurses, as far as the tokens say: the groups open at once, and
+/// a run of prefix operators (`not not not x`).
+pub(crate) fn measure_nesting(tokens: &[TokenWithSpan]) -> usize {
+    let (mut open, mut run, mut deepest) = (0usize, 0usize, 0usize);
+    for token in tokens {
+        match &token.token {
+            Token::Whitespace(_) => continue,
+            Token::LParen | Token::LBracket | Token::LBrace => open += 1,
+            Token::RParen | Token::RBracket | Token::RBrace => {
+                open = open.saturating_sub(1)
+            }
+            Token::Word(word) if word.keyword == Keyword::CASE => open += 1,
+            Token::Word(word) if word.keyword == Keyword::END => {
+                open = open.saturating_sub(1)
+            }
+            _ => {}
+        }
+        let is_prefix = match &token.token {
+            Token::Word(word) => word.keyword == Keyword::NOT,
+            other => matches!(other, Token::Minus | Token::Plus | Token::Tilde),
+        };
+        run = if is_prefix { run + 1 } else { 0 };
+        deepest = deepest.max(open + run);
+    }
+    deepest
+}
+
 fn read_word(chain: &mut Chain, keyword: Keyword, reading: Reading) {
     match keyword {
         Keyword::AND

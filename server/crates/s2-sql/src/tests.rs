@@ -255,3 +255,80 @@ fn parse_statements_tolerantly_says_where_the_chain_is_too_long() {
     assert_eq!(&sql[problem.at.start..problem.at.end], "or");
     assert!(problem.at.start > sql.len() - 20, "{:?}", problem.at);
 }
+
+#[test]
+fn parse_statements_tolerantly_names_the_nesting_the_parser_dropped() {
+    run_with_large_stack(|| {
+        for (kind, sql) in [
+            ("not", format!("select {}a from t", "not ".repeat(2000))),
+            (
+                "case",
+                format!(
+                    "select {}1{}",
+                    "case when 1 = 1 then ".repeat(2000),
+                    " end".repeat(2000)
+                ),
+            ),
+            ("not, just over", format!("select {}a", "not ".repeat(300))),
+            ("negation", format!("select {}1", "- ".repeat(400))),
+            (
+                "parentheses",
+                format!("select {}1{}", "(".repeat(400), ")".repeat(400)),
+            ),
+        ] {
+            let outcomes = parse_statements_tolerantly(&sql);
+            let [StatementOutcome::Broken { problem, .. }] = outcomes.as_slice() else {
+                panic!("{kind}: {outcomes:?}");
+            };
+            assert_eq!(
+                problem.message,
+                "SQL syntax error: expression nested deeper than 300 levels",
+                "{kind}"
+            );
+        }
+    });
+}
+
+#[test]
+fn parse_statements_tolerantly_keeps_the_parsers_words_in_a_deep_statement() {
+    run_with_large_stack(|| {
+        let sql = format!("select {}a from t where", "not ".repeat(100));
+        let outcomes = parse_statements_tolerantly(&sql);
+        let [StatementOutcome::Broken { problem, .. }] = outcomes.as_slice() else {
+            panic!("{outcomes:?}");
+        };
+        assert!(
+            !problem.message.contains("nested deeper"),
+            "{}",
+            problem.message
+        );
+        let ok = format!("select {}a from t", "not ".repeat(250));
+        assert!(matches!(
+            parse_statements_tolerantly(&ok)[..],
+            [StatementOutcome::Parsed { .. }]
+        ));
+    });
+}
+
+#[test]
+fn a_string_that_never_ends_is_named_at_its_quote() {
+    for (sql, quote) in [
+        ("select 'abc from t", 7),
+        ("select 1,\n  \"abc from t", 12),
+        ("select 1; select \"abc", 17),
+    ] {
+        let outcomes = parse_statements_tolerantly(sql);
+        let problems: Vec<&SyntaxProblem> = outcomes
+            .iter()
+            .filter_map(|outcome| match outcome {
+                StatementOutcome::Broken { problem, .. } => Some(problem),
+                StatementOutcome::Parsed { .. } => None,
+            })
+            .collect();
+        let [problem] = problems.as_slice() else {
+            panic!("{sql}: {outcomes:?}");
+        };
+        assert_eq!(problem.at, TextSpan::new(quote, quote + 1), "{sql}");
+        assert!(problem.message.starts_with("SQL syntax error: "), "{sql}");
+    }
+}

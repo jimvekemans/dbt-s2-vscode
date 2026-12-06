@@ -593,3 +593,120 @@ fn a_model_with_no_text_is_told_the_same_typed_saved_and_with_all() {
         assert!(row.contains("\tequal\t"), "{row}");
     }
 }
+
+#[test]
+fn a_macro_that_raises_is_placed_at_the_call_the_engine_names() {
+    let files = [
+        (
+            "macros/raises.sql",
+            "{% macro raises() %}{{ exceptions.raise_compiler_error('it raised') }}{% endmacro %}\n",
+        ),
+        (
+            "models/bk/raising.sql",
+            "select 1 as a, {{ raises() }} as b\n",
+        ),
+    ];
+    let ran = diagnose_with("raises", &files, &["models/bk/raising.sql"], None);
+    assert_eq!(ran.code, 1, "{}", ran.stdout);
+    let line = ran.stdout.lines().next().unwrap();
+    assert!(
+        line.starts_with("models/bk/raising.sql:1:16-1:17 error jinja "),
+        "{line}"
+    );
+    assert!(
+        line.contains("it raised (in macros/raises.sql:1:"),
+        "{line}"
+    );
+    assert!(!line.contains("(in models/bk/raising.sql"), "{line}");
+    let typed = "select 1 as a,\n  {{ raises() }} as b\n";
+    let ran = diagnose_with(
+        "raises-typed",
+        &files,
+        &["models/bk/raising.sql", "--stdin"],
+        Some(typed),
+    );
+    assert!(
+        ran.stdout
+            .starts_with("models/bk/raising.sql:2:3-2:4 error jinja "),
+        "{}",
+        ran.stdout
+    );
+}
+
+#[test]
+fn a_ref_to_no_model_is_one_error_in_dbts_words() {
+    let said = "Ref '' not found in project. Searched for 'lint_vault., '";
+    let saved = [("models/bk/ref_empty.sql", "select * from {{ ref('') }}\n")];
+    let ran = diagnose_with("ref-saved", &saved, &["models/bk/ref_empty.sql"], None);
+    assert_eq!(ran.code, 1, "{}", ran.stdout);
+    let lines: Vec<&str> = ran.stdout.lines().collect();
+    assert_eq!(lines.len(), 2, "{}", ran.stdout);
+    assert!(
+        lines[0].starts_with("models/bk/ref_empty.sql:1:15-1:16 error "),
+        "{}",
+        lines[0]
+    );
+    assert!(lines[0].ends_with(said), "{}", lines[0]);
+    let ran = diagnose(
+        "ref-typed",
+        &[ORDERS_PER_COUNTRY, "--stdin"],
+        Some("select * from {{ ref('no_such_model') }}\n"),
+    );
+    let lines: Vec<&str> = ran.stdout.lines().collect();
+    assert_eq!(lines.len(), 2, "{}", ran.stdout);
+    assert!(
+        lines[0].ends_with(
+            "error jinja Ref 'no_such_model' not found in project. \
+             Searched for 'lint_vault.no_such_model, no_such_model'"
+        ),
+        "{}",
+        lines[0]
+    );
+}
+
+#[test]
+fn a_string_that_never_ends_is_named_at_its_quote() {
+    let ran = diagnose(
+        "unclosed-string",
+        &[ORDERS_PER_COUNTRY, "--stdin"],
+        Some("select 'abc from {{ ref('hub_customer') }}\n"),
+    );
+    let lines: Vec<&str> = ran.stdout.lines().collect();
+    assert_eq!(lines.len(), 2, "{}", ran.stdout);
+    assert_eq!(
+        lines[0],
+        format!(
+            "{ORDERS_PER_COUNTRY}:1:8-1:9 error sql-syntax SQL syntax error: Unterminated string literal"
+        )
+    );
+}
+
+#[test]
+fn a_statement_nested_too_deep_says_so_whatever_the_construct() {
+    for (kind, text) in [
+        ("not", format!("select {}a from t\n", "not ".repeat(5000))),
+        (
+            "case",
+            format!(
+                "select {}1{}\n",
+                "case when 1 = 1 then ".repeat(2000),
+                " end".repeat(2000)
+            ),
+        ),
+    ] {
+        let ran = diagnose(
+            &format!("nested-{kind}"),
+            &[ORDERS_PER_COUNTRY, "--stdin"],
+            Some(&text),
+        );
+        let lines: Vec<&str> = ran.stdout.lines().collect();
+        assert_eq!(lines.len(), 2, "{kind}: {}", ran.stdout);
+        assert_eq!(
+            lines[0],
+            format!(
+                "{ORDERS_PER_COUNTRY}:1:1-1:7 error sql-syntax SQL syntax error: expression nested deeper than 300 levels"
+            ),
+            "{kind}"
+        );
+    }
+}
