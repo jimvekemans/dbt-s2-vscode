@@ -98,9 +98,17 @@ fn an_unclosed_bracket_keeps_the_folds_before_it() {
     );
 }
 
+/// The sweep below is quadratic in a file's length, and one fixture is a 96 KB log.
+const SWEPT_BYTES: usize = 8_000;
+
 #[test]
 fn every_prefix_of_every_fixture_model_folds_without_panic() {
     for (path, text) in fixture_sql_files() {
+        let mut swept = text.len().min(SWEPT_BYTES);
+        while !text.is_char_boundary(swept) {
+            swept -= 1;
+        }
+        let text = &text[..swept];
         let boundaries = text.char_indices().map(|(offset, _)| offset);
         for end in boundaries.chain(std::iter::once(text.len())) {
             let prefix = &text[..end];
