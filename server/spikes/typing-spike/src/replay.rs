@@ -9,9 +9,9 @@ use std::time::{Duration, Instant};
 
 use s2_catalog::{Completeness, RelationKey, SchemaLookup};
 use s2_complete::{
-    Candidate, CandidateKind, CompletionList, Cursor, DeclaredColumns, FileKind,
-    FunctionCatalogue, ModelColumn, ModelInfo, ModelUse, ParseStep, SourceInfo,
-    SqlCursor, Subject, UsageCounts, World, gather_candidates, gather_usage_counts,
+    Candidate, CompletionList, Cursor, DeclaredColumns, FileKind, FunctionCatalogue,
+    ModelColumn, ModelInfo, ModelKind, ModelUse, ParseStep, SourceInfo, SqlCursor,
+    Subject, UsageCounts, World, gather_candidates, gather_usage_counts,
     locate_sql_cursor, prepare_model_use,
 };
 use s2_graph::IndexedProject;
@@ -96,6 +96,8 @@ struct Project<'p> {
     models: Vec<ModelInfo>,
     sources: Vec<SourceInfo>,
     usage: UsageCounts,
+    /// By model name, to leave the replayed model out of the counts.
+    uses: BTreeMap<String, ModelUse>,
     injected: Vec<InjectedModel>,
 }
 
@@ -129,7 +131,8 @@ impl FunctionCatalogue for NoFunctions {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Columns {
     Known,
-    NotKnown,
+    /// An input the name could come from has columns nobody declared.
+    NotAllKnown,
     /// Typed forward where a select around it has no FROM yet.
     NoFromYet,
 }
@@ -151,8 +154,6 @@ struct Measured {
     offered: bool,
     /// Per characters typed: `None` when the name is shorter; else the rank, if found.
     ranks: [Option<Option<usize>>; TYPED_STEPS],
-    /// The CTEs not read yet first, in the order they are defined.
-    ranks_unread_first: [Option<Option<usize>>; TYPED_STEPS],
     /// Characters typed until the name is in the first five; `None` beyond the limit.
     typed_until_five: Option<usize>,
     miss: Option<MissKey>,
@@ -169,12 +170,27 @@ struct Row {
     /// Per characters typed: positions measured, and how many in each top.
     measured: [usize; TYPED_STEPS],
     top: [[usize; TOP.len()]; TYPED_STEPS],
-    top_unread_first: [[usize; TOP.len()]; TYPED_STEPS],
     /// Characters until the first five; `MAX_TYPED + 1` when never.
     typed_until_five: Vec<usize>,
 }
 
 impl Row {
+    /// Counted whatever is known.
+    fn add_all(&mut self, measured: &Measured) {
+        self.positions += 1;
+        self.offered += usize::from(measured.offered);
+        for typed in 0..TYPED_STEPS {
+            let Some(rank) = measured.ranks[typed] else {
+                continue;
+            };
+            self.measured[typed] += 1;
+            for (index, top) in TOP.iter().enumerate() {
+                self.top[typed][index] +=
+                    usize::from(rank.is_some_and(|rank| rank < *top));
+            }
+        }
+    }
+
     fn add(&mut self, measured: &Measured) {
         self.positions += 1;
         self.offered += usize::from(measured.offered);
@@ -191,12 +207,9 @@ impl Row {
                 continue;
             };
             self.measured[typed] += 1;
-            let other = measured.ranks_unread_first[typed].flatten();
             for (index, top) in TOP.iter().enumerate() {
                 self.top[typed][index] +=
                     usize::from(rank.is_some_and(|rank| rank < *top));
-                self.top_unread_first[typed][index] +=
-                    usize::from(other.is_some_and(|rank| rank < *top));
             }
         }
     }
@@ -230,7 +243,7 @@ pub fn run_replay(
         sampled.extend(positions);
     }
 
-    let project = prepare_project(indexed, options.project);
+    let mut project = prepare_project(indexed, options.project);
     println!(
         "replay: {} models, {} eligible positions, {} sampled (seed {})",
         models.len(),
@@ -241,11 +254,24 @@ pub fn run_replay(
     let mut panics = 0;
     for way in [Way::Forward, Way::InPlace] {
         let mut rows: BTreeMap<NameKind, Row> = BTreeMap::new();
+        let mut not_all_known = Row::default();
+        let mut left_out: Option<&str> = None;
         let mut tables: BTreeMap<TablePlace, Row> = BTreeMap::new();
         let mut misses: BTreeMap<MissKey, usize> = BTreeMap::new();
         let mut times = Vec::new();
         let mut slowest = Slowest::default();
         for position in &sampled {
+            let model = position.node.name.as_str();
+            if left_out != Some(model) {
+                // The model being replayed reads the wanted column itself.
+                if let Some(back) = left_out.and_then(|name| project.uses.get(name)) {
+                    project.usage.add_model(back);
+                }
+                if let Some(out) = project.uses.get(model) {
+                    project.usage.remove_model(out);
+                }
+                left_out = Some(model);
+            }
             let measured =
                 std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                     measure_position(&project, position, way, &mut details)
@@ -265,6 +291,9 @@ pub fn run_replay(
                 }
             }
             rows.entry(position.kind).or_default().add(&measured);
+            if measured.columns == Columns::NotAllKnown {
+                not_all_known.add_all(&measured);
+            }
             if let Some(place) = position.table_place {
                 tables.entry(place).or_default().add(&measured);
             }
@@ -272,7 +301,11 @@ pub fn run_replay(
                 *misses.entry(key).or_default() += 1;
             }
         }
+        if let Some(back) = left_out.and_then(|name| project.uses.get(name)) {
+            project.usage.add_model(back);
+        }
         print_rows(way, &rows, &tables, &misses);
+        print_not_all_known(&not_all_known);
         print_times(&times, &slowest);
     }
     println!("panics caught: {panics}");
@@ -286,29 +319,40 @@ fn prepare_project<'p>(
     let snapshot = &indexed.snapshot;
     let mut models = Vec::new();
     let mut sources = Vec::new();
-    let mut uses = Vec::new();
+    let mut uses = BTreeMap::new();
     for node in snapshot.enabled_nodes() {
         match node.kind {
             NodeKind::Model => {
-                models.push(describe_model(indexed, node));
+                models.push(describe_model(indexed, node, ModelKind::Model));
                 if let Some(model_use) = describe_use(indexed, node, folder) {
-                    uses.push(model_use);
+                    uses.insert(node.name.clone(), model_use);
                 }
             }
+            NodeKind::Seed => {
+                models.push(describe_model(indexed, node, ModelKind::Seed))
+            }
+            NodeKind::Snapshot => {
+                models.push(describe_model(indexed, node, ModelKind::Snapshot))
+            }
             NodeKind::Source => sources.push(describe_source(indexed, node)),
-            NodeKind::Seed | NodeKind::Snapshot => {}
         }
     }
+    let all: Vec<ModelUse> = uses.values().cloned().collect();
     Project {
         indexed,
         models,
         sources,
-        usage: gather_usage_counts(&uses),
+        usage: gather_usage_counts(&all),
+        uses,
         injected: gather_injected_models(indexed),
     }
 }
 
-fn describe_model(indexed: &IndexedProject, node: &ProjectNode) -> ModelInfo {
+fn describe_model(
+    indexed: &IndexedProject,
+    node: &ProjectNode,
+    kind: ModelKind,
+) -> ModelInfo {
     let config = &node.config;
     let materialized = match config.materialization {
         Materialization::Table => "table",
@@ -346,6 +390,7 @@ fn describe_model(indexed: &IndexedProject, node: &ProjectNode) -> ModelInfo {
         .unwrap_or_default();
     ModelInfo {
         name: node.name.clone(),
+        kind,
         relation: node.relation.clone(),
         materialized: materialized.to_string(),
         key_columns,
@@ -607,7 +652,6 @@ fn measure_position(
         columns: Columns::Known,
         offered: false,
         ranks: [None; TYPED_STEPS],
-        ranks_unread_first: [None; TYPED_STEPS],
         typed_until_five: None,
         miss: None,
         times: Vec::new(),
@@ -628,11 +672,6 @@ fn measure_position(
         measured.times.push((started.elapsed(), after_start));
         let rank = find_rank(&list.items, &typed, &position.wanted, &world);
         measured.ranks[typed_count] = Some(rank);
-        if position.kind == NameKind::Table {
-            let reordered = put_unread_ctes_first(&list.items, before, &world);
-            measured.ranks_unread_first[typed_count] =
-                Some(find_rank(&reordered, &typed, &position.wanted, &world));
-        }
         if typed_count > 0 {
             continue;
         }
@@ -648,8 +687,10 @@ fn measure_position(
         let Cursor::Sql(cursor) = &cursor else {
             continue;
         };
+        if position.kind == NameKind::Column {
+            measured.columns = decide_columns(cursor, position, way, rank.is_some());
+        }
         if rank.is_none() {
-            measured.columns = decide_columns(cursor, position, way);
             if measured.columns == Columns::Known {
                 measured.miss = Some((
                     cursor.parse,
@@ -678,72 +719,31 @@ fn find_rank(
         .position(|item| is_wanted(item, wanted, world))
 }
 
-/// The other order of the CTEs: those this query has not read yet, in the order they
-/// are defined, then those it has read.
-fn put_unread_ctes_first(
-    items: &[Candidate],
-    before: &str,
-    world: &World,
-) -> Vec<Candidate> {
-    let _ = world;
-    let read = gather_read_names(before);
-    let ctes: Vec<&Candidate> = items
-        .iter()
-        .filter(|item| item.kind == CandidateKind::Cte)
-        .collect();
-    let mut reordered: Vec<&Candidate> = ctes
-        .iter()
-        .rev()
-        .filter(|item| !read.contains(&item.label.to_lowercase()))
-        .copied()
-        .collect();
-    reordered.extend(
-        ctes.iter()
-            .filter(|item| read.contains(&item.label.to_lowercase()))
-            .copied(),
-    );
-    let mut reordered = reordered.into_iter();
-    items
-        .iter()
-        .map(|item| match item.kind {
-            CandidateKind::Cte => reordered.next().unwrap_or(item).clone(),
-            _ => item.clone(),
-        })
-        .collect()
-}
-
-/// The names written after `from` and `join`, lowercased, without backticks.
-fn gather_read_names(before: &str) -> HashSet<String> {
-    let words: Vec<String> = before
-        .split(|character: char| {
-            !(character.is_alphanumeric() || character == '_' || character == '`')
-        })
-        .filter(|word| !word.is_empty())
-        .map(|word| word.trim_matches('`').to_lowercase())
-        .collect();
-    words
-        .windows(2)
-        .filter(|pair| pair[0] == "from" || pair[0] == "join")
-        .map(|pair| pair[1].clone())
-        .collect()
-}
-
-/// Whether a name that is not offered could still be one nobody knows.
-fn decide_columns(cursor: &SqlCursor, position: &Position, way: Way) -> Columns {
+/// Whether the columns the name could be among are all known: no FROM yet (forward),
+/// an input with columns nobody declared, or all known.
+fn decide_columns(
+    cursor: &SqlCursor,
+    position: &Position,
+    way: Way,
+    offered: bool,
+) -> Columns {
     let visible = &cursor.visible;
-    if way == Way::Forward && position.from_after == FromAfter::Yes {
+    if way == Way::Forward && position.from_after == FromAfter::Yes && !offered {
         return Columns::NoFromYet;
     }
-    let open = match &visible.qualified {
-        Some(input) => input.completeness == Completeness::Open,
+    let partly = |input: &s2_lineage::VisibleInput| {
+        input.completeness == Completeness::Open || input.columns.is_empty()
+    };
+    let not_all = match &visible.qualified {
+        Some(input) => partly(input),
         None => visible
             .inputs
             .iter()
             .chain(&visible.outer_inputs)
-            .any(|input| input.completeness == Completeness::Open),
+            .any(partly),
     };
-    match open {
-        true => Columns::NotKnown,
+    match not_all {
+        true => Columns::NotAllKnown,
         false => Columns::Known,
     }
 }
@@ -840,7 +840,7 @@ fn share(part: usize, whole: usize) -> String {
     }
 }
 
-fn print_ranks(row: &Row, unread_first: bool) {
+fn print_ranks(row: &Row) {
     for typed in 0..TYPED_STEPS {
         let measured = row.measured[typed];
         println!(
@@ -849,13 +849,6 @@ fn print_ranks(row: &Row, unread_first: bool) {
             share(row.top[typed][1], measured),
             share(row.top[typed][2], measured),
         );
-        if unread_first {
-            println!(
-                "      CTEs not read yet first: first 1 {}, first 5 {}",
-                share(row.top_unread_first[typed][0], measured),
-                share(row.top_unread_first[typed][1], measured),
-            );
-        }
     }
 }
 
@@ -897,7 +890,7 @@ fn print_rows(
             row.offered_known,
             share(row.offered_known, row.known),
         );
-        print_ranks(row, false);
+        print_ranks(row);
     }
     for (place, row) in tables {
         let label = match place {
@@ -915,7 +908,7 @@ fn print_rows(
             share(row.offered_known, row.known),
             describe_typed_until_five(row),
         );
-        print_ranks(row, *place != TablePlace::ModelInOneTableCte);
+        print_ranks(row);
     }
     if !misses.is_empty() {
         println!("  columns known but not offered, by what the cursor code saw:");
@@ -924,6 +917,22 @@ fn print_rows(
         for ((step, clause, slot, shape), count) in sorted {
             println!("    {count:>6}  {step:?}, {clause:?}, {slot:?}, {shape:?}");
         }
+    }
+}
+
+fn print_not_all_known(row: &Row) {
+    println!(
+        "  column, an input not all known: {} positions, offered {} ({})",
+        row.positions,
+        row.offered,
+        share(row.offered, row.positions),
+    );
+    for typed in 0..TYPED_STEPS {
+        println!(
+            "    {typed} typed: {} positions; first 5 {}",
+            row.measured[typed],
+            share(row.top[typed][1], row.measured[typed]),
+        );
     }
 }
 
