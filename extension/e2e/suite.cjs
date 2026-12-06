@@ -2939,8 +2939,15 @@ const dbtProblems = (file) =>
     .map(problemKey)
     .sort();
 
+/** Of an open file: VS Code asks for the lenses of open documents only. */
 async function lensTitles(file) {
-  const lenses = await vscode.commands.executeCommand("vscode.executeCodeLensProvider", fileUri(file));
+  await vscode.workspace.openTextDocument(fileUri(file));
+  const lenses = await vscode.commands.executeCommand("vscode.executeCodeLensProvider", fileUri(file)).then(
+    (found) => found,
+    (error) => {
+      throw new Error(`the lenses of ${file}: ${error.message}`);
+    },
+  );
   return (lenses ?? []).map((lens) => lens.command?.title ?? "");
 }
 
@@ -2970,7 +2977,9 @@ async function runningChecks() {
     // The unique test of stg_orders fails on the fixture's data and would skip broken_orders.
     await setBuildArgs(["--exclude-resource-type", "test"]);
     await clearNotifications();
-    const { result, ms } = await runDbt("dbtS2.buildWithUpstream", AFTER_BROKEN);
+    const { result, ms } = await runDbt("dbtS2.buildWithUpstream", AFTER_BROKEN).catch((error) => {
+      throw new Error(`the run: ${error.message}`);
+    });
     const message = runningGolden("when a run ends", 0).replace("dbt run:", "dbt build:");
     check(result.message === message, `message "${result.message}"`);
     check(result.showRuns === true, "no Show Runs button");
