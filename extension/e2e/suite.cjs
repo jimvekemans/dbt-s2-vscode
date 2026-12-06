@@ -2914,6 +2914,145 @@ async function renameChecks() {
   });
 }
 
+// ---- running dbt (running.md) --------------------------------------------------------
+
+function runningGolden(section, index) {
+  const text = fs.readFileSync(path.join(EDIT_GOLDENS, "running.md"), "utf8");
+  const part = text.split(`\n## ${section}\n`)[1].split("\n## ")[0];
+  return part
+    .split("```\n")
+    .filter((_, i) => i % 2 === 1)
+    .map((block) => block.trimEnd())[index];
+}
+
+const AFTER_BROKEN = "models/marts/after_broken.sql";
+const BROKEN_ORDERS = "models/marts/broken_orders.sql";
+const STG_ORDERS = "models/staging/stg_orders.sql";
+const STG_ORDERS_YML = "models/staging/stg_orders.yml";
+const SLOW_TABLE = "models/marts/slow_table.sql";
+const CLOCK = "\\d\\d:\\d\\d";
+const fileUri = (file) => vscode.Uri.file(path.join(root(), file));
+const dbtProblems = (file) =>
+  vscode.languages
+    .getDiagnostics(fileUri(file))
+    .filter((d) => d.source === "dbt")
+    .map(problemKey)
+    .sort();
+
+/** Of an open file: VS Code asks for the lenses of open documents only. */
+async function lensTitles(file) {
+  await vscode.workspace.openTextDocument(fileUri(file));
+  const lenses = await vscode.commands.executeCommand("vscode.executeCodeLensProvider", fileUri(file)).then(
+    (found) => found,
+    (error) => {
+      throw new Error(`the lenses of ${file}: ${error.message}`);
+    },
+  );
+  return (lenses ?? []).map((lens) => lens.command?.title ?? "");
+}
+
+async function setBuildArgs(args) {
+  await vscode.workspace.getConfiguration("dbtS2").update("dbt.buildArgs", args, vscode.ConfigurationTarget.Workspace);
+}
+
+/** Runs a dbt command on the file and waits for the server to have read the run's end. */
+async function runDbt(command, file, during) {
+  const ended = new Promise((resolve) => {
+    const subscription = api.runs.onDidEndRun((result) => {
+      subscription.dispose();
+      resolve(result);
+    });
+  });
+  await open(file);
+  const started = Date.now();
+  await vscode.commands.executeCommand(command, fileUri(file));
+  if (during) await during();
+  const result = await Promise.race([ended, sleep(240000).then(() => undefined)]);
+  check(result, `${command} did not end within 240 s`);
+  return { result, ms: Date.now() - started };
+}
+
+async function runningChecks() {
+  await step("running 1: Build with Upstream on after_broken fails on broken_orders, with the problem and the lenses", async () => {
+    // The unique test of stg_orders fails on the fixture's data and would skip broken_orders.
+    await setBuildArgs(["--exclude-resource-type", "test"]);
+    await clearNotifications();
+    const { result, ms } = await runDbt("dbtS2.buildWithUpstream", AFTER_BROKEN).catch((error) => {
+      throw new Error(`the run: ${error.message}`);
+    });
+    const message = runningGolden("when a run ends", 0).replace("dbt run:", "dbt build:");
+    check(result.message === message, `message "${result.message}"`);
+    check(result.showRuns === true, "no Show Runs button");
+    const expected = `1:18-1:32 error build-failed ${runningGolden("problems", 0).replace("dbt run ", "dbt build ")}`;
+    const problems = dbtProblems(BROKEN_ORDERS);
+    check(JSON.stringify(problems) === JSON.stringify([expected]), `problems ${JSON.stringify(problems)}`);
+    const broken = await lensTitles(BROKEN_ORDERS);
+    const after = await lensTitles(AFTER_BROKEN);
+    const staging = await lensTitles(STG_ORDERS);
+    check(broken[0] === "Build" && new RegExp(`^failed( after [\\d.]+ s)? · ${CLOCK}$`).test(broken[1]), `broken_orders lenses ${JSON.stringify(broken)}`);
+    check(new RegExp(`^skipped: broken_orders failed · ${CLOCK}$`).test(after[1]), `after_broken lenses ${JSON.stringify(after)}`);
+    check(new RegExp(`^built in .+ · ${CLOCK}$`).test(staging[1]), `stg_orders lenses ${JSON.stringify(staging)}`);
+    await open(BROKEN_ORDERS);
+    await sleep(800);
+    const listed = await notifications();
+    check(listed.some((n) => n.includes(message)), `notifications ${JSON.stringify(listed)}`);
+    return { ms, message: result.message, problems, lenses: { broken, after, staging }, shot: shot("running 1 broken_orders failed") };
+  });
+
+  await step("running 2: Test Model on stg_orders gives the two test problems", async () => {
+    await setBuildArgs(undefined);
+    const { result, ms } = await runDbt("dbtS2.testModel", STG_ORDERS);
+    check(result.message === "dbt test: 1 test failed, 1 warned. See Problems.", `message "${result.message}"`);
+    const [failed, warned] = runningGolden("problems", 2).split("\n");
+    const expected = [`16:13-16:19 error test-failed ${failed}`, `9:13-9:28 warning test-failed ${warned}`].sort();
+    const problems = dbtProblems(STG_ORDERS_YML);
+    check(JSON.stringify(problems) === JSON.stringify(expected), `problems ${JSON.stringify(problems)}`);
+    const lenses = await lensTitles(STG_ORDERS);
+    const tested = runningGolden("on the model", 3).split(" · ")[0];
+    check(new RegExp(`^${tested} · ${CLOCK}$`).test(lenses[1]), `stg_orders lenses ${JSON.stringify(lenses)}`);
+    await open(STG_ORDERS_YML);
+    await sleep(800);
+    return { ms, message: result.message, problems, lenses, shot: shot("running 2 test problems in the YAML") };
+  });
+
+  await step("running 3: Ctrl+C in the task's terminal stops dbt during slow_table", async () => {
+    const stop = async () => {
+      const terminal = await waitFor(() => vscode.window.terminals.find((t) => t.name.includes("slow_table")), 20000, "the task's terminal");
+      await sleep(4000);
+      terminal.show();
+      terminal.sendText("\u0003", false);
+    };
+    const { result, ms } = await runDbt("dbtS2.buildModel", SLOW_TABLE, stop);
+    check(/^dbt build was stopped after .+ s\. No model finished\.$/.test(result.message ?? ""), `message "${result.message}"`);
+    check(ms < 14000, `dbt ran for ${ms} ms, not stopped before the statement's 15 s`);
+    await sleep(800);
+    return { ms, message: result.message, shot: shot("running 3 stopped in its terminal") };
+  });
+
+  await step("running 4: Show Runs lists the three runs, newest first", async () => {
+    const rows = await api.runs.listRuns(server());
+    const labels = rows.map((row) => row.label);
+    const expected = ["Build Model slow_table", "Test Model stg_orders", "Build with Upstream after_broken"];
+    check(JSON.stringify(labels) === JSON.stringify(expected), `labels ${JSON.stringify(labels)}`);
+    const shapes = [
+      new RegExp(`^stopped after .+ s · ${CLOCK}$`),
+      new RegExp(`^1 of 3 tests passed, 1 failed, 1 warned · ${CLOCK}$`),
+      new RegExp(`^1 failed, 1 skipped · ${CLOCK}$`),
+    ];
+    rows.forEach((row, i) => check(shapes[i].test(row.description), `row ${i + 1}: "${row.description}"`));
+    check(rows[2].detail === "dbt build --select +after_broken --exclude-resource-type test", `detail "${rows[2].detail}"`);
+    void vscode.commands.executeCommand("dbtS2.showRuns");
+    const pick = await waitFor(async () => {
+      const q = await quickPickShown();
+      return q?.rows.length === 3 ? q : undefined;
+    }, 10000, "the list of runs");
+    await sleep(500);
+    const shotName = shot("running 4 show runs");
+    await escape();
+    return { rows: pick.rows, shot: shotName };
+  });
+}
+
 // ---- entry ---------------------------------------------------------------------------
 
 async function run() {
@@ -2966,6 +3105,7 @@ async function run() {
     }
     if (SCENARIO === "format") await formatChecks();
     if (SCENARIO === "rename") await renameChecks();
+    if (SCENARIO === "running") await runningChecks();
     if (SCENARIO === "corpus") await corpusChecks();
   }
   return finish();

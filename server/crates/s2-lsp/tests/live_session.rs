@@ -83,8 +83,8 @@ const TESTS: [Test; 14] = [
         go_offline_cancels_the_running_preview,
     ),
     (
-        "code_lenses_appear_only_while_live",
-        code_lenses_appear_only_while_live,
+        "preview_lenses_appear_only_while_live",
+        preview_lenses_appear_only_while_live,
     ),
     (
         "forget_warehouse_columns_traces_from_yaml_again",
@@ -1238,15 +1238,20 @@ fn go_offline_cancels_the_running_preview() {
     let _ = slow;
 }
 
-fn code_lenses_appear_only_while_live() {
+fn preview_lenses_appear_only_while_live() {
     let connector = FakeConnector::new();
     let mut client = Client::start("code-lenses", connector);
     client.wait_until_ready();
     let params =
         json!({"textDocument": {"uri": client.uri("models/marts/order_payments.sql")}});
+    let uri = client.uri("models/marts/order_payments.sql");
+    let build = json!({"range": {"start": {"line": 0, "character": 0},
+                                  "end": {"line": 0, "character": 0}},
+                       "command": {"title": "Build", "command": "dbtS2.buildModel",
+                                   "arguments": [uri]}});
     assert_eq!(
         client.request("textDocument/codeLens", params.clone()),
-        json!([])
+        json!([build])
     );
     client.request("dbtS2/goLive", accepted());
     client.wait_for_connection("live");
@@ -1263,17 +1268,17 @@ fn code_lenses_appear_only_while_live() {
             )
         })
         .collect();
-    let uri = client.uri("models/marts/order_payments.sql");
     assert_eq!(
         shown,
         [
+            (0, "Build".to_string(), json!([uri])),
             (0, "Preview".to_string(), json!([uri])),
             (0, "Preview orders".to_string(), json!([uri, "orders"])),
             (5, "Preview payments".to_string(), json!([uri, "payments"])),
             (10, "Preview paid".to_string(), json!([uri, "paid"])),
         ]
     );
-    assert_eq!(lenses[1]["command"]["command"], "dbtS2.previewCte");
+    assert_eq!(lenses[2]["command"]["command"], "dbtS2.previewCte");
     assert!(
         client
             .requests

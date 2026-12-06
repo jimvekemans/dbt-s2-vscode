@@ -25,6 +25,7 @@ s2-cards = { path = "../s2-cards" }
 s2-complete.workspace = true
 s2-refactor.workspace = true
 s2-types.workspace = true
+s2-dbt.workspace = true
 dbt-yaml.workspace = true
 s2-format = { path = "../s2-format" }
 s2-functions.workspace = true
@@ -63,6 +64,10 @@ harness = false
 
 [[test]]
 name = "rename_session"
+harness = false
+
+[[test]]
+name = "run_session"
 harness = false
 
 [dev-dependencies]

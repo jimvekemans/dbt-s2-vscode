@@ -1,0 +1,36 @@
+//! Running dbt from the editor, as facts and texts (pure: files in, facts out).
+//!
+//! [`compose_arguments`] gives the command line of a [`DbtCommand`] and
+//! [`show_command_line`] the way it is shown. [`read_run`] reads what a finished run
+//! left in its target folder (`run_results.json`, `manifest.json`) into a [`DbtRun`]:
+//! an outcome per model and the problems to publish, placed in the project's files.
+//! The texts the user reads come from [`write_lens`], [`write_end_message`] and the
+//! rows of [`RunEntry`].
+
+mod command;
+mod files;
+mod message;
+mod outcome;
+mod runs;
+mod text;
+mod yaml_place;
+
+pub use command::{
+    DbtCommand, ProjectSettings, compose_arguments, find_default_target, quote_shown,
+    show_command_line, show_profiles_dir,
+};
+pub use outcome::{
+    DbtRun, ModelOutcome, ModelState, NameLocator, Place, Point, Problem, ProblemCode,
+    RunEnd, RunStop, Severity, SkipCause, TestCounts, read_run,
+};
+pub use runs::{
+    KEPT_RUNS, KeptModel, OUTCOMES_FILE, RUNS_FILE, RunEntry, keep_run, read_outcomes,
+    read_runs, write_outcomes, write_runs, write_runs_rows,
+};
+pub use text::{
+    EndMessage, EndSeverity, Since, write_build_project_question, write_duration,
+    write_end_message, write_lens, write_place, write_run_summary, write_time_of_day,
+};
+
+#[cfg(test)]
+mod tests;

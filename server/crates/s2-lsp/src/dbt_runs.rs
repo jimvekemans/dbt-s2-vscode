@@ -1,0 +1,484 @@
+//! Runs of dbt the editor started: their command lines, and what each run left on the
+//! models: a lens, problems with `dbt` as their source, a row of Show Runs.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+
+use chrono::{DateTime, FixedOffset, Local};
+use lsp_types::{
+    CodeLens, Command, Diagnostic, DiagnosticSeverity, NumberOrString, Position, Range,
+};
+use s2_dbt::{
+    DbtCommand, EndSeverity, ModelOutcome, NameLocator, Place, Point, ProjectSettings,
+    RunEnd, RunEntry, Severity, Since,
+};
+use s2_sql::sqlparser::tokenizer::Token;
+
+use crate::ServerOptions;
+use crate::analysis::Analysis;
+use crate::paths::{path_from_uri, uri_from_path};
+use crate::protocol::{
+    DbtCommandKind, DbtCommandLine, DbtCommandParams, DbtMessageSeverity, DbtRunEnded,
+    DbtRunEndedParams, DbtRunRow, DbtRuns, command,
+};
+
+const SOURCE: &str = "dbt";
+const DEFAULT_TARGET_PATH: &str = "target";
+
+pub struct DbtRunState {
+    root: PathBuf,
+    target: Option<String>,
+    profiles_dir: Option<PathBuf>,
+    vars: Option<String>,
+    runs_path: PathBuf,
+    /// By URI of the model's file.
+    outcomes: BTreeMap<String, KeptOutcome>,
+    problems: Vec<KeptProblem>,
+    outcomes_path: PathBuf,
+    /// Files whose problems were read back from the last session and not yet published.
+    restored: BTreeSet<String>,
+}
+
+struct KeptOutcome {
+    /// Project-relative.
+    file: String,
+    outcome: ModelOutcome,
+    ended: DateTime<FixedOffset>,
+    since: Since,
+}
+
+struct KeptProblem {
+    model: String,
+    uri: String,
+    diagnostic: Diagnostic,
+    problem: s2_dbt::Problem,
+}
+
+impl DbtRunState {
+    pub fn new(
+        options: &ServerOptions,
+        root: PathBuf,
+        cache_dir: &Path,
+    ) -> DbtRunState {
+        let mut state = DbtRunState {
+            root,
+            target: options.target.clone(),
+            profiles_dir: options.profiles_dir.clone(),
+            vars: options.vars.clone(),
+            runs_path: cache_dir.join(s2_dbt::RUNS_FILE),
+            outcomes: BTreeMap::new(),
+            problems: Vec::new(),
+            outcomes_path: cache_dir.join(s2_dbt::OUTCOMES_FILE),
+            restored: BTreeSet::new(),
+        };
+        state.restore_outcomes();
+        state
+    }
+
+    /// The outcomes the last session kept; a file saved since its run has `changed
+    /// since` on its lens and none of its problems.
+    fn restore_outcomes(&mut self) {
+        let saved_after = |file: &str, ended: &DateTime<FixedOffset>| {
+            std::fs::metadata(self.root.join(file))
+                .and_then(|found| found.modified())
+                .is_ok_and(|modified| DateTime::<Local>::from(modified) > *ended)
+        };
+        for kept in s2_dbt::read_outcomes(&self.outcomes_path) {
+            let since = match saved_after(&kept.file, &kept.ended) {
+                true => Since::Changed,
+                false => Since::Unchanged,
+            };
+            let problems: Vec<KeptProblem> = kept
+                .problems
+                .iter()
+                .filter(|problem| !saved_after(&problem.file, &kept.ended))
+                .map(|problem| self.keep_problem(problem))
+                .collect();
+            self.restored
+                .extend(problems.iter().map(|problem| problem.uri.clone()));
+            self.problems.extend(problems);
+            let uri = uri_from_path(&self.root.join(&kept.file));
+            let outcome = KeptOutcome {
+                file: kept.file,
+                outcome: kept.outcome,
+                ended: kept.ended,
+                since,
+            };
+            self.outcomes.insert(uri, outcome);
+        }
+    }
+
+    /// The files whose problems were read back, once: published with the project.
+    pub fn take_restored(&mut self) -> BTreeSet<String> {
+        std::mem::take(&mut self.restored)
+    }
+
+    fn keep_problem(&self, problem: &s2_dbt::Problem) -> KeptProblem {
+        KeptProblem {
+            model: problem.model.clone(),
+            uri: uri_from_path(&self.root.join(&problem.file)),
+            diagnostic: convert_problem(problem),
+            problem: problem.clone(),
+        }
+    }
+
+    fn write_outcomes(&self) -> std::io::Result<()> {
+        let models: Vec<s2_dbt::KeptModel> = self
+            .outcomes
+            .values()
+            .map(|kept| s2_dbt::KeptModel {
+                file: kept.file.clone(),
+                outcome: kept.outcome.clone(),
+                ended: kept.ended,
+                problems: self
+                    .problems
+                    .iter()
+                    .filter(|problem| problem.model == kept.outcome.unique_id)
+                    .map(|problem| problem.problem.clone())
+                    .collect(),
+            })
+            .collect();
+        s2_dbt::write_outcomes(&self.outcomes_path, &models)
+    }
+
+    /// `profile_target` is the default target live mode found, for the question.
+    pub fn compose(
+        &self,
+        analysis: Option<&Analysis>,
+        profile_target: Option<String>,
+        params: DbtCommandParams,
+    ) -> Result<DbtCommandLine, String> {
+        let command = convert_command(params.command);
+        let model = match (command, &params.uri) {
+            (DbtCommand::BuildProject, _) => None,
+            (_, Some(uri)) => Some(name_model_of(analysis, uri)?),
+            (_, None) => match &params.model {
+                Some(model) => Some(model.clone()),
+                None => return Err(format!("{} needs a model", command.title())),
+            },
+        };
+        let settings = ProjectSettings {
+            target: self.target.clone(),
+            profiles_dir: self
+                .profiles_dir
+                .as_deref()
+                .map(|dir| s2_dbt::show_profiles_dir(&self.root, dir)),
+            vars: self.vars.clone(),
+        };
+        let arguments = s2_dbt::compose_arguments(
+            command,
+            model.as_deref(),
+            &settings,
+            &params.build_args,
+        );
+        let project = analysis
+            .map(|analysis| analysis.project.snapshot.project_name.clone())
+            .filter(|name| !name.is_empty())
+            .unwrap_or_else(|| name_folder(&self.root));
+        let question = (command == DbtCommand::BuildProject).then(|| {
+            let home = std::env::var_os("HOME").map(PathBuf::from);
+            let target = find_flag_value(&arguments, &["--target", "-t"])
+                .or(profile_target)
+                .or_else(|| {
+                    s2_dbt::find_default_target(
+                        &self.root,
+                        self.profiles_dir.as_deref(),
+                        home.as_deref(),
+                    )
+                });
+            s2_dbt::write_build_project_question(&project, target.as_deref())
+        });
+        let target_path = find_flag_value(&arguments, &["--target-path"])
+            .or_else(|| std::env::var("DBT_TARGET_PATH").ok())
+            .unwrap_or_else(|| DEFAULT_TARGET_PATH.to_string());
+        Ok(DbtCommandLine {
+            command_line: s2_dbt::show_command_line("dbt", &arguments),
+            title: match &model {
+                Some(model) => format!("{} {model}", command.title()),
+                None => command.title().to_string(),
+            },
+            arguments,
+            model,
+            project,
+            target_path: self.root.join(target_path).display().to_string(),
+            question,
+        })
+    }
+
+    /// Reads the run; the outcomes and problems of the models it includes are
+    /// replaced. Gives the message and the URIs whose problems changed.
+    pub fn end_run(
+        &mut self,
+        analysis: Option<&Analysis>,
+        params: DbtRunEndedParams,
+    ) -> Result<(DbtRunEnded, BTreeSet<String>), String> {
+        let read_time = |text: &str| {
+            DateTime::parse_from_rfc3339(text)
+                .map(|time| time.with_timezone(&Local).fixed_offset())
+                .map_err(|error| format!("not an RFC 3339 time: {text}: {error}"))
+        };
+        let end = RunEnd {
+            started: read_time(&params.started)?,
+            ended: read_time(&params.ended)?,
+            exit_code: params.exit_code,
+        };
+        let command = convert_command(params.command);
+        let locator = AnalysisLocator { analysis };
+        let run = s2_dbt::read_run(
+            Path::new(&params.target_path),
+            &self.root,
+            &end,
+            Some(command.verb()),
+            &locator,
+        );
+        let included: BTreeSet<&str> = run
+            .models
+            .iter()
+            .map(|model| model.unique_id.as_str())
+            .collect();
+        let mut touched: BTreeSet<String> = BTreeSet::new();
+        self.problems.retain(|kept| {
+            let stays = !included.contains(kept.model.as_str());
+            if !stays {
+                touched.insert(kept.uri.clone());
+            }
+            stays
+        });
+        for model in &run.models {
+            let Some(uri) = self.find_model_uri(analysis, model) else {
+                continue;
+            };
+            let Some(file) = path_from_uri(&uri).and_then(|path| {
+                Some(path.strip_prefix(&self.root).ok()?.to_path_buf())
+            }) else {
+                continue;
+            };
+            let kept = KeptOutcome {
+                file: file.display().to_string(),
+                outcome: model.clone(),
+                ended: run.ended,
+                since: Since::Unchanged,
+            };
+            self.outcomes.insert(uri, kept);
+        }
+        for problem in &run.problems {
+            let kept = self.keep_problem(problem);
+            touched.insert(kept.uri.clone());
+            self.problems.push(kept);
+        }
+        let entry = RunEntry {
+            command,
+            model: params.model,
+            command_line: params.command_line,
+            summary: s2_dbt::write_run_summary(&run),
+            ended: run.ended,
+        };
+        let runs = s2_dbt::keep_run(s2_dbt::read_runs(&self.runs_path), entry);
+        s2_dbt::write_runs(&self.runs_path, &runs).map_err(|error| {
+            format!("cannot write {}: {error}", self.runs_path.display())
+        })?;
+        self.write_outcomes().map_err(|error| {
+            format!("cannot write {}: {error}", self.outcomes_path.display())
+        })?;
+        let message = s2_dbt::write_end_message(&run);
+        let ended = DbtRunEnded {
+            severity: match message.as_ref().map(|message| message.severity) {
+                Some(EndSeverity::Warning) => DbtMessageSeverity::Warning,
+                _ => DbtMessageSeverity::Error,
+            },
+            show_runs: message.as_ref().is_some_and(|message| message.show_runs),
+            message: message.map(|message| message.text),
+        };
+        Ok((ended, touched))
+    }
+
+    fn find_model_uri(
+        &self,
+        analysis: Option<&Analysis>,
+        model: &ModelOutcome,
+    ) -> Option<String> {
+        if let Some(file) = &model.file {
+            return Some(uri_from_path(&self.root.join(file)));
+        }
+        let analysis = analysis?;
+        let node = analysis.find_node_named(&model.unique_id)?;
+        Some(analysis.node_location(&node)?.uri)
+    }
+
+    /// The lens of the file says `changed since`, and its problems go; `true` when
+    /// anything changed.
+    pub fn mark_saved(&mut self, uri: &str) -> bool {
+        let uri = self.normalize_uri(uri);
+        let had_problems = self.problems.iter().any(|kept| kept.uri == uri);
+        self.problems.retain(|kept| kept.uri != uri);
+        let outcome = self.outcomes.get_mut(&uri);
+        let marked = outcome.is_some_and(|kept| {
+            let fresh = kept.since == Since::Unchanged;
+            kept.since = Since::Changed;
+            fresh
+        });
+        had_problems || marked
+    }
+
+    /// The URI as the problems and outcomes are kept under.
+    fn normalize_uri(&self, uri: &str) -> String {
+        path_from_uri(uri)
+            .and_then(|path| path.canonicalize().ok())
+            .map(|path| uri_from_path(&path))
+            .unwrap_or_else(|| uri.to_string())
+    }
+
+    pub fn problems_of(&self, uri: &str) -> Vec<Diagnostic> {
+        let uri = self.normalize_uri(uri);
+        self.problems
+            .iter()
+            .filter(|kept| kept.uri == uri)
+            .map(|kept| kept.diagnostic.clone())
+            .collect()
+    }
+
+    /// `Build`, and the outcome of the last run that included the model.
+    pub fn prepare_lenses(&self, uri: &str) -> Vec<CodeLens> {
+        let lens = |title: String, name: &str, arguments| CodeLens {
+            range: Range::new(Position::new(0, 0), Position::new(0, 0)),
+            command: Some(Command {
+                title,
+                command: name.to_string(),
+                arguments,
+            }),
+            data: None,
+        };
+        let build = lens(
+            "Build".to_string(),
+            command::BUILD_MODEL,
+            Some(vec![serde_json::Value::String(uri.to_string())]),
+        );
+        let outcome = self.outcomes.get(&self.normalize_uri(uri)).map(|kept| {
+            let title = s2_dbt::write_lens(&kept.outcome, &kept.ended, kept.since);
+            lens(title, command::SHOW_RUNS, None)
+        });
+        std::iter::once(build).chain(outcome).collect()
+    }
+
+    pub fn list_runs(&self) -> DbtRuns {
+        let runs = s2_dbt::read_runs(&self.runs_path)
+            .into_iter()
+            .map(|entry| DbtRunRow {
+                command: convert_kind(entry.command),
+                label: entry.label(),
+                description: entry.description(),
+                detail: entry.command_line,
+                model: entry.model,
+            })
+            .collect();
+        DbtRuns { runs }
+    }
+}
+
+/// The model's name in the project, else its file's.
+fn name_model_of(analysis: Option<&Analysis>, uri: &str) -> Result<String, String> {
+    let path = path_from_uri(uri).ok_or_else(|| format!("not a file: {uri}"))?;
+    let named = analysis.and_then(|analysis| {
+        let node = analysis.node_of_file(&path)?;
+        Some(analysis.find_project_node(node)?.name.clone())
+    });
+    named
+        .or_else(|| {
+            path.file_stem()
+                .map(|stem| stem.to_string_lossy().to_string())
+        })
+        .ok_or_else(|| format!("not a model file: {uri}"))
+}
+
+fn name_folder(root: &Path) -> String {
+    root.file_name()
+        .map(|name| name.to_string_lossy().to_string())
+        .unwrap_or_default()
+}
+
+/// The value of the last of `flags` in the arguments, given apart or with `=`.
+fn find_flag_value(arguments: &[String], flags: &[&str]) -> Option<String> {
+    let mut found = None;
+    for (index, argument) in arguments.iter().enumerate() {
+        for flag in flags {
+            if argument == flag {
+                found = arguments.get(index + 1).cloned();
+            } else if let Some(value) = argument.strip_prefix(&format!("{flag}=")) {
+                found = Some(value.to_string());
+            }
+        }
+    }
+    found
+}
+
+fn convert_command(kind: DbtCommandKind) -> DbtCommand {
+    match kind {
+        DbtCommandKind::BuildModel => DbtCommand::BuildModel,
+        DbtCommandKind::BuildWithUpstream => DbtCommand::BuildWithUpstream,
+        DbtCommandKind::BuildWithDownstream => DbtCommand::BuildWithDownstream,
+        DbtCommandKind::BuildWithBoth => DbtCommand::BuildWithBoth,
+        DbtCommandKind::RunModel => DbtCommand::RunModel,
+        DbtCommandKind::TestModel => DbtCommand::TestModel,
+        DbtCommandKind::BuildProject => DbtCommand::BuildProject,
+    }
+}
+
+fn convert_kind(command: DbtCommand) -> DbtCommandKind {
+    match command {
+        DbtCommand::BuildModel => DbtCommandKind::BuildModel,
+        DbtCommand::BuildWithUpstream => DbtCommandKind::BuildWithUpstream,
+        DbtCommand::BuildWithDownstream => DbtCommandKind::BuildWithDownstream,
+        DbtCommand::BuildWithBoth => DbtCommandKind::BuildWithBoth,
+        DbtCommand::RunModel => DbtCommandKind::RunModel,
+        DbtCommand::TestModel => DbtCommandKind::TestModel,
+        DbtCommand::BuildProject => DbtCommandKind::BuildProject,
+    }
+}
+
+fn convert_problem(problem: &s2_dbt::Problem) -> Diagnostic {
+    let position = |point: Point| Position::new(point.line, point.character);
+    Diagnostic {
+        range: Range::new(position(problem.place.start), position(problem.place.end)),
+        severity: Some(match problem.severity {
+            Severity::Error => DiagnosticSeverity::ERROR,
+            Severity::Warning => DiagnosticSeverity::WARNING,
+        }),
+        code: Some(NumberOrString::String(problem.code.as_str().to_string())),
+        source: Some(SOURCE.to_string()),
+        message: problem.message.clone(),
+        ..Diagnostic::default()
+    }
+}
+
+struct AnalysisLocator<'a> {
+    analysis: Option<&'a Analysis>,
+}
+
+impl NameLocator for AnalysisLocator<'_> {
+    fn locate_name(&self, model_file: &str, name: &str) -> Option<Place> {
+        locate_name_in(self.analysis?, Path::new(model_file), name)
+    }
+}
+
+/// The first place in the compiled SQL where `name` stands as a word, in the
+/// template: the macro call when a macro wrote it.
+pub fn locate_name_in(
+    analysis: &Analysis,
+    relative: &Path,
+    name: &str,
+) -> Option<Place> {
+    let file = analysis.file_index_of_path(&analysis.root.join(relative))?;
+    let render = file.renders.first()?;
+    let tokens = s2_sql::locate_tokens(render.compiled.as_str())?;
+    let location = tokens
+        .iter()
+        .filter(|located| {
+            matches!(&located.token, Token::Word(word) if word.value.eq_ignore_ascii_case(name))
+        })
+        .find_map(|located| analysis.location_in_file(file, render, located.span))?;
+    let point = |line, character| Point { line, character };
+    Some(Place {
+        start: point(location.range.start.line, location.range.start.character),
+        end: point(location.range.end.line, location.range.end.character),
+    })
+}

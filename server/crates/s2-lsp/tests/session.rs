@@ -1616,6 +1616,7 @@ fn chunk_lenses(client: &mut Client, relative: &str) -> Vec<(u64, String, Value)
         .as_array()
         .unwrap()
         .iter()
+        .filter(|lens| lens["command"]["command"] != "dbtS2.buildModel")
         .map(|lens| {
             let command = &lens["command"];
             assert_eq!(command["command"], "dbtS2.showChunkPlan");

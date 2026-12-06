@@ -71,6 +71,16 @@ pub struct Typed {
 }
 
 impl Diagnoser {
+    /// Where a name the engine refused stands in a model's template, as the problem
+    /// of a run of dbt places it.
+    pub fn locate_refused_name(
+        &self,
+        relative: &Path,
+        name: &str,
+    ) -> Option<s2_dbt::Place> {
+        crate::dbt_runs::locate_name_in(&self.served, relative, name)
+    }
+
     /// `root` is the project folder as the engine reports paths under it.
     pub fn new(
         engine: EngineProject,

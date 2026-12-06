@@ -63,6 +63,7 @@ use crate::completion::{
     CardContext, CompletionRequest, Trigger, describe_card, gather_completion,
     prepare_help, prepare_item, read_subject,
 };
+use crate::dbt_runs::DbtRunState;
 use crate::diagnostics::read_fix_data;
 use crate::documents::{DocumentStore, TextChange};
 use crate::format::{
@@ -86,12 +87,13 @@ use crate::preview::{
 };
 use crate::protocol::{
     CellText, CellTextParams, ChunkPlanParams, ChunkPlanView, CompiledSqlParams,
-    ConnectionPhase, DocumentPosition, EditorOptions, ExplainRuleParams, FileLocation,
-    FormatDocumentParams, FormatDocumentResult, GoLiveParams, ImpactReportParams,
-    LintOptions, MapDirection, MapRangeParams, MappedRanges, NeighbourhoodParams,
-    NoLineage, NoLineageReason, PlaceholderInfo, PreviewParams, RuleExplanation,
-    StatementLog, StatusParams, StatusPhase, TextAnalysedOutcome, TextAnalysedParams,
-    TextPosition, TextRange, TraceLevelParams, command, method,
+    ConnectionPhase, DbtCommandParams, DbtRunEndedParams, DocumentPosition,
+    EditorOptions, ExplainRuleParams, FileLocation, FormatDocumentParams,
+    FormatDocumentResult, GoLiveParams, ImpactReportParams, LintOptions, MapDirection,
+    MapRangeParams, MappedRanges, NeighbourhoodParams, NoLineage, NoLineageReason,
+    PlaceholderInfo, PreviewParams, RuleExplanation, StatementLog, StatusParams,
+    StatusPhase, TextAnalysedOutcome, TextAnalysedParams, TextPosition, TextRange,
+    TraceLevelParams, command, method,
 };
 use crate::reading::{
     ModelView, OnScreen, gather_colours, gather_document_links, gather_folding_ranges,
@@ -174,6 +176,8 @@ struct State {
     /// `(old, new)` URIs of files a rename answered with: the editor announces them as
     /// file renames, and their `ref`s are changed already.
     planned_renames: Vec<(String, String)>,
+    /// Runs of dbt: their lenses, problems and list.
+    dbt: DbtRunState,
 }
 
 /// What a file's colours were made from: the version of its text on screen, the
@@ -291,6 +295,7 @@ pub fn run(
         .iter()
         .map(|placeholder| placeholder.name.clone())
         .collect();
+    let dbt = DbtRunState::new(&options, root.clone(), &cache_dir);
     let (commands, worker) = spawn_worker(options, placeholders, event_sender.clone())
         .map_err(|error| LspError::Io(error.to_string()))?;
     let shared: ConnectionSlot = Arc::new(Mutex::new(None));
@@ -346,6 +351,7 @@ pub fn run(
         root,
         refactors: HashMap::new(),
         planned_renames: Vec::new(),
+        dbt,
     };
     let mut events: Receiver<WorkerEvent> = events;
     loop {
@@ -419,6 +425,10 @@ fn handle_message(
         Message::Request(request) if is_format_request(&request) => {
             start_format(connection, state, request);
         }
+        Message::Request(request) if request.method == method::DBT_RUN_ENDED => {
+            let response = end_dbt_run(connection, state, request);
+            send(connection, response);
+        }
         Message::Request(request) if is_refactor_request(&request) => {
             start_refactor(connection, state, commands, request);
         }
@@ -487,9 +497,14 @@ fn handle_message(
         Message::Notification(note) => {
             if note.method == DidSaveTextDocument::METHOD
                 && let Some(uri) = note.params["textDocument"]["uri"].as_str()
-                && state.buffers.contains_key(uri)
             {
-                publish_buffer_diagnostics(connection, state, uri, Moment::Settled);
+                if state.dbt.mark_saved(uri) {
+                    republish_diagnostics(connection, state, uri);
+                    refresh_code_lenses(connection, state);
+                }
+                if state.buffers.contains_key(uri) {
+                    publish_buffer_diagnostics(connection, state, uri, Moment::Settled);
+                }
             }
             let uri = note.params["textDocument"]["uri"]
                 .as_str()
@@ -995,9 +1010,10 @@ fn publish_file_diagnostics(
     connection: &Connection,
     state: &mut State,
     uri: &str,
-    found: Vec<Diagnostic>,
+    mut found: Vec<Diagnostic>,
     version: Option<i32>,
 ) {
+    found.extend(state.dbt.problems_of(uri));
     state.published_versions.insert(uri.to_string(), version);
     let had_problems = state.files_with_problems.contains(uri);
     if found.is_empty() && !had_problems && version.is_none() {
@@ -1017,6 +1033,57 @@ fn publish_file_diagnostics(
     };
     let note = Notification::new(PublishDiagnostics::METHOD.to_string(), params);
     send(connection, note);
+}
+
+/// The file's problems as they stand, after its dbt problems changed.
+fn republish_diagnostics(connection: &Connection, state: &mut State, uri: &str) {
+    match prepare_buffer_diagnostics(state, uri) {
+        Some((on_screen, version)) => {
+            publish_file_diagnostics(connection, state, uri, on_screen, Some(version))
+        }
+        None => {
+            let saved = state
+                .saved_diagnostics
+                .get(uri)
+                .cloned()
+                .unwrap_or_default();
+            publish_file_diagnostics(connection, state, uri, saved, None)
+        }
+    }
+}
+
+fn end_dbt_run(
+    connection: &Connection,
+    state: &mut State,
+    request: Request,
+) -> Response {
+    let params: DbtRunEndedParams = match serde_json::from_value(request.params) {
+        Ok(params) => params,
+        Err(error) => {
+            let message = format!("invalid params for {}: {error}", request.method);
+            return Response::new_err(
+                request.id,
+                ErrorCode::InvalidParams as i32,
+                message,
+            );
+        }
+    };
+    let ended = state.dbt.end_run(state.analysis.as_ref(), params);
+    let (ended, touched) = match ended {
+        Ok(ended) => ended,
+        Err(message) => {
+            return Response::new_err(
+                request.id,
+                ErrorCode::RequestFailed as i32,
+                message,
+            );
+        }
+    };
+    for uri in touched {
+        republish_diagnostics(connection, state, &uri);
+    }
+    refresh_code_lenses(connection, state);
+    Response::new_ok(request.id, serde_json::to_value(ended).unwrap_or_default())
 }
 
 fn apply_event(connection: &Connection, state: &mut State, event: WorkerEvent) {
@@ -1072,6 +1139,9 @@ fn apply_event(connection: &Connection, state: &mut State, event: WorkerEvent) {
             state.analysis_epoch += 1;
             if let Some(diagnostics) = diagnostics {
                 publish_diagnostics(connection, state, diagnostics);
+            }
+            for uri in state.dbt.take_restored() {
+                republish_diagnostics(connection, state, &uri);
             }
             state.unread_saves.clear();
             start_waiting_previews(connection, state, false);
@@ -1195,6 +1265,16 @@ fn dispatch(
             let params: ExplainRuleParams = parse(request)?;
             return explain_rule(&params.rule);
         }
+        method::DBT_COMMAND => {
+            let params: DbtCommandParams = parse(request)?;
+            let profile_target = state.connection.as_ref().and_then(find_target);
+            return state
+                .dbt
+                .compose(state.analysis.as_ref(), profile_target, params)
+                .map_err(|message| Refusal::Plain(ErrorCode::InvalidParams, message))
+                .and_then(reply);
+        }
+        method::DBT_RUNS => return reply(state.dbt.list_runs()),
         _ => {}
     }
     match request.method.as_str() {
@@ -1361,10 +1441,16 @@ fn dispatch(
             let uri = params.text_document.uri.as_str();
             let view = prepare_view(state, analysis, uri);
             let analysis = &view.analysis;
-            let mut lenses = match state.live.phase {
-                ConnectionPhase::Live => prepare_code_lenses(analysis, uri),
-                _ => Vec::new(),
+            let is_model = find_node_of_uri(analysis, uri)
+                .and_then(|node| analysis.find_project_node(&node))
+                .is_some_and(|node| node.kind == s2_project::NodeKind::Model);
+            let mut lenses = match is_model {
+                true => state.dbt.prepare_lenses(uri),
+                false => Vec::new(),
             };
+            if state.live.phase == ConnectionPhase::Live {
+                lenses.extend(prepare_code_lenses(analysis, uri));
+            }
             let chunk_lens = find_node_of_uri(analysis, uri)
                 .and_then(|node| analysis.chunk_plan(&node))
                 .and_then(|plan| prepare_chunk_lens(plan, uri));

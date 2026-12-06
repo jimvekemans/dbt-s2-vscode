@@ -174,7 +174,8 @@ export class ProjectServer implements vscode.Disposable {
     return envFileCandidates(this.folder.uri.fsPath, this.projectDir, extra);
   }
 
-  private buildEnv(): Env {
+  /** The environment the server reads the project with; dbt runs in it too. */
+  buildEnv(): Env {
     const files: Env[] = [];
     let soFar: Env = { ...(process.env as Env) };
     for (const file of this.envFiles()) {

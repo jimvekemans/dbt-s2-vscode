@@ -85,6 +85,15 @@ pub mod method {
     /// places to change by hand or to look at: [`super::ChangePlacesParams`]. The
     /// client names them once the editor made the change.
     pub const CHANGE_PLACES: &str = "dbtS2/changePlaces";
+    /// [`super::DbtCommandParams`] → [`super::DbtCommandLine`]: what a run of dbt
+    /// gets as its arguments, and how it is shown.
+    pub const DBT_COMMAND: &str = "dbtS2/dbtCommand";
+    /// [`super::DbtRunEndedParams`] → [`super::DbtRunEnded`], once the run's target
+    /// folder is read: the lenses and problems of its models are replaced, and the run
+    /// is added to the list.
+    pub const DBT_RUN_ENDED: &str = "dbtS2/dbtRunEnded";
+    /// No params → [`super::DbtRuns`]: the last runs of the project, newest first.
+    pub const DBT_RUNS: &str = "dbtS2/runs";
 
     /// The error code of a request about a file without lineage; the error's `data`
     /// is a [`super::NoLineage`].
@@ -102,6 +111,10 @@ pub mod command {
     pub const SHOW_CHUNK_PLAN: &str = "dbtS2.showChunkPlan";
     /// Arguments: a lint rule's name. The code action on a lint finding.
     pub const EXPLAIN_RULE: &str = "dbtS2.explainRule";
+    /// Arguments: the model file's URI. The `Build` lens.
+    pub const BUILD_MODEL: &str = "dbtS2.buildModel";
+    /// No arguments. The lens of a run's outcome.
+    pub const SHOW_RUNS: &str = "dbtS2.showRuns";
 }
 
 /// `initializationOptions` of the `initialize` request.
@@ -1097,6 +1110,117 @@ pub struct ChangePlace {
     pub reason: String,
 }
 
+/// The commands that run dbt.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "DbtCommandKind.ts")]
+pub enum DbtCommandKind {
+    BuildModel,
+    BuildWithUpstream,
+    BuildWithDownstream,
+    BuildWithBoth,
+    RunModel,
+    TestModel,
+    BuildProject,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "DbtCommandParams.ts")]
+pub struct DbtCommandParams {
+    pub command: DbtCommandKind,
+    /// The model's file; none for `buildProject`.
+    #[serde(default)]
+    #[ts(optional)]
+    pub uri: Option<String>,
+    /// The model by name, when no file is given: a run again from the list.
+    #[serde(default)]
+    #[ts(optional)]
+    pub model: Option<String>,
+    /// `dbtS2.dbt.buildArgs`.
+    #[serde(default)]
+    pub build_args: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "DbtCommandLine.ts")]
+pub struct DbtCommandLine {
+    /// After the program, each one argument of the task.
+    pub arguments: Vec<String>,
+    /// As the user reads it, the program shown as `dbt`.
+    pub command_line: String,
+    /// `Build Model stg_orders`.
+    pub title: String,
+    pub model: Option<String>,
+    /// The project's name.
+    pub project: String,
+    /// Where dbt writes `run_results.json`: absolute.
+    pub target_path: String,
+    /// Asked before the run, for `buildProject`.
+    pub question: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "DbtRunEndedParams.ts")]
+pub struct DbtRunEndedParams {
+    pub command: DbtCommandKind,
+    #[serde(default)]
+    #[ts(optional)]
+    pub model: Option<String>,
+    pub command_line: String,
+    /// As [`DbtCommandLine::target_path`] gave it.
+    pub target_path: String,
+    /// RFC 3339.
+    pub started: String,
+    /// RFC 3339.
+    pub ended: String,
+    pub exit_code: i32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "DbtMessageSeverity.ts")]
+pub enum DbtMessageSeverity {
+    Error,
+    Warning,
+}
+
+/// The one message at the end of a run; none when every model built and every test
+/// passed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "DbtRunEnded.ts")]
+pub struct DbtRunEnded {
+    pub message: Option<String>,
+    pub severity: DbtMessageSeverity,
+    /// The message offers `Show Runs`.
+    pub show_runs: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "DbtRuns.ts")]
+pub struct DbtRuns {
+    pub runs: Vec<DbtRunRow>,
+}
+
+/// A row of Show Runs.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "DbtRunRow.ts")]
+pub struct DbtRunRow {
+    pub command: DbtCommandKind,
+    pub model: Option<String>,
+    /// `Build Model stg_orders`.
+    pub label: String,
+    /// `built · 14:02`.
+    pub description: String,
+    /// The command line as shown.
+    pub detail: String,
+}
+
 /// Writes one `.ts` file per payload type, plus `methods.ts` with the method names.
 pub fn export_typescript(out_dir: &Path) -> Result<(), ts_rs::ExportError> {
     let config = ts_rs::Config::new().with_out_dir(out_dir);
@@ -1136,6 +1260,11 @@ pub fn export_typescript(out_dir: &Path) -> Result<(), ts_rs::ExportError> {
     FormatDocumentResult::export_all(&config)?;
     TextEditView::export_all(&config)?;
     ChangePlacesParams::export_all(&config)?;
+    DbtCommandParams::export_all(&config)?;
+    DbtCommandLine::export_all(&config)?;
+    DbtRunEndedParams::export_all(&config)?;
+    DbtRunEnded::export_all(&config)?;
+    DbtRuns::export_all(&config)?;
     std::fs::write(out_dir.join("methods.ts"), render_method_names())?;
     Ok(())
 }
@@ -1167,10 +1296,15 @@ fn render_method_names() -> String {
         ("EDITOR_OPTIONS", method::EDITOR_OPTIONS),
         ("FORMAT_DOCUMENT", method::FORMAT_DOCUMENT),
         ("CHANGE_PLACES", method::CHANGE_PLACES),
+        ("DBT_COMMAND", method::DBT_COMMAND),
+        ("DBT_RUN_ENDED", method::DBT_RUN_ENDED),
+        ("DBT_RUNS", method::DBT_RUNS),
         ("PREVIEW_MODEL_COMMAND", command::PREVIEW_MODEL),
         ("PREVIEW_CTE_COMMAND", command::PREVIEW_CTE),
         ("SHOW_CHUNK_PLAN_COMMAND", command::SHOW_CHUNK_PLAN),
         ("EXPLAIN_RULE_COMMAND", command::EXPLAIN_RULE),
+        ("BUILD_MODEL_COMMAND", command::BUILD_MODEL),
+        ("SHOW_RUNS_COMMAND", command::SHOW_RUNS),
     ];
     let mut text = String::from(
         "// Generated by `cargo run -p s2-lsp --example export_typescript`. Do not edit.\n\n",

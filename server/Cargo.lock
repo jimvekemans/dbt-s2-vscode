@@ -3047,6 +3047,7 @@ dependencies = [
  "s2-adbc",
  "s2-cards",
  "s2-catalog",
+ "s2-dbt",
  "s2-engine",
  "s2-format",
  "s2-functions",
@@ -7751,6 +7752,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "s2-dbt"
+version = "0.4.0"
+dependencies = [
+ "chrono",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "s2-diagnose"
 version = "0.4.0"
 dependencies = [
@@ -7885,6 +7896,7 @@ dependencies = [
  "s2-cards",
  "s2-catalog",
  "s2-complete",
+ "s2-dbt",
  "s2-diagnose",
  "s2-draft",
  "s2-engine",
