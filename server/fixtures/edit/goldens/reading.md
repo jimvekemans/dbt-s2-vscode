@@ -35,6 +35,8 @@ a column alias where it is defined (as order_rank)              property   decla
 a function of SingleStore                                       function   defaultLibrary
 a macro of the project or of a package it installs              macro
 a macro of dbt or of the SingleStore adapter (ref, chunk_where) macro      defaultLibrary
+a macro where it is defined ({% macro x( %})                    macro      declaration
+a parameter of a macro where it is defined                      parameter  declaration
 a Jinja variable where it is set ({% set x %}, {% for x in %})  variable   declaration
 a Jinja variable where it is read (this, x)                     variable
 a parameter name in a call (materialized=)                      parameter
@@ -99,6 +101,20 @@ In `models/marts/dim_customer.sql`, line 6, `from {{ ref('hub_customer') }} as c
 6:9-6:12    macro     defaultLibrary
 6:14-6:26   class
 6:35-6:44   class     declaration
+```
+
+In `macros/import_chunked.sql`, lines 2 to 5. The SQL around the tags of a macro file has no
+kinds: what it means is only known where the macro is called.
+
+```
+2:10-2:24   macro      declaration
+2:25-2:35   parameter  declaration
+2:37-2:46   parameter  declaration
+3:4-3:14    variable
+4:22-4:25   macro      defaultLibrary
+4:26-4:36   variable
+5:8-5:19    macro      defaultLibrary
+5:20-5:29   variable
 ```
 
 ## folding
@@ -264,8 +280,9 @@ customer_bk
 dv_load_ts
 ```
 
-Line 6 (`sat_customer`): `5 columns`. Line 10 (`link_customer_order`): `4 columns`. Line 18
-(`ref_country`): `2 columns`. A star over one column says `1 column`.
+Line 6 (`sat_customer`): `5 columns`. Line 10 (`link_customer_order`): `4 columns`. Line 15
+(`sat_order`): `3 columns`. Line 18 (`ref_country`): `2 columns`. A star over one column says
+`1 column`.
 
 `models/staging/stg_orders_stream.sql`, line 1 (`select * from` a source that declares no
 columns): no hint.
