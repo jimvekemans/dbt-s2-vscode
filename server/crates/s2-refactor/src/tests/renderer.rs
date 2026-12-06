@@ -1,12 +1,13 @@
 //! A renderer for the Jinja of `rename_vault`: `ref`, `source`, `this`,
-//! `{% if is_incremental() %}`, comments, `chunk_where` and `chunk_and` (the dbt
+//! `{% if is_incremental() %}`, comments, `config(...)` (nothing in the SQL), `chunk_where` and `chunk_and` (the dbt
 //! macros the fork brings), and the macros of the project's own files
 //! (`import_chunked`, `without_ghost_customer`), with the white-space control the files
 //! use. It records spans the way the engine does: one pair per top-level `{{ ... }}`
 //! or `{% if %}` block, and a literal run per line of template text.
 //!
 //! Where it does not write what the engine writes: it knows no other Jinja (a `for`, a
-//! `set`, a filter is a render failure), a macro body is text and `{{ name }}` or
+//! `set`, a filter is a render failure; no file of `fixtures/edit/rename/compiled` has a
+//! `config(` call, so what the engine renders for it is not checked), a macro body is text and `{{ name }}` or
 //! `{{ call(...) }}` over its arguments, and `is_incremental()` is the only condition.
 
 use std::cell::{Cell, RefCell};
@@ -256,6 +257,9 @@ impl VaultRenderer {
         let Some(arguments) = rest.strip_suffix(')') else {
             return fail(format!("{expression} is not a call"));
         };
+        if name.trim() == "config" {
+            return Ok(String::new());
+        }
         let mut values = Vec::new();
         for argument in arguments
             .split(',')

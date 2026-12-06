@@ -88,9 +88,20 @@ pub enum Refusal {
         message: String,
     },
     /// The edits do not give what the model gave before.
-    NotProven {
+    NotWhatItWas {
+        model: String,
         at: FileLine,
-        what: String,
+    },
+    /// A name that would read no column of what the select reads.
+    NotAColumnOfAnything {
+        name: String,
+        at: FileLine,
+    },
+    /// YAML or `config()` that would list a column the model does not return.
+    NamesNoColumn {
+        name: String,
+        model: String,
+        at: FileLine,
     },
     /// A `*` over relations whose columns are not all known.
     StarGuess {
@@ -167,8 +178,23 @@ pub fn describe_refusal(refusal: &Refusal) -> String {
             "After the edits {} does not render: {message}",
             file.display()
         ),
-        Refusal::NotProven { at, what } => format!(
-            "After the rename, {what} at {}:{}:{}.",
+        Refusal::NotWhatItWas { model, at } => format!(
+            "After the rename, {model} would not return what it returned before, at \
+             {}:{}:{}.",
+            at.file.display(),
+            at.line,
+            at.column
+        ),
+        Refusal::NotAColumnOfAnything { name, at } => format!(
+            "After the rename, {name} at {}:{}:{} would not be a column of anything the \
+             select reads.",
+            at.file.display(),
+            at.line,
+            at.column
+        ),
+        Refusal::NamesNoColumn { name, model, at } => format!(
+            "After the rename, {name} at {}:{}:{} would name a column that {model} does \
+             not return.",
             at.file.display(),
             at.line,
             at.column

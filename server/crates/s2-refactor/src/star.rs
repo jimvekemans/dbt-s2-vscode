@@ -45,7 +45,7 @@ pub fn plan_expand_star(
     };
     let columns = find_star_columns(world, render, item.span)?;
     let edits = write_columns(&view, render, item, star, &columns)?;
-    let title = format!("Expand * to {} columns", columns.len());
+    let title = format!("Expand `*` to {} columns", columns.len());
     let mut changes = ChangeSet::new(title, Proof::SameResult);
     changes.edits = edits;
     prove(world, &view, &changes)?;

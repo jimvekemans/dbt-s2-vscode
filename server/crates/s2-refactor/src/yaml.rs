@@ -18,6 +18,9 @@ pub(crate) const KEY_SETTINGS: &[&str] = &[
     "fulltext_key",
 ];
 
+/// The arguments of a test that name columns of the model.
+const TEST_COLUMNS: &[&str] = &["combination_of_columns", "column_name"];
+
 #[derive(Debug, Clone, Copy)]
 struct Line {
     start: usize,
@@ -242,7 +245,7 @@ impl<'a> YamlText<'a> {
             let Some(key) = key_of(self.code(index)) else {
                 continue;
             };
-            if KEY_SETTINGS.contains(&key) || key == "combination_of_columns" {
+            if KEY_SETTINGS.contains(&key) || TEST_COLUMNS.contains(&key) {
                 found.extend(self.read_key_items(index, entry.end, key));
             }
             if key == "indexes" {
@@ -287,52 +290,7 @@ impl<'a> YamlText<'a> {
         label: &str,
         items: &mut Vec<KeyItem>,
     ) {
-        let trimmed = value.trim_start();
-        let lead = value.len() - trimmed.len();
-        let inner = trimmed.trim_end();
-        let (inner, offset) = match inner.strip_prefix('[') {
-            Some(list) => {
-                let list = list.strip_suffix(']').unwrap_or(list);
-                (list, at + lead + 1)
-            }
-            None => (inner, at + lead),
-        };
-        let mut part_start = 0;
-        let mut quote: Option<char> = None;
-        let mut parts = Vec::new();
-        for (position, character) in inner.char_indices() {
-            match (quote, character) {
-                (Some(open), _) if character == open => quote = None,
-                (Some(_), _) => {}
-                (None, '\'' | '"') => quote = Some(character),
-                (None, ',') => {
-                    parts.push((part_start, position));
-                    part_start = position + 1;
-                }
-                _ => {}
-            }
-        }
-        parts.push((part_start, inner.len()));
-        for (start, end) in parts {
-            let part = &inner[start..end];
-            let lead = part.len() - part.trim_start().len();
-            let word = part.trim();
-            let (word, shift) = match unquote(word) {
-                Some(content) => (content, lead + 1),
-                None => (word, lead),
-            };
-            if word.is_empty()
-                || word.contains(|c: char| c.is_whitespace() || "{}:".contains(c))
-            {
-                continue;
-            }
-            let begin = offset + start + shift;
-            items.push(KeyItem {
-                key: label.to_string(),
-                name: word.to_string(),
-                span: TextSpan::new(begin, begin + word.len()),
-            });
-        }
+        read_list_items(value, at, label, items);
     }
 
     /// Every test `relationships` in the file.
@@ -547,6 +505,61 @@ impl<'a> YamlText<'a> {
     }
 }
 
+/// One scalar or a list in brackets; `at` is where `value` starts in the text.
+pub(crate) fn read_list_items(
+    value: &str,
+    at: usize,
+    label: &str,
+    items: &mut Vec<KeyItem>,
+) {
+    let trimmed = value.trim_start();
+    let lead = value.len() - trimmed.len();
+    let inner = trimmed.trim_end();
+    let (inner, offset) = match inner.strip_prefix('[') {
+        Some(list) => {
+            let list = list.strip_suffix(']').unwrap_or(list);
+            (list, at + lead + 1)
+        }
+        None => (inner, at + lead),
+    };
+    let mut part_start = 0;
+    let mut quote: Option<char> = None;
+    let mut parts = Vec::new();
+    for (position, character) in inner.char_indices() {
+        match (quote, character) {
+            (Some(open), _) if character == open => quote = None,
+            (Some(_), _) => {}
+            (None, '\'' | '"') => quote = Some(character),
+            (None, ',') => {
+                parts.push((part_start, position));
+                part_start = position + 1;
+            }
+            _ => {}
+        }
+    }
+    parts.push((part_start, inner.len()));
+    for (start, end) in parts {
+        let part = &inner[start..end];
+        let lead = part.len() - part.trim_start().len();
+        let word = part.trim();
+        let (word, shift) = match unquote(word) {
+            Some(content) => (content, lead + 1),
+            None => (word, lead),
+        };
+        if word.is_empty()
+            || word.contains(|c: char| c.is_whitespace() || "{}:".contains(c))
+        {
+            continue;
+        }
+        let begin = offset + start + shift;
+        items.push(KeyItem {
+            key: label.to_string(),
+            name: word.to_string(),
+            span: TextSpan::new(begin, begin + word.len()),
+        });
+    }
+}
+
 /// `key` of `key: value` or `key:`.
 fn key_of(code: &str) -> Option<&str> {
     let (key, rest) = code.split_once(':')?;
@@ -607,4 +620,54 @@ pub(crate) fn find_column_entry<'e>(
     columns
         .iter()
         .find(|entry| same_column(&entry.name, column))
+}
+
+/// The columns the key settings of the `config()` call of a template list.
+pub(crate) fn find_config_items(template: &str) -> Vec<KeyItem> {
+    let mut items = Vec::new();
+    for tag in s2_draft::scan_jinja(template).tags {
+        for called in tag.calls.iter().filter(|called| called.name == "config") {
+            let call = &template[called.at.start..called.call.end];
+            for key in KEY_SETTINGS {
+                let Some(value_at) = find_config_value(call, key) else {
+                    continue;
+                };
+                let value = read_config_value(&call[value_at..]);
+                read_list_items(value, called.at.start + value_at, key, &mut items);
+            }
+        }
+    }
+    items
+}
+
+/// Where the value of `key=` starts in the text of a call.
+fn find_config_value(call: &str, key: &str) -> Option<usize> {
+    for at in crate::names::find_words(call, key) {
+        let rest = &call[at + key.len()..];
+        let trimmed = rest.trim_start();
+        if let Some(value) = trimmed.strip_prefix('=')
+            && !value.starts_with('=')
+        {
+            return Some(call.len() - value.len());
+        }
+    }
+    None
+}
+
+/// The value up to the `,` or `)` that ends it, outside quotes and brackets.
+fn read_config_value(rest: &str) -> &str {
+    let mut depth = 0usize;
+    let mut quote: Option<char> = None;
+    for (offset, character) in rest.char_indices() {
+        match (quote, character) {
+            (Some(open), _) if character == open => quote = None,
+            (Some(_), _) => {}
+            (None, '\'' | '"') => quote = Some(character),
+            (None, '(' | '[' | '{') => depth += 1,
+            (None, ')' | ']' | '}') if depth > 0 => depth -= 1,
+            (None, ',' | ')') if depth == 0 => return &rest[..offset],
+            _ => {}
+        }
+    }
+    rest
 }

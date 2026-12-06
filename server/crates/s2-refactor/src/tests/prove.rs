@@ -62,8 +62,8 @@ fn verification_fails_when_any_other_place_is_edited_too() {
             parts.next().unwrap(),
             parts.next().unwrap(),
         );
-        let in_models = file.starts_with("models/") && file.ends_with(".sql");
-        if !in_models {
+        // The line of the macro is for its author to change: no model is rendered from it.
+        if file.starts_with("macros/") {
             continue;
         }
         let text = SqlText::new(vault.text(file));
@@ -84,8 +84,10 @@ fn verification_fails_when_any_other_place_is_edited_too() {
         );
         tried += 1;
     }
-    // 10 places in SQL, 4 in the arguments of chunk filters.
-    assert_eq!(tried, 14);
+    // 10 places in SQL, 4 arguments of chunk filters, and 9 in YAML: the shard key, the
+    // sort key, the test argument and the column of `sat_customer`, the shard key of
+    // `customer_orders`, the column of the link and the three columns of the sources.
+    assert_eq!(tried, 23);
 }
 
 /// `sat_order.amount` to `total`, written by hand: the edits of three files and the
@@ -160,4 +162,24 @@ fn verification_does_not_read_the_plan() {
 
 pub(crate) fn verify_for_tests(vault: &Vault, changes: &ChangeSet) -> Verdict {
     verify(vault, changes)
+}
+
+#[test]
+fn a_relationships_field_edited_that_should_stay_is_found() {
+    let vault = Vault::rename_vault();
+    let changes = hub_key(&vault);
+    // The test of the link that points at `sat_order` has the same kind of `field`.
+    let file = "models/raw_vault/link_customer_order.yml";
+    let text = SqlText::new(vault.text(file));
+    let at = vault.text(file).rfind("hub_order_hkey").unwrap();
+    let mut more = changes.clone();
+    let span = TextSpan::new(at, at + "hub_order_hkey".len());
+    more.edits
+        .push(Edit::replace(file.into(), &text, span, NEW, None));
+    let verdict = verify(&vault, &more);
+    let at_field = verdict
+        .differences
+        .iter()
+        .find(|difference| difference.file == Path::new(file));
+    assert_eq!(at_field.map(|found| found.at.line), Some(20));
 }

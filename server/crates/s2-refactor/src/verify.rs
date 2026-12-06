@@ -19,7 +19,7 @@ use crate::changes::{ChangeSet, Edit, Proof, apply_edits};
 use crate::names::{find_words, same_column};
 use crate::refusal::{FileLine, Refusal};
 use crate::view::{ModelView, RenderView, Symbol, Target, has_template};
-use crate::yaml::{YamlText, find_column_entry};
+use crate::yaml::YamlText;
 
 /// Where and how a model differs after the edits.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -78,8 +78,8 @@ pub enum DifferenceKind {
     Symbols {
         what: String,
     },
-    /// A place in YAML or in `config()` still names a column the model no longer has.
-    StaleName {
+    /// A place in YAML or in `config()` names a column the model does not return.
+    NotAColumn {
         name: String,
     },
 }
@@ -150,7 +150,7 @@ pub fn verify_change_set(world: &World, changes: &ChangeSet) -> Verdict {
         differences.extend(verify_model(&check, node, None));
         models += 1;
     }
-    differences.extend(check_stale_names(&check));
+    differences.extend(crate::listed::check_listed_names(&check));
     Verdict {
         models,
         differences,
@@ -376,7 +376,7 @@ pub(crate) fn sort_differences(found: &mut [Difference]) {
         let (_, cause) = match difference.kind {
             DifferenceKind::Ambiguous { .. } => (0, 0),
             DifferenceKind::ReadsOther { .. } => (0, 1),
-            DifferenceKind::Unresolved { .. } | DifferenceKind::StaleName { .. } => {
+            DifferenceKind::Unresolved { .. } | DifferenceKind::NotAColumn { .. } => {
                 (0, 2)
             }
             DifferenceKind::Issues { .. } => (0, 3),
@@ -942,109 +942,6 @@ impl Identities {
     }
 }
 
-/// Places in YAML and in `config()` that still name a renamed column under its old
-/// name, in the files with the edits applied.
-pub(crate) fn check_stale_names(check: &Check) -> Vec<Difference> {
-    let world = &check.world;
-    let mut found = Vec::new();
-    let read_after = |file: &std::path::Path| -> Option<String> {
-        let text = world.files.read_file(file)?;
-        match check.edits.get(file) {
-            Some(edits) => Some(apply_edits(&text, edits)),
-            None => Some(text),
-        }
-    };
-    for column in check.renames.keys() {
-        let Some(node) = world.project.snapshot.nodes.get(&column.node) else {
-            continue;
-        };
-        if let Some(yaml_path) = &node.yaml_path
-            && let Some(text) = read_after(yaml_path)
-        {
-            found.extend(stale_in_entry(node, yaml_path, &text, &column.column));
-        }
-        if let Some(path) = &node.file_path
-            && has_template(node)
-            && let Some(text) = read_after(path)
-        {
-            found.extend(stale_in_config(node, path, &text, &column.column));
-        }
-    }
-    for file in world.files.list_files() {
-        if file.extension().is_none_or(|ext| ext != "yml") {
-            continue;
-        }
-        let Some(text) = read_after(&file) else {
-            continue;
-        };
-        let yaml = YamlText::new(&text);
-        let template = SqlText::new(&text);
-        for test in yaml.find_relationships() {
-            let Some(field) = &test.field else { continue };
-            for column in check.renames.keys() {
-                let Some(node) = world.project.snapshot.nodes.get(&column.node) else {
-                    continue;
-                };
-                let points = crate::column::points_at(&test.to, node);
-                if points && same_column(&field.name, &column.column) {
-                    found.push(stale(node, &file, &template, field.span, &field.name));
-                }
-            }
-        }
-    }
-    found
-}
-
-fn stale(
-    node: &ProjectNode,
-    file: &std::path::Path,
-    text: &SqlText,
-    span: TextSpan,
-    name: &str,
-) -> Difference {
-    Difference {
-        model: node.id.clone(),
-        file: file.to_path_buf(),
-        variant: None,
-        stands: Standing::AtPlace,
-        at: text.line_column(span.start),
-        span,
-        kind: DifferenceKind::StaleName {
-            name: name.to_string(),
-        },
-    }
-}
-
-fn stale_in_entry(
-    node: &ProjectNode,
-    path: &std::path::Path,
-    text: &str,
-    column: &str,
-) -> Vec<Difference> {
-    let yaml = YamlText::new(text);
-    let entry = match has_template(node) {
-        true => yaml
-            .find_entry("models", &node.name)
-            .or_else(|| yaml.find_entry("snapshots", &node.name)),
-        false => find_source_table(&yaml, &node.id, &node.name),
-    };
-    let Some(entry) = entry else {
-        return Vec::new();
-    };
-    let sql = SqlText::new(text);
-    let mut found = Vec::new();
-    for item in yaml.find_key_items(entry.clone()) {
-        if same_column(&item.name, column) {
-            found.push(stale(node, path, &sql, item.span, &item.name));
-        }
-    }
-    let columns = yaml.find_columns(entry);
-    if let Some(declared) = find_column_entry(&columns, column) {
-        found.push(stale(node, path, &sql, declared.name_span, &declared.name));
-    }
-    found
-}
-
 /// The table's entry in the file of its source: the source name stands in its id.
 pub(crate) fn find_source_table(
     yaml: &YamlText,
@@ -1055,26 +952,6 @@ pub(crate) fn find_source_table(
     yaml.find_table_entry(source, table)
 }
 
-fn stale_in_config(
-    node: &ProjectNode,
-    path: &std::path::Path,
-    text: &str,
-    column: &str,
-) -> Vec<Difference> {
-    let sql = SqlText::new(text);
-    let mut found = Vec::new();
-    for key in crate::yaml::KEY_SETTINGS {
-        let Some(span) = s2_lint::locate_config_call_setting(text, key, Some(column))
-        else {
-            continue;
-        };
-        if same_column(sql.slice(span), column) {
-            found.push(stale(node, path, &sql, span, sql.slice(span)));
-        }
-    }
-    found
-}
-
 /// What a difference says, as the sentence of a refusal.
 pub(crate) fn refuse_difference(difference: &Difference) -> Refusal {
     let at = FileLine {
@@ -1082,10 +959,13 @@ pub(crate) fn refuse_difference(difference: &Difference) -> Refusal {
         line: difference.at.line,
         column: difference.at.column,
     };
-    let said = |what: String| Refusal::NotProven {
-        at: at.clone(),
-        what,
-    };
+    let model = difference
+        .model
+        .0
+        .rsplit('.')
+        .next()
+        .unwrap_or("")
+        .to_string();
     match &difference.kind {
         DifferenceKind::NotRendered { message } => Refusal::NotRendered {
             file: difference.file.clone(),
@@ -1101,21 +981,22 @@ pub(crate) fn refuse_difference(difference: &Difference) -> Refusal {
             at: at.clone(),
             other: other.clone(),
         },
-        DifferenceKind::Unresolved { name } => said(format!(
-            "{name} would not be a column of anything the select reads"
-        )),
-        DifferenceKind::StaleName { name } => said(format!(
-            "{name} would name a column that is not there any more"
-        )),
-        DifferenceKind::NotTraced => said("the model would not be traced".to_string()),
-        DifferenceKind::Variants => {
-            said("the model would render differently".to_string())
-        }
-        DifferenceKind::Outputs { what }
-        | DifferenceKind::Schema { what }
-        | DifferenceKind::RowDependencies { what }
-        | DifferenceKind::RelationsRead { what }
-        | DifferenceKind::Issues { what }
-        | DifferenceKind::Symbols { what } => said(what.clone()),
+        DifferenceKind::Unresolved { name } => Refusal::NotAColumnOfAnything {
+            name: name.clone(),
+            at,
+        },
+        DifferenceKind::NotAColumn { name } => Refusal::NamesNoColumn {
+            name: name.clone(),
+            model,
+            at,
+        },
+        DifferenceKind::NotTraced
+        | DifferenceKind::Variants
+        | DifferenceKind::Outputs { .. }
+        | DifferenceKind::Schema { .. }
+        | DifferenceKind::RowDependencies { .. }
+        | DifferenceKind::RelationsRead { .. }
+        | DifferenceKind::Issues { .. }
+        | DifferenceKind::Symbols { .. } => Refusal::NotWhatItWas { model, at },
     }
 }

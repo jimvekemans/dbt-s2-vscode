@@ -12,6 +12,7 @@ mod changes;
 mod column;
 mod find;
 mod inline;
+mod listed;
 mod macros;
 mod model;
 mod names;

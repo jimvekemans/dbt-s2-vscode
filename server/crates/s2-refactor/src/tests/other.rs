@@ -57,7 +57,7 @@ fn returns(vault: &Vault, model: &str) -> Vec<String> {
 fn expanding_a_star_keeps_lineage_identical() {
     let vault = Vault::rename_vault();
     let changes = expand(&vault, ORDERS, 2, 12).unwrap();
-    assert_eq!(changes.title, "Expand * to 3 columns");
+    assert_eq!(changes.title, "Expand `*` to 3 columns");
     let after = apply_change(&vault, &changes);
     let expected = golden("expand `*`", 0);
     let written: Vec<&str> = after.text(ORDERS).lines().skip(1).take(5).collect();

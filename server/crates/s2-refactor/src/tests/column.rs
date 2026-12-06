@@ -716,3 +716,61 @@ fn a_file_is_rendered_again_only_for_the_arguments_that_do_not_prove() {
                 && place.at.line == 7)
     );
 }
+
+#[test]
+fn a_key_setting_in_a_config_call_follows_the_rename() {
+    let vault = Vault::rename_vault();
+    let hub = vault.text("models/raw_vault/hub_customer.sql");
+    let config = "{{ config(unique_key='hub_customer_hkey', sort_key=['dv_load_ts', \"hub_customer_hkey\"]) }}\n";
+    let sat = vault.text("models/raw_vault/sat_customer.sql");
+    let sat_config = "{{ config(shard_key='hub_customer_hkey') }}\n";
+    let vault = vault.with_files(&[
+        (
+            "models/raw_vault/hub_customer.sql",
+            &format!("{config}{hub}"),
+        ),
+        (
+            "models/raw_vault/sat_customer.sql",
+            &format!("{sat_config}{sat}"),
+        ),
+    ]);
+    let changes = hub_key(&vault);
+    let in_call: Vec<(u64, &str)> = changes
+        .edits
+        .iter()
+        .filter(|edit| {
+            edit.file == Path::new("models/raw_vault/hub_customer.sql")
+                && edit.at.line == 1
+        })
+        .map(|edit| (edit.at.column, edit.reason.as_deref().unwrap()))
+        .collect();
+    assert_eq!(
+        in_call,
+        [(23, "unique_key in config()"), (68, "sort_key in config()")]
+    );
+    assert!(
+        !changes
+            .edits
+            .iter()
+            .any(|edit| edit.file == Path::new("models/raw_vault/sat_customer.sql"))
+    );
+    let after = apply_change(&vault, &changes);
+    let text = after.text("models/raw_vault/hub_customer.sql");
+    assert!(text.starts_with("{{ config(unique_key='customer_hkey', sort_key=['dv_load_ts', \"customer_hkey\"]) }}\n"), "{text}");
+    // The same key of a model that keeps its column is not the hub's to change.
+    let mut more = changes.clone();
+    let at = vault
+        .text("models/raw_vault/sat_customer.sql")
+        .find("hub_customer_hkey")
+        .unwrap();
+    let sql = SqlText::new(vault.text("models/raw_vault/sat_customer.sql"));
+    let span = s2_sql::TextSpan::new(at, at + OLD.len());
+    more.edits.push(crate::Edit::replace(
+        "models/raw_vault/sat_customer.sql".into(),
+        &sql,
+        span,
+        NEW,
+        None,
+    ));
+    assert!(!crate::verify_change_set(&vault.world(), &more).is_proven());
+}

@@ -26,8 +26,7 @@ use crate::origin::{
 use crate::refusal::Refusal;
 use crate::syntax::{Item, ItemShape, Reader};
 use crate::verify::{
-    Check, Difference, RenamedName, check_stale_names, prepare_check,
-    refuse_difference, verify_model,
+    Check, Difference, RenamedName, prepare_check, refuse_difference, verify_model,
 };
 use crate::view::{ModelView, Place, RenderView, Symbol, has_template};
 use crate::yaml::{TestTarget, YamlText, find_column_entry};
@@ -1260,7 +1259,7 @@ fn scan_config_call(
 
 fn check_stale(ctx: &Context, changes: &ChangeSet) -> Result<(), Refusal> {
     let check = prepare_check(ctx.world, changes);
-    let stale = check_stale_names(&check);
+    let stale = crate::listed::check_listed_names(&check);
     match stale.first() {
         Some(first) => Err(refuse_difference(first)),
         None => Ok(()),
