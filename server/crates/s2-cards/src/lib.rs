@@ -61,7 +61,15 @@ pub fn render_card(card: &Card) -> String {
     }
 }
 
+/// The card answered from before the last change, saying so on its last line.
 pub fn add_stale_line(card: &str, why: Stale) -> String {
-    let _ = why;
-    card.to_string()
+    let what = match why {
+        Stale::JinjaIncomplete => "the Jinja of this file is not complete",
+        Stale::SqlIncomplete => "the SQL of this file is not complete",
+        Stale::ProjectReading => "the project is being read again",
+    };
+    format!(
+        "{}\n\n_From before your last change: {what}._\n",
+        card.trim_end()
+    )
 }

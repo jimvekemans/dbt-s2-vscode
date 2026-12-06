@@ -1,6 +1,338 @@
 //! Markdown pieces and the limits every card shares.
 
+use crate::facts::Linked;
+
+/// A list of columns is complete up to this many, so it answers "does it have this
+/// column?".
+const LISTED_COLUMNS: usize = 12;
+/// Every other list.
+const LISTED_ITEMS: usize = 5;
+const CODE_LINES: usize = 3;
+const DESCRIPTION_CHARS: usize = 160;
+pub(crate) const MAX_CARD_LINES: usize = 12;
+
+/// `a, b, c, +2 more`: twelve, then how many more.
+pub(crate) fn list_columns(entries: &[String]) -> String {
+    let mut shown: Vec<String> = entries.iter().take(LISTED_COLUMNS).cloned().collect();
+    if entries.len() > LISTED_COLUMNS {
+        shown.push(format!("+{} more", entries.len() - LISTED_COLUMNS));
+    }
+    shown.join(", ")
+}
+
+/// The first five, and how many more there are.
+pub(crate) fn limit_to_five<T>(items: &[T]) -> (&[T], usize) {
+    let shown = items.len().min(LISTED_ITEMS);
+    (&items[..shown], items.len() - shown)
+}
+
+/// `[a], [b], +2 more`
+pub(crate) fn inline_list(items: &[String]) -> String {
+    let (shown, more) = limit_to_five(items);
+    let mut parts = shown.to_vec();
+    if more > 0 {
+        parts.push(format!("+{more} more"));
+    }
+    parts.join(", ")
+}
+
+/// `- a` lines, at most `room` of them counting the `- +N more` line.
+pub(crate) fn bullet_list(items: &[String], room: usize) -> Vec<String> {
+    let (five, _) = limit_to_five(items);
+    let mut shown = five.len().min(room);
+    if shown < items.len() {
+        shown = shown.min(room.saturating_sub(1));
+    }
+    let mut lines: Vec<String> = items[..shown]
+        .iter()
+        .map(|item| format!("- {item}"))
+        .collect();
+    if shown < items.len() {
+        lines.push(format!("- +{} more", items.len() - shown));
+    }
+    lines
+}
+
+/// At most three lines, then ` …`; indentation kept relative to the lines after the
+/// first.
+pub(crate) fn shorten_code(code: &str) -> String {
+    let lines: Vec<&str> = code.trim_matches('\n').lines().collect();
+    let indent = lines
+        .iter()
+        .skip(1)
+        .filter(|line| !line.trim().is_empty())
+        .map(|line| line.len() - line.trim_start().len())
+        .min()
+        .unwrap_or(0);
+    let mut kept: Vec<String> = lines
+        .iter()
+        .take(CODE_LINES)
+        .enumerate()
+        .map(|(index, line)| match index {
+            0 => line.trim().to_string(),
+            _ => line
+                .get(indent..)
+                .unwrap_or(line.trim())
+                .trim_end()
+                .to_string(),
+        })
+        .collect();
+    if lines.len() > CODE_LINES
+        && let Some(last) = kept.last_mut()
+    {
+        last.push_str(" …");
+    }
+    kept.join("\n")
+}
+
+/// A fence longer than any run of backticks inside the code.
+pub(crate) fn fence_sql(code: &str) -> String {
+    let shortened = shorten_code(code);
+    let longest = shortened
+        .split(|c| c != '`')
+        .map(str::len)
+        .max()
+        .unwrap_or(0);
+    let fence = "`".repeat(longest.max(2) + 1);
+    format!("{fence}sql\n{shortened}\n{fence}")
+}
+
+/// The first paragraph on one line, at most 160 characters, cut at a word.
+pub(crate) fn cut_description(text: &str) -> Option<String> {
+    let first = text
+        .trim()
+        .split("\n\n")
+        .next()
+        .unwrap_or_default()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    if first.is_empty() {
+        return None;
+    }
+    if first.chars().count() <= DESCRIPTION_CHARS {
+        return Some(escape_paragraph(&first));
+    }
+    let room = DESCRIPTION_CHARS - " …".chars().count();
+    let mut kept = String::new();
+    for word in first.split(' ') {
+        let longer = match kept.is_empty() {
+            true => word.chars().count(),
+            false => kept.chars().count() + 1 + word.chars().count(),
+        };
+        if longer > room {
+            break;
+        }
+        if !kept.is_empty() {
+            kept.push(' ');
+        }
+        kept.push_str(word);
+    }
+    if kept.is_empty() {
+        kept = first.chars().take(room).collect();
+    }
+    let kept = kept.trim_end_matches([',', ';', ':']);
+    Some(format!("{} …", escape_paragraph(kept)))
+}
+
+/// Text from a repository can make no link, bold, code or HTML of its own.
+pub(crate) fn escape(text: &str) -> String {
+    let chars: Vec<char> = text.chars().collect();
+    let mut escaped = String::with_capacity(text.len());
+    for (index, &c) in chars.iter().enumerate() {
+        let special = match c {
+            '\\' | '*' | '`' | '[' | ']' | '<' | '~' => true,
+            '_' => !is_inside_word(&chars, index),
+            _ => false,
+        };
+        if special {
+            escaped.push('\\');
+        }
+        escaped.push(c);
+    }
+    escaped
+}
+
+/// An underscore whose run has a letter or digit on both sides cannot emphasize.
+fn is_inside_word(chars: &[char], index: usize) -> bool {
+    let start = chars[..index].iter().rposition(|c| *c != '_');
+    let end = chars[index..].iter().position(|c| *c != '_');
+    let is_word = |c: char| c.is_alphanumeric();
+    match (start, end) {
+        (Some(start), Some(end)) => {
+            is_word(chars[start]) && is_word(chars[index + end])
+        }
+        _ => false,
+    }
+}
+
+/// As [`escape`], and a paragraph cannot start a heading, a quote or a list.
+pub(crate) fn escape_paragraph(text: &str) -> String {
+    let escaped = escape(text);
+    let starts_block = escaped.starts_with(['#', '>', '-', '+', '='])
+        || escaped
+            .trim_start_matches(|c: char| c.is_ascii_digit())
+            .starts_with(['.', ')'])
+            && escaped.starts_with(|c: char| c.is_ascii_digit());
+    match starts_block {
+        true => format!("\\{escaped}"),
+        false => escaped,
+    }
+}
+
+/// `[text](target)`, or the text alone when there is nowhere to go.
+pub(crate) fn link(linked: &Linked) -> String {
+    let text = escape(&linked.text);
+    match &linked.target {
+        Some(target) => format!("[{text}]({})", encode_target(target)),
+        None => text,
+    }
+}
+
+fn encode_target(target: &str) -> String {
+    let mut encoded = String::with_capacity(target.len());
+    for c in target.chars() {
+        match c {
+            ' ' => encoded.push_str("%20"),
+            '(' => encoded.push_str("%28"),
+            ')' => encoded.push_str("%29"),
+            '<' => encoded.push_str("%3C"),
+            '>' => encoded.push_str("%3E"),
+            _ => encoded.push(c),
+        }
+    }
+    encoded
+}
+
 /// `[text](target)` becomes `[text]`; code blocks are left alone.
 pub fn strip_link_targets(markdown: &str) -> String {
-    markdown.to_string()
+    let mut stripped = String::with_capacity(markdown.len());
+    let mut in_code = false;
+    for line in markdown.split_inclusive('\n') {
+        if line.starts_with("```") {
+            in_code = !in_code;
+        }
+        match in_code || line.starts_with("```") {
+            true => stripped.push_str(line),
+            false => stripped.push_str(&strip_line(line)),
+        }
+    }
+    stripped
+}
+
+fn strip_line(line: &str) -> String {
+    let chars: Vec<char> = line.chars().collect();
+    let mut kept = String::with_capacity(line.len());
+    let mut index = 0;
+    while index < chars.len() {
+        let c = chars[index];
+        kept.push(c);
+        index += 1;
+        match c {
+            '\\' if index < chars.len() => {
+                kept.push(chars[index]);
+                index += 1;
+            }
+            ']' if chars.get(index) == Some(&'(') => {
+                let end = chars[index..].iter().position(|c| *c == ')');
+                if let Some(end) = end {
+                    index += end + 1;
+                }
+            }
+            _ => {}
+        }
+    }
+    kept
+}
+
+pub(crate) fn plural<'a>(count: usize, one: &'a str, many: &'a str) -> &'a str {
+    match count {
+        1 => one,
+        _ => many,
+    }
+}
+
+/// `1 column`, `3 columns`
+pub(crate) fn count_of(count: usize, one: &str, many: &str) -> String {
+    format!("{count} {}", plural(count, one, many))
+}
+
+/// `12,400`
+pub(crate) fn group_digits(number: u64) -> String {
+    let digits = number.to_string();
+    let mut grouped = String::new();
+    for (index, digit) in digits.chars().enumerate() {
+        if index > 0 && (digits.len() - index).is_multiple_of(3) {
+            grouped.push(',');
+        }
+        grouped.push(digit);
+    }
+    grouped
+}
+
+pub(crate) fn capitalize(text: &str) -> String {
+    let mut chars = text.chars();
+    match chars.next() {
+        Some(first) => first.to_uppercase().chain(chars).collect(),
+        None => String::new(),
+    }
+}
+
+/// `a`, `a and b`, `a, b and c`
+pub(crate) fn join_with_and(items: &[String]) -> String {
+    match items.split_last() {
+        None => String::new(),
+        Some((last, [])) => last.clone(),
+        Some((last, rest)) => format!("{} and {last}", rest.join(", ")),
+    }
+}
+
+/// Paragraphs of lines; empty paragraphs are left out.
+#[derive(Debug, Default)]
+pub(crate) struct CardText {
+    paragraphs: Vec<Vec<String>>,
+}
+
+impl CardText {
+    pub(crate) fn new(first_line: String) -> CardText {
+        CardText {
+            paragraphs: vec![vec![first_line]],
+        }
+    }
+
+    pub(crate) fn add_paragraph(&mut self, lines: Vec<String>) {
+        if !lines.is_empty() {
+            self.paragraphs.push(lines);
+        }
+    }
+
+    pub(crate) fn add_line(&mut self, line: String) {
+        self.add_paragraph(vec![line]);
+    }
+
+    /// Lines a person reads: no blank lines, no fences.
+    pub(crate) fn count_lines(&self) -> usize {
+        self.paragraphs
+            .iter()
+            .flatten()
+            .flat_map(|lines| lines.lines())
+            .filter(|line| !line.starts_with("```"))
+            .count()
+    }
+
+    pub(crate) fn finish(self) -> String {
+        let paragraphs: Vec<String> = self
+            .paragraphs
+            .into_iter()
+            .map(|lines| lines.join("\n"))
+            .collect();
+        format!("{}\n", paragraphs.join("\n\n"))
+    }
+}
+
+/// `**name** · fact · fact`, facts that are not known left out.
+pub(crate) fn first_line(bold: &str, rest: &str, facts: Vec<String>) -> String {
+    let mut parts = vec![format!("**{}**{rest}", escape(bold))];
+    parts.extend(facts.into_iter().filter(|fact| !fact.is_empty()));
+    parts.join(" · ")
 }

@@ -75,7 +75,10 @@ pub enum Caveat {
     ThroughUnknownColumns,
     /// The columns it may be.
     Ambiguous(Vec<Linked>),
-    NotTraced { reason: String, fix: String },
+    NotTraced {
+        reason: String,
+        fix: String,
+    },
 }
 
 /// A name no input has: the diagnostic's own sentence.
@@ -95,7 +98,9 @@ pub struct StarFacts {
 pub enum StarColumns {
     Known(Vec<String>),
     /// An input is a source without declared columns.
-    NotDeclared { declare_in: Linked },
+    NotDeclared {
+        declare_in: Linked,
+    },
     NotKnown,
 }
 
@@ -228,7 +233,10 @@ pub enum FunctionKind {
 pub enum Parameters {
     Named(Vec<String>),
     /// Nobody named them yet; only the count was measured on the engine.
-    Measured { count: usize, engine: String },
+    Measured {
+        count: usize,
+        engine: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -324,9 +332,15 @@ pub struct VariableFacts {
 /// Values as written in YAML or in the call: `'2020-01-01'`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum VariableState {
-    Set { value: String, set_in: Linked },
+    Set {
+        value: String,
+        set_in: Linked,
+    },
     /// Not set, and the call gives a default.
-    Defaulted { default: String, project_file: Linked },
+    Defaulted {
+        default: String,
+        project_file: Linked,
+    },
     Missing,
 }
 
@@ -341,7 +355,9 @@ pub struct EnvVarFacts {
 pub enum EnvVarState {
     Set,
     /// Not set, and the call gives a default (the call's text, no secret).
-    Defaulted { default: String },
+    Defaulted {
+        default: String,
+    },
     Missing,
 }
 

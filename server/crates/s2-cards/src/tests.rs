@@ -26,7 +26,9 @@ fn typed(columns: &[(&str, &str)]) -> Vec<TypedColumn> {
 
 /// The card as the golden shows it.
 fn plain(card: &Card) -> String {
-    strip_link_targets(&render_card(card)).trim_end().to_string()
+    strip_link_targets(&render_card(card))
+        .trim_end()
+        .to_string()
 }
 
 fn word(sign: &str) -> &'static Word {
@@ -610,7 +612,9 @@ fn the_live_line_is_under_the_keys() {
     }));
     let lines: Vec<&str> = card.lines().collect();
     let keys = lines.iter().position(|line| line.starts_with("Shard key"));
-    let live = lines.iter().position(|line| line.starts_with("In the warehouse"));
+    let live = lines
+        .iter()
+        .position(|line| line.starts_with("In the warehouse"));
     assert_eq!(live, keys.map(|keys| keys + 1), "{card}");
     assert!(card.contains("In the warehouse: about 1 row · read yesterday at 17:40"));
 }
@@ -709,7 +713,11 @@ fn minimal_cards() -> Vec<Card> {
             word: word("div"),
             docs: None,
         }),
-        Card::Macro(MacroFacts::Defined(defined_macro("m", &[], MacroOrigin::Dbt))),
+        Card::Macro(MacroFacts::Defined(defined_macro(
+            "m",
+            &[],
+            MacroOrigin::Dbt,
+        ))),
         Card::Macro(MacroFacts::Builtin(find_builtin("this").unwrap())),
         Card::Variable(VariableFacts {
             name: "v".to_string(),
@@ -733,14 +741,29 @@ fn a_fact_that_is_not_known_leaves_no_trace() {
         let text = render_card(&card);
         assert!(!text.trim().is_empty(), "{card:?}");
         for trace in [
-            "unknown", "Unknown", "None", "Some(", "?", "[]", "[](", "· ·", " ·  ", "  ·",
-            " 0 ", "0 columns", "0 chunks", "in \n",
+            "unknown",
+            "Unknown",
+            "None",
+            "Some(",
+            "?",
+            "[]",
+            "[](",
+            "· ·",
+            " ·  ",
+            "  ·",
+            " 0 ",
+            "0 columns",
+            "0 chunks",
+            "in \n",
         ] {
             assert!(!text.contains(trace), "{trace:?} in\n{text}");
         }
         for line in text.lines() {
             assert!(!line.ends_with(" ·") && !line.ends_with(' '), "{line:?}");
-            assert!(!line.starts_with(" ·") && !line.starts_with('·'), "{line:?}");
+            assert!(
+                !line.starts_with(" ·") && !line.starts_with('·'),
+                "{line:?}"
+            );
         }
         assert!(!text.contains("\n\n\n"), "{text}");
     }
@@ -956,13 +979,17 @@ fn fullest_cards() -> Vec<Card> {
 #[test]
 fn no_card_is_longer_than_twelve_lines() {
     let mut cards = fullest_cards();
-    cards.extend(golden_cards().into_iter().filter_map(|(_, expected)| {
-        match expected {
+    cards.extend(golden_cards().into_iter().filter_map(
+        |(_, expected)| match expected {
             Expected::Whole(card) | Expected::LineOf(card) => Some(card),
             Expected::StaleLine(_) => None,
-        }
-    }));
-    cards.extend(BUILTINS.iter().map(|builtin| Card::Macro(MacroFacts::Builtin(builtin))));
+        },
+    ));
+    cards.extend(
+        BUILTINS
+            .iter()
+            .map(|builtin| Card::Macro(MacroFacts::Builtin(builtin))),
+    );
     cards.extend(SETTINGS.iter().map(|setting| {
         Card::Setting(SettingFacts {
             setting,
@@ -979,7 +1006,11 @@ fn no_card_is_longer_than_twelve_lines() {
     }));
     for card in cards {
         let text = render_card(&card);
-        assert!(counted_lines(&text) <= 12, "{} lines:\n{text}", counted_lines(&text));
+        assert!(
+            counted_lines(&text) <= 12,
+            "{} lines:\n{text}",
+            counted_lines(&text)
+        );
     }
 }
 
@@ -987,7 +1018,8 @@ fn no_card_is_longer_than_twelve_lines() {
 fn a_description_is_cut_at_a_word() {
     let description = format!(
         "{}\nstill the first paragraph\n\nA second paragraph.",
-        "The orders of a customer, counted per day and per country of delivery. ".repeat(3)
+        "The orders of a customer, counted per day and per country of delivery. "
+            .repeat(3)
     );
     let card = plain(&table(TableFacts {
         description: Some(description.clone()),
@@ -998,7 +1030,11 @@ fn a_description_is_cut_at_a_word() {
     let kept = paragraph.strip_suffix(" …").expect("ends with …");
     let flat = description.split_whitespace().collect::<Vec<_>>().join(" ");
     assert!(flat.starts_with(kept), "{kept}");
-    assert_eq!(flat.as_bytes()[kept.len()], b' ', "cut inside a word: {kept}");
+    assert_eq!(
+        flat.as_bytes()[kept.len()],
+        b' ',
+        "cut inside a word: {kept}"
+    );
     assert!(!card.contains("second paragraph"), "{card}");
 
     let short = plain(&table(TableFacts {
@@ -1063,7 +1099,8 @@ fn one_and_many_are_spelled_right() {
         ..ColumnFacts::default()
     }));
     assert!(
-        feeds.ends_with("Feeds 1 column in 1 model · used to filter or join in 1 model"),
+        feeds
+            .ends_with("Feeds 1 column in 1 model · used to filter or join in 1 model"),
         "{feeds}"
     );
 
@@ -1098,7 +1135,10 @@ fn a_star_names_up_to_three_inputs() {
         }));
         card.lines().next().unwrap().to_string()
     };
-    assert_eq!(first_line(&["a", "b"]), "**\\*** · 2 columns of [a] and [b]");
+    assert_eq!(
+        first_line(&["a", "b"]),
+        "**\\*** · 2 columns of [a] and [b]"
+    );
     assert_eq!(
         first_line(&["a", "b", "c"]),
         "**\\*** · 2 columns of [a], [b] and [c]"
@@ -1111,7 +1151,10 @@ fn a_star_names_up_to_three_inputs() {
         inputs: links(&["a", "b"]),
         columns: StarColumns::NotKnown,
     }));
-    assert!(unknown.starts_with("**\\*** · every column of [a] and [b]\n"), "{unknown}");
+    assert!(
+        unknown.starts_with("**\\*** · every column of [a] and [b]\n"),
+        "{unknown}"
+    );
 }
 
 #[test]
@@ -1124,7 +1167,10 @@ fn a_cte_nobody_reads_says_so() {
             read_by: Vec::new(),
         }))
     };
-    assert_eq!(card(&["a"]), "**x** · CTE\n\nReads [a] · not read in this file");
+    assert_eq!(
+        card(&["a"]),
+        "**x** · CTE\n\nReads [a] · not read in this file"
+    );
     assert_eq!(card(&[]), "**x** · CTE\n\nNot read in this file");
     let both = plain(&Card::Cte(CteFacts {
         name: "x".to_string(),
@@ -1173,7 +1219,10 @@ fn an_ephemeral_model_is_no_table() {
     }));
     let first = card.lines().next().unwrap();
     assert!(first.contains("ephemeral"), "{first}");
-    assert!(!first.contains("analytics") && !first.contains("table"), "{first}");
+    assert!(
+        !first.contains("analytics") && !first.contains("table"),
+        "{first}"
+    );
 }
 
 #[test]
@@ -1192,7 +1241,10 @@ fn an_alias_says_what_it_stands_for_first() {
             columns: Some(strings(&["a", "b", "c"])),
         },
     }));
-    assert_eq!(subquery, "**s** · stands for a subquery · 3 columns\n\na, b, c");
+    assert_eq!(
+        subquery,
+        "**s** · stands for a subquery · 3 columns\n\na, b, c"
+    );
 }
 
 #[test]
@@ -1232,19 +1284,32 @@ fn a_macro_says_where_it_comes_from() {
     let builtin = plain(&Card::Macro(MacroFacts::Builtin(
         find_builtin("is_incremental").unwrap(),
     )));
-    assert!(builtin.starts_with("**is_incremental**() · macro · dbt\n\n"), "{builtin}");
+    assert!(
+        builtin.starts_with("**is_incremental**() · macro · dbt\n\n"),
+        "{builtin}"
+    );
     assert!(!builtin.contains("Renders to"), "{builtin}");
 }
 
 #[test]
 fn every_builtin_has_a_card() {
     for name in [
-        "ref", "source", "config", "var", "env_var", "this", "is_incremental", "target",
+        "ref",
+        "source",
+        "config",
+        "var",
+        "env_var",
+        "this",
+        "is_incremental",
+        "target",
         "doc",
     ] {
         let builtin = find_builtin(name).unwrap_or_else(|| panic!("no builtin {name}"));
         assert!(!builtin.says.is_empty(), "{name}");
-        assert!(builtin.says.iter().all(|line| line.ends_with('.')), "{name}");
+        assert!(
+            builtin.says.iter().all(|line| line.ends_with('.')),
+            "{name}"
+        );
     }
     assert_eq!(BUILTINS.len(), 9);
     assert_eq!(find_builtin("chunk_where"), None);
@@ -1284,7 +1349,10 @@ fn every_setting_has_a_kind_and_a_sentence() {
     for key in SETTING_KEYS {
         let found = setting(key);
         assert_eq!(found.key, key);
-        assert!(found.says.ends_with('.') && !found.says.contains('\n'), "{key}");
+        assert!(
+            found.says.ends_with('.') && !found.says.contains('\n'),
+            "{key}"
+        );
         let card = plain(&Card::Setting(SettingFacts {
             setting: found,
             value: None,
@@ -1326,7 +1394,8 @@ fn every_setting_has_a_kind_and_a_sentence() {
 #[test]
 fn every_word_has_a_first_line_and_a_body() {
     for sign in [
-        ":>", "!:>", "::", "::$", "::%", "<=>", "||", "<*>", "<->", "rlike", "regexp", "div",
+        ":>", "!:>", "::", "::$", "::%", "<=>", "||", "<*>", "<->", "rlike", "regexp",
+        "div",
     ] {
         let found = word(sign);
         assert!(!found.what.is_empty() && !found.body.is_empty(), "{sign}");
@@ -1375,7 +1444,10 @@ fn link_targets_are_stripped_and_text_kept() {
         "```sql\nselect a[1](x)\n```\n[b]"
     );
     let card = render_card(&table(hub_customer()));
-    assert!(card.contains("[models/raw_vault/hub_customer.sql](file:///"), "{card}");
+    assert!(
+        card.contains("[models/raw_vault/hub_customer.sql](file:///"),
+        "{card}"
+    );
 }
 
 #[test]
