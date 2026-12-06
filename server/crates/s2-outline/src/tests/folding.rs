@@ -161,7 +161,12 @@ fn gather_indentation_folds(text: &str) -> Vec<(u32, u32)> {
 #[test]
 fn no_fold_of_indentation_is_lost() {
     // Folds of indentation no rule of the golden gives, with the reason.
-    let not_covered: &[(&str, u32, &str)] = &[];
+    let not_covered: &[(&str, u32, &str)] = &[(
+        "mini_vault/models/marts/customer_profile.sql",
+        5,
+        "an `endfor` at column 1 above an indented select item: folding there would hide \
+         a line of the select that is not part of the loop",
+    )];
     let mut lost = Vec::new();
     for (path, text) in fixture_sql_files() {
         if !(path.starts_with("lint_vault/models/")
