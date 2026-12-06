@@ -7871,6 +7871,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "s2-outline"
+version = "0.4.0"
+dependencies = [
+ "s2-draft",
+ "s2-sql",
+]
+
+[[package]]
 name = "s2-project"
 version = "0.4.0"
 dependencies = [
