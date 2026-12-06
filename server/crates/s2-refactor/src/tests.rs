@@ -3,6 +3,7 @@
 mod find;
 mod golden;
 mod inside;
+mod other;
 mod renderer;
 mod vault;
 

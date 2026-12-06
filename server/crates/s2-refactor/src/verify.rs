@@ -16,7 +16,7 @@ use s2_project::{NodeId, ProjectNode, RenderVariant};
 use s2_sourcemap::TemplateLocation;
 use s2_sql::{LineColumn, SqlText, TextSpan};
 
-use crate::changes::{ChangeSet, Edit, apply_edits};
+use crate::changes::{ChangeSet, Edit, Proof, apply_edits};
 use crate::names::{find_words, same_column};
 use crate::view::{ModelView, RenderView, Symbol, Target, has_template};
 use crate::yaml::{YamlText, find_column_entry};
@@ -79,12 +79,23 @@ pub struct RenamedName {
 pub(crate) struct Check<'w> {
     pub world: World<'w>,
     pub renames: BTreeMap<ColumnId, String>,
-    pub names: Vec<RenamedName>,
+    pub renamed_names: Vec<RenamedName>,
     pub schemas: Catalog,
     pub edits: BTreeMap<PathBuf, Vec<Edit>>,
     /// The places to change by hand, in the files as read.
     pub by_hand: BTreeMap<PathBuf, Vec<TextSpan>>,
     pub extra_models: Vec<NodeId>,
+    /// What the names of the query are compared on.
+    pub names: NameCheck,
+}
+
+/// A change of the text that keeps the result (a `*` written out, a table name added)
+/// changes the names and the definitions they read by design: it is proven on what the
+/// model returns and reads, not on its symbols.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum NameCheck {
+    Symbols,
+    ResultOnly,
 }
 
 pub fn verify_change_set(world: &World, changes: &ChangeSet) -> Verdict {
@@ -113,10 +124,14 @@ pub(crate) fn prepare_check<'w>(world: &World<'w>, changes: &ChangeSet) -> Check
         world: *world,
         schemas: rename_in_schemas(world, &renames),
         renames,
-        names: changes.renamed_names.clone(),
+        renamed_names: changes.renamed_names.clone(),
         edits: group_edits(&changes.edits),
         by_hand,
         extra_models: Vec::new(),
+        names: match changes.proof {
+            Proof::SameResult => NameCheck::ResultOnly,
+            _ => NameCheck::Symbols,
+        },
     }
 }
 
@@ -421,7 +436,9 @@ impl Sides<'_> {
         self.compare_usages(&mut found);
         self.compare_reads(&mut found);
         self.compare_issues(&mut found);
-        self.compare_symbols(&mut found);
+        if self.check.names == NameCheck::Symbols {
+            self.compare_symbols(&mut found);
+        }
         found
     }
 

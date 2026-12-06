@@ -439,6 +439,35 @@ impl<'a> YamlText<'a> {
         None
     }
 
+    /// Whether the file has a top-level `section:`.
+    pub fn has_section(&self, section: &str) -> bool {
+        self.find_section(section).is_some()
+    }
+
+    /// The line after the last line of the section that is not blank.
+    pub fn find_section_end(&self, section: &str) -> Option<usize> {
+        let (first, last) = self.find_section(section)?;
+        let end = (first..last).rev().find(|index| !self.is_blank(*index));
+        Some(end.map_or(first, |index| index + 1))
+    }
+
+    /// The indent of the items of the section.
+    pub fn find_item_indent(&self, section: &str) -> Option<usize> {
+        let (first, last) = self.find_section(section)?;
+        (first..last)
+            .find(|index| self.code(*index).starts_with("- "))
+            .map(|index| self.indent(index))
+    }
+
+    /// The indent of the keys under an entry's `- name:` line.
+    pub fn find_key_indent(&self, entry: &Range<usize>) -> usize {
+        entry
+            .clone()
+            .skip(1)
+            .find(|index| !self.is_blank(*index))
+            .map_or(self.indent(entry.start) + 2, |index| self.indent(index))
+    }
+
     /// The source and table whose entry holds the line.
     pub fn find_table_entry_at(&self, line: usize) -> Option<(String, String, Range<usize>)> {
         let (first, last) = self.find_section("sources")?;

@@ -1,0 +1,240 @@
+//! Columns in YAML: the ones a model returns and its entry does not list, and the
+//! entry of a model that has none.
+
+use std::path::{Path, PathBuf};
+
+use s2_graph::NodeLineage;
+use s2_project::{Contract, NodeId, ProjectNode};
+use s2_sql::{SqlText, TextSpan};
+
+use crate::World;
+use crate::changes::{ChangeSet, Edit, NewFile, Proof};
+use crate::names::same_column;
+use crate::refusal::Refusal;
+use crate::star::nothing;
+use crate::yaml::YamlText;
+
+/// What a new entry says about a column.
+struct Style {
+    description: bool,
+    data_type: bool,
+}
+
+/// The columns of the model that its YAML entry does not list, or the whole entry.
+pub fn plan_yaml_columns(world: &World, model: &NodeId) -> Result<ChangeSet, Refusal> {
+    let node = world.project.snapshot.nodes.get(model).ok_or(Refusal::NoName)?;
+    let lineage = world.project.lineage.find_node(model).ok_or(Refusal::NoName)?;
+    if lineage.columns.is_empty() {
+        return Err(nothing(&format!("{} returns no column that is known.", node.name)));
+    }
+    match find_entry_file(world, node) {
+        Some((path, text)) => add_columns(world, node, lineage, &path, &text),
+        None => describe_model(world, node, lineage),
+    }
+}
+
+/// The file whose `models:` or `snapshots:` has an entry named like the model.
+fn find_entry_file(world: &World, node: &ProjectNode) -> Option<(PathBuf, String)> {
+    let mut candidates: Vec<PathBuf> = node.yaml_path.iter().cloned().collect();
+    candidates.extend(world.files.list_files());
+    for path in candidates {
+        if path.extension().is_none_or(|ext| ext != "yml") {
+            continue;
+        }
+        let Some(text) = world.files.read_file(&path) else {
+            continue;
+        };
+        let yaml = YamlText::new(&text);
+        let found = ["models", "snapshots"]
+            .iter()
+            .any(|section| yaml.find_entry(section, &node.name).is_some());
+        if found {
+            return Some((path, text));
+        }
+    }
+    None
+}
+
+fn add_columns(
+    world: &World,
+    node: &ProjectNode,
+    lineage: &NodeLineage,
+    path: &Path,
+    text: &str,
+) -> Result<ChangeSet, Refusal> {
+    let yaml = YamlText::new(text);
+    let entry = ["models", "snapshots"]
+        .iter()
+        .find_map(|section| yaml.find_entry(section, &node.name))
+        .ok_or(Refusal::NoName)?;
+    let listed = yaml.find_columns(entry.clone());
+    let missing: Vec<&s2_graph::NodeColumn> = lineage
+        .columns
+        .iter()
+        .filter(|column| !listed.iter().any(|known| same_column(&known.name, &column.name)))
+        .collect();
+    if missing.is_empty() {
+        let name = path.file_name().map(|name| name.to_string_lossy().to_string()).unwrap_or_default();
+        return Err(nothing(&format!("{name} lists every column of {}.", node.name)));
+    }
+    let style = Style {
+        description: node.declared_columns.iter().any(|column| !column.description.is_empty()),
+        data_type: node.declared_columns.iter().any(|column| column.data_type.is_some()),
+    };
+    let sql = SqlText::new(text);
+    let (offset, mut written) = match listed.last() {
+        Some(last) => {
+            let indent = yaml_indent_of(&yaml, last.lines.start);
+            let end = last.lines.end;
+            let at = match end < yaml.line_count() {
+                true => yaml.line_start(end),
+                false => text.len(),
+            };
+            (at, column_lines(&missing, &style, indent, false))
+        }
+        None => {
+            let key_indent = yaml.find_key_indent(&entry);
+            let end = entry.end;
+            let at = match end < yaml.line_count() {
+                true => yaml.line_start(end),
+                false => text.len(),
+            };
+            let mut lines = format!("{}columns:\n", " ".repeat(key_indent));
+            lines.push_str(&column_lines(&missing, &style, key_indent + 2, false));
+            (at, lines)
+        }
+    };
+    if offset == text.len() && !text.is_empty() && !text.ends_with('\n') {
+        written.insert(0, '\n');
+    }
+    let count = missing.len();
+    let noun = if count == 1 { "column" } else { "columns" };
+    let file_name = path.file_name().map(|name| name.to_string_lossy().to_string()).unwrap_or_default();
+    let mut changes = ChangeSet::new(format!("Add {count} {noun} to {file_name}"), Proof::NothingRead);
+    changes.edits.push(Edit::replace(
+        path.to_path_buf(),
+        &sql,
+        TextSpan::new(offset, offset),
+        &written,
+        None,
+    ));
+    let _ = world;
+    Ok(changes)
+}
+
+/// The indent of the `- name:` line.
+fn yaml_indent_of(yaml: &YamlText, line: usize) -> usize {
+    let text = yaml.line_text(line);
+    text.len() - text.trim_start().len()
+}
+
+/// `- name:` lines of columns written at `indent`.
+fn column_lines(
+    columns: &[&s2_graph::NodeColumn],
+    style: &Style,
+    indent: usize,
+    every_type: bool,
+) -> String {
+    let mut lines = String::new();
+    for column in columns {
+        lines.push_str(&format!("{}- name: {}\n", " ".repeat(indent), column.name));
+        let inner = " ".repeat(indent + 2);
+        if style.description {
+            lines.push_str(&format!("{inner}description: \"\"\n"));
+        }
+        let typed = (style.data_type || every_type).then_some(column.data_type.as_ref()).flatten();
+        if let Some(data_type) = typed {
+            lines.push_str(&format!("{inner}data_type: {data_type}\n"));
+        }
+    }
+    lines
+}
+
+/// A model without an entry: its own file, or the one `models:` list of its folder.
+fn describe_model(
+    world: &World,
+    node: &ProjectNode,
+    lineage: &NodeLineage,
+) -> Result<ChangeSet, Refusal> {
+    let folder = node
+        .file_path
+        .as_ref()
+        .and_then(|file| file.parent())
+        .map(Path::to_path_buf)
+        .unwrap_or_default();
+    let siblings = find_lists_in(world, &folder);
+    let every_type = node.config.contract == Contract::Enforced;
+    let style = Style {
+        description: true,
+        data_type: false,
+    };
+    let columns: Vec<&s2_graph::NodeColumn> = lineage.columns.iter().collect();
+    match siblings.as_slice() {
+        [(path, text)] => {
+            let yaml = YamlText::new(text);
+            let indent = yaml.find_item_indent("models").unwrap_or(2);
+            let end = yaml.find_section_end("models").unwrap_or(0);
+            let at = match end < yaml.line_count() {
+                true => yaml.line_start(end),
+                false => text.len(),
+            };
+            let mut written = write_entry(node, &columns, &style, indent, every_type);
+            if at == text.len() && !text.is_empty() && !text.ends_with('\n') {
+                written.insert(0, '\n');
+            }
+            let name = path.file_name().map(|name| name.to_string_lossy().to_string()).unwrap_or_default();
+            let mut changes = ChangeSet::new(format!("Describe {} in {name}", node.name), Proof::NothingRead);
+            changes.edits.push(Edit::replace(
+                path.clone(),
+                &SqlText::new(text),
+                TextSpan::new(at, at),
+                &written,
+                None,
+            ));
+            Ok(changes)
+        }
+        _ => {
+            let path = folder.join(format!("{}.yml", node.name));
+            let body = write_entry(node, &columns, &style, 2, every_type);
+            let text = format!("version: 2\n\nmodels:\n{body}");
+            let mut changes = ChangeSet::new(
+                format!("Describe {} in {}.yml", node.name, node.name),
+                Proof::NothingRead,
+            );
+            changes.new_files.push(NewFile { path, text });
+            Ok(changes)
+        }
+    }
+}
+
+/// The YAML files of the folder that have a `models:` list.
+fn find_lists_in(world: &World, folder: &Path) -> Vec<(PathBuf, String)> {
+    let mut found = Vec::new();
+    for path in world.files.list_files() {
+        let direct = path.parent() == Some(folder);
+        if !direct || path.extension().is_none_or(|ext| ext != "yml") {
+            continue;
+        }
+        let Some(text) = world.files.read_file(&path) else {
+            continue;
+        };
+        if YamlText::new(&text).has_section("models") {
+            found.push((path, text));
+        }
+    }
+    found
+}
+
+fn write_entry(
+    node: &ProjectNode,
+    columns: &[&s2_graph::NodeColumn],
+    style: &Style,
+    indent: usize,
+    every_type: bool,
+) -> String {
+    let pad = " ".repeat(indent);
+    let inner = " ".repeat(indent + 2);
+    let mut text = format!("{pad}- name: {}\n{inner}description: \"\"\n{inner}columns:\n", node.name);
+    text.push_str(&column_lines(columns, style, indent + 4, every_type));
+    text
+}
