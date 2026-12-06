@@ -16,8 +16,8 @@ mod text;
 mod yaml_place;
 
 pub use command::{
-    DbtCommand, ProjectSettings, compose_arguments, quote_shown, show_command_line,
-    show_profiles_dir,
+    DbtCommand, ProjectSettings, compose_arguments, find_default_target, quote_shown,
+    show_command_line, show_profiles_dir,
 };
 pub use outcome::{
     DbtRun, ModelOutcome, ModelState, NameLocator, Place, Point, Problem, ProblemCode,

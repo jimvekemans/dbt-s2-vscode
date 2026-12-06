@@ -167,3 +167,109 @@ pub fn show_profiles_dir(project_dir: &Path, profiles_dir: &Path) -> String {
         Err(_) => profiles_dir.display().to_string(),
     }
 }
+
+/// The target dbt uses when none is given: `target:` of the project's profile in
+/// `profiles.yml`, read from `profiles_dir`, else the project folder, else `~/.dbt`.
+pub fn find_default_target(
+    project_dir: &Path,
+    profiles_dir: Option<&Path>,
+    home: Option<&Path>,
+) -> Option<String> {
+    let project = std::fs::read_to_string(project_dir.join("dbt_project.yml")).ok()?;
+    let profile = read_top_key(&project, "profile")?;
+    let folders = [
+        profiles_dir.map(Path::to_path_buf),
+        Some(project_dir.to_path_buf()),
+        home.map(|home| home.join(".dbt")),
+    ];
+    let profiles = folders
+        .into_iter()
+        .flatten()
+        .find_map(|folder| std::fs::read_to_string(folder.join("profiles.yml")).ok())?;
+    read_profile_target(&profiles, &profile)
+}
+
+fn unquote(value: &str) -> &str {
+    value
+        .split(" #")
+        .next()
+        .unwrap_or(value)
+        .trim()
+        .trim_matches(|found| found == '"' || found == '\'')
+}
+
+fn read_top_key(yaml: &str, key: &str) -> Option<String> {
+    yaml.lines().find_map(|line| {
+        let value = line.strip_prefix(key)?.trim_start().strip_prefix(':')?;
+        let value = unquote(value);
+        (!value.is_empty()).then(|| value.to_string())
+    })
+}
+
+/// `target:` directly under `<profile>:`; none when it is templated.
+fn read_profile_target(profiles: &str, profile: &str) -> Option<String> {
+    let mut inside = false;
+    let mut child_indent = None;
+    for line in profiles.lines() {
+        let trimmed = line.trim_start();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        let indent = line.len() - trimmed.len();
+        if indent == 0 {
+            inside = trimmed
+                .split(':')
+                .next()
+                .is_some_and(|key| unquote(key) == profile);
+            child_indent = None;
+            continue;
+        }
+        if !inside {
+            continue;
+        }
+        let child = *child_indent.get_or_insert(indent);
+        if indent != child {
+            continue;
+        }
+        if let Some(value) = trimmed.strip_prefix("target:") {
+            let value = unquote(value);
+            return (!value.is_empty() && !value.contains("{{"))
+                .then(|| value.to_string());
+        }
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_default_target_is_the_profiles() {
+        let profiles = "\
+other:
+  target: prod
+live_shop:
+  outputs:
+    dev:
+      target: inner
+  target: \"default\"  # the default
+templated:
+  target: \"{{ env_var('T') }}\"
+";
+        assert_eq!(
+            read_profile_target(profiles, "live_shop").as_deref(),
+            Some("default")
+        );
+        assert_eq!(
+            read_profile_target(profiles, "other").as_deref(),
+            Some("prod")
+        );
+        assert_eq!(read_profile_target(profiles, "templated"), None);
+        assert_eq!(read_profile_target(profiles, "missing"), None);
+        assert_eq!(
+            read_top_key("name: x\nprofile: 'live_shop'\n", "profile").as_deref(),
+            Some("live_shop")
+        );
+    }
+}
