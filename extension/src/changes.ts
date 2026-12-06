@@ -24,7 +24,8 @@ export class ChangePlaces implements vscode.Disposable {
       }),
       vscode.workspace.onDidChangeTextDocument((event) => {
         const planned = this.planned;
-        if (!planned) return;
+        // The preview shows the change in documents of its own before the editor makes it.
+        if (!planned || event.document.uri.scheme !== "file") return;
         const path = event.document.uri.fsPath;
         const made = event.contentChanges.some((change) =>
           isPlannedEdit(planned, pathOf, { path, line: change.range.start.line, character: change.range.start.character, text: change.text }),
