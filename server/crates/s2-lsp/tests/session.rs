@@ -792,7 +792,7 @@ fn hover_matches_the_golden_text() {
 
 fn hover_links_land_on_the_column_they_name() {
     let mut client = Client::started_and_ready("hover-links", &[]);
-    let at = client.at("models/marts/dim_customer.sql", "h.customer_bk", 2);
+    let at = client.at("models/marts/dim_customer.sql", "n.customer_name_uc", 2);
     let hover = client.request("textDocument/hover", at);
     let text = hover["contents"]["value"].as_str().unwrap().to_string();
     // `[model.column](file:///...sql#L<line>,<character>)`, the first into a model file.

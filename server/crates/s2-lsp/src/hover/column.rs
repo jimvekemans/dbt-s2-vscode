@@ -88,7 +88,11 @@ pub fn describe_item(
         }
         None => describe_step(view, item, expression),
     };
-    if matches!(facts.made, Some(Made::Copied | Made::Renamed)) {
+    let copies_a_name = !expression.is_empty()
+        && expression
+            .chars()
+            .all(|c| c.is_alphanumeric() || c == '_' || c == '.' || c == '`');
+    if copies_a_name || matches!(facts.made, Some(Made::Copied | Made::Renamed)) {
         facts.expression = None;
         facts.read_from = find_read_from(view, item);
     }
