@@ -928,3 +928,42 @@ fn a_use_made_from_kept_calls_is_the_use_made_from_the_query() {
         "{whole:?}"
     );
 }
+
+#[test]
+fn a_wide_character_before_the_word_typed_is_not_a_panic() {
+    let fixture = prepare_fixture();
+    let world = fixture.world(FileKind::Scratch);
+    for text in [
+        "select x × y▮",
+        "select x ×▮",
+        "select €x▮",
+        "select a, —b▮",
+        "select naïve, coût▮",
+        "select date_format(a, ×▮",
+        "select coalesce(a, « ▮",
+    ] {
+        let cursor = locate_in_template(&fixture, text, &world);
+        gather_candidates(&cursor, &world);
+        prepare_signature_help(&cursor, &world);
+    }
+    let list = list_at(&fixture, "select x × ▮", FileKind::Scratch);
+    assert!(!labels(&list).is_empty(), "{:?}", list.empty_because);
+    let cursor = locate_in_template(&fixture, "select date_format(a, ×▮", &world);
+    let help = prepare_signature_help(&cursor, &world).expect("a signature");
+    let active = help.parameters[help.active];
+    assert_eq!(&help.label[active.start..active.end], "format");
+}
+
+#[test]
+fn every_prefix_of_a_text_with_wide_characters_completes_without_a_panic() {
+    let fixture = prepare_fixture();
+    let world = fixture.world(FileKind::Scratch);
+    let template = "select x × y, «a», naïve, date_format(a, ×, 'é') from customers c \
+        where ‘é’ = 'ü' and coût > 1 group by €, — order by 日本 limit 5";
+    for offset in (0..=template.len()).filter(|&at| template.is_char_boundary(at)) {
+        let text = format!("{}▮{}", &template[..offset], &template[offset..]);
+        let cursor = locate_in_template(&fixture, &text, &world);
+        gather_candidates(&cursor, &world);
+        prepare_signature_help(&cursor, &world);
+    }
+}

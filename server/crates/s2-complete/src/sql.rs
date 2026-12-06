@@ -88,11 +88,12 @@ fn gather_read_names(tokens: &[Token]) -> Vec<String> {
 }
 
 fn locate_item_place(before: &str) -> SelectItemPlace {
-    let trimmed = before.trim_end();
-    let last_word_start = trimmed
-        .rfind(|character: char| !(character.is_alphanumeric() || character == '_'))
-        .map_or(0, |at| at + 1);
-    match trimmed[last_word_start..].eq_ignore_ascii_case("select") {
+    let last_word = before
+        .trim_end()
+        .rsplit(|character: char| !(character.is_alphanumeric() || character == '_'))
+        .next()
+        .unwrap_or_default();
+    match last_word.eq_ignore_ascii_case("select") {
         true => SelectItemPlace::FirstItem,
         false => SelectItemPlace::Elsewhere,
     }
