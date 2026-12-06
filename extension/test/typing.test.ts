@@ -47,7 +47,7 @@ test("a_loose_sql_file_goes_to_the_only_project_of_its_folder", () => {
   // Two projects in the folder: loose files are not served.
   const two = layout(["/w"], ["/w/shop", "/w/stock"]);
   assert.equal(routeOf(file("/w/scratch/try.sql"), two, ["/w"]), undefined);
-  assert.deepEqual(syncFilters("/w/shop", two, ["/w"]), [{ scheme: "file", under: "/w/shop", files: "sql" }, { scheme: "untitled", language: "sql" }, { scheme: "untitled", language: "jinja-sql" }]);
+  assert.deepEqual(syncFilters("/w/shop", two, ["/w"]), [{ scheme: "file", under: "/w/shop", files: "sql" }, { scheme: "file", under: "/w/shop", files: "yaml" }, { scheme: "untitled", language: "sql" }, { scheme: "untitled", language: "jinja-sql" }]);
 });
 
 test("a_file_of_a_project_is_not_scratch", () => {
@@ -97,17 +97,18 @@ test("no_document_goes_to_two_servers", () => {
   assert.ok(layouts > 50 && served > 1000, `${layouts} layouts, ${served} documents served`);
 });
 
-test("project_yaml_goes_to_its_server_only_when_switched_on", () => {
-  assert.equal(PROJECT_YAML_TO_SERVER, false);
+test("project_yaml_goes_to_its_server", () => {
+  assert.equal(PROJECT_YAML_TO_SERVER, true);
   const projects = layout(["/w"], ["/w/shop"]);
   const yml = file("/w/shop/models/_marts.yml", "yaml");
-  assert.equal(routeOf(yml, projects, ["/w"]), undefined);
-  assert.deepEqual(routeOf(yml, projects, ["/w"], true), { projectDir: "/w/shop", scratch: false });
-  assert.deepEqual(routeOf(file("/w/shop/dbt_project.yaml", "yaml"), projects, ["/w"], true), { projectDir: "/w/shop", scratch: false });
+  assert.deepEqual(routeOf(yml, projects, ["/w"]), { projectDir: "/w/shop", scratch: false });
+  assert.deepEqual(routeOf(file("/w/shop/dbt_project.yaml", "yaml"), projects, ["/w"]), { projectDir: "/w/shop", scratch: false });
   // YAML outside the project is never scratch.
-  assert.equal(routeOf(file("/w/ci.yml", "yaml"), projects, ["/w"], true), undefined);
-  assert.ok(!syncFilters("/w/shop", projects, ["/w"]).some((f) => f.scheme === "file" && f.files === "yaml"));
-  assert.ok(syncFilters("/w/shop", projects, ["/w"], true).some((f) => f.scheme === "file" && f.files === "yaml" && f.under === "/w/shop"));
+  assert.equal(routeOf(file("/w/ci.yml", "yaml"), projects, ["/w"]), undefined);
+  assert.ok(syncFilters("/w/shop", projects, ["/w"]).some((f) => f.scheme === "file" && f.files === "yaml" && f.under === "/w/shop"));
+  // Switched off, as the flag can be: the YAML stays with the editor.
+  assert.equal(routeOf(yml, projects, ["/w"], false), undefined);
+  assert.ok(!syncFilters("/w/shop", projects, ["/w"], false).some((f) => f.scheme === "file" && f.files === "yaml"));
 });
 
 test("a_scratch_file_names_its_project_in_the_tooltip", () => {

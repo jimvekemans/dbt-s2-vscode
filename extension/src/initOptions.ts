@@ -2,10 +2,10 @@
 
 import type { InitializationOptions } from "./generated/InitializationOptions";
 import type { LintOptions } from "./generated/LintOptions";
-import type { EditorOptions } from "./pendingProtocol";
+import type { EditorOptions } from "./generated/EditorOptions";
 import { expandPath } from "./serverPath";
 
-/** `editor` is hand-written until the server's protocol export holds it. */
+/** What the extension always sends: `diagnostics.asYouType` and the `editor` options. */
 export type StartOptions = InitializationOptions & { diagnostics: { asYouType: boolean }; editor: EditorOptions };
 
 export interface StartSettings {

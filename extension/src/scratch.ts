@@ -3,7 +3,7 @@
 import * as path from "node:path";
 
 /** The project's YAML goes to its server (completion and hover), once the server reads it as YAML. */
-export const PROJECT_YAML_TO_SERVER = false;
+export const PROJECT_YAML_TO_SERVER = true;
 
 /** Untitled documents in these languages are scratch SQL. */
 export const SCRATCH_LANGUAGES = ["sql", "jinja-sql"];

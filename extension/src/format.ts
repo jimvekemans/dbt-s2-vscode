@@ -1,6 +1,6 @@
 // Formatting: whether a request belongs to a save, and what its answer does. No `vscode` import: unit-tested.
 
-import type { FormatDocumentResult } from "./pendingProtocol";
+import type { FormatDocumentResult } from "./generated/FormatDocumentResult";
 
 /**
  * The saves VS Code announced (`onWillSaveTextDocument`) and that have not ended. VS Code runs
