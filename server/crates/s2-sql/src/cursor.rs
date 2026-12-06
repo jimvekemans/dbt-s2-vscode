@@ -352,37 +352,108 @@ fn read_qualifier(tokens: &[LocatedToken]) -> Vec<String> {
     parts
 }
 
-/// Scans back from the cursor through the parentheses it is in to the clause word.
+/// What a parenthesis the cursor is in holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Bracket {
+    /// A subquery or a CTE body: clause words inside are its own.
+    Query,
+    /// `over (…)` or `window w as (…)`.
+    Window,
+    /// A query about to start: `as (`, `from (`, `exists (` with nothing in it yet.
+    QueryToCome,
+    /// A call or a list: its words (`trim(x from y)`, `substring(x for 3)`) are the
+    /// call's own; the clause is the one the call sits in.
+    Call,
+}
+
+/// The innermost parenthesis still open before `end`.
+fn find_open_paren(tokens: &[LocatedToken], end: usize) -> Option<usize> {
+    let mut depth = 0usize;
+    for position in (0..end).rev() {
+        match tokens[position].token {
+            Token::RParen => depth += 1,
+            Token::LParen if depth > 0 => depth -= 1,
+            Token::LParen => return Some(position),
+            _ => {}
+        }
+    }
+    None
+}
+
+fn classify_bracket(tokens: &[LocatedToken], open: usize, end: usize) -> Bracket {
+    let opens_query = tokens.get(open + 1).is_some_and(|next| {
+        open + 1 < end
+            && matches!(keyword_of(&next.token), Keyword::SELECT | Keyword::WITH)
+    });
+    let previous = open
+        .checked_sub(1)
+        .map_or(Keyword::NoKeyword, |at| keyword_of(&tokens[at].token));
+    let empty = open + 1 == end;
+    match previous {
+        _ if opens_query => Bracket::Query,
+        Keyword::OVER => Bracket::Window,
+        Keyword::AS if !empty => Bracket::Window,
+        Keyword::AS
+        | Keyword::FROM
+        | Keyword::JOIN
+        | Keyword::EXISTS
+        | Keyword::LATERAL
+            if empty =>
+        {
+            Bracket::QueryToCome
+        }
+        _ => Bracket::Call,
+    }
+}
+
+/// The brackets around the cursor, innermost first, up to the query level it is in.
+fn gather_brackets(tokens: &[LocatedToken]) -> Vec<(usize, Bracket)> {
+    let mut found = Vec::new();
+    let mut end = tokens.len();
+    while let Some(open) = find_open_paren(tokens, end) {
+        let bracket = classify_bracket(tokens, open, end);
+        found.push((open, bracket));
+        if bracket != Bracket::Call {
+            break;
+        }
+        end = open;
+    }
+    found
+}
+
+/// Out through the calls the cursor is in to the query level, then back to the clause
+/// word of that level.
 fn locate_clause(tokens: &[LocatedToken]) -> Clause {
+    let brackets = gather_brackets(tokens);
+    let level_end = brackets.last().map_or(tokens.len(), |(open, _)| *open);
+    match brackets.last() {
+        Some((_, Bracket::Window)) => return Clause::Window,
+        Some((_, Bracket::QueryToCome)) => return Clause::QueryStart,
+        Some((open, Bracket::Query)) => {
+            let calls = brackets.len() - 1;
+            let end = match calls {
+                0 => tokens.len(),
+                _ => brackets[calls - 1].0,
+            };
+            return read_clause(&tokens[open + 1..end]);
+        }
+        _ => {}
+    }
+    read_clause(&tokens[..level_end])
+}
+
+/// The clause word nearest the end of one query level's tokens.
+fn read_clause(tokens: &[LocatedToken]) -> Clause {
     let keyword_at = |at: Option<usize>| {
         at.map_or(Keyword::NoKeyword, |at| keyword_of(&tokens[at].token))
     };
     let mut depth = 0usize;
-    // An ORDER BY found inside parentheses may belong to a window.
-    let mut order_by = false;
     for position in (0..tokens.len()).rev() {
         let token = &tokens[position].token;
         let previous = keyword_at(position.checked_sub(1));
         match token {
             Token::RParen => depth += 1,
-            Token::LParen if depth > 0 => depth -= 1,
-            Token::LParen => {
-                let last = position + 1 == tokens.len();
-                match (order_by, previous) {
-                    (true, Keyword::OVER | Keyword::AS) => return Clause::Window,
-                    (true, _) => return Clause::OrderBy,
-                    (false, Keyword::OVER) => return Clause::Window,
-                    (
-                        false,
-                        Keyword::AS
-                        | Keyword::FROM
-                        | Keyword::JOIN
-                        | Keyword::EXISTS
-                        | Keyword::LATERAL,
-                    ) if last => return Clause::QueryStart,
-                    _ => {}
-                }
-            }
+            Token::LParen => depth = depth.saturating_sub(1),
             Token::Word(_) if depth == 0 => {
                 let before_previous = keyword_at(position.checked_sub(2));
                 let clause = match keyword_of(token) {
@@ -416,22 +487,25 @@ fn locate_clause(tokens: &[LocatedToken]) -> Clause {
                     Keyword::WITH => Some(Clause::CteList),
                     _ => None,
                 };
-                match (order_by, clause) {
-                    (true, Some(Clause::Window)) => return Clause::Window,
-                    (true, Some(_)) => return Clause::OrderBy,
-                    (false, Some(Clause::OrderBy)) => order_by = true,
-                    (false, Some(clause)) => return clause,
-                    (_, None) => {}
+                if let Some(clause) = clause {
+                    return clause;
                 }
             }
             _ => {}
         }
     }
-    match order_by {
-        true => Clause::OrderBy,
-        false => Clause::QueryStart,
-    }
+    Clause::QueryStart
 }
+
+/// Inside a call, these words of its own syntax are followed by a value.
+const CALL_WORDS: &[Keyword] = &[
+    Keyword::FROM,
+    Keyword::FOR,
+    Keyword::IN,
+    Keyword::USING,
+    Keyword::SEPARATOR,
+    Keyword::BY,
+];
 
 /// After these words a name can be written.
 const NAME_BEFORE: &[Keyword] = &[
@@ -481,6 +555,10 @@ fn locate_slot(tokens: &[LocatedToken]) -> Slot {
     let Some(last) = tokens.last() else {
         return Slot::Name;
     };
+    let in_call = matches!(gather_brackets(tokens).first(), Some((_, Bracket::Call)));
+    if in_call && CALL_WORDS.contains(&keyword_of(&last.token)) {
+        return Slot::Name;
+    }
     let previous = tokens.len().checked_sub(2).map(|at| &tokens[at].token);
     match &last.token {
         Token::Word(word) if word.quote_style.is_some() => Slot::Continuation,

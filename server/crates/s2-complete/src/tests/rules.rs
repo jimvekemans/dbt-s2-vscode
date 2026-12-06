@@ -755,3 +755,45 @@ fn a_column_only_read_shows_how_many_models_read_it() {
     );
     assert!(!gather_candidates(&cursor, &world).items.is_empty());
 }
+
+#[test]
+fn a_word_inside_a_call_offers_columns_not_tables() {
+    let fixture = prepare_fixture();
+    let from = "from {{ ref('sat_order') }} as s join {{ ref('dim_order') }} as d on d.hub_order_hkey = s.hub_order_hkey";
+    let cases = [
+        format!(
+            "select md5(concat(trim(both ' ' from replace(coalesce(trim((▮) :> text), ''), 'x', 'y')), '|')) as k {from}"
+        ),
+        format!("select trim(both ' ' from ▮) {from}"),
+        format!("select substring(s.amount from ▮ for 2) {from}"),
+        format!("select substring(s.amount from 1 for ▮) {from}"),
+        format!("select substring(s.amount from locate('-', ▮) + 1) {from}"),
+        format!("select position('-' in ▮) {from}"),
+        format!("select group_concat(s.amount order by ▮) {from}"),
+        format!("select group_concat(s.amount separator ▮) {from}"),
+        format!("select rank() over (partition by ▮ order by s.amount) {from}"),
+        format!("select rank() over (partition by s.amount order by ▮) {from}"),
+        format!("select 1 {from} where extract(year from ▮) = 2020"),
+        "select 1 from {{ ref('sat_order') }} as s join {{ ref('dim_order') }} as d on extract(year from ▮) = 2020"
+            .to_string(),
+    ];
+    for text in &cases {
+        let list = list_at(&fixture, text, FileKind::Scratch);
+        let kinds: Vec<CandidateKind> =
+            list.items.iter().map(|item| item.kind).collect();
+        assert!(
+            !kinds.iter().any(|kind| matches!(
+                kind,
+                CandidateKind::Model | CandidateKind::Source
+            )),
+            "{text}: tables offered"
+        );
+        assert!(
+            list.items.iter().any(|item| matches!(&item.subject,
+                Subject::Column { column, .. } if column.name == "order_ts")),
+            "{text}: {:?} {:?}",
+            labels(&list),
+            list.empty_because
+        );
+    }
+}

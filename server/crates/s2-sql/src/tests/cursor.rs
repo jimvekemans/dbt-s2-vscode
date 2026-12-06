@@ -177,7 +177,7 @@ fn the_clause_is_read_from_the_words_before_the_cursor() {
         ),
         ("select a from t window w as (order by ▮", Clause::Window),
         ("with x as (select a from t order by ▮", Clause::OrderBy),
-        ("select group_concat(a order by ▮", Clause::OrderBy),
+        ("select group_concat(a order by ▮", Clause::SelectList),
         ("select a from t limit ▮", Clause::Limit),
         ("with x as (▮", Clause::QueryStart),
         ("select a from (▮", Clause::QueryStart),
@@ -185,6 +185,84 @@ fn the_clause_is_read_from_the_words_before_the_cursor() {
     ];
     for (text, clause) in cases {
         assert_eq!(place_of(text).clause, clause, "{text}");
+    }
+}
+
+#[test]
+fn a_word_of_a_call_is_not_a_clause() {
+    let cases = [
+        (
+            "select trim(both ' ' from ▮",
+            Clause::SelectList,
+            Slot::Name,
+        ),
+        (
+            "select substring(code from ▮",
+            Clause::SelectList,
+            Slot::Name,
+        ),
+        (
+            "select substring(code from 1 for ▮",
+            Clause::SelectList,
+            Slot::Name,
+        ),
+        ("select position('-' in ▮", Clause::SelectList, Slot::Name),
+        (
+            "select convert(code using ▮",
+            Clause::SelectList,
+            Slot::Name,
+        ),
+        ("select cast(code as ▮", Clause::SelectList, Slot::NewName),
+        (
+            "select group_concat(code order by ▮",
+            Clause::SelectList,
+            Slot::Name,
+        ),
+        (
+            "select group_concat(code separator ▮",
+            Clause::SelectList,
+            Slot::Name,
+        ),
+        (
+            "select percentile_cont(0.5) within group (order by ▮",
+            Clause::SelectList,
+            Slot::Name,
+        ),
+        (
+            "select rank() over (partition by a order by ▮",
+            Clause::Window,
+            Slot::Name,
+        ),
+        (
+            "select a from t where extract(year from ▮",
+            Clause::Where,
+            Slot::Name,
+        ),
+        (
+            "select a from t join u on extract(year from ▮",
+            Clause::JoinCondition,
+            Slot::Name,
+        ),
+        (
+            "select md5(concat(trim(both ' ' from replace(coalesce(trim((▮",
+            Clause::SelectList,
+            Slot::Name,
+        ),
+        (
+            "select a from t where a in (select trim(x from ▮",
+            Clause::SelectList,
+            Slot::Name,
+        ),
+        (
+            "select a from t group by substring(a from ▮",
+            Clause::GroupBy,
+            Slot::Name,
+        ),
+        ("select a from (▮", Clause::QueryStart, Slot::Name),
+    ];
+    for (text, clause, slot) in cases {
+        let place = place_of(text);
+        assert_eq!((place.clause, place.slot), (clause, slot), "{text}");
     }
 }
 
