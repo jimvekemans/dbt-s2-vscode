@@ -79,6 +79,10 @@ const TESTS: &[Test] = &[
         a_hover_on_a_large_model_answers_in_time,
     ),
     (
+        "a_hover_on_a_column_read_three_times_per_step_answers_in_time",
+        a_hover_on_a_column_read_three_times_per_step_answers_in_time,
+    ),
+    (
         "hovering_everywhere_never_fails",
         hovering_everywhere_never_fails,
     ),
@@ -1542,6 +1546,37 @@ fn a_hover_on_a_large_model_answers_in_time() {
     println!("    {} lines: {times:?}", text.lines().count());
     for (marker, took, answered) in times {
         assert!(answered, "{marker}");
+        assert!(took < Duration::from_secs(1), "{marker}: {took:?}");
+    }
+    client.shutdown();
+}
+
+/// Twenty CTEs that each read the column of the one before three times: the type
+/// of the last is found from one answer per step, not one per path.
+fn a_hover_on_a_column_read_three_times_per_step_answers_in_time() {
+    const CHAINED: &str = "models/marts/chained_model.sql";
+    let mut text = String::from(
+        "with c0 as (\n    select hub_customer_hkey as k from {{ ref('hub_customer') }}\n)",
+    );
+    for index in 1..=20 {
+        text.push_str(&format!(
+            ",\nc{index} as (\n    select k + k + k as k from c{}\n)",
+            index - 1
+        ));
+    }
+    text.push_str("\nselect k from c20\n");
+    let mut client = Client::start("chained-hover", &[(CHAINED, &text)], json!({}));
+    client.open(CHAINED, &text);
+    client.text_analysed(CHAINED, 1);
+    for (marker, shift) in [
+        ("select k from c20", 7),
+        ("k + k + k as k from c19", 13),
+        ("k + k + k as k from c9", 0),
+    ] {
+        let started = Instant::now();
+        let found = client.hover_in(CHAINED, &text, marker, shift);
+        let took = started.elapsed();
+        assert!(found.is_some(), "{marker}");
         assert!(took < Duration::from_secs(1), "{marker}: {took:?}");
     }
     client.shutdown();

@@ -39,11 +39,7 @@ impl<'a> ItemView<'a> {
     }
 
     fn types(&self) -> ItemTypes<'a> {
-        ItemTypes {
-            analysis: self.analysis,
-            render: self.render,
-            node: &self.file.node,
-        }
+        ItemTypes::new(self.analysis, self.render, &self.file.node)
     }
 }
 
