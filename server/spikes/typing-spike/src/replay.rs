@@ -81,6 +81,8 @@ struct Position<'p> {
     wanted: Wanted,
     from_after: FromAfter,
     table_place: Option<TablePlace>,
+    /// Inside a call whose own syntax has a word: `trim(x from y)`, `position(a in b)`.
+    in_worded_call: bool,
 }
 
 pub struct ReplayOptions<'a> {
@@ -255,6 +257,7 @@ pub fn run_replay(
     for way in [Way::Forward, Way::InPlace] {
         let mut rows: BTreeMap<NameKind, Row> = BTreeMap::new();
         let mut not_all_known = Row::default();
+        let mut worded_calls = (0usize, 0usize);
         let mut left_out: Option<&str> = None;
         let mut tables: BTreeMap<TablePlace, Row> = BTreeMap::new();
         let mut misses: BTreeMap<MissKey, usize> = BTreeMap::new();
@@ -291,6 +294,10 @@ pub fn run_replay(
                 }
             }
             rows.entry(position.kind).or_default().add(&measured);
+            if position.in_worded_call {
+                worded_calls.0 += 1;
+                worded_calls.1 += usize::from(measured.offered);
+            }
             if measured.columns == Columns::NotAllKnown {
                 not_all_known.add_all(&measured);
             }
@@ -306,6 +313,12 @@ pub fn run_replay(
         }
         print_rows(way, &rows, &tables, &misses);
         print_not_all_known(&not_all_known);
+        println!(
+            "  column inside a call with its own from, for, in, using, separator or order: {} positions, offered {} ({})",
+            worded_calls.0,
+            worded_calls.1,
+            share(worded_calls.1, worded_calls.0),
+        );
         print_times(&times, &slowest);
     }
     println!("panics caught: {panics}");
@@ -517,6 +530,55 @@ fn gather_query_facts(query: &Query, text: &SqlText) -> QueryFacts {
     gatherer.facts
 }
 
+/// The words a call's own syntax may hold.
+const CALL_WORDS: &[&str] = &["from", "for", "in", "using", "separator", "order"];
+
+/// Whether `span` sits in parentheses opened right after a name (a call) whose text
+/// holds one of `CALL_WORDS` outside nested parentheses.
+fn is_in_worded_call(sql: &str, span: TextSpan) -> bool {
+    let bytes = sql.as_bytes();
+    let mut depth = 0usize;
+    let mut open = None;
+    for at in (0..span.start).rev().take(4000) {
+        match bytes[at] {
+            b')' => depth += 1,
+            b'(' if depth > 0 => depth -= 1,
+            b'(' => {
+                open = Some(at);
+                break;
+            }
+            _ => {}
+        }
+    }
+    let Some(open) = open else {
+        return false;
+    };
+    let name = read_previous_word(sql, open);
+    if name.is_empty()
+        || matches!(
+            name.as_str(),
+            "in" | "from" | "join" | "as" | "exists" | "over"
+        )
+    {
+        return false;
+    }
+    let mut depth = 0usize;
+    let mut inside = String::new();
+    for &byte in &bytes[open + 1..] {
+        match byte {
+            b'(' => depth += 1,
+            b')' if depth == 0 => break,
+            b')' => depth -= 1,
+            _ if depth == 0 => inside.push(byte as char),
+            _ => {}
+        }
+    }
+    let inside = inside.to_lowercase();
+    inside
+        .split(|character: char| !(character.is_alphanumeric() || character == '_'))
+        .any(|word| CALL_WORDS.contains(&word))
+}
+
 /// The last word before `at`, lowercased.
 fn read_previous_word(sql: &str, at: usize) -> String {
     let before = sql[..at].trim_end();
@@ -608,6 +670,8 @@ fn gather_positions<'p>(
                 wanted,
                 from_after: facts.find_from_after(span),
                 table_place,
+                in_worded_call: kind == NameKind::Column
+                    && is_in_worded_call(sql, span),
             })
         })
         .collect()

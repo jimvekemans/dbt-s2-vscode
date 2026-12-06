@@ -177,15 +177,170 @@ fn the_clause_is_read_from_the_words_before_the_cursor() {
         ),
         ("select a from t window w as (order by ▮", Clause::Window),
         ("with x as (select a from t order by ▮", Clause::OrderBy),
-        ("select group_concat(a order by ▮", Clause::OrderBy),
+        ("select group_concat(a order by ▮", Clause::SelectList),
         ("select a from t limit ▮", Clause::Limit),
         ("with x as (▮", Clause::QueryStart),
-        ("select a from (▮", Clause::QueryStart),
+        ("select a from (▮", Clause::From),
         ("select a from t union ▮", Clause::QueryStart),
     ];
     for (text, clause) in cases {
         assert_eq!(place_of(text).clause, clause, "{text}");
     }
+}
+
+#[test]
+fn a_word_of_a_call_is_not_a_clause() {
+    let cases = [
+        (
+            "select trim(both ' ' from ▮",
+            Clause::SelectList,
+            Slot::Name,
+        ),
+        (
+            "select substring(code from ▮",
+            Clause::SelectList,
+            Slot::Name,
+        ),
+        (
+            "select substring(code from 1 for ▮",
+            Clause::SelectList,
+            Slot::Name,
+        ),
+        ("select position('-' in ▮", Clause::SelectList, Slot::Name),
+        (
+            "select convert(code using ▮",
+            Clause::SelectList,
+            Slot::Name,
+        ),
+        ("select cast(code as ▮", Clause::SelectList, Slot::NewName),
+        (
+            "select group_concat(code order by ▮",
+            Clause::SelectList,
+            Slot::Name,
+        ),
+        (
+            "select group_concat(code separator ▮",
+            Clause::SelectList,
+            Slot::Name,
+        ),
+        (
+            "select percentile_cont(0.5) within group (order by ▮",
+            Clause::SelectList,
+            Slot::Name,
+        ),
+        (
+            "select rank() over (partition by a order by ▮",
+            Clause::Window,
+            Slot::Name,
+        ),
+        (
+            "select a from t where extract(year from ▮",
+            Clause::Where,
+            Slot::Name,
+        ),
+        (
+            "select a from t join u on extract(year from ▮",
+            Clause::JoinCondition,
+            Slot::Name,
+        ),
+        (
+            "select md5(concat(trim(both ' ' from replace(coalesce(trim((▮",
+            Clause::SelectList,
+            Slot::Name,
+        ),
+        (
+            "select a from t where a in (select trim(x from ▮",
+            Clause::SelectList,
+            Slot::Name,
+        ),
+        (
+            "select a from t group by substring(a from ▮",
+            Clause::GroupBy,
+            Slot::Name,
+        ),
+        ("select a from (▮", Clause::From, Slot::Name),
+    ];
+    for (text, clause, slot) in cases {
+        let place = place_of(text);
+        assert_eq!((place.clause, place.slot), (clause, slot), "{text}");
+    }
+}
+
+const GROUP_ONE: &str = "select o.id, c.name\nfrom (orders as o inner join customers as c on o.customer_id = c.id)";
+const GROUP_NESTED: &str = "select o.id\nfrom (((orders as o left outer join customers as c on o.customer_id = c.id)\n    left join countries as k on c.country = k.code)\n    left join segments as s on c.segment = s.code)";
+const GROUP_JOINED: &str = "select o.id\nfrom stores as st\njoin (orders as o left outer join customers as c on o.customer_id = c.id) on st.id = o.store_id";
+
+/// The cursor put in place of the first `word` after `after` in `text`.
+fn put_cursor(text: &str, after: &str, word: &str) -> String {
+    let at = text.find(after).expect("the anchor") + after.len();
+    let found = text[at..].find(word).expect("the word") + at;
+    format!("{}▮{}", &text[..found], &text[found + word.len()..])
+}
+
+/// In place and forward (the text cut at the cursor).
+fn both_ways(text: &str) -> [String; 2] {
+    let cut = text.find('▮').unwrap() + '▮'.len_utf8();
+    [text.to_string(), text[..cut].to_string()]
+}
+
+#[test]
+fn a_join_group_in_brackets_reads_like_the_from_around_it() {
+    let cases = [
+        (put_cursor(GROUP_ONE, "from (", "orders"), Clause::From),
+        (
+            put_cursor(GROUP_ONE, "inner join ", "customers"),
+            Clause::From,
+        ),
+        (
+            put_cursor(GROUP_ONE, " on ", "o.customer_id"),
+            Clause::JoinCondition,
+        ),
+        (put_cursor(GROUP_NESTED, "from (((", "orders"), Clause::From),
+        (
+            put_cursor(GROUP_NESTED, "left outer join ", "customers"),
+            Clause::From,
+        ),
+        (
+            put_cursor(GROUP_NESTED, "left join ", "countries"),
+            Clause::From,
+        ),
+        (
+            put_cursor(GROUP_NESTED, "c.country = ", "k.code"),
+            Clause::JoinCondition,
+        ),
+        (
+            put_cursor(GROUP_NESTED, "c.segment = s.", "code"),
+            Clause::JoinCondition,
+        ),
+        (put_cursor(GROUP_JOINED, "join (", "orders"), Clause::From),
+        (
+            put_cursor(GROUP_JOINED, "outer join ", "customers"),
+            Clause::From,
+        ),
+        (
+            put_cursor(GROUP_JOINED, "c on ", "o.customer_id"),
+            Clause::JoinCondition,
+        ),
+        (
+            put_cursor(GROUP_JOINED, ") on ", "st.id"),
+            Clause::JoinCondition,
+        ),
+        ("select a from t, (▮".to_string(), Clause::From),
+        ("select a from t, (u join ▮".to_string(), Clause::From),
+    ];
+    for (text, clause) in &cases {
+        for text in both_ways(text) {
+            let place = place_of(&text);
+            assert_eq!((place.clause, place.slot), (*clause, Slot::Name), "{text}");
+        }
+    }
+    let opened = place_of("select a from (▮");
+    assert_eq!(opened.open_parenthesis, OpenParenthesis::QueryOrTables);
+    let with_table = place_of("select a from (▮ as o join b on 1 = 1)");
+    assert_eq!(with_table.open_parenthesis, OpenParenthesis::Other);
+    // A call in a group's condition stays a call.
+    let call = place_of("select a from (t join u on trim(both ' ' from ▮");
+    assert_eq!(call.clause, Clause::JoinCondition);
 }
 
 #[test]
