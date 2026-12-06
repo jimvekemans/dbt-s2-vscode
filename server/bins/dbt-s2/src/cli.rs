@@ -15,6 +15,7 @@ Examples:
   dbt-s2 preview --project . order_payments --cte paid
   dbt-s2 diagnose --project . models/marts/dim_customer.sql
   dbt-s2 format --project . models/marts/dim_customer.sql --check
+  dbt-s2 rename --project . hub_customer.hub_customer_hkey customer_hkey --dry-run
 
 Where the project comes from:
   --project <dir>    compile the project offline, in-process, with the embedded dbt
@@ -103,6 +104,34 @@ An empty list prints nothing, and the reason on standard error.
 Exit codes:
   0  a list was printed
   1  the list is empty, or the project does not compile
+  2  usage error";
+
+const RENAME_HELP: &str = "\
+Examples:
+  dbt-s2 rename --project . hub_customer.hub_customer_hkey customer_hkey --dry-run
+  dbt-s2 rename --project . raw.hub_customer.customer_bk customer_key
+  dbt-s2 rename --project . models/marts/customer_orders.sql --at 1:6 hubs --dry-run
+
+Renames a column of a model (<model>.<column>) or of a source (<source>.<table>.<column>)
+everywhere it means that column, and nowhere else: in the SQL of every model that reads
+it, in YAML keys and tests, through select * and into the arguments of Jinja calls. With
+--at, renames what stands at that place of the file instead, as F2 in the editor does: a
+CTE, a table alias, a column, a model inside ref( ), a macro. --at is a line and a
+column, both from 1, the column in characters.
+
+Before anything is written, every model the rename touches is rendered and traced again
+with the edits; each must return what it returned before. A model or macro is renamed
+by name and says so.
+
+Prints the report: what is renamed, the counts, how it was proven, every edit with its
+place, the places to change by hand and to look at, and what to do after the rename.
+Without --dry-run the files are written too, and a renamed model's file is renamed.
+When the rename cannot be made, nothing is written and the reason is printed on standard
+error.
+
+Exit codes:
+  0  renamed (with --dry-run: the rename can be made)
+  1  the rename cannot be made, or the project does not compile
   2  usage error";
 
 const FUNCTIONS_HELP: &str = "\
@@ -446,6 +475,10 @@ pub enum Command {
     /// The list the editor offers at a place of a file
     #[command(after_long_help = COMPLETE_HELP)]
     Complete(HoverArgs),
+
+    /// Rename a column, CTE, alias, model or macro where it means that thing
+    #[command(after_long_help = RENAME_HELP)]
+    Rename(RenameArgs),
 
     /// The functions of SingleStore, or the card of one
     #[command(after_long_help = FUNCTIONS_HELP)]
@@ -810,6 +843,36 @@ pub struct HoverArgs {
 }
 
 #[derive(Debug, Args)]
+pub struct RenameArgs {
+    /// What to rename: <model>.<column>, <source>.<table>.<column>, or with --at a file
+    /// of the project
+    pub target: String,
+
+    /// The new name
+    pub new_name: String,
+
+    /// The place of the name in the file, as <line>:<column>, both from 1
+    #[arg(long, value_parser = read_place)]
+    pub at: Option<Place>,
+
+    /// Print the report and write nothing
+    #[arg(long)]
+    pub dry_run: bool,
+
+    /// dbt project to rename in (holds dbt_project.yml)
+    #[arg(long, env = "DBT_S2_PROJECT", default_value = ".")]
+    pub project: PathBuf,
+
+    #[command(flatten)]
+    pub engine: EngineArgs,
+
+    /// Whether to use the warehouse columns kept for this project's connection (by
+    /// dbt-s2 sync or the editor)
+    #[arg(long, env = "DBT_S2_WAREHOUSE_COLUMNS", default_value = "kept")]
+    pub warehouse_columns: WarehouseColumnsArg,
+}
+
+#[derive(Debug, Args)]
 pub struct FunctionsArgs {
     /// A function; without one, every function is listed
     pub name: Option<String>,
@@ -981,6 +1044,7 @@ impl Command {
             | Command::Format(_)
             | Command::Hover(_)
             | Command::Complete(_)
+            | Command::Rename(_)
             | Command::Functions(_)
             | Command::Diagnose(_) => None,
             Command::Lineage(args) => Some(&args.source),
