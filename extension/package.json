@@ -476,7 +476,7 @@
         "editor.defaultFormatter": "dbt-s2.dbt-s2",
         "editor.semanticHighlighting.enabled": true,
         "editor.quickSuggestions": {
-          "other": "offWhenInlineCompletions",
+          "other": "on",
           "comments": "off",
           "strings": "on"
         }

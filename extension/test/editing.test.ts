@@ -68,7 +68,8 @@ test("jinja_sql_formats_with_dbt_s2_by_default", () => {
   const defaults = manifest.contributes.configurationDefaults["[jinja-sql]"];
   assert.equal(defaults["editor.defaultFormatter"], `${manifest.publisher}.${manifest.name}`);
   assert.equal(defaults["editor.semanticHighlighting.enabled"], true);
-  assert.equal(defaults["editor.quickSuggestions"].strings, "on");
+  // On also where an inline completion (Copilot) runs; inside ref('…') too.
+  assert.deepEqual(defaults["editor.quickSuggestions"], { other: "on", comments: "off", strings: "on" });
 });
 
 test("a_format_request_within_a_save_is_on_save", () => {
