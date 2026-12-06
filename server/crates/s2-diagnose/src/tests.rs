@@ -479,7 +479,7 @@ fn every_problem_matches_its_golden() {
                 Severity::Warning => "warning",
                 Severity::Hint => "hint",
             };
-            format!("{:<18}{severity:<9}{}", code.id(), code.describe())
+            format!("{:<22}{severity:<9}{}", code.id(), code.describe())
         })
         .collect();
     assert_eq!(codes.join("\n"), golden_blocks("codes")[0]);
@@ -600,4 +600,187 @@ fn every_prefix_of_the_model_is_analysed() {
             .count();
         assert!(errors <= 1, "{:#?}", problems);
     }
+}
+
+/// The two problems of the function catalogue, of a scratch text.
+fn function_problems(template: &str) -> Vec<Problem> {
+    analyse(template, TextKind::Scratch)
+        .problems
+        .into_iter()
+        .filter(|problem| {
+            matches!(
+                problem.code,
+                ProblemCode::UnsupportedFunction | ProblemCode::ArgumentCount
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn an_unsupported_function_is_an_error_at_its_name() {
+    let blocks = golden_blocks("unsupported-function");
+    let template = "select cume_dist() over (order by amount) from analytics.sat_order";
+    let found = function_problems(template);
+    assert_eq!(found.len(), 1, "{found:#?}");
+    assert_eq!(found[0].code, ProblemCode::UnsupportedFunction);
+    assert_eq!(found[0].severity, Severity::Error);
+    assert_eq!(found[0].message, blocks[0]);
+    assert_eq!(place(template, found[0].at), "1:8-1:17");
+    assert!(found[0].fixes.is_empty());
+
+    let found = function_problems("select collect(order_ts) from analytics.sat_order");
+    assert_eq!(found.len(), 1, "{found:#?}");
+    assert_eq!(found[0].message, blocks[1]);
+    assert_eq!(found[0].severity, Severity::Error);
+
+    // The same call in a subquery, a CTE and the second side of a union.
+    for template in [
+        "select * from (select collect(order_ts) as c from analytics.sat_order) s",
+        "with c as (select collect(order_ts) as v from analytics.sat_order) select * from c",
+        "select 1 as v union all select collect(order_ts) from analytics.sat_order",
+    ] {
+        assert_eq!(function_problems(template).len(), 1, "{template}");
+    }
+
+    // Inside the body of a stored procedure it is how the function is used.
+    let procedure = "create or replace procedure p() as declare x array(int) = collect(1); \
+                     begin echo select collect(order_ts) from analytics.sat_order; end";
+    assert!(function_problems(procedure).is_empty());
+    let insert = "insert into t select collect(order_ts) from analytics.sat_order";
+    assert!(
+        function_problems(insert).is_empty(),
+        "only queries are read"
+    );
+}
+
+#[test]
+fn a_wrong_number_of_arguments_is_an_error_at_the_name() {
+    let blocks = golden_blocks("argument-count");
+    let base = customer_orders();
+    let template = change_line(&base, 44, "    sum(amount, 2) as total_amount,");
+    let found = function_problems(&template);
+    assert_eq!(found.len(), 1, "{found:#?}");
+    assert_eq!(found[0].code, ProblemCode::ArgumentCount);
+    assert_eq!(found[0].severity, Severity::Error);
+    assert_eq!(found[0].message, blocks[0]);
+    assert_eq!(place(&template, found[0].at), "44:5-44:8");
+    assert!(
+        only_problem(&template).code == ProblemCode::ArgumentCount,
+        "and no other problem in a model"
+    );
+
+    let template = "select nullif(amount) from analytics.sat_order";
+    let found = function_problems(template);
+    assert_eq!(found.len(), 1, "{found:#?}");
+    assert_eq!(found[0].message, blocks[1]);
+    assert_eq!(place(template, found[0].at), "1:8-1:14");
+
+    let template = "select substring(customer_bk, 1, 2, 3) from analytics.hub_customer";
+    let found = function_problems(template);
+    assert_eq!(found.len(), 1, "{found:#?}");
+    assert_eq!(found[0].message, blocks[2]);
+
+    // Too few, too many, and a count between two that are taken.
+    for (template, message) in [
+        (
+            "select coalesce() from analytics.sat_order",
+            "`coalesce` takes 1 or more arguments, not 0.",
+        ),
+        (
+            "select upper(amount, amount) from analytics.sat_order",
+            "`upper` takes 1 argument, not 2.",
+        ),
+        (
+            "select sum(amount, 2) over (order by order_ts) from analytics.sat_order",
+            "`sum` takes 1 argument, not 2.",
+        ),
+    ] {
+        let found = function_problems(template);
+        assert_eq!(found.len(), 1, "{template}: {found:#?}");
+        assert_eq!(found[0].message, message, "{template}");
+    }
+}
+
+#[test]
+fn an_unknown_function_is_not_a_problem() {
+    for template in [
+        "select my_own_function(1, 2, 3) from analytics.sat_order",
+        "select analytics.my_own_function(1) from analytics.sat_order",
+        "select `sum`(amount, 2) from analytics.sat_order",
+        "select \"collect\"(order_ts) from analytics.sat_order",
+        "select nullif.nullif(amount) from analytics.sat_order",
+    ] {
+        assert!(function_problems(template).is_empty(), "{template}");
+    }
+}
+
+#[test]
+fn a_special_form_is_counted_as_measured_or_left_alone() {
+    let left_alone = [
+        "select count(*) from analytics.sat_order",
+        "select count(distinct amount) from analytics.sat_order",
+        "select count(distinct amount, order_ts) from analytics.sat_order",
+        "select sum(distinct amount) from analytics.sat_order",
+        "select group_concat(amount separator ',') from analytics.sat_order",
+        "select group_concat(amount order by order_ts separator ',') from analytics.sat_order",
+        "select trim(both ' ' from amount) from analytics.sat_order",
+        "select trim(amount) from analytics.sat_order",
+        "select extract(year from order_ts) from analytics.sat_order",
+        "select cast(amount as decimal(10, 2)) from analytics.sat_order",
+        "select convert(amount, char) from analytics.sat_order",
+        "select position('a' in amount) from analytics.sat_order",
+        "select substring(amount from 2 for 3) from analytics.sat_order",
+        "select substr(amount, 2) from analytics.sat_order",
+        "select percentile_cont(0.5) within group (order by amount) from analytics.sat_order",
+        "select count(amount) filter (where amount > 1) from analytics.sat_order",
+        "select date_add(order_ts, interval 1 day) from analytics.sat_order",
+        "select timestampdiff(day, order_ts, order_ts) from analytics.sat_order",
+        "select {fn concat('a', 'b')} from analytics.sat_order",
+        "select row_number() over (order by order_ts) from analytics.sat_order",
+        "select lag(amount, 1) over (order by order_ts) from analytics.sat_order",
+        "select sum(amount) over (partition by order_ts) from analytics.sat_order",
+        "select current_date, now(), current_timestamp from analytics.sat_order",
+        "select concat_ws(',', amount, amount, amount) from analytics.sat_order",
+        "select coalesce(amount, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13) from analytics.sat_order",
+    ];
+    for template in left_alone {
+        let found = function_problems(template);
+        assert!(found.is_empty(), "{template}: {found:#?}");
+    }
+    // The wildcard is one argument, as the catalogue counts `count(*)`.
+    assert!(
+        function_problems("select count(*) over () from analytics.sat_order")
+            .is_empty()
+    );
+    // What the catalogue never measured stays silent.
+    for template in [
+        "select count(*, 1) from analytics.sat_order",
+        "select sum(a => amount, b => 1) from analytics.sat_order",
+    ] {
+        assert!(function_problems(template).is_empty(), "{template}");
+    }
+}
+
+#[test]
+fn a_call_that_jinja_wrote_is_not_a_problem() {
+    let project = lint_vault();
+    let template = "select nullif(amount) from analytics.sat_order";
+    let text = SqlText::new(template);
+    let statements = parse_statements_tolerantly(template);
+    let produced = [TextSpan::new(7, 21)];
+    let world = World {
+        schemas: &project.catalog,
+        default_database: DatabaseName("analytics".to_string()),
+        kind: TextKind::Scratch,
+        models: &project.models,
+        sources: &project.sources,
+        produced_by_jinja: &produced,
+    };
+    let found = gather_problems(&text, &statements, &world);
+    assert!(
+        found
+            .iter()
+            .all(|problem| problem.code != ProblemCode::ArgumentCount),
+        "{found:#?}"
+    );
 }

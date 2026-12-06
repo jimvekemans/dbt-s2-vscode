@@ -177,7 +177,7 @@ struct Example {
     message: (&'static str, usize),
 }
 
-const EXAMPLES: [Example; 13] = [
+const EXAMPLES: [Example; 14] = [
     Example {
         line: 34,
         typed: "    join links on links.hub_custmer_hkey = customers.hub_customer_hkey",
@@ -225,6 +225,14 @@ const EXAMPLES: [Example; 13] = [
         severity: "warning",
         place: "2:19-2:31",
         message: ("not-a-ref", 0),
+    },
+    Example {
+        line: 44,
+        typed: "    sum(amount, 2) as total_amount,",
+        code: "argument-count",
+        severity: "error",
+        place: "44:5-44:8",
+        message: ("argument-count", 0),
     },
     Example {
         line: 26,
@@ -315,6 +323,8 @@ fn golden_lines(stdout: &str) -> Vec<String> {
         "unknown-table",
         "not-a-ref",
         "jinja",
+        "unsupported-function",
+        "argument-count",
     ];
     stdout
         .lines()

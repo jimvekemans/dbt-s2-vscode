@@ -24,12 +24,14 @@ all we know. `hint` is advice. Positions are `line:column-line:column`, 1-based,
 ## codes
 
 ```
-sql-syntax        error    the statement cannot be read
-unknown-column    warning  a column none of the inputs has
-ambiguous-column  warning  a column more than one input has
-unknown-table     warning  a name after FROM or JOIN that is no CTE, model or source
-not-a-ref         warning  a model read by its table name instead of through ref()
-jinja             error    a Jinja tag that is not complete or does not render
+sql-syntax            error    the statement cannot be read
+unknown-column        warning  a column none of the inputs has
+ambiguous-column      warning  a column more than one input has
+unknown-table         warning  a name after FROM or JOIN that is no CTE, model or source
+not-a-ref             warning  a model read by its table name instead of through ref()
+jinja                 error    a Jinja tag that is not complete or does not render
+unsupported-function  error    a function SingleStore refuses in a query
+argument-count        error    a function called with a number of arguments it never takes
 ```
 
 ## unknown-column
@@ -215,6 +217,49 @@ file says:
 ```
 SQL checks wait until the Jinja of this file is complete.
 ```
+
+## unsupported-function
+
+A function SingleStore knows by name and refuses in a query. Severity `error`; the place is the
+name. In a scratch file, `select cume_dist() over (order by amount) from analytics.sat_order`.
+Place `1:8-1:17`.
+
+```
+SingleStore does not support the window function `cume_dist`.
+```
+
+`select collect(order_ts) from analytics.sat_order`. Inside the body of a `create procedure`
+the same call is not a problem.
+
+```
+`collect` only works inside a stored procedure on SingleStore.
+```
+
+## argument-count
+
+A function of SingleStore called with a number of arguments it never takes, whatever they are.
+Severity `error`; the place is the name. Line 44, `sum(amount)` typed as `sum(amount, 2)`.
+Place `44:5-44:8`.
+
+```
+`sum` takes 1 argument, not 2.
+```
+
+In a scratch file, `select nullif(amount) from analytics.sat_order`:
+
+```
+`nullif` takes 2 arguments, not 1.
+```
+
+`select substring(customer_bk, 1, 2, 3) from analytics.hub_customer`:
+
+```
+`substring` takes 2 or 3 arguments, not 4.
+```
+
+Nothing is said about a name the catalogue does not hold (it may be a function of your own
+database), about a count that was not measured as refused, or about a call inside a Jinja call
+that changed since the last save.
 
 ## also said
 

@@ -1574,6 +1574,12 @@ fn requests_of(capability: &str, uri: &str) -> Vec<(&'static str, Value)> {
             vec![("textDocument/references", params)]
         }
         "hoverProvider" => vec![("textDocument/hover", at)],
+        "completionProvider" => {
+            let mut params = at;
+            params["context"] = json!({"triggerKind": 1});
+            vec![("textDocument/completion", params)]
+        }
+        "signatureHelpProvider" => vec![("textDocument/signatureHelp", at)],
         "documentSymbolProvider" => vec![("textDocument/documentSymbol", document)],
         "codeLensProvider" => vec![("textDocument/codeLens", document)],
         "codeActionProvider" => {
@@ -1629,6 +1635,18 @@ fn ask_everything(client: &mut Client, files: &[&str]) {
                     panic!("{method} on {relative}: {}", error.message);
                 }
                 let items = answer.response_result.unwrap();
+                if method == "textDocument/completion" {
+                    for item in items["items"].as_array().into_iter().flatten().take(5)
+                    {
+                        let id =
+                            client.send_request("completionItem/resolve", item.clone());
+                        let answer = client.response(&id);
+                        assert!(
+                            answer.response_result.is_ok(),
+                            "completionItem/resolve on {relative}"
+                        );
+                    }
+                }
                 if method == "textDocument/prepareCallHierarchy" && items.is_array() {
                     for direction in
                         ["callHierarchy/incomingCalls", "callHierarchy/outgoingCalls"]

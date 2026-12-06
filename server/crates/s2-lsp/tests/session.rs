@@ -2331,7 +2331,7 @@ struct Example {
     fixes: &'static [(&'static str, usize)],
 }
 
-const EXAMPLES: [Example; 14] = [
+const EXAMPLES: [Example; 15] = [
     Example {
         line: 34,
         typed: "    join links on links.hub_custmer_hkey = customers.hub_customer_hkey",
@@ -2379,6 +2379,14 @@ const EXAMPLES: [Example; 14] = [
         place: "2:19-2:31",
         message: ("not-a-ref", 0),
         fixes: &[("not-a-ref", 1)],
+    },
+    Example {
+        line: 44,
+        typed: "    sum(amount, 2) as total_amount,",
+        code: "argument-count",
+        place: "44:5-44:8",
+        message: ("argument-count", 0),
+        fixes: &[],
     },
     Example {
         line: 26,
@@ -2447,13 +2455,15 @@ const EXAMPLES: [Example; 14] = [
 ];
 
 const CUSTOMER_ORDERS: &str = "models/marts/customer_orders.sql";
-const ERROR_CODES: [&str; 6] = [
+const ERROR_CODES: [&str; 8] = [
     "sql-syntax",
     "unknown-column",
     "ambiguous-column",
     "unknown-table",
     "not-a-ref",
     "jinja",
+    "unsupported-function",
+    "argument-count",
 ];
 
 fn change_line(text: &str, line: usize, new_text: &str) -> String {

@@ -2,6 +2,7 @@
 //! models read without `ref()` (pure: text and what the project knows in, problems
 //! out).
 
+mod functions;
 mod messages;
 mod names;
 
@@ -28,16 +29,20 @@ pub enum ProblemCode {
     UnknownTable,
     NotARef,
     Jinja,
+    UnsupportedFunction,
+    ArgumentCount,
 }
 
 impl ProblemCode {
-    pub const ALL: [ProblemCode; 6] = [
+    pub const ALL: [ProblemCode; 8] = [
         ProblemCode::SqlSyntax,
         ProblemCode::UnknownColumn,
         ProblemCode::AmbiguousColumn,
         ProblemCode::UnknownTable,
         ProblemCode::NotARef,
         ProblemCode::Jinja,
+        ProblemCode::UnsupportedFunction,
+        ProblemCode::ArgumentCount,
     ];
 
     pub fn id(self) -> &'static str {
@@ -48,13 +53,18 @@ impl ProblemCode {
             ProblemCode::UnknownTable => "unknown-table",
             ProblemCode::NotARef => "not-a-ref",
             ProblemCode::Jinja => "jinja",
+            ProblemCode::UnsupportedFunction => "unsupported-function",
+            ProblemCode::ArgumentCount => "argument-count",
         }
     }
 
     /// The usual severity; an unknown table with nothing near is a hint.
     pub fn severity(self) -> Severity {
         match self {
-            ProblemCode::SqlSyntax | ProblemCode::Jinja => Severity::Error,
+            ProblemCode::SqlSyntax
+            | ProblemCode::Jinja
+            | ProblemCode::UnsupportedFunction
+            | ProblemCode::ArgumentCount => Severity::Error,
             _ => Severity::Warning,
         }
     }
@@ -71,6 +81,12 @@ impl ProblemCode {
                 "a model read by its table name instead of through ref()"
             }
             ProblemCode::Jinja => "a Jinja tag that is not complete or does not render",
+            ProblemCode::UnsupportedFunction => {
+                "a function SingleStore refuses in a query"
+            }
+            ProblemCode::ArgumentCount => {
+                "a function called with a number of arguments it never takes"
+            }
         }
     }
 }
@@ -160,6 +176,9 @@ pub fn gather_problems(
                     && let Some(lineage) = trace_safely(text, query, world)
                 {
                     problems.extend(names::check_names(text, &lineage, world));
+                }
+                if let Statement::Query(query) = statement.as_ref() {
+                    problems.extend(functions::check_functions(text, query, world));
                 }
             }
         }

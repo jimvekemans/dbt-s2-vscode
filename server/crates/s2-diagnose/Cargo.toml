@@ -12,3 +12,4 @@ s2-sql.workspace = true
 s2-catalog.workspace = true
 s2-lineage.workspace = true
 s2-draft.workspace = true
+s2-functions.workspace = true

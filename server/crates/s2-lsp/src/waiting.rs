@@ -15,6 +15,9 @@ const NAME_CODES: [&str; 4] = [
     "unknown-table",
     "not-a-ref",
 ];
+/// Problems that sit on the name of a call while its arguments are being typed: `sum(a`
+/// is not yet `sum(a, b)`.
+const CALL_CODES: [&str; 2] = ["unsupported-function", "argument-count"];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Moment {
@@ -57,8 +60,9 @@ pub fn select_published(
     let waits = |diagnostic: &&Diagnostic| {
         let code = code_of(diagnostic);
         let typing = TYPING_CODES.contains(&code) && is_new(diagnostic);
-        let under_change = NAME_CODES.contains(&code)
-            && changed.is_some_and(|changed| touches(diagnostic.range, changed));
+        let under_change = (NAME_CODES.contains(&code) || CALL_CODES.contains(&code))
+            && changed
+                .is_some_and(|changed| touches(reach_of(diagnostic, code), changed));
         typing || under_change
     };
     let held = found.iter().filter(waits).count();
@@ -70,6 +74,16 @@ pub fn select_published(
             .collect(),
         look_again_in: (held > 0).then(|| SETTLE_TIME - since_change),
     }
+}
+
+/// Where a change touches a problem: its place, and for a call the rest of the line, where
+/// the arguments are typed.
+fn reach_of(diagnostic: &Diagnostic, code: &str) -> Range {
+    let mut reach = diagnostic.range;
+    if CALL_CODES.contains(&code) {
+        reach.end.character = u32::MAX;
+    }
+    reach
 }
 
 fn code_of(diagnostic: &Diagnostic) -> &str {
@@ -202,5 +216,40 @@ mod tests {
         let saved = select_published(&[], &all, on_line(3, 4, 9), Moment::Settled);
         assert_eq!(saved.now, all);
         assert_eq!(saved.look_again_in, None);
+    }
+
+    #[test]
+    fn the_new_problems_wait_under_the_cursor() {
+        for (code, message) in [
+            ("argument-count", "`sum` takes 1 argument, not 2."),
+            (
+                "unsupported-function",
+                "`collect` only works inside a stored procedure on SingleStore.",
+            ),
+        ] {
+            let call = found(code, 43, 4, 7, message);
+            let under = select_published(
+                &[],
+                std::slice::from_ref(&call),
+                on_line(43, 12, 13),
+                SOON,
+            );
+            assert!(under.now.is_empty(), "{code} waits under the change");
+            assert_eq!(under.look_again_in, Some(Duration::from_millis(800)));
+            let elsewhere = select_published(
+                &[],
+                std::slice::from_ref(&call),
+                on_line(10, 0, 3),
+                SOON,
+            );
+            assert_eq!(elsewhere.now, std::slice::from_ref(&call));
+            let settled = select_published(
+                &[],
+                std::slice::from_ref(&call),
+                on_line(43, 12, 13),
+                Moment::Typing(SETTLE_TIME),
+            );
+            assert_eq!(settled.now, [call]);
+        }
     }
 }
