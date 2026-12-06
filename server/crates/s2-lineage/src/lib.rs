@@ -8,6 +8,7 @@ mod naming;
 mod query;
 mod scope;
 mod shape;
+mod visible;
 
 #[cfg(test)]
 mod tests;
@@ -23,6 +24,11 @@ use s2_sql::{Query, SqlText};
 
 use crate::query::{TracedQuery, Tracer};
 use crate::scope::ScopeColumn;
+
+pub use visible::{
+    InputOrigin, JoinUnderCursor, Reading, SelectAlias, VisibleColumn, VisibleCte,
+    VisibleInput, VisibleNames, gather_visible_names,
+};
 
 pub use shape::{
     Block, BlockId, BlockInput, BlockOutput, ColumnRef, Condition, GroupKey, Grouping,
@@ -245,6 +251,15 @@ pub struct RelationLookup {
     pub visible_ctes: Vec<String>,
 }
 
+/// Two columns compared with `=` in a join condition, each traced to the relation it
+/// is read from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct JoinPair {
+    pub left: BaseColumn,
+    pub right: BaseColumn,
+    pub at: Span,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct QueryLineage {
     pub outputs: Vec<OutputColumn>,
@@ -265,6 +280,8 @@ pub struct QueryLineage {
     pub column_lookups: Vec<ColumnLookup>,
     /// The names behind `UnknownRelation` issues.
     pub relation_lookups: Vec<RelationLookup>,
+    /// Of every join condition, in the order they are traced.
+    pub join_pairs: Vec<JoinPair>,
 }
 
 /// `text` is what the query was parsed from: unaliased select items are named by it.
@@ -294,6 +311,7 @@ pub fn trace_query(
         },
         column_lookups: tracer.column_lookups,
         relation_lookups: tracer.relation_lookups,
+        join_pairs: tracer.join_pairs,
     }
 }
 
@@ -347,7 +365,7 @@ fn prepare_schema(traced: &TracedQuery) -> OutputSchema {
 }
 
 /// One usage per column and role, the first occurrence kept.
-fn standardize_usages(usages: Vec<ColumnUsage>) -> Vec<ColumnUsage> {
+pub(crate) fn standardize_usages(usages: Vec<ColumnUsage>) -> Vec<ColumnUsage> {
     let mut seen = HashSet::new();
     usages
         .into_iter()

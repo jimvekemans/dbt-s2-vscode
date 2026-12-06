@@ -16,7 +16,7 @@ use crate::expr::{
 };
 use crate::naming::{SourceText, name_unaliased};
 use crate::scope::{
-    Frame, JoinSide, Lineage, MergedColumn, Relation, ScopeColumn, StarPart,
+    Frame, JoinSide, Lineage, MergedColumn, Relation, ScopeColumn, Sight, StarPart,
     UnknownColumns,
 };
 use crate::shape::{
@@ -24,8 +24,9 @@ use crate::shape::{
     InputSource, Join, JoinKind, OutputSource, SelectBlock, SetChain, ShapeBuilder,
     Window, gather_calls, locate_column, prepare_conditions, standardize_set_kind,
 };
+use crate::visible::{MarkerScope, capture_marker_scope};
 use crate::{
-    BaseColumn, ColumnInput, ColumnLookup, ColumnUsage, InputRole, IssueKind,
+    BaseColumn, ColumnInput, ColumnLookup, ColumnUsage, InputRole, IssueKind, JoinPair,
     LineageContext, LineageIssue, ReadKind, RelationLookup, RelationRead, Symbol,
     SymbolKind, SymbolTarget, Transform, UsageRole,
 };
@@ -179,6 +180,7 @@ struct Mark {
     blocks: usize,
     column_lookups: usize,
     relation_lookups: usize,
+    join_pairs: usize,
 }
 
 pub(crate) struct Tracer<'c> {
@@ -191,6 +193,12 @@ pub(crate) struct Tracer<'c> {
     pub shape: ShapeBuilder,
     pub column_lookups: Vec<ColumnLookup>,
     pub relation_lookups: Vec<RelationLookup>,
+    pub join_pairs: Vec<JoinPair>,
+    /// A name to watch for: where it is read, what is visible there is kept.
+    probe: Option<&'c str>,
+    pub captured: Option<MarkerScope>,
+    /// For the next query traced: a derived table sees only its own inputs.
+    next_sight: Sight,
 }
 
 /// End-to-end transform of a column that wraps `inner` in `outer`.
@@ -323,7 +331,8 @@ fn relation_from_query(
         unknown: traced.unknown,
         order: traced.order,
         defined_at,
-        row_dependencies: traced.row_dependencies,
+        // Each place that reads the relation copies these: once per column and role.
+        row_dependencies: crate::standardize_usages(traced.row_dependencies),
         source: InputSource::Block(traced.block),
     }
 }
@@ -440,7 +449,25 @@ impl<'c> Tracer<'c> {
             shape: ShapeBuilder::default(),
             column_lookups: Vec::new(),
             relation_lookups: Vec::new(),
+            join_pairs: Vec::new(),
+            probe: None,
+            captured: None,
+            next_sight: Sight::Outer,
         }
+    }
+
+    pub fn watch_for(mut self, probe: &'c str) -> Tracer<'c> {
+        self.probe = Some(probe);
+        self
+    }
+
+    pub fn is_probe(&self, name: &str) -> bool {
+        self.probe
+            .is_some_and(|probe| probe.eq_ignore_ascii_case(name))
+    }
+
+    pub fn capture(&mut self, scope: &ExprScope) {
+        self.captured = Some(capture_marker_scope(scope));
     }
 
     pub fn add_issue(&mut self, kind: IssueKind, message: String, at: Span) {
@@ -471,6 +498,7 @@ impl<'c> Tracer<'c> {
             blocks: self.shape.blocks.len(),
             column_lookups: self.column_lookups.len(),
             relation_lookups: self.relation_lookups.len(),
+            join_pairs: self.join_pairs.len(),
         }
     }
 
@@ -481,6 +509,7 @@ impl<'c> Tracer<'c> {
         self.shape.rollback(mark.blocks);
         self.column_lookups.truncate(mark.column_lookups);
         self.relation_lookups.truncate(mark.relation_lookups);
+        self.join_pairs.truncate(mark.join_pairs);
     }
 
     fn trace_opaque(&mut self, at: Span) -> TracedQuery {
@@ -493,6 +522,7 @@ impl<'c> Tracer<'c> {
         parent: Option<&Frame>,
     ) -> TracedQuery {
         let mut frame = Frame::child_of(parent);
+        frame.sight = std::mem::replace(&mut self.next_sight, Sight::Outer);
         if let Some(with) = &query.with {
             self.trace_ctes(with, &mut frame);
         }
@@ -854,6 +884,9 @@ impl<'c> Tracer<'c> {
                 row_dependencies.extend(usages);
             }
         }
+        if self.probe.is_some() {
+            self.trace_named_windows(select, &plain);
+        }
         let block = self.close_select_block(select, &frame, &projection, sorting);
         TracedQuery {
             columns: projection.columns,
@@ -862,6 +895,24 @@ impl<'c> Tracer<'c> {
             row_dependencies,
             block,
         }
+    }
+
+    /// For the probe only: a WINDOW clause no call uses yet is traced nowhere else.
+    fn trace_named_windows(&mut self, select: &Select, scope: &ExprScope) {
+        use s2_sql::sqlparser::ast::NamedWindowExpr;
+        let mark = self.mark();
+        let mut out = ExprTrace::default();
+        for definition in &select.named_window {
+            if let NamedWindowExpr::WindowSpec(spec) = &definition.1 {
+                for expr in &spec.partition_by {
+                    self.trace_expr(expr, InputRole::Condition, scope, &mut out);
+                }
+                for item in &spec.order_by {
+                    self.trace_expr(&item.expr, InputRole::Condition, scope, &mut out);
+                }
+            }
+        }
+        self.rollback(&mark);
     }
 
     fn close_select_block(
@@ -1321,6 +1372,7 @@ impl<'c> Tracer<'c> {
                 }
                 _ => (Vec::new(), join.relation.span()),
             };
+            self.gather_join_pairs(&conditions, frame);
             self.shape.add_join(Join {
                 kind: standardize_join_kind(&join.join_operator),
                 input: left_count,
@@ -1344,6 +1396,41 @@ impl<'c> Tracer<'c> {
         parts
     }
 
+    /// Each `=` between two columns, both traced one step to the relation they are
+    /// read from.
+    fn gather_join_pairs(&mut self, conditions: &[Condition], frame: &Frame) {
+        let trace = |column: &ColumnRef| {
+            let relation = frame.relations.get(column.input)?;
+            match relation.find_column(&column.column) {
+                Some(found) => {
+                    match (found.lineage.transform, &found.lineage.inputs[..]) {
+                        (Transform::Copied | Transform::Renamed, [only])
+                            if only.role == InputRole::Value =>
+                        {
+                            Some(only.column.clone())
+                        }
+                        _ => None,
+                    }
+                }
+                None => relation.key.as_ref().map(|key| BaseColumn {
+                    relation: key.clone(),
+                    column: column.column.clone(),
+                }),
+            }
+        };
+        for condition in conditions {
+            if let Condition::Equality { left, right, at } = condition
+                && let (Some(left), Some(right)) = (trace(left), trace(right))
+            {
+                self.join_pairs.push(JoinPair {
+                    left,
+                    right,
+                    at: *at,
+                });
+            }
+        }
+    }
+
     /// Returns what `*` gives for the relation, or for the joins it nests.
     fn add_relation(
         &mut self,
@@ -1364,6 +1451,7 @@ impl<'c> Tracer<'c> {
                 self.relation_from_name(name, alias, frame)
             }
             TableFactor::Derived { subquery, .. } => {
+                self.next_sight = Sight::Own;
                 let traced = self.trace_query(subquery, Some(&*frame));
                 self.report_duplicate_names(&traced.columns);
                 let name = alias.map(|alias| alias.name.value.as_str()).unwrap_or("");
@@ -1475,6 +1563,9 @@ impl<'c> Tracer<'c> {
             .iter()
             .filter_map(|part| part.as_ident().cloned())
             .collect();
+        if parts.last().is_some_and(|part| self.is_probe(&part.value)) {
+            self.capture(&ExprScope::of(frame));
+        }
         let mut relation = match parts.as_slice() {
             [single] => match frame.find_cte(&single.value) {
                 Some(cte) => {

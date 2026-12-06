@@ -76,11 +76,12 @@ impl<'t> SourceText<'t> {
 
     fn first_item_token(&self, select: &Select) -> Option<usize> {
         let select_at = locate_span(self.text, select.select_token.0.span)?;
-        let mut index = self
+        // Tokens are in text order.
+        let found = self
             .tokens
-            .iter()
-            .position(|located| located.span.start == select_at.start)?
-            + 1;
+            .partition_point(|located| located.span.start < select_at.start);
+        let at_select = self.tokens.get(found)?.span.start == select_at.start;
+        let mut index = at_select.then_some(found)? + 1;
         loop {
             index = self.skip_insignificant(index);
             match self.tokens.get(index).map(|located| &located.token) {

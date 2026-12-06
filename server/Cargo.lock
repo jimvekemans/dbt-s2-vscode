@@ -7736,6 +7736,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "s2-complete"
+version = "0.4.0"
+dependencies = [
+ "s2-catalog",
+ "s2-draft",
+ "s2-lineage",
+ "s2-sql",
+]
+
+[[package]]
 name = "s2-diagnose"
 version = "0.4.0"
 dependencies = [
@@ -9307,6 +9317,7 @@ version = "0.4.0"
 dependencies = [
  "clap",
  "s2-catalog",
+ "s2-complete",
  "s2-graph",
  "s2-lineage",
  "s2-project",

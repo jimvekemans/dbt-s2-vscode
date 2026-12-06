@@ -41,15 +41,15 @@ Rules that hold for every list:
 
 After line 19 a new CTE is typed: `recent as (`, `    select * from ▮`, `),`.
 
-CTEs above, nearest first; then models by use; then sources. No model is named like `recent`,
-so nothing goes before the CTEs.
+The CTEs above, in the order they are defined, because nothing has read them yet; then models
+by use; then sources. No model is named like `recent`, so nothing goes before the CTEs.
 
 ```
-countries | CTE · 2 columns
-orders | CTE · 3 columns
-links | CTE · 4 columns
-details | CTE · 5 columns
 customers | CTE · 3 columns
+details | CTE · 5 columns
+links | CTE · 4 columns
+orders | CTE · 3 columns
+countries | CTE · 2 columns
 sat_order | model | {{ ref('sat_order') }}
 hub_customer | model | {{ ref('hub_customer') }}
 link_customer_order | model | {{ ref('link_customer_order') }}
@@ -85,8 +85,8 @@ without repeating it.
 ```
 link_customer_order | model | {{ ref('link_customer_order') }}
 raw.link_customer_order | source | {{ source('raw', 'link_customer_order') }}
-countries | CTE · 2 columns
-orders | CTE · 3 columns
+customers | CTE · 3 columns
+details | CTE · 5 columns
 ```
 
 The same position in a scratch file (no Jinja there): the models insert their table names, the
@@ -94,6 +94,19 @@ grey text stays.
 
 ```
 sat_order | model | analytics.sat_order
+```
+
+After `join` the order is the same, and there it decides most. After line 19 a new CTE is
+typed: `pairs as (`, `    select customers.customer_bk`, `    from customers`, `    join ▮`,
+`),`. `customers` is read already, so it comes after the CTEs that are not; the models and
+sources follow as above.
+
+```
+details | CTE · 5 columns
+links | CTE · 4 columns
+orders | CTE · 3 columns
+countries | CTE · 2 columns
+customers | CTE · 3 columns
 ```
 
 ## join-condition

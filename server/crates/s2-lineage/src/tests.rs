@@ -1,5 +1,6 @@
 mod golden;
 mod shape;
+mod visible;
 
 use s2_catalog::{Catalog, Column, ColumnOrder, Completeness, DatabaseName};
 

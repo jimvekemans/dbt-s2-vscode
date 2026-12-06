@@ -23,6 +23,7 @@ s2-live = { path = "crates/s2-live" }
 s2-lint = { path = "crates/s2-lint" }
 s2-diagnose = { path = "crates/s2-diagnose" }
 s2-draft = { path = "crates/s2-draft" }
+s2-complete = { path = "crates/s2-complete" }
 s2-functions = { path = "crates/s2-functions" }
 s2-types = { path = "crates/s2-types" }
 
