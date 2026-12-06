@@ -180,6 +180,9 @@ pub struct Catalog {
     relations: BTreeMap<RelationKey, RelationSchema>,
     /// Lowercased key to the stored keys with that spelling, first stored first.
     folded_keys: HashMap<RelationKey, Vec<RelationKey>>,
+    /// The warehouse columns of a relation whose schema a model infers: where they
+    /// have a type, it wins over the inferred one. By stored key.
+    warehouse_columns: BTreeMap<RelationKey, Vec<Column>>,
 }
 
 impl Catalog {
@@ -188,12 +191,36 @@ impl Catalog {
     }
 
     /// Keeps the current schema, and reports `Unchanged`, when its origin outranks
-    /// the new one's (see [`SchemaOrigin`]).
+    /// the new one's (see [`SchemaOrigin`]). Warehouse columns and an inferred schema
+    /// of the same relation are both kept: the inferred columns, with the warehouse's
+    /// types.
     pub fn update_or_create_relation(
         &mut self,
         key: RelationKey,
-        schema: RelationSchema,
+        mut schema: RelationSchema,
     ) -> SchemaChange {
+        let current = self.relations.get_mut(&key);
+        match (schema.origin, current) {
+            (SchemaOrigin::Warehouse, Some(current))
+                if current.origin == SchemaOrigin::Inferred =>
+            {
+                apply_warehouse_types(&mut current.columns, &schema.columns);
+                self.warehouse_columns.insert(key, schema.columns);
+                return SchemaChange::Unchanged;
+            }
+            (SchemaOrigin::Inferred, Some(current))
+                if current.origin == SchemaOrigin::Warehouse =>
+            {
+                self.warehouse_columns
+                    .insert(key.clone(), current.columns.clone());
+            }
+            _ => {}
+        }
+        if schema.origin == SchemaOrigin::Inferred
+            && let Some(warehouse) = self.warehouse_columns.get(&key)
+        {
+            apply_warehouse_types(&mut schema.columns, warehouse);
+        }
         let outranked = self
             .relations
             .get(&key)
@@ -201,11 +228,34 @@ impl Catalog {
         if outranked {
             return SchemaChange::Unchanged;
         }
-        self.replace_relation(key, schema)
+        self.store_relation(key, schema)
     }
 
-    /// Whatever the current schema's origin.
+    /// Whatever the current schema's origin; warehouse types kept for it are dropped.
     pub fn replace_relation(
+        &mut self,
+        key: RelationKey,
+        schema: RelationSchema,
+    ) -> SchemaChange {
+        self.warehouse_columns.remove(&key);
+        self.store_relation(key, schema)
+    }
+
+    /// The type the warehouse gave a column of the relation.
+    pub fn find_warehouse_type(&self, key: &RelationKey, column: &str) -> Option<&str> {
+        let (stored_key, schema) = self.find_relation(key)?;
+        let columns = match schema.origin {
+            SchemaOrigin::Warehouse => &schema.columns,
+            _ => self.warehouse_columns.get(stored_key)?,
+        };
+        columns
+            .iter()
+            .find(|known| known.name.eq_ignore_ascii_case(column))?
+            .data_type
+            .as_deref()
+    }
+
+    fn store_relation(
         &mut self,
         key: RelationKey,
         schema: RelationSchema,
@@ -226,6 +276,7 @@ impl Catalog {
     }
 
     pub fn remove_relation(&mut self, key: &RelationKey) -> Option<RelationSchema> {
+        self.warehouse_columns.remove(key);
         let removed = self.relations.remove(key)?;
         let folded = key.folded();
         if let Some(stored) = self.folded_keys.get_mut(&folded) {
@@ -252,6 +303,18 @@ impl SchemaLookup for Catalog {
         }
         let stored_key = self.folded_keys.get(&key.folded())?.first()?;
         self.relations.get_key_value(stored_key)
+    }
+}
+
+fn apply_warehouse_types(columns: &mut [Column], warehouse: &[Column]) {
+    for column in columns {
+        let typed = warehouse
+            .iter()
+            .find(|known| known.name.eq_ignore_ascii_case(&column.name))
+            .and_then(|known| known.data_type.clone());
+        if typed.is_some() {
+            column.data_type = typed;
+        }
     }
 }
 
@@ -439,6 +502,64 @@ mod tests {
         let change = catalog.update_or_create_relation(key.clone(), warehouse);
         assert_eq!(change, SchemaChange::Unchanged);
         assert_eq!(catalog.find_relation(&key).unwrap().1.columns[0].name, "a");
+    }
+
+    #[test]
+    fn warehouse_types_win_over_an_inferred_schema() {
+        let mut catalog = Catalog::new();
+        let key = RelationKey::new("dw", "stg_orders");
+        let inferred = || {
+            RelationSchema::inferred(
+                vec![typed("id", "bigint"), Column::named("note")],
+                Completeness::Closed,
+            )
+        };
+        catalog.update_or_create_relation(key.clone(), inferred());
+        let warehouse = RelationSchema::from_warehouse(vec![
+            typed("ID", "bigint(20)"),
+            typed("note", "text"),
+            typed("gone", "int(11)"),
+        ]);
+        let change = catalog.update_or_create_relation(key.clone(), warehouse);
+        assert_eq!(change, SchemaChange::Unchanged);
+        let types = |catalog: &Catalog| -> Vec<Option<String>> {
+            let (_, stored) = catalog.find_relation(&key).unwrap();
+            assert_eq!(stored.origin, SchemaOrigin::Inferred);
+            stored
+                .columns
+                .iter()
+                .map(|column| column.data_type.clone())
+                .collect()
+        };
+        let expected = [Some("bigint(20)".to_string()), Some("text".to_string())];
+        assert_eq!(types(&catalog), expected);
+        catalog.update_or_create_relation(key.clone(), inferred());
+        assert_eq!(types(&catalog), expected);
+        let lookup = RelationKey::new("DW", "stg_orders");
+        assert_eq!(catalog.find_warehouse_type(&lookup, "note"), Some("text"));
+        assert_eq!(catalog.find_warehouse_type(&lookup, "missing"), None);
+
+        catalog.remove_relation(&key);
+        catalog.update_or_create_relation(key.clone(), inferred());
+        assert_eq!(types(&catalog), [Some("bigint".to_string()), None]);
+    }
+
+    #[test]
+    fn an_inferred_schema_keeps_the_types_of_the_warehouse_columns_it_replaces() {
+        let mut catalog = Catalog::new();
+        let key = RelationKey::new("dw", "stg_orders");
+        let warehouse = RelationSchema::from_warehouse(vec![typed("id", "bigint(20)")]);
+        catalog.update_or_create_relation(key.clone(), warehouse);
+        let inferred = RelationSchema::inferred(
+            vec![Column::named("id"), Column::named("added")],
+            Completeness::Closed,
+        );
+        catalog.update_or_create_relation(key.clone(), inferred);
+        let (_, stored) = catalog.find_relation(&key).unwrap();
+        assert_eq!(stored.origin, SchemaOrigin::Inferred);
+        assert_eq!(stored.columns[0].data_type.as_deref(), Some("bigint(20)"));
+        assert_eq!(stored.columns[1].data_type, None);
+        assert_eq!(catalog.find_warehouse_type(&key, "id"), Some("bigint(20)"));
     }
 
     #[test]

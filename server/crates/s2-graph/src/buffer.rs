@@ -8,9 +8,9 @@ use s2_catalog::{Catalog, RelationKey, RelationSchema, SchemaLookup};
 use s2_project::{NodeId, ProjectNode, RenderProblem};
 
 use crate::build::{
-    describe_render_problems, fold_key, gather_injected_models,
-    prepare_fallback_schema, prepare_model_schema, prepare_summary, reads_own_relation,
-    trace_model_reporting,
+    apply_warehouse_types, describe_render_problems, differs_in_columns, fold_key,
+    gather_injected_models, prepare_fallback_schema, prepare_model_schema,
+    prepare_summary, reads_own_relation, trace_model_reporting,
 };
 use crate::{
     ColumnEdge, ColumnId, IndexedProject, NodeLineage, ProjectLineage, RowEdge,
@@ -28,7 +28,7 @@ impl IndexedProject {
         let injected = gather_injected_models(&self.snapshot);
         let render_problems = describe_render_problems(node, problems);
         let summary = prepare_summary(node);
-        let lineage = trace_model_reporting(
+        let mut lineage = trace_model_reporting(
             node,
             summary.clone(),
             &self.snapshot,
@@ -36,12 +36,13 @@ impl IndexedProject {
             &injected,
             render_problems.clone(),
         );
+        apply_warehouse_types(&mut lineage, &self.catalog, &node.relation);
         let registered = prepare_model_schema(node, &lineage);
         let seen = match self.catalog.find_relation(&node.relation) {
             Some((_, schema)) => schema.clone(),
             None => prepare_fallback_schema(node),
         };
-        if !seen.differs_in_shape(&registered) || !reads_own_relation(&lineage) {
+        if !differs_in_columns(&seen, &registered) || !reads_own_relation(&lineage) {
             return lineage;
         }
         let with_own = WithOwnSchema {
@@ -49,14 +50,16 @@ impl IndexedProject {
             key: node.relation.clone(),
             schema: registered,
         };
-        trace_model_reporting(
+        let mut lineage = trace_model_reporting(
             node,
             summary,
             &self.snapshot,
             &with_own,
             &injected,
             render_problems,
-        )
+        );
+        apply_warehouse_types(&mut lineage, &self.catalog, &node.relation);
+        lineage
     }
 }
 

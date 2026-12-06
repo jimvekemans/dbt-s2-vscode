@@ -123,7 +123,7 @@ impl ProjectLineage {
                 trace_and_register(node, snapshot, catalog, injected);
             let previous = self.nodes.insert(id.clone(), lineage);
             let shape_changed = match &previous {
-                Some(previous) => differs_in_shape(previous, &self.nodes[&id]),
+                Some(previous) => differs_for_readers(previous, &self.nodes[&id]),
                 None => true,
             };
             if shape_changed || change == SchemaChange::Changed {
@@ -208,15 +208,45 @@ pub(crate) fn fold_key(key: &RelationKey) -> RelationKey {
     RelationKey::new(&key.database.to_lowercase(), &key.table.to_lowercase())
 }
 
-pub(crate) fn differs_in_shape(left: &NodeLineage, right: &NodeLineage) -> bool {
-    let names = |lineage: &NodeLineage| -> Vec<String> {
+/// What the models downstream read of it: column names, their types, and openness.
+pub(crate) fn differs_for_readers(left: &NodeLineage, right: &NodeLineage) -> bool {
+    let columns = |lineage: &NodeLineage| -> Vec<(String, Option<String>)> {
         lineage
             .columns
             .iter()
-            .map(|column| column.name.to_lowercase())
+            .map(|column| (column.name.to_lowercase(), column.data_type.clone()))
             .collect()
     };
-    names(left) != names(right) || left.completeness != right.completeness
+    columns(left) != columns(right) || left.completeness != right.completeness
+}
+
+/// Whether a model that reads its own relation is traced once more against `registered`.
+pub(crate) fn differs_in_columns(
+    seen: &RelationSchema,
+    registered: &RelationSchema,
+) -> bool {
+    let types = |schema: &RelationSchema| -> Vec<Option<String>> {
+        schema
+            .columns
+            .iter()
+            .map(|column| column.data_type.clone())
+            .collect()
+    };
+    seen.differs_in_shape(registered) || types(seen) != types(registered)
+}
+
+/// Where the warehouse gave a model's column a type, that type wins over the inferred
+/// one, as the catalog keeps it.
+pub(crate) fn apply_warehouse_types(
+    lineage: &mut NodeLineage,
+    catalog: &Catalog,
+    key: &RelationKey,
+) {
+    for column in &mut lineage.columns {
+        if let Some(data_type) = catalog.find_warehouse_type(key, &column.name) {
+            column.data_type = Some(data_type.to_string());
+        }
+    }
 }
 
 /// Kahn's algorithm over enabled nodes, ties broken by id; a cycle's nodes follow
@@ -311,10 +341,14 @@ fn trace_and_register_model(
         catalog.update_or_create_relation(key.clone(), prepare_fallback_schema(node));
     }
     let mut lineage = trace_model(node, summary.clone(), snapshot, catalog, injected);
-    let change = catalog
-        .update_or_create_relation(key.clone(), prepare_model_schema(node, &lineage));
-    if change == SchemaChange::Changed && reads_own_relation(&lineage) {
+    apply_warehouse_types(&mut lineage, catalog, &key);
+    let registered = prepare_model_schema(node, &lineage);
+    let seen = catalog.find_relation(&key).map(|(_, seen)| seen.clone());
+    let change = catalog.update_or_create_relation(key.clone(), registered.clone());
+    let differs = seen.is_none_or(|seen| differs_in_columns(&seen, &registered));
+    if differs && reads_own_relation(&lineage) {
         lineage = trace_model(node, summary, snapshot, catalog, injected);
+        apply_warehouse_types(&mut lineage, catalog, &key);
         catalog.update_or_create_relation(key, prepare_model_schema(node, &lineage));
     }
     match first_time {
