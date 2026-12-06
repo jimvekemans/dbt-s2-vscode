@@ -4,6 +4,8 @@
 
 mod changes;
 mod column;
+mod find;
+mod inline;
 mod macros;
 mod names;
 mod origin;
@@ -26,6 +28,7 @@ pub use changes::{
 pub use ports::{OpenModel, ProjectFiles, RenderFailure, RenderModel, World};
 pub use refusal::{FileLine, Refusal, describe_refusal};
 pub use report::describe_change_set;
+pub use find::find_thing;
 pub use thing::{Found, Thing, find_column, find_named_node, plan_rename};
 pub use verify::{
     Difference, DifferenceKind, RenamedName, Verdict, verify_change_set,

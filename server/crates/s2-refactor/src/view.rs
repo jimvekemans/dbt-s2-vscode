@@ -42,7 +42,19 @@ pub(crate) struct ModelView<'w> {
     pub lineage: &'w NodeLineage,
     pub path: PathBuf,
     pub template: SqlText,
+    /// The `{{ }}` and `{% %}` tags of the template.
+    pub tags: Vec<TextSpan>,
     pub renders: Vec<RenderView<'w>>,
+}
+
+/// Where a name of the compiled SQL is written.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Place {
+    /// In the SQL of the template, as it stands.
+    Written(TextSpan),
+    /// By Jinja: the tag that writes it.
+    Jinja(TextSpan),
+    Nowhere,
 }
 
 impl<'w> World<'w> {
@@ -102,6 +114,12 @@ impl<'w> ModelView<'w> {
     ) -> Option<ModelView<'w>> {
         let path = node.file_path.clone()?;
         let template = SqlText::new(&world.files.read_file(&path)?);
+        let tags = s2_draft::scan_jinja(template.as_str())
+            .tags
+            .iter()
+            .filter(|tag| tag.kind != s2_draft::TagKind::Comment)
+            .map(|tag| tag.span)
+            .collect();
         let mut renders = Vec::new();
         for variant in &lineage.variants {
             let Some(render) = node.find_render(variant.variant) else {
@@ -114,8 +132,24 @@ impl<'w> ModelView<'w> {
             lineage,
             path,
             template,
+            tags,
             renders,
         })
+    }
+
+    /// Where the name at `compiled` is written: a name that the source map links to
+    /// the argument of a call is the call's.
+    pub(crate) fn find_place(&self, render: &RenderView, compiled: TextSpan) -> Place {
+        match render.find_template_location(compiled) {
+            TemplateLocation::Exact(at) => {
+                match self.tags.iter().find(|tag| tag.contains(at)) {
+                    Some(tag) => Place::Jinja(*tag),
+                    None => Place::Written(at),
+                }
+            }
+            TemplateLocation::InsideMacroCall { call } => Place::Jinja(call),
+            TemplateLocation::Injected => Place::Nowhere,
+        }
     }
 }
 

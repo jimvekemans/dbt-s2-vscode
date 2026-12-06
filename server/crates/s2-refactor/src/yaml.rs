@@ -439,6 +439,60 @@ impl<'a> YamlText<'a> {
         None
     }
 
+    /// The source and table whose entry holds the line.
+    pub fn find_table_entry_at(&self, line: usize) -> Option<(String, String, Range<usize>)> {
+        let (first, last) = self.find_section("sources")?;
+        let indent = self.item_indent(first, last);
+        for index in first..last {
+            let Some(item) = self.code(index).strip_prefix("- ") else {
+                continue;
+            };
+            let Some((source, _)) = read_name(item) else {
+                continue;
+            };
+            if self.indent(index) != indent {
+                continue;
+            }
+            let Some(entry) = self.find_entry("sources", source) else {
+                continue;
+            };
+            if !entry.contains(&line) {
+                continue;
+            }
+            let tables = entry
+                .clone()
+                .find(|at| key_of(self.code(*at)) == Some("tables"))?;
+            let under = self.find_block_under(tables, entry.end);
+            let table_indent = self.item_indent(under.start, under.end);
+            for at in under.clone() {
+                let Some(item) = self.code(at).strip_prefix("- ") else {
+                    continue;
+                };
+                let Some((table, _)) = read_name(item) else {
+                    continue;
+                };
+                if self.indent(at) != table_indent {
+                    continue;
+                }
+                if let Some(range) = self.find_item_named(under.clone(), table)
+                    && range.contains(&line)
+                {
+                    return Some((source.to_string(), table.to_string(), range));
+                }
+            }
+        }
+        None
+    }
+
+    /// The name in the first line of an entry, as `- name: x`.
+    pub fn find_entry_name(&self, entry: &Range<usize>) -> Option<(String, TextSpan)> {
+        let line = entry.start;
+        let item = self.code(line).strip_prefix("- ")?;
+        let (name, at) = read_name(item)?;
+        let start = self.lines[line].start + self.indent(line) + 2 + at;
+        Some((name.to_string(), TextSpan::new(start, start + name.len())))
+    }
+
     fn item_indent(&self, first: usize, last: usize) -> usize {
         (first..last)
             .find(|index| !self.is_blank(*index))

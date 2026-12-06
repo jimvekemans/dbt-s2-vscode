@@ -17,11 +17,11 @@ use crate::changes::{
 };
 use crate::macros::find_macro_definitions;
 use crate::names::{COLUMN_USES, find_words, is_plain_name, is_reserved_as, same_column};
-use crate::origin::{Origin, find_input_origin, find_spelled_column};
+use crate::origin::{Origin, find_input_origin, find_spelled_column, find_symbol_origin};
 use crate::refusal::Refusal;
-use crate::syntax::{ItemShape, Reader};
-use crate::verify::{Check, Difference, check_stale_names, prepare_check, refuse_difference, verify_model};
-use crate::view::{ModelView, RenderView, has_template};
+use crate::syntax::{Item, ItemShape, Reader};
+use crate::verify::{Check, Difference, RenamedName, check_stale_names, prepare_check, refuse_difference, verify_model};
+use crate::view::{ModelView, Place, RenderView, Symbol, has_template};
 use crate::yaml::{TestTarget, YamlText, find_column_entry};
 use crate::World;
 
@@ -78,6 +78,8 @@ struct Context<'a> {
     new: String,
     start: ColumnId,
     renamed: BTreeSet<ColumnId>,
+    /// A column of one file: the `as` name that writes it, in the template.
+    file_alias: Option<TextSpan>,
 }
 
 pub(crate) fn plan_column_rename(
@@ -108,6 +110,7 @@ pub(crate) fn plan_column_rename(
         new: new.to_string(),
         start: column.clone(),
         renamed: renamed.iter().map(|renamed| renamed.column.clone()).collect(),
+        file_alias: None,
     };
     let touched = gather_touched(&ctx);
     refuse_models_with_errors(&ctx, &touched)?;
@@ -359,7 +362,6 @@ fn scan_model<'w>(ctx: &Context<'w>, node: &'w ProjectNode) -> ModelScan<'w> {
     };
     let mut places: BTreeMap<TextSpan, Vec<Reading>> = BTreeMap::new();
     let mut call_reads: BTreeSet<TextSpan> = BTreeSet::new();
-    let tags = find_code_tags(view.template.as_str());
     for render in &view.renders {
         for symbol in &render.symbols {
             let spells = symbol.kind == s2_lineage::SymbolKind::Column
@@ -367,24 +369,25 @@ fn scan_model<'w>(ctx: &Context<'w>, node: &'w ProjectNode) -> ModelScan<'w> {
             if !spells {
                 continue;
             }
-            let reads_it = find_spelled_column(ctx.world, render, symbol)
-                .is_some_and(|column| ctx.renamed.contains(&column));
-            let location = match render.find_template_location(symbol.at) {
-                TemplateLocation::Exact(at) => match find_tag_around(&tags, at) {
-                    Some(call) => TemplateLocation::InsideMacroCall { call },
-                    None => TemplateLocation::Exact(at),
-                },
-                other => other,
+            let reads_it = match read_targets(ctx, render, symbol) {
+                TargetReads::All => true,
+                TargetReads::None => false,
+                TargetReads::Some => {
+                    if let Place::Written(at) = view.find_place(render, symbol.at) {
+                        scan.by_hand.push(describe_mixed_read(ctx, render, &scan, symbol, at));
+                    }
+                    false
+                }
             };
-            match location {
-                TemplateLocation::Exact(at) => {
+            match view.find_place(render, symbol.at) {
+                Place::Written(at) => {
                     let specs = match reads_it {
                         true => plan_symbol_edit(ctx, &view, render, symbol.at, at),
                         false => None,
                     };
                     places.entry(at).or_default().push(Reading { reads_it, specs });
                 }
-                TemplateLocation::InsideMacroCall { call } if reads_it => {
+                Place::Jinja(call) if reads_it => {
                     call_reads.insert(call);
                 }
                 _ => {}
@@ -429,18 +432,73 @@ fn scan_model<'w>(ctx: &Context<'w>, node: &'w ProjectNode) -> ModelScan<'w> {
     scan
 }
 
-/// The `{{ }}` and `{% %}` tags of a template: what Jinja writes, not SQL.
-fn find_code_tags(template: &str) -> Vec<TextSpan> {
-    scan_jinja(template)
-        .tags
-        .iter()
-        .filter(|tag| tag.kind != s2_draft::TagKind::Comment)
-        .map(|tag| tag.span)
-        .collect()
+enum TargetReads {
+    /// Every column the name can stand for is renamed.
+    All,
+    None,
+    /// Some are: the name stands for the column in one table and another in the other.
+    Some,
 }
 
-fn find_tag_around(tags: &[TextSpan], at: TextSpan) -> Option<TextSpan> {
-    tags.iter().find(|tag| tag.contains(at)).copied()
+fn read_targets(ctx: &Context, render: &RenderView, symbol: &Symbol) -> TargetReads {
+    if let Some(alias) = ctx.file_alias {
+        let items: Vec<TextSpan> = find_alias_items(render, alias)
+            .iter()
+            .map(|item| item.span)
+            .collect();
+        let origin = find_symbol_origin(ctx.world, render, symbol);
+        return match origin {
+            Origin::Item(span) if items.contains(&span) => TargetReads::All,
+            _ => TargetReads::None,
+        };
+    }
+    let reads: Vec<bool> = symbol
+        .targets
+        .iter()
+        .map(|target| {
+            let single = Symbol {
+                targets: vec![target.clone()],
+                ..symbol.clone()
+            };
+            find_spelled_column(ctx.world, render, &single)
+                .is_some_and(|column| ctx.renamed.contains(&column))
+        })
+        .collect();
+    match (reads.iter().all(|read| *read), reads.iter().any(|read| *read)) {
+        (true, _) if !reads.is_empty() => TargetReads::All,
+        (_, true) => TargetReads::Some,
+        _ => TargetReads::None,
+    }
+}
+
+/// A name in `using ( )` of two tables cannot follow a rename of one side.
+fn describe_mixed_read(
+    ctx: &Context,
+    render: &RenderView,
+    scan: &ModelScan,
+    symbol: &Symbol,
+    at: TextSpan,
+) -> HandPlace {
+    let in_using = render.syntax.usings.iter().any(|using| using.at == symbol.at);
+    let ending = "The model has an error at this place until it is changed.";
+    let reason = match in_using {
+        true => format!(
+            "using ({}) needs the column under one name in both tables: write the join with \
+             on.",
+            render.compiled.slice(symbol.at)
+        ),
+        false => format!(
+            "{} is the renamed column of one table and another column of the other here. \
+             {ending}",
+            ctx.old
+        ),
+    };
+    HandPlace {
+        file: scan.path.clone(),
+        span: at,
+        at: scan.template.line_column(at.start),
+        reason,
+    }
 }
 
 /// What to write in place of one name of the file that reads the column.
@@ -505,27 +563,63 @@ fn plan_symbol_edit(
     }
 }
 
-/// The item that names the column in the model that writes it: it gains the new name.
-fn scan_named_here(ctx: &Context, view: &ModelView, places: &mut BTreeMap<TextSpan, Vec<Reading>>) {
-    if view.node.id != ctx.start.node {
-        return;
+/// The items that name the column: in the model that writes it, or of the file.
+fn find_named_items<'r>(ctx: &Context, view: &ModelView, render: &'r RenderView) -> Vec<&'r Item> {
+    if let Some(alias) = ctx.file_alias {
+        return find_alias_items(render, alias);
     }
+    if view.node.id != ctx.start.node {
+        return Vec::new();
+    }
+    let mut found = Vec::new();
+    for output in &render.lineage.outputs {
+        if !same_column(&output.name, &ctx.old) {
+            continue;
+        }
+        let Some(defined) = s2_sql::locate_span(&render.compiled, output.defined_at) else {
+            continue;
+        };
+        let Some(item) = render.syntax.items.iter().find(|item| item.span == defined) else {
+            continue;
+        };
+        if item.shape != ItemShape::Wildcard {
+            found.push(item);
+            continue;
+        }
+        let through = find_star_outputs(ctx.world, render)
+            .into_iter()
+            .find(|(name, _)| same_column(name, &ctx.old));
+        if let Some((_, Origin::Item(span))) = through
+            && let Some(item) = render.syntax.items.iter().find(|item| item.span == span)
+        {
+            found.push(item);
+        }
+    }
+    found
+}
+
+/// The items whose `as` name is the one at `alias` in the template.
+fn find_alias_items<'r>(render: &'r RenderView, alias: TextSpan) -> Vec<&'r Item> {
+    let copies = render.gather_compiled_copies(alias);
+    render
+        .syntax
+        .items
+        .iter()
+        .filter(|item| match &item.shape {
+            ItemShape::Aliased { alias, .. } => copies.contains(alias),
+            _ => false,
+        })
+        .collect()
+}
+
+/// The item that names the column: it gains the new name.
+fn scan_named_here(ctx: &Context, view: &ModelView, places: &mut BTreeMap<TextSpan, Vec<Reading>>) {
     for render in &view.renders {
-        for output in &render.lineage.outputs {
-            if !same_column(&output.name, &ctx.old) {
-                continue;
-            }
-            let Some(defined) = s2_sql::locate_span(&render.compiled, output.defined_at) else {
-                continue;
-            };
-            let Some(item) = render.syntax.items.iter().find(|item| item.span == defined) else {
-                continue;
-            };
+        for item in find_named_items(ctx, view, render) {
             let here = Some("the column is named here".to_string());
             let (at, specs) = match &item.shape {
                 ItemShape::Bare { name } => {
-                    let TemplateLocation::Exact(span) = render.find_template_location(*name)
-                    else {
+                    let Place::Written(span) = view.find_place(render, *name) else {
                         continue;
                     };
                     let written = render.compiled.slice(*name);
@@ -545,15 +639,13 @@ fn scan_named_here(ctx: &Context, view: &ModelView, places: &mut BTreeMap<TextSp
                         }
                         _ => (*alias, ctx.new.clone()),
                     };
-                    let TemplateLocation::Exact(span) = render.find_template_location(target)
-                    else {
+                    let Place::Written(span) = view.find_place(render, target) else {
                         continue;
                     };
                     (span, vec![Spec { span, text, reason: None }])
                 }
                 ItemShape::Computed => {
-                    let TemplateLocation::Exact(span) = render.find_template_location(item.span)
-                    else {
+                    let Place::Written(span) = view.find_place(render, item.span) else {
                         continue;
                     };
                     let end = TextSpan::new(span.end, span.end);
@@ -1057,4 +1149,93 @@ fn changes_named_elsewhere(ctx: &Context, changes: &ChangeSet) -> Vec<(PathBuf, 
         }
     }
     found
+}
+
+/// The name an item gives its column.
+fn find_item_name(render: &RenderView, item: &Item) -> Option<String> {
+    match &item.shape {
+        ItemShape::Bare { name } => Some(render.compiled.slice(*name).to_string()),
+        ItemShape::Aliased { alias, .. } => Some(render.compiled.slice(*alias).to_string()),
+        ItemShape::Computed => Some(render.compiled.slice(item.span).trim().to_string()),
+        ItemShape::Wildcard => None,
+    }
+}
+
+/// The smallest select that holds the span.
+fn find_select_of(render: &RenderView, span: TextSpan) -> Option<TextSpan> {
+    render
+        .syntax
+        .selects
+        .iter()
+        .filter(|select| select.span.contains(span))
+        .min_by_key(|select| select.span.len())
+        .map(|select| select.span)
+}
+
+/// Rename a column that an `as` inside a CTE or a subquery names: the file only.
+pub(crate) fn plan_file_column_rename(
+    world: &World,
+    file: &Path,
+    old: &str,
+    defined: TextSpan,
+    new: &str,
+) -> Result<ChangeSet, Refusal> {
+    let view = world.find_view_of_file(file).ok_or(Refusal::NoName)?;
+    if let Some(line) = find_error_line(&view) {
+        return Err(Refusal::FileError {
+            file: view.path.clone(),
+            line,
+        });
+    }
+    check_new_name(new, &COLUMN_USES)?;
+    if same_column(old, new) {
+        return Err(Refusal::SameName {
+            name: old.to_string(),
+        });
+    }
+    if let Some(render) = view.renders.first()
+        && let Some(item) = find_alias_items(render, defined).first()
+        && let Some(select) = find_select_of(render, item.span)
+    {
+        let taken = render.syntax.items.iter().any(|other| {
+            find_select_of(render, other.span) == Some(select)
+                && find_item_name(render, other).is_some_and(|name| same_column(&name, new))
+        });
+        if taken {
+            let model = match &item.reader {
+                Reader::Named(name) => name.clone(),
+                _ => view.node.name.clone(),
+            };
+            return Err(Refusal::ColumnExists {
+                model,
+                column: new.to_string(),
+            });
+        }
+    }
+    let node = world
+        .project
+        .snapshot
+        .nodes
+        .get(&view.node.id)
+        .ok_or(Refusal::NoName)?;
+    let mut ctx = Context {
+        world,
+        old: old.to_string(),
+        new: new.to_string(),
+        start: ColumnId::new(&node.id, old),
+        renamed: BTreeSet::new(),
+        file_alias: Some(defined),
+    };
+    let mut scans = vec![scan_model(&ctx, node)];
+    let title = format!("Rename the column {old} to {new} in {}", view.path.display());
+    let mut changes = ChangeSet::new(title, Proof::FileReadAgain);
+    changes.renamed_names.push(RenamedName {
+        file: view.path.clone(),
+        old: old.to_string(),
+        new: new.to_string(),
+    });
+    prove_models(&mut ctx, &mut scans, &mut changes)?;
+    changes.proof = Proof::FileReadAgain;
+    sort_edits(&ctx, &mut changes);
+    Ok(changes)
 }

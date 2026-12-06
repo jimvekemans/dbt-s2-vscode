@@ -8,7 +8,9 @@ use s2_project::{NodeId, NodeKind, ProjectNode};
 use s2_sql::TextSpan;
 
 use crate::World;
-use crate::column::{display_node, plan_column_rename};
+use crate::column::{display_node, plan_column_rename, plan_file_column_rename};
+use crate::inline::plan_name_rename;
+use crate::syntax::DefinitionKind;
 use crate::changes::ChangeSet;
 use crate::origin::Origin;
 use crate::refusal::Refusal;
@@ -96,7 +98,7 @@ pub(crate) fn refuse_seed(world: &World, column: &ColumnId) -> Refusal {
 }
 
 /// The column a model's column is a copy of through a `*` of its last select.
-fn find_passed_from(world: &World, column: &ColumnId) -> Option<ColumnId> {
+pub(crate) fn find_passed_from(world: &World, column: &ColumnId) -> Option<ColumnId> {
     let view = world.find_view(&column.node)?;
     for render in &view.renders {
         for (name, origin) in crate::column::find_star_outputs(world, render) {
@@ -114,6 +116,15 @@ fn find_passed_from(world: &World, column: &ColumnId) -> Option<ColumnId> {
 pub fn plan_rename(world: &World, thing: &Thing, new: &str) -> Result<ChangeSet, Refusal> {
     match thing {
         Thing::Column(column) => plan_column_rename(world, column, new),
+        Thing::Cte { file, name, defined } => {
+            plan_name_rename(world, file, DefinitionKind::Cte, name, *defined, new)
+        }
+        Thing::Alias { file, name, defined } => {
+            plan_name_rename(world, file, DefinitionKind::TableAlias, name, *defined, new)
+        }
+        Thing::FileColumn { file, name, defined } => {
+            plan_file_column_rename(world, file, name, *defined, new)
+        }
         _ => Err(Refusal::NoName),
     }
 }
