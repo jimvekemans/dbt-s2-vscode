@@ -103,7 +103,9 @@ fn find_project(cli: &Cli) -> Option<(&EngineArgs, &Path)> {
         Command::Preview(args) => Some((&args.engine, args.project.as_path())),
         Command::Sync(args) => Some((&args.engine, args.project.as_path())),
         Command::Diagnose(args) => Some((&args.engine, args.project.as_path())),
-        Command::Hover(args) => Some((&args.engine, args.project.as_path())),
+        Command::Hover(args) | Command::Complete(args) => {
+            Some((&args.engine, args.project.as_path()))
+        }
         command => {
             let source = command.source()?;
             Some((&source.engine, source.project.as_deref()?))

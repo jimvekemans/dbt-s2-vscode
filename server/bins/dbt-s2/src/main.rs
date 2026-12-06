@@ -3,6 +3,7 @@
 mod actual;
 mod cli;
 mod commands;
+mod complete;
 mod diagnose;
 mod env_files;
 mod explain;
@@ -65,6 +66,8 @@ fn main() -> miette::Result<ExitCode> {
         Command::Diagnose(args) => return diagnose::run_diagnose(&cli, args),
         Command::Format(args) => return format::run_format(args),
         Command::Hover(args) => return hover::run_hover(&cli, args, &environment),
+        Command::Complete(args) => return complete::run_complete(&cli, args),
+        Command::Functions(args) => return complete::run_functions(args),
     };
     done.map(|()| ExitCode::SUCCESS)
 }

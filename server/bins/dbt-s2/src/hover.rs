@@ -52,7 +52,11 @@ pub fn run_hover(
 
 /// A line and a column in characters, both from 1, as a line and a character in
 /// UTF-16 units from 0.
-fn find_utf16_place(text: &str, line: u32, column: u32) -> miette::Result<(u32, u32)> {
+pub fn find_utf16_place(
+    text: &str,
+    line: u32,
+    column: u32,
+) -> miette::Result<(u32, u32)> {
     let text_line = text
         .lines()
         .nth(line as usize - 1)

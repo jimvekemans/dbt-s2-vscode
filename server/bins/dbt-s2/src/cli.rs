@@ -85,6 +85,41 @@ Exit codes:
   1  no card at that place, or the project does not compile
   2  usage error";
 
+const COMPLETE_HELP: &str = "\
+Examples:
+  dbt-s2 complete --project . models/marts/customer_orders.sql --at 20:18
+  cat edited.sql | dbt-s2 complete --project . models/marts/dim_customer.sql --at 3:10 --stdin
+
+Compiles the project offline and prints the list the editor shows when the key at --at
+was just typed, before the text is analysed: one item per line,
+  <label> | <what it is> | <what is inserted>
+the last part left out when the label itself is inserted, `$1` and `$2` the places the
+cursor visits; in the order the editor keeps. --at is a line and a column, both from 1,
+the column in characters. --stdin reads the text of the file from standard input
+instead of the disk, as the text on screen.
+
+An empty list prints nothing, and the reason on standard error.
+
+Exit codes:
+  0  a list was printed
+  1  the list is empty, or the project does not compile
+  2  usage error";
+
+const FUNCTIONS_HELP: &str = "\
+Examples:
+  dbt-s2 functions
+  dbt-s2 functions date_format
+
+Without a name, one line per function SingleStore knows, from the measurements of its
+engine:
+  <name> | <what it is> | <how many arguments it takes> | <where it may be used>
+With a name, the card the editor shows for it, as Markdown.
+
+Exit codes:
+  0  printed
+  1  no function of that name
+  2  usage error";
+
 const FORMAT_HELP: &str = "\
 Examples:
   dbt-s2 format --project . models/marts/dim_customer.sql
@@ -407,6 +442,14 @@ pub enum Command {
     /// The card the editor shows under the mouse at a place of a file
     #[command(after_long_help = HOVER_HELP)]
     Hover(HoverArgs),
+
+    /// The list the editor offers at a place of a file
+    #[command(after_long_help = COMPLETE_HELP)]
+    Complete(HoverArgs),
+
+    /// The functions of SingleStore, or the card of one
+    #[command(after_long_help = FUNCTIONS_HELP)]
+    Functions(FunctionsArgs),
 
     /// Format SQL files with the team's sqlfmt, changing nothing but the layout
     #[command(after_long_help = FORMAT_HELP)]
@@ -766,6 +809,12 @@ pub struct HoverArgs {
     pub warehouse_columns: WarehouseColumnsArg,
 }
 
+#[derive(Debug, Args)]
+pub struct FunctionsArgs {
+    /// A function; without one, every function is listed
+    pub name: Option<String>,
+}
+
 /// A line and a column, both from 1.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Place {
@@ -931,6 +980,8 @@ impl Command {
             | Command::Preview(_)
             | Command::Format(_)
             | Command::Hover(_)
+            | Command::Complete(_)
+            | Command::Functions(_)
             | Command::Diagnose(_) => None,
             Command::Lineage(args) => Some(&args.source),
             Command::Trace(args) => Some(&args.source),
@@ -1138,7 +1189,7 @@ mod tests {
         for sub in root.get_subcommands() {
             names.push(vec!["dbt-s2", sub.get_name(), "--help"]);
         }
-        assert_eq!(names.len(), 15);
+        assert_eq!(names.len(), 17);
         for argv in names {
             let error = Cli::try_parse_from(&argv).unwrap_err();
             assert_eq!(

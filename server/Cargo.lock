@@ -3049,6 +3049,7 @@ dependencies = [
  "s2-catalog",
  "s2-engine",
  "s2-format",
+ "s2-functions",
  "s2-graph",
  "s2-lineage",
  "s2-lint",
