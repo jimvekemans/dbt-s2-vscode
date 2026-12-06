@@ -365,7 +365,7 @@ fn prepare_schema(traced: &TracedQuery) -> OutputSchema {
 }
 
 /// One usage per column and role, the first occurrence kept.
-fn standardize_usages(usages: Vec<ColumnUsage>) -> Vec<ColumnUsage> {
+pub(crate) fn standardize_usages(usages: Vec<ColumnUsage>) -> Vec<ColumnUsage> {
     let mut seen = HashSet::new();
     usages
         .into_iter()

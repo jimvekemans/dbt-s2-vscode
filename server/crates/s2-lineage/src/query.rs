@@ -331,7 +331,8 @@ fn relation_from_query(
         unknown: traced.unknown,
         order: traced.order,
         defined_at,
-        row_dependencies: traced.row_dependencies,
+        // Each place that reads the relation copies these: once per column and role.
+        row_dependencies: crate::standardize_usages(traced.row_dependencies),
         source: InputSource::Block(traced.block),
     }
 }
