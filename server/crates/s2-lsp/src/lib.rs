@@ -167,6 +167,29 @@ pub trait WarehouseConnector: Send + Sync {
         &self,
         request: &ConnectRequest,
     ) -> Result<Arc<dyn Warehouse>, WarehouseError>;
+
+    /// Where each model lives under another target, resolved outside this process:
+    /// the engine holds one project per process.
+    fn read_shared_build(
+        &self,
+        request: &SharedBuildRequest,
+    ) -> Result<s2_live::SharedBuild, String> {
+        Err(format!(
+            "this server cannot read the shared build of target {}",
+            request.target
+        ))
+    }
+}
+
+/// The project as the server reads it, under another target.
+#[derive(Debug, Clone)]
+pub struct SharedBuildRequest {
+    pub project_dir: PathBuf,
+    pub profiles_dir: Option<PathBuf>,
+    pub vars: Option<String>,
+    pub target: String,
+    /// The server's cache folder; the child works in a folder of its own under it.
+    pub cache_dir: PathBuf,
 }
 
 pub struct ConnectRequest {

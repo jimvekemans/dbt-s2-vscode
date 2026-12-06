@@ -501,6 +501,16 @@ pub struct PreviewParams {
     /// The editor holds changes that are not saved: the preview runs the saved file
     /// and its header says so.
     pub unsaved: bool,
+    /// A missing upstream model is read from its table under this target when that
+    /// exists (`dbtS2.live.fallbackTarget`); absent or empty: none.
+    #[serde(default)]
+    #[ts(optional)]
+    pub fallback_target: Option<String>,
+    /// Upstream models computed on the fly at most; 0
+    /// stops at the first missing one. Absent: 20.
+    #[serde(default)]
+    #[ts(optional)]
+    pub inline_limit: Option<u32>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]

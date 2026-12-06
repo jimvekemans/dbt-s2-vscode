@@ -14,6 +14,7 @@ mod lint;
 mod live;
 mod output;
 mod preview;
+mod relations;
 mod rename;
 mod runs;
 mod shadow;
@@ -65,6 +66,7 @@ fn main() -> miette::Result<ExitCode> {
         Command::Ping(args) => return live::run_ping(&cli, args, &environment),
         Command::Sync(args) => return sync::run_sync(&cli, args),
         Command::Preview(args) => return preview::run_preview(&cli, args),
+        Command::Relations(args) => return relations::run_relations(&cli, args),
         Command::Diagnose(args) => return diagnose::run_diagnose(&cli, args),
         Command::Format(args) => return format::run_format(args),
         Command::Hover(args) => return hover::run_hover(&cli, args, &environment),

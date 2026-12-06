@@ -83,7 +83,7 @@ use crate::no_lineage::{describe_project_not_ready, find_no_lineage};
 use crate::paths::path_from_uri;
 use crate::preview::{
     CancelToken, ConnectionSlot, KeptSlot, LiveCommand, PREVIEW_OFFLINE, PreviewJob,
-    prepare_cancelled_before_start, spawn_live_worker,
+    SharedBuilds, prepare_cancelled_before_start, spawn_live_worker,
 };
 use crate::protocol::{
     CellText, CellTextParams, ChunkPlanParams, ChunkPlanView, CompiledSqlParams,
@@ -112,7 +112,8 @@ use crate::worker::{
     BufferReport, BufferText, WorkerCommand, WorkerEvent, spawn_worker,
 };
 use crate::{
-    AsYouType, ClientRefreshes, LspError, Refresh, ServerOptions, WarehouseConnector,
+    AsYouType, ClientRefreshes, LspError, Refresh, ServerOptions, SharedBuildRequest,
+    WarehouseConnector,
 };
 
 /// How long a preview waits for a save of its model to be read.
@@ -158,6 +159,8 @@ struct State {
     as_you_type: AsYouType,
     /// The worker is reading the whole project again.
     reading_again: bool,
+    /// How often the worker started reading the whole project.
+    full_reads: u64,
     /// The project folder, as the engine reports paths under it.
     root: PathBuf,
     /// By URI: the document version the last diagnostics were published for.
@@ -291,6 +294,7 @@ pub fn run(
     let format_events = event_sender.clone();
     let root = options.project_root();
     let vars = options.vars.clone();
+    let profiles_dir = options.profiles_dir.clone();
     let placeholder_names: BTreeSet<String> = placeholders
         .iter()
         .map(|placeholder| placeholder.name.clone())
@@ -300,9 +304,23 @@ pub fn run(
         .map_err(|error| LspError::Io(error.to_string()))?;
     let shared: ConnectionSlot = Arc::new(Mutex::new(None));
     let kept: KeptSlot = Arc::new(Mutex::new(None));
-    let (live_commands, live_worker) =
-        spawn_live_worker(shared.clone(), kept.clone(), event_sender.clone())
-            .map_err(|error| LspError::Io(error.to_string()))?;
+    let shared_builds = SharedBuilds::new(
+        connector.clone(),
+        SharedBuildRequest {
+            project_dir: root.clone(),
+            profiles_dir: profiles_dir.clone(),
+            vars: vars.clone(),
+            target: String::new(),
+            cache_dir: cache_dir.clone(),
+        },
+    );
+    let (live_commands, live_worker) = spawn_live_worker(
+        shared.clone(),
+        kept.clone(),
+        shared_builds,
+        event_sender.clone(),
+    )
+    .map_err(|error| LspError::Io(error.to_string()))?;
     let (meta, meta_worker) = spawn_meta_worker(
         cache_dir.clone(),
         connector,
@@ -342,6 +360,7 @@ pub fn run(
         saved_diagnostics: BTreeMap::new(),
         as_you_type,
         reading_again: false,
+        full_reads: 0,
         published_versions: BTreeMap::new(),
         macros_before_project: OnceLock::new(),
         analysis_epoch: 0,
@@ -1096,7 +1115,11 @@ fn apply_event(connection: &Connection, state: &mut State, event: WorkerEvent) {
             answer_format(connection, state, &uri, run, outcome);
         }
         WorkerEvent::Status(status) => {
-            state.reading_again = status.phase == StatusPhase::Indexing;
+            let reading_again = status.phase == StatusPhase::Indexing;
+            if reading_again && !state.reading_again {
+                state.full_reads += 1;
+            }
+            state.reading_again = reading_again;
             if status.phase == StatusPhase::Error {
                 state.unread_saves.clear();
                 start_waiting_previews(connection, state, true);
@@ -1733,6 +1756,7 @@ fn prepare_job(
         template,
         stale,
         token: waiting.token.clone(),
+        full_reads: state.full_reads,
     })
 }
 

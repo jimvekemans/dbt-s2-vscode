@@ -22,4 +22,14 @@ timeoutSeconds: number,
  * The editor holds changes that are not saved: the preview runs the saved file
  * and its header says so.
  */
-unsaved: boolean, };
+unsaved: boolean, 
+/**
+ * A missing upstream model is read from its table under this target when that
+ * exists (`dbtS2.live.fallbackTarget`); absent or empty: none.
+ */
+fallbackTarget?: string, 
+/**
+ * Upstream models computed on the fly at most; 0
+ * stops at the first missing one. Absent: 20.
+ */
+inlineLimit?: number, };

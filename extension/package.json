@@ -593,6 +593,12 @@
           "maximum": 600,
           "markdownDescription": "Seconds after which a preview is stopped, on the warehouse too.",
           "scope": "resource"
+        },
+        "dbtS2.live.fallbackTarget": {
+          "type": "string",
+          "default": "",
+          "markdownDescription": "A target of your dbt profile whose tables a preview reads when an upstream model is not built on the active target, for example the team's nightly build `run`. Empty: none; a missing upstream model is then computed on the fly, at most 20. Does not switch live mode on.",
+          "scope": "resource"
         }
       }
     },

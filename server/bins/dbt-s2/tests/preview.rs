@@ -281,11 +281,15 @@ fn impact_and_compiled_take_warehouse_columns() {
 // ----------------------------------------------------------------------------------
 
 fn live_preview(name: &str, arguments: &[&str]) -> Run {
-    assert_eq!(std::env::var("DBT_S2_LIVE_TESTS").as_deref(), Ok("1"));
     let (project, cache) = prepare_copy("live_shop", name);
+    live_preview_in(&project, &cache, arguments)
+}
+
+fn live_preview_in(project: &Path, cache: &Path, arguments: &[&str]) -> Run {
+    assert_eq!(std::env::var("DBT_S2_LIVE_TESTS").as_deref(), Ok("1"));
     let mut full = vec!["preview"];
     full.extend(arguments);
-    full.extend(["--project", text(&project), "--cache-dir", text(&cache)]);
+    full.extend(["--project", text(project), "--cache-dir", text(cache)]);
     let ran = run(&full, Profile::Live);
     let password = std::env::var("SINGLESTORE_PASS").unwrap();
     assert!(!ran.stdout.contains(&password) && !ran.stderr.contains(&password));
@@ -375,7 +379,7 @@ fn preview_of_an_incremental_model_runs_incrementally_when_its_table_exists() {
 #[test]
 #[ignore = "needs the local warehouse: server/scripts/fixture-warehouse.sh run"]
 fn preview_of_a_model_whose_upstream_is_not_built_sends_nothing() {
-    let ran = live_preview("live-missing", &["customer_orders"]);
+    let ran = live_preview("live-missing", &["customer_orders", "--inline-limit", "0"]);
     assert_eq!(ran.code, 1, "{}", ran.stderr);
     assert_eq!(ran.stdout.trim_end(), golden("result-header-not-sent"));
     let said: Vec<&str> = ran.stderr.trim_end().lines().collect();
@@ -384,6 +388,117 @@ fn preview_of_a_model_whose_upstream_is_not_built_sends_nothing() {
         golden("upstream-missing"),
         "the last two lines, after the engine's warnings"
     );
+}
+
+#[test]
+#[ignore = "needs the local warehouse: server/scripts/fixture-warehouse.sh run"]
+fn a_missing_upstream_without_a_shared_build_is_computed_on_the_fly() {
+    let ran = live_preview("live-on-the-fly", &["customer_orders", "--output", "csv"]);
+    assert_eq!(ran.code, 0, "{}", ran.stderr);
+    let mut lines = ran.stdout.lines();
+    let header = lines.next().unwrap();
+    assert!(
+        header.starts_with("customer_orders · default · ")
+            && header.ends_with(" · 1 computed on the fly"),
+        "{header}"
+    );
+    assert_eq!(lines.next(), Some("region,orders,amount"));
+    assert!(lines.count() > 0, "rows of every region");
+}
+
+/// The shared build's stg_customers is the source table itself: under target `shared`
+/// the copy's stg_customers is aliased to raw_customers, which exists.
+#[test]
+#[ignore = "needs the local warehouse: server/scripts/fixture-warehouse.sh run"]
+fn a_missing_upstream_uses_the_shared_build() {
+    let (project, cache) = prepare_copy("live_shop", "live-shared");
+    let model = project.join("models/staging/stg_customers.sql");
+    let sql = std::fs::read_to_string(&model).unwrap();
+    let alias = "{{ config(alias=('raw_customers' if target.name == 'shared' else 'stg_customers')) }}\n";
+    std::fs::write(&model, format!("{alias}{sql}")).unwrap();
+    let profiles = project.join("profiles.yml");
+    let text_of_profiles = std::fs::read_to_string(&profiles).unwrap();
+    let (head, run_target) = text_of_profiles.split_once("    run:\n").unwrap();
+    let default_target = head.split_once("    default:\n").unwrap().1;
+    std::fs::write(
+        &profiles,
+        format!("{head}    run:\n{run_target}    shared:\n{default_target}"),
+    )
+    .unwrap();
+    let ran = live_preview_in(
+        &project,
+        &cache,
+        &["customer_orders", "--fallback-target", "shared"],
+    );
+    assert_eq!(ran.code, 0, "{}", ran.stderr);
+    let header = ran.stdout.lines().next().unwrap();
+    assert!(
+        header.ends_with(" · 1 table from the shared build (shared)"),
+        "{header}"
+    );
+    let log = std::fs::read_to_string(cache.join("live/statements.sql")).unwrap();
+    assert!(log.contains("`dbt_s2_fixture`.`raw_customers` c"), "{log}");
+}
+
+#[test]
+fn relations_for_another_target_are_listed_without_rendering() {
+    let (project, cache) = prepare_copy("live_shop", "relations");
+    let profiles = project.join("profiles.yml");
+    let text_of_profiles = std::fs::read_to_string(&profiles).unwrap();
+    let (head, run_target) = text_of_profiles.split_once("    run:\n").unwrap();
+    let run_target = run_target.replace(
+        "database: \"{{ env_var('SINGLESTORE_DB') }}\"",
+        "database: dbt_s2_nightly",
+    );
+    std::fs::write(&profiles, format!("{head}    run:\n{run_target}")).unwrap();
+    let ran = run(
+        &[
+            "relations",
+            "--project",
+            text(&project),
+            "--target",
+            "run",
+            "--cache-dir",
+            text(&cache),
+            "--output",
+            "json",
+        ],
+        Profile::Offline,
+    );
+    assert_eq!(ran.code, 0, "{}", ran.stderr);
+    let line = ran
+        .stdout
+        .lines()
+        .rev()
+        .find(|line| line.starts_with('{'))
+        .unwrap();
+    let listed: Value = serde_json::from_str(line).unwrap();
+    assert_eq!(listed["target"], "run");
+    assert_eq!(
+        listed["relations"]["model.live_shop.stg_orders"],
+        json!({"database": "dbt_s2_nightly", "table": "stg_orders"})
+    );
+    assert!(
+        listed["relations"]
+            .get("model.live_shop.paid_orders")
+            .is_none(),
+        "an ephemeral model has no table"
+    );
+    let mut rendered = Vec::new();
+    let mut folders = vec![cache.clone()];
+    while let Some(folder) = folders.pop() {
+        for entry in std::fs::read_dir(&folder).unwrap() {
+            let path = entry.unwrap().path();
+            match path.is_dir() {
+                true => folders.push(path),
+                false if path.extension().is_some_and(|ext| ext == "sql") => {
+                    rendered.push(path)
+                }
+                false => {}
+            }
+        }
+    }
+    assert!(rendered.is_empty(), "rendered: {rendered:?}");
 }
 
 // ----------------------------------------------------------------------------------

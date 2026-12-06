@@ -272,6 +272,20 @@ Exit codes:
   1  the model is not in the project, or the project does not compile
   2  usage error";
 
+const RELATIONS_HELP: &str = "\
+Examples:
+  dbt-s2 relations --project . --target run
+  dbt-s2 relations --project . --target run --output json
+
+Resolves the project under the target the way dbt does (profiles, configs, aliases)
+without rendering any model, and prints where each model, seed and snapshot is built.
+Opens no connection. Unless --cache-dir is given, the engine works in a folder of its
+own, <cache dir>/relations/<target>, so it never disturbs the editor's.
+
+The editor reads this list for dbtS2.live.fallbackTarget: a model whose table is
+missing on the active target is then read from its table under that target.
+";
+
 const PREVIEW_HELP: &str = "\
 Examples:
   dbt-s2 preview --project . order_payments
@@ -284,10 +298,13 @@ Compiles the project offline, then sends one read-only SELECT: the model's compi
 SQL as written, or the part of it up to one CTE of its main query followed by
 `select * from <cte>`. A row limit is appended (one row more than shown, so the
 header can say whether more exist); a statement with a LIMIT of its own is sent as
-written, and a UNION is wrapped in `select * from (...) limit N`. Before that, one
-read of information_schema.tables checks that every table it reads exists: a missing
-source, or an upstream model that is not built on the target, stops the preview with
-the dbt command that builds it. Nothing else is sent; the project is never run.
+written, and a UNION is wrapped in `select * from (...) limit N`. Before that, a read
+of information_schema.tables checks that every table it reads exists. An upstream
+model that is not built on the target is read from its table under --fallback-target
+when that exists, else computed on the fly: its compiled SQL (full refresh) becomes a
+CTE `__s2__<model>`, at most --inline-limit models. The header counts both. A missing
+source, or more missing models than that, stops the preview with the dbt command that
+builds them. Nothing else is sent; the project is never run.
 
 --variant auto previews an incremental model as its incremental run when its own
 table exists, else as the full refresh.
@@ -300,7 +317,7 @@ shows. Statements sent are appended to <cache dir>/live/statements.sql.
 Environment:
   DBT_S2_PROJECT, DBT_S2_PROFILES_DIR, DBT_S2_TARGET, DBT_S2_VARS, DBT_S2_CACHE_DIR,
   DBT_S2_DRIVER, DBT_S2_PRINT_SQL, DBT_S2_ROW_LIMIT, DBT_S2_TIMEOUT_SECONDS,
-  DBT_S2_ENV_FILE, and the variables profiles.yml reads (for example
+  DBT_S2_FALLBACK_TARGET, DBT_S2_INLINE_LIMIT, DBT_S2_ENV_FILE, and the variables profiles.yml reads (for example
   SINGLESTORE_HOST, SINGLESTORE_PASS), from your shell, then .env and
   .devcontainer/.env of the current folder and of the project, then --env-file; a
   file's value wins over the shell's.
@@ -493,6 +510,10 @@ pub enum Command {
     #[command(after_long_help = PREVIEW_HELP)]
     Preview(PreviewArgs),
 
+    /// Where each model lives under a target; resolves the project, renders nothing
+    #[command(after_long_help = RELATIONS_HELP)]
+    Relations(RelationsArgs),
+
     /// Check chunked rebuilds, key settings and YAML columns of a project's models
     #[command(
         after_long_help = LINT_HELP,
@@ -572,7 +593,7 @@ pub struct SourceArgs {
 }
 
 /// How the embedded engine compiles a --project.
-#[derive(Debug, Args)]
+#[derive(Debug, Clone, Args)]
 pub struct EngineArgs {
     /// Folder with profiles.yml for --project (default: the project folder)
     #[arg(long, env = "DBT_S2_PROFILES_DIR")]
@@ -1123,6 +1144,39 @@ pub struct PreviewArgs {
     /// SQL ending in `;`, and open no connection; every table is assumed to exist
     #[arg(long, env = "DBT_S2_PRINT_SQL")]
     pub print_sql: bool,
+
+    /// Read a missing upstream model from its table under this target (the team's
+    /// shared build), when that table exists
+    #[arg(long, env = "DBT_S2_FALLBACK_TARGET")]
+    pub fallback_target: Option<String>,
+
+    /// Upstream models computed on the fly at most, when their tables are missing;
+    /// 0 stops at the first missing one
+    #[arg(long, env = "DBT_S2_INLINE_LIMIT", default_value = "20",
+          value_parser = clap::value_parser!(u32).range(0..=100))]
+    pub inline_limit: u32,
+}
+
+#[derive(Debug, Args)]
+pub struct RelationsArgs {
+    /// dbt project to resolve (holds dbt_project.yml)
+    #[arg(long, env = "DBT_S2_PROJECT", default_value = ".")]
+    pub project: PathBuf,
+
+    #[command(flatten)]
+    pub engine: EngineArgs,
+
+    /// How to print the list
+    #[arg(long, default_value = "text")]
+    pub output: RelationsOutputArg,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum RelationsOutputArg {
+    /// One line per model: unique id, then database.table
+    Text,
+    /// One line of JSON: the target and, by unique id, database and table
+    Json,
 }
 
 impl Command {
@@ -1133,6 +1187,7 @@ impl Command {
             | Command::Ping(_)
             | Command::Sync(_)
             | Command::Preview(_)
+            | Command::Relations(_)
             | Command::Format(_)
             | Command::Hover(_)
             | Command::Complete(_)

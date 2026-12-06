@@ -15,6 +15,7 @@ mod report;
 mod shape;
 mod statement;
 mod sync;
+mod upstream;
 
 #[cfg(test)]
 mod preview_tests;
@@ -60,6 +61,10 @@ pub use statement::{
     WarehouseTables, gather_main_query_ctes, gather_table_reads, resolve_statement,
 };
 pub use sync::sync_catalog;
+pub use upstream::{
+    INLINE_LIMIT, OnTheFly, SharedBuild, Substitution, UpstreamPolicy,
+    describe_substitutions,
+};
 
 /// A relation sync reads, and why: a source declares it, a macro asked about it, or
 /// both.

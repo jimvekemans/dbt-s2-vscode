@@ -36,7 +36,7 @@ const FRESH_PROCESS: &str = "DBT_S2_TEST_FRESH_PROCESS";
 
 type Test = (&'static str, fn());
 
-const TESTS: [Test; 14] = [
+const TESTS: [Test; 16] = [
     (
         "nothing_connects_before_an_explicit_go_live",
         nothing_connects_before_an_explicit_go_live,
@@ -64,6 +64,14 @@ const TESTS: [Test; 14] = [
     (
         "preview_of_a_model_whose_upstream_is_not_built_sends_nothing",
         preview_of_a_model_whose_upstream_is_not_built_sends_nothing,
+    ),
+    (
+        "a_missing_upstream_is_computed_on_the_fly",
+        a_missing_upstream_is_computed_on_the_fly,
+    ),
+    (
+        "a_missing_upstream_uses_the_shared_build",
+        a_missing_upstream_uses_the_shared_build,
     ),
     ("preview_fails_while_offline", preview_fails_while_offline),
     (
@@ -325,6 +333,8 @@ struct FakeConnector {
     warehouse: Arc<ShopWarehouse>,
     failures: Mutex<VecDeque<WarehouseError>>,
     connects: AtomicUsize,
+    /// Targets whose shared build was asked for.
+    shared_asks: Mutex<Vec<String>>,
 }
 
 impl FakeConnector {
@@ -333,6 +343,7 @@ impl FakeConnector {
             warehouse: Arc::new(ShopWarehouse::new()),
             failures: Mutex::new(VecDeque::new()),
             connects: AtomicUsize::new(0),
+            shared_asks: Mutex::new(Vec::new()),
         })
     }
 
@@ -360,6 +371,22 @@ impl WarehouseConnector for FakeConnector {
             s2_warehouse::LoggedWarehouse::new(shared, request.statement_log.clone());
         Ok(Arc::new(logged))
     }
+
+    fn read_shared_build(
+        &self,
+        request: &s2_lsp::SharedBuildRequest,
+    ) -> Result<s2_live::SharedBuild, String> {
+        self.shared_asks
+            .lock()
+            .unwrap()
+            .push(request.target.clone());
+        let id = s2_project::NodeId("model.live_shop.stg_customers".to_string());
+        let relation = s2_catalog::RelationKey::new(DATABASE, "nightly_stg_customers");
+        Ok(s2_live::SharedBuild {
+            target: request.target.clone(),
+            relations: [(id, relation)].into(),
+        })
+    }
 }
 
 /// The fixture warehouse: column lists from the fake; table lists of the tables
@@ -374,7 +401,8 @@ struct ShopWarehouse {
     running: Mutex<Option<Arc<Run>>>,
 }
 
-const BUILT: [&str; 10] = [
+const BUILT: [&str; 11] = [
+    "nightly_stg_customers",
     "raw_customers",
     "raw_orders",
     "raw_payments",
@@ -661,13 +689,21 @@ impl Client {
         scope: Value,
         seconds: u32,
     ) -> RequestId {
-        let params = json!({
+        self.preview_with(relative, scope, json!({"timeoutSeconds": seconds}))
+    }
+
+    /// `more` adds to or replaces the default parameters.
+    fn preview_with(&mut self, relative: &str, scope: Value, more: Value) -> RequestId {
+        let mut params = json!({
             "textDocument": {"uri": self.uri(relative)},
             "scope": scope,
             "rowLimit": 2,
-            "timeoutSeconds": seconds,
+            "timeoutSeconds": 60,
             "unsaved": false,
         });
+        for (key, value) in more.as_object().unwrap() {
+            params[key] = value.clone();
+        }
         self.send_request("dbtS2/previewRows", params)
     }
 
@@ -1120,8 +1156,11 @@ fn preview_of_a_model_whose_upstream_is_not_built_sends_nothing() {
     let mut client = Client::start("preview-missing", connector.clone());
     client.wait_until_ready();
     client.request("dbtS2/goLive", accepted());
-    let id =
-        client.preview("models/marts/customer_orders.sql", json!({"kind": "model"}));
+    let id = client.preview_with(
+        "models/marts/customer_orders.sql",
+        json!({"kind": "model"}),
+        json!({"inlineLimit": 0}),
+    );
     let result = client.wait_for_answer(&id).unwrap();
     assert_eq!(result["outcome"], "tableMissing");
     assert_eq!(result["header"], golden("result-header-not-sent"));
@@ -1136,6 +1175,59 @@ fn preview_of_a_model_whose_upstream_is_not_built_sends_nothing() {
         .filter(|(channel, _)| *channel == Channel::Interactive)
         .count();
     assert_eq!(previews, 0, "nothing was sent on the interactive session");
+    client.shutdown();
+}
+
+fn a_missing_upstream_is_computed_on_the_fly() {
+    let connector = FakeConnector::new();
+    let mut client = Client::start("preview-on-the-fly", connector.clone());
+    client.wait_until_ready();
+    client.request("dbtS2/goLive", accepted());
+    let id =
+        client.preview("models/marts/customer_orders.sql", json!({"kind": "model"}));
+    let result = client.wait_for_answer(&id).unwrap();
+    assert_eq!(result["outcome"], "rows", "{result}");
+    let header = result["header"].as_str().unwrap();
+    assert!(header.ends_with(" · 1 computed on the fly"), "{header}");
+    let sql = result["sql"].as_str().unwrap();
+    assert!(sql.starts_with("with `__s2__stg_customers` as ("), "{sql}");
+    client.shutdown();
+}
+
+fn a_missing_upstream_uses_the_shared_build() {
+    let connector = FakeConnector::new();
+    let mut client = Client::start("preview-shared", connector.clone());
+    client.wait_until_ready();
+    client.request("dbtS2/goLive", accepted());
+    let id = client.preview_with(
+        "models/marts/customer_orders.sql",
+        json!({"kind": "model"}),
+        json!({"fallbackTarget": "run"}),
+    );
+    let result = client.wait_for_answer(&id).unwrap();
+    assert_eq!(result["outcome"], "rows", "{result}");
+    let header = result["header"].as_str().unwrap();
+    assert!(
+        header.ends_with(" · 1 table from the shared build (run)"),
+        "{header}"
+    );
+    let sql = result["sql"].as_str().unwrap();
+    assert!(
+        sql.contains("`dbt_s2_fixture`.`nightly_stg_customers`"),
+        "{sql}"
+    );
+    assert_eq!(*connector.shared_asks.lock().unwrap(), ["run"]);
+    let again = client.preview_with(
+        "models/marts/customer_orders.sql",
+        json!({"kind": "model"}),
+        json!({"fallbackTarget": "run"}),
+    );
+    client.wait_for_answer(&again).unwrap();
+    assert_eq!(
+        connector.shared_asks.lock().unwrap().len(),
+        1,
+        "read once until the project is read whole again"
+    );
     client.shutdown();
 }
 

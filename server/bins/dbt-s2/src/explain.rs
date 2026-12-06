@@ -84,6 +84,7 @@ pub fn explain_previews(
         session_database: Some(details.database()),
         target: details.target().to_string(),
         user: details.user(),
+        upstream: s2_live::UpstreamPolicy::default(),
     };
     let asked = AskedTables::default();
     for item in &items {

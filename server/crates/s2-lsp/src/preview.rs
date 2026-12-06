@@ -8,11 +8,13 @@ use std::time::{Duration, Instant};
 
 use crossbeam_channel::{Receiver, Sender};
 use lsp_server::{ErrorCode, RequestId, Response};
+use lsp_types::MessageType;
 use s2_live::{
-    CannotResolve, HeaderFacts, PreviewEnd, ResolvedStatement, SavedState,
-    StatementRequest, StatementScope, TemplateSpot, VariantChoice, WarehouseTables,
-    describe_rejection, render_result_header, resolve_statement,
-    shape_preview_statement, shape_result_page,
+    CannotResolve, HeaderFacts, INLINE_LIMIT, OnTheFly, PreviewEnd, ResolvedStatement,
+    SavedState, SharedBuild, StatementRequest, StatementScope, TemplateSpot,
+    UpstreamPolicy, VariantChoice, WarehouseTables, describe_rejection,
+    render_result_header, resolve_statement, shape_preview_statement,
+    shape_result_page,
 };
 use s2_project::NodeId;
 use s2_warehouse::{
@@ -26,6 +28,7 @@ use crate::protocol::{
 };
 use crate::reports::name_of_variant;
 use crate::worker::WorkerEvent;
+use crate::{SharedBuildRequest, WarehouseConnector};
 
 /// When a cancel is sent again while the statement has not ended: a cancel that
 /// arrives before the statement reaches the server finds nothing to stop. After the
@@ -115,6 +118,44 @@ impl CancelToken {
     }
 }
 
+/// Where models live under the fallback target: read once per target, again after
+/// the project was read whole.
+pub struct SharedBuilds {
+    pub connector: Arc<dyn WarehouseConnector>,
+    /// `target` is filled in per request.
+    pub ask: SharedBuildRequest,
+    kept: Mutex<Option<(String, u64, SharedBuild)>>,
+}
+
+impl SharedBuilds {
+    pub fn new(
+        connector: Arc<dyn WarehouseConnector>,
+        ask: SharedBuildRequest,
+    ) -> Self {
+        SharedBuilds {
+            connector,
+            ask,
+            kept: Mutex::new(None),
+        }
+    }
+
+    fn read(&self, target: &str, full_reads: u64) -> Result<SharedBuild, String> {
+        if let Some((kept_target, kept_reads, shared)) = lock(&self.kept).as_ref()
+            && kept_target == target
+            && *kept_reads == full_reads
+        {
+            return Ok(shared.clone());
+        }
+        let ask = SharedBuildRequest {
+            target: target.to_string(),
+            ..self.ask.clone()
+        };
+        let shared = self.connector.read_shared_build(&ask)?;
+        *lock(&self.kept) = Some((target.to_string(), full_reads, shared.clone()));
+        Ok(shared)
+    }
+}
+
 pub struct PreviewJob {
     pub id: RequestId,
     pub result_id: u32,
@@ -125,6 +166,8 @@ pub struct PreviewJob {
     /// The preview could not wait for the last save to be read.
     pub stale: bool,
     pub token: Arc<CancelToken>,
+    /// How often the project was read whole: the shared build is read again after.
+    pub full_reads: u64,
 }
 
 pub enum LiveCommand {
@@ -135,28 +178,72 @@ pub enum LiveCommand {
 pub fn spawn_live_worker(
     connection: ConnectionSlot,
     kept: KeptSlot,
+    shared_builds: SharedBuilds,
     events: Sender<WorkerEvent>,
 ) -> std::io::Result<(Sender<LiveCommand>, JoinHandle<()>)> {
     let (commands, received) = crossbeam_channel::unbounded();
     let handle = std::thread::Builder::new()
         .name("dbt-s2-live".to_string())
-        .spawn(move || run_live_worker(&received, &connection, &kept, &events))?;
+        .spawn(move || {
+            let worker = LiveWorker {
+                connection,
+                kept,
+                shared_builds,
+                events,
+            };
+            worker.run(&received)
+        })?;
     Ok((commands, handle))
 }
 
-fn run_live_worker(
-    commands: &Receiver<LiveCommand>,
-    connection: &ConnectionSlot,
-    kept: &KeptSlot,
-    events: &Sender<WorkerEvent>,
-) {
-    for command in commands {
-        let LiveCommand::Preview(job) = command else {
-            return;
-        };
+struct LiveWorker {
+    connection: ConnectionSlot,
+    kept: KeptSlot,
+    shared_builds: SharedBuilds,
+    events: Sender<WorkerEvent>,
+}
+
+impl LiveWorker {
+    fn run(&self, commands: &Receiver<LiveCommand>) {
+        for command in commands {
+            let LiveCommand::Preview(job) = command else {
+                return;
+            };
+            self.answer_preview(&job);
+        }
+    }
+
+    /// The fallback target's names, when the request names one and they can be read.
+    fn find_shared_build(&self, job: &PreviewJob) -> Option<SharedBuild> {
+        let target = job
+            .params
+            .fallback_target
+            .as_deref()
+            .filter(|target| !target.trim().is_empty())?;
+        match self.shared_builds.read(target, job.full_reads) {
+            Ok(shared) => Some(shared),
+            Err(reason) => {
+                let message = format!(
+                    "The shared build is not used: {reason}. Missing upstream models are \
+                     computed on the fly."
+                );
+                let _ = self
+                    .events
+                    .send(WorkerEvent::Log(MessageType::WARNING, message));
+                None
+            }
+        }
+    }
+
+    fn answer_preview(&self, job: &PreviewJob) {
+        let (connection, kept, events) = (&self.connection, &self.kept, &self.events);
         let live = lock(connection).clone();
         let response = match live {
-            Some(live) => run_preview(&job, &live, kept),
+            Some(live) => {
+                let upstream =
+                    prepare_upstream(&job.params, self.find_shared_build(job));
+                run_preview(job, &live, kept, upstream)
+            }
             None => Err(PREVIEW_OFFLINE.to_string()),
         };
         let response = match response {
@@ -178,6 +265,20 @@ fn run_live_worker(
     }
 }
 
+fn prepare_upstream(
+    params: &PreviewParams,
+    shared: Option<SharedBuild>,
+) -> UpstreamPolicy {
+    let on_the_fly = match params.inline_limit {
+        Some(0) => OnTheFly::Off,
+        Some(limit) => OnTheFly::UpTo(limit.min(100) as usize),
+        None => OnTheFly::UpTo(INLINE_LIMIT),
+    };
+    UpstreamPolicy::default()
+        .shared(shared)
+        .on_the_fly(on_the_fly)
+}
+
 pub const PREVIEW_OFFLINE: &str =
     "dbt S2 is offline. Go live first: the warehouse is only read while live.";
 
@@ -185,6 +286,7 @@ fn run_preview(
     job: &PreviewJob,
     live: &LiveConnection,
     kept: &KeptSlot,
+    upstream: UpstreamPolicy,
 ) -> Result<PreviewResult, String> {
     let started = Instant::now();
     let project_node = job
@@ -203,6 +305,7 @@ fn run_preview(
         session_database: Some(live.details.database()),
         target: live.details.target().to_string(),
         user: live.details.user(),
+        upstream,
     };
     let tables = WarehouseTables {
         warehouse: live.warehouse.as_ref(),
@@ -398,6 +501,7 @@ fn header_facts(
         cte: result.cte.clone(),
         target: result.target.clone(),
         variant: resolved.describe_variant().map(str::to_string),
+        substitutions: resolved.describe_substitutions(),
         saved: saved_state(params),
     }
 }
@@ -416,6 +520,7 @@ fn plain_facts(result: &PreviewResult, params: &PreviewParams) -> HeaderFacts {
         cte: result.cte.clone(),
         target: result.target.clone(),
         variant: None,
+        substitutions: None,
         saved: saved_state(params),
     }
 }

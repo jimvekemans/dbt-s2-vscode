@@ -115,6 +115,7 @@ pub fn check_previews(
                     session_database: session_database.clone(),
                     target: "default".to_string(),
                     user: "dbt-s2".to_string(),
+                    upstream: s2_live::UpstreamPolicy::default(),
                 };
                 let outcome = resolve_statement(&request, lineage, &tables)
                     .map(|resolved| shape_preview_statement(&resolved, 200));

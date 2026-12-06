@@ -20,6 +20,9 @@ use s2_warehouse::{
 };
 
 use crate::relations::describe_source;
+use crate::upstream::{
+    Substitution, UpstreamPolicy, describe_substitutions, substitute_upstream,
+};
 
 const EPHEMERAL_CTE_PREFIX: &str = "__dbt__cte__";
 const WRAPPER_START: &str = "-- EPHEMERAL-SELECT-WRAPPER-START\nselect * from (\n";
@@ -62,6 +65,7 @@ pub struct StatementRequest<'a> {
     /// For messages: the dbt target and the warehouse user.
     pub target: String,
     pub user: String,
+    pub upstream: UpstreamPolicy,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -79,6 +83,9 @@ pub struct ResolvedStatement {
     pub reads: Vec<RelationKey>,
     /// Those of `reads` it names without a database.
     pub unqualified_reads: Vec<RelationKey>,
+    /// Upstream tables read from the shared build or computed on the fly.
+    pub substitutions: Vec<Substitution>,
+    pub shared_target: Option<String>,
 }
 
 impl ResolvedStatement {
@@ -91,6 +98,11 @@ impl ResolvedStatement {
             RenderVariant::Normal => Some("incremental run"),
             RenderVariant::FullRefresh => Some("full refresh"),
         }
+    }
+
+    /// The header's substitution segment.
+    pub fn describe_substitutions(&self) -> Option<String> {
+        describe_substitutions(&self.substitutions, self.shared_target.as_deref())
     }
 }
 
@@ -164,6 +176,8 @@ pub struct MissingTables {
     pub command: Option<String>,
     /// The statement that was not sent.
     pub sql: String,
+    /// The missing models, in dependency order.
+    pub models: Vec<NodeId>,
 }
 
 impl CannotResolve {
@@ -299,24 +313,79 @@ pub fn resolve_statement(
         .filter(|relation| !existing.contains(&fold(relation)))
         .cloned()
         .collect();
-    if !missing.is_empty() {
-        let problem = describe_missing_tables(request, node, lineage, &missing);
-        return Err(CannotResolve::TableMissing(MissingTables {
-            sql: statement.statement.as_str().to_string(),
-            ..problem
-        }));
+    let variants = node.renders.iter().map(|render| render.variant).collect();
+    if missing.is_empty() {
+        return Ok(ResolvedStatement {
+            model: node.id.clone(),
+            model_name: node.name.clone(),
+            cte: statement.cte,
+            variant: chosen,
+            variants,
+            materialization: node.config.materialization,
+            statement: statement.statement,
+            reads: statement.reads,
+            unqualified_reads: statement.unqualified_reads,
+            substitutions: Vec::new(),
+            shared_target: None,
+        });
     }
+    let mut existing = existing;
+    let text = statement.statement.as_str().to_string();
+    let spliced = substitute_upstream(
+        request,
+        node,
+        lineage,
+        tables,
+        &text,
+        missing,
+        &mut existing,
+    )
+    .map_err(|refused| match refused {
+        CannotResolve::TableMissing(missing) => {
+            CannotResolve::TableMissing(MissingTables {
+                sql: text.clone(),
+                ..missing
+            })
+        }
+        other => other,
+    })?;
     Ok(ResolvedStatement {
         model: node.id.clone(),
         model_name: node.name.clone(),
         cte: statement.cte,
         variant: chosen,
-        variants: node.renders.iter().map(|render| render.variant).collect(),
+        variants,
         materialization: node.config.materialization,
-        statement: statement.statement,
-        reads: statement.reads,
-        unqualified_reads: statement.unqualified_reads,
+        statement: spliced.statement,
+        reads: spliced.reads.relations,
+        unqualified_reads: spliced.reads.unqualified,
+        substitutions: spliced.substitutions,
+        shared_target: request
+            .upstream
+            .shared
+            .as_ref()
+            .map(|shared| shared.target.clone()),
     })
+}
+
+/// The models' tables, or the sources, that stop the statement.
+pub(crate) fn refuse_missing(
+    request: &StatementRequest,
+    node: &ProjectNode,
+    lineage: &s2_graph::ProjectLineage,
+    missing: &[RelationKey],
+) -> CannotResolve {
+    CannotResolve::TableMissing(describe_missing_tables(
+        request, node, lineage, missing,
+    ))
+}
+
+/// The text of the compiled model's own statement: its query, without header
+/// statements.
+pub(crate) fn read_model_statement(compiled: &str) -> Option<String> {
+    let parsed = parse_statements(compiled);
+    let model = find_model_statement(&parsed).ok()?;
+    Some(compiled[model.statement.start..model.statement.end].to_string())
 }
 
 struct Built {
@@ -621,13 +690,8 @@ pub fn gather_table_reads(sql: &str, session_database: &str) -> Option<TableRead
     let mut reads = TableReads::default();
     let mut seen: BTreeSet<RelationKey> = BTreeSet::new();
     for name in walk.names {
-        let key = match name.as_slice() {
-            [table] if walk.ctes.contains(&table.to_lowercase()) => continue,
-            [table] => RelationKey::new(session_database, table),
-            [.., database, table] => {
-                RelationKey::new(&standardize_database_name(database), table)
-            }
-            [] => continue,
+        let Some(key) = resolve_key(&name, &walk.ctes, session_database) else {
+            continue;
         };
         if !seen.insert(fold(&key)) {
             continue;
@@ -638,6 +702,23 @@ pub fn gather_table_reads(sql: &str, session_database: &str) -> Option<TableRead
         reads.relations.push(key);
     }
     Some(reads)
+}
+
+/// The relation a table name reads; `None` for a CTE of the statement.
+pub(crate) fn resolve_key(
+    name: &[String],
+    ctes: &BTreeSet<String>,
+    session_database: &str,
+) -> Option<RelationKey> {
+    match name {
+        [table] if ctes.contains(&table.to_lowercase()) => None,
+        [table] => Some(RelationKey::new(session_database, table)),
+        [.., database, table] => Some(RelationKey::new(
+            &standardize_database_name(database),
+            table,
+        )),
+        [] => None,
+    }
 }
 
 #[derive(Default)]
@@ -672,7 +753,7 @@ impl Visitor for TableWalk {
     }
 }
 
-fn fold(key: &RelationKey) -> RelationKey {
+pub(crate) fn fold(key: &RelationKey) -> RelationKey {
     RelationKey::new(&key.database.to_lowercase(), &key.table.to_lowercase())
 }
 
@@ -736,6 +817,7 @@ fn describe_missing_tables(
             message,
             command: None,
             sql: String::new(),
+            models: Vec::new(),
         };
     }
     let mut models: Vec<(&ProjectNode, &RelationKey)> = found
@@ -779,6 +861,7 @@ fn describe_missing_tables(
         message,
         command: Some(format!("dbt {verb} --select {}", names.join(" "))),
         sql: String::new(),
+        models: models.iter().map(|(model, _)| model.id.clone()).collect(),
     }
 }
 
@@ -807,5 +890,6 @@ fn describe_missing_own_table(
         ),
         command: Some(format!("dbt run --select {}", node.name)),
         sql: statement.statement.as_str().to_string(),
+        models: vec![node.id.clone()],
     })
 }

@@ -115,6 +115,10 @@ export class ResultsPanel implements vscode.WebviewViewProvider, vscode.TextDocu
     return Math.min(600, Math.max(1, Math.round(value)));
   }
 
+  private fallbackTarget(server: ProjectServer): string {
+    return (vscode.workspace.getConfiguration("dbtS2", server.folder.uri).get<string>("live.fallbackTarget") ?? "").trim();
+  }
+
   resolveWebviewView(view: vscode.WebviewView): void {
     this.view = view;
     const root = vscode.Uri.joinPath(this.extensionUri, "out", "webview");
@@ -211,6 +215,8 @@ export class ResultsPanel implements vscode.WebviewViewProvider, vscode.TextDocu
       timeoutSeconds: this.timeoutSeconds(server),
       unsaved: document?.isDirty ?? false,
     };
+    const fallbackTarget = this.fallbackTarget(server);
+    if (fallbackTarget) params.fallbackTarget = fallbackTarget;
     if (preview.variant) params.variant = preview.variant;
     let result: PreviewResult;
     try {
