@@ -1,78 +1,70 @@
-//! The units two texts are compared by (SQL tokens, runs of comments, Jinja tags), and
-//! the first place where they differ, described as a person recognises it.
+//! The units two texts are compared by (SQL tokens, comments, Jinja tags), and the
+//! first place where the SQL of the two differs, described as a person recognises it.
 
 use s2_draft::{TagKind, scan_jinja};
 use s2_sql::TextSpan;
 
 use crate::Change;
+use crate::comments::{FreeComment, is_boundary, is_pinned};
 use crate::tokens::{
     Piece, RefusalReason, TemplateToken, TokenKind, split_jinja_pieces,
     split_template_tokens,
 };
 
-/// How far past a difference the rest must agree for it to be a gone or new unit.
+/// How far past a difference the rest must agree for it to be a gone, new or moved
+/// unit.
 const LOOK_AHEAD: usize = 8;
 
 /// Texts shown in a message are cut to this many characters.
 const SHOWN_CHARACTERS: usize = 60;
 
-/// One token, or a run of comments that follow each other.
+/// One token: a word, a symbol, a string, a comment or a Jinja tag.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Unit {
     pub(crate) kind: TokenKind,
-    /// As written; a run of comments from its first to its last character.
+    /// As written.
     pub(crate) text: String,
     pub(crate) span: TextSpan,
     /// Equal for two units that differ in layout alone.
-    key: String,
-    /// Each comment of a run.
-    comments: Vec<TextSpan>,
+    pub(crate) key: String,
 }
 
-pub(crate) fn read_units(text: &str) -> Result<Vec<Unit>, RefusalReason> {
-    let tokens = split_template_tokens(text)?;
-    let mut units: Vec<Unit> = Vec::with_capacity(tokens.len());
-    let mut run: Vec<TemplateToken> = Vec::new();
-    for token in tokens {
-        match token.kind {
-            TokenKind::Comment => run.push(token),
+/// The units of one text: those compared in place, and the comments that may move.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct Units {
+    /// SQL tokens, Jinja tags and pinned comments.
+    pub(crate) sql: Vec<Unit>,
+    pub(crate) comments: Vec<FreeComment>,
+}
+
+pub(crate) fn read_units(text: &str) -> Result<Units, RefusalReason> {
+    let mut units = Units::default();
+    let mut segment = 0;
+    for token in split_template_tokens(text)? {
+        let unit = Unit {
+            key: prepare_key(&token),
+            kind: token.kind,
+            text: token.text,
+            span: token.span,
+        };
+        match (unit.kind, is_pinned(&unit)) {
+            (TokenKind::Comment, false) => {
+                units.comments.push(FreeComment { unit, segment })
+            }
             _ => {
-                units.extend(close_comment_run(text, &mut run));
-                units.push(Unit {
-                    key: prepare_key(&token),
-                    kind: token.kind,
-                    text: token.text,
-                    span: token.span,
-                    comments: Vec::new(),
-                });
+                if is_boundary(&unit) {
+                    segment += 1;
+                }
+                units.sql.push(unit);
             }
         }
     }
-    units.extend(close_comment_run(text, &mut run));
     Ok(units)
-}
-
-fn close_comment_run(text: &str, run: &mut Vec<TemplateToken>) -> Option<Unit> {
-    let (first, last) = (run.first()?, run.last()?);
-    let span = TextSpan::new(first.span.start, last.span.end);
-    let key = run
-        .iter()
-        .map(|comment| read_comment_words(&comment.text))
-        .collect::<Vec<_>>()
-        .join("\u{1}");
-    let comments = run.drain(..).map(|comment| comment.span).collect();
-    Some(Unit {
-        kind: TokenKind::Comment,
-        text: text[span.start..span.end].to_string(),
-        span,
-        key,
-        comments,
-    })
 }
 
 /// A line comment by its words alone, so that it may be wrapped; a block comment keeps
 /// its delimiters, so that it never becomes a line comment.
-fn read_comment_words(comment: &str) -> String {
+pub(crate) fn read_comment_words(comment: &str) -> String {
     let (body, style) = match comment.strip_prefix("/*") {
         Some(body) => (body.strip_suffix("*/").unwrap_or(body), CommentStyle::Block),
         None => (
@@ -280,12 +272,13 @@ fn classify_parenthesis(previous: Option<&TagPiece>) -> Bracket {
     }
 }
 
-/// The first place where `after` differs from `before` by more than layout, with its
-/// line in `before_text`.
+/// The first place where the SQL of `after` differs from that of `before` by more
+/// than layout, with its line in `before_text`. `after_comments` explain a `--`.
 pub(crate) fn find_first_change(
     before_text: &str,
     before: &[Unit],
     after: &[Unit],
+    after_comments: &[FreeComment],
 ) -> Option<(usize, Change)> {
     let at = before
         .iter()
@@ -297,6 +290,14 @@ pub(crate) fn find_first_change(
         Some(previous) => line_of(before[previous].span.end.saturating_sub(1)),
         None => before.first().map_or(1, |first| line_of(first.span.start)),
     };
+    if let Some(change) =
+        describe_double_dash(before_text, &before[at..], after_comments)
+    {
+        return Some((line_of(before[at].span.start), change));
+    }
+    if let Some((moved, change)) = describe_move(before_text, before, after, at) {
+        return Some((line_of(before[moved].span.start), change));
+    }
     match (before.get(at), after.get(at)) {
         (None, None) => None,
         (Some(gone), None) => Some((line_of(gone.span.start), describe_gone(gone))),
@@ -307,13 +308,6 @@ pub(crate) fn find_first_change(
         (Some(_), Some(new)) if agree(&before[at..], &after[at + 1..]) => {
             Some((line_after_previous(), describe_new(new)))
         }
-        (Some(written), Some(rewritten))
-            if written.kind == TokenKind::Comment
-                && rewritten.kind == TokenKind::Comment =>
-        {
-            let (start, change) = describe_comment_change(written, rewritten);
-            Some((line_of(start), change))
-        }
         (Some(written), Some(rewritten)) => {
             let (start, change) = describe_became(written, rewritten);
             Some((line_of(start), change))
@@ -321,74 +315,84 @@ pub(crate) fn find_first_change(
     }
 }
 
-/// The comment of each run where their words part.
-fn describe_comment_change(written: &Unit, rewritten: &Unit) -> (usize, Change) {
-    let read_words = |unit: &Unit, text: &str| -> Vec<(String, usize)> {
-        unit.comments
-            .iter()
-            .enumerate()
-            .flat_map(|(index, span)| {
-                let comment =
-                    &text[span.start - unit.span.start..span.end - unit.span.start];
-                read_comment_words(comment)
-                    .split('\u{1}')
-                    .map(|word| (word.to_string(), index))
-                    .collect::<Vec<_>>()
-            })
-            .collect()
+/// SingleStore reads `--` as a comment only when white space follows: `--@ x` is SQL,
+/// and sqlfmt's `-- @ x` is a comment.
+fn describe_double_dash(
+    before_text: &str,
+    rest: &[Unit],
+    after_comments: &[FreeComment],
+) -> Option<Change> {
+    let [first, second, ..] = rest else {
+        return None;
     };
-    let old = read_words(written, &written.text);
-    let new = read_words(rewritten, &rewritten.text);
-    let at = old
+    let dashes = [first, second]
         .iter()
-        .zip(&new)
-        .position(|(left, right)| left.0 != right.0)
-        .unwrap_or(old.len().min(new.len()));
-    let show = |unit: &Unit, index: usize| {
-        let span = unit.comments[index];
-        let comment =
-            &unit.text[span.start - unit.span.start..span.end - unit.span.start];
-        shorten(&collapse_white_space(comment))
-    };
-    // A word more or less at the end of a comment changes that comment; a whole
-    // comment more or less is new or gone.
-    let previous = at.checked_sub(1).map(|index| (old[index].1, new[index].1));
-    let one = old.get(at).map(|word| word.1);
-    let other = new.get(at).map(|word| word.1);
-    let paired = match (one, other, previous) {
-        (Some(one), Some(other), _) => Some((one, other)),
-        (Some(one), None, Some((same, other))) if one == same => Some((one, other)),
-        (None, Some(other), Some((one, same))) if other == same => Some((one, other)),
-        _ => None,
-    };
-    match (paired, one, other) {
-        (Some((one, other)), _, _) => (
-            written.comments[one].start,
-            Change::Became {
-                written: show(written, one),
-                sqlfmt_writes: show(rewritten, other),
-            },
-        ),
-        (None, Some(gone), _) => (
-            written.comments[gone].start,
-            Change::IsGone(show(written, gone)),
-        ),
-        (None, None, Some(added)) => (
-            written.span.end.saturating_sub(1),
-            Change::IsNew(show(rewritten, added)),
-        ),
-        (None, None, None) => (
-            written.span.start,
-            Change::Became {
-                written: show_unit(written),
-                sqlfmt_writes: show_unit(rewritten),
-            },
-        ),
+        .all(|unit| unit.kind == TokenKind::Symbol && unit.text == "-")
+        && first.span.end == second.span.start;
+    if !dashes {
+        return None;
     }
+    let line_end = before_text[first.span.start..]
+        .find('\n')
+        .map_or(before_text.len(), |offset| first.span.start + offset);
+    let written = before_text[first.span.start..line_end].trim_end();
+    let commented = format!("-- {}", &written[2..]);
+    after_comments
+        .iter()
+        .any(|comment| {
+            collapse_white_space(&comment.unit.text) == collapse_white_space(&commented)
+        })
+        .then(|| Change::Became {
+            written: shorten(written),
+            sqlfmt_writes: shorten(&commented),
+        })
+}
+
+/// A unit that is elsewhere among the next few: which one in `before`, and what it
+/// moved past.
+fn describe_move(
+    before_text: &str,
+    before: &[Unit],
+    after: &[Unit],
+    at: usize,
+) -> Option<(usize, Change)> {
+    let same = |left: &[Unit], right: &[Unit]| {
+        left.len() == right.len()
+            && left
+                .iter()
+                .zip(right)
+                .all(|(one, other)| one.key == other.key)
+    };
+    for distance in 1..=LOOK_AHEAD {
+        let end = at + distance;
+        if end >= before.len() || end >= after.len() {
+            return None;
+        }
+        let rest_agrees = agree(&before[end + 1..], &after[end + 1..]);
+        let later = before[at].key == after[end].key
+            && same(&before[at + 1..=end], &after[at..end]);
+        let earlier = after[at].key == before[end].key
+            && same(&before[at..end], &after[at + 1..=end]);
+        let (moved, past) = match (later, earlier) {
+            (true, _) => (at, &before[at + 1..=end]),
+            (false, true) => (end, &before[at..end]),
+            (false, false) => continue,
+        };
+        if rest_agrees {
+            return Some((
+                moved,
+                Change::Moved {
+                    moved: show_unit(&before[moved]),
+                    past: show_units(before_text, past),
+                },
+            ));
+        }
+    }
+    None
 }
 
 /// The next units agree, up to `LOOK_AHEAD` of them; fewer only when both texts end.
-fn agree(left: &[Unit], right: &[Unit]) -> bool {
+pub(crate) fn agree(left: &[Unit], right: &[Unit]) -> bool {
     let count = LOOK_AHEAD.min(left.len()).min(right.len());
     let far_enough = count == LOOK_AHEAD || left.len() == right.len();
     far_enough
@@ -482,19 +486,30 @@ fn find_argument_end(pieces: &[TagPiece], at: usize) -> usize {
     pieces.len()
 }
 
+/// From the first to the last as written, on one line.
+fn show_units(text: &str, units: &[Unit]) -> String {
+    match units {
+        [only] => show_unit(only),
+        [first, .., last] => shorten(&collapse_white_space(
+            &text[first.span.start..last.span.end],
+        )),
+        [] => String::new(),
+    }
+}
+
 /// Strings and quoted names exactly, everything else on one line.
-fn show_unit(unit: &Unit) -> String {
+pub(crate) fn show_unit(unit: &Unit) -> String {
     match unit.kind {
         TokenKind::Literal | TokenKind::QuotedName => shorten(&unit.text),
         _ => shorten(&collapse_white_space(&unit.text)),
     }
 }
 
-fn collapse_white_space(text: &str) -> String {
+pub(crate) fn collapse_white_space(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-fn shorten(text: &str) -> String {
+pub(crate) fn shorten(text: &str) -> String {
     match text.chars().count() > SHOWN_CHARACTERS {
         true => {
             let kept: String = text.chars().take(SHOWN_CHARACTERS - 1).collect();

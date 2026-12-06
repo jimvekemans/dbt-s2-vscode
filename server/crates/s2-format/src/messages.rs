@@ -2,6 +2,7 @@
 
 use std::time::Duration;
 
+use crate::sqlfmt::DEFAULT_TIME_LIMIT;
 use crate::{Change, NotFormatted, Side, TriedPlace};
 
 const UNCHANGED: &str = "The file is unchanged.";
@@ -56,8 +57,12 @@ pub fn describe_refusal(reason: &NotFormatted) -> String {
             )
         }
         NotFormatted::CouldNotStart { program, reason } => format!(
-            "Not formatted: dbt S2 could not start {}: {reason}. {UNCHANGED}",
-            quote(program)
+            "Not formatted: dbt S2 could not start {program}: {reason}. {UNCHANGED}"
+        ),
+        NotFormatted::NoAnswer { limit } if *limit < DEFAULT_TIME_LIMIT => format!(
+            "Not formatted: sqlfmt did not answer within {}. Format Document gives it {}.",
+            describe_duration(*limit),
+            DEFAULT_TIME_LIMIT.as_secs()
         ),
         NotFormatted::NoAnswer { limit } => format!(
             "Not formatted: sqlfmt did not answer within {}.",
@@ -85,6 +90,9 @@ fn describe_change(change: &Change) -> String {
         } => format!("{} became {}", quote(written), quote(sqlfmt_writes)),
         Change::IsGone(gone) => format!("{} is gone", quote(gone)),
         Change::IsNew(new) => format!("{} is new", quote(new)),
+        Change::Moved { moved, past } => {
+            format!("{} moved past {}", quote(moved), quote(past))
+        }
     }
 }
 

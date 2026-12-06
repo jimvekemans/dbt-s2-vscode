@@ -10,7 +10,8 @@ use std::time::{Duration, Instant};
 
 use crate::{NotFormatted, Side, TriedPlace};
 
-const DEFAULT_TIME_LIMIT: Duration = Duration::from_secs(10);
+/// What Format Document gives `sqlfmt`; on save the server passes less.
+pub(crate) const DEFAULT_TIME_LIMIT: Duration = Duration::from_secs(10);
 
 /// sqlfmt 0.30.0 puts this before the reason it refuses a file, on standard error.
 const SQLFMT_ERROR_MARK: &str = "sqlfmt encountered an error:";

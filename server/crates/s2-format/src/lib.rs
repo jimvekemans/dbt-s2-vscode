@@ -1,6 +1,7 @@
 //! Formatting through the team's `sqlfmt`, applied only when the result differs from
 //! the text in layout alone (golden: `fixtures/edit/goldens/format.md`).
 
+mod comments;
 mod compare;
 mod messages;
 mod names;
@@ -15,7 +16,8 @@ use std::time::Duration;
 
 use s2_draft::{Severity, check_jinja, scan_jinja};
 
-use compare::{Unit, find_first_change, read_units};
+use comments::find_comment_change;
+use compare::{Units, find_first_change, read_units};
 use names::check_name_case;
 use sqlfmt::{SqlfmtAnswer, run_sqlfmt};
 use tokens::RefusalReason;
@@ -84,6 +86,12 @@ pub enum Change {
     },
     IsGone(String),
     IsNew(String),
+    /// Out of its place: past SQL words when it is pinned, past a Jinja tag, or past
+    /// another comment.
+    Moved {
+        moved: String,
+        past: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -148,15 +156,20 @@ pub fn check_same_tokens(before: &str, after: &str) -> TokenCheck {
     }
 }
 
-fn compare_units(before_text: &str, before: &[Unit], after_text: &str) -> TokenCheck {
+/// The SQL in place, then the comments that may move, then the names whose case
+/// matters.
+fn compare_units(before_text: &str, before: &Units, after_text: &str) -> TokenCheck {
     let after = match read_units(after_text) {
         Ok(units) => units,
         Err(_) => return TokenCheck::Refused(NotFormatted::Unreadable(Side::Result)),
     };
-    if let Some((line, change)) = find_first_change(before_text, before, &after) {
+    let change =
+        find_first_change(before_text, &before.sql, &after.sql, &after.comments)
+            .or_else(|| find_comment_change(before_text, before, &after));
+    if let Some((line, change)) = change {
         return TokenCheck::Refused(NotFormatted::MoreThanLayout { line, change });
     }
-    match check_name_case(before_text, before, &after) {
+    match check_name_case(before_text, &before.sql, &after.sql) {
         Some(reason) => TokenCheck::Refused(reason),
         None => TokenCheck::LayoutOnly,
     }

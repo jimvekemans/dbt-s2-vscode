@@ -58,7 +58,10 @@ pub(crate) fn split_template_tokens(
     for (index, piece) in pieces.iter().enumerate() {
         match *piece {
             Piece::Sql(range) => {
-                add(&mut sql, &text[range.start..range.end], MapsTo::Text(range))
+                // The tokenizer reads the inside of `/*! … */` as SQL; as one comment
+                // it is compared in place, word by word. Same length, same offsets.
+                let masked = text[range.start..range.end].replace("/*!", "/*~");
+                add(&mut sql, &masked, MapsTo::Text(range))
             }
             Piece::Jinja(range) => {
                 let tag = &text[range.start..range.end];
