@@ -71,6 +71,18 @@ const TESTS: &[Test] = &[
         an_unknown_name_has_a_card_only_while_its_problem_is_not_shown,
     ),
     (
+        "an_unknown_table_has_a_card_by_the_same_rule",
+        an_unknown_table_has_a_card_by_the_same_rule,
+    ),
+    (
+        "a_hover_on_a_large_model_answers_in_time",
+        a_hover_on_a_large_model_answers_in_time,
+    ),
+    (
+        "hovering_everywhere_never_fails",
+        hovering_everywhere_never_fails,
+    ),
+    (
         "every_name_in_a_card_is_a_link_that_resolves",
         every_name_in_a_card_is_a_link_that_resolves,
     ),
@@ -1469,5 +1481,117 @@ fn a_copied_column_shows_the_description_of_the_column_it_reads() {
     let found = client.hover(model, "details.segment", 10).unwrap();
     let sentence = "When the YAML describes a model, a source table or a column";
     assert_eq!(plain(&found), golden_next(sentence, 1));
+    client.shutdown();
+}
+
+fn an_unknown_table_has_a_card_by_the_same_rule() {
+    let off = json!({"diagnostics": {"asYouType": false}});
+    let mut client = Client::start("unknown-table", &[], off);
+    let saved = client.text(CUSTOMER_ORDERS);
+    client.open(CUSTOMER_ORDERS, &saved);
+    client.text_analysed(CUSTOMER_ORDERS, 1);
+    let typed = typed(&saved, "{{ ref('sat_order') }}", "analytics.sat_ordr");
+    client.change(CUSTOMER_ORDERS, 2, &typed);
+    client.text_analysed(CUSTOMER_ORDERS, 2);
+    let card = client
+        .hover_in(CUSTOMER_ORDERS, &typed, "sat_ordr", 3)
+        .unwrap();
+    assert!(card.contains("sat_ordr"), "{card}");
+    client.save(CUSTOMER_ORDERS, &typed);
+    client.wait_for_the_project();
+    client.wait_until_published(CUSTOMER_ORDERS, "unknown-table");
+    let shown = client.published(CUSTOMER_ORDERS).unwrap();
+    let problem = shown
+        .iter()
+        .find(|problem| problem["code"] == "unknown-table")
+        .unwrap();
+    assert_eq!(
+        problem["message"].as_str().unwrap(),
+        card.trim_end(),
+        "the card says what the problem says"
+    );
+    assert_eq!(
+        client.hover_in(CUSTOMER_ORDERS, &typed, "sat_ordr", 3),
+        None
+    );
+    client.shutdown();
+}
+
+/// What a hover costs on a model of thousands of lines (debug build): the
+/// SQL of the text is read for each, as colours are.
+fn a_hover_on_a_large_model_answers_in_time() {
+    const LARGE: &str = "models/marts/large_model.sql";
+    let mut text = String::from(
+        "with c0 as (\n    select hub_customer_hkey, customer_bk, dv_load_ts\n    from {{ ref('hub_customer') }}\n)",
+    );
+    for index in 1..=600 {
+        text.push_str(&format!(
+            ",\nc{index} as (\n    select\n        hub_customer_hkey,\n        customer_bk,\n        dv_load_ts,\n        upper(customer_bk) as upper_bk,\n        count(*) over (partition by hub_customer_hkey) as n,\n        cast(dv_load_ts as date) as day\n    from c{}\n)",
+            index - 1
+        ));
+    }
+    text.push_str("\nselect * from c600\n");
+    let mut client = Client::start("large-hover", &[(LARGE, &text)], json!({}));
+    client.open(LARGE, &text);
+    client.text_analysed(LARGE, 1);
+    let mut times = Vec::new();
+    for (marker, shift) in [
+        ("upper(customer_bk) as upper_bk", 2),
+        ("select * from c600", 15),
+        ("c300 as (", 1),
+        ("from c299", 6),
+    ] {
+        let started = Instant::now();
+        let found = client.hover_in(LARGE, &text, marker, shift);
+        times.push((marker, started.elapsed(), found.is_some()));
+    }
+    println!("    {} lines: {times:?}", text.lines().count());
+    for (marker, took, answered) in times {
+        assert!(answered, "{marker}");
+        assert!(took < Duration::from_secs(1), "{marker}: {took:?}");
+    }
+    client.shutdown();
+}
+
+/// A request at every place of a text answers, whatever the text holds.
+fn hovering_everywhere_never_fails() {
+    let mut client = Client::start("hover-everywhere", &[], json!({}));
+    let saved = client.text(CUSTOMER_ORDERS);
+    let typed = format!(
+        "-- é ü 日本 {{{{ ref('\n{}",
+        typed(&saved, "from joined", "from joined {{ config(")
+    );
+    client.open(CUSTOMER_ORDERS, &saved);
+    client.text_analysed(CUSTOMER_ORDERS, 1);
+    let texts = [
+        (CUSTOMER_ORDERS, saved),
+        (DIM_CUSTOMER, client.text(DIM_CUSTOMER)),
+        (
+            "macros/import_chunked.sql",
+            client.text("macros/import_chunked.sql"),
+        ),
+        (MARTS_YAML, client.text(MARTS_YAML)),
+        ("models/sources.yml", client.text("models/sources.yml")),
+    ];
+    let mut asked = 0;
+    for (file, text) in &texts {
+        for (line, content) in text.lines().enumerate() {
+            let width = content.encode_utf16().count() as u32;
+            for character in 0..=width + 1 {
+                client.hover_at(file, line as u32, character);
+                asked += 1;
+            }
+        }
+    }
+    client.change(CUSTOMER_ORDERS, 2, &typed);
+    client.text_analysed(CUSTOMER_ORDERS, 2);
+    for (line, content) in typed.lines().enumerate() {
+        let width = content.encode_utf16().count() as u32;
+        for character in 0..=width + 1 {
+            client.hover_at(CUSTOMER_ORDERS, line as u32, character);
+            asked += 1;
+        }
+    }
+    println!("    {asked} hovers");
     client.shutdown();
 }
