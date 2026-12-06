@@ -321,3 +321,25 @@ fn a_value_that_yaml_would_not_read_back_as_the_same_string_is_quoted() {
     assert_eq!(write_scalar("decimal(18,2)"), "decimal(18,2)");
     assert_eq!(write_scalar("hub_customer_hkey"), "hub_customer_hkey");
 }
+
+#[test]
+fn words_are_found_at_the_offsets_of_the_text_whatever_lowercasing_does_to_it() {
+    use crate::names::find_words;
+    fn found<'t>(text: &'t str, word: &str) -> Vec<&'t str> {
+        find_words(text, word)
+            .into_iter()
+            .map(|at| &text[at..at + word.len()])
+            .collect()
+    }
+    // U+0130 grows by a byte when lowercased, U+212A shrinks by two.
+    assert_eq!(find_words("select \u{130} as old", "old"), [13]);
+    assert_eq!(find_words("select \u{212a} as old", "old"), [14]);
+    assert_eq!(find_words("\u{130}\u{130} x \u{212a}", "x"), [5]);
+    assert_eq!(find_words("\u{130}\u{130} \u{212a} x X", "x"), [9, 11]);
+    assert_eq!(found("Old OLD old_x xold", "old"), ["Old", "OLD"]);
+    assert_eq!(found("`Ölçü` ölçü", "ölçü"), ["Ölçü", "ölçü"]);
+    // A match that is not made of whole characters is none.
+    assert!(find_words("\u{212a}", "k").is_empty());
+    assert!(find_words("\u{130}", "i").is_empty());
+    assert!(find_words("old", "").is_empty());
+}
