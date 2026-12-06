@@ -1,13 +1,13 @@
 //! A renderer for the Jinja of `rename_vault`: `ref`, `source`, `this`,
-//! `{% if is_incremental() %}`, comments, `chunk_where`, `chunk_and`,
-//! `import_chunked` and `without_ghost_customer`, with the white-space control the
-//! files use. It records spans the way the engine does: one pair per top-level
-//! `{{ ... }}` or `{% if %}` block, and a literal run per line of template text.
+//! `{% if is_incremental() %}`, comments, `chunk_where` and `chunk_and` (the dbt
+//! macros the fork brings), and the macros of the project's own files
+//! (`import_chunked`, `without_ghost_customer`), with the white-space control the files
+//! use. It records spans the way the engine does: one pair per top-level `{{ ... }}`
+//! or `{% if %}` block, and a literal run per line of template text.
 //!
-//! Where it does not write what the engine writes: it knows no other Jinja (a `for`,
-//! a `set`, a variable, a filter is a render failure), it takes the macros of
-//! `rename_vault` as code and not from their files, and `is_incremental()` is the
-//! only condition.
+//! Where it does not write what the engine writes: it knows no other Jinja (a `for`, a
+//! `set`, a filter is a render failure), a macro body is text and `{{ name }}` or
+//! `{{ call(...) }}` over its arguments, and `is_incremental()` is the only condition.
 
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
@@ -25,7 +25,18 @@ pub(crate) struct ModelFacts {
     pub incremental: bool,
 }
 
+/// A macro of a project file: its parameters and the pieces of its body.
+#[derive(Debug, Clone)]
+pub(crate) struct MacroDef {
+    pub text: String,
+    pub params: Vec<String>,
+    pub body: Vec<Piece>,
+}
+
+pub(crate) type Env = BTreeMap<String, String>;
+
 pub(crate) struct VaultRenderer {
+    pub macros: BTreeMap<String, MacroDef>,
     pub models: BTreeMap<NodeId, ModelFacts>,
     pub sources: BTreeMap<(String, String), String>,
     pub model_database: String,
@@ -71,23 +82,23 @@ impl RenderModel for VaultRenderer {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum TagKind {
+pub(crate) enum TagKind {
     Expression,
     Statement,
     Comment,
 }
 
 #[derive(Debug, Clone)]
-struct Tag {
-    kind: TagKind,
-    span: TextSpan,
-    inner: TextSpan,
+pub(crate) struct Tag {
+    pub kind: TagKind,
+    pub span: TextSpan,
+    pub inner: TextSpan,
     trim_before: bool,
     trim_after: bool,
 }
 
 #[derive(Debug, Clone)]
-enum Piece {
+pub(crate) enum Piece {
     Text(TextSpan),
     Tag(Tag),
 }
@@ -157,7 +168,7 @@ impl VaultRenderer {
                 Piece::Tag(tag) if tag.kind == TagKind::Expression => {
                     let written = &template[tag.inner.start..tag.inner.end];
                     let start = out.text.len();
-                    let value = self.evaluate(facts, written.trim())?;
+                    let value = self.evaluate(facts, written.trim(), &Env::new())?;
                     out.text.push_str(&value);
                     if top {
                         out.calls.push(SpanPair {
@@ -205,9 +216,17 @@ impl VaultRenderer {
         }
     }
 
-    fn evaluate(&self, facts: &ModelFacts, expression: &str) -> Result<String, RenderFailure> {
+    fn evaluate(
+        &self,
+        facts: &ModelFacts,
+        expression: &str,
+        env: &Env,
+    ) -> Result<String, RenderFailure> {
         if expression == "this" {
             return Ok(self.quote_relation(&self.model_database, &facts.name));
+        }
+        if let Some(value) = env.get(expression) {
+            return Ok(value.clone());
         }
         let Some((name, rest)) = expression.split_once('(') else {
             return fail(format!("the renderer has no {expression}"));
@@ -217,23 +236,48 @@ impl VaultRenderer {
         };
         let mut values = Vec::new();
         for argument in arguments.split(',').map(str::trim).filter(|a| !a.is_empty()) {
-            values.push(unquote(argument)?);
+            values.push(unquote(argument, env)?);
         }
         match (name.trim(), values.as_slice()) {
             ("ref", [model]) => self.reference(model),
             ("source", [source, table]) => self.read_source(source, table),
             ("chunk_where", [key]) => Ok(chunk_filter(facts, "where", key)),
             ("chunk_and", [key]) => Ok(chunk_filter(facts, "and", key)),
-            ("without_ghost_customer", []) => {
-                Ok("where hub_customer_hkey <> '00000000000000000000000000000000'".into())
-            }
-            ("import_chunked", [model, key]) => Ok(format!(
-                "{model} as (\n    select * from {}\n    {}\n)",
-                self.reference(model)?,
-                chunk_filter(facts, "where", key)
-            )),
-            (other, _) => fail(format!("the renderer has no macro {other}")),
+            (other, values) => self.call_macro(facts, other, values),
         }
+    }
+
+    /// The body of a macro of a project file, over its arguments.
+    fn call_macro(
+        &self,
+        facts: &ModelFacts,
+        name: &str,
+        values: &[String],
+    ) -> Result<String, RenderFailure> {
+        let Some(definition) = self.macros.get(name) else {
+            return fail(format!("the renderer has no macro {name}"));
+        };
+        if definition.params.len() != values.len() {
+            return fail(format!("{name} takes {} arguments", definition.params.len()));
+        }
+        let env: Env = definition
+            .params
+            .iter()
+            .cloned()
+            .zip(values.iter().cloned())
+            .collect();
+        let mut written = String::new();
+        for piece in &definition.body {
+            match piece {
+                Piece::Text(span) => written.push_str(&definition.text[span.start..span.end]),
+                Piece::Tag(tag) if tag.kind == TagKind::Expression => {
+                    let inner = &definition.text[tag.inner.start..tag.inner.end];
+                    written.push_str(&self.evaluate(facts, inner.trim(), &env)?);
+                }
+                Piece::Tag(_) => {}
+            }
+        }
+        Ok(written)
     }
 
     fn reference(&self, model: &str) -> Result<String, RenderFailure> {
@@ -261,7 +305,7 @@ impl VaultRenderer {
     }
 }
 
-fn unquote(argument: &str) -> Result<String, RenderFailure> {
+fn unquote(argument: &str, env: &Env) -> Result<String, RenderFailure> {
     for quote in ['\'', '"'] {
         if let Some(inner) = argument
             .strip_prefix(quote)
@@ -270,7 +314,10 @@ fn unquote(argument: &str) -> Result<String, RenderFailure> {
             return Ok(inner.to_string());
         }
     }
-    fail(format!("the renderer has no variable {argument}"))
+    match env.get(argument) {
+        Some(value) => Ok(value.clone()),
+        None => fail(format!("the renderer has no variable {argument}")),
+    }
 }
 
 /// What `get_chunk_filter` writes; nothing in a model without `chunks`.
@@ -308,7 +355,7 @@ fn find_endif(
 }
 
 /// Text and tags in order, with the white space the `-` signs take away already off.
-fn split_pieces(body: &str) -> Result<Vec<Piece>, RenderFailure> {
+pub(crate) fn split_pieces(body: &str) -> Result<Vec<Piece>, RenderFailure> {
     let bytes = body.as_bytes();
     let mut pieces = Vec::new();
     let mut at = 0;
@@ -384,4 +431,42 @@ fn trim_texts(body: &str, pieces: &mut [Piece]) {
             }
         }
     }
+}
+
+/// The macros a file defines.
+pub(crate) fn read_macros(text: &str) -> Vec<(String, MacroDef)> {
+    let Ok(pieces) = split_pieces(text) else {
+        return Vec::new();
+    };
+    let mut found = Vec::new();
+    let mut open: Option<(usize, String, Vec<String>)> = None;
+    for (index, piece) in pieces.iter().enumerate() {
+        let Piece::Tag(tag) = piece else { continue };
+        if tag.kind != TagKind::Statement {
+            continue;
+        }
+        let inner = text[tag.inner.start..tag.inner.end].trim();
+        if let Some(head) = inner.strip_prefix("macro ") {
+            let (name, params) = head.split_once('(').unwrap_or((head, ""));
+            let params = params.trim_end_matches(')');
+            let params = params
+                .split(',')
+                .map(|param| param.trim().to_string())
+                .filter(|param| !param.is_empty())
+                .collect();
+            open = Some((index, name.trim().to_string(), params));
+        } else if inner == "endmacro"
+            && let Some((start, name, params)) = open.take()
+        {
+            found.push((
+                name,
+                MacroDef {
+                    text: text.to_string(),
+                    params,
+                    body: pieces[start + 1..index].to_vec(),
+                },
+            ));
+        }
+    }
+    found
 }

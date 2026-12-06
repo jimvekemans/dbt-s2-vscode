@@ -1,5 +1,6 @@
 //! `rename_vault` through a renderer that writes what the engine writes.
 
+mod column;
 mod find;
 mod golden;
 mod inside;

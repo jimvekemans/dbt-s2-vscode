@@ -25,6 +25,11 @@ mod yaml_columns;
 #[cfg(test)]
 mod tests;
 
+#[cfg(test)]
+mod names_for_tests {
+    pub(crate) use crate::names::find_words;
+}
+
 pub use changes::{
     ChangeSet, Edit, FileRename, HandPlace, LookPlace, NewFile, OtherPlaces, Proof,
     RenamedColumn, apply_edits,

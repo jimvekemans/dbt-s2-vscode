@@ -12,7 +12,7 @@ use s2_project::{
     ProjectNode, ProjectSnapshot, ProjectSource, SnapshotUpdate, SourceColumns,
 };
 
-use super::renderer::{ModelFacts, Read, VaultRenderer};
+use super::renderer::{ModelFacts, Read, VaultRenderer, read_macros};
 use crate::{OpenModel, ProjectFiles, RenderModel, World};
 
 pub(crate) const PROJECT: &str = "rename_vault";
@@ -73,12 +73,18 @@ impl Vault {
     pub fn from_files(files: BTreeMap<PathBuf, String>) -> Vault {
         let facts = read_properties(&files);
         let mut renderer = VaultRenderer {
+            macros: BTreeMap::new(),
             models: BTreeMap::new(),
             sources: BTreeMap::new(),
             model_database: MODEL_DATABASE.to_string(),
             renders: Cell::new(0),
             reads: Default::default(),
         };
+        for (path, text) in &files {
+            if path.starts_with("macros") {
+                renderer.macros.extend(read_macros(text));
+            }
+        }
         for source in &facts.sources {
             for table in &source.tables {
                 let key = (source.name.clone(), table.name.clone());
