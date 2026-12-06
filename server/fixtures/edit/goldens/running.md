@@ -62,7 +62,9 @@ dbt build --select stg_orders --profiles-dir profiles --vars '{run_date: 2024-01
 Each argument goes to the task on its own and is quoted strongly; shown, an argument that holds
 anything but letters, digits and `-_./+:=@,` is in single quotes. The environment of the task is
 the one dbt S2 reads the project with (`dbtS2.env`, `dbtS2.envFile`, the `.env` files); it is
-never part of the command line or of any text.
+never part of the command line or of any text. The command line is shown with `dbt` as its
+program whatever `dbtS2.dbt.path` names, and a `--select` in `dbtS2.dbt.buildArgs` is dropped:
+the selection belongs to the command.
 
 Before *Build Project*, and only then, one question:
 
@@ -163,6 +165,7 @@ dbt run: 1 model failed, 1 skipped. See Problems.
 ```
 
 with the button `Show Runs`. Tests failed (`build_test_failed`): `dbt build: 1 test failed, 2 models skipped. See Problems.`
+Only tests ran (`test_warned`): `dbt test: 1 test failed, 1 warned. See Problems.`
 
 `stopped_at_yaml` (a YAML error: the results file holds no results), and a run that left no
 results file at all (an unknown `--target`):
@@ -176,6 +179,8 @@ dbt stopped before any model ran. Its terminal says why.
 ```
 dbt build was stopped after 4.1 s. No model finished.
 ```
+
+When some models finished before the stop: `dbt build was stopped after 4.1 s. 2 models finished.`
 
 Exit code 127:
 
@@ -201,7 +206,8 @@ Build Model slow_table                   stopped after 4.1 s · 14:03
 Run Model stg_orders                     built · 14:02
 ```
 
-Its detail line is the command line as shown above. Choosing a row offers `Run Again` and
+A run that stopped before any model reads `stopped before any model ran` there. Its detail line is
+the command line as shown above. Choosing a row offers `Run Again` and
 `Show Problems`. The list is kept per project in dbt S2's cache folder and survives a restart.
 
 ## To verify when this is built
