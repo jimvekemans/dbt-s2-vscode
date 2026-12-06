@@ -415,6 +415,67 @@ for every column only when the model's contract is enforced.
 - The other changes are code actions: on the light bulb where a problem offers them, and in
   the menu *Refactor*. One that cannot be offered stands there greyed out with its reason.
 
+## further sentences
+
+Written while the crate was built, where the sections above had none; `{x}` is filled in.
+
+Refusals:
+
+```
+{model} already has a column {column}.
+There is a model {new} already.
+There is a macro {new} already.
+After the edits {file} does not render: {message}
+After the rename, {model} would not return what it returned before, at {file}:{line}:{column}.
+After the rename, {name} at {file}:{line}:{column} would not be a column of anything the select reads.
+After the rename, {name} at {file}:{line}:{column} would name a column that {model} does not return.
+There is no `*` here to expand.
+This `*` is written by a macro: its columns are not written out here.
+There is no select here.
+This select reads one table: its columns need no table name.
+Every column here has its table name.
+{model} returns no column that is known.
+{file} lists every column of {model}.
+```
+
+Places to change by hand, each ending in the same sentence:
+
+```
+{call} writes {name} here, and the name is not in this file. The model has an error at this place until it is changed.
+{call} writes {name} here, and the name is not in this file: the macro {macro} builds it. The model has an error at this place until it is changed.
+{call} writes {name} here, and changing its argument does not give what it gave before. The model has an error at this place until it is changed.
+{call} writes {name} here. The model has an error at this place until it is changed.
+{name} is written here, and it does not mean {name} in every rendering of this place. The model has an error at this place until it is changed.
+{name} is the renamed column of one table and another column of the other here. The model has an error at this place until it is changed.
+```
+
+A note, for a column of a source (`{table}` is `source.table`):
+
+```
+{table} is a table of the warehouse and still has {name}: rename the column there too.
+```
+
+The proof and the count of other places in the singular, and with a place to change by hand:
+
+```
+Proven: 1 model was read again with the edits. It returns the columns it returned before, read from where it read them before.
+Proven: 1 model was read again with the edits. It returns the columns it returned before, read from where it read them before, except at the place to change by hand.
+1 other place spells {name} and stays: there it is another column
+```
+
+Titles and headers:
+
+```
+Rename the alias {old} to {new} in {file}
+Rename the column {old} to {new} in {file}
+Add {n} columns to {file}
+Add the table name to 1 column
+New file {path}
+```
+
+Reasons in the third column of an edit, besides those above: `index columns`, `{key} in config()`,
+`name`, `column_name`.
+
 ## To verify when this is built
 
 - Every place of the first report against the real engine's rendering of `rename_vault`, not

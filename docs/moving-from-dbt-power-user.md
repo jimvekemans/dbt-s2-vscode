@@ -54,7 +54,7 @@ dbt S2 finds dbt Power User enabled, the tooltip of its status bar entry says so
 | *Re-run Command*, run history | *Show Runs*: what ran, how it ended, run it again. | 0.5.0 |
 | *Apply defer configuration* | The setting `dbtS2.dbt.buildArgs`, for example `["--defer", "--state", "<folder>"]`. | 0.5.0 |
 | *Profile CTEs* | *Explain Model* shows the plan with the costly steps marked; *Profile Model* shows where the time went. | 0.5.0 |
-| *Generate Documentation YML* | The light bulb in a model: *Create the YAML entry of this model*, *Add the columns the YAML lacks*. | 0.5.0 |
+| *Generate Documentation YML* | The light bulb in a model: *Describe customer_keys in customer_keys.yml* where the model has no YAML entry, *Add 1 column to customers_current.yml* where its entry lacks columns (in the YAML file too). | 0.5.0 |
 
 ## What is gone
 
