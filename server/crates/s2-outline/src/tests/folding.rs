@@ -29,12 +29,7 @@ fn folds_of_the_model_are_the_goldens() {
 fn folds_of_the_format_fixture_are_the_goldens() {
     let blocks = golden_blocks("folding");
     let folds = gather_folds(&read_fixture("edit/format/before.sql"));
-    // The golden leaves out two folds its own rules give: the select of lines 10-13
-    // (which indentation folds too) and the from of lines 14-16 (two joins).
-    let mut expected = golden_lines(&blocks[1]);
-    expected.insert(2, "10-13".to_string());
-    expected.insert(3, "14-16".to_string());
-    assert_eq!(describe_folds(&folds), expected);
+    assert_eq!(describe_folds(&folds), golden_lines(&blocks[1]));
 }
 
 #[test]
