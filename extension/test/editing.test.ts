@@ -71,6 +71,9 @@ test("jinja_sql_formats_with_dbt_s2_by_default", () => {
   assert.equal(defaults["editor.semanticHighlighting.enabled"], true);
   // On also where an inline completion (Copilot) runs; inside ref('…') too.
   assert.deepEqual(defaults["editor.quickSuggestions"], { other: "on", comments: "off", strings: "on" });
+  // Expand Selection gives the server's steps only, as reading.md lists them.
+  assert.equal(defaults["editor.smartSelect.selectSubwords"], false);
+  assert.equal(defaults["editor.smartSelect.selectLeadingAndTrailingWhitespace"], false);
 });
 
 test("a_format_request_within_a_save_is_on_save", () => {

@@ -479,7 +479,9 @@
           "other": "on",
           "comments": "off",
           "strings": "on"
-        }
+        },
+        "editor.smartSelect.selectSubwords": false,
+        "editor.smartSelect.selectLeadingAndTrailingWhitespace": false
       }
     },
     "keybindings": [

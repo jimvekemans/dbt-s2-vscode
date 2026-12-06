@@ -83,8 +83,14 @@ async function hoverText(x, y, text, waitMs = 4000) {
     await s.send("Input.dispatchMouseEvent", { type: "mouseMoved", x, y });
     const until = Date.now() + waitMs;
     for (;;) {
-      // Hovers from MarkdownString.appendText use no-break spaces.
-      const r = await within(5000, s.send("Runtime.evaluate", { expression: "document.body.innerText.replace(/\\u00a0/g, ' ')", returnByValue: true }), "Runtime.evaluate");
+      // Hovers from MarkdownString.appendText use no-break spaces. The screen reader's alert
+      // region keeps the last notification's text: it is no tooltip.
+      const expression = `(() => {
+        let text = document.body.innerText;
+        for (const alert of document.querySelectorAll('.monaco-aria-container')) if (alert.innerText) text = text.replace(alert.innerText, '');
+        return text.replace(/\\u00a0/g, ' ');
+      })()`;
+      const r = await within(5000, s.send("Runtime.evaluate", { expression, returnByValue: true }), "Runtime.evaluate");
       const body = r.result?.value ?? "";
       const at = body.indexOf(text);
       if (at >= 0) return body.slice(at, body.indexOf("\n", at) < 0 ? undefined : body.indexOf("\n", at));

@@ -90,9 +90,16 @@ async function notifications() {
   return list ?? [];
 }
 
+/** Clears until the list reads empty; returns what would not go. */
 async function clearNotifications() {
-  await vscode.commands.executeCommand("notifications.clearAll");
-  await sleep(200);
+  let left = [];
+  for (let i = 0; i < 4; i++) {
+    await vscode.commands.executeCommand("notifications.clearAll");
+    await sleep(200 + 300 * i);
+    left = await notifications();
+    if (left.length === 0) return left;
+  }
+  return left;
 }
 
 async function clickNotificationButton(label) {
@@ -2020,7 +2027,7 @@ async function readingChecks() {
     for (let i = 1; i < parts.length; i += 2) {
       const block = parts[i].trimEnd();
       if (!/^\d+:\d+-/.test(block)) continue;
-      const file = /In `(models\/[^`]+)`/.exec(parts[i - 1])?.[1] ?? CUSTOMER_ORDERS;
+      const file = /In `((?:models|macros)\/[^`]+)`/.exec(parts[i - 1])?.[1] ?? CUSTOMER_ORDERS;
       const uri = vscode.Uri.file(path.join(root(), file));
       await open(file);
       const tokens = await e.wait(async () => {
@@ -2138,14 +2145,25 @@ async function readingChecks() {
     for (const query of queries) {
       const symbols = (await vscode.commands.executeCommand("vscode.executeWorkspaceSymbolProvider", query)) ?? [];
       const expected = readingAfter("symbols", `\`${query}\``)[0].split("\n").map((l) => l.trim().split(/\s+/));
-      // `name  what  path[:line]`; what it is has no field of its own in the API: the container name is assumed.
-      const got = symbols.map((s, j) => {
+      // `name  what  path[:line]`, what it is in the container name. VS Code sorts the answers itself: a set.
+      const got = symbols.map((s) => {
         const where = path.relative(root(), s.location.uri.fsPath);
-        const withLine = expected[j]?.[2]?.includes(":") ? `${where}:${s.location.range.start.line + 1}` : where;
+        const withLine = expected.find((x) => x[0] === s.name)?.[2]?.includes(":") ? `${where}:${s.location.range.start.line + 1}` : where;
         return [s.name, s.containerName, withLine];
       });
-      e.that(JSON.stringify(got) === JSON.stringify(expected), `${query}: got ${JSON.stringify(got)}, expected ${JSON.stringify(expected)}`);
-      found[query] = got;
+      const asSet = (rows) => JSON.stringify(rows.map((r) => r.join(" ")).sort());
+      e.that(asSet(got) === asSet(expected), `${query}: got ${JSON.stringify(got)}, expected ${JSON.stringify(expected)}`);
+      // What the user reads: the picker's rows, each with what it is in words.
+      await vscode.commands.executeCommand("workbench.action.quickOpen", `#${query}`);
+      const shown = await e.wait(async () => {
+        const q = await quickPickShown();
+        return q && q.rows.filter((r) => r.label).length >= expected.length ? q : undefined;
+      }, 5000, `the picker's rows for ${query}`);
+      const rows = (shown?.rows ?? []).map((r) => `${r.label} ${r.description}`);
+      for (const [name, kind] of expected) e.that(rows.some((r) => r.startsWith(`${name} ${kind}`)), `${query}: no row "${name} ${kind} …" in ${JSON.stringify(rows)}`);
+      const shot = query === "sat_c.seg" ? namedShot("reading-symbols.png") : undefined;
+      await vscode.commands.executeCommand("workbench.action.closeQuickOpen");
+      found[query] = { provider: got, picker: rows, shot };
     }
     return e.done(found);
   });
@@ -2305,9 +2323,10 @@ async function freshFormatFile() {
   return ed;
 }
 
+/** Format Document's key differs per platform (on Linux, Ctrl+Shift+I opens the developer tools here). */
 const formatByHand = async () => {
   await focusEditor();
-  await cdp.press("F", "KeyF", 70, ALT | SHIFT);
+  void vscode.commands.executeCommand("editor.action.formatDocument");
 };
 
 /** A change of layout alone, so that a save has something to save. */
@@ -2448,16 +2467,17 @@ async function formatChecks() {
     const e = expectations();
     await useSqlfmt("sqlfmt-slow12");
     const ed = await freshFormatFile();
-    await clearNotifications();
+    const beforeSave = await clearNotifications();
     await touch(ed);
     const typed = ed.document.getText();
     const saved = await watchedSave(ed, "format-7-slow-on-save.png");
+    saved.beforeSave = beforeSave;
     e.that(saved.ms < 4000, `the save took ${saved.ms} ms`);
     e.that(fs.readFileSync(file, "utf8") === typed, "the saved file is not the text as typed");
     await e.wait(() => note() === tooSlowOnSave, 3000, "the on-save sentence in the status bar");
     const n = await notifications();
     e.that(!n.some((m) => m.includes("Not formatted")), `a notification on save: ${JSON.stringify(n)}`);
-    const line = await statusTooltipLine("did not answer");
+    const line = await statusTooltipLine("Not formatted");
     const shotName = namedShot("format-7-slow-tooltip.png");
     e.that(line?.trim() === tooSlowOnSave, `tooltip line "${line}"`);
     await cdp.hover(10, 10);
