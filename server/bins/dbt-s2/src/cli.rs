@@ -14,6 +14,7 @@ Examples:
   dbt-s2 sync --project . --report warehouse-columns.md
   dbt-s2 preview --project . order_payments --cte paid
   dbt-s2 diagnose --project . models/marts/dim_customer.sql
+  dbt-s2 format --project . models/marts/dim_customer.sql --check
 
 Where the project comes from:
   --project <dir>    compile the project offline, in-process, with the embedded dbt
@@ -62,6 +63,33 @@ Exit codes:
   0  no error among the problems (with --all: every model equal)
   1  an error among the problems (with --all: a model differs), or the project does
      not compile
+  2  usage error";
+
+const FORMAT_HELP: &str = "\
+Examples:
+  dbt-s2 format --project . models/marts/dim_customer.sql
+  dbt-s2 format --project . models/marts/*.sql --check
+  dbt-s2 format --project . models/marts/dim_customer.sql --diff
+  dbt-s2 format --project . models/marts/dim_customer.sql --sqlfmt ~/.local/bin/sqlfmt \\
+    --sqlfmt-arg=--line-length --sqlfmt-arg=100
+
+Hands each file to the sqlfmt the team runs (started in the project folder, so it
+reads the project's pyproject.toml) and writes its result only when it differs from
+the file in layout alone: white space, line breaks, the case of SQL words, wrapped
+comments. A result that changes anything else is never written. The editor's Format
+Document does the same.
+
+One line per file:
+  formatted <file>
+  unchanged <file>
+  <file>: Not formatted: <why>
+--check writes nothing; --diff writes nothing and prints a unified diff of what
+would change (the lines above then go to standard error). A file that is not SQL is
+unchanged.
+
+Exit codes:
+  0  every file was formatted or already was (with --check: none would change)
+  1  a file could not be formatted, or (with --check) would change
   2  usage error";
 
 const LINT_HELP: &str = "\
@@ -355,6 +383,10 @@ pub enum Command {
     /// What the editor would underline for a file, without saving it
     #[command(after_long_help = DIAGNOSE_HELP)]
     Diagnose(DiagnoseArgs),
+
+    /// Format SQL files with the team's sqlfmt, changing nothing but the layout
+    #[command(after_long_help = FORMAT_HELP)]
+    Format(FormatArgs),
 
     /// Print the compiled SQL of one model
     #[command(after_long_help = "Examples:\n  \
@@ -685,6 +717,34 @@ pub struct DiagnoseArgs {
 }
 
 #[derive(Debug, Args)]
+pub struct FormatArgs {
+    /// SQL files, as paths from the current folder or the project
+    #[arg(required = true)]
+    pub files: Vec<PathBuf>,
+
+    /// dbt project the files belong to: sqlfmt is started there
+    #[arg(long, env = "DBT_S2_PROJECT", default_value = ".")]
+    pub project: PathBuf,
+
+    /// The sqlfmt program (default: sqlfmt on the PATH)
+    #[arg(long, env = "DBT_S2_SQLFMT")]
+    pub sqlfmt: Option<PathBuf>,
+
+    /// One argument for sqlfmt, before the `-` that makes it read standard input;
+    /// repeat for several
+    #[arg(long = "sqlfmt-arg", allow_hyphen_values = true)]
+    pub sqlfmt_args: Vec<String>,
+
+    /// Write nothing; exit 1 when a file would change or cannot be formatted
+    #[arg(long, conflicts_with = "diff")]
+    pub check: bool,
+
+    /// Write nothing; print a unified diff of what would change
+    #[arg(long)]
+    pub diff: bool,
+}
+
+#[derive(Debug, Args)]
 pub struct PingArgs {
     /// dbt project whose profile says where to connect (holds dbt_project.yml)
     #[arg(long, env = "DBT_S2_PROJECT", default_value = ".")]
@@ -801,6 +861,7 @@ impl Command {
             | Command::Ping(_)
             | Command::Sync(_)
             | Command::Preview(_)
+            | Command::Format(_)
             | Command::Diagnose(_) => None,
             Command::Lineage(args) => Some(&args.source),
             Command::Trace(args) => Some(&args.source),
@@ -974,6 +1035,28 @@ mod tests {
     }
 
     #[test]
+    fn format_help_documents_the_lines_and_exit_codes() {
+        let mut format = Cli::command().find_subcommand("format").unwrap().clone();
+        let help = format.render_long_help().to_string();
+        for expected in [
+            "--check",
+            "--diff",
+            "--sqlfmt",
+            "--sqlfmt-arg",
+            "--project",
+            "formatted <file>",
+            "unchanged <file>",
+            "<file>: Not formatted: <why>",
+            "1  a file could not be formatted",
+        ] {
+            assert!(
+                help.contains(expected),
+                "dbt-s2 format --help lacks {expected}"
+            );
+        }
+    }
+
+    #[test]
     fn version_is_the_extension_version() {
         let error = Cli::try_parse_from(["dbt-s2", "--version"]).unwrap_err();
         assert_eq!(error.to_string().trim(), "dbt-s2 0.4.0");
@@ -986,7 +1069,7 @@ mod tests {
         for sub in root.get_subcommands() {
             names.push(vec!["dbt-s2", sub.get_name(), "--help"]);
         }
-        assert_eq!(names.len(), 13);
+        assert_eq!(names.len(), 14);
         for argv in names {
             let error = Cli::try_parse_from(&argv).unwrap_err();
             assert_eq!(

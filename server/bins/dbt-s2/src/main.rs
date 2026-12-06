@@ -6,6 +6,7 @@ mod commands;
 mod diagnose;
 mod env_files;
 mod explain;
+mod format;
 mod guard_report;
 mod lint;
 mod live;
@@ -61,6 +62,7 @@ fn main() -> miette::Result<ExitCode> {
         Command::Sync(args) => return sync::run_sync(&cli, args),
         Command::Preview(args) => return preview::run_preview(&cli, args),
         Command::Diagnose(args) => return diagnose::run_diagnose(&cli, args),
+        Command::Format(args) => return format::run_format(args),
     };
     done.map(|()| ExitCode::SUCCESS)
 }
