@@ -8,6 +8,7 @@
 mod analysis;
 mod buffer;
 mod completion;
+mod dbt_runs;
 mod describe;
 pub mod diagnose;
 #[doc(hidden)]

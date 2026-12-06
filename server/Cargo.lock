@@ -7895,6 +7895,7 @@ dependencies = [
  "s2-cards",
  "s2-catalog",
  "s2-complete",
+ "s2-dbt",
  "s2-diagnose",
  "s2-draft",
  "s2-engine",
