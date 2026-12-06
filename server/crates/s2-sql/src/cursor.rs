@@ -88,6 +88,15 @@ pub struct CursorPlace {
     pub cte: Option<String>,
     /// The significant tokens of `before`, so it is tokenized once.
     pub tokens: Vec<Token>,
+    pub open_parenthesis: OpenParenthesis,
+}
+
+/// Right after `from (` or `join (` with nothing after it either: a subquery or a
+/// join group may follow.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OpenParenthesis {
+    QueryOrTables,
+    Other,
 }
 
 /// The clause of the select the cursor is in.
@@ -168,6 +177,7 @@ pub fn parse_with_cursor_marker(sql: &str, cursor: usize) -> MarkedParse {
         call: find_open_call(&tokens),
         cte: find_enclosing_cte(&tokens),
         tokens: tokens.iter().map(|located| located.token.clone()).collect(),
+        open_parenthesis: locate_open_parenthesis(&tokens, remainder),
     };
     parse_marked_attempts(before, &tokens, remainder, place)
 }
@@ -361,6 +371,10 @@ enum Bracket {
     Window,
     /// A query about to start: `as (`, `from (`, `exists (` with nothing in it yet.
     QueryToCome,
+    /// Where a table is expected (after `from`, `join`, a comma of a FROM list or
+    /// another such parenthesis) and no query starts: `join` and `on` inside are the
+    /// clause words they are outside.
+    JoinGroup,
     /// A call or a list: its words (`trim(x from y)`, `substring(x for 3)`) are the
     /// call's own; the clause is the one the call sits in.
     Call,
@@ -389,20 +403,26 @@ fn classify_bracket(tokens: &[LocatedToken], open: usize, end: usize) -> Bracket
         .checked_sub(1)
         .map_or(Keyword::NoKeyword, |at| keyword_of(&tokens[at].token));
     let empty = open + 1 == end;
+    let previous_token = open.checked_sub(1).map(|at| &tokens[at].token);
     match previous {
         _ if opens_query => Bracket::Query,
         Keyword::OVER => Bracket::Window,
         Keyword::AS if !empty => Bracket::Window,
-        Keyword::AS
-        | Keyword::FROM
-        | Keyword::JOIN
-        | Keyword::EXISTS
-        | Keyword::LATERAL
-            if empty =>
-        {
+        Keyword::AS | Keyword::EXISTS | Keyword::LATERAL if empty => {
             Bracket::QueryToCome
         }
-        _ => Bracket::Call,
+        Keyword::FROM | Keyword::JOIN | Keyword::STRAIGHT_JOIN => Bracket::JoinGroup,
+        _ => match previous_token {
+            Some(Token::Comma) if read_clause(&tokens[..open]) == Clause::From => {
+                Bracket::JoinGroup
+            }
+            Some(Token::LParen)
+                if classify_bracket(tokens, open - 1, end) == Bracket::JoinGroup =>
+            {
+                Bracket::JoinGroup
+            }
+            _ => Bracket::Call,
+        },
     }
 }
 
@@ -421,6 +441,20 @@ fn gather_brackets(tokens: &[LocatedToken]) -> Vec<(usize, Bracket)> {
     found
 }
 
+fn locate_open_parenthesis(
+    tokens: &[LocatedToken],
+    remainder: Remainder,
+) -> OpenParenthesis {
+    let just_opened = matches!(
+        gather_brackets(tokens).first(),
+        Some((open, Bracket::JoinGroup)) if open + 1 == tokens.len()
+    );
+    match (just_opened, remainder) {
+        (true, Remainder::Absent) => OpenParenthesis::QueryOrTables,
+        _ => OpenParenthesis::Other,
+    }
+}
+
 /// Out through the calls the cursor is in to the query level, then back to the clause
 /// word of that level.
 fn locate_clause(tokens: &[LocatedToken]) -> Clause {
@@ -429,13 +463,17 @@ fn locate_clause(tokens: &[LocatedToken]) -> Clause {
     match brackets.last() {
         Some((_, Bracket::Window)) => return Clause::Window,
         Some((_, Bracket::QueryToCome)) => return Clause::QueryStart,
-        Some((open, Bracket::Query)) => {
+        Some((open, bracket @ (Bracket::Query | Bracket::JoinGroup))) => {
             let calls = brackets.len() - 1;
             let end = match calls {
                 0 => tokens.len(),
                 _ => brackets[calls - 1].0,
             };
-            return read_clause(&tokens[open + 1..end]);
+            return match (bracket, read_clause(&tokens[open + 1..end])) {
+                // At the start of a join group a table is written.
+                (Bracket::JoinGroup, Clause::QueryStart) => Clause::From,
+                (_, clause) => clause,
+            };
         }
         _ => {}
     }

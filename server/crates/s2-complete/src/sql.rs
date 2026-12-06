@@ -8,7 +8,7 @@ use s2_lineage::{
 use s2_sql::sqlparser::keywords::Keyword;
 use s2_sql::sqlparser::tokenizer::Token;
 use s2_sql::{
-    Clause, MarkedParse, Slot, TextSpan, gather_following_keywords_at,
+    Clause, MarkedParse, OpenParenthesis, Slot, TextSpan, gather_following_keywords_at,
     parse_with_cursor_marker,
 };
 
@@ -42,6 +42,7 @@ pub fn locate_sql_cursor(sql: &str, offset: usize, world: &World) -> SqlCursor {
             item: SelectItemPlace::Elsewhere,
             cte: None,
             read: Vec::new(),
+            open_parenthesis: OpenParenthesis::Other,
             parse: ParseStep::NothingHere,
             inert,
         };
@@ -63,6 +64,7 @@ pub fn locate_sql_cursor(sql: &str, offset: usize, world: &World) -> SqlCursor {
         item: locate_item_place(&place.before),
         cte: place.cte.clone(),
         read: gather_read_names(&place.tokens),
+        open_parenthesis: place.open_parenthesis,
         parse: step,
         visible,
         inert: None,
@@ -167,7 +169,13 @@ impl List<'_, '_> {
         let starts_expression =
             |role: KeywordRole| role == KeywordRole::StartsExpression;
         let items = match visible.clause {
-            Clause::From => self.gather_relations(),
+            Clause::From => {
+                let mut items = self.gather_relations();
+                if self.cursor.open_parenthesis == OpenParenthesis::QueryOrTables {
+                    items.extend(self.gather_query_starts());
+                }
+                items
+            }
             Clause::QueryStart => self.gather_keywords(|_| true),
             Clause::CteList => return CompletionList::empty(words::NEW_NAME),
             Clause::Limit => return CompletionList::empty(words::NUMBER_HERE),
@@ -226,6 +234,24 @@ impl List<'_, '_> {
             Clause::Window => self.gather_columns(),
         };
         CompletionList::of(items, reason)
+    }
+
+    /// `select` and `with`, for a subquery in the parenthesis just opened.
+    fn gather_query_starts(&self) -> Vec<Candidate> {
+        ["select", "with"]
+            .into_iter()
+            .map(|word| {
+                self.item(
+                    word,
+                    "keyword",
+                    word,
+                    CandidateKind::Keyword,
+                    Subject::Keyword {
+                        word: word.to_string(),
+                    },
+                )
+            })
+            .collect()
     }
 
     /// CTEs above; then models; then sources. Inside a CTE, the models and source

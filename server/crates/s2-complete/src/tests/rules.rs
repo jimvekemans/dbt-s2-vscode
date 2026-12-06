@@ -797,3 +797,102 @@ fn a_word_inside_a_call_offers_columns_not_tables() {
         );
     }
 }
+
+const GROUP_CTES: &str =
+    "with orders as (select 1 as id, 2 as customer_id, 3 as store_id),
+customers as (select 1 as id, 'n' as name, 'be' as country, 'x' as segment),
+countries as (select 'be' as code),
+segments as (select 'x' as code),
+stores as (select 1 as id)
+";
+
+/// The statement with the first `word` after `after` replaced by the cursor, in
+/// place and cut at the cursor.
+fn group_texts(statement: &str, after: &str, word: &str) -> [String; 2] {
+    let text = format!("{GROUP_CTES}{statement}");
+    let at = text.find(after).expect("the anchor") + after.len();
+    let found = text[at..].find(word).expect("the word") + at;
+    [
+        format!("{}▮{}", &text[..found], &text[found + word.len()..]),
+        format!("{}▮", &text[..found]),
+    ]
+}
+
+#[test]
+fn a_join_group_in_brackets_offers_tables_and_columns() {
+    let fixture = prepare_fixture();
+    let one = "select o.id, c.name\nfrom (orders as o inner join customers as c on o.customer_id = c.id)";
+    let nested = "select o.id\nfrom (((orders as o left outer join customers as c on o.customer_id = c.id)\n    left join countries as k on c.country = k.code)\n    left join segments as s on c.segment = s.code)";
+    let joined = "select o.id\nfrom stores as st\njoin (orders as o left outer join customers as c on o.customer_id = c.id) on st.id = o.store_id";
+    let tables = [
+        (one, "from (", "orders"),
+        (one, "inner join ", "customers"),
+        (nested, "from (((", "orders"),
+        (nested, "outer join ", "customers"),
+        (nested, "left join ", "countries"),
+        (
+            nested,
+            "left join countries as k on c.country = k.code)\n    left join ",
+            "segments",
+        ),
+        (joined, "join (", "orders"),
+        (joined, "outer join ", "customers"),
+    ];
+    for (statement, after, word) in tables {
+        for text in group_texts(statement, after, word) {
+            let list = list_at(&fixture, &text, FileKind::Scratch);
+            let found = labels(&list);
+            assert!(
+                found.contains(&"orders") && found.contains(&"sat_order"),
+                "{text}: {found:?}"
+            );
+        }
+    }
+    let columns = [
+        (one, " on ", "o.customer_id", "customer_id"),
+        (nested, "c.country = ", "k.code", "code"),
+        (nested, "c.segment = s.", "code", "code"),
+        (joined, "c on ", "o.customer_id", "customer_id"),
+        (joined, ") on ", "st.id", "store_id"),
+    ];
+    for (statement, after, word, wanted) in columns {
+        for text in group_texts(statement, after, word) {
+            let list = list_at(&fixture, &text, FileKind::Scratch);
+            let offered = list.items.iter().any(|item| {
+                matches!(&item.subject, Subject::Column { column, .. } if column.name == wanted)
+            });
+            let tables = list
+                .items
+                .iter()
+                .any(|item| item.kind == CandidateKind::Model);
+            assert!(
+                offered && !tables,
+                "{text}: {:?} {:?}",
+                labels(&list),
+                list.empty_because
+            );
+        }
+    }
+    // Nothing after the parenthesis yet: a subquery may start too.
+    for text in ["from (▮", "from ((▮", "from stores join (▮"] {
+        let list = list_at(
+            &fixture,
+            &format!("{GROUP_CTES}select 1 {text}"),
+            FileKind::Scratch,
+        );
+        let found = labels(&list);
+        for word in ["orders", "sat_order", "select", "with"] {
+            assert!(found.contains(&word), "{text}: {found:?}");
+        }
+    }
+    let followed = list_at(
+        &fixture,
+        &format!("{GROUP_CTES}select 1 from (▮)"),
+        FileKind::Scratch,
+    );
+    assert!(
+        !labels(&followed).contains(&"select"),
+        "{:?}",
+        labels(&followed)
+    );
+}

@@ -46,6 +46,8 @@ pub struct SqlCursor {
     pub cte: Option<String>,
     /// The names the text above the cursor reads after `from` or `join`, lowercased.
     pub read: Vec<String>,
+    /// Right after `from (` with nothing after: a subquery may start as well.
+    pub open_parenthesis: s2_sql::OpenParenthesis,
     /// How the statement around the cursor was read.
     pub parse: ParseStep,
     /// Inside a string, a comment or a number.
