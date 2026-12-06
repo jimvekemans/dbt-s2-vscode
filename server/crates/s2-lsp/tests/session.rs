@@ -244,6 +244,14 @@ const TESTS: &[Test] = &[
         "an_unknown_allow_name_is_published_at_its_yaml_place",
         an_unknown_allow_name_is_published_at_its_yaml_place,
     ),
+    (
+        "a_turned_off_model_keeps_its_hint_while_typing",
+        a_turned_off_model_keeps_its_hint_while_typing,
+    ),
+    (
+        "a_turned_off_model_gets_no_scratch_hint",
+        a_turned_off_model_gets_no_scratch_hint,
+    ),
 ];
 
 fn main() {
@@ -2791,5 +2799,39 @@ fn an_unknown_allow_name_is_published_at_its_yaml_place() {
         start_position(unknown[0]),
         (u64::from(line), u64::from(character))
     );
+    client.shutdown();
+}
+
+const DISABLED: &str = "models/marts/disabled_model.sql";
+
+fn a_turned_off_model_keeps_its_hint_while_typing() {
+    let mut client =
+        Client::started_and_ready("turned-off-typing", &[(DISABLED, DISABLED_MODEL)]);
+    let saved_hint = client.diagnostics_for(DISABLED);
+    assert_eq!(codes(&saved_hint), ["turned-off"]);
+    client.open(DISABLED, DISABLED_MODEL);
+    assert_eq!(client.text_analysed(DISABLED, 1), "current");
+    assert_eq!(client.diagnostics_of_version(DISABLED, 1), saved_hint);
+    let typed = format!("{DISABLED_MODEL}union all select 2 as one\n");
+    client.change(DISABLED, 2, &typed);
+    assert_eq!(client.text_analysed(DISABLED, 2), "current");
+    assert_eq!(client.diagnostics_of_version(DISABLED, 2), saved_hint);
+    let broken = format!("{DISABLED_MODEL}{{{{ x ");
+    client.change(DISABLED, 3, &broken);
+    let found =
+        client.wait_for_diagnostics_of_version(DISABLED, 3, |found| found.len() == 2);
+    assert_eq!(codes(&found), ["turned-off", "jinja"]);
+    client.shutdown();
+}
+
+fn a_turned_off_model_gets_no_scratch_hint() {
+    let mut client =
+        Client::started_and_ready("turned-off-tags", &[(DISABLED, DISABLED_MODEL)]);
+    let saved_hint = client.diagnostics_for(DISABLED);
+    let typed =
+        format!("{DISABLED_MODEL}{{% set x = 1 %}}\nselect {{{{ var('y') }}}} as y\n");
+    client.open(DISABLED, &typed);
+    assert_eq!(client.text_analysed(DISABLED, 1), "current");
+    assert_eq!(client.diagnostics_of_version(DISABLED, 1), saved_hint);
     client.shutdown();
 }

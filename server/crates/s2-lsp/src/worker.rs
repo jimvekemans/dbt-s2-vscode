@@ -25,7 +25,7 @@ use s2_project::{
 use s2_warehouse::ConnectionDetails;
 
 use crate::ServerOptions;
-use crate::analysis::{Analysis, Staleness};
+use crate::analysis::{Analysis, EngineFacts, Staleness};
 use crate::buffer::{
     Blocked, BufferContext, BufferOutcome, Scratch, analyse_buffer_safely,
     describe_panic,
@@ -39,7 +39,10 @@ use crate::protocol::{
     SyncCatalogResult,
 };
 use crate::reports::{count_columns, describe_counts, share};
-use crate::scratch::{FileRole, check_macro_text, check_scratch_text, find_file_role};
+use crate::scratch::{
+    FileRole, check_macro_text, check_scratch_text, check_turned_off_text,
+    find_file_role,
+};
 
 pub enum WorkerCommand {
     FilesChanged(Vec<PathBuf>),
@@ -60,6 +63,12 @@ pub enum WorkerCommand {
 
 /// A check of an open file's own text.
 type CheckText = fn(&BufferText, Option<&Analysis>) -> Vec<Diagnostic>;
+
+fn check_turned_off(text: &BufferText, served: Option<&Analysis>) -> Vec<Diagnostic> {
+    served
+        .map(|served| check_turned_off_text(&text.text, &text.path, served))
+        .unwrap_or_default()
+}
 
 fn check_macro_text_of(
     text: &BufferText,
@@ -319,10 +328,13 @@ impl Worker {
     fn analyse_buffer(&mut self, text: BufferText) {
         let root = self.options.project_root();
         let served = self.lint_base.as_ref().map(|(analysis, _)| analysis);
-        let text_only = match find_file_role(&text.path, &root, served) {
+        let text_only = match find_file_role(&text.path, &text.text, &root, served) {
             FileRole::Model => None,
-            FileRole::Macro => {
+            FileRole::Definitions => {
                 Some((Scratch::MacroFile, check_macro_text_of as CheckText))
+            }
+            FileRole::TurnedOff => {
+                Some((Scratch::MacroFile, check_turned_off as CheckText))
             }
             FileRole::UnknownProjectFile if served.is_none() => None,
             FileRole::UnknownProjectFile | FileRole::Scratch => {
@@ -682,8 +694,15 @@ impl Worker {
             .as_ref()
             .map(EngineProject::gather_macro_names)
             .unwrap_or_default();
-        let fresh =
-            Analysis::build(current.clone(), root, Staleness::default(), macro_names);
+        let folders = self
+            .engine
+            .as_ref()
+            .and_then(EngineProject::gather_project_folders);
+        let facts = EngineFacts {
+            macro_names,
+            folders,
+        };
+        let fresh = Analysis::build(current.clone(), root, Staleness::default(), facts);
         let base = gather_diagnostics(&fresh);
         let newly_broken: BTreeSet<PathBuf> = match &self.last_good {
             Some(last_good) => {

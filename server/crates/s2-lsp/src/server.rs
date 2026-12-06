@@ -514,7 +514,7 @@ fn update_document(
         }
     }
     let path = path_from_uri(&uri).unwrap_or_else(|| PathBuf::from(&uri));
-    let scratch = find_file_role(&path, &state.root, None) == FileRole::Scratch;
+    let scratch = find_file_role(&path, &text, &state.root, None) == FileRole::Scratch;
     if scratch && state.analysis.is_none() {
         // Its syntax and Jinja need no project: checked here while the worker reads it.
         let report = BufferReport {
@@ -1884,55 +1884,12 @@ impl DocumentView {
     /// Links into this file move with the text; one into the change becomes plain
     /// text.
     fn links_forward(&self, markdown: String) -> String {
-        let Some((analysed, on_screen)) = &self.texts else {
-            return markdown;
-        };
-        let target = format!("]({}#L", self.uri);
-        let mut moved = String::with_capacity(markdown.len());
-        let mut rest = markdown.as_str();
-        while let Some(found) = rest.find(&target) {
-            let Some(name_start) = rest[..found].rfind('[') else {
-                break;
-            };
-            let after = &rest[found + target.len()..];
-            let Some(close) = after.find(')') else {
-                break;
-            };
-            let place = &after[..close];
-            let (line, character) = match place.split_once(',') {
-                Some((line, character)) => (line, character),
-                None => (place, "1"),
-            };
-            let (Ok(line), Ok(character)) =
-                (line.parse::<u32>(), character.parse::<u32>())
-            else {
-                break;
-            };
-            let name = &rest[name_start + 1..found];
-            let offset = analysed.byte_offset_of_utf16(Utf16Position {
-                line: line.saturating_sub(1),
-                character: character.saturating_sub(1),
-            });
-            let point =
-                offset.map(|offset| s2_sourcemap::TextSpan::new(offset, offset));
-            let mapped = point.and_then(|point| self.change.forward_span(point));
-            moved.push_str(&rest[..name_start]);
-            match mapped {
-                Some(point) => {
-                    let at = on_screen.utf16_position(point.start);
-                    moved.push_str(&format!(
-                        "[{name}]({}#L{},{})",
-                        self.uri,
-                        at.line + 1,
-                        at.character + 1
-                    ));
-                }
-                None => moved.push_str(name),
+        match &self.texts {
+            Some((analysed, on_screen)) => {
+                move_links(markdown, &self.uri, analysed, on_screen, &self.change)
             }
-            rest = &after[close + 1..];
+            None => markdown,
         }
-        moved.push_str(rest);
-        moved
     }
 
     fn add_note(&self, mut markdown: String) -> String {
@@ -1954,4 +1911,88 @@ fn span_of(text: &SqlText, range: TextRange) -> Option<s2_sourcemap::TextSpan> {
         offset(range.start)?,
         offset(range.end)?,
     ))
+}
+
+/// Links into this file move with the text; one into the change becomes plain
+/// text.
+fn move_links(
+    markdown: String,
+    uri: &str,
+    analysed: &SqlText,
+    on_screen: &SqlText,
+    change: &TextChange,
+) -> String {
+    let target = format!("]({uri}#L");
+    let mut moved = String::with_capacity(markdown.len());
+    let mut rest = markdown.as_str();
+    while let Some(found) = rest.find(&target) {
+        let Some(name_start) = rest[..found].rfind('[') else {
+            break;
+        };
+        let after = &rest[found + target.len()..];
+        let Some(close) = after.find(')') else {
+            break;
+        };
+        let place = &after[..close];
+        let (line, character) = match place.split_once(',') {
+            Some((line, character)) => (line, character),
+            None => (place, "1"),
+        };
+        let (Ok(line), Ok(character)) = (line.parse::<u32>(), character.parse::<u32>())
+        else {
+            break;
+        };
+        let name = &rest[name_start + 1..found];
+        let offset = analysed.byte_offset_of_utf16(Utf16Position {
+            line: line.saturating_sub(1),
+            character: character.saturating_sub(1),
+        });
+        let point = offset.map(|offset| s2_sourcemap::TextSpan::new(offset, offset));
+        let mapped = point.and_then(|point| change.forward_span(point));
+        moved.push_str(&rest[..name_start]);
+        match mapped {
+            Some(point) => {
+                let at = on_screen.utf16_position(point.start);
+                moved.push_str(&format!(
+                    "[{name}]({}#L{},{})",
+                    uri,
+                    at.line + 1,
+                    at.character + 1
+                ));
+            }
+            None => moved.push_str(name),
+        }
+        rest = &after[close + 1..];
+    }
+    moved.push_str(rest);
+    moved
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_hover_link_into_the_change_becomes_plain_text() {
+        let uri = "file:///p/models/a.sql";
+        let analysed = "select a,\n  old_name\nfrom t\n";
+        let on_screen = "select a,\n  new_name,\n  added\nfrom t\n";
+        let change = TextChange::between(analysed, on_screen);
+        let markdown = format!(
+            "- [a.a]({uri}#L1,8)\n- [a.old]({uri}#L2,4)\n- [t]({uri}#L3,6)\n- [x.y](file:///p/x.sql#L2,1)\n"
+        );
+        let moved = move_links(
+            markdown,
+            uri,
+            &SqlText::new(analysed),
+            &SqlText::new(on_screen),
+            &change,
+        );
+        assert_eq!(
+            moved,
+            format!(
+                "- [a.a]({uri}#L1,8)\n- a.old\n- [t]({uri}#L4,6)\n- [x.y](file:///p/x.sql#L2,1)\n"
+            )
+        );
+    }
 }

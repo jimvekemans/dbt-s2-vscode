@@ -10,13 +10,16 @@ use s2_engine::EngineProject;
 use s2_graph::IndexedProject;
 use s2_lint::Rule;
 
-use crate::analysis::{Analysis, Staleness};
+use crate::analysis::{Analysis, EngineFacts, Staleness};
 use crate::buffer::{
     BufferContext, BufferOutcome, analyse_buffer_safely, compose_buffer_diagnostics,
 };
 use crate::diagnostics::gather_diagnostics;
 use crate::lint::{merge_diagnostics, run_lint};
-use crate::scratch::{FileRole, check_macro_text, check_scratch_text, find_file_role};
+use crate::scratch::{
+    FileRole, check_macro_text, check_scratch_text, check_turned_off_text,
+    find_file_role,
+};
 
 pub use crate::buffer::{Blocked, StepTimes};
 
@@ -59,8 +62,12 @@ impl Diagnoser {
         root: PathBuf,
     ) -> Diagnoser {
         let macro_names = engine.gather_macro_names();
+        let facts = EngineFacts {
+            macro_names,
+            folders: engine.gather_project_folders(),
+        };
         let served =
-            Analysis::build(project.clone(), root, Staleness::default(), macro_names);
+            Analysis::build(project.clone(), root, Staleness::default(), facts);
         let skipped_rules = BTreeSet::new();
         let base = gather_diagnostics(&served);
         let lint = run_lint(served.project_index(), &skipped_rules);
@@ -147,8 +154,11 @@ impl Diagnoser {
             BufferOutcome::NotInProject | BufferOutcome::WaitingForProject => {
                 let root = self.served.root.clone();
                 typed.diagnostics =
-                    match find_file_role(&path, &root, Some(&self.served)) {
-                        FileRole::Macro => check_macro_text(text),
+                    match find_file_role(&path, text, &root, Some(&self.served)) {
+                        FileRole::Definitions => check_macro_text(text),
+                        FileRole::TurnedOff => {
+                            check_turned_off_text(text, &path, &self.served)
+                        }
                         _ => {
                             let uri = self.served.file_uri(relative);
                             check_scratch_text(text, &uri, Some(&self.served))

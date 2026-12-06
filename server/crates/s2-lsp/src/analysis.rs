@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
 use s2_diagnose::{KnownModel, KnownSource};
+use s2_engine::ProjectFolders;
 use s2_graph::{ColumnEdge, ColumnId, IndexedProject, NodeLineage};
 use s2_lineage::{BaseColumn, QueryLineage, SymbolKind, SymbolTarget};
 use s2_project::{
@@ -71,10 +72,11 @@ impl Analysis {
         project: IndexedProject,
         root: PathBuf,
         stale: Staleness,
-        macro_names: Vec<String>,
+        facts: EngineFacts,
     ) -> Analysis {
         let mut index = ProjectIndex::build(project, root);
-        index.engine_macros = macro_names;
+        index.engine_macros = facts.macro_names;
+        index.folders = facts.folders;
         Analysis {
             index: Arc::new(index),
             stale,
@@ -267,6 +269,15 @@ pub struct ProjectIndex {
     known_models: Vec<KnownModel>,
     known_sources: Vec<KnownSource>,
     engine_macros: Vec<String>,
+    folders: Option<ProjectFolders>,
+}
+
+/// What only the engine knows about the project.
+#[derive(Debug, Clone, Default)]
+pub struct EngineFacts {
+    /// Every macro the project can call, dbt's own included.
+    pub macro_names: Vec<String>,
+    pub folders: Option<ProjectFolders>,
 }
 
 #[derive(Debug, Clone)]
@@ -379,6 +390,7 @@ impl ProjectIndex {
             known_models: Vec::new(),
             known_sources: Vec::new(),
             engine_macros: Vec::new(),
+            folders: None,
         };
         (index.known_models, index.known_sources) =
             gather_known_names(&index.project.snapshot);
@@ -403,6 +415,22 @@ impl ProjectIndex {
 
     pub fn known_sources(&self) -> &[KnownSource] {
         &self.known_sources
+    }
+
+    /// The project's folders, once the engine has read the project.
+    pub fn project_folders(&self) -> Option<&ProjectFolders> {
+        self.folders.as_ref()
+    }
+
+    /// A node of the project that is turned off, defined by this file.
+    pub fn is_turned_off_node(&self, path: &Path) -> bool {
+        let Some(relative) = self.relative_path(path) else {
+            return false;
+        };
+        self.project.snapshot.nodes.values().any(|node| {
+            !node.config.enabled
+                && node.file_path.as_deref() == Some(relative.as_path())
+        })
     }
 
     /// Every macro the project can call: the engine's, and those found in the
