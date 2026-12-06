@@ -39,9 +39,14 @@ fn folds_of_the_format_fixture_are_the_goldens() {
 
 #[test]
 fn a_clause_that_hides_one_line_does_not_fold() {
-    assert_eq!(describe_folds(&gather_folds("select a,\n  b\nfrom t")), Vec::<String>::new());
     assert_eq!(
-        describe_folds(&gather_folds("select\n  a,\n  b\nfrom t\nwhere x\n  and y\n  and z")),
+        describe_folds(&gather_folds("select a,\n  b\nfrom t")),
+        Vec::<String>::new()
+    );
+    assert_eq!(
+        describe_folds(&gather_folds(
+            "select\n  a,\n  b\nfrom t\nwhere x\n  and y\n  and z"
+        )),
         ["1-3", "5-7"]
     );
 }
@@ -55,7 +60,10 @@ fn a_case_folds_up_to_its_end() {
 #[test]
 fn elif_and_else_split_a_block() {
     let template = "{% if a %}\nx\n{% elif b %}\ny\n{% else %}\nz\n{% endif %}";
-    assert_eq!(describe_folds(&gather_folds(template)), ["1-2", "3-4", "5-6"]);
+    assert_eq!(
+        describe_folds(&gather_folds(template)),
+        ["1-2", "3-4", "5-6"]
+    );
 }
 
 #[test]
@@ -76,7 +84,10 @@ fn each_statement_of_a_file_with_more_than_one_folds() {
 fn an_unclosed_bracket_keeps_the_folds_before_it() {
     let complete = customer_orders();
     let lines: Vec<&str> = complete.lines().collect();
-    let half_typed = format!("{}\n    max(case when\n        order_rank = 1\n", lines[..44].join("\n"));
+    let half_typed = format!(
+        "{}\n    max(case when\n        order_rank = 1\n",
+        lines[..44].join("\n")
+    );
     let before: Vec<Fold> = gather_folds(&complete)
         .into_iter()
         .filter(|fold| fold.last_line < 43)
@@ -86,7 +97,10 @@ fn an_unclosed_bracket_keeps_the_folds_before_it() {
         assert!(folds.contains(fold), "lost {fold:?}: {folds:?}");
     }
     let unclosed_line = 44;
-    assert!(folds.iter().all(|fold| fold.first_line != unclosed_line), "{folds:?}");
+    assert!(
+        folds.iter().all(|fold| fold.first_line != unclosed_line),
+        "{folds:?}"
+    );
 }
 
 #[test]
@@ -150,7 +164,9 @@ fn no_fold_of_indentation_is_lost() {
     let not_covered: &[(&str, u32, &str)] = &[];
     let mut lost = Vec::new();
     for (path, text) in fixture_sql_files() {
-        if !(path.starts_with("lint_vault/models/") || path.starts_with("mini_vault/models/")) {
+        if !(path.starts_with("lint_vault/models/")
+            || path.starts_with("mini_vault/models/"))
+        {
             continue;
         }
         let folds = gather_folds(&text);

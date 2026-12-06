@@ -22,7 +22,7 @@ pub use folding::gather_folds;
 pub use lexer::blank_jinja;
 pub use links::{describe_link, describe_star, gather_link_candidates};
 pub use selection::{gather_enclosing_spans, gather_enclosing_spans_by_brackets};
-pub use symbols::{search_symbols, SymbolTable};
+pub use symbols::{SymbolTable, search_symbols};
 
 /// What a name is, in the order of [`TOKEN_KINDS`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -94,10 +94,21 @@ pub struct Fold {
 /// What a `ref`, `source` or `doc` argument names; the server resolves it to a file.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum LinkTarget {
-    Model { package: Option<String>, name: String },
-    Source { source: String },
-    SourceTable { source: String, table: String },
-    Doc { package: Option<String>, name: String },
+    Model {
+        package: Option<String>,
+        name: String,
+    },
+    Source {
+        source: String,
+    },
+    SourceTable {
+        source: String,
+        table: String,
+    },
+    Doc {
+        package: Option<String>,
+        name: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]

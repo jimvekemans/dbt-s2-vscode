@@ -36,7 +36,10 @@ fn selection_steps_through_calls_casts_and_subqueries() {
     let sql = "select coalesce(max(a :> int), (select b from t)) over (partition by c) as d\nfrom t";
     let offset = sql.find("a :>").unwrap();
     let steps = gather_enclosing_spans(sql, offset);
-    let texts: Vec<&str> = steps.iter().map(|step| &sql[step.start..step.end]).collect();
+    let texts: Vec<&str> = steps
+        .iter()
+        .map(|step| &sql[step.start..step.end])
+        .collect();
     assert_eq!(
         texts,
         [
@@ -54,7 +57,10 @@ fn selection_steps_through_calls_casts_and_subqueries() {
         .iter()
         .map(|step| sql[step.start..step.end].to_string())
         .collect();
-    assert_eq!(texts[..4], ["b", "select b", "select b from t", "(select b from t)"]);
+    assert_eq!(
+        texts[..4],
+        ["b", "select b", "select b from t", "(select b from t)"]
+    );
 }
 
 #[test]
@@ -66,7 +72,10 @@ fn selection_in_broken_sql_grows_by_brackets() {
         gather_enclosing_spans(sql, offset),
         gather_enclosing_spans_by_brackets(sql, offset),
     ] {
-        let texts: Vec<&str> = steps.iter().map(|step| &sql[step.start..step.end]).collect();
+        let texts: Vec<&str> = steps
+            .iter()
+            .map(|step| &sql[step.start..step.end])
+            .collect();
         assert_eq!(texts, expected);
     }
 }
@@ -76,7 +85,10 @@ fn selection_by_brackets_reads_a_template() {
     let template = "select * from {{ ref('hub_customer') }} where a = 1;\nselect 2";
     let offset = template.find("hub_").unwrap();
     let steps = gather_enclosing_spans_by_brackets(template, offset);
-    let texts: Vec<&str> = steps.iter().map(|step| &template[step.start..step.end]).collect();
+    let texts: Vec<&str> = steps
+        .iter()
+        .map(|step| &template[step.start..step.end])
+        .collect();
     assert_eq!(
         texts,
         [
@@ -93,7 +105,11 @@ fn selection_by_brackets_reads_a_template() {
 fn no_selection_step_repeats() {
     let compiled = compile_by_hand(&customer_orders());
     for offset in (0..=compiled.len()).step_by(3) {
-        assert_steps_grow(&compiled, offset, &gather_enclosing_spans(&compiled, offset));
+        assert_steps_grow(
+            &compiled,
+            offset,
+            &gather_enclosing_spans(&compiled, offset),
+        );
         assert_steps_grow(
             &compiled,
             offset,

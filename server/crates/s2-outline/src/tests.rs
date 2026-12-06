@@ -69,7 +69,10 @@ fn place(text: &str, span: TextSpan) -> String {
     let text = SqlText::new(text);
     let start = text.line_column(span.start);
     let end = text.line_column(span.end);
-    format!("{}:{}-{}:{}", start.line, start.column, end.line, end.column)
+    format!(
+        "{}:{}-{}:{}",
+        start.line, start.column, end.line, end.column
+    )
 }
 
 /// The compiled form of a fixture model built by hand: `ref` and `source` become the

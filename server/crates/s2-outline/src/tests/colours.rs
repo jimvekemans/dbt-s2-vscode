@@ -110,7 +110,10 @@ fn a_keyword_named_column_is_a_property() {
         (TokenKind::Property, Marks::NONE)
     );
     let calls = gather_call_colours(sql, &is_builtin);
-    let words: Vec<&str> = calls.iter().map(|colour| &sql[colour.at.start..colour.at.end]).collect();
+    let words: Vec<&str> = calls
+        .iter()
+        .map(|colour| &sql[colour.at.start..colour.at.end])
+        .collect();
     assert_eq!(words, ["date"]);
     assert_eq!(calls[0].at.start, sql.find("date(").unwrap());
 }
@@ -126,11 +129,20 @@ fn the_table_of_names_is_the_goldens() {
         (Relation, Used, TokenKind::Class, Marks::NONE),
         (TableAlias, Used, TokenKind::Class, Marks::NONE),
         (Column, Used, TokenKind::Property, Marks::NONE),
-        (ColumnAlias, Defined, TokenKind::Property, Marks::DECLARATION),
+        (
+            ColumnAlias,
+            Defined,
+            TokenKind::Property,
+            Marks::DECLARATION,
+        ),
         (ColumnAlias, Used, TokenKind::Property, Marks::NONE),
     ];
     for (kind, role, token_kind, marks) in cases {
-        assert_eq!(colour_of_name(kind, role), (token_kind, marks), "{kind:?} {role:?}");
+        assert_eq!(
+            colour_of_name(kind, role),
+            (token_kind, marks),
+            "{kind:?} {role:?}"
+        );
     }
 }
 
@@ -142,7 +154,10 @@ fn a_string_in_a_jinja_tag_has_no_kind() {
     for string in ["hub_customer_hkey", "start", "2020", "orders", "'x'"] {
         let at = template.find(string).unwrap();
         assert!(
-            colours.iter().all(|colour| colour.at.end <= at || colour.at.start >= at + string.len()),
+            colours
+                .iter()
+                .all(|colour| colour.at.end <= at
+                    || colour.at.start >= at + string.len()),
             "{string} got {colours:?}"
         );
     }
@@ -182,12 +197,18 @@ fn jinja_variables_parameters_and_calls_get_their_kinds() {
 
 #[test]
 fn a_macro_of_the_project_has_no_library_mark() {
-    let template = "{{ import_chunked('customers', 'hub_customer_hkey') }} {{ ref('x') }}";
+    let template =
+        "{{ import_chunked('customers', 'hub_customer_hkey') }} {{ ref('x') }}";
     let colours = gather_jinja_colours(template, &is_project_macro);
     assert_eq!(colours[0].kind, TokenKind::Macro);
     assert_eq!(colours[0].marks, Marks::NONE);
-    assert_eq!(&template[colours[0].at.start..colours[0].at.end], "import_chunked");
-    let reference = colours.iter().find(|colour| &template[colour.at.start..colour.at.end] == "ref");
+    assert_eq!(
+        &template[colours[0].at.start..colours[0].at.end],
+        "import_chunked"
+    );
+    let reference = colours
+        .iter()
+        .find(|colour| &template[colour.at.start..colour.at.end] == "ref");
     assert_eq!(reference.unwrap().marks, Marks::DEFAULT_LIBRARY);
 }
 
@@ -199,8 +220,18 @@ fn a_function_is_coloured_in_sql_that_does_not_parse() {
         .iter()
         .map(|colour| (&sql[colour.at.start..colour.at.end], colour.marks))
         .collect();
-    assert_eq!(found, [("coalesce", Marks::DEFAULT_LIBRARY), ("my_udf", Marks::NONE)]);
-    assert!(colours.iter().all(|colour| colour.kind == TokenKind::Function));
+    assert_eq!(
+        found,
+        [
+            ("coalesce", Marks::DEFAULT_LIBRARY),
+            ("my_udf", Marks::NONE)
+        ]
+    );
+    assert!(
+        colours
+            .iter()
+            .all(|colour| colour.kind == TokenKind::Function)
+    );
 }
 
 #[test]
@@ -227,7 +258,8 @@ fn in_and_values_are_no_functions() {
 
 #[test]
 fn a_type_in_a_cast_is_a_type() {
-    let sql = "select cast(a as decimal(10, 2)), b :> bigint unsigned, c !:> date, d from t";
+    let sql =
+        "select cast(a as decimal(10, 2)), b :> bigint unsigned, c !:> date, d from t";
     let found: Vec<(&str, TokenKind)> = gather_call_colours(sql, &is_builtin)
         .iter()
         .map(|colour| (&sql[colour.at.start..colour.at.end], colour.kind))

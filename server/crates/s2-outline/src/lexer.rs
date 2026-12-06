@@ -48,7 +48,8 @@ impl Lexeme {
     }
 
     pub fn is_word(&self, text: &str, word: &str) -> bool {
-        self.kind == LexemeKind::Word && text[self.at.start..self.at.end].eq_ignore_ascii_case(word)
+        self.kind == LexemeKind::Word
+            && text[self.at.start..self.at.end].eq_ignore_ascii_case(word)
     }
 }
 
@@ -124,8 +125,12 @@ impl<'t> Lexer<'t> {
                 '/' if rest.starts_with("/*") => self.read_block_comment(),
                 '\'' | '"' => self.read_quoted(character, LexemeKind::Text),
                 '`' => self.read_quoted(character, LexemeKind::QuotedName),
-                '!' if rest.starts_with("!:>") => self.read_fixed(3, LexemeKind::CastOperator),
-                ':' if rest.starts_with(":>") => self.read_fixed(2, LexemeKind::CastOperator),
+                '!' if rest.starts_with("!:>") => {
+                    self.read_fixed(3, LexemeKind::CastOperator)
+                }
+                ':' if rest.starts_with(":>") => {
+                    self.read_fixed(2, LexemeKind::CastOperator)
+                }
                 '(' => self.read_fixed(1, LexemeKind::Open(Bracket::Round)),
                 '[' => self.read_fixed(1, LexemeKind::Open(Bracket::Square)),
                 '{' => self.read_fixed(1, LexemeKind::Open(Bracket::Curly)),
@@ -135,9 +140,10 @@ impl<'t> Lexer<'t> {
                 ';' => self.read_fixed(1, LexemeKind::Semicolon),
                 '.' => self.read_fixed(1, LexemeKind::Dot),
                 ',' => self.read_fixed(1, LexemeKind::Comma),
-                _ if character.is_ascii_digit() => {
-                    self.read_while(|c| c.is_alphanumeric() || c == '.', LexemeKind::Number)
-                }
+                _ if character.is_ascii_digit() => self.read_while(
+                    |c| c.is_alphanumeric() || c == '.',
+                    LexemeKind::Number,
+                ),
                 _ if is_word_character(character) => {
                     self.read_while(is_word_character, LexemeKind::Word)
                 }
@@ -169,7 +175,11 @@ impl<'t> Lexer<'t> {
         kind
     }
 
-    fn read_while(&mut self, accepts: impl Fn(char) -> bool, kind: LexemeKind) -> LexemeKind {
+    fn read_while(
+        &mut self,
+        accepts: impl Fn(char) -> bool,
+        kind: LexemeKind,
+    ) -> LexemeKind {
         let rest = &self.text[self.at..];
         let length = rest
             .char_indices()
@@ -249,6 +259,32 @@ impl<'t> Lexer<'t> {
         }
         kind
     }
+}
+
+/// For each lexeme, the index of the bracket it closes or opens. A closer of another
+/// kind than the innermost opener closes the nearest opener of its kind, leaving the
+/// ones between unclosed; a closer without opener pairs with nothing.
+pub(crate) fn pair_brackets(lexemes: &[Lexeme]) -> Vec<Option<usize>> {
+    let mut partners = vec![None; lexemes.len()];
+    let mut open: Vec<(usize, Bracket)> = Vec::new();
+    for (index, lexeme) in lexemes.iter().enumerate() {
+        match lexeme.kind {
+            LexemeKind::Open(bracket) => open.push((index, bracket)),
+            LexemeKind::Close(bracket) => {
+                let Some(found) =
+                    open.iter().rposition(|(_, opened)| *opened == bracket)
+                else {
+                    continue;
+                };
+                let (opener, _) = open[found];
+                open.truncate(found);
+                partners[opener] = Some(index);
+                partners[index] = Some(opener);
+            }
+            _ => {}
+        }
+    }
+    partners
 }
 
 pub(crate) fn is_word_character(character: char) -> bool {

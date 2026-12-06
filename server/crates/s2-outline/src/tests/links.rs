@@ -22,7 +22,9 @@ fn ref_source_and_doc_are_link_candidates() {
     );
     assert_eq!(model.len(), 5);
 
-    let hub = describe_candidates(&read_fixture("lint_vault/models/raw_vault/hub_customer.sql"));
+    let hub = describe_candidates(&read_fixture(
+        "lint_vault/models/raw_vault/hub_customer.sql",
+    ));
     assert_eq!(
         hub,
         [
@@ -42,7 +44,9 @@ fn ref_source_and_doc_are_link_candidates() {
         ]
     );
 
-    let other = describe_candidates("{{ doc('orders') }} {{ ref('pkg', 'm') }} {{ ref(name) }}");
+    let other = describe_candidates(
+        "{{ doc('orders') }} {{ ref('pkg', 'm') }} {{ ref(name) }}",
+    );
     assert_eq!(
         other,
         [
@@ -67,7 +71,10 @@ fn ref_source_and_doc_are_link_candidates() {
 #[test]
 fn a_link_says_what_it_opens() {
     let blocks = golden_blocks("links");
-    assert_eq!(describe_link("models/raw_vault/hub_customer.sql", None), blocks[0]);
+    assert_eq!(
+        describe_link("models/raw_vault/hub_customer.sql", None),
+        blocks[0]
+    );
     assert_eq!(describe_link("models/sources.yml", Some(4)), blocks[1]);
     assert_eq!(describe_link("models/sources.yml", Some(8)), blocks[2]);
 }
@@ -75,7 +82,8 @@ fn a_link_says_what_it_opens() {
 #[test]
 fn a_star_hint_counts_its_columns() {
     let blocks = golden_blocks("hints");
-    let hint = describe_star(&["hub_customer_hkey", "customer_bk", "dv_load_ts"]).unwrap();
+    let hint =
+        describe_star(&["hub_customer_hkey", "customer_bk", "dv_load_ts"]).unwrap();
     assert_eq!(hint.label, blocks[0]);
     assert_eq!(hint.tooltip, blocks[1]);
     assert_eq!(describe_star(&["a"]).unwrap().label, "1 column");

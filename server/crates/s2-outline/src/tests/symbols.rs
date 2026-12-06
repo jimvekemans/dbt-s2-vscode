@@ -2,7 +2,13 @@ use std::time::{Duration, Instant};
 
 use super::*;
 
-fn symbol(name: &str, kind: SymbolKind, container: Option<&str>, file: &str, line: Option<u32>) -> ProjectSymbol {
+fn symbol(
+    name: &str,
+    kind: SymbolKind,
+    container: Option<&str>,
+    file: &str,
+    line: Option<u32>,
+) -> ProjectSymbol {
     ProjectSymbol {
         name: name.to_string(),
         kind,
@@ -18,7 +24,9 @@ fn symbol(name: &str, kind: SymbolKind, container: Option<&str>, file: &str, lin
 fn lint_vault_symbols() -> SymbolTable {
     let mut symbols = Vec::new();
     for (path, _) in fixture_sql_files() {
-        let Some(file) = path.strip_prefix("lint_vault/") else { continue };
+        let Some(file) = path.strip_prefix("lint_vault/") else {
+            continue;
+        };
         if !file.starts_with("models/") {
             continue;
         }
@@ -29,12 +37,20 @@ fn lint_vault_symbols() -> SymbolTable {
     let mut table = None;
     for (index, line) in sources.lines().enumerate() {
         let number = index as u32 + 1;
-        let Some(name) = line.trim_start().strip_prefix("- name: ") else { continue };
+        let Some(name) = line.trim_start().strip_prefix("- name: ") else {
+            continue;
+        };
         let indent = line.len() - line.trim_start().len();
         match indent {
             6 => {
                 table = Some(name);
-                symbols.push(symbol(name, SymbolKind::Source, Some("raw"), "models/sources.yml", Some(number)));
+                symbols.push(symbol(
+                    name,
+                    SymbolKind::Source,
+                    Some("raw"),
+                    "models/sources.yml",
+                    Some(number),
+                ));
             }
             10 => symbols.push(symbol(
                 name,
@@ -47,19 +63,40 @@ fn lint_vault_symbols() -> SymbolTable {
         }
     }
     let model_columns: &[(&str, &[&str])] = &[
-        ("hub_customer", &["hub_customer_hkey", "customer_bk", "dv_load_ts"]),
+        (
+            "hub_customer",
+            &["hub_customer_hkey", "customer_bk", "dv_load_ts"],
+        ),
         (
             "sat_customer",
-            &["hub_customer_hkey", "customer_name", "country_code", "segment", "dv_load_ts"],
+            &[
+                "hub_customer_hkey",
+                "customer_name",
+                "country_code",
+                "segment",
+                "dv_load_ts",
+            ],
         ),
     ];
     for (model, columns) in model_columns {
         let file = format!("models/raw_vault/{model}.sql");
         for column in *columns {
-            symbols.push(symbol(column, SymbolKind::Column(Owner::Model), Some(model), &file, None));
+            symbols.push(symbol(
+                column,
+                SymbolKind::Column(Owner::Model),
+                Some(model),
+                &file,
+                None,
+            ));
         }
     }
-    symbols.push(symbol("import_chunked", SymbolKind::Macro, None, "macros/import_chunked.sql", Some(2)));
+    symbols.push(symbol(
+        "import_chunked",
+        SymbolKind::Macro,
+        None,
+        "macros/import_chunked.sql",
+        Some(2),
+    ));
     SymbolTable::new(symbols)
 }
 
@@ -82,7 +119,11 @@ fn describe_found(found: &[&ProjectSymbol]) -> Vec<String> {
                 Some(line) => format!("{}:{line}", symbol.file),
                 None => symbol.file.clone(),
             };
-            format!("{} {} {place}", symbol.display_name(), describe_kind(symbol.kind))
+            format!(
+                "{} {} {place}",
+                symbol.display_name(),
+                describe_kind(symbol.kind)
+            )
         })
         .collect()
 }
@@ -101,17 +142,31 @@ fn symbols_are_found_in_the_goldens_order() {
 fn a_name_that_starts_with_the_text_comes_first() {
     let table = lint_vault_symbols();
     let found = describe_found(&search_symbols("customer", &table, 200));
-    let first_contained = found.iter().position(|line| !line.starts_with("customer")).unwrap();
-    assert!(found[..first_contained].iter().all(|line| line.starts_with("customer")));
-    assert!(found[first_contained..].iter().all(|line| !line.starts_with("customer")));
+    let first_contained = found
+        .iter()
+        .position(|line| !line.starts_with("customer"))
+        .unwrap();
+    assert!(
+        found[..first_contained]
+            .iter()
+            .all(|line| line.starts_with("customer"))
+    );
+    assert!(
+        found[first_contained..]
+            .iter()
+            .all(|line| !line.starts_with("customer"))
+    );
     assert_eq!(search_symbols("CUSTOMER", &table, 3).len(), 3);
 }
 
 #[test]
 fn columns_are_searched_only_with_a_dot() {
     let table = lint_vault_symbols();
-    let without_dot = search_symbols("segment", &table, 200);
-    assert!(without_dot.is_empty(), "{:?}", describe_found(&without_dot));
+    let without_dot = describe_found(&search_symbols("segment", &table, 200));
+    assert_eq!(
+        without_dot,
+        ["ref_segment model models/marts/ref_segment.sql"]
+    );
     let with_dot = describe_found(&search_symbols(".segment", &table, 200));
     assert_eq!(
         with_dot,
@@ -127,21 +182,43 @@ fn columns_are_searched_only_with_a_dot() {
 
 /// 2,000 models, 200 macros and 35,000 columns, named like a real project.
 fn generate_large_table() -> SymbolTable {
-    let words = ["customer", "order", "payment", "shipment", "product", "invoice", "account"];
+    let words = [
+        "customer", "order", "payment", "shipment", "product", "invoice", "account",
+    ];
     let layers = ["hub", "sat", "link", "stg", "dim", "fct", "int", "ref"];
     let mut symbols = Vec::new();
     for index in 0..2_000 {
-        let name = format!("{}_{}_{index:04}", layers[index % layers.len()], words[index % words.len()]);
+        let name = format!(
+            "{}_{}_{index:04}",
+            layers[index % layers.len()],
+            words[index % words.len()]
+        );
         let file = format!("models/{}/{name}.sql", layers[index % layers.len()]);
         for column in 0..17 + index % 2 {
-            let column_name = format!("{}_{column}_{}", words[(index + column) % words.len()], ["hkey", "bk", "ts", "amount"][column % 4]);
-            symbols.push(symbol(&column_name, SymbolKind::Column(Owner::Model), Some(&name), &file, None));
+            let column_name = format!(
+                "{}_{column}_{}",
+                words[(index + column) % words.len()],
+                ["hkey", "bk", "ts", "amount"][column % 4]
+            );
+            symbols.push(symbol(
+                &column_name,
+                SymbolKind::Column(Owner::Model),
+                Some(&name),
+                &file,
+                None,
+            ));
         }
         symbols.push(symbol(&name, SymbolKind::Model, None, &file, None));
     }
     for index in 0..200 {
         let name = format!("{}_macro_{index}", words[index % words.len()]);
-        symbols.push(symbol(&name, SymbolKind::Macro, None, &format!("macros/{name}.sql"), Some(1)));
+        symbols.push(symbol(
+            &name,
+            SymbolKind::Macro,
+            None,
+            &format!("macros/{name}.sql"),
+            Some(1),
+        ));
     }
     SymbolTable::new(symbols)
 }
@@ -154,7 +231,15 @@ fn a_search_over_a_large_project_is_fast() {
         true => Duration::from_millis(100),
         false => Duration::from_millis(5),
     };
-    for query in ["c", "customer", "sat_order_00", "zzz", "hub.order", ".", "dim_customer.customer_1"] {
+    for query in [
+        "c",
+        "customer",
+        "sat_order_00",
+        "zzz",
+        "hub.order",
+        ".",
+        "dim_customer.customer_1",
+    ] {
         let started = Instant::now();
         let found = search_symbols(query, &table, 200);
         let took = started.elapsed();
