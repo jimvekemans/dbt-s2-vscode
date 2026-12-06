@@ -31,6 +31,14 @@ const TESTS: &[Test] = &[
         colours_of_a_macro_file_are_the_goldens,
     ),
     (
+        "macros_of_the_project_are_no_library_before_the_project_is_read",
+        macros_of_the_project_are_no_library_before_the_project_is_read,
+    ),
+    (
+        "colours_of_a_large_model_are_cached_by_version",
+        colours_of_a_large_model_are_cached_by_version,
+    ),
+    (
         "names_keep_their_colour_while_typing",
         names_keep_their_colour_while_typing,
     ),
@@ -599,21 +607,11 @@ fn colours_of_the_model_are_the_goldens() {
     client.shutdown();
 }
 
-/// `reading.md` gives no block for a macro file; these follow its table.
 fn colours_of_a_macro_file_are_the_goldens() {
     let mut client = Client::start("colours-macro", &[], json!({}));
     let found = client.colours(MACRO_FILE);
-    let expected = [
-        "2:10-2:24 macro declaration",
-        "2:25-2:35 parameter declaration",
-        "2:37-2:46 parameter declaration",
-        "3:4-3:14 variable",
-        "4:22-4:25 macro defaultLibrary",
-        "4:26-4:36 variable",
-        "5:8-5:19 macro defaultLibrary",
-        "5:20-5:29 variable",
-    ];
-    assert_eq!(found, expected);
+    let block = golden_block("reading.md", "colours", MACRO_FILE);
+    assert_eq!(found, squeeze(&block));
     let calling =
         "select {{ import_chunked('a', 'b') }}, {{ adapter.dispatch('x')() }}\n";
     client.open(SCRATCH, calling);
@@ -626,6 +624,67 @@ fn colours_of_a_macro_file_are_the_goldens() {
             "1:51-1:59 macro defaultLibrary",
         ],
         "a macro of the project has no defaultLibrary"
+    );
+    client.shutdown();
+}
+
+/// Asked at once, before the project is read; the answer is the same after it.
+fn macros_of_the_project_are_no_library_before_the_project_is_read() {
+    let mut client = Client::start_unready("colours-early", &[], json!({}), json!({}));
+    let calling = "select {{ import_chunked('a', 'b') }}, {{ chunk_where('c') }}\n";
+    client.open(SCRATCH, calling);
+    let found = client.colours(SCRATCH);
+    assert_eq!(found, ["1:11-1:25 macro", "1:43-1:54 macro defaultLibrary"]);
+    client.wait_for_status("ready");
+    assert_eq!(client.colours(SCRATCH), found);
+    client.shutdown();
+}
+
+/// A model of `ctes` CTEs, each a few lines, reading the one before.
+fn generate_large_model(ctes: usize) -> String {
+    let mut text = String::from(
+        "with c0 as (\n    select hub_customer_hkey, customer_bk, dv_load_ts\n    from {{ ref('hub_customer') }}\n)",
+    );
+    for index in 1..=ctes {
+        text.push_str(&format!(
+            ",\nc{index} as (\n    select\n        hub_customer_hkey,\n        customer_bk,\n        dv_load_ts,\n        upper(customer_bk) as upper_bk,\n        count(*) over (partition by hub_customer_hkey) as n,\n        cast(dv_load_ts as date) as day\n    from c{}\n)",
+            index - 1
+        ));
+    }
+    text.push_str(&format!("\nselect * from c{ctes}\n"));
+    text
+}
+
+/// Parsing the compiled SQL of every request costs milliseconds per thousand lines
+/// (debug build, 6,000 lines: about 100 ms); a repeated request is answered from
+/// what the version of the text and of its analysis made.
+fn colours_of_a_large_model_are_cached_by_version() {
+    const LARGE: &str = "models/marts/large_model.sql";
+    let large = generate_large_model(600);
+    let extra = [(LARGE, large.as_str())];
+    let mut client = Client::start("colours-cached", &extra, json!({}));
+    client.open(LARGE, &large);
+    client.text_analysed(LARGE, 1);
+    let mut timed = |client: &mut Client, relative: &str| {
+        let document = client.document(relative);
+        let started = Instant::now();
+        let found = client.request("textDocument/semanticTokens/full", document);
+        (started.elapsed(), found)
+    };
+    let (first, tokens) = timed(&mut client, LARGE);
+    let (second, again) = timed(&mut client, LARGE);
+    println!(
+        "{} lines: {first:?}, then {second:?}; the largest fixture model: {:?}",
+        large.lines().count(),
+        timed(&mut client, CUSTOMER_ORDERS).0
+    );
+    assert_eq!(tokens, again);
+    assert!(second < Duration::from_millis(20), "{second:?}");
+    client.change(LARGE, 2, &format!("-- a note\n{large}"));
+    let (_, moved) = timed(&mut client, LARGE);
+    assert_ne!(
+        tokens, moved,
+        "a newer version is not answered from the cache"
     );
     client.shutdown();
 }
@@ -1067,6 +1126,24 @@ fn describe_hints(found: &Value) -> Vec<(String, String)> {
         .collect()
 }
 
+/// `(line, label)` of the stars the golden lists after the first one: `Line 6
+/// (`sat_customer`): `5 columns`.`
+fn golden_star_counts() -> Vec<(u32, String)> {
+    let text =
+        std::fs::read_to_string(fixtures().join("edit/goldens/reading.md")).unwrap();
+    let section = text.split("\n## hints\n").nth(1).expect("section hints");
+    let section = section.split("\n## ").next().unwrap().replace('\n', " ");
+    section
+        .split("Line ")
+        .skip(1)
+        .filter_map(|piece| {
+            let line: u32 = piece.split(' ').next()?.parse().ok()?;
+            let (_, label) = piece.split_once("): `")?;
+            Some((line, label.split('`').next()?.to_string()))
+        })
+        .collect()
+}
+
 fn star_hints_are_the_goldens() {
     let mut client = Client::start("hints", &[], json!({}));
     let found = describe_hints(&client.request(
@@ -1081,7 +1158,13 @@ fn star_hints_are_the_goldens() {
         .unwrap();
     assert_eq!(first.0, format!("2:13 {label}"));
     assert_eq!(first.1, tooltip);
-    for (line, label) in [(6, "5 columns"), (10, "4 columns"), (18, "2 columns")] {
+    let counts = golden_star_counts();
+    assert_eq!(
+        counts.len(),
+        4,
+        "the golden names four more stars: {counts:?}"
+    );
+    for (line, label) in &counts {
         assert!(
             found
                 .iter()
@@ -1089,6 +1172,7 @@ fn star_hints_are_the_goldens() {
             "line {line}: {found:?}"
         );
     }
+    assert_eq!(found.len(), counts.len() + 1, "no other star has a hint");
     client.shutdown();
 }
 

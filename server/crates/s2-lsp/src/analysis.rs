@@ -1,7 +1,7 @@
 //! The immutable snapshot the main thread answers from: the indexed project plus
 //! per-file position indexes, built lazily on first use.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
@@ -1155,6 +1155,12 @@ fn gather_orphan_files(root: &Path, files: &HashMap<PathBuf, NodeId>) -> Vec<Pat
     }
     orphans.sort();
     orphans
+}
+
+/// The names (lower case) of the macros in the project's and its packages' files, read
+/// from the folder before the project is.
+pub fn read_macro_names(root: &Path) -> BTreeSet<String> {
+    gather_macro_definitions(root).into_keys().collect()
 }
 
 /// `{% macro name(` in the `macros` folders of the project and its packages.

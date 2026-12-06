@@ -3,6 +3,7 @@
 //! for the text on screen: from the text alone, or from the last analysis moved
 //! through what changed since.
 
+use std::collections::BTreeSet;
 use std::path::Path;
 
 use lsp_types::{
@@ -38,6 +39,8 @@ pub struct OnScreen<'a> {
     pub model: Option<ModelView<'a>>,
     /// Set once the project is read.
     pub project: Option<&'a Analysis>,
+    /// Until then: the macros of the project's files, read from the folder.
+    pub macros_before_project: Option<&'a BTreeSet<String>>,
 }
 
 pub struct ModelView<'a> {
@@ -78,7 +81,11 @@ impl OnScreen<'_> {
     }
 
     fn is_project_macro(&self, name: &str) -> bool {
-        self.project.is_some_and(|project| project.has_macro(name))
+        match (self.project, self.macros_before_project) {
+            (Some(project), _) => project.has_macro(name),
+            (None, Some(names)) => names.contains(&name.to_lowercase()),
+            (None, None) => false,
+        }
     }
 }
 
@@ -674,4 +681,38 @@ fn find_calls_of(text: &str, node: &s2_project::ProjectNode) -> Vec<Range> {
         })
         .map(|candidate| range_on(&sql, candidate.at))
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `(kind, marks)` of each piece, in order.
+    fn kinds_and_marks(tokens: &SemanticTokens) -> Vec<(&'static str, u32)> {
+        tokens
+            .data
+            .iter()
+            .map(|token| {
+                (
+                    s2_outline::TOKEN_KINDS[token.token_type as usize],
+                    token.token_modifiers_bitset,
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn macros_of_the_project_are_no_library_before_the_project_is_read() {
+        let text = "select {{ import_chunked('a', 'b') }}, {{ chunk_where('c') }}\n";
+        let names = BTreeSet::from(["import_chunked".to_string()]);
+        let on_screen = OnScreen {
+            text,
+            model: None,
+            project: None,
+            macros_before_project: Some(&names),
+        };
+        let found = kinds_and_marks(&gather_colours(&on_screen));
+        let library = s2_outline::Marks::DEFAULT_LIBRARY.bits();
+        assert_eq!(found, [("macro", 0), ("macro", library)]);
+    }
 }

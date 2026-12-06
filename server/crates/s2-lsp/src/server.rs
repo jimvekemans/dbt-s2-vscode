@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use crossbeam_channel::{Receiver, Sender, select};
@@ -45,7 +45,7 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 
-use crate::analysis::{Analysis, BufferIndex, FileIndex, range_of};
+use crate::analysis::{Analysis, BufferIndex, FileIndex, range_of, read_macro_names};
 use crate::buffer::{
     Blocked, BufferOutcome, Scratch, compose_buffer_diagnostics, move_diagnostics,
     move_range,
@@ -145,6 +145,50 @@ struct State {
     root: PathBuf,
     /// By URI: the document version the last diagnostics were published for.
     published_versions: BTreeMap<String, Option<i32>>,
+    /// Read once, for requests made before the project is.
+    macros_before_project: OnceLock<BTreeSet<String>>,
+    /// How many analyses of the project were served.
+    analysis_epoch: u64,
+    colours: ColourCache,
+}
+
+/// What a file's colours were made from: the version of its text on screen, the
+/// version of the text its analysis read, and the project analysis.
+type ColourKey = (Option<i32>, Option<i32>, u64);
+
+/// The colours last answered for each file: parsing the SQL of a model of several
+/// thousand lines on every request costs more than the editor should wait.
+#[derive(Default)]
+struct ColourCache {
+    answers: Mutex<BTreeMap<String, (ColourKey, Value)>>,
+}
+
+impl ColourCache {
+    const MOST_FILES: usize = 32;
+
+    fn find(&self, uri: &str, key: ColourKey) -> Option<Value> {
+        let answers = self.lock();
+        let (kept, answer) = answers.get(uri)?;
+        (*kept == key).then(|| answer.clone())
+    }
+
+    fn keep(&self, uri: &str, key: ColourKey, answer: Value) {
+        let mut answers = self.lock();
+        if answers.len() >= Self::MOST_FILES && !answers.contains_key(uri) {
+            answers.clear();
+        }
+        answers.insert(uri.to_string(), (key, answer));
+    }
+
+    fn forget(&self, uri: &str) {
+        self.lock().remove(uri);
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, BTreeMap<String, (ColourKey, Value)>> {
+        self.answers
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
 }
 
 /// The analyses of one open file's text on screen.
@@ -272,6 +316,9 @@ pub fn run(
         as_you_type,
         reading_again: false,
         published_versions: BTreeMap::new(),
+        macros_before_project: OnceLock::new(),
+        analysis_epoch: 0,
+        colours: ColourCache::default(),
         root,
     };
     let mut events: Receiver<WorkerEvent> = events;
@@ -564,6 +611,7 @@ fn update_document(
     let Some(text) = text else {
         state.documents.close(&uri);
         state.buffers.remove(&uri);
+        state.colours.forget(&uri);
         let _ = commands.send(WorkerCommand::BufferClosed(uri.clone()));
         let saved = state
             .saved_diagnostics
@@ -973,6 +1021,7 @@ fn apply_event(connection: &Connection, state: &mut State, event: WorkerEvent) {
             diagnostics,
         } => {
             state.analysis = Some(analysis);
+            state.analysis_epoch += 1;
             if let Some(diagnostics) = diagnostics {
                 publish_diagnostics(connection, state, diagnostics);
             }
@@ -2111,10 +2160,19 @@ fn with_on_screen<T>(
             change: &view.change,
         })
     });
+    let macros_before_project = match project {
+        Some(_) => None,
+        None => Some(
+            state
+                .macros_before_project
+                .get_or_init(|| read_macro_names(&state.root)),
+        ),
+    };
     answer(&OnScreen {
         text: &text,
         model,
         project,
+        macros_before_project,
     })
 }
 
@@ -2166,7 +2224,23 @@ fn answer_reading_request(state: &State, request: &Request) -> Answer {
             if !is_sql_uri(uri) {
                 return reply(lsp_types::SemanticTokens::default());
             }
-            reply(with_on_screen(state, uri, gather_colours))
+            let key = (
+                state.documents.find(uri).map(|document| document.version),
+                state
+                    .buffers
+                    .get(uri)
+                    .and_then(|buffer| buffer.analysed.as_ref())
+                    .map(|analysed| analysed.version),
+                state.analysis_epoch,
+            );
+            if let Some(kept) = state.colours.find(uri, key) {
+                return Ok(kept);
+            }
+            let answer = reply(with_on_screen(state, uri, gather_colours));
+            if let Ok(value) = &answer {
+                state.colours.keep(uri, key, value.clone());
+            }
+            answer
         }
         FoldingRangeRequest::METHOD => {
             let params: FoldingRangeParams = parse(request)?;
