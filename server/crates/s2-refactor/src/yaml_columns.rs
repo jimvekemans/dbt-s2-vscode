@@ -40,7 +40,7 @@ pub fn plan_yaml_columns(world: &World, model: &NodeId) -> Result<ChangeSet, Ref
         )));
     }
     match find_entry_file(world, node) {
-        Some((path, text)) => add_columns(world, node, lineage, &path, &text),
+        Some((path, text)) => add_columns(node, lineage, &path, &text),
         None => describe_model(world, node, lineage),
     }
 }
@@ -68,7 +68,6 @@ fn find_entry_file(world: &World, node: &ProjectNode) -> Option<(PathBuf, String
 }
 
 fn add_columns(
-    world: &World,
     node: &ProjectNode,
     lineage: &NodeLineage,
     path: &Path,
@@ -152,7 +151,6 @@ fn add_columns(
         &written,
         None,
     ));
-    let _ = world;
     Ok(changes)
 }
 
