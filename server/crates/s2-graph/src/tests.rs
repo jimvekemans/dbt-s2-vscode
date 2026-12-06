@@ -273,6 +273,73 @@ fn impact_separates_value_flow_from_filter_and_join_use() {
 }
 
 #[test]
+fn counting_the_impact_of_a_column_adds_up_its_report() {
+    let nodes = vec![
+        source("orders", &["id", "customer_id", "amount", "status"]),
+        source("customers", &["id", "name"]),
+        model(
+            "stg_orders",
+            "select o.id, o.amount, c.name from raw.orders as o \
+             join raw.customers as c on c.id = o.customer_id \
+             where o.status = 'done'",
+            &["source.shop.raw.orders", "source.shop.raw.customers"],
+        ),
+        model_in(
+            "marts",
+            "fct_orders",
+            "select id, amount, amount + 1 as next_amount from dw.stg_orders",
+            &["model.shop.stg_orders"],
+        ),
+        model_in(
+            "marts",
+            "fct_big",
+            "select id from dw.stg_orders where amount > 100",
+            &["model.shop.stg_orders"],
+        ),
+    ];
+    let (_, lineage) = build(&snapshot(nodes));
+    let mut counted = 0;
+    for node in lineage.nodes() {
+        for node_column in &node.columns {
+            let column = column(&node.summary.id.0, &node_column.name);
+            let report = lineage.gather_impact(std::slice::from_ref(&column));
+            let flowing: Vec<&ColumnId> = report
+                .layers
+                .iter()
+                .flat_map(|layer| layer.value_flow.iter().map(|item| &item.column))
+                .collect();
+            let models: std::collections::BTreeSet<&NodeId> =
+                flowing.iter().map(|column| &column.node).collect();
+            let row_use_models: std::collections::BTreeSet<&NodeId> = report
+                .layers
+                .iter()
+                .flat_map(|layer| layer.row_uses.iter().map(|item| &item.node))
+                .collect();
+            assert_eq!(
+                lineage.count_impact(&column),
+                ImpactCounts {
+                    columns: flowing.len(),
+                    models: models.len(),
+                    row_use_models: row_use_models.len(),
+                },
+                "{column:?}"
+            );
+            counted += 1;
+        }
+    }
+    assert!(counted >= 10, "{counted}");
+    let amount = lineage.count_impact(&column("source.shop.raw.orders", "amount"));
+    assert_eq!(
+        amount,
+        ImpactCounts {
+            columns: 3,
+            models: 2,
+            row_use_models: 1
+        }
+    );
+}
+
+#[test]
 fn coverage_counts_every_untraced_column_with_a_reason() {
     let mut not_compiled = model("not_compiled", "", &["source.shop.raw.orders"]);
     not_compiled.renders.clear();

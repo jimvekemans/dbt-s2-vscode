@@ -8,7 +8,7 @@ use s2_graph::{ColumnCoverage, ColumnId};
 use s2_lineage::{
     Block, BlockOutput, Confidence, InputRole, InputSource, OutputSource, Transform,
 };
-use s2_project::{NodeId, NodeKind};
+use s2_project::NodeKind;
 use s2_sourcemap::TextSpan;
 use s2_sql::locate_span;
 
@@ -498,22 +498,11 @@ fn gather_origins(analysis: &Analysis, columns: &[ColumnId]) -> Vec<Linked> {
 }
 
 fn count_feeds(analysis: &Analysis, column: &ColumnId) -> Feeds {
-    let impact = analysis
-        .project
-        .lineage
-        .gather_impact(std::slice::from_ref(column));
-    let mut models: BTreeSet<NodeId> = BTreeSet::new();
-    let mut row_use_models: BTreeSet<NodeId> = BTreeSet::new();
-    let mut columns = 0;
-    for layer in &impact.layers {
-        columns += layer.value_flow.len();
-        models.extend(layer.value_flow.iter().map(|item| item.column.node.clone()));
-        row_use_models.extend(layer.row_uses.iter().map(|item| item.node.clone()));
-    }
+    let counts = analysis.project.lineage.count_impact(column);
     Feeds {
-        columns,
-        models: models.len(),
-        row_use_models: row_use_models.len(),
+        columns: counts.columns,
+        models: counts.models,
+        row_use_models: counts.row_use_models,
     }
 }
 

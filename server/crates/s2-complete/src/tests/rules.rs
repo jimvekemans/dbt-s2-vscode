@@ -967,3 +967,27 @@ fn every_prefix_of_a_text_with_wide_characters_completes_without_a_panic() {
         prepare_signature_help(&cursor, &world);
     }
 }
+
+#[test]
+fn a_model_saved_a_moment_ago_is_offered_next_to_the_models_of_the_project() {
+    let fixture = prepare_fixture();
+    let fresh = [ModelInfo {
+        name: "just_saved".to_string(),
+        kind: ModelKind::Model,
+        relation: RelationKey::new(MODEL_DATABASE_NAME, "just_saved"),
+        materialized: "view".to_string(),
+        key_columns: Vec::new(),
+        file: "models/marts/just_saved.sql".to_string(),
+        columns: Vec::new(),
+    }];
+    let mut world = fixture.world(FileKind::Scratch);
+    world.unread_models = &fresh;
+    for text in ["select * from ▮", "select * from {{ ref('▮') }}"] {
+        let cursor = locate_in_template(&fixture, text, &world);
+        let list = gather_candidates(&cursor, &world);
+        let found = labels(&list);
+        assert!(found.contains(&"just_saved"), "{text}: {found:?}");
+        assert!(found.contains(&"customer_orders"), "{text}: {found:?}");
+    }
+    assert!(world.find_model("just_saved").is_some());
+}

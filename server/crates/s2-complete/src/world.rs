@@ -13,6 +13,8 @@ pub struct World<'w> {
     pub default_database: DatabaseName,
     pub file: FileKind,
     pub models: &'w [ModelInfo],
+    /// Models saved a moment ago that the project has not read yet.
+    pub unread_models: &'w [ModelInfo],
     pub sources: &'w [SourceInfo],
     pub macros: &'w [MacroInfo],
     pub variables: &'w [ProjectVariable],
@@ -146,20 +148,21 @@ impl World<'_> {
         }
     }
 
+    pub(crate) fn list_models(&self) -> impl Iterator<Item = &ModelInfo> {
+        self.models.iter().chain(self.unread_models)
+    }
+
     pub(crate) fn find_model(&self, name: &str) -> Option<&ModelInfo> {
-        self.models
-            .iter()
+        self.list_models()
             .find(|model| model.name == name)
             .or_else(|| {
-                self.models
-                    .iter()
+                self.list_models()
                     .find(|model| model.name.eq_ignore_ascii_case(name))
             })
     }
 
     pub(crate) fn find_model_of(&self, relation: &RelationKey) -> Option<&ModelInfo> {
-        self.models
-            .iter()
+        self.list_models()
             .find(|model| same_relation(&model.relation, relation))
     }
 

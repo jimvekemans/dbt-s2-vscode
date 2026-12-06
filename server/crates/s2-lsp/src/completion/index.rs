@@ -473,7 +473,9 @@ mod generated;
 
 #[cfg(test)]
 mod tests {
+    use std::hint::black_box;
     use std::path::{Path, PathBuf};
+    use std::time::Instant;
 
     use s2_engine::{EngineOptions, EngineProject};
     use s2_graph::index_project;
@@ -613,6 +615,94 @@ mod tests {
         std::fs::write(&file, saved.replace("select *", "select 1 as one, *")).unwrap();
         let second = read_project(&dir, Some(&first));
         println!("after a save: {:?}", second.completion().work);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A key column of one model read by 500 of 2,000: what a column card and a list
+    /// cost while a save is unread.
+    /// `cargo test [--release] -p s2-lsp --lib -- --ignored --nocapture a_request_costs`
+    #[test]
+    #[ignore = "a measurement, not a check"]
+    fn a_request_costs_little_on_a_large_project() {
+        let dir = scratch("requests");
+        generated::generate_project(
+            &dir,
+            &generated::Size {
+                models: 1_500,
+                source_tables: 30,
+                columns_per_table: 20,
+            },
+        );
+        let wide: Vec<String> = ["`key`", "name", "amount", "created_ts"]
+            .into_iter()
+            .map(str::to_string)
+            .chain((4..18).map(|column| format!("extra_{column}")))
+            .collect();
+        for index in 0..500 {
+            let text = format!(
+                "select {} from {{{{ ref('hub_0') }}}}\nwhere amount > {index}\n",
+                wide.join(", ")
+            );
+            std::fs::write(dir.join(format!("models/marts/fan_{index}.sql")), text)
+                .unwrap();
+        }
+        let analysis = read_project(&dir, None);
+        let node = analysis
+            .project
+            .snapshot
+            .enabled_nodes()
+            .find(|node| node.name == "hub_0")
+            .map(|node| node.id.clone())
+            .unwrap();
+        let column = s2_graph::ColumnId::new(&node, "key");
+        let time = |what: &str, mut run: Box<dyn FnMut() + '_>| {
+            run();
+            let started = Instant::now();
+            for _ in 0..20 {
+                run();
+            }
+            println!(
+                "{what}: {:.2} ms",
+                started.elapsed().as_secs_f64() * 1e3 / 20.0
+            );
+        };
+        let columns: usize = analysis
+            .completion()
+            .models
+            .iter()
+            .map(|model| model.columns.len())
+            .sum();
+        println!(
+            "{} models, {columns} columns",
+            analysis.project.snapshot.enabled_nodes().count()
+        );
+        let feeds = crate::hover::describe_column(&analysis, &column)
+            .feeds
+            .unwrap();
+        println!("the key feeds {feeds:?}");
+        time(
+            "the card of the key column",
+            Box::new(|| {
+                let facts = crate::hover::describe_column(&analysis, &column);
+                assert!(facts.feeds.is_some_and(|feeds| feeds.models >= 500));
+                black_box(&facts);
+            }),
+        );
+        let unread = vec![PathBuf::from("models/marts/just_saved.sql")];
+        time(
+            "the models of a list, a save unread",
+            Box::new(|| {
+                let known = crate::completion::Known::find(Some(&analysis), &unread);
+                assert_eq!(known.unread_models.len(), 1);
+            }),
+        );
+        time(
+            "the models of a list, nothing unread",
+            Box::new(|| {
+                let known = crate::completion::Known::find(Some(&analysis), &[]);
+                assert!(known.unread_models.is_empty());
+            }),
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

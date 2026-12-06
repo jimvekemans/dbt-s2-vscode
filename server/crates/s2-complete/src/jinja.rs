@@ -368,8 +368,7 @@ impl List<'_, '_> {
     fn gather_ref_names(&self) -> CompletionList {
         let world = self.world;
         let mut models: Vec<_> = world
-            .models
-            .iter()
+            .list_models()
             .filter(|model| Some(model.name.as_str()) != world.edited_model())
             .map(|model| (world.usage.count_readers(&model.relation), model))
             .collect();

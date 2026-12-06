@@ -8,7 +8,6 @@ mod functions;
 mod index;
 mod items;
 
-use std::borrow::Cow;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
@@ -89,7 +88,7 @@ struct Known<'a> {
     index: &'a CompletionIndex,
     catalog: &'a Catalog,
     database: DatabaseName,
-    models: Cow<'a, [ModelInfo]>,
+    unread_models: Vec<ModelInfo>,
 }
 
 impl<'a> Known<'a> {
@@ -105,19 +104,12 @@ impl<'a> Known<'a> {
                 (index, catalog, DatabaseName(String::new()))
             }
         };
-        let models = match find_new_models(index, &database, unread) {
-            new if new.is_empty() => Cow::Borrowed(index.models.as_slice()),
-            new => {
-                let mut all = index.models.clone();
-                all.extend(new);
-                Cow::Owned(all)
-            }
-        };
+        let unread_models = find_new_models(index, &database, unread);
         Known {
             index,
             catalog,
             database,
-            models,
+            unread_models,
         }
     }
 
@@ -126,7 +118,8 @@ impl<'a> Known<'a> {
             schemas: self.catalog,
             default_database: self.database.clone(),
             file,
-            models: &self.models,
+            models: &self.index.models,
+            unread_models: &self.unread_models,
             sources: &self.index.sources,
             macros: &self.index.macros,
             variables: &self.index.variables,
@@ -252,8 +245,10 @@ fn finish(
 fn write_as_table_name(item: &mut Candidate, known: &Known) {
     let relation = match &item.subject {
         Subject::Model { name } => known
+            .index
             .models
             .iter()
+            .chain(&known.unread_models)
             .find(|model| model.name == *name)
             .map(|model| model.relation.clone()),
         _ => None,
