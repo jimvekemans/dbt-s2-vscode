@@ -514,3 +514,57 @@ fn every_kind_of_item_names_its_subject() {
     }
     assert!(kinds.len() >= 12, "{kinds:?}");
 }
+
+#[test]
+fn a_half_typed_statement_still_offers_its_columns() {
+    let fixture = prepare_fixture();
+    let from = "select hub_order_hkey from {{ ref('sat_order') }} as s";
+    let cases = [
+        format!("{from} where amount between 1 and ▮"),
+        format!("{from} where hub_order_hkey in ('a', ▮"),
+        format!(
+            "{from} where exists (select 1 from {{{{ ref('hub_customer') }}}} as h where h.dv_load_ts = ▮"
+        ),
+        format!(
+            "{from} join {{{{ ref('dim_order') }}}} as d on d.hub_order_hkey = coalesce(▮"
+        ),
+        format!("{from} where case when ▮"),
+        format!("{from} group by hub_order_hkey having count(▮"),
+        format!("{from} order by case when ▮"),
+        format!("with x as ({from} where ▮"),
+        format!("{from} where amount > 1 and order_ts like ▮"),
+        format!("{from} where not ▮"),
+        format!("{from} where amount > (select max(▮"),
+        format!("{from} where hub_order_hkey in (select ▮"),
+        format!("{from} where amount = 'x' and ▮"),
+        format!("{from} where date(▮"),
+        format!("{from} where amount :> decimal(10, 2) > ▮"),
+        format!("{from} where amount in in (▮"),
+        format!("{from} where s.▮"),
+    ];
+    let mut missed = Vec::new();
+    for text in &cases {
+        let list = list_at(&fixture, text, FileKind::Scratch);
+        let offered = list.items.iter().any(|item| {
+            matches!(&item.subject, Subject::Column { column, .. } if column.name == "amount" || column.name == "dv_load_ts")
+        });
+        if !offered {
+            missed.push(format!(
+                "{text}: {:?} {:?}",
+                labels(&list),
+                list.empty_because
+            ));
+        }
+    }
+    assert!(missed.is_empty(), "{missed:#?}");
+    // Before its FROM is written nothing names `s`: the replay counts this "no FROM yet".
+    let before_from = list_at(
+        &fixture,
+        "select max(s.amount) over (partition by s.▮",
+        FileKind::Scratch,
+    );
+    assert_eq!(
+        before_from.empty_because.as_deref(),
+        Some("Nothing named s can be read here.")
+    );
+}
