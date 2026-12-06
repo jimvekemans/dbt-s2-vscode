@@ -1004,15 +1004,16 @@ fn explain_previews_counts_what_singlestore_accepts() {
     let lines: Vec<&str> = ran.stdout.lines().collect();
     assert_eq!(
         lines[1].trim(),
-        "models: 9 total, 8 resolved, 0 not sent, 1 table missing, 0 not resolved, 8 \
-         accepted by SingleStore, 0 rejected"
+        "models: 9 total, 9 resolved, 0 not sent, 0 table missing, 0 not resolved, 9 \
+         accepted by SingleStore, 0 rejected",
+        "customer_orders computes the unbuilt stg_customers on the fly"
     );
     assert_eq!(
         lines[2].trim(),
         "main-query CTEs: 3 total, 3 resolved, 0 not sent, 0 table missing, 0 not \
          resolved, 3 accepted by SingleStore, 0 rejected"
     );
-    assert_eq!(lines[3].trim(), "shapes: limit appended 11");
+    assert_eq!(lines[3].trim(), "shapes: limit appended 12");
     assert_eq!(
         lines[4].trim(),
         "statements naming a table without its database: 0"
@@ -1032,7 +1033,7 @@ fn explain_previews_counts_what_singlestore_accepts() {
         1,
         "one lookup"
     );
-    assert_eq!(log.matches("explain json").count(), 11);
+    assert_eq!(log.matches("explain json").count(), 12);
 }
 
 #[test]
