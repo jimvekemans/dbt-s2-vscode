@@ -168,3 +168,43 @@ fn or_into_the_one_yaml_file_of_its_folder() {
         "  - name: customer_keys\n    description: \"\"\n    columns:\n      - name: hub_customer_hkey\n        description: \"\"\n      - name: customer_bk\n        description: \"\"\n"
     ), "{text}");
 }
+
+#[test]
+fn expanding_a_star_keeps_what_stands_between_select_and_the_star() {
+    let columns = "\n    hub_customer_hkey,\n    customer_bk,\n    dv_load_ts\nfrom {{ ref('hub_customer') }}\n";
+    for kept in [
+        " distinct",
+        " all",
+        " straight_join",
+        " sql_no_cache",
+        " distinct straight_join",
+        " -- note",
+        " /*+ hint */",
+        " {# why #}",
+    ] {
+        let text = format!("select{kept}\n  * from {{{{ ref('hub_customer') }}}}\n");
+        let vault = Vault::rename_vault()
+            .with_files(&[("models/marts/star_modifiers.sql", &text)]);
+        let changes = expand(&vault, "models/marts/star_modifiers.sql", 2, 3)
+            .unwrap_or_else(|refusal| panic!("{kept}: {}", describe_refusal(&refusal)));
+        let after = apply_change(&vault, &changes);
+        assert_eq!(
+            after.text("models/marts/star_modifiers.sql"),
+            format!("select{kept}{columns}"),
+            "{kept}"
+        );
+    }
+}
+
+#[test]
+fn a_star_after_a_distinct_on_one_line_is_expanded_in_place() {
+    let text = "select distinct * from {{ ref('hub_customer') }} limit 5\n";
+    let vault =
+        Vault::rename_vault().with_files(&[("models/marts/star_distinct.sql", text)]);
+    let changes = expand(&vault, "models/marts/star_distinct.sql", 1, 17).unwrap();
+    let after = apply_change(&vault, &changes);
+    assert_eq!(
+        after.text("models/marts/star_distinct.sql"),
+        "select distinct\n    hub_customer_hkey,\n    customer_bk,\n    dv_load_ts\nfrom {{ ref('hub_customer') }} limit 5\n"
+    );
+}
