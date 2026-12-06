@@ -10,9 +10,11 @@ label itself is inserted; `$1`, `$2` are the places the cursor visits.
 
 Rules that hold for every list:
 
-1. **Groups come in a fixed order; inside a group, nearest first, then most used.** Nearest means
-   defined closest above the cursor (CTEs) or first in the FROM (inputs). Most used counts the
-   other models of the project, not the file being edited. Ties go by name.
+1. **Groups come in a fixed order; inside a group, the likeliest first.** CTEs: the ones the text
+   above the cursor has not read yet, in the order they are defined, then the ones already read,
+   nearest first. (In the real project that puts the wanted CTE first after `join` twice as
+   often as nearest-first did.) Inputs: in the order of the FROM. Everything else: most used
+   first, counting the other models of the project, not the file being edited. Ties go by name.
    One thing goes before every group: where a table is typed inside a CTE, a model or source
    table **named like that CTE**: the same name first, then a name whose words contain the
    CTE's words in a row or the other way round (`customer` and `hub_customer`, not `cust`).
@@ -30,6 +32,10 @@ Rules that hold for every list:
 6. Grey text says what a thing is in at most four words; a setting, which has no kind to name,
    gets one short phrase instead. Types are SingleStore's own spelling; a column whose type is
    not known shows its input alone.
+7. **A seed or a snapshot is read like a model.** It is offered wherever models are, through
+   `ref`, with `seed` or `snapshot` as its grey text.
+8. **An input whose columns are not all known offers the ones that are,** and never pretends
+   to be complete (section `not-all-columns-known`).
 
 ## from
 
@@ -234,6 +240,42 @@ dv_load_ts | datetime(6) · hub_customer
 ```
 
 After these: `hub_customer` as an input, the functions and the words, as in `select-item`.
+
+## not-all-columns-known
+
+Offline, a source that lists no columns, or only some, has columns nobody declared. The ones the
+project's saved files read from it are known to exist, so they are offered: declared columns
+first, in the order of the YAML, then the ones only read, most read first, each with
+`read by N models` after its input. The same holds for a model that selects `*` from such a
+source. Once the columns were read from the warehouse (live), the list is the real one and this
+section does not apply.
+
+Fixture `live_shop`. `models/marts/order_payments.sql`, line 7 retyped as `    select ▮`; line 8
+reads `stg_payments`, which selects `*` from a source that lists no columns.
+
+```
+paid_amount | stg_payments · read by 2 models
+order_id | stg_payments · read by 1 model
+paid_at | stg_payments · read by 1 model
+payment_id | stg_payments · read by 1 model
+* | every column, also future ones
+```
+
+There is no item for all columns, because nobody knows them all. After these: `stg_payments` as an
+input, saying `columns not all known` where a count would stand; then the functions and the
+words, as in `select-item`.
+
+`models/staging/stg_orders.sql`, lines 2 to 6 retyped as `    ▮`; the source lists three of the
+columns this file reads.
+
+```
+order_id | raw_orders
+customer_id | raw_orders
+amount | raw_orders
+ordered_at | raw_orders · read by 1 model
+status | raw_orders · read by 1 model
+* | every column, also future ones
+```
 
 ## ref
 
