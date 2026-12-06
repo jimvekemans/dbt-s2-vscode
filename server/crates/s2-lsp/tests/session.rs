@@ -696,16 +696,25 @@ fn definition_inside_macro_output_lands_on_the_macro_call() {
     let at = client.at(versions, "row_rank", 0);
     let hover = client.request("textDocument/hover", at);
     let text = hover["contents"]["value"].as_str().unwrap();
-    assert!(text.starts_with("**version_nr** · window\n"), "{text}");
+    assert!(
+        text.starts_with("**row_rank**(partition_by, order_by) · macro · ["),
+        "{text}"
+    );
     assert!(
         text.contains("row_number() over (partition by hub_customer_hkey"),
         "{text}"
     );
+    let at = client.at(versions, "as version_nr", 4);
+    let hover = client.request("textDocument/hover", at);
+    let text = hover["contents"]["value"].as_str().unwrap();
     assert!(
-        text.contains("- [sat_customer_details.dv_cdc_ts]("),
+        text.starts_with("**version_nr** · window · bigint\n"),
         "{text}"
     );
-    assert!(text.contains("Feeds 1 column in 1 model"), "{text}");
+    assert!(
+        text.contains("row_number() over (partition by hub_customer_hkey"),
+        "{text}"
+    );
 
     let names = "models/staging/stg_customer_names.sql";
     let at = client.at(names, "rn = 1", 0);
@@ -783,17 +792,20 @@ fn hover_matches_the_golden_text() {
 
 fn hover_links_land_on_the_column_they_name() {
     let mut client = Client::started_and_ready("hover-links", &[]);
-    let at = client.at("models/marts/dim_customer.sql", "customer_name_uc", 2);
+    let at = client.at("models/marts/dim_customer.sql", "h.customer_bk", 2);
     let hover = client.request("textDocument/hover", at);
     let text = hover["contents"]["value"].as_str().unwrap().to_string();
-    // `- [model.column](file:///...sql#L<line>,<character>)`, the first into a model file.
+    // `[model.column](file:///...sql#L<line>,<character>)`, the first into a model file.
     let (name, link) = text
-        .lines()
-        .filter_map(|line| line.strip_prefix("- ["))
-        .filter_map(|line| line.split_once("]("))
-        .find(|(_, link)| link.contains(".sql#L"))
+        .split("](")
+        .zip(text.split("](").skip(1))
+        .filter_map(|(before, after)| {
+            let name = before.rsplit('[').next()?;
+            Some((name, after.split(')').next()?))
+        })
+        .find(|(_, link)| link.contains(".sql#L") && link.contains(','))
         .unwrap_or_else(|| panic!("no link into a model in {text}"));
-    let (uri, place) = link.trim_end_matches(')').split_once("#L").unwrap();
+    let (uri, place) = link.split_once("#L").unwrap();
     let (line, character) = place.split_once(',').expect("a line and a character");
     let position = json!({"line": line.parse::<u32>().unwrap() - 1,
                           "character": character.parse::<u32>().unwrap() - 1});
@@ -2111,7 +2123,15 @@ fn incomplete_jinja_keeps_the_last_answers_outside_the_change() {
         .unwrap();
     assert_eq!(hover, format!("{hover_before}\n{JINJA_NOTE}\n"));
     let inside = client.at_text(DIM, &typed, "as h {{ ref('", 9);
-    assert_eq!(client.hover_text(inside), None);
+    let ref_card = client.hover_text(inside).unwrap();
+    assert!(
+        ref_card.starts_with("**ref**(model_name) · macro · dbt"),
+        "{ref_card}"
+    );
+    assert!(
+        !ref_card.contains(JINJA_NOTE),
+        "text alone is never from before"
+    );
     let after = client.at_text(DIM, &typed, "n.customer_name_uc", 2);
     assert!(
         client

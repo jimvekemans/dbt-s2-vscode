@@ -14,6 +14,7 @@ pub use buffer::fail_analysis_of;
 mod diagnostics;
 mod documents;
 pub mod format;
+mod hover;
 mod jinja;
 mod lint;
 mod live;

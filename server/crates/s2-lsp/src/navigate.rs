@@ -34,8 +34,6 @@ pub enum Spot<'a> {
     Macro(String),
     /// Inside a macro call whose output is not one select item.
     MacroOutput {
-        render: &'a RenderIndex,
-        output: TextSpan,
         macro_name: Option<String>,
     },
 }
@@ -104,11 +102,7 @@ fn find_spot_in_jinja<'a>(
                             item,
                             macro_name,
                         },
-                        None => Spot::MacroOutput {
-                            render,
-                            output,
-                            macro_name,
-                        },
+                        None => Spot::MacroOutput { macro_name },
                     });
                 }
             }

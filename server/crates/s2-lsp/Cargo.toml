@@ -21,6 +21,9 @@ s2-lint.workspace = true
 s2-diagnose.workspace = true
 s2-draft.workspace = true
 s2-outline = { path = "../s2-outline" }
+s2-cards = { path = "../s2-cards" }
+s2-types.workspace = true
+dbt-yaml.workspace = true
 s2-format = { path = "../s2-format" }
 s2-functions.workspace = true
 chrono = { version = "0.4", default-features = false, features = ["std", "clock"] }
@@ -42,6 +45,10 @@ harness = false
 
 [[test]]
 name = "reading_session"
+harness = false
+
+[[test]]
+name = "hover_session"
 harness = false
 
 [dev-dependencies]

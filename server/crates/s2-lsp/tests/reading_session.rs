@@ -665,7 +665,7 @@ fn colours_of_a_large_model_are_cached_by_version() {
     let mut client = Client::start("colours-cached", &extra, json!({}));
     client.open(LARGE, &large);
     client.text_analysed(LARGE, 1);
-    let mut timed = |client: &mut Client, relative: &str| {
+    let timed = |client: &mut Client, relative: &str| {
         let document = client.document(relative);
         let started = Instant::now();
         let found = client.request("textDocument/semanticTokens/full", document);
@@ -1655,6 +1655,10 @@ fn every_advertised_capability_answers_on_every_file_kind() {
         ("analyses/customer_count.sql", ANALYSIS),
         ("scratch.sql", "select 1 as one\n"),
         ("models/notes.txt", "Notes on the models.\n"),
+        (
+            "notes/broken.yml",
+            "models:\n  - name: customer_orders\n    config: [shard_key: \n",
+        ),
     ];
     let files = [
         CUSTOMER_ORDERS,
@@ -1666,6 +1670,8 @@ fn every_advertised_capability_answers_on_every_file_kind() {
         "scratch.sql",
         "models/notes.txt",
         "models/sources.yml",
+        "models/marts/_marts.yml",
+        "notes/broken.yml",
     ];
     let tools = scratch_root().join("capabilities-tools").join("project");
     let editor = stand_in_editor(&tools, "itself", "exec cat\n", None);

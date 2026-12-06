@@ -10,12 +10,17 @@ use s2_engine::EngineProject;
 use s2_graph::IndexedProject;
 use s2_lint::Rule;
 
+use lsp_types::Position;
+
 use crate::analysis::{Analysis, EngineFacts, Staleness};
 use crate::buffer::{
     BufferContext, BufferOutcome, analyse_buffer_safely, compose_buffer_diagnostics,
 };
 use crate::diagnostics::gather_diagnostics;
+use crate::documents::TextChange;
+use crate::hover::{HoverInput, Problems, find_card};
 use crate::lint::{merge_diagnostics, run_lint};
+use crate::reading::{ModelView, OnScreen};
 use crate::scratch::{
     FileRole, check_macro_text, check_scratch_text, check_turned_off_text,
     find_file_role,
@@ -33,6 +38,15 @@ pub struct Diagnoser {
     /// The lint's part of `saved`.
     served_lint: BTreeMap<String, Vec<Diagnostic>>,
     skipped_rules: BTreeSet<Rule>,
+}
+
+/// What a hover needs of the machine it runs on.
+#[derive(Debug, Clone, Default)]
+pub struct HoverEnvironment {
+    /// `--vars`, as the client gave it.
+    pub vars: Option<String>,
+    /// Environment variables that were made up so that models could render.
+    pub placeholders: BTreeSet<String>,
 }
 
 /// How the text was read.
@@ -109,6 +123,73 @@ impl Diagnoser {
         self.saved.get(&uri).cloned().unwrap_or_default()
     }
 
+    /// The card the editor shows at `at` of `text` as the text on screen of the file at
+    /// `relative`, as markdown with its link targets. `at` is a line and a character
+    /// in UTF-16 units, from 0.
+    pub fn hover_text(
+        &mut self,
+        relative: &Path,
+        text: &str,
+        at: (u32, u32),
+        environment: &HoverEnvironment,
+    ) -> Option<String> {
+        let path = self.served.root.join(relative);
+        let served_lint = self
+            .served_lint
+            .get(&self.served.file_uri(relative))
+            .cloned()
+            .unwrap_or_default();
+        let mut context = BufferContext {
+            engine: &self.engine,
+            project: &mut self.project,
+            served: &self.served,
+            skipped_rules: &self.skipped_rules,
+            served_lint: &served_lint,
+        };
+        let analysed = analyse_buffer_safely(&mut context, &path, text);
+        let overlay = match analysed.outcome {
+            BufferOutcome::Analysed { buffer, .. } => {
+                Some((self.served.with_buffer(buffer.clone()), buffer))
+            }
+            _ => None,
+        };
+        let saved_text = self.served.indexed_template(relative);
+        let same = TextChange::between(text, text);
+        let saved_change = TextChange::between(saved_text.unwrap_or_default(), text);
+        let model = match &overlay {
+            Some((analysis, buffer)) => Some(ModelView {
+                analysis,
+                file: &buffer.file,
+                change: &same,
+            }),
+            None => self.served.file_index_of_path(&path).map(|file| ModelView {
+                analysis: &self.served,
+                file,
+                change: &saved_change,
+            }),
+        };
+        let on_screen = OnScreen {
+            text,
+            model,
+            project: Some(&self.served),
+            macros_before_project: None,
+        };
+        let input = HoverInput {
+            on_screen: &on_screen,
+            position: Position::new(at.0, at.1),
+            file: &path,
+            root: &self.served.root,
+            vars: environment.vars.as_deref(),
+            placeholders: &environment.placeholders,
+            problems: Problems {
+                found: &[],
+                shown: &[],
+            },
+        };
+        let card = find_card(&input)?;
+        Some(s2_cards::render_card(&card.card))
+    }
+
     /// The diagnostics of `text` as the text on screen of the file at `relative`.
     pub fn diagnose_text(&mut self, relative: &Path, text: &str) -> Typed {
         let path = self.served.root.join(relative);
@@ -155,6 +236,7 @@ impl Diagnoser {
                 let root = self.served.root.clone();
                 typed.diagnostics =
                     match find_file_role(&path, text, &root, Some(&self.served)) {
+                        FileRole::Yaml => Vec::new(),
                         FileRole::Definitions => check_macro_text(text),
                         FileRole::TurnedOff => {
                             check_turned_off_text(text, &path, &self.served)

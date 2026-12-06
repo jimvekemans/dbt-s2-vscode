@@ -52,6 +52,73 @@ pub fn gather_known_stars(
     stars
 }
 
+/// One input a star reads, and the columns it gives when they are known.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StarInput {
+    pub name: String,
+    pub source: InputSource,
+    /// The input in the FROM, in the compiled SQL.
+    pub at: TextSpan,
+    pub columns: Option<Vec<String>>,
+}
+
+/// Every input of the star at `star`; the star of `t.*` has one, a bare one has each.
+pub fn find_star_inputs(
+    analysis: &Analysis,
+    lineage: &QueryLineage,
+    compiled: &SqlText,
+    star: TextSpan,
+) -> Vec<StarInput> {
+    let shape = &lineage.shape;
+    let mut inputs = Vec::new();
+    for block in &shape.blocks {
+        let Block::Select(select) = block else {
+            continue;
+        };
+        for output in &select.outputs {
+            let BlockOutput::Star { input, at } = output else {
+                continue;
+            };
+            if locate_span(compiled, *at) != Some(star) {
+                continue;
+            }
+            let Some(found) = select.inputs.get(*input) else {
+                continue;
+            };
+            inputs.push(StarInput {
+                name: found.name.clone(),
+                source: found.source.clone(),
+                at: locate_span(compiled, found.at).unwrap_or(star),
+                columns: columns_of_source(analysis, shape, &found.source, 0),
+            });
+        }
+    }
+    inputs
+}
+
+/// The columns of the select a CTE body holds, when all are known.
+pub fn find_columns_of_body(
+    analysis: &Analysis,
+    lineage: &QueryLineage,
+    compiled: &SqlText,
+    body: TextSpan,
+) -> Option<(BlockId, Option<Vec<String>>)> {
+    let shape = &lineage.shape;
+    let (id, _) = shape
+        .blocks
+        .iter()
+        .enumerate()
+        .filter_map(|(index, block)| {
+            let at = locate_span(compiled, block.first_token(shape))?;
+            body.contains(at).then_some((BlockId(index), at))
+        })
+        .min_by_key(|(id, at)| {
+            let is_select = matches!(shape.block(*id), Some(Block::Select(_)));
+            (at.start, is_select)
+        })?;
+    Some((id, columns_of_block(analysis, shape, id, 0)))
+}
+
 /// Deep enough for any CTE chain a person writes; deeper is unknown.
 const MAX_DEPTH: usize = 64;
 
@@ -77,7 +144,7 @@ fn columns_of_source(
     }
 }
 
-fn columns_of_block(
+pub(crate) fn columns_of_block(
     analysis: &Analysis,
     shape: &QueryShape,
     id: BlockId,

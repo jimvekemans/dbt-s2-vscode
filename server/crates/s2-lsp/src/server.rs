@@ -39,6 +39,7 @@ use lsp_types::{
     OptionalVersionedTextDocumentIdentifier, Position, PublishDiagnosticsParams, Range,
     ReferenceParams, SymbolKind, TextDocumentEdit, TextEdit, Uri, WorkspaceEdit,
 };
+use s2_cards::{Stale, add_stale_line, render_card};
 use s2_lint::Rule;
 use s2_sql::{SqlText, Utf16Position};
 use serde::Serialize;
@@ -50,13 +51,13 @@ use crate::buffer::{
     Blocked, BufferOutcome, Scratch, compose_buffer_diagnostics, move_diagnostics,
     move_range,
 };
-use crate::describe::hover_for_spot;
 use crate::diagnostics::read_fix_data;
 use crate::documents::{DocumentStore, TextChange};
 use crate::format::{
     Occasion, format_file_text, is_sql_file, prepare_format_result,
     prepare_sqlfmt_command,
 };
+use crate::hover::{HoverInput, Problems, find_card};
 use crate::lint::{prepare_chunk_lens, prepare_explain_actions};
 use crate::live::{
     LiveState, MetaCommand, describe_connection_target, find_target, spawn_meta_worker,
@@ -150,6 +151,10 @@ struct State {
     /// How many analyses of the project were served.
     analysis_epoch: u64,
     colours: ColourCache,
+    /// Environment variables the server made up so that the models could render.
+    placeholder_names: BTreeSet<String>,
+    /// `--vars`, as the client gave it.
+    vars: Option<String>,
 }
 
 /// What a file's colours were made from: the version of its text on screen, the
@@ -222,13 +227,6 @@ struct BlockedText {
     reason: Blocked,
 }
 
-const JINJA_NOT_COMPLETE: &str =
-    "\n_From before your last change: the Jinja of this file is not complete._\n";
-const SQL_NOT_COMPLETE: &str =
-    "\n_From before your last change: the SQL of this file is not complete._\n";
-const READING_AGAIN: &str =
-    "\n_From before your last change: the project is being read again._\n";
-
 struct RunningFormat {
     run: u64,
     /// The text `sqlfmt` was given.
@@ -269,6 +267,11 @@ pub fn run(
     let editor = options.editor.clone();
     let format_events = event_sender.clone();
     let root = options.project_root();
+    let vars = options.vars.clone();
+    let placeholder_names: BTreeSet<String> = placeholders
+        .iter()
+        .map(|placeholder| placeholder.name.clone())
+        .collect();
     let (commands, worker) = spawn_worker(options, placeholders, event_sender.clone())
         .map_err(|error| LspError::Io(error.to_string()))?;
     let shared: ConnectionSlot = Arc::new(Mutex::new(None));
@@ -319,6 +322,8 @@ pub fn run(
         macros_before_project: OnceLock::new(),
         analysis_epoch: 0,
         colours: ColourCache::default(),
+        placeholder_names,
+        vars,
         root,
     };
     let mut events: Receiver<WorkerEvent> = events;
@@ -843,6 +848,11 @@ fn prepare_buffer_diagnostics(
     if state.as_you_type == AsYouType::OnSave {
         return None;
     }
+    compose_buffer_problems(state, uri)
+}
+
+/// The problems of an open file's text on screen, whether or not they are published.
+fn compose_buffer_problems(state: &State, uri: &str) -> Option<(Vec<Diagnostic>, i32)> {
     let document = state.documents.find(uri)?;
     let buffer = state.buffers.get(uri)?;
     if let Some((text, diagnostics, _)) = &buffer.text_only {
@@ -1157,6 +1167,9 @@ fn dispatch(
         }
         _ => {}
     }
+    if request.method == HoverRequest::METHOD {
+        return answer_hover(state, request);
+    }
     if let Some(answer) = answer_reading(state, request) {
         return answer;
     }
@@ -1174,12 +1187,6 @@ fn dispatch(
     let Some(analysis) = state.analysis.as_ref() else {
         let not_ready = describe_project_not_ready(state.phase, &state.status_message);
         return match request.method.as_str() {
-            HoverRequest::METHOD => {
-                let params: HoverParams = parse(request)?;
-                let at = &params.text_document_position_params;
-                let shown = is_in_model_folder(at.text_document.uri.as_str());
-                reply(shown.then(|| prepare_hover(not_ready.message)))
-            }
             GotoDefinition::METHOD | References::METHOD => Ok(Value::Null),
             DocumentSymbolRequest::METHOD | CodeLensRequest::METHOD => {
                 Ok(Value::Array(Vec::new()))
@@ -1216,24 +1223,6 @@ fn dispatch(
             });
             let found = found.map(|locations| view.locations_forward(locations));
             reply(found.and_then(to_locations))
-        }
-        HoverRequest::METHOD => {
-            let params: HoverParams = parse(request)?;
-            let at = &params.text_document_position_params;
-            let uri = at.text_document.uri.as_str();
-            let view = prepare_view(state, analysis, uri);
-            let Some(position) = view.position_back(at.position) else {
-                return Ok(Value::Null);
-            };
-            let analysis = &view.analysis;
-            let found = with_spot(analysis, &at.text_document.uri, position, |spot| {
-                hover_for_spot(analysis, spot)
-            });
-            let markdown = match found.flatten() {
-                Some(markdown) => Some(view.add_note(view.links_forward(markdown))),
-                None => find_hover_reason(analysis, uri),
-            };
-            reply(markdown.map(prepare_hover))
         }
         DocumentSymbolRequest::METHOD => {
             let params: DocumentSymbolParams = parse(request)?;
@@ -1881,7 +1870,7 @@ struct DocumentView {
     texts: Option<(SqlText, SqlText)>,
     change: TextChange,
     uri: String,
-    note: Option<&'static str>,
+    note: Option<Stale>,
 }
 
 fn prepare_view(state: &State, analysis: &Analysis, uri: &str) -> DocumentView {
@@ -1919,9 +1908,9 @@ fn prepare_view(state: &State, analysis: &Analysis, uri: &str) -> DocumentView {
     let incomplete = buffer.is_some_and(|buffer| buffer.incomplete.is_some());
     let note = match (change.is_none(), blocked, incomplete, state.reading_again) {
         (true, ..) => None,
-        (false, true, _, _) => Some(JINJA_NOT_COMPLETE),
-        (false, false, true, _) => Some(SQL_NOT_COMPLETE),
-        (false, false, false, true) => Some(READING_AGAIN),
+        (false, true, _, _) => Some(Stale::JinjaIncomplete),
+        (false, false, true, _) => Some(Stale::SqlIncomplete),
+        (false, false, false, true) => Some(Stale::ProjectReading),
         (false, false, false, false) => None,
     };
     DocumentView {
@@ -2050,11 +2039,11 @@ impl DocumentView {
         }
     }
 
-    fn add_note(&self, mut markdown: String) -> String {
-        if let Some(note) = self.note {
-            markdown.push_str(note);
+    fn add_note(&self, markdown: String) -> String {
+        match self.note {
+            Some(why) => add_stale_line(&markdown, why),
+            None => markdown,
         }
-        markdown
     }
 }
 
@@ -2111,12 +2100,11 @@ fn move_links(
         match mapped {
             Some(point) => {
                 let at = on_screen.utf16_position(point.start);
-                moved.push_str(&format!(
-                    "[{name}]({}#L{},{})",
-                    uri,
-                    at.line + 1,
-                    at.character + 1
-                ));
+                let place = match at.character {
+                    0 => format!("L{}", at.line + 1),
+                    character => format!("L{},{}", at.line + 1, character + 1),
+                };
+                moved.push_str(&format!("[{name}]({uri}#{place})"));
             }
             None => moved.push_str(name),
         }
@@ -2148,6 +2136,15 @@ fn with_on_screen<T>(
     uri: &str,
     answer: impl FnOnce(&OnScreen) -> T,
 ) -> T {
+    with_view(state, uri, |on_screen, _| answer(on_screen))
+}
+
+/// As `with_on_screen`, with how the analysis of the file relates to the text.
+fn with_view<T>(
+    state: &State,
+    uri: &str,
+    answer: impl FnOnce(&OnScreen, Option<&DocumentView>) -> T,
+) -> T {
     let project = state.analysis.as_ref();
     let view = project
         .filter(|analysis| find_file(analysis, uri).is_some())
@@ -2168,12 +2165,91 @@ fn with_on_screen<T>(
                 .get_or_init(|| read_macro_names(&state.root)),
         ),
     };
-    answer(&OnScreen {
-        text: &text,
-        model,
-        project,
-        macros_before_project,
-    })
+    answer(
+        &OnScreen {
+            text: &text,
+            model,
+            project,
+            macros_before_project,
+        },
+        view.as_ref(),
+    )
+}
+
+/// The problems of the text on screen, and the ones of them the editor shows.
+fn find_problems(state: &State, uri: &str) -> (Vec<Diagnostic>, Vec<Diagnostic>) {
+    let saved = state
+        .saved_diagnostics
+        .get(uri)
+        .cloned()
+        .unwrap_or_default();
+    let Some(document) = state.documents.find(uri) else {
+        return (saved.clone(), saved);
+    };
+    let on_screen = &document.text;
+    let saved_text = state
+        .analysis
+        .as_ref()
+        .and_then(|analysis| find_file(analysis, uri))
+        .map(|file| file.template.as_str().to_string());
+    let saved_moved = match &saved_text {
+        Some(text) => move_diagnostics(&saved, text, on_screen),
+        None => saved.clone(),
+    };
+    let found = compose_buffer_problems(state, uri)
+        .map_or_else(|| saved_moved.clone(), |(found, _)| found);
+    let published = state.buffers.get(uri).and_then(|buffer| {
+        buffer
+            .published
+            .as_ref()
+            .filter(|_| state.as_you_type == AsYouType::Diagnostics)
+    });
+    let shown = match published {
+        Some((text, published)) => move_diagnostics(published, text, on_screen),
+        None => saved_moved,
+    };
+    (found, shown)
+}
+
+/// The card under the mouse, on any file; the editor shows a problem's own sentence
+/// itself.
+fn answer_hover(state: &State, request: &Request) -> Answer {
+    let params: HoverParams = parse(request)?;
+    let at = &params.text_document_position_params;
+    let uri = at.text_document.uri.as_str();
+    let (found, shown) = find_problems(state, uri);
+    let placeholders = &state.placeholder_names;
+    let path = path_from_uri(uri).unwrap_or_default();
+    let shown_card = with_view(state, uri, |on_screen, view| {
+        let input = HoverInput {
+            on_screen,
+            position: at.position,
+            file: &path,
+            root: &state.root,
+            vars: state.vars.as_deref(),
+            placeholders,
+            problems: Problems {
+                found: &found,
+                shown: &shown,
+            },
+        };
+        let found = find_card(&input)?;
+        let markdown = render_card(&found.card);
+        Some(match (found.from_analysis, view) {
+            (true, Some(view)) => view.add_note(view.links_forward(markdown)),
+            _ => markdown,
+        })
+    });
+    let markdown = match (shown_card, state.analysis.as_ref()) {
+        (Some(markdown), _) => Some(markdown),
+        (None, Some(analysis)) => find_hover_reason(analysis, uri),
+        (None, None) => {
+            let not_ready =
+                describe_project_not_ready(state.phase, &state.status_message);
+            is_in_model_folder(uri).then_some(not_ready.message)
+        }
+    };
+    reply(markdown.map(prepare_hover))
 }
 
 const READING_METHODS: [&str; 11] = [

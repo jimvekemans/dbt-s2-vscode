@@ -31,5 +31,6 @@ similar = "2.7"
 s2-format = { path = "../../crates/s2-format" }
 
 [dev-dependencies]
+s2-cards = { path = "../../crates/s2-cards" }
 arrow.workspace = true
 lsp-server = "0.10.0"

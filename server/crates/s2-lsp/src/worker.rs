@@ -335,6 +335,7 @@ impl Worker {
         let root = self.options.project_root();
         let served = self.lint_base.as_ref().map(|(analysis, _)| analysis);
         let text_only = match find_file_role(&text.path, &text.text, &root, served) {
+            FileRole::Yaml => return,
             FileRole::Model => None,
             FileRole::Definitions => {
                 Some((Scratch::MacroFile, check_macro_text_of as CheckText))

@@ -166,7 +166,7 @@ pub fn find_source_line(yaml: &str, source: &str, table: Option<&str>) -> Option
     find_yaml_line(&rest, table, None).map(|line| line + source_line + 1)
 }
 
-fn find_column_line(
+pub fn find_column_line(
     yaml: &str,
     source: &str,
     table: &str,

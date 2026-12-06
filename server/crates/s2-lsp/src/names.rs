@@ -143,7 +143,7 @@ fn thing_of_relation(analysis: &Analysis, relation: &LocatedSymbol) -> Option<Th
 }
 
 /// The names of the CTEs of the model's query, read or not.
-fn gather_cte_names(render: &RenderIndex) -> Vec<TextSpan> {
+pub(crate) fn gather_cte_names(render: &RenderIndex) -> Vec<TextSpan> {
     let parsed = s2_sql::parse_statements(render.compiled.as_str());
     let ctes = s2_sql::find_model_query(&parsed)
         .and_then(|query| query.with.as_ref())

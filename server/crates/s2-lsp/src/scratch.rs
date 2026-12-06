@@ -33,6 +33,8 @@ pub enum FileRole {
     /// Under the project's model, test, snapshot or analysis folders, yet not known.
     UnknownProjectFile,
     Scratch,
+    /// A YAML file: no analysis and no problems of its own are published for it.
+    Yaml,
 }
 
 /// Used while no project has been read.
@@ -47,6 +49,9 @@ pub fn find_file_role(
     root: &Path,
     served: Option<&Analysis>,
 ) -> FileRole {
+    if is_yaml_file(path) {
+        return FileRole::Yaml;
+    }
     if defines_things(text) {
         return FileRole::Definitions;
     }
@@ -100,6 +105,11 @@ pub fn find_file_role(
             }
         }
     }
+}
+
+pub fn is_yaml_file(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|extension| extension == "yml" || extension == "yaml")
 }
 
 /// A `{% macro %}`, `{% test %}`, `{% materialization %}`, `{% docs %}` or

@@ -51,12 +51,16 @@ pub struct ModelView<'a> {
 }
 
 impl ModelView<'_> {
-    fn render(&self) -> Option<&RenderIndex> {
+    pub(crate) fn render(&self) -> Option<&RenderIndex> {
         self.file.renders.first()
     }
 
     /// A template offset of the text on screen in the compiled SQL.
-    fn compiled_offset(&self, render: &RenderIndex, offset: usize) -> Option<usize> {
+    pub(crate) fn compiled_offset(
+        &self,
+        render: &RenderIndex,
+        offset: usize,
+    ) -> Option<usize> {
         let analysed = self.change.back(offset)?;
         render
             .compiled_hits(analysed)
@@ -69,11 +73,11 @@ impl ModelView<'_> {
 }
 
 impl OnScreen<'_> {
-    fn sql_text(&self) -> SqlText {
+    pub(crate) fn sql_text(&self) -> SqlText {
         SqlText::new(self.text)
     }
 
-    fn offset_of(&self, position: Position) -> Option<usize> {
+    pub(crate) fn offset_of(&self, position: Position) -> Option<usize> {
         self.sql_text().byte_offset_of_utf16(Utf16Position {
             line: position.line,
             character: position.character,

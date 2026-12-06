@@ -1,0 +1,1473 @@
+//! Scripted LSP sessions for hover, against `fixtures/lint_vault` and the cards of
+//! `fixtures/edit/goldens/hovers.md`; the test plays the client.
+//!
+//! A plain `main`, as in `session.rs`: the offline placeholders must be in the
+//! environment before any thread exists, and the sessions run one after another.
+
+use std::io::BufReader;
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+
+use lsp_server::{Message, Notification, Request, RequestId, Response};
+use s2_engine::{EngineOptions, EnvPlaceholder, gather_offline_environment};
+use serde_json::{Value, json};
+
+static PLACEHOLDERS: OnceLock<Vec<EnvPlaceholder>> = OnceLock::new();
+
+type Test = (&'static str, fn());
+
+const TESTS: &[Test] = &[
+    (
+        "every_card_of_the_golden_is_the_hover",
+        every_card_of_the_golden_is_the_hover,
+    ),
+    (
+        "cards_of_text_alone_are_the_golden_before_the_project_is_read",
+        cards_of_text_alone_are_the_golden_before_the_project_is_read,
+    ),
+    (
+        "variables_and_environment_variables_have_cards",
+        variables_and_environment_variables_have_cards,
+    ),
+    (
+        "macro_cards_say_what_the_call_renders_to",
+        macro_cards_say_what_the_call_renders_to,
+    ),
+    (
+        "a_copied_column_shows_the_description_of_the_column_it_reads",
+        a_copied_column_shows_the_description_of_the_column_it_reads,
+    ),
+    (
+        "a_card_is_the_same_before_and_after_saving",
+        a_card_is_the_same_before_and_after_saving,
+    ),
+    (
+        "a_card_is_the_same_where_a_thing_is_defined_and_used",
+        a_card_is_the_same_where_a_thing_is_defined_and_used,
+    ),
+    (
+        "a_hover_in_changed_lines_has_no_card",
+        a_hover_in_changed_lines_has_no_card,
+    ),
+    (
+        "a_card_from_before_the_change_says_so",
+        a_card_from_before_the_change_says_so,
+    ),
+    (
+        "a_function_card_is_never_stale",
+        a_function_card_is_never_stale,
+    ),
+    ("a_plain_word_has_no_card", a_plain_word_has_no_card),
+    (
+        "an_unknown_function_has_no_card",
+        an_unknown_function_has_no_card,
+    ),
+    (
+        "an_unknown_name_has_a_card_only_while_its_problem_is_not_shown",
+        an_unknown_name_has_a_card_only_while_its_problem_is_not_shown,
+    ),
+    (
+        "every_name_in_a_card_is_a_link_that_resolves",
+        every_name_in_a_card_is_a_link_that_resolves,
+    ),
+    (
+        "no_card_links_to_a_command_but_the_chunk_plan",
+        no_card_links_to_a_command_but_the_chunk_plan,
+    ),
+    (
+        "a_description_from_yaml_cannot_make_a_link_or_a_command",
+        a_description_from_yaml_cannot_make_a_link_or_a_command,
+    ),
+    (
+        "an_environment_variable_never_shows_its_value",
+        an_environment_variable_never_shows_its_value,
+    ),
+    (
+        "a_table_card_shows_warehouse_rows_only_after_a_sync",
+        a_table_card_shows_warehouse_rows_only_after_a_sync,
+    ),
+    (
+        "yaml_names_and_keys_have_cards",
+        yaml_names_and_keys_have_cards,
+    ),
+    (
+        "a_yaml_file_that_does_not_parse_has_no_card",
+        a_yaml_file_that_does_not_parse_has_no_card,
+    ),
+    (
+        "scratch_sql_has_cards_for_its_tables_and_functions",
+        scratch_sql_has_cards_for_its_tables_and_functions,
+    ),
+];
+
+fn main() {
+    let placeholders =
+        gather_offline_environment(&EngineOptions::for_project(&lint_vault()))
+            .expect("fixture environment");
+    for placeholder in &placeholders {
+        // SAFETY: no other thread exists yet.
+        #[allow(unsafe_code)]
+        unsafe {
+            std::env::set_var(&placeholder.name, &placeholder.value)
+        };
+    }
+    PLACEHOLDERS.set(placeholders).unwrap();
+    // SAFETY: no other thread exists yet.
+    #[allow(unsafe_code)]
+    unsafe {
+        std::env::set_var("DBT_S2_HOVER_SECRET", HOVER_SECRET)
+    };
+
+    let filter = std::env::args()
+        .skip(1)
+        .find(|argument| !argument.starts_with('-'));
+    let selected: Vec<&Test> = TESTS
+        .iter()
+        .filter(|(name, _)| {
+            filter
+                .as_ref()
+                .is_none_or(|filter| name.contains(filter.as_str()))
+        })
+        .collect();
+    println!("\nrunning {} tests", selected.len());
+    let mut failed = Vec::new();
+    for (name, test) in &selected {
+        let outcome = catch_unwind(AssertUnwindSafe(test));
+        println!(
+            "test {name} ... {}",
+            if outcome.is_ok() { "ok" } else { "FAILED" }
+        );
+        if outcome.is_err() {
+            failed.push(*name);
+        }
+    }
+    let _ = std::fs::remove_dir_all(scratch_root());
+    let passed = selected.len() - failed.len();
+    let verdict = if failed.is_empty() { "ok" } else { "FAILED" };
+    println!(
+        "\ntest result: {verdict}. {passed} passed; {} failed\n",
+        failed.len()
+    );
+    if !failed.is_empty() {
+        println!("failures: {failed:?}");
+        std::process::exit(101);
+    }
+}
+
+/// An environment variable the server runs with; no card shows it.
+const HOVER_SECRET: &str = "hunter2-not-for-cards";
+
+struct NeverConnector;
+
+impl s2_lsp::WarehouseConnector for NeverConnector {
+    fn connect(
+        &self,
+        _request: &s2_lsp::ConnectRequest,
+    ) -> Result<std::sync::Arc<dyn s2_warehouse::Warehouse>, s2_warehouse::WarehouseError>
+    {
+        panic!("a session without live mode connected");
+    }
+}
+
+fn fixtures() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures")
+}
+
+fn lint_vault() -> PathBuf {
+    fixtures().join("lint_vault")
+}
+
+fn scratch_root() -> PathBuf {
+    std::env::temp_dir().join(format!("dbt-s2-hover-tests-{}", std::process::id()))
+}
+
+fn copy_directory(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for entry in std::fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        let target = to.join(entry.file_name());
+        if entry.file_type().unwrap().is_dir() {
+            copy_directory(&entry.path(), &target);
+        } else {
+            std::fs::copy(entry.path(), &target).unwrap();
+        }
+    }
+}
+
+/// A card of `hovers.md` with the text above it.
+struct GoldenCard {
+    above: String,
+    text: String,
+}
+
+/// The blocks between two lines of four backticks, each with the text since the
+/// block before it.
+fn golden_cards() -> Vec<GoldenCard> {
+    let text =
+        std::fs::read_to_string(fixtures().join("edit/goldens/hovers.md")).unwrap();
+    let mut cards = Vec::new();
+    let mut above = String::new();
+    let mut block: Option<Vec<&str>> = None;
+    for line in text.lines() {
+        match (&mut block, line) {
+            (None, "````") => block = Some(Vec::new()),
+            (Some(lines), "````") => {
+                cards.push(GoldenCard {
+                    above: std::mem::take(&mut above),
+                    text: lines.join("\n"),
+                });
+                block = None;
+            }
+            (Some(lines), _) => lines.push(line),
+            (None, _) => {
+                above.push_str(line);
+                above.push('\n');
+            }
+        }
+    }
+    cards
+}
+
+/// The block after the text that holds `sentence`.
+fn golden(sentence: &str) -> String {
+    golden_next(sentence, 0)
+}
+
+/// The block `later` blocks after the one right after `sentence`.
+fn golden_next(sentence: &str, later: usize) -> String {
+    let cards = golden_cards();
+    let found: Vec<usize> = (0..cards.len())
+        .filter(|index| cards[*index].above.contains(sentence))
+        .collect();
+    match found.as_slice() {
+        [only] => cards[only + later].text.clone(),
+        [] => panic!("no block after `{sentence}`"),
+        _ => panic!("{} blocks after `{sentence}`", found.len()),
+    }
+}
+
+/// The card as the golden shows it.
+fn plain(markdown: &str) -> String {
+    s2_cards::strip_link_targets(markdown)
+        .trim_end()
+        .to_string()
+}
+
+fn position_of(text: &str, offset: usize) -> (u32, u32) {
+    let before = &text[..offset];
+    let line = before.matches('\n').count() as u32;
+    let line_start = before.rfind('\n').map_or(0, |found| found + 1);
+    (line, before[line_start..].encode_utf16().count() as u32)
+}
+
+struct Client {
+    root: PathBuf,
+    reader: BufReader<UnixStream>,
+    writer: UnixStream,
+    next_id: i32,
+    notifications: Vec<Notification>,
+    responses: Vec<Response>,
+    server: Option<JoinHandle<()>>,
+}
+
+impl Client {
+    /// A ready session on a fresh copy of `lint_vault` with `extra_files`; `options`
+    /// are more `initializationOptions`.
+    fn start(name: &str, extra_files: &[(&str, &str)], options: Value) -> Client {
+        let mut client = Client::start_unready(name, extra_files, options);
+        client.wait_for_status("ready");
+        client
+    }
+
+    fn start_unready(
+        name: &str,
+        extra_files: &[(&str, &str)],
+        options: Value,
+    ) -> Client {
+        let scratch = scratch_root().join(name);
+        let _ = std::fs::remove_dir_all(&scratch);
+        let project = scratch.join("project");
+        copy_directory(&lint_vault(), &project);
+        for (path, text) in extra_files {
+            let path = project.join(path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        }
+        let socket = scratch.join("lsp.sock");
+        let listener = UnixListener::bind(&socket).unwrap();
+        let server = std::thread::spawn(move || {
+            let session = s2_lsp::connect_to_pipe(&socket).unwrap();
+            let connector = std::sync::Arc::new(NeverConnector);
+            session
+                .serve(PLACEHOLDERS.get().unwrap(), connector)
+                .unwrap();
+        });
+        let (stream, _) = listener.accept().unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(120)))
+            .unwrap();
+        let mut client = Client {
+            root: project.canonicalize().unwrap(),
+            reader: BufReader::new(stream.try_clone().unwrap()),
+            writer: stream,
+            next_id: 0,
+            notifications: Vec::new(),
+            responses: Vec::new(),
+            server: Some(server),
+        };
+        let mut initialization = json!({
+            "projectDir": project.display().to_string(),
+            "cacheDir": scratch.join("cache").display().to_string(),
+            "debounceMs": 50,
+        });
+        for (key, value) in options.as_object().into_iter().flatten() {
+            initialization[key] = value.clone();
+        }
+        client.request(
+            "initialize",
+            json!({"processId": null, "rootUri": null, "capabilities": {},
+                   "initializationOptions": initialization}),
+        );
+        client.notify("initialized", json!({}));
+        client
+    }
+
+    fn uri(&self, relative: &str) -> String {
+        format!("file://{}/{relative}", self.root.display())
+    }
+
+    fn text(&self, relative: &str) -> String {
+        std::fs::read_to_string(self.root.join(relative)).unwrap()
+    }
+
+    fn send(&mut self, message: Message) {
+        message.write(&mut self.writer).unwrap();
+    }
+
+    fn notify(&mut self, method: &str, params: Value) {
+        self.send(Notification::new(method.to_string(), params).into());
+    }
+
+    /// Reads one message, keeping what it is not waiting for.
+    fn receive(&mut self) {
+        let message = Message::read(&mut self.reader)
+            .unwrap()
+            .expect("the server hung up");
+        match message {
+            Message::Notification(note) => self.notifications.push(note),
+            Message::Request(request) => {
+                let response = Response::new_ok(request.id.clone(), Value::Null);
+                self.send(response.into());
+            }
+            Message::Response(response) => self.responses.push(response),
+        }
+    }
+
+    fn request(&mut self, method: &str, params: Value) -> Value {
+        self.next_id += 1;
+        let id = RequestId::from(self.next_id);
+        self.send(Request::new(id.clone(), method.to_string(), params).into());
+        loop {
+            if let Some(position) =
+                self.responses.iter().position(|found| found.id == id)
+            {
+                return match self.responses.remove(position).response_result {
+                    Ok(result) => result,
+                    Err(error) => panic!("{method} failed: {}", error.message),
+                };
+            }
+            self.receive();
+        }
+    }
+
+    fn wait_for_status(&mut self, phase: &str) {
+        let deadline = Instant::now() + Duration::from_secs(120);
+        loop {
+            let found = self.notifications.iter().any(|note| {
+                note.method == "dbtS2/status" && note.params["phase"] == phase
+            });
+            if found {
+                self.notifications
+                    .retain(|note| note.method != "dbtS2/status");
+                return;
+            }
+            assert!(Instant::now() < deadline, "no `{phase}` status");
+            self.receive();
+        }
+    }
+
+    fn open(&mut self, relative: &str, text: &str) {
+        let uri = self.uri(relative);
+        self.notify(
+            "textDocument/didOpen",
+            json!({"textDocument": {"uri": uri, "languageId": "jinja-sql",
+                                    "version": 1, "text": text}}),
+        );
+    }
+
+    fn change(&mut self, relative: &str, version: i32, text: &str) {
+        let uri = self.uri(relative);
+        self.notify(
+            "textDocument/didChange",
+            json!({"textDocument": {"uri": uri, "version": version},
+                   "contentChanges": [{"text": text}]}),
+        );
+    }
+
+    /// The outcome of the attempt to read this version of the open file.
+    fn text_analysed(&mut self, relative: &str, version: i32) -> String {
+        let uri = self.uri(relative);
+        loop {
+            let found = self.notifications.iter().find(|note| {
+                note.method == "dbtS2/textAnalysed"
+                    && note.params["uri"] == uri.as_str()
+                    && note.params["version"] == version
+            });
+            if let Some(note) = found {
+                return note.params["outcome"].as_str().unwrap().to_string();
+            }
+            self.receive();
+        }
+    }
+
+    /// The card at the first character of `marker` (plus `shift`) in `text`, the text
+    /// of the file on screen.
+    fn hover_in(
+        &mut self,
+        relative: &str,
+        text: &str,
+        marker: &str,
+        shift: usize,
+    ) -> Option<String> {
+        let offset = text
+            .find(marker)
+            .unwrap_or_else(|| panic!("{marker} in {relative}"));
+        let (line, character) = position_of(text, offset + shift);
+        self.hover_at(relative, line, character)
+    }
+
+    /// As `hover_in`, for the file as saved.
+    fn hover(&mut self, relative: &str, marker: &str, shift: usize) -> Option<String> {
+        let text = self.text(relative);
+        self.hover_in(relative, &text, marker, shift)
+    }
+
+    fn hover_at(
+        &mut self,
+        relative: &str,
+        line: u32,
+        character: u32,
+    ) -> Option<String> {
+        let found = self.request(
+            "textDocument/hover",
+            json!({"textDocument": {"uri": self.uri(relative)},
+                   "position": {"line": line, "character": character}}),
+        );
+        assert!(
+            found.is_null() || found["contents"]["kind"] == "markdown",
+            "{found}"
+        );
+        found["contents"]["value"].as_str().map(str::to_string)
+    }
+
+    fn shutdown(mut self) {
+        self.request("shutdown", Value::Null);
+        self.notify("exit", Value::Null);
+        self.server.take().unwrap().join().unwrap();
+    }
+}
+
+const CUSTOMER_ORDERS: &str = "models/marts/customer_orders.sql";
+const DIM_CUSTOMER: &str = "models/marts/dim_customer.sql";
+const SAT_ORDER: &str = "models/raw_vault/sat_order.sql";
+const STREAM: &str = "models/staging/stg_orders_stream.sql";
+const MARTS_YAML: &str = "models/marts/_marts.yml";
+
+/// A place in a file, and the sentence above the card of the golden for it.
+struct Place {
+    sentence: &'static str,
+    file: &'static str,
+    marker: &'static str,
+    shift: usize,
+}
+
+fn golden_places() -> Vec<Place> {
+    vec![
+        Place {
+            sentence: "Line 44, `total_amount`",
+            file: CUSTOMER_ORDERS,
+            marker: "as total_amount",
+            shift: 4,
+        },
+        Place {
+            sentence: "Line 26, `amount` in",
+            file: CUSTOMER_ORDERS,
+            marker: "orders.amount,",
+            shift: 8,
+        },
+        Place {
+            sentence: "Line 45, `last_order_ts`",
+            file: CUSTOMER_ORDERS,
+            marker: "as last_order_ts",
+            shift: 4,
+        },
+        Place {
+            sentence: "Line 2, the `*` of",
+            file: CUSTOMER_ORDERS,
+            marker: "select * from {{ ref('hub_customer')",
+            shift: 7,
+        },
+        Place {
+            sentence: "the `*` over a source without declared columns",
+            file: STREAM,
+            marker: "select *",
+            shift: 7,
+        },
+        Place {
+            sentence: "Line 34, `links` after `join`",
+            file: CUSTOMER_ORDERS,
+            marker: "join links",
+            shift: 6,
+        },
+        Place {
+            sentence: "Line 46, `joined` after `from`",
+            file: CUSTOMER_ORDERS,
+            marker: "from joined",
+            shift: 6,
+        },
+        Place {
+            sentence: "line 2, `customers` in",
+            file: DIM_CUSTOMER,
+            marker: "customers.hub_customer_hkey",
+            shift: 2,
+        },
+        Place {
+            sentence: "Line 2, `hub_customer` inside",
+            file: CUSTOMER_ORDERS,
+            marker: "ref('hub_customer')",
+            shift: 7,
+        },
+        Place {
+            sentence: "(the name `customer_orders` in `models/marts/_marts.yml`)",
+            file: MARTS_YAML,
+            marker: "customer_orders",
+            shift: 2,
+        },
+        Place {
+            sentence: "line 1, inside `{{ source('raw', 'sat_order') }}`",
+            file: SAT_ORDER,
+            marker: "'sat_order'",
+            shift: 2,
+        },
+        Place {
+            sentence: "inside `{{ source('raw', 'orders_stream') }}`",
+            file: STREAM,
+            marker: "'orders_stream'",
+            shift: 2,
+        },
+        Place {
+            sentence: "Line 44, `sum`",
+            file: CUSTOMER_ORDERS,
+            marker: "sum(amount)",
+            shift: 1,
+        },
+        Place {
+            sentence: "Line 28, `row_number`",
+            file: CUSTOMER_ORDERS,
+            marker: "row_number()",
+            shift: 1,
+        },
+        Place {
+            sentence: "the key `shard_key` under `customer_orders`",
+            file: MARTS_YAML,
+            marker: "shard_key",
+            shift: 2,
+        },
+        Place {
+            sentence: "The key `chunks`",
+            file: MARTS_YAML,
+            marker: "chunks",
+            shift: 2,
+        },
+        Place {
+            sentence: "The key `full_refresh_strategy`",
+            file: MARTS_YAML,
+            marker: "full_refresh_strategy",
+            shift: 2,
+        },
+    ]
+}
+
+fn every_card_of_the_golden_is_the_hover() {
+    let mut client = Client::start("golden-cards", &[], json!({}));
+    for place in golden_places() {
+        let found = client.hover(place.file, place.marker, place.shift);
+        let found = found.unwrap_or_else(|| panic!("no card at {}", place.sentence));
+        assert_eq!(plain(&found), golden(place.sentence), "{}", place.sentence);
+    }
+    client.shutdown();
+}
+
+const SCRATCH: &str = "scratch.sql";
+
+/// What a scratch file says before the project is read: the cards that need no
+/// analysis.
+fn cards_of_text_alone_are_the_golden_before_the_project_is_read() {
+    let mut client = Client::start_unready("golden-text", &[], json!({}));
+    let text = "select nullif(a, 0), cast(amount as decimal(18,2)),\n    cast(ts as datetime(6)), cast(k as char(32)),\n    amount :> decimal(18,2), payload::customer::$name\n";
+    client.open(SCRATCH, text);
+    let cases = [
+        ("A function whose parameters nobody named yet", "nullif", 1),
+        (
+            "A scratch file, `select cast(amount as decimal(18,2))",
+            "decimal(18,2))",
+            1,
+        ),
+        ("`datetime(6)`:", "datetime(6)", 2),
+        ("`char(32)`:", "char(32)", 2),
+        ("the sign `:>`.", ":> decimal", 0),
+        ("the sign `::$`.", "::$name", 1),
+    ];
+    for (sentence, marker, shift) in cases {
+        let found = client.hover_in(SCRATCH, text, marker, shift);
+        let found = found.unwrap_or_else(|| panic!("no card at {sentence}"));
+        assert_eq!(plain(&found), golden(sentence), "{sentence}");
+    }
+    client.wait_for_status("ready");
+    client.shutdown();
+}
+
+fn variables_and_environment_variables_have_cards() {
+    let project =
+        std::fs::read_to_string(lint_vault().join("dbt_project.yml")).unwrap();
+    let with_vars = format!("{project}\nvars:\n  first_day: '2020-01-01'\n");
+    let mut client =
+        Client::start("variables", &[("dbt_project.yml", &with_vars)], json!({}));
+    let text = "select {{ var('first_day') }}, {{ env_var('S2_HOST') }}\n";
+    client.open(SCRATCH, text);
+    let found = client.hover_in(SCRATCH, text, "first_day", 2).unwrap();
+    assert_eq!(
+        plain(&found),
+        golden("with `vars: {first_day: '2020-01-01'}`")
+    );
+    assert!(found.contains("](file://"), "Set in is a link: {found}");
+    let found = client.hover_in(SCRATCH, text, "S2_HOST", 2).unwrap();
+    assert_eq!(
+        plain(&found),
+        golden_next("whether it is set where the editor runs", 1),
+        "S2_HOST is only a placeholder here"
+    );
+    client.shutdown();
+
+    let mut client = Client::start("variables-missing", &[], json!({}));
+    let text = "select {{ var('first_day', '2020-01-01') }}, {{ var('first_day') }}\n";
+    client.open(SCRATCH, text);
+    let found = client.hover_in(SCRATCH, text, "first_day", 2).unwrap();
+    assert_eq!(
+        plain(&found),
+        golden("A variable nobody sets, in a call that gives a default")
+    );
+    let second = &text[text.find("}}, ").unwrap()..];
+    let offset = text.len() - second.len() + second.find("first_day").unwrap() + 2;
+    let (line, character) = position_of(text, offset);
+    let found = client.hover_at(SCRATCH, line, character).unwrap();
+    assert_eq!(
+        plain(&found),
+        golden("A variable nobody sets and with no default")
+    );
+    client.shutdown();
+}
+
+/// What the call renders to is read from the compile of the text on screen.
+fn macro_cards_say_what_the_call_renders_to() {
+    let model = "models/marts/chunked_orders.sql";
+    let calling = "with {{ import_chunked('sat_order', 'hub_order_hkey') }}\nselect * from sat_order\n";
+    let chunks = "version: 2\n\nmodels:\n  - name: chunked_orders\n    config:\n      materialized: table\n      chunks: 4\n";
+    let extra = [(model, calling), ("models/marts/_chunked.yml", chunks)];
+    let mut client = Client::start("macro-cards", &extra, json!({}));
+    let compiled = client.request(
+        "dbtS2/compiledSql",
+        json!({"textDocument": {"uri": client.uri(model)}}),
+    );
+    let compiled = compiled["sql"].as_str().unwrap().to_string();
+    let rendered = compiled
+        .lines()
+        .map(str::trim)
+        .find(|line| line.starts_with("where"))
+        .unwrap()
+        .to_string();
+    let found = client.hover(model, "import_chunked", 3).unwrap();
+    let expected = golden("A macro of the project, on its name in a call")
+        .replace("{rendered}", &rendered);
+    assert_eq!(plain(&found), expected);
+    assert!(
+        found.contains("(file://") && found.contains("macros/import_chunked.sql#L")
+    );
+
+    let found = client.hover(CUSTOMER_ORDERS, "chunk_where", 3).unwrap();
+    let chunk_where = compiled_chunk_where(&mut client);
+    let expected = golden("a macro of the adapter")
+        .replace("**chunk_where**(column)", "**chunk_where**")
+        .replace("{rendered}", &chunk_where);
+    assert_eq!(
+        plain(&found),
+        expected,
+        "the engine tells no parameters of its own macros"
+    );
+
+    let found = client
+        .hover(CUSTOMER_ORDERS, "ref('hub_customer')", 1)
+        .unwrap();
+    assert!(
+        found.starts_with("**ref**(model_name) · macro · dbt"),
+        "{found}"
+    );
+    client.shutdown();
+}
+
+fn compiled_chunk_where(client: &mut Client) -> String {
+    let compiled = client.request(
+        "dbtS2/compiledSql",
+        json!({"textDocument": {"uri": client.uri(CUSTOMER_ORDERS)}}),
+    );
+    compiled["sql"]
+        .as_str()
+        .unwrap()
+        .lines()
+        .map(str::trim)
+        .find(|line| line.starts_with("where"))
+        .unwrap()
+        .to_string()
+}
+
+impl Client {
+    /// Saves `text` as the file and tells the server.
+    fn save(&mut self, relative: &str, text: &str) {
+        let path = self.root.join(relative);
+        std::fs::write(&path, text).unwrap();
+        // The engine sees a change by the time of the file.
+        std::fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(std::time::SystemTime::now() + Duration::from_secs(2))
+            .unwrap();
+        let uri = self.uri(relative);
+        self.notify(
+            "textDocument/didSave",
+            json!({"textDocument": {"uri": uri}}),
+        );
+    }
+
+    /// Reads until the project is read again after a save.
+    fn wait_for_the_project(&mut self) {
+        self.wait_for_status("ready");
+    }
+
+    /// The problems last published for the file, in the order of arrival; `None`
+    /// before any.
+    fn published(&self, relative: &str) -> Option<Vec<Value>> {
+        let uri = self.uri(relative);
+        self.notifications
+            .iter()
+            .rev()
+            .find(|note| {
+                note.method == "textDocument/publishDiagnostics"
+                    && note.params["uri"] == uri.as_str()
+            })
+            .map(|note| {
+                note.params["diagnostics"]
+                    .as_array()
+                    .cloned()
+                    .unwrap_or_default()
+            })
+    }
+
+    fn is_published(&self, relative: &str, code: &str) -> bool {
+        self.published(relative)
+            .unwrap_or_default()
+            .iter()
+            .any(|problem| problem["code"] == code)
+    }
+
+    fn wait_until_published(&mut self, relative: &str, code: &str) {
+        let deadline = Instant::now() + Duration::from_secs(60);
+        while !self.is_published(relative, code) {
+            assert!(
+                Instant::now() < deadline,
+                "no `{code}` for {relative}: {:?}",
+                self.published(relative)
+            );
+            self.receive();
+        }
+    }
+}
+
+fn a_card_is_the_same_before_and_after_saving() {
+    let mut client = Client::start("same-after-saving", &[], json!({}));
+    let saved = client.text(CUSTOMER_ORDERS);
+    client.open(CUSTOMER_ORDERS, &saved);
+    client.text_analysed(CUSTOMER_ORDERS, 1);
+    let typed = format!("{saved}-- the last word\n");
+    client.change(CUSTOMER_ORDERS, 2, &typed);
+    client.text_analysed(CUSTOMER_ORDERS, 2);
+    let places = [
+        ("as total_amount", 4),
+        ("orders.amount,", 8),
+        ("select * from {{ ref('hub_customer')", 7),
+        ("join links", 6),
+        ("sum(amount)", 1),
+        ("ref('hub_customer')", 7),
+        ("chunk_where", 3),
+    ];
+    let mut before = Vec::new();
+    for (marker, shift) in places {
+        let found = client.hover_in(CUSTOMER_ORDERS, &typed, marker, shift);
+        before.push(found.unwrap_or_else(|| panic!("no card at {marker}")));
+    }
+    client.save(CUSTOMER_ORDERS, &typed);
+    client.wait_for_the_project();
+    for ((marker, shift), earlier) in places.into_iter().zip(&before) {
+        let found = client.hover_in(CUSTOMER_ORDERS, &typed, marker, shift);
+        assert_eq!(found.as_ref(), Some(earlier), "{marker}");
+    }
+    client.shutdown();
+}
+
+fn a_card_is_the_same_where_a_thing_is_defined_and_used() {
+    let mut client = Client::start("same-everywhere", &[], json!({}));
+    let same = |client: &mut Client, places: &[(&str, &str, usize)]| {
+        let cards: Vec<String> = places
+            .iter()
+            .map(|(file, marker, shift)| {
+                client
+                    .hover(file, marker, *shift)
+                    .unwrap_or_else(|| panic!("no card at {marker} in {file}"))
+            })
+            .collect();
+        for card in &cards[1..] {
+            assert_eq!(card, &cards[0], "{places:?}");
+        }
+    };
+    same(
+        &mut client,
+        &[
+            (CUSTOMER_ORDERS, "links as (", 2),
+            (CUSTOMER_ORDERS, "join links", 6),
+        ],
+    );
+    same(
+        &mut client,
+        &[
+            (CUSTOMER_ORDERS, "as order_rank", 5),
+            (CUSTOMER_ORDERS, "order_rank = 1", 2),
+        ],
+    );
+    same(
+        &mut client,
+        &[
+            (DIM_CUSTOMER, "as customers", 5),
+            (DIM_CUSTOMER, "customers.hub_customer_hkey", 2),
+        ],
+    );
+    // A model by the name in `ref( )`, in its YAML entry and in scratch SQL.
+    let text = "select * from analytics.hub_customer\n";
+    client.open(SCRATCH, text);
+    let by_table_name = client.hover_in(SCRATCH, text, "hub_customer", 2).unwrap();
+    let cards = [
+        client
+            .hover(CUSTOMER_ORDERS, "ref('hub_customer')", 7)
+            .unwrap(),
+        client
+            .hover("models/raw_vault/_raw_vault.yml", "hub_customer", 2)
+            .unwrap(),
+        by_table_name,
+    ];
+    assert_eq!(cards[0], cards[1]);
+    assert_eq!(cards[0], cards[2]);
+    client.shutdown();
+}
+
+/// `saved` with `from` replaced by `to`.
+fn typed(saved: &str, from: &str, to: &str) -> String {
+    assert!(saved.contains(from), "{from}");
+    saved.replacen(from, to, 1)
+}
+
+const JINJA_NOTE: &str =
+    "_From before your last change: the Jinja of this file is not complete._";
+const SQL_NOTE: &str =
+    "_From before your last change: the SQL of this file is not complete._";
+const READING_NOTE: &str =
+    "_From before your last change: the project is being read again._";
+
+fn a_hover_in_changed_lines_has_no_card() {
+    let mut client = Client::start("changed-lines", &[], json!({}));
+    let saved = client.text(CUSTOMER_ORDERS);
+    client.open(CUSTOMER_ORDERS, &saved);
+    client.text_analysed(CUSTOMER_ORDERS, 1);
+    let broken = typed(
+        &saved,
+        "details.customer_name,",
+        "details.customer_nme, {{ ref('",
+    );
+    client.change(CUSTOMER_ORDERS, 2, &broken);
+    assert_eq!(client.text_analysed(CUSTOMER_ORDERS, 2), "jinjaIncomplete");
+    let inside = client.hover_in(CUSTOMER_ORDERS, &broken, "customer_nme", 11);
+    assert_eq!(inside, None, "a name typed since the analysis has no card");
+    let before = client.hover_in(CUSTOMER_ORDERS, &broken, "details.customer_nme", 2);
+    assert!(
+        before.is_some(),
+        "text the change did not touch keeps its card"
+    );
+    let outside = client.hover_in(CUSTOMER_ORDERS, &broken, "join links", 6);
+    assert!(
+        outside.is_some(),
+        "outside the change the last analysis answers"
+    );
+    let text_alone = client
+        .hover_in(CUSTOMER_ORDERS, &broken, "ref('\n", 1)
+        .unwrap();
+    assert!(text_alone.starts_with("**ref**"), "{text_alone}");
+    assert!(!text_alone.contains("From before"), "{text_alone}");
+    client.shutdown();
+}
+
+fn a_card_from_before_the_change_says_so() {
+    let mut client = Client::start("stale-cards", &[], json!({}));
+    let saved = client.text(CUSTOMER_ORDERS);
+    client.open(CUSTOMER_ORDERS, &saved);
+    client.text_analysed(CUSTOMER_ORDERS, 1);
+    let before = client
+        .hover_in(CUSTOMER_ORDERS, &saved, "join links", 6)
+        .unwrap();
+    assert!(!before.contains("From before"), "{before}");
+
+    let jinja = typed(
+        &saved,
+        "details.customer_name,",
+        "details.customer_name, {{ ref('",
+    );
+    client.change(CUSTOMER_ORDERS, 2, &jinja);
+    assert_eq!(client.text_analysed(CUSTOMER_ORDERS, 2), "jinjaIncomplete");
+    let found = client
+        .hover_in(CUSTOMER_ORDERS, &jinja, "join links", 6)
+        .unwrap();
+    assert_eq!(found, format!("{}\n\n{JINJA_NOTE}\n", before.trim_end()));
+
+    let sql = format!("{}\nwhere (\n", saved.trim_end());
+    client.change(CUSTOMER_ORDERS, 3, &sql);
+    client.text_analysed(CUSTOMER_ORDERS, 3);
+    let found = client
+        .hover_in(CUSTOMER_ORDERS, &sql, "join links", 6)
+        .unwrap();
+    assert_eq!(found, format!("{}\n\n{SQL_NOTE}\n", before.trim_end()));
+
+    client.change(CUSTOMER_ORDERS, 4, &saved);
+    client.text_analysed(CUSTOMER_ORDERS, 4);
+    client.request("dbtS2/reindex", Value::Null);
+    client.wait_for_status("indexing");
+    let reading = typed(&saved, "details.customer_name,", "details.customer_nme,");
+    client.change(CUSTOMER_ORDERS, 5, &reading);
+    let found = client
+        .hover_in(CUSTOMER_ORDERS, &reading, "join links", 6)
+        .unwrap();
+    assert_eq!(found, format!("{}\n\n{READING_NOTE}\n", before.trim_end()));
+    client.shutdown();
+}
+
+fn a_function_card_is_never_stale() {
+    let mut client = Client::start("function-never-stale", &[], json!({}));
+    let saved = client.text(CUSTOMER_ORDERS);
+    client.open(CUSTOMER_ORDERS, &saved);
+    client.text_analysed(CUSTOMER_ORDERS, 1);
+    let fresh = client
+        .hover_in(CUSTOMER_ORDERS, &saved, "sum(amount)", 1)
+        .unwrap();
+    assert!(fresh.contains("Here it returns decimal(40,2)."), "{fresh}");
+    let without_here = fresh.replace("Here it returns decimal(40,2).\n", "");
+    let states = [
+        format!("{} {{{{ ref('\n", saved.trim_end()),
+        format!("{}\nwhere (\n", saved.trim_end()),
+        typed(
+            &saved,
+            "details.customer_name,",
+            "upper(details.customer_name),",
+        ),
+    ];
+    for (index, text) in states.iter().enumerate() {
+        client.change(CUSTOMER_ORDERS, index as i32 + 2, text);
+        client.text_analysed(CUSTOMER_ORDERS, index as i32 + 2);
+        let found = client
+            .hover_in(CUSTOMER_ORDERS, text, "sum(amount)", 1)
+            .unwrap();
+        let expected = match index {
+            2 => &fresh,
+            _ => &without_here,
+        };
+        assert_eq!(
+            &found, expected,
+            "state {index}: no note, and the analysis only where it is current"
+        );
+    }
+    let new = client
+        .hover_in(CUSTOMER_ORDERS, &states[2], "upper(details", 1)
+        .unwrap();
+    assert!(new.starts_with("**upper**"), "{new}");
+    assert!(!new.contains("From before"), "{new}");
+    client.shutdown();
+}
+
+fn a_plain_word_has_no_card() {
+    let mut client = Client::start("plain-words", &[], json!({}));
+    for (marker, shift) in [
+        ("select\n    hub_customer_hkey", 2),
+        ("from joined", 1),
+        ("join details", 1),
+        ("group by", 1),
+        ("left join", 1),
+        (" on details", 2),
+        ("case when", 1),
+        ("then order_ts", 2),
+        ("partition by", 2),
+        ("desc\n", 1),
+        ("where dv_load_ts", 2),
+    ] {
+        let found = client.hover(CUSTOMER_ORDERS, marker, shift);
+        assert_eq!(found, None, "{marker}");
+    }
+    client.shutdown();
+}
+
+fn an_unknown_function_has_no_card() {
+    let mut client = Client::start("unknown-function", &[], json!({}));
+    let text = "select frobnicate(a), upper(b) from t\n";
+    client.open(SCRATCH, text);
+    assert_eq!(client.hover_in(SCRATCH, text, "frobnicate", 2), None);
+    assert!(client.hover_in(SCRATCH, text, "upper", 2).is_some());
+    let saved = client.text(CUSTOMER_ORDERS);
+    let typed = typed(
+        &saved,
+        "details.customer_name,",
+        "frobnicate(details.customer_name),",
+    );
+    client.open(CUSTOMER_ORDERS, &typed);
+    client.text_analysed(CUSTOMER_ORDERS, 1);
+    assert_eq!(
+        client.hover_in(CUSTOMER_ORDERS, &typed, "frobnicate", 2),
+        None
+    );
+    client.shutdown();
+}
+
+fn an_unknown_name_has_a_card_only_while_its_problem_is_not_shown() {
+    let sentence = golden("A name no input has");
+    let mut client = Client::start("unknown-name", &[], json!({}));
+    let saved = client.text(CUSTOMER_ORDERS);
+    client.open(CUSTOMER_ORDERS, &saved);
+    client.text_analysed(CUSTOMER_ORDERS, 1);
+    let typed = typed(&saved, "orders.amount,", "orders.amont,");
+    client.change(CUSTOMER_ORDERS, 2, &typed);
+    client.text_analysed(CUSTOMER_ORDERS, 2);
+    let early = client.hover_in(CUSTOMER_ORDERS, &typed, "orders.amont", 8);
+    // The server answers and publishes in turn: what had not arrived before the
+    // answer was not shown when it was given.
+    match client.is_published(CUSTOMER_ORDERS, "unknown-column") {
+        false => assert_eq!(early.map(|card| plain(&card)), Some(sentence.clone())),
+        true => assert_eq!(early, None),
+    }
+    client.wait_until_published(CUSTOMER_ORDERS, "unknown-column");
+    let shown = client.published(CUSTOMER_ORDERS).unwrap();
+    assert_eq!(
+        shown[0]["message"],
+        sentence.as_str(),
+        "the card says what the problem says"
+    );
+    let later = client.hover_in(CUSTOMER_ORDERS, &typed, "orders.amont", 8);
+    assert_eq!(later, None, "the editor shows the sentence itself");
+    client.shutdown();
+
+    let off = json!({"diagnostics": {"asYouType": false}});
+    let mut client = Client::start("unknown-name-on-save", &[], off);
+    client.open(CUSTOMER_ORDERS, &saved);
+    client.text_analysed(CUSTOMER_ORDERS, 1);
+    client.change(CUSTOMER_ORDERS, 2, &typed);
+    client.text_analysed(CUSTOMER_ORDERS, 2);
+    let found = client.hover_in(CUSTOMER_ORDERS, &typed, "orders.amont", 8);
+    assert_eq!(found.map(|card| plain(&card)), Some(sentence));
+    assert!(!client.is_published(CUSTOMER_ORDERS, "unknown-column"));
+    client.save(CUSTOMER_ORDERS, &typed);
+    client.wait_for_the_project();
+    client.wait_until_published(CUSTOMER_ORDERS, "unknown-column");
+    let found = client.hover_in(CUSTOMER_ORDERS, &typed, "orders.amont", 8);
+    assert_eq!(found, None, "saved: the problem is shown");
+    client.shutdown();
+}
+
+/// The targets of the links of a card.
+fn links_of(markdown: &str) -> Vec<String> {
+    let mut targets = Vec::new();
+    let mut in_code = false;
+    for line in markdown.lines() {
+        if line.starts_with("```") {
+            in_code = !in_code;
+        }
+        if in_code {
+            continue;
+        }
+        let mut rest = line;
+        while let Some(found) = rest.find("](") {
+            let after = &rest[found + 2..];
+            let end = after.find(')').unwrap_or(after.len());
+            let escaped = rest[..found].ends_with('\\');
+            if !escaped {
+                targets.push(after[..end].to_string());
+            }
+            rest = &after[end..];
+        }
+    }
+    targets
+}
+
+fn decode_percent(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut decoded = Vec::new();
+    let mut index = 0;
+    while index < bytes.len() {
+        let hex = text.get(index + 1..index + 3);
+        match (
+            bytes[index],
+            hex.and_then(|hex| u8::from_str_radix(hex, 16).ok()),
+        ) {
+            (b'%', Some(byte)) => {
+                decoded.push(byte);
+                index += 3;
+            }
+            (byte, _) => {
+                decoded.push(byte);
+                index += 1;
+            }
+        }
+    }
+    String::from_utf8(decoded).unwrap()
+}
+
+/// Every place the golden gives a card for, and more that name files.
+fn gather_cards(client: &mut Client) -> Vec<(String, String)> {
+    let mut cards = Vec::new();
+    for place in golden_places() {
+        let found = client.hover(place.file, place.marker, place.shift);
+        cards.push((place.sentence.to_string(), found.unwrap()));
+    }
+    for (file, marker, shift) in [
+        (CUSTOMER_ORDERS, "details.customer_name,", 12),
+        (CUSTOMER_ORDERS, "sum(amount)", 5),
+        (DIM_CUSTOMER, "customers.customer_bk", 12),
+        (MARTS_YAML, "- name: customer_orders", 12),
+        ("models/sources.yml", "- name: sat_order", 10),
+        ("models/sources.yml", "name: amount", 8),
+    ] {
+        let found = client.hover(file, marker, shift);
+        cards.push((format!("{marker} of {file}"), found.unwrap()));
+    }
+    cards
+}
+
+fn every_name_in_a_card_is_a_link_that_resolves() {
+    let mut client = Client::start("links-resolve", &[], json!({}));
+    let root = client.root.display().to_string();
+    for (place, card) in gather_cards(&mut client) {
+        for target in links_of(&card) {
+            if target.starts_with("https://docs.singlestore.com/")
+                || target.starts_with("command:dbtS2.showChunkPlan?")
+            {
+                continue;
+            }
+            let uri = target
+                .strip_prefix("file://")
+                .unwrap_or_else(|| panic!("{place}: {target} is no file"));
+            let (path, place_in_file) = uri.split_once("#L").expect("a line");
+            let path = decode_percent(path);
+            let relative = path
+                .strip_prefix(&format!("{root}/"))
+                .unwrap_or_else(|| panic!("{place}: {path} is outside the project"));
+            let text = std::fs::read_to_string(client.root.join(relative))
+                .unwrap_or_else(|_| panic!("{place}: {relative} is no file"));
+            let (line, column) = match place_in_file.split_once(',') {
+                Some((line, column)) => (line, Some(column)),
+                None => (place_in_file, None),
+            };
+            let line: usize = line.parse().unwrap();
+            assert!(
+                (1..=text.lines().count().max(1)).contains(&line),
+                "{place}: line {line} of {relative}"
+            );
+            if let Some(column) = column {
+                let width = text
+                    .lines()
+                    .nth(line - 1)
+                    .unwrap_or_default()
+                    .chars()
+                    .count();
+                let column: usize = column.parse().unwrap();
+                assert!((1..=width + 1).contains(&column), "{place}: {target}");
+            }
+        }
+        for line in card.lines().filter(|line| line.starts_with("- ")) {
+            assert!(
+                line.starts_with("- [") || line.starts_with("- +"),
+                "{place}: {line}"
+            );
+        }
+    }
+    client.shutdown();
+}
+
+fn no_card_links_to_a_command_but_the_chunk_plan() {
+    let mut client = Client::start("links-commands", &[], json!({}));
+    let mut seen_chunk_plan = false;
+    for (place, card) in gather_cards(&mut client) {
+        for target in links_of(&card) {
+            if target.contains("command:") {
+                assert!(
+                    target
+                        .starts_with("command:dbtS2.showChunkPlan?%5B%22file%3A%2F%2F"),
+                    "{place}: {target}"
+                );
+                seen_chunk_plan = true;
+            }
+        }
+    }
+    assert!(
+        seen_chunk_plan,
+        "the card of `chunks` offers the chunk plan"
+    );
+    client.shutdown();
+}
+
+const ATTACK: &str = "See [x](command:workbench.action.openSettings) <img src=x onerror=alert(1)> **bold** `code` ![i](https://evil.example/x.png)";
+
+/// What a card says of it: no link, no bold, no code, no tag.
+const ESCAPED_ATTACK: &str = "See \\[x\\](command:workbench.action.openSettings) \\<img src=x onerror=alert(1)> \\*\\*bold\\*\\* \\`code\\` !\\[i\\](https://evil.example/x.png)";
+
+fn a_description_from_yaml_cannot_make_a_link_or_a_command() {
+    let yaml = std::fs::read_to_string(lint_vault().join(MARTS_YAML)).unwrap();
+    let yaml = typed(
+        &yaml,
+        "  - name: customer_orders\n    config:",
+        &format!("  - name: customer_orders\n    description: '{ATTACK}'\n    config:"),
+    );
+    let yaml = typed(
+        &yaml,
+        "      shard_key: hub_customer_hkey\n",
+        &format!(
+            "      shard_key: hub_customer_hkey\n    columns:\n      - name: total_amount\n        description: '{ATTACK}'\n"
+        ),
+    );
+    let mut client =
+        Client::start("description-attack", &[(MARTS_YAML, &yaml)], json!({}));
+    let cards = [
+        client
+            .hover(CUSTOMER_ORDERS, "ref('hub_customer')", 7)
+            .unwrap(),
+        client
+            .hover(MARTS_YAML, "- name: customer_orders", 12)
+            .unwrap(),
+        client.hover(CUSTOMER_ORDERS, "as total_amount", 4).unwrap(),
+    ];
+    assert!(
+        !cards[0].contains("workbench"),
+        "the model read by this one has no description"
+    );
+    for card in &cards[1..] {
+        assert!(card.lines().any(|line| line == ESCAPED_ATTACK), "{card}");
+        assert!(
+            links_of(card)
+                .iter()
+                .all(|target| !target.contains("command:workbench")),
+            "{card}"
+        );
+    }
+    client.shutdown();
+}
+
+fn an_environment_variable_never_shows_its_value() {
+    let mut client = Client::start("env-secret", &[], json!({}));
+    let text = "select {{ env_var('DBT_S2_HOVER_SECRET') }}, {{ env_var('DBT_S2_NOT_SET', 'a default') }}, {{ env_var('S2_PASSWORD') }}\n";
+    client.open(SCRATCH, text);
+    let found = client
+        .hover_in(SCRATCH, text, "DBT_S2_HOVER_SECRET", 2)
+        .unwrap();
+    assert_eq!(
+        found.trim_end(),
+        "**DBT_S2_HOVER_SECRET** · environment variable · set"
+    );
+    assert!(!found.contains(HOVER_SECRET), "{found}");
+    let found = client.hover_in(SCRATCH, text, "DBT_S2_NOT_SET", 2).unwrap();
+    assert!(found.contains("not set, so 'a default'"), "{found}");
+    let offline = &PLACEHOLDERS
+        .get()
+        .unwrap()
+        .iter()
+        .find(|p| p.name == "S2_PASSWORD")
+        .unwrap()
+        .value;
+    let found = client.hover_in(SCRATCH, text, "S2_PASSWORD", 2).unwrap();
+    assert!(
+        found.contains("environment variable · not set"),
+        "a placeholder is no value: {found}"
+    );
+    assert!(!found.contains(offline.as_str()), "{found}");
+    client.shutdown();
+}
+
+fn a_table_card_shows_warehouse_rows_only_after_a_sync() {
+    let mut client = Client::start("warehouse-rows", &[], json!({}));
+    for (file, marker, shift) in [
+        (CUSTOMER_ORDERS, "ref('hub_customer')", 7),
+        (MARTS_YAML, "- name: customer_orders", 12),
+        ("models/sources.yml", "- name: sat_order", 10),
+    ] {
+        let found = client.hover(file, marker, shift).unwrap();
+        assert!(!found.contains("In the warehouse"), "{found}");
+    }
+    client.shutdown();
+}
+
+fn yaml_names_and_keys_have_cards() {
+    let files = [
+        MARTS_YAML,
+        "models/sources.yml",
+        "models/raw_vault/_raw_vault.yml",
+    ];
+    let mut client = Client::start("yaml-cards", &[], json!({}));
+    let published: Vec<_> = files.iter().map(|file| client.published(file)).collect();
+    let texts: Vec<String> = files.iter().map(|file| client.text(file)).collect();
+    for (file, text) in files.iter().zip(&texts) {
+        client.open(file, text);
+    }
+    let card = |client: &mut Client, file: &str, marker: &str, shift: usize| {
+        client.hover(file, marker, shift)
+    };
+    let found = card(
+        &mut client,
+        "models/raw_vault/_raw_vault.yml",
+        "- name: hub_customer",
+        12,
+    )
+    .unwrap();
+    assert_eq!(plain(&found), golden("Line 2, `hub_customer` inside"));
+    let found =
+        card(&mut client, "models/sources.yml", "- name: sat_order", 10).unwrap();
+    assert_eq!(
+        plain(&found),
+        golden("line 1, inside `{{ source('raw', 'sat_order') }}`")
+    );
+    let found = card(&mut client, "models/sources.yml", "name: amount", 8).unwrap();
+    assert!(
+        found.starts_with("**amount** · source column · decimal(18,2)"),
+        "{found}"
+    );
+    let found = card(&mut client, MARTS_YAML, "- name: customer_bk", 12).unwrap();
+    assert!(found.starts_with("**customer_bk** ·"), "{found}");
+    let found = card(&mut client, MARTS_YAML, "materialized: table", 3).unwrap();
+    assert!(
+        found.starts_with("**materialized** · setting · dbt"),
+        "{found}"
+    );
+    let found = card(&mut client, MARTS_YAML, "sort_key: [customer_bk]", 2).unwrap();
+    assert!(found.contains("Here: customer_bk"), "{found}");
+    for (file, marker, shift) in [
+        (MARTS_YAML, "version", 2),
+        (MARTS_YAML, "models:", 2),
+        (MARTS_YAML, "swap", 1),
+        (MARTS_YAML, "allow: [chunk-group]", 1),
+        ("models/sources.yml", "database: raw_vault", 2),
+        ("models/sources.yml", "- name: raw", 9),
+    ] {
+        assert_eq!(client.hover(file, marker, shift), None, "{marker}");
+    }
+    let after: Vec<_> = files.iter().map(|file| client.published(file)).collect();
+    assert_eq!(
+        after, published,
+        "an open YAML file gets no problems of its own"
+    );
+    client.shutdown();
+}
+
+fn a_yaml_file_that_does_not_parse_has_no_card() {
+    let mut client = Client::start("yaml-broken", &[], json!({}));
+    let broken = "models:\n  - name: customer_orders\n    config: [shard_key: \n";
+    client.open("models/broken.yml", broken);
+    assert_eq!(
+        client.hover_in("models/broken.yml", broken, "customer_orders", 2),
+        None
+    );
+    let saved = client.text(MARTS_YAML);
+    let before = client.published(MARTS_YAML);
+    client.open(MARTS_YAML, &saved);
+    assert!(
+        client
+            .hover_in(MARTS_YAML, &saved, "- name: customer_orders", 12)
+            .is_some()
+    );
+    let typed = typed(
+        &saved,
+        "    config:\n      materialized: table\n      full_refresh_strategy",
+        "    config: [\n      materialized: table\n      full_refresh_strategy",
+    );
+    client.change(MARTS_YAML, 2, &typed);
+    assert_eq!(
+        client.hover_in(MARTS_YAML, &typed, "- name: customer_orders", 12),
+        None
+    );
+    assert_eq!(client.published(MARTS_YAML), before, "no error of its own");
+    assert_eq!(client.published("models/broken.yml"), None);
+    client.shutdown();
+}
+
+fn scratch_sql_has_cards_for_its_tables_and_functions() {
+    let mut client = Client::start("scratch-cards", &[], json!({}));
+    let text = "select upper(name), count(*)\nfrom analytics.hub_customer\njoin sat_order using (hub_order_hkey)\nwhere x in (select y from analytics.no_such_table)\n";
+    client.open(SCRATCH, text);
+    let found = client.hover_in(SCRATCH, text, "upper", 2).unwrap();
+    assert!(found.starts_with("**upper**("), "{found}");
+    let found = client.hover_in(SCRATCH, text, "count", 2).unwrap();
+    assert!(found.starts_with("**count**("), "{found}");
+    let found = client
+        .hover_in(SCRATCH, text, "analytics.hub_customer", 12)
+        .unwrap();
+    assert_eq!(plain(&found), golden("Line 2, `hub_customer` inside"));
+    let found = client
+        .hover_in(SCRATCH, text, "sat_order using", 2)
+        .unwrap();
+    assert!(
+        found.starts_with("**sat_order** · table in analytics"),
+        "{found}"
+    );
+    assert_eq!(client.hover_in(SCRATCH, text, "no_such_table", 2), None);
+    assert_eq!(client.hover_in(SCRATCH, text, "where x", 1), None);
+    client.shutdown();
+}
+
+fn a_copied_column_shows_the_description_of_the_column_it_reads() {
+    let sources =
+        std::fs::read_to_string(lint_vault().join("models/sources.yml")).unwrap();
+    let described = typed(
+        &sources,
+        "          - name: segment\n            data_type: varchar(20)\n",
+        "          - name: segment\n            data_type: varchar(20)\n            description: The market segment sales assigned; empty for customers older than 2019.\n",
+    );
+    let model = "models/marts/segments.sql";
+    let reading = "with details as (\n    select * from {{ ref('sat_customer') }}\n),\nshaped as (\n    select\n        details.segment\n    from details\n)\nselect * from shaped\n";
+    let extra = [("models/sources.yml", described.as_str()), (model, reading)];
+    let mut client = Client::start("inherited-description", &extra, json!({}));
+    let found = client.hover(model, "details.segment", 10).unwrap();
+    let sentence = "When the YAML describes a model, a source table or a column";
+    assert_eq!(plain(&found), golden_next(sentence, 1));
+    client.shutdown();
+}

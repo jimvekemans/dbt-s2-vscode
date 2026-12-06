@@ -314,7 +314,7 @@ pub struct RenderIndex {
     pub items: Vec<TextSpan>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LocatedSymbol {
     pub name: String,
     pub kind: SymbolKind,
@@ -651,6 +651,19 @@ impl ProjectIndex {
 
     pub fn has_macro(&self, name: &str) -> bool {
         self.macros.contains_key(&name.to_lowercase())
+    }
+
+    /// The file of a macro of the project or a package, and the 0-based line it starts.
+    pub fn find_macro_definition(&self, name: &str) -> Option<(&Path, u32)> {
+        let found = self.macros.get(&name.to_lowercase())?;
+        Some((found.path.as_path(), found.line))
+    }
+
+    /// A macro the fork ships inside itself: only its name is known.
+    pub fn has_engine_macro(&self, name: &str) -> bool {
+        self.engine_macros
+            .iter()
+            .any(|known| known.eq_ignore_ascii_case(name))
     }
 
     fn prepare_file_index(&self, node: &NodeId) -> Option<FileIndex> {
