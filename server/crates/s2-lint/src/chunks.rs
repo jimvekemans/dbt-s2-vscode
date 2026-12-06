@@ -183,6 +183,11 @@ pub(crate) fn analyze_query(
         groupings: 0,
         windows: 0,
         saw_unknown: false,
+        unresolved: lineage
+            .column_lookups
+            .iter()
+            .map(|lookup| lookup.at)
+            .collect(),
     };
     let mut not_followed = false;
     for tag in &tags {
@@ -456,6 +461,24 @@ fn follow_tag(
     }
 }
 
+/// The select item a span lies in: a window's whole `over (…)` with it.
+fn find_select_item(select: &SelectBlock, within: Span) -> Span {
+    let position = |at: Location| (at.line, at.column);
+    select
+        .outputs
+        .iter()
+        .find_map(|output| match output {
+            BlockOutput::Column { at, .. }
+                if position(at.start) <= position(within.start)
+                    && position(within.end) <= position(at.end) =>
+            {
+                Some(*at)
+            }
+            _ => None,
+        })
+        .unwrap_or(within)
+}
+
 /// A byte range of the text as a parser span.
 pub(crate) fn span_of(text: &SqlText, located: TextSpan) -> Span {
     let start = text.line_column(located.start);
@@ -673,9 +696,21 @@ struct Walker<'s> {
     groupings: usize,
     windows: usize,
     saw_unknown: bool,
+    /// Column references that name nothing, or more than one thing: what reads them
+    /// gets no verdict.
+    unresolved: Vec<Span>,
 }
 
 impl Walker<'_> {
+    /// The unresolved names inside `within`: a condition, a GROUP BY, a window.
+    fn reads_unresolved(&self, within: Span) -> bool {
+        let position = |at: Location| (at.line, at.column);
+        self.unresolved.iter().any(|span| {
+            position(within.start) <= position(span.start)
+                && position(span.end) <= position(within.end)
+        })
+    }
+
     fn evaluate(&mut self, id: BlockId) -> BlockState {
         if let Some(Some(state)) = self.states.get(id.0) {
             return state.clone();
@@ -880,6 +915,15 @@ impl Walker<'_> {
             let Some(right) = inputs.get(join.input).cloned() else {
                 continue;
             };
+            if join
+                .conditions
+                .iter()
+                .any(|condition| self.reads_unresolved(condition.at()))
+            {
+                self.saw_unknown = true;
+                rows = Rows::Unknown;
+                continue;
+            }
             let own = equalities_in(&join.conditions);
             let mut equalities = earlier.clone();
             equalities.add_both_ways(own.clone());
@@ -1063,6 +1107,12 @@ impl Walker<'_> {
     }
 
     fn check_grouping(&mut self, select: &SelectBlock, keys: Vec<Key>) -> Rows {
+        if let Grouping::Keys { at, .. } = &select.grouping
+            && self.reads_unresolved(*at)
+        {
+            self.saw_unknown = true;
+            return Rows::Unknown;
+        }
         match &select.grouping {
             Grouping::None => Rows::Chunked(keys),
             Grouping::WholeResult { at } => {
@@ -1110,6 +1160,9 @@ impl Walker<'_> {
 
     fn check_windows(&mut self, select: &SelectBlock, keys: &[Key]) {
         for window in &select.windows {
+            if self.reads_unresolved(find_select_item(select, window.at)) {
+                continue;
+            }
             let partitioned_by_key =
                 window.partition_by.iter().any(|group_key| match group_key {
                     GroupKey::Column(column) => keys.iter().any(|key| {

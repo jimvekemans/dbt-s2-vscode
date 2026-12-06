@@ -489,3 +489,37 @@ fn chunk_plan_not_checked_matches_the_golden() {
         .trim_end();
     assert_eq!(text.trim_end().lines().last(), Some(golden));
 }
+
+/// Rule 3 of `errors.md`: nothing about what is not known. The unknown name is the
+/// one problem.
+#[test]
+fn a_lint_says_nothing_about_a_join_with_an_unknown_column() {
+    let joined = |condition: &str| {
+        format!(
+            "with {}, {}\nselect a.k, b.w from a join b on {condition}",
+            import("a", "a", "k"),
+            import("b", "b", "k")
+        )
+    };
+    assert_eq!(findings_of(&joined("b.k = a.k")), Vec::<String>::new());
+    assert_eq!(findings_of(&joined("b.kk = a.k")), Vec::<String>::new());
+    assert_eq!(
+        findings_of(&joined("b.k = a.kk and b.p = a.m")),
+        Vec::<String>::new()
+    );
+    let grouped = format!(
+        "with {}\nselect a.m, count(*) as n from a group by a.mm",
+        import("a", "a", "k")
+    );
+    assert_eq!(findings_of(&grouped), Vec::<String>::new());
+    let windowed = format!(
+        "with {}\nselect a.k, row_number() over (partition by a.mm order by a.v) as r from a",
+        import("a", "a", "k")
+    );
+    assert_eq!(findings_of(&windowed), Vec::<String>::new());
+    let known_group = format!(
+        "with {}\nselect a.m, count(*) as n from a group by a.m",
+        import("a", "a", "k")
+    );
+    assert_eq!(findings_of(&known_group), ["chunk-group 2:43"]);
+}
