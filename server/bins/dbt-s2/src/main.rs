@@ -14,6 +14,7 @@ mod lint;
 mod live;
 mod output;
 mod preview;
+mod rename;
 mod shadow;
 mod source;
 mod sync;
@@ -67,6 +68,7 @@ fn main() -> miette::Result<ExitCode> {
         Command::Format(args) => return format::run_format(args),
         Command::Hover(args) => return hover::run_hover(&cli, args, &environment),
         Command::Complete(args) => return complete::run_complete(&cli, args),
+        Command::Rename(args) => return rename::run_rename(&cli, args),
         Command::Functions(args) => return complete::run_functions(args),
     };
     done.map(|()| ExitCode::SUCCESS)

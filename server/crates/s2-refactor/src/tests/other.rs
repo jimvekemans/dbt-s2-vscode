@@ -168,3 +168,14 @@ fn or_into_the_one_yaml_file_of_its_folder() {
         "  - name: customer_keys\n    description: \"\"\n    columns:\n      - name: hub_customer_hkey\n        description: \"\"\n      - name: customer_bk\n        description: \"\"\n"
     ), "{text}");
 }
+
+#[test]
+fn the_model_entry_at_a_place_of_a_properties_file() {
+    let vault = Vault::rename_vault();
+    let text = vault.text("models/marts/marts.yml");
+    let at = |marker: &str| text.find(marker).unwrap();
+    let found = |offset| crate::find_model_entry_at(text, offset);
+    assert_eq!(found(at("chunks: 4")), Some("customer_orders".to_string()));
+    assert_eq!(found(at("all_keys")), Some("all_keys".to_string()));
+    assert_eq!(found(at("version")), None);
+}

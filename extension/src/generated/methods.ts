@@ -24,6 +24,7 @@ export const EXPLAIN_RULE = "dbtS2/explainRule";
 export const LINT_OPTIONS = "dbtS2/lintOptions";
 export const EDITOR_OPTIONS = "dbtS2/editorOptions";
 export const FORMAT_DOCUMENT = "dbtS2/formatDocument";
+export const CHANGE_PLACES = "dbtS2/changePlaces";
 export const PREVIEW_MODEL_COMMAND = "dbtS2.previewModel";
 export const PREVIEW_CTE_COMMAND = "dbtS2.previewCte";
 export const SHOW_CHUNK_PLAN_COMMAND = "dbtS2.showChunkPlan";

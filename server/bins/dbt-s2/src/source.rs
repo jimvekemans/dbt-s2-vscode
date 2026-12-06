@@ -106,6 +106,7 @@ fn find_project(cli: &Cli) -> Option<(&EngineArgs, &Path)> {
         Command::Hover(args) | Command::Complete(args) => {
             Some((&args.engine, args.project.as_path()))
         }
+        Command::Rename(args) => Some((&args.engine, args.project.as_path())),
         command => {
             let source = command.source()?;
             Some((&source.engine, source.project.as_deref()?))
