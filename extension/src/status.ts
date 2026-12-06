@@ -99,9 +99,12 @@ export class StatusBar implements vscode.Disposable {
     }
     const doc = vscode.window.activeTextEditor?.document;
     const route = this.projects.routeFor(doc);
+    const formatNote = doc ? this.projects.formatNote(doc.uri.toString()) : undefined;
+    if (formatNote && !this.item.text.endsWith("$(warning)")) this.item.text += " $(warning)";
     const lines = [
       route?.scratch && route.server === server ? scratchLine(server.name) : undefined,
       doc ? this.projects.analysed.line(doc.uri.toString()) : undefined,
+      formatNote,
     ];
     for (const line of lines.filter((l) => l !== undefined)) {
       tooltip.appendMarkdown("\n\n");

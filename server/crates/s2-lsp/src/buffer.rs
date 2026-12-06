@@ -2,8 +2,9 @@
 //! traced and linted as its saved file is, on the worker that owns the engine.
 
 use std::collections::BTreeSet;
+use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use lsp_types::Diagnostic;
@@ -18,10 +19,14 @@ use s2_sourcemap::{SourceMap, TextSpan};
 use s2_sql::{LineColumn, SqlText, Utf16Position};
 
 use crate::analysis::{Analysis, BufferIndex, range_of};
-use crate::diagnostics::{gather_buffer_diagnostics, prepare_jinja_diagnostic};
+use crate::diagnostics::{
+    describe_jinja_problem, gather_buffer_diagnostics, move_fix_data,
+    prepare_jinja_diagnostic, prepare_jinja_problem_diagnostic,
+};
 use crate::documents::TextChange;
 use crate::lint::lint_buffer;
-use crate::protocol::TextRange;
+use crate::protocol::{TextPosition, TextRange};
+use s2_draft::{JinjaProblem, check_jinja, scan_jinja};
 
 /// Time spent per step of one analysis.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -48,6 +53,21 @@ pub enum BufferOutcome {
     Blocked(Blocked),
     /// No model of the project is defined by this file.
     NotInProject,
+    /// The project is being read; the text is read when it is.
+    WaitingForProject,
+    /// A file that is no model: only its own text is checked.
+    TextOnly {
+        diagnostics: Vec<Diagnostic>,
+        scratch: Scratch,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Scratch {
+    /// Scratch SQL: every request but code actions answers empty.
+    Sql,
+    /// A macro file: requests answer as for the saved file.
+    MacroFile,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -57,12 +77,21 @@ pub enum Blocked {
         at: Option<TemplatePlace>,
     },
     TookTooLong,
+    /// A Jinja problem in dbt S2's words, at its place in the text.
+    JinjaText(JinjaProblem),
+    /// The analysis stopped on a fault of dbt S2.
+    Failed {
+        message: String,
+    },
 }
 
 impl Blocked {
     pub fn message(&self) -> String {
         match self {
-            Blocked::Jinja { message, .. } => message.clone(),
+            Blocked::Jinja { message, .. } | Blocked::Failed { message } => {
+                message.clone()
+            }
+            Blocked::JinjaText(problem) => problem.message.clone(),
             Blocked::TookTooLong => CannotRender::TookTooLong.to_string(),
         }
     }
@@ -81,6 +110,8 @@ pub struct BufferContext<'a> {
     pub project: &'a mut IndexedProject,
     pub served: &'a Analysis,
     pub skipped_rules: &'a BTreeSet<Rule>,
+    /// This file's lint diagnostics of the last index run, at the saved text.
+    pub served_lint: &'a [Diagnostic],
 }
 
 pub fn analyse_buffer(
@@ -102,7 +133,14 @@ pub fn analyse_buffer(
         };
     };
     let started = Instant::now();
-    let rendered = render_variants(context.engine, &saved, text);
+    let macro_names = context.served.project_index().macro_names();
+    if let Some(problem) = check_jinja(&scan_jinja(text)).into_iter().next() {
+        return BufferAnalysis {
+            outcome: BufferOutcome::Blocked(Blocked::JinjaText(problem)),
+            times,
+        };
+    }
+    let rendered = render_variants(context.engine, &saved, text, &macro_names);
     times.render = started.elapsed();
     let (node, problems) = match rendered {
         Ok(rendered) => rendered,
@@ -110,10 +148,16 @@ pub fn analyse_buffer(
     };
 
     let started = Instant::now();
+    fail_on_request(&node.name);
     let lineage = context.project.trace_buffer(&node, &problems);
     times.trace = started.elapsed();
 
     let started = Instant::now();
+    let saved_text = context
+        .served
+        .indexed_template(node.file_path.as_deref().unwrap_or(Path::new("")))
+        .unwrap_or_default();
+    let project_wide = move_diagnostics(context.served_lint, saved_text, text);
     let (lint, chunk_plan) =
         with_node_swapped(context.project, &node, &lineage, |project| {
             lint_buffer(
@@ -122,6 +166,7 @@ pub fn analyse_buffer(
                 &node.id,
                 text,
                 context.skipped_rules,
+                &project_wide,
             )
         });
     times.lint = started.elapsed();
@@ -163,6 +208,7 @@ fn render_variants(
     engine: &EngineProject,
     saved: &ProjectNode,
     text: &str,
+    macro_names: &[String],
 ) -> Result<(ProjectNode, Vec<RenderProblem>), BufferOutcome> {
     let mut node = saved.clone();
     node.renders.clear();
@@ -194,12 +240,17 @@ fn render_variants(
                 at: None,
             },
         };
+        let message = describe_engine_message(&failure);
         problems.push(RenderProblem {
             node: saved.id.clone(),
             variant,
             kind: ProblemKind::NotCompiled,
-            message: describe_engine_message(&failure),
+            message: message.clone(),
         });
+        let failure = match describe_jinja_problem(text, Some(&message), macro_names) {
+            Some(problem) => Blocked::JinjaText(problem),
+            None => failure,
+        };
         first_failure.get_or_insert(failure);
     }
     match (node.renders.is_empty(), first_failure) {
@@ -245,7 +296,7 @@ fn with_node_swapped<T>(
     let id: &NodeId = &node.id;
     let saved_node = project.snapshot.nodes.insert(id.clone(), node.clone());
     let saved_lineage = project.lineage.replace_node(lineage.clone());
-    let result = step(project);
+    let result = catch_unwind(AssertUnwindSafe(|| step(project)));
     match saved_node {
         Some(saved) => project.snapshot.nodes.insert(id.clone(), saved),
         None => project.snapshot.nodes.remove(id),
@@ -253,7 +304,51 @@ fn with_node_swapped<T>(
     if let Some(saved) = saved_lineage {
         project.lineage.replace_node(saved);
     }
-    result
+    result.unwrap_or_else(|panic| resume_unwind(panic))
+}
+
+/// The analysis of one file, where a panic costs that analysis only.
+pub fn analyse_buffer_safely(
+    context: &mut BufferContext,
+    path: &Path,
+    text: &str,
+) -> BufferAnalysis {
+    let outcome =
+        catch_unwind(AssertUnwindSafe(|| analyse_buffer(context, path, text)));
+    outcome.unwrap_or_else(|panic| BufferAnalysis {
+        outcome: BufferOutcome::Blocked(Blocked::Failed {
+            message: describe_panic(panic.as_ref()),
+        }),
+        times: StepTimes::default(),
+    })
+}
+
+pub fn describe_panic(payload: &(dyn std::any::Any + Send)) -> String {
+    payload
+        .downcast_ref::<String>()
+        .cloned()
+        .or_else(|| payload.downcast_ref::<&str>().map(|text| text.to_string()))
+        .unwrap_or_else(|| "no reason given".to_string())
+}
+
+static FAILING_MODEL: Mutex<Option<String>> = Mutex::new(None);
+
+/// For tests: the analysis of typed text of this model panics, as a fault would.
+#[doc(hidden)]
+pub fn fail_analysis_of(model: Option<&str>) {
+    *FAILING_MODEL
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner()) = model.map(str::to_string);
+}
+
+fn fail_on_request(model: &str) {
+    let failing = FAILING_MODEL
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if failing.as_deref() == Some(model) {
+        drop(failing);
+        panic!("the analysis of {model} was made to fail");
+    }
 }
 
 /// The diagnostics shown for text on screen that differs from the last analysed
@@ -270,6 +365,24 @@ pub fn compose_buffer_diagnostics(
     let Some((blocked_text, reason)) = blocked else {
         return moved;
     };
+    if matches!(reason, Blocked::Failed { .. }) {
+        return moved;
+    }
+    if let Blocked::JinjaText(problem) = reason {
+        let error =
+            prepare_jinja_problem_diagnostic(&SqlText::new(blocked_text), problem);
+        let on_screen_error =
+            move_diagnostics(std::slice::from_ref(&error), blocked_text, on_screen);
+        for error in on_screen_error {
+            let known = moved.iter().any(|diagnostic| {
+                diagnostic.range == error.range && diagnostic.message == error.message
+            });
+            if !known {
+                moved.push(error);
+            }
+        }
+        return moved;
+    }
     let blocked_sql = SqlText::new(blocked_text);
     let changed = TextChange::between(analysed, blocked_text)
         .region()
@@ -277,7 +390,9 @@ pub fn compose_buffer_diagnostics(
     let elsewhere = range_of(&blocked_sql, changed);
     let (message, at) = match reason {
         Blocked::Jinja { message, at } => (message.clone(), at.as_ref()),
-        Blocked::TookTooLong => (reason.message(), None),
+        Blocked::TookTooLong | Blocked::Failed { .. } | Blocked::JinjaText(_) => {
+            (reason.message(), None)
+        }
     };
     let place = at.map(|place| {
         let at = LineColumn {
@@ -327,10 +442,28 @@ pub fn move_diagnostics(
         .iter()
         .filter_map(|diagnostic| {
             let range = move_range(&change, &before, &after, diagnostic.range)?;
-            Some(Diagnostic {
+            let mut moved = Diagnostic {
                 range,
                 ..diagnostic.clone()
-            })
+            };
+            move_fix_data(&mut moved, &|range: TextRange| {
+                let range = lsp_types::Range::new(
+                    lsp_types::Position::new(range.start.line, range.start.character),
+                    lsp_types::Position::new(range.end.line, range.end.character),
+                );
+                let moved = move_range(&change, &before, &after, range)?;
+                Some(TextRange {
+                    start: TextPosition {
+                        line: moved.start.line,
+                        character: moved.start.character,
+                    },
+                    end: TextPosition {
+                        line: moved.end.line,
+                        character: moved.end.character,
+                    },
+                })
+            });
+            Some(moved)
         })
         .collect()
 }

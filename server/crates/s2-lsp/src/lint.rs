@@ -10,12 +10,13 @@ use lsp_types::{
     DiagnosticRelatedInformation, DiagnosticSeverity, Location, NumberOrString,
     Position, Range,
 };
-use s2_graph::{IndexedProject, NodeLineage};
+use s2_graph::{CoverageReport, IndexedProject, NodeLineage};
 use s2_lint::{
     ChunkPlan, ChunkSetup, FilePlace, LintOptions, Locator, NotChunkedReason, Rule,
-    SETTING_ELSEWHERE, Severity, Written, check_project, describe_chunk_lens,
-    describe_chunk_pick, describe_chunk_pick_checked, describe_chunk_plan,
-    describe_chunk_plan_text, describe_chunk_read, describe_explain_action,
+    SETTING_ELSEWHERE, Severity, Written, check_allowed_rule_names, check_project,
+    describe_chunk_lens, describe_chunk_pick, describe_chunk_pick_checked,
+    describe_chunk_plan, describe_chunk_plan_text, describe_chunk_read,
+    describe_explain_action,
 };
 use s2_project::{NodeId, NodeKind, ProjectNode, ProjectSnapshot};
 
@@ -97,7 +98,10 @@ pub fn run_lint(index: &ProjectIndex, skipped: &BTreeSet<Rule>) -> LintRun {
         check_project(&project.snapshot, &project.lineage, &coverage, &options);
     let locator = prepare_locator(index);
     let file_uri = |file: &Path| index.file_uri(file);
-    let diagnostics = describe_findings(&report.findings, &locator, &file_uri);
+    let mut diagnostics = describe_findings(&report.findings, &locator, &file_uri);
+    for (uri, found) in describe_unknown_rules(&locator, &options, &file_uri) {
+        diagnostics.entry(uri).or_default().extend(found);
+    }
     LintRun {
         diagnostics,
         checked: report.checked,
@@ -114,6 +118,7 @@ pub fn lint_buffer(
     node: &NodeId,
     text: &str,
     skipped: &BTreeSet<Rule>,
+    served: &[Diagnostic],
 ) -> (Vec<Diagnostic>, Option<ChunkPlanView>) {
     let Some(project_node) = project.snapshot.nodes.get(node) else {
         return (Vec::new(), None);
@@ -121,9 +126,20 @@ pub fn lint_buffer(
     let Some(relative) = project_node.file_path.as_deref() else {
         return (Vec::new(), None);
     };
-    let coverage = project.summarize_coverage();
+    // Only this model's coverage; the shard-key pass reads the joins of the whole
+    // project, and this file's text changes none of its findings here.
+    let coverage = CoverageReport {
+        nodes: project
+            .lineage
+            .summarize_node_coverage(node, &project.snapshot)
+            .into_iter()
+            .collect(),
+        ..CoverageReport::default()
+    };
+    let mut buffer_skipped = skipped.clone();
+    buffer_skipped.insert(Rule::ShardKey);
     let options = LintOptions {
-        skipped: skipped.clone(),
+        skipped: buffer_skipped,
         models: Some(BTreeSet::from([node.clone()])),
     };
     let report =
@@ -131,7 +147,19 @@ pub fn lint_buffer(
     let locator = prepare_buffer_locator(index, &project.snapshot, relative, text);
     let file_uri = |file: &Path| index.file_uri(file);
     let mut found = describe_findings(&report.findings, &locator, &file_uri);
-    let diagnostics = found.remove(&index.file_uri(relative)).unwrap_or_default();
+    let own_uri = index.file_uri(relative);
+    let shard_key = served
+        .iter()
+        .filter(|diagnostic| {
+            diagnostic.code
+                == Some(NumberOrString::String(Rule::ShardKey.id().to_string()))
+        })
+        .cloned();
+    found.entry(own_uri.clone()).or_default().extend(shard_key);
+    for (uri, unknown) in describe_unknown_rules(&locator, &options, &file_uri) {
+        found.entry(uri).or_default().extend(unknown);
+    }
+    let diagnostics = found.remove(&own_uri).unwrap_or_default();
     let plan = (project_node.kind == NodeKind::Model).then(|| {
         let lineage = project.lineage.find_node(node);
         prepare_chunk_plan(
@@ -144,6 +172,38 @@ pub fn lint_buffer(
     });
     (diagnostics, plan)
 }
+
+/// Names in a model's `allow` list that are no rule, at their YAML or `config()`
+/// place, by file URI. No setting turns them off.
+fn describe_unknown_rules(
+    locator: &Locator,
+    options: &LintOptions,
+    file_uri: &dyn Fn(&Path) -> String,
+) -> BTreeMap<String, Vec<Diagnostic>> {
+    let snapshot = locator.snapshot();
+    let mut diagnostics: BTreeMap<String, Vec<Diagnostic>> = BTreeMap::new();
+    for unknown in check_allowed_rule_names(snapshot, options) {
+        let Some(node) = snapshot.nodes.get(&unknown.node) else {
+            continue;
+        };
+        let place = locator.locate(node, &unknown.at);
+        let diagnostic = Diagnostic {
+            range: range_of_place(locator, &place),
+            severity: Some(DiagnosticSeverity::WARNING),
+            code: Some(NumberOrString::String(UNKNOWN_RULE.to_string())),
+            source: Some(SOURCE.to_string()),
+            message: unknown.message,
+            ..Diagnostic::default()
+        };
+        diagnostics
+            .entry(file_uri(&place.file))
+            .or_default()
+            .push(diagnostic);
+    }
+    diagnostics
+}
+
+const UNKNOWN_RULE: &str = "unknown-rule";
 
 /// By file URI.
 fn describe_findings(

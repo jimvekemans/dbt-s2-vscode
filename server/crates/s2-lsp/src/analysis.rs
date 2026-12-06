@@ -5,9 +5,13 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
+use s2_diagnose::{KnownModel, KnownSource};
+use s2_engine::ProjectFolders;
 use s2_graph::{ColumnEdge, ColumnId, IndexedProject, NodeLineage};
 use s2_lineage::{BaseColumn, QueryLineage, SymbolKind, SymbolTarget};
-use s2_project::{NodeId, NodeKind, ProjectNode, RenderProblem, RenderVariant};
+use s2_project::{
+    NodeId, NodeKind, ProjectNode, ProjectSnapshot, RenderProblem, RenderVariant,
+};
 use s2_sourcemap::{SourceMap, TemplateLocation, TextSpan};
 use s2_sql::{SqlText, Utf16Position, locate_span};
 
@@ -63,9 +67,18 @@ impl std::ops::Deref for Analysis {
 }
 
 impl Analysis {
-    pub fn build(project: IndexedProject, root: PathBuf, stale: Staleness) -> Analysis {
+    /// `macro_names` are the macros the engine knows, dbt's own included.
+    pub fn build(
+        project: IndexedProject,
+        root: PathBuf,
+        stale: Staleness,
+        facts: EngineFacts,
+    ) -> Analysis {
+        let mut index = ProjectIndex::build(project, root);
+        index.engine_macros = facts.macro_names;
+        index.folders = facts.folders;
         Analysis {
-            index: Arc::new(ProjectIndex::build(project, root)),
+            index: Arc::new(index),
             stale,
             buffer: None,
         }
@@ -253,6 +266,18 @@ pub struct ProjectIndex {
     /// error for: disabled.
     orphans: Vec<PathBuf>,
     chunk_plans: HashMap<NodeId, ChunkPlanView>,
+    known_models: Vec<KnownModel>,
+    known_sources: Vec<KnownSource>,
+    engine_macros: Vec<String>,
+    folders: Option<ProjectFolders>,
+}
+
+/// What only the engine knows about the project.
+#[derive(Debug, Clone, Default)]
+pub struct EngineFacts {
+    /// Every macro the project can call, dbt's own included.
+    pub macro_names: Vec<String>,
+    pub folders: Option<ProjectFolders>,
 }
 
 #[derive(Debug, Clone)]
@@ -362,7 +387,13 @@ impl ProjectIndex {
             macros,
             orphans,
             chunk_plans: HashMap::new(),
+            known_models: Vec::new(),
+            known_sources: Vec::new(),
+            engine_macros: Vec::new(),
+            folders: None,
         };
+        (index.known_models, index.known_sources) =
+            gather_known_names(&index.project.snapshot);
         index.chunk_plans = prepare_chunk_plans(&index);
         index
     }
@@ -375,6 +406,41 @@ impl ProjectIndex {
 
     pub fn chunk_plan(&self, node: &NodeId) -> Option<&ChunkPlanView> {
         self.chunk_plans.get(node)
+    }
+
+    /// The enabled models, by name, as `ref` names them.
+    pub fn known_models(&self) -> &[KnownModel] {
+        &self.known_models
+    }
+
+    pub fn known_sources(&self) -> &[KnownSource] {
+        &self.known_sources
+    }
+
+    /// The project's folders, once the engine has read the project.
+    pub fn project_folders(&self) -> Option<&ProjectFolders> {
+        self.folders.as_ref()
+    }
+
+    /// A node of the project that is turned off, defined by this file.
+    pub fn is_turned_off_node(&self, path: &Path) -> bool {
+        let Some(relative) = self.relative_path(path) else {
+            return false;
+        };
+        self.project.snapshot.nodes.values().any(|node| {
+            !node.config.enabled
+                && node.file_path.as_deref() == Some(relative.as_path())
+        })
+    }
+
+    /// Every macro the project can call: the engine's, and those found in the
+    /// project's and its packages' files.
+    pub fn macro_names(&self) -> Vec<String> {
+        let mut names: Vec<String> = self.macros.keys().cloned().collect();
+        names.extend(self.engine_macros.iter().cloned());
+        names.sort();
+        names.dedup();
+        names
     }
 
     pub fn relative_path(&self, path: &Path) -> Option<PathBuf> {
@@ -685,6 +751,16 @@ impl FileIndex {
 }
 
 impl RenderIndex {
+    /// The parts of the compiled SQL that Jinja wrote.
+    pub fn produced_spans(&self) -> Vec<TextSpan> {
+        let length = self.compiled.as_str().len();
+        match &self.source_map {
+            Some(source_map) => source_map.gather_produced_spans(length),
+            None if self.identical_to_template => Vec::new(),
+            None => vec![TextSpan::new(0, length)],
+        }
+    }
+
     pub fn compiled_hits(&self, template_offset: usize) -> Vec<CompiledHit> {
         let point = TextSpan::new(template_offset, template_offset);
         let Some(source_map) = &self.source_map else {
@@ -1004,6 +1080,35 @@ pub fn find_yaml_line(yaml: &str, table: &str, column: Option<&str>) -> Option<u
         }
     }
     None
+}
+
+/// Models by their dbt name, and source tables by source and table name.
+fn gather_known_names(
+    snapshot: &ProjectSnapshot,
+) -> (Vec<KnownModel>, Vec<KnownSource>) {
+    let mut models = Vec::new();
+    let mut sources = Vec::new();
+    for node in snapshot.enabled_nodes() {
+        match node.kind {
+            NodeKind::Model => models.push(KnownModel {
+                name: node.name.clone(),
+                relation: node.relation.clone(),
+            }),
+            NodeKind::Source => {
+                let parts: Vec<&str> = node.id.0.splitn(4, '.').collect();
+                let [_, _, source, table] = parts.as_slice() else {
+                    continue;
+                };
+                sources.push(KnownSource {
+                    source: source.to_string(),
+                    table: table.to_string(),
+                    relation: node.relation.clone(),
+                });
+            }
+            _ => {}
+        }
+    }
+    (models, sources)
 }
 
 fn gather_orphan_files(root: &Path, files: &HashMap<PathBuf, NodeId>) -> Vec<PathBuf> {

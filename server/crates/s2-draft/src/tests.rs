@@ -133,7 +133,7 @@ fn an_unclosed_tag_is_reported_at_its_opening() {
     assert_eq!(place(&text, problems[0].at), "2:19-2:21");
     let problems = check_jinja(&scan_jinja("select 1 {% if x %} {# open"));
     assert_eq!(problems.len(), 1);
-    assert_eq!(problems[0].message, "This `{#` is not closed.");
+    assert_eq!(problems[0].message, golden_blocks("also said")[6]);
 }
 
 #[test]
@@ -144,11 +144,12 @@ fn a_block_without_its_end_is_reported() {
         .iter()
         .map(|problem| problem.message.as_str())
         .collect();
+    let also_said = golden_blocks("also said");
     assert_eq!(
         messages,
         [
-            "This `{% for %}` has no `{% endfor %}`.",
-            "This `{% endfor %}` closes nothing.",
+            also_said[4].as_str(),
+            also_said[5].as_str(),
             "This `{% set %}` has no `{% endset %}`.",
         ]
     );
@@ -277,13 +278,8 @@ fn an_unknown_model_in_a_scratch_file_gets_a_near_name() {
         .iter()
         .map(|problem| problem.message.as_str())
         .collect();
-    assert_eq!(
-        messages,
-        [
-            "There is no model `hub_custmer`. Did you mean `hub_customer`?",
-            "There is no source table `raw.ordrs`. Did you mean `raw.orders`?",
-        ]
-    );
+    let also_said = golden_blocks("also said");
+    assert_eq!(messages, [also_said[8].as_str(), also_said[9].as_str()]);
     let model = &scratch.problems[0];
     assert_eq!(model.severity, Severity::Error);
     assert_eq!(slice(text, model.at), "hub_custmer");
@@ -305,15 +301,16 @@ fn an_unknown_model_in_a_scratch_file_gets_a_near_name() {
 fn other_jinja_in_a_scratch_file_is_a_hint() {
     let text = "select {{ var('x') }} from t {# a comment #}\n{% if true %}where 1 = 1{% endif %}";
     let scratch = prepare_scratch_text(text, &project_names());
-    assert_eq!(scratch.problems.len(), 3);
-    for problem in &scratch.problems {
-        assert_eq!(problem.severity, Severity::Hint);
-        assert_eq!(
-            problem.message,
-            "Only `ref` and `source` are filled in in a scratch file."
-        );
-    }
+    assert_eq!(scratch.problems.len(), 1, "said once");
+    let also_said = golden_blocks("also said");
+    let counted = also_said
+        .last()
+        .unwrap()
+        .replace("and 3 more", "and 2 more");
+    assert_eq!(scratch.problems[0].severity, Severity::Hint);
+    assert_eq!(scratch.problems[0].message, counted);
     assert_eq!(slice(text, scratch.problems[0].at), "{{ var('x') }}");
+    assert_eq!(scratch.placeholders.len(), 3);
     assert!(scratch.sql.starts_with("select s2_jinja_value from t "));
     let outcomes = s2_sql::parse_statements_tolerantly(&scratch.sql);
     assert!(
@@ -347,6 +344,10 @@ fn a_near_macro_name_is_suggested() {
     assert_eq!(problem.fix.as_ref().unwrap().title, blocks[2]);
     assert_eq!(problem.at, call.at);
     assert_eq!(suggest_name("zzz", &known), None);
+    let far = scan_jinja("{{ zzz() }}");
+    let far = describe_unknown_macro(&far.tags[0].calls[0], &known);
+    assert_eq!(far.message, golden_blocks("also said")[7]);
+    assert!(far.fix.is_none());
 }
 
 #[test]

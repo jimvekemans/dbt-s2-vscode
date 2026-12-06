@@ -129,7 +129,10 @@ pub fn check_project(
         ));
     }
     findings.extend(columns::check_yaml_columns(snapshot, coverage, lineage));
-    findings.extend(shard::check_shard_keys(snapshot, lineage));
+    // Project-wide: only worth its time when its findings are wanted.
+    if !options.skipped.contains(&Rule::ShardKey) {
+        findings.extend(shard::check_shard_keys(snapshot, lineage));
+    }
     for finding in findings {
         if options.skipped.contains(&finding.rule)
             || !is_selected(options, &finding.node)

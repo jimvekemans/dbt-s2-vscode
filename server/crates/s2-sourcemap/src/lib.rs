@@ -40,6 +40,8 @@ pub struct SourceMap {
     /// Literal text inside `if` and `for` blocks: where it did not render, it maps
     /// nowhere rather than to the whole block.
     block_literals: Vec<TextSpan>,
+    /// Compiled spans copied from template text, sorted.
+    copied: Vec<TextSpan>,
 }
 
 impl SourceMap {
@@ -59,6 +61,7 @@ impl SourceMap {
                 }],
                 macro_calls: Vec::new(),
                 block_literals: Vec::new(),
+                copied: vec![whole],
             };
         }
 
@@ -89,6 +92,9 @@ impl SourceMap {
         );
         let argument_links =
             anchor::link_macro_arguments(&expressions, template, compiled);
+        let mut copied: Vec<TextSpan> =
+            literal_runs.iter().map(|run| run.rendered).collect();
+        copied.sort_by_key(|span| span.start);
         let block_literals = blocks
             .iter()
             .flat_map(|block| anchor::gather_literal_segments(template, block.template))
@@ -97,7 +103,25 @@ impl SourceMap {
             exact: merge_contiguous(literal_runs, argument_links),
             macro_calls,
             block_literals,
+            copied,
         }
+    }
+
+    /// The parts of the compiled SQL of `compiled_len` bytes that are not template
+    /// text copied as it is: what Jinja wrote.
+    pub fn gather_produced_spans(&self, compiled_len: usize) -> Vec<TextSpan> {
+        let mut produced = Vec::new();
+        let mut at = 0;
+        for span in self.copied.iter().copied() {
+            if span.start > at {
+                produced.push(TextSpan::new(at, span.start));
+            }
+            at = at.max(span.end);
+        }
+        if at < compiled_len {
+            produced.push(TextSpan::new(at, compiled_len));
+        }
+        produced
     }
 
     pub fn locate_in_template(&self, compiled: TextSpan) -> TemplateLocation {

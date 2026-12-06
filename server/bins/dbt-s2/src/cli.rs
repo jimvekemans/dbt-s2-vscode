@@ -51,8 +51,8 @@ never a model name, path or SQL:
   models read, models equal, models that differ by kind: only typed (problems
   the saved file does not have), only saved (the reverse), other place (the same
   problems at other places), other text (anything else); how the texts were read;
-  problems by code and severity; time per model (p50, p95, max) in total and per
-  step, and the same for the ten largest templates.
+  problems by code and severity, and the fixes offered; time per model (p50, p95,
+  max) in total and per step, and the same for the ten largest templates.
 Steps: jinja (dbt turning the Jinja into SQL), parse (the SQL parsed once more on its
 own, part of trace), trace (the rest of tracing columns), lint, index (positions and
 problems of the file).

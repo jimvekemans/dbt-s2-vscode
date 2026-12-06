@@ -11,8 +11,19 @@ use crate::{
 /// Stands in for any other expression tag; a name, so it reads as SQL almost anywhere.
 pub const JINJA_PLACEHOLDER: &str = "s2_jinja_value";
 
-const ONLY_REF_AND_SOURCE: &str =
-    "Only `ref` and `source` are filled in in a scratch file.";
+const ONLY_REF_AND_SOURCE: &str = "In a scratch file only `ref` and `source` are filled in; this tag is read as a placeholder.";
+
+fn describe_placeholders(more: usize) -> String {
+    match more {
+        0 => ONLY_REF_AND_SOURCE.to_string(),
+        more => format!(
+            "In a scratch file only `ref` and `source` are filled in; this tag and {more} more are read as placeholders."
+        ),
+    }
+}
+
+/// Tags that render to nothing in dbt: they stand for nothing here either.
+const RENDER_NOTHING: [&str; 2] = ["set", "do"];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ScratchModel {
@@ -141,6 +152,8 @@ pub struct ScratchText {
     /// Positions in the scratch file.
     pub problems: Vec<JinjaProblem>,
     pub readiness: SqlReadiness,
+    /// Spans of the SQL that stand for a tag whose text is not known.
+    pub placeholders: Vec<TextSpan>,
 }
 
 /// `ref` and `source` become the relation names the project gives; comments become
@@ -155,7 +168,9 @@ pub fn prepare_scratch_text(text: &str, names: &ProjectNames) -> ScratchText {
     let mut sql = String::with_capacity(text.len());
     let mut map = PositionMap::default();
     let mut copied_to = 0;
-    for tag in &scan.tags {
+    let mut placeholders = Vec::new();
+    let mut placeholder_tags: Vec<TextSpan> = Vec::new();
+    for (position, tag) in scan.tags.iter().enumerate() {
         if tag.span.start < copied_to {
             continue;
         }
@@ -166,12 +181,34 @@ pub fn prepare_scratch_text(text: &str, names: &ProjectNames) -> ScratchText {
             PieceKind::Copied,
         );
         sql.push_str(&text[before.start..before.end]);
-        let (produced, problem) = fill_in_tag(text, tag, names);
-        problems.extend(problem);
+        let whole = find_set_block_end(&scan.tags[position..])
+            .map_or(tag.span, |end| TextSpan::new(tag.span.start, end));
+        let (produced, problem) = match whole == tag.span {
+            true => fill_in_tag(text, tag, names),
+            false => (
+                " ".repeat(text[whole.start..whole.end].chars().count()),
+                None,
+            ),
+        };
         let sql_span = TextSpan::new(sql.len(), sql.len() + produced.len());
+        match problem {
+            Some(problem) if problem.message == ONLY_REF_AND_SOURCE => {
+                placeholders.push(sql_span);
+                placeholder_tags.push(problem.at);
+            }
+            problem => problems.extend(problem),
+        }
         sql.push_str(&produced);
-        map.add(sql_span, tag.span, PieceKind::Produced);
-        copied_to = tag.span.end;
+        map.add(sql_span, whole, PieceKind::Produced);
+        copied_to = whole.end;
+    }
+    if let Some(first) = placeholder_tags.first() {
+        problems.push(JinjaProblem {
+            severity: Severity::Hint,
+            message: describe_placeholders(placeholder_tags.len() - 1),
+            at: *first,
+            fix: None,
+        });
     }
     let rest = TextSpan::new(copied_to, text.len());
     map.add(
@@ -186,7 +223,22 @@ pub fn prepare_scratch_text(text: &str, names: &ProjectNames) -> ScratchText {
         map,
         problems,
         readiness,
+        placeholders,
     }
+}
+
+/// The end of a block `{% set x %}…{% endset %}` that `tags` starts with.
+fn find_set_block_end(tags: &[JinjaTag]) -> Option<usize> {
+    let first = tags.first()?;
+    let opens_set = first.block_word.as_deref() == Some("set")
+        && first.block_role == crate::BlockRole::Opens;
+    if !opens_set {
+        return None;
+    }
+    tags.iter()
+        .skip(1)
+        .find(|tag| tag.block_word.as_deref() == Some("endset"))
+        .map(|tag| tag.span.end)
 }
 
 /// The text a tag becomes, and what to say about it.
@@ -206,7 +258,14 @@ fn fill_in_tag(
         fix: None,
     };
     if tag.kind == TagKind::Statement {
-        return (spaces(), Some(hint));
+        let renders_nothing = tag
+            .block_word
+            .as_deref()
+            .is_some_and(|word| RENDER_NOTHING.contains(&word));
+        return match renders_nothing {
+            true => (spaces(), None),
+            false => (spaces(), Some(hint)),
+        };
     }
     let inner = text[tag.inner.start..tag.inner.end].trim();
     let whole_call =
@@ -214,6 +273,7 @@ fn fill_in_tag(
     match tag.calls.iter().find(whole_call) {
         Some(call) if call.name == "ref" => fill_in_ref(call, names),
         Some(call) if call.name == "source" => fill_in_source(text, call, names),
+        Some(call) if call.name == "config" => (spaces(), None),
         _ => (JINJA_PLACEHOLDER.to_string(), Some(hint)),
     }
 }

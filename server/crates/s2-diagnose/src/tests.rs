@@ -259,10 +259,7 @@ fn unknown_column_among_several_inputs_says_where_the_near_name_is() {
     assert_eq!(fix_titles(&problem), ["Change to `amount`"]);
     let template = change_line(&customer_orders(), 26, "        hub_customer_hkeyy,");
     let problem = only_problem(&template);
-    assert_eq!(
-        problem.message,
-        "No input of this select has a column `hub_customer_hkeyy`. Did you mean `hub_customer_hkey`, from `customers`, `details` or `links`?"
-    );
+    assert_eq!(problem.message, golden_blocks("also said")[1]);
     assert!(problem.fixes.is_empty());
 }
 
@@ -333,16 +330,10 @@ fn unknown_table_suggests_a_cte_model_or_source() {
     assert_eq!(place(&template, problem.at), "32:10-32:18");
     assert_eq!(fix_titles(&problem), ["Change to `customers`"]);
     let model_near = only_problem("select * from hub_custmer");
-    assert_eq!(
-        model_near.message,
-        "There is no CTE, model or source named `hub_custmer` here. Did you mean the model `hub_customer`?"
-    );
+    assert_eq!(model_near.message, golden_blocks("also said")[2]);
     assert_eq!(model_near.fixes[0].with, "{{ ref('hub_customer') }}");
     let source_near = only_problem("select * from raw.ordrs");
-    assert_eq!(
-        source_near.message,
-        "There is no CTE, model or source named `raw.ordrs` here. Did you mean the source `raw.orders`?"
-    );
+    assert_eq!(source_near.message, golden_blocks("also said")[3]);
     assert_eq!(source_near.fixes[0].with, "{{ source('raw', 'orders') }}");
 }
 

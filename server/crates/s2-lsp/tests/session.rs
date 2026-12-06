@@ -21,7 +21,7 @@ static PLACEHOLDERS: OnceLock<Vec<EnvPlaceholder>> = OnceLock::new();
 
 type Test = (&'static str, fn());
 
-const TESTS: [Test; 44] = [
+const TESTS: &[Test] = &[
     (
         "definition_on_a_column_goes_one_hop_upstream",
         definition_on_a_column_goes_one_hop_upstream,
@@ -191,6 +191,66 @@ const TESTS: [Test; 44] = [
     (
         "as_you_type_can_be_switched_off",
         as_you_type_can_be_switched_off,
+    ),
+    (
+        "a_crash_while_analysing_typed_text_keeps_the_project",
+        a_crash_while_analysing_typed_text_keeps_the_project,
+    ),
+    (
+        "text_analysed_is_sent_for_every_newest_version",
+        text_analysed_is_sent_for_every_newest_version,
+    ),
+    (
+        "every_golden_of_errors_md_is_published_at_its_place",
+        every_golden_of_errors_md_is_published_at_its_place,
+    ),
+    (
+        "a_fix_is_a_code_action_and_applying_it_removes_the_problem",
+        a_fix_is_a_code_action_and_applying_it_removes_the_problem,
+    ),
+    (
+        "a_problem_inside_a_macros_sql_sits_on_the_call_without_a_fix",
+        a_problem_inside_a_macros_sql_sits_on_the_call_without_a_fix,
+    ),
+    (
+        "broken_sql_keeps_the_last_answers_outside_the_change",
+        broken_sql_keeps_the_last_answers_outside_the_change,
+    ),
+    (
+        "a_scratch_file_gets_exactly_the_two_errors_of_the_golden",
+        a_scratch_file_gets_exactly_the_two_errors_of_the_golden,
+    ),
+    (
+        "a_scratch_file_reads_models_through_ref_and_by_table_name",
+        a_scratch_file_reads_models_through_ref_and_by_table_name,
+    ),
+    (
+        "scratch_syntax_errors_do_not_wait_for_the_project",
+        scratch_syntax_errors_do_not_wait_for_the_project,
+    ),
+    (
+        "saving_a_scratch_file_starts_no_reindex",
+        saving_a_scratch_file_starts_no_reindex,
+    ),
+    (
+        "a_macro_file_gets_jinja_errors_while_typing",
+        a_macro_file_gets_jinja_errors_while_typing,
+    ),
+    (
+        "compiled_sql_follows_the_text_on_screen",
+        compiled_sql_follows_the_text_on_screen,
+    ),
+    (
+        "an_unknown_allow_name_is_published_at_its_yaml_place",
+        an_unknown_allow_name_is_published_at_its_yaml_place,
+    ),
+    (
+        "a_turned_off_model_keeps_its_hint_while_typing",
+        a_turned_off_model_keeps_its_hint_while_typing,
+    ),
+    (
+        "a_turned_off_model_gets_no_scratch_hint",
+        a_turned_off_model_gets_no_scratch_hint,
     ),
 ];
 
@@ -764,11 +824,10 @@ fn sql_error_is_reported_at_the_template_location() {
     let start = &found[0]["range"]["start"];
     assert_eq!(
         (start["line"].as_u64(), start["character"].as_u64()),
-        (Some(1), Some(17))
+        (Some(1), Some(16))
     );
     let message = found[0]["message"].as_str().unwrap();
-    assert!(message.starts_with("SQL syntax error"), "{message}");
-    assert!(!message.contains("Line:"), "{message}");
+    assert_eq!(message, "Something is missing after `+`.");
 
     let found = client.diagnostics_for("models/marts/broken_macro.sql");
     assert_eq!(found.len(), 1, "{found:?}");
@@ -841,10 +900,10 @@ fn jinja_error_is_reported_at_the_template_location() {
     let start = &found[0]["range"]["start"];
     assert_eq!(
         (start["line"].as_u64(), start["character"].as_u64()),
-        (Some(0), Some(26))
+        (Some(0), Some(29))
     );
     let message = found[0]["message"].as_str().unwrap();
-    assert!(message.contains("undefined_macro_x"), "{message}");
+    assert_eq!(message, "There is no macro `undefined_macro_x`.");
     assert!(!message.contains("(in "), "{message}");
     client.shutdown();
 }
@@ -1159,7 +1218,7 @@ fn undefined_macro_is_reported_at_the_call() {
     let broken = client
         .text(dim)
         .replace("n.customer_name_uc", "{{ undefined_macro_x() }}");
-    break_and_fix(&mut client, dim, &broken, (0, 43), "undefined_macro_x");
+    break_and_fix(&mut client, dim, &broken, (0, 46), "undefined_macro_x");
     client.shutdown();
 }
 
@@ -1654,10 +1713,9 @@ fn misplaced_chunk_where_gets_the_chunk_and_hint() {
         let found = client.diagnostics_for(relative);
         let syntax = found
             .iter()
-            .find(|diagnostic| diagnostic["code"] == "sql")
+            .find(|diagnostic| diagnostic["code"] == "sql-syntax")
             .unwrap_or_else(|| panic!("{relative}: {found:#?}"));
         let message = syntax["message"].as_str().unwrap();
-        assert!(message.starts_with("SQL syntax error"), "{message}");
         assert!(message.ends_with(hint.as_str()), "{relative}: {message}");
         assert_eq!(start_position(syntax), (line, 0), "{relative}");
     }
@@ -1728,6 +1786,24 @@ impl Client {
                 return found;
             }
             self.forget_diagnostics(relative);
+        }
+    }
+
+    /// The outcome of the attempt to read this version of the open file.
+    fn text_analysed(&mut self, relative: &str, version: i32) -> String {
+        let uri = self.uri(relative);
+        loop {
+            let found = self.notifications.iter().find(|note| {
+                note.method == "dbtS2/textAnalysed"
+                    && note.params["uri"] == uri.as_str()
+                    && note.params["version"] == version
+            });
+            if let Some(note) = found {
+                return note.params["outcome"].as_str().unwrap().to_string();
+            }
+            if let Message::Notification(note) = self.receive() {
+                self.notifications.push(note);
+            }
         }
     }
 
@@ -1808,7 +1884,8 @@ fn unsaved_text_is_analysed() {
     assert!(client.diagnostics_of_version(DIM, 1).is_empty());
     let typed = saved.replace("n.customer_name_uc", "n.customer_nmae_uc");
     client.change(DIM, 2, &typed);
-    let found = client.diagnostics_of_version(DIM, 2);
+    let found =
+        client.wait_for_diagnostics_of_version(DIM, 2, |found| !found.is_empty());
     assert_eq!(codes(&found), ["unknown-column"], "{found:#?}");
     let message = found[0]["message"].as_str().unwrap();
     assert!(message.contains("customer_nmae_uc"), "{message}");
@@ -1984,7 +2061,8 @@ fn undo_to_the_saved_text_restores_the_saved_diagnostics() {
     let at_open = client.diagnostics_of_version(DIM, 1);
     let typed = saved.replace("h.customer_bk", "h.customer_bkk");
     client.change(DIM, 2, &typed);
-    let typed_diagnostics = client.diagnostics_of_version(DIM, 2);
+    let typed_diagnostics =
+        client.wait_for_diagnostics_of_version(DIM, 2, |found| !found.is_empty());
     assert_ne!(typed_diagnostics, at_open);
     client.change(DIM, 3, &saved);
     assert_eq!(client.diagnostics_of_version(DIM, 3), at_open);
@@ -2000,7 +2078,7 @@ fn closing_the_document_returns_to_the_saved_answers() {
     client.diagnostics_of_version(DIM, 1);
     let typed = saved.replace("n.customer_name_uc", "n.customer_nmae_uc");
     client.change(DIM, 2, &typed);
-    assert!(!client.diagnostics_of_version(DIM, 2).is_empty());
+    client.wait_for_diagnostics_of_version(DIM, 2, |found| !found.is_empty());
     client.forget_diagnostics(DIM);
     client.close(DIM);
     assert_eq!(client.diagnostics_for(DIM), Vec::<Value>::new());
@@ -2018,7 +2096,8 @@ fn incomplete_jinja_keeps_the_last_answers_outside_the_change() {
         .unwrap();
     let typed = saved.replace(" as h\n", " as h {{ ref('\n");
     client.change(DIM, 2, &typed);
-    let found = client.diagnostics_of_version(DIM, 2);
+    let found =
+        client.wait_for_diagnostics_of_version(DIM, 2, |found| !found.is_empty());
     assert_eq!(codes(&found), ["jinja"], "{found:#?}");
     let line = start_position(&found[0]).0;
     assert!((1..=2).contains(&line), "{found:#?}");
@@ -2078,14 +2157,22 @@ fn only_the_newest_version_of_a_buffer_is_analysed() {
         let typed = saved.replace("h.customer_bk", &format!("h.customer_bk_{version}"));
         client.change(DIM, version, &typed);
     }
-    let found = client.diagnostics_of_version(DIM, 10);
+    assert_eq!(client.text_analysed(DIM, 10), "current");
+    let found =
+        client.wait_for_diagnostics_of_version(DIM, 10, |found| !found.is_empty());
     assert!(
         found[0]["message"]
             .as_str()
             .unwrap()
             .contains("customer_bk_10")
     );
-    assert_eq!(client.published_versions(DIM), [json!(10)]);
+    let analysed: Vec<Value> = client
+        .notifications
+        .iter()
+        .filter(|note| note.method == "dbtS2/textAnalysed")
+        .map(|note| note.params["version"].clone())
+        .collect();
+    assert_eq!(analysed, [json!(1), json!(10)]);
     client.shutdown();
 }
 
@@ -2135,5 +2222,616 @@ fn as_you_type_can_be_switched_off() {
     client.save(DIM, &typed);
     let found = client.diagnostics_for(DIM);
     assert_eq!(codes(&found), ["unknown-column"], "{found:#?}");
+    client.shutdown();
+}
+
+fn a_crash_while_analysing_typed_text_keeps_the_project() {
+    let mut client = Client::started_and_ready("typing-crash", &[]);
+    let saved = client.text(DIM);
+    client.open(DIM, &saved);
+    assert_eq!(client.text_analysed(DIM, 1), "current");
+    let hover_before = client
+        .hover_text(client.at(DIM, "h.customer_bk", 2))
+        .unwrap();
+    s2_lsp::fail_analysis_of(Some("dim_customer"));
+    let typed = saved.replace("n.customer_name_uc", "n.customer_nmae_uc");
+    client.change(DIM, 2, &typed);
+    let outcome = client.text_analysed(DIM, 2);
+    s2_lsp::fail_analysis_of(None);
+    assert_eq!(outcome, "failed");
+    let logged = client.notifications.iter().any(|note| {
+        note.method == "window/logMessage"
+            && note.params["message"]
+                .as_str()
+                .is_some_and(|line| line.contains("models/marts/dim_customer.sql"))
+    });
+    assert!(logged, "a log line names the file");
+    let errors = client
+        .notifications
+        .iter()
+        .any(|note| note.method == "dbtS2/status" && note.params["phase"] == "error");
+    assert!(!errors, "the project stays");
+    let hover = client
+        .hover_text(client.at_text(DIM, &typed, "h.customer_bk", 2))
+        .unwrap();
+    assert_eq!(hover, hover_before, "the last answers stay");
+    let other = "models/marts/all_customers.sql";
+    assert!(
+        client
+            .hover_text(client.at(other, "customer_bk", 0))
+            .is_some()
+    );
+    client.change(DIM, 3, &typed);
+    assert_eq!(client.text_analysed(DIM, 3), "current");
+    let found = client.diagnostics_of_version(DIM, 3);
+    assert_eq!(codes(&found), ["unknown-column"], "{found:#?}");
+    client.shutdown();
+}
+
+fn text_analysed_is_sent_for_every_newest_version() {
+    let mut client = Client::started_and_ready("typing-analysed-note", &[]);
+    let saved = client.text(DIM);
+    client.open(DIM, &saved);
+    assert_eq!(client.text_analysed(DIM, 1), "current");
+    client.change(DIM, 2, &format!("{saved}{{{{ ref('"));
+    assert_eq!(client.text_analysed(DIM, 2), "jinjaIncomplete");
+    client.change(DIM, 3, &saved);
+    assert_eq!(client.text_analysed(DIM, 3), "current");
+    client.shutdown();
+}
+
+/// The fenced blocks of one section of `fixtures/edit/goldens/errors.md`.
+fn error_blocks(section: &str) -> Vec<String> {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fixtures/edit/goldens/errors.md");
+    let text = std::fs::read_to_string(path).unwrap();
+    let section = text.split(&format!("\n## {section}\n")).nth(1).unwrap();
+    let section = section.split("\n## ").next().unwrap();
+    section
+        .split("```\n")
+        .skip(1)
+        .step_by(2)
+        .map(|block| block.trim_end().to_string())
+        .collect()
+}
+
+/// One example of `errors.md`: a line of `customer_orders.sql` typed differently,
+/// the problem it gives, and the titles of its fixes (blocks of its section).
+struct Example {
+    line: usize,
+    typed: &'static str,
+    code: &'static str,
+    place: &'static str,
+    message: (&'static str, usize),
+    fixes: &'static [(&'static str, usize)],
+}
+
+const EXAMPLES: [Example; 14] = [
+    Example {
+        line: 34,
+        typed: "    join links on links.hub_custmer_hkey = customers.hub_customer_hkey",
+        code: "unknown-column",
+        place: "34:25-34:41",
+        message: ("unknown-column", 0),
+        fixes: &[("unknown-column", 1)],
+    },
+    Example {
+        line: 26,
+        typed: "        amont,",
+        code: "unknown-column",
+        place: "26:9-26:14",
+        message: ("unknown-column", 2),
+        fixes: &[("unknown-column", 3)],
+    },
+    Example {
+        line: 39,
+        typed: "    customer_key,",
+        code: "unknown-column",
+        place: "39:5-39:17",
+        message: ("unknown-column", 4),
+        fixes: &[],
+    },
+    Example {
+        line: 29,
+        typed: "            partition by hub_customer_hkey",
+        code: "ambiguous-column",
+        place: "29:26-29:43",
+        message: ("ambiguous-column", 0),
+        fixes: &[("ambiguous-column", 1)],
+    },
+    Example {
+        line: 32,
+        typed: "    from custmers",
+        code: "unknown-table",
+        place: "32:10-32:18",
+        message: ("unknown-table", 0),
+        fixes: &[("unknown-table", 1)],
+    },
+    Example {
+        line: 2,
+        typed: "    select * from hub_customer",
+        code: "not-a-ref",
+        place: "2:19-2:31",
+        message: ("not-a-ref", 0),
+        fixes: &[("not-a-ref", 1)],
+    },
+    Example {
+        line: 26,
+        typed: "        orders.amount",
+        code: "sql-syntax",
+        place: "26:16-26:22",
+        message: ("sql-syntax", 0),
+        fixes: &[],
+    },
+    Example {
+        line: 31,
+        typed: "        ) as order_rank,",
+        code: "sql-syntax",
+        place: "31:24-31:25",
+        message: ("sql-syntax", 1),
+        fixes: &[],
+    },
+    Example {
+        line: 36,
+        typed: "    left join countries on",
+        code: "sql-syntax",
+        place: "36:25-36:27",
+        message: ("sql-syntax", 2),
+        fixes: &[],
+    },
+    Example {
+        line: 37,
+        typed: "",
+        code: "sql-syntax",
+        place: "38:1-38:7",
+        message: ("sql-syntax", 3),
+        fixes: &[],
+    },
+    Example {
+        line: 37,
+        typed: "))",
+        code: "sql-syntax",
+        place: "37:2-37:3",
+        message: ("sql-syntax", 5),
+        fixes: &[],
+    },
+    Example {
+        line: 38,
+        typed: "selct",
+        code: "sql-syntax",
+        place: "38:1-38:6",
+        message: ("sql-syntax", 6),
+        fixes: &[("sql-syntax", 7)],
+    },
+    Example {
+        line: 2,
+        typed: "    select * from {{ ref('hub_customer') ",
+        code: "jinja",
+        place: "2:19-2:21",
+        message: ("jinja", 0),
+        fixes: &[],
+    },
+    Example {
+        line: 3,
+        typed: "    {{ chunk_were('hub_customer_hkey') }}",
+        code: "jinja",
+        place: "3:8-3:18",
+        message: ("jinja", 1),
+        fixes: &[("jinja", 2)],
+    },
+];
+
+const CUSTOMER_ORDERS: &str = "models/marts/customer_orders.sql";
+const ERROR_CODES: [&str; 6] = [
+    "sql-syntax",
+    "unknown-column",
+    "ambiguous-column",
+    "unknown-table",
+    "not-a-ref",
+    "jinja",
+];
+
+fn change_line(text: &str, line: usize, new_text: &str) -> String {
+    text.split_inclusive('\n')
+        .enumerate()
+        .map(|(index, old)| match index + 1 == line {
+            true => format!("{new_text}\n"),
+            false => old.to_string(),
+        })
+        .collect()
+}
+
+/// `customer_orders.sql` without its three chunk macros; the lines stay where they are.
+fn customer_orders(client: &Client) -> String {
+    [3, 7, 12]
+        .iter()
+        .fold(client.text(CUSTOMER_ORDERS), |text, line| {
+            change_line(&text, *line, "")
+        })
+}
+
+/// `line:column-line:column`, from 1.
+fn place_of(diagnostic: &Value) -> String {
+    let at = |position: &Value| {
+        format!(
+            "{}:{}",
+            position["line"].as_u64().unwrap() + 1,
+            position["character"].as_u64().unwrap() + 1
+        )
+    };
+    let range = &diagnostic["range"];
+    format!("{}-{}", at(&range["start"]), at(&range["end"]))
+}
+
+fn errors_of(found: &[Value]) -> Vec<Value> {
+    found
+        .iter()
+        .filter(|diagnostic| {
+            ERROR_CODES.contains(&diagnostic["code"].as_str().unwrap_or(""))
+        })
+        .cloned()
+        .collect()
+}
+
+/// Types each example into the open `customer_orders.sql`; the problem it settles to.
+fn type_example(
+    client: &mut Client,
+    version: &mut i32,
+    text: &str,
+    code: &str,
+) -> Value {
+    *version += 1;
+    client.change(CUSTOMER_ORDERS, *version, text);
+    let found =
+        client.wait_for_diagnostics_of_version(CUSTOMER_ORDERS, *version, |found| {
+            found.iter().any(|diagnostic| diagnostic["code"] == code)
+        });
+    let errors = errors_of(&found);
+    assert_eq!(errors.len(), 1, "{errors:#?}");
+    errors[0].clone()
+}
+
+fn every_golden_of_errors_md_is_published_at_its_place() {
+    let mut client = start_lint_vault("golden-errors", &[], json!({}));
+    let base = customer_orders(&client);
+    client.open(CUSTOMER_ORDERS, &base);
+    assert_eq!(client.text_analysed(CUSTOMER_ORDERS, 1), "current");
+    assert_eq!(
+        errors_of(&client.diagnostics_of_version(CUSTOMER_ORDERS, 1)),
+        Vec::<Value>::new()
+    );
+    let mut version = 1;
+    let started = Instant::now();
+    version += 1;
+    client.change(CUSTOMER_ORDERS, version, &format!("{base}-- typed\n"));
+    client.diagnostics_of_version(CUSTOMER_ORDERS, version);
+    println!(
+        "    from the last key to the first problems of the largest model: {} ms",
+        started.elapsed().as_millis()
+    );
+    for example in &EXAMPLES {
+        let text = change_line(&base, example.line, example.typed);
+        let found = type_example(&mut client, &mut version, &text, example.code);
+        let (section, index) = example.message;
+        assert_eq!(
+            found["message"],
+            error_blocks(section)[index],
+            "line {}",
+            example.line
+        );
+        assert_eq!(place_of(&found), example.place, "line {}", example.line);
+        assert_eq!(found["source"], "dbt S2");
+    }
+    let unclosed = change_line(&base, 37, "");
+    let found = type_example(&mut client, &mut version, &unclosed, "sql-syntax");
+    let related = &found["relatedInformation"][0];
+    assert_eq!(place_of(&related["location"]), "20:11-20:12");
+    assert_eq!(related["message"], error_blocks("sql-syntax")[4]);
+    let far = change_line(&base, 32, "    from archive.old_orders");
+    let found = type_example(&mut client, &mut version, &far, "unknown-table");
+    assert_eq!(found["message"], error_blocks("unknown-table")[2]);
+    assert_eq!(found["severity"], 4, "a hint");
+    client.shutdown();
+}
+
+/// The text with one quick fix's edit applied.
+fn apply_edit(text: &str, action: &Value) -> String {
+    let edit = &action["edit"]["documentChanges"][0]["edits"][0];
+    let offset = |position: &Value| {
+        let line = position["line"].as_u64().unwrap() as usize;
+        let character = position["character"].as_u64().unwrap() as usize;
+        let start: usize = text.split_inclusive('\n').take(line).map(str::len).sum();
+        start + character
+    };
+    let start = offset(&edit["range"]["start"]);
+    let end = offset(&edit["range"]["end"]);
+    format!(
+        "{}{}{}",
+        &text[..start],
+        edit["newText"].as_str().unwrap(),
+        &text[end..]
+    )
+}
+
+fn a_fix_is_a_code_action_and_applying_it_removes_the_problem() {
+    let mut client = start_lint_vault("golden-fixes", &[], json!({}));
+    let base = customer_orders(&client);
+    client.open(CUSTOMER_ORDERS, &base);
+    client.text_analysed(CUSTOMER_ORDERS, 1);
+    let mut version = 1;
+    let uri = client.uri(CUSTOMER_ORDERS);
+    for example in EXAMPLES.iter().filter(|example| !example.fixes.is_empty()) {
+        let text = change_line(&base, example.line, example.typed);
+        let found = type_example(&mut client, &mut version, &text, example.code);
+        let actions = client.request(
+            "textDocument/codeAction",
+            json!({"textDocument": {"uri": uri}, "range": found["range"],
+                   "context": {"diagnostics": [found]}}),
+        );
+        let fixes: Vec<&Value> = actions
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|action| action["edit"].is_object())
+            .collect();
+        let (section, index) = example.fixes[0];
+        assert_eq!(
+            fixes[0]["title"],
+            error_blocks(section)[index],
+            "line {}",
+            example.line
+        );
+        assert_eq!(fixes[0]["kind"], "quickfix");
+        let edit = &fixes[0]["edit"]["documentChanges"][0];
+        assert_eq!(edit["textDocument"]["version"], version);
+        let preferred = match fixes.len() {
+            1 => json!(true),
+            _ => Value::Null,
+        };
+        assert_eq!(fixes[0]["isPreferred"], preferred);
+        let fixed = apply_edit(&text, fixes[0]);
+        version += 1;
+        client.change(CUSTOMER_ORDERS, version, &fixed);
+        assert_eq!(client.text_analysed(CUSTOMER_ORDERS, version), "current");
+        let found =
+            client.wait_for_diagnostics_of_version(CUSTOMER_ORDERS, version, |_| true);
+        assert_eq!(
+            errors_of(&found),
+            Vec::<Value>::new(),
+            "line {}",
+            example.line
+        );
+    }
+    client.shutdown();
+}
+
+fn a_problem_inside_a_macros_sql_sits_on_the_call_without_a_fix() {
+    let extra = [
+        ("macros/broken_expr.sql", BROKEN_MACRO),
+        ("models/marts/broken_macro.sql", BROKEN_MACRO_MODEL),
+    ];
+    let mut client = Client::started_and_ready("macro-sql", &extra);
+    let model = "models/marts/broken_macro.sql";
+    let found = client.diagnostics_for(model);
+    assert_eq!(found.len(), 1, "{found:#?}");
+    assert_eq!(found[0]["code"], "sql-syntax");
+    assert_eq!(place_of(&found[0]), "2:5-2:24");
+    assert!(found[0]["data"].is_null(), "no fix");
+    let actions = client.request(
+        "textDocument/codeAction",
+        json!({"textDocument": {"uri": client.uri(model)}, "range": found[0]["range"],
+               "context": {"diagnostics": [found[0]]}}),
+    );
+    assert_eq!(actions, json!([]));
+    client.shutdown();
+}
+
+const SQL_NOTE: &str =
+    "_From before your last change: the SQL of this file is not complete._";
+
+fn broken_sql_keeps_the_last_answers_outside_the_change() {
+    let cte_model = "models/marts/typed_cte.sql";
+    let mut client = Client::started_and_ready("broken-sql", &[(cte_model, TYPED_CTE)]);
+    let saved = client.text(cte_model);
+    client.open(cte_model, &saved);
+    client.text_analysed(cte_model, 1);
+    let hover_before = client
+        .hover_text(client.at(cte_model, "t.customer_bk", 2))
+        .unwrap();
+    let outline = |client: &mut Client| {
+        let uri = client.uri(cte_model);
+        client.request(
+            "textDocument/documentSymbol",
+            json!({"textDocument": {"uri": uri}}),
+        )
+    };
+    let outline_before = outline(&mut client);
+    assert!(!outline_before.as_array().unwrap().is_empty());
+    let typed = format!("{}\nwhere", saved.trim_end());
+    client.change(cte_model, 2, &typed);
+    let found =
+        client.wait_for_diagnostics_of_version(cte_model, 2, |found| !found.is_empty());
+    assert_eq!(codes(&found), ["sql-syntax"], "{found:#?}");
+    let hover = client
+        .hover_text(client.at_text(cte_model, &typed, "t.customer_bk", 2))
+        .unwrap();
+    assert_eq!(hover, format!("{hover_before}\n{SQL_NOTE}\n"));
+    let inside = client.at_text(cte_model, &typed, "\nwhere", 3);
+    assert_eq!(client.hover_text(inside), None);
+    assert_eq!(
+        outline(&mut client),
+        outline_before,
+        "the last outline stays"
+    );
+    client.shutdown();
+}
+
+const SCRATCH: &str = "scratch.sql";
+
+fn a_scratch_file_gets_exactly_the_two_errors_of_the_golden() {
+    let mut client = Client::started_and_ready("scratch-two", &[]);
+    client.open(SCRATCH, "select 1; selct 2; select 3 from; select 4");
+    let found =
+        client.wait_for_diagnostics_of_version(SCRATCH, 1, |found| found.len() == 2);
+    let places: Vec<String> = found.iter().map(place_of).collect();
+    assert_eq!(places, ["1:11-1:16", "1:29-1:33"]);
+    assert_eq!(found[1]["message"], error_blocks("sql-syntax")[9]);
+    let hover = client.request(
+        "textDocument/hover",
+        json!({"textDocument": {"uri": client.uri(SCRATCH)}, "position": {"line": 0, "character": 1}}),
+    );
+    assert!(hover.is_null());
+    let at = json!({"textDocument": {"uri": client.uri(SCRATCH)},
+                    "position": {"line": 0, "character": 1}});
+    assert!(
+        client.request("dbtS2/columnAt", at).is_null(),
+        "empty, not an error"
+    );
+    client.shutdown();
+}
+
+fn a_scratch_file_reads_models_through_ref_and_by_table_name() {
+    let mut client = start_lint_vault("scratch-names", &[], json!({}));
+    let text = "select customer_bkk from {{ ref('hub_customer') }};\nselect customer_bkk from analytics.hub_customer";
+    client.open(SCRATCH, text);
+    let found =
+        client.wait_for_diagnostics_of_version(SCRATCH, 1, |found| found.len() == 2);
+    assert_eq!(
+        codes(&found),
+        ["unknown-column", "unknown-column"],
+        "{found:#?}"
+    );
+    let places: Vec<String> = found.iter().map(place_of).collect();
+    assert_eq!(places, ["1:8-1:20", "2:8-2:20"]);
+    client.shutdown();
+}
+
+fn scratch_syntax_errors_do_not_wait_for_the_project() {
+    let mut client = Client::start("scratch-early", &[]);
+    client.open(SCRATCH, "selct 1");
+    let found =
+        client.wait_for_diagnostics_of_version(SCRATCH, 1, |found| !found.is_empty());
+    let ready = client
+        .notifications
+        .iter()
+        .any(|note| note.method == "dbtS2/status" && note.params["phase"] == "ready");
+    assert!(!ready, "published before the project was read");
+    assert_eq!(codes(&found), ["sql-syntax"]);
+    client.wait_for_status("ready");
+    client.shutdown();
+}
+
+fn saving_a_scratch_file_starts_no_reindex() {
+    let mut client = Client::started_and_ready("scratch-save", &[]);
+    client.open(SCRATCH, "select 1 as one");
+    client.text_analysed(SCRATCH, 1);
+    client.notifications.clear();
+    client.save(SCRATCH, "select 1 as one");
+    let saved = client.text(DIM);
+    client.open(DIM, &saved);
+    client.text_analysed(DIM, 1);
+    let refreshed = client.notifications.iter().any(|note| {
+        note.method == "window/logMessage"
+            && note.params["message"]
+                .as_str()
+                .is_some_and(|line| line.starts_with("refreshed"))
+    });
+    assert!(!refreshed, "{:#?}", client.notifications);
+    client.shutdown();
+}
+
+fn a_macro_file_gets_jinja_errors_while_typing() {
+    let mut client = Client::started_and_ready("macro-typing", &[]);
+    let macro_file = "macros/row_rank.sql";
+    let saved = client.text(macro_file);
+    client.open(macro_file, &saved);
+    client.text_analysed(macro_file, 1);
+    let typed = format!("{saved}{{{{ x ");
+    client.change(macro_file, 2, &typed);
+    let found = client
+        .wait_for_diagnostics_of_version(macro_file, 2, |found| !found.is_empty());
+    assert_eq!(codes(&found), ["jinja"]);
+    assert_eq!(found[0]["message"], error_blocks("jinja")[0]);
+    let line = typed.lines().count() as u64 - 1;
+    assert_eq!(start_position(&found[0]).0, line);
+    client.shutdown();
+}
+
+fn compiled_sql_follows_the_text_on_screen() {
+    let mut client = Client::started_and_ready("compiled-typed", &[]);
+    let saved = client.text(DIM);
+    client.open(DIM, &saved);
+    client.text_analysed(DIM, 1);
+    let typed = saved.replace(
+        "n.customer_name_uc\n",
+        "n.customer_name_uc, 1 as typed_one\n",
+    );
+    client.change(DIM, 2, &typed);
+    assert_eq!(client.text_analysed(DIM, 2), "current");
+    let compiled = client.request(
+        "dbtS2/compiledSql",
+        json!({"textDocument": {"uri": client.uri(DIM)}}),
+    );
+    assert!(
+        compiled["sql"].as_str().unwrap().contains("1 as typed_one"),
+        "{compiled}"
+    );
+    client.shutdown();
+}
+
+fn an_unknown_allow_name_is_published_at_its_yaml_place() {
+    let yaml_path = "models/marts/_marts.yml";
+    let yaml = std::fs::read_to_string(lint_vault().join(yaml_path))
+        .unwrap()
+        .replace("allow: [chunk-group]", "allow: [chunk-group, chunk-gruop]");
+    let mut client =
+        start_lint_vault("unknown-allow", &[(yaml_path, &yaml)], json!({}));
+    let found = client.diagnostics_for(yaml_path);
+    let unknown: Vec<&Value> = found
+        .iter()
+        .filter(|diagnostic| diagnostic["code"] == "unknown-rule")
+        .collect();
+    assert_eq!(unknown.len(), 1, "{found:#?}");
+    assert_eq!(unknown[0]["severity"], 2, "a warning");
+    let offset = yaml.find("chunk-gruop").unwrap();
+    let (line, character) = position_of(&yaml, offset);
+    assert_eq!(
+        start_position(unknown[0]),
+        (u64::from(line), u64::from(character))
+    );
+    client.shutdown();
+}
+
+const DISABLED: &str = "models/marts/disabled_model.sql";
+
+fn a_turned_off_model_keeps_its_hint_while_typing() {
+    let mut client =
+        Client::started_and_ready("turned-off-typing", &[(DISABLED, DISABLED_MODEL)]);
+    let saved_hint = client.diagnostics_for(DISABLED);
+    assert_eq!(codes(&saved_hint), ["turned-off"]);
+    client.open(DISABLED, DISABLED_MODEL);
+    assert_eq!(client.text_analysed(DISABLED, 1), "current");
+    assert_eq!(client.diagnostics_of_version(DISABLED, 1), saved_hint);
+    let typed = format!("{DISABLED_MODEL}union all select 2 as one\n");
+    client.change(DISABLED, 2, &typed);
+    assert_eq!(client.text_analysed(DISABLED, 2), "current");
+    assert_eq!(client.diagnostics_of_version(DISABLED, 2), saved_hint);
+    let broken = format!("{DISABLED_MODEL}{{{{ x ");
+    client.change(DISABLED, 3, &broken);
+    let found =
+        client.wait_for_diagnostics_of_version(DISABLED, 3, |found| found.len() == 2);
+    assert_eq!(codes(&found), ["turned-off", "jinja"]);
+    client.shutdown();
+}
+
+fn a_turned_off_model_gets_no_scratch_hint() {
+    let mut client =
+        Client::started_and_ready("turned-off-tags", &[(DISABLED, DISABLED_MODEL)]);
+    let saved_hint = client.diagnostics_for(DISABLED);
+    let typed =
+        format!("{DISABLED_MODEL}{{% set x = 1 %}}\nselect {{{{ var('y') }}}} as y\n");
+    client.open(DISABLED, &typed);
+    assert_eq!(client.text_analysed(DISABLED, 1), "current");
+    assert_eq!(client.diagnostics_of_version(DISABLED, 1), saved_hint);
     client.shutdown();
 }

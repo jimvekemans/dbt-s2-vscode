@@ -44,7 +44,7 @@ use crate::snapshot::{
     prepare_base_snapshot, prepare_compiled_path, prepare_render,
 };
 use crate::spans::{Selection, SpanCtxFactory, SpanRecordingFactory};
-use crate::{BufferRender, CannotRender, EngineError, EngineOptions};
+use crate::{BufferRender, CannotRender, EngineError, EngineOptions, ProjectFolders};
 
 const NORMAL_TARGET: &str = "target";
 const FULL_REFRESH_TARGET: &str = "target_full_refresh";
@@ -178,6 +178,39 @@ impl EngineProject {
 
     pub fn project_dir(&self) -> &Path {
         &self.project_dir
+    }
+
+    /// The project's folders as its `dbt_project.yml` names them, project-relative;
+    /// `None` before the first load.
+    pub fn gather_project_folders(&self) -> Option<ProjectFolders> {
+        let loaded = self.loaded.as_ref()?;
+        let config = &loaded
+            .compiled
+            .project
+            .resolved_state()
+            .runtime_config
+            .inner;
+        let paths = |found: &[String]| found.iter().map(PathBuf::from).collect();
+        Some(ProjectFolders {
+            models: paths(&config.model_paths),
+            macros: paths(&config.macro_paths),
+            tests: paths(&config.test_paths),
+            snapshots: paths(&config.snapshot_paths),
+            analyses: paths(&config.analysis_paths),
+            packages: PathBuf::from(&config.packages_install_path),
+        })
+    }
+
+    /// Every macro the project can call, its packages' and dbt's own included, by
+    /// name; empty before the first load.
+    pub fn gather_macro_names(&self) -> Vec<String> {
+        let Some(loaded) = &self.loaded else {
+            return Vec::new();
+        };
+        let macros = &loaded.compiled.project.resolved_state().macros.macros;
+        let names: BTreeSet<String> =
+            macros.values().map(|found| found.name.clone()).collect();
+        names.into_iter().collect()
     }
 
     /// Template files the fork really rendered (not served from its render cache) in
