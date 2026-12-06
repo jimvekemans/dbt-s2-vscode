@@ -301,12 +301,16 @@ fn an_unknown_model_in_a_scratch_file_gets_a_near_name() {
 fn other_jinja_in_a_scratch_file_is_a_hint() {
     let text = "select {{ var('x') }} from t {# a comment #}\n{% if true %}where 1 = 1{% endif %}";
     let scratch = prepare_scratch_text(text, &project_names());
-    assert_eq!(scratch.problems.len(), 3);
-    for problem in &scratch.problems {
-        assert_eq!(problem.severity, Severity::Hint);
-        assert_eq!(problem.message, golden_blocks("also said")[10]);
-    }
+    assert_eq!(scratch.problems.len(), 1, "said once");
+    let also_said = golden_blocks("also said");
+    let counted = also_said
+        .last()
+        .unwrap()
+        .replace("and 3 more", "and 2 more");
+    assert_eq!(scratch.problems[0].severity, Severity::Hint);
+    assert_eq!(scratch.problems[0].message, counted);
     assert_eq!(slice(text, scratch.problems[0].at), "{{ var('x') }}");
+    assert_eq!(scratch.placeholders.len(), 3);
     assert!(scratch.sql.starts_with("select s2_jinja_value from t "));
     let outcomes = s2_sql::parse_statements_tolerantly(&scratch.sql);
     assert!(
