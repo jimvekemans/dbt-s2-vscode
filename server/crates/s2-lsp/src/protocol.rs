@@ -136,7 +136,7 @@ pub struct InitializationOptions {
     #[ts(optional)]
     pub diagnostics: Option<DiagnosticsOptions>,
     #[serde(default)]
-    #[ts(skip)]
+    #[ts(optional)]
     pub editor: Option<EditorOptions>,
 }
 
@@ -1081,6 +1081,10 @@ pub fn export_typescript(out_dir: &Path) -> Result<(), ts_rs::ExportError> {
     ChunkPlanView::export_all(&config)?;
     ExplainRuleParams::export_all(&config)?;
     RuleExplanation::export_all(&config)?;
+    EditorOptions::export_all(&config)?;
+    FormatDocumentParams::export_all(&config)?;
+    FormatDocumentResult::export_all(&config)?;
+    TextEditView::export_all(&config)?;
     std::fs::write(out_dir.join("methods.ts"), render_method_names())?;
     Ok(())
 }
@@ -1109,6 +1113,8 @@ fn render_method_names() -> String {
         ("CHUNK_PLAN", method::CHUNK_PLAN),
         ("EXPLAIN_RULE", method::EXPLAIN_RULE),
         ("LINT_OPTIONS", method::LINT_OPTIONS),
+        ("EDITOR_OPTIONS", method::EDITOR_OPTIONS),
+        ("FORMAT_DOCUMENT", method::FORMAT_DOCUMENT),
         ("PREVIEW_MODEL_COMMAND", command::PREVIEW_MODEL),
         ("PREVIEW_CTE_COMMAND", command::PREVIEW_CTE),
         ("SHOW_CHUNK_PLAN_COMMAND", command::SHOW_CHUNK_PLAN),
