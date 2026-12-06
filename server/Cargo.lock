@@ -7918,6 +7918,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "s2-refactor"
+version = "0.4.0"
+dependencies = [
+ "s2-catalog",
+ "s2-draft",
+ "s2-functions",
+ "s2-graph",
+ "s2-lineage",
+ "s2-lint",
+ "s2-project",
+ "s2-sourcemap",
+ "s2-sql",
+]
+
+[[package]]
 name = "s2-sourcemap"
 version = "0.4.0"
 dependencies = [

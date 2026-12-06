@@ -1,0 +1,119 @@
+//! What a rename is about.
+
+use std::path::PathBuf;
+
+use s2_catalog::SchemaLookup;
+use s2_graph::ColumnId;
+use s2_project::{NodeId, NodeKind, ProjectNode};
+use s2_sql::TextSpan;
+
+use crate::World;
+use crate::column::{display_node, plan_column_rename};
+use crate::changes::ChangeSet;
+use crate::origin::Origin;
+use crate::refusal::Refusal;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Thing {
+    /// A CTE of one file, by the place of its name where it is defined.
+    Cte {
+        file: PathBuf,
+        name: String,
+        defined: TextSpan,
+    },
+    /// A table alias of one select, by the place of its name where it is defined.
+    Alias {
+        file: PathBuf,
+        name: String,
+        defined: TextSpan,
+    },
+    /// A column that an `as` inside a CTE or a subquery names.
+    FileColumn {
+        file: PathBuf,
+        name: String,
+        defined: TextSpan,
+    },
+    /// A column of a model or a source of the project.
+    Column(ColumnId),
+    Model(NodeId),
+    Macro(String),
+}
+
+/// What is under the cursor: the thing, and where its name stands.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Found {
+    pub thing: Thing,
+    pub name: String,
+    pub file: PathBuf,
+    pub at: TextSpan,
+}
+
+/// The node a name stands for in `dbt-s2 rename <node>.<column>`: a model by its name,
+/// a source as `source.table`.
+pub fn find_named_node<'w>(world: &World<'w>, name: &str) -> Option<&'w ProjectNode> {
+    let nodes = world.project.snapshot.enabled_nodes();
+    let mut found: Vec<&ProjectNode> = nodes
+        .filter(|node| node.name == name || display_node(node) == name)
+        .collect();
+    found.sort_by_key(|node| node.kind != NodeKind::Model);
+    found.first().copied()
+}
+
+/// The column `column` of the model or source `node`: where it was named, which is a
+/// model or a source other than `node` when the model passes it on with a `*`.
+pub fn find_column(
+    world: &World,
+    node: &str,
+    column: &str,
+) -> Result<Thing, Refusal> {
+    let found = find_named_node(world, node).ok_or(Refusal::NoName)?;
+    let mut column = ColumnId::new(&found.id, column);
+    let schema = world.project.catalog.find_relation(&found.relation);
+    if schema.is_none_or(|(_, schema)| schema.find_column(&column.column).is_none()) {
+        return Err(Refusal::NoName);
+    }
+    for _ in 0..64 {
+        match find_passed_from(world, &column) {
+            Some(origin) => column = origin,
+            None => break,
+        }
+    }
+    match world.project.snapshot.nodes.get(&column.node).map(|node| node.kind) {
+        Some(NodeKind::Seed) => Err(refuse_seed(world, &column)),
+        _ => Ok(Thing::Column(column)),
+    }
+}
+
+pub(crate) fn refuse_seed(world: &World, column: &ColumnId) -> Refusal {
+    let node = world.project.snapshot.nodes.get(&column.node);
+    Refusal::Seed {
+        seed: node.map(|node| node.name.clone()).unwrap_or_default(),
+        column: column.column.clone(),
+        file: node
+            .and_then(|node| node.file_path.clone())
+            .unwrap_or_default(),
+    }
+}
+
+/// The column a model's column is a copy of through a `*` of its last select.
+fn find_passed_from(world: &World, column: &ColumnId) -> Option<ColumnId> {
+    let view = world.find_view(&column.node)?;
+    for render in &view.renders {
+        for (name, origin) in crate::column::find_star_outputs(world, render) {
+            if let Origin::Project(from) = origin
+                && name.to_lowercase() == column.column
+            {
+                return Some(from);
+            }
+        }
+    }
+    None
+}
+
+/// The change that renames `thing` to `new`, proven, or why it cannot be.
+pub fn plan_rename(world: &World, thing: &Thing, new: &str) -> Result<ChangeSet, Refusal> {
+    match thing {
+        Thing::Column(column) => plan_column_rename(world, column, new),
+        _ => Err(Refusal::NoName),
+    }
+}
