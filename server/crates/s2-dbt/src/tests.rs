@@ -1,1 +1,552 @@
+//! Against `fixtures/edit/goldens/running.md` and the real target folders beside the
+//! project `fixtures/edit/running/shop`.
 
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use chrono::{DateTime, FixedOffset};
+
+use crate::*;
+
+fn running() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/edit/running")
+}
+
+fn shop() -> PathBuf {
+    running().join("shop")
+}
+
+/// The fenced blocks of one section of `running.md`, in order.
+fn golden_blocks(section: &str) -> Vec<String> {
+    let text =
+        std::fs::read_to_string(running().join("../goldens/running.md")).unwrap();
+    let section = text
+        .split(&format!("\n## {section}\n"))
+        .nth(1)
+        .unwrap_or_else(|| panic!("no section {section}"));
+    let section = section.split("\n## ").next().unwrap();
+    section
+        .split("```\n")
+        .skip(1)
+        .step_by(2)
+        .map(|block| block.trim_end().to_string())
+        .collect()
+}
+
+fn golden(section: &str, index: usize) -> String {
+    golden_blocks(section).remove(index)
+}
+
+fn time(text: &str) -> DateTime<FixedOffset> {
+    DateTime::parse_from_rfc3339(text).unwrap()
+}
+
+/// Ends at 14:02 local, started before every fixture was written.
+fn finished(exit_code: i32) -> RunEnd {
+    RunEnd {
+        started: time("2026-12-06T11:00:00Z"),
+        ended: time("2026-12-06T14:02:00+01:00"),
+        exit_code,
+    }
+}
+
+/// Finds the name as a word in the saved template, as the server finds it through the
+/// compiled SQL.
+struct TemplateLocator;
+
+impl NameLocator for TemplateLocator {
+    fn locate_name(&self, model_file: &str, name: &str) -> Option<Place> {
+        let text = std::fs::read_to_string(shop().join(model_file)).ok()?;
+        for (line, content) in text.lines().enumerate() {
+            if let Some(found) = content.find(name) {
+                let start = content[..found].encode_utf16().count() as u32;
+                let end = start + name.encode_utf16().count() as u32;
+                return Some(Place {
+                    start: Point {
+                        line: line as u32,
+                        character: start,
+                    },
+                    end: Point {
+                        line: line as u32,
+                        character: end,
+                    },
+                });
+            }
+        }
+        None
+    }
+}
+
+struct NoLocator;
+
+impl NameLocator for NoLocator {
+    fn locate_name(&self, _model_file: &str, _name: &str) -> Option<Place> {
+        None
+    }
+}
+
+fn read_case(case: &str, end: &RunEnd, verb: &str) -> DbtRun {
+    read_run(
+        &running().join(case),
+        &shop(),
+        end,
+        Some(verb),
+        &TemplateLocator,
+    )
+}
+
+fn lens_of(run: &DbtRun, model: &str, since: Since) -> String {
+    let outcome = run
+        .models
+        .iter()
+        .find(|outcome| outcome.name == model)
+        .unwrap_or_else(|| panic!("no outcome for {model}: {:?}", run.models));
+    write_lens(outcome, &run.ended, since)
+}
+
+/// `file place severity code: message`, one per problem.
+fn describe_problems(run: &DbtRun) -> Vec<String> {
+    run.problems
+        .iter()
+        .map(|problem| {
+            format!(
+                "{} {} {:?} {}: {}",
+                problem.file,
+                write_place(&problem.place),
+                problem.severity,
+                problem.code.as_str(),
+                problem.message
+            )
+        })
+        .collect()
+}
+
+fn settings() -> ProjectSettings {
+    ProjectSettings {
+        target: Some("run".to_string()),
+        profiles_dir: Some("profiles".to_string()),
+        vars: Some("{run_date: 2024-01-01}".to_string()),
+    }
+}
+
+fn strings(values: &[&str]) -> Vec<String> {
+    values.iter().map(|value| value.to_string()).collect()
+}
+
+#[test]
+fn every_command_line_is_the_golden() {
+    let golden_lines = golden("commands", 0);
+    let lines: Vec<&str> = golden_lines.lines().collect();
+    assert_eq!(lines.len(), DbtCommand::ALL.len());
+    for (command, line) in DbtCommand::ALL.into_iter().zip(lines) {
+        let (title, shown) = line.split_once("  ").unwrap();
+        assert_eq!(command.title(), title);
+        let arguments = compose_arguments(
+            command,
+            Some("stg_orders"),
+            &ProjectSettings::default(),
+            &[],
+        );
+        assert_eq!(show_command_line("dbt", &arguments), shown.trim());
+    }
+    let arguments =
+        compose_arguments(DbtCommand::BuildModel, Some("stg_orders"), &settings(), &[]);
+    assert_eq!(
+        show_command_line("dbt", &arguments),
+        golden("the command line", 0)
+    );
+    assert_eq!(
+        write_build_project_question("live_shop", Some("default")),
+        golden("the command line", 2)
+    );
+}
+
+#[test]
+fn build_args_come_last_and_win() {
+    let build_args =
+        strings(&["--defer", "--state", "prod-artifacts", "--target", "dev"]);
+    let arguments = compose_arguments(
+        DbtCommand::BuildModel,
+        Some("stg_orders"),
+        &settings(),
+        &build_args,
+    );
+    assert_eq!(
+        show_command_line("dbt", &arguments),
+        golden("the command line", 1)
+    );
+    let short = compose_arguments(
+        DbtCommand::RunModel,
+        Some("stg_orders"),
+        &settings(),
+        &strings(&["-t", "dev", "--vars={a: 1}"]),
+    );
+    assert_eq!(
+        short,
+        strings(&[
+            "run",
+            "--select",
+            "stg_orders",
+            "--profiles-dir",
+            "profiles",
+            "-t",
+            "dev",
+            "--vars={a: 1}"
+        ])
+    );
+    let selecting = compose_arguments(
+        DbtCommand::TestModel,
+        Some("stg_orders"),
+        &ProjectSettings::default(),
+        &strings(&["--select", "a", "b", "--fail-fast", "-s=c"]),
+    );
+    assert_eq!(
+        selecting,
+        strings(&["test", "--select", "stg_orders", "--fail-fast"])
+    );
+}
+
+#[test]
+fn an_argument_with_a_space_is_quoted_when_shown() {
+    assert_eq!(
+        quote_shown("{run_date: 2024-01-01}"),
+        "'{run_date: 2024-01-01}'"
+    );
+    assert_eq!(quote_shown("+stg_orders+"), "+stg_orders+");
+    assert_eq!(quote_shown("a@b,c=d:e"), "a@b,c=d:e");
+    assert_eq!(quote_shown("it's"), r"'it'\''s'");
+    assert_eq!(quote_shown(""), "''");
+    let arguments = compose_arguments(
+        DbtCommand::BuildWithUpstream,
+        Some("my model"),
+        &ProjectSettings::default(),
+        &[],
+    );
+    assert_eq!(arguments, strings(&["build", "--select", "+my model"]));
+    assert_eq!(
+        show_command_line("dbt", &arguments),
+        "dbt build --select '+my model'"
+    );
+    assert_eq!(
+        show_profiles_dir(Path::new("/p/shop"), Path::new("/p/shop/profiles")),
+        "profiles"
+    );
+    assert_eq!(
+        show_profiles_dir(Path::new("/p/shop"), Path::new("/p/shop")),
+        "."
+    );
+    assert_eq!(
+        show_profiles_dir(Path::new("/p/shop"), Path::new("/home/me/.dbt")),
+        "/home/me/.dbt"
+    );
+}
+
+#[test]
+fn each_case_gives_the_golden_lenses() {
+    let built = read_case("built", &finished(0), "run");
+    assert_eq!(built.stop, RunStop::Finished);
+    assert_eq!(
+        lens_of(&built, "stg_orders", Since::Unchanged),
+        golden("on the model", 0)
+    );
+    let again = RunEnd {
+        ended: time("2026-12-06T14:03:00+01:00"),
+        ..finished(0)
+    };
+    let built_again = read_case("built_again", &again, "run");
+    assert_eq!(
+        lens_of(&built_again, "stg_orders", Since::Unchanged),
+        "built in under 0.1 s · 14:03"
+    );
+    let refused = read_case("refused", &finished(1), "run");
+    let lenses = ["broken_orders", "after_broken"]
+        .map(|model| lens_of(&refused, model, Since::Unchanged))
+        .join("\n");
+    assert_eq!(lenses, golden("on the model", 1));
+    let test_failed = read_case("build_test_failed", &finished(1), "build");
+    let lenses = ["stg_orders", "broken_orders", "after_broken"]
+        .map(|model| lens_of(&test_failed, model, Since::Unchanged))
+        .join("\n");
+    assert_eq!(lenses, golden("on the model", 2));
+    let warned = read_case("test_warned", &finished(1), "test");
+    assert_eq!(
+        lens_of(&warned, "stg_orders", Since::Unchanged),
+        golden("on the model", 3)
+    );
+    let render_error = read_case("render_error", &finished(1), "build");
+    assert_eq!(
+        lens_of(&render_error, "jinja_broken", Since::Unchanged),
+        "failed · 14:02"
+    );
+    assert_eq!(
+        lens_of(&render_error, "stg_orders", Since::Unchanged),
+        "built in under 0.1 s, 1 of 2 tests failed · 14:02"
+    );
+    assert_eq!(
+        lens_of(&built, "stg_orders", Since::Changed),
+        golden("on the model", 4)
+    );
+}
+
+#[test]
+fn the_other_states_and_times_read_as_the_golden_says() {
+    let outcome = |state: ModelState, tests: TestCounts| ModelOutcome {
+        unique_id: "model.live_shop.m".to_string(),
+        name: "m".to_string(),
+        file: None,
+        state,
+        tests,
+    };
+    let ended = time("2026-12-06T14:02:00+01:00");
+    let lens =
+        |state, tests| write_lens(&outcome(state, tests), &ended, Since::Unchanged);
+    let none = TestCounts::default();
+    assert_eq!(
+        lens(ModelState::Failed { seconds: 2.08 }, none),
+        "failed after 2.1 s · 14:02"
+    );
+    assert_eq!(
+        lens(ModelState::Failed { seconds: 0.05 }, none),
+        "failed · 14:02"
+    );
+    assert_eq!(
+        lens(ModelState::BuiltWithWarning, none),
+        "built with a warning · 14:02"
+    );
+    assert_eq!(
+        lens(ModelState::Reused, none),
+        "not rebuilt: nothing changed · 14:02"
+    );
+    let passed = TestCounts {
+        passed: 3,
+        ..TestCounts::default()
+    };
+    assert_eq!(lens(ModelState::Tested, passed), "3 tests passed · 14:02");
+    assert_eq!(
+        lens(ModelState::Built { seconds: 12.44 }, none),
+        "built in 12.4 s · 14:02"
+    );
+    assert_eq!(write_duration(64.2), "1 min 4 s");
+    assert_eq!(write_duration(0.099), "under 0.1 s");
+    assert_eq!(write_duration(59.97), "1 min 0 s");
+}
+
+#[test]
+fn a_run_without_results_stopped_before_any_model() {
+    let expected = golden("when a run ends", 1);
+    let empty =
+        std::env::temp_dir().join(format!("s2-dbt-empty-{}", std::process::id()));
+    std::fs::create_dir_all(&empty).unwrap();
+    let no_file = read_run(&empty, &shop(), &finished(1), Some("build"), &NoLocator);
+    std::fs::remove_dir_all(&empty).unwrap();
+    let older = RunEnd {
+        started: time("2026-12-06T13:00:00Z"),
+        ended: time("2026-12-06T14:02:00+01:00"),
+        exit_code: 1,
+    };
+    let older_file = read_case("built", &older, "run");
+    let yaml = read_case("stopped_at_yaml", &finished(1), "build");
+    for run in [no_file, older_file, yaml] {
+        assert_eq!(run.stop, RunStop::BeforeAnyModel);
+        assert!(run.models.is_empty() && run.problems.is_empty());
+        let message = write_end_message(&run).unwrap();
+        assert_eq!(message.text, expected);
+        assert!(!message.show_runs);
+        assert_eq!(write_run_summary(&run), "stopped before any model ran");
+    }
+}
+
+#[test]
+fn exit_130_is_a_cancel() {
+    let ended = time("2026-12-06T14:03:00+01:00");
+    let end = RunEnd {
+        started: ended - chrono::Duration::milliseconds(4100),
+        ended,
+        exit_code: 130,
+    };
+    let run = read_case("cancelled", &end, "build");
+    assert_eq!(
+        run.stop,
+        RunStop::Cancelled {
+            after: Duration::from_millis(4100)
+        }
+    );
+    assert_eq!(
+        write_end_message(&run).unwrap().text,
+        golden("when a run ends", 2)
+    );
+    assert_eq!(write_run_summary(&run), "stopped after 4.1 s");
+}
+
+#[test]
+fn a_failed_test_is_placed_on_its_yaml_line() {
+    let run = read_case("test_warned", &finished(1), "test");
+    let golden = golden("problems", 2);
+    let messages: Vec<&str> = golden.lines().collect();
+    assert_eq!(
+        describe_problems(&run),
+        vec![
+            format!(
+                "models/staging/stg_orders.yml 16:13-16:19 Error test-failed: {}",
+                messages[0]
+            ),
+            format!(
+                "models/staging/stg_orders.yml 9:13-9:28 Warning test-failed: {}",
+                messages[1]
+            ),
+        ]
+    );
+    assert!(
+        run.problems
+            .iter()
+            .all(|problem| problem.model == "model.live_shop.stg_orders")
+    );
+}
+
+#[test]
+fn an_engine_error_is_reduced_to_its_sentence() {
+    let run = read_case("refused", &finished(1), "run");
+    assert_eq!(
+        describe_problems(&run),
+        vec![format!(
+            "models/marts/broken_orders.sql 1:18-1:32 Error build-failed: {}",
+            golden("problems", 0)
+        )]
+    );
+    let unplaced = read_run(
+        &running().join("refused"),
+        &shop(),
+        &finished(1),
+        Some("run"),
+        &NoLocator,
+    );
+    assert_eq!(write_place(&unplaced.problems[0].place), "1:1-1:1");
+}
+
+#[test]
+fn dbt_names_the_place_of_a_render_error() {
+    let run = read_case("render_error", &finished(1), "build");
+    let problems = describe_problems(&run);
+    assert_eq!(
+        problems[0],
+        format!(
+            "models/marts/jinja_broken.sql 1:8-1:8 Error build-failed: {}",
+            golden("problems", 1)
+        )
+    );
+    assert_eq!(problems.len(), 2, "{problems:?}");
+}
+
+#[test]
+fn a_skip_names_what_failed_before_it() {
+    let state_of = |run: &DbtRun, model: &str| {
+        run.models
+            .iter()
+            .find(|outcome| outcome.name == model)
+            .map(|outcome| outcome.state.clone())
+            .unwrap()
+    };
+    let refused = read_case("refused", &finished(1), "run");
+    assert_eq!(
+        state_of(&refused, "after_broken"),
+        ModelState::Skipped(SkipCause::ModelFailed("broken_orders".to_string()))
+    );
+    let test_failed = read_case("build_test_failed", &finished(1), "build");
+    for model in ["broken_orders", "after_broken"] {
+        assert_eq!(
+            state_of(&test_failed, model),
+            ModelState::Skipped(SkipCause::TestFailed("stg_orders".to_string()))
+        );
+    }
+}
+
+#[test]
+fn the_end_message_is_the_golden() {
+    let refused = read_case("refused", &finished(1), "run");
+    let message = write_end_message(&refused).unwrap();
+    assert_eq!(message.text, golden("when a run ends", 0));
+    assert!(message.show_runs);
+    let test_failed = read_case("build_test_failed", &finished(1), "build");
+    assert_eq!(
+        write_end_message(&test_failed).unwrap().text,
+        "dbt build: 1 test failed, 2 models skipped. See Problems."
+    );
+    let warned = read_case("test_warned", &finished(1), "test");
+    assert_eq!(
+        write_end_message(&warned).unwrap().text,
+        "dbt test: 1 test failed, 1 warned. See Problems."
+    );
+    let built = read_case("built", &finished(0), "run");
+    assert_eq!(write_end_message(&built), None);
+    let not_found = read_case("built", &finished(127), "run");
+    assert_eq!(not_found.stop, RunStop::NotFound);
+    assert_eq!(
+        write_end_message(&not_found).unwrap().text,
+        golden("when a run ends", 3)
+    );
+}
+
+#[test]
+fn show_runs_rows_are_the_golden() {
+    let entry = |command, model: &str, run: &DbtRun| RunEntry {
+        command,
+        model: Some(model.to_string()),
+        command_line: String::new(),
+        summary: write_run_summary(run),
+        ended: run.ended,
+    };
+    let at = |clock: &str| RunEnd {
+        ended: time(&format!("2026-12-06T{clock}:00+01:00")),
+        ..finished(1)
+    };
+    let refused = read_case("refused", &at("14:05"), "build");
+    let warned = read_case("test_warned", &at("14:04"), "test");
+    let cancelled_end = RunEnd {
+        started: time("2026-12-06T14:02:55.9+01:00"),
+        exit_code: 130,
+        ..at("14:03")
+    };
+    let cancelled = read_case("cancelled", &cancelled_end, "build");
+    let built = read_case(
+        "built",
+        &RunEnd {
+            exit_code: 0,
+            ..at("14:02")
+        },
+        "run",
+    );
+    let mut runs = Vec::new();
+    runs = keep_run(runs, entry(DbtCommand::RunModel, "stg_orders", &built));
+    runs = keep_run(
+        runs,
+        entry(DbtCommand::BuildModel, "slow_table", &cancelled),
+    );
+    runs = keep_run(runs, entry(DbtCommand::TestModel, "stg_orders", &warned));
+    runs = keep_run(
+        runs,
+        entry(DbtCommand::BuildWithDownstream, "broken_orders", &refused),
+    );
+    assert_eq!(write_runs_rows(&runs).trim_end(), golden("Show Runs", 0));
+}
+
+#[test]
+fn the_list_keeps_the_last_twenty_runs_and_survives_a_rewrite() {
+    let entry = |minute: u32| RunEntry {
+        command: DbtCommand::BuildProject,
+        model: None,
+        command_line: "dbt build".to_string(),
+        summary: "built".to_string(),
+        ended: time(&format!("2026-12-06T14:{minute:02}:00+01:00")),
+    };
+    let runs = (0..25).fold(Vec::new(), |runs, minute| keep_run(runs, entry(minute)));
+    assert_eq!(runs.len(), KEPT_RUNS);
+    assert_eq!(runs[0].description(), "built · 14:24");
+    assert_eq!(runs[0].label(), "Build Project");
+    let folder =
+        std::env::temp_dir().join(format!("s2-dbt-runs-{}", std::process::id()));
+    let path = folder.join("dbt-runs.json");
+    write_runs(&path, &runs).unwrap();
+    assert_eq!(read_runs(&path), runs);
+    std::fs::remove_dir_all(&folder).unwrap();
+    assert_eq!(read_runs(&path), Vec::new());
+}
