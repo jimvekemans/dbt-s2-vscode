@@ -7751,6 +7751,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "s2-dbt"
+version = "0.4.0"
+dependencies = [
+ "chrono",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "s2-diagnose"
 version = "0.4.0"
 dependencies = [
