@@ -52,5 +52,9 @@ harness = false
 name = "hover_session"
 harness = false
 
+[[test]]
+name = "startup_session"
+harness = false
+
 [dev-dependencies]
 arrow.workspace = true

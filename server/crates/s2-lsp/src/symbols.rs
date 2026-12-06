@@ -28,10 +28,10 @@ pub fn gather_project_symbols(
     index: &ProjectIndex,
     packages: Option<&Path>,
 ) -> ProjectSymbols {
-    let mut yaml_texts: HashMap<PathBuf, Option<String>> = HashMap::new();
+    let mut source_lines: HashMap<PathBuf, SourceLines> = HashMap::new();
     let mut symbols = Vec::new();
     for node in index.project.snapshot.enabled_nodes() {
-        symbols.extend(describe_node(index, node, &mut yaml_texts));
+        symbols.extend(describe_node(index, node, &mut source_lines));
     }
     for (name, path, line) in index.macro_definitions() {
         let Some(relative) = index.relative_path(path) else {
@@ -68,7 +68,7 @@ fn is_package_file(relative: &Path, packages: Option<&Path>) -> bool {
 fn describe_node(
     index: &ProjectIndex,
     node: &ProjectNode,
-    yaml_texts: &mut HashMap<PathBuf, Option<String>>,
+    source_lines: &mut HashMap<PathBuf, SourceLines>,
 ) -> Vec<ProjectSymbol> {
     let (kind, owner) = match node.kind {
         NodeKind::Model => (SymbolKind::Model, Owner::Model),
@@ -81,23 +81,23 @@ fn describe_node(
         let Some(yaml_path) = &node.yaml_path else {
             return found;
         };
-        let yaml = yaml_texts
-            .entry(yaml_path.clone())
-            .or_insert_with(|| std::fs::read_to_string(index.root.join(yaml_path)).ok())
-            .as_deref()
-            .unwrap_or_default();
+        let lines = source_lines.entry(yaml_path.clone()).or_insert_with(|| {
+            let yaml = std::fs::read_to_string(index.root.join(yaml_path));
+            read_source_lines(&yaml.unwrap_or_default())
+        });
         let source = source_name_of(node);
         let file = display_path(yaml_path);
-        let table_line = find_source_line(yaml, &source, Some(&node.name));
+        let table = lines.find_table(&source, &node.name);
         found.push(ProjectSymbol {
             name: node.name.clone(),
             kind,
             container: Some(source.clone()),
             file: file.clone(),
-            line: table_line.map(|line| line + 1),
+            line: table.map(|table| table.line + 1),
         });
         for column in gather_columns(index, node) {
-            let line = find_column_line(yaml, &source, &node.name, &column);
+            let line =
+                table.and_then(|table| table.columns.get(&column.to_lowercase()));
             found.push(ProjectSymbol {
                 name: column,
                 kind: SymbolKind::Column(owner),
@@ -145,6 +145,104 @@ fn gather_columns(index: &ProjectIndex, node: &ProjectNode) -> Vec<String> {
             .map(|column| column.name.clone())
             .collect(),
     }
+}
+
+/// Where each table and column of a sources YAML is written.
+#[derive(Debug, Default)]
+struct SourceLines {
+    /// By source and table, lower case.
+    tables: HashMap<(String, String), TableLines>,
+}
+
+#[derive(Debug, Default)]
+struct TableLines {
+    /// 0-based.
+    line: u32,
+    /// By column, lower case; the first one written.
+    columns: HashMap<String, u32>,
+}
+
+impl SourceLines {
+    fn find_table(&self, source: &str, table: &str) -> Option<&TableLines> {
+        self.tables
+            .get(&(source.to_lowercase(), table.to_lowercase()))
+    }
+}
+
+/// What the entries under a key are.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Entries {
+    Sources,
+    Tables,
+    Columns,
+}
+
+/// One pass over the lines: a table belongs to the source entry above it, a column to
+/// the table entry above it.
+fn read_source_lines(yaml: &str) -> SourceLines {
+    let mut found = SourceLines::default();
+    let mut blocks: Vec<(usize, Entries)> = Vec::new();
+    let mut source = String::new();
+    let mut table: Option<(String, String)> = None;
+    for (index, line) in yaml.lines().enumerate() {
+        let trimmed = line.trim_start();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        let indent = line.len() - trimmed.len();
+        let is_entry = trimmed.starts_with("- ");
+        while blocks
+            .last()
+            .is_some_and(|(key, _)| *key > indent || (*key == indent && !is_entry))
+        {
+            blocks.pop();
+        }
+        let content = trimmed
+            .strip_prefix("- ")
+            .map_or(trimmed, |rest| rest.trim_start());
+        if let Some(value) = content.strip_prefix("name:") {
+            let value = value.split(" #").next().unwrap_or(value);
+            let name = value.trim().trim_matches(['"', '\'']).to_lowercase();
+            match (is_entry, blocks.last().map(|(_, entries)| *entries)) {
+                (true, Some(Entries::Sources)) => {
+                    source = name;
+                    table = None;
+                }
+                (true, Some(Entries::Tables)) => {
+                    let key = (source.clone(), name);
+                    found
+                        .tables
+                        .entry(key.clone())
+                        .or_insert_with(|| TableLines {
+                            line: index as u32,
+                            columns: HashMap::new(),
+                        });
+                    table = Some(key);
+                }
+                (true, Some(Entries::Columns)) => {
+                    let lines =
+                        table.as_ref().and_then(|key| found.tables.get_mut(key));
+                    if let Some(lines) = lines {
+                        lines.columns.entry(name).or_insert(index as u32);
+                    }
+                }
+                _ => {}
+            }
+            continue;
+        }
+        let kind = match content.trim_end() {
+            "sources:" => Some(Entries::Sources),
+            "tables:" => Some(Entries::Tables),
+            "columns:" => Some(Entries::Columns),
+            _ => None,
+        };
+        if let Some(kind) = kind
+            && !is_entry
+        {
+            blocks.push((indent, kind));
+        }
+    }
+    found
 }
 
 /// `raw` of `source.project.raw.table`.
@@ -347,6 +445,53 @@ mod tests {
             find_doc_blocks(text),
             [(1, "customer".to_string()), (4, "order".to_string())]
         );
+    }
+
+    const SOURCES_YAML: &str = "version: 2\n\nsources:\n  - name: raw\n    description: x\n    tables:\n      - name: orders\n        columns:\n          - name: id\n          - name: \"Total\" # sum\n        meta:\n          tags: []\n      - name: items\n  - name: other\n    tables:\n    - name: orders\n      columns:\n      - name: id\n";
+
+    #[test]
+    fn every_line_of_a_sources_yaml_is_read_in_one_pass() {
+        let lines = read_source_lines(SOURCES_YAML);
+        let orders = lines.find_table("RAW", "orders").unwrap();
+        assert_eq!(orders.line, 6);
+        assert_eq!(orders.columns["id"], 8);
+        assert_eq!(orders.columns["total"], 9);
+        assert_eq!(lines.find_table("raw", "items").unwrap().line, 12);
+        let other = lines.find_table("other", "orders").unwrap();
+        assert_eq!((other.line, other.columns["id"]), (15, 17));
+        assert!(lines.find_table("raw", "nothing").is_none());
+        for (source, table, column) in
+            [("raw", "orders", "id"), ("other", "orders", "id")]
+        {
+            let table_line = find_source_line(SOURCES_YAML, source, Some(table));
+            let found = lines.find_table(source, table).map(|found| found.line);
+            assert_eq!(table_line, found, "{source}.{table}");
+            let column_line = find_column_line(SOURCES_YAML, source, table, column);
+            let found = lines
+                .find_table(source, table)
+                .map(|found| found.columns[column]);
+            assert_eq!(column_line, found, "{source}.{table}.{column}");
+        }
+    }
+
+    /// A sources file of 400 tables with 40 columns each: 33,000 lines.
+    #[test]
+    fn a_large_sources_yaml_is_read_in_a_blink() {
+        let mut yaml = String::from("sources:\n  - name: raw\n    tables:\n");
+        for table in 0..400 {
+            yaml.push_str(&format!("      - name: t{table}\n        columns:\n"));
+            for column in 0..40 {
+                yaml.push_str(&format!(
+                    "          - name: c{column}\n            data_type: int\n"
+                ));
+            }
+        }
+        let started = Instant::now();
+        let lines = read_source_lines(&yaml);
+        let took = started.elapsed();
+        assert_eq!(lines.tables.len(), 400);
+        assert_eq!(lines.find_table("raw", "t399").unwrap().columns.len(), 40);
+        assert!(took < Duration::from_secs(2), "{took:?}");
     }
 
     #[test]
