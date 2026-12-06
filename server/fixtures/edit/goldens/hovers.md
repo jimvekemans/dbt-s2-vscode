@@ -194,6 +194,8 @@ Read by 1 model · [models/sources.yml]
 **raw.orders_stream** · source table in raw_vault · columns not declared
 
 Declare its columns in [models/sources.yml], or go live to read them from the warehouse.
+
+Read by 1 model · [models/sources.yml]
 ````
 
 ## function
@@ -266,9 +268,10 @@ the sign `:>`.
 **:>** · cast
 
 `value :> type` converts like `cast(value as type)`.
+A number with decimals is rounded, not cut.
 `value !:> type` gives the type's default instead of an error when the value does not fit.
 
-[SingleStore: CAST and :>]
+[SingleStore: CAST or CONVERT]
 ````
 
 `select payload::customer::$name`: the sign `::$`.
@@ -277,8 +280,9 @@ the sign `:>`.
 **::$** · read a key of a JSON value as text
 
 `::key` gives JSON, `::$key` text, `::%key` a number.
+A text comes without its quotes.
 
-[SingleStore: accessing JSON keys]
+[SingleStore: JSON_EXTRACT\_\<type>]
 ````
 
 ## macro
