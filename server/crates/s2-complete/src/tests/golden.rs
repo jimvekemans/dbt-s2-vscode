@@ -138,6 +138,20 @@ fn every_completion_matches_its_golden_from() {
 
     let scratch = candidates_at(&fixture, &lines, FileKind::Scratch);
     assert_whole("from", 2, &[render_item(find_item(&scratch, "sat_order"))]);
+
+    let joined = insert_after(
+        template_lines(&fixture, "customer_orders"),
+        19,
+        &[
+            "pairs as (",
+            "    select customers.customer_bk",
+            "    from customers",
+            "    join ▮",
+            "),",
+        ],
+    );
+    let list = render_list(&candidates_at(&fixture, &joined, edited(&fixture)));
+    assert_starts_with("from", 3, &list);
 }
 
 #[test]
