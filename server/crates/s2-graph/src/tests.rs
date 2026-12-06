@@ -1131,6 +1131,35 @@ fn a_buffer_trace_leaves_the_project_as_it_was() {
 }
 
 #[test]
+fn a_buffer_traced_against_other_schemas_reads_the_names_they_carry() {
+    let (project, _) = index_auto(vec![incremental_orders(FCT_ORDERS)]);
+    let stg = &project.snapshot.nodes[&model_id("stg_orders")];
+    let mut schemas = project.catalog.clone();
+    let renamed = s2_catalog::RelationSchema::declared(vec![
+        s2_catalog::Column::named("id"),
+        s2_catalog::Column::named("total"),
+    ]);
+    schemas.replace_relation(RelationKey::new("raw", "orders"), renamed);
+
+    let as_saved = project.trace_buffer_against(&schemas, stg, &[]);
+    let issues = &as_saved.variants[0].lineage.issues;
+    assert_eq!(issues.len(), 1);
+    assert_eq!(issues[0].kind, IssueKind::UnknownColumn);
+
+    let edited = with_sql(stg, "select id, total as amount from raw.orders");
+    let traced = project.trace_buffer_against(&schemas, &edited, &[]);
+    let lineage = &traced.variants[0].lineage;
+    assert!(lineage.issues.is_empty());
+    let amount = &lineage.outputs[1];
+    assert_eq!(amount.name, "amount");
+    assert_eq!(amount.inputs[0].column.column, "total");
+    assert_eq!(
+        project.trace_buffer(&edited, &[]).variants[0].lineage.issues.len(),
+        1
+    );
+}
+
+#[test]
 fn replacing_a_node_keeps_the_index_as_a_rebuild_would() {
     let (project, _) = index_auto(vec![incremental_orders(FCT_ORDERS)]);
     let mut lineage = project.lineage.clone();

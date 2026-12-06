@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 use std::ops::Range;
 
-use s2_catalog::{Catalog, RelationKey, RelationSchema, SchemaLookup};
+use s2_catalog::{RelationKey, RelationSchema, SchemaLookup};
 use s2_project::{NodeId, ProjectNode, RenderProblem};
 
 use crate::build::{
@@ -25,6 +25,17 @@ impl IndexedProject {
         node: &ProjectNode,
         problems: &[RenderProblem],
     ) -> NodeLineage {
+        self.trace_buffer_against(&self.catalog, node, problems)
+    }
+
+    /// `trace_buffer` against `schemas` in place of the project's catalog: what the
+    /// model would read if the relations it reads had these columns.
+    pub fn trace_buffer_against(
+        &self,
+        schemas: &(dyn SchemaLookup + Sync),
+        node: &ProjectNode,
+        problems: &[RenderProblem],
+    ) -> NodeLineage {
         let injected = gather_injected_models(&self.snapshot);
         let render_problems = describe_render_problems(node, problems);
         let summary = prepare_summary(node);
@@ -32,13 +43,13 @@ impl IndexedProject {
             node,
             summary.clone(),
             &self.snapshot,
-            &self.catalog,
+            schemas,
             &injected,
             render_problems.clone(),
         );
         apply_warehouse_types(&mut lineage, &self.catalog, &node.relation);
         let registered = prepare_model_schema(node, &lineage);
-        let seen = match self.catalog.find_relation(&node.relation) {
+        let seen = match schemas.find_relation(&node.relation) {
             Some((_, schema)) => schema.clone(),
             None => prepare_fallback_schema(node),
         };
@@ -46,7 +57,7 @@ impl IndexedProject {
             return lineage;
         }
         let with_own = WithOwnSchema {
-            catalog: &self.catalog,
+            schemas,
             key: node.relation.clone(),
             schema: registered,
         };
@@ -63,9 +74,9 @@ impl IndexedProject {
     }
 }
 
-/// The catalog, with one relation's schema in place of its own.
+/// The schemas, with one relation's schema in place of its own.
 struct WithOwnSchema<'a> {
-    catalog: &'a Catalog,
+    schemas: &'a (dyn SchemaLookup + Sync),
     key: RelationKey,
     schema: RelationSchema,
 }
@@ -77,7 +88,7 @@ impl SchemaLookup for WithOwnSchema<'_> {
     ) -> Option<(&RelationKey, &RelationSchema)> {
         match fold_key(key) == fold_key(&self.key) {
             true => Some((&self.key, &self.schema)),
-            false => self.catalog.find_relation(key),
+            false => self.schemas.find_relation(key),
         }
     }
 }
