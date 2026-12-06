@@ -34,8 +34,9 @@ texts these may differ, and nothing else:
 
 Two changes look like layout and are not, and are refused: `--@x` written as `-- @x` (measured:
 SingleStore reads `--` as a comment only when white space follows, so `5 --1` is 6), and white
-space added between two tags or a tag and a word where Jinja keeps it and it lands inside a
-name or a string.
+space added between two tags, or a tag and a word, that stood glued together on a side without
+a `-`. Jinja keeps that space, so the SQL gets one it did not have; where it lands (inside a
+name, inside a string) is only known after rendering, so every such space is refused.
 
 Everything else is a change: another word, another number, another string, a word or comment or
 tag that is gone or new, another order, another argument in a Jinja call.
@@ -158,7 +159,8 @@ is not sent to `sqlfmt`; the Jinja error of the file is the message that matters
 
 - `sqlfmt` reads the project's own configuration (`pyproject.toml`) when it gets the text on its
   standard input and is started in the folder of the file or above it.
-- The real tool (0.30.0) on all 128 `.sql` files of the fixtures: 119 formatted, 5 already
-  formatted, 1 refused by `sqlfmt` itself, 3 refused by the check (a comment that moved, before
-  rule 4 allowed it, and the `--@` case).
+- The real tool (0.30.0) on all 128 `.sql` files of the fixtures: 120 formatted, 5 already
+  formatted, 1 refused by `sqlfmt` itself, 2 refused by the check (the `--@` case, and a space
+  `sqlfmt` put between a `{%- endif %}` and the tag glued to it). Before rule 4 a third was
+  refused for a comment that moved.
 - The line numbers in the messages are right for the pair above.
