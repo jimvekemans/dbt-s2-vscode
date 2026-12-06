@@ -698,6 +698,7 @@ fn measure_position(
             relation: position.node.relation.clone(),
         },
         models: &project.models,
+        unread_models: &[],
         sources: &project.sources,
         macros: &[],
         variables: &[],
