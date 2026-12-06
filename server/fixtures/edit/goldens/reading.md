@@ -33,7 +33,7 @@ a model or source name inside ref( ) and source( )              class
 a column                                                        property
 a column alias where it is defined (as order_rank)              property   declaration
 a function of SingleStore                                       function   defaultLibrary
-a macro of the project                                          macro
+a macro of the project or of a package it installs              macro
 a macro of dbt or of the SingleStore adapter (ref, chunk_where) macro      defaultLibrary
 a Jinja variable where it is set ({% set x %}, {% for x in %})  variable   declaration
 a Jinja variable where it is read (this, x)                     variable
@@ -43,6 +43,10 @@ a type in a cast                                                type
 
 No kind at all: a column no input has, a table that is no CTE, model or source, and the text of a
 string inside a Jinja tag other than the names above.
+
+In a call with a dot (`adapter.dispatch(`) the name before the dot is a `variable` when the
+template sets it or dbt provides it, and the name called is a `macro`. A method of a variable the
+template set (`col.name.upper()`) has no kind.
 
 A column whose name is also a keyword (`date`, `key`, `value`, `status`) is a `property` like any
 other column; that is the case the grammar alone gets wrong.
@@ -104,7 +108,8 @@ parenthesis or tag stays visible):
 
 - a CTE, a subquery and any other parentheses that span more than one line;
 - a clause (`select`, `from` with its joins, `where`, `group by`, `having`, `order by`) that hides
-  at least two lines;
+  at least two lines; a clause ends before a Jinja block that opens after the clause began, so
+  no fold crosses a tag it does not hold;
 - a `case` up to the line before its `end`;
 - a Jinja block (`if`, `for`, `macro`, `set`, `call`, `filter`, `raw`, `test`, `snapshot`,
   `materialization`) up to the line before its closing tag; `elif` and `else` end one part and
@@ -133,6 +138,8 @@ parenthesis or tag stays visible):
 ```
 1-2     config
 4-6     customers
+10-13   select
+14-16   from
 17-18   if
 ```
 
@@ -161,9 +168,11 @@ pair in turn), the statement.
 ## symbols
 
 Go to Symbol in Workspace (Ctrl+T). Models, sources, seeds, snapshots and the project's macros
-are found by any part of their name. Columns are searched only when the text has a dot:
-`model.column`. Order: a name that starts with the text before one that only contains it; then
-models, sources, seeds, snapshots, macros, columns; then by name. At most 200 answers.
+are found by any part of their name; a source table also by `source.table` (`raw.hub`). Columns
+are searched only when the text has a dot: `model.column`. Order: a name that starts with the
+text before one that only contains it; then models, sources, seeds, snapshots, macros, columns
+(the columns of models before those of sources, seeds and snapshots); then by name. At most 200
+answers.
 
 `hub_cust`:
 

@@ -7,6 +7,7 @@ mod goldens;
 mod locate;
 mod settings;
 mod shard;
+mod speed;
 mod yaml;
 
 use std::path::PathBuf;

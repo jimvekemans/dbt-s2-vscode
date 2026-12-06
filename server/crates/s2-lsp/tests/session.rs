@@ -244,6 +244,19 @@ const TESTS: &[Test] = &[
         "an_unknown_allow_name_is_published_at_its_yaml_place",
         an_unknown_allow_name_is_published_at_its_yaml_place,
     ),
+    (
+        "a_turned_off_model_keeps_its_hint_while_typing",
+        a_turned_off_model_keeps_its_hint_while_typing,
+    ),
+    (
+        "a_turned_off_model_gets_no_scratch_hint",
+        a_turned_off_model_gets_no_scratch_hint,
+    ),
+    ("one_typo_gives_one_problem", one_typo_gives_one_problem),
+    (
+        "a_fix_names_the_problem_it_fixes",
+        a_fix_names_the_problem_it_fixes,
+    ),
 ];
 
 fn main() {
@@ -2791,5 +2804,107 @@ fn an_unknown_allow_name_is_published_at_its_yaml_place() {
         start_position(unknown[0]),
         (u64::from(line), u64::from(character))
     );
+    client.shutdown();
+}
+
+const DISABLED: &str = "models/marts/disabled_model.sql";
+
+fn a_turned_off_model_keeps_its_hint_while_typing() {
+    let mut client =
+        Client::started_and_ready("turned-off-typing", &[(DISABLED, DISABLED_MODEL)]);
+    let saved_hint = client.diagnostics_for(DISABLED);
+    assert_eq!(codes(&saved_hint), ["turned-off"]);
+    client.open(DISABLED, DISABLED_MODEL);
+    assert_eq!(client.text_analysed(DISABLED, 1), "current");
+    assert_eq!(client.diagnostics_of_version(DISABLED, 1), saved_hint);
+    let typed = format!("{DISABLED_MODEL}union all select 2 as one\n");
+    client.change(DISABLED, 2, &typed);
+    assert_eq!(client.text_analysed(DISABLED, 2), "current");
+    assert_eq!(client.diagnostics_of_version(DISABLED, 2), saved_hint);
+    let broken = format!("{DISABLED_MODEL}{{{{ x ");
+    client.change(DISABLED, 3, &broken);
+    let found =
+        client.wait_for_diagnostics_of_version(DISABLED, 3, |found| found.len() == 2);
+    assert_eq!(codes(&found), ["turned-off", "jinja"]);
+    client.shutdown();
+}
+
+fn a_turned_off_model_gets_no_scratch_hint() {
+    let mut client =
+        Client::started_and_ready("turned-off-tags", &[(DISABLED, DISABLED_MODEL)]);
+    let saved_hint = client.diagnostics_for(DISABLED);
+    let typed =
+        format!("{DISABLED_MODEL}{{% set x = 1 %}}\nselect {{{{ var('y') }}}} as y\n");
+    client.open(DISABLED, &typed);
+    assert_eq!(client.text_analysed(DISABLED, 1), "current");
+    assert_eq!(client.diagnostics_of_version(DISABLED, 1), saved_hint);
+    client.shutdown();
+}
+
+/// `code message` per diagnostic, sorted: what changed, whatever moved.
+fn problem_texts(found: &[Value]) -> Vec<String> {
+    let mut texts: Vec<String> = found
+        .iter()
+        .map(|diagnostic| format!("{} {}", diagnostic["code"], diagnostic["message"]))
+        .collect();
+    texts.sort();
+    texts
+}
+
+fn one_typo_gives_one_problem() {
+    let mut client = start_lint_vault("one-typo", &[], json!({}));
+    let saved = client.text(CUSTOMER_ORDERS);
+    client.open(CUSTOMER_ORDERS, &saved);
+    assert_eq!(client.text_analysed(CUSTOMER_ORDERS, 1), "current");
+    let at_open = client.diagnostics_of_version(CUSTOMER_ORDERS, 1);
+    let typed = saved.replacen("links.hub_customer_hkey", "links.hub_custmer_hkey", 1);
+    assert_ne!(typed, saved);
+    client.change(CUSTOMER_ORDERS, 2, &typed);
+    let found = client.wait_for_diagnostics_of_version(CUSTOMER_ORDERS, 2, |found| {
+        found
+            .iter()
+            .any(|diagnostic| diagnostic["code"] == "unknown-column")
+    });
+    let before = problem_texts(&at_open);
+    let new: Vec<String> = problem_texts(&found)
+        .into_iter()
+        .filter(|text| !before.contains(text))
+        .collect();
+    assert_eq!(new.len(), 1, "{new:#?}");
+    assert!(new[0].starts_with("\"unknown-column\""), "{new:#?}");
+    client.shutdown();
+}
+
+fn a_fix_names_the_problem_it_fixes() {
+    let mut client = start_lint_vault("fix-names", &[], json!({}));
+    let base = customer_orders(&client);
+    client.open(CUSTOMER_ORDERS, &base);
+    client.text_analysed(CUSTOMER_ORDERS, 1);
+    let mut version = 1;
+    let typed = change_line(&base, 26, "        amont,");
+    let unknown = type_example(&mut client, &mut version, &typed, "unknown-column");
+    let uri = client.uri(CUSTOMER_ORDERS);
+    let all = client.diagnostics_of_version(CUSTOMER_ORDERS, version);
+    let lint = all
+        .iter()
+        .find(|diagnostic| {
+            diagnostic["code"]
+                .as_str()
+                .is_some_and(|code| code.starts_with("chunk-"))
+        })
+        .cloned();
+    for diagnostic in [Some(unknown), lint].into_iter().flatten() {
+        let actions = client.request(
+            "textDocument/codeAction",
+            json!({"textDocument": {"uri": uri}, "range": diagnostic["range"],
+                   "context": {"diagnostics": [diagnostic]}}),
+        );
+        let actions = actions.as_array().unwrap();
+        assert!(!actions.is_empty(), "{diagnostic}");
+        for action in actions {
+            assert_eq!(action["kind"], "quickfix", "{action}");
+            assert_eq!(action["diagnostics"], json!([diagnostic]), "{action}");
+        }
+    }
     client.shutdown();
 }

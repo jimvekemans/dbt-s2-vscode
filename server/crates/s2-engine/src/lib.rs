@@ -39,6 +39,18 @@ pub struct BufferRender {
     pub spans: s2_sourcemap::RenderSpans,
 }
 
+/// The folders of the root project, project-relative.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ProjectFolders {
+    pub models: Vec<PathBuf>,
+    pub macros: Vec<PathBuf>,
+    pub tests: Vec<PathBuf>,
+    pub snapshots: Vec<PathBuf>,
+    pub analyses: Vec<PathBuf>,
+    /// Where packages are installed.
+    pub packages: PathBuf,
+}
+
 /// Where the engine places a Jinja error: 1-based, project-relative when the file is
 /// in the project.
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -75,6 +75,8 @@ dbt S2 finds dbt Power User enabled, the tooltip of its status bar entry says so
   The compiled SQL you see is the SQL a run sends.
 - **It works without a connection.** Lineage, completion, errors and compiled SQL need no
   warehouse. *Go Live* adds rows, the engine's types and the engine's own verdict.
+- **The list opens as you type** in `jinja-sql`, also inside quotes and where Copilot runs: dbt S2
+  sets `editor.quickSuggestions` for the language. Your own setting for it still wins.
 - **A preview shows 200 rows** by default, where dbt Power User showed 500.
 - **`.sql` files outside a dbt project** stay plain SQL. Inside a project they are `jinja-sql`,
   whether or not `files.associations` says so (`dbtS2.language.auto`).

@@ -382,3 +382,42 @@ fn diagnose_matches_every_golden() {
         );
     }
 }
+
+/// A macro file outside `macros/`, a package's macro file, and a model turned off.
+#[test]
+fn diagnose_reads_macro_files_anywhere_and_turned_off_models() {
+    let (project, cache) = prepare_copy("roles");
+    let macro_text =
+        std::fs::read_to_string(project.join("macros/import_chunked.sql")).unwrap();
+    std::fs::create_dir_all(project.join("analyses")).unwrap();
+    std::fs::create_dir_all(project.join("dbt_packages/pkg/macros")).unwrap();
+    std::fs::write(project.join("analyses/a_macro_here.sql"), &macro_text).unwrap();
+    std::fs::write(project.join("dbt_packages/pkg/macros/m.sql"), &macro_text).unwrap();
+    let all_keys = project.join("models/marts/all_keys.sql");
+    let text = std::fs::read_to_string(&all_keys).unwrap();
+    std::fs::write(
+        &all_keys,
+        format!("{{{{ config(enabled=false) }}}}\n{text}"),
+    )
+    .unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_dbt-s2"))
+        .args(["diagnose", "--project", project.to_str().unwrap()])
+        .args(["--cache-dir", cache.to_str().unwrap()])
+        .args([
+            "analyses/a_macro_here.sql",
+            "dbt_packages/pkg/macros/m.sql",
+            "models/marts/all_keys.sql",
+        ])
+        .env_remove("DBT_S2_PROJECT")
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    let lines: Vec<&str> = stdout.lines().collect();
+    assert_eq!(lines.len(), 2, "{stdout}");
+    assert!(
+        lines[0].starts_with("models/marts/all_keys.sql:1:1-2:1 hint turned-off "),
+        "{stdout}"
+    );
+    assert!(lines[0].contains("turned off"), "{stdout}");
+    assert!(!stdout.contains("s2_jinja"));
+}

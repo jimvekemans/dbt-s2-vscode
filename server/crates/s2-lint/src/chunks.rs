@@ -131,8 +131,12 @@ pub(crate) fn is_rebuilt_in_chunks(node: &ProjectNode) -> bool {
 }
 
 /// The first-build SQL has a chunk tag.
+/// What every chunk filter comment starts with.
+const CHUNK_TAG: &str = "dbt_chunk:";
+
 pub(crate) fn has_chunk_tags(sql: &str) -> bool {
-    locate_tags(sql).is_some_and(|tags| !tags.is_empty())
+    sql.contains(CHUNK_TAG)
+        && TokenDepths::of(sql).is_some_and(|depths| !locate_tags(&depths).is_empty())
 }
 
 /// `None` unless the model is rebuilt in chunks and its first build has chunk tags.
@@ -160,7 +164,8 @@ pub(crate) fn analyze_query(
     chunks: i64,
     model: &str,
 ) -> Option<ChunkAnalysis> {
-    let tags = locate_tags(sql)?;
+    let depths = TokenDepths::of(sql)?;
+    let tags = locate_tags(&depths);
     if tags.is_empty() {
         return None;
     }
@@ -178,10 +183,15 @@ pub(crate) fn analyze_query(
         groupings: 0,
         windows: 0,
         saw_unknown: false,
+        unresolved: lineage
+            .column_lookups
+            .iter()
+            .map(|lookup| lookup.at)
+            .collect(),
     };
     let mut not_followed = false;
     for tag in &tags {
-        match follow_tag(tag, shape, &text) {
+        match follow_tag(tag, shape, &text, &depths) {
             Followed::Filter(filter) => walker.filters.push(filter),
             Followed::Not { kind, block, at } => {
                 not_followed = true;
@@ -224,13 +234,22 @@ pub(crate) fn check_chunks(
     lineage: &NodeLineage,
     _snapshot: &ProjectSnapshot,
 ) -> Vec<Finding> {
-    let Some(analysis) = analyze_node(node, lineage) else {
-        return Vec::new();
-    };
+    match analyze_node(node, lineage) {
+        Some(analysis) => describe_chunk_findings(node, &analysis),
+        None => Vec::new(),
+    }
+}
+
+/// The findings of an analysis, as the lint reports them.
+pub(crate) fn describe_chunk_findings(
+    node: &ProjectNode,
+    analysis: &ChunkAnalysis,
+) -> Vec<Finding> {
     let variant = analysis.variant;
     analysis
         .findings
-        .into_iter()
+        .iter()
+        .cloned()
         .map(|finding| Finding {
             rule: finding.rule,
             severity: finding.rule.severity(),
@@ -293,9 +312,11 @@ impl TokenDepths {
     }
 
     fn position_at(&self, offset: usize) -> Option<usize> {
-        self.tokens
-            .iter()
-            .position(|located| located.span.start == offset)
+        let index = self
+            .tokens
+            .partition_point(|located| located.span.start < offset);
+        let found = self.tokens.get(index)?;
+        (found.span.start == offset).then_some(index)
     }
 
     /// The depth outside the parentheses that open right before `offset`.
@@ -313,8 +334,7 @@ impl TokenDepths {
     }
 }
 
-fn locate_tags(sql: &str) -> Option<Vec<Tag>> {
-    let depths = TokenDepths::of(sql)?;
+fn locate_tags(depths: &TokenDepths) -> Vec<Tag> {
     let mut tags = Vec::new();
     for (index, located) in depths.tokens.iter().enumerate() {
         let Token::Whitespace(Whitespace::MultiLineComment(comment)) = &located.token
@@ -337,7 +357,7 @@ fn locate_tags(sql: &str) -> Option<Vec<Tag>> {
             depth: depths.depths[index],
         });
     }
-    Some(tags)
+    tags
 }
 
 enum Followed {
@@ -350,7 +370,12 @@ enum Followed {
 }
 
 /// The WHERE condition that ends right before the tag, at the WHERE's own level.
-fn follow_tag(tag: &Tag, shape: &QueryShape, text: &SqlText) -> Followed {
+fn follow_tag(
+    tag: &Tag,
+    shape: &QueryShape,
+    text: &SqlText,
+    depths: &TokenDepths,
+) -> Followed {
     let tag_at = span_of(text, tag.at);
     let Some(before) = tag.before else {
         return Followed::Not {
@@ -400,10 +425,8 @@ fn follow_tag(tag: &Tag, shape: &QueryShape, text: &SqlText) -> Followed {
         unreachable!("the condition came from a select");
     };
     let condition = &select.conditions[position];
-    let level = TokenDepths::of(text.as_str()).and_then(|depths| {
-        let start = locate_span(text, condition.at())?.start;
-        depths.depth_outside(start)
-    });
+    let level = locate_span(text, condition.at())
+        .and_then(|located| depths.depth_outside(located.start));
     if level != Some(tag.depth) {
         return Followed::Not {
             kind: NotCheckedKind::FilterOutsideWhere,
@@ -436,6 +459,24 @@ fn follow_tag(tag: &Tag, shape: &QueryShape, text: &SqlText) -> Followed {
             at: condition.at(),
         },
     }
+}
+
+/// The select item a span lies in: a window's whole `over (…)` with it.
+fn find_select_item(select: &SelectBlock, within: Span) -> Span {
+    let position = |at: Location| (at.line, at.column);
+    select
+        .outputs
+        .iter()
+        .find_map(|output| match output {
+            BlockOutput::Column { at, .. }
+                if position(at.start) <= position(within.start)
+                    && position(within.end) <= position(at.end) =>
+            {
+                Some(*at)
+            }
+            _ => None,
+        })
+        .unwrap_or(within)
 }
 
 /// A byte range of the text as a parser span.
@@ -655,9 +696,21 @@ struct Walker<'s> {
     groupings: usize,
     windows: usize,
     saw_unknown: bool,
+    /// Column references that name nothing, or more than one thing: what reads them
+    /// gets no verdict.
+    unresolved: Vec<Span>,
 }
 
 impl Walker<'_> {
+    /// The unresolved names inside `within`: a condition, a GROUP BY, a window.
+    fn reads_unresolved(&self, within: Span) -> bool {
+        let position = |at: Location| (at.line, at.column);
+        self.unresolved.iter().any(|span| {
+            position(within.start) <= position(span.start)
+                && position(span.end) <= position(within.end)
+        })
+    }
+
     fn evaluate(&mut self, id: BlockId) -> BlockState {
         if let Some(Some(state)) = self.states.get(id.0) {
             return state.clone();
@@ -862,6 +915,15 @@ impl Walker<'_> {
             let Some(right) = inputs.get(join.input).cloned() else {
                 continue;
             };
+            if join
+                .conditions
+                .iter()
+                .any(|condition| self.reads_unresolved(condition.at()))
+            {
+                self.saw_unknown = true;
+                rows = Rows::Unknown;
+                continue;
+            }
             let own = equalities_in(&join.conditions);
             let mut equalities = earlier.clone();
             equalities.add_both_ways(own.clone());
@@ -1045,6 +1107,12 @@ impl Walker<'_> {
     }
 
     fn check_grouping(&mut self, select: &SelectBlock, keys: Vec<Key>) -> Rows {
+        if let Grouping::Keys { at, .. } = &select.grouping
+            && self.reads_unresolved(*at)
+        {
+            self.saw_unknown = true;
+            return Rows::Unknown;
+        }
         match &select.grouping {
             Grouping::None => Rows::Chunked(keys),
             Grouping::WholeResult { at } => {
@@ -1092,6 +1160,9 @@ impl Walker<'_> {
 
     fn check_windows(&mut self, select: &SelectBlock, keys: &[Key]) {
         for window in &select.windows {
+            if self.reads_unresolved(find_select_item(select, window.at)) {
+                continue;
+            }
             let partitioned_by_key =
                 window.partition_by.iter().any(|group_key| match group_key {
                     GroupKey::Column(column) => keys.iter().any(|key| {

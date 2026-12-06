@@ -182,3 +182,25 @@ fn a_short_name_two_letters_off_gets_no_suggestion() {
         [messages::yaml_column_not_in_sql("dim", "kye")]
     );
 }
+
+#[test]
+fn a_contract_says_nothing_about_a_column_whose_name_is_unknown() {
+    let mut node = model(
+        "contracted",
+        Materialization::Table,
+        "select a.k, a.mm from raw.a a",
+    );
+    node.config.contract = Contract::Enforced;
+    node.declared_columns = declared(&["k", "m"]);
+    let mut nodes = raw_tables();
+    nodes.push(node);
+    let linted = lint(nodes);
+    let contract: Vec<&Finding> = linted
+        .report
+        .findings
+        .iter()
+        .filter(|finding| finding.rule == Rule::ContractColumn)
+        .filter(|finding| finding.message.contains("`mm`, which"))
+        .collect();
+    assert!(contract.is_empty(), "{contract:#?}");
+}

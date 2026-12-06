@@ -14,6 +14,8 @@ export interface EditorOptions {
 
 export interface FormatDocumentParams {
   uri: string;
+  /** Format on save: the server gives sqlfmt less time. */
+  onSave: boolean;
 }
 
 export type FormatDocumentResult =

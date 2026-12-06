@@ -10,8 +10,8 @@ use s2_project::{Materialization, ProjectNode, ProjectSnapshot, RenderVariant};
 
 use crate::Place;
 use crate::chunks::{
-    ChunkAnalysis, analyze_node, check_chunks, find_first_build, has_chunk_tags,
-    is_rebuilt_in_chunks,
+    ChunkAnalysis, analyze_node, describe_chunk_findings, find_first_build,
+    has_chunk_tags, is_rebuilt_in_chunks,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -166,7 +166,7 @@ fn prepare_setup(
         return ChunkSetup::NotChunked(NotChunkedReason::NoFirstBuild);
     };
     let shape = &traced.lineage.shape;
-    let findings = check_chunks(node, lineage, snapshot)
+    let findings = describe_chunk_findings(node, &analysis)
         .iter()
         .filter(|finding| {
             !config

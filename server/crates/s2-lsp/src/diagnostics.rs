@@ -43,19 +43,7 @@ pub fn gather_diagnostics(analysis: &Analysis) -> BTreeMap<String, Vec<Diagnosti
         else {
             continue;
         };
-        let whole_first_line = TextRange {
-            start: Default::default(),
-            end: crate::protocol::TextPosition {
-                line: 1,
-                character: 0,
-            },
-        };
-        let diagnostic = prepare_diagnostic(
-            whole_first_line,
-            DiagnosticSeverity::HINT,
-            no_lineage.message,
-            "turned-off",
-        );
+        let diagnostic = prepare_turned_off_diagnostic(no_lineage.message);
         by_file.insert(analysis.file_uri(path), vec![diagnostic]);
     }
     let load_problems = &analysis.project.snapshot.load_problems;
@@ -145,6 +133,23 @@ pub fn prepare_jinja_diagnostic(
         None => (elsewhere, message),
     };
     prepare_diagnostic(range, DiagnosticSeverity::ERROR, message, "jinja")
+}
+
+/// The hint on a model that is turned off, over its first line.
+pub fn prepare_turned_off_diagnostic(message: String) -> Diagnostic {
+    let whole_first_line = TextRange {
+        start: Default::default(),
+        end: TextPosition {
+            line: 1,
+            character: 0,
+        },
+    };
+    prepare_diagnostic(
+        whole_first_line,
+        DiagnosticSeverity::HINT,
+        message,
+        "turned-off",
+    )
 }
 
 /// By file URI: errors the engine reported while loading, where it located them.

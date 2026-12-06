@@ -7,6 +7,7 @@ use s2_graph::{
 };
 use s2_lineage::{Block, BlockOutput, InputSource};
 use s2_project::{Contract, NodeKind, ProjectNode, ProjectSnapshot, RenderVariant};
+use s2_sql::sqlparser::tokenizer::{Location, Span};
 
 use crate::messages;
 use crate::plan::find_dbt_name;
@@ -167,11 +168,19 @@ pub(crate) fn check_contract(
             .iter()
             .any(|declared| declared.name.eq_ignore_ascii_case(name))
     };
+    let position = |at: Location| (at.line, at.column);
+    let reads_unresolved = |within: Span| {
+        traced.lineage.column_lookups.iter().any(|lookup| {
+            position(within.start) <= position(lookup.at.start)
+                && position(lookup.at.end) <= position(within.end)
+        })
+    };
     traced
         .lineage
         .outputs
         .iter()
         .filter(|output| !listed(&output.name))
+        .filter(|output| !reads_unresolved(output.defined_at))
         .map(|output| {
             let at = Place::Sql {
                 variant: traced.variant,
