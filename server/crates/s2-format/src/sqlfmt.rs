@@ -4,6 +4,7 @@ use std::ffi::OsStr;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -12,6 +13,9 @@ use crate::{NotFormatted, Side, TriedPlace};
 
 /// What Format Document gives `sqlfmt`; on save the server passes less.
 pub(crate) const DEFAULT_TIME_LIMIT: Duration = Duration::from_secs(10);
+
+/// How often a run looks whether it is to stop.
+const STOP_POLL: Duration = Duration::from_millis(20);
 
 /// sqlfmt 0.30.0 puts this before the reason it refuses a file, on standard error.
 const SQLFMT_ERROR_MARK: &str = "sqlfmt encountered an error:";
@@ -71,6 +75,8 @@ impl SqlfmtCommand {
 pub(crate) enum SqlfmtAnswer {
     Wrote(String),
     Refused(NotFormatted),
+    /// Stopped from outside; the child is killed and reaped.
+    Stopped,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -81,8 +87,13 @@ enum Stream {
 
 /// The text goes in on standard input while both outputs are read on threads of their
 /// own, so a large file cannot fill a pipe and stall. Past the time limit the child is
-/// killed and reaped; the reading threads end when the pipes close.
-pub(crate) fn run_sqlfmt(text: &str, command: &SqlfmtCommand) -> SqlfmtAnswer {
+/// killed and reaped, as it is once `stop` is set; the reading threads end when the
+/// pipes close.
+pub(crate) fn run_sqlfmt(
+    text: &str,
+    command: &SqlfmtCommand,
+    stop: &AtomicBool,
+) -> SqlfmtAnswer {
     let mut process = Command::new(&command.program);
     process
         .args(&command.arguments)
@@ -113,17 +124,24 @@ pub(crate) fn run_sqlfmt(text: &str, command: &SqlfmtCommand) -> SqlfmtAnswer {
     read_on_thread(child.stderr.take(), Stream::Error, sender);
 
     let (mut output, mut error) = (Vec::new(), Vec::new());
-    for _ in 0..2 {
+    let mut received = 0;
+    while received < 2 {
+        if stop.load(Ordering::Relaxed) {
+            return kill_child(&mut child, SqlfmtAnswer::Stopped);
+        }
         let left = deadline.saturating_duration_since(Instant::now());
-        match receiver.recv_timeout(left) {
+        match receiver.recv_timeout(left.min(STOP_POLL)) {
             Ok((Stream::Output, bytes)) => output = bytes,
             Ok((Stream::Error, bytes)) => error = bytes,
+            Err(_) if left > STOP_POLL => continue,
             Err(_) => return stop_child(&mut child, command.time_limit),
         }
+        received += 1;
     }
-    let status = match wait_until(&mut child, deadline) {
-        Some(status) => status,
-        None => return stop_child(&mut child, command.time_limit),
+    let status = match wait_until(&mut child, deadline, stop) {
+        Waited::Ended(status) => status,
+        Waited::PastDeadline => return stop_child(&mut child, command.time_limit),
+        Waited::Stopped => return kill_child(&mut child, SqlfmtAnswer::Stopped),
     };
     match status.success() {
         true => match String::from_utf8(output) {
@@ -154,15 +172,24 @@ fn read_on_thread(
     });
 }
 
+enum Waited {
+    Ended(ExitStatus),
+    PastDeadline,
+    Stopped,
+}
+
 /// Both pipes are closed, so the child is ending; it is given until the deadline.
-fn wait_until(child: &mut Child, deadline: Instant) -> Option<ExitStatus> {
+fn wait_until(child: &mut Child, deadline: Instant, stop: &AtomicBool) -> Waited {
     let mut pause = Duration::from_millis(1);
     loop {
         if let Ok(Some(status)) = child.try_wait() {
-            return Some(status);
+            return Waited::Ended(status);
+        }
+        if stop.load(Ordering::Relaxed) {
+            return Waited::Stopped;
         }
         if Instant::now() >= deadline {
-            return None;
+            return Waited::PastDeadline;
         }
         thread::sleep(pause.min(deadline.saturating_duration_since(Instant::now())));
         pause = (pause * 2).min(Duration::from_millis(20));
@@ -170,9 +197,16 @@ fn wait_until(child: &mut Child, deadline: Instant) -> Option<ExitStatus> {
 }
 
 fn stop_child(child: &mut Child, limit: Duration) -> SqlfmtAnswer {
+    kill_child(
+        child,
+        SqlfmtAnswer::Refused(NotFormatted::NoAnswer { limit }),
+    )
+}
+
+fn kill_child(child: &mut Child, answer: SqlfmtAnswer) -> SqlfmtAnswer {
     let _ = child.kill();
     let _ = child.wait();
-    SqlfmtAnswer::Refused(NotFormatted::NoAnswer { limit })
+    answer
 }
 
 /// sqlfmt's own reason; otherwise the last line on standard error (a Python traceback

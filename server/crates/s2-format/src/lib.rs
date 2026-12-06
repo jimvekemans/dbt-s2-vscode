@@ -12,6 +12,7 @@ mod tokens;
 mod tests;
 
 use std::path::PathBuf;
+use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
 use s2_draft::{Severity, check_jinja, scan_jinja};
@@ -118,33 +119,46 @@ pub enum TokenCheck {
 /// The whole feature: never sends incomplete Jinja, never returns a result that
 /// changes more than the layout.
 pub fn format_text(text: &str, sqlfmt: &SqlfmtCommand) -> FormatOutcome {
+    let never = AtomicBool::new(false);
+    format_text_unless_stopped(text, sqlfmt, &never)
+        .expect("a run nobody can stop is never stopped")
+}
+
+/// [`format_text`], for a caller that may give up: once `stop` is set, `sqlfmt` is
+/// killed and reaped and the answer is `None`.
+pub fn format_text_unless_stopped(
+    text: &str,
+    sqlfmt: &SqlfmtCommand,
+    stop: &AtomicBool,
+) -> Option<FormatOutcome> {
     let jinja_problems = check_jinja(&scan_jinja(text));
     if jinja_problems
         .iter()
         .any(|problem| problem.severity == Severity::Error)
     {
-        return FormatOutcome::NotFormatted(NotFormatted::JinjaIncomplete);
+        return Some(FormatOutcome::NotFormatted(NotFormatted::JinjaIncomplete));
     }
     let before = match read_units(text) {
         Ok(units) => units,
         Err(reason) => {
-            return FormatOutcome::NotFormatted(describe_unreadable(
-                reason,
-                Side::Text,
-            ));
+            let reason = describe_unreadable(reason, Side::Text);
+            return Some(FormatOutcome::NotFormatted(reason));
         }
     };
-    let written = match run_sqlfmt(text, sqlfmt) {
+    let written = match run_sqlfmt(text, sqlfmt, stop) {
         SqlfmtAnswer::Wrote(written) => written,
-        SqlfmtAnswer::Refused(reason) => return FormatOutcome::NotFormatted(reason),
+        SqlfmtAnswer::Refused(reason) => {
+            return Some(FormatOutcome::NotFormatted(reason));
+        }
+        SqlfmtAnswer::Stopped => return None,
     };
     if written == text {
-        return FormatOutcome::Unchanged;
+        return Some(FormatOutcome::Unchanged);
     }
-    match compare_units(text, &before, &written) {
+    Some(match compare_units(text, &before, &written) {
         TokenCheck::LayoutOnly => FormatOutcome::Formatted(written),
         TokenCheck::Refused(reason) => FormatOutcome::NotFormatted(reason),
-    }
+    })
 }
 
 /// Pure: whether `after` differs from `before` in layout alone, and if not, the first

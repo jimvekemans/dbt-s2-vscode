@@ -701,6 +701,35 @@ fn an_answer_that_does_not_come_is_stopped_and_reaped() {
 }
 
 #[test]
+fn a_run_that_is_stopped_kills_sqlfmt_and_says_nothing() {
+    let folder = prepare_folder("stopped");
+    let slow = stand_in(&folder, "stopped", "echo $$ > pid\nexec sleep 30\n");
+    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let stopper = stop.clone();
+    let started = Instant::now();
+    let pid_file = folder.join("pid");
+    let waiter = std::thread::spawn(move || {
+        while !pid_file.exists() {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        stopper.store(true, std::sync::atomic::Ordering::Relaxed);
+    });
+    let outcome = format_text_unless_stopped("select 1\n", &slow, &stop);
+    waiter.join().unwrap();
+    assert_eq!(outcome, None);
+    assert!(
+        started.elapsed() < Duration::from_secs(5),
+        "{:?}",
+        started.elapsed()
+    );
+    let pid = std::fs::read_to_string(folder.join("pid")).unwrap();
+    if cfg!(target_os = "linux") {
+        let process = PathBuf::from(format!("/proc/{}", pid.trim()));
+        assert!(!process.exists(), "process {} is still there", pid.trim());
+    }
+}
+
+#[test]
 fn a_large_file_does_not_deadlock() {
     let line = "select customers.hub_customer_hkey, orders.amount from customers\n";
     let text = line.repeat(2 * 1024 * 1024 / line.len() + 1);
