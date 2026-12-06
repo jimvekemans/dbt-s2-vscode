@@ -1460,7 +1460,8 @@ async function typingChecks() {
       if (fix) {
         e.that(fix.kind?.value === "quickfix", `kind ${fix.kind?.value}`);
         e.that(fix.edit, "the fix has no edit");
-        e.that((fix.diagnostics ?? []).some((d) => codeOf(d) === "unknown-column"), "the fix is not attached to its problem");
+        // Not checked here: fix.diagnostics. VS Code's API command returns no diagnostics on an
+        // action; the server's test a_fix_names_the_problem_it_fixes covers it.
       }
     } else e.that(false, "no unknown-column problem to fix");
     ed.selection = new vscode.Selection(33, 30, 33, 30);
