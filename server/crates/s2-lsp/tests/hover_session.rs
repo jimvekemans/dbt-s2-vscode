@@ -103,6 +103,10 @@ const TESTS: &[Test] = &[
         an_environment_variable_never_shows_its_value,
     ),
     (
+        "no_card_shows_the_value_of_an_environment_variable_in_compiled_sql",
+        no_card_shows_the_value_of_an_environment_variable_in_compiled_sql,
+    ),
+    (
         "a_table_card_shows_warehouse_rows_only_after_a_sync",
         a_table_card_shows_warehouse_rows_only_after_a_sync,
     ),
@@ -135,7 +139,9 @@ fn main() {
     // SAFETY: no other thread exists yet.
     #[allow(unsafe_code)]
     unsafe {
-        std::env::set_var("DBT_S2_HOVER_SECRET", HOVER_SECRET)
+        std::env::set_var("DBT_S2_HOVER_SECRET", HOVER_SECRET);
+        std::env::set_var("DBT_S2_HOVER_TOKEN", HOVER_TOKEN);
+        std::env::set_var("DBT_S2_HOVER_PLAIN", PLAIN_VALUE);
     };
 
     let filter = std::env::args()
@@ -176,6 +182,9 @@ fn main() {
 
 /// An environment variable the server runs with; no card shows it.
 const HOVER_SECRET: &str = "hunter2-not-for-cards";
+/// Variables of the project: their values are no more in a card than a secret one's.
+const HOVER_TOKEN: &str = "tok-9f8e7d6c5b4a";
+const PLAIN_VALUE: &str = "plain-value-31415";
 
 struct NeverConnector;
 
@@ -1332,6 +1341,31 @@ fn an_environment_variable_never_shows_its_value() {
         "a placeholder is no value: {found}"
     );
     assert!(!found.contains(offline.as_str()), "{found}");
+    client.shutdown();
+}
+
+fn no_card_shows_the_value_of_an_environment_variable_in_compiled_sql() {
+    const MODEL: &str = "models/marts/env_values.sql";
+    const MACROS: &str = "macros/env_values.sql";
+    let macros = "{% macro written_with_env() %}'{{ env_var('DBT_S2_HOVER_TOKEN') }}'{% endmacro %}\n";
+    let text = "select\n    '{{ env_var(\"DBT_S2_HOVER_TOKEN\") }}' as token,\n    '{{ env_var(\"DBT_S2_HOVER_PLAIN\") }}' as plain,\n    {{ written_with_env() }} as through_a_macro\nfrom {{ ref('hub_customer') }}\n";
+    let mut client =
+        Client::start("env-values", &[(MODEL, text), (MACROS, macros)], json!({}));
+    client.open(MODEL, text);
+    client.text_analysed(MODEL, 1);
+    for (marker, shift, call) in [
+        ("as token", 3, "env_var('DBT_S2_HOVER_TOKEN')"),
+        ("as plain", 3, "env_var('DBT_S2_HOVER_PLAIN')"),
+        ("as through_a_macro", 3, "env_var('DBT_S2_HOVER_TOKEN')"),
+        ("written_with_env() }}", 2, "env_var('DBT_S2_HOVER_TOKEN')"),
+    ] {
+        let found = client
+            .hover_in(MODEL, text, marker, shift)
+            .unwrap_or_else(|| panic!("a card at {marker}"));
+        assert!(!found.contains(HOVER_TOKEN), "{marker}: {found}");
+        assert!(!found.contains(PLAIN_VALUE), "{marker}: {found}");
+        assert!(found.contains(call), "{marker}: {found}");
+    }
     client.shutdown();
 }
 

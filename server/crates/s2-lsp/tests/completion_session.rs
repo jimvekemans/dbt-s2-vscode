@@ -97,6 +97,10 @@ const TESTS: &[Test] = &[
         an_item_keeps_the_order_of_the_list,
     ),
     (
+        "the_card_of_an_item_shows_no_value_of_the_environment",
+        the_card_of_an_item_shows_no_value_of_the_environment,
+    ),
+    (
         "every_golden_list_is_the_editors_list",
         every_golden_list_is_the_editors_list,
     ),
@@ -123,6 +127,11 @@ fn main() {
         };
     }
     PLACEHOLDERS.set(placeholders).unwrap();
+    // SAFETY: no other thread exists yet.
+    #[allow(unsafe_code)]
+    unsafe {
+        std::env::set_var("DBT_S2_ITEM_TOKEN", ITEM_TOKEN)
+    };
 
     let filter = std::env::args()
         .skip(1)
@@ -582,6 +591,8 @@ fn describe_items(answer: &Value) -> Vec<String> {
 }
 
 const CUSTOMER_ORDERS: &str = "models/marts/customer_orders.sql";
+/// A variable the project reads with `env_var`: no card shows its value.
+const ITEM_TOKEN: &str = "tok-item-27182818";
 const SCRATCH: &str = "scratch.sql";
 
 fn template_lines(client: &Client, relative: &str) -> Vec<String> {
@@ -1987,6 +1998,24 @@ fn scratch_sql_gets_completion_and_errors() {
     client.change(SCRATCH, 2, "select * from \n");
     let tables = client.complete(SCRATCH, "select * from ▮\n");
     assert!(tables.contains(&"sat_order | model | analytics.sat_order".to_string()));
+    client.shutdown();
+}
+
+fn the_card_of_an_item_shows_no_value_of_the_environment() {
+    const MODEL: &str = "models/marts/env_values.sql";
+    let model = "select '{{ env_var(\"DBT_S2_ITEM_TOKEN\") }}' as token from {{ ref('hub_customer') }}\n";
+    let mut client = Client::start("item-env", "lint_vault", &[(MODEL, model)]);
+    let typed = "select ▮ from analytics.env_values\n";
+    let (text, _) = split_cursor(typed);
+    client.open(SCRATCH, &text);
+    let items = client.items_at(SCRATCH, typed);
+    let column = items
+        .iter()
+        .find(|item| item["label"] == "token" && item["data"].is_object())
+        .expect("the column");
+    let card = client.resolve_card(column).expect("a card for the column");
+    assert!(!card.contains(ITEM_TOKEN), "{card}");
+    assert!(card.contains("env_var('DBT_S2_ITEM_TOKEN')"), "{card}");
     client.shutdown();
 }
 

@@ -180,6 +180,56 @@ pub(crate) fn escape_paragraph(text: &str) -> String {
     }
 }
 
+/// Shorter values would cut ordinary words.
+const SHORTEST_HIDDEN_VALUE: usize = 4;
+
+/// A value no card shows, and what stands in its place.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HiddenValue {
+    pub value: String,
+    pub shown_as: String,
+}
+
+/// `markdown` with each value replaced where it stands as written, on one line (a
+/// description is cut to one) or escaped.
+pub fn hide_values(markdown: &str, hidden: &[HiddenValue]) -> String {
+    let mut forms: Vec<(String, &str)> = Vec::new();
+    for entry in hidden {
+        let value = entry.value.trim();
+        if value.chars().count() < SHORTEST_HIDDEN_VALUE {
+            continue;
+        }
+        let on_one_line = value.split_whitespace().collect::<Vec<_>>().join(" ");
+        for form in [
+            escape(value),
+            escape(&on_one_line),
+            on_one_line,
+            value.to_string(),
+        ] {
+            forms.push((form, entry.shown_as.as_str()));
+        }
+    }
+    forms.sort_by_key(|(form, _)| std::cmp::Reverse(form.len()));
+    let mut shown = String::with_capacity(markdown.len());
+    let mut rest = markdown;
+    while let Some(next) = rest.chars().next() {
+        match forms
+            .iter()
+            .find(|(form, _)| rest.starts_with(form.as_str()))
+        {
+            Some((form, shown_as)) => {
+                shown.push_str(shown_as);
+                rest = &rest[form.len()..];
+            }
+            None => {
+                shown.push(next);
+                rest = &rest[next.len_utf8()..];
+            }
+        }
+    }
+    shown
+}
+
 /// `[text](target)`, or the text alone when there is nowhere to go.
 pub(crate) fn link(linked: &Linked) -> String {
     let text = escape(&linked.text);

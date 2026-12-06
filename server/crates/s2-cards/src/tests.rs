@@ -1510,3 +1510,51 @@ fn a_macro_whose_parameters_are_not_known_has_no_parentheses() {
         "{none}"
     );
 }
+
+fn hidden(value: &str, name: &str) -> HiddenValue {
+    HiddenValue {
+        value: value.to_string(),
+        shown_as: format!("env_var('{name}')"),
+    }
+}
+
+#[test]
+fn a_value_of_the_environment_is_replaced_by_its_call() {
+    let hide = |text: &str| {
+        hide_values(
+            text,
+            &[
+                hidden("s3cr3t-token", "DBT_ENV_SECRET_TOKEN"),
+                hidden("s3cr3t-token-2", "DBT_ENV_SECRET_OTHER"),
+                hidden("two  words", "SPACED"),
+                hidden("a_b*c", "MARKED"),
+                hidden("dev", "SHORT"),
+            ],
+        )
+    };
+    assert_eq!(
+        hide("```sql\n's3cr3t-token' as t, 's3cr3t-token-2' as u\n```\n"),
+        "```sql\n'env_var('DBT_ENV_SECRET_TOKEN')' as t, 'env_var('DBT_ENV_SECRET_OTHER')' as u\n```\n"
+    );
+    assert_eq!(hide("owner two words here"), "owner env_var('SPACED') here");
+    assert_eq!(hide("a_b\\*c"), "env_var('MARKED')");
+    assert_eq!(hide("a_b*c"), "env_var('MARKED')");
+    assert_eq!(hide("select 'dev'"), "select 'dev'");
+    assert_eq!(hide("né 日本"), "né 日本");
+}
+
+#[test]
+fn a_card_that_holds_a_value_of_the_environment_shows_the_call() {
+    let card = Card::Column(ColumnFacts {
+        name: "token".to_string(),
+        made: Some(Made::Constant),
+        expression: Some("'s3cr3t-token'".to_string()),
+        ..ColumnFacts::default()
+    });
+    let shown = hide_values(
+        &render_card(&card),
+        &[hidden("s3cr3t-token", "DBT_ENV_SECRET_TOKEN")],
+    );
+    assert!(!shown.contains("s3cr3t"), "{shown}");
+    assert!(shown.contains("env_var('DBT_ENV_SECRET_TOKEN')"), "{shown}");
+}
