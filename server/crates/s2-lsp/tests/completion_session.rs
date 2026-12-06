@@ -17,11 +17,51 @@ use lsp_server::{Message, Notification, Request, RequestId, Response};
 use s2_engine::{EngineOptions, EnvPlaceholder, gather_offline_environment};
 use serde_json::{Value, json};
 
+#[path = "support/generated.rs"]
+mod generated;
+
 static PLACEHOLDERS: OnceLock<Vec<EnvPlaceholder>> = OnceLock::new();
 
 type Test = (&'static str, fn());
 
 const TESTS: &[Test] = &[
+    (
+        "scratch_sql_gets_completion_and_errors",
+        scratch_sql_gets_completion_and_errors,
+    ),
+    (
+        "signature_help_marks_the_argument_under_the_cursor",
+        signature_help_marks_the_argument_under_the_cursor,
+    ),
+    ("signature_help_of_a_macro", signature_help_of_a_macro),
+    (
+        "yaml_columns_are_offered_under_columns",
+        yaml_columns_are_offered_under_columns,
+    ),
+    (
+        "the_list_before_an_analysis_equals_the_list_after_it",
+        the_list_before_an_analysis_equals_the_list_after_it,
+    ),
+    (
+        "a_list_is_answered_while_a_file_is_being_analysed",
+        a_list_is_answered_while_a_file_is_being_analysed,
+    ),
+    (
+        "completion_is_answered_while_an_index_runs",
+        completion_is_answered_while_an_index_runs,
+    ),
+    (
+        "a_model_saved_a_moment_ago_is_offered",
+        a_model_saved_a_moment_ago_is_offered,
+    ),
+    (
+        "a_new_model_file_is_offered_after_its_first_save",
+        a_new_model_file_is_offered_after_its_first_save,
+    ),
+    (
+        "completion_answers_in_time_on_a_large_model",
+        completion_answers_in_time_on_a_large_model,
+    ),
     (
         "an_item_replaces_what_was_typed",
         an_item_replaces_what_was_typed,
@@ -215,6 +255,13 @@ impl Client {
     }
 
     fn start_in(scratch: &Path, project: &Path, options: Value) -> Client {
+        let mut client = Client::connect_in(scratch, project, options);
+        client.wait_for_status("ready");
+        client
+    }
+
+    /// Initialised, the project not read yet.
+    fn connect_in(scratch: &Path, project: &Path, options: Value) -> Client {
         let socket = scratch.join("lsp.sock");
         let listener = UnixListener::bind(&socket).unwrap();
         let server = std::thread::spawn(move || {
@@ -226,7 +273,7 @@ impl Client {
         });
         let (stream, _) = listener.accept().unwrap();
         stream
-            .set_read_timeout(Some(Duration::from_secs(120)))
+            .set_read_timeout(Some(Duration::from_secs(240)))
             .unwrap();
         let mut client = Client {
             root: project.canonicalize().unwrap(),
@@ -251,7 +298,6 @@ impl Client {
                    "initializationOptions": initialization}),
         );
         client.notify("initialized", json!({}));
-        client.wait_for_status("ready");
         client
     }
 
@@ -328,10 +374,14 @@ impl Client {
     }
 
     fn open(&mut self, relative: &str, text: &str) {
+        self.open_as(relative, "jinja-sql", text);
+    }
+
+    fn open_as(&mut self, relative: &str, language: &str, text: &str) {
         let uri = self.uri(relative);
         self.notify(
             "textDocument/didOpen",
-            json!({"textDocument": {"uri": uri, "languageId": "jinja-sql",
+            json!({"textDocument": {"uri": uri, "languageId": language,
                                     "version": 1, "text": text}}),
         );
     }
@@ -398,6 +448,31 @@ impl Client {
         let answer =
             self.ask_completion(relative, text_with_cursor, json!({"triggerKind": 1}));
         answer["items"].as_array().unwrap().clone()
+    }
+
+    /// The diagnostics published for the file once one of them has `code`.
+    fn diagnostics_with(&mut self, relative: &str, code: &str) -> Vec<Value> {
+        let uri = self.uri(relative);
+        loop {
+            let found = self
+                .notifications
+                .iter()
+                .rev()
+                .filter(|note| {
+                    note.method == "textDocument/publishDiagnostics"
+                        && note.params["uri"] == uri.as_str()
+                })
+                .find_map(|note| {
+                    let all = note.params["diagnostics"].as_array()?;
+                    all.iter()
+                        .any(|diagnostic| diagnostic["code"] == code)
+                        .then(|| all.clone())
+                });
+            if let Some(found) = found {
+                return found;
+            }
+            self.receive();
+        }
     }
 
     /// The documentation `completionItem/resolve` adds to an item.
@@ -725,12 +800,17 @@ impl Editing {
         self.base.clone()
     }
 
-    /// The text of the lines, as the editor holds it.
+    /// The text of the lines, as the editor holds it, typed over the saved file.
     fn type_text(&mut self, lines: &[String]) -> String {
         self.version += 1;
         self.client
             .change(CUSTOMER_ORDERS, self.version, &self.saved.clone());
         self.client.text_analysed(CUSTOMER_ORDERS, self.version);
+        self.type_on(lines)
+    }
+
+    /// The text of the lines, typed over whatever the editor holds now.
+    fn type_on(&mut self, lines: &[String]) -> String {
         self.version += 1;
         let text = format!("{}\n", lines.join("\n"));
         let shown = text.replacen('▮', "", 1);
@@ -1224,6 +1304,622 @@ fn models_are_table_names_in_scratch_sql_and_when_the_option_is_off() {
         "a source is still written as a source"
     );
     editing.client.shutdown();
+}
+
+fn check_signature(
+    editing: &mut Editing,
+    lines: &[String],
+    expected: &str,
+    marked: &str,
+) {
+    let text = editing.type_text(lines);
+    let before = editing.client.signature(CUSTOMER_ORDERS, &text);
+    editing
+        .client
+        .text_analysed(CUSTOMER_ORDERS, editing.version);
+    let after = editing.client.signature(CUSTOMER_ORDERS, &text);
+    assert_eq!(before, after, "the help before the analysis, and after it");
+    let (shown, active) = before.unwrap_or_else(|| panic!("a help for {expected}"));
+    assert_eq!(shown, expected);
+    assert_eq!(active, marked, "the parameter marked in {expected}");
+}
+
+fn signature_help_marks_the_argument_under_the_cursor() {
+    let mut editing = Editing::start("signature-function", json!({}));
+    let base = editing.base();
+    let blocks = golden_blocks("signature-function");
+    check_signature(
+        &mut editing,
+        &replace_line(base.clone(), 45, "    max(date_format(order_ts, ▮"),
+        &blocks[0],
+        "format",
+    );
+    check_signature(
+        &mut editing,
+        &replace_line(base.clone(), 45, "    max(date_format(▮"),
+        &blocks[0],
+        "date",
+    );
+    check_signature(
+        &mut editing,
+        &replace_line(base.clone(), 45, "    nullif(order_ts, ▮"),
+        &blocks[1],
+        "value 2",
+    );
+    check_signature(
+        &mut editing,
+        &replace_line(base.clone(), 45, "    coalesce(order_ts, ▮"),
+        &blocks[2],
+        "…",
+    );
+    check_signature(
+        &mut editing,
+        &replace_line(
+            base.clone(),
+            45,
+            "    coalesce(order_ts, amount, order_ts, ▮",
+        ),
+        &blocks[2],
+        "…",
+    );
+    check_signature(
+        &mut editing,
+        &replace_line(base.clone(), 45, "    max(date_format(order_ts, '%Y'), ▮"),
+        "max(value)\nThe largest value of each group, NULLs left out.",
+        "value",
+    );
+
+    let text =
+        editing.type_text(&replace_line(base.clone(), 45, "    max(order_ts) ▮"));
+    assert_eq!(editing.client.signature(CUSTOMER_ORDERS, &text), None);
+    let text = editing.type_text(&replace_line(base, 45, "    max(order_ts), ▮"));
+    assert_eq!(editing.client.signature(CUSTOMER_ORDERS, &text), None);
+    editing.client.shutdown();
+}
+
+fn signature_help_of_a_macro() {
+    let mut editing = Editing::start("signature-macro", json!({}));
+    let base = editing.base();
+    let blocks = golden_blocks("signature-macro");
+    check_signature(
+        &mut editing,
+        &replace_line(base.clone(), 3, "    {{ import_chunked('sat_order', ▮"),
+        &blocks[0],
+        "chunk_key",
+    );
+    check_signature(
+        &mut editing,
+        &replace_line(base.clone(), 3, "    {{ import_chunked(▮"),
+        &blocks[0],
+        "model_name",
+    );
+    check_signature(
+        &mut editing,
+        &replace_line(base, 3, "    {{ chunk_where(▮"),
+        "chunk_where(column)\ndbt",
+        "column",
+    );
+    editing.client.shutdown();
+}
+
+fn yaml_columns_are_offered_under_columns() {
+    let mut client = Client::start("yaml", "lint_vault", &[]);
+    let model = CUSTOMER_ORDERS;
+    let saved = client.text(model);
+    client.open(model, &saved);
+    client.text_analysed(model, 1);
+    let yaml = "models/marts/_marts.yml";
+    let yaml_saved = client.text(yaml);
+    let mut lines: Vec<String> = yaml_saved.lines().map(str::to_string).collect();
+    lines.splice(
+        9..9,
+        ["    columns:".to_string(), "      - name: ▮".to_string()],
+    );
+    let typed = format!("{}\n", lines.join("\n"));
+    client.open_as(yaml, "yaml", &typed.replacen('▮', "", 1));
+    let listed = client.complete(yaml, &typed);
+    assert_eq!(listed.join("\n"), golden_blocks("yaml-columns")[0]);
+
+    let mut version = 1;
+    let mut ask = |client: &mut Client, lines: &[String]| {
+        version += 1;
+        let text = format!("{}\n", lines.join("\n"));
+        client.change(yaml, version, &text.replacen('▮', "", 1));
+        client.items_at(yaml, &text)
+    };
+    // Typing the name: what is typed is replaced.
+    let mut typing = lines.clone();
+    typing[10] = "      - name: cou▮".to_string();
+    let items = ask(&mut client, &typing);
+    assert_eq!(
+        range_of(find_item(&items, "country_name")),
+        (10, 14, 10, 17)
+    );
+
+    // A column the YAML lists is not offered again.
+    let mut listed_one = lines.clone();
+    listed_one.splice(
+        10..11,
+        [
+            "      - name: customer_bk".to_string(),
+            "      - name: ▮".to_string(),
+        ],
+    );
+    let items = ask(&mut client, &listed_one);
+    let labels: Vec<&str> = items
+        .iter()
+        .map(|item| item["label"].as_str().unwrap())
+        .collect();
+    assert!(!labels.contains(&"customer_bk"), "{labels:?}");
+    assert!(labels.contains(&"hub_customer_hkey"), "{labels:?}");
+
+    // Every column listed: nothing.
+    let mut all = lines.clone();
+    let names = [
+        "hub_customer_hkey",
+        "customer_bk",
+        "customer_name",
+        "country_name",
+        "order_count",
+        "total_amount",
+        "last_order_ts",
+    ];
+    all.splice(
+        10..11,
+        names
+            .iter()
+            .map(|name| format!("      - name: {name}"))
+            .chain(["      - name: ▮".to_string()]),
+    );
+    assert!(ask(&mut client, &all).is_empty());
+
+    // Not under `columns:`: nothing, and no fallback of words.
+    let mut elsewhere = lines.clone();
+    elsewhere[9] = "    description: ▮".to_string();
+    assert!(ask(&mut client, &elsewhere).is_empty());
+    let mut a_model_name = lines.clone();
+    a_model_name[3] = "  - name: ▮".to_string();
+    assert!(ask(&mut client, &a_model_name).is_empty());
+    client.shutdown();
+}
+
+/// Each key is typed over the text the last analysis read, and asked about before and
+/// after its analysis.
+fn type_keys_and_compare(
+    editing: &mut Editing,
+    make: &dyn Fn(&str) -> Vec<String>,
+    typed: &str,
+) {
+    let ends: Vec<usize> = typed
+        .char_indices()
+        .map(|(at, character)| at + character.len_utf8())
+        .collect();
+    let invoked = json!({"triggerKind": 1});
+    for (step, end) in ends.into_iter().enumerate() {
+        let lines = make(&typed[..end]);
+        let text = match step {
+            0 => editing.type_text(&lines),
+            _ => editing.type_on(&lines),
+        };
+        let before = describe_items(&editing.client.ask_completion(
+            CUSTOMER_ORDERS,
+            &text,
+            invoked.clone(),
+        ));
+        editing
+            .client
+            .text_analysed(CUSTOMER_ORDERS, editing.version);
+        let after = describe_items(&editing.client.ask_completion(
+            CUSTOMER_ORDERS,
+            &text,
+            invoked.clone(),
+        ));
+        assert_eq!(before, after, "after typing `{}`", &typed[..end]);
+    }
+}
+
+fn the_list_before_an_analysis_equals_the_list_after_it() {
+    let mut editing = Editing::start("before-after", json!({}));
+    let base = editing.base();
+    // The analysis keeps up with every key.
+    let select =
+        |typed: &str| insert_after(base.clone(), 27, &[&format!("        {typed}▮")]);
+    type_keys_and_compare(&mut editing, &select, "hub_customer_hkey, count(*), cust");
+    let from = |typed: &str| {
+        insert_after(
+            base.clone(),
+            19,
+            &["recent as (", &format!("    select * from {typed}▮"), "),"],
+        )
+    };
+    type_keys_and_compare(&mut editing, &from, "link_customer_order");
+    let dotted =
+        |typed: &str| replace_line(base.clone(), 26, &format!("        {typed}▮,"));
+    type_keys_and_compare(&mut editing, &dotted, "links.hub_o");
+    let jinja = |typed: &str| {
+        replace_line(base.clone(), 2, &format!("    select * from {typed}▮"))
+    };
+    type_keys_and_compare(&mut editing, &jinja, "{{ ref('hub_c");
+    let after_from = |typed: &str| {
+        let mut lines = base.clone();
+        lines.truncate(45);
+        lines.push(format!("from joined {typed}▮"));
+        lines
+    };
+    type_keys_and_compare(&mut editing, &after_from, "group by hub_customer_hkey");
+
+    // The analysis does not keep up: six keys, one question, then the analysis.
+    let invoked = json!({"triggerKind": 1});
+    editing.version += 1;
+    let saved = editing.saved.clone();
+    editing
+        .client
+        .change(CUSTOMER_ORDERS, editing.version, &saved);
+    editing
+        .client
+        .text_analysed(CUSTOMER_ORDERS, editing.version);
+    let typed = "hub_customer_hkey, cust";
+    let mut text = String::new();
+    for end in typed.len() - 5..=typed.len() {
+        text = editing.type_on(&select(&typed[..end]));
+    }
+    let before = describe_items(&editing.client.ask_completion(
+        CUSTOMER_ORDERS,
+        &text,
+        invoked.clone(),
+    ));
+    editing
+        .client
+        .text_analysed(CUSTOMER_ORDERS, editing.version);
+    let after = describe_items(&editing.client.ask_completion(
+        CUSTOMER_ORDERS,
+        &text,
+        invoked,
+    ));
+    assert_eq!(before, after, "six keys before the analysis");
+
+    // Two edits far apart since the last analysis: the changed part holds macro tags.
+    let far = replace_line(base.clone(), 47, "group by hub_customer_hkey");
+    let text = editing.type_text(&far);
+    editing
+        .client
+        .text_analysed(CUSTOMER_ORDERS, editing.version);
+    let _ = text;
+    let two = replace_line(
+        base.clone(),
+        2,
+        "    select ▮ from {{ ref('hub_customer') }}",
+    );
+    let text = editing.type_on(&two);
+    let before = editing.client.complete(CUSTOMER_ORDERS, &text);
+    assert_golden("all-columns", 0, Compare::StartsWith, &before);
+    editing
+        .client
+        .text_analysed(CUSTOMER_ORDERS, editing.version);
+    let after = editing.client.complete(CUSTOMER_ORDERS, &text);
+    assert_eq!(before, after, "two edits far apart before the analysis");
+    editing.client.shutdown();
+}
+
+fn a_list_is_answered_while_a_file_is_being_analysed() {
+    // The analysis starts a second and a half after the key: the list does not wait.
+    let mut editing = Editing::start("analysing", json!({"debounceMs": 1500}));
+    let base = editing.base();
+    let lines = insert_after(base, 19, &["recent as (", "    select * from ▮", "),"]);
+    let asked = Instant::now();
+    let text = editing.type_text(&lines);
+    let before = editing.client.ask_completion(
+        CUSTOMER_ORDERS,
+        &text,
+        json!({"triggerKind": 1}),
+    );
+    let uri = editing.client.uri(CUSTOMER_ORDERS);
+    let version = editing.version;
+    let analysed = editing.client.notifications.iter().any(|note| {
+        note.method == "dbtS2/textAnalysed"
+            && note.params["uri"] == uri.as_str()
+            && note.params["version"] == version
+    });
+    assert!(!analysed, "answered before the text was analysed");
+    assert!(asked.elapsed() < Duration::from_millis(1400) + Duration::from_secs(2));
+    assert_eq!(
+        describe_items(&before).join("\n"),
+        golden_blocks("from")[0],
+        "the golden list before its analysis"
+    );
+    editing
+        .client
+        .text_analysed(CUSTOMER_ORDERS, editing.version);
+    let after = editing.client.ask_completion(
+        CUSTOMER_ORDERS,
+        &text,
+        json!({"triggerKind": 1}),
+    );
+    assert_eq!(describe_items(&before), describe_items(&after));
+    editing.client.shutdown();
+}
+
+fn completion_is_answered_while_an_index_runs() {
+    let scratch = scratch_root().join("index-runs");
+    let _ = std::fs::remove_dir_all(&scratch);
+    let project = scratch.join("project");
+    generated::generate_project(
+        &project,
+        &generated::Size {
+            models: 600,
+            source_tables: 60,
+            columns_per_table: 20,
+        },
+    );
+    let mut client = Client::connect_in(&scratch, &project, json!({}));
+    let model = "models/marts/m_1.sql";
+    let saved = client.text(model);
+    let typed = format!("{saved}\n-- \nselect * from ▮\n");
+    client.open(model, &typed.replacen('▮', "", 1));
+    let asked = Instant::now();
+    let early = client.ask_completion(model, &typed, json!({"triggerKind": 1}));
+    let took = asked.elapsed();
+    let ready = client
+        .notifications
+        .iter()
+        .any(|note| note.method == "dbtS2/status" && note.params["phase"] == "ready");
+    assert!(
+        !ready,
+        "the project was still being read when the list came"
+    );
+    assert!(took < Duration::from_secs(2), "answered in {took:?}");
+    assert!(early["items"].is_array(), "{early}");
+    client.wait_for_status("ready");
+    client.text_analysed(model, 1);
+    let late = describe_items(&client.ask_completion(
+        model,
+        &typed,
+        json!({"triggerKind": 1}),
+    ));
+    assert!(
+        late.iter().any(|line| line.starts_with("hub_0 | model")),
+        "the project's models once it is read"
+    );
+    client.shutdown();
+}
+
+fn a_model_saved_a_moment_ago_is_offered() {
+    let mut editing = Editing::start("fresh-model", json!({}));
+    let base = editing.base();
+    let lines = insert_after(base, 19, &["recent as (", "    select * from ▮", "),"]);
+    let fresh = "models/marts/fresh_one.sql";
+    let path = editing.client.root.join(fresh);
+    std::fs::write(&path, "select 1 as one\n").unwrap();
+    editing
+        .client
+        .notifications
+        .retain(|note| note.method != "dbtS2/status");
+    let uri = editing.client.uri(fresh);
+    editing.client.notify(
+        "textDocument/didSave",
+        json!({"textDocument": {"uri": uri}}),
+    );
+    // Asked at once, before the project is read again.
+    let items = editing.items(&lines);
+    let described = describe_items(&json!({"items": items}));
+    assert!(
+        described.contains(&"fresh_one | model | {{ ref('fresh_one') }}".to_string()),
+        "{described:?}"
+    );
+    editing.client.wait_for_status("ready");
+    let items = editing.items(&lines);
+    let described = describe_items(&json!({"items": items}));
+    assert!(
+        described.contains(&"fresh_one | model | {{ ref('fresh_one') }}".to_string()),
+        "after the project was read: {described:?}"
+    );
+    editing.client.shutdown();
+}
+
+fn a_new_model_file_is_offered_after_its_first_save() {
+    let mut editing = Editing::start("new-model-file", json!({}));
+    let base = editing.base();
+    let lines = insert_after(base, 19, &["recent as (", "    select * from ▮", "),"]);
+    let fresh = "models/marts/brand_new.sql";
+    let uri = editing.client.uri(fresh);
+    // Opened and typed, not saved: the project does not have it yet.
+    editing
+        .client
+        .open_as(fresh, "jinja-sql", "select 1 as one\n");
+    let items = editing.items(&lines);
+    let described = describe_items(&json!({"items": items}));
+    assert!(
+        !described.iter().any(|line| line.starts_with("brand_new |")),
+        "not before its first save"
+    );
+    std::fs::write(editing.client.root.join(fresh), "select 1 as one\n").unwrap();
+    editing.client.notify(
+        "textDocument/didSave",
+        json!({"textDocument": {"uri": uri}}),
+    );
+    let items = editing.items(&lines);
+    let described = describe_items(&json!({"items": items}));
+    assert!(
+        described.contains(&"brand_new | model | {{ ref('brand_new') }}".to_string()),
+        "{described:?}"
+    );
+    editing.client.shutdown();
+}
+
+fn percentile(sorted: &[Duration], share: f64) -> Duration {
+    sorted[((sorted.len() as f64 * share).ceil() as usize).saturating_sub(1)]
+}
+
+/// An 800-line model in a project of 2,000 models: what the request costs from the
+/// request to the answer, while the typed text is being analysed behind it.
+fn completion_answers_in_time_on_a_large_model() {
+    let scratch = scratch_root().join("large-model");
+    let _ = std::fs::remove_dir_all(&scratch);
+    let project = scratch.join("project");
+    generated::generate_project(
+        &project,
+        &generated::Size {
+            models: 2_000,
+            source_tables: 300,
+            columns_per_table: 40,
+        },
+    );
+    let model = "models/marts/big_model.sql";
+    let text = generated::generate_large_model();
+    std::fs::write(project.join(model), &text).unwrap();
+    let lines: Vec<String> = text.lines().map(str::to_string).collect();
+    assert!(lines.len() >= 800, "{} lines", lines.len());
+    let mut client = Client::start_in(&scratch, &project, json!({}));
+    client.open(model, &text);
+    client.text_analysed(model, 1);
+
+    let mut version = 1;
+    let mut times = Vec::new();
+    let mut by_place: Vec<Vec<(Duration, usize)>> = vec![Vec::new(); 4];
+    let mut changes = Vec::new();
+    let mut sizes = Vec::new();
+    let find_line = |needle: &str, nth: usize| {
+        lines
+            .iter()
+            .enumerate()
+            .filter(|(_, line)| line.contains(needle))
+            .nth(nth)
+            .map(|(index, _)| index)
+            .unwrap()
+    };
+    for round in 0..14 {
+        let places = [
+            // A table after `join`: every CTE, model and source.
+            (
+                find_line("    join hub_", round * 6 + 2),
+                "    join ▮".to_string(),
+            ),
+            // A column of an input.
+            (
+                find_line("        hub_", round * 25 + 3),
+                format!("        hub_{}.▮", round * 5),
+            ),
+            // A select item: the columns of ninety inputs, the functions, the words.
+            (
+                find_line("        hub_", round * 25 + 8),
+                "        ▮".to_string(),
+            ),
+            // The word being typed.
+            (
+                find_line("        hub_", round * 25 + 12),
+                format!("        hub_{}", round * 3 + 1) + "▮",
+            ),
+        ];
+        for (place, (index, typed)) in places.into_iter().enumerate() {
+            let mut edited = lines.clone();
+            edited[index] = typed;
+            let with_cursor = format!("{}\n", edited.join("\n"));
+            version += 1;
+            let changed = Instant::now();
+            client.change(model, version, &with_cursor.replacen('▮', "", 1));
+            // A request nobody answers but with an error: the change has been read.
+            let nothing = client.send_request("dbtS2/nothing", Value::Null);
+            let _ = client.response(&nothing);
+            changes.push(changed.elapsed());
+            let asked = Instant::now();
+            let answer =
+                client.ask_completion(model, &with_cursor, json!({"triggerKind": 1}));
+            times.push(asked.elapsed());
+            sizes.push(answer["items"].as_array().unwrap().len());
+            by_place[place].push((*times.last().unwrap(), *sizes.last().unwrap()));
+        }
+    }
+    for (place, found) in by_place.iter().enumerate() {
+        let mean = found
+            .iter()
+            .map(|(time, _)| time.as_secs_f64())
+            .sum::<f64>()
+            / found.len() as f64;
+        println!(
+            "    place {place}: mean {:.1} ms, {} items",
+            mean * 1e3,
+            found[0].1
+        );
+    }
+    changes.sort();
+    println!(
+        "    the change before it: p50 {:.1} ms, p95 {:.1} ms",
+        percentile(&changes, 0.5).as_secs_f64() * 1e3,
+        percentile(&changes, 0.95).as_secs_f64() * 1e3,
+    );
+    times.sort();
+    let (p50, p95, worst) = (
+        percentile(&times, 0.5),
+        percentile(&times, 0.95),
+        *times.last().unwrap(),
+    );
+    println!(
+        "    {} requests on {} lines, {} items at most: p50 {:.1} ms, p95 {:.1} ms, worst {:.1} ms",
+        times.len(),
+        lines.len(),
+        sizes.iter().max().unwrap(),
+        p50.as_secs_f64() * 1e3,
+        p95.as_secs_f64() * 1e3,
+        worst.as_secs_f64() * 1e3,
+    );
+    assert!(
+        p95 < Duration::from_millis(LARGE_MODEL_P95_MS),
+        "p95 {p95:?} of {} requests",
+        times.len()
+    );
+    client.shutdown();
+}
+
+/// 50 ms is the budget of a release build; a debug build is allowed ten times that.
+const LARGE_MODEL_P95_MS: u64 = if cfg!(debug_assertions) { 500 } else { 50 };
+
+fn scratch_sql_gets_completion_and_errors() {
+    let mut client = Client::start("scratch-both", "lint_vault", &[]);
+    let typed = "select nullif(amount) from analytics.sat_order;\nselect ▮ from analytics.sat_order;\n";
+    let (text, _) = split_cursor(typed);
+    client.open(SCRATCH, &text);
+    // The columns of the table the scratch file reads.
+    let columns = client.complete(SCRATCH, typed);
+    for line in [
+        "amount | decimal(18,2) · sat_order",
+        "order_ts | datetime(6) · sat_order",
+    ] {
+        assert!(columns.contains(&line.to_string()), "{line} in {columns:?}");
+    }
+    // The error the catalogue knows, at the name of the call, in the same file.
+    let found = client.diagnostics_with(SCRATCH, "argument-count");
+    let problem = found
+        .iter()
+        .find(|diagnostic| diagnostic["code"] == "argument-count")
+        .unwrap();
+    assert_eq!(problem["message"], golden_errors("argument-count")[1]);
+    assert_eq!(problem["severity"], 1);
+    assert_eq!(
+        problem["range"],
+        json!({"start": {"line": 0, "character": 7}, "end": {"line": 0, "character": 13}})
+    );
+    // And the list after a table name still reads the project.
+    client.change(SCRATCH, 2, "select * from \n");
+    let tables = client.complete(SCRATCH, "select * from ▮\n");
+    assert!(tables.contains(&"sat_order | model | analytics.sat_order".to_string()));
+    client.shutdown();
+}
+
+/// The fenced blocks of one section of `errors.md`.
+fn golden_errors(section: &str) -> Vec<String> {
+    let text =
+        std::fs::read_to_string(fixtures().join("edit/goldens/errors.md")).unwrap();
+    let section_text = text
+        .split(&format!("\n## {section}\n"))
+        .nth(1)
+        .unwrap_or_else(|| panic!("no section {section}"));
+    let section_text = section_text.split("\n## ").next().unwrap();
+    section_text
+        .split("```\n")
+        .skip(1)
+        .step_by(2)
+        .map(|block| block.trim_end().to_string())
+        .collect()
 }
 
 fn every_golden_list_of_live_shop_is_the_editors_list() {

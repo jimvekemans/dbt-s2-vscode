@@ -5,6 +5,7 @@
 use std::collections::BTreeMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::Path;
+use std::time::{Duration, Instant};
 
 use s2_catalog::SchemaLookup;
 use s2_complete::{
@@ -50,6 +51,8 @@ pub struct CompletionIndex {
     /// What `ref` and `source` name, for filling in a text that was not analysed.
     pub names: ProjectNames,
     pub injected: Vec<InjectedModel>,
+    /// What making this index cost.
+    pub work: CountWork,
     kept: BTreeMap<NodeId, KeptUse>,
 }
 
@@ -61,6 +64,9 @@ pub struct CountWork {
     pub parsed: usize,
     /// Models whose counts were taken out and put in again.
     pub recounted: usize,
+    /// The counting alone, and the whole index.
+    pub counting: Duration,
+    pub total: Duration,
 }
 
 impl CompletionIndex {
@@ -71,7 +77,8 @@ impl CompletionIndex {
         project: &ProjectIndex,
         engine_macros: &[MacroFact],
         previous: Option<&CompletionIndex>,
-    ) -> (CompletionIndex, CountWork) {
+    ) -> CompletionIndex {
+        let started = Instant::now();
         let snapshot = &project.project.snapshot;
         let mut models = Vec::new();
         let mut sources = Vec::new();
@@ -118,10 +125,14 @@ impl CompletionIndex {
             usage: UsageCounts::default(),
             names,
             injected: gather_injected_models(project),
+            work: CountWork::default(),
             kept: BTreeMap::new(),
         };
-        let work = index.count_uses(project, previous);
-        (index, work)
+        let counting = Instant::now();
+        index.work = index.count_uses(project, previous);
+        index.work.counting = counting.elapsed();
+        index.work.total = started.elapsed();
+        index
     }
 
     fn count_uses(
@@ -451,5 +462,156 @@ fn describe_home_of_file(
             comment,
         ),
         _ => (MacroHome::File(display_path(&relative)), comment),
+    }
+}
+
+#[cfg(test)]
+#[allow(dead_code)]
+#[path = "../../tests/support/generated.rs"]
+mod generated;
+
+#[cfg(test)]
+mod tests {
+    use std::path::{Path, PathBuf};
+
+    use s2_engine::{EngineOptions, EngineProject};
+    use s2_graph::index_project;
+    use s2_project::SourceColumns;
+
+    use super::generated;
+    use crate::analysis::{Analysis, EngineFacts, Staleness};
+
+    /// The names a profile asks of the environment get placeholders, once.
+    fn use_offline_environment(dir: &Path) {
+        static ONCE: std::sync::Once = std::sync::Once::new();
+        ONCE.call_once(|| {
+            let found =
+                s2_engine::gather_offline_environment(&EngineOptions::for_project(dir))
+                    .expect("an environment");
+            for placeholder in found {
+                // SAFETY: only std reads the environment in these tests.
+                #[allow(unsafe_code)]
+                unsafe {
+                    std::env::set_var(&placeholder.name, &placeholder.value)
+                };
+            }
+        });
+    }
+
+    fn read_project(dir: &Path, previous: Option<&Analysis>) -> Analysis {
+        use_offline_environment(dir);
+        let mut engine = EngineProject::open(
+            EngineOptions::for_project(dir).cache_in(&dir.with_extension("cache")),
+        )
+        .expect("a project");
+        let indexed =
+            index_project(&mut engine, SourceColumns::Auto).expect("an index");
+        let facts = EngineFacts {
+            macro_names: engine.gather_macro_names(),
+            macros: engine.gather_macro_facts(),
+            folders: engine.gather_project_folders(),
+            previous: previous.map(|analysis| analysis.completion_arc()),
+        };
+        let root = engine.project_dir().to_path_buf();
+        Analysis::build(indexed, root, Staleness::default(), facts)
+    }
+
+    fn copy_directory(from: &Path, to: &Path) {
+        std::fs::create_dir_all(to).unwrap();
+        for entry in std::fs::read_dir(from).unwrap() {
+            let entry = entry.unwrap();
+            let target = to.join(entry.file_name());
+            if entry.file_type().unwrap().is_dir() {
+                copy_directory(&entry.path(), &target);
+            } else {
+                std::fs::copy(entry.path(), &target).unwrap();
+            }
+        }
+    }
+
+    fn scratch(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir()
+            .join(format!("s2-completion-index-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        dir
+    }
+
+    #[test]
+    fn use_counts_follow_a_save_without_counting_the_project_again() {
+        let dir = scratch("save");
+        let fixture =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/lint_vault");
+        copy_directory(&fixture, &dir);
+        let first = read_project(&dir, None);
+        let models = first.completion().work.models;
+        assert!(models > 10, "{models} models");
+        assert_eq!(
+            first.completion().work.parsed,
+            models,
+            "the first read parses all"
+        );
+
+        let again = read_project(&dir, Some(&first));
+        let work = again.completion().work;
+        assert_eq!(
+            (work.parsed, work.recounted),
+            (0, 0),
+            "a read of the same files"
+        );
+        assert_eq!(again.completion().usage, first.completion().usage);
+
+        let file = dir.join("models/marts/customer_orders.sql");
+        let saved = std::fs::read_to_string(&file).unwrap();
+        let changed = saved.replace(
+            "    sum(amount) as total_amount,",
+            "    sum(amount) as total_amount,\n    min(order_ts) as first_order_ts,\n    crc32(customer_bk) as bucket,",
+        );
+        assert_ne!(saved, changed);
+        std::fs::write(&file, changed).unwrap();
+        let second = read_project(&dir, Some(&first));
+        let work = second.completion().work;
+        assert_eq!(
+            work.parsed, 1,
+            "only the saved model is parsed again: {work:?}"
+        );
+        assert!(
+            (1..=3).contains(&work.recounted),
+            "only the saved model and what reads it: {work:?}"
+        );
+        let from_scratch = read_project(&dir, None);
+        assert_eq!(
+            second.completion().usage,
+            from_scratch.completion().usage,
+            "the counts after a save are the counts of a fresh read"
+        );
+        assert!(
+            second.completion().usage.count_function_calls("crc32")
+                > first.completion().usage.count_function_calls("crc32")
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// `cargo test --release -p s2-lsp --lib -- --ignored --nocapture a_save_costs`
+    #[test]
+    #[ignore = "a measurement, not a check"]
+    fn a_save_costs_little_on_a_large_project() {
+        let dir = scratch("large");
+        generated::generate_project(
+            &dir,
+            &generated::Size {
+                models: 2_000,
+                source_tables: 30,
+                columns_per_table: 12,
+            },
+        );
+        let first = read_project(&dir, None);
+        let work = first.completion().work;
+        println!("first read: {work:?}");
+        let file = dir.join("models/marts/m_1.sql");
+        let saved = std::fs::read_to_string(&file).unwrap();
+        std::fs::write(&file, saved.replace("select *", "select 1 as one, *")).unwrap();
+        let second = read_project(&dir, Some(&first));
+        println!("after a save: {:?}", second.completion().work);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

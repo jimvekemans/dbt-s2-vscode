@@ -161,3 +161,33 @@ pub fn generate_project(root: &Path, size: &Size) {
         write(&root.join(format!("models/{folder}/_{folder}.yml")), &yaml);
     }
 }
+
+/// A model of about 820 lines of the shape the data-vault teams write: ninety import
+/// CTEs of one `ref` each, one CTE that joins them all and renames their columns, and
+/// the select over it. Reads the models `hub_0` to `hub_89` of `generate_project`.
+pub fn generate_large_model() -> String {
+    const READS: usize = 90;
+    let mut text = String::from("with\n");
+    let mut items = Vec::new();
+    let mut joins = Vec::new();
+    for index in 0..READS {
+        let name = format!("hub_{index}");
+        let _ = writeln!(
+            text,
+            "{name} as (\n    select * from {{{{ ref('{name}') }}}}\n    where key is not null\n),"
+        );
+        for column in ["key", "name", "amount", "created_ts"] {
+            items.push(format!("        {name}.{column} as {name}_{column}"));
+        }
+        if index > 0 {
+            joins.push(format!("    join {name} on {name}.key = hub_0.key"));
+        }
+    }
+    let _ = writeln!(
+        text,
+        "joined as (\n    select\n{}\n    from hub_0\n{}\n)\nselect * from joined",
+        items.join(",\n"),
+        joins.join("\n"),
+    );
+    text
+}

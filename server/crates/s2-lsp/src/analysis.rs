@@ -84,9 +84,11 @@ impl Analysis {
             .as_ref()
             .map(|folders| folders.packages.clone());
         index.symbols = gather_project_symbols(&index, packages.as_deref());
-        index.completion = Arc::new(
-            CompletionIndex::build(&index, &facts.macros, facts.previous.as_deref()).0,
-        );
+        index.completion = Arc::new(CompletionIndex::build(
+            &index,
+            &facts.macros,
+            facts.previous.as_deref(),
+        ));
         Analysis {
             index: Arc::new(index),
             stale,

@@ -5,7 +5,9 @@
 use std::borrow::Cow;
 
 use s2_complete::{Cursor, World, locate_jinja_cursor, locate_sql_cursor};
-use s2_draft::{Closing, ProjectNames, prepare_scratch_text, scan_jinja};
+use s2_draft::{
+    Closing, ProjectNames, ScratchText, TagKind, prepare_scratch_text, scan_jinja,
+};
 use s2_sourcemap::TextSpan;
 
 use crate::analysis::{CompiledHit, RenderIndex};
@@ -82,8 +84,35 @@ struct SqlAt {
     from: SqlFrom,
 }
 
+/// The text with `ref` and `source` filled in. The chunk macros write a clause: a value
+/// in their place would read as an alias, so they are blanked, keeping every offset.
+fn fill_scratch(text: &str, names: &ProjectNames) -> ScratchText {
+    let mut blanked = String::with_capacity(text.len());
+    let mut kept = 0;
+    for tag in scan_jinja(text).tags {
+        let word = text[tag.inner.start..tag.inner.end]
+            .trim_start()
+            .split(|c: char| !c.is_alphanumeric() && c != '_')
+            .next()
+            .unwrap_or_default();
+        if tag.kind == TagKind::Expression
+            && tag.closing == Closing::Closed
+            && matches!(word, "chunk_where" | "chunk_and")
+        {
+            blanked.push_str(&text[kept..tag.span.start]);
+            blanked.extend(text[tag.span.start..tag.span.end].chars().flat_map(|c| {
+                let blank = if c == '\n' { c } else { ' ' };
+                std::iter::repeat_n(blank, if c == '\n' { 1 } else { c.len_utf8() })
+            }));
+            kept = tag.span.end;
+        }
+    }
+    blanked.push_str(&text[kept..]);
+    prepare_scratch_text(&blanked, names)
+}
+
 fn fill_in(text: &str, offset: usize, names: &ProjectNames) -> SqlAt {
-    let scratch = prepare_scratch_text(text, names);
+    let scratch = fill_scratch(text, names);
     let at = scratch
         .map
         .locate_in_sql(TextSpan::new(offset, offset))
@@ -129,7 +158,7 @@ fn find_in_analysis(
     if end < start {
         return None;
     }
-    let filled = prepare_scratch_text(typed, names);
+    let filled = fill_scratch(typed, names);
     let removed = end - start;
     let at = match offset {
         offset if (region.after.start..=region.after.end).contains(&offset) => {

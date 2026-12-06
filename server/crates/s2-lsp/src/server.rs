@@ -585,11 +585,19 @@ fn route_live_request(
     None
 }
 
+/// Scratch SQL is read by nobody else: saving it changes nothing of the project. A new
+/// file in a folder of models is not scratch; the project has to read it.
 fn is_scratch_sql(state: &State, uri: &str) -> bool {
-    state
+    let text_only = state
         .buffers
         .get(uri)
-        .is_some_and(|buffer| matches!(buffer.text_only, Some((_, _, Scratch::Sql))))
+        .is_some_and(|buffer| matches!(buffer.text_only, Some((_, _, Scratch::Sql))));
+    text_only
+        && path_from_uri(uri).is_none_or(|path| {
+            let served = state.analysis.as_ref();
+            find_file_role(&path, "", &state.root, served)
+                != FileRole::UnknownProjectFile
+        })
 }
 
 fn is_document_sync(note: &Notification) -> bool {

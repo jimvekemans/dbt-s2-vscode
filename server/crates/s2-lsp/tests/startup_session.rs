@@ -2,6 +2,7 @@
 //! 2,000 models whose sources declare 12,000 columns. A plain `main`, as in the other
 //! sessions: the offline placeholders are set before any thread exists.
 
+#[allow(dead_code)]
 #[path = "support/generated.rs"]
 mod generated;
 
