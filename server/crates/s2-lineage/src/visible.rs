@@ -195,7 +195,7 @@ fn completeness_of(relation: &Relation) -> Completeness {
 fn describe_column(column: &ScopeColumn) -> VisibleColumn {
     VisibleColumn {
         name: column.name.clone(),
-        data_type: column.lineage.data_type.clone(),
+        data_type: column.lineage.data_type.clone().ok(),
         transform: column.lineage.transform,
         from: column
             .lineage

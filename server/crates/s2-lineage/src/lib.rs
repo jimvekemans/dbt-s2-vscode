@@ -8,6 +8,7 @@ mod naming;
 mod query;
 mod scope;
 mod shape;
+mod typing;
 mod visible;
 
 #[cfg(test)]
@@ -21,6 +22,7 @@ use s2_catalog::{
 };
 use s2_sql::sqlparser::tokenizer::Span;
 use s2_sql::{Query, SqlText};
+use s2_types::WhyNot;
 
 use crate::query::{TracedQuery, Tracer};
 use crate::scope::ScopeColumn;
@@ -116,8 +118,11 @@ pub struct OutputColumn {
     pub expression: String,
     /// End to end, from the base columns to this output.
     pub transform: Transform,
-    /// From an outermost cast, here or in the column this one copies.
+    /// As `s2-types` proves it, in SingleStore's spelling; a copy keeps the spelling it
+    /// was declared with.
     pub data_type: Option<String>,
+    /// Why `data_type` is `None`.
+    pub type_not_known: Option<WhyNot>,
     pub inputs: Vec<ColumnInput>,
 }
 
@@ -332,7 +337,8 @@ fn prepare_output(column: &ScopeColumn) -> OutputColumn {
         computed_at: column.computed_at,
         expression: column.expression.clone(),
         transform: column.lineage.transform,
-        data_type: column.lineage.data_type.clone(),
+        data_type: column.lineage.data_type.clone().ok(),
+        type_not_known: column.lineage.data_type.clone().err(),
         inputs: column.lineage.inputs.clone(),
     }
 }
@@ -343,7 +349,7 @@ fn prepare_schema(traced: &TracedQuery) -> OutputSchema {
         .iter()
         .map(|column| Column {
             name: column.name.clone(),
-            data_type: column.lineage.data_type.clone(),
+            data_type: column.lineage.data_type.clone().ok(),
         })
         .collect();
     let mut unknown_columns_from: Vec<RelationKey> = Vec::new();

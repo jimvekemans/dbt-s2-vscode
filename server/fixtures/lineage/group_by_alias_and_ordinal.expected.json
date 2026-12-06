@@ -2,7 +2,7 @@
   "outputs": [
     { "name": "sale_day", "transform": "Computed", "inputs": ["raw.sales.sold_at"] },
     { "name": "store_id", "transform": "Copied", "inputs": ["raw.sales.store_id"] },
-    { "name": "sales", "transform": "Aggregated", "inputs": [] },
+    { "name": "sales", "transform": "Aggregated", "type": "bigint", "inputs": [] },
     { "name": "revenue", "transform": "Aggregated", "inputs": ["raw.sales.amount"] }
   ],
   "schema": { "completeness": "Closed", "order": "Trusted", "unknown_columns_from": [] },

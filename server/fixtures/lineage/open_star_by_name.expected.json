@@ -1,6 +1,6 @@
 {
   "outputs": [
-    { "name": "staged_at", "transform": "Constant", "inputs": [] },
+    { "name": "staged_at", "transform": "Constant", "type": "datetime", "inputs": [] },
     { "name": "feed_key", "transform": "Renamed", "inputs": ["raw.feed.feed_id (through unknown columns)"] },
     { "name": "batch_no", "transform": "Copied", "inputs": ["raw.feed.batch_no (through unknown columns)"] }
   ],

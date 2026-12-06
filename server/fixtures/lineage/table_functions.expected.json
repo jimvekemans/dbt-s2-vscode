@@ -1,7 +1,7 @@
 {
   "outputs": [
     { "name": "event_id", "transform": "Copied", "inputs": ["raw.events.event_id"] },
-    { "name": "item", "transform": "Computed", "type": "JSON", "inputs": ["raw.events.payload"] },
+    { "name": "item", "transform": "Computed", "type": "json", "inputs": ["raw.events.payload"] },
     { "name": "tag", "transform": "Computed", "inputs": ["raw.events.tag_list"] }
   ],
   "schema": { "completeness": "Closed", "order": "Trusted", "unknown_columns_from": [] },

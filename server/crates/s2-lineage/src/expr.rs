@@ -137,13 +137,6 @@ pub(crate) fn is_column_reference(expr: &Expr) -> bool {
     matches!(expr, Expr::Identifier(_) | Expr::CompoundIdentifier(_))
 }
 
-pub(crate) fn outermost_cast_type(expr: &Expr) -> Option<String> {
-    match strip_nested(expr) {
-        Expr::Cast { data_type, .. } => Some(data_type.to_string()),
-        _ => None,
-    }
-}
-
 pub(crate) fn function_name(function: &Function) -> String {
     function
         .name
@@ -166,7 +159,10 @@ fn argument_expr(argument: &FunctionArg) -> Option<&Expr> {
     }
 }
 
-fn find_alias<'a>(aliases: &'a [ScopeColumn], name: &str) -> Option<&'a ScopeColumn> {
+pub(crate) fn find_alias<'a>(
+    aliases: &'a [ScopeColumn],
+    name: &str,
+) -> Option<&'a ScopeColumn> {
     aliases
         .iter()
         .find(|alias| alias.name.eq_ignore_ascii_case(name))

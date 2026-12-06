@@ -9,10 +9,10 @@ use s2_sql::sqlparser::ast::{
     Value, With,
 };
 use s2_sql::sqlparser::tokenizer::Span;
+use s2_types::WhyNot;
 
 use crate::expr::{
-    ExprScope, ExprTrace, dedup_inputs, find_window, is_column_reference,
-    outermost_cast_type, strip_nested,
+    ExprScope, ExprTrace, dedup_inputs, find_window, is_column_reference, strip_nested,
 };
 use crate::naming::{SourceText, name_unaliased};
 use crate::scope::{
@@ -24,6 +24,7 @@ use crate::shape::{
     InputSource, Join, JoinKind, OutputSource, SelectBlock, SetChain, ShapeBuilder,
     Window, gather_calls, locate_column, prepare_conditions, standardize_set_kind,
 };
+use crate::typing::{agree_on_type, infer_item_type};
 use crate::visible::{MarkerScope, capture_marker_scope};
 use crate::{
     BaseColumn, ColumnInput, ColumnLookup, ColumnUsage, InputRole, IssueKind, JoinPair,
@@ -677,8 +678,18 @@ impl<'c> Tracer<'c> {
         }
     }
 
-    /// `except` / `intersect`: the right side only decides which rows remain.
+    /// `except` / `intersect`: the right side only decides which rows remain; a column
+    /// keeps its type when the right side's agrees.
     fn filter_by(mut left: TracedQuery, right: TracedQuery, at: Span) -> TracedQuery {
+        for (position, column) in left.columns.iter_mut().enumerate() {
+            let partner = right.columns.get(position).map(|other| &other.lineage);
+            column.lineage.data_type = match partner {
+                Some(partner) => {
+                    agree_on_type(&column.lineage.data_type, &partner.data_type)
+                }
+                None => Err(WhyNot::BranchesDiffer),
+            };
+        }
         for column in right.columns {
             let usages = to_usages(column.lineage.inputs, UsageRole::Filter, at);
             left.row_dependencies.extend(usages);
@@ -719,16 +730,18 @@ impl<'c> Tracer<'c> {
                     .find(|other| other.name.eq_ignore_ascii_case(&column.name)),
                 false => right.columns.get(position),
             };
-            let Some(partner) = partner else { continue };
+            let Some(partner) = partner else {
+                column.lineage.data_type = Err(WhyNot::BranchesDiffer);
+                continue;
+            };
             let lineage = &mut column.lineage;
             lineage
                 .inputs
                 .extend(partner.lineage.inputs.iter().cloned());
             lineage.inputs = dedup_inputs(std::mem::take(&mut lineage.inputs));
             lineage.transform = lineage.transform.max(partner.lineage.transform);
-            if lineage.data_type.is_none() {
-                lineage.data_type = partner.lineage.data_type.clone();
-            }
+            lineage.data_type =
+                agree_on_type(&lineage.data_type, &partner.lineage.data_type);
         }
         let mut row_dependencies = left.row_dependencies;
         row_dependencies.extend(right.row_dependencies);
@@ -1131,15 +1144,13 @@ impl<'c> Tracer<'c> {
                 let transform = compose(Transform::Copied, &found, name);
                 Lineage { transform, ..found }
             }
-            Expr::Cast {
-                expr: inner,
-                data_type,
-                ..
-            } if is_column_reference(strip_nested(inner)) => {
+            Expr::Cast { expr: inner, .. }
+                if is_column_reference(strip_nested(inner)) =>
+            {
                 let found = self.reference_column(strip_nested(inner), scope);
                 Lineage {
                     transform: compose(Transform::Cast, &found, name),
-                    data_type: Some(data_type.to_string()),
+                    data_type: infer_item_type(core, scope),
                     inputs: found.inputs,
                 }
             }
@@ -1148,7 +1159,7 @@ impl<'c> Tracer<'c> {
                 self.trace_expr(expr, InputRole::Value, scope, &mut out);
                 Lineage {
                     transform: out.transform(),
-                    data_type: outermost_cast_type(core),
+                    data_type: infer_item_type(core, scope),
                     inputs: out.inputs,
                 }
             }
@@ -1516,7 +1527,7 @@ impl<'c> Tracer<'c> {
         let lineage = Lineage {
             inputs: dedup_inputs(out.inputs),
             transform: Transform::Computed,
-            data_type: None,
+            data_type: Err(WhyNot::ExpressionNotCovered),
         };
         let mut names: Vec<(String, Span)> = alias
             .map(|alias| alias.columns.as_slice())
