@@ -123,6 +123,7 @@ pub(crate) fn plan_column_rename(
         file_alias: None,
     };
     let touched = gather_touched(&ctx);
+    refuse_unsaved_files(&ctx, &touched)?;
     refuse_models_with_errors(&ctx, &touched)?;
     refuse_unknown_reads(&ctx, &touched)?;
 
@@ -249,6 +250,23 @@ fn gather_touched<'w>(ctx: &Context<'w>) -> Vec<&'w ProjectNode> {
         .filter_map(|id| snapshot.nodes.get(id))
         .filter(|node| has_template(node))
         .collect()
+}
+
+/// A change that leaves the file reads the saved project: a model it reads again must
+/// be saved.
+fn refuse_unsaved_files(ctx: &Context, touched: &[&ProjectNode]) -> Result<(), Refusal> {
+    let files = touched.iter().filter_map(|node| node.file_path.as_ref());
+    let yaml = ctx
+        .renamed
+        .iter()
+        .filter_map(|column| ctx.world.project.snapshot.nodes.get(&column.node))
+        .filter_map(|node| node.yaml_path.as_ref());
+    for file in files.chain(yaml) {
+        if ctx.world.unsaved.contains(file) {
+            return Err(Refusal::Unsaved { file: file.clone() });
+        }
+    }
+    Ok(())
 }
 
 fn refuse_models_with_errors(ctx: &Context, touched: &[&ProjectNode]) -> Result<(), Refusal> {

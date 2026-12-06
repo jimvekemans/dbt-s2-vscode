@@ -29,6 +29,9 @@ pub struct Difference {
     pub model: NodeId,
     pub file: PathBuf,
     pub variant: Option<RenderVariant>,
+    /// Whether the difference stands at a place of the file: some are of the model
+    /// as a whole.
+    pub placed: bool,
     /// In the file with the edits applied.
     pub at: LineColumn,
     pub span: TextSpan,
@@ -255,6 +258,7 @@ fn at_start(node: &ProjectNode, file: &std::path::Path, kind: DifferenceKind) ->
         model: node.id.clone(),
         file: file.to_path_buf(),
         variant: None,
+        placed: false,
         at: LineColumn { line: 1, column: 1 },
         span: TextSpan::new(0, 0),
         kind,
@@ -303,8 +307,27 @@ fn compare_model(
         };
         found.extend(sides.compare());
     }
-    found.sort_by_key(|difference| difference.span.start);
+    sort_differences(&mut found);
     found
+}
+
+/// The names that read otherwise first, in the order of the file; what follows from
+/// them (the columns a model returns, the rows it depends on) after.
+pub(crate) fn sort_differences(found: &mut [Difference]) {
+    found.sort_by_key(|difference| {
+        let (follows, cause) = match difference.kind {
+            DifferenceKind::Ambiguous { .. } => (0, 0),
+            DifferenceKind::ReadsOther { .. } => (0, 1),
+            DifferenceKind::Unresolved { .. } | DifferenceKind::StaleName { .. } => (0, 2),
+            DifferenceKind::Issues { .. } => (0, 3),
+            DifferenceKind::Symbols { .. } => (0, 4),
+            DifferenceKind::NotRendered { .. }
+            | DifferenceKind::NotTraced
+            | DifferenceKind::Variants => (0, 5),
+            _ => (1, 5),
+        };
+        (follows, !difference.placed, difference.span.start, cause)
+    });
 }
 
 /// Where a span of the file as read lies in the file with the edits applied.
@@ -371,6 +394,7 @@ impl Sides<'_> {
             model: self.node.id.clone(),
             file: self.file.to_path_buf(),
             variant: Some(self.new.variant),
+            placed: compiled.is_some(),
             at: self.template.line_column(span.start),
             span,
             kind,
@@ -832,6 +856,7 @@ fn stale(
         model: node.id.clone(),
         file: file.to_path_buf(),
         variant: None,
+        placed: true,
         at: text.line_column(span.start),
         span,
         kind: DifferenceKind::StaleName {

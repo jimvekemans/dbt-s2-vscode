@@ -1,10 +1,13 @@
 //! `rename_vault` through a renderer that writes what the engine writes.
 
 mod column;
+mod everything;
 mod find;
 mod golden;
 mod inside;
 mod other;
+mod prove;
+mod refuse;
 mod renderer;
 mod vault;
 

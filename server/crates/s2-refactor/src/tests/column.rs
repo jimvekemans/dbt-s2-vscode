@@ -44,6 +44,8 @@ pub(crate) fn other_places(vault: &Vault, changes: &ChangeSet) -> Vec<String> {
 }
 
 
+pub(crate) use super::golden::apply_change as apply_change_for_tests;
+
 /// The 23 places that spell the name and stay, and the line of the macro.
 const STAY: [&str; 24] = [
     "macros/without_ghost_customer.sql:3:7",
@@ -277,18 +279,26 @@ fn fix_macros(vault: &Vault, from: &str, to: &str) -> Vault {
 /// Rename, change by hand what is listed, rename back, change by hand again: the
 /// project in the middle and the project at the end. `None` when something listed is
 /// not a macro.
-fn round_trip(vault: &Vault, node: &str, column: &str, new: &str) -> Option<(Vault, Vault)> {
+pub(crate) fn round_trip(vault: &Vault, node: &str, column: &str, new: &str) -> Option<(Vault, Vault)> {
     let changes = rename_column(vault, node, column, new).unwrap();
     let only_macros = changes.by_hand.iter().all(|place| place.reason.contains("macros/"));
     if !only_macros {
         return None;
     }
-    let middle = fix_macros(&apply_change(vault, &changes), column, new);
+    let middle = apply_change(vault, &changes);
+    let middle = match changes.by_hand.is_empty() {
+        true => middle,
+        false => fix_macros(&middle, column, new),
+    };
     let back = match rename_column(&middle, node, new, column) {
         Ok(back) => back,
         Err(refusal) => panic!("{node}.{column}: back: {}", crate::describe_refusal(&refusal)),
     };
-    let end = fix_macros(&apply_change(&middle, &back), new, column);
+    let end = apply_change(&middle, &back);
+    let end = match back.by_hand.is_empty() {
+        true => end,
+        false => fix_macros(&end, new, column),
+    };
     Some((middle, end))
 }
 

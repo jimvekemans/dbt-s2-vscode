@@ -30,6 +30,9 @@ mod names_for_tests {
     pub(crate) use crate::names::find_words;
 }
 
+#[cfg(test)]
+pub(crate) use column::display_node as display_node_for_tests;
+
 pub use changes::{
     ChangeSet, Edit, FileRename, HandPlace, LookPlace, NewFile, OtherPlaces, Proof,
     RenamedColumn, apply_edits,
