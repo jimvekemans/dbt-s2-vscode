@@ -1336,8 +1336,17 @@ mod tests {
 
     #[test]
     fn version_is_the_extension_version() {
+        let manifest = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../../extension/package.json"
+        );
+        let package: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(manifest).unwrap()).unwrap();
         let error = Cli::try_parse_from(["dbt-s2", "--version"]).unwrap_err();
-        assert_eq!(error.to_string().trim(), "dbt-s2 0.4.0");
+        assert_eq!(
+            error.to_string().trim(),
+            format!("dbt-s2 {}", package["version"].as_str().unwrap())
+        );
     }
 
     #[test]
