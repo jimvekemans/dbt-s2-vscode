@@ -317,7 +317,14 @@ fn golden_cards() -> Vec<(&'static str, Expected)> {
                 ..sat_order
             })),
         ),
-        ("source", Whole(table(orders_stream))),
+        (
+            "source",
+            Whole(table(TableFacts {
+                read_by: Some(1),
+                defined_in: Some(link("models/sources.yml")),
+                ..orders_stream
+            })),
+        ),
         (
             "function",
             Whole(Card::Function(FunctionFacts {
@@ -381,7 +388,7 @@ fn golden_cards() -> Vec<(&'static str, Expected)> {
             Whole(Card::Word(WordFacts {
                 written: ":>".to_string(),
                 word: word(":>"),
-                docs: Some(link("SingleStore: CAST and :>")),
+                docs: Some(link("SingleStore: CAST or CONVERT")),
             })),
         ),
         (
@@ -389,7 +396,7 @@ fn golden_cards() -> Vec<(&'static str, Expected)> {
             Whole(Card::Word(WordFacts {
                 written: "::$".to_string(),
                 word: word("::$"),
-                docs: Some(link("SingleStore: accessing JSON keys")),
+                docs: Some(link("SingleStore: JSON_EXTRACT_<type>")),
             })),
         ),
         (

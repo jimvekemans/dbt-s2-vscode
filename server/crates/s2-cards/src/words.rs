@@ -12,6 +12,7 @@ pub struct Word {
 }
 
 const JSON_KEYS: &str = "`::key` gives JSON, `::$key` text, `::%key` a number.";
+const JSON_PAGE: &str = "JSON_EXTRACT_<type>";
 
 pub const WORDS: &[Word] = &[
     Word {
@@ -19,6 +20,7 @@ pub const WORDS: &[Word] = &[
         what: "cast",
         body: &[
             "`value :> type` converts like `cast(value as type)`.",
+            "A number with decimals is rounded, not cut.",
             "`value !:> type` gives the type's default instead of an error when the value does not fit.",
         ],
         docs_label: Some("CAST or CONVERT"),
@@ -39,19 +41,19 @@ pub const WORDS: &[Word] = &[
             "A key that is not there gives NULL.",
             "An element of an array is read by its place, counted from 0, in backticks.",
         ],
-        docs_label: None,
+        docs_label: Some(JSON_PAGE),
     },
     Word {
         signs: &["::$"],
         what: "read a key of a JSON value as text",
-        body: &[JSON_KEYS],
-        docs_label: None,
+        body: &[JSON_KEYS, "A text comes without its quotes."],
+        docs_label: Some(JSON_PAGE),
     },
     Word {
         signs: &["::%"],
         what: "read a key of a JSON value as a number",
         body: &[JSON_KEYS, "A value that is no number gives 0."],
-        docs_label: None,
+        docs_label: Some(JSON_PAGE),
     },
     Word {
         signs: &["<=>"],
@@ -76,7 +78,7 @@ pub const WORDS: &[Word] = &[
         body: &[
             "`a <*> b` multiplies the two vectors element by element and adds up the products.",
         ],
-        docs_label: None,
+        docs_label: Some("DOT_PRODUCT"),
     },
     Word {
         signs: &["<->"],
@@ -84,7 +86,7 @@ pub const WORDS: &[Word] = &[
         body: &[
             "`a <-> b` is the straight-line distance between the points the two vectors stand for.",
         ],
-        docs_label: None,
+        docs_label: Some("EUCLIDEAN_DISTANCE"),
     },
     Word {
         signs: &["rlike", "regexp"],
