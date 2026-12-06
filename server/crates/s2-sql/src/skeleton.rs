@@ -277,6 +277,16 @@ fn split_last_conjunct(nodes: &[Node]) -> (usize, Option<Token>) {
     split
 }
 
+/// The word `join` itself: `left` alone is also a function.
+fn holds_join(nodes: &[Node]) -> bool {
+    nodes.iter().any(|node| {
+        matches!(
+            leaf_keyword(Some(node)),
+            Keyword::JOIN | Keyword::STRAIGHT_JOIN
+        )
+    })
+}
+
 fn find_join_start(nodes: &[Node]) -> Option<usize> {
     let is_join_word = |node: Option<&Node>| JOIN_WORDS.contains(&leaf_keyword(node));
     (0..nodes.len()).rev().find(|&position| {
@@ -483,6 +493,9 @@ impl Builder {
                 self.out.push(Token::LParen);
                 if starts_query(&group.children) {
                     self.emit_query(&group.children);
+                } else if holds_join(&group.children) {
+                    // A join group in brackets: `from ((a join b on …`.
+                    self.emit_from(&group.children);
                 } else if takes_list(group) {
                     let (start, finished) = split_last_element(&group.children);
                     if finished {

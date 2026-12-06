@@ -507,3 +507,20 @@ fn skeleton_keywords_equal_the_whole_prefix_keywords() {
     }
     assert!(compared > 1000, "{compared}");
 }
+
+#[test]
+fn a_condition_of_a_join_group_in_brackets_gets_the_keywords_of_the_whole_prefix() {
+    for prefix in [
+        "select a.id from ((orders as a left outer join items as b on a.id = b.id and a.k = ",
+        "select a.id from (orders as a join items as b on a.id = ",
+        "select a.id from orders as a join items as b on a.id = b.id and a.k = ",
+        "select concat(upper(left(trim(a.code), 2), 'x'), ",
+        "select a.id from (orders as a straight_join items as b on a.id = b.id or ",
+    ] {
+        assert_eq!(
+            gather_following_keywords(prefix),
+            gather_following_keywords_unreduced(prefix),
+            "after: {prefix}"
+        );
+    }
+}

@@ -2,6 +2,7 @@
 //! a formatter's output be checked token by token? Stdout carries counts and timings
 //! only; names go to `--details`.
 
+mod keyword_gate;
 mod keyword_run;
 mod keywords;
 mod load;
@@ -93,6 +94,23 @@ enum Command {
         #[arg(long)]
         details: Option<PathBuf>,
     },
+    /// Over every model: the keywords offered from the skeleton against the whole prefix.
+    KeywordGate {
+        /// The dbt target directory with manifest.json and compiled/.
+        #[arg(long)]
+        artifacts: PathBuf,
+        /// The project folder, for templates and seed headers.
+        #[arg(long)]
+        project: Option<PathBuf>,
+        /// Places sampled in each model, where a next word starts.
+        #[arg(long, default_value_t = 10)]
+        places: usize,
+        #[arg(long, default_value_t = 1)]
+        seed: u64,
+        /// Each difference with its model and place: never printed on stdout.
+        #[arg(long)]
+        details: Option<PathBuf>,
+    },
     /// Pairs of the same .sql files in two trees: identical, same tokens or not.
     Compare {
         before: PathBuf,
@@ -172,6 +190,19 @@ fn run_command(command: Command) -> Result<(), String> {
         } => types_run::run_types(&types_run::TypesOptions {
             artifacts: &artifacts,
             project: project.as_deref(),
+            details: details.as_deref(),
+        }),
+        Command::KeywordGate {
+            artifacts,
+            project,
+            places,
+            seed,
+            details,
+        } => keyword_gate::run_keyword_gate(&keyword_gate::GateOptions {
+            artifacts: &artifacts,
+            project: project.as_deref(),
+            places_per_model: places,
+            seed,
             details: details.as_deref(),
         }),
         Command::Compare {

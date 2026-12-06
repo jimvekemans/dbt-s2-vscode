@@ -74,9 +74,9 @@ pub fn gather_following_keywords_at(place: &CursorPlace) -> Vec<&'static str> {
     gather_accepted_after(&prepare_skeleton(&tokens), FOLLOWING_KEYWORDS)
 }
 
-/// As [`gather_following_keywords`], on the whole prefix: slow on a long statement.
-#[cfg(test)]
-pub(crate) fn gather_following_keywords_unreduced(
+/// As [`gather_following_keywords`], on the whole prefix: slow on a long statement. What
+/// the skeleton is measured against.
+pub fn gather_following_keywords_unreduced(
     text_before_cursor: &str,
 ) -> Vec<&'static str> {
     let Some(tokens) = tokenize_statement_prefix(text_before_cursor) else {
