@@ -26,7 +26,7 @@ import type { StatusParams } from "./generated/StatusParams";
 import { formatReaction, SaveWindow } from "./format";
 import { EDITOR_SETTINGS, editorOptions, initializationOptions } from "./initOptions";
 import { DISABLED_RULES_SETTING } from "./lintText";
-import { EDITOR_OPTIONS, FORMAT_DOCUMENT, type EditorOptions, type FormatDocumentResult } from "./pendingProtocol";
+import { EDITOR_OPTIONS, FORMAT_DOCUMENT, type EditorOptions, type FormatDocumentParams, type FormatDocumentResult } from "./pendingProtocol";
 import { routeOf, syncFilters, type DocumentPlace, type ProjectPlace, type Route, type SyncFilter } from "./scratch";
 import { chooseServerPath } from "./serverPath";
 import { isProjectFolderEvent } from "./watch";
@@ -137,7 +137,8 @@ export class ProjectServer implements vscode.Disposable {
     const onSave = this.formatting.isSaving(uri);
     let result: FormatDocumentResult | undefined;
     try {
-      result = await this.request<FormatDocumentResult>(FORMAT_DOCUMENT, { uri }, token);
+      const params: FormatDocumentParams = { uri, onSave };
+      result = await this.request<FormatDocumentResult>(FORMAT_DOCUMENT, params, token);
     } catch (error) {
       // Saving goes on with the text as typed.
       this.output.appendLine(`[dbt S2] ${this.name}: formatting ${document.uri.fsPath} failed: ${(error as Error).message ?? String(error)}`);
