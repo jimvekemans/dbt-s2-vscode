@@ -1558,3 +1558,64 @@ fn a_card_that_holds_a_value_of_the_environment_shows_the_call() {
     assert!(!shown.contains("s3cr3t"), "{shown}");
     assert!(shown.contains("env_var('DBT_ENV_SECRET_TOKEN')"), "{shown}");
 }
+
+#[test]
+fn a_description_that_starts_like_a_list_item_keeps_its_digits() {
+    for (written, shown) in [
+        (
+            "1. Orders placed by customers",
+            "1\\. Orders placed by customers",
+        ),
+        ("2019. First year", "2019\\. First year"),
+        ("3) steps", "3\\) steps"),
+        ("# heading", "\\# heading"),
+        ("- dash", "\\- dash"),
+        ("1 order per line", "1 order per line"),
+        ("1.5 is a ratio", "1\\.5 is a ratio"),
+    ] {
+        assert_eq!(markdown::cut_description(written).as_deref(), Some(shown));
+    }
+}
+
+#[test]
+fn the_name_of_a_column_cannot_make_a_link_in_the_sentence_of_a_problem() {
+    let card = |sentence: &str| {
+        render_card(&Card::UnknownName(UnknownNameFacts {
+            sentence: sentence.to_string(),
+        }))
+    };
+    assert_eq!(
+        card(
+            "`orders` has no column `a`[x](https://evil.example)`b`. Did you mean `amount`?"
+        ),
+        "`orders` has no column `a`\\[x\\](https://evil.example)`b`. Did you mean `amount`?\n"
+    );
+    assert_eq!(
+        card("`orders` has no column `amont`. Did you mean `amount`?"),
+        "`orders` has no column `amont`. Did you mean `amount`?\n"
+    );
+    assert_eq!(
+        card("`t` has no column `x`\n\n# <b>big</b> *bold*"),
+        "`t` has no column `x` # \\<b>big\\</b> \\*bold\\*\n"
+    );
+}
+
+#[test]
+fn the_engines_words_of_a_caveat_stay_in_one_paragraph_without_markup() {
+    let card = render_card(&Card::Column(ColumnFacts {
+        name: "total".to_string(),
+        made: Some(Made::Computed),
+        caveats: vec![Caveat::NotTraced {
+            reason: "the engine said:\n\n# [x](https://evil.example) `code` <i>"
+                .to_string(),
+            fix: "fix the error shown in Problems for this model".to_string(),
+        }],
+        ..ColumnFacts::default()
+    }));
+    assert!(
+        card.contains(
+            "\nNot traced: the engine said: # \\[x\\](https://evil.example) \\`code\\` \\<i>. To fix: fix the error shown in Problems for this model.\n"
+        ),
+        "{card}"
+    );
+}

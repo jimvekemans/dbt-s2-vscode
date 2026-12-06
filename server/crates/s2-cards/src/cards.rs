@@ -4,8 +4,8 @@ use crate::builtins::BuiltinKind;
 use crate::facts::*;
 use crate::markdown::{
     CardText, MAX_CARD_LINES, bullet_list, capitalize, count_of, cut_description,
-    escape, fence_sql, first_line, group_digits, inline_list, join_with_and, link,
-    list_columns, plural,
+    escape, escape_sentence, fence_sql, first_line, group_digits, inline_list,
+    join_with_and, link, list_columns, plural,
 };
 use crate::settings::SettingKind;
 
@@ -101,6 +101,8 @@ fn describe_caveat(caveat: &Caveat) -> String {
             format!("May come from any of {}.", inline_list(&links))
         }
         Caveat::NotTraced { reason, fix } => {
+            let reason =
+                escape(&reason.split_whitespace().collect::<Vec<_>>().join(" "));
             format!("Not traced: {reason}. To fix: {fix}.")
         }
     }
@@ -111,7 +113,7 @@ fn cut_description_lines(description: Option<&str>) -> Vec<String> {
 }
 
 pub(crate) fn render_unknown_name(facts: &UnknownNameFacts) -> String {
-    format!("{}\n", facts.sentence.trim_end())
+    format!("{}\n", escape_sentence(&facts.sentence))
 }
 
 pub(crate) fn render_star(facts: &StarFacts) -> String {

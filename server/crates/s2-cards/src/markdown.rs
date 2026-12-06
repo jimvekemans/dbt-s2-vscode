@@ -169,15 +169,33 @@ fn is_inside_word(chars: &[char], index: usize) -> bool {
 /// As [`escape`], and a paragraph cannot start a heading, a quote or a list.
 pub(crate) fn escape_paragraph(text: &str) -> String {
     let escaped = escape(text);
-    let starts_block = escaped.starts_with(['#', '>', '-', '+', '='])
-        || escaped
-            .trim_start_matches(|c: char| c.is_ascii_digit())
-            .starts_with(['.', ')'])
-            && escaped.starts_with(|c: char| c.is_ascii_digit());
-    match starts_block {
+    let digits = escaped.chars().take_while(char::is_ascii_digit).count();
+    if digits > 0 && escaped[digits..].starts_with(['.', ')']) {
+        return format!("{}\\{}", &escaped[..digits], &escaped[digits..]);
+    }
+    match escaped.starts_with(['#', '>', '-', '+', '=']) {
         true => format!("\\{escaped}"),
         false => escaped,
     }
+}
+
+/// A sentence of the server whose backticks quote names: a name stays code whatever
+/// the repository wrote in it, and the words between the names make no markup.
+pub(crate) fn escape_sentence(sentence: &str) -> String {
+    let on_one_line = sentence.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut written = String::with_capacity(on_one_line.len());
+    for (index, part) in on_one_line.split('`').enumerate() {
+        match index {
+            0 => written.push_str(&escape_paragraph(part)),
+            _ if index % 2 == 1 => {
+                written.push('`');
+                written.push_str(part);
+                written.push('`');
+            }
+            _ => written.push_str(&escape(part)),
+        }
+    }
+    written
 }
 
 /// Shorter values would cut ordinary words.
