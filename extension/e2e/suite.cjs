@@ -2278,6 +2278,80 @@ async function readingChecks() {
   });
 }
 
+/** The cards of hovers.md as the server's own session test places them, read in this VS Code. */
+async function readingHoverChecks() {
+  await step("reading hover: every card of hovers.md that names a place in lint_vault", async () => {
+    const e = expectations();
+    const session = fs.readFileSync(path.join(__dirname, "../../server/crates/s2-lsp/tests/hover_session.rs"), "utf8");
+    const files = Object.fromEntries([...session.matchAll(/^const ([A-Z_]+): &str = "([^"]+)";/gm)].map((m) => [m[1], m[2]]));
+    const body = session.slice(session.indexOf("fn golden_places()"));
+    const places = [...body.slice(0, body.indexOf("\n}\n")).matchAll(/Place \{\s*sentence: "((?:[^"\\]|\\.)*)",\s*file: (\w+),\s*marker: "((?:[^"\\]|\\.)*)",\s*shift: (\d+),\s*\}/g)].map((m) => ({
+      sentence: m[1].replace(/\\"/g, '"'),
+      file: files[m[2]],
+      marker: m[3].replace(/\\"/g, '"'),
+      shift: Number(m[4]),
+    }));
+    // Cards of YAML files need the extension to send them to the server.
+    const yamlSent = /PROJECT_YAML_TO_SERVER = true/.test(fs.readFileSync(path.join(__dirname, "../src/scratch.ts"), "utf8"));
+    // Blocks fenced by four backticks, each with the text above it.
+    const cards = [];
+    let above = [];
+    let block;
+    for (const line of fs.readFileSync(path.join(EDIT_GOLDENS, "hovers.md"), "utf8").split("\n")) {
+      if (line === "````") {
+        if (block) {
+          cards.push({ above: above.join("\n"), text: block.join("\n") });
+          above = [];
+          block = undefined;
+        } else block = [];
+      } else if (block) block.push(line);
+      else above.push(line);
+    }
+    // As s2_cards::strip_link_targets: `[text](target)` keeps `[text]`, outside code blocks.
+    const strip = (markdown) => {
+      let code = false;
+      return markdown
+        .split("\n")
+        .map((line) => {
+          if (line.startsWith("```")) code = !code;
+          return code || line.startsWith("```") ? line : line.replace(/(\\.)|\]\([^)]*\)/g, (all, escaped) => escaped ?? "]");
+        })
+        .join("\n")
+        .trimEnd();
+    };
+    const checked = [];
+    e.that(places.length >= 17, `places read from the session test: ${places.length}`);
+    for (const place of places) {
+      if (place.file.endsWith(".yml") && !yamlSent) continue;
+      const golden = cards.filter((card) => card.above.includes(place.sentence));
+      if (golden.length !== 1) {
+        e.that(false, `${golden.length} blocks after "${place.sentence}"`);
+        continue;
+      }
+      const ed = await open(place.file);
+      const offset = ed.document.getText().indexOf(place.marker);
+      const at = ed.document.positionAt(offset + place.shift);
+      const hovers = await e.wait(async () => {
+        const found = (await vscode.commands.executeCommand("vscode.executeHoverProvider", ed.document.uri, at)) ?? [];
+        return found.length ? found : undefined;
+      }, 10000, `a card at "${place.sentence}"`);
+      const text = (hovers ?? []).flatMap((h) => h.contents).map((c) => (typeof c === "string" ? c : c.value)).join("\n");
+      e.that(strip(text) === golden[0].text, `${place.sentence}: got ${JSON.stringify(strip(text))}, expected ${JSON.stringify(golden[0].text)}`);
+      checked.push(place.sentence);
+    }
+    // One card as the user sees it.
+    const ed = await open(CUSTOMER_ORDERS);
+    const offset = ed.document.getText().indexOf("as total_amount") + 4;
+    ed.selection = new vscode.Selection(ed.document.positionAt(offset), ed.document.positionAt(offset));
+    await focusEditor();
+    await vscode.commands.executeCommand("editor.action.showHover");
+    await sleep(1500);
+    const shot = namedShot("reading-hover-column.png");
+    await vscode.commands.executeCommand("editor.action.hideHover").then(undefined, () => undefined);
+    return e.done({ checked, yamlSent, shot });
+  });
+}
+
 async function readingBeforeSqlFolds() {
   await step("reading folding of format/before.sql: config over two lines and an if block", async () => {
     const e = expectations();
@@ -2552,6 +2626,7 @@ async function run() {
     if (SCENARIO === "completion") await completionChecks();
     if (SCENARIO === "reading") {
       await readingChecks();
+      await readingHoverChecks();
       await readingBeforeSqlFolds();
     }
     if (SCENARIO === "format") await formatChecks();
