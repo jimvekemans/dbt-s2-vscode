@@ -1,0 +1,20 @@
+version: 2
+
+models:
+  - name: link_customer_order
+    config:
+      materialized: table
+      shard_key: [link_customer_order_hkey]
+    columns:
+      - name: hub_customer_hkey
+        data_tests:
+          - relationships:
+              arguments:
+                to: ref('hub_customer')
+                field: hub_customer_hkey
+      - name: hub_order_hkey
+        data_tests:
+          - relationships:
+              arguments:
+                to: ref('sat_order')
+                field: hub_order_hkey

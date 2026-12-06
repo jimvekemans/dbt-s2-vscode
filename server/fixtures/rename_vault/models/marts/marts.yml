@@ -1,0 +1,21 @@
+version: 2
+
+models:
+  - name: customer_orders
+    config:
+      materialized: table
+      full_refresh_strategy: swap
+      chunks: 4
+      shard_key: [hub_customer_hkey]
+  - name: customer_orders_lost
+    config:
+      materialized: table
+      chunks: 4
+  - name: all_keys
+    config:
+      materialized: table
+      chunks: 4
+  - name: customers_with_orders
+    config:
+      materialized: table
+      chunks: 4

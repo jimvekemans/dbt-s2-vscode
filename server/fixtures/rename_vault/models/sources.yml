@@ -1,0 +1,51 @@
+version: 2
+
+sources:
+  - name: raw
+    database: raw_vault
+    schema: raw_vault
+    tables:
+      - name: hub_customer
+        columns:
+          - name: hub_customer_hkey
+            data_type: char(32)
+          - name: customer_bk
+            data_type: varchar(40)
+          - name: dv_load_ts
+            data_type: datetime(6)
+      - name: sat_customer
+        columns:
+          - name: hub_customer_hkey
+            data_type: char(32)
+          - name: customer_name
+            data_type: varchar(120)
+          - name: country_code
+            data_type: char(2)
+          - name: segment
+            data_type: varchar(20)
+          - name: dv_load_ts
+            data_type: datetime(6)
+      - name: link_customer_order
+        columns:
+          - name: link_customer_order_hkey
+            data_type: char(32)
+          - name: hub_customer_hkey
+            data_type: char(32)
+          - name: hub_order_hkey
+            data_type: char(32)
+          - name: dv_load_ts
+            data_type: datetime(6)
+      - name: sat_order
+        columns:
+          - name: hub_order_hkey
+            data_type: char(32)
+          - name: amount
+            data_type: decimal(18,2)
+          - name: order_ts
+            data_type: datetime(6)
+      - name: countries
+        columns:
+          - name: country_code
+            data_type: char(2)
+          - name: country_name
+            data_type: varchar(80)

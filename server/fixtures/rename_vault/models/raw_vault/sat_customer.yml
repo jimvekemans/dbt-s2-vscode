@@ -1,0 +1,21 @@
+version: 2
+
+models:
+  - name: sat_customer
+    config:
+      materialized: table
+      shard_key: [hub_customer_hkey]
+      sort_key: [hub_customer_hkey, dv_load_ts]
+    data_tests:
+      - unique_combination_of_columns:
+          arguments:
+            combination_of_columns: [hub_customer_hkey, dv_load_ts]
+    columns:
+      - name: hub_customer_hkey
+        data_tests:
+          - relationships:
+              arguments:
+                to: ref('hub_customer')
+                field: hub_customer_hkey
+      - name: dv_load_ts
+        description: When the row was loaded.

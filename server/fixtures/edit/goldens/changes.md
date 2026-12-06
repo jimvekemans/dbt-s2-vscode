@@ -1,0 +1,429 @@
+# Changes: a name is changed where it means the thing, and nowhere else
+
+Golden texts for rename and the other changes dbt S2 writes for you (L5). The project is
+`server/fixtures/rename_vault`: a hub, two satellites and a link, and seven models that read
+them. Places are `line:column`, 1-based, the column counted in characters.
+
+In a data vault the same column name stands in every table. `hub_customer_hkey` is written 50
+times in this project: it is a column of the hub, of the satellite, of the link, of the source
+tables behind them and of three marts. Search and replace cannot rename the hub's column. dbt S2
+can, because it knows for every one of the 50 places which column is meant there.
+
+The rules, in the order they decide a doubtful case:
+
+1. **A rename changes one thing and proves it.** Before anything is offered, every model that
+   is touched is rendered and traced again in memory with the edits. Each must return the
+   columns it returned before, read from where it read them before; only the one name differs.
+   When that does not hold, nothing is offered and the place that differs is named.
+2. **What the name is decides how far the rename goes** (table under "what F2 renames").
+3. **A rename stops where another name begins.** A select item that only passed the column on
+   gave its own column that name; it keeps it by gaining `as <old name>`, so nothing after that
+   item changes. A model that reads the column keeps every one of its own column names.
+4. **Through `select *` there is nothing to write.** What reads the star's result reads the new
+   name. A model whose last select is a `*` cannot keep the old name: its column is renamed too,
+   and the rename goes on into the models that read it. The preview lists every column that
+   gets the new name.
+5. **A name inside a Jinja call is changed when rendering proves it.** A string argument that
+   spells the name (`{{ chunk_where('hub_customer_hkey') }}`) is changed, the file is rendered,
+   and the edit is kept when the call then reads the renamed column wherever it read it before
+   and nothing else moved. No other text of a Jinja tag is ever changed.
+6. **What cannot be changed is listed with its reason, never skipped in silence.** *Change by
+   hand*: the place reads the column and no edit of this file can follow it; the model has an
+   error there until it is changed. *Look at*: the old name stands as text and nothing says
+   what it means there (a description, an argument of a test of your own).
+7. **In YAML a name is changed where the key says it is a column of that model**: the `name` of
+   a column entry; an item of `unique_key`, `shard_key`, `sort_key`, `primary_key`,
+   `unique_table_key`, `fulltext_key` or of an index's `columns`; an item of
+   `combination_of_columns`; and, in any YAML file of the project, the `field` of a
+   `relationships` test whose `to` is that model. The same keys in a `config( )` call.
+8. **`x as x` is never written.** Where an edit would leave an alias that repeats the name
+   before it, the alias goes. Renaming a column and renaming it back gives the files they
+   started from.
+9. **Names are compared the way SingleStore compares them** (measured): column names without
+   regard to case; CTE, alias and table names exactly.
+
+## what F2 renames
+
+| The cursor is on | What is renamed | How far |
+|---|---|---|
+| a CTE's name, where it is defined or read | the CTE | the statement |
+| a table alias | the alias | the select it belongs to |
+| a column that an `as` inside a CTE or a subquery names | that column | the file |
+| the `as` name of an item of the model's last select, or such an item that is a column name and nothing else | the column of the model | the project |
+| a column name anywhere else | the column it reads: followed through `select *` back to where it was named, in this file or in the model or source it comes from | the file, or the project |
+| a column's `name` in a YAML file | that column of the model or source | the project |
+| a model's name inside `ref( )`, or its file is renamed | the model | the project, by name |
+| a macro's name, where it is defined or called | the macro | the project, by name |
+
+Not renamed, each with its sentence (under "refused"): a function, a keyword, a model or macro
+of a package, a seed's column, anything in a file with an error.
+
+## a column of a model
+
+`dbt-s2 rename hub_customer.hub_customer_hkey customer_hkey --dry-run`. F2 on line 1 of
+`models/raw_vault/hub_customer.sql` gives the same change, and so does F2 where another model
+reads the column, such as `customers.hub_customer_hkey` in the join on line 7 of
+`dim_customer.sql`: the first line says what is renamed, whatever file the cursor was in.
+Without `--dry-run` the files are written and the same report is printed.
+
+```
+Rename hub_customer.hub_customer_hkey to customer_hkey
+
+  25 edits in 11 files
+   1 place to change by hand
+   1 place to look at
+  23 other places spell hub_customer_hkey and stay: there it is another column
+
+Proven: 8 models were read again with the edits. Each returns the columns it returned before,
+read from where it read them before, except at the place to change by hand.
+
+Gets the new name
+  hub_customer.hub_customer_hkey
+  customers_current.hub_customer_hkey        reads it with select *
+
+models/raw_vault/hub_customer.sql
+   1:8    hub_customer_hkey → hub_customer_hkey as customer_hkey   the column is named here
+   4:40   hub_customer_hkey → customer_hkey
+
+models/raw_vault/hub_customer.yml
+   8:19   hub_customer_hkey → customer_hkey                        unique_key
+   9:19   hub_customer_hkey → customer_hkey                        shard_key
+  10:30   hub_customer_hkey → customer_hkey                        sort_key
+  12:15   hub_customer_hkey → customer_hkey                        column
+
+models/marts/all_keys.sql
+   3:21   hub_customer_hkey → customer_hkey                        argument of chunk_where
+   5:8    hub_customer_hkey → customer_hkey
+
+models/marts/customer_keys.sql
+   1:8    hub_customer_hkey → customer_hkey as hub_customer_hkey   customer_keys keeps its column
+
+models/marts/customer_orders.sql
+   3:21   hub_customer_hkey → customer_hkey                        argument of chunk_where
+  22:19   hub_customer_hkey → customer_hkey as hub_customer_hkey   joined keeps its column
+  29:36   hub_customer_hkey → customer_hkey
+  33:59   hub_customer_hkey → customer_hkey
+  34:55   hub_customer_hkey → customer_hkey
+
+models/marts/customer_orders_lost.sql
+   3:21   hub_customer_hkey → customer_hkey                        argument of chunk_where
+  11:15   hub_customer_hkey → customer_hkey as hub_customer_hkey   customer_orders_lost keeps its column
+  15:51   hub_customer_hkey → customer_hkey
+
+models/marts/customers_current.yml
+   7:19   hub_customer_hkey → customer_hkey                        shard_key
+   9:15   hub_customer_hkey → customer_hkey                        column
+
+models/marts/customers_with_orders.sql
+  10:15   hub_customer_hkey → customer_hkey as hub_customer_hkey   customers_with_orders keeps its column
+  14:56   hub_customer_hkey → customer_hkey
+
+models/marts/dim_customer.sql
+   2:15   hub_customer_hkey → customer_hkey as hub_customer_hkey   dim_customer keeps its column
+   7:84   hub_customer_hkey → customer_hkey
+
+models/raw_vault/link_customer_order.yml
+  14:24   hub_customer_hkey → customer_hkey                        relationships test, field
+
+models/raw_vault/sat_customer.yml
+  19:24   hub_customer_hkey → customer_hkey                        relationships test, field
+
+Change by hand
+  models/marts/customers_with_orders.sql:3:5
+      {{ without_ghost_customer() }} writes hub_customer_hkey here, and the name is not in this
+      file: it stands in macros/without_ghost_customer.sql:3:7. The model has an error at this
+      place until it is changed.
+
+Look at
+  models/raw_vault/hub_customer.yml:5:40
+      description: One row per customer. hub_customer_hkey is the MD5 of customer_bk.
+
+After the rename
+  hub_customer is built incrementally and its table still has hub_customer_hkey: build it once
+  with --full-refresh.
+```
+
+The order: the model that names the column, its YAML file, then every other file by path.
+Inside a file by place. The third column says why an edit is not the plain one; a plain edit
+has none.
+
+What the example shows, and what a test must hold on to:
+
+- `hub_customer.sql` line 4 is `where hub_customer_hkey not in (select hub_customer_hkey from
+  {{ this }})`. The first name reads the source table and stays. The second reads the model's
+  own table and changes. It gets no `as`: nothing reads the name of a subquery that is only
+  compared (`in ( )`, `exists ( )`, a subquery used as one value).
+- `customer_orders.sql` has three chunk filters that spell the name, on lines 3, 7 and 12. Only
+  line 3 filters the hub. Lines 7 and 12 filter the satellite and the link, whose own columns
+  have the same name; they stay, and so do `details.hub_customer_hkey` on line 33 and
+  `links.hub_customer_hkey` on line 34.
+- Line 22 gains `as hub_customer_hkey`, so the CTE `joined` keeps its column and lines 39 and 47,
+  which read it from `joined`, do not change. `shard_key: [hub_customer_hkey]` of
+  `customer_orders` in `marts.yml` stays for the same reason.
+- `customers_current` is `select * from {{ ref('hub_customer') }}`: its file has no edit, its
+  column is renamed, its YAML follows, and `customer_keys`, which reads it, gets the edit a
+  reader of the hub gets.
+- `sat_customer.yml` spells the name five times. One is the hub's column: the `field` of the
+  test that points at the hub.
+
+## a name inside one file
+
+A CTE: `dbt-s2 rename models/marts/customer_orders.sql --at 1:6 hubs --dry-run`. The edits are
+the places the editor highlights for the name (`reading.md`, highlights), no more and no fewer.
+
+```
+Rename the CTE customers to hubs in models/marts/customer_orders.sql
+
+  7 edits in 1 file
+
+Proven: the model was read again with the edits and returns what it returned before.
+
+models/marts/customer_orders.sql
+   1:6    customers → hubs
+  22:9    customers → hubs
+  23:9    customers → hubs
+  29:26   customers → hubs
+  32:10   customers → hubs
+  33:49   customers → hubs
+  34:45   customers → hubs
+```
+
+A column a CTE names: F2 on `order_rank`, line 45, to `nth_order`. Two edits, `31:14` where the
+`as` names it and `45:19` where it is read. Had the last select returned it as it is
+(`select order_rank from joined`), that item would have become `nth_order as order_rank`: the
+model keeps its column (rule 3).
+
+A rename inside one file reads the text on screen, saved or not. A rename that leaves the file
+reads the saved project; every file it would change must be saved.
+
+## a column in YAML only
+
+`dbt-s2 rename sat_customer.dv_load_ts loaded_at --dry-run`. No model reads the column by name;
+the satellite's own keys and its test do. The three models that read the satellite are read
+again all the same: a rename is proven on every reader, edited or not.
+
+```
+Rename sat_customer.dv_load_ts to loaded_at
+
+  4 edits in 2 files
+  9 other places spell dv_load_ts and stay: there it is another column
+
+Proven: 4 models were read again with the edits. Each returns the columns it returned before,
+read from where it read them before.
+
+Gets the new name
+  sat_customer.dv_load_ts
+
+models/raw_vault/sat_customer.sql
+   1:65   dv_load_ts → dv_load_ts as loaded_at                     the column is named here
+
+models/raw_vault/sat_customer.yml
+   8:37   dv_load_ts → loaded_at                                   sort_key
+  12:57   dv_load_ts → loaded_at                                   combination_of_columns
+  20:15   dv_load_ts → loaded_at                                   column
+```
+
+## refused
+
+Nothing is changed and the sentence is the whole answer: on standard error with exit code 1, in
+the editor as the message of the rename.
+
+`dbt-s2 rename hub_customer.hub_customer_hkey customer_bk`:
+
+```
+hub_customer already has a column customer_bk.
+```
+
+`dbt-s2 rename sat_customer.customer_name country_name`. `customer_countries.sql` reads both
+tables without saying which one a column comes from:
+
+```
+After the rename, country_name at models/marts/customer_countries.sql:1:8 could be a column of
+details or of countries.
+```
+
+F2 on `sat_order`, line 12 of `customer_orders_lost.sql`:
+
+```
+The CTE sat_order is written by {{ import_chunked('sat_order', 'hub_order_hkey') }} on line 9,
+not in this file.
+```
+
+The others, one line each. `{…}` is filled in; nothing else varies.
+
+```
+`{new}` is not a name dbt S2 writes: use letters, digits and _, and do not start with a digit.
+`{new}` is a reserved word of SingleStore.
+`{name}` is its name already.
+This statement already has a CTE {new}.
+{new} already names a table in this select.
+There is no name here to rename.
+{name} is a function of SingleStore.
+{name} belongs to the package {package}: only what this project defines is renamed.
+{name} comes with dbt.
+{seed}.{column} is named by the first line of {file}. Change it there.
+{file} has an error on line {line}. Fix it first: a rename is only proven on models that are read without one.
+{model} reads {relation}, whose columns are not declared: which names are this column cannot be told.
+{file} has changes that are not saved. A rename that leaves the file reads the saved project.
+After the rename, {name} at {file}:{line}:{column} would read {other} instead.
+```
+
+A reader that joins with `using (country_code)` cannot follow a rename of one side: the place
+is listed under *change by hand* with `using ({name}) needs the column under one name in both
+tables: write the join with on.`
+
+## a model's name
+
+F2 on the name inside `ref('sat_order')`, or renaming the file `sat_order.sql` in the explorer.
+A model that does not exist yet cannot be rendered, so this change is found by name and says
+so. A name that was missed is not silent: the model that reads it has an error as soon as the
+files are saved.
+
+```
+Rename the model sat_order to sat_order_v2
+
+  3 edits in 3 files, 1 file renamed
+  1 place to change by hand
+
+Found by name, not proven: every model that reads sat_order is changed or listed below.
+
+models/raw_vault/sat_order.sql → models/raw_vault/sat_order_v2.sql
+
+models/marts/all_keys.sql
+   7:61   sat_order → sat_order_v2                                 ref
+
+models/marts/customer_orders.sql
+  15:27   sat_order → sat_order_v2                                 ref
+
+models/raw_vault/link_customer_order.yml
+  19:26   sat_order → sat_order_v2                                 relationships test, to
+
+Change by hand
+  models/marts/customer_orders_lost.sql:9:1
+      {{ import_chunked('sat_order', 'hub_order_hkey') }} reads the model, and the name is an
+      argument of a macro: what else the macro makes of it is not known.
+```
+
+Changed: the argument of `ref( )` in its one- and two-argument form; the model's `name` in its
+YAML entry; a YAML file named like the model is renamed with it; `to: ref('…')` of a
+`relationships` test. *Every model that reads it is changed or listed* is checked against the
+project: a model that depends on the renamed one and has neither an edit nor a line under
+*change by hand* gets that line, with `reads the model, and no ref('{name}') is written in the
+file.`
+
+## a macro's name
+
+F2 on `import_chunked` where it is defined (`macros/import_chunked.sql`, `2:10`) or called
+(`customer_orders_lost.sql`, `9:4`). Found by name in the Jinja of every file of the project:
+models, macros, tests, snapshots, analyses. A string that holds the name
+(`adapter.dispatch('…')`, a hook in `dbt_project.yml`) is listed under *look at*.
+
+```
+Rename the macro import_chunked to import_cte
+
+  2 edits in 2 files
+
+Found by name, not proven: every call of import_chunked in the Jinja of this project.
+
+macros/import_chunked.sql
+   2:10   import_chunked → import_cte
+
+models/marts/customer_orders_lost.sql
+   9:4    import_chunked → import_cte
+```
+
+## expand `*`
+
+On a `*`, offered as *Expand `*` to 3 columns*. Line 2 of `customer_orders.sql`,
+`    select * from {{ ref('hub_customer') }}`, becomes
+
+```
+    select
+        hub_customer_hkey,
+        customer_bk,
+        dv_load_ts
+    from {{ ref('hub_customer') }}
+```
+
+When the `*` is the whole select list: one column per line, four spaces deeper than its
+`select`, and what follows the list starts a new line under the `select`. When it shares the
+list with other items, the columns take its place on its line, separated by `, `. A `t.*`
+writes `t.` before every column; a `*` over more than one table writes each column with its
+table. Proven: the model returns the same columns in the same order from the same places.
+
+Not offered where the columns are not all known. In the menu *Refactor* it stands greyed out
+with the reason:
+
+```
+{relation} declares no columns: the list would be a guess.
+```
+
+## qualify columns
+
+In a select that reads more than one table, offered as *Add the table name to 2 columns*.
+Line 1 of `customer_countries.sql`, `select customer_name, country_name`, becomes
+
+```
+select details.customer_name, countries.country_name
+```
+
+Only names that one table has. A name in `using ( )` stays. Proven as above.
+
+## columns in YAML
+
+On a model whose YAML entry lists fewer columns than the model returns, offered in the model
+and in its YAML file as *Add 1 column to customers_current.yml*. After line 11 of
+`models/marts/customers_current.yml`:
+
+```
+      - name: dv_load_ts
+        description: ""
+```
+
+An entry is written the way its neighbours are: `description: ""` when a column of that model
+has a description, `data_type` when one has a data type and the type is known. Columns are
+added in the order the model returns them, after the last one listed.
+
+On a model without a YAML entry, offered as *Describe customer_keys in customer_keys.yml*. The
+new file, `models/marts/customer_keys.yml`:
+
+```
+version: 2
+
+models:
+  - name: customer_keys
+    description: ""
+    columns:
+      - name: hub_customer_hkey
+        description: ""
+      - name: customer_bk
+        description: ""
+```
+
+Where: a file named like the model, next to it. Only when the folder has exactly one YAML file
+with a `models:` list does the entry go to the end of that list instead. `data_type` is written
+for every column only when the model's contract is enforced.
+
+## in the editor
+
+- F2, a name, Enter. A change inside one file is applied at once. A change that leaves the
+  file opens the editor's preview of the edits first, under the first line of the report
+  (`Rename hub_customer.hub_customer_hkey to customer_hkey`) and its counts.
+- After a change with places under *change by hand* or *look at*, one message:
+  `Renamed. 1 place to change by hand, 1 to look at.` with *Show*, which lists the places with
+  their reasons and jumps to each.
+- The other changes are code actions: on the light bulb where a problem offers them, and in
+  the menu *Refactor*. One that cannot be offered stands there greyed out with its reason.
+
+## To verify when this is built
+
+- Every place of the first report against the real engine's rendering of `rename_vault`, not
+  only against the renderer the crate's tests use.
+- That the files after the first rename give no new problem and no new lint finding except at
+  the place to change by hand, and that `dbt-s2 lint` on them is otherwise word for word what
+  it was.
+- That renaming back gives the files of the fixture, byte for byte.
+- The count *23 other places*: 50 whole-word places in the project's `.sql` and `.yml` files,
+  less the 25 edits, the macro's own line and the description.
+- Whether the editor's preview can show a place that is not an edit; if not, the message with
+  *Show* is the only place the two lists appear.

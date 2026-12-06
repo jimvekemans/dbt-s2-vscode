@@ -1,0 +1,11 @@
+version: 2
+
+models:
+  - name: customers_current
+    config:
+      materialized: table
+      shard_key: [hub_customer_hkey]
+    columns:
+      - name: hub_customer_hkey
+        description: The key of the customer.
+      - name: customer_bk

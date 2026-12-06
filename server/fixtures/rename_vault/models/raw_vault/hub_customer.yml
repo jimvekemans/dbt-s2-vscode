@@ -1,0 +1,23 @@
+version: 2
+
+models:
+  - name: hub_customer
+    description: One row per customer. hub_customer_hkey is the MD5 of customer_bk.
+    config:
+      materialized: incremental
+      unique_key: hub_customer_hkey
+      shard_key: [hub_customer_hkey]
+      sort_key: [dv_load_ts, hub_customer_hkey]
+    columns:
+      - name: hub_customer_hkey
+        description: The key every satellite and link of the customer carries.
+        data_type: char(32)
+        data_tests:
+          - unique
+          - not_null
+      - name: customer_bk
+        description: The customer number of the source system.
+        data_type: varchar(40)
+      - name: dv_load_ts
+        description: When the row was loaded.
+        data_type: datetime(6)

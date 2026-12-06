@@ -1,0 +1,12 @@
+name: rename_vault
+version: "1.0.0"
+config-version: 2
+profile: rename_vault
+
+model-paths: ["models"]
+macro-paths: ["macros"]
+test-paths: ["tests"]
+
+models:
+  rename_vault:
+    +materialized: view
