@@ -45,6 +45,15 @@ pub fn plan_yaml_columns(world: &World, model: &NodeId) -> Result<ChangeSet, Ref
     }
 }
 
+/// The name of the model whose entry in the `models:` list of a properties file holds
+/// `offset`.
+pub fn find_model_entry_at(text: &str, offset: usize) -> Option<String> {
+    let yaml = YamlText::new(text);
+    let line = yaml.find_line_of(offset)?;
+    let (section, name, _) = yaml.find_entry_at(line)?;
+    (section == "models").then_some(name)
+}
+
 /// The file whose `models:` or `snapshots:` has an entry named like the model.
 fn find_entry_file(world: &World, node: &ProjectNode) -> Option<(PathBuf, String)> {
     let mut candidates: Vec<PathBuf> = node.yaml_path.iter().cloned().collect();

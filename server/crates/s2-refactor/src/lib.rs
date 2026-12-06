@@ -48,4 +48,4 @@ pub use thing::{
 pub use verify::{
     Difference, DifferenceKind, RenamedName, Standing, Verdict, verify_change_set,
 };
-pub use yaml_columns::plan_yaml_columns;
+pub use yaml_columns::{find_model_entry_at, plan_yaml_columns};
