@@ -7895,6 +7895,7 @@ dependencies = [
  "s2-live",
  "s2-outline",
  "s2-project",
+ "s2-refactor",
  "s2-sourcemap",
  "s2-sql",
  "s2-types",

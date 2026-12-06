@@ -41,6 +41,11 @@ impl DocumentStore {
     pub fn find(&self, uri: &str) -> Option<&OpenDocument> {
         self.documents.get(uri)
     }
+
+    /// By URI.
+    pub fn gather_open(&self) -> impl Iterator<Item = (&String, &OpenDocument)> {
+        self.documents.iter()
+    }
 }
 
 /// What differs between two versions of a text: the bytes between their common

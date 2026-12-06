@@ -81,6 +81,10 @@ pub mod method {
     /// `sqlfmt` answered. Fails with `ContentModified` when the text changed while it
     /// ran.
     pub const FORMAT_DOCUMENT: &str = "dbtS2/formatDocument";
+    /// Notification, server to client, before the answer to a rename that leaves
+    /// places to change by hand or to look at: [`super::ChangePlacesParams`]. The
+    /// client names them once the editor made the change.
+    pub const CHANGE_PLACES: &str = "dbtS2/changePlaces";
 
     /// The error code of a request about a file without lineage; the error's `data`
     /// is a [`super::NoLineage`].
@@ -1047,6 +1051,52 @@ pub struct RuleExplanation {
     pub text: String,
 }
 
+/// A change the editor was given, with what it leaves to the user.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "ChangePlacesParams.ts")]
+pub struct ChangePlacesParams {
+    /// The first line of the report: what is changed.
+    pub title: String,
+    /// The edits, by which the client tells that the change was made.
+    pub edits: Vec<PlannedEdit>,
+    pub renamed_files: Vec<PlannedRename>,
+    pub by_hand: Vec<ChangePlace>,
+    pub look_at: Vec<ChangePlace>,
+    /// "After the rename".
+    pub notes: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "PlannedEdit.ts")]
+pub struct PlannedEdit {
+    pub uri: String,
+    /// In the text the change was planned on.
+    pub range: TextRange,
+    pub new_text: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "PlannedRename.ts")]
+pub struct PlannedRename {
+    pub old_uri: String,
+    pub new_uri: String,
+}
+
+/// A place the change does not edit, and why the user should.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "ChangePlace.ts")]
+pub struct ChangePlace {
+    pub uri: String,
+    pub range: TextRange,
+    /// `file:line:column`, project-relative, 1-based.
+    pub place: String,
+    pub reason: String,
+}
+
 /// Writes one `.ts` file per payload type, plus `methods.ts` with the method names.
 pub fn export_typescript(out_dir: &Path) -> Result<(), ts_rs::ExportError> {
     let config = ts_rs::Config::new().with_out_dir(out_dir);
@@ -1085,6 +1135,7 @@ pub fn export_typescript(out_dir: &Path) -> Result<(), ts_rs::ExportError> {
     FormatDocumentParams::export_all(&config)?;
     FormatDocumentResult::export_all(&config)?;
     TextEditView::export_all(&config)?;
+    ChangePlacesParams::export_all(&config)?;
     std::fs::write(out_dir.join("methods.ts"), render_method_names())?;
     Ok(())
 }
@@ -1115,6 +1166,7 @@ fn render_method_names() -> String {
         ("LINT_OPTIONS", method::LINT_OPTIONS),
         ("EDITOR_OPTIONS", method::EDITOR_OPTIONS),
         ("FORMAT_DOCUMENT", method::FORMAT_DOCUMENT),
+        ("CHANGE_PLACES", method::CHANGE_PLACES),
         ("PREVIEW_MODEL_COMMAND", command::PREVIEW_MODEL),
         ("PREVIEW_CTE_COMMAND", command::PREVIEW_CTE),
         ("SHOW_CHUNK_PLAN_COMMAND", command::SHOW_CHUNK_PLAN),

@@ -1613,8 +1613,29 @@ fn requests_of(capability: &str, uri: &str) -> Vec<(&'static str, Value)> {
             params["options"] = json!({"tabSize": 4, "insertSpaces": true});
             vec![("textDocument/formatting", params)]
         }
+        "renameProvider" => {
+            let mut rename = at.clone();
+            rename["newName"] = json!("renamed_name");
+            vec![
+                ("textDocument/prepareRename", at),
+                ("textDocument/rename", rename),
+            ]
+        }
+        "workspace" => {
+            let renamed = uri.replace(".sql", "_renamed.sql");
+            let files = json!({"files": [{"oldUri": uri, "newUri": renamed}]});
+            vec![("workspace/willRenameFiles", files)]
+        }
         other => panic!("`{other}` is advertised; add its requests to this test"),
     }
+}
+
+/// A rename that cannot be made answers with its sentence, which the editor shows.
+fn is_refusal_of_a_rename(method: &str, error: &lsp_server::ResponseError) -> bool {
+    let rename =
+        ["textDocument/prepareRename", "textDocument/rename"].contains(&method);
+    let failed = error.code == lsp_server::ErrorCode::RequestFailed as i32;
+    rename && failed && error.message.ends_with('.')
 }
 
 fn ask_everything(client: &mut Client, files: &[&str]) {
@@ -1631,10 +1652,14 @@ fn ask_everything(client: &mut Client, files: &[&str]) {
             for (method, params) in requests_of(capability, &uri) {
                 let id = client.send_request(method, params);
                 let answer = client.response(&id);
-                if let Err(error) = &answer.response_result {
+                if let Err(error) = &answer.response_result
+                    && !is_refusal_of_a_rename(method, error)
+                {
                     panic!("{method} on {relative}: {}", error.message);
                 }
-                let items = answer.response_result.unwrap();
+                let Ok(items) = answer.response_result else {
+                    continue;
+                };
                 if method == "textDocument/completion" {
                     for item in items["items"].as_array().into_iter().flatten().take(5)
                     {
