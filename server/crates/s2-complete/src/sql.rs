@@ -13,8 +13,8 @@ use s2_sql::{
 use crate::words::{self, KEYWORD_FORMS, KeywordRole, OPENS_NEXT_LIST};
 use crate::world::{FileKind, same_relation};
 use crate::{
-    Candidate, CandidateKind, CompletionList, NextList, SelectItemPlace, SqlCursor,
-    Subject, World,
+    Candidate, CandidateKind, CompletionList, NextList, ParseStep, SelectItemPlace,
+    SqlCursor, Subject, World, Writing,
 };
 
 /// Reads the statement around `offset` of `sql`.
@@ -38,8 +38,16 @@ pub fn locate_sql_cursor(sql: &str, offset: usize, world: &World) -> SqlCursor {
             keywords: Vec::new(),
             call: None,
             item: SelectItemPlace::Elsewhere,
+            cte: None,
+            parse: ParseStep::NothingHere,
             inert,
         };
+    };
+    let step = match &parse {
+        MarkedParse::Parsed(_) => ParseStep::Parsed,
+        MarkedParse::ParsedAfterCut(_) => ParseStep::ParsedAfterCut,
+        MarkedParse::Unreadable(_) => ParseStep::Unreadable,
+        MarkedParse::NothingHere(_) => ParseStep::NothingHere,
     };
     let keywords = match (place.slot, place.qualifier.is_empty()) {
         (Slot::NewName, _) | (_, false) => Vec::new(),
@@ -50,6 +58,8 @@ pub fn locate_sql_cursor(sql: &str, offset: usize, world: &World) -> SqlCursor {
         keywords,
         call: place.call.clone(),
         item: locate_item_place(&place.before),
+        cte: place.cte.clone(),
+        parse: step,
         visible,
         inert: None,
     }
@@ -160,7 +170,7 @@ impl List<'_, '_> {
                         words::EVERY_COLUMN,
                         "*",
                         CandidateKind::Suggestion,
-                        Subject::Plain,
+                        Subject::Written(Writing::EveryColumn),
                     ));
                 }
                 items.extend(self.gather_inputs());
@@ -198,26 +208,23 @@ impl List<'_, '_> {
         CompletionList::of(items, reason)
     }
 
-    /// CTEs above, nearest first; then models; then sources.
+    /// CTEs above, nearest first; then models; then sources. Inside a CTE, the models
+    /// and source tables named like it go first.
     fn gather_relations(&self) -> Vec<Candidate> {
         let world = self.world;
         let visible = &self.cursor.visible;
-        let mut items: Vec<Candidate> = visible
-            .ctes
-            .iter()
-            .map(|cte| {
-                self.item(
-                    &cte.name,
-                    describe_cte(cte.columns.len(), cte.completeness),
-                    &cte.name,
-                    CandidateKind::Cte,
-                    Subject::Cte {
-                        name: cte.name.clone(),
-                        columns: cte.columns.clone(),
-                    },
-                )
-            })
-            .collect();
+        let ctes = visible.ctes.iter().map(|cte| {
+            self.item(
+                &cte.name,
+                describe_cte(cte.columns.len(), cte.completeness),
+                &cte.name,
+                CandidateKind::Cte,
+                Subject::Cte {
+                    name: cte.name.clone(),
+                    columns: cte.columns.clone(),
+                },
+            )
+        });
         let mut models: Vec<_> = world
             .models
             .iter()
@@ -229,21 +236,25 @@ impl List<'_, '_> {
                 .cmp(left_uses)
                 .then_with(|| left.name.cmp(&right.name))
         });
-        for (_, model) in models {
-            let insert = match world.file {
-                FileKind::Scratch => write_relation(&model.relation),
-                _ => format!("{{{{ ref('{}') }}}}", model.name),
-            };
-            items.push(self.item(
-                &model.name,
-                "model",
-                insert,
-                CandidateKind::Model,
-                Subject::Model {
-                    name: model.name.clone(),
-                },
-            ));
-        }
+        let models: Vec<(&str, Candidate)> = models
+            .into_iter()
+            .map(|(_, model)| {
+                let insert = match world.file {
+                    FileKind::Scratch => write_relation(&model.relation),
+                    _ => format!("{{{{ ref('{}') }}}}", model.name),
+                };
+                let item = self.item(
+                    &model.name,
+                    "model",
+                    insert,
+                    CandidateKind::Model,
+                    Subject::Model {
+                        name: model.name.clone(),
+                    },
+                );
+                (model.name.as_str(), item)
+            })
+            .collect();
         let mut sources: Vec<_> = world
             .sources
             .iter()
@@ -254,23 +265,47 @@ impl List<'_, '_> {
                 (&left.source, &left.table).cmp(&(&right.source, &right.table))
             })
         });
-        for (_, source) in sources {
-            let insert = match world.file {
-                FileKind::Scratch => write_relation(&source.relation),
-                _ => {
-                    format!("{{{{ source('{}', '{}') }}}}", source.source, source.table)
+        let sources: Vec<(&str, Candidate)> = sources
+            .into_iter()
+            .map(|(_, source)| {
+                let insert = match world.file {
+                    FileKind::Scratch => write_relation(&source.relation),
+                    _ => format!(
+                        "{{{{ source('{}', '{}') }}}}",
+                        source.source, source.table
+                    ),
+                };
+                let item = self.item(
+                    format!("{}.{}", source.source, source.table),
+                    "source",
+                    insert,
+                    CandidateKind::Source,
+                    Subject::Source {
+                        source: source.source.clone(),
+                        table: source.table.clone(),
+                    },
+                );
+                (source.table.as_str(), item)
+            })
+            .collect();
+
+        let likeness = |name: &str| match &self.cursor.cte {
+            Some(cte) => compare_names(cte, name),
+            None => Likeness::Unlike,
+        };
+        let mut items = Vec::new();
+        for level in [Likeness::Same, Likeness::SharedWords] {
+            for (name, item) in models.iter().chain(&sources) {
+                if likeness(name) == level {
+                    items.push(item.clone());
                 }
-            };
-            items.push(self.item(
-                format!("{}.{}", source.source, source.table),
-                "source",
-                insert,
-                CandidateKind::Source,
-                Subject::Source {
-                    source: source.source.clone(),
-                    table: source.table.clone(),
-                },
-            ));
+            }
+        }
+        items.extend(ctes);
+        for (name, item) in models.into_iter().chain(sources) {
+            if likeness(name) == Likeness::Unlike {
+                items.push(item);
+            }
         }
         items
     }
@@ -309,6 +344,7 @@ impl List<'_, '_> {
             CandidateKind::Column,
             Subject::Column {
                 input: input.name.clone(),
+                origin: input.origin.clone(),
                 column: column.clone(),
             },
         )
@@ -393,7 +429,9 @@ impl List<'_, '_> {
                     words::describe_all_columns(input.columns.len(), &input.name),
                     label,
                     CandidateKind::Suggestion,
-                    Subject::Plain,
+                    Subject::Written(Writing::AllColumnsOf {
+                        input: input.name.clone(),
+                    }),
                 )
             })
             .collect()
@@ -419,6 +457,10 @@ impl List<'_, '_> {
     }
 
     fn describe_input(&self, input: &VisibleInput) -> (String, Subject) {
+        let input_subject = || Subject::Input {
+            name: input.name.clone(),
+            origin: input.origin.clone(),
+        };
         let count = || match input.completeness {
             Completeness::Closed => words::count_columns(input.columns.len()),
             Completeness::Open => "columns not known".to_string(),
@@ -448,10 +490,10 @@ impl List<'_, '_> {
                         table: source.table.clone(),
                     },
                 ),
-                (None, None) => (format!("table · {}", count()), Subject::Plain),
+                (None, None) => (format!("table · {}", count()), input_subject()),
             },
             InputOrigin::Derived | InputOrigin::Opaque => {
-                (format!("subquery · {}", count()), Subject::Plain)
+                (format!("subquery · {}", count()), input_subject())
             }
         }
     }
@@ -496,7 +538,9 @@ impl List<'_, '_> {
                     "keyword",
                     form.insert,
                     CandidateKind::Keyword,
-                    Subject::Plain,
+                    Subject::Keyword {
+                        word: form.label.to_string(),
+                    },
                 )
             })
             .collect()
@@ -528,7 +572,9 @@ impl List<'_, '_> {
                     "select item",
                     write_name(&alias.name),
                     CandidateKind::Column,
-                    Subject::Plain,
+                    Subject::SelectAlias {
+                        name: alias.name.clone(),
+                    },
                 ));
             }
         }
@@ -561,7 +607,7 @@ impl List<'_, '_> {
                 words::NOT_AGGREGATED,
                 label,
                 CandidateKind::Suggestion,
-                Subject::Plain,
+                Subject::Written(Writing::NotAggregated),
             )
         })
     }
@@ -635,7 +681,7 @@ impl List<'_, '_> {
                         words::describe_join_use(models),
                         label,
                         CandidateKind::Suggestion,
-                        Subject::Plain,
+                        Subject::Written(Writing::JoinCondition),
                     )
                 })
                 .collect();
@@ -664,7 +710,7 @@ impl List<'_, '_> {
                         words::SAME_KEY_COLUMN,
                         label,
                         CandidateKind::Suggestion,
-                        Subject::Plain,
+                        Subject::Written(Writing::SameKeyColumns),
                     ));
                 }
             }
@@ -690,6 +736,34 @@ impl List<'_, '_> {
                         .any(|key| key.eq_ignore_ascii_case(&base.column))
                 })
         })
+    }
+}
+
+/// How a table's name compares with the name of the CTE being written.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Likeness {
+    Same,
+    /// The words of one, split at `_`, contain the other's words in a row.
+    SharedWords,
+    Unlike,
+}
+
+fn compare_names(cte: &str, name: &str) -> Likeness {
+    let words = |text: &str| -> Vec<String> {
+        text.to_lowercase()
+            .split('_')
+            .filter(|word| !word.is_empty())
+            .map(str::to_string)
+            .collect()
+    };
+    let (cte, name) = (words(cte), words(name));
+    let contains = |outer: &[String], inner: &[String]| {
+        !inner.is_empty() && outer.windows(inner.len()).any(|window| window == inner)
+    };
+    match (cte == name, contains(&cte, &name) || contains(&name, &cte)) {
+        (true, _) => Likeness::Same,
+        (false, true) => Likeness::SharedWords,
+        (false, false) => Likeness::Unlike,
     }
 }
 

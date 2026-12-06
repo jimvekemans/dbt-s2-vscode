@@ -282,9 +282,6 @@ fn every_prefix_of_every_fixture_completes_without_a_panic() {
             };
             let list = gather_candidates(&cursor, &world);
             assert!(list.empty_because.is_some() || !list.items.is_empty());
-            if let Some(first) = list.items.first() {
-                let _ = describe_candidate(first, &world);
-            }
             let _ = prepare_signature_help(&cursor, &world);
             answered += 1;
         }
@@ -303,4 +300,217 @@ fn every_prefix_of_every_fixture_completes_without_a_panic() {
         }
     }
     assert!(answered > 3000, "{answered}");
+}
+
+fn model_list(fixture: &Fixture, text: &str) -> Vec<String> {
+    render_list(&list_at(
+        fixture,
+        text,
+        fixture.model_file("customer_orders"),
+    ))
+}
+
+#[test]
+fn after_an_open_tag_the_closing_tag_comes_first() {
+    let fixture = prepare_fixture();
+    let list = model_list(
+        &fixture,
+        "{% for x in [1] %}\n{% if x %}\n  {% ▮ %}\n{% endif %}\n{% endfor %}",
+    );
+    assert_eq!(list[0], "endif | closes the if on line 2");
+    assert_eq!(list[1], "elif | another condition | elif $1");
+    let none_open = model_list(&fixture, "{% if a %}{% endif %}\n{% ▮ %}");
+    assert_eq!(none_open[0], "if | condition | if $1");
+}
+
+#[test]
+fn a_for_offers_else_but_no_elif() {
+    let fixture = prepare_fixture();
+    let list = model_list(&fixture, "{% for x in [1] %}\n{% ▮ %}");
+    assert_eq!(list[0], "endfor | closes the for on line 1");
+    assert_eq!(list[1], "else | when the loop runs no time");
+    assert!(
+        !list.iter().any(|line| line.starts_with("elif")),
+        "{list:#?}"
+    );
+}
+
+#[test]
+fn an_unclosed_tag_gets_its_end_inserted() {
+    let fixture = prepare_fixture();
+    let list = model_list(&fixture, "{% if a %}\n    {% ▮\nselect 1");
+    assert_eq!(list[0], "endif | closes the if on line 1 | endif %}");
+    assert_eq!(list[1], "elif | another condition | elif $1 %}");
+}
+
+#[test]
+fn inside_a_tag_the_jinja_list_is_offered() {
+    let fixture = prepare_fixture();
+    for text in [
+        "{% if ▮ %}",
+        "{% if a %}{% elif ▮ %}",
+        "{% set x = ▮ %}",
+        "{% do ▮ %}",
+        "{% for x in ▮ %}",
+        "{% if a and ▮ %}",
+    ] {
+        let list = model_list(&fixture, text);
+        assert_eq!(
+            list.first().map(String::as_str),
+            Some("ref | model | ref('$1')"),
+            "{text}"
+        );
+    }
+    let list = list_at(
+        &fixture,
+        "{% set ▮ %}",
+        fixture.model_file("customer_orders"),
+    );
+    assert!(list.items.is_empty(), "a new name");
+}
+
+#[test]
+fn ref_quotes_work_in_a_statement_tag() {
+    let fixture = prepare_fixture();
+    let list = model_list(&fixture, "{% set rows = ref('sat▮') %}");
+    assert_eq!(list.first().map(String::as_str), Some("sat_order | table"));
+    let sources = model_list(&fixture, "{% if source('raw', '▮') %}");
+    assert_eq!(
+        sources.first().map(String::as_str),
+        Some("countries | 2 columns")
+    );
+}
+
+#[test]
+fn a_column_setting_offers_columns_with_quotes() {
+    let fixture = prepare_fixture();
+    let brackets = model_list(&fixture, "{{ config(sort_key=['order_ts', ▮]) }}");
+    assert_eq!(
+        brackets[0],
+        "hub_customer_hkey | char(32) | 'hub_customer_hkey'"
+    );
+    let quoted = model_list(&fixture, "{{ config(shard_key=['▮']) }}");
+    assert_eq!(quoted[0], "hub_customer_hkey | char(32)");
+    let one = model_list(&fixture, "{{ config(chunk_output_by='▮') }}");
+    assert_eq!(one[0], "hub_customer_hkey | char(32)");
+    let not_columns = list_at(
+        &fixture,
+        "{{ config(incremental_predicates=[▮]) }}",
+        fixture.model_file("customer_orders"),
+    );
+    assert!(not_columns.items.is_empty());
+}
+
+#[test]
+fn a_model_named_like_the_cte_comes_first() {
+    let fixture = prepare_fixture();
+    let in_cte = |name: &str| {
+        let text = customer_orders_with(
+            &fixture,
+            19,
+            &[&format!("{name} as ("), "    select * from ▮", "),"],
+        );
+        let list = list_at(&fixture, &text, fixture.model_file("customer_orders"));
+        list.items
+            .iter()
+            .take(3)
+            .map(|item| item.label.clone())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(in_cte("sat_order")[..2], ["sat_order", "raw.sat_order"]);
+    // Whole words in a row, either way round; models before sources.
+    assert_eq!(
+        in_cte("customer")[..3],
+        ["hub_customer", "link_customer_order", "sat_customer"]
+    );
+    assert_eq!(in_cte("dim_customer_extra")[0], "dim_customer");
+    // A part of a word is not a word.
+    assert_eq!(in_cte("cust")[0], "countries");
+}
+
+/// Each kind of item says which thing it is, the same way everywhere.
+fn assert_subject_fits(item: &Candidate) {
+    let fits = match item.kind {
+        CandidateKind::Cte => matches!(item.subject, Subject::Cte { .. }),
+        CandidateKind::Model => matches!(item.subject, Subject::Model { .. }),
+        CandidateKind::Source => {
+            matches!(
+                item.subject,
+                Subject::Source { .. } | Subject::SourceName { .. }
+            )
+        }
+        CandidateKind::Table => matches!(item.subject, Subject::Input { .. }),
+        CandidateKind::Input => matches!(
+            item.subject,
+            Subject::Cte { .. }
+                | Subject::Model { .. }
+                | Subject::Source { .. }
+                | Subject::Input { .. }
+        ),
+        CandidateKind::Column => matches!(
+            item.subject,
+            Subject::Column { .. }
+                | Subject::ModelColumn { .. }
+                | Subject::SelectAlias { .. }
+        ),
+        CandidateKind::Suggestion => matches!(item.subject, Subject::Written(_)),
+        CandidateKind::Function => matches!(item.subject, Subject::Function { .. }),
+        CandidateKind::Macro => {
+            matches!(
+                item.subject,
+                Subject::Macro { .. } | Subject::DbtName { .. }
+            )
+        }
+        CandidateKind::Keyword => matches!(item.subject, Subject::Keyword { .. }),
+        CandidateKind::Setting => matches!(item.subject, Subject::Setting { .. }),
+        CandidateKind::Value => matches!(item.subject, Subject::SettingValue { .. }),
+        CandidateKind::Variable => matches!(item.subject, Subject::Variable { .. }),
+        CandidateKind::JinjaTag => matches!(item.subject, Subject::JinjaTag { .. }),
+    };
+    assert!(
+        fits,
+        "{:?} item {} has {:?}",
+        item.kind, item.label, item.subject
+    );
+}
+
+#[test]
+fn every_kind_of_item_names_its_subject() {
+    let mut fixture = prepare_fixture();
+    fixture.variables.push(ProjectVariable {
+        name: "start_date".into(),
+        value: "'2020-01-01'".into(),
+    });
+    let mut kinds = std::collections::BTreeSet::new();
+    let texts = [
+        customer_orders_with(&fixture, 27, &["        ▮"]),
+        customer_orders_with(&fixture, 19, &["p as (", "select 1 from customers", "join links on ▮", "),"]),
+        customer_orders_with(&fixture, 19, &["p as (", "select * from ▮", "),"]),
+        "select hub_order_hkey, sum(amount) as total from {{ ref('sat_order') }} group by ▮".into(),
+        "select hub_order_hkey, sum(amount) as total from {{ ref('sat_order') }} order by ▮".into(),
+        "select ▮ from {{ ref('sat_order') }}".into(),
+        "select * from {{ source('▮') }}".into(),
+        "{{ ▮ }}".into(),
+        "{% if a %}{% ▮ %}".into(),
+        "{{ config(▮) }}".into(),
+        "{{ config(materialized='▮') }}".into(),
+        "{{ config(shard_key=[▮]) }}".into(),
+        "{{ var('▮') }}".into(),
+    ];
+    for text in &texts {
+        let list = list_at(&fixture, text, fixture.model_file("customer_orders"));
+        for item in &list.items {
+            assert_subject_fits(item);
+            kinds.insert(format!("{:?}", item.kind));
+        }
+    }
+    let scratch = list_at(
+        &fixture,
+        "select ▮ from odd_table, (select 1 as a) as d",
+        FileKind::Scratch,
+    );
+    for item in &scratch.items {
+        assert_subject_fits(item);
+    }
+    assert!(kinds.len() >= 12, "{kinds:?}");
 }

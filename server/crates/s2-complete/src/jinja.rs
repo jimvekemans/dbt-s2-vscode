@@ -1,14 +1,16 @@
 //! Lists for a cursor inside a Jinja tag: what `{{ `, `ref('`, `source('`, `var('` and
 //! `config(` can take.
 
-use s2_draft::{TagKind, scan_jinja};
+use s2_draft::{BlockRole, Closing, TagKind, scan_jinja};
 use s2_sql::TextSpan;
 
-use crate::words::{self, BUILTIN_NAMES, CONFIG_KEYS, DBT_BUILTINS};
+use crate::words::{
+    self, BUILTIN_NAMES, CONFIG_KEYS, DBT_BUILTINS, OPENING_TAGS, SettingTakes,
+};
 use crate::world::{DeclaredColumns, FileKind, MacroHome, MacroInfo, MacroKind};
 use crate::{
     Candidate, CandidateKind, CompletionList, JinjaCursor, JinjaPlace, NextList,
-    Subject, World,
+    Subject, TagClosing, World,
 };
 
 /// `None` when `offset` of the template is not inside a tag: then the SQL decides.
@@ -24,8 +26,45 @@ pub fn locate_jinja_cursor(template: &str, offset: usize) -> Option<JinjaCursor>
         });
     }
     let start = tag.inner.start.max(tag.opening().end);
-    Some(read_tag_text(template, start, offset, tag.kind))
+    let mut cursor = read_tag_text(template, start, offset, tag.kind);
+    if let JinjaPlace::TagStart { open, closing } = &mut cursor.place {
+        *closing = match tag.closing {
+            Closing::Closed => TagClosing::Closed,
+            Closing::Unclosed => TagClosing::Open,
+        };
+        let line_of = |at: usize| template[..at].matches('\n').count() + 1;
+        for earlier in scan
+            .tags
+            .iter()
+            .filter(|earlier| earlier.span.end <= tag.span.start)
+        {
+            let Some(word) = &earlier.block_word else {
+                continue;
+            };
+            match earlier.block_role {
+                BlockRole::Opens => {
+                    open.push((word.clone(), line_of(earlier.span.start)))
+                }
+                BlockRole::Closes => {
+                    let opened = word.strip_prefix("end").unwrap_or(word);
+                    if let Some(at) =
+                        open.iter().rposition(|(known, _)| known == opened)
+                    {
+                        open.truncate(at);
+                    }
+                }
+                BlockRole::None => {}
+            }
+        }
+    }
+    Some(cursor)
 }
+
+/// After these, at the end of a statement tag's text, an expression starts.
+const EXPRESSION_AFTER: &[&str] = &["if", "elif", "do", "=", "in", "and", "or", "not"];
+
+/// Statement tags whose text after their word is an expression.
+const EXPRESSION_TAGS: &[&str] = &["if", "elif", "do", "set", "for"];
 
 #[derive(Debug, Default)]
 struct OpenCall {
@@ -36,6 +75,8 @@ struct OpenCall {
     keys: Vec<String>,
     /// Quoted arguments by position.
     texts: Vec<Option<String>>,
+    /// `[` not closed yet.
+    brackets: usize,
 }
 
 fn is_word_character(character: char) -> bool {
@@ -77,8 +118,20 @@ fn read_tag_text(
             ')' => {
                 calls.pop();
             }
-            ',' => {
+            '[' => {
                 if let Some(call) = calls.last_mut() {
+                    call.brackets += 1;
+                }
+            }
+            ']' => {
+                if let Some(call) = calls.last_mut() {
+                    call.brackets = call.brackets.saturating_sub(1);
+                }
+            }
+            ',' => {
+                if let Some(call) = calls.last_mut()
+                    && call.brackets == 0
+                {
                     call.argument += 1;
                     call.key = None;
                 }
@@ -129,17 +182,38 @@ fn read_tag_text(
         .last()
         .map_or(text.len(), |(at, _)| at);
     let typed = TextSpan::new(start + word_start, offset);
+    let written = text[..word_start].trim();
+    let first_word = written.split_whitespace().next().unwrap_or_default();
+    let starts_expression = EXPRESSION_TAGS.contains(&first_word)
+        && EXPRESSION_AFTER
+            .iter()
+            .any(|word| written == *word || written.ends_with(&format!(" {word}")))
+        || first_word == "set" && written.ends_with('=');
     let place = match calls.last() {
         Some(call) if call.name == "config" && call.key.is_none() => {
             JinjaPlace::ConfigKey {
                 written: call.keys.clone(),
             }
         }
+        Some(call) if call.name == "config" && call.brackets > 0 => {
+            JinjaPlace::ConfigList {
+                key: call.key.clone().unwrap_or_default(),
+            }
+        }
         Some(call) => JinjaPlace::Argument {
             name: call.name.clone(),
             argument: call.argument,
         },
-        None if kind == TagKind::Expression && text[..word_start].trim().is_empty() => {
+        None if kind == TagKind::Expression && written.is_empty() => {
+            JinjaPlace::ExpressionStart
+        }
+        None if kind == TagKind::Statement && written.is_empty() => {
+            JinjaPlace::TagStart {
+                open: Vec::new(),
+                closing: TagClosing::Closed,
+            }
+        }
+        None if kind == TagKind::Statement && starts_expression => {
             JinjaPlace::ExpressionStart
         }
         None => JinjaPlace::Elsewhere,
@@ -160,6 +234,8 @@ pub(crate) fn gather_jinja_candidates(
         JinjaPlace::VariableName => list.gather_variables(),
         JinjaPlace::ConfigKey { written } => list.gather_config_keys(written),
         JinjaPlace::ConfigValue { key } => list.gather_config_values(key),
+        JinjaPlace::ConfigList { key } => list.gather_config_list(key),
+        JinjaPlace::TagStart { open, closing } => list.gather_tags(open, *closing),
         JinjaPlace::Argument { .. } => CompletionList::empty(words::JINJA_ARGUMENT),
         JinjaPlace::Elsewhere => CompletionList::empty(words::NOTHING_IN_TAG),
     }
@@ -227,14 +303,16 @@ impl List<'_, '_> {
                 "model",
                 "ref('$1')",
                 CandidateKind::Macro,
-                Subject::Plain,
+                Subject::DbtName { name: "ref".into() },
             ),
             self.item(
                 "source",
                 "source table",
                 "source('$1', '$2')",
                 CandidateKind::Macro,
-                Subject::Plain,
+                Subject::DbtName {
+                    name: "source".into(),
+                },
             ),
         ];
         if world.file == FileKind::Scratch {
@@ -275,7 +353,9 @@ impl List<'_, '_> {
                 builtin.grey,
                 builtin.insert,
                 CandidateKind::Macro,
-                Subject::Plain,
+                Subject::DbtName {
+                    name: builtin.label.trim_end_matches("()").to_string(),
+                },
             )
         }));
         items.extend(others.iter().map(|(_, info)| macro_item(info)));
@@ -425,36 +505,128 @@ impl List<'_, '_> {
         CompletionList::of(items, || words::EVERY_KEY_WRITTEN.to_string())
     }
 
-    /// The values a key takes; for a key of columns, the model's columns.
+    /// The values a key takes; inside the quotes of a key of columns, the model's
+    /// columns as they are.
     fn gather_config_values(&self, key: &str) -> CompletionList {
         let Some(known) = CONFIG_KEYS.iter().find(|known| known.key == key) else {
             return CompletionList::empty(words::JINJA_ARGUMENT);
         };
-        let mut items: Vec<Candidate> = known
-            .values
-            .iter()
-            .map(|value| {
-                self.item(*value, "", *value, CandidateKind::Value, Subject::Plain)
-            })
-            .collect();
-        if items.is_empty() && known.insert.contains('[') {
-            let model = self
-                .world
-                .edited_model()
-                .and_then(|name| self.world.find_model(name));
-            for column in model
-                .map(|model| model.columns.as_slice())
-                .unwrap_or_default()
-            {
-                items.push(self.item(
-                    &column.name,
-                    column.data_type.clone().unwrap_or_default(),
-                    &column.name,
-                    CandidateKind::Column,
-                    Subject::Plain,
-                ));
+        let items: Vec<Candidate> = match known.takes {
+            SettingTakes::Value => known
+                .values
+                .iter()
+                .map(|value| {
+                    self.item(
+                        *value,
+                        "",
+                        *value,
+                        CandidateKind::Value,
+                        Subject::SettingValue {
+                            key: key.to_string(),
+                            value: value.to_string(),
+                        },
+                    )
+                })
+                .collect(),
+            SettingTakes::Column | SettingTakes::Columns => {
+                self.gather_model_columns(Quotes::Without)
             }
-        }
+        };
         CompletionList::of(items, || words::JINJA_ARGUMENT.to_string())
     }
+
+    /// In the brackets of a key of columns: the model's columns, each in quotes.
+    fn gather_config_list(&self, key: &str) -> CompletionList {
+        let takes_columns = CONFIG_KEYS
+            .iter()
+            .any(|known| known.key == key && known.takes == SettingTakes::Columns);
+        let items = match takes_columns {
+            true => self.gather_model_columns(Quotes::With),
+            false => Vec::new(),
+        };
+        CompletionList::of(items, || words::JINJA_ARGUMENT.to_string())
+    }
+
+    fn gather_model_columns(&self, quotes: Quotes) -> Vec<Candidate> {
+        let Some(model) = self
+            .world
+            .edited_model()
+            .and_then(|name| self.world.find_model(name))
+        else {
+            return Vec::new();
+        };
+        model
+            .columns
+            .iter()
+            .map(|column| {
+                let insert = match quotes {
+                    Quotes::With => format!("'{}'", column.name),
+                    Quotes::Without => column.name.clone(),
+                };
+                self.item(
+                    &column.name,
+                    column.data_type.clone().unwrap_or_default(),
+                    insert,
+                    CandidateKind::Column,
+                    Subject::ModelColumn {
+                        model: model.name.clone(),
+                        column: column.name.clone(),
+                    },
+                )
+            })
+            .collect()
+    }
+
+    /// The tag that closes the innermost open block, what can stand inside it, then
+    /// the tags that open a block.
+    fn gather_tags(
+        &self,
+        open: &[(String, usize)],
+        closing: TagClosing,
+    ) -> CompletionList {
+        let end = match closing {
+            TagClosing::Closed => "",
+            TagClosing::Open => " %}",
+        };
+        let tag = |label: &str, grey: String, insert: &str| {
+            self.item(
+                label,
+                grey,
+                format!("{insert}{end}"),
+                CandidateKind::JinjaTag,
+                Subject::JinjaTag {
+                    word: label.to_string(),
+                },
+            )
+        };
+        let mut items = Vec::new();
+        if let Some((word, line)) = open.last() {
+            let closer = format!("end{word}");
+            items.push(tag(
+                &closer,
+                words::describe_closing_tag(word, *line),
+                &closer,
+            ));
+            if word == "if" {
+                items.push(tag("elif", words::ANOTHER_CONDITION.into(), "elif $1"));
+            }
+            if word == "if" || word == "for" {
+                let grey = match word.as_str() {
+                    "if" => words::NO_CONDITION_HOLDS,
+                    _ => words::NO_ROWS,
+                };
+                items.push(tag("else", grey.into(), "else"));
+            }
+        }
+        for (label, grey, insert) in OPENING_TAGS {
+            items.push(tag(label, grey.to_string(), insert));
+        }
+        CompletionList::of(items, String::new)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Quotes {
+    With,
+    Without,
 }

@@ -84,6 +84,8 @@ pub struct CursorPlace {
     pub before: String,
     /// The call whose parentheses the cursor is in.
     pub call: Option<OpenCall>,
+    /// The CTE whose body the cursor is in, the innermost one.
+    pub cte: Option<String>,
     /// The significant tokens of `before`, so it is tokenized once.
     pub tokens: Vec<Token>,
 }
@@ -164,9 +166,41 @@ pub fn parse_with_cursor_marker(sql: &str, cursor: usize) -> MarkedParse {
         slot: locate_slot(&tokens),
         before: before.to_string(),
         call: find_open_call(&tokens),
+        cte: find_enclosing_cte(&tokens),
         tokens: tokens.iter().map(|located| located.token.clone()).collect(),
     };
     parse_marked_attempts(before, &tokens, remainder, place)
+}
+
+/// `name as (` or `name (a, b) as (` of the innermost open parenthesis that has one.
+fn find_enclosing_cte(tokens: &[LocatedToken]) -> Option<String> {
+    let mut open: Vec<usize> = Vec::new();
+    for (position, located) in tokens.iter().enumerate() {
+        match located.token {
+            Token::LParen => open.push(position),
+            Token::RParen => {
+                open.pop();
+            }
+            _ => {}
+        }
+    }
+    open.iter().rev().find_map(|&position| {
+        let before = position.checked_sub(1)?;
+        if keyword_of(&tokens[before].token) != Keyword::AS {
+            return None;
+        }
+        let mut name_at = before.checked_sub(1)?;
+        if tokens[name_at].token == Token::RParen {
+            name_at = tokens[..name_at]
+                .iter()
+                .rposition(|located| located.token == Token::LParen)?
+                .checked_sub(1)?;
+        }
+        match &tokens[name_at].token {
+            Token::Word(word) => Some(word.value.clone()),
+            _ => None,
+        }
+    })
 }
 
 /// Inside a CTE of the statement's `with` list, what follows that CTE can be neither

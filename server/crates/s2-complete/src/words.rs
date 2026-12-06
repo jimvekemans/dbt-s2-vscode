@@ -121,12 +121,23 @@ pub(crate) const OPENS_NEXT_LIST: &[&str] = &[
     "partition by",
 ];
 
-/// A `config(…)` key: grey text, what is inserted, its values.
+/// A `config(…)` key: grey text, what is inserted, what it takes, its values.
 pub(crate) struct ConfigKey {
     pub key: &'static str,
     pub grey: &'static str,
     pub insert: &'static str,
+    pub takes: SettingTakes,
     pub values: &'static [&'static str],
+}
+
+/// What a setting is given.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SettingTakes {
+    Value,
+    /// One column, in quotes.
+    Column,
+    /// A list of columns, in brackets.
+    Columns,
 }
 
 const fn key(
@@ -139,7 +150,22 @@ const fn key(
         key,
         grey,
         insert,
+        takes: SettingTakes::Value,
         values,
+    }
+}
+
+const fn columns(
+    key: &'static str,
+    grey: &'static str,
+    insert: &'static str,
+) -> ConfigKey {
+    ConfigKey {
+        key,
+        grey,
+        insert,
+        takes: SettingTakes::Columns,
+        values: &[],
     }
 }
 
@@ -152,29 +178,25 @@ pub(crate) const CONFIG_KEYS: &[ConfigKey] = &[
         "materialized='$1'",
         &["view", "table", "incremental", "ephemeral"],
     ),
-    key(
+    columns(
         "shard_key",
         "columns rows are distributed by",
         "shard_key=[$1]",
-        &[],
     ),
-    key(
+    columns(
         "sort_key",
         "columns the columnstore is sorted by",
         "sort_key=[$1]",
-        &[],
     ),
-    key(
+    columns(
         "primary_key",
         "columns of the primary key",
         "primary_key=[$1]",
-        &[],
     ),
-    key(
+    columns(
         "unique_table_key",
         "columns of a unique key",
         "unique_table_key=[$1]",
-        &[],
     ),
     key(
         "full_refresh_strategy",
@@ -183,17 +205,17 @@ pub(crate) const CONFIG_KEYS: &[ConfigKey] = &[
         &["in_place", "swap"],
     ),
     key("chunks", "rebuild in this many parts", "chunks=$1", &[]),
-    key(
-        "chunk_output_by",
-        "column that splits the result",
-        "chunk_output_by='$1'",
-        &[],
-    ),
-    key(
+    ConfigKey {
+        key: "chunk_output_by",
+        grey: "column that splits the result",
+        insert: "chunk_output_by='$1'",
+        takes: SettingTakes::Column,
+        values: &[],
+    },
+    columns(
         "unique_key",
         "columns an incremental run matches on",
         "unique_key=[$1]",
-        &[],
     ),
     key(
         "incremental_strategy",
@@ -215,11 +237,10 @@ pub(crate) const CONFIG_KEYS: &[ConfigKey] = &[
         "contract={'enforced': $1}",
         &[],
     ),
-    key(
+    columns(
         "fulltext_key",
-        "columns of full-text index",
+        "columns of the full-text index",
         "fulltext_key=[$1]",
-        &[],
     ),
     key("grants", "who may read it", "grants={'select': [$1]}", &[]),
     key(
@@ -230,7 +251,7 @@ pub(crate) const CONFIG_KEYS: &[ConfigKey] = &[
     ),
     key(
         "on_schema_change",
-        "when columns change",
+        "what to do when columns change",
         "on_schema_change='$1'",
         &["ignore", "fail", "append_new_columns", "sync_all_columns"],
     ),
@@ -240,7 +261,12 @@ pub(crate) const CONFIG_KEYS: &[ConfigKey] = &[
         "reference=$1",
         &["true", "false"],
     ),
-    key("sql_header", "SQL run before", "sql_header='$1'", &[]),
+    key(
+        "sql_header",
+        "SQL run before the model",
+        "sql_header='$1'",
+        &[],
+    ),
     key(
         "storage_type",
         "columnstore or rowstore",
@@ -300,6 +326,26 @@ pub(crate) const BUILTIN_NAMES: &[&str] = &[
     "target",
     "env_var",
 ];
+
+/// The tags that open a block, or stand alone: label, grey text, what is inserted.
+pub(crate) const OPENING_TAGS: &[(&str, &str, &str)] = &[
+    ("if", "condition", "if $1"),
+    ("for", "loop", "for $1 in $2"),
+    ("set", "variable", "set $1 = $2"),
+    ("do", "a call without output", "do $1"),
+    ("macro", "new macro", "macro $1($2)"),
+    ("call", "a call with a body", "call $1"),
+    ("filter", "a filter over a block", "filter $1"),
+    ("raw", "text Jinja leaves alone", "raw"),
+];
+
+pub(crate) const ANOTHER_CONDITION: &str = "another condition";
+pub(crate) const NO_CONDITION_HOLDS: &str = "when no condition holds";
+pub(crate) const NO_ROWS: &str = "when the loop runs no time";
+
+pub(crate) fn describe_closing_tag(word: &str, line: usize) -> String {
+    format!("closes the {word} on line {line}")
+}
 
 pub(crate) const KEY_COLUMN_ENDINGS: &[&str] = &["_hkey", "_key", "_id", "_bk"];
 
@@ -367,12 +413,4 @@ pub(crate) const EVERY_COLUMN: &str = "every column, also future ones";
 
 pub(crate) fn describe_all_columns(count: usize, input: &str) -> String {
     format!("all {count} columns of {input}")
-}
-
-pub(crate) fn describe_readers(count: usize) -> String {
-    match count {
-        0 => "No model reads it.".to_string(),
-        1 => "Read by 1 model.".to_string(),
-        count => format!("Read by {count} models."),
-    }
 }

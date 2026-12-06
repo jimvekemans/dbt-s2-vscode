@@ -32,7 +32,7 @@ const SOURCES: &[(&str, &[(&str, &str)])] = &[
     (
         "hub_customer",
         &[
-            ("hub_customer_hkey", "binary(16)"),
+            ("hub_customer_hkey", "char(32)"),
             ("customer_bk", "varchar(40)"),
             ("dv_load_ts", "datetime(6)"),
         ],
@@ -40,7 +40,7 @@ const SOURCES: &[(&str, &[(&str, &str)])] = &[
     (
         "sat_customer",
         &[
-            ("hub_customer_hkey", "binary(16)"),
+            ("hub_customer_hkey", "char(32)"),
             ("customer_name", "varchar(120)"),
             ("country_code", "char(2)"),
             ("segment", "varchar(20)"),
@@ -50,16 +50,16 @@ const SOURCES: &[(&str, &[(&str, &str)])] = &[
     (
         "link_customer_order",
         &[
-            ("link_customer_order_hkey", "binary(16)"),
-            ("hub_customer_hkey", "binary(16)"),
-            ("hub_order_hkey", "binary(16)"),
+            ("link_customer_order_hkey", "char(32)"),
+            ("hub_customer_hkey", "char(32)"),
+            ("hub_order_hkey", "char(32)"),
             ("dv_load_ts", "datetime(6)"),
         ],
     ),
     (
         "sat_order",
         &[
-            ("hub_order_hkey", "binary(16)"),
+            ("hub_order_hkey", "char(32)"),
             ("amount", "decimal(18,2)"),
             ("order_ts", "datetime(6)"),
         ],
@@ -195,7 +195,11 @@ pub(crate) fn prepare_fixture() -> Fixture {
         templates.insert(name.clone(), std::fs::read_to_string(path).unwrap());
         models.push(ModelInfo {
             relation: RelationKey::new(MODEL_DATABASE, &name),
-            materialized: setting.materialized.unwrap_or_else(|| "view".into()),
+            materialized: match (setting.materialized.as_deref(), setting.reference) {
+                (Some("table"), true) => "reference table".into(),
+                (Some(materialized), _) => materialized.into(),
+                (None, _) => "view".into(),
+            },
             key_columns: setting.key_columns,
             file: path
                 .strip_prefix(project())
@@ -302,6 +306,8 @@ fn trace_models(fixture: &mut Fixture) {
 #[derive(Debug, Clone, Default)]
 struct ModelSetting {
     materialized: Option<String>,
+    /// `reference: true`: a table copied to every node.
+    reference: bool,
     key_columns: Vec<String>,
 }
 
@@ -313,7 +319,7 @@ const KEY_SETTINGS: &[&str] = &[
     "unique_table_key",
 ];
 
-/// `materialized` and the key settings of each `- name:` entry of the YAML files.
+/// `materialized`, `reference` and the key settings of each `- name:` entry of the YAML files.
 fn read_model_settings(files: &[PathBuf]) -> BTreeMap<String, ModelSetting> {
     let mut settings: BTreeMap<String, ModelSetting> = BTreeMap::new();
     for path in files.iter().filter(|path| has_extension(path, "yml")) {
@@ -337,6 +343,8 @@ fn read_model_settings(files: &[PathBuf]) -> BTreeMap<String, ModelSetting> {
             let value = value.trim();
             if key == "materialized" {
                 entry.materialized = Some(value.to_string());
+            } else if key == "reference" {
+                entry.reference = value == "true";
             } else if KEY_SETTINGS.contains(&key) {
                 let names = value.trim_matches(['[', ']']).split(',');
                 entry.key_columns.extend(

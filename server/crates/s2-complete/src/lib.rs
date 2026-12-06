@@ -2,7 +2,6 @@
 //! the columns a YAML file can still list (pure: text, cursor and what the project
 //! knows in, lists out).
 
-mod cards;
 mod jinja;
 mod signature;
 mod sql;
@@ -14,7 +13,7 @@ mod yaml;
 #[cfg(test)]
 mod tests;
 
-use s2_lineage::VisibleColumn;
+use s2_lineage::{InputOrigin, VisibleColumn};
 use s2_sql::TextSpan;
 
 pub use jinja::locate_jinja_cursor;
@@ -43,8 +42,21 @@ pub struct SqlCursor {
     /// The call whose parentheses the cursor is in.
     pub call: Option<s2_sql::OpenCall>,
     pub item: SelectItemPlace,
+    /// The CTE whose body the cursor is in.
+    pub cte: Option<String>,
+    /// How the statement around the cursor was read.
+    pub parse: ParseStep,
     /// Inside a string, a comment or a number.
     pub inert: Option<s2_sql::Inert>,
+}
+
+/// Which step of the marker procedure read the statement.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum ParseStep {
+    Parsed,
+    ParsedAfterCut,
+    Unreadable,
+    NothingHere,
 }
 
 /// Whether the cursor starts the first item of a select list.
@@ -78,6 +90,14 @@ pub enum JinjaPlace {
     ConfigKey { written: Vec<String> },
     /// `config(materialized='▮`
     ConfigValue { key: String },
+    /// `config(shard_key=[▮`: outside quotes, in the brackets of a list.
+    ConfigList { key: String },
+    /// `{% ▮`: the word of a statement tag. The blocks open before it, innermost
+    /// last, each with the line (from 1) of the tag that opens it.
+    TagStart {
+        open: Vec<(String, usize)>,
+        closing: TagClosing,
+    },
     /// Inside the parentheses of a call, outside quotes.
     Argument { name: String, argument: usize },
     /// Anywhere else in a tag.
@@ -85,6 +105,13 @@ pub enum JinjaPlace {
 }
 
 /// What a list item is, so the editor can choose an icon.
+/// Whether the tag at the cursor is closed already.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TagClosing {
+    Closed,
+    Open,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum CandidateKind {
     Cte,
@@ -101,6 +128,7 @@ pub enum CandidateKind {
     Setting,
     Value,
     Variable,
+    JinjaTag,
 }
 
 /// Whether choosing the item should open the next list by itself.
@@ -110,42 +138,96 @@ pub enum NextList {
     Stays,
 }
 
-/// What an item stands for, for its card.
+/// Which thing an item is: what the server builds the item's card from (the card of
+/// its hover). A keyword has no card.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Subject {
-    Cte {
-        name: String,
-        columns: Vec<VisibleColumn>,
-    },
+    /// A model of the project, by its name.
     Model {
         name: String,
     },
+    /// A source table.
     Source {
         source: String,
         table: String,
     },
+    /// A source, all its tables.
     SourceName {
         source: String,
     },
+    /// A CTE of this file, with its columns.
+    Cte {
+        name: String,
+        columns: Vec<VisibleColumn>,
+    },
+    /// An input of the select that is no model, source or CTE: a subquery or a table.
+    Input {
+        name: String,
+        origin: InputOrigin,
+    },
+    /// A column, with the input it comes from as the query names it.
     Column {
-        /// The input it is read from, as the query names it.
         input: String,
+        origin: InputOrigin,
         column: VisibleColumn,
+    },
+    /// A column a model returns, outside SQL (YAML, `config`).
+    ModelColumn {
+        model: String,
+        column: String,
+    },
+    /// A name the select list gives.
+    SelectAlias {
+        name: String,
     },
     Function {
         name: String,
     },
+    /// A macro of the project or a package.
     Macro {
         name: String,
     },
+    /// What dbt gives every model: `ref`, `source`, `config`, `var`, `this`, …
+    DbtName {
+        name: String,
+    },
+    /// A Jinja statement tag: `if`, `endfor`, …
+    JinjaTag {
+        word: String,
+    },
+    /// A `config` key.
     Setting {
         key: String,
     },
+    /// A value of a `config` key.
+    SettingValue {
+        key: String,
+        value: String,
+    },
+    /// A project variable.
     Variable {
         name: String,
     },
-    /// A keyword, a value, a written suggestion: the line says it all.
-    Plain,
+    Keyword {
+        word: String,
+    },
+    /// Text written for the user from several things.
+    Written(Writing),
+}
+
+/// What a written item is made of.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Writing {
+    /// A join condition other models use.
+    JoinCondition,
+    /// Key columns with the same name in both inputs.
+    SameKeyColumns,
+    /// The select items that are not aggregated.
+    NotAggregated,
+    /// Every column of one input.
+    AllColumnsOf { input: String },
+    /// `*`
+    EveryColumn,
 }
 
 /// One line of the list.
@@ -233,11 +315,6 @@ pub fn gather_candidates(cursor: &Cursor, world: &World) -> CompletionList {
         Cursor::Sql(cursor) => sql::gather_sql_candidates(cursor, world),
         Cursor::Jinja(cursor) => jinja::gather_jinja_candidates(cursor, world),
     }
-}
-
-/// The card beside the list for one item.
-pub fn describe_candidate(candidate: &Candidate, world: &World) -> String {
-    cards::describe_subject(candidate, world)
 }
 
 pub fn prepare_signature_help(cursor: &Cursor, world: &World) -> Option<SignatureHelp> {

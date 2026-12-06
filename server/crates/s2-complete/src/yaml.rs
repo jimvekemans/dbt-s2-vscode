@@ -106,7 +106,10 @@ pub(crate) fn gather_yaml_candidates(
             rank: 0,
             kind: CandidateKind::Column,
             next: NextList::Stays,
-            subject: Subject::Plain,
+            subject: Subject::ModelColumn {
+                model: info.name.clone(),
+                column: column.name.clone(),
+            },
         })
         .collect();
     CompletionList::of(items, || words::describe_all_listed(&info.name))

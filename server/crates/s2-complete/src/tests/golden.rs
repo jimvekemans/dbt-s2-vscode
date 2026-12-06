@@ -17,75 +17,38 @@ fn golden_blocks(section: &str) -> Vec<String> {
         .split("```\n")
         .skip(1)
         .step_by(2)
-        .map(|block| apply_corrections(section, block.trim_end()))
+        .map(|block| block.trim_end().to_string())
         .collect()
 }
 
-/// Where the fixture says otherwise than the golden, which was written by reading it:
-/// section, golden line, the line the fixture gives (`None`: the line is not there).
-const CORRECTIONS: &[(&str, &str, Option<&str>)] = &[
-    // `_raw_vault.yml` sets `materialized: table` for the five raw vault models.
-    ("from", "sat_order · view", Some("sat_order · table")),
-    // `profiles.yml` builds every model in `analytics`.
-    (
-        "from",
-        "sat_order | model | raw_vault.sat_order",
-        Some("sat_order | model | analytics.sat_order"),
-    ),
-    // customer_orders_lost, customers_with_orders and orders_per_customer_bk join them.
-    (
-        "join-condition",
-        "links.hub_customer_hkey = customers.hub_customer_hkey | join used in 2 other models",
-        Some(
-            "links.hub_customer_hkey = customers.hub_customer_hkey | join used in 3 other models",
-        ),
-    ),
-    // Line 28 is not directly after `select`.
-    ("select-item", "distinct | keyword", None),
-    ("ref", "sat_order | view", Some("sat_order | table")),
-    ("ref", "hub_customer | view", Some("hub_customer | table")),
-    (
-        "ref",
-        "link_customer_order | view",
-        Some("link_customer_order | table"),
-    ),
-    ("ref", "sat_customer | view", Some("sat_customer | table")),
-    ("ref", "ref_country | view", Some("ref_country | table")),
-    // `_marts.yml` sets `materialized: incremental`.
-    (
-        "ref",
-        "order_amounts | table",
-        Some("order_amounts | incremental"),
-    ),
+/// The sections of the golden, each compared by a test below.
+const SECTIONS: &[&str] = &[
+    "from",
+    "join-condition",
+    "column-of-input",
+    "select-item",
+    "after-from",
+    "group-by",
+    "all-columns",
+    "ref",
+    "source",
+    "jinja",
+    "jinja-tag",
+    "config",
+    "yaml-columns",
+    "signature-function",
+    "signature-macro",
 ];
 
-fn apply_corrections(section: &str, block: &str) -> String {
-    let mut lines: Vec<String> = block.lines().map(str::to_string).collect();
-    for (_, golden, fixture) in CORRECTIONS.iter().filter(|(name, ..)| *name == section)
-    {
-        let Some(at) = lines.iter().position(|line| line == golden) else {
-            continue;
-        };
-        match fixture {
-            Some(line) => lines[at] = line.to_string(),
-            None => {
-                lines.remove(at);
-            }
-        }
-    }
-    lines.join("\n")
-}
-
 #[test]
-fn every_correction_still_finds_its_golden_line() {
+fn the_golden_needs_no_exceptions() {
     let text = std::fs::read_to_string(fixtures().join("edit/goldens/completions.md"))
         .unwrap();
-    for (section, golden, _) in CORRECTIONS {
-        assert!(
-            text.contains(golden),
-            "{section}: `{golden}` is no longer in the golden"
-        );
-    }
+    let headings: Vec<&str> = text
+        .lines()
+        .filter_map(|line| line.strip_prefix("## "))
+        .collect();
+    assert_eq!(headings, SECTIONS, "a section of the golden has no test");
 }
 
 fn template_lines(fixture: &Fixture, model: &str) -> Vec<String> {
@@ -158,11 +121,19 @@ fn every_completion_matches_its_golden_from() {
     );
     let list = candidates_at(&fixture, &lines, edited(&fixture));
     assert_whole("from", 0, &render_list(&list));
-    let card = describe_candidate(
-        find_item(&list, "sat_order"),
-        &fixture.world(edited(&fixture)),
+
+    let named = insert_after(
+        template_lines(&fixture, "customer_orders"),
+        19,
+        &["link_customer_order as (", "    select * from ▮", "),"],
     );
-    assert_whole("from", 1, &[card]);
+    let list = render_list(&candidates_at(&fixture, &named, edited(&fixture)));
+    assert_starts_with("from", 1, &list);
+    let repeated = list
+        .iter()
+        .filter(|line| line.starts_with("link_customer_order |"))
+        .count();
+    assert_eq!(repeated, 1, "{list:#?}");
 
     let scratch = candidates_at(&fixture, &lines, FileKind::Scratch);
     assert_whole("from", 2, &[render_item(find_item(&scratch, "sat_order"))]);
@@ -200,11 +171,6 @@ fn every_completion_matches_its_golden_column_of_input() {
     );
     let list = candidates_at(&fixture, &lines, edited(&fixture));
     assert_whole("column-of-input", 0, &render_list(&list));
-    let card = describe_candidate(
-        find_item(&list, "hub_customer_hkey"),
-        &fixture.world(edited(&fixture)),
-    );
-    assert_whole("column-of-input", 1, &[card]);
 }
 
 #[test]
@@ -304,15 +270,30 @@ fn every_completion_matches_its_golden_jinja() {
 }
 
 #[test]
+fn every_completion_matches_its_golden_jinja_tag() {
+    let fixture = prepare_fixture();
+    let lines = insert_after(
+        template_lines(&fixture, "customer_orders"),
+        11,
+        &["    {% if is_incremental() %}", "    {% ▮ %}"],
+    );
+    let list = candidates_at(&fixture, &lines, edited(&fixture));
+    assert_whole("jinja-tag", 0, &render_list(&list));
+}
+
+#[test]
 fn every_completion_matches_its_golden_config() {
     let fixture = prepare_fixture();
     let lines = template_lines(&fixture, "customer_orders");
     let keys = insert_after(lines.clone(), 0, &["{{ config(▮) }}"]);
     let list = render_list(&candidates_at(&fixture, &keys, edited(&fixture)));
     assert_starts_with("config", 0, &list);
+    let brackets = insert_after(lines.clone(), 0, &["{{ config(shard_key=[▮]) }}"]);
+    let list = candidates_at(&fixture, &brackets, edited(&fixture));
+    assert_whole("config", 1, &render_list(&list));
     let values = insert_after(lines, 0, &["{{ config(materialized='▮') }}"]);
     let list = candidates_at(&fixture, &values, edited(&fixture));
-    assert_whole("config", 1, &render_list(&list));
+    assert_whole("config", 2, &render_list(&list));
 }
 
 #[test]

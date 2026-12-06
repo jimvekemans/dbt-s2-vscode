@@ -56,6 +56,14 @@ fn at_the_start_of_a_word_the_marker_goes_before_it() {
 }
 
 #[test]
+fn the_place_names_the_cte_the_cursor_is_in() {
+    let place = place_of("with a as (select 1), hub_x (k) as (select * from ▮");
+    assert_eq!(place.cte.as_deref(), Some("hub_x"));
+    let place = place_of("with a as (select 1) select cast(▮");
+    assert_eq!(place.cte, None);
+}
+
+#[test]
 fn inside_a_cte_the_text_after_it_is_left_out() {
     let parse =
         parse_at("with a as (select ▮ from t), b as (select 1 from a) select * from b");
