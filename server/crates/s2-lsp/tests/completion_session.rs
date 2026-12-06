@@ -101,6 +101,10 @@ const TESTS: &[Test] = &[
         the_card_of_an_item_shows_no_value_of_the_environment,
     ),
     (
+        "a_column_with_a_dollar_and_a_digit_is_plain_text",
+        a_column_with_a_dollar_and_a_digit_is_plain_text,
+    ),
+    (
         "every_golden_list_is_the_editors_list",
         every_golden_list_is_the_editors_list,
     ),
@@ -2016,6 +2020,25 @@ fn the_card_of_an_item_shows_no_value_of_the_environment() {
     let card = client.resolve_card(column).expect("a card for the column");
     assert!(!card.contains(ITEM_TOKEN), "{card}");
     assert!(card.contains("env_var('DBT_S2_ITEM_TOKEN')"), "{card}");
+    client.shutdown();
+}
+
+fn a_column_with_a_dollar_and_a_digit_is_plain_text() {
+    const MODEL: &str = "models/marts/dollar_columns.sql";
+    let model = "select hub_customer_hkey as `price$1`, customer_bk as plain from {{ ref('hub_customer') }}\n";
+    let mut client = Client::start("dollar-column", "lint_vault", &[(MODEL, model)]);
+    let typed = "select ▮ from analytics.dollar_columns\n";
+    let (text, _) = split_cursor(typed);
+    client.open(SCRATCH, &text);
+    let items = client.items_at(SCRATCH, typed);
+    let column = items
+        .iter()
+        .find(|item| item["label"] == "price$1" && item["data"].is_object())
+        .expect("the column");
+    assert_eq!(column["textEdit"]["newText"], "price$1");
+    assert_eq!(column["insertTextFormat"], 1);
+    let count = find_item(&items, "count");
+    assert_eq!(count["insertTextFormat"], 2);
     client.shutdown();
 }
 

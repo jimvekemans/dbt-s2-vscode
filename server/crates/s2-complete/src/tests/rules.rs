@@ -991,3 +991,43 @@ fn a_model_saved_a_moment_ago_is_offered_next_to_the_models_of_the_project() {
     }
     assert!(world.find_model("just_saved").is_some());
 }
+
+#[test]
+fn a_name_with_a_dollar_and_a_digit_is_inserted_as_text_and_a_written_place_as_a_snippet()
+ {
+    let mut fixture = prepare_fixture();
+    let columns = ["price$1", "plain"]
+        .iter()
+        .map(|name| Column::named(name))
+        .collect();
+    fixture.catalog.update_or_create_relation(
+        RelationKey::new("analytics", "odd$2"),
+        RelationSchema::inferred(columns, Completeness::Closed),
+    );
+    let list = list_at(&fixture, "select ▮ from odd$2", FileKind::Scratch);
+    let find = |label: &str| {
+        list.items
+            .iter()
+            .find(|item| item.label == label)
+            .unwrap_or_else(|| panic!("{label} in {:?}", labels(&list)))
+    };
+    let price = find("price$1");
+    assert_eq!(
+        (price.insert.as_str(), price.format),
+        ("price$1", InsertFormat::Text)
+    );
+    let count = find("count");
+    assert!(count.insert.contains("$1"), "{}", count.insert);
+    assert_eq!(count.format, InsertFormat::Snippet);
+    let ctes = list_at(
+        &fixture,
+        "with cte$1 as (select 1 as one) select * from ▮",
+        FileKind::Scratch,
+    );
+    let cte = ctes
+        .items
+        .iter()
+        .find(|item| item.label == "cte$1")
+        .unwrap();
+    assert_eq!(cte.format, InsertFormat::Text, "{}", cte.insert);
+}

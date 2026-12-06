@@ -15,8 +15,8 @@ use s2_sql::{
 use crate::words::{self, KEYWORD_FORMS, KeywordRole, OPENS_NEXT_LIST};
 use crate::world::{FileKind, ModelKind, same_relation};
 use crate::{
-    Candidate, CandidateKind, CompletionList, NextList, ParseStep, SelectItemPlace,
-    SqlCursor, Subject, World, Writing,
+    Candidate, CandidateKind, CompletionList, InsertFormat, NextList, ParseStep,
+    SelectItemPlace, SqlCursor, Subject, World, Writing,
 };
 
 /// Reads the statement around `offset` of `sql`.
@@ -151,6 +151,7 @@ impl List<'_, '_> {
         Candidate {
             label,
             grey: grey.into(),
+            format: InsertFormat::of(kind, &insert),
             insert,
             replaces: self.cursor.typed,
             filter,

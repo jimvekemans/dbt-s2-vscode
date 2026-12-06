@@ -138,6 +138,41 @@ pub enum CandidateKind {
     JinjaTag,
 }
 
+impl CandidateKind {
+    /// Whether the text an item of this kind inserts is written here, with `$1` places;
+    /// the others insert names of the project as they stand, whatever they hold.
+    pub(crate) fn writes_places(self) -> bool {
+        matches!(
+            self,
+            CandidateKind::Function
+                | CandidateKind::Macro
+                | CandidateKind::Keyword
+                | CandidateKind::Setting
+                | CandidateKind::JinjaTag
+        )
+    }
+}
+
+/// How the editor reads the text an item inserts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InsertFormat {
+    Text,
+    /// With `$1`, `$2`: places the cursor visits.
+    Snippet,
+}
+
+impl InsertFormat {
+    pub(crate) fn of(kind: CandidateKind, insert: &str) -> InsertFormat {
+        let has_place = insert
+            .match_indices('$')
+            .any(|(at, _)| insert[at + 1..].starts_with(|c: char| c.is_ascii_digit()));
+        match kind.writes_places() && has_place {
+            true => InsertFormat::Snippet,
+            false => InsertFormat::Text,
+        }
+    }
+}
+
 /// Whether choosing the item should open the next list by itself.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NextList {
@@ -243,8 +278,9 @@ pub struct Candidate {
     pub label: String,
     /// What it is, in at most four words.
     pub grey: String,
-    /// With `$1`, `$2` where the cursor goes next.
+    /// With `$1`, `$2` where the cursor goes next, when `format` says so.
     pub insert: String,
+    pub format: InsertFormat,
     /// The word being typed, which the insertion replaces.
     pub replaces: TextSpan,
     /// What typing filters on.
