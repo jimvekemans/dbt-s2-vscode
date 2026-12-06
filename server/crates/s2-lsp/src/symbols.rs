@@ -177,13 +177,69 @@ enum Entries {
     Columns,
 }
 
+/// An entry (`- `) whose name has not been read yet, or has been.
+struct OpenEntry {
+    entries: Option<Entries>,
+    /// The line of its dash, 0-based.
+    line: u32,
+    /// Where its keys are written.
+    key_indent: usize,
+    named: bool,
+}
+
+/// What the lines read so far say: the source and the table that entries belong to.
+#[derive(Default)]
+struct SourceReader {
+    found: SourceLines,
+    source: String,
+    table: Option<(String, String)>,
+}
+
+impl SourceReader {
+    fn read_name(&mut self, entries: Option<Entries>, name: String, line: u32) {
+        match entries {
+            Some(Entries::Sources) => {
+                self.source = name;
+                self.table = None;
+            }
+            Some(Entries::Tables) => {
+                let key = (self.source.clone(), name);
+                self.found
+                    .tables
+                    .entry(key.clone())
+                    .or_insert_with(|| TableLines {
+                        line,
+                        columns: HashMap::new(),
+                    });
+                self.table = Some(key);
+            }
+            Some(Entries::Columns) => {
+                let table = self
+                    .table
+                    .as_ref()
+                    .and_then(|key| self.found.tables.get_mut(key));
+                if let Some(table) = table {
+                    table.columns.entry(name).or_insert(line);
+                }
+            }
+            None => {}
+        }
+    }
+}
+
+/// `x` of `name: x`, lower case, without a comment or quotes.
+fn read_entry_name(content: &str) -> Option<String> {
+    let value = content.strip_prefix("name:")?;
+    let value = value.split(" #").next().unwrap_or(value);
+    Some(value.trim().trim_matches(['"', '\'']).to_lowercase())
+}
+
 /// One pass over the lines: a table belongs to the source entry above it, a column to
-/// the table entry above it.
+/// the table entry above it. An entry is where its dash is, whichever key is first.
 fn read_source_lines(yaml: &str) -> SourceLines {
-    let mut found = SourceLines::default();
+    let mut reader = SourceReader::default();
     let mut blocks: Vec<(usize, Entries)> = Vec::new();
-    let mut source = String::new();
-    let mut table: Option<(String, String)> = None;
+    let mut open: Vec<OpenEntry> = Vec::new();
     for (index, line) in yaml.lines().enumerate() {
         let trimmed = line.trim_start();
         if trimmed.is_empty() || trimmed.starts_with('#') {
@@ -197,52 +253,49 @@ fn read_source_lines(yaml: &str) -> SourceLines {
         {
             blocks.pop();
         }
+        while open.last().is_some_and(|entry| entry.key_indent > indent) {
+            open.pop();
+        }
         let content = trimmed
             .strip_prefix("- ")
             .map_or(trimmed, |rest| rest.trim_start());
-        if let Some(value) = content.strip_prefix("name:") {
-            let value = value.split(" #").next().unwrap_or(value);
-            let name = value.trim().trim_matches(['"', '\'']).to_lowercase();
-            match (is_entry, blocks.last().map(|(_, entries)| *entries)) {
-                (true, Some(Entries::Sources)) => {
-                    source = name;
-                    table = None;
-                }
-                (true, Some(Entries::Tables)) => {
-                    let key = (source.clone(), name);
-                    found
-                        .tables
-                        .entry(key.clone())
-                        .or_insert_with(|| TableLines {
-                            line: index as u32,
-                            columns: HashMap::new(),
-                        });
-                    table = Some(key);
-                }
-                (true, Some(Entries::Columns)) => {
-                    let lines =
-                        table.as_ref().and_then(|key| found.tables.get_mut(key));
-                    if let Some(lines) = lines {
-                        lines.columns.entry(name).or_insert(index as u32);
-                    }
-                }
-                _ => {}
+        let line_number = index as u32;
+        if is_entry {
+            let mut entry = OpenEntry {
+                entries: blocks.last().map(|(_, entries)| *entries),
+                line: line_number,
+                key_indent: line.len() - content.len(),
+                named: false,
+            };
+            if let Some(name) = read_entry_name(content) {
+                reader.read_name(entry.entries, name, line_number);
+                entry.named = true;
+            }
+            open.push(entry);
+            continue;
+        }
+        if let Some(name) = read_entry_name(content) {
+            if let Some(entry) = open
+                .last_mut()
+                .filter(|entry| entry.key_indent == indent && !entry.named)
+            {
+                reader.read_name(entry.entries, name, entry.line);
+                entry.named = true;
             }
             continue;
         }
-        let kind = match content.trim_end() {
+        let without_comment = content.split(" #").next().unwrap_or(content);
+        let kind = match without_comment.trim_end() {
             "sources:" => Some(Entries::Sources),
             "tables:" => Some(Entries::Tables),
             "columns:" => Some(Entries::Columns),
             _ => None,
         };
-        if let Some(kind) = kind
-            && !is_entry
-        {
+        if let Some(kind) = kind {
             blocks.push((indent, kind));
         }
     }
-    found
+    reader.found
 }
 
 /// `raw` of `source.project.raw.table`.
@@ -500,5 +553,28 @@ mod tests {
         assert_eq!(find_source_line(yaml, "raw", None), Some(1));
         assert_eq!(find_source_line(yaml, "raw", Some("orders")), Some(3));
         assert_eq!(find_source_line(yaml, "other", Some("orders")), Some(6));
+    }
+
+    #[test]
+    fn a_name_that_is_not_on_the_line_of_its_dash_is_read() {
+        let yaml = "sources:\n  - description: x\n    name: raw\n    tables:\n      - description: y\n        meta:\n          name: not_this\n        name: orders\n        columns:\n          - description: z\n            name: id\n          - data_type: int\n            name: total\n      - name: items\n  - name: other\n    tables:\n      - name: orders\n";
+        let lines = read_source_lines(yaml);
+        let orders = lines.find_table("raw", "orders").unwrap();
+        assert_eq!(orders.line, 4);
+        assert_eq!(orders.columns["id"], 9);
+        assert_eq!(orders.columns["total"], 11);
+        assert_eq!(orders.columns.len(), 2);
+        assert_eq!(lines.find_table("raw", "items").unwrap().line, 13);
+        assert_eq!(lines.find_table("other", "orders").unwrap().line, 16);
+        assert!(lines.find_table("raw", "not_this").is_none());
+        assert_eq!(lines.tables.len(), 3);
+    }
+
+    #[test]
+    fn a_key_with_a_comment_after_it_still_opens_its_entries() {
+        let yaml = "sources: # these\n  - name: raw # the source\n    tables: # all of them\n      - name: orders\n        columns: # some\n          - name: id\n";
+        let lines = read_source_lines(yaml);
+        let orders = lines.find_table("raw", "orders").unwrap();
+        assert_eq!((orders.line, orders.columns["id"]), (3, 5));
     }
 }
