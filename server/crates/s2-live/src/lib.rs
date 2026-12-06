@@ -8,6 +8,7 @@
 mod apply;
 mod check;
 mod drift;
+mod explain;
 mod file;
 mod header;
 mod page;
@@ -41,6 +42,10 @@ pub use check::{
 pub use drift::{
     AbsentColumn, DriftReport, MissingRelation, OutsideRelation, UndeclaredColumn,
     compare_declared_with_warehouse,
+};
+pub use explain::{
+    PlanFailure, ReadPlan, explain_resolved, explain_select, profile_resolved,
+    profile_select, render_profile_prompt,
 };
 pub use file::{
     SnapshotFileError, WarehouseAddress, prepare_snapshot_path,

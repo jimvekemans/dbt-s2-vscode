@@ -83,12 +83,12 @@ use crate::navigate::{
 };
 use crate::no_lineage::{describe_project_not_ready, find_no_lineage};
 use crate::paths::path_from_uri;
+use crate::plan::{PlanJob, PlanOf};
 use crate::preview::{
     CancelToken, ConnectionSlot, KeptSlot, LiveCommand, PREVIEW_OFFLINE, PreviewJob,
     SharedBuilds, prepare_cancelled_before_start, spawn_live_worker,
 };
 use crate::preview::{ScratchJob, describe_scratch_file, refuse_scratch_statement};
-use crate::protocol::ScratchRunParams;
 use crate::protocol::{
     CellText, CellTextParams, CheckParams, ChunkPlanParams, ChunkPlanView,
     CompiledSqlParams, ConnectionPhase, DbtCommandParams, DbtRunEndedParams,
@@ -99,6 +99,7 @@ use crate::protocol::{
     StatementLog, StatusParams, StatusPhase, TextAnalysedOutcome, TextAnalysedParams,
     TextPosition, TextRange, TraceLevelParams, command, method,
 };
+use crate::protocol::{PlanKind, PlanParams, ScratchRunParams};
 use crate::reading::{
     ModelView, OnScreen, gather_colours, gather_document_links, gather_folding_ranges,
     gather_highlights, gather_macro_symbols, gather_readers, gather_reads,
@@ -188,6 +189,8 @@ struct State {
     dbt: DbtRunState,
     /// Checks of models against the warehouse.
     checks: CheckState,
+    /// Explains and profiles waiting for a save of their model to be read.
+    waiting_plans: Vec<(PathBuf, PlanJob)>,
 }
 
 #[derive(Default)]
@@ -396,6 +399,7 @@ pub fn run(
         reading_again: false,
         full_reads: 0,
         checks: CheckState::default(),
+        waiting_plans: Vec::new(),
         published_versions: BTreeMap::new(),
         macros_before_project: OnceLock::new(),
         analysis_epoch: 0,
@@ -473,6 +477,14 @@ fn handle_message(
         }
         Message::Request(request) if request.method == method::PREVIEW_ROWS => {
             if let Some(response) = start_preview(connection, state, request) {
+                send(connection, response);
+            }
+        }
+        Message::Request(request)
+            if request.method == method::EXPLAIN_QUERY
+                || request.method == method::PROFILE_QUERY =>
+        {
+            if let Some(response) = start_plan(connection, state, request) {
                 send(connection, response);
             }
         }
@@ -1172,6 +1184,7 @@ fn apply_event(connection: &Connection, state: &mut State, event: WorkerEvent) {
                 state.unread_saves.clear();
                 start_waiting_previews(connection, state, true);
                 start_waiting_checks(state);
+                start_waiting_plans(state);
             }
             state.phase = Some(status.phase);
             state.status_message = status.message.clone();
@@ -1221,6 +1234,7 @@ fn apply_event(connection: &Connection, state: &mut State, event: WorkerEvent) {
             state.unread_saves.clear();
             start_waiting_previews(connection, state, false);
             start_waiting_checks(state);
+            start_waiting_plans(state);
             refresh_code_lenses(connection, state);
             refresh_reading_aids(connection, state);
         }
@@ -1777,6 +1791,122 @@ fn start_preview(
     None
 }
 
+type Refused = Box<dyn FnOnce(RequestId) -> Response>;
+
+/// The model of the file and its template, or how to refuse.
+fn find_model_to_plan(state: &State, uri: &str) -> Result<PlanOf, Refused> {
+    let Some(path) = path_from_uri(uri) else {
+        let message = format!("not a file: {uri}");
+        return Err(Box::new(move |id| {
+            Response::new_err(id, ErrorCode::InvalidParams as i32, message)
+        }));
+    };
+    let Some(analysis) = state.analysis.as_ref() else {
+        let not_ready = describe_project_not_ready(state.phase, &state.status_message);
+        return Err(Box::new(move |id| refuse_no_lineage(id, not_ready)));
+    };
+    if let Some(no_lineage) = find_no_lineage(analysis, &path) {
+        return Err(Box::new(move |id| refuse_no_lineage(id, no_lineage)));
+    }
+    let Some(node) = analysis.node_of_file(&path).cloned() else {
+        return Err(Box::new(|id| {
+            let message = "not a model of this project".to_string();
+            Response::new_err(id, ErrorCode::RequestFailed as i32, message)
+        }));
+    };
+    let template = analysis
+        .file_index(&node)
+        .map(|file| file.template.as_str().to_string())
+        .unwrap_or_default();
+    Ok(PlanOf::Model { node, template })
+}
+
+/// Explain or profile on the live worker; replaces any running preview. `Some` when
+/// it is answered at once.
+fn start_plan(
+    connection: &Connection,
+    state: &mut State,
+    request: Request,
+) -> Option<Response> {
+    let id = request.id.clone();
+    let failed = |code: ErrorCode, message: String| {
+        Some(Response::new_err(id.clone(), code as i32, message))
+    };
+    let kind = match request.method == method::PROFILE_QUERY {
+        true => PlanKind::Profile,
+        false => PlanKind::Explain,
+    };
+    let params: PlanParams = match serde_json::from_value(request.params) {
+        Ok(params) => params,
+        Err(error) => {
+            let message = format!("invalid params for {}: {error}", request.method);
+            return failed(ErrorCode::InvalidParams, message);
+        }
+    };
+    if state.live.phase != ConnectionPhase::Live {
+        return failed(ErrorCode::RequestFailed, PREVIEW_OFFLINE.to_string());
+    }
+    let uri = params.text_document.uri.clone();
+    let of = match is_scratch_sql(state, &uri) {
+        true => {
+            let text = read_text_on_screen(state, &uri);
+            let line = params.line.unwrap_or_default();
+            let Some(statement) =
+                find_scratch_statement(&text, line, state.analysis.as_ref())
+            else {
+                let message =
+                    "There is no SQL statement on or above this line.".to_string();
+                return failed(ErrorCode::RequestFailed, message);
+            };
+            PlanOf::Scratch {
+                name: describe_scratch_file(&uri),
+                statement,
+            }
+        }
+        false => match find_model_to_plan(state, &uri) {
+            Ok(of) => of,
+            Err(refused) => return Some(refused(id)),
+        },
+    };
+    let Some(analysis) = state.analysis.clone() else {
+        let not_ready = describe_project_not_ready(state.phase, &state.status_message);
+        return Some(refuse_no_lineage(id, not_ready));
+    };
+    let job = PlanJob {
+        id: id.clone(),
+        kind,
+        params,
+        analysis,
+        of,
+        token: Arc::new(CancelToken::default()),
+        full_reads: state.full_reads,
+    };
+    cancel_previews(connection, state);
+    state.running.insert(id, job.token.clone());
+    let unread = path_from_uri(&uri).filter(|path| state.unread_saves.contains(path));
+    match unread {
+        Some(path) => state.waiting_plans.push((path, job)),
+        None => {
+            let _ = state.live_commands.send(LiveCommand::Plan(Box::new(job)));
+        }
+    }
+    None
+}
+
+/// With the analysis that read the save they waited for.
+fn start_waiting_plans(state: &mut State) {
+    for (_, job) in std::mem::take(&mut state.waiting_plans) {
+        let job = match state.analysis.as_ref() {
+            Some(analysis) => PlanJob {
+                analysis: analysis.clone(),
+                ..job
+            },
+            None => job,
+        };
+        let _ = state.live_commands.send(LiveCommand::Plan(Box::new(job)));
+    }
+}
+
 /// The statement on the line, through the guard here and sent by the live worker;
 /// `Some` when it is answered at once. Replaces any running preview.
 fn start_scratch_run(
@@ -2179,33 +2309,34 @@ fn read_cell(state: &State, params: CellTextParams) -> Answer {
     }
 }
 
-/// `Run` above each statement of a scratch file, while live.
+/// `Run · Explain` above each statement of a scratch file, while live.
 fn prepare_scratch_lenses(state: &State, uri: &str) -> Vec<CodeLens> {
     if state.live.phase != ConnectionPhase::Live {
         return Vec::new();
     }
     let text = read_text_on_screen(state, uri);
+    let lens = |line: u32, title: &str, name: &str| CodeLens {
+        range: Range::new(Position::new(line, 0), Position::new(line, 0)),
+        command: Some(Command {
+            title: title.to_string(),
+            command: name.to_string(),
+            arguments: Some(vec![Value::String(uri.to_string()), Value::from(line)]),
+        }),
+        data: None,
+    };
     gather_scratch_statements(&text, state.analysis.as_ref())
         .into_iter()
-        .map(|statement| CodeLens {
-            range: Range::new(
-                Position::new(statement.line, 0),
-                Position::new(statement.line, 0),
-            ),
-            command: Some(Command {
-                title: "Run".to_string(),
-                command: command::RUN_SCRATCH.to_string(),
-                arguments: Some(vec![
-                    Value::String(uri.to_string()),
-                    Value::from(statement.line),
-                ]),
-            }),
-            data: None,
+        .flat_map(|statement| {
+            [
+                lens(statement.line, "Run", command::RUN_SCRATCH),
+                lens(statement.line, "Explain", command::EXPLAIN),
+            ]
         })
         .collect()
 }
 
-/// `Preview` on the first line, `Preview <cte>` where each main-query CTE starts.
+/// `Preview · Explain` on the first line, `Preview <cte>` where each main-query CTE
+/// starts.
 fn prepare_code_lenses(analysis: &Analysis, uri: &str) -> Vec<CodeLens> {
     let Some(file) = find_file(analysis, uri) else {
         return Vec::new();
@@ -2219,12 +2350,20 @@ fn prepare_code_lenses(analysis: &Analysis, uri: &str) -> Vec<CodeLens> {
         }),
         data: None,
     };
-    let mut lenses = vec![lens(
-        0,
-        "Preview".to_string(),
-        command::PREVIEW_MODEL,
-        vec![Value::String(uri.to_string())],
-    )];
+    let mut lenses = vec![
+        lens(
+            0,
+            "Preview".to_string(),
+            command::PREVIEW_MODEL,
+            vec![Value::String(uri.to_string())],
+        ),
+        lens(
+            0,
+            "Explain".to_string(),
+            command::EXPLAIN,
+            vec![Value::String(uri.to_string())],
+        ),
+    ];
     let Some(render) = file.renders.first() else {
         return lenses;
     };

@@ -156,6 +156,24 @@
         "icon": "$(play)"
       },
       {
+        "command": "dbtS2.explain",
+        "title": "Explain Model",
+        "category": "dbt S2",
+        "icon": "$(type-hierarchy-sub)"
+      },
+      {
+        "command": "dbtS2.profile",
+        "title": "Profile Model",
+        "category": "dbt S2",
+        "icon": "$(dashboard)"
+      },
+      {
+        "command": "dbtS2.openRawPlan",
+        "title": "Open Raw Plan",
+        "category": "dbt S2",
+        "icon": "$(json)"
+      },
+      {
         "command": "dbtS2.previewCte",
         "title": "Preview CTE",
         "category": "dbt S2"
@@ -256,6 +274,10 @@
         {
           "command": "dbtS2.runScratch",
           "when": "dbtS2.editorScratch"
+        },
+        {
+          "command": "dbtS2.explain",
+          "when": "dbtS2.editorInProject && resourceExtname == .sql || dbtS2.editorScratch"
         },
         {
           "command": "dbtS2.previewCte",
@@ -385,6 +407,16 @@
       ],
       "view/title": [
         {
+          "command": "dbtS2.profile",
+          "when": "view == dbtS2.queryPlan",
+          "group": "navigation@1"
+        },
+        {
+          "command": "dbtS2.openRawPlan",
+          "when": "view == dbtS2.queryPlan",
+          "group": "navigation@2"
+        },
+        {
           "command": "dbtS2.reindex",
           "when": "view == dbtS2.lineage",
           "group": "navigation@9"
@@ -418,6 +450,11 @@
           "id": "dbtS2.columnTrace",
           "name": "Column Trace",
           "when": "dbtS2.active"
+        },
+        {
+          "id": "dbtS2.queryPlan",
+          "name": "Query Plan",
+          "when": "dbtS2.active"
         }
       ],
       "dbtS2Panel": [
@@ -441,6 +478,10 @@
       {
         "view": "dbtS2.columnTrace",
         "contents": "Put the cursor on a column in a model to see where it comes from and what it feeds."
+      },
+      {
+        "view": "dbtS2.queryPlan",
+        "contents": "While live, choose Explain above a model or a scratch SQL statement to see SingleStore's plan here."
       }
     ],
     "configuration": {

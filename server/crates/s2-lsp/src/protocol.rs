@@ -64,6 +64,14 @@ pub mod method {
     /// a scratch SQL file, `ref` and `source` filled in, through the read-only guard.
     /// Cancelled like a preview; a newer preview or run replaces it.
     pub const RUN_SCRATCH: &str = "dbtS2/runScratch";
+    /// [`super::PlanParams`] → [`super::PlanResult`]: SingleStore's plan of the model
+    /// or CTE a preview would send, as a tree with flagged steps. Cancelled like a
+    /// preview.
+    pub const EXPLAIN_QUERY: &str = "dbtS2/explainQuery";
+    /// [`super::PlanParams`] → [`super::PlanResult`]: runs the whole statement, its
+    /// rows counted and dropped, and answers the plan with what each step did. The
+    /// client asks the user first, with the `profilePrompt` of an explain.
+    pub const PROFILE_QUERY: &str = "dbtS2/profileQuery";
     /// [`super::CellTextParams`] → [`super::CellText`]: the whole value of a cell the
     /// page shows shortened. Fails once a newer result replaced it.
     pub const CELL_TEXT: &str = "dbtS2/cellText";
@@ -118,6 +126,9 @@ pub mod command {
     /// Arguments: the scratch file's URI, the 0-based line its statement starts on.
     /// A lens while live.
     pub const RUN_SCRATCH: &str = "dbtS2.runScratch";
+    /// Arguments: the file's URI, and for a scratch file the 0-based line its
+    /// statement starts on. A lens while live.
+    pub const EXPLAIN: &str = "dbtS2.explain";
     /// Arguments: the model file's URI. The lens of a model rebuilt in chunks.
     pub const SHOW_CHUNK_PLAN: &str = "dbtS2.showChunkPlan";
     /// Arguments: a lint rule's name. The code action on a lint finding.
@@ -584,6 +595,94 @@ pub struct PreviewProblem {
     pub code: Option<u32>,
     /// A shell command that fixes it, to copy: `dbt run --select stg_customers`.
     pub command: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "PlanParams.ts")]
+pub struct PlanParams {
+    pub text_document: DocumentRef,
+    /// Of a model; ignored for a scratch file.
+    pub scope: PreviewScope,
+    /// Of a scratch file: the statement on this 0-based line, or the last one that
+    /// starts before it.
+    #[serde(default)]
+    #[ts(optional)]
+    pub line: Option<u32>,
+    /// Seconds after which the statement is stopped on the warehouse, 1 to 600.
+    pub timeout_seconds: u32,
+    #[serde(default)]
+    #[ts(optional)]
+    pub fallback_target: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "PlanKind.ts")]
+pub enum PlanKind {
+    Explain,
+    Profile,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "PlanOutcome.ts")]
+pub enum PlanOutcome {
+    /// `steps` hold the plan.
+    Plan,
+    /// The guard refused the statement, or a table it reads is missing.
+    NotSent,
+    Rejected,
+    Cancelled,
+    TimedOut,
+    ConnectionLost,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "PlanResult.ts")]
+pub struct PlanResult {
+    pub kind: PlanKind,
+    pub outcome: PlanOutcome,
+    /// What ran, in one line.
+    pub header: String,
+    pub model: String,
+    pub cte: Option<String>,
+    pub steps: Vec<PlanStep>,
+    /// The engine's JSON, as it gave it.
+    pub raw: Option<String>,
+    /// Of an explain: the question to ask before a profile.
+    pub profile_prompt: Option<String>,
+    pub problem: Option<PreviewProblem>,
+    pub sql: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "PlanFlagName.ts")]
+pub enum PlanFlagName {
+    Repartition,
+    Broadcast,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "PlanStep.ts")]
+pub struct PlanStep {
+    pub operator: String,
+    pub detail: Option<String>,
+    #[ts(type = "number | null")]
+    pub estimated_rows: Option<u64>,
+    #[ts(type = "number | null")]
+    pub actual_rows: Option<u64>,
+    #[ts(type = "number | null")]
+    pub actual_millis: Option<u64>,
+    pub flag: Option<PlanFlagName>,
+    /// The flag in one plain sentence.
+    pub finding: Option<String>,
+    /// A scan's model, seed or source.
+    pub location: Option<FileLocation>,
+    pub children: Vec<PlanStep>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -1330,6 +1429,8 @@ pub fn export_typescript(out_dir: &Path) -> Result<(), ts_rs::ExportError> {
     PreviewResult::export_all(&config)?;
     CheckParams::export_all(&config)?;
     ScratchRunParams::export_all(&config)?;
+    PlanParams::export_all(&config)?;
+    PlanResult::export_all(&config)?;
     CheckResult::export_all(&config)?;
     CellTextParams::export_all(&config)?;
     CellText::export_all(&config)?;
@@ -1374,6 +1475,8 @@ fn render_method_names() -> String {
         ("PREVIEW_ROWS", method::PREVIEW_ROWS),
         ("CHECK_MODEL", method::CHECK_MODEL),
         ("RUN_SCRATCH", method::RUN_SCRATCH),
+        ("EXPLAIN_QUERY", method::EXPLAIN_QUERY),
+        ("PROFILE_QUERY", method::PROFILE_QUERY),
         ("CELL_TEXT", method::CELL_TEXT),
         ("STATEMENT_LOG", method::STATEMENT_LOG),
         ("FORGET_WAREHOUSE_COLUMNS", method::FORGET_WAREHOUSE_COLUMNS),
@@ -1389,6 +1492,7 @@ fn render_method_names() -> String {
         ("PREVIEW_MODEL_COMMAND", command::PREVIEW_MODEL),
         ("PREVIEW_CTE_COMMAND", command::PREVIEW_CTE),
         ("RUN_SCRATCH_COMMAND", command::RUN_SCRATCH),
+        ("EXPLAIN_COMMAND", command::EXPLAIN),
         ("SHOW_CHUNK_PLAN_COMMAND", command::SHOW_CHUNK_PLAN),
         ("EXPLAIN_RULE_COMMAND", command::EXPLAIN_RULE),
         ("BUILD_MODEL_COMMAND", command::BUILD_MODEL),

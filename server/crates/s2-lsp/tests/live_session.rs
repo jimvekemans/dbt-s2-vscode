@@ -36,7 +36,7 @@ const FRESH_PROCESS: &str = "DBT_S2_TEST_FRESH_PROCESS";
 
 type Test = (&'static str, fn());
 
-const TESTS: [Test; 22] = [
+const TESTS: [Test; 25] = [
     (
         "nothing_connects_before_an_explicit_go_live",
         nothing_connects_before_an_explicit_go_live,
@@ -97,6 +97,18 @@ const TESTS: [Test; 22] = [
     (
         "a_scratch_write_is_refused_with_its_reason",
         a_scratch_write_is_refused_with_its_reason,
+    ),
+    (
+        "the_explain_tree_flags_repartition_and_broadcast",
+        the_explain_tree_flags_repartition_and_broadcast,
+    ),
+    (
+        "profile_asks_first_with_the_estimate",
+        profile_asks_first_with_the_estimate,
+    ),
+    (
+        "a_profile_past_the_time_limit_is_stopped",
+        a_profile_past_the_time_limit_is_stopped,
     ),
     (
         "preview_right_after_a_save_runs_the_saved_text",
@@ -481,6 +493,15 @@ impl ShopWarehouse {
         .unwrap()
     }
 
+    fn one_text(text: &str) -> RecordBatch {
+        let schema = Schema::new(vec![Field::new("plan", DataType::Utf8, false)]);
+        RecordBatch::try_new(
+            Arc::new(schema),
+            vec![Arc::new(StringArray::from(vec![text]))],
+        )
+        .unwrap()
+    }
+
     fn three_rows() -> RecordBatch {
         let schema = Schema::new(vec![
             Field::new("order_id", DataType::UInt64, false),
@@ -537,6 +558,13 @@ impl Warehouse for ShopWarehouse {
         self.sent.lock().unwrap().push((channel, sql.to_string()));
         let batch = match sql {
             _ if sql.contains("information_schema.tables") => Self::table_rows(sql),
+            _ if sql.starts_with("explain json ") => {
+                Self::one_text(&plan_fixture("explain"))
+            }
+            _ if sql.starts_with("profile ") && sql.contains("sleep(") => {
+                return Err(self.run_until_cancelled(limits));
+            }
+            _ if sql == "show profile json" => Self::one_text(&plan_fixture("profile")),
             _ if sql.contains("sleep(") => return Err(self.run_until_cancelled(limits)),
             _ => Self::three_rows(),
         };
@@ -1531,7 +1559,7 @@ fn a_scratch_select_runs_through_the_guard() {
     let uri = open_scratch(&mut client, text);
     let mut lenses = Value::Null;
     let started = Instant::now();
-    while lenses.as_array().is_none_or(|lenses| lenses.len() < 2) {
+    while lenses.as_array().is_none_or(|lenses| lenses.len() < 4) {
         assert!(
             started.elapsed() < Duration::from_secs(20),
             "no lenses: {lenses}"
@@ -1547,9 +1575,14 @@ fn a_scratch_select_runs_through_the_guard() {
         .iter()
         .map(|lens| &lens["range"]["start"]["line"])
         .collect();
-    assert_eq!(lines, [&json!(0), &json!(3)], "{lenses}");
-    assert_eq!(lenses[1]["command"]["title"], "Run");
-    assert_eq!(lenses[1]["command"]["arguments"], json!([uri, 3]));
+    assert_eq!(
+        lines,
+        [&json!(0), &json!(0), &json!(3), &json!(3)],
+        "{lenses}"
+    );
+    assert_eq!(lenses[2]["command"]["title"], "Run");
+    assert_eq!(lenses[2]["command"]["arguments"], json!([uri, 3]));
+    assert_eq!(lenses[3]["command"]["title"], "Explain");
 
     let result = run_scratch(&mut client, &uri, 4);
     assert_eq!(result["outcome"], "rows", "{result}");
@@ -1605,6 +1638,146 @@ fn a_scratch_write_is_refused_with_its_reason() {
         })
         .count();
     assert_eq!(interactive, 0, "nothing of the write was sent");
+    client.shutdown();
+}
+
+/// The engine's plan of a repartitioning join, its `orders` table renamed to the
+/// fixture's stg_orders so that the scan links to that model.
+fn plan_fixture(kind: &str) -> String {
+    let path = fixture().join(format!("../live/{kind}_repartition.json"));
+    std::fs::read_to_string(path)
+        .unwrap()
+        .replace("\"table\": \"orders\"", "\"table\": \"stg_orders\"")
+}
+
+fn plan(client: &mut Client, method: &str, relative: &str, timeout: u32) -> Value {
+    let params = json!({"textDocument": {"uri": client.uri(relative)},
+                        "scope": {"kind": "model"}, "timeoutSeconds": timeout});
+    let id = client.send_request(method, params);
+    client.wait_for_answer(&id).unwrap()
+}
+
+fn the_explain_tree_flags_repartition_and_broadcast() {
+    let (mut client, connector) = start_live_client("explain-tree");
+    let file = "models/marts/order_payments.sql";
+    let lenses = client.request(
+        "textDocument/codeLens",
+        json!({"textDocument": {"uri": client.uri(file)}}),
+    );
+    let titles: Vec<&str> = lenses
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|lens| lens["range"]["start"]["line"] == 0)
+        .filter_map(|lens| lens["command"]["title"].as_str())
+        .collect();
+    assert!(
+        titles.windows(2).any(|pair| pair == ["Preview", "Explain"]),
+        "{titles:?}"
+    );
+    let result = plan(&mut client, "dbtS2/explainQuery", file, 60);
+    assert_eq!(result["outcome"], "plan", "{result}");
+    assert!(
+        result["header"]
+            .as_str()
+            .unwrap()
+            .starts_with("order_payments · default · plan · "),
+        "{result}"
+    );
+    assert!(
+        result["raw"]
+            .as_str()
+            .unwrap()
+            .contains("\"executor\": \"Gather\"")
+    );
+    let mut flagged = Vec::new();
+    let mut links = Vec::new();
+    fn walk(
+        step: &Value,
+        flagged: &mut Vec<(String, String)>,
+        links: &mut Vec<String>,
+    ) {
+        if let Some(finding) = step["finding"].as_str() {
+            flagged.push((
+                step["operator"].as_str().unwrap().to_string(),
+                finding.to_string(),
+            ));
+        }
+        if let Some(uri) = step["location"]["uri"].as_str() {
+            links.push(uri.to_string());
+        }
+        for child in step["children"].as_array().unwrap() {
+            walk(child, flagged, links);
+        }
+    }
+    walk(&result["steps"][0], &mut flagged, &mut links);
+    assert_eq!(flagged.len(), 2, "{flagged:?}");
+    assert_eq!(flagged[0].0, "Repartition");
+    assert_eq!(flagged[1].0, "Broadcast");
+    assert_eq!(links, [client.uri("models/staging/stg_orders.sql")]);
+    let explained = connector
+        .warehouse
+        .sent()
+        .into_iter()
+        .filter(|(channel, sql)| {
+            *channel == Channel::Interactive && sql.starts_with("explain json ")
+        })
+        .count();
+    assert_eq!(explained, 1);
+    client.shutdown();
+}
+
+fn profile_asks_first_with_the_estimate() {
+    let (mut client, connector) = start_live_client("profile");
+    let file = "models/marts/customer_orders.sql";
+    let explained = plan(&mut client, "dbtS2/explainQuery", file, 120);
+    assert_eq!(
+        explained["profilePrompt"],
+        "Profile customer_orders?\n\nThis runs the whole query: about 450,000 rows are \
+         read and then discarded. It stops after 120 s."
+    );
+    let sent_before = connector.warehouse.sent().len();
+    let profiled = plan(&mut client, "dbtS2/profileQuery", file, 120);
+    assert_eq!(profiled["outcome"], "plan", "{profiled}");
+    assert!(
+        profiled["header"]
+            .as_str()
+            .unwrap()
+            .starts_with("customer_orders · default · profile, 3 rows · "),
+        "{profiled}"
+    );
+    assert_eq!(profiled["steps"][0]["actualRows"], 7);
+    let sent: Vec<String> = connector.warehouse.sent()[sent_before..]
+        .iter()
+        .filter(|(channel, _)| *channel == Channel::Interactive)
+        .map(|(_, sql)| sql.clone())
+        .collect();
+    assert_eq!(sent.len(), 2, "{sent:?}");
+    assert!(
+        sent[0].starts_with("profile with `__s2__stg_customers` as ("),
+        "{sent:?}"
+    );
+    assert_eq!(sent[1], "show profile json");
+    client.shutdown();
+}
+
+fn a_profile_past_the_time_limit_is_stopped() {
+    let (mut client, _) = start_live_client("profile-time-limit");
+    let file = "models/staging/stg_payments.sql";
+    client.save_replacing(file, "select *", "select *, sleep(30) as nap");
+    let started = Instant::now();
+    let profiled = plan(&mut client, "dbtS2/profileQuery", file, 1);
+    assert!(started.elapsed() < Duration::from_secs(5));
+    assert_eq!(profiled["outcome"], "timedOut", "{profiled}");
+    assert_eq!(
+        profiled["header"],
+        "stg_payments · default · stopped after 1 s (time limit)"
+    );
+    assert_eq!(
+        profiled["problem"]["message"],
+        "Stopped after 1 s, the time limit in dbtS2.live.timeoutSeconds. The statement \
+         was cancelled on the server."
+    );
     client.shutdown();
 }
 
@@ -1742,12 +1915,13 @@ fn preview_lenses_appear_only_while_live() {
         [
             (0, "Build".to_string(), json!([uri])),
             (0, "Preview".to_string(), json!([uri])),
+            (0, "Explain".to_string(), json!([uri])),
             (0, "Preview orders".to_string(), json!([uri, "orders"])),
             (5, "Preview payments".to_string(), json!([uri, "payments"])),
             (10, "Preview paid".to_string(), json!([uri, "paid"])),
         ]
     );
-    assert_eq!(lenses[2]["command"]["command"], "dbtS2.previewCte");
+    assert_eq!(lenses[3]["command"]["command"], "dbtS2.previewCte");
     assert!(
         client
             .requests

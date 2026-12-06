@@ -27,6 +27,7 @@ mod names;
 mod navigate;
 mod no_lineage;
 mod paths;
+mod plan;
 mod preview;
 pub mod protocol;
 mod reading;

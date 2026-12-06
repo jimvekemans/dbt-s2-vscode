@@ -510,6 +510,90 @@ fn check_print_sql_opens_no_connection() {
     );
 }
 
+/// `dbt-s2 <command>` on a copy with the probe model, on the live warehouse.
+fn live_plan(name: &str, probe: &str, arguments: &[&str]) -> (Run, PathBuf) {
+    assert_eq!(std::env::var("DBT_S2_LIVE_TESTS").as_deref(), Ok("1"));
+    let (project, cache) = prepare_copy("live_shop", name);
+    std::fs::write(project.join("models/staging/probe.sql"), probe).unwrap();
+    let mut full = arguments.to_vec();
+    full.extend(["--project", text(&project), "--cache-dir", text(&cache)]);
+    (run(&full, Profile::Live), cache)
+}
+
+#[test]
+#[ignore = "needs the local warehouse: server/scripts/fixture-warehouse.sh run"]
+fn the_explain_tree_flags_repartition_and_broadcast() {
+    let (ran, _) = live_plan(
+        "explain-tree",
+        "select 1 as one\n",
+        &["explain", "customer_orders"],
+    );
+    assert_eq!(ran.code, 0, "{}", ran.stderr);
+    let lines: Vec<&str> = ran.stdout.lines().collect();
+    assert!(
+        lines[0].starts_with("customer_orders · default · plan · "),
+        "{}",
+        ran.stdout
+    );
+    let flagged: Vec<&str> = lines
+        .iter()
+        .filter(|line| line.trim_start().starts_with("! "))
+        .copied()
+        .collect();
+    assert_eq!(flagged.len(), 2, "{}", ran.stdout);
+    assert!(
+        flagged[0].contains("Rows are sent between leaves to be regrouped on region")
+    );
+    assert!(flagged[1].contains("Every row of raw_customers is copied to every leaf"));
+}
+
+#[test]
+#[ignore = "needs the local warehouse: server/scripts/fixture-warehouse.sh run"]
+fn profile_asks_first_with_the_estimate_from_the_command_line() {
+    let (ran, cache) = live_plan(
+        "profile-asks",
+        "select 1 as one\n",
+        &["profile", "order_payments"],
+    );
+    assert_eq!(ran.code, 1, "{}", ran.stderr);
+    assert!(
+        ran.stderr.contains(
+            "Profile order_payments?\n\nThis runs the whole query: about 700,000 rows are \
+             read and then discarded. It stops after 60 s.\nNot run: add --yes to run it."
+        ),
+        "{}",
+        ran.stderr
+    );
+    let log = std::fs::read_to_string(cache.join("live/statements.sql")).unwrap();
+    assert!(log.contains("explain json "), "{log}");
+    assert!(!log.contains("\nprofile "), "nothing was profiled: {log}");
+}
+
+#[test]
+#[ignore = "needs the local warehouse: server/scripts/fixture-warehouse.sh run"]
+fn a_profile_past_the_time_limit_is_stopped_on_the_warehouse() {
+    let probe = "select sleep(30) as slept_l4\n";
+    let started = Instant::now();
+    let (ran, _) = live_plan(
+        "profile-time-limit",
+        probe,
+        &["profile", "probe", "--yes", "--timeout", "1"],
+    );
+    let took = started.elapsed();
+    assert_eq!(ran.code, 1, "{}", ran.stderr);
+    assert!(
+        ran.stderr.contains("Stopped after 1 s, the time limit."),
+        "{}",
+        ran.stderr
+    );
+    let gone_by = Instant::now() + Duration::from_secs(2);
+    while count_running_queries("slept_l4") > 0 {
+        assert!(Instant::now() < gone_by, "still on the server");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    eprintln!("profile stopped; the command took {took:?}");
+}
+
 #[test]
 fn relations_for_another_target_are_listed_without_rendering() {
     let (project, cache) = prepare_copy("live_shop", "relations");

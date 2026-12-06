@@ -24,6 +24,7 @@ use s2_warehouse::{
 
 use crate::analysis::Analysis;
 use crate::check::{CheckDone, CheckJob, run_check};
+use crate::plan::{PlanJob, run_plan};
 use crate::protocol::{
     CellKind, PreviewOutcome, PreviewParams, PreviewProblem, PreviewResult,
     PreviewScope, RenderVariantName, ResultCell, ResultColumn, ResultPage,
@@ -178,6 +179,7 @@ pub enum LiveCommand {
     Preview(Box<PreviewJob>),
     Check(Box<CheckJob>),
     Scratch(Box<ScratchJob>),
+    Plan(Box<PlanJob>),
     Shutdown,
 }
 
@@ -288,9 +290,36 @@ impl LiveWorker {
                 LiveCommand::Preview(job) => self.answer_preview(&job),
                 LiveCommand::Check(job) => self.answer_check(&job),
                 LiveCommand::Scratch(job) => self.answer_scratch(&job),
+                LiveCommand::Plan(job) => self.answer_plan(&job),
                 LiveCommand::Shutdown => return,
             }
         }
+    }
+
+    fn answer_plan(&self, job: &PlanJob) {
+        let live = lock(&self.connection).clone();
+        let answer = match live {
+            Some(live) => {
+                let shared = self.find_shared_build(
+                    job.params.fallback_target.as_deref(),
+                    job.full_reads,
+                );
+                run_plan(job, &live, prepare_upstream(None, shared))
+            }
+            None => Err(PREVIEW_OFFLINE.to_string()),
+        };
+        let response = match answer {
+            Ok(result) => Response::new_ok(
+                job.id.clone(),
+                serde_json::to_value(result).unwrap_or_default(),
+            ),
+            Err(message) => Response::new_err(
+                job.id.clone(),
+                ErrorCode::RequestFailed as i32,
+                message,
+            ),
+        };
+        let _ = self.events.send(WorkerEvent::Answer(response));
     }
 
     fn answer_scratch(&self, job: &ScratchJob) {
@@ -616,7 +645,7 @@ fn choose_variant(name: Option<RenderVariantName>) -> VariantChoice {
     }
 }
 
-fn prepare_scope(scope: &PreviewScope, template: &str) -> StatementScope {
+pub(crate) fn prepare_scope(scope: &PreviewScope, template: &str) -> StatementScope {
     match scope {
         PreviewScope::Model => StatementScope::Model,
         PreviewScope::Cte { name } => StatementScope::Cte(name.clone()),

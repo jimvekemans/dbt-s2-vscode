@@ -272,6 +272,42 @@ Exit codes:
   1  the model is not in the project, or the project does not compile
   2  usage error";
 
+const EXPLAIN_HELP: &str = "\
+Examples:
+  dbt-s2 explain --project . customer_orders
+  dbt-s2 explain --project . order_payments --cte paid
+  dbt-s2 explain --project . customer_orders --output json > plan.json
+
+Sends `EXPLAIN JSON` of the statement a preview would send (missing upstream models
+read from --fallback-target or computed on the fly, as a preview does) and prints the
+plan as a tree: each step with what it works on and its estimated rows. A Repartition
+or Broadcast step, which moves rows between leaves, has one sentence below it saying
+why that costs. Nothing is run.
+
+Exit codes:
+  0  the plan was printed (or, with --print-sql, the statements were)
+  1  not sent (the guard refused it, or a table it reads is missing), rejected by
+     SingleStore, or cannot go live
+  2  usage error
+  3  cannot connect: host unreachable, login refused, encryption failed";
+
+const PROFILE_HELP: &str = "\
+Examples:
+  dbt-s2 profile --project . customer_orders
+  dbt-s2 profile --project . customer_orders --yes --timeout 120
+
+Runs the whole statement a preview would send, as `PROFILE`, counts and drops its
+rows, then reads `SHOW PROFILE JSON` on the same session and prints the plan with the
+rows and milliseconds of each step. It asks first: without --yes it prints the question
+with the plan's estimate of the rows read (an EXPLAIN is sent for it) and runs nothing.
+--timeout stops the statement on the warehouse.
+
+Exit codes:
+  0  the profile was printed (or, with --print-sql, the statements were)
+  1  not confirmed with --yes, not sent, rejected, or stopped by the time limit
+  2  usage error
+  3  cannot connect: host unreachable, login refused, encryption failed";
+
 const CHECK_HELP: &str = "\
 Examples:
   dbt-s2 check --project . order_payments
@@ -535,6 +571,14 @@ pub enum Command {
     /// Show the first rows of a model, or of one CTE of it, from SingleStore
     #[command(after_long_help = PREVIEW_HELP)]
     Preview(PreviewArgs),
+
+    /// SingleStore's plan of a model or CTE, as a tree with flagged steps
+    #[command(after_long_help = EXPLAIN_HELP)]
+    Explain(ExplainArgs),
+
+    /// Run a model or CTE whole, its rows dropped, and show what each step did
+    #[command(after_long_help = PROFILE_HELP)]
+    Profile(ProfileArgs),
 
     /// Ask SingleStore whether it accepts a model's SQL, and with which columns
     #[command(after_long_help = CHECK_HELP)]
@@ -1188,6 +1232,65 @@ pub struct PreviewArgs {
 }
 
 #[derive(Debug, Args)]
+pub struct ExplainArgs {
+    /// Model name or unique id, e.g. order_payments
+    pub model: String,
+
+    /// The plan of this CTE of the model's main query instead of the whole model
+    #[arg(long)]
+    pub cte: Option<String>,
+
+    /// dbt project whose model and profile are used (holds dbt_project.yml)
+    #[arg(long, env = "DBT_S2_PROJECT", default_value = ".")]
+    pub project: PathBuf,
+
+    #[command(flatten)]
+    pub engine: EngineArgs,
+
+    /// Seconds after which the statement is stopped on the warehouse, 1 to 600
+    #[arg(long, env = "DBT_S2_TIMEOUT_SECONDS", default_value = "60",
+          value_parser = clap::value_parser!(u32).range(1..=600))]
+    pub timeout: u32,
+
+    /// How to print the plan
+    #[arg(long, default_value = "tree")]
+    pub output: PlanOutputArg,
+
+    /// The SingleStore driver file (libadbc_driver_singlestore.so), an absolute path;
+    /// searched before the bundled and the system location
+    #[arg(long, env = "DBT_S2_DRIVER")]
+    pub driver: Option<PathBuf>,
+
+    /// Print the statements that would be sent, as SQL ending in `;`, and open no
+    /// connection; every table is assumed to exist
+    #[arg(long, env = "DBT_S2_PRINT_SQL")]
+    pub print_sql: bool,
+
+    /// Read a missing upstream model from its table under this target (the team's
+    /// shared build), when that table exists
+    #[arg(long, env = "DBT_S2_FALLBACK_TARGET")]
+    pub fallback_target: Option<String>,
+}
+
+#[derive(Debug, Args)]
+pub struct ProfileArgs {
+    #[command(flatten)]
+    pub plan: ExplainArgs,
+
+    /// Run it: without this, only the question with the plan's estimate is printed
+    #[arg(long)]
+    pub yes: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum PlanOutputArg {
+    /// One line per step, indented; a flagged step's sentence below it
+    Tree,
+    /// SingleStore's JSON, as it gave it
+    Json,
+}
+
+#[derive(Debug, Args)]
 #[group(id = "which", required = true, multiple = false)]
 pub struct CheckArgs {
     /// Model name or unique id, e.g. order_payments
@@ -1253,6 +1356,8 @@ impl Command {
             | Command::Preview(_)
             | Command::Relations(_)
             | Command::Check(_)
+            | Command::Explain(_)
+            | Command::Profile(_)
             | Command::Format(_)
             | Command::Hover(_)
             | Command::Complete(_)
@@ -1467,7 +1572,7 @@ mod tests {
         for sub in root.get_subcommands() {
             names.push(vec!["dbt-s2", sub.get_name(), "--help"]);
         }
-        assert_eq!(names.len(), 22);
+        assert_eq!(names.len(), 24);
         for argv in names {
             let error = Cli::try_parse_from(&argv).unwrap_err();
             assert_eq!(
