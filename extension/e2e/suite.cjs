@@ -2278,6 +2278,90 @@ async function readingChecks() {
   });
 }
 
+/**
+ * A real project, read-only: speed of symbol search and of colours and hovers on its largest
+ * model. Counts and times only; no name of the project reaches the results.
+ */
+async function corpusChecks() {
+  const spread = (values) => {
+    const sorted = [...values].sort((a, b) => a - b);
+    const at = (p) => sorted[Math.min(sorted.length - 1, Math.ceil((p / 100) * sorted.length) - 1)];
+    return { count: sorted.length, p50: at(50), p95: at(95), max: sorted.at(-1) };
+  };
+  await step("corpus symbols: Go to Symbol in Workspace over the whole project", async () => {
+    const e = expectations();
+    const queries = ["a", "e", "_", "id", "hub", "sat", "link", "dim", "fct", "stg", "ts", "key", "hub_", "sat_", "a.b", "s.id", "x"];
+    const times = [];
+    const answers = [];
+    for (let round = 0; round < 3; round++) {
+      for (const query of queries) {
+        const [found, ms] = await timed(() => vscode.commands.executeCommand("vscode.executeWorkspaceSymbolProvider", query));
+        times.push(ms);
+        if (round === 0) answers.push((found ?? []).length);
+      }
+    }
+    const took = spread(times);
+    e.that(took.p95 <= 100, `symbol search p95 ${took.p95} ms`);
+    return e.done({ ms: took, answers: spread(answers) });
+  });
+  await step("corpus colours and hovers: the largest model", async () => {
+    const e = expectations();
+    const models = [];
+    const walk = (dir) => {
+      for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+        const full = path.join(dir, entry.name);
+        if (entry.isDirectory()) walk(full);
+        else if (entry.name.endsWith(".sql")) models.push({ full, bytes: fs.statSync(full).size });
+      }
+    };
+    walk(path.join(root(), "models"));
+    models.sort((a, b) => b.bytes - a.bytes);
+    const largest = models[0];
+    const doc = await vscode.workspace.openTextDocument(largest.full);
+    await vscode.window.showTextDocument(doc, { preview: false });
+    const tokens = await e.wait(async () => {
+      const found = await vscode.commands.executeCommand("vscode.provideDocumentSemanticTokens", doc.uri);
+      return found?.data?.length ? found : undefined;
+    }, 60000, "the colours of the largest model");
+    const colourTimes = [];
+    for (let i = 0; i < 5; i++) {
+      const [, ms] = await timed(() => vscode.commands.executeCommand("vscode.provideDocumentSemanticTokens", doc.uri));
+      colourTimes.push(ms);
+    }
+    // After a change: the cache cannot answer.
+    const ed = vscode.window.activeTextEditor;
+    const changedTimes = [];
+    for (let i = 0; i < 3; i++) {
+      await ed.edit((b) => b.insert(new vscode.Position(doc.lineCount - 1, 0), " "));
+      const [, ms] = await timed(() => vscode.commands.executeCommand("vscode.provideDocumentSemanticTokens", doc.uri));
+      changedTimes.push(ms);
+    }
+    await vscode.commands.executeCommand("workbench.action.files.revert");
+    const hoverTimes = [];
+    let cards = 0;
+    const lines = doc.lineCount;
+    for (let i = 1; i <= 40; i++) {
+      const line = Math.floor((i * lines) / 41);
+      const text = doc.lineAt(line).text;
+      const column = text.search(/[A-Za-z_]/);
+      if (column < 0) continue;
+      const [hovers, ms] = await timed(() => vscode.commands.executeCommand("vscode.executeHoverProvider", doc.uri, new vscode.Position(line, column + 1)));
+      hoverTimes.push(ms);
+      if ((hovers ?? []).length) cards += 1;
+    }
+    const colours = spread(colourTimes);
+    const changed = spread(changedTimes);
+    e.that(changed.max <= 500, `colours after a change took ${changed.max} ms`);
+    return e.done({
+      model: { bytes: largest.bytes, lines, tokens: (tokens?.data?.length ?? 0) / 5 },
+      coloursMs: colours,
+      coloursAfterChangeMs: changed,
+      hoverMs: spread(hoverTimes),
+      hoversWithCard: cards,
+    });
+  });
+}
+
 /** The cards of hovers.md as the server's own session test places them, read in this VS Code. */
 async function readingHoverChecks() {
   await step("reading hover: every card of hovers.md that names a place in lint_vault", async () => {
@@ -2630,6 +2714,7 @@ async function run() {
       await readingBeforeSqlFolds();
     }
     if (SCENARIO === "format") await formatChecks();
+    if (SCENARIO === "corpus") await corpusChecks();
   }
   return finish();
 }
