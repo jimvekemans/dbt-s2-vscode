@@ -15,8 +15,8 @@ use s2_sql::{
 use crate::words::{self, KEYWORD_FORMS, KeywordRole, OPENS_NEXT_LIST};
 use crate::world::{FileKind, ModelKind, same_relation};
 use crate::{
-    Candidate, CandidateKind, CompletionList, NextList, ParseStep, SelectItemPlace,
-    SqlCursor, Subject, World, Writing,
+    Candidate, CandidateKind, CompletionList, InsertFormat, NextList, ParseStep,
+    SelectItemPlace, SqlCursor, Subject, World, Writing,
 };
 
 /// Reads the statement around `offset` of `sql`.
@@ -88,11 +88,12 @@ fn gather_read_names(tokens: &[Token]) -> Vec<String> {
 }
 
 fn locate_item_place(before: &str) -> SelectItemPlace {
-    let trimmed = before.trim_end();
-    let last_word_start = trimmed
-        .rfind(|character: char| !(character.is_alphanumeric() || character == '_'))
-        .map_or(0, |at| at + 1);
-    match trimmed[last_word_start..].eq_ignore_ascii_case("select") {
+    let last_word = before
+        .trim_end()
+        .rsplit(|character: char| !(character.is_alphanumeric() || character == '_'))
+        .next()
+        .unwrap_or_default();
+    match last_word.eq_ignore_ascii_case("select") {
         true => SelectItemPlace::FirstItem,
         false => SelectItemPlace::Elsewhere,
     }
@@ -150,6 +151,7 @@ impl List<'_, '_> {
         Candidate {
             label,
             grey: grey.into(),
+            format: InsertFormat::of(kind, &insert),
             insert,
             replaces: self.cursor.typed,
             filter,
@@ -276,8 +278,7 @@ impl List<'_, '_> {
             )
         });
         let mut models: Vec<_> = world
-            .models
-            .iter()
+            .list_models()
             .filter(|model| Some(model.name.as_str()) != world.edited_model())
             .map(|model| (world.usage.count_readers(&model.relation), model))
             .collect();

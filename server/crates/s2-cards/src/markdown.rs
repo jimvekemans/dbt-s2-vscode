@@ -169,15 +169,94 @@ fn is_inside_word(chars: &[char], index: usize) -> bool {
 /// As [`escape`], and a paragraph cannot start a heading, a quote or a list.
 pub(crate) fn escape_paragraph(text: &str) -> String {
     let escaped = escape(text);
-    let starts_block = escaped.starts_with(['#', '>', '-', '+', '='])
-        || escaped
-            .trim_start_matches(|c: char| c.is_ascii_digit())
-            .starts_with(['.', ')'])
-            && escaped.starts_with(|c: char| c.is_ascii_digit());
-    match starts_block {
+    let digits = escaped.chars().take_while(char::is_ascii_digit).count();
+    if digits > 0 && escaped[digits..].starts_with(['.', ')']) {
+        return format!("{}\\{}", &escaped[..digits], &escaped[digits..]);
+    }
+    match escaped.starts_with(['#', '>', '-', '+', '=']) {
         true => format!("\\{escaped}"),
         false => escaped,
     }
+}
+
+/// A sentence of the server whose backticks quote names: a name stays code whatever
+/// the repository wrote in it, and the words between the names make no markup.
+pub(crate) fn escape_sentence(sentence: &str) -> String {
+    let on_one_line = sentence.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut written = String::with_capacity(on_one_line.len());
+    for (index, part) in on_one_line.split('`').enumerate() {
+        match index {
+            0 => written.push_str(&escape_paragraph(part)),
+            _ if index % 2 == 1 => {
+                written.push('`');
+                written.push_str(part);
+                written.push('`');
+            }
+            _ => written.push_str(&escape(part)),
+        }
+    }
+    written
+}
+
+/// Shorter values would cut ordinary words.
+const SHORTEST_HIDDEN_VALUE: usize = 4;
+
+/// A value no card shows, and what stands in its place.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HiddenValue {
+    pub value: String,
+    pub shown_as: String,
+}
+
+/// `markdown` with each value replaced where it stands as written, on one line (a
+/// description is cut to one) or escaped, as a whole token: a value that begins or ends
+/// with a letter, a digit or `_` is not touched inside a longer word or name.
+pub fn hide_values(markdown: &str, hidden: &[HiddenValue]) -> String {
+    let mut forms: Vec<(String, &str)> = Vec::new();
+    for entry in hidden {
+        let value = entry.value.trim();
+        if value.chars().count() < SHORTEST_HIDDEN_VALUE {
+            continue;
+        }
+        let on_one_line = value.split_whitespace().collect::<Vec<_>>().join(" ");
+        for form in [
+            escape(value),
+            escape(&on_one_line),
+            on_one_line,
+            value.to_string(),
+        ] {
+            forms.push((form, entry.shown_as.as_str()));
+        }
+    }
+    forms.sort_by_key(|(form, _)| std::cmp::Reverse(form.len()));
+    let is_word = |c: char| c.is_alphanumeric() || c == '_';
+    let mut shown = String::with_capacity(markdown.len());
+    let mut rest = markdown;
+    let mut before: Option<char> = None;
+    while let Some(next) = rest.chars().next() {
+        let found = forms.iter().find(|(form, _)| {
+            let Some(after) = rest.strip_prefix(form.as_str()) else {
+                return false;
+            };
+            let starts_in_a_word =
+                form.starts_with(is_word) && before.is_some_and(is_word);
+            let ends_in_a_word = form.ends_with(is_word) && after.starts_with(is_word);
+            !starts_in_a_word && !ends_in_a_word
+        });
+        match found {
+            Some((form, shown_as)) => {
+                shown.push_str(shown_as);
+                before = form.chars().next_back();
+                rest = &rest[form.len()..];
+            }
+            None => {
+                shown.push(next);
+                before = Some(next);
+                rest = &rest[next.len_utf8()..];
+            }
+        }
+    }
+    shown
 }
 
 /// `[text](target)`, or the text alone when there is nowhere to go.

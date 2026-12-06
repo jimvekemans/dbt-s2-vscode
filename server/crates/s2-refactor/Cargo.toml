@@ -17,3 +17,6 @@ s2-sourcemap.workspace = true
 s2-draft.workspace = true
 s2-lint.workspace = true
 s2-functions.workspace = true
+
+[dev-dependencies]
+dbt-yaml.workspace = true

@@ -183,3 +183,27 @@ fn a_relationships_field_edited_that_should_stay_is_found() {
         .find(|difference| difference.file == Path::new(file));
     assert_eq!(at_field.map(|found| found.at.line), Some(20));
 }
+
+#[test]
+fn verification_fails_when_a_select_loses_or_gains_a_modifier() {
+    let file = "models/marts/modifiers.sql";
+    let text = "select distinct hub_customer_hkey from {{ ref('hub_customer') }}\n";
+    let vault = Vault::rename_vault().with_files(&[(file, text)]);
+    let sql = SqlText::new(text);
+    let change = |span: TextSpan, with: &str| {
+        let mut changes = ChangeSet::new("by hand".to_string(), Proof::SameResult);
+        changes.edits = vec![Edit::replace(file.into(), &sql, span, with, None)];
+        changes
+    };
+    let word = TextSpan::new(7, 15);
+    assert!(verify(&vault, &change(word, "distinct")).is_proven());
+    for (span, with) in [
+        (word, ""),
+        (word, "all"),
+        (word, "distinct straight_join"),
+        (TextSpan::new(7, 7), "sql_no_cache "),
+    ] {
+        let verdict = verify(&vault, &change(span, with));
+        assert!(!verdict.is_proven(), "`{with}`: {:?}", verdict.differences);
+    }
+}

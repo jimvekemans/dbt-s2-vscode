@@ -204,6 +204,17 @@ pub struct ImpactReport {
     pub layers: Vec<ImpactLayer>,
 }
 
+/// What an [`ImpactReport`] of one column adds up to.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ImpactCounts {
+    /// The columns its value flows into.
+    pub columns: usize,
+    /// The models those columns are in.
+    pub models: usize,
+    /// The models whose rows depend on it or on one of those columns.
+    pub row_use_models: usize,
+}
+
 /// How far around a node to look, in node hops.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Reach {

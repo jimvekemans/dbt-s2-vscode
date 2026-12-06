@@ -98,6 +98,7 @@ impl Fixture {
             default_database: DatabaseName(MODEL_DATABASE.into()),
             file,
             models: &self.models,
+            unread_models: &[],
             sources: &self.sources,
             macros: &self.macros,
             variables: &self.variables,

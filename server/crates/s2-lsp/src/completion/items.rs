@@ -5,7 +5,7 @@ use lsp_types::{
     Command, CompletionItem, CompletionItemKind, CompletionItemLabelDetails,
     CompletionTextEdit, InsertTextFormat, Position, Range, TextEdit,
 };
-use s2_complete::{Candidate, CandidateKind, NextList, Subject};
+use s2_complete::{Candidate, CandidateKind, InsertFormat, NextList, Subject};
 use s2_lineage::InputOrigin;
 use s2_sourcemap::TextSpan;
 use s2_sql::SqlText;
@@ -24,7 +24,6 @@ pub fn prepare_item(
         Position::new(start.line, start.character),
         Position::new(end.line, end.character),
     );
-    let is_snippet = has_place(&candidate.insert);
     CompletionItem {
         label: candidate.label.clone(),
         label_details: (!candidate.grey.is_empty()).then(|| {
@@ -36,9 +35,9 @@ pub fn prepare_item(
         kind: Some(find_item_kind(candidate.kind)),
         sort_text: Some(format!("{:06}", candidate.rank)),
         filter_text: Some(candidate.filter.clone()),
-        insert_text_format: Some(match is_snippet {
-            true => InsertTextFormat::SNIPPET,
-            false => InsertTextFormat::PLAIN_TEXT,
+        insert_text_format: Some(match candidate.format {
+            InsertFormat::Snippet => InsertTextFormat::SNIPPET,
+            InsertFormat::Text => InsertTextFormat::PLAIN_TEXT,
         }),
         text_edit: Some(CompletionTextEdit::Edit(TextEdit {
             range,
@@ -53,13 +52,6 @@ pub fn prepare_item(
             .map(|subject| json!({"uri": uri, "subject": subject})),
         ..CompletionItem::default()
     }
-}
-
-/// `$1`, `$2`: a place the cursor visits.
-fn has_place(insert: &str) -> bool {
-    insert
-        .match_indices('$')
-        .any(|(at, _)| insert[at + 1..].starts_with(|c: char| c.is_ascii_digit()))
 }
 
 fn find_item_kind(kind: CandidateKind) -> CompletionItemKind {
