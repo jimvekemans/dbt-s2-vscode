@@ -13,18 +13,23 @@ pub mod diagnose;
 pub use buffer::fail_analysis_of;
 mod diagnostics;
 mod documents;
+pub mod format;
 mod jinja;
 mod lint;
 mod live;
+mod names;
 mod navigate;
 mod no_lineage;
 mod paths;
 mod preview;
 pub mod protocol;
+mod reading;
 mod reports;
 mod scratch;
 mod server;
 mod shown_sql;
+mod stars;
+mod symbols;
 mod transport;
 mod waiting;
 mod worker;
@@ -37,8 +42,12 @@ use std::time::Duration;
 
 use lsp_server::{Message, RequestId, Response};
 use lsp_types::{
-    CodeActionKind, CodeActionOptions, CodeActionProviderCapability, CodeLensOptions,
-    HoverProviderCapability, OneOf, SaveOptions, ServerCapabilities, ServerInfo,
+    CallHierarchyServerCapability, CodeActionKind, CodeActionOptions,
+    CodeActionProviderCapability, CodeLensOptions, DocumentLinkOptions,
+    FoldingRangeProviderCapability, HoverProviderCapability, OneOf, SaveOptions,
+    SelectionRangeProviderCapability, SemanticTokenModifier, SemanticTokenType,
+    SemanticTokensFullOptions, SemanticTokensLegend, SemanticTokensOptions,
+    SemanticTokensServerCapabilities, ServerCapabilities, ServerInfo,
     TextDocumentSyncCapability, TextDocumentSyncKind, TextDocumentSyncOptions,
     TextDocumentSyncSaveOptions,
 };
@@ -50,7 +59,9 @@ use s2_warehouse::{ConnectionDetails, StatementLog, Warehouse, WarehouseError};
 use serde_json::Value;
 
 use crate::paths::{path_from_uri, shorten_paths};
-use crate::protocol::{InitializationOptions, PlaceholderInfo, SourceColumnPolicy};
+use crate::protocol::{
+    EditorOptions, InitializationOptions, PlaceholderInfo, SourceColumnPolicy,
+};
 
 const DEFAULT_DEBOUNCE: Duration = Duration::from_millis(300);
 
@@ -67,6 +78,7 @@ pub struct ServerOptions {
     /// Lint rule names, as the client gave them.
     pub disabled_rules: Vec<String>,
     pub as_you_type: AsYouType,
+    pub editor: EditorOptions,
 }
 
 /// Whether problems follow the text on screen or the last save.
@@ -101,6 +113,7 @@ impl ServerOptions {
                 Some(false) => AsYouType::OnSave,
                 _ => AsYouType::Diagnostics,
             },
+            editor: options.editor.unwrap_or_default(),
         }
     }
 
@@ -173,14 +186,38 @@ pub struct PendingSession {
     writer: UnixStream,
     initialize_id: RequestId,
     options: ServerOptions,
-    lens_refresh: LensRefresh,
+    refreshes: ClientRefreshes,
 }
 
-/// Whether the client asks for code lenses again when told to.
+/// Whether the client asks again for something when told to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum LensRefresh {
+pub(crate) enum Refresh {
     Supported,
     Unsupported,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ClientRefreshes {
+    pub code_lenses: Refresh,
+    pub colours: Refresh,
+    pub inlay_hints: Refresh,
+}
+
+impl ClientRefreshes {
+    fn read(capabilities: &Value) -> ClientRefreshes {
+        let supported =
+            |kind: &str| match capabilities["workspace"][kind]["refreshSupport"]
+                .as_bool()
+            {
+                Some(true) => Refresh::Supported,
+                _ => Refresh::Unsupported,
+            };
+        ClientRefreshes {
+            code_lenses: supported("codeLens"),
+            colours: supported("semanticTokens"),
+            inlay_hints: supported("inlayHint"),
+        }
+    }
 }
 
 /// Connects to the socket at `pipe` and reads the client's `initialize` request.
@@ -210,13 +247,7 @@ pub fn connect_to_pipe(pipe: &Path) -> Result<PendingSession, LspError> {
             options: ServerOptions::from_initialization(
                 InitializationOptions::default(),
             ),
-            lens_refresh: match request.params["capabilities"]["workspace"]["codeLens"]
-                ["refreshSupport"]
-                .as_bool()
-            {
-                Some(true) => LensRefresh::Supported,
-                _ => LensRefresh::Unsupported,
-            },
+            refreshes: ClientRefreshes::read(&request.params["capabilities"]),
         };
         match read_initialization(&request.params) {
             Ok(options) => {
@@ -298,7 +329,7 @@ impl PendingSession {
             self.options,
             placeholders,
             connector,
-            self.lens_refresh,
+            self.refreshes,
         );
         drop(connection);
         io_threads.join();
@@ -315,7 +346,7 @@ impl PendingSession {
     }
 }
 
-fn prepare_capabilities() -> ServerCapabilities {
+pub(crate) fn prepare_capabilities() -> ServerCapabilities {
     ServerCapabilities {
         text_document_sync: Some(TextDocumentSyncCapability::Options(
             TextDocumentSyncOptions {
@@ -340,6 +371,39 @@ fn prepare_capabilities() -> ServerCapabilities {
                 ..CodeActionOptions::default()
             },
         )),
+        semantic_tokens_provider: Some(
+            SemanticTokensServerCapabilities::SemanticTokensOptions(
+                SemanticTokensOptions {
+                    legend: prepare_colour_legend(),
+                    full: Some(SemanticTokensFullOptions::Bool(true)),
+                    ..SemanticTokensOptions::default()
+                },
+            ),
+        ),
+        folding_range_provider: Some(FoldingRangeProviderCapability::Simple(true)),
+        selection_range_provider: Some(SelectionRangeProviderCapability::Simple(true)),
+        document_link_provider: Some(DocumentLinkOptions {
+            resolve_provider: Some(false),
+            work_done_progress_options: Default::default(),
+        }),
+        workspace_symbol_provider: Some(OneOf::Left(true)),
+        document_highlight_provider: Some(OneOf::Left(true)),
+        inlay_hint_provider: Some(OneOf::Left(true)),
+        call_hierarchy_provider: Some(CallHierarchyServerCapability::Simple(true)),
+        document_formatting_provider: Some(OneOf::Left(true)),
         ..ServerCapabilities::default()
+    }
+}
+
+fn prepare_colour_legend() -> SemanticTokensLegend {
+    SemanticTokensLegend {
+        token_types: s2_outline::TOKEN_KINDS
+            .iter()
+            .map(|kind| SemanticTokenType::new(kind))
+            .collect(),
+        token_modifiers: s2_outline::TOKEN_MARKS
+            .iter()
+            .map(|mark| SemanticTokenModifier::new(mark))
+            .collect(),
     }
 }

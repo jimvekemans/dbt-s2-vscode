@@ -3047,6 +3047,7 @@ dependencies = [
  "s2-adbc",
  "s2-catalog",
  "s2-engine",
+ "s2-format",
  "s2-graph",
  "s2-lineage",
  "s2-lint",
@@ -3058,6 +3059,7 @@ dependencies = [
  "s2-warehouse",
  "serde_json",
  "sha2 0.10.9",
+ "similar",
 ]
 
 [[package]]
@@ -7878,10 +7880,13 @@ dependencies = [
  "s2-diagnose",
  "s2-draft",
  "s2-engine",
+ "s2-format",
+ "s2-functions",
  "s2-graph",
  "s2-lineage",
  "s2-lint",
  "s2-live",
+ "s2-outline",
  "s2-project",
  "s2-sourcemap",
  "s2-sql",

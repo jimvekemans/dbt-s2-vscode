@@ -123,6 +123,12 @@ pub struct BufferReport {
 
 pub enum WorkerEvent {
     Status(StatusParams),
+    /// A run of `sqlfmt` for a file ended; `None` when it was stopped.
+    Formatted {
+        uri: String,
+        run: u64,
+        outcome: Option<s2_format::FormatOutcome>,
+    },
     BufferAnalysed(Box<BufferReport>),
     /// Serve this; when given, these are all the diagnostics (by file URI).
     Published {

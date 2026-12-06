@@ -21,6 +21,7 @@ use crate::paths::uri_from_path;
 use crate::protocol::{
     ChunkPlanView, ColumnRef, FileLocation, TextPosition, TextRange,
 };
+use crate::symbols::{ProjectSymbols, gather_project_symbols};
 
 /// Lineage older than the files it was traced from, and why.
 #[derive(Debug, Clone, Default)]
@@ -77,6 +78,11 @@ impl Analysis {
         let mut index = ProjectIndex::build(project, root);
         index.engine_macros = facts.macro_names;
         index.folders = facts.folders;
+        let packages = index
+            .folders
+            .as_ref()
+            .map(|folders| folders.packages.clone());
+        index.symbols = gather_project_symbols(&index, packages.as_deref());
         Analysis {
             index: Arc::new(index),
             stale,
@@ -270,6 +276,7 @@ pub struct ProjectIndex {
     known_sources: Vec<KnownSource>,
     engine_macros: Vec<String>,
     folders: Option<ProjectFolders>,
+    symbols: ProjectSymbols,
 }
 
 /// What only the engine knows about the project.
@@ -391,6 +398,7 @@ impl ProjectIndex {
             known_sources: Vec::new(),
             engine_macros: Vec::new(),
             folders: None,
+            symbols: ProjectSymbols::default(),
         };
         (index.known_models, index.known_sources) =
             gather_known_names(&index.project.snapshot);
@@ -627,6 +635,18 @@ impl ProjectIndex {
     pub fn is_orphan(&self, path: &Path) -> bool {
         self.relative_path(path)
             .is_some_and(|relative| self.orphans.contains(&relative))
+    }
+
+    /// The macros of the project's and its packages' files: name (lower case), file,
+    /// 0-based line.
+    pub fn macro_definitions(&self) -> impl Iterator<Item = (&str, &Path, u32)> {
+        self.macros.iter().map(|(name, definition)| {
+            (name.as_str(), definition.path.as_path(), definition.line)
+        })
+    }
+
+    pub fn project_symbols(&self) -> &ProjectSymbols {
+        &self.symbols
     }
 
     pub fn has_macro(&self, name: &str) -> bool {

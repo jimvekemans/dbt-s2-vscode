@@ -74,6 +74,13 @@ pub mod method {
     /// Notification, client to server: [`super::LintOptions`]. The lint runs again on
     /// the current project and its diagnostics are published again.
     pub const LINT_OPTIONS: &str = "dbtS2/lintOptions";
+    /// Notification, client to server: [`super::EditorOptions`], whenever a setting
+    /// of the editor changes.
+    pub const EDITOR_OPTIONS: &str = "dbtS2/editorOptions";
+    /// [`super::FormatDocumentParams`] → [`super::FormatDocumentResult`], once
+    /// `sqlfmt` answered. Fails with `ContentModified` when the text changed while it
+    /// ran.
+    pub const FORMAT_DOCUMENT: &str = "dbtS2/formatDocument";
 
     /// The error code of a request about a file without lineage; the error's `data`
     /// is a [`super::NoLineage`].
@@ -128,6 +135,105 @@ pub struct InitializationOptions {
     #[serde(default)]
     #[ts(optional)]
     pub diagnostics: Option<DiagnosticsOptions>,
+    #[serde(default)]
+    #[ts(skip)]
+    pub editor: Option<EditorOptions>,
+}
+
+/// `initializationOptions.editor`, and the params of `dbtS2/editorOptions`. A part
+/// left out has its default.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase", default)]
+#[ts(export_to = "EditorOptions.ts")]
+pub struct EditorOptions {
+    pub completion: CompletionOptions,
+    pub format: FormatOptions,
+    pub inlay_hints: InlayHintOptions,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase", default)]
+#[ts(export_to = "CompletionOptions.ts")]
+pub struct CompletionOptions {
+    /// Default true.
+    pub models_as_ref: bool,
+}
+
+impl Default for CompletionOptions {
+    fn default() -> CompletionOptions {
+        CompletionOptions {
+            models_as_ref: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase", default)]
+#[ts(export_to = "FormatOptions.ts")]
+pub struct FormatOptions {
+    /// Empty: `sqlfmt` on the PATH.
+    pub sqlfmt_path: String,
+    /// Before the `-` that makes `sqlfmt` read standard input.
+    pub sqlfmt_args: Vec<String>,
+    /// For tests only; the extension never sends it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(skip)]
+    pub time_limits_ms: Option<FormatTimeLimits>,
+}
+
+/// How long `sqlfmt` may take, in milliseconds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FormatTimeLimits {
+    pub by_hand: u64,
+    pub on_save: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase", default)]
+#[ts(export_to = "InlayHintOptions.ts")]
+pub struct InlayHintOptions {
+    /// The count of columns after a star. Default true.
+    pub star_columns: bool,
+}
+
+impl Default for InlayHintOptions {
+    fn default() -> InlayHintOptions {
+        InlayHintOptions { star_columns: true }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "FormatDocumentParams.ts")]
+pub struct FormatDocumentParams {
+    pub uri: String,
+    /// Format on save: `sqlfmt` gets less time.
+    pub on_save: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(tag = "outcome", rename_all = "camelCase")]
+#[ts(export_to = "FormatDocumentResult.ts")]
+pub enum FormatDocumentResult {
+    /// One edit that replaces the whole text.
+    Formatted {
+        edits: Vec<TextEditView>,
+    },
+    Unchanged,
+    /// `message` is the one line the user reads.
+    NotFormatted {
+        message: String,
+    },
+}
+
+/// LSP's `TextEdit`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "TextEditView.ts")]
+pub struct TextEditView {
+    pub range: TextRange,
+    pub new_text: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]

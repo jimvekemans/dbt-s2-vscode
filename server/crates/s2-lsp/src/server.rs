@@ -4,6 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -18,8 +19,17 @@ use lsp_types::notification::{
     PublishDiagnostics,
 };
 use lsp_types::request::{
-    CodeActionRequest, CodeLensRequest, DocumentSymbolRequest, GotoDefinition,
-    HoverRequest, References, Request as _,
+    CallHierarchyIncomingCalls, CallHierarchyOutgoingCalls, CallHierarchyPrepare,
+    CodeActionRequest, CodeLensRequest, DocumentHighlightRequest, DocumentLinkRequest,
+    DocumentSymbolRequest, FoldingRangeRequest, Formatting, GotoDefinition,
+    HoverRequest, InlayHintRequest, References, Request as _, SelectionRangeRequest,
+    SemanticTokensFullRequest, WorkspaceSymbolRequest,
+};
+use lsp_types::{
+    CallHierarchyIncomingCallsParams, CallHierarchyOutgoingCallsParams,
+    CallHierarchyPrepareParams, DocumentFormattingParams, DocumentHighlightParams,
+    DocumentLinkParams, FoldingRangeParams, InlayHintParams, SelectionRangeParams,
+    SemanticTokensParams, WorkspaceSymbolParams,
 };
 use lsp_types::{
     CodeAction, CodeActionKind, CodeActionOrCommand, CodeActionParams, CodeLens,
@@ -43,6 +53,10 @@ use crate::buffer::{
 use crate::describe::hover_for_spot;
 use crate::diagnostics::read_fix_data;
 use crate::documents::{DocumentStore, TextChange};
+use crate::format::{
+    Occasion, format_file_text, is_sql_file, prepare_format_result,
+    prepare_sqlfmt_command,
+};
 use crate::lint::{prepare_chunk_lens, prepare_explain_actions};
 use crate::live::{
     LiveState, MetaCommand, describe_connection_target, find_target, spawn_meta_worker,
@@ -58,22 +72,31 @@ use crate::preview::{
 };
 use crate::protocol::{
     CellText, CellTextParams, ChunkPlanParams, ChunkPlanView, CompiledSqlParams,
-    ConnectionPhase, DocumentPosition, ExplainRuleParams, FileLocation, GoLiveParams,
-    ImpactReportParams, LintOptions, MapDirection, MapRangeParams, MappedRanges,
-    NeighbourhoodParams, NoLineage, NoLineageReason, PlaceholderInfo, PreviewParams,
-    RuleExplanation, StatementLog, StatusParams, StatusPhase, TextAnalysedOutcome,
-    TextAnalysedParams, TextPosition, TextRange, TraceLevelParams, command, method,
+    ConnectionPhase, DocumentPosition, EditorOptions, ExplainRuleParams, FileLocation,
+    FormatDocumentParams, FormatDocumentResult, GoLiveParams, ImpactReportParams,
+    LintOptions, MapDirection, MapRangeParams, MappedRanges, NeighbourhoodParams,
+    NoLineage, NoLineageReason, PlaceholderInfo, PreviewParams, RuleExplanation,
+    StatementLog, StatusParams, StatusPhase, TextAnalysedOutcome, TextAnalysedParams,
+    TextPosition, TextRange, TraceLevelParams, command, method,
+};
+use crate::reading::{
+    ModelView, OnScreen, gather_colours, gather_document_links, gather_folding_ranges,
+    gather_highlights, gather_macro_symbols, gather_readers, gather_reads,
+    gather_selection_ranges, gather_star_hints, node_of_item, prepare_model_item,
 };
 use crate::reports::{
     map_range, prepare_compiled_sql, prepare_coverage, prepare_impact_report,
     prepare_neighbourhood, prepare_trace_level, reach_of, variant_of,
 };
 use crate::scratch::{FileRole, check_scratch_text, find_file_role};
+use crate::symbols::answer_workspace_symbols;
 use crate::waiting::{Moment, select_published};
 use crate::worker::{
     BufferReport, BufferText, WorkerCommand, WorkerEvent, spawn_worker,
 };
-use crate::{AsYouType, LensRefresh, LspError, ServerOptions, WarehouseConnector};
+use crate::{
+    AsYouType, ClientRefreshes, LspError, Refresh, ServerOptions, WarehouseConnector,
+};
 
 /// How long a preview waits for a save of its model to be read.
 const SAVE_WAIT: Duration = Duration::from_secs(5);
@@ -93,8 +116,14 @@ struct State {
     connection: Option<s2_engine::ConnectionStatus>,
     relations_to_sync: Vec<s2_live::RelationToSync>,
     cache_dir: PathBuf,
-    lens_refresh: LensRefresh,
-    lens_refreshes: u32,
+    refreshes: ClientRefreshes,
+    /// Requests the server sent, for their ids.
+    requests_sent: u32,
+    editor: EditorOptions,
+    /// By URI: the one `sqlfmt` run of the file, and who waits for it.
+    formats: HashMap<String, RunningFormat>,
+    next_format_run: u64,
+    events: Sender<WorkerEvent>,
     /// Saved files the index worker has not read yet.
     unread_saves: BTreeSet<PathBuf>,
     /// Previews waiting for a save of their model to be read.
@@ -156,6 +185,23 @@ const SQL_NOT_COMPLETE: &str =
 const READING_AGAIN: &str =
     "\n_From before your last change: the project is being read again._\n";
 
+struct RunningFormat {
+    run: u64,
+    /// The text `sqlfmt` was given.
+    text: String,
+    waiting: Vec<(RequestId, FormatReply)>,
+    stop: Arc<AtomicBool>,
+}
+
+/// Which request a format answers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FormatReply {
+    /// `dbtS2/formatDocument`
+    Verdict,
+    /// `textDocument/formatting`: the edits or none.
+    Edits,
+}
+
 struct WaitingPreview {
     id: RequestId,
     params: PreviewParams,
@@ -170,12 +216,14 @@ pub fn run(
     options: ServerOptions,
     placeholders: Vec<PlaceholderInfo>,
     connector: Arc<dyn WarehouseConnector>,
-    lens_refresh: LensRefresh,
+    refreshes: ClientRefreshes,
 ) -> Result<(), LspError> {
     wait_for_initialized(connection)?;
     let (event_sender, events) = crossbeam_channel::unbounded();
     let cache_dir = options.cache_dir();
     let as_you_type = options.as_you_type;
+    let editor = options.editor.clone();
+    let format_events = event_sender.clone();
     let root = options.project_root();
     let (commands, worker) = spawn_worker(options, placeholders, event_sender.clone())
         .map_err(|error| LspError::Io(error.to_string()))?;
@@ -206,8 +254,12 @@ pub fn run(
         connection: None,
         relations_to_sync: Vec::new(),
         cache_dir,
-        lens_refresh,
-        lens_refreshes: 0,
+        refreshes,
+        requests_sent: 0,
+        editor,
+        formats: HashMap::new(),
+        next_format_run: 0,
+        events: format_events,
         unread_saves: BTreeSet::new(),
         waiting: Vec::new(),
         running: HashMap::new(),
@@ -291,6 +343,9 @@ fn handle_message(
                 send(connection, response);
             }
         }
+        Message::Request(request) if is_format_request(&request) => {
+            start_format(connection, state, request);
+        }
         Message::Request(request) if is_live_request(&request) => {
             if request.method == method::GO_OFFLINE {
                 cancel_previews(connection, state);
@@ -309,6 +364,22 @@ fn handle_message(
                 serde_json::from_value::<RequestId>(note.params["id"].clone())
             {
                 cancel_preview(connection, state, &id);
+                cancel_format(connection, state, &id);
+            }
+        }
+        Message::Notification(note) if note.method == method::EDITOR_OPTIONS => {
+            match serde_json::from_value::<EditorOptions>(note.params) {
+                Ok(options) => apply_editor_options(connection, state, options),
+                Err(error) => {
+                    let params = LogMessageParams {
+                        typ: MessageType::WARNING,
+                        message: format!("invalid params for {}: {error}", note.method),
+                    };
+                    send(
+                        connection,
+                        Notification::new(LogMessage::METHOD.to_string(), params),
+                    );
+                }
             }
         }
         Message::Notification(note) if note.method == method::LINT_OPTIONS => {
@@ -859,6 +930,10 @@ fn apply_event(connection: &Connection, state: &mut State, event: WorkerEvent) {
     match event {
         WorkerEvent::BufferAnalysed(report) => {
             apply_buffer_report(connection, state, *report);
+            refresh_reading_aids(connection, state);
+        }
+        WorkerEvent::Formatted { uri, run, outcome } => {
+            answer_format(connection, state, &uri, run, outcome);
         }
         WorkerEvent::Status(status) => {
             state.reading_again = status.phase == StatusPhase::Indexing;
@@ -904,6 +979,7 @@ fn apply_event(connection: &Connection, state: &mut State, event: WorkerEvent) {
             state.unread_saves.clear();
             start_waiting_previews(connection, state, false);
             refresh_code_lenses(connection, state);
+            refresh_reading_aids(connection, state);
         }
         WorkerEvent::Diagnostics(diagnostics) => {
             publish_diagnostics(connection, state, diagnostics);
@@ -1031,6 +1107,9 @@ fn dispatch(
             return reply(actions);
         }
         _ => {}
+    }
+    if let Some(answer) = answer_reading(state, request) {
+        return answer;
     }
     let document_uri = request.params["textDocument"]["uri"]
         .as_str()
@@ -1581,14 +1660,44 @@ fn cancel_previews(connection: &Connection, state: &mut State) {
 }
 
 fn refresh_code_lenses(connection: &Connection, state: &mut State) {
-    if state.lens_refresh != LensRefresh::Supported {
-        return;
+    if state.refreshes.code_lenses == Refresh::Supported {
+        ask_to_refresh(connection, state, "workspace/codeLens/refresh");
     }
-    state.lens_refreshes += 1;
-    let id = RequestId::from(format!("dbt-s2-code-lens-{}", state.lens_refreshes));
-    let request =
-        Request::new(id, "workspace/codeLens/refresh".to_string(), Value::Null);
-    send(connection, request);
+}
+
+/// Colours and hints follow the newest analysis.
+fn refresh_reading_aids(connection: &Connection, state: &mut State) {
+    if state.refreshes.colours == Refresh::Supported {
+        ask_to_refresh(connection, state, "workspace/semanticTokens/refresh");
+    }
+    refresh_inlay_hints(connection, state);
+}
+
+fn refresh_inlay_hints(connection: &Connection, state: &mut State) {
+    if state.refreshes.inlay_hints == Refresh::Supported {
+        ask_to_refresh(connection, state, "workspace/inlayHint/refresh");
+    }
+}
+
+fn ask_to_refresh(connection: &Connection, state: &mut State, method: &str) {
+    state.requests_sent += 1;
+    let id = RequestId::from(format!("dbt-s2-refresh-{}", state.requests_sent));
+    send(
+        connection,
+        Request::new(id, method.to_string(), Value::Null),
+    );
+}
+
+fn apply_editor_options(
+    connection: &Connection,
+    state: &mut State,
+    options: EditorOptions,
+) {
+    let hints_changed = options.inlay_hints != state.editor.inlay_hints;
+    state.editor = options;
+    if hints_changed {
+        refresh_inlay_hints(connection, state);
+    }
 }
 
 fn read_cell(state: &State, params: CellTextParams) -> Answer {
@@ -1966,6 +2075,359 @@ fn move_links(
     }
     moved.push_str(rest);
     moved
+}
+
+/// The text the editor shows: the open document, else the file as saved.
+fn read_text_on_screen(state: &State, uri: &str) -> String {
+    if let Some(document) = state.documents.find(uri) {
+        return document.text.clone();
+    }
+    if let Some(file) = state
+        .analysis
+        .as_ref()
+        .and_then(|analysis| find_file(analysis, uri))
+    {
+        return file.template.as_str().to_string();
+    }
+    path_from_uri(uri)
+        .and_then(|path| std::fs::read_to_string(path).ok())
+        .unwrap_or_default()
+}
+
+fn with_on_screen<T>(
+    state: &State,
+    uri: &str,
+    answer: impl FnOnce(&OnScreen) -> T,
+) -> T {
+    let project = state.analysis.as_ref();
+    let view = project
+        .filter(|analysis| find_file(analysis, uri).is_some())
+        .map(|analysis| prepare_view(state, analysis, uri));
+    let text = read_text_on_screen(state, uri);
+    let model = view.as_ref().and_then(|view| {
+        Some(ModelView {
+            analysis: &view.analysis,
+            file: find_file(&view.analysis, uri)?,
+            change: &view.change,
+        })
+    });
+    answer(&OnScreen {
+        text: &text,
+        model,
+        project,
+    })
+}
+
+const READING_METHODS: [&str; 11] = [
+    SemanticTokensFullRequest::METHOD,
+    FoldingRangeRequest::METHOD,
+    SelectionRangeRequest::METHOD,
+    DocumentLinkRequest::METHOD,
+    DocumentHighlightRequest::METHOD,
+    InlayHintRequest::METHOD,
+    WorkspaceSymbolRequest::METHOD,
+    CallHierarchyPrepare::METHOD,
+    CallHierarchyIncomingCalls::METHOD,
+    CallHierarchyOutgoingCalls::METHOD,
+    DocumentSymbolRequest::METHOD,
+];
+
+/// The reading aids, on any file and before the project is read; `None` for other
+/// requests, and for the outline of a model, which the analysis answers.
+fn answer_reading(state: &State, request: &Request) -> Option<Answer> {
+    if !READING_METHODS.contains(&request.method.as_str()) {
+        return None;
+    }
+    if request.method == DocumentSymbolRequest::METHOD {
+        let uri = request.params["textDocument"]["uri"].as_str()?;
+        let is_model = state
+            .analysis
+            .as_ref()
+            .is_some_and(|analysis| find_file(analysis, uri).is_some());
+        if is_model {
+            return None;
+        }
+        return Some(reply(gather_macro_symbols(&read_text_on_screen(
+            state, uri,
+        ))));
+    }
+    Some(answer_reading_request(state, request))
+}
+
+fn is_sql_uri(uri: &str) -> bool {
+    path_from_uri(uri).is_some_and(|path| is_sql_file(&path))
+}
+
+fn answer_reading_request(state: &State, request: &Request) -> Answer {
+    match request.method.as_str() {
+        SemanticTokensFullRequest::METHOD => {
+            let params: SemanticTokensParams = parse(request)?;
+            let uri = params.text_document.uri.as_str();
+            if !is_sql_uri(uri) {
+                return reply(lsp_types::SemanticTokens::default());
+            }
+            reply(with_on_screen(state, uri, gather_colours))
+        }
+        FoldingRangeRequest::METHOD => {
+            let params: FoldingRangeParams = parse(request)?;
+            let uri = params.text_document.uri.as_str();
+            match is_sql_uri(uri) {
+                true => reply(gather_folding_ranges(&read_text_on_screen(state, uri))),
+                false => reply(Vec::<lsp_types::FoldingRange>::new()),
+            }
+        }
+        SelectionRangeRequest::METHOD => {
+            let params: SelectionRangeParams = parse(request)?;
+            let uri = params.text_document.uri.as_str();
+            if !is_sql_uri(uri) {
+                return Ok(Value::Null);
+            }
+            reply(with_on_screen(state, uri, |on_screen| {
+                gather_selection_ranges(on_screen, &params.positions)
+            }))
+        }
+        DocumentLinkRequest::METHOD => {
+            let params: DocumentLinkParams = parse(request)?;
+            let uri = params.text_document.uri.as_str();
+            reply(with_on_screen(state, uri, gather_document_links))
+        }
+        DocumentHighlightRequest::METHOD => {
+            let params: DocumentHighlightParams = parse(request)?;
+            let at = &params.text_document_position_params;
+            let uri = at.text_document.uri.as_str();
+            reply(with_on_screen(state, uri, |on_screen| {
+                gather_highlights(on_screen, at.position)
+            }))
+        }
+        InlayHintRequest::METHOD => {
+            let params: InlayHintParams = parse(request)?;
+            if !state.editor.inlay_hints.star_columns {
+                return reply(Vec::<lsp_types::InlayHint>::new());
+            }
+            let uri = params.text_document.uri.as_str();
+            reply(with_on_screen(state, uri, |on_screen| {
+                gather_star_hints(on_screen, params.range)
+            }))
+        }
+        WorkspaceSymbolRequest::METHOD => {
+            let params: WorkspaceSymbolParams = parse(request)?;
+            let Some(analysis) = &state.analysis else {
+                return reply(Vec::<lsp_types::SymbolInformation>::new());
+            };
+            let symbols = analysis.project_symbols();
+            reply(answer_workspace_symbols(
+                symbols,
+                &analysis.root,
+                &params.query,
+            ))
+        }
+        CallHierarchyPrepare::METHOD => {
+            let params: CallHierarchyPrepareParams = parse(request)?;
+            let at = &params.text_document_position_params;
+            let uri = at.text_document.uri.as_str();
+            let Some(path) = path_from_uri(uri) else {
+                return Ok(Value::Null);
+            };
+            let item = with_on_screen(state, uri, |on_screen| {
+                prepare_model_item(on_screen, &path, at.position)
+            });
+            reply(item.map(|item| vec![item]))
+        }
+        CallHierarchyIncomingCalls::METHOD => {
+            let params: CallHierarchyIncomingCallsParams = parse(request)?;
+            let found = state
+                .analysis
+                .as_ref()
+                .zip(node_of_item(&params.item))
+                .map(|(analysis, node)| gather_readers(analysis, &node));
+            reply(found.unwrap_or_default())
+        }
+        CallHierarchyOutgoingCalls::METHOD => {
+            let params: CallHierarchyOutgoingCallsParams = parse(request)?;
+            let text = read_text_on_screen(state, params.item.uri.as_str());
+            let found = state
+                .analysis
+                .as_ref()
+                .zip(node_of_item(&params.item))
+                .map(|(analysis, node)| gather_reads(analysis, &node, &text));
+            reply(found.unwrap_or_default())
+        }
+        other => Err(Refusal::Plain(
+            ErrorCode::MethodNotFound,
+            format!("unknown method {other}"),
+        )),
+    }
+}
+
+fn is_format_request(request: &Request) -> bool {
+    request.method == method::FORMAT_DOCUMENT || request.method == Formatting::METHOD
+}
+
+/// Hands the text on screen to `sqlfmt` on a thread of its own; the answer is sent
+/// when it reports. A request for a file whose `sqlfmt` runs on the same text waits
+/// for that run; on another text, that run is stopped.
+fn start_format(connection: &Connection, state: &mut State, request: Request) {
+    let id = request.id.clone();
+    let parsed = match request.method.as_str() {
+        method::FORMAT_DOCUMENT => serde_json::from_value::<FormatDocumentParams>(
+            request.params,
+        )
+        .map(|params| {
+            let occasion = match params.on_save {
+                true => Occasion::OnSave,
+                false => Occasion::ByHand,
+            };
+            (params.uri, occasion, FormatReply::Verdict)
+        }),
+        _ => serde_json::from_value::<DocumentFormattingParams>(request.params).map(
+            |params| {
+                let uri = params.text_document.uri.as_str().to_string();
+                (uri, Occasion::ByHand, FormatReply::Edits)
+            },
+        ),
+    };
+    let (uri, occasion, reply) = match parsed {
+        Ok(parsed) => parsed,
+        Err(error) => {
+            let message = format!("invalid params for {}: {error}", request.method);
+            let response =
+                Response::new_err(id, ErrorCode::InvalidParams as i32, message);
+            return send(connection, response);
+        }
+    };
+    if state.shutdown_requested {
+        let response = Response::new_err(
+            id,
+            ErrorCode::InvalidRequest as i32,
+            "shutting down".to_string(),
+        );
+        return send(connection, response);
+    }
+    let text = read_text_on_screen(state, &uri);
+    if let Some(running) = state.formats.get_mut(&uri) {
+        if running.text == text {
+            running.waiting.push((id, reply));
+            return;
+        }
+        let replaced = state.formats.remove(&uri);
+        if let Some(replaced) = replaced {
+            replaced.stop.store(true, Ordering::Relaxed);
+            for (waiting, _) in replaced.waiting {
+                send(connection, refuse_modified(waiting));
+            }
+        }
+    }
+    state.next_format_run += 1;
+    let run = state.next_format_run;
+    let stop = Arc::new(AtomicBool::new(false));
+    let path = path_from_uri(&uri).unwrap_or_else(|| PathBuf::from(&uri));
+    let command = prepare_sqlfmt_command(&state.editor.format, &state.root, occasion);
+    let events = state.events.clone();
+    let job_text = text.clone();
+    let job_stop = stop.clone();
+    let job_uri = uri.clone();
+    let started = std::thread::Builder::new()
+        .name("dbt-s2-sqlfmt".to_string())
+        .spawn(move || {
+            let outcome = format_file_text(&path, &job_text, &command, &job_stop);
+            let _ = events.send(WorkerEvent::Formatted {
+                uri: job_uri,
+                run,
+                outcome,
+            });
+        });
+    if let Err(error) = started {
+        let message = format!("cannot start formatting: {error}");
+        let response = Response::new_err(id, ErrorCode::InternalError as i32, message);
+        return send(connection, response);
+    }
+    state.formats.insert(
+        uri,
+        RunningFormat {
+            run,
+            text,
+            waiting: vec![(id, reply)],
+            stop,
+        },
+    );
+}
+
+fn refuse_modified(id: RequestId) -> Response {
+    Response::new_err(
+        id,
+        ErrorCode::ContentModified as i32,
+        "The text changed while sqlfmt ran.".to_string(),
+    )
+}
+
+/// Edits are only for the text `sqlfmt` was given.
+fn answer_format(
+    connection: &Connection,
+    state: &mut State,
+    uri: &str,
+    run: u64,
+    outcome: Option<s2_format::FormatOutcome>,
+) {
+    if state
+        .formats
+        .get(uri)
+        .is_none_or(|running| running.run != run)
+    {
+        return;
+    }
+    let Some(running) = state.formats.remove(uri) else {
+        return;
+    };
+    let unchanged = read_text_on_screen(state, uri) == running.text;
+    for (id, reply) in running.waiting {
+        let response = match (&outcome, unchanged) {
+            (None, _) => Response::new_err(
+                id,
+                ErrorCode::RequestCanceled as i32,
+                "cancelled".to_string(),
+            ),
+            (Some(_), false) => refuse_modified(id),
+            (Some(outcome), true) => {
+                let result = prepare_format_result(&running.text, outcome.clone());
+                let value = match (reply, result) {
+                    (FormatReply::Verdict, result) => serde_json::to_value(result),
+                    (FormatReply::Edits, FormatDocumentResult::Formatted { edits }) => {
+                        serde_json::to_value(edits)
+                    }
+                    (FormatReply::Edits, _) => Ok(Value::Array(Vec::new())),
+                };
+                Response::new_ok(id, value.unwrap_or_default())
+            }
+        };
+        send(connection, response);
+    }
+}
+
+/// `$/cancelRequest` for a format: that request is answered at once; with nobody
+/// left waiting, `sqlfmt` is killed.
+fn cancel_format(connection: &Connection, state: &mut State, id: &RequestId) {
+    let Some(uri) = state
+        .formats
+        .iter()
+        .find(|(_, running)| running.waiting.iter().any(|(waiting, _)| waiting == id))
+        .map(|(uri, _)| uri.clone())
+    else {
+        return;
+    };
+    let Some(running) = state.formats.get_mut(&uri) else {
+        return;
+    };
+    running.waiting.retain(|(waiting, _)| waiting != id);
+    if running.waiting.is_empty() {
+        running.stop.store(true, Ordering::Relaxed);
+        state.formats.remove(&uri);
+    }
+    let response = Response::new_err(
+        id.clone(),
+        ErrorCode::RequestCanceled as i32,
+        "cancelled".to_string(),
+    );
+    send(connection, response);
 }
 
 #[cfg(test)]
