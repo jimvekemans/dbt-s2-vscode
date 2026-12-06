@@ -1,5 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
+use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 
 use super::*;
 
@@ -772,4 +774,440 @@ fn a_missing_outcome_is_unclear() {
     );
     assert_eq!(facts.bare, BareVerdict::Refused);
     assert!(!facts.aggregate);
+}
+
+const LIVE_COMMAND: &str = "server/scripts/fixture-warehouse.sh run --as ro -- cargo test -p s2-functions every_function_was_measured_on_the_engine -- --ignored";
+const NAMES_PER_BATCH: usize = 25;
+const CLIENTS: usize = 3;
+const NAMES_LISTED: usize = 40;
+/// Precedes every statement, so that the client's output can be told apart per statement.
+const PROBE_MARK: &str = "@@probe ";
+/// The client's own failures to reach or keep the server; the engine's refusals have
+/// other codes.
+const CLIENT_ERRORS: [u32; 4] = [2002, 2003, 2006, 2013];
+
+/// What `fixture-warehouse.sh run` sets. The container's own client connects to its own
+/// server, so the host and port are not used.
+struct LiveEnvironment {
+    container: String,
+    user: String,
+    password: String,
+    database: String,
+}
+
+fn read_live_environment(
+    lookup: impl Fn(&str) -> Option<String>,
+) -> Result<LiveEnvironment, String> {
+    let get = |name: &str| {
+        lookup(name).ok_or_else(|| format!("{name} is not set: run {LIVE_COMMAND}"))
+    };
+    if get("DBT_S2_LIVE_TESTS")? != "1" {
+        return Err(format!("DBT_S2_LIVE_TESTS is not 1: run {LIVE_COMMAND}"));
+    }
+    Ok(LiveEnvironment {
+        container: lookup("SINGLESTORE_CONTAINER").unwrap_or("singlestore".to_string()),
+        user: get("SINGLESTORE_USER")?,
+        password: get("SINGLESTORE_PASS")?,
+        database: get("SINGLESTORE_DB")?,
+    })
+}
+
+/// One answer per statement of a script that put a mark line before each statement line:
+/// results follow their mark on stdout, refusals are named on stderr by the script's line.
+fn read_client_output(
+    stdout: &str,
+    stderr: &str,
+    count: usize,
+) -> Result<Vec<EngineAnswer>, String> {
+    let mut plans: Vec<Option<Vec<String>>> = vec![None; count];
+    let mut current = None;
+    for line in stdout.lines() {
+        if let Some(index) = line.strip_prefix(PROBE_MARK) {
+            let index: usize = index.parse().map_err(|_| format!("mark {line:?}"))?;
+            let plan = plans
+                .get_mut(index)
+                .ok_or(format!("mark {index} of {count} statements"))?;
+            *plan = Some(Vec::new());
+            current = Some(index);
+        } else if let Some(plan) = current.and_then(|index| plans[index].as_mut()) {
+            plan.push(line.to_string());
+        }
+    }
+    let mut refusals: BTreeMap<usize, (u32, String)> = BTreeMap::new();
+    for line in stderr.lines().filter(|line| !line.trim().is_empty()) {
+        let parsed = line
+            .strip_prefix("ERROR ")
+            .and_then(|rest| rest.split_once(' '))
+            .and_then(|(code, rest)| Some((code.parse::<u32>().ok()?, rest)))
+            .and_then(|(code, rest)| Some((code, rest.split_once(") at line ")?.1)))
+            .and_then(|(code, rest)| {
+                let (at, message) = rest.split_once(": ")?;
+                Some((code, at.parse::<usize>().ok()?, message))
+            });
+        let Some((code, at, message)) = parsed else {
+            return Err(format!("the client said: {line}"));
+        };
+        if CLIENT_ERRORS.contains(&code) {
+            return Err(format!("the client failed at line {at}: {code} {message}"));
+        }
+        let statement = at
+            .checked_sub(2)
+            .filter(|at| at % 2 == 0 && at / 2 < count)
+            .map(|at| at / 2)
+            .ok_or_else(|| format!("an error at line {at}: {code} {message}"))?;
+        refusals.insert(statement, (code, message.to_string()));
+    }
+    plans
+        .into_iter()
+        .enumerate()
+        .map(|(index, plan)| match (plan, refusals.remove(&index)) {
+            (None, _) => Err(format!("statement {index} was never reached")),
+            (Some(_), Some((code, message))) => {
+                Ok(EngineAnswer::Refused { code, message })
+            }
+            (Some(plan), None) if plan.is_empty() => Err(format!(
+                "statement {index} has neither a plan nor a refusal"
+            )),
+            (Some(plan), None) => Ok(EngineAnswer::Accepted { plan }),
+        })
+        .collect()
+}
+
+/// Sends constant selects through the container's client, which goes on after a refusal.
+fn send_statements(
+    environment: &LiveEnvironment,
+    statements: &[&str],
+) -> Vec<EngineAnswer> {
+    let mut script = String::new();
+    for (index, statement) in statements.iter().enumerate() {
+        assert!(
+            statement.starts_with("select ")
+                || statement.starts_with("explain select "),
+            "{statement}"
+        );
+        assert!(!statement.contains(['\n', ';']), "{statement}");
+        script.push_str(&format!("select '{PROBE_MARK}{index}';\n{statement};\n"));
+    }
+    let mut client = Command::new("docker")
+        .args([
+            "exec",
+            "-i",
+            "-e",
+            "MYSQL_PWD",
+            &environment.container,
+            "singlestore",
+        ])
+        .arg(format!("-u{}", environment.user))
+        .args(["--force", "-N", "-B", &environment.database])
+        .env("MYSQL_PWD", &environment.password)
+        .env_remove("SINGLESTORE_PASS")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("docker starts");
+    let mut stdin = client.stdin.take().expect("stdin is piped");
+    let output = std::thread::scope(|scope| {
+        scope.spawn(move || stdin.write_all(script.as_bytes()));
+        client.wait_with_output().expect("the client ends")
+    });
+    let stderr: String = String::from_utf8_lossy(&output.stderr)
+        .lines()
+        .filter(|line| !line.contains("getopt") && !line.contains("Using a password"))
+        .map(|line| format!("{line}\n"))
+        .collect();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    read_client_output(&stdout, &stderr, statements.len())
+        .unwrap_or_else(|reason| panic!("{reason} (client {})", output.status))
+}
+
+fn read_engine_version(environment: &LiveEnvironment) -> String {
+    match send_statements(environment, &["select @@memsql_version"]).as_slice() {
+        [EngineAnswer::Accepted { plan }] => plan.join(" "),
+        answers => format!("{answers:?}"),
+    }
+}
+
+fn measure_batch(
+    environment: &LiveEnvironment,
+    names: &[&str],
+) -> Vec<MeasuredFunction> {
+    let planned: Vec<(&str, Vec<Probe>)> = names
+        .iter()
+        .map(|name| (*name, plan_probes(name)))
+        .collect();
+    let statements: Vec<&str> = planned
+        .iter()
+        .flat_map(|(_, probes)| probes.iter().map(|probe| probe.statement.as_str()))
+        .collect();
+    let mut answers = send_statements(environment, &statements).into_iter();
+    planned
+        .iter()
+        .map(|(name, probes)| {
+            let outcomes: Vec<ProbeOutcome> = probes
+                .iter()
+                .zip(answers.by_ref())
+                .map(|(probe, answer)| ProbeOutcome {
+                    form: probe.form,
+                    answer,
+                })
+                .collect();
+            read_probe_outcomes(name, &outcomes)
+        })
+        .collect()
+}
+
+/// What the engine says now about each name, in the order given.
+fn measure_functions(
+    environment: &LiveEnvironment,
+    names: &[&str],
+) -> Vec<MeasuredFunction> {
+    std::thread::scope(|scope| {
+        let workers: Vec<_> = names
+            .chunks(names.len().div_ceil(CLIENTS).max(1))
+            .map(|share| {
+                scope.spawn(|| {
+                    share
+                        .chunks(NAMES_PER_BATCH)
+                        .flat_map(|batch| measure_batch(environment, batch))
+                        .collect::<Vec<_>>()
+                })
+            })
+            .collect();
+        workers
+            .into_iter()
+            .flat_map(|worker| {
+                worker
+                    .join()
+                    .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+            })
+            .collect()
+    })
+}
+
+fn describe_verdicts(
+    place: &str,
+    recorded: &BTreeMap<usize, Verdict>,
+    now: &BTreeMap<usize, Verdict>,
+) -> Vec<String> {
+    let counts: BTreeSet<usize> = recorded.keys().chain(now.keys()).copied().collect();
+    let name = |verdict: Option<&Verdict>| {
+        verdict.map_or("none".to_string(), |verdict| {
+            format!("{verdict:?}").to_lowercase()
+        })
+    };
+    counts
+        .into_iter()
+        .filter(|count| recorded.get(count) != now.get(count))
+        .map(|count| {
+            format!(
+                "{place} {count}: recorded {}, now {}",
+                name(recorded.get(&count)),
+                name(now.get(&count))
+            )
+        })
+        .collect()
+}
+
+fn describe_differences(
+    recorded: &MeasuredFunction,
+    now: &MeasuredFunction,
+) -> Vec<String> {
+    let mut differences = Vec::new();
+    for place in Place::ALL {
+        differences.extend(describe_verdicts(
+            place.key(),
+            recorded.verdicts(place),
+            now.verdicts(place),
+        ));
+    }
+    if recorded.bare != now.bare {
+        differences.push(format!(
+            "bare: recorded {:?}, now {:?}",
+            recorded.bare, now.bare
+        ));
+    }
+    if recorded.aggregate != now.aggregate {
+        differences.push(format!(
+            "aggregate: recorded {}, now {}",
+            recorded.aggregate, now.aggregate
+        ));
+    }
+    if recorded.not_supported != now.not_supported {
+        differences.push(format!(
+            "not_supported: recorded {:?}, now {:?}",
+            recorded.not_supported, now.not_supported
+        ));
+    }
+    differences
+}
+
+/// The names whose facts differ, at most `NAMES_LISTED` of them; `None` when none does.
+fn write_differences_message(
+    recorded: &[MeasuredFunction],
+    now: &[MeasuredFunction],
+) -> Option<String> {
+    let differing: Vec<String> = recorded
+        .iter()
+        .zip(now)
+        .filter_map(|(recorded, now)| {
+            let differences = describe_differences(recorded, now);
+            (!differences.is_empty())
+                .then(|| format!("{}: {}", recorded.name, differences.join("; ")))
+        })
+        .collect();
+    if differing.is_empty() {
+        return None;
+    }
+    let mut message = format!(
+        "{} of {} functions differ from the recorded facts:",
+        differing.len(),
+        recorded.len()
+    );
+    for line in differing.iter().take(NAMES_LISTED) {
+        message.push_str(&format!("\n  {line}"));
+    }
+    if differing.len() > NAMES_LISTED {
+        message.push_str(&format!("\n  and {} more", differing.len() - NAMES_LISTED));
+    }
+    Some(message)
+}
+
+#[test]
+#[ignore = "needs the local warehouse: server/scripts/fixture-warehouse.sh run --as ro -- cargo test -p s2-functions every_function_was_measured_on_the_engine -- --ignored"]
+fn every_function_was_measured_on_the_engine() {
+    let environment = read_live_environment(|name| std::env::var(name).ok())
+        .unwrap_or_else(|reason| panic!("{reason}"));
+    let recorded = read_measured_file();
+    let names: Vec<&str> = recorded
+        .functions
+        .iter()
+        .map(|function| function.name.as_str())
+        .collect();
+    let now = measure_functions(&environment, &names);
+    if let Some(message) = write_differences_message(&recorded.functions, &now) {
+        let version = read_engine_version(&environment);
+        panic!(
+            "engine now {version}, recorded on {}\n{message}",
+            recorded.engine
+        );
+    }
+}
+
+#[test]
+fn client_output_is_read_as_one_answer_per_statement() {
+    let stdout =
+        "@@probe 0\nProject [ABS(1) IS NULL]\nTableScan t\n@@probe 1\n@@probe 2\n";
+    let stderr = "\
+ERROR 1064 (42000) at line 4: You have an error in your SQL syntax; near ') over (x)' at line 1
+ERROR 2748 (HY000) at line 6: Incorrect parameters in the BSON_BUILD_OBJECT call.
+";
+    let refuse = |code: u32, message: &str| EngineAnswer::Refused {
+        code,
+        message: message.to_string(),
+    };
+    assert_eq!(
+        read_client_output(stdout, stderr, 3),
+        Ok(vec![
+            EngineAnswer::Accepted {
+                plan: vec![
+                    "Project [ABS(1) IS NULL]".to_string(),
+                    "TableScan t".to_string()
+                ]
+            },
+            refuse(
+                1064,
+                "You have an error in your SQL syntax; near ') over (x)' at line 1"
+            ),
+            refuse(2748, "Incorrect parameters in the BSON_BUILD_OBJECT call."),
+        ])
+    );
+}
+
+#[test]
+fn a_client_that_failed_gives_no_answers() {
+    let one_plan = "@@probe 0\nProject []\n";
+    let cases = [
+        (
+            one_plan,
+            "ERROR 2013 (HY000) at line 2: Lost connection\n",
+            1,
+            "2013",
+        ),
+        (
+            one_plan,
+            "ERROR 1045 (28000): Access denied for user\n",
+            1,
+            "the client said",
+        ),
+        (one_plan, "", 2, "statement 1 was never reached"),
+        ("@@probe 0\n", "", 1, "neither a plan nor a refusal"),
+        (
+            one_plan,
+            "ERROR 1064 (42000) at line 1: a mark\n",
+            1,
+            "an error at line 1",
+        ),
+        (
+            one_plan,
+            "ERROR 1064 (42000) at line 4: no statement\n",
+            1,
+            "an error at line 4",
+        ),
+    ];
+    for (stdout, stderr, count, reason) in cases {
+        let error = read_client_output(stdout, stderr, count).expect_err(reason);
+        assert!(error.contains(reason), "{error}");
+    }
+}
+
+#[test]
+fn a_missing_live_environment_names_the_command() {
+    let lookup_except = |skipped: &'static str, live_tests: &'static str| {
+        move |name: &str| match name {
+            _ if name == skipped => None,
+            "DBT_S2_LIVE_TESTS" => Some(live_tests.to_string()),
+            _ => Some("x".to_string()),
+        }
+    };
+    assert!(read_live_environment(lookup_except("", "1")).is_ok());
+    let names = [
+        "DBT_S2_LIVE_TESTS",
+        "SINGLESTORE_USER",
+        "SINGLESTORE_PASS",
+        "SINGLESTORE_DB",
+    ];
+    for missing in names {
+        let error = read_live_environment(lookup_except(missing, "1")).err();
+        let error = error.expect("refused");
+        assert!(
+            error.contains(missing) && error.contains(LIVE_COMMAND),
+            "{error}"
+        );
+    }
+    let error = read_live_environment(lookup_except("", "0")).err();
+    assert!(error.expect("refused").contains(LIVE_COMMAND));
+}
+
+#[test]
+fn differing_facts_are_named_with_both_answers_and_at_most_forty_names() {
+    let recorded = read_measured_file().functions;
+    assert_eq!(write_differences_message(&recorded, &recorded), None);
+    let mut now = recorded.clone();
+    now[0].plain.insert(1, Verdict::Count);
+    now[0].aggregate = !now[0].aggregate;
+    assert_eq!(
+        write_differences_message(&recorded, &now).as_deref(),
+        Some(
+            "1 of 379 functions differ from the recorded facts:\n  abs: plain 1: \
+             recorded ok, now count; aggregate: recorded false, now true"
+        )
+    );
+    for function in &mut now[..50] {
+        function.bare = BareVerdict::Ok;
+    }
+    let message = write_differences_message(&recorded, &now).expect("differ");
+    assert_eq!(message.lines().count(), 1 + NAMES_LISTED + 1);
+    assert!(message.starts_with("50 of 379"), "{message}");
+    assert!(message.ends_with("and 10 more"), "{message}");
 }
