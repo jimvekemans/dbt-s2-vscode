@@ -215,9 +215,9 @@ fn every_claimed_rule_matches_the_engine() {
 fn both_measurement_files_are_answered_or_not_known() {
     let mut probes = read_probes();
     probes.extend(read_probe_file("result-types-more.json"));
-    assert_eq!(probes.len(), 499);
+    assert_eq!(probes.len(), 509);
     let (answered, not_known) = answer_probes(&probes);
-    assert_eq!(answered, 463, "of 499; not known: {not_known:#?}");
+    assert_eq!(answered, 473, "of 509; not known: {not_known:#?}");
 }
 
 #[test]

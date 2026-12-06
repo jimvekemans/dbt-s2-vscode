@@ -12,7 +12,7 @@ const SUM_DIGITS: u32 = 22;
 /// Digits `avg` and `/` add after the point (the default `div_precision_increment`).
 pub(crate) const DIVISION_DIGITS: u32 = 4;
 /// The longest `concat` result probed.
-const LONGEST_CONCAT: u32 = 400;
+const LONGEST_CONCAT: u32 = 500;
 /// The longest text probed with `substring`, `left`, `right` and `hex`.
 const LONGEST_CUT_TEXT: u32 = 100;
 /// The longest `lpad` and `rpad` length probed.
@@ -269,8 +269,10 @@ pub(crate) fn apply_rule(
             Ok(SqlType::BIGINT)
         }
         "concat" => {
-            takes(&[2])?;
-            measured(concat_type(&argument(0)?, &argument(1)?))
+            let arguments = (0..count.max(1))
+                .map(argument)
+                .collect::<Result<Vec<_>, _>>()?;
+            measured(concat_type(&arguments))
         }
         "concat_ws" => {
             takes(&[3])?;
@@ -635,20 +637,21 @@ pub(crate) fn count_text_length(sql_type: &SqlType) -> Option<u32> {
     }
 }
 
-/// A text and a text or number give a `varchar` of both lengths; with a `longtext` (a
-/// string literal is one) the result is `longtext`.
-fn concat_type(left: &SqlType, right: &SqlType) -> Option<SqlType> {
-    match (left, right) {
-        (SqlType::LongText, other) | (other, SqlType::LongText) => {
-            count_characters(other).map(|_| SqlType::LongText)
-        }
-        _ => {
-            let text =
-                count_characters(left).is_some() || count_characters(right).is_some();
-            let length = count_text_length(left)? + count_text_length(right)?;
-            (text && length <= LONGEST_CONCAT).then_some(SqlType::VarChar(length))
-        }
+/// Texts and numbers give a `varchar` of all their lengths added; with a `longtext` among
+/// them (a string literal is one) the result is `longtext`. Probed with one to seven
+/// arguments.
+fn concat_type(arguments: &[SqlType]) -> Option<SqlType> {
+    let probed = |argument: &SqlType| {
+        *argument == SqlType::LongText || count_text_length(argument).is_some()
+    };
+    if !arguments.iter().all(probed) {
+        return None;
     }
+    if arguments.contains(&SqlType::LongText) {
+        return Some(SqlType::LongText);
+    }
+    let length: u32 = arguments.iter().filter_map(count_text_length).sum();
+    (length <= LONGEST_CONCAT).then_some(SqlType::VarChar(length))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

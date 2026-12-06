@@ -1949,6 +1949,146 @@
    "length": "50",
    "decimals": "6",
    "flags": "NOT_NULL BINARY NUM"
+  },
+  {
+   "function": "concat",
+   "arguments": [
+    "varchar(10)"
+   ],
+   "expression": "concat(('a' :> varchar(10)))",
+   "type": "VAR_STRING",
+   "collation": "utf8mb4_general_ci (45)",
+   "length": "40",
+   "decimals": "0",
+   "flags": ""
+  },
+  {
+   "function": "concat",
+   "arguments": [
+    "varchar(10)",
+    "varchar(10)",
+    "varchar(10)"
+   ],
+   "expression": "concat(('a' :> varchar(10)), ('a' :> varchar(10)), ('a' :> varchar(10)))",
+   "type": "VAR_STRING",
+   "collation": "utf8mb4_general_ci (45)",
+   "length": "120",
+   "decimals": "0",
+   "flags": ""
+  },
+  {
+   "function": "concat",
+   "arguments": [
+    "varchar(10)",
+    "varchar(10)",
+    "varchar(10)",
+    "varchar(10)",
+    "varchar(10)",
+    "varchar(10)",
+    "varchar(10)"
+   ],
+   "expression": "concat(('a' :> varchar(10)), ('a' :> varchar(10)), ('a' :> varchar(10)), ('a' :> varchar(10)), ('a' :> varchar(10)), ('a' :> varchar(10)), ('a' :> varchar(10)))",
+   "type": "VAR_STRING",
+   "collation": "utf8mb4_general_ci (45)",
+   "length": "280",
+   "decimals": "0",
+   "flags": ""
+  },
+  {
+   "function": "concat",
+   "arguments": [
+    "char(32)",
+    "varchar(40)",
+    "int"
+   ],
+   "expression": "concat(('a' :> char(32)), ('a' :> varchar(40)), (1 :> int))",
+   "type": "VAR_STRING",
+   "collation": "utf8mb4_general_ci (45)",
+   "length": "332",
+   "decimals": "0",
+   "flags": ""
+  },
+  {
+   "function": "concat",
+   "arguments": [
+    "varchar(100)",
+    "varchar(100)",
+    "varchar(100)",
+    "varchar(100)",
+    "varchar(100)"
+   ],
+   "expression": "concat(('a' :> varchar(100)), ('a' :> varchar(100)), ('a' :> varchar(100)), ('a' :> varchar(100)), ('a' :> varchar(100)))",
+   "type": "VAR_STRING",
+   "collation": "utf8mb4_general_ci (45)",
+   "length": "2000",
+   "decimals": "0",
+   "flags": ""
+  },
+  {
+   "function": "concat",
+   "arguments": [
+    "int",
+    "int"
+   ],
+   "expression": "concat((1 :> int), (2 :> int))",
+   "type": "VAR_STRING",
+   "collation": "utf8mb4_general_ci (45)",
+   "length": "88",
+   "decimals": "0",
+   "flags": ""
+  },
+  {
+   "function": "concat",
+   "arguments": [
+    "varchar(10)",
+    "varchar(10)",
+    "literal"
+   ],
+   "expression": "concat(('a' :> varchar(10)), ('a' :> varchar(10)), 'x')",
+   "type": "LONG_BLOB",
+   "collation": "utf8mb4_general_ci (45)",
+   "length": "4294967295",
+   "decimals": "0",
+   "flags": ""
+  },
+  {
+   "function": "concat",
+   "arguments": [
+    "varchar(10)",
+    "literal",
+    "int"
+   ],
+   "expression": "concat(('a' :> varchar(10)), 'x', (1 :> int))",
+   "type": "LONG_BLOB",
+   "collation": "utf8mb4_general_ci (45)",
+   "length": "4294967295",
+   "decimals": "0",
+   "flags": ""
+  },
+  {
+   "function": "concat",
+   "arguments": [
+    "literal",
+    "literal"
+   ],
+   "expression": "concat('a', 'b')",
+   "type": "LONG_BLOB",
+   "collation": "utf8mb4_general_ci (45)",
+   "length": "4294967295",
+   "decimals": "0",
+   "flags": ""
+  },
+  {
+   "function": "concat",
+   "arguments": [
+    "literal"
+   ],
+   "expression": "concat('a')",
+   "type": "LONG_BLOB",
+   "collation": "utf8mb4_general_ci (45)",
+   "length": "4294967295",
+   "decimals": "0",
+   "flags": ""
   }
  ]
 }
