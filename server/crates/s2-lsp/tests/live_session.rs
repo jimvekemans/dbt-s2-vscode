@@ -36,7 +36,7 @@ const FRESH_PROCESS: &str = "DBT_S2_TEST_FRESH_PROCESS";
 
 type Test = (&'static str, fn());
 
-const TESTS: [Test; 20] = [
+const TESTS: [Test; 22] = [
     (
         "nothing_connects_before_an_explicit_go_live",
         nothing_connects_before_an_explicit_go_live,
@@ -89,6 +89,14 @@ const TESTS: [Test; 20] = [
     (
         "a_newer_save_cancels_the_older_check",
         a_newer_save_cancels_the_older_check,
+    ),
+    (
+        "a_scratch_select_runs_through_the_guard",
+        a_scratch_select_runs_through_the_guard,
+    ),
+    (
+        "a_scratch_write_is_refused_with_its_reason",
+        a_scratch_write_is_refused_with_its_reason,
     ),
     (
         "preview_right_after_a_save_runs_the_saved_text",
@@ -1495,6 +1503,108 @@ fn a_newer_save_cancels_the_older_check() {
     assert!(started.elapsed() < Duration::from_secs(10));
     let result = client.wait_for_answer(&newer).unwrap();
     assert_eq!(result["outcome"], "clean", "{result}");
+    client.shutdown();
+}
+
+/// Opens `scratch.sql` at the project's root, which is no model.
+fn open_scratch(client: &mut Client, text: &str) -> String {
+    let path = client.project.join("scratch.sql");
+    std::fs::write(&path, text).unwrap();
+    let uri = client.uri("scratch.sql");
+    client.notify(
+        "textDocument/didOpen",
+        json!({"textDocument": {"uri": uri, "languageId": "sql", "version": 1, "text": text}}),
+    );
+    uri
+}
+
+fn run_scratch(client: &mut Client, uri: &str, line: u32) -> Value {
+    let params = json!({"textDocument": {"uri": uri}, "line": line, "rowLimit": 2,
+                        "timeoutSeconds": 60});
+    let id = client.send_request("dbtS2/runScratch", params);
+    client.wait_for_answer(&id).unwrap()
+}
+
+fn a_scratch_select_runs_through_the_guard() {
+    let (mut client, connector) = start_live_client("scratch-run");
+    let text = "select 1 as one;\n\n-- the orders\nselect order_id\nfrom {{ ref('stg_orders') }}\n";
+    let uri = open_scratch(&mut client, text);
+    let mut lenses = Value::Null;
+    let started = Instant::now();
+    while lenses.as_array().is_none_or(|lenses| lenses.len() < 2) {
+        assert!(
+            started.elapsed() < Duration::from_secs(20),
+            "no lenses: {lenses}"
+        );
+        lenses = client.request(
+            "textDocument/codeLens",
+            json!({"textDocument": {"uri": uri}}),
+        );
+    }
+    let lines: Vec<&Value> = lenses
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|lens| &lens["range"]["start"]["line"])
+        .collect();
+    assert_eq!(lines, [&json!(0), &json!(3)], "{lenses}");
+    assert_eq!(lenses[1]["command"]["title"], "Run");
+    assert_eq!(lenses[1]["command"]["arguments"], json!([uri, 3]));
+
+    let result = run_scratch(&mut client, &uri, 4);
+    assert_eq!(result["outcome"], "rows", "{result}");
+    let header = result["header"].as_str().unwrap();
+    assert!(
+        header.starts_with("scratch.sql · line 4 · default · 2 rows, more exist · "),
+        "{header}"
+    );
+    let sent = "select order_id\nfrom `dbt_s2_fixture`.`stg_orders` limit 3";
+    assert_eq!(result["sql"], sent);
+    let interactive: Vec<String> = connector
+        .warehouse
+        .sent()
+        .into_iter()
+        .filter(|(channel, _)| *channel == Channel::Interactive)
+        .map(|(_, sql)| sql)
+        .collect();
+    assert_eq!(interactive, [sent]);
+    client.shutdown();
+}
+
+fn a_scratch_write_is_refused_with_its_reason() {
+    let (mut client, connector) = start_live_client("scratch-write");
+    let uri = open_scratch(&mut client, "delete from {{ ref('stg_orders') }}\n");
+    let result = run_scratch(&mut client, &uri, 0);
+    assert_eq!(result["outcome"], "notSent", "{result}");
+    assert_eq!(
+        result["header"],
+        "scratch.sql · line 1 · default · not sent"
+    );
+    assert_eq!(
+        result["problem"]["message"],
+        "Not sent: this statement starts with DELETE. dbt S2 only sends SELECT."
+    );
+    let uri = open_scratch(&mut client, "select 1;\nselect 2 into @x\n");
+    let result = run_scratch(&mut client, &uri, 1);
+    assert_eq!(
+        result["problem"]["message"],
+        "Not sent: this SELECT writes its result somewhere (INTO). dbt S2 only sends a \
+         SELECT that returns rows."
+    );
+    let result = run_scratch(&mut client, &uri, 0);
+    assert_eq!(
+        result["outcome"], "rows",
+        "the first statement alone: {result}"
+    );
+    let interactive = connector
+        .warehouse
+        .sent()
+        .into_iter()
+        .filter(|(channel, sql)| {
+            *channel == Channel::Interactive && sql.contains("delete")
+        })
+        .count();
+    assert_eq!(interactive, 0, "nothing of the write was sent");
     client.shutdown();
 }
 

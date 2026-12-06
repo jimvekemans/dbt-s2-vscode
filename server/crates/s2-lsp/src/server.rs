@@ -87,6 +87,8 @@ use crate::preview::{
     CancelToken, ConnectionSlot, KeptSlot, LiveCommand, PREVIEW_OFFLINE, PreviewJob,
     SharedBuilds, prepare_cancelled_before_start, spawn_live_worker,
 };
+use crate::preview::{ScratchJob, describe_scratch_file, refuse_scratch_statement};
+use crate::protocol::ScratchRunParams;
 use crate::protocol::{
     CellText, CellTextParams, CheckParams, ChunkPlanParams, ChunkPlanView,
     CompiledSqlParams, ConnectionPhase, DbtCommandParams, DbtRunEndedParams,
@@ -108,6 +110,7 @@ use crate::reports::{
     prepare_neighbourhood, prepare_trace_level, reach_of, variant_of,
 };
 use crate::scratch::{FileRole, check_scratch_text, find_file_role};
+use crate::scratch_run::{find_scratch_statement, gather_scratch_statements};
 use crate::symbols::answer_workspace_symbols;
 use crate::waiting::{Moment, select_published};
 use crate::worker::{
@@ -470,6 +473,11 @@ fn handle_message(
         }
         Message::Request(request) if request.method == method::PREVIEW_ROWS => {
             if let Some(response) = start_preview(connection, state, request) {
+                send(connection, response);
+            }
+        }
+        Message::Request(request) if request.method == method::RUN_SCRATCH => {
+            if let Some(response) = start_scratch_run(connection, state, request) {
                 send(connection, response);
             }
         }
@@ -1358,13 +1366,12 @@ fn dispatch(
     let document_uri = request.params["textDocument"]["uri"]
         .as_str()
         .or(request.params["uri"].as_str());
-    if document_uri.is_some_and(|uri| is_scratch_sql(state, uri)) {
-        return Ok(match request.method.as_str() {
-            DocumentSymbolRequest::METHOD | CodeLensRequest::METHOD => {
-                Value::Array(Vec::new())
-            }
-            _ => Value::Null,
-        });
+    if let Some(uri) = document_uri.filter(|uri| is_scratch_sql(state, uri)) {
+        return match request.method.as_str() {
+            CodeLensRequest::METHOD => reply(prepare_scratch_lenses(state, uri)),
+            DocumentSymbolRequest::METHOD => Ok(Value::Array(Vec::new())),
+            _ => Ok(Value::Null),
+        };
     }
     let Some(analysis) = state.analysis.as_ref() else {
         let not_ready = describe_project_not_ready(state.phase, &state.status_message);
@@ -1770,6 +1777,65 @@ fn start_preview(
     None
 }
 
+/// The statement on the line, through the guard here and sent by the live worker;
+/// `Some` when it is answered at once. Replaces any running preview.
+fn start_scratch_run(
+    connection: &Connection,
+    state: &mut State,
+    request: Request,
+) -> Option<Response> {
+    let id = request.id.clone();
+    let failed = |code: ErrorCode, message: String| {
+        Some(Response::new_err(id.clone(), code as i32, message))
+    };
+    let params: ScratchRunParams = match serde_json::from_value(request.params) {
+        Ok(params) => params,
+        Err(error) => {
+            let message = format!("invalid params for {}: {error}", request.method);
+            return failed(ErrorCode::InvalidParams, message);
+        }
+    };
+    if state.live.phase != ConnectionPhase::Live {
+        return failed(ErrorCode::RequestFailed, PREVIEW_OFFLINE.to_string());
+    }
+    let uri = params.text_document.uri.clone();
+    let text = read_text_on_screen(state, &uri);
+    let Some(statement) =
+        find_scratch_statement(&text, params.line, state.analysis.as_ref())
+    else {
+        let message = "There is no SQL statement on or above this line.".to_string();
+        return failed(ErrorCode::RequestFailed, message);
+    };
+    cancel_previews(connection, state);
+    state.next_result_id += 1;
+    let target = state
+        .connection
+        .as_ref()
+        .and_then(find_target)
+        .unwrap_or_default();
+    let job = ScratchJob {
+        id: id.clone(),
+        result_id: state.next_result_id,
+        name: describe_scratch_file(&uri),
+        statement,
+        target,
+        row_limit: params.row_limit.clamp(1, 5_000),
+        timeout_seconds: params.timeout_seconds.clamp(1, 600),
+        token: Arc::new(CancelToken::default()),
+    };
+    if let Some(answer) = refuse_scratch_statement(&job) {
+        return Some(Response::new_ok(
+            id,
+            serde_json::to_value(answer).unwrap_or_default(),
+        ));
+    }
+    state.running.insert(id, job.token.clone());
+    let _ = state
+        .live_commands
+        .send(LiveCommand::Scratch(Box::new(job)));
+    None
+}
+
 /// Hands the check to the live worker, or holds it while a save of its model is being
 /// read; a newer check of the same file cancels the older one. `Some` when it is
 /// answered at once.
@@ -2111,6 +2177,32 @@ fn read_cell(state: &State, params: CellTextParams) -> Answer {
             "No such cell in this result.".to_string(),
         )),
     }
+}
+
+/// `Run` above each statement of a scratch file, while live.
+fn prepare_scratch_lenses(state: &State, uri: &str) -> Vec<CodeLens> {
+    if state.live.phase != ConnectionPhase::Live {
+        return Vec::new();
+    }
+    let text = read_text_on_screen(state, uri);
+    gather_scratch_statements(&text, state.analysis.as_ref())
+        .into_iter()
+        .map(|statement| CodeLens {
+            range: Range::new(
+                Position::new(statement.line, 0),
+                Position::new(statement.line, 0),
+            ),
+            command: Some(Command {
+                title: "Run".to_string(),
+                command: command::RUN_SCRATCH.to_string(),
+                arguments: Some(vec![
+                    Value::String(uri.to_string()),
+                    Value::from(statement.line),
+                ]),
+            }),
+            data: None,
+        })
+        .collect()
 }
 
 /// `Preview` on the first line, `Preview <cte>` where each main-query CTE starts.

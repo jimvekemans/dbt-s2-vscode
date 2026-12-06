@@ -60,6 +60,10 @@ pub mod method {
     /// the saved model, without rows. Its problems are published on the template; a
     /// newer check of the same file cancels the older one. Fails while offline.
     pub const CHECK_MODEL: &str = "dbtS2/checkModel";
+    /// [`super::ScratchRunParams`] → [`super::PreviewResult`]: the SELECT on a line of
+    /// a scratch SQL file, `ref` and `source` filled in, through the read-only guard.
+    /// Cancelled like a preview; a newer preview or run replaces it.
+    pub const RUN_SCRATCH: &str = "dbtS2/runScratch";
     /// [`super::CellTextParams`] → [`super::CellText`]: the whole value of a cell the
     /// page shows shortened. Fails once a newer result replaced it.
     pub const CELL_TEXT: &str = "dbtS2/cellText";
@@ -111,6 +115,9 @@ pub mod command {
     pub const PREVIEW_MODEL: &str = "dbtS2.previewModel";
     /// Arguments: the model file's URI, the name of a top-level CTE. A lens while live.
     pub const PREVIEW_CTE: &str = "dbtS2.previewCte";
+    /// Arguments: the scratch file's URI, the 0-based line its statement starts on.
+    /// A lens while live.
+    pub const RUN_SCRATCH: &str = "dbtS2.runScratch";
     /// Arguments: the model file's URI. The lens of a model rebuilt in chunks.
     pub const SHOW_CHUNK_PLAN: &str = "dbtS2.showChunkPlan";
     /// Arguments: a lint rule's name. The code action on a lint finding.
@@ -577,6 +584,18 @@ pub struct PreviewProblem {
     pub code: Option<u32>,
     /// A shell command that fixes it, to copy: `dbt run --select stg_customers`.
     pub command: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "ScratchRunParams.ts")]
+pub struct ScratchRunParams {
+    pub text_document: DocumentRef,
+    /// 0-based: the statement on this line, or the last one that starts before it.
+    pub line: u32,
+    /// As for a preview.
+    pub row_limit: u32,
+    pub timeout_seconds: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -1310,6 +1329,7 @@ pub fn export_typescript(out_dir: &Path) -> Result<(), ts_rs::ExportError> {
     PreviewParams::export_all(&config)?;
     PreviewResult::export_all(&config)?;
     CheckParams::export_all(&config)?;
+    ScratchRunParams::export_all(&config)?;
     CheckResult::export_all(&config)?;
     CellTextParams::export_all(&config)?;
     CellText::export_all(&config)?;
@@ -1353,6 +1373,7 @@ fn render_method_names() -> String {
         ("SYNC_CATALOG", method::SYNC_CATALOG),
         ("PREVIEW_ROWS", method::PREVIEW_ROWS),
         ("CHECK_MODEL", method::CHECK_MODEL),
+        ("RUN_SCRATCH", method::RUN_SCRATCH),
         ("CELL_TEXT", method::CELL_TEXT),
         ("STATEMENT_LOG", method::STATEMENT_LOG),
         ("FORGET_WAREHOUSE_COLUMNS", method::FORGET_WAREHOUSE_COLUMNS),
@@ -1367,6 +1388,7 @@ fn render_method_names() -> String {
         ("DBT_RUNS", method::DBT_RUNS),
         ("PREVIEW_MODEL_COMMAND", command::PREVIEW_MODEL),
         ("PREVIEW_CTE_COMMAND", command::PREVIEW_CTE),
+        ("RUN_SCRATCH_COMMAND", command::RUN_SCRATCH),
         ("SHOW_CHUNK_PLAN_COMMAND", command::SHOW_CHUNK_PLAN),
         ("EXPLAIN_RULE_COMMAND", command::EXPLAIN_RULE),
         ("BUILD_MODEL_COMMAND", command::BUILD_MODEL),

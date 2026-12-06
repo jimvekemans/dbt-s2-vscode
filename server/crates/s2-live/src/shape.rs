@@ -50,11 +50,15 @@ pub fn shape_preview_statement(
 }
 
 pub fn shape_preview(resolved: &ResolvedStatement, max_rows: usize) -> ShapedPreview {
+    shape_statement(&resolved.statement, max_rows)
+}
+
+/// Any guarded SELECT, e.g. one of a scratch file, limited as a preview is.
+pub fn shape_statement(statement: &ReadOnlySql, max_rows: usize) -> ShapedPreview {
     let wanted = max_rows.saturating_add(1);
-    let sql = resolved.statement.as_str();
-    let (limited, shape) = limit_text(sql, wanted, find_trailing_option);
+    let (limited, shape) = limit_text(statement.as_str(), wanted, find_trailing_option);
     ShapedPreview {
-        statement: limited.unwrap_or_else(|| resolved.statement.clone()),
+        statement: limited.unwrap_or_else(|| statement.clone()),
         shape,
     }
 }

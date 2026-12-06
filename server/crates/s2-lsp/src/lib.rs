@@ -33,6 +33,7 @@ mod reading;
 pub mod refactor;
 mod reports;
 mod scratch;
+mod scratch_run;
 mod server;
 mod shown_sql;
 mod stars;

@@ -59,7 +59,10 @@ pub use relations::{
     gather_relations_without_columns,
 };
 pub use report::{ReportContext, render_sync_report};
-pub use shape::{PreviewShape, ShapedPreview, shape_preview, shape_preview_statement};
+pub use shape::{
+    PreviewShape, ShapedPreview, shape_preview, shape_preview_statement,
+    shape_statement,
+};
 pub use statement::{
     CannotResolve, MainQueryCte, MissingTables, ResolvedStatement, StatementRequest,
     StatementScope, TableLookup, TableReads, TemplateSpot, VariantChoice,

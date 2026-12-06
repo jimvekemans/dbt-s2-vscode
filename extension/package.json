@@ -150,6 +150,12 @@
         "category": "dbt S2"
       },
       {
+        "command": "dbtS2.runScratch",
+        "title": "Run Statement at Cursor",
+        "category": "dbt S2",
+        "icon": "$(play)"
+      },
+      {
         "command": "dbtS2.previewCte",
         "title": "Preview CTE",
         "category": "dbt S2"
@@ -245,7 +251,11 @@
         },
         {
           "command": "dbtS2.checkModel",
-          "when": "dbtS2.editorInProject && resourceExtname == .sql"
+          "when": "dbtS2.editorInProject && resourceExtname == .sql && !dbtS2.editorScratch"
+        },
+        {
+          "command": "dbtS2.runScratch",
+          "when": "dbtS2.editorScratch"
         },
         {
           "command": "dbtS2.previewCte",
@@ -634,13 +644,24 @@
       {
         "command": "dbtS2.previewModel",
         "key": "alt+enter",
-        "when": "editorTextFocus && dbtS2.editorInProject && resourceExtname == .sql && !findWidgetVisible"
+        "when": "editorTextFocus && dbtS2.editorInProject && resourceExtname == .sql && !dbtS2.editorScratch && !findWidgetVisible"
       },
       {
         "command": "dbtS2.previewModel",
         "key": "ctrl+enter",
         "mac": "cmd+enter",
-        "when": "editorTextFocus && dbtS2.editorInProject && resourceExtname == .sql && !findWidgetVisible"
+        "when": "editorTextFocus && dbtS2.editorInProject && resourceExtname == .sql && !dbtS2.editorScratch && !findWidgetVisible"
+      },
+      {
+        "command": "dbtS2.runScratch",
+        "key": "alt+enter",
+        "when": "editorTextFocus && dbtS2.editorScratch && !findWidgetVisible"
+      },
+      {
+        "command": "dbtS2.runScratch",
+        "key": "ctrl+enter",
+        "mac": "cmd+enter",
+        "when": "editorTextFocus && dbtS2.editorScratch && !findWidgetVisible"
       },
       {
         "command": "dbtS2.previewCteAtCursor",

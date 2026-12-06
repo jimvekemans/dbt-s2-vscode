@@ -253,7 +253,7 @@ fn gather_syntax_problems(statements: &[StatementOutcome]) -> Vec<Problem> {
 }
 
 /// What `ref` and `source` name in this project, as SQL.
-fn prepare_project_names(analysis: &Analysis) -> ProjectNames {
+pub(crate) fn prepare_project_names(analysis: &Analysis) -> ProjectNames {
     let quoted =
         |key: &s2_catalog::RelationKey| format!("`{}`.`{}`", key.database, key.table);
     ProjectNames {

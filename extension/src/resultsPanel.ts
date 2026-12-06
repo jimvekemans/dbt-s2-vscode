@@ -6,11 +6,12 @@ import * as vscode from "vscode";
 import { noLineageOf } from "./bridge";
 import type { CellText } from "./generated/CellText";
 import type { CellTextParams } from "./generated/CellTextParams";
-import { CELL_TEXT, FORGET_WAREHOUSE_COLUMNS, PREVIEW_CTE_COMMAND, PREVIEW_MODEL_COMMAND, PREVIEW_ROWS, STATEMENT_LOG } from "./generated/methods";
+import { CELL_TEXT, FORGET_WAREHOUSE_COLUMNS, PREVIEW_CTE_COMMAND, PREVIEW_MODEL_COMMAND, PREVIEW_ROWS, RUN_SCRATCH, RUN_SCRATCH_COMMAND, STATEMENT_LOG } from "./generated/methods";
 import type { PreviewParams } from "./generated/PreviewParams";
 import type { PreviewResult } from "./generated/PreviewResult";
 import type { PreviewScope } from "./generated/PreviewScope";
 import type { RenderVariantName } from "./generated/RenderVariantName";
+import type { ScratchRunParams } from "./generated/ScratchRunParams";
 import type { StatementLog } from "./generated/StatementLog";
 import type { LiveMode } from "./live";
 import { NOT_LIVE } from "./liveText";
@@ -31,10 +32,13 @@ import type { ColumnTrace } from "./trace";
 
 const SENT_SCHEME = "dbt-s2-sent";
 
+/** A model or CTE previewed, or the statement on a line of a scratch file run. */
+type Scope = PreviewScope | { kind: "scratch"; line: number };
+
 interface Preview {
   server: ProjectServer;
   uri: vscode.Uri;
-  scope: PreviewScope;
+  scope: Scope;
   variant?: RenderVariantName;
 }
 
@@ -51,6 +55,8 @@ function describe(preview: Preview): string {
       return `Previewing ${preview.scope.name} in ${model}…`;
     case "at":
       return `Previewing the CTE at line ${preview.scope.position.line + 1} of ${model}…`;
+    case "scratch":
+      return `Running line ${preview.scope.line + 1} of ${path.basename(preview.uri.path)}…`;
   }
 }
 
@@ -91,6 +97,12 @@ export class ResultsPanel implements vscode.WebviewViewProvider, vscode.TextDocu
         const editor = vscode.window.activeTextEditor;
         const position = editor?.selection.active;
         return this.previewIn(editor?.document.uri, position ? { kind: "at", position: { line: position.line, character: position.character } } : { kind: "model" });
+      }),
+      vscode.commands.registerCommand(RUN_SCRATCH_COMMAND, (arg?: unknown, line?: unknown) => {
+        const editor = vscode.window.activeTextEditor;
+        const uri = uriOf(arg);
+        const at = typeof line === "number" ? line : editor?.selection.active.line;
+        return this.runScratchIn(uri, at);
       }),
       vscode.commands.registerCommand("dbtS2.cancelQuery", () => this.cancel()),
       vscode.commands.registerCommand("dbtS2.showStatementLog", () => this.showStatementLog()),
@@ -194,6 +206,16 @@ export class ResultsPanel implements vscode.WebviewViewProvider, vscode.TextDocu
     await this.run({ server, uri, scope });
   }
 
+  private async runScratchIn(uri: vscode.Uri | undefined, line: number | undefined): Promise<void> {
+    const document = vscode.workspace.textDocuments.find((doc) => doc.uri.toString() === uri?.toString());
+    const route = this.projects.routeFor(document);
+    if (!uri || !route || line === undefined) {
+      void vscode.window.showInformationMessage("dbt S2 runs scratch SQL: open a .sql file that is no model of a dbt project first.");
+      return;
+    }
+    await this.run({ server: route.server, uri, scope: { kind: "scratch", line } });
+  }
+
   private async run(preview: Preview): Promise<void> {
     const { server } = preview;
     this.last = preview;
@@ -208,19 +230,9 @@ export class ResultsPanel implements vscode.WebviewViewProvider, vscode.TextDocu
     this.running = { ticket, cancel };
     this.post({ kind: "running", what: describe(preview), startedAt: Date.now() });
     const document = vscode.workspace.textDocuments.find((doc) => doc.uri.toString() === preview.uri.toString());
-    const params: PreviewParams = {
-      textDocument: { uri: preview.uri.toString() },
-      scope: preview.scope,
-      rowLimit: this.rowLimit,
-      timeoutSeconds: this.timeoutSeconds(server),
-      unsaved: document?.isDirty ?? false,
-    };
-    const fallbackTarget = this.fallbackTarget(server);
-    if (fallbackTarget) params.fallbackTarget = fallbackTarget;
-    if (preview.variant) params.variant = preview.variant;
     let result: PreviewResult;
     try {
-      result = await server.request<PreviewResult>(PREVIEW_ROWS, params, cancel.token);
+      result = await this.ask(preview, document, cancel.token);
     } catch (error) {
       if (!this.latest.isCurrent(ticket)) return;
       const message = noLineageOf(error)?.message ?? errorText(error);
@@ -235,11 +247,26 @@ export class ResultsPanel implements vscode.WebviewViewProvider, vscode.TextDocu
     }
     // A newer preview replaced this one; the server has stopped it.
     if (!this.latest.isCurrent(ticket)) return;
-    if (this.last === preview) {
+    if (this.last === preview && preview.scope.kind !== "scratch") {
       this.last = { ...preview, scope: result.cte ? { kind: "cte", name: result.cte } : { kind: "model" } };
     }
     this.shown = { server, result };
     this.post({ kind: "result", result });
+  }
+
+  private ask(preview: Preview, document: vscode.TextDocument | undefined, token: vscode.CancellationToken): Promise<PreviewResult> {
+    const { server, scope } = preview;
+    const uri = preview.uri.toString();
+    const timeoutSeconds = this.timeoutSeconds(server);
+    if (scope.kind === "scratch") {
+      const params: ScratchRunParams = { textDocument: { uri }, line: scope.line, rowLimit: this.rowLimit, timeoutSeconds };
+      return server.request<PreviewResult>(RUN_SCRATCH, params, token);
+    }
+    const params: PreviewParams = { textDocument: { uri }, scope, rowLimit: this.rowLimit, timeoutSeconds, unsaved: document?.isDirty ?? false };
+    const fallbackTarget = this.fallbackTarget(server);
+    if (fallbackTarget) params.fallbackTarget = fallbackTarget;
+    if (preview.variant) params.variant = preview.variant;
+    return server.request<PreviewResult>(PREVIEW_ROWS, params, token);
   }
 
   private cancel(): void {
