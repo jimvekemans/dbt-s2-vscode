@@ -40,7 +40,24 @@ pub(crate) fn gather_docs_links(name: &str) -> Vec<DocsLink> {
         })
         .collect();
     links.sort_by_key(|link| !link.label.eq_ignore_ascii_case(name));
+    for alias in read_alias_links(name) {
+        if !links.iter().any(|link| link.url == alias.url) {
+            links.push(alias);
+        }
+    }
     links.into_iter().cloned().collect()
+}
+
+/// `data/docs-aliases.tsv`: pages that name a function by another spelling than their
+/// label (the LCASE page also names LOWER), `<name><TAB><url>`.
+fn read_alias_links(name: &str) -> Vec<&'static DocsLink> {
+    include_str!("../data/docs-aliases.tsv")
+        .lines()
+        .filter(|line| !line.starts_with('#'))
+        .filter_map(|line| line.split_once('\t'))
+        .filter(|(alias, _)| *alias == name)
+        .filter_map(|(_, url)| read_docs_links().iter().find(|link| link.url == url))
+        .collect()
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

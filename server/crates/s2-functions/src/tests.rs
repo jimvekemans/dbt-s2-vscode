@@ -87,7 +87,23 @@ fn first_and_last_are_aggregates() {
         .iter()
         .filter(|function| describe_kind(function) == "aggregate function")
         .count();
-    assert_eq!(aggregates, 28);
+    assert_eq!(aggregates, 30);
+}
+
+#[test]
+fn percentile_cont_and_disc_are_aggregates_written_within_group() {
+    for name in ["percentile_cont", "percentile_disc"] {
+        let function = function(name);
+        assert_eq!(function.kind, FunctionKind::AggregateOrWindow, "{name}");
+        assert_eq!(describe_kind(function), "aggregate function");
+        assert_eq!(prepare_window_snippet(function), None);
+    }
+    let extract = function("extract");
+    assert!(
+        list_offered_functions()
+            .iter()
+            .any(|offered| offered == extract)
+    );
 }
 
 #[test]
@@ -373,7 +389,7 @@ fn a_special_form_shows_how_it_is_written() {
             "date_add(date, interval amount unit)",
             "date_add($1, interval $2 $3)",
         ),
-        ("extract", "extract(unit from date)", "extract($1 from $2)"),
+        ("extract", "extract(unit from value)", "extract($1 from $2)"),
         ("cast", "cast(value as type)", "cast($1 as $2)"),
         (
             "percentile_cont",
@@ -520,6 +536,32 @@ fn a_family_page_covers_its_functions() {
         vec!["JSON_INCLUDE/EXCLUDE_MASK"]
     );
     assert_eq!(labels("bson_normalize_asc"), vec!["BSON_NORMALIZE_*"]);
+}
+
+#[test]
+fn another_spelling_links_only_where_the_page_names_it() {
+    let labels = |name: &str| -> Vec<String> {
+        function(name)
+            .docs
+            .iter()
+            .map(|link| link.label.clone())
+            .collect()
+    };
+    assert_eq!(labels("lower"), vec!["LCASE"]);
+    assert_eq!(labels("ceiling"), vec!["CEIL"]);
+    assert_eq!(labels("weekofyear"), vec!["WEEK"]);
+    assert_eq!(labels("adddate"), vec!["DATE_ADD"]);
+    assert_eq!(labels("ifnull"), vec!["NVL and IFNULL"]);
+    assert_eq!(labels("stddev"), vec!["STDDEV"]);
+    // The pages of DAY and LOCATE do not name them.
+    assert!(labels("dayofmonth").is_empty());
+    assert!(labels("position").is_empty());
+    let aliases = include_str!("../data/docs-aliases.tsv");
+    for line in aliases.lines().filter(|line| !line.starts_with('#')) {
+        let (name, url) = line.split_once('\t').expect("name<TAB>url");
+        let docs = &function(name).docs;
+        assert!(docs.iter().any(|link| link.url == url), "{name}");
+    }
 }
 
 #[test]

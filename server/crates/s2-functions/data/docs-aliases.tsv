@@ -1,0 +1,13 @@
+# Other spellings a docs page names itself, in its syntax block or text (pages read 2026-12-06).
+# <catalogue name><TAB><url of a page in docs-links.tsv>
+lower	https://docs.singlestore.com/cloud/reference/sql-reference/string-functions/lcase/
+upper	https://docs.singlestore.com/cloud/reference/sql-reference/string-functions/ucase/
+substr	https://docs.singlestore.com/cloud/reference/sql-reference/string-functions/substring/
+char_length	https://docs.singlestore.com/cloud/reference/sql-reference/string-functions/character-length/
+ceiling	https://docs.singlestore.com/cloud/reference/sql-reference/numeric-functions/ceil/
+power	https://docs.singlestore.com/cloud/reference/sql-reference/numeric-functions/pow/
+weekofyear	https://docs.singlestore.com/cloud/reference/sql-reference/date-and-time-functions/week/
+adddate	https://docs.singlestore.com/cloud/reference/sql-reference/date-and-time-functions/date-add/
+subdate	https://docs.singlestore.com/cloud/reference/sql-reference/date-and-time-functions/date-sub/
+ifnull	https://docs.singlestore.com/cloud/reference/sql-reference/conditional-functions/nvl-and-ifnull/
+std	https://docs.singlestore.com/cloud/reference/sql-reference/aggregate-functions/std/

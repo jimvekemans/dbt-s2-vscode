@@ -114,6 +114,16 @@ pub struct FunctionWords {
     pub sentence: Option<String>,
     #[serde(default)]
     pub written: Option<String>,
+    /// Measured by hand where the probes could not ask: `percentile_cont` works only
+    /// with `within group (order by …)`.
+    #[serde(default)]
+    pub kind: Option<WordsKind>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum WordsKind {
+    Aggregate,
 }
 
 struct Catalogue {
@@ -209,12 +219,14 @@ fn prepare_function(
     };
     let refused_only_over_a_window =
         refusals.iter().all(|refusal| refusal.starts_with("over_"));
+    let aggregate = measured.aggregate
+        || words.and_then(|words| words.kind) == Some(WordsKind::Aggregate);
     let kind = match (callable, availability) {
         (false, Availability::Anywhere) => FunctionKind::SpecialForm,
         (false, _) if refused_only_over_a_window => FunctionKind::Window,
         (false, _) => FunctionKind::Function,
-        _ if measured.aggregate && window_counts.is_empty() => FunctionKind::Aggregate,
-        _ if measured.aggregate => FunctionKind::AggregateOrWindow,
+        _ if aggregate && window_counts.is_empty() => FunctionKind::Aggregate,
+        _ if aggregate => FunctionKind::AggregateOrWindow,
         _ if counts.is_empty() && !window_counts.is_empty() => FunctionKind::Window,
         _ => FunctionKind::Function,
     };
@@ -437,10 +449,12 @@ pub fn prepare_snippet(function: &Function) -> String {
 /// The call over a window, for a function that has one: `sum($1) over ($2)`,
 /// `median($1) over (partition by $2)`.
 pub fn prepare_window_snippet(function: &Function) -> Option<String> {
-    if !matches!(
-        function.kind,
-        FunctionKind::Window | FunctionKind::AggregateOrWindow
-    ) {
+    if function.written.is_some()
+        || !matches!(
+            function.kind,
+            FunctionKind::Window | FunctionKind::AggregateOrWindow
+        )
+    {
         return None;
     }
     let (call, places) = write_call_snippet(function, &function.window_counts);
