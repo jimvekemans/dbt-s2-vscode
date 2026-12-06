@@ -151,3 +151,17 @@ fn refuse_unsaved(world: &World, changes: ChangeSet) -> Result<ChangeSet, Refusa
         None => Ok(changes),
     }
 }
+
+/// The change that renames the file of a model: the model gets the name of the file.
+pub fn plan_rename_file(world: &World, from: &std::path::Path, to: &std::path::Path) -> Result<ChangeSet, Refusal> {
+    let saved = World {
+        open: None,
+        ..*world
+    };
+    let node = saved.find_node_of_file(from).ok_or(Refusal::NoName)?;
+    let new = to
+        .file_stem()
+        .map(|stem| stem.to_string_lossy().to_string())
+        .ok_or(Refusal::NoName)?;
+    refuse_unsaved(world, plan_model_rename(&saved, &node.id, &new, Some(to))?)
+}

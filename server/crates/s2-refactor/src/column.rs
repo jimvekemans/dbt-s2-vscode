@@ -810,6 +810,7 @@ fn prove_models(
 ) -> Result<(), Refusal> {
     let proof_changes = ChangeSet {
         renamed_columns: changes.renamed_columns.clone(),
+        renamed_names: changes.renamed_names.clone(),
         ..ChangeSet::new(String::new(), Proof::ReadAgain { models: 0 })
     };
     let mut check = prepare_check(ctx.world, &proof_changes);
@@ -860,6 +861,11 @@ fn verify_scan(check: &mut Check, scan: &ModelScan) -> Vec<Difference> {
 
 /// The calls with an argument edit that a difference stands in.
 fn find_culprit_calls(scan: &ModelScan, found: &[Difference]) -> Vec<TextSpan> {
+    let causes: Vec<&Difference> = found.iter().filter(|difference| !difference.kind.follows()).collect();
+    let found: Vec<&Difference> = match causes.is_empty() {
+        true => found.iter().collect(),
+        false => causes,
+    };
     let mut edits = scan.edits.clone();
     for call in scan.calls.values().filter(|call| !call.dropped) {
         edits.extend(call.candidates.iter().cloned());

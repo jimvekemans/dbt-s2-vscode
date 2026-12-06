@@ -56,6 +56,19 @@ pub enum DifferenceKind {
     StaleName { name: String },
 }
 
+impl DifferenceKind {
+    /// What follows from a name that reads otherwise, and does not say where.
+    pub fn follows(&self) -> bool {
+        matches!(
+            self,
+            DifferenceKind::Outputs { .. }
+                | DifferenceKind::Schema { .. }
+                | DifferenceKind::RowDependencies { .. }
+                | DifferenceKind::RelationsRead { .. }
+        )
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Verdict {
     /// The models that were rendered and traced again.
@@ -315,7 +328,8 @@ fn compare_model(
 /// them (the columns a model returns, the rows it depends on) after.
 pub(crate) fn sort_differences(found: &mut [Difference]) {
     found.sort_by_key(|difference| {
-        let (follows, cause) = match difference.kind {
+        let follows = u8::from(difference.kind.follows());
+        let (_, cause) = match difference.kind {
             DifferenceKind::Ambiguous { .. } => (0, 0),
             DifferenceKind::ReadsOther { .. } => (0, 1),
             DifferenceKind::Unresolved { .. } | DifferenceKind::StaleName { .. } => (0, 2),
@@ -570,12 +584,27 @@ impl Sides<'_> {
         }
     }
 
+    /// A place that is or holds a name left to change by hand.
     fn excused_old_at(&self, at: s2_sql::sqlparser::tokenizer::Span) -> bool {
-        s2_sql::locate_span(&self.old.compiled, at).is_some_and(|span| self.old_excused(span))
+        s2_sql::locate_span(&self.old.compiled, at).is_some_and(|span| {
+            self.old_excused(span)
+                || self
+                    .old
+                    .symbols
+                    .iter()
+                    .any(|symbol| span.contains(symbol.at) && self.old_excused(symbol.at))
+        })
     }
 
     fn excused_new_at(&self, at: s2_sql::sqlparser::tokenizer::Span) -> bool {
-        s2_sql::locate_span(&self.new.compiled, at).is_some_and(|span| self.new_excused(span))
+        s2_sql::locate_span(&self.new.compiled, at).is_some_and(|span| {
+            self.new_excused(span)
+                || self
+                    .new
+                    .symbols
+                    .iter()
+                    .any(|symbol| span.contains(symbol.at) && self.new_excused(symbol.at))
+        })
     }
 
     fn compare_reads(&self, found: &mut Vec<Difference>) {
@@ -699,6 +728,11 @@ impl Sides<'_> {
                 .map(|target| self.identify(target, &new_identity, false))
                 .collect();
             if expected == actual {
+                let spelled = self.expect_spelling(before);
+                if !same_column(&spelled, &after.name) {
+                    let what = format!("{} is now spelled {}", spelled, after.name);
+                    found.push(self.report(Some(after.at), DifferenceKind::Symbols { what }));
+                }
                 continue;
             }
             let kind = match (after.targets.is_empty(), after.kind) {
@@ -721,6 +755,24 @@ impl Sides<'_> {
         if old.len() != new.len() && reported.is_empty() {
             let what = format!("it had {} names and has {}", old.len(), new.len());
             found.push(self.report(None, DifferenceKind::Symbols { what }));
+        }
+    }
+
+    /// The name the symbol is written with after the edits: the new name of the column it
+    /// spells, or of the thing of the file that is renamed, else the one it had.
+    fn expect_spelling(&self, before: &Symbol) -> String {
+        let renamed = crate::origin::find_symbol_origin(&self.check.world, self.old, before);
+        if let crate::origin::Origin::Project(column) = renamed
+            && let Some(new) = self.check.renames.get(&column)
+        {
+            return new.clone();
+        }
+        let file_rename = self.check.renamed_names.iter().find(|rename| {
+            rename.file == self.file && rename.old.to_lowercase() == before.name.to_lowercase()
+        });
+        match file_rename {
+            Some(rename) => rename.new.clone(),
+            None => before.name.clone(),
         }
     }
 

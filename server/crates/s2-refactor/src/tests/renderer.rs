@@ -35,6 +35,9 @@ pub(crate) struct MacroDef {
 
 pub(crate) type Env = BTreeMap<String, String>;
 
+/// What a hand-written render makes of the text.
+pub(crate) type Override = std::rc::Rc<dyn Fn(&str) -> Vec<CompiledRender>>;
+
 pub(crate) struct VaultRenderer {
     pub macros: BTreeMap<String, MacroDef>,
     pub models: BTreeMap<NodeId, ModelFacts>,
@@ -44,6 +47,8 @@ pub(crate) struct VaultRenderer {
     pub renders: Cell<usize>,
     /// What the last renders read: models by name, sources as `(source, table)`.
     pub reads: RefCell<BTreeSet<Read>>,
+    /// Renders written by hand, for the Jinja the renderer does not know, by model name.
+    pub overrides: BTreeMap<String, (Override, Vec<Read>)>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -62,6 +67,10 @@ impl RenderModel for VaultRenderer {
         let facts = self.models.get(model).ok_or_else(|| RenderFailure {
             message: format!("no model {}", model.0),
         })?;
+        if let Some((write, reads)) = self.overrides.get(&facts.name) {
+            self.reads.borrow_mut().extend(reads.iter().cloned());
+            return Ok(write(text));
+        }
         let variants: &[(RenderVariant, bool)] = match facts.incremental {
             true => &[(RenderVariant::Normal, true), (RenderVariant::FullRefresh, false)],
             false => &[(RenderVariant::Normal, false)],

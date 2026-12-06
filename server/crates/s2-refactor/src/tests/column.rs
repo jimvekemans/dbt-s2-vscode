@@ -403,3 +403,157 @@ fn other_text_in_the_yaml_entry_is_listed_to_look_at() {
     assert_eq!((place.at.line, place.at.column), (5, 40));
     assert_eq!(place.text, "description: One row per customer. hub_customer_hkey is the MD5 of customer_bk.");
 }
+
+/// A template and its render written by hand, with the spans a renderer records.
+struct Written {
+    template: String,
+    compiled: String,
+    spans: s2_sourcemap::RenderSpans,
+}
+
+impl Written {
+    fn new() -> Written {
+        Written {
+            template: String::new(),
+            compiled: String::new(),
+            spans: Default::default(),
+        }
+    }
+
+    fn tag(&mut self, text: &str) -> TextSpan {
+        let start = self.template.len();
+        self.template.push_str(text);
+        TextSpan::new(start, self.template.len())
+    }
+
+    fn literal(&mut self, text: &str) -> TextSpan {
+        let span = self.tag(text);
+        self.repeat_literal(span);
+        span
+    }
+
+    fn repeat_literal(&mut self, template: TextSpan) {
+        let text = self.template[template.start..template.end].to_string();
+        let mut at = template.start;
+        for line in text.split_inclusive('\n') {
+            let start = self.compiled.len();
+            self.compiled.push_str(line);
+            self.spans.literal_runs.push(s2_sourcemap::SpanPair {
+                template: TextSpan::new(at, at + line.len()),
+                rendered: TextSpan::new(start, self.compiled.len()),
+            });
+            at += line.len();
+        }
+    }
+
+    fn call(&mut self, call: &str, output: &str) -> TextSpan {
+        let template = self.tag(call);
+        self.repeat_call(template, output);
+        template
+    }
+
+    fn repeat_call(&mut self, template: TextSpan, output: &str) {
+        let start = self.compiled.len();
+        self.compiled.push_str(output);
+        self.spans.macro_calls.push(s2_sourcemap::SpanPair {
+            template,
+            rendered: TextSpan::new(start, self.compiled.len()),
+        });
+    }
+}
+
+/// A model with a loop over its two tables: `.hub_customer_hkey` is written once and
+/// read twice.
+fn looped(second: &str, column: &str) -> (String, s2_project::CompiledRender) {
+    let mut written = Written::new();
+    written.literal("select 1 as one\nfrom ");
+    written.call("{{ ref('hub_customer') }}", "`analytics`.`hub_customer`");
+    written.literal(" as a join ");
+    written.call("{{ ref('sat_customer') }}", &format!("`analytics`.`{second}`"));
+    written.literal(" as b on 1 = 1\nwhere 1 = 1");
+    written.tag("{% for t in ['a', 'b'] %}");
+    let before = written.literal(" and ");
+    let name = written.call("{{ t }}", "a");
+    let after = written.literal(&format!(".{column} is not null"));
+    written.tag("{% endfor %}");
+    written.repeat_literal(before);
+    written.repeat_call(name, "b");
+    written.repeat_literal(after);
+    written.literal("\n");
+    let source_map = s2_sourcemap::SourceMap::from_render_spans(&written.spans, &written.template, &written.compiled);
+    let render = s2_project::CompiledRender {
+        variant: s2_project::RenderVariant::Normal,
+        sql: written.compiled,
+        compiled_path: None,
+        source_map: Some(source_map),
+    };
+    (written.template, render)
+}
+
+#[test]
+fn a_place_rendered_more_than_once_is_an_edit_only_when_every_rendering_means_it() {
+    use super::renderer::Read;
+    let mut overrides = std::collections::BTreeMap::new();
+    let mut files = super::vault::read_fixture_files("rename_vault");
+    for (name, second) in [("looped_mixed", "sat_customer"), ("looped_same", "hub_customer")] {
+        let (template, _) = looped(second, OLD);
+        files.insert(format!("models/marts/{name}.sql").into(), template);
+        let reads = vec![Read::Model("hub_customer".into()), Read::Model(second.into())];
+        // The text is a template of a loop: its render is written again for the name in it.
+        let write: super::renderer::Override = std::rc::Rc::new(move |text: &str| {
+            let column = text.split("{{ t }}.").nth(1).unwrap().split(" is not null").next().unwrap();
+            vec![looped(second, column).1]
+        });
+        overrides.insert(name.to_string(), (write, reads));
+    }
+    let vault = Vault::from_files_with(files, overrides);
+    let changes = hub_key(&vault);
+    let in_file = |name: &str| -> Vec<&crate::Edit> {
+        changes
+            .edits
+            .iter()
+            .filter(|edit| edit.file == Path::new(&format!("models/marts/{name}.sql")))
+            .collect()
+    };
+    assert!(in_file("looped_mixed").is_empty());
+    let place = changes
+        .by_hand
+        .iter()
+        .find(|place| place.file == Path::new("models/marts/looped_mixed.sql"))
+        .unwrap();
+    assert!(place.reason.contains("does not mean hub_customer_hkey in every rendering"), "{}", place.reason);
+    // With the loop over the same table twice, one edit renames both renderings.
+    assert_eq!(in_file("looped_same").len(), 1);
+    assert!(super::prove::verify_for_tests(&vault, &changes).is_proven());
+}
+
+use s2_sql::TextSpan;
+
+#[test]
+fn a_file_is_rendered_again_only_for_the_arguments_that_do_not_prove() {
+    let vault = Vault::rename_vault();
+    let key_equal = "{% macro key_equal(name) -%}\nh.{{ name }} = s.{{ name }}\n{%- endmacro %}\n";
+    let mixed = "with h as (\n    select * from {{ ref('hub_customer') }}\n    {{ chunk_where('hub_customer_hkey') }}\n)\nselect h.customer_bk\nfrom h\njoin {{ ref('sat_customer') }} as s on {{ key_equal('hub_customer_hkey') }}\n";
+    let marts = format!(
+        "{}  - name: mixed\n    config:\n      materialized: table\n      chunks: 4\n",
+        vault.text("models/marts/marts.yml")
+    );
+    let vault = vault.with_files(&[
+        ("models/marts/mixed.sql", mixed),
+        ("models/marts/marts.yml", &marts),
+        ("macros/key_equal.sql", key_equal),
+    ]);
+    let before = vault.renderer.renders.get();
+    let changes = hub_key(&vault);
+    let renders = vault.renderer.renders.get() - before;
+    // The 7 files of the golden once; this one twice: with both arguments, then with one.
+    assert_eq!(renders, 7 + 2);
+    let edits: Vec<&str> = changes
+        .edits
+        .iter()
+        .filter(|edit| edit.file == Path::new("models/marts/mixed.sql"))
+        .map(|edit| edit.reason.as_deref().unwrap())
+        .collect();
+    assert_eq!(edits, ["argument of chunk_where"]);
+    assert!(changes.by_hand.iter().any(|place| place.file == Path::new("models/marts/mixed.sql") && place.at.line == 7));
+}

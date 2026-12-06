@@ -116,3 +116,7 @@ fn verification_does_not_read_the_plan() {
     assert!(!verify(&vault, &more).is_proven());
     let _ = Path::new("");
 }
+
+pub(crate) fn verify_for_tests(vault: &Vault, changes: &ChangeSet) -> Verdict {
+    verify(vault, changes)
+}

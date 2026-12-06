@@ -44,7 +44,7 @@ pub use find::find_thing;
 pub use qualify::plan_qualify;
 pub use star::{count_star_columns, plan_expand_star};
 pub use yaml_columns::plan_yaml_columns;
-pub use thing::{Found, Thing, find_column, find_named_node, plan_rename};
+pub use thing::{Found, Thing, find_column, find_named_node, plan_rename, plan_rename_file};
 pub use verify::{
     Difference, DifferenceKind, RenamedName, Verdict, verify_change_set,
 };
