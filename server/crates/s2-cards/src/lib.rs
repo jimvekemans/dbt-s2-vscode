@@ -13,7 +13,7 @@ mod tests;
 
 pub use builtins::{BUILTINS, Builtin, BuiltinKind, find_builtin};
 pub use facts::*;
-pub use markdown::strip_link_targets;
+pub use markdown::{HiddenValue, hide_values, strip_link_targets};
 pub use settings::{SETTINGS, Setting, SettingKind, Takes, find_setting};
 pub use words::{WORDS, Word, find_word};
 

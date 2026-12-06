@@ -19,6 +19,7 @@ use crate::buffer::{
 use crate::completion::{CompletionRequest, Trigger, describe_item, gather_completion};
 use crate::diagnostics::gather_diagnostics;
 use crate::documents::TextChange;
+use crate::hidden::render_card_without_values;
 use crate::hover::{HoverInput, Problems, find_card};
 use crate::lint::{merge_diagnostics, run_lint};
 use crate::reading::{ModelView, OnScreen};
@@ -200,7 +201,11 @@ impl Diagnoser {
             },
         };
         let card = find_card(&input)?;
-        Some(s2_cards::render_card(&card.card))
+        Some(render_card_without_values(
+            &card.card,
+            Some(&self.served),
+            text,
+        ))
     }
 
     /// The list the editor shows at `at` of `text`, as the text on screen of the file

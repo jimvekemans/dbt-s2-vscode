@@ -8,7 +8,6 @@ mod functions;
 mod index;
 mod items;
 
-use std::borrow::Cow;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
@@ -89,7 +88,7 @@ struct Known<'a> {
     index: &'a CompletionIndex,
     catalog: &'a Catalog,
     database: DatabaseName,
-    models: Cow<'a, [ModelInfo]>,
+    unread_models: Vec<ModelInfo>,
 }
 
 impl<'a> Known<'a> {
@@ -105,19 +104,12 @@ impl<'a> Known<'a> {
                 (index, catalog, DatabaseName(String::new()))
             }
         };
-        let models = match find_new_models(index, &database, unread) {
-            new if new.is_empty() => Cow::Borrowed(index.models.as_slice()),
-            new => {
-                let mut all = index.models.clone();
-                all.extend(new);
-                Cow::Owned(all)
-            }
-        };
+        let unread_models = find_new_models(index, &database, unread);
         Known {
             index,
             catalog,
             database,
-            models,
+            unread_models,
         }
     }
 
@@ -126,7 +118,8 @@ impl<'a> Known<'a> {
             schemas: self.catalog,
             default_database: self.database.clone(),
             file,
-            models: &self.models,
+            models: &self.index.models,
+            unread_models: &self.unread_models,
             sources: &self.index.sources,
             macros: &self.index.macros,
             variables: &self.index.variables,
@@ -252,8 +245,10 @@ fn finish(
 fn write_as_table_name(item: &mut Candidate, known: &Known) {
     let relation = match &item.subject {
         Subject::Model { name } => known
+            .index
             .models
             .iter()
+            .chain(&known.unread_models)
             .find(|model| model.name == *name)
             .map(|model| model.relation.clone()),
         _ => None,
@@ -282,7 +277,7 @@ fn is_wanted(trigger: Trigger, text: &str, offset: usize, cursor: &Cursor) -> bo
     );
     match character {
         '.' => true,
-        ' ' => starts_expression || follows_opening_word(text, offset),
+        ' ' => starts_expression || follows_opening_word(&text[..offset]),
         '\'' | '"' => matches!(
             place,
             Some(
@@ -296,7 +291,9 @@ fn is_wanted(trigger: Trigger, text: &str, offset: usize, cursor: &Cursor) -> bo
         '{' => starts_expression,
         '(' => {
             matches!(place, Some(JinjaPlace::ConfigKey { .. }))
-                || follows_opening_word(&text[..offset.saturating_sub(1)], offset - 1)
+                || text[..offset]
+                    .strip_suffix('(')
+                    .is_some_and(follows_opening_word)
         }
         ',' => matches!(place, Some(JinjaPlace::ConfigKey { .. })),
         _ => true,
@@ -304,9 +301,9 @@ fn is_wanted(trigger: Trigger, text: &str, offset: usize, cursor: &Cursor) -> bo
 }
 
 /// The last word before the cursor is one after which a name is written.
-fn follows_opening_word(text: &str, offset: usize) -> bool {
-    let before = text[..offset].trim_end();
+fn follows_opening_word(before: &str) -> bool {
     let word = before
+        .trim_end()
         .rsplit(|c: char| !(c.is_alphanumeric() || c == '_'))
         .next()
         .unwrap_or_default();
@@ -330,4 +327,37 @@ pub fn prepare_help(request: &CompletionRequest) -> Option<SignatureHelp> {
         &world,
     );
     prepare_signature_help(&located.cursor, &world)
+}
+
+#[cfg(test)]
+mod tests {
+    use s2_complete::JinjaCursor;
+
+    use super::*;
+
+    fn is_wanted_after(character: char, text: &str) -> bool {
+        let cursor = Cursor::Jinja(JinjaCursor {
+            typed: TextSpan::new(text.len(), text.len()),
+            place: JinjaPlace::Elsewhere,
+        });
+        is_wanted(Trigger::Character(character), text, text.len(), &cursor)
+    }
+
+    #[test]
+    fn an_opening_parenthesis_opens_the_list_only_after_an_opening_word() {
+        assert!(is_wanted_after('(', "select * from ("));
+        assert!(is_wanted_after('(', "select * from é join ("));
+        assert!(!is_wanted_after('(', "select count("));
+        assert!(!is_wanted_after('(', "select é"));
+        assert!(!is_wanted_after('(', "select 日本"));
+        assert!(!is_wanted_after('(', ""));
+        assert!(!is_wanted_after('(', "("));
+    }
+
+    #[test]
+    fn a_space_opens_the_list_only_after_an_opening_word() {
+        assert!(is_wanted_after(' ', "select é from "));
+        assert!(!is_wanted_after(' ', "select é "));
+        assert!(!is_wanted_after(' ', ""));
+    }
 }

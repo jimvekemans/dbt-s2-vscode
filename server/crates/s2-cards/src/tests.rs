@@ -1510,3 +1510,139 @@ fn a_macro_whose_parameters_are_not_known_has_no_parentheses() {
         "{none}"
     );
 }
+
+fn hidden(value: &str, name: &str) -> HiddenValue {
+    HiddenValue {
+        value: value.to_string(),
+        shown_as: format!("env_var('{name}')"),
+    }
+}
+
+#[test]
+fn a_value_of_the_environment_is_replaced_by_its_call() {
+    let hide = |text: &str| {
+        hide_values(
+            text,
+            &[
+                hidden("s3cr3t-token", "DBT_ENV_SECRET_TOKEN"),
+                hidden("s3cr3t-token-2", "DBT_ENV_SECRET_OTHER"),
+                hidden("two  words", "SPACED"),
+                hidden("a_b*c", "MARKED"),
+                hidden("dev", "SHORT"),
+            ],
+        )
+    };
+    assert_eq!(
+        hide("```sql\n's3cr3t-token' as t, 's3cr3t-token-2' as u\n```\n"),
+        "```sql\n'env_var('DBT_ENV_SECRET_TOKEN')' as t, 'env_var('DBT_ENV_SECRET_OTHER')' as u\n```\n"
+    );
+    assert_eq!(hide("owner two words here"), "owner env_var('SPACED') here");
+    assert_eq!(hide("a_b\\*c"), "env_var('MARKED')");
+    assert_eq!(hide("a_b*c"), "env_var('MARKED')");
+    assert_eq!(hide("select 'dev'"), "select 'dev'");
+    assert_eq!(hide("né 日本"), "né 日本");
+}
+
+#[test]
+fn a_card_that_holds_a_value_of_the_environment_shows_the_call() {
+    let card = Card::Column(ColumnFacts {
+        name: "token".to_string(),
+        made: Some(Made::Constant),
+        expression: Some("'s3cr3t-token'".to_string()),
+        ..ColumnFacts::default()
+    });
+    let shown = hide_values(
+        &render_card(&card),
+        &[hidden("s3cr3t-token", "DBT_ENV_SECRET_TOKEN")],
+    );
+    assert!(!shown.contains("s3cr3t"), "{shown}");
+    assert!(shown.contains("env_var('DBT_ENV_SECRET_TOKEN')"), "{shown}");
+}
+
+#[test]
+fn a_description_that_starts_like_a_list_item_keeps_its_digits() {
+    for (written, shown) in [
+        (
+            "1. Orders placed by customers",
+            "1\\. Orders placed by customers",
+        ),
+        ("2019. First year", "2019\\. First year"),
+        ("3) steps", "3\\) steps"),
+        ("# heading", "\\# heading"),
+        ("- dash", "\\- dash"),
+        ("1 order per line", "1 order per line"),
+        ("1.5 is a ratio", "1\\.5 is a ratio"),
+    ] {
+        assert_eq!(markdown::cut_description(written).as_deref(), Some(shown));
+    }
+}
+
+#[test]
+fn the_name_of_a_column_cannot_make_a_link_in_the_sentence_of_a_problem() {
+    let card = |sentence: &str| {
+        render_card(&Card::UnknownName(UnknownNameFacts {
+            sentence: sentence.to_string(),
+        }))
+    };
+    assert_eq!(
+        card(
+            "`orders` has no column `a`[x](https://evil.example)`b`. Did you mean `amount`?"
+        ),
+        "`orders` has no column `a`\\[x\\](https://evil.example)`b`. Did you mean `amount`?\n"
+    );
+    assert_eq!(
+        card("`orders` has no column `amont`. Did you mean `amount`?"),
+        "`orders` has no column `amont`. Did you mean `amount`?\n"
+    );
+    assert_eq!(
+        card("`t` has no column `x`\n\n# <b>big</b> *bold*"),
+        "`t` has no column `x` # \\<b>big\\</b> \\*bold\\*\n"
+    );
+}
+
+#[test]
+fn the_engines_words_of_a_caveat_stay_in_one_paragraph_without_markup() {
+    let card = render_card(&Card::Column(ColumnFacts {
+        name: "total".to_string(),
+        made: Some(Made::Computed),
+        caveats: vec![Caveat::NotTraced {
+            reason: "the engine said:\n\n# [x](https://evil.example) `code` <i>"
+                .to_string(),
+            fix: "fix the error shown in Problems for this model".to_string(),
+        }],
+        ..ColumnFacts::default()
+    }));
+    assert!(
+        card.contains(
+            "\nNot traced: the engine said: # \\[x\\](https://evil.example) \\`code\\` \\<i>. To fix: fix the error shown in Problems for this model.\n"
+        ),
+        "{card}"
+    );
+}
+
+#[test]
+fn a_value_is_hidden_only_where_it_stands_as_a_whole_token() {
+    let hide = |text: &str| {
+        hide_values(
+            text,
+            &[hidden("prod", "ENVIRONMENT"), hidden("tok-9f8e", "TOKEN")],
+        )
+    };
+    let call = "env_var('ENVIRONMENT')";
+    assert_eq!(
+        hide(
+            "select product, prod_orders, producer, 'prod', x_prod, prod2, 'a prod b', prod.orders, `prod`"
+        ),
+        format!(
+            "select product, prod_orders, producer, '{call}', x_prod, prod2, 'a {call} b', {call}.orders, `{call}`"
+        )
+    );
+    assert_eq!(hide("'prod'"), format!("'{call}'"));
+    assert_eq!(hide("prod"), call);
+    assert_eq!(hide("reproduce prodigy"), "reproduce prodigy");
+    let token = "env_var('TOKEN')";
+    assert_eq!(
+        hide("'tok-9f8e' xtok-9f8e tok-9f8ex a-tok-9f8e"),
+        format!("'{token}' xtok-9f8e tok-9f8ex a-{token}")
+    );
+}

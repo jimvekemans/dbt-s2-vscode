@@ -88,6 +88,9 @@ pub(crate) struct Syntax {
 pub(crate) struct SelectInfo {
     pub span: TextSpan,
     pub inputs: usize,
+    /// What stands after `select` and changes the rows or the plan, as written back:
+    /// ` DISTINCT STRAIGHT_JOIN`.
+    pub modifiers: String,
 }
 
 impl Syntax {
@@ -225,9 +228,16 @@ impl Collector<'_> {
                 self.collect_using(&join.join_operator);
             }
         }
+        let modifiers = select
+            .distinct
+            .iter()
+            .map(ToString::to_string)
+            .chain(select.select_modifiers.iter().map(ToString::to_string))
+            .collect::<String>();
         self.syntax.selects.push(SelectInfo {
             span: scope,
             inputs,
+            modifiers,
         });
     }
 

@@ -11,8 +11,8 @@ use crate::world::{
     DeclaredColumns, FileKind, MacroHome, MacroInfo, MacroKind, ModelKind,
 };
 use crate::{
-    Candidate, CandidateKind, CompletionList, JinjaCursor, JinjaPlace, NextList,
-    Subject, TagClosing, World,
+    Candidate, CandidateKind, CompletionList, InsertFormat, JinjaCursor, JinjaPlace,
+    NextList, Subject, TagClosing, World,
 };
 
 /// `None` when `offset` of the template is not inside a tag: then the SQL decides.
@@ -286,6 +286,7 @@ impl List<'_, '_> {
             filter: label.clone(),
             label,
             grey: grey.into(),
+            format: InsertFormat::of(kind, &insert),
             insert,
             replaces: self.cursor.typed,
             rank: 0,
@@ -368,8 +369,7 @@ impl List<'_, '_> {
     fn gather_ref_names(&self) -> CompletionList {
         let world = self.world;
         let mut models: Vec<_> = world
-            .models
-            .iter()
+            .list_models()
             .filter(|model| Some(model.name.as_str()) != world.edited_model())
             .map(|model| (world.usage.count_readers(&model.relation), model))
             .collect();

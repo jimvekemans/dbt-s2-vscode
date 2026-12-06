@@ -928,3 +928,106 @@ fn a_use_made_from_kept_calls_is_the_use_made_from_the_query() {
         "{whole:?}"
     );
 }
+
+#[test]
+fn a_wide_character_before_the_word_typed_is_not_a_panic() {
+    let fixture = prepare_fixture();
+    let world = fixture.world(FileKind::Scratch);
+    for text in [
+        "select x × y▮",
+        "select x ×▮",
+        "select €x▮",
+        "select a, —b▮",
+        "select naïve, coût▮",
+        "select date_format(a, ×▮",
+        "select coalesce(a, « ▮",
+    ] {
+        let cursor = locate_in_template(&fixture, text, &world);
+        gather_candidates(&cursor, &world);
+        prepare_signature_help(&cursor, &world);
+    }
+    let list = list_at(&fixture, "select x × ▮", FileKind::Scratch);
+    assert!(!labels(&list).is_empty(), "{:?}", list.empty_because);
+    let cursor = locate_in_template(&fixture, "select date_format(a, ×▮", &world);
+    let help = prepare_signature_help(&cursor, &world).expect("a signature");
+    let active = help.parameters[help.active];
+    assert_eq!(&help.label[active.start..active.end], "format");
+}
+
+#[test]
+fn every_prefix_of_a_text_with_wide_characters_completes_without_a_panic() {
+    let fixture = prepare_fixture();
+    let world = fixture.world(FileKind::Scratch);
+    let template = "select x × y, «a», naïve, date_format(a, ×, 'é') from customers c \
+        where ‘é’ = 'ü' and coût > 1 group by €, — order by 日本 limit 5";
+    for offset in (0..=template.len()).filter(|&at| template.is_char_boundary(at)) {
+        let text = format!("{}▮{}", &template[..offset], &template[offset..]);
+        let cursor = locate_in_template(&fixture, &text, &world);
+        gather_candidates(&cursor, &world);
+        prepare_signature_help(&cursor, &world);
+    }
+}
+
+#[test]
+fn a_model_saved_a_moment_ago_is_offered_next_to_the_models_of_the_project() {
+    let fixture = prepare_fixture();
+    let fresh = [ModelInfo {
+        name: "just_saved".to_string(),
+        kind: ModelKind::Model,
+        relation: RelationKey::new(MODEL_DATABASE_NAME, "just_saved"),
+        materialized: "view".to_string(),
+        key_columns: Vec::new(),
+        file: "models/marts/just_saved.sql".to_string(),
+        columns: Vec::new(),
+    }];
+    let mut world = fixture.world(FileKind::Scratch);
+    world.unread_models = &fresh;
+    for text in ["select * from ▮", "select * from {{ ref('▮') }}"] {
+        let cursor = locate_in_template(&fixture, text, &world);
+        let list = gather_candidates(&cursor, &world);
+        let found = labels(&list);
+        assert!(found.contains(&"just_saved"), "{text}: {found:?}");
+        assert!(found.contains(&"customer_orders"), "{text}: {found:?}");
+    }
+    assert!(world.find_model("just_saved").is_some());
+}
+
+#[test]
+fn a_name_with_a_dollar_and_a_digit_is_inserted_as_text_and_a_written_place_as_a_snippet()
+ {
+    let mut fixture = prepare_fixture();
+    let columns = ["price$1", "plain"]
+        .iter()
+        .map(|name| Column::named(name))
+        .collect();
+    fixture.catalog.update_or_create_relation(
+        RelationKey::new("analytics", "odd$2"),
+        RelationSchema::inferred(columns, Completeness::Closed),
+    );
+    let list = list_at(&fixture, "select ▮ from odd$2", FileKind::Scratch);
+    let find = |label: &str| {
+        list.items
+            .iter()
+            .find(|item| item.label == label)
+            .unwrap_or_else(|| panic!("{label} in {:?}", labels(&list)))
+    };
+    let price = find("price$1");
+    assert_eq!(
+        (price.insert.as_str(), price.format),
+        ("price$1", InsertFormat::Text)
+    );
+    let count = find("count");
+    assert!(count.insert.contains("$1"), "{}", count.insert);
+    assert_eq!(count.format, InsertFormat::Snippet);
+    let ctes = list_at(
+        &fixture,
+        "with cte$1 as (select 1 as one) select * from ▮",
+        FileKind::Scratch,
+    );
+    let cte = ctes
+        .items
+        .iter()
+        .find(|item| item.label == "cte$1")
+        .unwrap();
+    assert_eq!(cte.format, InsertFormat::Text, "{}", cte.insert);
+}

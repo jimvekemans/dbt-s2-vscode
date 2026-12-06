@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use s2_project::NodeId;
 
 use crate::{
-    ColumnEdge, ColumnId, ColumnTrace, Depth, ImpactLayer, ImpactReport,
+    ColumnEdge, ColumnId, ColumnTrace, Depth, ImpactCounts, ImpactLayer, ImpactReport,
     ImpactedColumn, NeighbourNode, Neighbourhood, ProjectLineage, Reach, RowUse,
     TraceStep,
 };
@@ -130,6 +130,33 @@ impl ProjectLineage {
         ImpactReport {
             changed: columns.to_vec(),
             layers,
+        }
+    }
+
+    /// What `gather_impact` of the column adds up to, without building the report.
+    pub fn count_impact(&self, column: &ColumnId) -> ImpactCounts {
+        let mut seen: HashSet<&ColumnId> = HashSet::from([column]);
+        let mut waiting = vec![column];
+        let mut reached: Vec<&ColumnId> = Vec::new();
+        while let Some(next) = waiting.pop() {
+            for edge in self.downstream_edges(next) {
+                if seen.insert(&edge.to) {
+                    reached.push(&edge.to);
+                    waiting.push(&edge.to);
+                }
+            }
+        }
+        let models: HashSet<&NodeId> =
+            reached.iter().map(|reached| &reached.node).collect();
+        let row_use_models: HashSet<&NodeId> = std::iter::once(column)
+            .chain(reached.iter().copied())
+            .flat_map(|affected| self.row_uses_of(affected))
+            .map(|edge| &edge.node)
+            .collect();
+        ImpactCounts {
+            columns: reached.len(),
+            models: models.len(),
+            row_use_models: row_use_models.len(),
         }
     }
 

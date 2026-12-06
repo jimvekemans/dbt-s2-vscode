@@ -4,7 +4,9 @@
 use s2_sql::TextSpan;
 
 use crate::words;
-use crate::{Candidate, CandidateKind, CompletionList, NextList, Subject, World};
+use crate::{
+    Candidate, CandidateKind, CompletionList, InsertFormat, NextList, Subject, World,
+};
 
 struct Line<'y> {
     start: usize,
@@ -101,6 +103,7 @@ pub(crate) fn gather_yaml_candidates(
             label: column.name.clone(),
             grey: column.data_type.clone().unwrap_or_default(),
             insert: column.name.clone(),
+            format: InsertFormat::Text,
             replaces,
             filter: column.name.clone(),
             rank: 0,

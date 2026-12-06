@@ -476,6 +476,34 @@ New file {path}
 Reasons in the third column of an edit, besides those above: `index columns`, `{key} in config()`,
 `name`, `column_name`.
 
+In the editor, as built (written while it was wired). The preview's group is labelled with the
+report's first line; its description is the counts on one line, joined by ` · `, and for a model
+or macro rename ends with `found by name, not proven`. Each place to change by hand or to look at
+stands in the preview as an unchecked item that changes nothing, labelled with the place and its
+reason:
+
+```
+Change by hand: models/marts/customers_with_orders.sql:3:5
+Look at: models/marts/customers_current.yml:7:22
+This line changes nothing: the checked edits are the rename.
+```
+
+The last line stands alone when there is no such place, so that the preview still opens. The
+message after a change, when only one kind of place is left, or only notes:
+
+```
+Renamed. 1 place to change by hand.
+Renamed. 1 place to look at.
+Renamed. {note}
+```
+
+In the list *Show* opens, each row is described as `change by hand`, `look at` or
+`After the rename`. A change that cannot be offered stands greyed out in *Refactor* only, titled
+`Expand `*``, `Add the table name to the columns` or `Add the columns of {model} to YAML`, with
+its reason. Without being asked the light bulb offers only what is about the place of the cursor
+(a `*`, a YAML entry, a selection) or what a problem offers (`select-star`, `ambiguous-column`,
+`yaml-column`); everything is in *Refactor*.
+
 ## To verify when this is built
 
 - Every place of the first report against the real engine's rendering of `rename_vault`, not
@@ -483,7 +511,10 @@ Reasons in the third column of an edit, besides those above: `index columns`, `{
 - That the files after the first rename give no new problem and no new lint finding except at
   the place to change by hand, and that `dbt-s2 lint` on them is otherwise word for word what
   it was.
-- That renaming back gives the files of the fixture, byte for byte.
+- That renaming back gives the files of the fixture, byte for byte. Measured while it was wired:
+  it does for `dv_load_ts`, `amount`, a CTE and a model file; not for the hub key, because after
+  the first rename `customers_with_orders.sql` has its place to change by hand, and a rename is
+  refused while a file it changes has an error. After that place is changed by hand, it does.
 - The count *23 other places*: 50 whole-word places in the project's `.sql` and `.yml` files,
   less the 25 edits, the macro's own line and the description.
 - Whether the editor's preview can show a place that is not an edit; if not, the message with

@@ -10,7 +10,7 @@ use s2_cards::{
     Sign, TypeFacts, TypeShape, VariableFacts, VariableState, WordFacts, find_builtin,
     find_setting, find_word,
 };
-use s2_draft::scan_jinja;
+use s2_draft::{JinjaTag, scan_jinja};
 use s2_functions::{Availability, find_docs_link, find_function};
 use s2_project::{Materialization, NodeId, Storage, TableKind};
 use s2_types::{SqlType, read_column_type};
@@ -199,7 +199,7 @@ fn describe_written_macro(
 ) -> Option<DefinedMacro> {
     let text = std::fs::read_to_string(path).ok()?;
     let relative = analysis.relative_path(path)?;
-    let (parameters, description) = read_macro(&text, name);
+    let (parameters, description) = read_macro(&text, name, line);
     let first = relative.components().next()?.as_os_str().to_string_lossy();
     let origin = match relative.components().nth(1) {
         Some(package) if is_package_folder(analysis, &first) => MacroOrigin::Package {
@@ -227,16 +227,24 @@ fn is_package_folder(analysis: &Analysis, first: &str) -> bool {
 }
 
 /// The parameters of `{% macro name(…) %}` as written, and the comment right above it.
-pub fn read_macro(text: &str, name: &str) -> (Vec<String>, Option<String>) {
+/// `line` is where the project found the definition: the one there is read when the
+/// file defines the name more than once.
+pub fn read_macro(text: &str, name: &str, line: u32) -> (Vec<String>, Option<String>) {
     let scan = scan_jinja(text);
-    let tag = scan.tags.iter().find(|tag| {
-        let inner = &text[tag.inner.start..tag.inner.end];
-        tag.block_word.as_deref() == Some("macro")
-            && inner
-                .trim_start()
-                .strip_prefix("macro")
-                .is_some_and(|rest| rest.trim_start().starts_with(name))
-    });
+    let named: Vec<&JinjaTag> = scan
+        .tags
+        .iter()
+        .filter(|tag| {
+            let inner = &text[tag.inner.start..tag.inner.end];
+            tag.block_word.as_deref() == Some("macro")
+                && read_macro_name(inner).eq_ignore_ascii_case(name)
+        })
+        .collect();
+    let tag = named
+        .iter()
+        .find(|tag| text[..tag.span.start].matches('\n').count() == line as usize)
+        .or(named.first())
+        .copied();
     let Some(tag) = tag else {
         return (Vec::new(), None);
     };
@@ -248,6 +256,19 @@ pub fn read_macro(text: &str, name: &str) -> (Vec<String>, Option<String>) {
         _ => Vec::new(),
     };
     (parameters, read_comment_above(text, tag.span.start))
+}
+
+/// `get_columns` of `macro get_columns(a)`.
+fn read_macro_name(inner: &str) -> &str {
+    let written = inner
+        .trim_start()
+        .strip_prefix("macro")
+        .unwrap_or_default()
+        .trim_start();
+    let end = written
+        .find(|c: char| !(c.is_alphanumeric() || c == '_'))
+        .unwrap_or(written.len());
+    &written[..end]
 }
 
 fn split_parameters(text: &str) -> Vec<String> {
@@ -510,5 +531,34 @@ fn read_setting(config: &s2_project::NodeConfig, key: &str) -> Option<String> {
         ),
         "enabled" => Some(config.enabled.to_string()),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::read_macro;
+
+    const TWO_NAMES: &str = "{# Longer. #}\n{% macro get_columns_in_relation(relation, extra) %}x{% endmacro %}\n\n{# Shorter. #}\n{% macro get_columns(a) %}y{% endmacro %}\n";
+
+    #[test]
+    fn a_macro_is_read_by_its_whole_name() {
+        let (parameters, comment) = read_macro(TWO_NAMES, "get_columns", 4);
+        assert_eq!(parameters, ["a"]);
+        assert_eq!(comment.as_deref(), Some("Shorter."));
+        let (parameters, comment) = read_macro(TWO_NAMES, "get_columns", 0);
+        assert_eq!(parameters, ["a"], "a line of another macro does not matter");
+        assert_eq!(comment.as_deref(), Some("Shorter."));
+        let (parameters, _) = read_macro(TWO_NAMES, "get_columns_in_relation", 1);
+        assert_eq!(parameters, ["relation", "extra"]);
+        let (parameters, comment) = read_macro(TWO_NAMES, "get_col", 4);
+        assert_eq!((parameters, comment), (Vec::new(), None));
+    }
+
+    #[test]
+    fn the_definition_at_the_line_found_is_the_one_read() {
+        let text = "{% macro pick(first) %}a{% endmacro %}\n{% macro pick(second) %}b{% endmacro %}\n";
+        assert_eq!(read_macro(text, "pick", 0).0, ["first"]);
+        assert_eq!(read_macro(text, "pick", 1).0, ["second"]);
+        assert_eq!(read_macro(text, "PICK", 1).0, ["second"]);
     }
 }
