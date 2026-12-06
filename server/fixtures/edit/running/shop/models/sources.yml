@@ -1,0 +1,28 @@
+version: 2
+
+# Deliberately out of step with fixtures/live/warehouse/20_shop.sql: raw_customers lists
+# an email column the table lacks, raw_orders lists three of its six columns,
+# raw_payments lists none, and raw_regions does not exist.
+sources:
+  - name: shop
+    database: "{{ target.database }}"
+    schema: "{{ target.database }}"
+    tables:
+      - name: raw_customers
+        columns:
+          - name: customer_id
+          - name: name
+          - name: region
+          - name: signed_up
+          - name: updated_at
+          - name: email
+      - name: raw_orders
+        columns:
+          - name: order_id
+          - name: customer_id
+          - name: amount
+      - name: raw_payments
+      - name: raw_regions
+        columns:
+          - name: region
+          - name: country

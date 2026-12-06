@@ -1,0 +1,213 @@
+# Running dbt: the command, what a run leaves on the model, the list of runs
+
+Golden texts for running dbt from the editor (L4). The project is
+`server/fixtures/edit/running/shop`: the `live_shop` models with a `generate_alias_name` macro
+that names every relation `l4probe__<model>`, a test of `severity: warn`, and `slow_table`, a
+table that takes 15 seconds. Each folder beside it (`built`, `refused`, `test_warned`, …) holds
+the `run_results.json` and the `manifest.json` (cut down to the project's own nodes) that dbt
+2.0.11, the fork, wrote for one real run on the local SingleStore 10.10. Their names say what
+happened.
+
+The rules, in the order they decide a doubtful case:
+
+1. **dbt S2 never builds through its own connection.** A command line is composed, shown, and
+   run by your own `dbt` as a VS Code task, in a terminal you can read and stop. The statement
+   log of dbt S2 stays reads only.
+2. **What a run did is read from dbt's own files**, `run_results.json` and `manifest.json` in
+   the target folder of that run, and only when the results file was written after the run
+   started and holds results. A run that left no such file stopped before any model ran; one
+   that exited with 130 was stopped.
+3. **One run at a time per project.** A second is refused, not queued.
+4. **What a lens or a problem says, dbt said.** Status, time and message come from the results
+   file; dbt S2 adds the place and nothing else.
+5. **A run's outcome stays until a newer run that includes the model, or a save of the model's
+   file.** After a save the lens keeps its text and adds ` · changed since`; the problems of
+   that file are cleared.
+
+## commands
+
+Seven commands, in the editor title's run menu of a model and in the Command Palette as
+`dbt S2: …`, for the model of the active file (`models/staging/stg_orders.sql`):
+
+```
+Build Model              dbt build --select stg_orders
+Build with Upstream      dbt build --select +stg_orders
+Build with Downstream    dbt build --select stg_orders+
+Build with Both          dbt build --select +stg_orders+
+Run Model                dbt run --select stg_orders
+Test Model               dbt test --select stg_orders
+Build Project            dbt build
+```
+
+And *Show Runs*. Above the first line of a model, one lens: `Build` (it runs *Build Model*);
+after a run the outcome stands beside it (section "on the model").
+
+## the command line
+
+After the command and the selection come the settings dbt S2 reads the project with, then
+`dbtS2.dbt.buildArgs`; each flag once, and a flag of `dbtS2.dbt.buildArgs` wins over the same
+flag of dbt S2's. The program is `dbtS2.dbt.path`, else `dbt` on the `PATH`. With
+`dbtS2.target: run`, `dbtS2.profilesDir: profiles`, `dbtS2.vars: {run_date: 2024-01-01}`:
+
+```
+dbt build --select stg_orders --target run --profiles-dir profiles --vars '{run_date: 2024-01-01}'
+```
+
+With `dbtS2.dbt.buildArgs: ["--defer", "--state", "prod-artifacts", "--target", "dev"]` as well:
+
+```
+dbt build --select stg_orders --profiles-dir profiles --vars '{run_date: 2024-01-01}' --defer --state prod-artifacts --target dev
+```
+
+Each argument goes to the task on its own and is quoted strongly; shown, an argument that holds
+anything but letters, digits and `-_./+:=@,` is in single quotes. The environment of the task is
+the one dbt S2 reads the project with (`dbtS2.env`, `dbtS2.envFile`, the `.env` files); it is
+never part of the command line or of any text.
+
+Before *Build Project*, and only then, one question:
+
+```
+Build every model of live_shop with target default?
+```
+
+with the buttons `Build Project` and `Cancel`.
+
+## on the model
+
+The lens beside `Build`, for each model the run included, then ` · ` and the time of day the
+run ended (local, `HH:MM`). Times are the model's `execution_time`, one decimal (`under 0.1 s`
+below that); from a minute on `1 min 4 s`.
+
+`built` (`dbt run --select stg_orders`), `stg_orders`:
+
+```
+built in under 0.1 s · 14:02
+```
+
+`refused` (`dbt run --select broken_orders after_broken`), `broken_orders`, then `after_broken`:
+
+```
+failed · 14:02
+skipped: broken_orders failed · 14:02
+```
+
+`failed after 2.1 s` from a time of 0.1 s on; below that `failed` alone.
+
+`build_test_failed` (`dbt build --select stg_orders broken_orders after_broken`): a test of
+`stg_orders` failed, so dbt skipped what reads it. `stg_orders`, `broken_orders`, `after_broken`:
+
+```
+built in under 0.1 s, 1 of 2 tests failed · 14:02
+skipped: a test of stg_orders failed · 14:02
+skipped: a test of stg_orders failed · 14:02
+```
+
+`test_warned` (`dbt test --select stg_orders`), `stg_orders`:
+
+```
+1 of 3 tests passed, 1 failed, 1 warned · 14:02
+```
+
+With every test passed: `3 tests passed · 14:02`. A model dbt gave `warn`:
+`built with a warning · 14:02`. A model dbt reused (`reused`): `not rebuilt: nothing changed · 14:02`.
+
+`built_again`: a second run with nothing changed is plain `success` in dbt 2.0.11, so the lens
+says `built in under 0.1 s · 14:03` again; only a run that reuses (with `--state`) gives
+`not rebuilt: nothing changed`.
+
+After a save of `stg_orders.sql`:
+
+```
+built in under 0.1 s · 14:02 · changed since
+```
+
+## problems
+
+Two codes, in the Problems panel and on the file, with `dbt` as their source.
+
+`build-failed`, severity `error`, on the place dbt's error names in the template (the locator of
+"check on save" finds the name SingleStore refused), else on line 1. `refused`,
+`models/marts/broken_orders.sql`, place `1:18-1:32`:
+
+```
+dbt run failed here: Unknown column 'no_such_column' in 'field list' (SingleStore error 1054).
+```
+
+`render_error`: `models/marts/jinja_broken.sql` was `select {{ no_such_macro() }}`; dbt names
+the place itself, `1:8`:
+
+```
+dbt build failed here: Jinja macro or function `no_such_macro` is unknown.
+```
+
+`test-failed`, on the line of the test in the model's YAML file (`manifest.json` gives the test's
+file, its column and the model it belongs to), severity `error` for `fail` and `warning` for
+`warn`. `test_warned`, `models/staging/stg_orders.yml`, place `16:13-16:19` and `9:13-9:28`:
+
+```
+unique on customer_id failed: 50000 rows, configured to fail if != 0.
+accepted_values on order_id warned: 399998 rows, configured to warn if != 0.
+```
+
+A problem goes when a newer run includes its model, or when its file is saved.
+
+## when a run ends
+
+The run's terminal stays open with dbt's own output. dbt S2 adds at most one message, and none
+when every model built and every test passed.
+
+Some models failed (`refused`):
+
+```
+dbt run: 1 model failed, 1 skipped. See Problems.
+```
+
+with the button `Show Runs`. Tests failed (`build_test_failed`): `dbt build: 1 test failed, 2 models skipped. See Problems.`
+
+`stopped_at_yaml` (a YAML error: the results file holds no results), and a run that left no
+results file at all (an unknown `--target`):
+
+```
+dbt stopped before any model ran. Its terminal says why.
+```
+
+`cancelled`, dbt exited with 130 after Ctrl+C in its terminal or *Terminate Task*:
+
+```
+dbt build was stopped after 4.1 s. No model finished.
+```
+
+Exit code 127:
+
+```
+dbt not found. dbt S2 runs dbt from your PATH, or from dbtS2.dbt.path.
+```
+
+A second run while one runs:
+
+```
+dbt is already running for live_shop (Build Model stg_orders, since 14:02). Wait for it, or stop it in its terminal.
+```
+
+## Show Runs
+
+The last 20 runs of the project, newest first, in a quick pick. A row: the command and model,
+the outcome, the time.
+
+```
+Build with Downstream broken_orders      1 failed, 1 skipped · 14:05
+Test Model stg_orders                    1 of 3 tests passed, 1 failed, 1 warned · 14:04
+Build Model slow_table                   stopped after 4.1 s · 14:03
+Run Model stg_orders                     built · 14:02
+```
+
+Its detail line is the command line as shown above. Choosing a row offers `Run Again` and
+`Show Problems`. The list is kept per project in dbt S2's cache folder and survives a restart.
+
+## To verify when this is built
+
+- The locator's place for `refused` against the real template, and against a refusal inside a
+  macro's output (then the place is the macro call).
+- That `generated_at` of an older results file left in the target folder is never read as the
+  new run's, with the target folder of a run that stopped before any model.
+- A model name with a space or a quote in the selection.

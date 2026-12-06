@@ -1,0 +1,296 @@
+{
+ "metadata": {
+  "dbt_schema_version": "https://schemas.getdbt.com/dbt/manifest/v12.json",
+  "dbt_version": "2.0.11",
+  "generated_at": "2026-12-06T12:25:08.137010723Z",
+  "invocation_id": "01a24b50-acc5-7559-9a7a-7a0e311e2d2e"
+ },
+ "nodes": {
+  "model.live_shop.after_broken": {
+   "unique_id": "model.live_shop.after_broken",
+   "resource_type": "model",
+   "name": "after_broken",
+   "alias": "l4probe__after_broken",
+   "original_file_path": "models/marts/after_broken.sql",
+   "depends_on": {
+    "nodes": [
+     "model.live_shop.broken_orders"
+    ]
+   },
+   "relation_name": "`dbt_s2_fixture`.`l4probe__after_broken`",
+   "config": {
+    "enabled": true,
+    "materialized": "view"
+   }
+  },
+  "model.live_shop.broken_orders": {
+   "unique_id": "model.live_shop.broken_orders",
+   "resource_type": "model",
+   "name": "broken_orders",
+   "alias": "l4probe__broken_orders",
+   "original_file_path": "models/marts/broken_orders.sql",
+   "depends_on": {
+    "nodes": [
+     "model.live_shop.stg_orders"
+    ]
+   },
+   "relation_name": "`dbt_s2_fixture`.`l4probe__broken_orders`",
+   "config": {
+    "enabled": true,
+    "materialized": "view"
+   }
+  },
+  "model.live_shop.customer_orders": {
+   "unique_id": "model.live_shop.customer_orders",
+   "resource_type": "model",
+   "name": "customer_orders",
+   "alias": "l4probe__customer_orders",
+   "original_file_path": "models/marts/customer_orders.sql",
+   "depends_on": {
+    "nodes": [
+     "model.live_shop.stg_customers",
+     "model.live_shop.stg_orders"
+    ]
+   },
+   "relation_name": "`dbt_s2_fixture`.`l4probe__customer_orders`",
+   "config": {
+    "enabled": true,
+    "materialized": "view"
+   }
+  },
+  "model.live_shop.daily_revenue": {
+   "unique_id": "model.live_shop.daily_revenue",
+   "resource_type": "model",
+   "name": "daily_revenue",
+   "alias": "l4probe__daily_revenue",
+   "original_file_path": "models/marts/daily_revenue.sql",
+   "depends_on": {
+    "nodes": [
+     "model.live_shop.paid_orders"
+    ]
+   },
+   "relation_name": "`dbt_s2_fixture`.`l4probe__daily_revenue`",
+   "config": {
+    "enabled": true,
+    "materialized": "view"
+   }
+  },
+  "model.live_shop.order_payments": {
+   "unique_id": "model.live_shop.order_payments",
+   "resource_type": "model",
+   "name": "order_payments",
+   "alias": "l4probe__order_payments",
+   "original_file_path": "models/marts/order_payments.sql",
+   "depends_on": {
+    "nodes": [
+     "model.live_shop.stg_orders",
+     "model.live_shop.stg_payments"
+    ]
+   },
+   "relation_name": "`dbt_s2_fixture`.`l4probe__order_payments`",
+   "config": {
+    "enabled": true,
+    "materialized": "view"
+   }
+  },
+  "model.live_shop.orders_incremental": {
+   "unique_id": "model.live_shop.orders_incremental",
+   "resource_type": "model",
+   "name": "orders_incremental",
+   "alias": "l4probe__orders_incremental",
+   "original_file_path": "models/marts/orders_incremental.sql",
+   "depends_on": {
+    "nodes": [
+     "model.live_shop.stg_orders"
+    ]
+   },
+   "relation_name": "`dbt_s2_fixture`.`l4probe__orders_incremental`",
+   "config": {
+    "enabled": true,
+    "materialized": "incremental"
+   }
+  },
+  "model.live_shop.paid_orders": {
+   "unique_id": "model.live_shop.paid_orders",
+   "resource_type": "model",
+   "name": "paid_orders",
+   "alias": "l4probe__paid_orders",
+   "original_file_path": "models/staging/paid_orders.sql",
+   "depends_on": {
+    "nodes": [
+     "model.live_shop.stg_orders"
+    ]
+   },
+   "config": {
+    "enabled": true,
+    "materialized": "ephemeral"
+   }
+  },
+  "model.live_shop.payment_columns": {
+   "unique_id": "model.live_shop.payment_columns",
+   "resource_type": "model",
+   "name": "payment_columns",
+   "alias": "l4probe__payment_columns",
+   "original_file_path": "models/marts/payment_columns.sql",
+   "depends_on": {
+    "nodes": [
+     "model.live_shop.stg_payments",
+     "source.live_shop.shop.raw_payments"
+    ]
+   },
+   "relation_name": "`dbt_s2_fixture`.`l4probe__payment_columns`",
+   "config": {
+    "enabled": true,
+    "materialized": "view"
+   }
+  },
+  "model.live_shop.slow_table": {
+   "unique_id": "model.live_shop.slow_table",
+   "resource_type": "model",
+   "name": "slow_table",
+   "alias": "l4probe__slow_table",
+   "original_file_path": "models/marts/slow_table.sql",
+   "depends_on": {
+    "nodes": []
+   },
+   "relation_name": "`dbt_s2_fixture`.`l4probe__slow_table`",
+   "config": {
+    "enabled": true,
+    "materialized": "table"
+   }
+  },
+  "model.live_shop.stg_customers": {
+   "unique_id": "model.live_shop.stg_customers",
+   "resource_type": "model",
+   "name": "stg_customers",
+   "alias": "l4probe__stg_customers",
+   "original_file_path": "models/staging/stg_customers.sql",
+   "depends_on": {
+    "nodes": [
+     "source.live_shop.shop.raw_customers"
+    ]
+   },
+   "relation_name": "`dbt_s2_fixture`.`l4probe__stg_customers`",
+   "config": {
+    "enabled": true,
+    "materialized": "view"
+   }
+  },
+  "model.live_shop.stg_orders": {
+   "unique_id": "model.live_shop.stg_orders",
+   "resource_type": "model",
+   "name": "stg_orders",
+   "alias": "l4probe__stg_orders",
+   "original_file_path": "models/staging/stg_orders.sql",
+   "depends_on": {
+    "nodes": [
+     "source.live_shop.shop.raw_orders"
+    ]
+   },
+   "relation_name": "`dbt_s2_fixture`.`l4probe__stg_orders`",
+   "config": {
+    "enabled": true,
+    "materialized": "view"
+   }
+  },
+  "model.live_shop.stg_payments": {
+   "unique_id": "model.live_shop.stg_payments",
+   "resource_type": "model",
+   "name": "stg_payments",
+   "alias": "l4probe__stg_payments",
+   "original_file_path": "models/staging/stg_payments.sql",
+   "depends_on": {
+    "nodes": [
+     "source.live_shop.shop.raw_payments"
+    ]
+   },
+   "relation_name": "`dbt_s2_fixture`.`l4probe__stg_payments`",
+   "config": {
+    "enabled": true,
+    "materialized": "view"
+   }
+  },
+  "test.live_shop.accepted_values_stg_orders_order_id__1__2.b8b4838b12": {
+   "unique_id": "test.live_shop.accepted_values_stg_orders_order_id__1__2.b8b4838b12",
+   "resource_type": "test",
+   "name": "accepted_values_stg_orders_order_id__1__2",
+   "alias": "l4probe__accepted_values_stg_orders_order_id__1__2",
+   "original_file_path": "models/staging/stg_orders.yml",
+   "attached_node": "model.live_shop.stg_orders",
+   "column_name": "order_id",
+   "depends_on": {
+    "nodes": [
+     "model.live_shop.stg_orders"
+    ]
+   },
+   "test_metadata": {
+    "name": "accepted_values",
+    "kwargs": {
+     "column_name": "order_id",
+     "model": "{{ get_where_subquery(ref('stg_orders')) }}",
+     "values": [
+      "1",
+      "2"
+     ]
+    }
+   },
+   "config": {
+    "enabled": true,
+    "severity": "WARN",
+    "materialized": "test"
+   }
+  },
+  "test.live_shop.not_null_stg_orders_order_id.81cfe2fe64": {
+   "unique_id": "test.live_shop.not_null_stg_orders_order_id.81cfe2fe64",
+   "resource_type": "test",
+   "name": "not_null_stg_orders_order_id",
+   "alias": "l4probe__not_null_stg_orders_order_id",
+   "original_file_path": "models/staging/stg_orders.yml",
+   "attached_node": "model.live_shop.stg_orders",
+   "column_name": "order_id",
+   "depends_on": {
+    "nodes": [
+     "model.live_shop.stg_orders"
+    ]
+   },
+   "test_metadata": {
+    "name": "not_null",
+    "kwargs": {
+     "column_name": "order_id",
+     "model": "{{ get_where_subquery(ref('stg_orders')) }}"
+    }
+   },
+   "config": {
+    "enabled": true,
+    "severity": "ERROR",
+    "materialized": "test"
+   }
+  },
+  "test.live_shop.unique_stg_orders_customer_id.f138e21520": {
+   "unique_id": "test.live_shop.unique_stg_orders_customer_id.f138e21520",
+   "resource_type": "test",
+   "name": "unique_stg_orders_customer_id",
+   "alias": "l4probe__unique_stg_orders_customer_id",
+   "original_file_path": "models/staging/stg_orders.yml",
+   "attached_node": "model.live_shop.stg_orders",
+   "column_name": "customer_id",
+   "depends_on": {
+    "nodes": [
+     "model.live_shop.stg_orders"
+    ]
+   },
+   "test_metadata": {
+    "name": "unique",
+    "kwargs": {
+     "column_name": "customer_id",
+     "model": "{{ get_where_subquery(ref('stg_orders')) }}"
+    }
+   },
+   "config": {
+    "enabled": true,
+    "severity": "ERROR",
+    "materialized": "test"
+   }
+  }
+ }
+}
