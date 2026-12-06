@@ -531,9 +531,14 @@ pub(crate) fn render_macro(facts: &MacroFacts) -> String {
 }
 
 fn render_defined_macro(facts: &DefinedMacro) -> String {
-    let parameters: Vec<String> =
-        facts.parameters.iter().map(|name| escape(name)).collect();
-    let call = format!("({})", parameters.join(", "));
+    let call = facts
+        .parameters
+        .as_ref()
+        .map(|names| {
+            let names: Vec<String> = names.iter().map(|name| escape(name)).collect();
+            format!("({})", names.join(", "))
+        })
+        .unwrap_or_default();
     let origin = match &facts.origin {
         MacroOrigin::Project { file } => link(file),
         MacroOrigin::Dbt => "dbt".to_string(),

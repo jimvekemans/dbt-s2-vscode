@@ -151,7 +151,7 @@ fn function(name: &str, kind: FunctionKind, parameters: &[&str]) -> FunctionFact
 fn defined_macro(name: &str, parameters: &[&str], origin: MacroOrigin) -> DefinedMacro {
     DefinedMacro {
         name: name.to_string(),
-        parameters: strings(parameters),
+        parameters: Some(strings(parameters)),
         origin,
         description: None,
         rendered: None,
@@ -1487,4 +1487,26 @@ fn markdown_in_a_name_is_escaped() {
         read_by: Vec::new(),
     }));
     assert!(name.starts_with("**\\_x\\_** · CTE"), "{name}");
+}
+
+#[test]
+fn a_macro_whose_parameters_are_not_known_has_no_parentheses() {
+    let card = plain(&Card::Macro(MacroFacts::Defined(DefinedMacro {
+        parameters: None,
+        rendered: Some("where 1 = 1".to_string()),
+        ..defined_macro("chunk_where", &[], MacroOrigin::Adapter)
+    })));
+    assert_eq!(
+        card,
+        "**chunk_where** · macro · dbt (SingleStore)\n\nRenders to\n\n```sql\nwhere 1 = 1\n```"
+    );
+    let none = plain(&Card::Macro(MacroFacts::Defined(defined_macro(
+        "is_incremental",
+        &[],
+        MacroOrigin::Dbt,
+    ))));
+    assert!(
+        none.starts_with("**is_incremental**() · macro · dbt"),
+        "{none}"
+    );
 }

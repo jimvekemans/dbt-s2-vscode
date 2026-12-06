@@ -9,6 +9,7 @@ mod colours;
 mod folding;
 mod links;
 mod selection;
+mod signs;
 mod symbols;
 
 fn fixtures() -> PathBuf {

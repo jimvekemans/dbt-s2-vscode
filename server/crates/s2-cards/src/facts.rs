@@ -307,7 +307,8 @@ pub enum MacroFacts {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DefinedMacro {
     pub name: String,
-    pub parameters: Vec<String>,
+    /// `None` when only the name is known: a macro the fork ships inside itself.
+    pub parameters: Option<Vec<String>>,
     pub origin: MacroOrigin,
     /// Its leading comment.
     pub description: Option<String>,
