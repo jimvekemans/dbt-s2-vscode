@@ -52,9 +52,22 @@ dbt S2 brings the `jinja-sql` language: the `.sql` files of a project's models, 
 - **Format Document** and format on save run your team's `sqlfmt` (from `PATH`, or `dbtS2.format.sqlfmtPath` with `dbtS2.format.sqlfmtArgs`) and write its result only when it changes nothing but the layout: white space, line breaks, the case of SQL words, wrapped comments. A result that would change a name is refused with the reason, as a notification when you format by hand and in the status bar when you save; a save never waits longer than 3 seconds for it.
 - **Scratch SQL.** An untitled SQL editor, a `.sql` file of the project that is no model, or a loose `.sql` file next to the project gets completion, hover and errors against the project's tables, with `ref` and `source` filled in.
 
-From a terminal, the same answers:
+## Changing code safely
+
+**Rename (F2)** a column, a CTE, an alias, a model or a macro, and dbt S2 changes it where it means that thing and nowhere else: in a data vault `hub_customer_hkey` stands in every table, and only the hub's column is renamed when you rename the hub's. Before anything is offered, every model the rename touches is rendered and traced again with the edits; each must return the columns it returned before, read from where it read them before. A rename across files opens VS Code's preview first, with the places it cannot change listed beside the edits (*change by hand*: a use inside a macro's output; *look at*: the old name as text, in a description); after it, one message says how many such places are left, and *Show* goes to each. YAML follows by key: column entries, key settings, test arguments, `relationships` fields. A model or macro rename is found by name, not proven, and says so. What cannot be proven is refused with the reason and the place.
+
+Renaming a model file in the explorer updates every `ref` to it. The light bulb offers *Expand `*` to N columns*, adding the table name to columns, and adding columns or an entry to the model's YAML; *Refactor* lists them all, the ones that cannot be done greyed out with their reason.
+
+## Running dbt
+
+*Build Model*, *Build with Upstream*, *Build with Downstream*, *Build with Both*, *Run Model*, *Test Model* and *Build Project* sit in the editor title's run menu of a model, in the Command Palette, and as *Build* above the model's first line. dbt S2 composes the command line (`dbt build --select +stg_orders --target … --profiles-dir … --vars …`, then `dbtS2.dbt.buildArgs`) and runs your own `dbt` (`PATH`, or `dbtS2.dbt.path`) as a VS Code task in a terminal you can read and stop. dbt S2's own connection builds nothing.
+
+When dbt ends, dbt S2 reads its `run_results.json` and `manifest.json` and puts the outcome on each model it built: a lens such as `built in 12.4 s · 14:02`, `failed after 2.1 s · 14:02` or `skipped: stg_orders failed`, the engine's error as a problem on the line of the template it names, a failed test on its line in the model's YAML, and ` · changed since` once you save the file again. *Show Runs* lists the last 20 runs with *Run Again*. A second run while one runs is refused; only *Build Project* asks first.
+
+## The editor's answers from a terminal
 
 ```sh
+dbt-s2 rename --project . hub_customer.hub_customer_hkey customer_hkey --dry-run   # the proven edits, nothing written
 dbt-s2 diagnose --project . models/marts/dim_customer.sql   # the problems of a file, as typed (--stdin for unsaved text)
 dbt-s2 hover --project . models/marts/dim_customer.sql --at 12:9
 dbt-s2 complete --project . models/marts/dim_customer.sql --at 12:9  # the list the editor would show
@@ -79,6 +92,8 @@ All settings are optional; a fresh checkout works with none.
 | `dbtS2.format.sqlfmtPath` | `sqlfmt` on `PATH` | The `sqlfmt` that Format Document and format on save run. |
 | `dbtS2.format.sqlfmtArgs` | none | Extra arguments for `sqlfmt`, before the `-` that makes it read standard input. |
 | `dbtS2.inlayHints.starColumns` | true | After a `*` whose columns are known, how many columns it stands for. |
+| `dbtS2.dbt.path` | `dbt` on `PATH` | The `dbt` the run commands start. |
+| `dbtS2.dbt.buildArgs` | none | Extra arguments for every run, after the ones dbt S2 gives; a flag here wins over dbt S2's (`["--defer", "--state", "prod-artifacts"]`). |
 | `dbtS2.lineage.depth` | 1 | Models shown on each side of the centre when the Lineage panel opens. |
 | `dbtS2.lint.disabledRules` | none | Lint rules that are not reported in this workspace, by id: `["shard-key", "select-star"]`. Takes effect at once. |
 | `dbtS2.server.path` | bundled binary | Path to another `dbt-s2` binary; else the bundled one, else `dbt-s2` on `PATH`. |
@@ -86,7 +101,7 @@ All settings are optional; a fresh checkout works with none.
 | `dbtS2.live.timeoutSeconds` | 60 | Seconds (1 to 600) after which a preview is stopped, on the warehouse too. |
 | `dbtS2.live.driverPath` | bundled driver | The SingleStore driver file used when going live; else the bundled one, else the one in `/usr/local/lib/dbt`. |
 
-`dbtS2.server.path`, `dbtS2.live.driverPath` and `dbtS2.format.sqlfmtPath` name code that dbt S2 runs, so only your user settings can set them; a workspace, and so a cloned repository, cannot.
+`dbtS2.server.path`, `dbtS2.live.driverPath`, `dbtS2.format.sqlfmtPath` and `dbtS2.dbt.path` name code that dbt S2 runs, so only your user settings can set them; a workspace, and so a cloned repository, cannot.
 
 The editing settings (`completion.modelsAsRef`, `format.*`, `inlayHints.starColumns`) take effect at once, without a restart.
 
