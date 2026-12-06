@@ -9,8 +9,8 @@ use std::path::Path;
 use s2_catalog::SchemaLookup;
 use s2_complete::{
     DeclaredColumns, MacroHome, MacroInfo, MacroKind, ModelColumn, ModelInfo,
-    ModelKind, ModelUse, ProjectVariable, SourceInfo, UsageCounts,
-    gather_function_calls, gather_macro_calls, prepare_model_use_from,
+    ModelKind, ModelUse, ProjectVariable, SourceInfo, UsageCounts, gather_macro_calls,
+    prepare_model_use_from,
 };
 use s2_draft::{ProjectNames, ScratchModel, ScratchSource};
 use s2_engine::{MacroFact, MacroFactKind};
@@ -18,7 +18,11 @@ use s2_lineage::{InjectedModel, Transform};
 use s2_project::{
     Materialization, NodeId, NodeKind, ProjectNode, RenderVariant, TableKind,
 };
-use s2_sql::{find_model_query, parse_statements};
+use std::ops::ControlFlow;
+
+use s2_sourcemap::TextSpan;
+use s2_sql::sqlparser::ast::{Expr, Query, Visit, Visitor};
+use s2_sql::{SqlText, find_model_query, locate_span, parse_statements};
 
 use crate::analysis::ProjectIndex;
 use crate::hover::{gather_project_variables, read_macro};
@@ -164,8 +168,14 @@ impl CompletionIndex {
                 _ => {
                     work.parsed += 1;
                     let parsed = parse_statements(&render.sql);
+                    let produced =
+                        render.source_map.as_ref().map_or_else(Vec::new, |map| {
+                            map.gather_produced_spans(render.sql.len())
+                        });
                     let functions = find_model_query(&parsed)
-                        .map(gather_function_calls)
+                        .map(|query| {
+                            gather_written_calls(query, &parsed.text, &produced)
+                        })
                         .unwrap_or_default();
                     (functions, gather_macro_calls(template))
                 }
@@ -202,6 +212,48 @@ impl CompletionIndex {
         }
         work
     }
+}
+
+/// The functions the model's own text calls: what a macro wrote into the SQL (a chunk
+/// predicate) is no call anyone typed.
+fn gather_written_calls(
+    query: &Query,
+    text: &SqlText,
+    produced: &[TextSpan],
+) -> Vec<String> {
+    struct Calls<'a> {
+        text: &'a SqlText,
+        produced: &'a [TextSpan],
+        found: Vec<String>,
+    }
+    impl Visitor for Calls<'_> {
+        type Break = ();
+        fn pre_visit_expr(&mut self, expr: &Expr) -> ControlFlow<()> {
+            if let Expr::Function(function) = expr
+                && let Some(name) =
+                    function.name.0.last().and_then(|part| part.as_ident())
+            {
+                let at = locate_span(self.text, name.span);
+                let written = at.is_none_or(|at| {
+                    !self
+                        .produced
+                        .iter()
+                        .any(|made| made.start < at.end && at.start < made.end)
+                });
+                if written {
+                    self.found.push(name.value.to_lowercase());
+                }
+            }
+            ControlFlow::Continue(())
+        }
+    }
+    let mut calls = Calls {
+        text,
+        produced,
+        found: Vec::new(),
+    };
+    let _ = query.visit(&mut calls);
+    calls.found
 }
 
 fn hash_of(text: &str) -> u64 {
@@ -389,9 +441,9 @@ fn describe_home_of_file(
     let is_package = first.as_deref().is_some_and(|folder| {
         folder == "dbt_packages"
             || folder == "dbt_modules"
-            || project
-                .packages_folder()
-                .is_some_and(|folder| relative.starts_with(folder))
+            || project.packages_folder().is_some_and(|folder| {
+                !folder.as_os_str().is_empty() && relative.starts_with(folder)
+            })
     });
     match (is_package, parts.next()) {
         (true, Some(name)) => (

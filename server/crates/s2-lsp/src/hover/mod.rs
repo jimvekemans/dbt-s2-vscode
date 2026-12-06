@@ -289,3 +289,9 @@ fn touches(range: lsp_types::Range, at: Position) -> bool {
     (range.start.line, range.start.character) <= (at.line, at.character)
         && (at.line, at.character) <= (range.end.line, range.end.character)
 }
+
+/// The card of a function of SingleStore as the hover shows it, as Markdown.
+pub fn describe_function_card(name: &str) -> Option<String> {
+    let facts = describe_function(name, None)?;
+    Some(s2_cards::render_card(&Card::Function(facts)))
+}

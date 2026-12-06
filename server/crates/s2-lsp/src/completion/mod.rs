@@ -28,9 +28,21 @@ use cursor::locate_cursor;
 use functions::Functions;
 
 pub use cards::{CardContext, describe_card};
-pub use cursor::SqlFrom;
-pub use index::{CompletionIndex, CountWork};
+pub use index::CompletionIndex;
 pub use items::{CardOf, prepare_item, read_subject};
+
+/// `label | grey text | what is inserted`, the last left out when the label is
+/// inserted: a line of the lists a person reads.
+pub fn describe_item(item: &Candidate) -> String {
+    let mut parts = vec![item.label.as_str()];
+    if !item.grey.is_empty() {
+        parts.push(&item.grey);
+    }
+    if item.insert != item.label {
+        parts.push(&item.insert);
+    }
+    parts.join(" | ")
+}
 
 /// How the editor asked.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -56,8 +68,6 @@ pub struct Completion {
     /// Each with the span of the text on screen it replaces.
     pub items: Vec<(Candidate, TextSpan)>,
     pub empty_because: Option<String>,
-    /// Where the SQL the cursor was read in came from; `None` for Jinja and YAML.
-    pub sql_from: Option<SqlFrom>,
 }
 
 impl Completion {
@@ -65,7 +75,6 @@ impl Completion {
         Completion {
             items: Vec::new(),
             empty_because: Some(reason.into()),
-            sql_from: None,
         }
     }
 }
@@ -196,7 +205,7 @@ pub fn gather_completion(request: &CompletionRequest) -> Completion {
     if is_yaml_file(request.file) {
         let world = known.world(FileKind::Scratch);
         let list = gather_yaml_candidates(on_screen.text, offset, &world);
-        return finish(list, request, &known, None, |span| span);
+        return finish(list, request, &known, |span| span);
     }
     let kind = find_file_kind(request, &known);
     let world = known.world(kind);
@@ -211,16 +220,13 @@ pub fn gather_completion(request: &CompletionRequest) -> Completion {
         return Completion::nothing("");
     }
     let list = gather_candidates(&located.cursor, &world);
-    finish(list, request, &known, located.sql_from, |span| {
-        located.place_on_screen(span)
-    })
+    finish(list, request, &known, |span| located.place_on_screen(span))
 }
 
 fn finish(
     list: CompletionList,
     request: &CompletionRequest,
     known: &Known,
-    sql_from: Option<SqlFrom>,
     place: impl Fn(TextSpan) -> TextSpan,
 ) -> Completion {
     let mut items: Vec<(Candidate, TextSpan)> = list
@@ -239,7 +245,6 @@ fn finish(
     Completion {
         items,
         empty_because: list.empty_because,
-        sql_from,
     }
 }
 

@@ -2,8 +2,10 @@
 //! the compiled SQL of the last analysis with what was typed since put in its place,
 //! or from the template with its tags filled in or blanked when that is not exact.
 
+use std::borrow::Cow;
+
 use s2_complete::{Cursor, World, locate_jinja_cursor, locate_sql_cursor};
-use s2_draft::{ProjectNames, prepare_scratch_text};
+use s2_draft::{Closing, ProjectNames, prepare_scratch_text, scan_jinja};
 use s2_sourcemap::TextSpan;
 
 use crate::analysis::{CompiledHit, RenderIndex};
@@ -62,7 +64,7 @@ pub fn locate_cursor(
     let found = model
         .and_then(|view| {
             let render = view.render()?;
-            find_in_analysis(text, offset, view, render)
+            find_in_analysis(text, offset, view, render, names)
         })
         .unwrap_or_else(|| fill_in(text, offset, names));
     let cursor = locate_sql_cursor(&found.sql, found.at, world);
@@ -107,38 +109,49 @@ fn find_in_analysis(
     offset: usize,
     view: &ModelView,
     render: &RenderIndex,
+    names: &ProjectNames,
 ) -> Option<SqlAt> {
-    let compiled = render.compiled.as_str();
+    let analysed = view.file.template.as_str();
+    let compiled = PlainCompiled::read(analysed, render);
     let Some(region) = view.change.region() else {
         return Some(SqlAt {
-            sql: compiled.to_string(),
-            at: find_compiled_offset(render, offset)?,
+            at: compiled.find_place(render, offset)?,
+            sql: compiled.sql.into_owned(),
             from: SqlFrom::Analysed,
         });
     };
-    let analysed = view.file.template.as_str();
+    if has_tag_across(text, region.after) {
+        return None;
+    }
     let typed = text.get(region.after.start..region.after.end)?;
-    if has_jinja_near(text, region.after) {
+    let start = compiled.find_boundary(analysed, render, region.before.start)?;
+    let end = compiled.find_boundary(analysed, render, region.before.end)?;
+    if end < start {
         return None;
     }
-    let start = find_plain_boundary(analysed, render, region.before.start)?;
-    let end = find_plain_boundary(analysed, render, region.before.end)?;
-    let removed = compiled.get(start..end)?;
-    if removed != analysed.get(region.before.start..region.before.end)? {
-        return None;
-    }
+    let filled = prepare_scratch_text(typed, names);
+    let removed = end - start;
     let at = match offset {
         offset if (region.after.start..=region.after.end).contains(&offset) => {
-            start + (offset - region.after.start)
+            let inside = offset - region.after.start;
+            start
+                + filled
+                    .map
+                    .locate_in_sql(TextSpan::new(inside, inside))
+                    .start
         }
-        offset if offset < region.after.start => find_compiled_offset(render, offset)?,
+        offset if offset < region.after.start => compiled.find_place(render, offset)?,
         offset => {
             let analysed_offset = offset - region.after.end + region.before.end;
-            let moved = find_compiled_offset(render, analysed_offset)?;
-            moved + typed.len() - removed.len()
+            compiled.find_place(render, analysed_offset)? + filled.sql.len() - removed
         }
     };
-    let sql = format!("{}{typed}{}", &compiled[..start], &compiled[end..]);
+    let sql = format!(
+        "{}{}{}",
+        &compiled.sql[..start],
+        filled.sql,
+        &compiled.sql[end..]
+    );
     (at <= sql.len() && sql.is_char_boundary(at)).then_some(SqlAt {
         sql,
         at,
@@ -146,41 +159,79 @@ fn find_in_analysis(
     })
 }
 
-/// A template offset that is a place of the compiled SQL: the character before and the
-/// one after were copied side by side.
-fn find_plain_boundary(
-    analysed: &str,
-    render: &RenderIndex,
-    offset: usize,
-) -> Option<usize> {
-    let here = find_compiled_offset(render, offset);
-    let Some(before) = analysed[..offset].chars().next_back() else {
-        return here.filter(|compiled| *compiled == 0);
-    };
-    let previous = find_compiled_offset(render, offset - before.len_utf8())?;
-    match here {
-        Some(here) if here == previous + before.len_utf8() => Some(here),
-        None if offset == analysed.len() => {
-            let end = previous + before.len_utf8();
-            (end == render.compiled.as_str().len()).then_some(end)
+/// The compiled SQL of the last analysis, with the blanks that end the template put
+/// back where dbt cut them off, so that the end of the text is a place of it.
+struct PlainCompiled<'a> {
+    sql: Cow<'a, str>,
+    /// Where the blanks that end the template start, and where they start in `sql`.
+    tail: Option<(usize, usize)>,
+}
+
+impl<'a> PlainCompiled<'a> {
+    fn read(analysed: &str, render: &'a RenderIndex) -> Self {
+        let compiled = render.compiled.as_str();
+        let plain = PlainCompiled {
+            sql: Cow::Borrowed(compiled),
+            tail: None,
+        };
+        let kept = analysed.trim_end();
+        let Some(last) = kept.chars().next_back() else {
+            return plain;
+        };
+        let Some(at) = find_compiled_offset(render, kept.len() - last.len_utf8())
+        else {
+            return plain;
+        };
+        let core = at + last.len_utf8();
+        match compiled.get(core..) {
+            Some(rest) if rest.trim().is_empty() => PlainCompiled {
+                sql: Cow::Owned(format!(
+                    "{}{}",
+                    &compiled[..core],
+                    &analysed[kept.len()..]
+                )),
+                tail: Some((kept.len(), core)),
+            },
+            _ => plain,
         }
-        _ => None,
+    }
+
+    /// The one place of the SQL a template offset renders to; `None` where it renders
+    /// to none, to several, or to the output of a macro.
+    fn find_place(&self, render: &RenderIndex, offset: usize) -> Option<usize> {
+        match self.tail {
+            Some((from, core)) if offset >= from => Some(core + offset - from),
+            _ => find_compiled_offset(render, offset),
+        }
+    }
+
+    /// A template offset that is a boundary of the SQL: the character before and the one
+    /// after were copied side by side.
+    fn find_boundary(
+        &self,
+        analysed: &str,
+        render: &RenderIndex,
+        offset: usize,
+    ) -> Option<usize> {
+        let here = self.find_place(render, offset)?;
+        let Some(before) = analysed[..offset].chars().next_back() else {
+            return (here == 0).then_some(here);
+        };
+        let previous = self.find_place(render, offset - before.len_utf8())?;
+        (here == previous + before.len_utf8()).then_some(here)
     }
 }
 
-/// A tag, or half of one, in or next to what was typed.
-fn has_jinja_near(text: &str, typed: TextSpan) -> bool {
-    let from = text[..typed.start]
-        .char_indices()
-        .rev()
-        .nth(1)
-        .map_or(0, |(at, _)| at);
-    let to = text[typed.end..]
-        .char_indices()
-        .nth(2)
-        .map_or(text.len(), |(at, _)| typed.end + at);
-    let window = &text[from..to];
-    ["{{", "{%", "{#", "}}", "%}", "#}"]
-        .iter()
-        .any(|mark| window.contains(mark))
+/// A tag, or half of one, that starts inside what was typed and ends outside it, or
+/// the other way round; or one that is not closed.
+fn has_tag_across(text: &str, typed: TextSpan) -> bool {
+    scan_jinja(text).tags.iter().any(|tag| {
+        let inside = |at: usize| typed.start < at && at < typed.end;
+        let holds = |at: usize| tag.span.start < at && at < tag.span.end;
+        tag.closing == Closing::Unclosed
+            || holds(typed.start)
+            || holds(typed.end)
+            || (inside(tag.span.start) != inside(tag.span.end)
+                && tag.span.start != typed.start)
+    })
 }

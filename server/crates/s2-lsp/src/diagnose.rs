@@ -16,6 +16,7 @@ use crate::analysis::{Analysis, EngineFacts, Staleness};
 use crate::buffer::{
     BufferContext, BufferOutcome, analyse_buffer_safely, compose_buffer_diagnostics,
 };
+use crate::completion::{CompletionRequest, Trigger, describe_item, gather_completion};
 use crate::diagnostics::gather_diagnostics;
 use crate::documents::TextChange;
 use crate::hover::{HoverInput, Problems, find_card};
@@ -190,6 +191,53 @@ impl Diagnoser {
         };
         let card = find_card(&input)?;
         Some(s2_cards::render_card(&card.card))
+    }
+
+    /// The list the editor shows at `at` of `text`, as the text on screen of the file
+    /// at `relative`, right after the key: the saved file's analysis stands for the
+    /// last one. One line per item, `label | grey text | what is inserted`; the
+    /// reason when the list is empty. `at` is a line and a character in UTF-16 units,
+    /// from 0.
+    pub fn complete_text(
+        &self,
+        relative: &Path,
+        text: &str,
+        at: (u32, u32),
+    ) -> Result<Vec<String>, String> {
+        let path = self.served.root.join(relative);
+        let saved_text = self.served.indexed_template(relative);
+        let change = TextChange::between(saved_text.unwrap_or_default(), text);
+        let model = self.served.file_index_of_path(&path).map(|file| ModelView {
+            analysis: &self.served,
+            file,
+            change: &change,
+        });
+        let on_screen = OnScreen {
+            text,
+            model,
+            project: Some(&self.served),
+            macros_before_project: None,
+        };
+        let completion = gather_completion(&CompletionRequest {
+            on_screen: &on_screen,
+            position: Position::new(at.0, at.1),
+            file: &path,
+            root: &self.served.root,
+            trigger: Trigger::Invoked,
+            models_as_ref: true,
+            unread: &[],
+        });
+        match completion.items.is_empty() {
+            true => Err(completion
+                .empty_because
+                .filter(|reason| !reason.is_empty())
+                .unwrap_or_else(|| "Nothing can be written here.".to_string())),
+            false => Ok(completion
+                .items
+                .iter()
+                .map(|(item, _)| describe_item(item))
+                .collect()),
+        }
     }
 
     /// The diagnostics of `text` as the text on screen of the file at `relative`.
