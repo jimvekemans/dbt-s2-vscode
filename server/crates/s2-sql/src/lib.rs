@@ -35,6 +35,7 @@ pub use syntax::{
     MAX_REPAIR_PARSES, SyntaxProblem, SyntaxProblemKind, TextFix,
     describe_unclosed_parenthesis, standardize_syntax_message,
 };
+use text::tokenizable;
 pub use text::{
     LineColumn, SqlText, TextSpan, Utf16Position, extract_error_location, locate_span,
 };
@@ -67,18 +68,19 @@ pub struct ParsedSql {
 pub fn parse_statements(sql: &str) -> ParsedSql {
     let text = SqlText::new(sql);
     let dialect = SingleStoreDialect {};
-    let tokens = match Tokenizer::new(&dialect, sql).tokenize_with_location() {
-        Ok(tokens) => tokens,
-        Err(error) => {
-            let whole_text = TextSpan::new(0, sql.len());
-            let problem = prepare_problem(&text, error.to_string(), whole_text);
-            return ParsedSql {
-                text,
-                statements: Vec::new(),
-                problems: vec![problem],
-            };
-        }
-    };
+    let tokens =
+        match Tokenizer::new(&dialect, &tokenizable(sql)).tokenize_with_location() {
+            Ok(tokens) => tokens,
+            Err(error) => {
+                let whole_text = TextSpan::new(0, sql.len());
+                let problem = prepare_problem(&text, error.to_string(), whole_text);
+                return ParsedSql {
+                    text,
+                    statements: Vec::new(),
+                    problems: vec![problem],
+                };
+            }
+        };
 
     let mut statements = Vec::new();
     let mut problems = Vec::new();
@@ -109,7 +111,7 @@ pub struct LocatedToken {
 /// not tokenize.
 pub fn locate_tokens(sql: &str) -> Option<Vec<LocatedToken>> {
     let dialect = SingleStoreDialect {};
-    let tokens = Tokenizer::new(&dialect, sql)
+    let tokens = Tokenizer::new(&dialect, &tokenizable(sql))
         .tokenize_with_location()
         .ok()?;
     let mut cursor = TextCursor::new(sql);

@@ -8,6 +8,7 @@ use sqlparser::tokenizer::{Location, Span, Token, TokenWithSpan, Tokenizer};
 
 use crate::cursor::{CURSOR_MARKER, CursorPlace, OpenConstructs};
 use crate::skeleton::prepare_skeleton;
+use crate::text::tokenizable;
 use crate::{RECURSION_LIMIT, extract_error_location};
 
 /// The words asked about: those completion offers, alone or as the first word of a
@@ -88,7 +89,7 @@ pub fn gather_following_keywords_unreduced(
 /// Significant tokens of the statement the prefix ends in.
 fn tokenize_statement_prefix(prefix: &str) -> Option<Vec<TokenWithSpan>> {
     let dialect = SingleStoreDialect {};
-    let tokens = Tokenizer::new(&dialect, prefix)
+    let tokens = Tokenizer::new(&dialect, &tokenizable(prefix))
         .tokenize_with_location()
         .ok()?;
     let statement_start = tokens

@@ -6,6 +6,7 @@ use sqlparser::parser::{Parser, ParserError};
 use sqlparser::tokenizer::{Location, Span, Token, TokenWithSpan, Tokenizer};
 
 use crate::syntax::{SyntaxProblem, describe_syntax_problem};
+use crate::text::tokenizable;
 use crate::{RECURSION_LIMIT, SqlText, Statement, TextSpan, describe_parser_error};
 
 /// One statement as written: from its first to its last word, without terminator.
@@ -87,7 +88,7 @@ pub(crate) fn parse_statement_at(
     };
     let dialect = SingleStoreDialect {};
     let mut tokens = Vec::new();
-    Tokenizer::new(&dialect, text.slice(span))
+    Tokenizer::new(&dialect, &tokenizable(text.slice(span)))
         .tokenize_with_location_into_buf_with_mapper(&mut tokens, |token| {
             TokenWithSpan::new(
                 token.token,
@@ -104,7 +105,7 @@ pub(crate) fn parse_statement_at(
 /// Parses a text of one statement on its own, positions from its start.
 pub(crate) fn parse_statement_alone(sql: &str) -> Result<Statement, String> {
     let dialect = SingleStoreDialect {};
-    let tokens = Tokenizer::new(&dialect, sql)
+    let tokens = Tokenizer::new(&dialect, &tokenizable(sql))
         .tokenize_with_location()
         .map_err(|error| error.to_string())?;
     parse_tokens(&dialect, tokens)

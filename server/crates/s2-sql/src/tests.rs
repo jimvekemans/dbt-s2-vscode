@@ -332,3 +332,30 @@ fn a_string_that_never_ends_is_named_at_its_quote() {
         assert!(problem.message.starts_with("SQL syntax error: "), "{sql}");
     }
 }
+
+#[test]
+fn a_leading_byte_order_mark_is_no_part_of_the_first_word() {
+    let sql = "\u{feff}with a as (select 1 as x)\nselect x from a";
+    let parsed = parse_statements(sql);
+    assert_eq!(parsed.problems, Vec::new());
+    let outcomes = parse_statements_tolerantly(sql);
+    assert!(matches!(outcomes[..], [StatementOutcome::Parsed { .. }]));
+    let tokens = locate_tokens(sql).unwrap();
+    let words: Vec<&str> = tokens
+        .iter()
+        .map(|located| &sql[located.span.start..located.span.end])
+        .collect();
+    assert_eq!(words.concat(), sql);
+    assert_eq!(words[1], "with");
+    // The mark counts as the one column it is, as in the text the editor holds.
+    let broken = "\u{feff}select a from";
+    let outcomes = parse_statements_tolerantly(broken);
+    let [StatementOutcome::Broken { problem, .. }] = outcomes.as_slice() else {
+        panic!("{broken}");
+    };
+    assert_eq!(&broken[problem.at.start..problem.at.end], "from");
+    assert_eq!(
+        SqlText::new(broken).line_column(problem.at.start).column,
+        11
+    );
+}

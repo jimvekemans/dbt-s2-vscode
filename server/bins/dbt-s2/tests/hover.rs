@@ -172,3 +172,19 @@ fn hover_says_so_when_standard_input_was_empty() {
         ran.stderr
     );
 }
+
+#[test]
+fn hover_gives_its_card_in_a_text_that_starts_with_a_byte_order_mark() {
+    let saved =
+        std::fs::read_to_string(fixtures().join("lint_vault").join(CUSTOMER_ORDERS))
+            .unwrap();
+    let marked = hover(
+        "mark",
+        CUSTOMER_ORDERS,
+        "44:24",
+        &["--stdin"],
+        Some(&format!("\u{feff}{saved}")),
+    );
+    assert_eq!(marked.code, 0);
+    assert_eq!(plain(&marked.stdout), golden("Line 44, `total_amount`"));
+}

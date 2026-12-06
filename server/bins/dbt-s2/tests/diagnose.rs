@@ -710,3 +710,21 @@ fn a_statement_nested_too_deep_says_so_whatever_the_construct() {
         );
     }
 }
+
+#[test]
+fn a_leading_byte_order_mark_is_no_error() {
+    let saved =
+        std::fs::read_to_string(fixtures().join("lint_vault").join(ORDERS_PER_COUNTRY))
+            .unwrap();
+    let with_mark = format!("\u{feff}{saved}");
+    let marked = diagnose("mark", &[ORDERS_PER_COUNTRY, "--stdin"], Some(&with_mark));
+    let plain = diagnose("no-mark", &[ORDERS_PER_COUNTRY, "--stdin"], Some(&saved));
+    assert_eq!(marked.stdout, plain.stdout);
+    assert_eq!(marked.code, plain.code);
+    let files = [(
+        "models/bk/marked.sql",
+        "\u{feff}with a as (select 1 as x)\nselect x from a\n",
+    )];
+    let ran = diagnose_with("mark-on-disk", &files, &["models/bk/marked.sql"], None);
+    assert_eq!(ran.stdout, "no problems\n");
+}

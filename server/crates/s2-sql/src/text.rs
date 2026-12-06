@@ -1,4 +1,15 @@
+use std::borrow::Cow;
+
 use sqlparser::tokenizer::Span;
+
+/// The text for the tokenizer: a leading byte-order mark reads as a space, so it is no
+/// part of a word and every position stays where it was counted.
+pub(crate) fn tokenizable(sql: &str) -> Cow<'_, str> {
+    match sql.strip_prefix('\u{feff}') {
+        Some(rest) => Cow::Owned(format!(" {rest}")),
+        None => Cow::Borrowed(sql),
+    }
+}
 
 /// Byte range in a text, end exclusive.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
