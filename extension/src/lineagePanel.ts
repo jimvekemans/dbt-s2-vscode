@@ -57,7 +57,11 @@ export class LineagePanel implements vscode.WebviewViewProvider, vscode.Disposab
     view.onDidChangeVisibility(() => {
       if (view.visible && !this.last) this.followEditor(vscode.window.activeTextEditor);
     });
-    view.onDidDispose(() => (this.view = undefined));
+    view.onDidDispose(() => {
+      this.view = undefined;
+      this.projects.panelTabs.viewClosed("lineage");
+    });
+    void this.projects.panelTabs.viewOpened("lineage");
   }
 
   private html(webview: vscode.Webview, root: vscode.Uri): string {
@@ -114,6 +118,7 @@ export class LineagePanel implements vscode.WebviewViewProvider, vscode.Disposab
   }
 
   private async showForCursor(): Promise<void> {
+    await this.projects.panelTabs.settled();
     await vscode.commands.executeCommand("dbtS2.lineage.focus");
     const editor = vscode.window.activeTextEditor;
     const server = this.projects.forUri(editor?.document.uri);

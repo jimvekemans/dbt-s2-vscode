@@ -124,7 +124,11 @@ export class ResultsPanel implements vscode.WebviewViewProvider, vscode.TextDocu
       const message = parseResultsMessage(raw);
       if (message) void this.onMessage(message);
     });
-    view.onDidDispose(() => (this.view = undefined));
+    view.onDidDispose(() => {
+      this.view = undefined;
+      this.projects.panelTabs.viewClosed("results");
+    });
+    void this.projects.panelTabs.viewOpened("results");
   }
 
   private html(webview: vscode.Webview, root: vscode.Uri): string {
@@ -177,6 +181,7 @@ export class ResultsPanel implements vscode.WebviewViewProvider, vscode.TextDocu
       this.view.show(true);
       return;
     }
+    await this.projects.panelTabs.settled();
     await vscode.commands.executeCommand("dbtS2.results.focus");
     await vscode.commands.executeCommand("workbench.action.focusActiveEditorGroup");
   }

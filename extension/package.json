@@ -406,7 +406,7 @@
           "type": "webview",
           "id": "dbtS2.lineage",
           "name": "Lineage",
-          "when": "dbtS2.active"
+          "when": "dbtS2.lineageView"
         }
       ],
       "dbtS2Results": [
@@ -414,7 +414,7 @@
           "type": "webview",
           "id": "dbtS2.results",
           "name": "Results",
-          "when": "dbtS2.active"
+          "when": "dbtS2.resultsView"
         }
       ]
     },

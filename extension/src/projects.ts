@@ -34,6 +34,7 @@ import type { StatusParams } from "./generated/StatusParams";
 import { formatReaction, SaveWindow } from "./format";
 import { EDITOR_SETTINGS, editorOptions, initializationOptions } from "./initOptions";
 import { DISABLED_RULES_SETTING } from "./lintText";
+import { PanelTabs } from "./panelTabs";
 import { PROJECT_YAML_TO_SERVER, routeOf, syncFilters, type DocumentPlace, type ProjectPlace, type Route, type SyncFilter } from "./scratch";
 import { prepareVsCodePreview } from "./renamePreview";
 import { chooseServerPath } from "./serverPath";
@@ -428,6 +429,7 @@ export class Projects implements vscode.Disposable {
   readonly onDidChange = this.changed.event;
   /** For the end-to-end tests: whether YAML completion can be asked for. */
   readonly sendsYaml = PROJECT_YAML_TO_SERVER;
+  readonly panelTabs = new PanelTabs((key, value) => vscode.commands.executeCommand("setContext", key, value));
   /** The newest outcome per open document, from every server. */
   readonly analysed = new AnalysedTexts();
   private readonly analysedEvent = new vscode.EventEmitter<TextAnalysedParams>();
@@ -565,6 +567,7 @@ export class Projects implements vscode.Disposable {
       }
     }
     await vscode.commands.executeCommand("setContext", "dbtS2.active", this.servers.size > 0);
+    await this.panelTabs.offer(this.servers.size > 0);
     this.updateEditorContext();
     this.watchEnvFiles();
     // A single project starts right away; with several, each starts when one of its files opens.
