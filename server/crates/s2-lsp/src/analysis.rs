@@ -59,6 +59,10 @@ pub struct CheckedColumns {
     pub sql_hash: u64,
     /// Name and type, in the engine's order.
     pub columns: Vec<(String, String)>,
+    /// The connection and target checked on, as `describe_checked_connection` says.
+    pub connection: String,
+    /// The models computed on the fly for the check, with the hash of their SQL then.
+    pub upstream: Vec<(NodeId, u64)>,
 }
 
 /// Of every render of the node, in order: what a check is tied to.
@@ -152,6 +156,12 @@ impl Analysis {
         let checked = self.engine.get(node)?;
         let project_node = self.find_project_node(node)?;
         if hash_compiled_sql(project_node) != checked.sql_hash {
+            return None;
+        }
+        let upstream_changed = checked.upstream.iter().any(|(upstream, sql_hash)| {
+            self.find_project_node(upstream).map(hash_compiled_sql) != Some(*sql_hash)
+        });
+        if upstream_changed {
             return None;
         }
         checked

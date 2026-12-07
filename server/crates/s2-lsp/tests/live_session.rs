@@ -36,7 +36,7 @@ const FRESH_PROCESS: &str = "DBT_S2_TEST_FRESH_PROCESS";
 
 type Test = (&'static str, fn());
 
-const TESTS: [Test; 37] = [
+const TESTS: [Test; 39] = [
     (
         "nothing_connects_before_an_explicit_go_live",
         nothing_connects_before_an_explicit_go_live,
@@ -81,6 +81,14 @@ const TESTS: [Test; 37] = [
     (
         "a_clean_check_feeds_the_engine_types_to_hover",
         a_clean_check_feeds_the_engine_types_to_hover,
+    ),
+    (
+        "engine_types_go_when_a_model_computed_on_the_fly_changes",
+        engine_types_go_when_a_model_computed_on_the_fly_changes,
+    ),
+    (
+        "engine_types_go_when_the_target_changes",
+        engine_types_go_when_the_target_changes,
     ),
     (
         "a_rejected_check_is_placed_on_the_template",
@@ -701,6 +709,11 @@ impl Warehouse for ShopWarehouse {
             )
         };
         let fields = match sql {
+            _ if sql.contains("__s2__stg_customers") => vec![
+                engine("region", DataType::Utf8, "MEDIUMTEXT"),
+                engine("orders", DataType::Int64, "BIGINT"),
+                engine("amount", DataType::Decimal128(20, 4), "DECIMAL"),
+            ],
             _ if sql.contains("raw_orders") => vec![
                 engine("order_id", DataType::Int64, "BIGINT"),
                 engine("customer_id", DataType::Int64, "BIGINT"),
@@ -1553,6 +1566,68 @@ fn a_clean_check_feeds_the_engine_types_to_hover() {
     assert!(client.warehouse_problems(file).is_empty());
     let card = hover_on_amount(&mut client);
     assert!(card.contains("decimal(20,4)"), "{card}");
+    client.shutdown();
+}
+
+fn engine_types_go_when_a_model_computed_on_the_fly_changes() {
+    let (mut client, _) = start_live_client("check-upstream-types");
+    let file = "models/marts/customer_orders.sql";
+    let hover_on_region = |client: &mut Client| {
+        let at = json!({"textDocument": {"uri": client.uri(file)},
+                        "position": {"line": 1, "character": 7}});
+        client.request("textDocument/hover", at)["contents"]["value"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string()
+    };
+    let id = client.check(file);
+    client.wait_for_answer(&id).unwrap();
+    assert!(hover_on_region(&mut client).contains("mediumtext"));
+    client.request("dbtS2/goOffline", Value::Null);
+    assert!(
+        hover_on_region(&mut client).contains("mediumtext"),
+        "they stay offline"
+    );
+    client.request("dbtS2/goLive", accepted());
+    let upstream = "models/staging/stg_customers.sql";
+    client.save_replacing(upstream, "    region,\n", "    upper(region) as region,\n");
+    let id = client.check(upstream);
+    let _ = client.wait_for_answer(&id);
+    let card = hover_on_region(&mut client);
+    assert!(!card.contains("mediumtext"), "{card}");
+    client.shutdown();
+}
+
+fn engine_types_go_when_the_target_changes() {
+    let (mut client, _) = start_live_client("check-target-types");
+    let file = "models/staging/stg_orders.sql";
+    let hover_on_amount = |client: &mut Client| {
+        let at = json!({"textDocument": {"uri": client.uri(file)},
+                        "position": {"line": 3, "character": 6}});
+        client.request("textDocument/hover", at)["contents"]["value"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string()
+    };
+    let id = client.check(file);
+    client.wait_for_answer(&id).unwrap();
+    assert!(hover_on_amount(&mut client).contains("decimal(20,4)"));
+    let profiles = client.project.join("profiles.yml");
+    let text = std::fs::read_to_string(&profiles).unwrap();
+    std::fs::write(
+        &profiles,
+        text.replace("  target: default\n", "  target: run\n"),
+    )
+    .unwrap();
+    client.request("dbtS2/reindex", Value::Null);
+    let started = Instant::now();
+    while hover_on_amount(&mut client).contains("decimal(20,4)") {
+        assert!(
+            started.elapsed() < Duration::from_secs(30),
+            "the types stayed"
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    }
     client.shutdown();
 }
 

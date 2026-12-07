@@ -60,7 +60,7 @@ use crate::buffer::{
     Blocked, BufferOutcome, Scratch, compose_buffer_diagnostics, move_diagnostics,
     move_range,
 };
-use crate::check::{CheckDone, CheckJob};
+use crate::check::{CheckDone, CheckJob, describe_checked_connection};
 use crate::completion::{
     CardContext, CompletionRequest, Trigger, describe_card, gather_completion,
     prepare_help, prepare_item, read_subject,
@@ -1236,6 +1236,7 @@ fn apply_event(connection: &Connection, state: &mut State, event: WorkerEvent) {
         } => {
             state.connection = status;
             state.relations_to_sync = relations;
+            forget_engine_types_of_other_connections(state);
         }
         WorkerEvent::Answer(response) => {
             state.running.remove(&response.id);
@@ -1279,6 +1280,31 @@ fn apply_event(connection: &Connection, state: &mut State, event: WorkerEvent) {
             );
         }
     }
+}
+
+/// Engine types checked on another target or connection than the profile's now.
+fn forget_engine_types_of_other_connections(state: &mut State) {
+    let current = match &state.connection {
+        Some(s2_engine::ConnectionStatus::Ready(details)) => {
+            Some(describe_checked_connection(details))
+        }
+        _ => None,
+    };
+    let kept: EngineTypes = state
+        .checks
+        .engine
+        .iter()
+        .filter(|(_, checked)| current.as_deref() == Some(checked.connection.as_str()))
+        .map(|(node, checked)| (node.clone(), checked.clone()))
+        .collect();
+    if kept.len() == state.checks.engine.len() {
+        return;
+    }
+    state.checks.engine = Arc::new(kept);
+    state.analysis = state
+        .analysis
+        .as_ref()
+        .map(|analysis| analysis.with_engine_types(state.checks.engine.clone()));
 }
 
 /// The worker's last status, with the connection as the metadata worker reported it.

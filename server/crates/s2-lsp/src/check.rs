@@ -126,7 +126,20 @@ pub fn run_check(
             type_name: column.engine_type.clone(),
         })
         .collect();
+    let upstream = resolved
+        .substitutions
+        .iter()
+        .filter_map(|substitution| match substitution {
+            s2_live::Substitution::OnTheFly { model, .. } => {
+                let node = job.analysis.find_project_node(model)?;
+                Some((model.clone(), hash_compiled_sql(node)))
+            }
+            s2_live::Substitution::SharedBuild { .. } => None,
+        })
+        .collect();
     let engine = (!result.columns.is_empty()).then(|| CheckedColumns {
+        connection: describe_checked_connection(&live.details),
+        upstream,
         sql_hash,
         columns: result
             .columns
@@ -167,6 +180,19 @@ pub fn run_check(
         CheckOutcome::Rejected { .. } => CheckOutcomeName::Rejected,
     };
     done(Ok(result), Some(diagnostics), engine)
+}
+
+/// What engine types are tied to besides the SQL: they go when it changes.
+pub(crate) fn describe_checked_connection(
+    details: &s2_warehouse::ConnectionDetails,
+) -> String {
+    format!(
+        "{} {} {} {}",
+        details.target(),
+        details.address(),
+        details.user(),
+        details.database()
+    )
 }
 
 /// Lineage's output columns, when it knows all of them.
