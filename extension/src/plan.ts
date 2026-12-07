@@ -60,14 +60,16 @@ export class QueryPlan implements vscode.TreeDataProvider<Node>, vscode.Disposab
     if (!this.asked) await this.explainIn(undefined, undefined, undefined);
     const asked = this.asked;
     const prompt = this.result?.profilePrompt;
-    if (!asked || !prompt) return;
+    const explained = this.result?.statementToken;
+    if (!asked || !prompt || !explained) return;
     const [message, ...detail] = prompt.split("\n\n");
     const button = "Run and profile";
     const answer = await vscode.window.showWarningMessage(message, { modal: true, detail: detail.join("\n\n") }, button);
-    if (answer === button) await this.ask(PROFILE_QUERY, asked);
+    if (answer === button) await this.ask(PROFILE_QUERY, asked, explained);
   }
 
-  private async ask(method: string, asked: Asked): Promise<void> {
+  /** A profile carries the token of the explain whose question was asked. */
+  private async ask(method: string, asked: Asked, explained?: string): Promise<void> {
     const { server, uri, line, character } = asked;
     if (server.status?.connection.phase !== "live") return this.show({ type: "message", text: NOT_LIVE, icon: "plug" });
     this.running?.cancel();
@@ -81,6 +83,7 @@ export class QueryPlan implements vscode.TreeDataProvider<Node>, vscode.Disposab
     };
     if (line !== undefined) params.line = line;
     if (character !== undefined) params.character = character;
+    if (explained !== undefined) params.explained = explained;
     const fallbackTarget = settings.get<string>("live.fallbackTarget")?.trim();
     if (fallbackTarget) params.fallbackTarget = fallbackTarget;
     await vscode.commands.executeCommand("dbtS2.queryPlan.focus");

@@ -13,6 +13,10 @@ scope: PreviewScope,
  */
 line?: number, character?: number, 
 /**
+ * Of a profile: the `statementToken` of the explain whose question was asked.
+ */
+explained?: string, 
+/**
  * Seconds after which the statement is stopped on the warehouse, 1 to 600.
  */
 timeoutSeconds: number, fallbackTarget?: string, };

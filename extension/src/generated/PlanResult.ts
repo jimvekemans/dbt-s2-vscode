@@ -16,4 +16,9 @@ raw: string | null,
 /**
  * Of an explain: the question to ask before a profile.
  */
-profilePrompt: string | null, problem: PreviewProblem | null, sql: string | null, };
+profilePrompt: string | null, problem: PreviewProblem | null, sql: string | null, 
+/**
+ * Of the statement explained or profiled: a profile request carries the one of
+ * its explain back.
+ */
+statementToken: string | null, };

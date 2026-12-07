@@ -36,7 +36,7 @@ const FRESH_PROCESS: &str = "DBT_S2_TEST_FRESH_PROCESS";
 
 type Test = (&'static str, fn());
 
-const TESTS: [Test; 35] = [
+const TESTS: [Test; 36] = [
     (
         "nothing_connects_before_an_explicit_go_live",
         nothing_connects_before_an_explicit_go_live,
@@ -137,6 +137,10 @@ const TESTS: [Test; 35] = [
     (
         "a_plan_is_read_up_to_a_thousand_steps_deep",
         a_plan_is_read_up_to_a_thousand_steps_deep,
+    ),
+    (
+        "a_profile_runs_only_what_was_explained",
+        a_profile_runs_only_what_was_explained,
     ),
     (
         "a_profile_past_the_time_limit_is_stopped",
@@ -1936,6 +1940,53 @@ fn plan(client: &mut Client, method: &str, relative: &str, timeout: u32) -> Valu
     client.wait_for_answer(&id).unwrap()
 }
 
+/// A profile of what the explain that answered `explained` explained.
+fn profile_explained(
+    client: &mut Client,
+    relative: &str,
+    timeout: u32,
+    explained: &Value,
+) -> RequestId {
+    let params = json!({"textDocument": {"uri": client.uri(relative)},
+                        "scope": {"kind": "model"}, "timeoutSeconds": timeout,
+                        "explained": explained["statementToken"]});
+    client.send_request("dbtS2/profileQuery", params)
+}
+
+fn a_profile_runs_only_what_was_explained() {
+    let (mut client, connector) = start_live_client("profile-token");
+    let file = "models/marts/order_payments.sql";
+    let explained = plan(&mut client, "dbtS2/explainQuery", file, 60);
+    assert!(explained["statementToken"].is_string(), "{explained}");
+    let refused = client
+        .ask(
+            "dbtS2/profileQuery",
+            json!({"textDocument": {"uri": client.uri(file)},
+                   "scope": {"kind": "model"}, "timeoutSeconds": 60}),
+        )
+        .unwrap_err();
+    assert_eq!(refused, golden("profile-not-explained"));
+    client.save_replacing(file, "o.order_id,", "o.order_id, o.customer_id,");
+    let id = profile_explained(&mut client, file, 60, &explained);
+    let changed = client.wait_for_answer(&id).unwrap();
+    assert_eq!(changed["outcome"], "notSent", "{changed}");
+    assert_eq!(
+        changed["problem"]["message"],
+        golden("profile-changed").replace("{model}", "order_payments")
+    );
+    let profiled = connector
+        .warehouse
+        .sent()
+        .iter()
+        .filter(|(_, sql)| sql.starts_with("profile "))
+        .count();
+    assert_eq!(profiled, 0);
+    let explained = plan(&mut client, "dbtS2/explainQuery", file, 60);
+    let id = profile_explained(&mut client, file, 60, &explained);
+    assert_eq!(client.wait_for_answer(&id).unwrap()["outcome"], "plan");
+    client.shutdown();
+}
+
 fn the_explain_tree_flags_repartition_and_broadcast() {
     let (mut client, connector) = start_live_client("explain-tree");
     let file = "models/marts/order_payments.sql";
@@ -2016,7 +2067,8 @@ fn profile_asks_first_with_the_estimate() {
          read and then discarded. It stops after 120 s."
     );
     let sent_before = connector.warehouse.sent().len();
-    let profiled = plan(&mut client, "dbtS2/profileQuery", file, 120);
+    let id = profile_explained(&mut client, file, 120, &explained);
+    let profiled = client.wait_for_answer(&id).unwrap();
     assert_eq!(profiled["outcome"], "plan", "{profiled}");
     assert!(
         profiled["header"]
@@ -2095,8 +2147,10 @@ fn a_profile_past_the_time_limit_is_stopped() {
     let (mut client, _) = start_live_client("profile-time-limit");
     let file = "models/staging/stg_payments.sql";
     client.save_replacing(file, "select *", "select *, sleep(30) as nap");
+    let explained = plan(&mut client, "dbtS2/explainQuery", file, 1);
     let started = Instant::now();
-    let profiled = plan(&mut client, "dbtS2/profileQuery", file, 1);
+    let id = profile_explained(&mut client, file, 1, &explained);
+    let profiled = client.wait_for_answer(&id).unwrap();
     assert!(started.elapsed() < Duration::from_secs(5));
     assert_eq!(profiled["outcome"], "timedOut", "{profiled}");
     assert_eq!(
@@ -2154,10 +2208,14 @@ fn a_replaced_profile_sends_nothing() {
                             "timeoutSeconds": 60});
         client.send_request("dbtS2/runScratch", params)
     };
+    let explained = plan(
+        &mut client,
+        "dbtS2/explainQuery",
+        "models/marts/customer_orders.sql",
+        60,
+    );
     let profile = |client: &mut Client| {
-        let params = json!({"textDocument": {"uri": client.uri("models/marts/customer_orders.sql")},
-                            "scope": {"kind": "model"}, "timeoutSeconds": 60});
-        client.send_request("dbtS2/profileQuery", params)
+        profile_explained(client, "models/marts/customer_orders.sql", 60, &explained)
     };
     let slow = run(&mut client, 0);
     wait_until_running(&connector);

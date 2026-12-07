@@ -1876,6 +1876,12 @@ fn start_plan(
     if state.live.phase != ConnectionPhase::Live {
         return failed(ErrorCode::RequestFailed, PREVIEW_OFFLINE.to_string());
     }
+    if kind == PlanKind::Profile && params.explained.is_none() {
+        let message = "Not run: a profile runs only a statement that was explained \
+                       first. Explain it, then profile it."
+            .to_string();
+        return failed(ErrorCode::RequestFailed, message);
+    }
     let uri = params.text_document.uri.clone();
     let of = match is_scratch_sql(state, &uri) {
         true => {

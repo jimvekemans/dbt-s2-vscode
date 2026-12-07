@@ -391,6 +391,24 @@ In the Query Plan view, when SingleStore's plan nests more steps than dbt S2 rea
 SingleStore's plan could not be read: the plan is more than 1,000 steps deep, the most dbt S2 reads.
 ```
 
+## profile-not-explained
+
+A profile runs only the statement its question described: the answer of an explain carries a
+token for the statement it explained, and the profile request carries it back.
+
+```
+Not run: a profile runs only a statement that was explained first. Explain it, then profile it.
+```
+
+## profile-changed
+
+When the model (or the scratch statement: `{model}` is then `the statement`) resolves to
+another statement than the one explained, nothing is sent.
+
+```
+Not run: {model} changed since it was explained. Explain it again, then profile it.
+```
+
 ## refusal reasons
 
 What the guard says for each reason, after `Not sent: `. `<…>` is filled in.

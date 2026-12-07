@@ -104,6 +104,7 @@ pub fn prepare_cancelled_plan(job: &PlanJob, target: &str) -> PlanResult {
         profile_prompt: None,
         problem: None,
         sql: None,
+        statement_token: None,
     }
 }
 
@@ -132,6 +133,7 @@ fn run_scratch_plan(
         profile_prompt: None,
         problem: None,
         sql: Some(statement.sql.clone()),
+        statement_token: None,
     };
     let select = match prepare_read_only_statement(&statement.sql) {
         Ok(select) if !statement.has_other_jinja => select,
@@ -149,7 +151,8 @@ fn run_scratch_plan(
         }
     };
     let prompt_name = facts.model.clone();
-    send_plan(job, &select, facts, &prompt_name, live, result)
+    let changed = "the statement".to_string();
+    send_plan(job, &select, facts, (&prompt_name, &changed), live, result)
 }
 
 fn run_model_plan(
@@ -174,6 +177,7 @@ fn run_model_plan(
         profile_prompt: None,
         problem: None,
         sql: None,
+        statement_token: None,
     };
     let mut facts = HeaderFacts {
         model: project_node.name.clone(),
@@ -229,7 +233,15 @@ fn run_model_plan(
     facts.variant = resolved.describe_variant().map(str::to_string);
     facts.substitutions = resolved.describe_substitutions();
     let prompt_name = resolved.cte.clone().unwrap_or(project_node.name.clone());
-    send_plan(job, &resolved.statement, facts, &prompt_name, live, result)
+    let changed = project_node.name.clone();
+    send_plan(
+        job,
+        &resolved.statement,
+        facts,
+        (&prompt_name, &changed),
+        live,
+        result,
+    )
 }
 
 /// Explains or profiles the statement, watched for a cancel, and fills in the result.
@@ -237,11 +249,23 @@ fn send_plan(
     job: &PlanJob,
     select: &ReadOnlySql,
     facts: HeaderFacts,
-    prompt_name: &str,
+    (prompt_name, changed_name): (&str, &str),
     live: &LiveConnection,
     mut result: PlanResult,
 ) -> Result<PlanResult, String> {
     result.sql = Some(select.as_str().to_string());
+    let token = hash_statement(select);
+    if job.kind == PlanKind::Profile && job.params.explained.as_deref() != Some(&token)
+    {
+        result.outcome = PlanOutcome::NotSent;
+        result.header = render_result_header(&facts, &PreviewEnd::NotSent);
+        result.problem = Some(problem(format!(
+            "Not run: {changed_name} changed since it was explained. Explain it again, \
+             then profile it."
+        )));
+        return Ok(result);
+    }
+    result.statement_token = Some(token);
     let timeout =
         Duration::from_secs(u64::from(job.params.timeout_seconds.clamp(1, 600)));
     let started = Instant::now();
@@ -279,6 +303,14 @@ fn send_plan(
     }
     result.raw = Some(read.json);
     Ok(result)
+}
+
+/// What a profile request carries back from its explain.
+fn hash_statement(select: &ReadOnlySql) -> String {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    select.as_str().hash(&mut hasher);
+    format!("{:016x}", hasher.finish())
 }
 
 /// `customer_orders · default · plan · 0.1 s`, `… · profile, 7 rows · 1.2 s`.

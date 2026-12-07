@@ -612,6 +612,10 @@ pub struct PlanParams {
     #[serde(default)]
     #[ts(optional)]
     pub character: Option<u32>,
+    /// Of a profile: the `statementToken` of the explain whose question was asked.
+    #[serde(default)]
+    #[ts(optional)]
+    pub explained: Option<String>,
     /// Seconds after which the statement is stopped on the warehouse, 1 to 600.
     pub timeout_seconds: u32,
     #[serde(default)]
@@ -658,6 +662,9 @@ pub struct PlanResult {
     pub profile_prompt: Option<String>,
     pub problem: Option<PreviewProblem>,
     pub sql: Option<String>,
+    /// Of the statement explained or profiled: a profile request carries the one of
+    /// its explain back.
+    pub statement_token: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
