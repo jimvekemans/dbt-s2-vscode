@@ -6,24 +6,12 @@
 -- as syntax or as not supported, the parser reads it); read-differently (a case of
 -- reading.txt: the parser finds other strings, names or comments than the engine).
 
-query-087 | not-read | MOD as an infix operator is not parsed (read as an alias)
-query-136 | not-read | LOCK IN SHARE MODE is not parsed
-query-232 | not-read | END as a column alias after CASE ... END is not parsed
-dml-050 | not-read | UPDATE t1, t2 SET ... (tables separated by a comma) is not parsed
 dml-094 | not-read | LOAD DATA: SKIP ... ERRORS after the INTO TABLE clause is not parsed
 dml-098 | not-read | LOAD DATA: SKIP ... ERRORS after the INTO TABLE clause is not parsed
-table-031 | not-read | the column attribute CHARSET <name> (short for CHARACTER SET) is not parsed
-table-100 | not-read | ALTER TABLE ... ADD (<column>, <column>) is not parsed
-table-105 | not-read | ALTER TABLE ... CHANGE <old> <new> without a type (SingleStore only renames) is not parsed
-table-106 | not-read | ALTER TABLE ... CHANGE <old> <new> without a type (SingleStore only renames) is not parsed
-table-113 | not-read | ALTER TABLE ... DROP KEY <name> is not parsed
-table-120 | not-read | ALTER TABLE ... RENAME <name> without TO is not parsed
-table-135 | not-read | ALTER TABLE ... ENGINE = <name> is not parsed
+table-031 | not-read | the column attribute BINARY after a character type (CHAR(1) BINARY) is not parsed
 table-167 | not-read | CREATE DATABASE ... WITH SYNC DURABILITY is not parsed
 table-168 | not-read | CREATE DATABASE ... ON S3 is not parsed
-table-186 | not-read | DROP TABLES is not parsed
 routine-073 | not-read | not a parser difference: the engine checks rights before it reads a routine body, so this incomplete text is denied, not refused as syntax
-routine-101 | not-read | the routine characteristic DETERMINISTIC is not parsed
 routine-106 | not-read | CREATE EXTERNAL FUNCTION ... LINK <name> is not parsed
 routine-107 | not-read | CREATE FUNCTION ... AS WASM FROM ... is not parsed
 routine-108 | not-read | CREATE FUNCTION ... AS WASM FROM ... is not parsed
@@ -32,9 +20,6 @@ pipeline-041 | not-read | the pipeline source MONGODB is not parsed
 pipeline-061 | not-read | ALTER PIPELINE ... SET TRANSFORM is not parsed
 pipeline-062 | not-read | ALTER PIPELINE ... RELOAD TRANSFORM is not parsed
 pipeline-067 | not-read | EXTRACT PIPELINE ... INTO OUTFILE is not parsed
-session-004 | not-read | SET @v := <value> is not parsed
-session-024 | not-read | SET CHARACTER SET / SET CHARSET is not parsed
-session-025 | not-read | SET CHARACTER SET / SET CHARSET is not parsed
 session-040 | not-read | SET CLUSTER <variable> is not parsed
 session-046 | not-read | SET PASSWORD FOR <user> = PASSWORD(...) is not parsed
 session-089 | not-read | CREATE USER / DROP USER '<name>'@'<host>' is not parsed

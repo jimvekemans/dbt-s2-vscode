@@ -69,6 +69,18 @@ create database another_database partitions 4
 --@ not_a_query | drop table
 drop table orders
 
+--@ not_a_query | update of two tables
+update orders, customers set orders.amount = 0 where orders.customer_id = customers.customer_id
+
+--@ not_a_query | set charset
+set charset utf8mb4
+
+--@ not_a_query | set with :=
+set @n := (select count(*) from orders)
+
+--@ not_a_query | alter table add of a column list
+alter table orders add (note text, flag int)
+
 --@ not_a_query | drop table force
 drop table orders force
 
@@ -269,14 +281,32 @@ select (split(region, '-') :> array(text null))[0] from customers for update
 with gone as (delete from orders where amount < 0 returning order_id)
 select (split(region, '-') :> array(text null))[0] from customers, gone
 
+--@ locks_rows | mod over a derived table that locks rows
+select order_id mod 7 from (select order_id from orders for update) o
+
+--@ writes_result | mod in a query that ends in into
+select order_id mod 7 from orders limit 1 into @b
+
+--@ writes_result | end as an alias in a query that ends in into
+select case when amount > 0 then 'paid' end end from orders limit 1 into @e
+
+--@ locks_rows | end as an alias in a query that locks rows
+select case when amount > 0 then 'paid' end end from orders lock in share mode
+
 --@ locks_rows | for update
 select * from orders where order_id = 1 for update
 
 --@ locks_rows | for update with an option after it
 select * from orders where order_id = 1 for update option (materialize_ctes = 'OFF')
 
---@ unreadable | lock in share mode
+--@ locks_rows | lock in share mode
 select * from orders where order_id = 1 lock in share mode
+
+--@ locks_rows | lock in share mode inside a derived table
+select * from (select order_id from orders lock in share mode) o
+
+--@ writes_result | lock in share mode before into
+select order_id from orders limit 1 lock in share mode into @n
 
 --@ locks_rows | for share
 select * from orders for share
