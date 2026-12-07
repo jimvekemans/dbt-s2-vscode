@@ -26,7 +26,7 @@ const SETUP_TIMEOUT: Duration = Duration::from_secs(60);
 /// reaches the server before the statement does finds nothing to kill.
 const CANCEL_REPEAT: Duration = Duration::from_millis(200);
 
-type SharedConnection = Arc<Mutex<Box<dyn Connection>>>;
+pub(crate) type SharedConnection = Arc<Mutex<Box<dyn Connection>>>;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ConnectTimings {
@@ -72,14 +72,14 @@ struct RunState {
 }
 
 /// Shared between the statement's thread, its watchdog and `cancel_running`.
-struct RunControl {
+pub(crate) struct RunControl {
     connection: SharedConnection,
     state: Mutex<RunState>,
     wake: Condvar,
 }
 
 impl RunControl {
-    fn new(connection: SharedConnection) -> RunControl {
+    pub(crate) fn new(connection: SharedConnection) -> RunControl {
         RunControl {
             connection,
             state: Mutex::new(RunState::default()),
@@ -344,15 +344,9 @@ impl AdbcWarehouse {
             .set_sql_query(sql)
             .map_err(|error| self.read_failure(&Failure::Adbc(error)))?;
         let control = Arc::new(RunControl::new(connection.clone()));
-        *lock(&slot.running) = Some(control.clone());
-        let outcome = thread::scope(|scope| {
-            let watchdog = scope.spawn(|| control.watch(timeout));
-            let outcome = work(statement.as_mut(), &control);
-            control.finish();
-            let _ = watchdog.join();
-            outcome
+        let outcome = run_watched(&slot.running, &control, timeout, || {
+            work(statement.as_mut(), &control)
         });
-        *lock(&slot.running) = None;
         drop(statement);
         match (outcome, control.stop_requested()) {
             (Ok(value), _) => Ok(value),
@@ -445,6 +439,37 @@ impl Warehouse for AdbcWarehouse {
         }
         Ok(())
     }
+}
+
+/// Runs `work` under a watchdog that enforces the timeout, with the run reachable
+/// through `running` for a cancel. However `work` ends, a panic included, the watchdog
+/// is told and the run is no longer reachable.
+pub(crate) fn run_watched<T>(
+    running: &Mutex<Option<Arc<RunControl>>>,
+    control: &Arc<RunControl>,
+    timeout: Duration,
+    work: impl FnOnce() -> T,
+) -> T {
+    struct Finish<'a> {
+        running: &'a Mutex<Option<Arc<RunControl>>>,
+        control: &'a RunControl,
+    }
+    impl Drop for Finish<'_> {
+        fn drop(&mut self) {
+            self.control.finish();
+            *lock(self.running) = None;
+        }
+    }
+    *lock(running) = Some(control.clone());
+    thread::scope(|scope| {
+        let watchdog = scope.spawn(|| control.watch(timeout));
+        let outcome = {
+            let _finish = Finish { running, control };
+            work()
+        };
+        let _ = watchdog.join();
+        outcome
+    })
 }
 
 /// Reads batches up to the caps. At a cap the statement is cancelled before the
