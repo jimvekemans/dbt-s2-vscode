@@ -15,6 +15,7 @@ pub mod diagnose;
 #[doc(hidden)]
 pub use buffer::fail_analysis_of;
 pub use hover::describe_function_card;
+pub use paths::uri_from_path;
 mod diagnostics;
 mod documents;
 pub mod format;
