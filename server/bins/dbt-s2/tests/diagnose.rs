@@ -34,11 +34,26 @@ fn copy_directory(from: &Path, to: &Path) {
 struct Ran {
     code: i32,
     stdout: String,
+    stderr: String,
 }
 
 /// `dbt-s2 diagnose --project <copy> --cache-dir <cache> <more>`, with `stdin`.
 fn diagnose(name: &str, more: &[&str], stdin: Option<&str>) -> Ran {
+    diagnose_with(name, &[], more, stdin)
+}
+
+/// As `diagnose`, with `extra_files` written into the copy of the fixture first.
+fn diagnose_with(
+    name: &str,
+    extra_files: &[(&str, &str)],
+    more: &[&str],
+    stdin: Option<&str>,
+) -> Ran {
     let (project, cache) = prepare_copy(name);
+    for (path, text) in extra_files {
+        std::fs::create_dir_all(project.join(path).parent().unwrap()).unwrap();
+        std::fs::write(project.join(path), text).unwrap();
+    }
     let mut command = Command::new(env!("CARGO_BIN_EXE_dbt-s2"));
     command
         .args(["diagnose", "--project", project.to_str().unwrap()])
@@ -61,6 +76,7 @@ fn diagnose(name: &str, more: &[&str], stdin: Option<&str>) -> Ran {
     Ran {
         code: output.status.code().unwrap_or(-1),
         stdout: String::from_utf8(output.stdout).unwrap(),
+        stderr: String::from_utf8(output.stderr).unwrap(),
     }
 }
 
@@ -430,4 +446,285 @@ fn diagnose_reads_macro_files_anywhere_and_turned_off_models() {
     );
     assert!(lines[0].contains("turned off"), "{stdout}");
     assert!(!stdout.contains("s2_jinja"));
+}
+
+/// What overflowed the stack: a chain of operators the parser reads in a loop, and the
+/// same in a Jinja expression.
+fn chains_too_long_to_read() -> Vec<(&'static str, String)> {
+    let filter = "customer_bk = 'a' or ".repeat(12_000);
+    vec![
+        (
+            "sql-syntax",
+            format!(
+                "select 1 from {{{{ ref('hub_customer') }}}} where {filter}customer_bk = 'a'\n"
+            ),
+        ),
+        ("sql-syntax", format!("select 1{}\n", " + 1".repeat(10_000))),
+        (
+            "sql-syntax",
+            format!("select 'a'{}\n", " || 'a'".repeat(20_000)),
+        ),
+        (
+            "sql-syntax",
+            format!(
+                "select 1 from {{{{ ref('hub_customer') }}}} where {}\n",
+                "customer_bk = 'a' and ".repeat(20_000) + "customer_bk = 'a'"
+            ),
+        ),
+        (
+            "jinja",
+            format!("select {{{{ 1{} }}}}\n", " + 1".repeat(20_000)),
+        ),
+    ]
+}
+
+#[test]
+fn diagnose_names_a_chain_of_operators_it_cannot_read_instead_of_aborting() {
+    for (index, (code, text)) in chains_too_long_to_read().into_iter().enumerate() {
+        let ran = diagnose(
+            &format!("chain-{index}"),
+            &[ORDERS_PER_COUNTRY, "--stdin"],
+            Some(&text),
+        );
+        assert_eq!(ran.code, 1, "{index}: {}", ran.stdout);
+        let lines: Vec<&str> = ran
+            .stdout
+            .lines()
+            .filter(|line| line.contains("expression chains more than 5000 operators"))
+            .collect();
+        assert_eq!(lines.len(), 1, "{index}: {}", ran.stdout);
+        assert!(
+            lines[0].starts_with(&format!("{ORDERS_PER_COUNTRY}:1:")),
+            "{}",
+            lines[0]
+        );
+        assert!(
+            lines[0].contains(&format!(" error {code} ")),
+            "{}",
+            lines[0]
+        );
+    }
+}
+
+#[test]
+fn diagnose_says_so_when_standard_input_was_empty() {
+    let ran = diagnose("nothing-read", &[ORDERS_PER_COUNTRY, "--stdin"], None);
+    assert_eq!(ran.code, 1);
+    assert_eq!(ran.stdout, "");
+    assert!(
+        ran.stderr.contains(
+            "Standard input was empty: --stdin reads the text of the file from it."
+        ),
+        "{}",
+        ran.stderr
+    );
+}
+
+#[test]
+fn diagnose_refuses_stdin_together_with_all() {
+    let ran = diagnose("all-and-stdin", &["--all", "--stdin"], Some("select 1"));
+    assert_eq!(ran.code, 2);
+    assert!(
+        ran.stderr
+            .contains("the argument '--all' cannot be used with '--stdin'"),
+        "{}",
+        ran.stderr
+    );
+}
+
+#[test]
+fn an_env_file_that_is_not_there_is_refused() {
+    let ran = diagnose(
+        "env-file",
+        &[ORDERS_PER_COUNTRY, "--env-file", "/nonexistent.env"],
+        None,
+    );
+    assert_eq!(ran.code, 1);
+    assert!(
+        ran.stderr.contains(
+            "cannot read the env file /nonexistent.env: No such file or directory"
+        ),
+        "{}",
+        ran.stderr
+    );
+}
+
+#[test]
+fn a_model_with_no_text_is_told_the_same_typed_saved_and_with_all() {
+    let said = "error jinja the engine produced no SQL for it";
+    let files = [
+        ("models/bk/empty_disk.sql", ""),
+        ("models/bk/blank_disk.sql", "\n  \n"),
+    ];
+    for (file, _) in files {
+        let ran = diagnose_with("no-text", &files, &[file], None);
+        assert_eq!(ran.code, 1, "{file}: {}", ran.stdout);
+        assert!(
+            ran.stdout.contains(&format!("{file}:1:1-1:1 {said}")),
+            "{file}: {}",
+            ran.stdout
+        );
+        assert!(ran.stdout.contains("1 problem: 1 error"), "{}", ran.stdout);
+    }
+    let ran = diagnose_with(
+        "no-text-typed",
+        &files,
+        &["models/bk/empty_disk.sql", "--stdin"],
+        Some("\n\n"),
+    );
+    assert_eq!(ran.code, 1);
+    assert!(ran.stdout.contains(said), "{}", ran.stdout);
+    let details = std::env::temp_dir()
+        .join(format!("dbt-s2-diagnose-empty-{}.txt", std::process::id()));
+    let ran = diagnose_with(
+        "no-text-all",
+        &files,
+        &["--all", "--details", details.to_str().unwrap()],
+        None,
+    );
+    let written = std::fs::read_to_string(&details).unwrap();
+    let _ = std::fs::remove_file(&details);
+    assert_eq!(ran.code, 0, "{}", ran.stdout);
+    for (file, _) in files {
+        let row = written
+            .lines()
+            .find(|line| line.starts_with(&format!("{file}\t")))
+            .unwrap_or_else(|| panic!("{file} in {written}"));
+        assert!(row.contains("\tequal\t"), "{row}");
+    }
+}
+
+#[test]
+fn a_macro_that_raises_is_placed_at_the_call_the_engine_names() {
+    let files = [
+        (
+            "macros/raises.sql",
+            "{% macro raises() %}{{ exceptions.raise_compiler_error('it raised') }}{% endmacro %}\n",
+        ),
+        (
+            "models/bk/raising.sql",
+            "select 1 as a, {{ raises() }} as b\n",
+        ),
+    ];
+    let ran = diagnose_with("raises", &files, &["models/bk/raising.sql"], None);
+    assert_eq!(ran.code, 1, "{}", ran.stdout);
+    let line = ran.stdout.lines().next().unwrap();
+    assert!(
+        line.starts_with("models/bk/raising.sql:1:16-1:17 error jinja "),
+        "{line}"
+    );
+    assert!(
+        line.contains("it raised (in macros/raises.sql:1:"),
+        "{line}"
+    );
+    assert!(!line.contains("(in models/bk/raising.sql"), "{line}");
+    let typed = "select 1 as a,\n  {{ raises() }} as b\n";
+    let ran = diagnose_with(
+        "raises-typed",
+        &files,
+        &["models/bk/raising.sql", "--stdin"],
+        Some(typed),
+    );
+    assert!(
+        ran.stdout
+            .starts_with("models/bk/raising.sql:2:3-2:4 error jinja "),
+        "{}",
+        ran.stdout
+    );
+}
+
+#[test]
+fn a_ref_to_no_model_is_one_error_in_dbts_words() {
+    let said = "Ref '' not found in project. Searched for 'lint_vault., '";
+    let saved = [("models/bk/ref_empty.sql", "select * from {{ ref('') }}\n")];
+    let ran = diagnose_with("ref-saved", &saved, &["models/bk/ref_empty.sql"], None);
+    assert_eq!(ran.code, 1, "{}", ran.stdout);
+    let lines: Vec<&str> = ran.stdout.lines().collect();
+    assert_eq!(lines.len(), 2, "{}", ran.stdout);
+    assert!(
+        lines[0].starts_with("models/bk/ref_empty.sql:1:15-1:16 error "),
+        "{}",
+        lines[0]
+    );
+    assert!(lines[0].ends_with(said), "{}", lines[0]);
+    let ran = diagnose(
+        "ref-typed",
+        &[ORDERS_PER_COUNTRY, "--stdin"],
+        Some("select * from {{ ref('no_such_model') }}\n"),
+    );
+    let lines: Vec<&str> = ran.stdout.lines().collect();
+    assert_eq!(lines.len(), 2, "{}", ran.stdout);
+    assert!(
+        lines[0].ends_with(
+            "error jinja Ref 'no_such_model' not found in project. \
+             Searched for 'lint_vault.no_such_model, no_such_model'"
+        ),
+        "{}",
+        lines[0]
+    );
+}
+
+#[test]
+fn a_string_that_never_ends_is_named_at_its_quote() {
+    let ran = diagnose(
+        "unclosed-string",
+        &[ORDERS_PER_COUNTRY, "--stdin"],
+        Some("select 'abc from {{ ref('hub_customer') }}\n"),
+    );
+    let lines: Vec<&str> = ran.stdout.lines().collect();
+    assert_eq!(lines.len(), 2, "{}", ran.stdout);
+    assert_eq!(
+        lines[0],
+        format!(
+            "{ORDERS_PER_COUNTRY}:1:8-1:9 error sql-syntax SQL syntax error: Unterminated string literal"
+        )
+    );
+}
+
+#[test]
+fn a_statement_nested_too_deep_says_so_whatever_the_construct() {
+    for (kind, text) in [
+        ("not", format!("select {}a from t\n", "not ".repeat(5000))),
+        (
+            "case",
+            format!(
+                "select {}1{}\n",
+                "case when 1 = 1 then ".repeat(2000),
+                " end".repeat(2000)
+            ),
+        ),
+    ] {
+        let ran = diagnose(
+            &format!("nested-{kind}"),
+            &[ORDERS_PER_COUNTRY, "--stdin"],
+            Some(&text),
+        );
+        let lines: Vec<&str> = ran.stdout.lines().collect();
+        assert_eq!(lines.len(), 2, "{kind}: {}", ran.stdout);
+        assert_eq!(
+            lines[0],
+            format!(
+                "{ORDERS_PER_COUNTRY}:1:1-1:7 error sql-syntax SQL syntax error: expression nested deeper than 300 levels"
+            ),
+            "{kind}"
+        );
+    }
+}
+
+#[test]
+fn a_leading_byte_order_mark_is_no_error() {
+    let saved =
+        std::fs::read_to_string(fixtures().join("lint_vault").join(ORDERS_PER_COUNTRY))
+            .unwrap();
+    let with_mark = format!("\u{feff}{saved}");
+    let marked = diagnose("mark", &[ORDERS_PER_COUNTRY, "--stdin"], Some(&with_mark));
+    let plain = diagnose("no-mark", &[ORDERS_PER_COUNTRY, "--stdin"], Some(&saved));
+    assert_eq!(marked.stdout, plain.stdout);
+    assert_eq!(marked.code, plain.code);
+    let files = [(
+        "models/bk/marked.sql",
+        "\u{feff}with a as (select 1 as x)\nselect x from a\n",
+    )];
+    let ran = diagnose_with("mark-on-disk", &files, &["models/bk/marked.sql"], None);
+    assert_eq!(ran.stdout, "no problems\n");
 }

@@ -101,6 +101,9 @@ pub(crate) fn prepare_compiled_path(
     Some(target_dir.join("compiled").join(package).join(file_path))
 }
 
+/// What a model whose text renders to nothing is told.
+pub(crate) const NO_SQL: &str = "the engine produced no SQL for it";
+
 /// Renders and their problems, by node and variant.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct RenderStore {
@@ -130,9 +133,11 @@ impl RenderStore {
                         node: id.clone(),
                         variant,
                         kind: ProblemKind::NotCompiled,
-                        message: self.failures.get(&key).cloned().unwrap_or_else(
-                            || "the engine produced no SQL for it".to_string(),
-                        ),
+                        message: self
+                            .failures
+                            .get(&key)
+                            .cloned()
+                            .unwrap_or_else(|| NO_SQL.to_string()),
                     }),
                 }
             }

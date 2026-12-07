@@ -5,6 +5,7 @@
 use sqlparser::keywords::Keyword;
 use sqlparser::tokenizer::Token;
 
+use crate::chain::is_overlong_chain_message;
 use crate::names::edit_distance;
 use crate::statements::parse_statement_alone;
 use crate::{LocatedToken, SqlText, TextSpan, extract_error_location, locate_tokens};
@@ -254,6 +255,14 @@ pub(crate) fn describe_syntax_problem(
     let fallback = || {
         let at = match stop_offset.and_then(|offset| find_token_at(&tokens, offset)) {
             Some(index) => tokens[index].span,
+            // The text does not tokenize: the place is where the reader stopped.
+            None if tokens.is_empty() => {
+                stop_offset.map_or(TextSpan::new(0, source.len()), |offset| {
+                    let width =
+                        source[offset..].chars().next().map_or(0, char::len_utf8);
+                    TextSpan::new(offset, offset + width)
+                })
+            }
             None => tokens
                 .last()
                 .filter(|_| message.contains("found: EOF"))
@@ -268,7 +277,8 @@ pub(crate) fn describe_syntax_problem(
             fix: None,
         }
     };
-    let Some(stop_offset) = stop_offset else {
+    let Some(stop_offset) = stop_offset.filter(|_| !is_overlong_chain_message(message))
+    else {
         return fallback();
     };
     let stop = match message.contains("found: EOF") {

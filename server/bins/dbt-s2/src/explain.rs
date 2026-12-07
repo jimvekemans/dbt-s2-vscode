@@ -164,7 +164,7 @@ pub fn explain_previews(
         }
     }
     let _ = warehouse.close();
-    print!(
+    say!(
         "{}",
         render_counts(
             &models,

@@ -20,7 +20,7 @@ use crate::{explain, shadow};
 
 pub fn run_lsp(_cli: &Cli, args: &LspArgs) -> miette::Result<()> {
     let session = s2_lsp::connect_to_pipe(&args.pipe).into_diagnostic()?;
-    // Still the only thread, and only now is the project known.
+    // Still no other thread runs, and only now is the project known.
     let engine_options = session.options().engine_options();
     let placeholders = match apply_offline_environment(&engine_options) {
         Ok(placeholders) => placeholders,
@@ -54,7 +54,7 @@ pub fn export_lineage(cli: &Cli, args: &LineageArgs) -> miette::Result<()> {
             .into_diagnostic()
             .wrap_err_with(|| format!("cannot write {}", path.display())),
         None => {
-            println!("{text}");
+            sayln!("{text}");
             Ok(())
         }
     }
@@ -76,9 +76,9 @@ pub fn show_trace(cli: &Cli, args: &TraceArgs) -> miette::Result<()> {
     };
     match cli.format {
         OutputFormat::Text => {
-            print!("{}", output::render_trace(lineage, &trace, args.direction))
+            say!("{}", output::render_trace(lineage, &trace, args.direction))
         }
-        OutputFormat::Json => println!("{:#}", output::trace_to_json(&trace)),
+        OutputFormat::Json => sayln!("{:#}", output::trace_to_json(&trace)),
     }
     Ok(())
 }
@@ -98,8 +98,8 @@ pub fn show_impact(cli: &Cli, args: &ImpactArgs) -> miette::Result<()> {
         .collect::<miette::Result<Vec<_>>>()?;
     let impact = lineage.gather_impact(&columns);
     match cli.format {
-        OutputFormat::Text => print!("{}", output::render_impact(lineage, &impact)),
-        OutputFormat::Json => println!("{:#}", output::impact_to_json(&impact)),
+        OutputFormat::Text => say!("{}", output::render_impact(lineage, &impact)),
+        OutputFormat::Json => sayln!("{:#}", output::impact_to_json(&impact)),
     }
     Ok(())
 }
@@ -127,7 +127,7 @@ fn run_without_names(cli: &Cli, args: &CorpusArgs) -> miette::Result<ExitCode> {
     if let Some(dir) = &args.shadow_ddl {
         let counts =
             shadow::write_shadow_ddl(&project.indexed, dir).into_diagnostic()?;
-        print!("{}", shadow::render_shadow_counts(&counts));
+        say!("{}", shadow::render_shadow_counts(&counts));
     }
     if !args.explain_previews {
         return Ok(ExitCode::SUCCESS);
@@ -206,15 +206,15 @@ fn summarize_coverage(cli: &Cli, args: &CorpusArgs) -> miette::Result<()> {
     }
     match cli.format {
         OutputFormat::Text => {
-            print!(
+            say!(
                 "{}",
                 output::render_corpus(&summary, args.report.as_deref())
             );
             if let Some(guard) = &guard {
-                print!("{}", guard_report::render_guard(guard));
+                say!("{}", guard_report::render_guard(guard));
             }
             if let Some(previews) = &previews {
-                print!("{}", guard_report::render_previews(previews));
+                say!("{}", guard_report::render_previews(previews));
             }
         }
         OutputFormat::Json => {
@@ -232,14 +232,14 @@ fn summarize_coverage(cli: &Cli, args: &CorpusArgs) -> miette::Result<()> {
                 }
                 totals["guard"] = counts;
             }
-            println!("{totals:#}")
+            sayln!("{totals:#}")
         }
     }
     let (Some(comparison), Some(dump)) = (comparison, &args.actual_columns) else {
         return Ok(());
     };
     if cli.format == OutputFormat::Text {
-        print!("{}", actual::render_comparison(&comparison, dump));
+        say!("{}", actual::render_comparison(&comparison, dump));
     }
     match comparison.differing() {
         0 => Ok(()),
@@ -269,9 +269,9 @@ pub fn show_compiled(cli: &Cli, args: &CompiledArgs) -> miette::Result<()> {
         )
     })?;
     if let Some(render) = node.find_render(variant) {
-        print!("{}", render.sql);
+        say!("{}", render.sql);
         if !render.sql.ends_with('\n') {
-            println!();
+            sayln!();
         }
         return Ok(());
     }

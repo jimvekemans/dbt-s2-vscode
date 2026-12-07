@@ -1,17 +1,20 @@
 //! SingleStore SQL text to statements with byte spans, plus position maths.
 
+mod chain;
 mod cursor;
 mod keywords;
 mod names;
 mod skeleton;
+mod stack;
 mod statements;
 mod syntax;
 mod text;
 
 use sqlparser::dialect::SingleStoreDialect;
-use sqlparser::parser::{Parser, ParserError};
+use sqlparser::parser::ParserError;
 use sqlparser::tokenizer::{Location, Span, Token, TokenWithSpan, Tokenizer};
 
+pub use chain::{MAX_CHAIN, OVERLONG_CHAIN, Reading, find_overlong_chain};
 pub use cursor::{
     CURSOR_MARKER, Clause, CursorPlace, Inert, MarkedParse, MarkedStatement, OpenCall,
     OpenParenthesis, ScannedStatement, ScannedTable, Slot, locate_open_call,
@@ -24,6 +27,7 @@ pub use keywords::{
 pub use names::{edit_distance, find_nearest};
 pub use sqlparser;
 pub use sqlparser::ast::{Query, Statement};
+pub use stack::{WORK_STACK_BYTES, run_with_large_stack};
 pub use statements::{
     StatementOutcome, StatementText, parse_statements_tolerantly, split_statements,
 };
@@ -31,6 +35,7 @@ pub use syntax::{
     MAX_REPAIR_PARSES, SyntaxProblem, SyntaxProblemKind, TextFix,
     describe_unclosed_parenthesis, standardize_syntax_message,
 };
+use text::tokenizable;
 pub use text::{
     LineColumn, SqlText, TextSpan, Utf16Position, extract_error_location, locate_span,
 };
@@ -63,18 +68,19 @@ pub struct ParsedSql {
 pub fn parse_statements(sql: &str) -> ParsedSql {
     let text = SqlText::new(sql);
     let dialect = SingleStoreDialect {};
-    let tokens = match Tokenizer::new(&dialect, sql).tokenize_with_location() {
-        Ok(tokens) => tokens,
-        Err(error) => {
-            let whole_text = TextSpan::new(0, sql.len());
-            let problem = prepare_problem(&text, error.to_string(), whole_text);
-            return ParsedSql {
-                text,
-                statements: Vec::new(),
-                problems: vec![problem],
-            };
-        }
-    };
+    let tokens =
+        match Tokenizer::new(&dialect, &tokenizable(sql)).tokenize_with_location() {
+            Ok(tokens) => tokens,
+            Err(error) => {
+                let whole_text = TextSpan::new(0, sql.len());
+                let problem = prepare_problem(&text, error.to_string(), whole_text);
+                return ParsedSql {
+                    text,
+                    statements: Vec::new(),
+                    problems: vec![problem],
+                };
+            }
+        };
 
     let mut statements = Vec::new();
     let mut problems = Vec::new();
@@ -82,7 +88,7 @@ pub fn parse_statements(sql: &str) -> ParsedSql {
         let Some(span) = locate_statement(&text, &statement_tokens) else {
             continue;
         };
-        match parse_one_statement(&dialect, statement_tokens) {
+        match statements::parse_tokens(&dialect, statement_tokens) {
             Ok(statement) => statements.push(ParsedStatement { statement, span }),
             Err(message) => problems.push(prepare_problem(&text, message, span)),
         }
@@ -105,7 +111,7 @@ pub struct LocatedToken {
 /// not tokenize.
 pub fn locate_tokens(sql: &str) -> Option<Vec<LocatedToken>> {
     let dialect = SingleStoreDialect {};
-    let tokens = Tokenizer::new(&dialect, sql)
+    let tokens = Tokenizer::new(&dialect, &tokenizable(sql))
         .tokenize_with_location()
         .ok()?;
     let mut cursor = TextCursor::new(sql);
@@ -199,30 +205,6 @@ fn locate_statement(text: &SqlText, tokens: &[TokenWithSpan]) -> Option<TextSpan
     let first = significant.next()?;
     let last = significant.next_back().unwrap_or(first);
     locate_span(text, Span::new(first.span.start, last.span.end))
-}
-
-fn parse_one_statement(
-    dialect: &SingleStoreDialect,
-    mut tokens: Vec<TokenWithSpan>,
-) -> Result<Statement, String> {
-    // An explicit EOF with a location, so "found: EOF" errors say where.
-    let end = tokens
-        .last()
-        .map_or(Span::empty().end, |token| token.span.end);
-    tokens.push(TokenWithSpan::new(Token::EOF, Span::new(end, end)));
-
-    let mut parser = Parser::new(dialect)
-        .with_recursion_limit(RECURSION_LIMIT)
-        .with_tokens_with_locations(tokens);
-    let statement = parser.parse_statement().map_err(describe_parser_error)?;
-    let next = parser.peek_token();
-    if next.token != Token::EOF {
-        return Err(format!(
-            "Expected: end of statement, found: {}{}",
-            next.token, next.span.start
-        ));
-    }
-    Ok(statement)
 }
 
 pub(crate) fn describe_parser_error(error: ParserError) -> String {

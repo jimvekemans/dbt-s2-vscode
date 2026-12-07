@@ -64,7 +64,7 @@ pub fn run_format(args: &FormatArgs) -> miette::Result<ExitCode> {
                     }
                     Writing::Check => failed = true,
                     Writing::Diff => {
-                        print!("{}", describe_diff(&shown, &text, &written))
+                        say!("{}", describe_diff(&shown, &text, &written))
                     }
                 }
                 report(writing, &format!("formatted {shown}"));
@@ -93,7 +93,7 @@ fn find_file(file: &Path, project: &Path) -> PathBuf {
 fn report(writing: Writing, line: &str) {
     match writing {
         Writing::Diff => eprintln!("{line}"),
-        Writing::Write | Writing::Check => println!("{line}"),
+        Writing::Write | Writing::Check => sayln!("{line}"),
     }
 }
 

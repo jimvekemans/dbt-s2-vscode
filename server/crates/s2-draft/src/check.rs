@@ -2,7 +2,7 @@
 
 use crate::{
     BlockRole, CalledName, Closing, JinjaProblem, JinjaScan, JinjaTag, Severity,
-    TagKind, TextFix,
+    TagKind, TextFix, TextSpan,
 };
 
 /// Statement words that open a block closed by `end<word>`; `set` only in its block
@@ -83,6 +83,30 @@ fn describe_missing_end(tag: &JinjaTag, word: &str) -> JinjaProblem {
         at: tag.span,
         fix: None,
     }
+}
+
+/// A tag with more chained operators than `s2_sql::MAX_CHAIN`, at the operator that is
+/// one too many. The engine recurses over such an expression.
+pub fn check_chains(text: &str, scan: &JinjaScan) -> Vec<JinjaProblem> {
+    scan.tags
+        .iter()
+        .filter(|tag| tag.kind != TagKind::Comment)
+        .filter_map(|tag| {
+            let inner = text.get(tag.inner.start..tag.inner.end)?;
+            let tokens = s2_sql::locate_tokens(inner)?;
+            let index = s2_sql::find_overlong_chain(
+                tokens.iter().map(|located| &located.token),
+                s2_sql::Reading::Jinja,
+            )?;
+            let at = tokens.get(index)?.span;
+            Some(JinjaProblem {
+                severity: Severity::Error,
+                message: s2_sql::OVERLONG_CHAIN.to_string(),
+                at: TextSpan::new(tag.inner.start + at.start, tag.inner.start + at.end),
+                fix: None,
+            })
+        })
+        .collect()
 }
 
 /// A known name one or two edits away.

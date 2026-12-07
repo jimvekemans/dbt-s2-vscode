@@ -1,7 +1,6 @@
 //! `dbt-s2 complete` and `dbt-s2 functions`: the lists and cards of the editor, for the
 //! command line.
 
-use std::io::Write;
 use std::process::ExitCode;
 
 use miette::miette;
@@ -31,9 +30,8 @@ pub fn run_complete(cli: &Cli, args: &HoverArgs) -> miette::Result<ExitCode> {
     let at = crate::hover::find_utf16_place(&text, args.at.line, args.at.column)?;
     match opened.diagnoser.complete_text(&relative, &text, at) {
         Ok(lines) => {
-            let mut out = std::io::stdout().lock();
             for line in lines {
-                let _ = writeln!(out, "{line}");
+                sayln!("{line}");
             }
             Ok(ExitCode::SUCCESS)
         }
@@ -46,9 +44,8 @@ pub fn run_complete(cli: &Cli, args: &HoverArgs) -> miette::Result<ExitCode> {
 
 pub fn run_functions(args: &FunctionsArgs) -> miette::Result<ExitCode> {
     let Some(name) = &args.name else {
-        let mut out = std::io::stdout().lock();
         for function in list_functions() {
-            let _ = writeln!(out, "{}", describe_function_line(function));
+            sayln!("{}", describe_function_line(function));
         }
         return Ok(ExitCode::SUCCESS);
     };
@@ -56,7 +53,7 @@ pub fn run_functions(args: &FunctionsArgs) -> miette::Result<ExitCode> {
         .and_then(|function| describe_function_card(&function.name))
     {
         Some(card) => {
-            print!("{card}");
+            say!("{card}");
             Ok(ExitCode::SUCCESS)
         }
         None => {

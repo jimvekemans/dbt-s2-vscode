@@ -17,6 +17,7 @@ fn prepare_copy(name: &str) -> (PathBuf, PathBuf) {
     let _ = std::fs::remove_dir_all(&root);
     copy_directory(&fixtures().join("lint_vault"), &root.join("project"));
     std::fs::write(root.join("project/scratch.sql"), "select 1\n").unwrap();
+    std::fs::write(root.join("project/empty.sql"), "").unwrap();
     (root.join("project"), root.join("cache"))
 }
 
@@ -36,6 +37,7 @@ fn copy_directory(from: &Path, to: &Path) {
 struct Ran {
     code: i32,
     stdout: String,
+    stderr: String,
 }
 
 /// `dbt-s2 hover --project <copy> <file> --at <at> <more>`, with `stdin`.
@@ -64,6 +66,7 @@ fn hover(name: &str, file: &str, at: &str, more: &[&str], stdin: Option<&str>) -
     Ran {
         code: output.status.code().unwrap_or(-1),
         stdout: String::from_utf8(output.stdout).unwrap(),
+        stderr: String::from_utf8(output.stderr).unwrap(),
     }
 }
 
@@ -112,4 +115,76 @@ fn hover_exits_one_where_there_is_no_card() {
     let ran = hover("none", CUSTOMER_ORDERS, "21:6", &[], None);
     assert_eq!(ran.code, 1, "`select` has no card");
     assert_eq!(ran.stdout, "");
+}
+
+/// What overflowed the stack: a chain of operators the parser reads in a loop, and the
+/// same in a Jinja expression.
+fn chains_too_long_to_read() -> Vec<String> {
+    let filter = "customer_bk = 'a' or ".repeat(12_000);
+    vec![
+        format!(
+            "select 1 from {{{{ ref('hub_customer') }}}} where {filter}customer_bk = 'a'\n"
+        ),
+        format!("select 1{}\n", " + 1".repeat(10_000)),
+        format!("select 'a'{}\n", " || 'a'".repeat(20_000)),
+        format!("select {{{{ 1{} }}}}\n", " + 1".repeat(20_000)),
+    ]
+}
+
+#[test]
+fn hover_does_not_abort_on_a_chain_of_operators_it_cannot_read() {
+    for (index, text) in chains_too_long_to_read().into_iter().enumerate() {
+        let ran = hover(
+            &format!("chain-{index}"),
+            CUSTOMER_ORDERS,
+            "1:10",
+            &["--stdin"],
+            Some(&text),
+        );
+        assert_eq!(ran.code, 1, "{index}: no card in a text that does not read");
+        assert_eq!(ran.stdout, "", "{index}");
+    }
+}
+
+#[test]
+fn hover_accepts_the_line_after_the_last_line_break() {
+    for (name, file, at) in [
+        ("empty", "empty.sql", "1:1"),
+        ("last-line", "scratch.sql", "2:1"),
+    ] {
+        let ran = hover(name, file, at, &[], None);
+        assert_eq!(
+            ran.code, 1,
+            "{name}: no card, and no complaint about the line"
+        );
+    }
+}
+
+#[test]
+fn hover_says_so_when_standard_input_was_empty() {
+    let ran = hover("nothing-read", CUSTOMER_ORDERS, "1:1", &["--stdin"], None);
+    assert_eq!(ran.code, 1);
+    assert!(
+        ran.stderr.contains(
+            "Standard input was empty: --stdin reads the text of the file from it."
+        ),
+        "{}",
+        ran.stderr
+    );
+}
+
+#[test]
+fn hover_gives_its_card_in_a_text_that_starts_with_a_byte_order_mark() {
+    let saved =
+        std::fs::read_to_string(fixtures().join("lint_vault").join(CUSTOMER_ORDERS))
+            .unwrap();
+    let marked = hover(
+        "mark",
+        CUSTOMER_ORDERS,
+        "44:24",
+        &["--stdin"],
+        Some(&format!("\u{feff}{saved}")),
+    );
+    assert_eq!(marked.code, 0);
+    assert_eq!(plain(&marked.stdout), golden("Line 44, `total_amount`"));
 }

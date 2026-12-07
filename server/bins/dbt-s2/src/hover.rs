@@ -1,7 +1,6 @@
 //! `dbt-s2 hover`: the card the editor shows under the mouse, for a place of a file.
 
 use std::collections::BTreeSet;
-use std::io::Write;
 use std::process::ExitCode;
 
 use miette::miette;
@@ -43,7 +42,7 @@ pub fn run_hover(
         .hover_text(&relative, &text, at, &environment)
     {
         Some(card) => {
-            let _ = std::io::stdout().write_all(card.as_bytes());
+            say!("{card}");
             Ok(ExitCode::SUCCESS)
         }
         None => Ok(ExitCode::from(1)),
@@ -57,9 +56,11 @@ pub fn find_utf16_place(
     line: u32,
     column: u32,
 ) -> miette::Result<(u32, u32)> {
+    // The editor has one more line after the last line break: where a statement starts.
     let text_line = text
-        .lines()
+        .split('\n')
         .nth(line as usize - 1)
+        .map(|found| found.strip_suffix('\r').unwrap_or(found))
         .ok_or_else(|| miette!("the file has no line {line}"))?;
     let characters = column as usize - 1;
     if characters > text_line.chars().count() {

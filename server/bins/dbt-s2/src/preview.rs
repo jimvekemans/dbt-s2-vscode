@@ -2,7 +2,6 @@
 //! that would be sent.
 
 use std::collections::BTreeSet;
-use std::io::Write as _;
 use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::Duration;
@@ -81,7 +80,7 @@ pub fn run_preview(cli: &Cli, args: &PreviewArgs) -> miette::Result<ExitCode> {
     };
     let row_limit = args.limit as usize;
     if args.print_sql {
-        println!(
+        sayln!(
             "-- dbt-s2 preview: what would be sent to {} as {}. No connection was \
              opened; every table is assumed to exist.",
             details.address(),
@@ -159,7 +158,7 @@ pub fn run_preview(cli: &Cli, args: &PreviewArgs) -> miette::Result<ExitCode> {
     match outcome {
         Ok(result) => {
             let end = PreviewEnd::of_rows(&result, row_limit, limits.max_bytes);
-            println!("{}", render_result_header(&facts, &end));
+            sayln!("{}", render_result_header(&facts, &end));
             print_rows(&result, row_limit, args.output);
             Ok(ExitCode::SUCCESS)
         }
@@ -169,7 +168,7 @@ pub fn run_preview(cli: &Cli, args: &PreviewArgs) -> miette::Result<ExitCode> {
                 started.elapsed(),
                 u64::from(args.timeout),
             );
-            println!("{}", render_result_header(&facts, &end));
+            sayln!("{}", render_result_header(&facts, &end));
             report_query_failure(&details, error)
         }
     }
@@ -216,7 +215,7 @@ fn facts_before_resolution(
 /// The header (when there is one) on stdout, the reason and its fix on stderr.
 fn report_not_sent(refused: &CannotResolve, facts: Option<&HeaderFacts>) -> ExitCode {
     if let Some(facts) = facts {
-        println!("{}", render_result_header(facts, &PreviewEnd::NotSent));
+        sayln!("{}", render_result_header(facts, &PreviewEnd::NotSent));
     }
     eprintln!("{}", refused.message());
     if let Some(command) = refused.command() {
@@ -253,12 +252,11 @@ fn report_query_failure(
 
 fn print_rows(result: &QueryResult, row_limit: usize, output: PreviewOutputArg) {
     let page = shape_result_page(result, row_limit);
-    let mut out = std::io::stdout().lock();
-    let _ = match output {
-        PreviewOutputArg::Json => write!(out, "{}", render_page_json(&page)),
-        PreviewOutputArg::Csv => write!(out, "{}", render_csv(result, &page)),
-        PreviewOutputArg::Table => write!(out, "{}", render_table(&page)),
-    };
+    match output {
+        PreviewOutputArg::Json => say!("{}", render_page_json(&page)),
+        PreviewOutputArg::Csv => say!("{}", render_csv(result, &page)),
+        PreviewOutputArg::Table => say!("{}", render_table(&page)),
+    }
 }
 
 /// Every value whole; NULL is an empty field, an empty string `""`.

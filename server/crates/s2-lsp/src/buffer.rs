@@ -7,7 +7,7 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use lsp_types::Diagnostic;
+use lsp_types::{Diagnostic, NumberOrString};
 use s2_engine::{CannotRender, EngineProject, TemplatePlace};
 use s2_graph::IndexedProject;
 use s2_lint::Rule;
@@ -26,7 +26,7 @@ use crate::diagnostics::{
 use crate::documents::TextChange;
 use crate::lint::lint_buffer;
 use crate::protocol::{TextPosition, TextRange};
-use s2_draft::{JinjaProblem, check_jinja, scan_jinja};
+use s2_draft::{JinjaProblem, check_chains, check_jinja, scan_jinja};
 
 /// Time spent per step of one analysis.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -134,7 +134,12 @@ pub fn analyse_buffer(
     };
     let started = Instant::now();
     let macro_names = context.served.project_index().macro_names();
-    if let Some(problem) = check_jinja(&scan_jinja(text)).into_iter().next() {
+    let scan = scan_jinja(text);
+    let found = check_jinja(&scan)
+        .into_iter()
+        .next()
+        .or_else(|| check_chains(text, &scan).into_iter().next());
+    if let Some(problem) = found {
         return BufferAnalysis {
             outcome: BufferOutcome::Blocked(Blocked::JinjaText(problem)),
             times,
@@ -415,9 +420,14 @@ pub fn compose_buffer_diagnostics(
                     ..error
                 }
             });
+    // A saved read tells a load problem at a place and drops the render's error there.
+    let load = Some(NumberOrString::String("load".to_string()));
     let known = moved.iter().any(|diagnostic| {
-        diagnostic.range == on_screen_error.range
-            && diagnostic.message == on_screen_error.message
+        let same = diagnostic.range == on_screen_error.range
+            && diagnostic.message == on_screen_error.message;
+        let load_there = diagnostic.range.start == on_screen_error.range.start
+            && diagnostic.code == load;
+        same || load_there
     });
     if !known {
         moved.push(on_screen_error);
