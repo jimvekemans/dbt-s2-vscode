@@ -214,6 +214,14 @@ pub fn write_end_message(run: &DbtRun) -> Option<EndMessage> {
         RunStop::BeforeAnyModel => {
             Some(plain(BEFORE_ANY_MODEL.to_string(), EndSeverity::Error))
         }
+        RunStop::NothingToDo => {
+            let why = match run.verb.as_deref() {
+                Some("test") => "This model has no tests.",
+                _ => "No model was selected.",
+            };
+            let text = format!("{}: nothing to do. {why}", name_command(run));
+            Some(plain(text, EndSeverity::Warning))
+        }
         RunStop::Cancelled { after } => {
             let finished = run
                 .models
@@ -258,6 +266,7 @@ pub fn write_run_summary(run: &DbtRun) -> String {
     match &run.stop {
         RunStop::NotFound => "dbt not found".to_string(),
         RunStop::BeforeAnyModel => "stopped before any model ran".to_string(),
+        RunStop::NothingToDo => "nothing to do".to_string(),
         RunStop::Cancelled { after } => {
             format!("stopped after {}", write_duration(after.as_secs_f64()))
         }

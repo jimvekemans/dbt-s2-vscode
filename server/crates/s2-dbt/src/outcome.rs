@@ -46,8 +46,11 @@ pub enum RunStop {
     Finished,
     /// Exit 130, after Ctrl+C or Terminate Task.
     Cancelled { after: Duration },
-    /// No results file written after the start, or one without results.
+    /// No results file written after the start, or one without results and an
+    /// exit that says dbt failed.
     BeforeAnyModel,
+    /// Exit 0 and a results file without results: dbt selected nothing.
+    NothingToDo,
     /// Exit 127.
     NotFound,
 }
@@ -183,6 +186,9 @@ pub fn read_run(
             .as_ref()
             .and_then(|results| results.args.as_ref()?.command.clone())
     });
+    let wrote_no_results = results
+        .as_ref()
+        .is_some_and(|results| results.results.is_empty());
     let node_results: Vec<NodeResult> = match end.exit_code {
         NOT_FOUND => Vec::new(),
         _ => results.map(|results| results.results).unwrap_or_default(),
@@ -190,6 +196,7 @@ pub fn read_run(
     let stop = match end.exit_code {
         NOT_FOUND => RunStop::NotFound,
         CANCELLED => RunStop::Cancelled { after: end.took() },
+        SUCCEEDED if wrote_no_results => RunStop::NothingToDo,
         _ if node_results.is_empty() => RunStop::BeforeAnyModel,
         _ => RunStop::Finished,
     };
@@ -212,6 +219,7 @@ pub fn read_run(
     }
 }
 
+const SUCCEEDED: i32 = 0;
 const NOT_FOUND: i32 = 127;
 const CANCELLED: i32 = 130;
 

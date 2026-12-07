@@ -550,3 +550,27 @@ fn the_list_keeps_the_last_twenty_runs_and_survives_a_rewrite() {
     std::fs::remove_dir_all(&folder).unwrap();
     assert_eq!(read_runs(&path), Vec::new());
 }
+
+#[test]
+fn a_run_that_selected_nothing_is_no_failure() {
+    let tested = read_case("nothing_to_test", &finished(0), "test");
+    let built = read_case("nothing_selected", &finished(0), "build");
+    for run in [&tested, &built] {
+        assert_eq!(run.stop, RunStop::NothingToDo);
+        assert!(run.models.is_empty() && run.problems.is_empty());
+        assert_eq!(write_run_summary(run), "nothing to do");
+    }
+    let message = write_end_message(&tested).unwrap();
+    assert_eq!(
+        message.text,
+        "dbt test: nothing to do. This model has no tests."
+    );
+    assert_eq!(message.severity, EndSeverity::Warning);
+    assert!(!message.show_runs);
+    assert_eq!(
+        write_end_message(&built).unwrap().text,
+        "dbt build: nothing to do. No model was selected."
+    );
+    let failed = read_case("nothing_selected", &finished(1), "build");
+    assert_eq!(failed.stop, RunStop::BeforeAnyModel);
+}
