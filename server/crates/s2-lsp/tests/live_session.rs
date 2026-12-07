@@ -36,7 +36,7 @@ const FRESH_PROCESS: &str = "DBT_S2_TEST_FRESH_PROCESS";
 
 type Test = (&'static str, fn());
 
-const TESTS: [Test; 44] = [
+const TESTS: [Test; 45] = [
     (
         "nothing_connects_before_an_explicit_go_live",
         nothing_connects_before_an_explicit_go_live,
@@ -89,6 +89,10 @@ const TESTS: [Test; 44] = [
     (
         "engine_types_go_when_the_target_changes",
         engine_types_go_when_the_target_changes,
+    ),
+    (
+        "engine_types_of_a_check_that_ends_after_the_connection_changed_are_not_kept",
+        engine_types_of_a_check_that_ends_after_the_connection_changed_are_not_kept,
     ),
     (
         "a_rejected_check_is_placed_on_the_template",
@@ -520,6 +524,8 @@ struct ShopWarehouse {
     described: Mutex<Vec<String>>,
     /// A table dropped since the lookup said it exists.
     dropped: Mutex<Option<String>>,
+    /// Whether a description of a statement holding `hold_here` may end.
+    gate: Run,
 }
 
 const BUILT: [&str; 11] = [
@@ -544,7 +550,13 @@ impl ShopWarehouse {
             running: Mutex::new(None),
             described: Mutex::new(Vec::new()),
             dropped: Mutex::new(None),
+            gate: (Mutex::new(false), Condvar::new()),
         }
+    }
+
+    fn open_gate(&self) {
+        *self.gate.0.lock().unwrap() = true;
+        self.gate.1.notify_all();
     }
 
     fn sent(&self) -> Vec<(Channel, String)> {
@@ -702,6 +714,18 @@ impl Warehouse for ShopWarehouse {
         }
         if sql.contains("linger") {
             std::thread::sleep(Duration::from_millis(1_500));
+        }
+        if sql.contains("hold_here") {
+            let started = Instant::now();
+            let mut open = self.gate.0.lock().unwrap();
+            while !*open && started.elapsed() < Duration::from_secs(20) {
+                open = self
+                    .gate
+                    .1
+                    .wait_timeout(open, Duration::from_millis(100))
+                    .unwrap()
+                    .0;
+            }
         }
         if sql.contains("nosuch_up") {
             return Err(rejected(1054, "Unknown column 'nosuch_up' in 'field list'"));
@@ -1651,6 +1675,50 @@ fn engine_types_go_when_the_target_changes() {
         );
         std::thread::sleep(Duration::from_millis(100));
     }
+    client.shutdown();
+}
+
+fn engine_types_of_a_check_that_ends_after_the_connection_changed_are_not_kept() {
+    let (mut client, connector) = start_live_client("check-switched");
+    let file = "models/staging/stg_orders.sql";
+    client.save_replacing(
+        file,
+        "    ordered_at\n",
+        "    ordered_at,\n    'hold_here' as h\n",
+    );
+    let id = client.check(file);
+    let started = Instant::now();
+    while !connector
+        .warehouse
+        .described
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|sql| sql.contains("hold_here"))
+    {
+        assert!(started.elapsed() < Duration::from_secs(20), "never checked");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let profiles = client.project.join("profiles.yml");
+    let text = std::fs::read_to_string(&profiles).unwrap();
+    std::fs::write(
+        &profiles,
+        text.replace("  target: default\n", "  target: run\n"),
+    )
+    .unwrap();
+    client.request("dbtS2/reindex", Value::Null);
+    client.wait_for_status("the new target", |status| {
+        status["connection"]["target"] == "run"
+    });
+    connector.warehouse.open_gate();
+    client.wait_for_answer(&id).unwrap();
+    let at = json!({"textDocument": {"uri": client.uri(file)},
+                    "position": {"line": 3, "character": 6}});
+    let card = client.request("textDocument/hover", at)["contents"]["value"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    assert!(!card.contains("decimal(20,4)"), "{card}");
     client.shutdown();
 }
 

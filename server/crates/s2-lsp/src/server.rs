@@ -1277,14 +1277,19 @@ fn apply_event(connection: &Connection, state: &mut State, event: WorkerEvent) {
     }
 }
 
-/// Engine types checked on another target or connection than the profile's now.
-fn forget_engine_types_of_other_connections(state: &mut State) {
-    let current = match &state.connection {
+/// The target and connection of the profile now, as the engine types name them.
+fn describe_current_connection(state: &State) -> Option<String> {
+    match &state.connection {
         Some(s2_engine::ConnectionStatus::Ready(details)) => {
             Some(describe_checked_connection(details))
         }
         _ => None,
-    };
+    }
+}
+
+/// Engine types checked on another target or connection than the profile's now.
+fn forget_engine_types_of_other_connections(state: &mut State) {
+    let current = describe_current_connection(state);
     let kept: EngineTypes = state
         .checks
         .engine
@@ -2279,7 +2284,11 @@ fn answer_check_cancelled(id: RequestId) -> Response {
 /// Keeps the engine's columns and problems, publishes them, and answers.
 fn finish_check(connection: &Connection, state: &mut State, done: CheckDone) {
     state.checks.running.remove(&done.id);
-    if let Some(engine) = done.engine {
+    let current = describe_current_connection(state);
+    let engine = done
+        .engine
+        .filter(|checked| current.as_deref() == Some(checked.connection.as_str()));
+    if let Some(engine) = engine {
         let mut types = (*state.checks.engine).clone();
         types.insert(done.node.clone(), engine);
         state.checks.engine = Arc::new(types);
