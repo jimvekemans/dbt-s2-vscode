@@ -331,6 +331,8 @@ pub(crate) struct EnvironmentSources {
     /// The macros that read the environment, directly or through macros they call; an
     /// implementation `default__x` stands for `x`.
     pub reaching_macros: ReachingMacros,
+    /// What `target.*` shows: dbt S2 shows it too.
+    pub target_names: BTreeSet<String>,
     /// The file of each ephemeral model, by unique id: its SQL is injected into the
     /// models that read it.
     pub ephemerals: BTreeMap<String, PathBuf>,

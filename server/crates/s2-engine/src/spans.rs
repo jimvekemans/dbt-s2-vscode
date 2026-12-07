@@ -105,6 +105,7 @@ impl SpanRecordingFactory {
             variables: sources.variables.clone(),
             macros: sources.macros.clone(),
             reaching_macros: sources.reaching_macros.clone(),
+            target_names: sources.target_names.clone(),
             ephemerals: sources.ephemerals.clone(),
         };
         update(&mut changed);

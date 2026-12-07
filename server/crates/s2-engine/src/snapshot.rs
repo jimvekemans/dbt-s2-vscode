@@ -15,7 +15,10 @@ use s2_project::{
 use s2_sourcemap::{RenderSpans, SourceMap};
 
 use crate::EngineError;
-use crate::environment::{NamedValues, read_environment_variables, reads_environment};
+use crate::connection::gather_target_names;
+use crate::environment::{
+    NamedValues, gather_shown_names, read_environment_variables, reads_environment,
+};
 use crate::packages::find_install_path;
 use crate::reads::ReachingMacros;
 use crate::settings::drop_environment_settings;
@@ -36,7 +39,8 @@ pub(crate) fn prepare_base_snapshot(
             project: project_dir.to_path_buf(),
             message: error.to_string(),
         })?;
-    drop_environment_types(&mut snapshot, project_dir);
+    let target = gather_target_names(compiled);
+    drop_environment_types(&mut snapshot, project_dir, &target);
     Ok(snapshot)
 }
 
@@ -74,10 +78,14 @@ pub(crate) fn parse_yaml(text: &str) -> Option<Value> {
 /// A type that YAML writes from the environment is no declared type: no catalog, card or
 /// inference takes it. A file that cannot be parsed and reads the environment loses all
 /// its types; one that cannot be read leaves them.
-fn drop_environment_types(snapshot: &mut ProjectSnapshot, project_dir: &Path) {
+fn drop_environment_types(
+    snapshot: &mut ProjectSnapshot,
+    project_dir: &Path,
+    target: &BTreeSet<String>,
+) {
     let variables =
         read_environment_variables(project_dir, &find_install_path(project_dir));
-    let named = NamedValues::gather(project_dir);
+    let named = NamedValues::gather(project_dir, &gather_shown_names(snapshot, target));
     let mut documents: HashMap<PathBuf, Yaml> = HashMap::new();
     for node in snapshot.nodes.values_mut() {
         let Some(yaml) = node.yaml_path.clone() else {
@@ -264,6 +272,7 @@ impl RenderStore {
         base: &ProjectSnapshot,
         project_dir: &Path,
         reaching_macros: &ReachingMacros,
+        target: &BTreeSet<String>,
     ) -> ProjectSnapshot {
         let mut snapshot = base.clone();
         let mut problems = Vec::new();
@@ -294,7 +303,7 @@ impl RenderStore {
             }
         }
         snapshot.problems = problems;
-        drop_environment_settings(&mut snapshot, project_dir, reaching_macros);
+        drop_environment_settings(&mut snapshot, project_dir, reaching_macros, target);
         snapshot
     }
 

@@ -4,6 +4,7 @@ use std::collections::BTreeSet;
 use std::path::Path;
 
 use dbt_yaml::Value;
+use s2_project::ProjectSnapshot;
 
 use crate::{EngineError, EngineOptions};
 
@@ -161,8 +162,9 @@ impl NamedValues {
     /// The variables `env_var('NAME')` names with a literal name in the `.sql`, `.yml` and
     /// `.yaml` files under `project_dir` (templates, macros, properties files,
     /// dbt_project.yml, installed packages); when some call names one otherwise, every
-    /// variable of the environment that dbt S2 did not set itself.
-    pub fn gather(project_dir: &Path) -> NamedValues {
+    /// variable of the environment that dbt S2 did not set itself. A value that is one of
+    /// the `shown` names is left out: dbt S2 shows it whatever variable has it.
+    pub fn gather(project_dir: &Path, shown: &BTreeSet<String>) -> NamedValues {
         let mut names = BTreeSet::new();
         let mut computed = false;
         find_environment_names_in(project_dir, &mut names, &mut computed);
@@ -178,7 +180,7 @@ impl NamedValues {
                 .filter_map(|name| std::env::var(name).ok())
                 .collect(),
         };
-        values.retain(|value| !value.is_empty());
+        values.retain(|value| !value.is_empty() && !shown.contains(value));
         values.sort();
         values.dedup();
         NamedValues { values }
@@ -194,6 +196,22 @@ impl NamedValues {
                 false => text == value,
             })
     }
+}
+
+/// The names dbt S2 shows by decision: those of every relation (its database or schema,
+/// and its table or alias) and `target`'s.
+pub(crate) fn gather_shown_names(
+    snapshot: &ProjectSnapshot,
+    target: &BTreeSet<String>,
+) -> BTreeSet<String> {
+    let relations = snapshot
+        .nodes
+        .values()
+        .flat_map(|node| [node.relation.database.clone(), node.relation.table.clone()]);
+    relations
+        .chain([snapshot.default_database.0.clone()])
+        .chain(target.iter().cloned())
+        .collect()
 }
 
 fn find_environment_names_in(

@@ -26,7 +26,8 @@ use crate::buffer::{
 };
 use crate::client::{CatalogAdapterFactory, CatalogClient};
 use crate::connection::{
-    ConnectionStatus, ProfileCapture, ResolvedProfile, prepare_connection_status,
+    ConnectionStatus, ProfileCapture, ResolvedProfile, gather_target_names,
+    prepare_connection_status,
 };
 use crate::driver::{
     CompiledPass, Driver, PassArgs, RenderedPass, Schedule, evict_renders,
@@ -350,10 +351,12 @@ impl EngineProject {
             self.update_store(&mut store, &base, RenderVariant::FullRefresh, &pass);
             full_refresh_cache = Some(pass.cache);
         }
+        let sources = self.spans.find_sources();
         let snapshot = store.assemble(
             &base,
             &self.project_dir,
-            &self.spans.find_sources().reaching_macros,
+            &sources.reaching_macros,
+            &sources.target_names,
         );
         self.loaded = Some(Loaded {
             compiled,
@@ -445,10 +448,12 @@ impl EngineProject {
             };
         }
         loaded.store.retain_nodes(&base);
+        let sources = self.spans.find_sources();
         loaded.snapshot = loaded.store.assemble(
             &base,
             &self.project_dir,
-            &self.spans.find_sources().reaching_macros,
+            &sources.reaching_macros,
+            &sources.target_names,
         );
         loaded.base = base;
         loaded.compiled = compiled;
@@ -558,10 +563,12 @@ impl EngineProject {
             self.loaded = Some(loaded);
             return Err(error);
         }
+        let sources = self.spans.find_sources();
         loaded.snapshot = loaded.store.assemble(
             &loaded.base,
             &self.project_dir,
-            &self.spans.find_sources().reaching_macros,
+            &sources.reaching_macros,
+            &sources.target_names,
         );
         let update = SnapshotUpdate {
             changed_nodes: gather_changed_nodes(
@@ -658,9 +665,11 @@ impl EngineProject {
                 &variables,
                 &pass.project.root_project().name,
             );
+            let target_names = gather_target_names(pass.project.as_ref());
             self.spans.update_sources(|sources| {
                 sources.macros = macros;
                 sources.reaching_macros = reaching;
+                sources.target_names = target_names;
             });
         }
         compiled

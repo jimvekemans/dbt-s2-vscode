@@ -1,5 +1,6 @@
 //! The resolved profile the fork hands to the adapter factory, kept for live mode.
 
+use std::collections::BTreeSet;
 use std::sync::Mutex;
 
 use dbt_adapter::AdapterType;
@@ -147,6 +148,53 @@ fn gather_placeholder_keys(mapping: &Mapping) -> Vec<String> {
         .collect()
 }
 
+/// What `target.*` shows, which dbt S2 shows too.
+pub(crate) fn gather_target_names(
+    project: &dyn dbt_compilation::traits::CompiledProject,
+) -> BTreeSet<String> {
+    let dbt_profile = &project.resolved_state().dbt_profile;
+    let mapping = dbt_profile
+        .default_db_config()
+        .to_mapping()
+        .unwrap_or_default();
+    gather_target_settings(&ResolvedProfile {
+        profile: &dbt_profile.profile,
+        target: &dbt_profile.target,
+        adapter_type: dbt_profile.default_adapter,
+        mapping: &mapping,
+        profiles_yml: "",
+    })
+}
+
+/// The names of the profile and the target, and the text and numbers of the target's
+/// settings, but not those of a key that may hold a secret.
+fn gather_target_settings(resolved: &ResolvedProfile) -> BTreeSet<String> {
+    prepare_connection_details(resolved)
+        .settings()
+        .filter(|(key, _)| !may_hold_secret(key))
+        .filter_map(|(_, value)| match value {
+            SettingValue::Text(text) | SettingValue::Number(text) => Some(text.clone()),
+            SettingValue::Flag(_) | SettingValue::Secret(_) => None,
+        })
+        .chain([resolved.profile.to_string(), resolved.target.to_string()])
+        .collect()
+}
+
+fn may_hold_secret(key: &str) -> bool {
+    let key = key.to_lowercase();
+    [
+        "pass",
+        "token",
+        "jwt",
+        "secret",
+        "key",
+        "cert",
+        "credential",
+    ]
+    .iter()
+    .any(|hint| key.contains(hint))
+}
+
 fn prepare_connection_details(resolved: &ResolvedProfile) -> ConnectionDetails {
     let mut details = ConnectionDetails::for_target(resolved.profile, resolved.target);
     for (key, value) in resolved.mapping.iter() {
@@ -276,6 +324,29 @@ mod tests {
         assert_eq!(
             status.describe_refusal().unwrap(),
             golden("not-singlestore")
+        );
+    }
+
+    #[test]
+    fn target_shows_its_names_and_settings_but_nothing_that_may_be_a_secret() {
+        let resolved_mapping = mapping(&[
+            ("host", Value::from("127.0.0.1")),
+            ("port", Value::from(3306)),
+            ("user", Value::from("dbt_s2_dev")),
+            ("password", Value::from("pw")),
+            ("private_key", Value::from("pk")),
+            ("api_Token", Value::from("tk")),
+            ("allow_cleartext_plugin", Value::from(true)),
+        ]);
+        let shown: Vec<String> = gather_target_settings(&resolved(
+            AdapterType::SingleStore,
+            &resolved_mapping,
+        ))
+        .into_iter()
+        .collect();
+        assert_eq!(
+            shown,
+            ["127.0.0.1", "3306", "dbt_s2_dev", "default", "live_shop"]
         );
     }
 

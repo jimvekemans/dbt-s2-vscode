@@ -1,0 +1,15 @@
+name: shown_names
+version: "1.0.0"
+config-version: 2
+profile: shown_names
+
+model-paths: ["models"]
+macro-paths: ["macros"]
+
+vars:
+  alias_tag: the_alias
+  secret_tag: zz-not-a-name-7733
+
+models:
+  shown_names:
+    +materialized: view
