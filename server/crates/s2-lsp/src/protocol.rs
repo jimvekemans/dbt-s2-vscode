@@ -1350,7 +1350,6 @@ pub struct DbtRunEndedParams {
     #[serde(default)]
     #[ts(optional)]
     pub model: Option<String>,
-    pub command_line: String,
     /// As [`DbtCommandLine::target_path`] gave it.
     pub target_path: String,
     /// RFC 3339.

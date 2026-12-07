@@ -307,13 +307,12 @@ impl DbtRunState {
             touched.insert(kept.uri.clone());
             self.problems.push(kept);
         }
-        let entry = RunEntry {
+        let entry = RunEntry::new(
             command,
-            model: params.model,
-            command_line: params.command_line,
-            summary: s2_dbt::write_run_summary(&run),
-            ended: run.ended,
-        };
+            params.model,
+            s2_dbt::write_run_summary(&run),
+            run.ended,
+        );
         let runs = s2_dbt::keep_run(s2_dbt::read_runs(&self.runs_path), entry);
         let unkept: Vec<String> = [
             s2_dbt::write_runs(&self.runs_path, &runs)
@@ -598,7 +597,6 @@ mod tests {
         DbtRunEndedParams {
             command,
             model: None,
-            command_line: "dbt run".to_string(),
             target_path: running().join(case).display().to_string(),
             started: "2026-12-06T11:00:00Z".to_string(),
             ended: "2026-12-06T13:02:00Z".to_string(),
@@ -711,6 +709,64 @@ mod tests {
         assert_eq!(ended.touched.len(), 1);
         let uri = ended.touched.first().unwrap();
         assert_eq!(state.problems_of(uri).len(), 1);
+        let _ = std::fs::remove_dir_all(&cache);
+    }
+    #[test]
+    fn a_kept_run_holds_no_vars_and_no_build_arguments() {
+        let cache = make_cache("kept-line");
+        let mut state = make_state(&cache);
+        // What an older extension sends along: the whole line, with what must not be kept.
+        let params: DbtRunEndedParams = serde_json::from_value(serde_json::json!({
+            "command": "runModel",
+            "model": "broken_orders",
+            "commandLine": "dbt run --select broken_orders --target prod --vars '{\"token\": \"s3cret\"}' --defer --state /home/me/prod",
+            "targetPath": running().join("refused").display().to_string(),
+            "started": "2026-12-06T11:00:00Z",
+            "ended": "2026-12-06T13:02:00Z",
+            "exitCode": 1,
+        }))
+        .unwrap();
+        state.end_run(None, params).unwrap();
+        let kept = std::fs::read_to_string(cache.join(s2_dbt::RUNS_FILE)).unwrap();
+        for left_out in [
+            "s3cret", "--vars", "--target", "prod", "--defer", "/home/me",
+        ] {
+            assert!(!kept.contains(left_out), "{left_out} in {kept}");
+        }
+        let rows = state.list_runs().runs;
+        assert_eq!(rows[0].detail, "dbt run --select broken_orders");
+        let _ = std::fs::remove_dir_all(&cache);
+    }
+
+    #[test]
+    fn an_older_list_is_shown_reduced_and_rewritten_without_its_full_lines() {
+        let cache = make_cache("older-list");
+        let older = r#"[{"command": "buildWithUpstream", "model": "stg_orders",
+            "commandLine": "dbt build --select +stg_orders --vars '{\"token\": \"s3cret\"}'",
+            "summary": "built", "ended": "2026-12-06T13:00:00+00:00"}]"#;
+        std::fs::write(cache.join(s2_dbt::RUNS_FILE), older).unwrap();
+        let mut state = make_state(&cache);
+        assert_eq!(
+            state.list_runs().runs[0].detail,
+            "dbt build --select +stg_orders"
+        );
+        let mut params = end_params(DbtCommandKind::RunModel, "refused");
+        params.model = Some("broken_orders".to_string());
+        state.end_run(None, params).unwrap();
+        let kept = std::fs::read_to_string(cache.join(s2_dbt::RUNS_FILE)).unwrap();
+        assert!(
+            !kept.contains("s3cret") && !kept.contains("--vars"),
+            "{kept}"
+        );
+        let rows = state.list_runs().runs;
+        let details: Vec<&str> = rows.iter().map(|row| row.detail.as_str()).collect();
+        assert_eq!(
+            details,
+            [
+                "dbt run --select broken_orders",
+                "dbt build --select +stg_orders"
+            ]
+        );
         let _ = std::fs::remove_dir_all(&cache);
     }
 }

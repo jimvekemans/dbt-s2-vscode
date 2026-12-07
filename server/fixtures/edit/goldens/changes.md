@@ -504,6 +504,67 @@ its reason. Without being asked the light bulb offers only what is about the pla
 (a `*`, a YAML entry, a selection) or what a problem offers (`select-star`, `ambiguous-column`,
 `yaml-column`); everything is in *Refactor*.
 
+Written after the review of 7 December. A place where the old name is spelled is one of three
+things: an edit, a listed place (*change by hand* or *look at*), or another column, counted in
+`{n} other places spell {name} and stay`. It counts as another column only where a traced model
+reads or names another column, or where a YAML key says it is a column of something that keeps
+the name. Every other spelling is a place to look at, with the kind of its file as the reason,
+printed under the line:
+
+```
+This model has an error, so what the name means here is not known.
+This file defines a macro. What the name means here depends on where the macro is called.
+This file is a singular test. dbt S2 does not trace tests, so what the name means here is not known.
+This file is an analysis. dbt S2 does not trace analyses, so what the name means here is not known.
+This file is not a model that dbt S2 traces, so what the name means here is not known.
+```
+
+More places to change by hand (a package's model, a linked file, a snapshot, a name in a macro's
+arguments or in a `{% set %}`):
+
+```
+{model} belongs to the package {package} and reads {name} here: a rename does not change a package. The model has an error at this place until it is changed.
+{model} belongs to the package {package} and reads the model: a rename does not change a package.
+{file} is a link to a file outside the project, and a rename does not write there: change {old} to {new} here.
+{snapshot} is a snapshot and reads {name} here: dbt S2 does not change the select of a snapshot. The snapshot has an error at this place until it is changed.
+{call} writes {name} here, and the name is in its arguments, where dbt S2 does not change it. The model has an error at this place until it is changed.
+{call} writes {name} here, and the name stands in the {% set %} at {file}:{line}:{column}. The model has an error at this place until it is changed.
+```
+
+More refusals. The last two are those of *Expand `*`*, *Add the table name* and the YAML changes,
+which are no renames:
+
+```
+There is a seed {new} already.
+{file} exists already.
+{file} lists the columns of {model} in brackets: add them there by hand.
+{relation} declares its columns in YAML, and that order need not be the table's: the list could be in the wrong order.
+{file} has an error on line {line}. Fix it first: a change is only proven on models that are read without one.
+After the change, {model} would not return what it returned before, at {file}:{line}:{column}.
+```
+
+One more reason in the third column of an edit: `indexes in config()`.
+
+In the editor. A rename is answered from the last reading of the project, so one asked before a
+save was read is refused, as is a file rename; and a file renamed in the explorer whose refs
+could not be changed says so:
+
+```
+{file} changed since dbt S2 last read the project. Try again once it is read.
+No ref was changed for this rename: {refusal}
+{file} is renamed, and no ref('{old}') was changed: {refusal}
+```
+
+On the command line, `dbt-s2 rename` checks every file before it writes the first one, and puts
+back what it wrote when a later write fails:
+
+```
+cannot write {file}: {error}. Nothing was written.
+{file} exists already. Nothing was written.
+{cause}. What was written before was put back: nothing is changed.
+{cause}. These files could not be put back and hold the new text: {files}
+```
+
 ## To verify when this is built
 
 - Every place of the first report against the real engine's rendering of `rename_vault`, not

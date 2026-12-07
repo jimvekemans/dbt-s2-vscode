@@ -14,9 +14,11 @@ The rules, in the order they decide a doubtful case:
    run by your own `dbt` as a VS Code task, in a terminal you can read and stop. The statement
    log of dbt S2 stays reads only.
 2. **What a run did is read from dbt's own files**, `run_results.json` and `manifest.json` in
-   the target folder of that run, and only when the results file was written after the run
-   started and holds results. A run that left no such file stopped before any model ran; one
-   that exited with 130 was stopped.
+   the target folder of that run, and only when the results file is that run's: written
+   between its start and its end (`generated_at`), by the command that was started
+   (`args.which`). A file of another run, of another command or of an earlier day counts as
+   no file. A run that left no such file stopped before any model ran; one that exited with
+   130 was stopped; one that exited with 0 and whose file holds no results had nothing to do.
 3. **One run at a time per project.** A second is refused, not queued.
 4. **What a lens or a problem says, dbt said.** Status, time and message come from the results
    file; dbt S2 adds the place and nothing else.
@@ -42,11 +44,18 @@ Build Project            dbt build
 And *Show Runs*. Above the first line of a model, one lens: `Build` (it runs *Build Model*);
 after a run the outcome stands beside it (section "on the model").
 
+On a file that is no model, snapshot or seed of the project (a macro, a singular test, an
+analysis, a YAML file) the six model commands answer `dbt S2: open a model of the project first.`
+A model whose name starts with `-` is refused, since dbt would read it as a flag:
+`dbt S2 cannot run dbt on a model named -x: dbt would read the name as a flag.`
+
 ## the command line
 
 After the command and the selection come the settings dbt S2 reads the project with, then
 `dbtS2.dbt.buildArgs`; each flag once, and a flag of `dbtS2.dbt.buildArgs` wins over the same
-flag of dbt S2's. The program is `dbtS2.dbt.path`, else `dbt` on the `PATH`. With
+flag of dbt S2's. The program is `dbtS2.dbt.path`, else `dbt` on the `PATH`: a value without a
+`/` (`dbtf`) is a program name, found on the `PATH`; a value with one is a path, from the
+workspace folder when it is relative. With
 `dbtS2.target: run`, `dbtS2.profilesDir: profiles`, `dbtS2.vars: {run_date: 2024-01-01}`:
 
 ```
@@ -63,8 +72,9 @@ Each argument goes to the task on its own and is quoted strongly; shown, an argu
 anything but letters, digits and `-_./+:=@,` is in single quotes. The environment of the task is
 the one dbt S2 reads the project with (`dbtS2.env`, `dbtS2.envFile`, the `.env` files); it is
 never part of the command line or of any text. The command line is shown with `dbt` as its
-program whatever `dbtS2.dbt.path` names, and a `--select` in `dbtS2.dbt.buildArgs` is dropped:
-the selection belongs to the command.
+program whatever `dbtS2.dbt.path` names, and a selection in `dbtS2.dbt.buildArgs` (`--select`,
+`-s`, `--models`, `-m`, `--selector`, each with its value) is dropped: the selection belongs to
+the command. A short flag may carry its value attached: `-tdev` is `--target dev`.
 
 Before *Build Project*, and only then, one question:
 
@@ -72,7 +82,10 @@ Before *Build Project*, and only then, one question:
 Build every model of live_shop with target default?
 ```
 
-with the buttons `Build Project` and `Cancel`.
+with the buttons `Build Project` and `Cancel`. The target it names is the one the build will
+use: the `--target` of the command line, else `DBT_TARGET` of the task's environment, else the
+default target of the profile, read where dbt reads it (`--profiles-dir`, `DBT_PROFILES_DIR`,
+the project folder, `~/.dbt`).
 
 ## on the model
 
@@ -151,6 +164,11 @@ unique on customer_id failed: 50000 rows, configured to fail if != 0.
 accepted_values on order_id warned: 399998 rows, configured to warn if != 0.
 ```
 
+A failed unit test is placed like a failed test, on the `- name:` line of the unit test. A
+failed test that `manifest.json` does not know (the file is missing, or older than the test) is
+counted all the same and placed on `dbt_project.yml`, `1:1`, under the name dbt gave it:
+`unique_stg_orders_customer_id failed: 50000 rows, configured to fail if != 0.`
+
 A problem goes when a newer run includes its model, or when its file is saved.
 
 ## when a run ends
@@ -182,6 +200,11 @@ dbt build was stopped after 4.1 s. No model finished.
 
 When some models finished before the stop: `dbt build was stopped after 4.1 s. 2 models finished.`
 
+A run that exited with 0 and ran nothing is no failure. It gets a warning without a button, no
+lens and no problem. *Test Model* on a model without tests: `dbt test: nothing to do. This model has no tests.`
+A selection that matches nothing: `dbt build: nothing to do. No model was selected.` (`dbt run: …`
+alike).
+
 Exit code 127:
 
 ```
@@ -206,9 +229,13 @@ Build Model slow_table                   stopped after 4.1 s · 14:03
 Run Model stg_orders                     built · 14:02
 ```
 
-A run that stopped before any model reads `stopped before any model ran` there. Its detail line is
-the command line as shown above. Choosing a row offers `Run Again` and
-`Show Problems`. The list is kept per project in dbt S2's cache folder and survives a restart.
+A run that stopped before any model reads `stopped before any model ran` there, one that had
+nothing to do `nothing to do`. Its detail line is the command and its selection, without the
+settings: `dbt run --select stg_orders`. Choosing a row offers `Run Again` and
+`Show Problems`. The list is kept per project in dbt S2's cache folder and survives a restart;
+it keeps the command and the selection only, never `--vars`, a target or another argument. When
+the list or the kept outcomes cannot be written, the run's message and problems are shown all the
+same and the log names the file.
 
 ## To verify when this is built
 
