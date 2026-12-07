@@ -87,6 +87,45 @@ drop table orders force
 --@ not_a_query | drop table if exists force
 drop table if exists orders force
 
+--@ not_a_query | a column option charset in create table
+create table orders_note (note text charset latin1)
+
+--@ not_a_query | a column option charset with collate in alter table
+alter table orders add column note varchar(10) charset utf8mb4 collate utf8mb4_bin
+
+--@ not_a_query | alter table change without a type
+alter table orders change note remark
+
+--@ not_a_query | alter table change without a type, then another operation
+alter table orders change column note remark, add column flag int
+
+--@ not_a_query | alter table drop key
+alter table orders drop key idx_amount
+
+--@ not_a_query | alter table rename without to
+alter table orders rename orders_old
+
+--@ not_a_query | alter table rename without to, with a database name
+alter table orders rename another_database.orders_old
+
+--@ not_a_query | alter table engine
+alter table orders engine = rowstore
+
+--@ not_a_query | drop tables
+drop tables orders
+
+--@ not_a_query | drop tables if exists, two names
+drop tables if exists orders, customers
+
+--@ not_a_query | set character set
+set character set utf8mb4
+
+--@ several_statements | create function with deterministic: the body holds a semicolon
+create function order_total(n int) returns int deterministic as begin return n; end
+
+--@ not_a_query | create function with deterministic and no semicolon in the body
+create function order_total(n int) returns int deterministic as begin end
+
 --@ not_a_query | drop database
 drop database dbt_s2_fixture
 
