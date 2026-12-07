@@ -841,3 +841,61 @@ fn a_failed_test_without_a_manifest_is_counted_and_placed_on_the_project_file() 
         "dbt build: 1 test failed, 2 models skipped. See Problems."
     );
 }
+
+#[test]
+fn a_failed_unit_test_is_counted_and_placed_like_a_failed_test() {
+    let manifest = serde_json::json!({
+        "nodes": {
+            "model.p.input": model_node("model.p.input", &[]),
+            "model.p.stg": model_node("model.p.stg", &[]),
+            "model.p.after": model_node("model.p.after", &["model.p.stg".to_string()]),
+        },
+        "unit_tests": {
+            "unit_test.p.stg.totals_add_up": {
+                "name": "totals_add_up",
+                "original_file_path": "models/unit.yml",
+                "tested_node_unique_id": "model.p.stg",
+                "depends_on": {"nodes": ["model.p.input", "model.p.stg"]},
+            },
+            "unit_test.p.stg.not_what_dbt_writes": {"original_file_path": 3},
+        },
+    });
+    let mut failed = result_of("unit_test.p.stg.totals_add_up", "fail");
+    failed["message"] = "expected 1, got 2".into();
+    let results = [
+        failed,
+        result_of("model.p.stg", "skipped"),
+        result_of("model.p.after", "skipped"),
+    ];
+    let folder = RunFolder::write("unit", &manifest, &results);
+    std::fs::create_dir_all(folder.0.join("models")).unwrap();
+    std::fs::write(
+        folder.0.join("models/unit.yml"),
+        "unit_tests:\n  - name: totals_add_up\n    model: stg\n",
+    )
+    .unwrap();
+    let run = read_run(
+        &folder.0,
+        &folder.0,
+        &finished(1),
+        Some("build"),
+        &NoLocator,
+    );
+    assert_eq!(
+        describe_problems(&run),
+        vec![
+            "models/unit.yml 2:11-2:24 Error test-failed: totals_add_up failed: Expected 1, got 2."
+        ]
+    );
+    assert_eq!(
+        write_end_message(&run).unwrap().text,
+        "dbt build: 1 test failed, 2 models skipped. See Problems."
+    );
+    let stg = run.models.iter().find(|model| model.name == "stg").unwrap();
+    assert_eq!(stg.tests.failed, 1);
+    assert!(
+        run.problems
+            .iter()
+            .all(|problem| problem.model == "model.p.stg")
+    );
+}

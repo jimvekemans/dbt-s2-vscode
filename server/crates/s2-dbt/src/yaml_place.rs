@@ -31,6 +31,15 @@ pub fn find_test_place(
         .unwrap_or_else(|| place_name(&lines, owner))
 }
 
+/// The unit test's own `- name:` entry in `yaml`; else line 1.
+pub fn find_unit_test_place(yaml: &str, name: &str) -> Place {
+    let lines: Vec<&str> = yaml.lines().collect();
+    match find_entry(&lines, 0..lines.len(), name) {
+        Some(entry) => place_name(&lines, entry),
+        None => Place::at(0, 0),
+    }
+}
+
 fn indent_of(line: &str) -> usize {
     line.len() - line.trim_start().len()
 }

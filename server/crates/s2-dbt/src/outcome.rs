@@ -11,7 +11,7 @@ use crate::files::{
     ManifestFile, ManifestNode, NodeResult, read_manifest, read_results,
 };
 use crate::message::{reduce_model_error, reduce_test_message};
-use crate::yaml_place::find_test_place;
+use crate::yaml_place::{find_test_place, find_unit_test_place};
 
 /// When a run started and ended, and how dbt exited.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -276,7 +276,10 @@ fn name_from_id(unique_id: &str) -> String {
 
 impl<'a> RunFacts<'a> {
     fn node(&self, unique_id: &str) -> Option<&'a ManifestNode> {
-        self.manifest.nodes.get(unique_id)
+        self.manifest
+            .nodes
+            .get(unique_id)
+            .or_else(|| self.manifest.unit_tests.get(unique_id))
     }
 
     fn name_of(&self, unique_id: &str) -> String {
@@ -288,7 +291,11 @@ impl<'a> RunFacts<'a> {
     /// The model a test belongs to.
     fn attached_model(&self, test: &str) -> Option<String> {
         let node = self.node(test)?;
-        node.attached_node.clone().or_else(|| {
+        let tested = node
+            .attached_node
+            .as_ref()
+            .or(node.tested_node_unique_id.as_ref());
+        tested.cloned().or_else(|| {
             node.parents()
                 .iter()
                 .find(|parent| parent.starts_with("model."))
@@ -547,12 +554,15 @@ impl<'a> RunFacts<'a> {
         }
         let yaml =
             std::fs::read_to_string(self.project_dir.join(&file)).unwrap_or_default();
-        let place = find_test_place(
-            &yaml,
-            &self.name_of(&model),
-            node.column_name.as_deref(),
-            &written,
-        );
+        let place = match result.unique_id.starts_with("unit_test.") {
+            true => find_unit_test_place(&yaml, &node.name),
+            false => find_test_place(
+                &yaml,
+                &self.name_of(&model),
+                node.column_name.as_deref(),
+                &written,
+            ),
+        };
         let subject = match &node.column_name {
             Some(column) => format!("{test_name} on {column}"),
             None => test_name,
