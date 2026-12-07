@@ -30,6 +30,26 @@ const TESTS: &[Test] = &[
         "a_second_procedure_shows_when_the_body_of_the_first_is_broken",
         a_second_procedure_shows_when_the_body_of_the_first_is_broken,
     ),
+    (
+        "a_parameter_or_variable_has_its_type_and_where_it_is_declared",
+        a_parameter_or_variable_has_its_type_and_where_it_is_declared,
+    ),
+    (
+        "what_is_no_name_of_the_routine_has_no_card_of_it",
+        what_is_no_name_of_the_routine_has_no_card_of_it,
+    ),
+    (
+        "a_table_in_a_body_has_the_card_a_model_shows",
+        a_table_in_a_body_has_the_card_a_model_shows,
+    ),
+    (
+        "a_call_of_a_routine_a_file_creates_has_its_signature_and_file",
+        a_call_of_a_routine_a_file_creates_has_its_signature_and_file,
+    ),
+    (
+        "a_routine_of_a_file_being_typed_is_read_as_typed",
+        a_routine_of_a_file_being_typed_is_read_as_typed,
+    ),
 ];
 
 fn main() {
@@ -153,6 +173,41 @@ fn golden_block(section: &str, sentence: &str) -> String {
 
 const LOAD_ORDERS: &str = "procedures/load_orders.sql";
 const RELOAD_ORDERS: &str = "procedures/reload_orders.sql";
+const MONTH_END: &str = "procedures/month_end.sql";
+const CUSTOMER_ORDERS: &str = "models/marts/customer_orders.sql";
+
+fn position_of(text: &str, offset: usize) -> (u32, u32) {
+    let before = &text[..offset];
+    let line = before.matches('\n').count() as u32;
+    let line_start = before.rfind('\n').map_or(0, |found| found + 1);
+    (line, before[line_start..].encode_utf16().count() as u32)
+}
+
+/// The card as the golden shows it: links as `[name]`.
+fn plain(markdown: &str) -> String {
+    s2_cards::strip_link_targets(markdown)
+        .trim_end()
+        .to_string()
+}
+
+/// The 4-backtick block after the text that holds `sentence`, in the hover section.
+fn card_after(sentence: &str) -> String {
+    let text = golden();
+    let section = text.split("\n## hover\n").nth(1).unwrap();
+    let section = section.split("\n## ").next().unwrap();
+    let mut blocks = section.split("````\n").collect::<Vec<_>>();
+    // Text, block, text, block, ..., text.
+    let mut found = None;
+    while blocks.len() >= 2 {
+        let above = blocks.remove(0);
+        let block = blocks.remove(0);
+        if above.contains(sentence) {
+            found = Some(block.trim_end().to_string());
+            break;
+        }
+    }
+    found.unwrap_or_else(|| panic!("no card after `{sentence}`"))
+}
 
 struct Client {
     root: PathBuf,
@@ -316,6 +371,31 @@ impl Client {
         lines
     }
 
+    /// The card at the first character of `marker` (plus `shift`) in `text`, the text
+    /// of the file on screen.
+    fn hover_in(
+        &mut self,
+        relative: &str,
+        text: &str,
+        marker: &str,
+        shift: usize,
+    ) -> Option<String> {
+        let offset = text
+            .find(marker)
+            .unwrap_or_else(|| panic!("{marker} in {relative}"));
+        let (line, character) = position_of(text, offset + shift);
+        let found = self.request(
+            "textDocument/hover",
+            json!({"textDocument": {"uri": self.uri(relative)},
+                   "position": {"line": line, "character": character}}),
+        );
+        assert!(
+            found.is_null() || found["contents"]["kind"] == "markdown",
+            "{found}"
+        );
+        found["contents"]["value"].as_str().map(str::to_string)
+    }
+
     fn shutdown(mut self) {
         self.request("shutdown", Value::Null);
         self.notify("exit", Value::Null);
@@ -362,13 +442,15 @@ fn describe_symbols(symbols: &[Value], depth: usize, lines: &mut Vec<String>) {
     }
 }
 
-/// The two files of the golden's outline, in a project of their own.
+/// The files of the golden, in a project of their own.
 fn start_with_files(name: &str) -> Client {
     let load = golden_file(LOAD_ORDERS);
     let reload = golden_file(RELOAD_ORDERS);
+    let month = golden_file(MONTH_END);
     let extra = [
         (LOAD_ORDERS, load.as_str()),
         (RELOAD_ORDERS, reload.as_str()),
+        (MONTH_END, month.as_str()),
     ];
     Client::start(name, &extra)
 }
@@ -409,5 +491,150 @@ fn a_second_procedure_shows_when_the_body_of_the_first_is_broken() {
         "in the first procedure: {lines:?}"
     );
     assert_eq!(client.outline(RELOAD_ORDERS), lines_of(&golden), "open");
+    client.shutdown();
+}
+
+/// Each place: where it is, and the sentence above the card of the golden for it.
+const DECLARED_PLACES: [(&str, &str, usize, &str); 8] = [
+    ("batch_id, ': '", "", 2, "`batch_id` in line 14"),
+    (
+        "batch_id BIGINT",
+        "its definition",
+        2,
+        "`batch_id` in line 14",
+    ),
+    ("total = total", "", 1, "`total` in\nline 10"),
+    ("= total + r", "its use", 3, "`total` in\nline 10"),
+    ("total DECIMAL", "its definition", 1, "`total` in\nline 10"),
+    ("COLLECT(q)", "", 8, "`q` in line 9"),
+    ("r.amount;", "", 0, "`r` in line 10"),
+    ("RETURN amount", "", 8, "`amount` in line 21"),
+];
+
+fn check_declared_cards(client: &mut Client, text: &str, state: &str) {
+    for (marker, what, shift, sentence) in DECLARED_PLACES {
+        let found = client
+            .hover_in(LOAD_ORDERS, text, marker, shift)
+            .unwrap_or_else(|| panic!("{state}: no card at {marker}"));
+        assert_eq!(
+            plain(&found),
+            card_after(sentence),
+            "{state}: {marker} {what}"
+        );
+    }
+}
+
+fn a_parameter_or_variable_has_its_type_and_where_it_is_declared() {
+    let mut client = start_with_files("hover-declared");
+    let text = golden_file(LOAD_ORDERS);
+    check_declared_cards(&mut client, &text, "saved");
+    client.open(LOAD_ORDERS, &text);
+    check_declared_cards(&mut client, &text, "open");
+    let found = client
+        .hover_in(LOAD_ORDERS, &text, "batch_id, ': '", 2)
+        .unwrap();
+    let target = format!("[line 3]({}#L3,41)", client.uri(LOAD_ORDERS));
+    assert!(found.contains(&target), "{found}");
+    client.shutdown();
+}
+
+fn what_is_no_name_of_the_routine_has_no_card_of_it() {
+    let mut client = start_with_files("hover-no-card");
+    let text = golden_file(LOAD_ORDERS);
+    for (marker, shift) in [
+        ("r.amount", 3),
+        ("SELECT amount FROM", 8),
+        ("'batch '", 2),
+        ("INTO audit", 6),
+        ("DELIMITER", 2),
+    ] {
+        assert_eq!(
+            client.hover_in(LOAD_ORDERS, &text, marker, shift),
+            None,
+            "{marker}"
+        );
+    }
+    let month = golden_file(MONTH_END);
+    assert_eq!(client.hover_in(MONTH_END, &month, "AS fee", 4), None);
+    client.shutdown();
+}
+
+fn a_table_in_a_body_has_the_card_a_model_shows() {
+    let mut client = start_with_files("hover-table");
+    let text = golden_file(LOAD_ORDERS);
+    let in_body = client
+        .hover_in(LOAD_ORDERS, &text, "analytics.sat_order", 14)
+        .unwrap();
+    let model = std::fs::read_to_string(client.root.join(CUSTOMER_ORDERS)).unwrap();
+    let in_model = client
+        .hover_in(CUSTOMER_ORDERS, &model, "ref('sat_order')", 7)
+        .unwrap();
+    assert_eq!(plain(&in_body), plain(&in_model));
+    assert!(
+        in_body.starts_with("**sat_order** · table in analytics"),
+        "{in_body}"
+    );
+    let concat = client.hover_in(LOAD_ORDERS, &text, "CONCAT(", 2).unwrap();
+    assert!(
+        concat.starts_with(&card_after("`CONCAT` in\nline 14")),
+        "{concat}"
+    );
+    client.shutdown();
+}
+
+fn check_routine_cards(client: &mut Client) {
+    let month = golden_file(MONTH_END);
+    let load = golden_file(LOAD_ORDERS);
+    let procedure = card_after("`load_orders` in `procedures/month_end.sql`");
+    let function = card_after("`fee` in `procedures/month_end.sql`");
+    let places = [
+        (MONTH_END, &month, "CALL load_orders(7)", 7, &procedure),
+        (MONTH_END, &month, "fee(100)", 1, &function),
+        (LOAD_ORDERS, &load, "PROCEDURE load_orders(", 12, &procedure),
+        (LOAD_ORDERS, &load, "FUNCTION fee(", 11, &function),
+    ];
+    for (file, text, marker, shift, golden) in places {
+        let found = client.hover_in(file, text, marker, shift).unwrap();
+        assert_eq!(plain(&found), *golden, "{file}: {marker}");
+    }
+}
+
+fn a_call_of_a_routine_a_file_creates_has_its_signature_and_file() {
+    let mut client = start_with_files("hover-call");
+    check_routine_cards(&mut client);
+    let month = golden_file(MONTH_END);
+    let found = client
+        .hover_in(MONTH_END, &month, "CALL load_orders(7)", 7)
+        .unwrap();
+    let target = format!("[procedures/load_orders.sql]({}", client.uri(LOAD_ORDERS));
+    assert!(found.contains(&target), "{found}");
+    assert_eq!(
+        client.hover_in(MONTH_END, &month, "CALL load_orders(7)", 0),
+        None,
+        "the word CALL"
+    );
+    client.shutdown();
+}
+
+fn a_routine_of_a_file_being_typed_is_read_as_typed() {
+    let mut client = start_with_files("hover-typed");
+    let load = golden_file(LOAD_ORDERS);
+    let typed = load.replace("batch_id BIGINT", "batch_id INT, note TEXT");
+    client.open(LOAD_ORDERS, &typed);
+    let month = golden_file(MONTH_END);
+    let found = client
+        .hover_in(MONTH_END, &month, "CALL load_orders(7)", 7)
+        .unwrap();
+    assert!(
+        found.starts_with("**load_orders**(batch_id int, note text) · procedure"),
+        "{found}"
+    );
+    let found = client
+        .hover_in(LOAD_ORDERS, &typed, "note TEXT", 1)
+        .unwrap();
+    assert!(
+        found.starts_with("**note** · parameter of load_orders · text"),
+        "{found}"
+    );
     client.shutdown();
 }

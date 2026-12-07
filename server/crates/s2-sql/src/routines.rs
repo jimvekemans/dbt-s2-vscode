@@ -226,6 +226,114 @@ impl RoutineFile {
     }
 }
 
+/// Where an offset is in the body of a routine.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BodyPlace<'a> {
+    /// The names in scope, the nearest first: a loop variable, the variables of the
+    /// innermost block, those of the blocks around it, the parameters.
+    pub scope: Vec<&'a Declared>,
+    /// The query the place is in: from its `SELECT` or `WITH` to the end of its
+    /// statement; none outside a query.
+    pub query: Option<TextSpan>,
+}
+
+impl Routine {
+    /// `None` outside the body.
+    pub fn find_place(&self, offset: usize) -> Option<BodyPlace<'_>> {
+        let body = self.body.as_ref()?;
+        if offset < body.span.start || offset > body.reach_end {
+            return None;
+        }
+        let mut levels: Vec<Vec<&Declared>> = vec![self.parameters.iter().collect()];
+        let query = enter_step(body, offset, &mut levels);
+        Some(BodyPlace {
+            scope: levels.into_iter().rev().flatten().collect(),
+            query,
+        })
+    }
+
+    /// The parameter, variable or loop variable whose name is written at `offset`, where
+    /// it is declared.
+    pub fn find_declared_at(&self, offset: usize) -> Option<&Declared> {
+        let named = |declared: &&Declared| {
+            declared.at.start <= offset && offset <= declared.at.end
+        };
+        self.parameters.iter().find(named).or_else(|| {
+            let mut found = Vec::new();
+            if let Some(body) = &self.body {
+                collect_declared(body, &mut found);
+            }
+            found.into_iter().find(named)
+        })
+    }
+}
+
+fn collect_declared<'a>(step: &'a Step, found: &mut Vec<&'a Declared>) {
+    found.extend(&step.declared);
+    for child in &step.children {
+        collect_declared(child, found);
+    }
+}
+
+fn is_compound(kind: &StepKind) -> bool {
+    !matches!(
+        kind,
+        StepKind::Set { .. }
+            | StepKind::Insert { .. }
+            | StepKind::Update { .. }
+            | StepKind::Delete { .. }
+            | StepKind::Query
+            | StepKind::SendRows
+            | StepKind::Call { .. }
+            | StepKind::Return { .. }
+            | StepKind::Leave
+            | StepKind::Next
+            | StepKind::Raise
+            | StepKind::Other { .. }
+    )
+}
+
+/// The query at `offset` in a step that holds it; the names in scope there go to `levels`.
+fn enter_step<'a>(
+    step: &'a Step,
+    offset: usize,
+    levels: &mut Vec<Vec<&'a Declared>>,
+) -> Option<TextSpan> {
+    let in_body = offset >= step.body_from;
+    let visible: Vec<&Declared> = step
+        .declared
+        .iter()
+        .filter(|declared| in_body || declared.span.end < offset)
+        .collect();
+    if !visible.is_empty() {
+        levels.push(visible);
+    }
+    if !in_body {
+        let held = step.declared.iter().find(|declared| {
+            declared.span.start <= offset && offset <= declared.reach_end
+        })?;
+        return held
+            .query_from
+            .filter(|from| *from <= offset)
+            .map(|from| TextSpan::new(from, held.reach_end));
+    }
+    let child = step
+        .children
+        .iter()
+        .find(|child| child.span.start <= offset && offset <= child.reach_end)?;
+    if is_compound(&child.kind) {
+        match offset > child.head.end {
+            true => enter_step(child, offset, levels),
+            false => None,
+        }
+    } else {
+        child
+            .query_from
+            .filter(|from| *from <= offset)
+            .map(|from| TextSpan::new(from, child.reach_end))
+    }
+}
+
 /// Reads what the statements of `text` create; a statement that creates something else
 /// is left out.
 pub fn read_routine_file(text: &str) -> RoutineFile {
@@ -670,9 +778,10 @@ impl Reader<'_> {
                 }
             }
         }
-        let body_from = self.start();
+        let mut body_from = usize::MAX;
         let mut children = Vec::new();
         if self.is("BEGIN") {
+            body_from = self.start();
             self.at += 1;
             children = self.read_steps();
             if self.is("EXCEPTION") {

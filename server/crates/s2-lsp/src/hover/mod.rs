@@ -4,6 +4,7 @@
 mod column;
 mod find;
 mod link;
+mod routine;
 mod steps;
 mod table;
 mod typing;
@@ -19,6 +20,7 @@ use s2_sourcemap::TextSpan;
 
 use crate::analysis::Analysis;
 use crate::reading::{ModelView, OnScreen};
+use crate::routines::RoutineIndex;
 use find::{SqlSubject, TextSubject, find_sql_subject, find_text_subject};
 use steps::{describe_alias, describe_star};
 use typing::ItemTypes;
@@ -50,6 +52,8 @@ pub struct HoverInput<'a> {
     pub placeholders: &'a BTreeSet<String>,
     /// The problems of the text on screen, and those of them the editor shows.
     pub problems: Problems<'a>,
+    /// The procedures and functions that the files of the workspace create.
+    pub routines: &'a RoutineIndex,
 }
 
 #[derive(Clone, Copy)]
@@ -72,6 +76,12 @@ pub fn find_card(input: &HoverInput) -> Option<HoverCard> {
     }
     let on_screen = input.on_screen;
     let offset = on_screen.offset_of(input.position)?;
+    if let Some(card) = routine::find_routine_card(input, offset) {
+        return Some(HoverCard {
+            card,
+            from_analysis: false,
+        });
+    }
     let model = on_screen.model.as_ref();
     let subject =
         find_text_subject(on_screen.text, offset, on_screen.project, model.is_none());

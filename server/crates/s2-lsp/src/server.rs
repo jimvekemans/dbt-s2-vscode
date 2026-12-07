@@ -106,6 +106,7 @@ use crate::reports::{
     map_range, prepare_compiled_sql, prepare_coverage, prepare_impact_report,
     prepare_neighbourhood, prepare_trace_level, reach_of, variant_of,
 };
+use crate::routines::RoutineCache;
 use crate::scratch::{FileRole, check_scratch_text, find_file_role};
 use crate::symbols::answer_workspace_symbols;
 use crate::waiting::{Moment, select_published};
@@ -165,6 +166,8 @@ struct State {
     published_versions: BTreeMap<String, Option<i32>>,
     /// Read once, for requests made before the project is.
     macros_before_project: OnceLock<BTreeSet<String>>,
+    /// The routines the saved files create.
+    routines: RoutineCache,
     /// How many analyses of the project were served.
     analysis_epoch: u64,
     colours: ColourCache,
@@ -345,6 +348,7 @@ pub fn run(
         reading_again: false,
         published_versions: BTreeMap::new(),
         macros_before_project: OnceLock::new(),
+        routines: RoutineCache::default(),
         analysis_epoch: 0,
         colours: ColourCache::default(),
         placeholder_names,
@@ -496,6 +500,11 @@ fn handle_message(
             update_document(connection, state, commands, note);
         }
         Message::Notification(note) => {
+            if note.method == DidSaveTextDocument::METHOD
+                || note.method == DidChangeWatchedFiles::METHOD
+            {
+                state.routines.forget();
+            }
             if note.method == DidSaveTextDocument::METHOD
                 && let Some(uri) = note.params["textDocument"]["uri"].as_str()
             {
@@ -2490,6 +2499,7 @@ fn answer_hover(state: &State, request: &Request) -> Answer {
     let (found, shown) = find_problems(state, uri);
     let placeholders = &state.placeholder_names;
     let path = path_from_uri(uri).unwrap_or_default();
+    let routines = state.routines.gather(&state.root, &state.documents);
     let shown_card = with_view(state, uri, |on_screen, view| {
         let input = HoverInput {
             on_screen,
@@ -2502,6 +2512,7 @@ fn answer_hover(state: &State, request: &Request) -> Answer {
                 found: &found,
                 shown: &shown,
             },
+            routines: &routines,
         };
         let found = find_card(&input)?;
         let markdown =

@@ -76,6 +76,24 @@ END //
 DELIMITER ;
 ```
 
+### `procedures/month_end.sql`
+
+It calls the procedure and the function of `procedures/load_orders.sql`.
+
+```sql
+DELIMITER //
+
+CREATE OR REPLACE PROCEDURE month_end() AS
+DECLARE
+    due DECIMAL(18,2) = fee(100);
+BEGIN
+    CALL load_orders(7);
+    ECHO SELECT due AS fee;
+END //
+
+DELIMITER ;
+```
+
 ## outline
 
 The outline (Ctrl+Shift+O) of a procedure file, as the editor nests it: `name | grey text |
@@ -129,3 +147,95 @@ clean_orders | procedure | 13:1-16:4
 
 The problem of the broken body is the only one of the file, and it lies in the first procedure:
 line 7, where the parenthesis is not closed. The second procedure has none.
+
+## hover
+
+Cards for hover (`hovers.md` has the rules: the first line says what the thing is, every file
+named is a link, nothing is guessed). A link is shown as `[name]`, as there. Unless a case says
+otherwise the file is `procedures/load_orders.sql`.
+
+A parameter, on its definition and on every use: its type and where it is declared. The line
+number is a link to the name where it is declared.
+
+`batch_id` in line 14, `CONCAT('batch ', batch_id, ...`:
+
+````
+**batch_id** · parameter of load_orders · bigint
+
+Declared on [line 3]
+````
+
+A variable: its type, what it starts as when the file says, and where it is declared. `total` in
+line 10, `total = total + r.amount`:
+
+````
+**total** · variable in load_orders · decimal(18,2)
+
+Starts as `0`
+
+Declared on [line 5]
+````
+
+A variable that holds a query, `q` in line 9, `COLLECT(q)`:
+
+````
+**q** · variable in load_orders · query(amount decimal(18,2))
+
+Starts as `SELECT amount FROM analytics.sat_order`
+
+Declared on [line 7]
+````
+
+The variable of a loop has no type that anyone wrote, so the card has none: `r` in line 10,
+`r.amount`:
+
+````
+**r** · loop variable in load_orders
+
+Takes each value of `COLLECT(q)`
+
+Declared on [line 9]
+````
+
+A parameter of a function, `amount` in line 21, `RETURN amount * 0.02`:
+
+````
+**amount** · parameter of fee · decimal(18,2)
+
+Declared on [line 19]
+````
+
+What is not a name of the routine has no card of this kind: `amount` in `r.amount` (a field of
+the row) and in `SELECT amount` (a column), the word `batch` inside the text `'batch '`, and
+`fee` in `AS fee` in `procedures/month_end.sql` (an alias, no call).
+
+A table dbt S2 knows, `analytics.sat_order` in line 7, has the card a model shows for that table
+(`hovers.md`, section `model`): the same words, the same links. A table it does not know, `audit`
+in line 14, has no card.
+
+A function of SingleStore keeps its card in a body (`hovers.md`, section `function`): `CONCAT` in
+line 14 starts as
+
+````
+**concat**(
+````
+
+A call of a procedure or function that a file of the workspace creates: its signature, what kind
+of thing it is and the file, a link. `load_orders` in `procedures/month_end.sql`, line 7,
+`CALL load_orders(7)`:
+
+````
+**load_orders**(batch_id bigint) · procedure · [procedures/load_orders.sql]
+````
+
+`fee` in `procedures/month_end.sql`, line 5, `fee(100)`:
+
+````
+**fee**(amount decimal(18,2)) · function · [procedures/load_orders.sql]
+
+Returns decimal(18,2).
+````
+
+The same cards on the names where the file creates them: `load_orders` in line 3 and `fee` in
+line 19 of `procedures/load_orders.sql`. A call of a name that no file creates, and that
+SingleStore does not have, has no card.

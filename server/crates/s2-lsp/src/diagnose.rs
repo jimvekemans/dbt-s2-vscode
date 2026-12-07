@@ -23,6 +23,7 @@ use crate::hidden::render_card_without_values;
 use crate::hover::{HoverInput, Problems, find_card};
 use crate::lint::{merge_diagnostics, run_lint};
 use crate::reading::{ModelView, OnScreen};
+use crate::routines::RoutineIndex;
 use crate::scratch::{
     FileRole, check_macro_text, check_scratch_text, check_turned_off_text,
     find_file_role,
@@ -199,6 +200,7 @@ impl Diagnoser {
                 found: &[],
                 shown: &[],
             },
+            routines: &RoutineIndex::default(),
         };
         let card = find_card(&input)?;
         Some(render_card_without_values(

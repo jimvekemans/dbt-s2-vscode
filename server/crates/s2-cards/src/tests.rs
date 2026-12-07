@@ -1646,3 +1646,77 @@ fn a_value_is_hidden_only_where_it_stands_as_a_whole_token() {
         format!("'{token}' xtok-9f8e tok-9f8ex a-{token}")
     );
 }
+
+fn declared(kind: DeclaredKind, data_type: Option<&str>, value: Option<&str>) -> Card {
+    Card::Declared(DeclaredFacts {
+        name: "total".to_string(),
+        kind,
+        routine: "load_orders".to_string(),
+        data_type: data_type.map(str::to_string),
+        value: value.map(str::to_string),
+        declared: link("line 5"),
+    })
+}
+
+#[test]
+fn a_variable_says_its_type_what_it_starts_as_and_where_it_is_declared() {
+    let card = declared(DeclaredKind::Variable, Some("decimal(18,2)"), Some("0"));
+    assert_eq!(
+        plain(&card),
+        "**total** · variable in load_orders · decimal(18,2)\n\nStarts as `0`\n\nDeclared on [line 5]"
+    );
+}
+
+#[test]
+fn a_parameter_with_a_default_and_a_loop_variable_say_so() {
+    let parameter = declared(DeclaredKind::Parameter, Some("int"), Some("5"));
+    assert_eq!(
+        plain(&parameter),
+        "**total** · parameter of load_orders · int\n\nWithout a value in the call it is `5`\n\nDeclared on [line 5]"
+    );
+    let looped = declared(DeclaredKind::LoopVariable, None, Some("COLLECT(q)"));
+    assert_eq!(
+        plain(&looped),
+        "**total** · loop variable in load_orders\n\nTakes each value of `COLLECT(q)`\n\nDeclared on [line 5]"
+    );
+}
+
+#[test]
+fn a_value_written_in_the_file_is_one_line_cut_and_cannot_close_its_code() {
+    let long = "select aaaaaaaaaa, bbbbbbbbbb, cccccccccc, dddddddddd, eeeeeeeeee, ffffffffff\nfrom t";
+    let card = plain(&declared(DeclaredKind::Variable, Some("int"), Some(long)));
+    assert!(
+        card.contains(
+            "Starts as `select aaaaaaaaaa, bbbbbbbbbb, cccccccccc, dddddddddd, eeeee …`"
+        ),
+        "{card}"
+    );
+    let tricky = plain(&declared(DeclaredKind::Variable, None, Some("`a`")));
+    assert!(tricky.contains("Starts as `` `a` ``"), "{tricky}");
+}
+
+#[test]
+fn a_routine_says_its_signature_its_kind_and_its_file() {
+    let procedure = Card::Routine(RoutineFacts {
+        name: "load_orders".to_string(),
+        is_function: false,
+        parameters: strings(&["batch_id bigint"]),
+        returns: None,
+        homes: vec![link("procedures/load_orders.sql")],
+    });
+    assert_eq!(
+        plain(&procedure),
+        "**load_orders**(batch_id bigint) · procedure · [procedures/load_orders.sql]"
+    );
+    let function = Card::Routine(RoutineFacts {
+        name: "fee".to_string(),
+        is_function: true,
+        parameters: strings(&["amount decimal(18,2)"]),
+        returns: Some("decimal(18,2)".to_string()),
+        homes: links(&["a.sql", "b.sql"]),
+    });
+    assert_eq!(
+        plain(&function),
+        "**fee**(amount decimal(18,2)) · function · 2 files\n\nReturns decimal(18,2).\n\nCreated in\n- [a.sql]\n- [b.sql]"
+    );
+}

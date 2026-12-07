@@ -321,3 +321,79 @@ fn the_parser_reads_a_procedure_file_whole_and_blames_only_the_broken_body() {
         [(true, "reload_orders(batch_id"), (false, "clean_orders()")]
     );
 }
+
+fn scope_names(routine: &Routine, offset: usize) -> Vec<String> {
+    routine
+        .find_place(offset)
+        .unwrap()
+        .scope
+        .iter()
+        .map(|declared| declared.name.clone())
+        .collect()
+}
+
+#[test]
+fn the_names_in_scope_are_the_nearest_first() {
+    let text = golden_file("procedures/load_orders.sql");
+    let found = routines(&text);
+    let procedure = &found[0];
+    let in_insert = text.find("batch_id, ': '").unwrap();
+    assert_eq!(
+        scope_names(procedure, in_insert),
+        ["total", "n", "q", "batch_id"]
+    );
+    let in_loop = text.find("total + r.amount").unwrap();
+    assert_eq!(
+        scope_names(procedure, in_loop),
+        ["r", "total", "n", "q", "batch_id"]
+    );
+    let in_head = text.find("COLLECT(q)").unwrap();
+    assert_eq!(
+        scope_names(procedure, in_head),
+        ["total", "n", "q", "batch_id"]
+    );
+    let in_declare = text.find("n INT = 0").unwrap() + "n INT = 0".len();
+    assert_eq!(scope_names(procedure, in_declare), ["total", "batch_id"]);
+    assert_eq!(procedure.find_place(text.find("DELIMITER").unwrap()), None);
+}
+
+#[test]
+fn the_query_of_a_place_runs_from_its_select_to_the_end_of_its_statement() {
+    let text = "create procedure p(x int) as
+begin
+    echo select amount from t where amount > 
+end //";
+    let found = routines(text);
+    let offset = text.find("> \n").unwrap() + 2;
+    let place = found[0].find_place(offset).unwrap();
+    let query = place.query.unwrap();
+    assert!(slice(text, query).starts_with("select amount from t where"));
+    assert_eq!(query.end, text.find("end //").unwrap());
+    let between = "create procedure p(x int) as begin x = 1;  \n y = 2; end";
+    let found = routines(between);
+    let place = found[0]
+        .find_place(between.find(";  ").unwrap() + 2)
+        .unwrap();
+    assert_eq!(place.query, None, "between statements");
+    let typed = "create procedure p(x int) as declare q query(a int) = select a from t where a > ";
+    let found = routines(typed);
+    let place = found[0].find_place(typed.len()).unwrap();
+    assert!(
+        place.query.is_some(),
+        "the value of a declaration is a query"
+    );
+}
+
+#[test]
+fn a_name_is_found_where_it_is_declared() {
+    let text = golden_file("procedures/load_orders.sql");
+    let found = routines(&text);
+    let at = |needle: &str, shift: usize| text.find(needle).unwrap() + shift;
+    let parameter = found[0].find_declared_at(at("batch_id BIGINT", 2)).unwrap();
+    assert_eq!(parameter.role, DeclaredRole::Parameter);
+    let variable = found[0].find_declared_at(at("total DECIMAL", 1)).unwrap();
+    assert_eq!(variable.role, DeclaredRole::Variable);
+    let looped = found[0].find_declared_at(at("r IN COLLECT", 0)).unwrap();
+    assert_eq!(looped.role, DeclaredRole::LoopVariable);
+    assert_eq!(found[0].find_declared_at(at("amount FROM", 1)), None);
+}

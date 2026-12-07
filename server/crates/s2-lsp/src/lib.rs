@@ -31,6 +31,7 @@ pub mod protocol;
 mod reading;
 pub mod refactor;
 mod reports;
+mod routines;
 mod scratch;
 mod server;
 mod shown_sql;

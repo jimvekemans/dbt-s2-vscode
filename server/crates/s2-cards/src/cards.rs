@@ -630,3 +630,72 @@ pub(crate) fn render_setting(facts: &SettingFacts) -> String {
     );
     card.finish()
 }
+
+/// The most characters of a value written in the file that a card shows.
+const MOST_VALUE_CHARS: usize = 60;
+
+/// Inline code, on one line, cut; a fence longer than any run of backticks inside.
+fn code_span(text: &str) -> String {
+    let one_line = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let shown = match one_line.char_indices().nth(MOST_VALUE_CHARS) {
+        Some((at, _)) => format!("{} …", &one_line[..at]),
+        None => one_line,
+    };
+    let longest = shown.split(|c| c != '`').map(str::len).max().unwrap_or(0);
+    let fence = "`".repeat(longest + 1);
+    let pad = match shown.starts_with('`') || shown.ends_with('`') {
+        true => " ",
+        false => "",
+    };
+    format!("{fence}{pad}{shown}{pad}{fence}")
+}
+
+pub(crate) fn render_declared(facts: &DeclaredFacts) -> String {
+    let routine = escape(&facts.routine);
+    let what = match facts.kind {
+        DeclaredKind::Parameter => format!("parameter of {routine}"),
+        DeclaredKind::Variable => format!("variable in {routine}"),
+        DeclaredKind::LoopVariable => format!("loop variable in {routine}"),
+    };
+    let data_type = facts.data_type.as_deref().map(escape).unwrap_or_default();
+    let mut card = CardText::new(first_line(&facts.name, "", vec![what, data_type]));
+    if let Some(value) = &facts.value {
+        card.add_line(match facts.kind {
+            DeclaredKind::Parameter => {
+                format!("Without a value in the call it is {}", code_span(value))
+            }
+            DeclaredKind::Variable => format!("Starts as {}", code_span(value)),
+            DeclaredKind::LoopVariable => {
+                format!("Takes each value of {}", code_span(value))
+            }
+        });
+    }
+    card.add_line(format!("Declared on {}", link(&facts.declared)));
+    card.finish()
+}
+
+pub(crate) fn render_routine(facts: &RoutineFacts) -> String {
+    let parameters: Vec<String> =
+        facts.parameters.iter().map(|text| escape(text)).collect();
+    let call = format!("({})", parameters.join(", "));
+    let kind = match facts.is_function {
+        true => "function",
+        false => "procedure",
+    };
+    let home = match facts.homes.as_slice() {
+        [only] => link(only),
+        homes => count_of(homes.len(), "file", "files"),
+    };
+    let mut card =
+        CardText::new(first_line(&facts.name, &call, vec![kind.to_string(), home]));
+    if let Some(returns) = &facts.returns {
+        card.add_line(format!("Returns {}.", escape(returns)));
+    }
+    if facts.homes.len() > 1 {
+        let links: Vec<String> = facts.homes.iter().map(link).collect();
+        let mut lines = vec!["Created in".to_string()];
+        lines.extend(bullet_list(&links, MAX_CARD_LINES - 1));
+        card.add_paragraph(lines);
+    }
+    card.finish()
+}
