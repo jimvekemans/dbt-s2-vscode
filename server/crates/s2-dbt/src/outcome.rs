@@ -255,13 +255,23 @@ fn is_test(unique_id: &str) -> bool {
     unique_id.starts_with("test.") || unique_id.starts_with("unit_test.")
 }
 
-/// The last part of `model.package.name`.
+/// Where a problem goes when its node is not in the manifest.
+const PROJECT_FILE: &str = "dbt_project.yml";
+
+/// The last part of `model.package.name`; for a test, the one before the hash that ends a
+/// generic test's id: `test.shop.not_null_orders_id.81cfe2fe64`.
 fn name_from_id(unique_id: &str) -> String {
-    unique_id
-        .rsplit('.')
-        .next()
-        .unwrap_or(unique_id)
-        .to_string()
+    let mut parts: Vec<&str> = unique_id.split('.').collect();
+    let hashed = |last: &str| {
+        last.len() == 10 && last.bytes().all(|byte| byte.is_ascii_hexdigit())
+    };
+    if unique_id.starts_with("test.")
+        && parts.len() > 3
+        && parts.last().is_some_and(|last| hashed(last))
+    {
+        parts.pop();
+    }
+    parts.last().copied().unwrap_or(unique_id).to_string()
 }
 
 impl<'a> RunFacts<'a> {
@@ -284,6 +294,14 @@ impl<'a> RunFacts<'a> {
                 .find(|parent| parent.starts_with("model."))
                 .cloned()
         })
+    }
+
+    /// The model a test is counted under: itself when the manifest does not know it.
+    fn find_counting_model(&self, test: &str) -> Option<String> {
+        match self.node(test) {
+            Some(_) => self.attached_model(test),
+            None => Some(test.to_string()),
+        }
     }
 
     fn status_of(&self, unique_id: &str) -> Option<&str> {
@@ -311,7 +329,7 @@ impl<'a> RunFacts<'a> {
         for result in self.results {
             let id = &result.unique_id;
             if is_test(id) {
-                let Some(model) = self.attached_model(id) else {
+                let Some(model) = self.find_counting_model(id) else {
                     continue;
                 };
                 let counts = tests.entry(model.clone()).or_default();
@@ -497,7 +515,21 @@ impl<'a> RunFacts<'a> {
             "warn" => (Severity::Warning, "warned"),
             _ => return None,
         };
-        let node = self.node(&result.unique_id)?;
+        let reduced =
+            reduce_test_message(result.message.as_deref().unwrap_or_default());
+        let Some(node) = self.node(&result.unique_id) else {
+            return Some(Problem {
+                model: result.unique_id.clone(),
+                file: PROJECT_FILE.to_string(),
+                place: Place::at(0, 0),
+                severity,
+                code: ProblemCode::TestFailed,
+                message: format!(
+                    "{} {said}: {reduced}",
+                    self.name_of(&result.unique_id)
+                ),
+            });
+        };
         let model = self.attached_model(&result.unique_id)?;
         let file = node.original_file_path.clone()?;
         let test_name = node
@@ -525,8 +557,6 @@ impl<'a> RunFacts<'a> {
             Some(column) => format!("{test_name} on {column}"),
             None => test_name,
         };
-        let reduced =
-            reduce_test_message(result.message.as_deref().unwrap_or_default());
         Some(Problem {
             model,
             file,

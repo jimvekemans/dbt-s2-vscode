@@ -817,3 +817,27 @@ fn a_model_named_like_a_flag_is_refused() {
     let plain = compose_arguments(DbtCommand::RunModel, Some("x-y"), &settings(), &[]);
     assert!(plain.is_ok());
 }
+
+#[test]
+fn a_failed_test_without_a_manifest_is_counted_and_placed_on_the_project_file() {
+    let folder =
+        std::env::temp_dir().join(format!("s2-dbt-nomanifest-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::copy(
+        running().join("build_test_failed/run_results.json"),
+        folder.join("run_results.json"),
+    )
+    .unwrap();
+    let run = read_run(&folder, &shop(), &finished(1), Some("build"), &NoLocator);
+    std::fs::remove_dir_all(&folder).unwrap();
+    assert_eq!(
+        describe_problems(&run),
+        vec![
+            "dbt_project.yml 1:1-1:1 Error test-failed: unique_stg_orders_customer_id failed: 50000 rows, configured to fail if != 0."
+        ]
+    );
+    assert_eq!(
+        write_end_message(&run).unwrap().text,
+        "dbt build: 1 test failed, 2 models skipped. See Problems."
+    );
+}
