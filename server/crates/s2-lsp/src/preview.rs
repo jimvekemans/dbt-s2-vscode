@@ -215,8 +215,6 @@ pub struct PreviewJob {
     pub analysis: Analysis,
     pub node: NodeId,
     pub template: String,
-    /// The preview could not wait for the last save to be read.
-    pub stale: bool,
     pub token: Arc<CancelToken>,
     /// How often the project was read whole: the shared build is read again after.
     pub full_reads: u64,
@@ -793,7 +791,7 @@ fn prepare_result(job: &PreviewJob, model: &str, target: &str) -> PreviewResult 
         more_rows: false,
         problem: None,
         sql: None,
-        stale: job.stale,
+        stale: false,
     }
 }
 

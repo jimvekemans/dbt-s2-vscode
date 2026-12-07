@@ -256,12 +256,23 @@ The connection changed since you were asked: it is now 127.0.0.1:3307 as dbt_s2_
 
 ## save-not-read
 
-A check, explain or profile asked before its file's save was read waits for it, at most 5 s.
-When the save is still not read then, nothing is sent and the request is answered with this.
+A check, explain, profile or preview asked before its file's save was read waits for it, at
+most 5 s. When the save is still not read then, nothing is sent and the request is answered
+with this.
 `{file}` is the file's path in the project.
 
 ```
 Not sent: {file} changed since dbt S2 last read the project. Try again once it is read.
+```
+
+## save-not-compiling
+
+The same, for a request (a preview too) whose file's save is not read because the project does
+not compile: asked, it is answered as soon as that is known, without waiting out the 5 s.
+Nothing is ever sent or answered from the reading older than the save.
+
+```
+Not sent: {file} changed since dbt S2 last read the project, and the project does not compile now. Fix what Problems shows, then try again.
 ```
 
 ## live-crash

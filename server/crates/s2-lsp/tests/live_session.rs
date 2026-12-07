@@ -36,7 +36,7 @@ const FRESH_PROCESS: &str = "DBT_S2_TEST_FRESH_PROCESS";
 
 type Test = (&'static str, fn());
 
-const TESTS: [Test; 39] = [
+const TESTS: [Test; 41] = [
     (
         "nothing_connects_before_an_explicit_go_live",
         nothing_connects_before_an_explicit_go_live,
@@ -109,6 +109,14 @@ const TESTS: [Test; 39] = [
     (
         "a_check_or_plan_whose_save_is_not_read_sends_nothing",
         a_check_or_plan_whose_save_is_not_read_sends_nothing,
+    ),
+    (
+        "a_request_waiting_for_a_save_that_does_not_compile_is_refused",
+        a_request_waiting_for_a_save_that_does_not_compile_is_refused,
+    ),
+    (
+        "a_request_waiting_when_the_project_cannot_be_read_is_refused_at_once",
+        a_request_waiting_when_the_project_cannot_be_read_is_refused_at_once,
     ),
     (
         "a_check_publishes_its_problems_for_the_sql_it_checked",
@@ -1801,6 +1809,104 @@ fn a_check_or_plan_whose_save_is_not_read_sends_nothing() {
     assert_eq!(
         connector.warehouse.described.lock().unwrap().len(),
         described
+    );
+    assert_eq!(connector.warehouse.sent().len(), sent, "nothing was sent");
+    client.shutdown();
+}
+
+fn explain_model(client: &mut Client, relative: &str) -> RequestId {
+    let params = json!({"textDocument": {"uri": client.uri(relative)},
+                        "scope": {"kind": "model"}, "timeoutSeconds": 60});
+    client.send_request("dbtS2/explainQuery", params)
+}
+
+fn a_request_waiting_for_a_save_that_does_not_compile_is_refused() {
+    let (mut client, connector) = start_live_client("save-broken");
+    let file = "models/staging/stg_orders.sql";
+    let sentence = golden("save-not-compiling").replace("{file}", file);
+    let described = connector.warehouse.described.lock().unwrap().len();
+    let sent = connector.warehouse.sent().len();
+    client.save_replacing(
+        file,
+        "{{ source('shop', 'raw_orders') }}",
+        "{{ source('shop', 'raw_orders') }} {{ ref('no_such_model_f') }}",
+    );
+    let started = Instant::now();
+    let check = client.check(file);
+    let explain = explain_model(&mut client, file);
+    let preview = client.preview(file, json!({"kind": "model"}));
+    for id in [&check, &explain, &preview] {
+        assert_eq!(client.wait_for_answer(id).unwrap_err(), sentence);
+    }
+    assert!(
+        started.elapsed() < Duration::from_secs(4),
+        "refused when the reading failed, not when the time ran out"
+    );
+    let status = client.wait_for_status("stale", |status| status["phase"] == "stale");
+    assert!(
+        status["message"]
+            .as_str()
+            .unwrap()
+            .contains("did not compile")
+    );
+
+    let later = client.check(file);
+    let started = Instant::now();
+    assert_eq!(client.wait_for_answer(&later).unwrap_err(), sentence);
+    assert!(
+        started.elapsed() >= Duration::from_secs(5),
+        "the wait ran out"
+    );
+    assert_eq!(
+        connector.warehouse.described.lock().unwrap().len(),
+        described,
+        "nothing was checked"
+    );
+    assert_eq!(connector.warehouse.sent().len(), sent, "nothing was sent");
+
+    client.save_replacing(file, " {{ ref('no_such_model_f') }}", "");
+    client.save_replacing(file, "    status,\n", "    status as order_status,\n");
+    let check = client.check(file);
+    let explain = explain_model(&mut client, file);
+    let checked = client.wait_for_answer(&check).unwrap();
+    assert_ne!(checked["outcome"], "cancelled", "{checked}");
+    assert!(
+        checked["sql"].as_str().unwrap().contains("order_status"),
+        "the new SQL was checked: {checked}"
+    );
+    let planned = client.wait_for_answer(&explain).unwrap();
+    assert_eq!(planned["outcome"], "plan", "{planned}");
+    assert!(
+        planned["sql"].as_str().unwrap().contains("order_status"),
+        "the new SQL was explained: {planned}"
+    );
+    client.shutdown();
+}
+
+fn a_request_waiting_when_the_project_cannot_be_read_is_refused_at_once() {
+    let (mut client, connector) = start_live_client("project-unreadable");
+    let file = "models/staging/stg_orders.sql";
+    let sentence = golden("save-not-compiling").replace("{file}", file);
+    let sent = connector.warehouse.sent().len();
+    let path = client.project.join(file);
+    let text = std::fs::read_to_string(&path).unwrap();
+    std::fs::write(
+        &path,
+        text.replace("    status,\n", "    status as other,\n"),
+    )
+    .unwrap();
+    std::fs::write(client.project.join("dbt_project.yml"), "name: [broken\n").unwrap();
+    let started = Instant::now();
+    let check = client.check(file);
+    let explain = explain_model(&mut client, file);
+    client.request("dbtS2/reindex", Value::Null);
+    for id in [&check, &explain] {
+        assert_eq!(client.wait_for_answer(id).unwrap_err(), sentence);
+    }
+    assert!(
+        started.elapsed() < Duration::from_secs(4),
+        "{:?}",
+        started.elapsed()
     );
     assert_eq!(connector.warehouse.sent().len(), sent, "nothing was sent");
     client.shutdown();

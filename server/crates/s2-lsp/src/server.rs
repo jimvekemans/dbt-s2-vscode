@@ -435,8 +435,7 @@ pub fn run(
                 Err(_) => events = crossbeam_channel::never(),
             },
             recv(timer) -> _ => {
-                start_expired_previews(connection, &mut state);
-                start_expired_checks_and_plans(connection, &mut state);
+                release_waiting(connection, &mut state, Road::TimeOut);
                 publish_settled_diagnostics(connection, &mut state);
             }
         }
@@ -1209,9 +1208,7 @@ fn apply_event(connection: &Connection, state: &mut State, event: WorkerEvent) {
             state.reading_again = reading_again;
             if status.phase == StatusPhase::Error {
                 state.unread_saves.clear();
-                start_waiting_previews(connection, state, true);
-                start_waiting_checks(state);
-                start_waiting_plans(state);
+                release_waiting(connection, state, Road::ReadFailed);
             }
             state.phase = Some(status.phase);
             state.status_message = status.message.clone();
@@ -1260,9 +1257,7 @@ fn apply_event(connection: &Connection, state: &mut State, event: WorkerEvent) {
                 republish_diagnostics(connection, state, &uri);
             }
             state.unread_saves.clear();
-            start_waiting_previews(connection, state, false);
-            start_waiting_checks(state);
-            start_waiting_plans(state);
+            release_waiting(connection, state, Road::Published);
             refresh_code_lenses(connection, state);
             refresh_reading_aids(connection, state);
         }
@@ -1839,7 +1834,7 @@ fn start_preview(
     };
     match state.unread_saves.contains(&path) {
         true => state.waiting.push(waiting),
-        false => hand_to_live_worker(connection, state, waiting, false),
+        false => hand_to_live_worker(connection, state, waiting),
     }
     None
 }
@@ -1950,12 +1945,6 @@ fn start_plan(
         false => send_plan_job(state, job),
     }
     None
-}
-
-fn start_waiting_plans(state: &mut State) {
-    for (_, job) in std::mem::take(&mut state.waiting_plans) {
-        send_plan_job(state, job);
-    }
 }
 
 /// With the newest analysis, which read the save it may have waited for.
@@ -2137,47 +2126,95 @@ fn is_save_unread(state: &State, path: &std::path::Path) -> bool {
     }
 }
 
-/// Those whose save was still not read in time send nothing.
-fn start_expired_checks_and_plans(connection: &Connection, state: &mut State) {
-    let now = Instant::now();
-    let (expired, waiting): (Vec<_>, Vec<_>) =
-        std::mem::take(&mut state.checks.waiting)
-            .into_iter()
-            .partition(|(deadline, _)| *deadline <= now);
-    state.checks.waiting = waiting;
-    for (_, job) in expired {
-        match find_unread_save(state, &job.uri) {
-            Some(refusal) => send(connection, refuse_unread_save(job.id, refusal)),
-            None => hand_check_to_live_worker(state, job),
-        }
+/// What ended the wait of the requests that wait for a save to be read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Road {
+    /// A reading was published.
+    Published,
+    /// The project could not be read at all.
+    ReadFailed,
+    /// The 5 s are over.
+    TimeOut,
+}
+
+/// What a waiting request does when its road comes.
+enum Wait {
+    /// The reading holds its save: it goes on, with the newest analysis.
+    Read,
+    /// Another reading is on its way: it waits on.
+    Goes,
+    /// Nothing is sent: this is why.
+    Refused(String),
+}
+
+fn find_wait(state: &State, uri: &str, road: Road) -> Wait {
+    let Some(path) = path_from_uri(uri) else {
+        return Wait::Read;
+    };
+    if !is_save_unread(state, &path) {
+        return Wait::Read;
     }
-    let (expired, waiting): (Vec<_>, Vec<_>) = std::mem::take(&mut state.waiting_plans)
-        .into_iter()
-        .partition(|(deadline, _)| *deadline <= now);
-    state.waiting_plans = waiting;
-    for (_, job) in expired {
-        match find_unread_save(state, &job.params.text_document.uri) {
-            Some(refusal) => {
-                state.running.remove(&job.id);
-                send(connection, refuse_unread_save(job.id, refusal));
-            }
-            None => send_plan_job(state, job),
-        }
+    let stale = state.analysis.as_ref().is_some_and(Analysis::is_stale);
+    let not_compiling = match road {
+        Road::ReadFailed => true,
+        Road::Published => stale,
+        Road::TimeOut => stale || state.phase == Some(StatusPhase::Error),
+    };
+    let shown = path.strip_prefix(&state.root).unwrap_or(&path);
+    match (not_compiling, road) {
+        (true, _) => Wait::Refused(format!(
+            "Not sent: {} changed since dbt S2 last read the project, and the project \
+             does not compile now. Fix what Problems shows, then try again.",
+            shown.display()
+        )),
+        (false, Road::TimeOut) => Wait::Refused(format!(
+            "Not sent: {} changed since dbt S2 last read the project. Try again once it \
+             is read.",
+            shown.display()
+        )),
+        (false, _) => Wait::Goes,
     }
 }
 
-/// Why nothing is sent, when the file's save is still not read.
-fn find_unread_save(state: &State, uri: &str) -> Option<String> {
-    let path = path_from_uri(uri)?;
-    if !is_save_unread(state, &path) {
-        return None;
+/// Previews, checks, explains and profiles that wait for a save: each is sent when its
+/// save is read, refused when it will not be, and kept waiting while another reading is
+/// on its way. Only the ones whose time is up go on a `Road::TimeOut`.
+fn release_waiting(connection: &Connection, state: &mut State, road: Road) {
+    let now = Instant::now();
+    let decide = |state: &State, uri: &str, deadline: Instant| match road {
+        Road::TimeOut if deadline > now => Wait::Goes,
+        _ => find_wait(state, uri, road),
+    };
+    for waiting in std::mem::take(&mut state.waiting) {
+        let uri = waiting.params.text_document.uri.clone();
+        match decide(state, &uri, waiting.deadline) {
+            Wait::Read => hand_to_live_worker(connection, state, waiting),
+            Wait::Goes => state.waiting.push(waiting),
+            Wait::Refused(sentence) => {
+                send(connection, refuse_unread_save(waiting.id, sentence));
+            }
+        }
     }
-    let shown = path.strip_prefix(&state.root).unwrap_or(&path);
-    Some(format!(
-        "Not sent: {} changed since dbt S2 last read the project. Try again once it is \
-         read.",
-        shown.display()
-    ))
+    for (deadline, job) in std::mem::take(&mut state.checks.waiting) {
+        match decide(state, &job.uri, deadline) {
+            Wait::Read => hand_check_to_live_worker(state, job),
+            Wait::Goes => state.checks.waiting.push((deadline, job)),
+            Wait::Refused(sentence) => {
+                send(connection, refuse_unread_save(job.id, sentence));
+            }
+        }
+    }
+    for (deadline, job) in std::mem::take(&mut state.waiting_plans) {
+        let uri = job.params.text_document.uri.clone();
+        match decide(state, &uri, deadline) {
+            Wait::Read => send_plan_job(state, job),
+            Wait::Goes => state.waiting_plans.push((deadline, job)),
+            Wait::Refused(sentence) => {
+                state.running.remove(&job.id);
+                send(connection, refuse_unread_save(job.id, sentence));
+            }
+        }
+    }
 }
 
 fn refuse_unread_save(id: RequestId, refusal: String) -> Response {
@@ -2197,12 +2234,6 @@ fn hand_check_to_live_worker(state: &mut State, job: CheckJob) {
         .running
         .insert(job.id.clone(), (job.uri.clone(), job.token.clone()));
     let _ = state.live_commands.send(LiveCommand::Check(Box::new(job)));
-}
-
-fn start_waiting_checks(state: &mut State) {
-    for (_, job) in std::mem::take(&mut state.checks.waiting) {
-        hand_check_to_live_worker(state, job);
-    }
 }
 
 /// Of one file, or of every file.
@@ -2286,11 +2317,7 @@ fn refuse_no_lineage(id: RequestId, no_lineage: NoLineage) -> Response {
     }
 }
 
-fn prepare_job(
-    state: &State,
-    waiting: &WaitingPreview,
-    stale: bool,
-) -> Option<PreviewJob> {
+fn prepare_job(state: &State, waiting: &WaitingPreview) -> Option<PreviewJob> {
     let analysis = state.analysis.as_ref()?;
     let node = analysis.node_of_file(&waiting.path)?.clone();
     let template = analysis
@@ -2304,7 +2331,6 @@ fn prepare_job(
         analysis: analysis.clone(),
         node,
         template,
-        stale,
         token: waiting.token.clone(),
         full_reads: state.full_reads,
     })
@@ -2314,9 +2340,8 @@ fn hand_to_live_worker(
     connection: &Connection,
     state: &mut State,
     waiting: WaitingPreview,
-    stale: bool,
 ) {
-    let Some(job) = prepare_job(state, &waiting, stale) else {
+    let Some(job) = prepare_job(state, &waiting) else {
         let message = "This file is no model of the project any more.".to_string();
         let response =
             Response::new_err(waiting.id, ErrorCode::RequestFailed as i32, message);
@@ -2328,32 +2353,13 @@ fn hand_to_live_worker(
         .send(LiveCommand::Preview(Box::new(job)));
 }
 
-/// The save was read (or failed): the waiting previews run now.
-fn start_waiting_previews(connection: &Connection, state: &mut State, stale: bool) {
-    for waiting in std::mem::take(&mut state.waiting) {
-        hand_to_live_worker(connection, state, waiting, stale);
-    }
-}
-
-/// Waited long enough: they run on the lineage there is, marked stale.
-fn start_expired_previews(connection: &Connection, state: &mut State) {
-    let now = Instant::now();
-    let (expired, waiting): (Vec<_>, Vec<_>) = std::mem::take(&mut state.waiting)
-        .into_iter()
-        .partition(|waiting| waiting.deadline <= now);
-    state.waiting = waiting;
-    for waiting in expired {
-        hand_to_live_worker(connection, state, waiting, true);
-    }
-}
-
 fn answer_cancelled(connection: &Connection, state: &State, waiting: WaitingPreview) {
     let target = state
         .connection
         .as_ref()
         .and_then(find_target)
         .unwrap_or_default();
-    let response = match prepare_job(state, &waiting, false) {
+    let response = match prepare_job(state, &waiting) {
         Some(job) => {
             let result = prepare_cancelled_before_start(&job, &target);
             Response::new_ok(
