@@ -136,7 +136,6 @@ export class DbtRuns implements vscode.Disposable {
     this.lock.release(run.server.projectDir);
     const params: DbtRunEndedParams = {
       command: run.kind,
-      commandLine: run.line.commandLine,
       targetPath: run.line.targetPath,
       started: run.started.toISOString(),
       ended: new Date().toISOString(),

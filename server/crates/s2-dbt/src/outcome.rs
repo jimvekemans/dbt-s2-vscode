@@ -8,7 +8,7 @@ use chrono::{DateTime, FixedOffset};
 use serde::{Deserialize, Serialize};
 
 use crate::files::{
-    ManifestFile, ManifestNode, NodeResult, read_manifest, read_results,
+    ManifestFile, ManifestNode, NodeResult, ResultsFile, read_manifest, read_results,
 };
 use crate::message::{reduce_model_error, reduce_test_message};
 use crate::yaml_place::{find_test_place, find_unit_test_place};
@@ -177,10 +177,8 @@ pub fn read_run(
     verb: Option<&str>,
     locator: &dyn NameLocator,
 ) -> DbtRun {
-    let results = read_results(target_dir).filter(|results| {
-        DateTime::parse_from_rfc3339(&results.metadata.generated_at)
-            .is_ok_and(|written| written >= end.started)
-    });
+    let results = read_results(target_dir)
+        .filter(|results| is_written_during(results, end) && is_of_verb(results, verb));
     let verb = verb.map(str::to_string).or_else(|| {
         results
             .as_ref()
@@ -218,6 +216,30 @@ pub fn read_run(
         models,
         problems,
     }
+}
+
+/// How long after the run's end a results file may say it was written: the run's end is
+/// taken when the editor hears of dbt's exit, so a file is never later; this covers a clock
+/// that was set back, and the file's own rounding.
+const END_MARGIN: chrono::TimeDelta = chrono::TimeDelta::seconds(2);
+
+/// Written between the start and the end of the run.
+fn is_written_during(results: &ResultsFile, end: &RunEnd) -> bool {
+    DateTime::parse_from_rfc3339(&results.metadata.generated_at).is_ok_and(|written| {
+        written >= end.started && written <= end.ended + END_MARGIN
+    })
+}
+
+/// Written by the command that was started; any file will do when it is not known.
+fn is_of_verb(results: &ResultsFile, verb: Option<&str>) -> bool {
+    let Some(verb) = verb else {
+        return true;
+    };
+    let said = results
+        .args
+        .as_ref()
+        .and_then(|args| args.which.as_deref().or(args.command.as_deref()));
+    said == Some(verb)
 }
 
 const SUCCEEDED: i32 = 0;
