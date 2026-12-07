@@ -170,7 +170,7 @@ impl DbtRunState {
             model.as_deref(),
             &settings,
             &params.build_args,
-        );
+        )?;
         let project = analysis
             .map(|analysis| analysis.project.snapshot.project_name.clone())
             .filter(|name| !name.is_empty())
@@ -396,7 +396,8 @@ fn name_folder(root: &Path) -> String {
         .unwrap_or_default()
 }
 
-/// The value of the last of `flags` in the arguments, given apart or with `=`.
+/// The value of the last of `flags` in the arguments, given apart, with `=`, or right
+/// after a short flag.
 fn find_flag_value(arguments: &[String], flags: &[&str]) -> Option<String> {
     let mut found = None;
     for (index, argument) in arguments.iter().enumerate() {
@@ -405,10 +406,37 @@ fn find_flag_value(arguments: &[String], flags: &[&str]) -> Option<String> {
                 found = arguments.get(index + 1).cloned();
             } else if let Some(value) = argument.strip_prefix(&format!("{flag}=")) {
                 found = Some(value.to_string());
+            } else if !flag.starts_with("--")
+                && let Some(value) = argument
+                    .strip_prefix(flag)
+                    .filter(|value| !value.is_empty())
+            {
+                found = Some(value.to_string());
             }
         }
     }
     found
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn strings(values: &[&str]) -> Vec<String> {
+        values.iter().map(|value| value.to_string()).collect()
+    }
+
+    #[test]
+    fn a_flag_value_is_found_apart_attached_and_after_a_short_flag() {
+        let find = |arguments: &[&str]| {
+            find_flag_value(&strings(arguments), &["--target", "-t"])
+        };
+        assert_eq!(find(&["-t", "a"]).as_deref(), Some("a"));
+        assert_eq!(find(&["--target=b"]).as_deref(), Some("b"));
+        assert_eq!(find(&["-tc"]).as_deref(), Some("c"));
+        assert_eq!(find(&["-t", "a", "-td"]).as_deref(), Some("d"));
+        assert_eq!(find(&["--target-path", "x", "--threads", "4"]), None);
+    }
 }
 
 fn convert_command(kind: DbtCommandKind) -> DbtCommand {

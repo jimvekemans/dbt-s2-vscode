@@ -146,11 +146,13 @@ fn every_command_line_is_the_golden() {
             Some("stg_orders"),
             &ProjectSettings::default(),
             &[],
-        );
+        )
+        .unwrap();
         assert_eq!(show_command_line("dbt", &arguments), shown.trim());
     }
     let arguments =
-        compose_arguments(DbtCommand::BuildModel, Some("stg_orders"), &settings(), &[]);
+        compose_arguments(DbtCommand::BuildModel, Some("stg_orders"), &settings(), &[])
+            .unwrap();
     assert_eq!(
         show_command_line("dbt", &arguments),
         golden("the command line", 0)
@@ -170,7 +172,8 @@ fn build_args_come_last_and_win() {
         Some("stg_orders"),
         &settings(),
         &build_args,
-    );
+    )
+    .unwrap();
     assert_eq!(
         show_command_line("dbt", &arguments),
         golden("the command line", 1)
@@ -180,7 +183,8 @@ fn build_args_come_last_and_win() {
         Some("stg_orders"),
         &settings(),
         &strings(&["-t", "dev", "--vars={a: 1}"]),
-    );
+    )
+    .unwrap();
     assert_eq!(
         short,
         strings(&[
@@ -199,7 +203,8 @@ fn build_args_come_last_and_win() {
         Some("stg_orders"),
         &ProjectSettings::default(),
         &strings(&["--select", "a", "b", "--fail-fast", "-s=c"]),
-    );
+    )
+    .unwrap();
     assert_eq!(
         selecting,
         strings(&["test", "--select", "stg_orders", "--fail-fast"])
@@ -221,7 +226,8 @@ fn an_argument_with_a_space_is_quoted_when_shown() {
         Some("my model"),
         &ProjectSettings::default(),
         &[],
-    );
+    )
+    .unwrap();
     assert_eq!(arguments, strings(&["build", "--select", "+my model"]));
     assert_eq!(
         show_command_line("dbt", &arguments),
@@ -746,4 +752,68 @@ fn a_skip_names_the_nearest_failure_in_any_graph() {
         seen_causes.iter().all(|count| *count >= 3),
         "{seen_causes:?}"
     );
+}
+
+#[test]
+fn a_short_flag_with_its_value_attached_is_that_flag() {
+    let attached = compose_arguments(
+        DbtCommand::RunModel,
+        Some("m"),
+        &settings(),
+        &strings(&["-tdev"]),
+    )
+    .unwrap();
+    assert_eq!(
+        attached,
+        strings(&[
+            "run",
+            "--select",
+            "m",
+            "--profiles-dir",
+            "profiles",
+            "--vars",
+            "{run_date: 2024-01-01}",
+            "-tdev"
+        ])
+    );
+    let selecting = compose_arguments(
+        DbtCommand::TestModel,
+        Some("m"),
+        &ProjectSettings::default(),
+        &strings(&["-sa", "-mb", "--selector", "daily", "--fail-fast"]),
+    )
+    .unwrap();
+    assert_eq!(
+        selecting,
+        strings(&["test", "--select", "m", "--fail-fast"])
+    );
+    let equals = compose_arguments(
+        DbtCommand::TestModel,
+        Some("m"),
+        &ProjectSettings::default(),
+        &strings(&["--selector=daily", "--fail-fast"]),
+    )
+    .unwrap();
+    assert_eq!(equals, strings(&["test", "--select", "m", "--fail-fast"]));
+}
+
+#[test]
+fn a_model_named_like_a_flag_is_refused() {
+    for name in ["-x", "--vars"] {
+        for command in DbtCommand::ALL
+            .into_iter()
+            .filter(|command| *command != DbtCommand::BuildProject)
+        {
+            let refused =
+                compose_arguments(command, Some(name), &settings(), &[]).unwrap_err();
+            assert_eq!(
+                refused,
+                format!(
+                    "dbt S2 cannot run dbt on a model named {name}: dbt would read the name as a flag."
+                )
+            );
+        }
+    }
+    let plain = compose_arguments(DbtCommand::RunModel, Some("x-y"), &settings(), &[]);
+    assert!(plain.is_ok());
 }
