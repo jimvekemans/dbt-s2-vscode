@@ -156,7 +156,7 @@ pub struct TableFacts {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Built {
-    /// What it is built as was set from the environment.
+    /// Built as a kind dbt S2 does not know by name: nothing is said of where it lives.
     Model,
     Table,
     View,

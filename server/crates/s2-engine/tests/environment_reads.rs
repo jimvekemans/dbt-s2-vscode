@@ -266,6 +266,14 @@ const SETTING_MODELS: &[(&str, &str)] = &[
         "storage_other",
         "{{ config(materialized='table', storage_type=env_var(\"S2_READS_STORAGE_OTHER\")) }}\nselect 1 as a\n",
     ),
+    (
+        "mat_ephemeral_by_variable",
+        "{% set mat = 'ephemeral' %}\n{{ config(materialized=mat) }}\nselect '{{ env_var(\"S2_READS_TOKEN\") }}' as t\n",
+    ),
+    (
+        "mat_from_the_environment",
+        "{{ config(materialized=env_var(\"S2_READS_MATERIALIZED\"), chunks=4) }}\nselect 1 as a\n",
+    ),
     ("folder_proj/in_folder", "select 1 as a\n"),
     ("props_env", "select 1 as a\n"),
     (
@@ -310,6 +318,7 @@ fn main() {
         ("S2_READS_SHORT", SHORT),
         ("S2_READS_PASSWORD", PASSWORD),
         ("S2_READS_LENGTH", LENGTH),
+        ("S2_READS_MATERIALIZED", "table"),
         ("S2_READS_STORAGE_DEFAULT", "columnstore"),
         ("S2_READS_STORAGE_OTHER", "rowstore"),
         ("DBT_ALLOW_EXPERIMENTAL_ADAPTERS", "true"),
@@ -707,6 +716,16 @@ fn a_setting_that_something_reading_the_environment_set_is_not_kept() {
         "the package's own dbt_project.yml: {packaged:?}"
     );
     assert!(packaged.from_environment.contains_key("tags"));
+    // What a model is built as is one of a closed list of words: it is never dropped.
+    let ephemeral = config("model.env_reads.mat_ephemeral_by_variable");
+    assert_eq!(
+        ephemeral.materialization,
+        s2_project::Materialization::Ephemeral
+    );
+    assert!(!ephemeral.from_environment.contains_key("materialized"));
+    let known = config("model.env_reads.mat_from_the_environment");
+    assert_eq!(known.materialization, s2_project::Materialization::Table);
+    assert_eq!(known.chunks, Some(4), "a literal beside it is kept");
     let folder = config("model.env_reads.in_folder");
     assert!(folder.sort_key.is_empty());
     assert_eq!(

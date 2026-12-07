@@ -248,7 +248,7 @@ pub(crate) fn render_alias(facts: &AliasFacts) -> String {
 /// What it is and where: `table in analytics`.
 fn describe_built(built: Built, database: Option<&str>) -> String {
     let noun = match built {
-        Built::Model => "model",
+        Built::Model => return "model".into(),
         Built::Table => "table",
         Built::View => "view",
         Built::Incremental => "incremental table",

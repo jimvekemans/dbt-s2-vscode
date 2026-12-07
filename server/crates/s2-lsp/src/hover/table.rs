@@ -33,9 +33,6 @@ pub fn describe_table(analysis: &Analysis, node: &NodeId) -> Option<TableFacts> 
 }
 
 fn find_built(found: &ProjectNode) -> Built {
-    if found.config.from_environment.contains_key("materialized") {
-        return Built::Model;
-    }
     match found.kind {
         NodeKind::Source => Built::Source,
         NodeKind::Seed => Built::Seed,
@@ -44,6 +41,7 @@ fn find_built(found: &ProjectNode) -> Built {
             Materialization::Ephemeral => Built::Ephemeral,
             Materialization::View => Built::View,
             Materialization::Incremental => Built::Incremental,
+            Materialization::Other => Built::Model,
             _ if found.config.table_kind == TableKind::Reference => Built::Reference,
             _ => Built::Table,
         },

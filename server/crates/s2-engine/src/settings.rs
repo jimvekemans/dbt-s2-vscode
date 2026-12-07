@@ -97,7 +97,9 @@ pub(crate) fn drop_environment_settings(
                             .is_none_or(|source_map| source_map.reads_environment())
                     }));
         for (key, value) in SETTING_KEYS.iter().zip(values) {
-            let Some(value) = value else {
+            // What a model is built as is one of a closed list of words: it carries no
+            // value, and every reader of the materialization needs it.
+            let Some(value) = value.filter(|_| *key != "materialized") else {
                 continue;
             };
             let origins =
