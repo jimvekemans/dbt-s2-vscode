@@ -28,7 +28,7 @@ use serde::Serialize;
 
 use crate::analysis::{Analysis, BufferIndex, ProjectIndex, range_of};
 use crate::paths::path_from_uri;
-use crate::protocol::ChangePlacesParams;
+use crate::protocol::{ChangePlacesParams, PlannedEdit};
 
 pub(crate) use edits::{Confirmation, prepare_change_places, prepare_workspace_edit};
 pub use ports::{EditorFiles, EngineRenderer, ScreenText, list_project_files};
@@ -105,8 +105,8 @@ impl RefactorAsk {
 pub(crate) struct RefactorOutcome {
     pub response: Response,
     pub places: Option<ChangePlacesParams>,
-    /// `(old, new)` URIs the edit renames: the editor announces them as file renames.
-    pub renamed_files: Vec<(String, String)>,
+    /// The files the edit renames: the editor announces them as file renames.
+    pub renamed_files: Vec<PlannedFileRename>,
     /// Sentences the user reads as they are.
     pub messages: Vec<String>,
 }
@@ -155,6 +155,16 @@ impl RefactorOutcome {
             messages: Vec::new(),
         }
     }
+}
+
+/// A file a change renames, and a text edit of the same change that shows, once it
+/// stands in its document, that the editor made the change.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct PlannedFileRename {
+    pub old_uri: String,
+    pub new_uri: String,
+    /// The first edit of the first file edited: no other edit moves it.
+    pub sign: Option<PlannedEdit>,
 }
 
 /// The model of the request's file as the text on screen has it.
@@ -380,11 +390,28 @@ fn stays_in_file(changes: &ChangeSet, relative: &Path) -> bool {
 fn gather_renamed_uris(
     changes: &ChangeSet,
     files: &EditorFiles,
-) -> Vec<(String, String)> {
+) -> Vec<PlannedFileRename> {
+    let sign = changes.gather_edited_files().first().and_then(|file| {
+        let edit = changes
+            .edits
+            .iter()
+            .filter(|edit| &edit.file == *file)
+            .min_by_key(|edit| edit.span.start)?;
+        let text = SqlText::new(&files.read_file(file)?);
+        Some(PlannedEdit {
+            uri: files.uri_of(file),
+            range: range_of(&text, edit.span),
+            new_text: edit.text.clone(),
+        })
+    });
     changes
         .renamed_files
         .iter()
-        .map(|rename| (files.uri_of(&rename.from), files.uri_of(&rename.to)))
+        .map(|rename| PlannedFileRename {
+            old_uri: files.uri_of(&rename.from),
+            new_uri: files.uri_of(&rename.to),
+            sign: sign.clone(),
+        })
         .collect()
 }
 
@@ -417,7 +444,12 @@ fn answer_file_renames(
                     None => changes,
                 });
             }
-            Err(refusal) => messages.push(describe_refusal(&refusal)),
+            Err(refusal) => messages.push(format!(
+                "{} is renamed, and no ref('{}') was changed: {}",
+                to.display(),
+                from.file_stem().unwrap_or_default().to_string_lossy(),
+                describe_refusal(&refusal)
+            )),
         }
     }
     let Some(changes) = merged else {

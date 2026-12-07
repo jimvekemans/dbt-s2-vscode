@@ -369,3 +369,26 @@ fn a_snapshot_a_set_list_and_a_macro_list_argument_are_places_to_change_by_hand(
         assert!(report.contains(expected), "{expected}\n{}", ran.stdout);
     }
 }
+
+#[test]
+fn the_place_to_change_by_hand_is_a_problem_the_editor_shows() {
+    let (project, cache) = prepare_copy("shown");
+    let ran = rename(&project, &cache, &HUB_KEY);
+    assert_eq!(ran.code, 0, "{}", ran.stderr);
+    let output = Command::new(env!("CARGO_BIN_EXE_dbt-s2"))
+        .args(["diagnose", "--project", project.to_str().unwrap()])
+        .args(["--cache-dir", cache.to_str().unwrap()])
+        .arg(project.join("models/marts/customers_with_orders.sql"))
+        .env_remove("DBT_S2_PROJECT")
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    let shown = String::from_utf8(output.stdout).unwrap();
+    assert!(
+        shown.contains(
+            "models/marts/customers_with_orders.sql:3:5-3:35 warning unknown-column \
+             `hub_customer` has no column `hub_customer_hkey`."
+        ),
+        "{shown}"
+    );
+}
