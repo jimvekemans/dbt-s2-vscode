@@ -388,7 +388,7 @@ fn refuse_models_with_errors(
         let Some(view) = ctx.world.find_view(&node.id) else {
             continue;
         };
-        if let Some(line) = find_error_line(&view) {
+        if let Some(line) = find_error_line(&view, Ambiguity::Error) {
             return Err(Refusal::FileError {
                 file: view.path.clone(),
                 line,
@@ -398,9 +398,17 @@ fn refuse_models_with_errors(
     Ok(())
 }
 
+/// Whether a name that could be a column of two tables is an error.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Ambiguity {
+    Error,
+    /// For the change that writes the table names.
+    Allowed,
+}
+
 /// The line of the first error of a model: it does not render, parse or trace, or
 /// the lineage found a name it cannot resolve.
-pub(crate) fn find_error_line(view: &ModelView) -> Option<u64> {
+pub(crate) fn find_error_line(view: &ModelView, ambiguity: Ambiguity) -> Option<u64> {
     let traced = view.lineage.status == s2_graph::NodeStatus::Traced;
     if !traced || view.renders.is_empty() {
         return Some(1);
@@ -408,10 +416,11 @@ pub(crate) fn find_error_line(view: &ModelView) -> Option<u64> {
     for render in &view.renders {
         let errors = render.lineage.issues.iter().find(|issue| {
             use s2_lineage::IssueKind::*;
-            matches!(
-                issue.kind,
-                UnknownColumn | UnknownRelation | AmbiguousColumn | UnsupportedSyntax
-            )
+            match issue.kind {
+                UnknownColumn | UnknownRelation | UnsupportedSyntax => true,
+                AmbiguousColumn => ambiguity == Ambiguity::Error,
+                _ => false,
+            }
         });
         if let Some(issue) = errors {
             let at = s2_sql::locate_span(&render.compiled, issue.at);
@@ -891,6 +900,10 @@ fn scan_calls(ctx: &Context, scan: &mut ModelScan, reads: &BTreeSet<TextSpan>) {
     let text = scan.template.as_str().to_string();
     let tags = scan_jinja(&text).tags;
     for call in reads {
+        if is_snapshot_block(scan.template.slice(*call)) {
+            scan.by_hand.push(describe_snapshot_read(ctx, scan, *call));
+            continue;
+        }
         let mut candidates = Vec::new();
         for tag in tags.iter().filter(|tag| call.contains(tag.span)) {
             for called in &tag.calls {
@@ -923,6 +936,46 @@ fn scan_calls(ctx: &Context, scan: &mut ModelScan, reads: &BTreeSet<TextSpan>) {
                 state: Candidates::Edited,
             },
         );
+    }
+}
+
+fn is_snapshot_block(text: &str) -> bool {
+    let inner = text
+        .trim_start()
+        .trim_start_matches("{%")
+        .trim_start_matches('-');
+    inner.trim_start().starts_with("snapshot ")
+}
+
+/// The select of a snapshot is rendered as one block: the whole block stands for the
+/// place, shown where it first spells the name.
+fn describe_snapshot_read(
+    ctx: &Context,
+    scan: &ModelScan,
+    call: TextSpan,
+) -> HandPlace {
+    let text = scan.template.as_str();
+    let end = text[call.end..]
+        .find("endsnapshot")
+        .and_then(|at| {
+            text[call.end + at..]
+                .find("%}")
+                .map(|close| call.end + at + close + 2)
+        })
+        .unwrap_or(text.len());
+    let block = TextSpan::new(call.start, end);
+    let first = find_words(scan.template.slice(block), &ctx.old)
+        .first()
+        .map_or(block.start, |offset| block.start + offset);
+    HandPlace {
+        file: scan.path.clone(),
+        span: block,
+        at: scan.template.line_column(first),
+        reason: format!(
+            "{} is a snapshot and reads {} here: dbt S2 does not change the select of a \
+             snapshot. The snapshot has an error at this place until it is changed.",
+            scan.node.name, ctx.old
+        ),
     }
 }
 
@@ -965,12 +1018,35 @@ fn describe_call_by_hand(
             Vec::new(),
         );
     }
+    if !find_words(&text, old).is_empty() {
+        return (
+            format!(
+                "{written} writes {old} here, and the name is in its arguments, where dbt \
+                 S2 does not change it. {ending}"
+            ),
+            Vec::new(),
+        );
+    }
     let definition = called.as_ref().and_then(|name| {
         find_macro_definitions(ctx.world)
             .into_iter()
             .find(|found| found.name == *name)
     });
     let Some(definition) = definition else {
+        let set = find_set_spellings(scan.template.as_str(), old);
+        if let Some(first) = set.first() {
+            let place = scan.template.line_column(first.start);
+            return (
+                format!(
+                    "{written} writes {old} here, and the name stands in the {{% set %}} at \
+                     {}:{}:{}. {ending}",
+                    scan.path.display(),
+                    place.line,
+                    place.column
+                ),
+                set.iter().map(|span| (scan.path.clone(), *span)).collect(),
+            );
+        }
         return (
             format!(
                 "{written} writes {old} here, and the name is not in this file. {ending}"
@@ -1009,6 +1085,22 @@ fn describe_call_by_hand(
             Vec::new(),
         ),
     }
+}
+
+/// The whole-word places of the name inside the `{% set %}` tags of a template.
+fn find_set_spellings(template: &str, old: &str) -> Vec<TextSpan> {
+    let mut found = Vec::new();
+    for tag in scan_jinja(template).tags {
+        let inner = template[tag.inner.start..tag.inner.end].trim_start();
+        if tag.kind != s2_draft::TagKind::Statement || !inner.starts_with("set ") {
+            continue;
+        }
+        for at in find_words(&template[tag.span.start..tag.span.end], old) {
+            let start = tag.span.start + at;
+            found.push(TextSpan::new(start, start + old.len()));
+        }
+    }
+    found
 }
 
 /// Renders every touched model again with the edits, and keeps the arguments of calls
@@ -1644,6 +1736,16 @@ fn changes_named_elsewhere(
             .iter()
             .flat_map(|tag| tag.calls.first().map(|call| call.name.clone()))
             .next();
+        let defined = called.as_ref().is_some_and(|called| {
+            find_macro_definitions(ctx.world)
+                .iter()
+                .any(|definition| definition.name == *called)
+        });
+        if !defined && find_words(&text, &ctx.old).is_empty() {
+            for span in find_set_spellings(view.template.as_str(), &ctx.old) {
+                found.push((place.file.clone(), span));
+            }
+        }
         let Some(called) = called else { continue };
         for definition in find_macro_definitions(ctx.world) {
             if definition.name != called {
@@ -1701,7 +1803,7 @@ pub(crate) fn plan_file_column_rename(
     new: &str,
 ) -> Result<ChangeSet, Refusal> {
     let view = world.find_view_of_file(file).ok_or(Refusal::NoName)?;
-    if let Some(line) = find_error_line(&view) {
+    if let Some(line) = find_error_line(&view, Ambiguity::Error) {
         return Err(Refusal::FileError {
             file: view.path.clone(),
             line,

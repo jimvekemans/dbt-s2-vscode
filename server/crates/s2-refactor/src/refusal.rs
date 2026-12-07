@@ -114,6 +114,20 @@ pub enum Refusal {
     StarGuess {
         relation: String,
     },
+    /// A `*` over a relation whose columns are known, but not in the table's order.
+    StarOrderUnknown {
+        relation: String,
+    },
+    /// A change other than a rename, on a model with an error.
+    ChangeFileError {
+        file: PathBuf,
+        line: u64,
+    },
+    /// A change other than a rename that does not give what the model gave before.
+    NotTheSameAfterChange {
+        model: String,
+        at: FileLine,
+    },
     NothingToDo {
         what: String,
     },
@@ -211,6 +225,22 @@ pub fn describe_refusal(refusal: &Refusal) -> String {
         Refusal::StarGuess { relation } => {
             format!("{relation} declares no columns: the list would be a guess.")
         }
+        Refusal::StarOrderUnknown { relation } => format!(
+            "{relation} declares its columns in YAML, and that order need not be the \
+             table's: the list could be in the wrong order."
+        ),
+        Refusal::ChangeFileError { file, line } => format!(
+            "{} has an error on line {line}. Fix it first: a change is only proven on \
+             models that are read without one.",
+            file.display()
+        ),
+        Refusal::NotTheSameAfterChange { model, at } => format!(
+            "After the change, {model} would not return what it returned before, at \
+             {}:{}:{}.",
+            at.file.display(),
+            at.line,
+            at.column
+        ),
         Refusal::NothingToDo { what } => what.clone(),
     }
 }

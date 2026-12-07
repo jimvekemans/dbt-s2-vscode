@@ -3,17 +3,17 @@
 
 use std::path::Path;
 
-use s2_catalog::{Completeness, SchemaLookup};
+use s2_catalog::{ColumnOrder, Completeness, SchemaLookup};
 use s2_lineage::{Block, BlockId, BlockOutput, InputSource};
 use s2_sql::TextSpan;
 
 use crate::World;
 use crate::changes::{ChangeSet, Edit, Proof};
-use crate::column::{display_node, find_error_line};
+use crate::column::{Ambiguity, display_node, find_error_line};
 use crate::names::{COLUMN_USES, is_plain_name, is_reserved_as};
-use crate::refusal::Refusal;
+use crate::refusal::{FileLine, Refusal};
 use crate::syntax::{Item, ItemShape};
-use crate::verify::{prepare_check, refuse_difference, verify_model};
+use crate::verify::{prepare_check, verify_model};
 use crate::view::{ModelView, Place, RenderView};
 
 /// A column a `*` stands for, and the table that has it.
@@ -30,8 +30,8 @@ pub fn plan_expand_star(
     offset: usize,
 ) -> Result<ChangeSet, Refusal> {
     let view = world.find_view_of_file(file).ok_or(Refusal::NoName)?;
-    if let Some(line) = find_error_line(&view) {
-        return Err(Refusal::FileError {
+    if let Some(line) = find_error_line(&view, Ambiguity::Error) {
+        return Err(Refusal::ChangeFileError {
             file: view.path.clone(),
             line,
         });
@@ -77,7 +77,14 @@ pub(crate) fn prove(
 ) -> Result<(), Refusal> {
     let check = prepare_check(world, changes);
     match verify_model(&check, view.node, None).first() {
-        Some(first) => Err(refuse_difference(first)),
+        Some(first) => Err(Refusal::NotTheSameAfterChange {
+            model: view.node.name.clone(),
+            at: FileLine {
+                file: first.file.clone(),
+                line: first.at.line,
+                column: first.at.column,
+            },
+        }),
         None => Ok(()),
     }
 }
@@ -151,6 +158,13 @@ fn read_input_columns(
                 .map(display_node)
                 .unwrap_or(format!("{}.{}", key.database, key.table));
             match found {
+                Some((_, schema))
+                    if schema.completeness == Completeness::Closed
+                        && !schema.columns.is_empty()
+                        && schema.order == ColumnOrder::Untrusted =>
+                {
+                    Err(Refusal::StarOrderUnknown { relation: shown })
+                }
                 Some((_, schema))
                     if schema.completeness == Completeness::Closed
                         && !schema.columns.is_empty() =>

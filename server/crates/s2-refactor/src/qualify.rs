@@ -7,7 +7,7 @@ use s2_sql::TextSpan;
 
 use crate::World;
 use crate::changes::{ChangeSet, Edit, Proof};
-use crate::column::find_error_line;
+use crate::column::{Ambiguity, find_error_line};
 use crate::names::same_column;
 use crate::refusal::Refusal;
 use crate::star::{nothing, prove};
@@ -21,8 +21,8 @@ pub fn plan_qualify(
     offset: usize,
 ) -> Result<ChangeSet, Refusal> {
     let view = world.find_view_of_file(file).ok_or(Refusal::NoName)?;
-    if let Some(line) = find_error_line(&view) {
-        return Err(Refusal::FileError {
+    if let Some(line) = find_error_line(&view, Ambiguity::Allowed) {
+        return Err(Refusal::ChangeFileError {
             file: view.path.clone(),
             line,
         });

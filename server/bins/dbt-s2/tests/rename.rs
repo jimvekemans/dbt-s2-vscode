@@ -309,3 +309,63 @@ fn a_model_that_links_outside_the_project_is_left_to_change_by_hand() {
         ran.stdout
     );
 }
+
+#[test]
+fn a_snapshot_a_set_list_and_a_macro_list_argument_are_places_to_change_by_hand() {
+    let (project, cache) = prepare_copy("by-hand");
+    let files = [
+        (
+            "snapshots/snap1.sql",
+            "{% snapshot snap1 %}\n{{ config(target_schema='snapshots', \
+             unique_key='customer_bk', strategy='check', check_cols='all') }}\nselect \
+             customer_bk, dv_load_ts from {{ ref('hub_customer') }}\n{% endsnapshot %}\n",
+        ),
+        (
+            "models/marts/m_set.sql",
+            "{% set keys = ['hub_customer_hkey', 'customer_bk'] %}\nselect {{ keys | \
+             join(', ') }} from {{ ref('hub_customer') }}\n",
+        ),
+        (
+            "models/marts/m_list.sql",
+            "select {{ cols_csv(['hub_customer_hkey', 'customer_bk']) }} from {{ \
+             ref('hub_customer') }}\n",
+        ),
+        (
+            "macros/cols_csv.sql",
+            "{% macro cols_csv(cols) %}{{ cols | join(', ') }}{% endmacro %}\n",
+        ),
+    ];
+    for (path, text) in files {
+        std::fs::create_dir_all(project.join(path).parent().unwrap()).unwrap();
+        std::fs::write(project.join(path), text).unwrap();
+    }
+    let ran = rename(
+        &project,
+        &cache,
+        &["hub_customer.dv_load_ts", "loaded_at", "--dry-run"],
+    );
+    assert_eq!(ran.code, 0, "{}", ran.stderr);
+    assert!(
+        one_line(&ran.stdout).contains(
+            "snapshots/snap1.sql:3:21 snap1 is a snapshot and reads dv_load_ts here: dbt \
+             S2 does not change the select of a snapshot. The snapshot has an error at \
+             this place until it is changed."
+        ),
+        "{}",
+        ran.stdout
+    );
+    let ran = rename(&project, &cache, &[HUB_KEY[0], HUB_KEY[1], "--dry-run"]);
+    assert_eq!(ran.code, 0, "{}", ran.stderr);
+    let report = one_line(&ran.stdout);
+    for expected in [
+        "models/marts/m_list.sql:1:8 {{ cols_csv(['hub_customer_hkey', 'customer_bk']) }} \
+         writes hub_customer_hkey here, and the name is in its arguments, where dbt S2 \
+         does not change it. The model has an error at this place until it is changed.",
+        "models/marts/m_set.sql:2:8 {{ keys | join(', ') }} writes hub_customer_hkey \
+         here, and the name stands in the {% set %} at models/marts/m_set.sql:1:17. The \
+         model has an error at this place until it is changed.",
+        "23 other places spell hub_customer_hkey",
+    ] {
+        assert!(report.contains(expected), "{expected}\n{}", ran.stdout);
+    }
+}

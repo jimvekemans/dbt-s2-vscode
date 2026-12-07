@@ -8,7 +8,7 @@ use s2_project::{NodeKind, ProjectNode};
 use s2_sql::TextSpan;
 
 use crate::World;
-use crate::column::{display_node, find_error_line, find_star_outputs};
+use crate::column::{Ambiguity, display_node, find_error_line, find_star_outputs};
 use crate::macros::find_macro_definitions;
 use crate::origin::{Origin, find_symbol_origin};
 use crate::refusal::Refusal;
@@ -179,7 +179,7 @@ fn find_sql_name(
     view: &ModelView,
     offset: usize,
 ) -> Result<Found, Refusal> {
-    if let Some(line) = find_error_line(view) {
+    if let Some(line) = find_error_line(view, Ambiguity::Error) {
         return Err(Refusal::FileError {
             file: view.path.clone(),
             line,
