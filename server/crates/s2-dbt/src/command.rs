@@ -70,22 +70,31 @@ pub struct ProjectSettings {
     pub vars: Option<String>,
 }
 
-const SELECTION_FLAGS: [&str; 4] = ["--select", "-s", "--models", "-m"];
+const SELECTION_FLAGS: [&str; 5] = ["--select", "-s", "--models", "-m", "--selector"];
+
+/// The short flags that take a value, which may be written right after them.
+const SHORT_FLAGS_WITH_VALUE: [&str; 3] = ["-t", "-s", "-m"];
 
 /// The arguments after the program: the command and its selection, the project
 /// settings, then `build_args`. A flag of `build_args` replaces the same flag of the
-/// settings; one that selects is left out, the selection being the command's.
+/// settings; one that selects is left out, the selection being the command's. A model
+/// named like a flag is refused.
 pub fn compose_arguments(
     command: DbtCommand,
     model: Option<&str>,
     settings: &ProjectSettings,
     build_args: &[String],
-) -> Vec<String> {
+) -> Result<Vec<String>, String> {
+    if let Some(model) = model.filter(|model| model.starts_with('-')) {
+        return Err(format!(
+            "dbt S2 cannot run dbt on a model named {model}: dbt would read the name as a flag."
+        ));
+    }
     let user_args = drop_selection(build_args);
     let user_flags: Vec<String> = user_args
         .iter()
         .filter(|argument| argument.starts_with('-'))
-        .map(|argument| name_flag(argument).to_string())
+        .map(|argument| read_flag(argument).0.to_string())
         .collect();
     let selection = model.and_then(|model| command.selection(model));
     let settings_flags = [
@@ -97,7 +106,7 @@ pub fn compose_arguments(
         .into_iter()
         .filter_map(|(flag, value)| Some((flag, value?.clone())))
         .filter(|(flag, _)| !user_flags.iter().any(|user| user == flag));
-    std::iter::once(command.verb().to_string())
+    Ok(std::iter::once(command.verb().to_string())
         .chain(
             selection
                 .into_iter()
@@ -105,15 +114,32 @@ pub fn compose_arguments(
         )
         .chain(ours.flat_map(|(flag, value)| [flag.to_string(), value]))
         .chain(user_args)
-        .collect()
+        .collect())
 }
 
-/// The long name of a flag, without a value given with `=`.
-fn name_flag(argument: &str) -> &str {
-    let name = argument.split('=').next().unwrap_or(argument);
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FlagValue {
+    /// `--target=dev`, `-tdev`.
+    Attached,
+    /// `--target dev`, or no value.
+    Apart,
+}
+
+/// The flag an argument is, `-t` as `--target`, and where its value stands.
+fn read_flag(argument: &str) -> (&str, FlagValue) {
+    let short = argument.get(..2).filter(|prefix| {
+        !argument.starts_with("--")
+            && argument.len() > 2
+            && SHORT_FLAGS_WITH_VALUE.contains(prefix)
+    });
+    let (name, value) = match (short, argument.split_once('=')) {
+        (Some(short), _) => (short, FlagValue::Attached),
+        (None, Some((name, _))) => (name, FlagValue::Attached),
+        (None, None) => (argument, FlagValue::Apart),
+    };
     match name {
-        "-t" => "--target",
-        other => other,
+        "-t" => ("--target", value),
+        other => (other, value),
     }
 }
 
@@ -121,10 +147,10 @@ fn drop_selection(build_args: &[String]) -> Vec<String> {
     let mut kept = Vec::new();
     let mut in_selection = false;
     for argument in build_args {
-        let flag = argument.starts_with('-').then(|| name_flag(argument));
+        let flag = argument.starts_with('-').then(|| read_flag(argument));
         match flag {
-            Some(name) if SELECTION_FLAGS.contains(&name) => {
-                in_selection = !argument.contains('=');
+            Some((name, value)) if SELECTION_FLAGS.contains(&name) => {
+                in_selection = value == FlagValue::Apart;
             }
             Some(_) => {
                 in_selection = false;

@@ -557,6 +557,11 @@ impl Sides<'_> {
             self.check.renames.get(&id).cloned()
         };
         for (before, after) in old.iter().zip(new) {
+            if self.excused_old_at(before.defined_at)
+                || self.excused_new_at(after.defined_at)
+            {
+                continue;
+            }
             let expected = renamed_outputs(&before.name).unwrap_or(before.name.clone());
             let mut problems = Vec::new();
             if !same_column(&expected, &after.name) {

@@ -254,6 +254,9 @@ fn describe_look_at(changes: &ChangeSet) -> Option<String> {
             place.at.column
         ));
         lines.push(format!("      {}", place.text));
+        if let Some(reason) = &place.reason {
+            lines.push(wrap(reason, 6, 6));
+        }
     }
     Some(lines.join("\n"))
 }

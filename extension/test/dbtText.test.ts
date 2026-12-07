@@ -58,6 +58,15 @@ test("dbt comes from the setting, expanded, else from the PATH", () => {
   assert.equal(chooseDbtProgram("/opt/dbt/target/release/dbt", "/w", "/home/me"), "/opt/dbt/target/release/dbt");
 });
 
+test("a setting without a slash is a program name for the PATH, not a file of the workspace", () => {
+  assert.equal(chooseDbtProgram("dbtf", "/w", "/home/me"), "dbtf");
+  assert.equal(chooseDbtProgram(" dbt-fusion ", "/w", "/home/me"), "dbt-fusion");
+  assert.equal(chooseDbtProgram("./dbtf", "/w", "/home/me"), "/w/./dbtf");
+  assert.equal(chooseDbtProgram("${workspaceFolder}/bin/dbt", "/w", "/home/me"), "/w/bin/dbt");
+  assert.equal(chooseDbtProgram("~", "/w", "/home/me"), "/home/me");
+  assert.match(manifest().contributes.configuration.properties["dbtS2.dbt.path"].markdownDescription, /without a `\/`/);
+});
+
 test("build arguments keep only strings", () => {
   assert.deepEqual(readBuildArgs(["--defer", 3, "--state", null, "prod"]), ["--defer", "--state", "prod"]);
   assert.deepEqual(readBuildArgs("--defer"), []);

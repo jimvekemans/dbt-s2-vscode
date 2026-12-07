@@ -34,9 +34,17 @@ impl ProjectFiles for Vault {
     }
 
     fn list_files(&self) -> Vec<PathBuf> {
-        self.files.keys().cloned().collect()
+        self.files
+            .keys()
+            .filter(|path| !path.starts_with(PACKAGES))
+            .cloned()
+            .collect()
     }
 }
+
+/// Where the files of a package stand: `dbt_packages/<package>/models/...`, read but not
+/// listed, as the server lists the project's files.
+const PACKAGES: &str = "dbt_packages";
 
 /// The files of `rename_vault`, project-relative.
 pub(crate) fn read_fixture_files(project: &str) -> BTreeMap<PathBuf, String> {
@@ -124,8 +132,35 @@ impl Vault {
                 nodes.insert(node.id.clone(), node);
             }
         }
+        let mut package_models = Vec::new();
+        for path in files.keys() {
+            let Ok(inside) = path.strip_prefix(PACKAGES) else {
+                continue;
+            };
+            let package = inside.iter().next().unwrap().to_string_lossy().to_string();
+            let relative = inside.strip_prefix(&package).unwrap().to_path_buf();
+            let name = path.file_stem().unwrap().to_string_lossy().to_string();
+            let id = NodeId(format!("model.{package}.{name}"));
+            let facts = ModelFacts {
+                name: name.clone(),
+                chunks: None,
+                incremental: false,
+            };
+            renderer.models.insert(id.clone(), facts);
+            package_models.push((id, relative, path.clone()));
+        }
         for (name, path) in &model_paths {
             let node = build_model(&renderer, &facts, &files, name, path);
+            nodes.insert(node.id.clone(), node);
+        }
+        for (id, relative, path) in package_models {
+            let mut node = build_model(&renderer, &facts, &files, &id.0, &path);
+            let name = path.file_stem().unwrap().to_string_lossy().to_string();
+            node.relation = RelationKey::new(PACKAGES, &name);
+            node.name = name;
+            node.id = id;
+            node.file_path = Some(relative);
+            node.yaml_path = None;
             nodes.insert(node.id.clone(), node);
         }
         let snapshot = ProjectSnapshot {
@@ -281,7 +316,10 @@ fn build_model(
     name: &str,
     path: &Path,
 ) -> ProjectNode {
-    let id = model_id(name);
+    let id = match name.contains('.') {
+        true => NodeId(name.to_string()),
+        false => model_id(name),
+    };
     renderer.reads.borrow_mut().clear();
     let renders = renderer.render_model(&id, &files[path]).unwrap();
     let depends_on = renderer
@@ -374,8 +412,10 @@ fn read_pair(content: &str) -> Option<(&str, &str)> {
 fn read_properties(files: &BTreeMap<PathBuf, String>) -> Properties {
     let mut properties = Properties::default();
     for (path, text) in files {
-        if path.extension().is_none_or(|ext| ext != "yml") || path.starts_with("tests")
-        {
+        let yaml = path
+            .extension()
+            .is_some_and(|ext| ext == "yml" || ext == "yaml");
+        if !yaml || path.starts_with("tests") || path.starts_with(PACKAGES) {
             continue;
         }
         let file_name = path.file_name().unwrap().to_string_lossy();

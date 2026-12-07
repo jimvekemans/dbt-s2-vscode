@@ -3,7 +3,7 @@
 
 use std::cell::Cell;
 use std::future::Future;
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use dbt_clap_core::{CliParser, from_lib};
 use dbt_common::tracing::FsTraceConfigBuilder;
@@ -27,6 +27,9 @@ thread_local! {
 
 static TOKIO: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
 static TRACING: OnceLock<Arc<dyn TracingConfigProvider>> = OnceLock::new();
+/// Held while tracing is looked up or set up: the fork refuses a second set-up, so a
+/// thread that opens an engine while another sets tracing up waits and finds it done.
+static TRACING_SETUP: Mutex<()> = Mutex::new(());
 
 fn tokio_runtime() -> Result<&'static tokio::runtime::Runtime, EngineError> {
     if let Some(runtime) = TOKIO.get() {
@@ -97,6 +100,7 @@ pub(crate) fn prepare_tracing(
     first_pass: &PassArgs,
     messages: EngineMessages,
 ) -> Result<TracingFeature, EngineError> {
+    let _setting_up = TRACING_SETUP.lock().unwrap_or_else(PoisonError::into_inner);
     let provider = match TRACING.get() {
         Some(provider) => provider.clone(),
         None => {

@@ -182,9 +182,9 @@ struct State {
     vars: Option<String>,
     /// Renames and code actions handed to the worker and not answered yet.
     refactors: HashMap<RequestId, (RefactorKind, Arc<AtomicBool>)>,
-    /// `(old, new)` URIs of files a rename answered with: the editor announces them as
-    /// file renames, and their `ref`s are changed already.
-    planned_renames: Vec<(String, String)>,
+    /// Files a rename answered with: the editor announces them as file renames, and
+    /// their `ref`s are changed already.
+    planned_renames: Vec<crate::refactor::PlannedFileRename>,
     /// Runs of dbt: their lenses, problems and list.
     dbt: DbtRunState,
     /// Checks of models against the warehouse.
@@ -1161,8 +1161,7 @@ fn end_dbt_run(
             );
         }
     };
-    let ended = state.dbt.end_run(state.analysis.as_ref(), params);
-    let (ended, touched) = match ended {
+    let ended = match state.dbt.end_run(state.analysis.as_ref(), params) {
         Ok(ended) => ended,
         Err(message) => {
             return Response::new_err(
@@ -1172,11 +1171,24 @@ fn end_dbt_run(
             );
         }
     };
-    for uri in touched {
+    for message in ended.unkept {
+        let params = LogMessageParams {
+            typ: MessageType::WARNING,
+            message,
+        };
+        send(
+            connection,
+            Notification::new(LogMessage::METHOD.to_string(), params),
+        );
+    }
+    for uri in ended.touched {
         republish_diagnostics(connection, state, &uri);
     }
     refresh_code_lenses(connection, state);
-    Response::new_ok(request.id, serde_json::to_value(ended).unwrap_or_default())
+    Response::new_ok(
+        request.id,
+        serde_json::to_value(ended.ended).unwrap_or_default(),
+    )
 }
 
 fn apply_event(connection: &Connection, state: &mut State, event: WorkerEvent) {
@@ -3197,8 +3209,9 @@ fn start_refactor(
         return send(connection, answer_without_project(id, ask, why));
     };
     let kind = ask.kind();
+    let replaces = matches!(ask, RefactorAsk::Rename { .. });
     for (running, cancel) in state.refactors.values() {
-        if kind == RefactorKind::Rename && *running == kind {
+        if replaces && *running == RefactorKind::Rename {
             cancel.store(true, Ordering::Relaxed);
         }
     }
@@ -3297,17 +3310,37 @@ fn forget_planned_renames(
     files
         .into_iter()
         .filter(|file| {
-            let pair = (file.old_uri.clone(), file.new_uri.clone());
-            let planned = state
-                .planned_renames
-                .iter()
-                .position(|known| *known == pair);
-            if let Some(position) = planned {
-                state.planned_renames.remove(position);
-            }
-            planned.is_none()
+            let planned = state.planned_renames.iter().position(|known| {
+                known.old_uri == file.old_uri && known.new_uri == file.new_uri
+            });
+            let Some(position) = planned else {
+                return true;
+            };
+            let known = state.planned_renames.remove(position);
+            // A preview that was discarded made no edit: this rename is the person's own.
+            !is_planned_edit_made(&state.documents, known.sign.as_ref())
         })
         .collect()
+}
+
+/// Whether the edit stands in its document; a document that is not open cannot say.
+fn is_planned_edit_made(
+    documents: &crate::documents::DocumentStore,
+    sign: Option<&crate::protocol::PlannedEdit>,
+) -> bool {
+    let Some(edit) = sign else {
+        return true;
+    };
+    let Some(document) = documents.find(&edit.uri) else {
+        return true;
+    };
+    let at = s2_sql::Utf16Position {
+        line: edit.range.start.line,
+        character: edit.range.start.character,
+    };
+    s2_sql::SqlText::new(&document.text)
+        .byte_offset_of_utf16(at)
+        .is_some_and(|offset| document.text[offset..].starts_with(&edit.new_text))
 }
 
 /// Before the project is read, and for scratch SQL: no rename, the quick fixes alone.

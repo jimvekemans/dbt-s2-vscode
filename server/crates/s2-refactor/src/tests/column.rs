@@ -774,3 +774,335 @@ fn a_key_setting_in_a_config_call_follows_the_rename() {
     ));
     assert!(!crate::verify_change_set(&vault.world(), &more).is_proven());
 }
+
+/// `rename_vault` with every kind of place a rename of the hub key could miss.
+fn hostile_vault() -> Vault {
+    let vault = Vault::rename_vault();
+    let mut files = vault.files.clone();
+    for name in ["link_customer_order", "sat_customer"] {
+        let old = format!("models/raw_vault/{name}.yml");
+        let text = files.remove(Path::new(&old)).unwrap();
+        files.insert(format!("models/raw_vault/{name}.yaml").into(), text);
+    }
+    let hub = format!(
+        "{{{{ config(\n    indexes=[{{'columns': ['hub_customer_hkey'], 'unique': true}}],\n    \
+         merge_update_columns=['hub_customer_hkey', 'customer_bk'],\n    \
+         post_hook=\"analyze table hub_customer columns hub_customer_hkey\"\n) }}}}\n{}",
+        vault.text("models/raw_vault/hub_customer.sql")
+    );
+    let keys = format!(
+        "-- one row per hub_customer_hkey\n{}",
+        vault.text("models/marts/customer_keys.sql")
+    );
+    let added = [
+        ("models/raw_vault/hub_customer.sql", hub.as_str()),
+        ("models/marts/customer_keys.sql", keys.as_str()),
+        (
+            "tests/hub_check.sql",
+            "select * from {{ ref('hub_customer') }} where hub_customer_hkey is null\n",
+        ),
+        (
+            "analyses/an1.sql",
+            "select hub_customer_hkey from {{ ref('hub_customer') }}\n",
+        ),
+        (
+            "models/extras.yml",
+            r#"version: 2
+
+exposures:
+  - name: dash
+    depends_on:
+      - ref('hub_customer')
+
+unit_tests:
+  - name: ut_hub
+    model: hub_customer
+    given:
+      - input: source('raw', 'hub_customer')
+        rows:
+          - {hub_customer_hkey: a, customer_bk: b, dv_load_ts: 2020-01-01}
+    expect:
+      rows:
+        - {hub_customer_hkey: a, customer_bk: b}
+
+semantic_models:
+  - name: sm
+    model: ref('hub_customer')
+    entities:
+      - name: cust
+        expr: hub_customer_hkey
+"#,
+        ),
+        (
+            "models/marts/rel.yml",
+            r#"version: 2
+
+models:
+  - name: customer_keys
+    columns:
+      - name: hub_customer_hkey
+        data_tests:
+          - relationships:
+              arguments:
+                to: ref('sat_customer')
+                field: customer_name
+          - relationships:
+              arguments:
+                to: ref('hub_customer')
+                field: hub_customer_hkey
+          - relationships: {to: ref('hub_customer'), field: hub_customer_hkey}
+          - dbt_utils.relationships_where:
+              to: ref('hub_customer')
+              field: hub_customer_hkey
+              from_condition: "hub_customer_hkey is not null"
+          - my_foreign_key:
+              to: ref('hub_customer')
+              field: hub_customer_hkey
+"#,
+        ),
+        (
+            "dbt_packages/pkg/models/pkg_model.sql",
+            "select hub_customer_hkey from {{ ref('hub_customer') }}\n",
+        ),
+        (
+            "dbt_packages/pkg/models/marts/dim_customer.sql",
+            "select customer_bk,\n    hub_customer_hkey\nfrom {{ ref('hub_customer') }}\n",
+        ),
+    ];
+    for (path, text) in added {
+        files.insert(path.into(), text.to_string());
+    }
+    Vault::from_files(files)
+}
+
+#[test]
+fn every_place_that_spells_the_old_name_is_an_edit_a_listed_place_or_another_column() {
+    let vault = hostile_vault();
+    let changes = hub_key(&vault);
+    let place = |file: &Path, span: s2_sql::TextSpan| {
+        let at = SqlText::new(vault.text(&file.display().to_string()))
+            .line_column(span.start);
+        format!("{}:{}:{}", file.display(), at.line, at.column)
+    };
+    let mut other = Vec::new();
+    for (file, text) in &vault.files {
+        for at in crate::names::find_words(text, OLD) {
+            let span = s2_sql::TextSpan::new(at, at + OLD.len());
+            let covers = |other: &Path, taken: s2_sql::TextSpan| {
+                other == file && taken.contains(span)
+            };
+            let listed = changes
+                .edits
+                .iter()
+                .any(|edit| covers(&edit.file, edit.span))
+                || changes
+                    .by_hand
+                    .iter()
+                    .any(|hand| covers(&hand.file, hand.span))
+                || changes
+                    .look_at
+                    .iter()
+                    .any(|look| covers(&look.file, look.span));
+            if !listed {
+                other.push(place(file, span));
+            }
+        }
+    }
+    // The macro's line, which the place to change by hand names, and the places a
+    // traced model or a YAML key says are another column.
+    let expected = [
+        "macros/without_ghost_customer.sql:3:7",
+        "models/marts/customer_orders.sql:7:21",
+        "models/marts/customer_orders.sql:12:19",
+        "models/marts/customer_orders.sql:33:29",
+        "models/marts/customer_orders.sql:34:25",
+        "models/marts/customer_orders.sql:39:5",
+        "models/marts/customer_orders.sql:47:10",
+        "models/marts/customer_orders_lost.sql:7:21",
+        "models/marts/customer_orders_lost.sql:15:21",
+        "models/marts/customers_with_orders.sql:7:21",
+        "models/marts/customers_with_orders.sql:14:26",
+        "models/marts/dim_customer.sql:7:54",
+        "models/marts/marts.yml:9:19",
+        "models/marts/rel.yml:6:15",
+        "models/raw_vault/hub_customer.sql:9:7",
+        "models/raw_vault/link_customer_order.sql:1:34",
+        "models/raw_vault/link_customer_order.yaml:9:15",
+        "models/raw_vault/sat_customer.sql:1:8",
+        "models/raw_vault/sat_customer.yaml:7:19",
+        "models/raw_vault/sat_customer.yaml:8:18",
+        "models/raw_vault/sat_customer.yaml:12:38",
+        "models/raw_vault/sat_customer.yaml:14:15",
+        "models/sources.yml:10:19",
+        "models/sources.yml:18:19",
+        "models/sources.yml:32:19",
+    ];
+    assert_eq!(other, expected);
+    assert_eq!(
+        changes.other_places.as_ref().unwrap().count,
+        expected.len() - 1
+    );
+
+    let edited = |file: &str, reason: &str| {
+        changes.edits.iter().any(|edit| {
+            edit.file == Path::new(file) && edit.reason.as_deref() == Some(reason)
+        })
+    };
+    assert!(edited(
+        "models/raw_vault/hub_customer.sql",
+        "indexes in config()"
+    ));
+    assert!(edited(
+        "models/raw_vault/link_customer_order.yaml",
+        "relationships test, field"
+    ));
+    assert!(edited(
+        "models/raw_vault/sat_customer.yaml",
+        "relationships test, field"
+    ));
+    let fields = changes
+        .edits
+        .iter()
+        .filter(|edit| edit.file == Path::new("models/marts/rel.yml"))
+        .map(|edit| place(&edit.file, edit.span))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        fields,
+        [
+            "models/marts/rel.yml:15:24",
+            "models/marts/rel.yml:16:61",
+            "models/marts/rel.yml:19:22"
+        ]
+    );
+
+    let looks: Vec<(String, Option<&str>)> = changes
+        .look_at
+        .iter()
+        .map(|look| (place(&look.file, look.span), look.reason.as_deref()))
+        .collect();
+    let test = "This file is a singular test. dbt S2 does not trace tests, so what the name \
+                means here is not known.";
+    let analysis = "This file is an analysis. dbt S2 does not trace analyses, so what the \
+                    name means here is not known.";
+    assert_eq!(
+        looks,
+        [
+            ("analyses/an1.sql:1:8".to_string(), Some(analysis)),
+            ("models/extras.yml:14:14".to_string(), None),
+            ("models/extras.yml:17:12".to_string(), None),
+            ("models/extras.yml:24:15".to_string(), None),
+            ("models/marts/customer_keys.sql:1:16".to_string(), None),
+            ("models/marts/rel.yml:20:32".to_string(), None),
+            ("models/marts/rel.yml:23:22".to_string(), None),
+            ("models/raw_vault/hub_customer.sql:3:28".to_string(), None),
+            ("models/raw_vault/hub_customer.sql:4:51".to_string(), None),
+            ("models/raw_vault/hub_customer.yml:5:40".to_string(), None),
+            ("tests/hub_check.sql:1:47".to_string(), Some(test)),
+        ]
+    );
+
+    let packaged: Vec<String> = changes
+        .by_hand
+        .iter()
+        .filter(|hand| hand.file.starts_with("dbt_packages"))
+        .map(|hand| place(&hand.file, hand.span))
+        .collect();
+    assert_eq!(
+        packaged,
+        [
+            "dbt_packages/pkg/models/marts/dim_customer.sql:2:5",
+            "dbt_packages/pkg/models/pkg_model.sql:1:8",
+        ]
+    );
+    let hand = changes
+        .by_hand
+        .iter()
+        .find(|hand| hand.file == Path::new("dbt_packages/pkg/models/pkg_model.sql"))
+        .unwrap();
+    assert_eq!(
+        hand.reason,
+        "pkg_model belongs to the package pkg and reads hub_customer_hkey here: a rename \
+         does not change a package. The model has an error at this place until it is \
+         changed."
+    );
+    // The project's dim_customer is edited as before, not taken for the package's.
+    assert!(edited(
+        "models/marts/dim_customer.sql",
+        "dim_customer keeps its column"
+    ));
+    assert_eq!(changes.proof, crate::Proof::ReadAgain { models: 8 });
+}
+
+#[test]
+fn a_model_rename_reads_yaml_files_and_lists_what_names_the_model_and_is_not_changed() {
+    let vault = hostile_vault();
+    let world = vault.world();
+    let thing = crate::Thing::Model(super::vault::model_id("hub_customer"));
+    let changes = plan_rename(&world, &thing, "hub_client").unwrap();
+    let place = |file: &Path, at: s2_sql::LineColumn| {
+        format!("{}:{}:{}", file.display(), at.line, at.column)
+    };
+    let tests: Vec<String> = changes
+        .edits
+        .iter()
+        .filter(|edit| edit.reason.as_deref() == Some("relationships test, to"))
+        .map(|edit| place(&edit.file, edit.at))
+        .collect();
+    assert_eq!(
+        tests,
+        [
+            "models/marts/rel.yml:14:26",
+            "models/marts/rel.yml:16:38",
+            "models/marts/rel.yml:18:24",
+            "models/raw_vault/link_customer_order.yaml:13:26",
+            "models/raw_vault/sat_customer.yaml:18:26",
+        ]
+    );
+    let looks: Vec<String> = changes
+        .look_at
+        .iter()
+        .map(|look| place(&look.file, look.at))
+        .collect();
+    assert_eq!(
+        looks,
+        [
+            "models/extras.yml:6:14",
+            "models/extras.yml:10:12",
+            "models/extras.yml:21:17",
+            "models/marts/rel.yml:22:24",
+        ]
+    );
+    let packaged: Vec<(String, &str)> = changes
+        .by_hand
+        .iter()
+        .filter(|hand| hand.file.starts_with("dbt_packages"))
+        .map(|hand| (place(&hand.file, hand.at), hand.reason.as_str()))
+        .collect();
+    assert_eq!(
+        packaged,
+        [
+            (
+                "dbt_packages/pkg/models/marts/dim_customer.sql:1:1".to_string(),
+                "dim_customer belongs to the package pkg and reads the model: a rename \
+                 does not change a package."
+            ),
+            (
+                "dbt_packages/pkg/models/pkg_model.sql:1:1".to_string(),
+                "pkg_model belongs to the package pkg and reads the model: a rename does \
+                 not change a package."
+            ),
+        ]
+    );
+}
+
+#[test]
+fn a_model_rename_onto_a_file_that_exists_is_refused() {
+    let vault = Vault::rename_vault()
+        .with_files(&[("models/raw_vault/hub_client.yml", "version: 2\n")]);
+    let thing = crate::Thing::Model(super::vault::model_id("hub_customer"));
+    let refusal = plan_rename(&vault.world(), &thing, "hub_client").unwrap_err();
+    assert_eq!(
+        crate::describe_refusal(&refusal),
+        "models/raw_vault/hub_client.yml exists already."
+    );
+}

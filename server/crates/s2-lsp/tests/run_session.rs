@@ -48,6 +48,10 @@ const TESTS: &[Test] = &[
         "a_refusal_in_a_macros_output_is_placed_on_the_macro_call",
         a_refusal_in_a_macros_output_is_placed_on_the_macro_call,
     ),
+    (
+        "a_file_that_is_no_model_is_refused",
+        a_file_that_is_no_model_is_refused,
+    ),
 ];
 
 fn main() {
@@ -317,6 +321,31 @@ impl Client {
             "exitCode": 1,
         });
         self.request("dbtS2/dbtRunEnded", params)
+    }
+
+    /// The message of the error a request is refused with.
+    fn request_error(&mut self, method: &str, params: Value) -> String {
+        self.writer
+            .set_read_timeout(Some(Duration::from_secs(30)))
+            .unwrap();
+        self.next_id += 1;
+        let id = RequestId::from(self.next_id);
+        self.send(Request::new(id.clone(), method.to_string(), params).into());
+        let message = loop {
+            if let Some(position) =
+                self.responses.iter().position(|found| found.id == id)
+            {
+                match self.responses.remove(position).response_result {
+                    Ok(result) => panic!("{method} answered {result}"),
+                    Err(error) => break error.message,
+                }
+            }
+            self.receive();
+        };
+        self.writer
+            .set_read_timeout(Some(Duration::from_secs(300)))
+            .unwrap();
+        message
     }
 
     /// The titles of the lenses of a file.
@@ -706,6 +735,56 @@ fn lenses_and_problems_survive_a_restart() {
             .problems(STAGING_YAML)
             .is_none_or(|problems| problems.is_empty()),
         "the problems of a file saved since the run are not read back"
+    );
+    client.shutdown();
+}
+
+fn a_file_that_is_no_model_is_refused() {
+    let scratch = scratch_root().join("no-model");
+    let _ = std::fs::remove_dir_all(&scratch);
+    copy_directory(&running(), &scratch.join("running"));
+    let project = scratch.join("running/shop");
+    for (file, text) in [
+        ("tests/singular.sql", "select 1 where false\n"),
+        ("analyses/look.sql", "select 1\n"),
+    ] {
+        std::fs::create_dir_all(project.join(file).parent().unwrap()).unwrap();
+        std::fs::write(project.join(file), text).unwrap();
+    }
+    let mut client = Client::resume(scratch, json!({}));
+    for file in [
+        "macros/generate_alias_name.sql",
+        "tests/singular.sql",
+        "analyses/look.sql",
+        STAGING_YAML,
+    ] {
+        let uri = client.uri(file);
+        let refused = client.request_error(
+            "dbtS2/dbtCommand",
+            json!({"command": "buildModel", "uri": uri}),
+        );
+        assert_eq!(
+            refused, "dbt S2: open a model of the project first.",
+            "{file}"
+        );
+    }
+    // A model the project has not read yet is still the file's name.
+    let new_model = "models/marts/new_model.sql";
+    std::fs::write(client.root.join(new_model), "select 1\n").unwrap();
+    let uri = client.uri(new_model);
+    let line = client.request(
+        "dbtS2/dbtCommand",
+        json!({"command": "buildModel", "uri": uri}),
+    );
+    assert_eq!(line["arguments"], json!(["build", "--select", "new_model"]));
+    let uri = client.uri(STAGING);
+    let line = client.request(
+        "dbtS2/dbtCommand",
+        json!({"command": "buildModel", "uri": uri}),
+    );
+    assert_eq!(
+        line["arguments"],
+        json!(["build", "--select", "stg_orders"])
     );
     client.shutdown();
 }

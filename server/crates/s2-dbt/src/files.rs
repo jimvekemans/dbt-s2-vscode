@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use serde::Deserialize;
+use serde::{Deserialize, Deserializer};
 
 pub const RESULTS_FILE: &str = "run_results.json";
 pub const MANIFEST_FILE: &str = "manifest.json";
@@ -42,6 +42,20 @@ pub struct NodeResult {
 pub struct ManifestFile {
     #[serde(default)]
     pub nodes: BTreeMap<String, ManifestNode>,
+    /// Beside `nodes`, not in it.
+    #[serde(default, deserialize_with = "read_nodes_leniently")]
+    pub unit_tests: BTreeMap<String, ManifestNode>,
+}
+
+/// An entry that is not what dbt writes is left out; the others are kept.
+fn read_nodes_leniently<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<BTreeMap<String, ManifestNode>, D::Error> {
+    let found = BTreeMap::<String, serde_json::Value>::deserialize(deserializer)?;
+    Ok(found
+        .into_iter()
+        .filter_map(|(id, node)| Some((id, serde_json::from_value(node).ok()?)))
+        .collect())
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -51,6 +65,9 @@ pub struct ManifestNode {
     pub original_file_path: Option<String>,
     #[serde(default)]
     pub attached_node: Option<String>,
+    /// Of a unit test: the model it tests.
+    #[serde(default)]
+    pub tested_node_unique_id: Option<String>,
     #[serde(default)]
     pub column_name: Option<String>,
     #[serde(default)]

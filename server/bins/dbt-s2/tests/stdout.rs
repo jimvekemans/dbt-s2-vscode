@@ -78,6 +78,14 @@ fn printing_commands(
             "",
         ),
         ("corpus", with_project("corpus", &[]), ""),
+        (
+            "rename",
+            with_project(
+                "rename",
+                &["customer_orders.total_amount", "total", "--dry-run"],
+            ),
+            "",
+        ),
     ]
 }
 

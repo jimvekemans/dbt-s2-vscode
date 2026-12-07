@@ -31,6 +31,15 @@ pub fn find_test_place(
         .unwrap_or_else(|| place_name(&lines, owner))
 }
 
+/// The unit test's own `- name:` entry in `yaml`; else line 1.
+pub fn find_unit_test_place(yaml: &str, name: &str) -> Place {
+    let lines: Vec<&str> = yaml.lines().collect();
+    match find_entry(&lines, 0..lines.len(), name) {
+        Some(entry) => place_name(&lines, entry),
+        None => Place::at(0, 0),
+    }
+}
+
 fn indent_of(line: &str) -> usize {
     line.len() - line.trim_start().len()
 }
@@ -48,10 +57,9 @@ fn unquote(text: &str) -> &str {
 /// The value of `- name: <value>` on the line, with its byte offset.
 fn read_entry_name(line: &str) -> Option<(usize, &str)> {
     let rest = line.trim_start().strip_prefix('-')?.trim_start();
-    let value = rest.strip_prefix("name:")?;
-    let value = value.split(" #").next().unwrap_or(value).trim();
-    let start = line.len() - line.trim_start().len();
-    let offset = line[start..].find(value).map(|found| start + found)?;
+    let after_key = rest.strip_prefix("name:")?;
+    let value = after_key.split(" #").next().unwrap_or(after_key).trim();
+    let offset = line.len() - after_key.len() + after_key.find(value)?;
     Some((offset, value))
 }
 
@@ -208,6 +216,18 @@ models:
             &names(&["expression_is_true", "dbt_utils.expression_is_true"]),
         );
         assert_eq!(shown(on_model), (4, 8, 36));
+    }
+
+    #[test]
+    fn a_name_that_is_part_of_its_key_is_found_at_its_value() {
+        let yaml = "models:\n  - name: a\n    columns:\n      - name: name\n";
+        assert_eq!(shown(find_test_place(yaml, "a", None, &[])), (1, 10, 11));
+        assert_eq!(
+            shown(find_test_place(yaml, "a", Some("name"), &[])),
+            (3, 14, 18)
+        );
+        let quoted = "models:\n  - name: 'n'\n";
+        assert_eq!(shown(find_test_place(quoted, "n", None, &[])), (1, 10, 13));
     }
 
     #[test]

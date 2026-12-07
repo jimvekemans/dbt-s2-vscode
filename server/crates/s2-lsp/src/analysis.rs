@@ -479,6 +479,13 @@ impl ProjectIndex {
         index
     }
 
+    /// Every model's template path with its text as it was read for this index.
+    pub fn indexed_templates(&self) -> impl Iterator<Item = (&PathBuf, &str)> {
+        self.files
+            .iter()
+            .filter_map(|(path, node)| Some((path, self.templates.get(node)?.as_str())))
+    }
+
     /// The text of a model's template as it was read for this index.
     pub fn indexed_template(&self, relative: &Path) -> Option<&str> {
         let node = self.files.get(relative)?;

@@ -2,7 +2,6 @@
 //! the editor puts on each model after one.
 
 use std::cell::OnceCell;
-use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -19,7 +18,7 @@ pub fn show_runs(args: &RunsArgs) -> miette::Result<ExitCode> {
         .clone()
         .unwrap_or_else(|| prepare_default_cache_dir(&args.project));
     let runs = s2_dbt::read_runs(&cache_dir.join(s2_dbt::RUNS_FILE));
-    let _ = std::io::stdout().write_all(s2_dbt::write_runs_rows(&runs).as_bytes());
+    say!("{}", s2_dbt::write_runs_rows(&runs));
     Ok(ExitCode::SUCCESS)
 }
 
@@ -100,7 +99,7 @@ pub fn show_outcome(cli: &Cli, args: &OutcomeArgs) -> miette::Result<ExitCode> {
         printed.push_str(&message.text);
         printed.push('\n');
     }
-    let _ = std::io::stdout().write_all(printed.as_bytes());
+    say!("{printed}");
     Ok(ExitCode::SUCCESS)
 }
 
