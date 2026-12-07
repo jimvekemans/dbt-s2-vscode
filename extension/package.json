@@ -451,13 +451,13 @@
           "additionalProperties": {
             "type": "string"
           },
-          "markdownDescription": "Environment variables for `env_var()`. These win over `.env` files and your shell.",
+          "markdownDescription": "Environment variables for `env_var()`. These win over `.env` files and your shell, except `PATH` and names that start with `LD_`: only your shell sets those, and they are left out here.",
           "scope": "resource"
         },
         "dbtS2.envFile": {
           "type": "string",
           "default": "",
-          "markdownDescription": "An extra `.env` file to read, after `.env` and `.devcontainer/.env`. Relative paths start at the workspace folder.",
+          "markdownDescription": "An extra `.env` file to read, after `.env` and `.devcontainer/.env`. Relative paths start at the workspace folder. `PATH` and names that start with `LD_` in it are left out: only your shell sets those.",
           "scope": "resource"
         },
         "dbtS2.language.auto": {

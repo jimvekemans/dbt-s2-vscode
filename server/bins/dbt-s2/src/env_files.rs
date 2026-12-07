@@ -1,6 +1,6 @@
 //! The `.env` files the editor reads, read the same way on the command line: the
 //! same files in the same order, the same format, and a file's value wins over the
-//! shell's. Mirrors `extension/src/env.ts`.
+//! shell's, except for the names only the shell sets. Mirrors `extension/src/env.ts`.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -50,25 +50,53 @@ pub fn gather_env_file_candidates(
     unique
 }
 
-/// The variables the files set over `shell`, each with its origin; a file that
-/// cannot be read is skipped. Each file's `${NAME}` sees the shell and earlier files.
-pub fn read_env_files(
-    files: &[PathBuf],
-    shell: &Env,
-) -> BTreeMap<String, (String, Origin)> {
+/// `PATH` and `LD_*` choose which program runs and what it loads: only the shell
+/// sets them.
+pub fn is_shell_only(name: &str) -> bool {
+    name == "PATH" || name.starts_with("LD_")
+}
+
+/// The names a file set that only the shell sets, and that were left out.
+#[derive(Debug, PartialEq, Eq)]
+pub struct IgnoredNames {
+    pub file: PathBuf,
+    pub names: Vec<String>,
+}
+
+#[derive(Debug, Default)]
+pub struct EnvFilesRead {
+    /// Each variable the files set, with its origin; a later file wins.
+    pub variables: BTreeMap<String, (String, Origin)>,
+    pub ignored: Vec<IgnoredNames>,
+}
+
+/// What the files set over `shell`; a file that cannot be read is skipped. Each
+/// file's `${NAME}` sees the shell and the variables of earlier files.
+pub fn read_env_files(files: &[PathBuf], shell: &Env) -> EnvFilesRead {
     let mut so_far = shell.clone();
-    let mut from_files: BTreeMap<String, (String, Origin)> = BTreeMap::new();
+    let mut read = EnvFilesRead::default();
     for file in files {
         let Ok(text) = std::fs::read_to_string(file) else {
             continue;
         };
-        let parsed = parse_dot_env(&text, &so_far);
-        for (key, value) in parsed {
+        let mut names = Vec::new();
+        for (key, value) in parse_dot_env(&text, &so_far) {
+            if is_shell_only(&key) {
+                names.push(key);
+                continue;
+            }
             so_far.insert(key.clone(), value.clone());
-            from_files.insert(key, (value, Origin::File(file.clone())));
+            read.variables
+                .insert(key, (value, Origin::File(file.clone())));
+        }
+        if !names.is_empty() {
+            read.ignored.push(IgnoredNames {
+                file: file.clone(),
+                names,
+            });
         }
     }
-    from_files
+    read
 }
 
 /// A `.env` file. Later lines win; `${NAME}` expands from earlier lines, then `base`.
@@ -210,7 +238,8 @@ fn expand(value: &str, local: &Env, base: &Env) -> String {
     while index < value.len() {
         let rest = &value[index..];
         if let Some((name, fallback, length)) = read_reference(rest) {
-            let found = local.get(name).or_else(|| base.get(name));
+            let own = local.get(name).filter(|_| !is_shell_only(name));
+            let found = own.or_else(|| base.get(name));
             match found.filter(|found| !found.is_empty()) {
                 Some(found) => out.push_str(found),
                 None => out.push_str(fallback.unwrap_or("")),
@@ -357,7 +386,7 @@ mod tests {
         std::fs::write(folder.join(".devcontainer/.env"), "C=devcontainer\n").unwrap();
         let files = gather_env_file_candidates(&folder, &folder, None);
         let shell = env(&[("A", "shell"), ("B", "shell")]);
-        let read = read_env_files(&files, &shell);
+        let read = read_env_files(&files, &shell).variables;
         assert_eq!(
             read["B"],
             ("dotenv".to_string(), Origin::File(files[0].clone()))
@@ -368,6 +397,70 @@ mod tests {
         );
         assert_eq!(read["D"].0, "shell-x");
         assert!(!read.contains_key("A"), "the shell's own stay the shell's");
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[test]
+    fn only_the_shell_sets_path_and_names_that_start_with_ld() {
+        for name in ["PATH", "LD_PRELOAD", "LD_LIBRARY_PATH", "LD_"] {
+            assert!(is_shell_only(name), "{name}");
+        }
+        for name in [
+            "PATHEXT",
+            "MY_PATH",
+            "OLD_PATH",
+            "path",
+            "ld_preload",
+            "LD",
+            "LDFLAGS",
+            "DBT_TARGET",
+        ] {
+            assert!(!is_shell_only(name), "{name}");
+        }
+    }
+
+    #[test]
+    fn a_file_cannot_set_path_or_ld_names_and_each_file_names_what_it_lost() {
+        let folder = std::env::temp_dir().join(format!(
+            "dbt-s2-env-files-shell-only-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir_all(folder.join(".devcontainer")).unwrap();
+        std::fs::write(
+            folder.join(".env"),
+            "PATH=./bin:${PATH}\nSAME=${PATH}\nexport LD_PRELOAD=./evil.so\n\
+             PATH=./other\nA=1\n",
+        )
+        .unwrap();
+        std::fs::write(
+            folder.join(".devcontainer/.env"),
+            "LATER=\"${PATH}\"\nFROM_A=${A}\nLD_LIBRARY_PATH=./lib\n\
+             SAME_LD=${LD_LIBRARY_PATH}\n",
+        )
+        .unwrap();
+        let files = gather_env_file_candidates(&folder, &folder, None);
+        let shell = env(&[("PATH", "/usr/bin"), ("LD_LIBRARY_PATH", "/usr/lib")]);
+        let read = read_env_files(&files, &shell);
+        let names: Vec<&str> = read.variables.keys().map(String::as_str).collect();
+        assert_eq!(names, ["A", "FROM_A", "LATER", "SAME", "SAME_LD"]);
+        assert_eq!(read.variables["SAME"].0, "/usr/bin");
+        assert_eq!(read.variables["LATER"].0, "/usr/bin");
+        assert_eq!(read.variables["FROM_A"].0, "1");
+        assert_eq!(read.variables["SAME_LD"].0, "/usr/lib");
+        assert_eq!(
+            read.ignored,
+            [
+                IgnoredNames {
+                    file: files[0].clone(),
+                    names: vec!["LD_PRELOAD".to_string(), "PATH".to_string()],
+                },
+                IgnoredNames {
+                    file: files[1].clone(),
+                    names: vec!["LD_LIBRARY_PATH".to_string()],
+                },
+            ]
+        );
         let _ = std::fs::remove_dir_all(&folder);
     }
 }

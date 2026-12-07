@@ -26,7 +26,9 @@ use crate::cli::{
     Cli, Command, EngineArgs, InstallPackagesArg, SourceArgs, SourceColumnsArg,
     WarehouseColumnsArg,
 };
-use crate::env_files::{Env, Origin, gather_env_file_candidates, read_env_files};
+use crate::env_files::{
+    Env, IgnoredNames, Origin, gather_env_file_candidates, read_env_files,
+};
 
 pub struct LoadedProject {
     pub indexed: IndexedProject,
@@ -44,6 +46,7 @@ pub struct PreparedEnvironment {
     pub placeholders: Vec<EnvPlaceholder>,
     /// Variables a file set, and from which file.
     pub from_files: BTreeMap<String, Origin>,
+    pub ignored: Vec<IgnoredNames>,
 }
 
 impl PreparedEnvironment {
@@ -82,7 +85,7 @@ pub fn prepare_environment(cli: &Cli) -> miette::Result<PreparedEnvironment> {
         })
         .collect();
     let read = read_env_files(&files, &shell);
-    for (name, (value, _)) in &read {
+    for (name, (value, _)) in &read.variables {
         // SAFETY: called before any thread exists.
         #[allow(unsafe_code)]
         unsafe {
@@ -99,9 +102,11 @@ pub fn prepare_environment(cli: &Cli) -> miette::Result<PreparedEnvironment> {
     Ok(PreparedEnvironment {
         placeholders,
         from_files: read
+            .variables
             .into_iter()
             .map(|(name, (_, origin))| (name, origin))
             .collect(),
+        ignored: read.ignored,
     })
 }
 
@@ -137,6 +142,19 @@ pub fn apply_offline_environment(
         };
     }
     Ok(placeholders)
+}
+
+/// One line per file, naming what it set that only the shell sets; never a value.
+pub fn report_ignored_variables(ignored: &[IgnoredNames]) {
+    for file in ignored {
+        kit_log::warn(
+            "env file variables ignored: only your shell sets PATH and names that start with LD_",
+            &[
+                ("file", &file.file.display()),
+                ("variables", &file.names.join(",")),
+            ],
+        );
+    }
 }
 
 /// The variable the fork needs to accept SingleStore is set by dbt-s2 itself and

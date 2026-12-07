@@ -84,8 +84,8 @@ All settings are optional; a fresh checkout works with none.
 | `dbtS2.target` | profile's default | Target from `profiles.yml` to compile with. |
 | `dbtS2.profilesDir` | the project folder | Folder that holds `profiles.yml`; `~` and `${workspaceFolder}` are expanded. |
 | `dbtS2.vars` | none | Project variables, as `dbt --vars` takes them: `{run_date: '2024-01-01'}`. |
-| `dbtS2.env` | none | Environment variables for `env_var()`; they win over `.env` files and your shell. |
-| `dbtS2.envFile` | none | An extra `.env` file, read after `.env` and `.devcontainer/.env`. |
+| `dbtS2.env` | none | Environment variables for `env_var()`; they win over `.env` files and your shell, except `PATH` and names that start with `LD_`, which only your shell sets. |
+| `dbtS2.envFile` | none | An extra `.env` file, read after `.env` and `.devcontainer/.env`; `PATH` and names that start with `LD_` in it are left out. |
 | `dbtS2.language.auto` | true | Open the `.sql` files of models, macros, tests, analyses and snapshots as Jinja SQL. |
 | `dbtS2.diagnostics.asYouType` | true | Check a file while you type; off: when you save. |
 | `dbtS2.completion.modelsAsRef` | true | In a model, insert a model as `{{ ref('…') }}`; off: as its table name. |
@@ -101,7 +101,7 @@ All settings are optional; a fresh checkout works with none.
 | `dbtS2.live.timeoutSeconds` | 60 | Seconds (1 to 600) after which a preview is stopped, on the warehouse too. |
 | `dbtS2.live.driverPath` | bundled driver | The SingleStore driver file used when going live; else the bundled one, else the one in `/usr/local/lib/dbt`. |
 
-`dbtS2.server.path`, `dbtS2.live.driverPath`, `dbtS2.format.sqlfmtPath` and `dbtS2.dbt.path` name code that dbt S2 runs, so only your user settings can set them; a workspace, and so a cloned repository, cannot.
+`dbtS2.server.path`, `dbtS2.live.driverPath`, `dbtS2.format.sqlfmtPath` and `dbtS2.dbt.path` name code that dbt S2 runs, so only your user settings can set them; a workspace, and so a cloned repository, cannot. For the same reason `PATH` and the names that start with `LD_` come from your shell only: dbt S2 leaves them out of the `.env` files and of `dbtS2.env`, and the output channel names each one it left out, never its value.
 
 The editing settings (`completion.modelsAsRef`, `format.*`, `inlayHints.starColumns`) take effect at once, without a restart.
 
@@ -164,7 +164,7 @@ dbt-s2 preview --project . order_payments --cte paid --limit 50 --output csv
 dbt-s2 preview --project . order_payments --print-sql   # what would be sent; opens no connection
 ```
 
-`dbt-s2` reads the same `.env` files as the editor: `.env` and `.devcontainer/.env` in the current folder and in the project folder, then the file given with `--env-file`. A file's value wins over the shell's. `ping --verbose` says where each variable of the profile came from, by name and file, never its value.
+`dbt-s2` reads the same `.env` files as the editor: `.env` and `.devcontainer/.env` in the current folder and in the project folder, then the file given with `--env-file`. A file's value wins over the shell's, except for `PATH` and the names that start with `LD_`: only your shell sets those, and a warning names each one a file set. `ping --verbose` says where each variable of the profile came from, by name and file, never its value.
 
 Exit codes of the live commands: 0 rows or report; 1 nothing sent, rejected or stopped at the time limit; 3 cannot connect.
 

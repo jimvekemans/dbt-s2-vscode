@@ -23,7 +23,7 @@ import {
 import { AnalysedTexts } from "./analysed";
 import type { TextAnalysedParams } from "./generated/TextAnalysedParams";
 import { CARD_COMMANDS } from "./cardCommands";
-import { assembleEnv, envFileCandidates, parseDotEnv, type Env } from "./env";
+import { assembleEnv, envFileCandidates, ignoredNote, readEnvFiles, withoutShellOnly, type Env } from "./env";
 import type { LintOptions } from "./generated/LintOptions";
 import type { EditorOptions } from "./generated/EditorOptions";
 import type { FormatDocumentParams } from "./generated/FormatDocumentParams";
@@ -176,22 +176,23 @@ export class ProjectServer implements vscode.Disposable {
 
   /** The environment the server reads the project with; dbt runs in it too. */
   buildEnv(): Env {
-    const files: Env[] = [];
-    let soFar: Env = { ...(process.env as Env) };
+    const texts: { file: string; text: string }[] = [];
     for (const file of this.envFiles()) {
-      let text: string;
       try {
-        text = fs.readFileSync(file, "utf8");
+        texts.push({ file, text: fs.readFileSync(file, "utf8") });
       } catch {
         continue;
       }
-      const parsed = parseDotEnv(text, soFar);
-      files.push(parsed);
-      soFar = { ...soFar, ...parsed };
-      this.output.appendLine(`[dbt S2] ${this.name}: read ${Object.keys(parsed).length} variables from ${file}`);
+    }
+    const read = readEnvFiles(texts, process.env as Env);
+    for (const { file, vars, ignored } of read) {
+      this.output.appendLine(`[dbt S2] ${this.name}: read ${Object.keys(vars).length} variables from ${file}`);
+      if (ignored.length > 0) this.output.appendLine(`[dbt S2] ${this.name}: ${ignoredNote(ignored, file)}`);
     }
     const settings = vscode.workspace.getConfiguration("dbtS2", this.folder.uri).get<Env>("env") ?? {};
-    return assembleEnv({ process: process.env, files, settings });
+    const ignored = withoutShellOnly(settings).ignored;
+    if (ignored.length > 0) this.output.appendLine(`[dbt S2] ${this.name}: ${ignoredNote(ignored, "the setting dbtS2.env")}`);
+    return assembleEnv({ process: process.env, files: read.map((file) => file.vars), settings });
   }
 
   async start(): Promise<void> {

@@ -59,6 +59,7 @@ fn run() -> miette::Result<ExitCode> {
         json_lines_file: cli.log_file.clone(),
     };
     kit_log::init(log_settings).into_diagnostic()?;
+    source::report_ignored_variables(&environment.ignored);
     source::report_placeholders(
         &environment.placeholders,
         source::engine_output_of(&cli),
