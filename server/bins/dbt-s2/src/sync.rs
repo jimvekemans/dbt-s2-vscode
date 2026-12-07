@@ -99,7 +99,7 @@ pub fn run_sync(cli: &Cli, args: &SyncArgs) -> miette::Result<ExitCode> {
     )?;
     match &args.report {
         Some(file) => write_report(file, &report, &snapshot, &path)?,
-        None => print!("{report}"),
+        None => say!("{report}"),
     }
     Ok(ExitCode::SUCCESS)
 }
@@ -108,7 +108,7 @@ fn print_sync_sql(
     details: &ConnectionDetails,
     relations: &[RelationKey],
 ) -> miette::Result<ExitCode> {
-    println!(
+    sayln!(
         "-- dbt-s2 sync: what would be sent to {} as {}. No connection was opened.",
         details.address(),
         details.user()
@@ -166,13 +166,13 @@ fn write_report(
         .into_diagnostic()
         .wrap_err_with(|| format!("cannot write {}", file.display()))?;
     let missing = snapshot.relations.len() - snapshot.count_found();
-    println!(
+    sayln!(
         "{} tables asked for, {} found, {missing} not found. Report: {}",
         snapshot.relations.len(),
         snapshot.count_found(),
         file.display()
     );
-    println!("Warehouse columns kept in {}", kept_in.display());
+    sayln!("Warehouse columns kept in {}", kept_in.display());
     Ok(())
 }
 

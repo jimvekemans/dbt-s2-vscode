@@ -107,6 +107,9 @@ pub fn explain_untraced(
 /// Engine and resolver messages in the extension's words: no variant or kind
 /// prefixes, no "scope".
 pub fn standardize_wording(message: &str) -> String {
+    if let Some(missing) = describe_missing_ref(message) {
+        return missing;
+    }
     let mut text = message.trim();
     for _ in 0..2 {
         let prefix = text
@@ -124,9 +127,43 @@ pub fn standardize_wording(message: &str) -> String {
         )
 }
 
+/// The template engine's words for a `ref` that names no model, in dbt's words for the
+/// same fault at load.
+fn describe_missing_ref(message: &str) -> Option<String> {
+    let rest = message
+        .trim()
+        .strip_prefix("not a key type: ref not found for package: ")?;
+    let (package, rest) = rest.split_once(", model: ")?;
+    let (model, version) = rest.rsplit_once(", version: ")?;
+    (version.trim() == "None").then(|| {
+        format!(
+            "Ref '{model}' not found in project. Searched for '{package}.{model}, {model}'"
+        )
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_ref_to_no_model_has_dbts_words_at_load_and_at_render() {
+        assert_eq!(
+            standardize_wording(
+                "not a key type: ref not found for package: lint_vault, model: , version: None"
+            ),
+            "Ref '' not found in project. Searched for 'lint_vault., '"
+        );
+        assert_eq!(
+            standardize_wording(
+                "not a key type: ref not found for package: p, model: m, version: None"
+            ),
+            "Ref 'm' not found in project. Searched for 'p.m, m'"
+        );
+        let versioned =
+            "not a key type: ref not found for package: p, model: m, version: 2";
+        assert_eq!(standardize_wording(versioned), versioned);
+    }
 
     #[test]
     fn wording_loses_kind_prefixes_and_scope() {

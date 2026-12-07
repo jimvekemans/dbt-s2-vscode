@@ -294,7 +294,7 @@ fn find_model<'s>(
 
 pub fn run_lint(cli: &Cli, args: &LintArgs) -> miette::Result<ExitCode> {
     if let Some(rule) = args.explain {
-        println!("{}", explain_rule(rule));
+        sayln!("{}", explain_rule(rule));
         return Ok(ExitCode::SUCCESS);
     }
     if args.source.project.is_none() && args.source.artifacts.is_none() {
@@ -340,8 +340,8 @@ pub fn run_lint(cli: &Cli, args: &LintArgs) -> miette::Result<ExitCode> {
         (&left.position, left.code).cmp(&(&right.position, right.code))
     });
     match cli.format {
-        OutputFormat::Text => print!("{}", render_lint(snapshot, &shown, &report)),
-        OutputFormat::Json => println!("{:#}", lint_to_json(snapshot, &shown, &report)),
+        OutputFormat::Text => say!("{}", render_lint(snapshot, &shown, &report)),
+        OutputFormat::Json => sayln!("{:#}", lint_to_json(snapshot, &shown, &report)),
     }
     Ok(match fails(&shown, snapshot, args.fail_on) {
         true => ExitCode::from(1),
@@ -370,9 +370,9 @@ pub fn show_chunk_plan(cli: &Cli, args: &ChunksArgs) -> miette::Result<ExitCode>
             let line_of = |place: &Place| {
                 usize::try_from(locator.locate(node, place).start.line).ok()
             };
-            print!("{}", describe_chunk_plan_text(&plan, &line_of));
+            say!("{}", describe_chunk_plan_text(&plan, &line_of));
         }
-        OutputFormat::Json => println!("{:#}", plan_to_json(&locator, node, &plan)),
+        OutputFormat::Json => sayln!("{:#}", plan_to_json(&locator, node, &plan)),
     }
     Ok(ExitCode::SUCCESS)
 }

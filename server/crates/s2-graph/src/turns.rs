@@ -21,8 +21,7 @@ use crate::build::{
 };
 
 pub(crate) const MAX_THREADS: usize = 8;
-/// Deep queries recurse deeply in the parser and the resolver.
-pub(crate) const THREAD_STACK_BYTES: usize = 8 * 1024 * 1024;
+pub(crate) const THREAD_STACK_BYTES: usize = s2_sql::WORK_STACK_BYTES;
 const NO_WRITER: usize = usize::MAX;
 
 /// A node traced in its turn.

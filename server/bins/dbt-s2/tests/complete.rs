@@ -17,6 +17,7 @@ fn prepare_copy(name: &str) -> (PathBuf, PathBuf) {
     let _ = std::fs::remove_dir_all(&root);
     copy_directory(&fixtures().join("lint_vault"), &root.join("project"));
     std::fs::write(root.join("project/scratch.sql"), "select 1\n").unwrap();
+    std::fs::write(root.join("project/empty.sql"), "").unwrap();
     (root.join("project"), root.join("cache"))
 }
 
@@ -218,4 +219,140 @@ fn functions_lists_the_catalogue() {
     let ran = run("none", &["functions", "no_such_function"], None);
     assert_eq!(ran.code, 1);
     assert!(ran.stderr.contains("no_such_function"));
+}
+
+/// What overflowed the stack: a chain of operators the parser reads in a loop, and the
+/// same in a Jinja expression.
+fn chains_too_long_to_read() -> Vec<String> {
+    let filter = "customer_bk = 'a' or ".repeat(12_000);
+    vec![
+        format!(
+            "select 1 from {{{{ ref('hub_customer') }}}} where {filter}customer_bk = 'a'\n"
+        ),
+        format!("select 1{}\n", " + 1".repeat(10_000)),
+        format!("select 'a'{}\n", " || 'a'".repeat(20_000)),
+        format!("select {{{{ 1{} }}}}\n", " + 1".repeat(20_000)),
+    ]
+}
+
+#[test]
+fn complete_does_not_abort_on_a_chain_of_operators_it_cannot_read() {
+    for (index, text) in chains_too_long_to_read().into_iter().enumerate() {
+        let ran = run(
+            &format!("chain-{index}"),
+            &[
+                "complete",
+                "models/marts/customer_orders.sql",
+                "--at",
+                "1:10",
+                "--stdin",
+            ],
+            Some(&text),
+        );
+        assert!(
+            ran.code == 0 || ran.code == 1,
+            "{index}: exit {} {}",
+            ran.code,
+            ran.stderr
+        );
+        assert!(!ran.stdout.is_empty() || !ran.stderr.is_empty(), "{index}");
+    }
+}
+
+#[test]
+fn json_is_refused_on_the_command_line_and_not_when_only_the_environment_says_it() {
+    let command = |format: &[&str], environment: Option<&str>| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_dbt-s2"));
+        command
+            .arg("functions")
+            .args(format)
+            .env_remove("DBT_S2_FORMAT");
+        if let Some(value) = environment {
+            command.env("DBT_S2_FORMAT", value);
+        }
+        command.output().unwrap()
+    };
+    let refused = command(&["--format", "json"], None);
+    assert_eq!(refused.status.code(), Some(2));
+    let stderr = String::from_utf8(refused.stderr).unwrap();
+    assert!(
+        stderr.contains(
+            "`dbt-s2 functions` does not write JSON: it prints one line per function, \
+             or the card of one as Markdown. `--format json` is for trace, impact, \
+             corpus, lint and chunks."
+        ),
+        "{stderr}"
+    );
+    assert!(refused.stdout.is_empty());
+    let from_environment = command(&[], Some("json"));
+    assert_eq!(from_environment.status.code(), Some(0));
+    assert!(
+        String::from_utf8(from_environment.stdout)
+            .unwrap()
+            .starts_with("abs | function")
+    );
+}
+
+#[test]
+fn complete_answers_on_the_line_after_the_last_line_break() {
+    let ran = run(
+        "empty-file",
+        &["complete", "empty.sql", "--at", "1:1"],
+        None,
+    );
+    assert_eq!(ran.code, 0, "{}", ran.stderr);
+    assert!(
+        ran.stdout
+            .lines()
+            .any(|line| line.starts_with("select | keyword")),
+        "{}",
+        ran.stdout
+    );
+    let ran = run(
+        "after-the-last-break",
+        &["complete", "scratch.sql", "--at", "2:1", "--stdin"],
+        Some("select 1;\n"),
+    );
+    assert_eq!(ran.code, 0, "{}", ran.stderr);
+    assert!(
+        ran.stdout
+            .lines()
+            .any(|line| line.starts_with("select | keyword")),
+        "{}",
+        ran.stdout
+    );
+    let ran = run(
+        "beyond",
+        &["complete", "scratch.sql", "--at", "3:1", "--stdin"],
+        Some("select 1;\n"),
+    );
+    assert_eq!(ran.code, 1);
+    assert!(
+        ran.stderr.contains("the file has no line 3"),
+        "{}",
+        ran.stderr
+    );
+    let ran = run(
+        "crlf",
+        &["complete", "scratch.sql", "--at", "1:10", "--stdin"],
+        Some("select 1;\r\n"),
+    );
+    assert_eq!(ran.code, 0, "{}", ran.stderr);
+}
+
+#[test]
+fn complete_says_so_when_standard_input_was_empty() {
+    let ran = run(
+        "nothing-read",
+        &["complete", "scratch.sql", "--at", "1:1", "--stdin"],
+        None,
+    );
+    assert_eq!(ran.code, 1);
+    assert!(
+        ran.stderr.contains(
+            "Standard input was empty: --stdin reads the text of the file from it."
+        ),
+        "{}",
+        ran.stderr
+    );
 }

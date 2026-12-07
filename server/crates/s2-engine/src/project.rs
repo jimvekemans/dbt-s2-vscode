@@ -39,7 +39,7 @@ use crate::reported::{
 };
 use crate::runtime::{prepare_tracing, run_on_engine};
 use crate::snapshot::{
-    RenderStore, find_template_path, gather_ephemeral_dependents,
+    NO_SQL, RenderStore, find_template_path, gather_ephemeral_dependents,
     gather_rendered_nodes, gather_schedule, has_incremental_models,
     prepare_base_snapshot, prepare_compiled_path, prepare_render,
 };
@@ -775,6 +775,10 @@ impl EngineProject {
                 spans: listeners.take_spans(),
             }),
             Err(BufferFailure::NotAModel) => Err(CannotRender::NotInProject),
+            Err(BufferFailure::NoSql) => Err(CannotRender::Jinja {
+                message: NO_SQL.to_string(),
+                at: None,
+            }),
             Err(BufferFailure::Fork(error)) => {
                 Err(describe_render_failure(&error, &self.project_dir))
             }

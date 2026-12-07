@@ -165,6 +165,7 @@ pub fn spawn_worker(
     let (commands, received) = crossbeam_channel::unbounded();
     let handle = std::thread::Builder::new()
         .name("dbt-s2-index".to_string())
+        .stack_size(s2_sql::WORK_STACK_BYTES)
         .spawn(move || {
             let mut worker = Worker {
                 options,
@@ -173,6 +174,7 @@ pub fn spawn_worker(
                 engine: None,
                 current: None,
                 last_good: None,
+                broken_files: BTreeSet::new(),
                 columns_read_at: None,
                 from_yaml: None,
                 named_without_columns: BTreeSet::new(),
@@ -194,6 +196,8 @@ struct Worker {
     engine: Option<EngineProject>,
     current: Option<IndexedProject>,
     last_good: Option<Analysis>,
+    /// Project-relative: the files the last read of the project found broken.
+    broken_files: BTreeSet<PathBuf>,
     /// When the warehouse columns in use were read.
     columns_read_at: Option<SystemTime>,
     /// Measured when the project was indexed, before kept warehouse columns.
@@ -351,7 +355,15 @@ impl Worker {
             FileRole::TurnedOff => {
                 Some((Scratch::MacroFile, check_turned_off as CheckText))
             }
-            FileRole::UnknownProjectFile if served.is_none() => None,
+            // The project has read it and reported on it: the saved problems stand.
+            FileRole::UnknownProjectFile
+                if served.is_none()
+                    || self
+                        .broken_files
+                        .contains(&self.relative_path_of(&text.path)) =>
+            {
+                None
+            }
             FileRole::UnknownProjectFile | FileRole::Scratch => {
                 Some((Scratch::Sql, check_scratch as CheckText))
             }
@@ -763,12 +775,14 @@ impl Worker {
         };
         let fresh = Analysis::build(current.clone(), root, Staleness::default(), facts);
         let base = gather_diagnostics(&fresh);
+        self.broken_files = gather_broken_files(&fresh);
         let newly_broken: BTreeSet<PathBuf> = match &self.last_good {
             Some(last_good) => {
                 let before = gather_broken_files(last_good);
-                gather_broken_files(&fresh)
-                    .into_iter()
-                    .filter(|file| !before.contains(file))
+                self.broken_files
+                    .iter()
+                    .filter(|file| !before.contains(*file))
+                    .cloned()
                     .collect()
             }
             None => BTreeSet::new(),

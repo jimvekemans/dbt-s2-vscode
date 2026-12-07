@@ -10,7 +10,9 @@ mod tests;
 
 pub use s2_sql::{TextFix, TextSpan};
 
-pub use check::{BLOCK_WORDS, check_jinja, describe_unknown_macro, suggest_name};
+pub use check::{
+    BLOCK_WORDS, check_chains, check_jinja, describe_unknown_macro, suggest_name,
+};
 pub use scan::scan_jinja;
 pub use scratch::{
     JINJA_PLACEHOLDER, PositionMap, ProjectNames, ScratchModel, ScratchSource,

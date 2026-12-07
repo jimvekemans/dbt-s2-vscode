@@ -1,6 +1,7 @@
 use std::path::PathBuf;
 
-use clap::{Args, Parser, Subcommand, ValueEnum};
+use clap::parser::ValueSource;
+use clap::{Args, CommandFactory, FromArgMatches, Parser, Subcommand, ValueEnum};
 
 const ROOT_EXAMPLES: &str = "\
 Examples:
@@ -30,7 +31,8 @@ Where the project comes from:
 
 Exit codes:
   0  success
-  1  error (the message names the file, node, relation or variable)
+  1  error (the message names the file, node, relation or variable), or the answer
+     cannot be written (a reader that closed the pipe is told nothing)
   2  usage error (unknown flag or missing argument)
   3  cannot connect to SingleStore (dbt-s2 ping, dbt-s2 sync, dbt-s2 preview)";
 
@@ -64,7 +66,7 @@ problems of the file).
 Exit codes:
   0  no error among the problems (with --all: every model equal)
   1  an error among the problems (with --all: a model differs), or the project does
-     not compile
+     not compile, or --stdin read nothing
   2  usage error";
 
 const HOVER_HELP: &str = "\
@@ -84,7 +86,7 @@ lists it.
 
 Exit codes:
   0  a card was printed
-  1  no card at that place, or the project does not compile
+  1  no card at that place, or the project does not compile, or --stdin read nothing
   2  usage error";
 
 const COMPLETE_HELP: &str = "\
@@ -104,7 +106,7 @@ An empty list prints nothing, and the reason on standard error.
 
 Exit codes:
   0  a list was printed
-  1  the list is empty, or the project does not compile
+  1  the list is empty, or the project does not compile, or --stdin read nothing
   2  usage error";
 
 const RENAME_HELP: &str = "\
@@ -480,7 +482,8 @@ pub struct Cli {
     #[arg(long, env = "DBT_S2_PROJECT_DIR", global = true, default_value = ".")]
     pub project_dir: PathBuf,
 
-    /// Output as human-readable text or as JSON
+    /// Output as human-readable text or as JSON; only trace, impact, corpus, lint and
+    /// chunks write JSON
     #[arg(long, env = "DBT_S2_FORMAT", global = true, default_value = "text")]
     pub format: OutputFormat,
 
@@ -942,7 +945,7 @@ pub struct DiagnoseArgs {
     pub engine: EngineArgs,
 
     /// Read the text of the one file named from standard input
-    #[arg(long, requires = "files")]
+    #[arg(long, requires = "files", conflicts_with = "all")]
     pub stdin: bool,
 
     /// Every model: its saved text read as if typed, compared with the saved file
@@ -1378,10 +1381,54 @@ impl Command {
     }
 }
 
+/// Commands that print text only, and what they print.
+const TEXT_ONLY: [(&str, &str); 5] = [
+    ("diagnose", "one line per problem"),
+    ("hover", "the card as Markdown"),
+    ("complete", "one line per item"),
+    (
+        "functions",
+        "one line per function, or the card of one as Markdown",
+    ),
+    ("format", "one line per file"),
+];
+
+/// What the command line says; `--format json` on the command line is refused where
+/// the command prints text only (an environment variable meant for other commands is
+/// not).
+pub fn read_arguments<I, T>(arguments: I) -> Result<Cli, clap::Error>
+where
+    I: IntoIterator<Item = T>,
+    T: Into<std::ffi::OsString> + Clone,
+{
+    let mut command = Cli::command();
+    let matches = command.try_get_matches_from_mut(arguments)?;
+    let cli =
+        Cli::from_arg_matches(&matches).map_err(|error| error.format(&mut command))?;
+    let Some((name, given)) = matches.subcommand() else {
+        return Ok(cli);
+    };
+    let asked_on_command_line = [given, &matches]
+        .iter()
+        .any(|found| found.value_source("format") == Some(ValueSource::CommandLine));
+    let text_only = TEXT_ONLY.iter().find(|(command, _)| *command == name);
+    if asked_on_command_line
+        && cli.format == OutputFormat::Json
+        && let Some((_, prints)) = text_only
+    {
+        return Err(command.error(
+            clap::error::ErrorKind::ArgumentConflict,
+            format!(
+                "`dbt-s2 {name}` does not write JSON: it prints {prints}. \
+                 `--format json` is for trace, impact, corpus, lint and chunks."
+            ),
+        ));
+    }
+    Ok(cli)
+}
+
 #[cfg(test)]
 mod tests {
-    use clap::CommandFactory;
-
     use super::*;
 
     /// Built, so every subcommand also lists the global flags it accepts.
@@ -1560,9 +1607,71 @@ mod tests {
     }
 
     #[test]
+    fn json_is_refused_where_a_command_prints_text_only() {
+        for (name, arguments) in [
+            ("diagnose", vec!["diagnose", "x"]),
+            ("hover", vec!["hover", "x", "--at", "1:1"]),
+            ("complete", vec!["complete", "x", "--at", "1:1"]),
+            ("functions", vec!["functions"]),
+            ("format", vec!["format", "--project", ".", "x"]),
+        ] {
+            for before in [true, false] {
+                let mut argv = vec!["dbt-s2"];
+                let json = ["--format", "json"];
+                argv.extend(if before { &json[..] } else { &[] });
+                argv.extend(&arguments);
+                argv.extend(if before { &[] } else { &json[..] });
+                let error = read_arguments(&argv).unwrap_err();
+                assert_eq!(
+                    error.kind(),
+                    clap::error::ErrorKind::ArgumentConflict,
+                    "{argv:?}"
+                );
+                assert!(
+                    error.to_string().contains(&format!(
+                        "`dbt-s2 {name}` does not write JSON: it prints "
+                    )),
+                    "{argv:?}: {error}"
+                );
+            }
+            let mut argv = vec!["dbt-s2"];
+            argv.extend(&arguments);
+            argv.extend(["--format", "text"]);
+            assert!(read_arguments(&argv).is_ok(), "{argv:?}");
+        }
+        for argv in [
+            vec!["dbt-s2", "lint", "--project", ".", "--format", "json"],
+            vec!["dbt-s2", "--format", "json", "corpus", "--project", "."],
+            vec![
+                "dbt-s2",
+                "trace",
+                "--project",
+                ".",
+                "--model",
+                "m",
+                "--column",
+                "c",
+                "--format",
+                "json",
+            ],
+        ] {
+            assert!(read_arguments(&argv).is_ok(), "{argv:?}");
+        }
+    }
+
+    #[test]
     fn version_is_the_extension_version() {
+        let manifest = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../../extension/package.json"
+        );
+        let package: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(manifest).unwrap()).unwrap();
         let error = Cli::try_parse_from(["dbt-s2", "--version"]).unwrap_err();
-        assert_eq!(error.to_string().trim(), "dbt-s2 0.4.0");
+        assert_eq!(
+            error.to_string().trim(),
+            format!("dbt-s2 {}", package["version"].as_str().unwrap())
+        );
     }
 
     #[test]

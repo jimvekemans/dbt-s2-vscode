@@ -5,8 +5,8 @@ hover, lineage, compiled SQL, running a query, format on save, and building a mo
 editor. The two keys you know still work: **Ctrl+Enter** shows rows, **Ctrl+'** shows the compiled
 SQL. This page says where everything else went, and what is gone.
 
-Rows marked 0.5.0 arrive with that version. Until then, build with your terminal and your tasks as
-before; they are untouched.
+Rows marked 0.5.0 arrive with that version. Your terminal and your tasks build as before; they are
+untouched.
 
 ## The edits (once per repository)
 
@@ -47,14 +47,14 @@ dbt S2 finds dbt Power User enabled, the tooltip of its status bar entry says so
 | *Project Healthcheck* | The lints: key settings SingleStore refuses, chunked rebuilds that lose or repeat rows, YAML columns the SQL no longer returns. | 0.4.0 |
 | *Re-parse project* | *Reindex Project*. Rarely needed: dbt S2 follows your saves. | 0.4.0 |
 | Packages installed when the project opens | One question when packages are missing, or *Install Packages*. | 0.4.0 |
-| *Build dbt Model*, *Run dbt Model*, *Test dbt Model* | *Build Model*, *Run Model*, *Test Model*: in the run menu of the editor title and above the model's first line. They run your own `dbt` in a terminal you can read. | 0.5.0 |
-| *Build Upstream Models (+model)*, *Build Downstream Models (model+)*, *Build Upstream and Downstream Models (+model+)* | *Build with Upstream*, *Build with Downstream*, *Build with Both* | 0.5.0 |
-| *Run Upstream Models*, *Run Downstream Models* | Use the build commands above; there is no run-only variant with neighbours. | 0.5.0 |
-| *Build dbt Project* | *Build Project* | 0.5.0 |
-| *Re-run Command*, run history | *Show Runs*: what ran, how it ended, run it again. | 0.5.0 |
-| *Apply defer configuration* | The setting `dbtS2.dbt.buildArgs`, for example `["--defer", "--state", "<folder>"]`. | 0.5.0 |
+| *Build dbt Model*, *Run dbt Model*, *Test dbt Model* | *Build Model*, *Run Model*, *Test Model*: in the run menu of the editor title and above the model's first line. They run your own `dbt` in a terminal you can read. | 0.4.1 |
+| *Build Upstream Models (+model)*, *Build Downstream Models (model+)*, *Build Upstream and Downstream Models (+model+)* | *Build with Upstream*, *Build with Downstream*, *Build with Both* | 0.4.1 |
+| *Run Upstream Models*, *Run Downstream Models* | Use the build commands above; there is no run-only variant with neighbours. | 0.4.1 |
+| *Build dbt Project* | *Build Project* | 0.4.1 |
+| *Re-run Command*, run history | *Show Runs*: what ran, how it ended, run it again. | 0.4.1 |
+| *Apply defer configuration* | The setting `dbtS2.dbt.buildArgs`, for example `["--defer", "--state", "<folder>"]`. | 0.4.1 |
 | *Profile CTEs* | *Explain Model* shows the plan with the costly steps marked; *Profile Model* shows where the time went. | 0.5.0 |
-| *Generate Documentation YML* | The light bulb in a model: *Describe customer_keys in customer_keys.yml* where the model has no YAML entry, *Add 1 column to customers_current.yml* where its entry lacks columns (in the YAML file too). | 0.5.0 |
+| *Generate Documentation YML* | The light bulb in a model: *Describe customer_keys in customer_keys.yml* where the model has no YAML entry, *Add 1 column to customers_current.yml* where its entry lacks columns (in the YAML file too). | 0.4.1 |
 
 ## What is gone
 
@@ -88,8 +88,8 @@ dbt S2 finds dbt Power User enabled, the tooltip of its status bar entry says so
 | `dbt.queryLimit` | `dbtS2.live.rowLimit` |
 | `dbt.lineage.defaultExpansion` | `dbtS2.lineage.depth` |
 | `dbt.sqlFmtPath`, `dbt.sqlFmtAdditionalParams` | `dbtS2.format.sqlfmtPath`, `dbtS2.format.sqlfmtArgs`; with neither set, the `sqlfmt` on your `PATH` and its own configuration |
-| `dbt.buildModelCommandAdditionalParams`, `dbt.runModelCommandAdditionalParams`, `dbt.deferConfigPerProject` | `dbtS2.dbt.buildArgs` (0.5.0) |
-| `dbt.dbtPythonPathOverride`, `dbt.dbtIntegration` | None needed. To build, dbt S2 calls `dbt` from your `PATH`, or `dbtS2.dbt.path` (0.5.0) |
+| `dbt.buildModelCommandAdditionalParams`, `dbt.runModelCommandAdditionalParams`, `dbt.deferConfigPerProject` | `dbtS2.dbt.buildArgs` |
+| `dbt.dbtPythonPathOverride`, `dbt.dbtIntegration` | None needed. To build, dbt S2 calls `dbt` from your `PATH`, or `dbtS2.dbt.path` |
 | `dbt.queryTemplate` | None. The statement is fixed and *Open SQL* shows it |
 
 Every other `dbt.*` setting has no meaning in dbt S2.

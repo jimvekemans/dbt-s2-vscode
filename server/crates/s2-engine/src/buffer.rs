@@ -2,7 +2,7 @@
 //! last render pass, the way `renderable/default.rs` renders it, minus every write
 //! (compiled-SQL cache, ephemeral files) and minus the shared span records.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 
@@ -124,6 +124,8 @@ impl RenderingEventListenerFactory for BufferSpanFactory {
 /// Why a render of the text on screen produced no SQL.
 pub(crate) enum BufferFailure {
     NotAModel,
+    /// The text is empty or white space only: the fork renders nothing for such a file.
+    NoSql,
     Fork(Box<FsError>),
 }
 
@@ -151,6 +153,9 @@ fn render_text(
     text: &str,
 ) -> Result<String, BufferFailure> {
     let _unrecorded = listeners.client.enter_unrecorded();
+    if text.trim().is_empty() {
+        return Err(BufferFailure::NoSql);
+    }
     let ctx = &kept.ctx;
     let node = ctx
         .nodes()
@@ -219,28 +224,95 @@ pub(crate) fn describe_render_failure(
     if text.contains(OUT_OF_FUEL) {
         return CannotRender::TookTooLong;
     }
-    let text = match text.rfind("(in ") {
-        Some(start) if text.trim_end().ends_with(')') => &text[..start],
-        _ => text.as_str(),
-    };
-    let text = text.trim();
+    let (text, places) = split_places(text.trim());
     let message = text
         .strip_prefix(RENDER_PREFIX)
         .unwrap_or(text)
         .trim()
         .to_string();
-    let at = error.location.as_ref().map(|location| TemplatePlace {
-        file: location
-            .file
-            .strip_prefix(project_dir)
-            .unwrap_or(&location.file)
-            .to_path_buf(),
-        line: location.line,
-        column: location.col,
+    // The first place is the template that was rendered; the others are the macros the
+    // error passed through, which stay in the sentence.
+    let mut places = places.into_iter();
+    let at = match places.next() {
+        Some(first) => Some(first),
+        None => error.location.as_ref().map(|location| TemplatePlace {
+            file: location
+                .file
+                .strip_prefix(project_dir)
+                .unwrap_or(&location.file)
+                .to_path_buf(),
+            line: location.line,
+            column: location.col,
+        }),
+    };
+    let message = places.fold(message, |message, place| {
+        format!(
+            "{message} (in {}:{}:{})",
+            place.file.display(),
+            place.line,
+            place.column
+        )
     });
     CannotRender::Jinja { message, at }
+}
+
+/// The text without the `(in file:line:column)` groups it ends with, and those places in
+/// the order they stand.
+fn split_places(text: &str) -> (&str, Vec<TemplatePlace>) {
+    let mut rest = text;
+    let mut places = Vec::new();
+    while rest.ends_with(')') {
+        let Some(start) = rest.rfind("(in ") else {
+            break;
+        };
+        let inside = &rest[start + 4..rest.len() - 1];
+        let mut parts = inside.rsplitn(3, ':');
+        let (Some(column), Some(line), Some(file)) =
+            (parts.next(), parts.next(), parts.next())
+        else {
+            break;
+        };
+        let (Ok(column), Ok(line)) = (column.trim().parse(), line.trim().parse())
+        else {
+            break;
+        };
+        places.push(TemplatePlace {
+            file: PathBuf::from(file.trim()),
+            line,
+            column,
+        });
+        rest = rest[..start].trim_end();
+    }
+    places.reverse();
+    (rest, places)
 }
 
 /// minijinja's `ErrorKind::OutOfFuel`, as the fork's error shows it.
 const OUT_OF_FUEL: &str = "engine ran out of fuel";
 const RENDER_PREFIX: &str = "Failed to render SQL";
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_places_at_the_end_of_an_error_come_out_in_order() {
+        let (text, places) = split_places(
+            "invalid operation: it raised\n(in models/a.sql:1:16)\n(in macros/m.sql:4:19)",
+        );
+        assert_eq!(text, "invalid operation: it raised");
+        let seen: Vec<(String, u32, u32)> = places
+            .iter()
+            .map(|place| (place.file.display().to_string(), place.line, place.column))
+            .collect();
+        assert_eq!(
+            seen,
+            [
+                ("models/a.sql".to_string(), 1, 16),
+                ("macros/m.sql".to_string(), 4, 19)
+            ]
+        );
+        let (text, places) = split_places("nothing (in the text) to cut");
+        assert_eq!((text, places.len()), ("nothing (in the text) to cut", 0));
+    }
+}
