@@ -3,11 +3,14 @@
 -- Measured: SingleStore 10.10.0 (the local container), 2026-12-07, as user dbt_s2_dialect, which may change rows,
 -- tables, views, procedures and functions of database dbt_s2_dialect and nothing else
 -- Format: `--@ <id> | <verdict> | <road> | <detail>`, then the statement, up to the next `--@`.
--- Verdicts: ran; denied (for rights, after reading it); refused (after reading it); syntax
--- (refused as syntax); unsupported (refused as not supported); documented (not sent: the
+-- Verdicts: ran; denied (for rights, after reading it); unread (denied, or refused while a
+-- routine body was compiled, before the engine read all of it: its twin with `) (` added is
+-- not refused as syntax); refused (after reading it); syntax
+-- (refused as syntax); unsupported (refused as not supported); documented (never sent: the
 -- detail gives the documentation and the reason). The detail of a refusal is the engine's
--- code and message. Roads: http (the engine's HTTP API, text as written); session <name>
--- (the entries of one session together, through the container's own client); none.
+-- code and message. Roads: http (the engine's HTTP API, text as written; its connections are
+-- pooled); session <name> (the entries of one session together, through the container's own
+-- client); none.
 -- Written by server/scripts/measure-dialect.py; the verdicts are not edited by hand.
 
 --@ pipeline-001 | ran | http
@@ -236,6 +239,15 @@ drop pipeline
 
 --@ pipeline-071 | syntax | http | 1064 You have an error in your SQL syntax; check the manual that corresponds to your MySQL server version for the right syntax to use near 'pipeline pl_fs' at line 1
 flush pipeline pl_fs
+
+--@ pipeline-080 | denied | http | 1142 DETACH PIPELINE command denied to user 'dbt_s2_dialect'@'%' for table 'pl_fs'
+detach pipeline pl_fs
+
+--@ pipeline-081 | denied | http | 1142 DETACH PIPELINE command denied to user 'dbt_s2_dialect'@'%' for table 'pl_fs'
+detach pipeline if exists pl_fs
+
+--@ pipeline-082 | syntax | http | 1064 You have an error in your SQL syntax; check the manual that corresponds to your MySQL server version for the right syntax to use near '' at line 1
+detach pipeline
 
 --@ pipeline-072 | ran | http
 show pipelines

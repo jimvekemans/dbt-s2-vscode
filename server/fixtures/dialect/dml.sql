@@ -3,11 +3,14 @@
 -- Measured: SingleStore 10.10.0 (the local container), 2026-12-07, as user dbt_s2_dialect, which may change rows,
 -- tables, views, procedures and functions of database dbt_s2_dialect and nothing else
 -- Format: `--@ <id> | <verdict> | <road> | <detail>`, then the statement, up to the next `--@`.
--- Verdicts: ran; denied (for rights, after reading it); refused (after reading it); syntax
--- (refused as syntax); unsupported (refused as not supported); documented (not sent: the
+-- Verdicts: ran; denied (for rights, after reading it); unread (denied, or refused while a
+-- routine body was compiled, before the engine read all of it: its twin with `) (` added is
+-- not refused as syntax); refused (after reading it); syntax
+-- (refused as syntax); unsupported (refused as not supported); documented (never sent: the
 -- detail gives the documentation and the reason). The detail of a refusal is the engine's
--- code and message. Roads: http (the engine's HTTP API, text as written); session <name>
--- (the entries of one session together, through the container's own client); none.
+-- code and message. Roads: http (the engine's HTTP API, text as written; its connections are
+-- pooled); session <name> (the entries of one session together, through the container's own
+-- client); none.
 -- Written by server/scripts/measure-dialect.py; the verdicts are not edited by hand.
 
 --@ dml-001 | ran | http
@@ -290,7 +293,7 @@ load data local infile '/tmp/dbt_s2_dialect_none/s.csv' into table s fields term
 load data local infile '/tmp/dbt_s2_dialect_none/s.csv' replace into table s columns terminated by '\t' (a, b)
 
 --@ dml-094 | documented | none | https://docs.singlestore.com/cloud/reference/sql-reference/data-manipulation-language-dml/load-data/ | names a file
-load data local infile '/tmp/dbt_s2_dialect_none/s.csv' ignore into table s skip duplicate key errors
+load data local infile '/tmp/dbt_s2_dialect_none/s.csv' skip duplicate key errors into table s
 
 --@ dml-095 | documented | none | https://docs.singlestore.com/cloud/reference/sql-reference/data-manipulation-language-dml/load-data/ | names a file
 load data local infile '/tmp/dbt_s2_dialect_none/s.json' into table t format json (s_a <- k, name <- n default 'x')
@@ -302,7 +305,7 @@ load data local infile '/tmp/dbt_s2_dialect_none/s.avro' into table t format avr
 load data local infile '/tmp/dbt_s2_dialect_none/s.csv' into table s errors handle 'bad-rows'
 
 --@ dml-098 | documented | none | https://docs.singlestore.com/cloud/reference/sql-reference/data-manipulation-language-dml/load-data/ | names a file
-load data local infile '/tmp/dbt_s2_dialect_none/s.csv' into table s max_errors 10 skip constraint errors
+load data local infile '/tmp/dbt_s2_dialect_none/s.csv' skip constraint errors into table s max_errors 10
 
 --@ dml-099 | documented | none | https://docs.singlestore.com/cloud/reference/sql-reference/data-manipulation-language-dml/load-data/ | names a place outside the container
 load data s3 'bucket/s.csv' config '{"region":"us-east-1"}' credentials '{}' into table s

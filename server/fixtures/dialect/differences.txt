@@ -3,34 +3,21 @@
 -- One line per difference: <id> | <kind> | <reason>
 -- Kinds: not-read (the engine reads it, the parser does not); no-round-trip (the parser reads
 -- it, but what its tree prints reads as another tree); read-but-refused (the engine refuses it
--- as syntax or as not supported, the parser reads it); read-differently (a case of
--- reading.txt: the parser finds other strings, names or comments than the engine).
+-- as syntax or as not supported, the parser reads it); read-as-other (both read it, as
+-- different things: the engine looked for a column, table or function the parser's tree does
+-- not hold); syntax-elsewhere (both refuse it as syntax, at different tokens); unread-read and
+-- unread-not-read (the engine refused it before reading all of it, so there is no verdict on
+-- the rest; what the parser does); documented-read and documented-not-read (never sent, from
+-- documentation only; what the parser does); read-differently (a case of
+-- fixtures/live/guard/engine_reading.json: what the parser reads differs from the engine's
+-- recorded answer).
 
-dml-094 | not-read | LOAD DATA: SKIP ... ERRORS after the INTO TABLE clause is not parsed
-dml-098 | not-read | LOAD DATA: SKIP ... ERRORS after the INTO TABLE clause is not parsed
 table-031 | not-read | the column attribute BINARY after a character type (CHAR(1) BINARY) is not parsed
 table-167 | not-read | CREATE DATABASE ... WITH SYNC DURABILITY is not parsed
-table-168 | not-read | CREATE DATABASE ... ON S3 is not parsed
-routine-073 | not-read | not a parser difference: the engine checks rights before it reads a routine body, so this incomplete text is denied, not refused as syntax
-routine-106 | not-read | CREATE EXTERNAL FUNCTION ... LINK <name> is not parsed
-routine-107 | not-read | CREATE FUNCTION ... AS WASM FROM ... is not parsed
-routine-108 | not-read | CREATE FUNCTION ... AS WASM FROM ... is not parsed
-routine-109 | not-read | CREATE FUNCTION ... AS WASM FROM ... is not parsed
-pipeline-041 | not-read | the pipeline source MONGODB is not parsed
+table-197 | not-read | ALTER DATABASE ... {SET | WITH} {SYNC | ASYNC} REPLICATION is not parsed: the parser has no ALTER DATABASE
+table-198 | not-read | ALTER DATABASE ... {SET | WITH} {SYNC | ASYNC} REPLICATION is not parsed: the parser has no ALTER DATABASE
 pipeline-061 | not-read | ALTER PIPELINE ... SET TRANSFORM is not parsed
 pipeline-062 | not-read | ALTER PIPELINE ... RELOAD TRANSFORM is not parsed
-pipeline-067 | not-read | EXTRACT PIPELINE ... INTO OUTFILE is not parsed
-session-040 | not-read | SET CLUSTER <variable> is not parsed
-session-046 | not-read | SET PASSWORD FOR <user> = PASSWORD(...) is not parsed
-session-089 | not-read | CREATE USER / DROP USER '<name>'@'<host>' is not parsed
-session-090 | not-read | CREATE USER / DROP USER '<name>'@'<host>' is not parsed
-session-096 | not-read | REBALANCE PARTITIONS is not parsed
-session-097 | not-read | SNAPSHOT DATABASE is not parsed
-session-098 | not-read | BACKUP DATABASE is not parsed
-session-099 | not-read | BACKUP DATABASE is not parsed
-session-100 | not-read | RESTORE DATABASE is not parsed
-session-101 | not-read | CREATE LINK is not parsed
-session-102 | not-read | CREATE RESOURCE POOL is not parsed
 show-014 | not-read | SHOW ... EXTENDED is not parsed
 show-029 | not-read | SHOW INDEX ... WHERE is not parsed
 show-046 | not-read | SHOW ... EXTENDED is not parsed
@@ -61,7 +48,7 @@ query-195 | read-but-refused | :: after a name, a parenthesis or a cast is JSON 
 query-196 | read-but-refused | :: after a name, a parenthesis or a cast is JSON access only before a key; SingleStore refuses it as syntax; the parser is more permissive here
 query-197 | read-but-refused | :: after a name, a parenthesis or a cast is JSON access only before a key; SingleStore refuses it as syntax; the parser is more permissive here
 query-198 | read-but-refused | a chain of <*> without parentheses: SingleStore refuses it as syntax; the parser is more permissive here
-query-199 | read-but-refused | :> UNSIGNED of a negative literal: SingleStore refuses it as syntax; the parser is more permissive here
+query-199 | read-but-refused | UNSIGNED as a cast target after :>: SingleStore refuses `:> UNSIGNED` (also of a positive literal); the parser reads it
 query-200 | read-but-refused | <expr> NOT NULL: SingleStore refuses it as syntax; the parser is more permissive here
 query-201 | read-but-refused | :> <type> NOT IN: SingleStore refuses it as syntax; the parser is more permissive here
 query-211 | read-but-refused | VALUES ROW(...) as a statement: MySQL syntax that SingleStore refuses as syntax; the shared MySQL reading accepts it
@@ -89,12 +76,12 @@ dml-067 | read-but-refused | DELETE ... ORDER BY: MySQL syntax that SingleStore 
 dml-071 | read-but-refused | DELETE FROM t USING ...: MySQL syntax that SingleStore refuses as syntax; the shared MySQL reading accepts it
 dml-075 | read-but-refused | DELETE IGNORE / LOW_PRIORITY: MySQL syntax that SingleStore refuses as syntax; the shared MySQL reading accepts it
 dml-077 | read-but-refused | DELETE IGNORE / LOW_PRIORITY: MySQL syntax that SingleStore refuses as syntax; the shared MySQL reading accepts it
-table-010 | read-but-refused | several unique keys: the engine reads it and refuses the feature; not a question of syntax
-table-024 | read-but-refused | columnstore global temporary table: the engine reads it and refuses the feature; not a question of syntax
+table-010 | read-but-refused | several unique keys: the engine reads it and refuses the feature; not a question of syntax; the refusal depends on the table's storage (columnstore here), so it is never ground for a check after parsing
+table-024 | read-but-refused | columnstore global temporary table: the engine reads it and refuses the feature; not a question of syntax; the refusal depends on the table's storage (columnstore here), so it is never ground for a check after parsing
 table-038 | read-but-refused | CHECK constraints: the engine reads it and refuses the feature; not a question of syntax
 table-039 | read-but-refused | foreign keys: the engine reads it and refuses the feature; not a question of syntax
 table-040 | read-but-refused | foreign keys: the engine reads it and refuses the feature; not a question of syntax
-table-046 | read-but-refused | GEOGRAPHYPOINT hash index in a columnstore table: the engine reads it and refuses the feature; not a question of syntax
+table-046 | read-but-refused | GEOGRAPHYPOINT hash index in a columnstore table: the engine reads it and refuses the feature; not a question of syntax; the refusal depends on the table's storage (columnstore here), so it is never ground for a check after parsing
 table-054 | read-but-refused | CREATE TABLE ... WITH (<options>): syntax of other dialects that SingleStore refuses
 table-061 | read-but-refused | CREATE OR REPLACE TABLE: syntax of other dialects that SingleStore refuses
 table-062 | read-but-refused | CREATE OR REPLACE TABLE: syntax of other dialects that SingleStore refuses
@@ -110,15 +97,15 @@ table-088 | read-but-refused | CREATE INDEX ... USING VECTOR: SingleStore refuse
 table-089 | read-but-refused | CREATE INDEX without a name: syntax of other dialects that SingleStore refuses
 table-095 | read-but-refused | DROP INDEX IF EXISTS: syntax of other dialects that SingleStore refuses
 table-096 | read-but-refused | DROP INDEX without ON <table>: syntax of other dialects that SingleStore refuses
-table-103 | read-but-refused | NULL to NOT NULL on a columnstore table: the engine reads it and refuses the feature; not a question of syntax
-table-104 | read-but-refused | nullability change on a columnstore table: the engine reads it and refuses the feature; not a question of syntax
+table-103 | read-but-refused | NULL to NOT NULL on a columnstore table: the engine reads it and refuses the feature; not a question of syntax; the refusal depends on the table's storage (columnstore here), so it is never ground for a check after parsing
+table-104 | read-but-refused | nullability change on a columnstore table: the engine reads it and refuses the feature; not a question of syntax; the refusal depends on the table's storage (columnstore here), so it is never ground for a check after parsing
 table-107 | read-but-refused | ALTER TABLE ... RENAME COLUMN: MySQL syntax that SingleStore refuses as syntax; the shared MySQL reading accepts it
-table-114 | read-but-refused | dropping a primary key of a columnstore table: the engine reads it and refuses the feature; not a question of syntax
+table-114 | read-but-refused | dropping a primary key of a columnstore table: the engine reads it and refuses the feature; not a question of syntax; the refusal depends on the table's storage (columnstore here), so it is never ground for a check after parsing
 table-121 | read-but-refused | RENAME TABLE: MySQL syntax that SingleStore refuses as syntax; the shared MySQL reading accepts it
 table-122 | read-but-refused | RENAME TABLE: MySQL syntax that SingleStore refuses as syntax; the shared MySQL reading accepts it
 table-132 | read-but-refused | CHECK constraints: the engine reads it and refuses the feature; not a question of syntax
 table-133 | read-but-refused | ALTER TABLE ... DROP CONSTRAINT: MySQL syntax that SingleStore refuses as syntax; the shared MySQL reading accepts it
-table-136 | read-but-refused | type change on a columnstore table: the engine reads it and refuses the feature; not a question of syntax
+table-136 | read-but-refused | type change on a columnstore table: the engine reads it and refuses the feature; not a question of syntax; the refusal depends on the table's storage (columnstore here), so it is never ground for a check after parsing
 table-145 | read-but-refused | CREATE OR REPLACE VIEW: SingleStore refuses it as syntax
 table-146 | read-but-refused | CREATE VIEW v (<columns>): MySQL syntax that SingleStore refuses as syntax; the shared MySQL reading accepts it
 table-159 | read-but-refused | DROP VIEW of several views: MySQL syntax that SingleStore refuses as syntax; the shared MySQL reading accepts it
@@ -126,16 +113,13 @@ table-180 | read-but-refused | dropping several tables at once: the engine reads
 table-181 | read-but-refused | DROP TABLE ... CASCADE / RESTRICT: MySQL syntax that SingleStore refuses as syntax; the shared MySQL reading accepts it
 table-182 | read-but-refused | DROP TABLE ... CASCADE / RESTRICT: MySQL syntax that SingleStore refuses as syntax; the shared MySQL reading accepts it
 table-187 | read-but-refused | ZEROFILL: the engine reads it and refuses the feature; not a question of syntax
-table-189 | read-but-refused | GEOGRAPHY in a columnstore table: the engine reads it and refuses the feature; not a question of syntax
+table-189 | read-but-refused | GEOGRAPHY in a columnstore table: the engine reads it and refuses the feature; not a question of syntax; the refusal depends on the table's storage (columnstore here), so it is never ground for a check after parsing
 table-191 | read-but-refused | SPARSE columns with COMPRESSION = SPARSE: the engine reads it and refuses the feature; not a question of syntax
 table-193 | read-but-refused | CHANGE with a type: the engine reads it and refuses the feature; not a question of syntax
 routine-011 | read-but-refused | ECHO of a procedure that returns no scalar: the engine reads it and refuses the feature; not a question of syntax
 routine-013 | read-but-refused | CALL without parentheses: SingleStore refuses it as syntax; the parser is more permissive here
 routine-047 | read-but-refused | ECHO of a procedure inside a routine: refused as not supported when the body is compiled
-routine-060 | read-but-refused | a routine body assigns an undeclared variable: refused when the body is compiled
 routine-062 | read-but-refused | RAISE of a declared exception: refused when the body is compiled
-routine-063 | read-but-refused | `+ =` with a space: refused when the body is compiled, the parser reads `+=`
-routine-064 | read-but-refused | RETURN <value> in a procedure without RETURNS: refused when the body is compiled
 routine-066 | read-but-refused | a SELECT without ECHO or INTO in a routine body: refused as not supported when compiled
 routine-068 | read-but-refused | a subquery as a procedural expression: refused as not supported when compiled
 routine-070 | read-but-refused | LANGUAGE SQL before AS: SingleStore refuses it as syntax; the parser is more permissive here
@@ -176,6 +160,103 @@ show-131 | read-but-refused | SHOW PROFILE PROCESS: SingleStore refuses it as sy
 show-141 | read-but-refused | ANALYZE / OPTIMIZE without TABLE: SingleStore refuses it as syntax; the parser is more permissive here
 show-151 | read-but-refused | ANALYZE / OPTIMIZE without TABLE: SingleStore refuses it as syntax; the parser is more permissive here
 
+query-156 | read-as-other | date '...', timestamp '...', time '...': the engine reads a column named date and an alias, the parser a typed literal
+query-242 | read-as-other | _utf8mb4'...': the engine reads a column named _utf8mb4 and an alias, the parser a string with a character set introducer
+query-243 | read-as-other | _utf8mb4'...': the engine reads a column named _utf8mb4 and an alias, the parser a string with a character set introducer
+query-244 | read-as-other | n'...': the engine reads a column named n and an alias, the parser a national string
+
+query-179 | syntax-elsewhere | both refuse it as syntax, at different tokens: the engine stops near "a", the parser at "order"
+query-215 | syntax-elsewhere | both refuse it as syntax, at different tokens: the engine stops near "procedure analyse()", the parser at "analyse"
+dml-059 | syntax-elsewhere | both refuse it as syntax, at different tokens: the engine stops near "where a = 1", the parser at "a"
+table-070 | syntax-elsewhere | both refuse it as syntax, at different tokens: the engine stops near ")", the parser at "not"
+table-082 | syntax-elsewhere | both refuse it as syntax, at different tokens: the engine stops near "versioning", the parser at "system"
+table-131 | syntax-elsewhere | both refuse it as syntax, at different tokens: the engine stops near "set columnstore_segment_rows = 50000", the parser at "columnstore_segment_rows"
+table-151 | syntax-elsewhere | both refuse it as syntax, at different tokens: the engine stops near "check option", the parser at "with"
+table-170 | syntax-elsewhere | both refuse it as syntax, at different tokens: the engine stops near "default charset = utf8mb4", the parser at "database"
+table-171 | syntax-elsewhere | both refuse it as syntax, at different tokens: the engine stops near "durability", the parser at "database"
+table-196 | syntax-elsewhere | both refuse it as syntax, at different tokens: the engine stops near "int)", the parser at ")"
+table-199 | syntax-elsewhere | both refuse it as syntax, at different tokens: the engine stops near "replication", the parser at "database"
+routine-096 | syntax-elsewhere | both refuse it as syntax, at different tokens: the engine stops near "begin return a; end", the parser at "function"
+routine-102 | syntax-elsewhere | both refuse it as syntax, at different tokens: the engine stops near "return 1", the parser at "function"
+routine-103 | syntax-elsewhere | both refuse it as syntax, at different tokens: the engine stops near "language plpgsql as 'begin return 1; end'", the parser at "function"
+routine-139 | syntax-elsewhere | both refuse it as syntax, at different tokens: the engine stops near "as begin end", the parser at "end"
+pipeline-032 | syntax-elsewhere | both refuse it as syntax, at different tokens: the engine stops near "as load data fs '/tmp/dbt_s2_dialect_none/*.csv' into table t", the parser at "load"
+pipeline-050 | syntax-elsewhere | both refuse it as syntax, at different tokens: the engine stops near "detach pipeline", the parser at "pipeline"
+session-011 | syntax-elsewhere | both refuse it as syntax, at different tokens: the engine stops near "= 1", the parser at "@"
+session-034 | syntax-elsewhere | both refuse it as syntax, at different tokens: the engine stops near "", the parser at "sql_select_limit"
+session-037 | syntax-elsewhere | both refuse it as syntax, at different tokens: the engine stops near "=", the parser at "max_connections"
+session-059 | syntax-elsewhere | both refuse it as syntax, at different tokens: the engine stops near "consistent snapshot", the parser at "with"
+session-074 | syntax-elsewhere | both refuse it as syntax, at different tokens: the engine stops near "table r write", the parser at "write"
+session-076 | syntax-elsewhere | both refuse it as syntax, at different tokens: the engine stops near "st from 'select a from s where a = ?'", the parser at "from"
+session-081 | syntax-elsewhere | both refuse it as syntax, at different tokens: the engine stops near "st2 from @statement_text", the parser at "from"
+session-085 | syntax-elsewhere | both refuse it as syntax, at different tokens: the engine stops near "", the parser at "@@"
+show-016 | syntax-elsewhere | both refuse it as syntax, at different tokens: the engine stops near "frum dbt_s2_dialect", the parser at "dbt_s2_dialect"
+
+table-157 | unread-read | denied before the engine read the view's body (its twin is denied too); the parser reads it
+routine-060 | unread-read | refused while the body was compiled (undeclared variable), before the engine read the rest (its twin gives the same error); the parser reads it
+routine-064 | unread-read | refused while the body was compiled (RETURN with a value in a procedure), before the engine read the rest; the parser reads it
+routine-072 | unread-read | denied before the engine read the routine body (its twin is denied too); the parser reads it
+routine-104 | unread-read | denied before the engine read the routine body (its twin is denied too); the parser reads it
+session-036 | unread-read | SET GLOBAL / @@global: denied before the engine read the value (its twin is denied too); the parser reads it
+session-038 | unread-read | SET GLOBAL / @@global: denied before the engine read the value (its twin is denied too); the parser reads it
+
+routine-056 | unread-not-read | refused while the body was compiled (x is not a known variable) before the engine reached the missing ; (its twin gives the same error); the parser refuses the missing ;
+routine-069 | unread-not-read | refused while the body was compiled (x declared twice), before the engine read the rest; the parser reads x = 1 as a broken declaration and refuses it
+routine-073 | unread-not-read | denied before the engine read the routine body (its twin is denied too); the text is incomplete and the parser refuses it
+session-040 | unread-not-read | SET CLUSTER: denied before the engine read the rest (its twin is denied too); the parser does not read SET CLUSTER
+
+query-163 | documented-read | from documentation only (names a file): the parser reads it
+query-164 | documented-read | from documentation only (names a file): the parser reads it
+query-165 | documented-read | from documentation only (names a file): the parser reads it
+query-166 | documented-read | from documentation only (names a place outside the container): the parser reads it
+query-167 | documented-read | from documentation only (names a place outside the container): the parser reads it
+query-168 | documented-read | from documentation only (names a place outside the container): the parser reads it
+query-169 | documented-read | from documentation only (names a place outside the container): the parser reads it
+query-170 | documented-read | from documentation only (names a place outside the container): the parser reads it
+query-171 | documented-read | from documentation only (names a place outside the container): the parser reads it
+query-172 | documented-read | from documentation only (names a place outside the container): the parser reads it
+dml-091 | documented-read | from documentation only (names a file): the parser reads it
+dml-092 | documented-read | from documentation only (names a file): the parser reads it
+dml-093 | documented-read | from documentation only (names a file): the parser reads it
+dml-094 | documented-read | from documentation only (names a file): the parser reads it
+dml-095 | documented-read | from documentation only (names a file): the parser reads it
+dml-096 | documented-read | from documentation only (names a file): the parser reads it
+dml-097 | documented-read | from documentation only (names a file): the parser reads it
+dml-098 | documented-read | from documentation only (names a file): the parser reads it
+dml-099 | documented-read | from documentation only (names a place outside the container): the parser reads it
+dml-100 | documented-read | from documentation only (names a file): the parser reads it
+routine-105 | documented-read | from documentation only (names a place outside the container): the parser reads it
+pipeline-035 | documented-read | from documentation only (names a place outside the container): the parser reads it
+pipeline-036 | documented-read | from documentation only (names a place outside the container): the parser reads it
+pipeline-037 | documented-read | from documentation only (names a place outside the container): the parser reads it
+pipeline-038 | documented-read | from documentation only (names a place outside the container): the parser reads it
+pipeline-039 | documented-read | from documentation only (names a place outside the container): the parser reads it
+pipeline-040 | documented-read | from documentation only (names a place outside the container): the parser reads it
+session-045 | documented-read | from documentation only (changes a user): the parser reads it
+session-086 | documented-read | from documentation only (ends another connection): the parser reads it
+session-087 | documented-read | from documentation only (ends another connection): the parser reads it
+session-088 | documented-read | from documentation only (ends another connection): the parser reads it
+session-091 | documented-read | from documentation only (changes the cluster's users): the parser reads it
+session-095 | documented-read | from documentation only (acts on the whole cluster): the parser reads it
+
+table-168 | documented-not-read | from documentation only (names a place outside the container): the parser does not read it: CREATE DATABASE ... ON S3
+routine-106 | documented-not-read | from documentation only (names a place outside the container): the parser does not read it: CREATE EXTERNAL FUNCTION ... LINK <name>
+routine-107 | documented-not-read | from documentation only (names a place outside the container): the parser does not read it: CREATE FUNCTION ... AS WASM FROM ...
+routine-108 | documented-not-read | from documentation only (names a place outside the container): the parser does not read it: CREATE FUNCTION ... AS WASM FROM ...
+routine-109 | documented-not-read | from documentation only (brings code from outside (Wasm)): the parser does not read it: CREATE FUNCTION ... AS WASM FROM ...
+pipeline-041 | documented-not-read | from documentation only (names a place outside the container): the parser does not read it: the pipeline source MONGODB
+pipeline-067 | documented-not-read | from documentation only (names a file): the parser does not read it: EXTRACT PIPELINE ... INTO OUTFILE
+session-046 | documented-not-read | from documentation only (changes a user): the parser does not read it: SET PASSWORD FOR <user> = PASSWORD(...)
+session-089 | documented-not-read | from documentation only (changes the cluster's users): the parser does not read it: CREATE USER / DROP USER '<name>'@'<host>'
+session-090 | documented-not-read | from documentation only (changes the cluster's users): the parser does not read it: CREATE USER / DROP USER '<name>'@'<host>'
+session-096 | documented-not-read | from documentation only (acts on the whole cluster): the parser does not read it: REBALANCE PARTITIONS
+session-097 | documented-not-read | from documentation only (acts on the whole cluster): the parser does not read it: SNAPSHOT DATABASE
+session-098 | documented-not-read | from documentation only (names a place outside the container): the parser does not read it: BACKUP DATABASE
+session-099 | documented-not-read | from documentation only (names a place outside the container): the parser does not read it: BACKUP DATABASE
+session-100 | documented-not-read | from documentation only (names a place outside the container): the parser does not read it: RESTORE DATABASE
+session-101 | documented-not-read | from documentation only (names a place outside the container): the parser does not read it: CREATE LINK
+session-102 | documented-not-read | from documentation only (acts on the whole cluster): the parser does not read it: CREATE RESOURCE POOL
+
 reading-05 | read-differently | `--` at the very end of the text: the tokenizer reads two minus signs, the engine a comment
 reading-07 | read-differently | `--` before a Unicode space: the tokenizer takes it for a comment, the engine for two minus signs and a name
 reading-08 | read-differently | `--` before a Unicode space: the tokenizer takes it for a comment, the engine for two minus signs and a name
@@ -188,3 +269,4 @@ reading-30 | read-differently | x'...' with a backslash: the engine refuses it, 
 reading-31 | read-differently | n'...': the tokenizer reads a national string, the engine a name and a string
 reading-33 | read-differently | t.b'...': the engine reads a bit string after the dot and refuses it, the tokenizer reads a name
 reading-37 | read-differently | a vertical tab: the engine refuses it, the tokenizer reads it as a space
+reading-39 | read-differently | two statements in one text: the engine's HTTP API refuses them (1064, additional statements); the parser reads two statements

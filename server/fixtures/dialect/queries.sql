@@ -3,11 +3,14 @@
 -- Measured: SingleStore 10.10.0 (the local container), 2026-12-07, as user dbt_s2_dialect, which may change rows,
 -- tables, views, procedures and functions of database dbt_s2_dialect and nothing else
 -- Format: `--@ <id> | <verdict> | <road> | <detail>`, then the statement, up to the next `--@`.
--- Verdicts: ran; denied (for rights, after reading it); refused (after reading it); syntax
--- (refused as syntax); unsupported (refused as not supported); documented (not sent: the
+-- Verdicts: ran; denied (for rights, after reading it); unread (denied, or refused while a
+-- routine body was compiled, before the engine read all of it: its twin with `) (` added is
+-- not refused as syntax); refused (after reading it); syntax
+-- (refused as syntax); unsupported (refused as not supported); documented (never sent: the
 -- detail gives the documentation and the reason). The detail of a refusal is the engine's
--- code and message. Roads: http (the engine's HTTP API, text as written); session <name>
--- (the entries of one session together, through the container's own client); none.
+-- code and message. Roads: http (the engine's HTTP API, text as written; its connections are
+-- pooled); session <name> (the entries of one session together, through the container's own
+-- client); none.
 -- Written by server/scripts/measure-dialect.py; the verdicts are not edited by hand.
 
 --@ query-001 | ran | http
@@ -256,14 +259,23 @@ select a, avg(c) over (order by a rows between 1 preceding and 1 following) from
 --@ query-077 | ran | http
 select a, sum(a) over (order by a range between unbounded preceding and current row) from s
 
+--@ query-245 | ran | http
+select a, lag(a) over (order by a), lead(a) over (order by a) from s
+
+--@ query-246 | ran | http
+select a, lag(a, 1) over (order by a), lead(a, 2) over (order by a) from s
+
 --@ query-078 | syntax | http | 1064 You have an error in your SQL syntax; check the manual that corresponds to your MySQL server version for the right syntax to use near ', 0) over (order by a) from s' at line 1
-select a, lag(a) over (order by a), lead(a, 1, 0) over (order by a) from s
+select a, lead(a, 1, 0) over (order by a) from s
 
 --@ query-079 | ran | http
 select a, first_value(a) over (order by a), last_value(a) over (order by a), nth_value(a, 2) over (order by a) from s
 
+--@ query-247 | ran | http
+select a, ntile(2) over (order by a) from s
+
 --@ query-080 | unsupported | http | 1706 Feature 'CUME_DIST window function' is not supported by SingleStore.
-select a, ntile(2) over (order by a), cume_dist() over (order by a) from s
+select a, cume_dist() over (order by a) from s
 
 --@ query-081 | ran | http
 select count(*), count(b), count(distinct b), sum(a), avg(c), min(d), max(d) from s
@@ -388,6 +400,18 @@ select greatest(a, 2), least(a, 2), sign(c), pi(), rand(), crc32(b), md5(b), sha
 --@ query-120 | ran | http
 select hex(b), unhex('41'), to_base64(b), from_base64('YQ=='), conv(a, 10, 2), bin(a) from s
 
+--@ query-248 | ran | http
+select convert_tz(created, '+00:00', '+01:00') from t
+
+--@ query-249 | ran | http
+select to_char(d, 'YYYY-MM') from s
+
+--@ query-250 | ran | http
+select to_date('2026-01-02', 'YYYY-MM-DD')
+
+--@ query-251 | ran | http
+select dayname(d), monthname(d) from s
+
 --@ query-121 | ran | http
 select j::k, j::$s, j::%k, j::o::x, j::o::$x from t
 
@@ -421,7 +445,7 @@ select emb <-> '[1,0,0]' :> vector(3) as distance from e order by distance limit
 --@ query-131 | ran | http
 select dot_product(emb, '[1,0,0]' :> vector(3)), euclidean_distance(emb, '[0,0,1]' :> vector(3)), vector_num_elements(emb) from e
 
---@ query-132 | ran | http
+--@ query-132 | refused | http | 2770 Leaf Error (127.0.0.1:3307): FullTextSearch on table that does not have a FULLTEXT (version 1) index
 select id, match (body) against ('apple') as score from e where match (body) against ('apple')
 
 --@ query-133 | ran | http
@@ -581,8 +605,8 @@ select a, from s
 --@ query-179 | syntax | http | 1064 You have an error in your SQL syntax; check the manual that corresponds to your MySQL server version for the right syntax to use near 'a' at line 1
 select a from s order a
 
---@ query-180 | syntax | http | 1064 You have an error in your SQL syntax; check the manual that corresponds to your MySQL server version for the right syntax to use near 's3' at line 1
-select a from s s2 s3
+--@ query-180 | syntax | http | 1064 You have an error in your SQL syntax; check the manual that corresponds to your MySQL server version for the right syntax to use near 'y' at line 1
+select a from s x y
 
 --@ query-181 | ran | http
 select a from (select a from s)
@@ -650,7 +674,7 @@ select a :> int not in (1) from s
 --@ query-202 | ran | http
 select a from s where a in (select a from s limit 1)
 
---@ query-203 | ran | http
+--@ query-203 | refused | http | 1242 Subquery returns more than 1 row
 select a from s where a = (select a from s)
 
 --@ query-204 | refused | http | 1146 Table 'dbt_s2_dialect.missing_table' doesn't exist

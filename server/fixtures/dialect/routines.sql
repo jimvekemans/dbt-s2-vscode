@@ -3,11 +3,14 @@
 -- Measured: SingleStore 10.10.0 (the local container), 2026-12-07, as user dbt_s2_dialect, which may change rows,
 -- tables, views, procedures and functions of database dbt_s2_dialect and nothing else
 -- Format: `--@ <id> | <verdict> | <road> | <detail>`, then the statement, up to the next `--@`.
--- Verdicts: ran; denied (for rights, after reading it); refused (after reading it); syntax
--- (refused as syntax); unsupported (refused as not supported); documented (not sent: the
+-- Verdicts: ran; denied (for rights, after reading it); unread (denied, or refused while a
+-- routine body was compiled, before the engine read all of it: its twin with `) (` added is
+-- not refused as syntax); refused (after reading it); syntax
+-- (refused as syntax); unsupported (refused as not supported); documented (never sent: the
 -- detail gives the documentation and the reason). The detail of a refusal is the engine's
--- code and message. Roads: http (the engine's HTTP API, text as written); session <name>
--- (the entries of one session together, through the container's own client); none.
+-- code and message. Roads: http (the engine's HTTP API, text as written; its connections are
+-- pooled); session <name> (the entries of one session together, through the container's own
+-- client); none.
 -- Written by server/scripts/measure-dialect.py; the verdicts are not edited by hand.
 
 --@ routine-001 | ran | http
@@ -407,7 +410,7 @@ create procedure p_empty() as begin end
 --@ routine-055 | syntax | http | 1149 line 1, syntax error at end of input
 create procedure p_bad1() as begin
 
---@ routine-056 | syntax | http | 1149 "x" is not a known variable
+--@ routine-056 | unread | http | 1149 "x" is not a known variable / its twin with ) ( added: 1149 "x" is not a known variable
 create procedure p_bad2() as begin x = 1 end
 
 --@ routine-057 | syntax | http | 1149 line 1, incomplete data type declaration at end of input
@@ -419,7 +422,7 @@ create procedure p_bad4() as begin if 1 then end; end
 --@ routine-059 | syntax | http | 1149 line 1, syntax error at or near ";"
 create procedure p_bad5() as begin loop end; end
 
---@ routine-060 | syntax | http | 1149 "undeclared_var" is not a known variable
+--@ routine-060 | unread | http | 1149 "undeclared_var" is not a known variable / its twin with ) ( added: 1149 "undeclared_var" is not a known variable
 create procedure p_bad6() as begin undeclared_var = 1; end
 
 --@ routine-061 | syntax | http | 1064 You have an error in your SQL syntax; check the manual that corresponds to your MySQL server version for the right syntax to use near 'begin end' at line 1
@@ -431,7 +434,7 @@ create procedure p_bad8() as declare e exception; begin raise e; end
 --@ routine-063 | syntax | http | 1149 line 1, syntax error at or near "+"
 create procedure p_bad9() as declare x int = 1; begin x + = 1; end
 
---@ routine-064 | syntax | http | 1149 RETURN cannot have a parameter in function returning void
+--@ routine-064 | unread | http | 1149 RETURN cannot have a parameter in function returning void / its twin with ) ( added: 1149 RETURN cannot have a parameter in function returning void
 create procedure p_bad10() as begin return 1; end
 
 --@ routine-065 | ran | http
@@ -446,7 +449,7 @@ create procedure p_bad13(x int) as begin echo select y; end
 --@ routine-068 | unsupported | http | 1706 Compilation error in function `dbt_s2_dialect`.`p_bad14` near line 1: Feature 'SELECT in PL expressions' is not supported by SingleStore.
 create procedure p_bad14() as declare x int; begin x = (select 1); end
 
---@ routine-069 | syntax | http | 1149 line 1, duplicate declaration at or near "x"
+--@ routine-069 | unread | http | 1149 line 1, duplicate declaration at or near "x" / its twin with ) ( added: 1149 line 1, duplicate declaration at or near "x"
 create procedure p_bad15() as begin declare x int; x = 1; end
 
 --@ routine-070 | syntax | http | 1064 You have an error in your SQL syntax; check the manual that corresponds to your MySQL server version for the right syntax to use near 'language sql as begin end' at line 1
@@ -455,10 +458,10 @@ create procedure p_bad16() language sql as begin end
 --@ routine-071 | syntax | http | 1149 line 1, syntax error at or near "$$"
 create procedure p_bad17() as $$ begin end $$
 
---@ routine-072 | denied | http | 1044 Access denied for user 'dbt_s2_dialect'@'%' to database 'information_schema'
+--@ routine-072 | unread | http | 1044 Access denied for user 'dbt_s2_dialect'@'%' to database 'information_schema' / its twin with ) ( added: 1044 Access denied for user 'dbt_s2_dialect'@'%' to database 'information_schema'
 create procedure information_schema.p() as begin end
 
---@ routine-073 | denied | http | 1044 Access denied for user 'dbt_s2_dialect'@'%' to database 'information_schema'
+--@ routine-073 | unread | http | 1044 Access denied for user 'dbt_s2_dialect'@'%' to database 'information_schema' / its twin with ) ( added: 1044 Access denied for user 'dbt_s2_dialect'@'%' to database 'information_schema'
 create procedure information_schema.p() as begin
 
 --@ routine-139 | syntax | http | 1064 You have an error in your SQL syntax; check the manual that corresponds to your MySQL server version for the right syntax to use near 'as begin end' at line 1
@@ -571,7 +574,7 @@ create function f_bad9() returns int return 1
 --@ routine-103 | syntax | http | 1064 You have an error in your SQL syntax; check the manual that corresponds to your MySQL server version for the right syntax to use near 'language plpgsql as 'begin return 1; end'' at line 1
 create function f_bad10() returns int language plpgsql as 'begin return 1; end'
 
---@ routine-104 | denied | http | 1044 Access denied for user 'dbt_s2_dialect'@'%' to database 'information_schema'
+--@ routine-104 | unread | http | 1044 Access denied for user 'dbt_s2_dialect'@'%' to database 'information_schema' / its twin with ) ( added: 1044 Access denied for user 'dbt_s2_dialect'@'%' to database 'information_schema'
 create function information_schema.f() returns int as begin return 1; end
 
 --@ routine-105 | documented | none | https://docs.singlestore.com/cloud/reference/sql-reference/procedural-sql-reference/create-or-replace-external-function/ | names a place outside the container
@@ -586,7 +589,7 @@ create function wasm_fn as wasm from url 'https://files.example/fn.wasm' with wi
 --@ routine-108 | documented | none | https://docs.singlestore.com/cloud/reference/code-engine-powered-by-wasm/create-function-wasm/ | names a place outside the container
 create function wasm_fn as wasm from s3 'bucket/fn.wasm' credentials '{}' config '{}' with wit from s3 'bucket/fn.wit' credentials '{}' config '{}'
 
---@ routine-109 | refused | http | 2688 The Wasm function `wasm_inline` could not be found in this Wasm module. Please ensure that the module exports a function with this name.
+--@ routine-109 | documented | none | https://docs.singlestore.com/cloud/reference/code-engine-powered-by-wasm/create-function-wasm/ | brings code from outside (Wasm)
 create function wasm_inline as wasm from base64 'AGFzbQEAAAA=' with wit from base64 'AA=='
 
 --@ routine-110 | ran | session temp

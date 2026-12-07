@@ -3,11 +3,14 @@
 -- Measured: SingleStore 10.10.0 (the local container), 2026-12-07, as user dbt_s2_dialect, which may change rows,
 -- tables, views, procedures and functions of database dbt_s2_dialect and nothing else
 -- Format: `--@ <id> | <verdict> | <road> | <detail>`, then the statement, up to the next `--@`.
--- Verdicts: ran; denied (for rights, after reading it); refused (after reading it); syntax
--- (refused as syntax); unsupported (refused as not supported); documented (not sent: the
+-- Verdicts: ran; denied (for rights, after reading it); unread (denied, or refused while a
+-- routine body was compiled, before the engine read all of it: its twin with `) (` added is
+-- not refused as syntax); refused (after reading it); syntax
+-- (refused as syntax); unsupported (refused as not supported); documented (never sent: the
 -- detail gives the documentation and the reason). The detail of a refusal is the engine's
--- code and message. Roads: http (the engine's HTTP API, text as written); session <name>
--- (the entries of one session together, through the container's own client); none.
+-- code and message. Roads: http (the engine's HTTP API, text as written; its connections are
+-- pooled); session <name> (the entries of one session together, through the container's own
+-- client); none.
 -- Written by server/scripts/measure-dialect.py; the verdicts are not edited by hand.
 
 --@ show-001 | ran | http
@@ -49,7 +52,7 @@ show tables from dbt_s2_dialect
 --@ show-012 | ran | http
 show tables in dbt_s2_dialect like 's%'
 
---@ show-013 | ran | http
+--@ show-013 | refused | http | 1054 Unknown column 'table_type' in 'where clause'
 show tables where table_type = 'BASE TABLE'
 
 --@ show-014 | ran | http
@@ -85,7 +88,7 @@ show columns in s like 'a%'
 --@ show-023 | ran | http
 show fields from s
 
---@ show-024 | ran | http
+--@ show-024 | refused | http | 1146 Table 'dbt_s2_dialect.missing_table' doesn't exist
 show columns from missing_table
 
 --@ show-025 | syntax | http | 1064 You have an error in your SQL syntax; check the manual that corresponds to your MySQL server version for the right syntax to use near 's' at line 1
@@ -247,13 +250,13 @@ show plugins
 --@ show-077 | ran | http
 show privileges
 
---@ show-078 | ran | http
+--@ show-078 | denied | http | 1227 Access denied; you need (at least one of) the SHOW_METADATA, CLUSTER privilege(s) for this operation
 show partitions
 
---@ show-079 | ran | http
+--@ show-079 | denied | http | 1227 Access denied; you need (at least one of) the SHOW_METADATA, CLUSTER privilege(s) for this operation
 show partitions on dbt_s2_dialect
 
---@ show-080 | ran | http
+--@ show-080 | denied | http | 1227 Access denied; you need (at least one of) the SHOW_METADATA, CLUSTER privilege(s) for this operation
 show partitions on l7_elsewhere
 
 --@ show-081 | denied | http | 1227 Access denied; you need (at least one of) the SHOW_METADATA, CLUSTER privilege(s) for this operation
@@ -280,13 +283,13 @@ show links
 --@ show-088 | ran | http
 show result tables
 
---@ show-089 | ran | http
+--@ show-089 | denied | http | 1227 Access denied; you need (at least one of) the SHOW_METADATA, CLUSTER privilege(s) for this operation
 show columnar merge status for s
 
 --@ show-090 | syntax | http | 1064 You have an error in your SQL syntax; check the manual that corresponds to your MySQL server version for the right syntax to use near 's partitions' at line 1
 show table s partitions
 
---@ show-091 | ran | http
+--@ show-091 | denied | http | 1044 Access denied for user 'dbt_s2_dialect'@'%' to database 'dbt_s2_dialect'
 show database status
 
 --@ show-092 | denied | http | 1227 Access denied; you need (at least one of) the SHOW_METADATA, CLUSTER privilege(s) for this operation
@@ -307,7 +310,7 @@ show triggers
 --@ show-097 | ran | http
 show open tables
 
---@ show-098 | ran | http
+--@ show-098 | refused | http | 1952 Profile statistics do not exist for the plan
 show profile
 
 --@ show-099 | ran | http
@@ -334,7 +337,7 @@ describe dbt_s2_dialect.s
 --@ show-106 | ran | http
 explain s
 
---@ show-107 | ran | http
+--@ show-107 | refused | http | 1146 Table 'dbt_s2_dialect.missing_table' doesn't exist
 describe missing_table
 
 --@ show-108 | syntax | http | 1064 You have an error in your SQL syntax; check the manual that corresponds to your MySQL server version for the right syntax to use near '' at line 1
@@ -493,7 +496,7 @@ select * from information_schema.table_statistics where database_name = 'dbt_s2_
 --@ show-159 | ran | http
 select * from information_schema.views where table_schema = 'dbt_s2_dialect'
 
---@ show-160 | ran | http
+--@ show-160 | denied | http | 1227 Access denied; you need (at least one of) the PROCESS privilege(s) for this operation
 select * from information_schema.mv_queries limit 1
 
 --@ show-161 | refused | http | 1146 Table 'information_schema.no_such_view' doesn't exist

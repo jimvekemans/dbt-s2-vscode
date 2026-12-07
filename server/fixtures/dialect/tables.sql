@@ -3,15 +3,27 @@
 -- Measured: SingleStore 10.10.0 (the local container), 2026-12-07, as user dbt_s2_dialect, which may change rows,
 -- tables, views, procedures and functions of database dbt_s2_dialect and nothing else
 -- Format: `--@ <id> | <verdict> | <road> | <detail>`, then the statement, up to the next `--@`.
--- Verdicts: ran; denied (for rights, after reading it); refused (after reading it); syntax
--- (refused as syntax); unsupported (refused as not supported); documented (not sent: the
+-- Verdicts: ran; denied (for rights, after reading it); unread (denied, or refused while a
+-- routine body was compiled, before the engine read all of it: its twin with `) (` added is
+-- not refused as syntax); refused (after reading it); syntax
+-- (refused as syntax); unsupported (refused as not supported); documented (never sent: the
 -- detail gives the documentation and the reason). The detail of a refusal is the engine's
--- code and message. Roads: http (the engine's HTTP API, text as written); session <name>
--- (the entries of one session together, through the container's own client); none.
+-- code and message. Roads: http (the engine's HTTP API, text as written; its connections are
+-- pooled); session <name> (the entries of one session together, through the container's own
+-- client); none.
 -- Written by server/scripts/measure-dialect.py; the verdicts are not edited by hand.
 
 --@ table-001 | ran | http
 create table plain (a int, b text)
+
+--@ table-194 | ran | http
+create table words (year int, month int, rank int, status text, type text, value int, comment text, user text)
+
+--@ table-195 | ran | http
+select year, month, rank, status, type, value, comment, user from words
+
+--@ table-196 | syntax | http | 1064 You have an error in your SQL syntax; check the manual that corresponds to your MySQL server version for the right syntax to use near 'int)' at line 1
+create table bad_key (key int)
 
 --@ table-002 | ran | http
 create table if not exists plain (a int, b text)
@@ -499,7 +511,7 @@ create view v1 as select 1
 --@ table-156 | refused | http | 1716 Operation 'CREATE MATERIALIZED VIEW without GROUP BY' is not allowed. Please add a GROUP BY clause to the select statement.
 create materialized view mv1 as select a from plain
 
---@ table-157 | denied | http | 1142 CREATE VIEW command denied to user 'dbt_s2_dialect'@'%' for table 'v'
+--@ table-157 | unread | http | 1142 CREATE VIEW command denied to user 'dbt_s2_dialect'@'%' for table 'v' / its twin with ) ( added: 1142 CREATE VIEW command denied to user 'dbt_s2_dialect'@'%' for table 'v'
 create view l7_elsewhere.v as select 1
 
 --@ table-158 | ran | http
@@ -543,6 +555,15 @@ alter database dbt_s2_dialect default charset = utf8mb4
 
 --@ table-171 | syntax | http | 1064 You have an error in your SQL syntax; check the manual that corresponds to your MySQL server version for the right syntax to use near 'durability' at line 1
 alter database l7_elsewhere set sync durability
+
+--@ table-197 | denied | http | 1044 Access denied for user 'dbt_s2_dialect'@'%' to database 'l7_elsewhere'
+alter database l7_elsewhere set async replication
+
+--@ table-198 | denied | http | 1044 Access denied for user 'dbt_s2_dialect'@'%' to database 'l7_elsewhere'
+alter database l7_elsewhere with sync replication
+
+--@ table-199 | syntax | http | 1064 You have an error in your SQL syntax; check the manual that corresponds to your MySQL server version for the right syntax to use near 'replication' at line 1
+alter database l7_elsewhere set replication
 
 --@ table-172 | denied | http | 1044 Access denied for user 'dbt_s2_dialect'@'%' to database 'l7_elsewhere'
 drop database l7_elsewhere
