@@ -2628,7 +2628,7 @@ fn a_plan_is_read_up_to_a_thousand_steps_deep() {
     let (mut client, _) = start_live_client("deep-plan");
     let uri = open_scratch(
         &mut client,
-        "select 'deep_plan_1000' as d;\nselect 'deep_plan_1001' as d;\n",
+        "select 'deep_plan_1000' as d;\nselect 'deep_plan_1001' as d;\nselect 'deep_plan_1100' as d;\n",
     );
     let started = Instant::now();
     while client
@@ -2658,6 +2658,8 @@ fn a_plan_is_read_up_to_a_thousand_steps_deep() {
     assert_eq!(depth, 1_000);
     let result = explain(&mut client, 1);
     assert_eq!(result["problem"]["message"], golden("plan-too-deep"));
+    let result = explain(&mut client, 2);
+    assert_eq!(result["problem"]["message"], golden("plan-too-nested"));
     client.shutdown();
 }
 

@@ -179,3 +179,21 @@ fn a_plan_is_read_up_to_a_thousand_steps_deep() {
         "the plan is more than 1,000 steps deep, the most dbt S2 reads"
     );
 }
+
+#[test]
+fn a_deep_value_that_is_no_step_is_not_called_steps() {
+    let note = format!("{}{}", "[".repeat(2_100), "]".repeat(2_100));
+    let json = format!(
+        r#"{{"explain":[{{"executor":"ColumnStoreScan","table":"t","db":"d","note":{note}}}]}}"#
+    );
+    let refused = std::thread::Builder::new()
+        .stack_size(128 * 1024 * 1024)
+        .spawn(move || read_explain_json(&json).unwrap_err().to_string())
+        .unwrap()
+        .join()
+        .unwrap();
+    assert_eq!(
+        refused,
+        "the plan nests more than 2,008 levels of brackets, the most dbt S2 reads"
+    );
+}

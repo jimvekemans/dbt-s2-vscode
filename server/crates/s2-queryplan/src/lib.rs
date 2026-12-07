@@ -8,6 +8,9 @@ use serde_json::{Map, Value};
 /// The deepest plan read, in steps. Reading it takes a deep stack: callers run on
 /// `s2_sql::WORK_STACK_BYTES`.
 pub const MAX_PLAN_DEPTH: usize = 1_000;
+/// The deepest nesting of brackets read, whatever they hold: two levels of JSON per
+/// step, and a few more for the list and a step's own values.
+const MAX_PLAN_NESTING: usize = 2 * MAX_PLAN_DEPTH + 8;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PlanTree {
@@ -62,6 +65,8 @@ pub enum PlanError {
     NoSteps(&'static str),
     #[error("the plan is more than 1,000 steps deep, the most dbt S2 reads")]
     TooDeep,
+    #[error("the plan nests more than 2,008 levels of brackets, the most dbt S2 reads")]
+    TooNested,
 }
 
 pub fn read_explain_json(json: &str) -> Result<PlanTree, PlanError> {
@@ -74,9 +79,8 @@ pub fn read_profile_json(json: &str) -> Result<PlanTree, PlanError> {
 }
 
 fn read_steps(json: &str, key: &'static str) -> Result<PlanTree, PlanError> {
-    // Two levels of JSON per step, and a few more for the list and a step's own values.
-    if measure_nesting(json) > 2 * MAX_PLAN_DEPTH + 8 {
-        return Err(PlanError::TooDeep);
+    if measure_nesting(json) > MAX_PLAN_NESTING {
+        return Err(PlanError::TooNested);
     }
     let not_json = |error: serde_json::Error| PlanError::NotJson(error.to_string());
     let mut deserializer = serde_json::Deserializer::from_str(json);

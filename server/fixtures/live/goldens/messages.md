@@ -446,6 +446,15 @@ In the Query Plan view, when SingleStore's plan nests more steps than dbt S2 rea
 SingleStore's plan could not be read: the plan is more than 1,000 steps deep, the most dbt S2 reads.
 ```
 
+## plan-too-nested
+
+The same view, when the plan holds a value that nests more brackets than dbt S2 reads, whatever
+the value is: it is not counted in steps.
+
+```
+SingleStore's plan could not be read: the plan nests more than 2,008 levels of brackets, the most dbt S2 reads.
+```
+
 ## profile-not-explained
 
 A profile runs only the statement its question described: the answer of an explain carries a
