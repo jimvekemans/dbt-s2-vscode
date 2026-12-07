@@ -171,3 +171,18 @@ fn table_without_a_shard_key_gets_its_own_text() {
          `id`.)"
     );
 }
+
+#[test]
+fn a_table_whose_shard_key_the_environment_set_is_left_out_of_the_counts() {
+    let mut nodes = tables(&[]);
+    nodes.push(joining("j1", "u1", "cid", "cid"));
+    nodes.push(joining("j2", "u2", "cid", "cid"));
+    nodes.push(joining("j3", "u3", "cid", "cid"));
+    assert_eq!(shard_findings(&lint(nodes.clone())).len(), 1);
+    let table = nodes.iter_mut().find(|node| node.name == "t").unwrap();
+    table
+        .config
+        .from_environment
+        .insert("shard_key".to_string(), None);
+    assert!(shard_findings(&lint(nodes)).is_empty());
+}

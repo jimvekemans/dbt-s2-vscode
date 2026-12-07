@@ -142,6 +142,13 @@ impl NodeConfig {
         }
     }
 
+    /// Whether the config does not keep the value of one of `keys`: something that reads
+    /// the environment set it.
+    pub fn has_dropped(&self, keys: &[&str]) -> bool {
+        keys.iter()
+            .any(|key| self.from_environment.contains_key(*key))
+    }
+
     /// Forgets the value of a setting that read the environment, and notes `written`, the
     /// text that set it, when it is known.
     pub fn drop_setting(&mut self, key: &str, written: Option<String>) {

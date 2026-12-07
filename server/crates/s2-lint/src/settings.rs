@@ -27,6 +27,27 @@ fn setting(key: &str, item: Option<&str>) -> Place {
     }
 }
 
+/// The settings a rule needs: one the snapshot did not keep, because something that
+/// reads the environment set it, silences the rule for the model.
+const CHUNK_SETTINGS: [&str; 5] = [
+    "chunks",
+    "unique_key",
+    "chunk_output_by",
+    "incremental_strategy",
+    "materialized",
+];
+
+const TABLE_SETTINGS: [&str; 8] = [
+    "shard_key",
+    "unique_table_key",
+    "primary_key",
+    "fulltext_key",
+    "reference",
+    "storage_type",
+    "materialized",
+    "sort_key",
+];
+
 fn is_table(node: &ProjectNode) -> bool {
     matches!(
         node.config.materialization,
@@ -39,6 +60,9 @@ pub(crate) fn check_chunk_setup(
     node: &ProjectNode,
     _lineage: &NodeLineage,
 ) -> Vec<Finding> {
+    if node.config.has_dropped(&CHUNK_SETTINGS) {
+        return Vec::new();
+    }
     let config = &node.config;
     if !is_rebuilt_in_chunks(node)
         || config.incremental_strategy.as_deref() == Some("microbatch")
@@ -201,7 +225,7 @@ fn contains_all(columns: &[String], required: &[String]) -> bool {
 /// Combinations of key settings SingleStore 10.10 refuses.
 pub(crate) fn check_table_keys(node: &ProjectNode) -> Vec<Finding> {
     let config = &node.config;
-    if !is_table(node) {
+    if !is_table(node) || config.has_dropped(&TABLE_SETTINGS) {
         return Vec::new();
     }
     let model = node.name.as_str();

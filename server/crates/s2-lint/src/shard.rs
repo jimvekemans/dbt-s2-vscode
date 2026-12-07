@@ -168,7 +168,15 @@ fn describe_table(
 /// node that is not a table.
 fn find_shard_key(snapshot: &ProjectSnapshot, table: &NodeId) -> Option<Vec<String>> {
     let config = &snapshot.nodes.get(table)?.config;
-    if config.table_kind == TableKind::Reference {
+    if config.table_kind == TableKind::Reference
+        || config.has_dropped(&[
+            "shard_key",
+            "unique_table_key",
+            "primary_key",
+            "reference",
+            "materialized",
+        ])
+    {
         return None;
     }
     let in_force = [
