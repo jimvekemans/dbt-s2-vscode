@@ -125,7 +125,6 @@ use crate::{
 /// How long a preview waits for a save of its model to be read.
 const SAVE_WAIT: Duration = Duration::from_secs(5);
 const STATEMENT_LOG_FILE: &str = "live/statements.sql";
-const NO_STATEMENT: &str = "There is no SQL statement in this file.";
 
 struct State {
     analysis: Option<Analysis>,
@@ -1927,8 +1926,14 @@ fn start_plan(
             let character = params.character.unwrap_or_default();
             let found =
                 find_scratch_statement(&text, line, character, state.analysis.as_ref());
-            let Some(statement) = found else {
-                return failed(ErrorCode::RequestFailed, NO_STATEMENT.to_string());
+            let statement = match found {
+                Ok(statement) => statement,
+                Err(none) => {
+                    return failed(
+                        ErrorCode::RequestFailed,
+                        none.describe().to_string(),
+                    );
+                }
             };
             PlanOf::Scratch {
                 name: describe_scratch_file(&uri),
@@ -2010,8 +2015,11 @@ fn start_scratch_run(
         params.character,
         state.analysis.as_ref(),
     );
-    let Some(statement) = found else {
-        return failed(ErrorCode::RequestFailed, NO_STATEMENT.to_string());
+    let statement = match found {
+        Ok(statement) => statement,
+        Err(none) => {
+            return failed(ErrorCode::RequestFailed, none.describe().to_string());
+        }
     };
     cancel_previews(connection, state);
     state.next_result_id += 1;

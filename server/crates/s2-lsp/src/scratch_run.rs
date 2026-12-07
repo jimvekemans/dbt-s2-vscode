@@ -19,18 +19,46 @@ pub struct ScratchStatement {
     pub has_other_jinja: bool,
 }
 
+/// Why a file has no statement to run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NoStatement {
+    /// Only blanks and comments.
+    Empty,
+    /// A Jinja tag is not closed: no statement can be told apart yet.
+    JinjaOpen,
+}
+
+impl NoStatement {
+    pub fn describe(self) -> &'static str {
+        match self {
+            NoStatement::Empty => "There is no SQL statement in this file.",
+            NoStatement::JinjaOpen => {
+                "Not run: a Jinja tag in this file is not closed. Close it, then run the \
+                 statement."
+            }
+        }
+    }
+}
+
 /// Every statement of the file, in order; none while a Jinja tag is open.
 pub fn gather_scratch_statements(
     text: &str,
     served: Option<&Analysis>,
 ) -> Vec<ScratchStatement> {
+    read_scratch_statements(text, served).unwrap_or_default()
+}
+
+fn read_scratch_statements(
+    text: &str,
+    served: Option<&Analysis>,
+) -> Result<Vec<ScratchStatement>, NoStatement> {
     let names = served.map(prepare_project_names).unwrap_or_default();
     let scratch = prepare_scratch_text(text, &names);
     if scratch.readiness != SqlReadiness::Ready {
-        return Vec::new();
+        return Err(NoStatement::JinjaOpen);
     }
     let original = SqlText::new(text);
-    split_statements(&scratch.sql)
+    let statements = split_statements(&scratch.sql)
         .into_iter()
         .filter(|statement| !statement.text.trim().is_empty())
         .map(|statement| {
@@ -53,24 +81,25 @@ pub fn gather_scratch_statements(
                 has_other_jinja,
             }
         })
-        .collect()
+        .collect();
+    Ok(statements)
 }
 
 /// The statement the cursor is in, from its first word to its `;`; outside any
-/// statement, the nearest one above; with none above, the first one below. `None` only
-/// for a file without any statement.
+/// statement, the nearest one above; with none above, the first one below. An error
+/// only for a file without any statement.
 pub fn find_scratch_statement(
     text: &str,
     line: u32,
     character: u32,
     served: Option<&Analysis>,
-) -> Option<ScratchStatement> {
-    let statements = gather_scratch_statements(text, served);
+) -> Result<ScratchStatement, NoStatement> {
+    let statements = read_scratch_statements(text, served)?;
     let above = statements.iter().rposition(|statement| {
         (statement.line, statement.character) <= (line, character)
     });
     let at = above.unwrap_or(0);
-    statements.into_iter().nth(at)
+    statements.into_iter().nth(at).ok_or(NoStatement::Empty)
 }
 
 #[cfg(test)]
@@ -79,6 +108,7 @@ mod tests {
 
     fn run_at(text: &str, line: u32, character: u32) -> Option<String> {
         find_scratch_statement(text, line, character, None)
+            .ok()
             .map(|statement| statement.sql)
     }
 
@@ -108,5 +138,13 @@ mod tests {
             "below the last"
         );
         assert_eq!(run_at("-- nothing to run\n\n", 1, 0), None);
+        assert_eq!(
+            find_scratch_statement("-- nothing to run\n\n", 1, 0, None),
+            Err(NoStatement::Empty)
+        );
+        assert_eq!(
+            find_scratch_statement("select 1;\nselect {{ ref('a'\n", 0, 0, None),
+            Err(NoStatement::JinjaOpen)
+        );
     }
 }

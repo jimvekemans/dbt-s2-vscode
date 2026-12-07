@@ -2321,6 +2321,15 @@ fn run_statement_answers_only_for_scratch_sql() {
         ask(&mut client, "analyses/none.sql").unwrap_err(),
         golden("run-statement-none")
     );
+    std::fs::write(
+        client.project.join("analyses/open.sql"),
+        "select 1 as one;\nselect * from {{ ref('stg_orders'\n",
+    )
+    .unwrap();
+    assert_eq!(
+        ask(&mut client, "analyses/open.sql").unwrap_err(),
+        golden("run-statement-open-tag")
+    );
     client.shutdown();
 }
 

@@ -291,10 +291,20 @@ cursor's line and character. The statement the cursor is in runs, from its first
 `;`. Outside any statement (a blank line, a comment, after a `;`) the nearest statement above
 runs; when there is none above, the first one below. So in `select 'A'; select 'B'` the one
 the cursor is in runs, and a cursor on a comment that opens the file runs the first
-statement. Only a file without any statement answers, with:
+statement. Only a file without any statement answers, with the sentence below (while a Jinja
+tag is open, with `run-statement-open-tag`):
 
 ```
 There is no SQL statement in this file.
+```
+
+## run-statement-open-tag
+
+While a Jinja tag of the file is not closed, no statement can be told apart: that is not a
+file without statements.
+
+```
+Not run: a Jinja tag in this file is not closed. Close it, then run the statement.
 ```
 
 ## run-statement-not-read
