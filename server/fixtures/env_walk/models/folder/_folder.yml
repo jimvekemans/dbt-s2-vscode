@@ -1,0 +1,32 @@
+version: 2
+
+models:
+  - name: props_model
+    description: "model {{ env_var('S2W_PROP_DESC') }} {{ var('walk_var') }}"
+    config:
+      tags: ["{{ env_var('S2W_PROP_TAGS') }}"]
+      shard_key: ["{{ env_var('S2W_PROP_SHARD') }}"]
+      materialized: table
+    meta:
+      owner: "{{ env_var('S2W_PROP_META') }}"
+    columns:
+      - name: customer_bk
+        description: "column {{ env_var('S2W_PROP_COL_DESC') }}"
+        data_type: "varchar({{ env_var('S2W_PROP_COL_TYPE') }})"
+        meta:
+          pii: "{{ env_var('S2W_PROP_COL_META') }}"
+        tags: ["{{ env_var('S2W_PROP_COL_TAGS') }}"]
+  - name: cfg_dict
+    config:
+      sort_key: [hub_customer_hkey]
+      primary_key: [hub_customer_hkey]
+  - name: cfg_direct
+  - name: cfg_set
+  - name: cfg_macro_arg
+  - name: cfg_in_macro
+  - name: cfg_hook
+  - name: sql_places
+  - name: sql_blocks
+  - name: eph_env
+  - name: reads_eph
+  - name: uses_var

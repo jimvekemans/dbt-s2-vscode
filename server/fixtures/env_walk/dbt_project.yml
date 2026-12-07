@@ -1,0 +1,28 @@
+name: env_walk
+version: "1.0.0"
+config-version: 2
+profile: env_walk
+
+model-paths: ["models"]
+macro-paths: ["macros"]
+seed-paths: ["seeds"]
+snapshot-paths: ["snapshots"]
+
+vars:
+  walk_var: "{{ env_var('S2W_VAR') }}"
+
+models:
+  env_walk:
+    +materialized: view
+    folder:
+      +tags: ["{{ env_var('S2W_PROJ_MODEL_TAGS') }}"]
+      +sort_key: ["{{ env_var('S2W_PROJ_MODEL_SORT') }}"]
+      +pre_hook: "select '{{ env_var('S2W_PROJ_HOOK') }}'"
+
+seeds:
+  env_walk:
+    +tags: ["{{ env_var('S2W_PROJ_SEED_TAGS') }}"]
+
+snapshots:
+  env_walk:
+    +tags: ["{{ env_var('S2W_PROJ_SNAP_TAGS') }}"]

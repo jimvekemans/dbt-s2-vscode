@@ -1,0 +1,13 @@
+version: 2
+
+snapshots:
+  - name: snap_env
+    description: "snapshot {{ env_var('S2W_SNAP_DESC') }}"
+    config:
+      tags: ["{{ env_var('S2W_SNAP_PROP_TAGS') }}"]
+    meta:
+      owner: "{{ env_var('S2W_SNAP_META') }}"
+    columns:
+      - name: customer_bk
+        description: "column {{ env_var('S2W_SNAP_COL_DESC') }}"
+        data_type: "varchar({{ env_var('S2W_SNAP_COL_TYPE') }})"

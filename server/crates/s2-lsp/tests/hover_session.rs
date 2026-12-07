@@ -107,6 +107,10 @@ const TESTS: &[Test] = &[
         no_card_shows_the_value_of_an_environment_variable_in_compiled_sql,
     ),
     (
+        "no_card_or_problem_of_a_project_that_reads_the_environment_everywhere_shows_a_token",
+        no_card_or_problem_of_a_project_that_reads_the_environment_everywhere_shows_a_token,
+    ),
+    (
         "a_description_in_yaml_that_reads_the_environment_is_shown_as_written",
         a_description_in_yaml_that_reads_the_environment_is_shown_as_written,
     ),
@@ -201,6 +205,13 @@ fn main() {
         std::env::set_var("DBT_S2_HOVER_SHORT", SHORT_VALUE);
         std::env::set_var("DBT_S2_HOVER_LENGTH", LENGTH_VALUE);
     };
+    for (name, value) in walk_tokens() {
+        // SAFETY: no other thread exists yet.
+        #[allow(unsafe_code)]
+        unsafe {
+            std::env::set_var(name, value)
+        };
+    }
     if std::env::var_os(WORDS_CHILD).is_some() {
         for (name, word) in WORD_VARIABLES {
             // SAFETY: no other thread exists yet.
@@ -1563,6 +1574,130 @@ fn no_card_shows_the_value_of_an_environment_variable_in_compiled_sql() {
         }
     }
     client.shutdown();
+}
+
+/// Every variable `fixtures/env_walk` reads, with a made-up value of its own: a number
+/// where the project wants one.
+fn walk_tokens() -> Vec<(String, String)> {
+    fn collect(folder: &Path, names: &mut std::collections::BTreeSet<String>) {
+        for entry in std::fs::read_dir(folder).unwrap().flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                collect(&path, names);
+            } else if let Ok(text) = std::fs::read_to_string(&path) {
+                for (at, _) in text.match_indices("S2W_") {
+                    let name: String = text[at..]
+                        .chars()
+                        .take_while(|c| {
+                            c.is_ascii_uppercase() || c.is_ascii_digit() || *c == '_'
+                        })
+                        .collect();
+                    names.insert(name);
+                }
+            }
+        }
+    }
+    let mut names = std::collections::BTreeSet::new();
+    collect(&fixtures().join("env_walk"), &mut names);
+    names
+        .into_iter()
+        .enumerate()
+        .map(|(index, name)| {
+            let numeric = ["_TYPE", "_CAST", "_LIMIT"]
+                .iter()
+                .any(|ending| name.ends_with(ending));
+            let value = match numeric {
+                true => (51_000 + index).to_string(),
+                false => format!("zw{index:02}-{}", name.to_lowercase()),
+            };
+            (name, value)
+        })
+        .collect()
+}
+
+/// The card at the start of every token of every file of `fixtures/env_walk`, and the
+/// problems of every file, in a project where each place that reads the environment has
+/// a token of its own: none may hold one. Names (relations, schemas, `target`) and bare
+/// SQL made from a value are not in the project.
+fn no_card_or_problem_of_a_project_that_reads_the_environment_everywhere_shows_a_token()
+{
+    fn gather_files(folder: &Path, root: &Path, files: &mut Vec<String>) {
+        for entry in std::fs::read_dir(folder).unwrap().flatten() {
+            let path = entry.path();
+            let name = entry.file_name().to_string_lossy().to_string();
+            if path.is_dir() {
+                if !["target", "logs", "dbt_internal_packages"].contains(&name.as_str())
+                {
+                    gather_files(&path, root, files);
+                }
+            } else if name.ends_with(".sql") || name.ends_with(".yml") {
+                files.push(path.strip_prefix(root).unwrap().display().to_string());
+            }
+        }
+    }
+    let tokens = walk_tokens();
+    let mut client = Client::start_fixture("env_walk", "env-walk", &[], json!({}));
+    let mut files = Vec::new();
+    gather_files(&client.root.clone(), &client.root.clone(), &mut files);
+    files.sort();
+    assert!(files.len() > 15, "{files:?}");
+    let leaked_in = |text: &str| -> Vec<String> {
+        let lowered = text.to_lowercase();
+        tokens
+            .iter()
+            .filter(|(_, value)| lowered.contains(&value.to_lowercase()))
+            .map(|(name, _)| name.clone())
+            .collect()
+    };
+    let mut leaks: Vec<String> = Vec::new();
+    for file in &files {
+        let text = client.text(file);
+        client.open(file, &text);
+        if file.ends_with(".sql") {
+            client.text_analysed(file, 1);
+        }
+        let mut previous_word = false;
+        let mut previous_space = true;
+        let mut asked = 0;
+        for (offset, character) in text.char_indices() {
+            let is_word = character.is_alphanumeric() || character == '_';
+            let starts = !character.is_whitespace()
+                && (previous_space || is_word != previous_word);
+            previous_word = is_word;
+            previous_space = character.is_whitespace();
+            if !starts {
+                continue;
+            }
+            let (line, column) = position_of(&text, offset);
+            asked += 1;
+            if let Some(card) = client.hover_at(file, line, column) {
+                let found = leaked_in(&card);
+                if !found.is_empty() {
+                    leaks.push(format!(
+                        "{file}:{}:{} holds {found:?}: {}",
+                        line + 1,
+                        column + 1,
+                        card.replace('\n', " | ")
+                    ));
+                }
+            }
+        }
+        assert!(asked > 0, "{file}");
+        for problem in client.published(file).unwrap_or_default() {
+            let message = problem["message"].as_str().unwrap_or_default();
+            let found = leaked_in(message);
+            if !found.is_empty() {
+                leaks.push(format!("{file}: a problem holds {found:?}: {message}"));
+            }
+        }
+    }
+    client.shutdown();
+    assert!(
+        leaks.is_empty(),
+        "{} places show a token:\n{}",
+        leaks.len(),
+        leaks.join("\n")
+    );
 }
 
 /// What a card of the project must not hold: a value any of these variables has.

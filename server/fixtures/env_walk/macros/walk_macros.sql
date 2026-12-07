@@ -1,0 +1,10 @@
+{# Reads the environment. #}
+{% macro tag_from_env() %}{{ env_var('S2W_MACRO_TAG') }}{% endmacro %}
+
+{% macro cfg_macro() %}{{ config(materialized='table', shard_key=[env_var('S2W_CFG_IN_MACRO')]) }}{% endmacro %}
+
+{% macro wrapper_call() %}wrap({{ caller() }}){% endmacro %}
+
+{% macro plain_col(name) %}coalesce({{ name }}, 0){% endmacro %}
+
+{% macro get_env(name) %}{{ env_var(name) }}{% endmacro %}

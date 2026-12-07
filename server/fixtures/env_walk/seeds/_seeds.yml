@@ -1,0 +1,16 @@
+version: 2
+
+seeds:
+  - name: s_env
+    description: "seed {{ env_var('S2W_SEED_DESC') }} {{ var('walk_var') }}"
+    config:
+      tags: ["{{ env_var('S2W_SEED_TAGS') }}"]
+    meta:
+      owner: "{{ env_var('S2W_SEED_META') }}"
+    columns:
+      - name: id
+        description: "column {{ env_var('S2W_SEED_COL_DESC') }}"
+        data_type: "varchar({{ env_var('S2W_SEED_COL_TYPE') }})"
+        meta:
+          pii: "{{ env_var('S2W_SEED_COL_META') }}"
+        tags: ["{{ env_var('S2W_SEED_COL_TAGS') }}"]
