@@ -75,6 +75,10 @@ const TESTS: &[Test] = &[
         "a_prepare_rename_does_not_cancel_a_running_rename",
         a_prepare_rename_does_not_cancel_a_running_rename,
     ),
+    (
+        "a_model_saved_with_a_byte_order_mark_does_not_block_a_rename",
+        a_model_saved_with_a_byte_order_mark_does_not_block_a_rename,
+    ),
 ];
 
 fn main() {
@@ -1065,5 +1069,13 @@ fn a_prepare_rename_does_not_cancel_a_running_rename() {
     client.response(&prepare).unwrap();
     let answer = client.response(&rename).unwrap();
     assert!(answer["documentChanges"].as_array().unwrap().len() > 5);
+    client.shutdown();
+}
+
+fn a_model_saved_with_a_byte_order_mark_does_not_block_a_rename() {
+    let marked = ("models/marts/marked.sql", "\u{feff}select 1 as one\n");
+    let mut client = Client::start("byte-order-mark", &[marked]);
+    let edit = client.rename(HUB, HUB_KEY, "customer_hkey").unwrap();
+    assert!(edit["documentChanges"].as_array().unwrap().len() > 5);
     client.shutdown();
 }

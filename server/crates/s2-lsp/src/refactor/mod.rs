@@ -276,9 +276,7 @@ fn find_unread_save(
         .indexed_templates()
         .filter(|(path, _)| !unsaved.contains(path))
         .find(|(path, indexed)| {
-            files
-                .read_file(path)
-                .is_some_and(|text| !ports::is_saved_text(&text, indexed))
+            files.read_file(path).is_some_and(|text| text != *indexed)
         })
         .map(|(path, _)| path.clone())
 }
