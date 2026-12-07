@@ -1701,6 +1701,7 @@ fn procedures_golden_file(path: &str) -> String {
 
 fn every_advertised_capability_answers_on_every_file_kind() {
     let procedures = procedures_golden_file("procedures/load_orders.sql");
+    let pipeline = procedures_golden_file("pipelines/orders_feed.sql");
     let extra = [
         ("models/marts/turned_off.sql", DISABLED_MODEL),
         ("tests/no_empty_keys.sql", SINGULAR_TEST),
@@ -1708,6 +1709,7 @@ fn every_advertised_capability_answers_on_every_file_kind() {
         ("analyses/customer_count.sql", ANALYSIS),
         ("scratch.sql", "select 1 as one\n"),
         ("procedures/load_orders.sql", procedures.as_str()),
+        ("pipelines/orders_feed.sql", pipeline.as_str()),
         ("models/notes.txt", "Notes on the models.\n"),
         (
             "notes/broken.yml",
@@ -1723,6 +1725,7 @@ fn every_advertised_capability_answers_on_every_file_kind() {
         "analyses/customer_count.sql",
         "scratch.sql",
         "procedures/load_orders.sql",
+        "pipelines/orders_feed.sql",
         "models/notes.txt",
         "models/sources.yml",
         "models/marts/_marts.yml",

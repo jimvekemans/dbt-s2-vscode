@@ -3,6 +3,7 @@
 //! knows in, lists out).
 
 mod jinja;
+mod pipeline;
 mod routine;
 mod signature;
 mod sql;
@@ -18,6 +19,7 @@ use s2_lineage::{InputOrigin, VisibleColumn};
 use s2_sql::TextSpan;
 
 pub use jinja::locate_jinja_cursor;
+pub use pipeline::{PipelineCursor, locate_pipeline_cursor};
 pub use routine::{DeclaredName, RoutineCursor, locate_routine_cursor};
 pub use sql::locate_sql_cursor;
 pub use usage::{
@@ -36,6 +38,8 @@ pub enum Cursor {
     Jinja(JinjaCursor),
     /// In the body of a procedure or function.
     Routine(Box<RoutineCursor>),
+    /// In a `CREATE PIPELINE` statement.
+    Pipeline(Box<PipelineCursor>),
 }
 
 /// The cursor in SQL, with what the statement around it makes visible.
@@ -369,6 +373,7 @@ pub fn gather_candidates(cursor: &Cursor, world: &World) -> CompletionList {
         Cursor::Sql(cursor) => sql::gather_sql_candidates(cursor, world),
         Cursor::Jinja(cursor) => jinja::gather_jinja_candidates(cursor, world),
         Cursor::Routine(cursor) => routine::gather_routine_candidates(cursor, world),
+        Cursor::Pipeline(cursor) => pipeline::gather_pipeline_candidates(cursor, world),
     }
 }
 

@@ -28,8 +28,8 @@ pub use keywords::{
 pub use names::{edit_distance, find_nearest};
 pub use routines::{
     BodyPlace, Created, Declared, DeclaredRole, Pipeline, PipelineOption,
-    PipelineOptionKind, PipelineSource, PipelineTarget, Routine, RoutineFile,
-    RoutineKind, Step, StepKind, TargetKind, read_routine_file,
+    PipelineOptionKind, PipelinePlace, PipelineSource, PipelineTarget, Routine,
+    RoutineFile, RoutineKind, Step, StepKind, TargetKind, read_routine_file,
 };
 pub use sqlparser;
 pub use sqlparser::ast::{Query, Statement};

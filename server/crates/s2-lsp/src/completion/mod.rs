@@ -269,7 +269,7 @@ fn is_wanted(trigger: Trigger, text: &str, offset: usize, cursor: &Cursor) -> bo
     };
     let place = match cursor {
         Cursor::Jinja(cursor) => Some(&cursor.place),
-        Cursor::Sql(_) | Cursor::Routine(_) => None,
+        Cursor::Sql(_) | Cursor::Routine(_) | Cursor::Pipeline(_) => None,
     };
     let starts_expression = matches!(
         place,

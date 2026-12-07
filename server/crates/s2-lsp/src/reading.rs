@@ -567,6 +567,8 @@ fn convert_outline_item(sql: &SqlText, item: &OutlineItem) -> DocumentSymbol {
         detail: item.detail.clone(),
         kind: match item.kind {
             OutlineKind::Routine => SymbolKind::FUNCTION,
+            OutlineKind::Pipeline => SymbolKind::CLASS,
+            OutlineKind::PipelinePart => SymbolKind::FIELD,
             OutlineKind::Parameter | OutlineKind::Variable => SymbolKind::VARIABLE,
             OutlineKind::Structure => SymbolKind::STRUCT,
             OutlineKind::Statement => SymbolKind::EVENT,

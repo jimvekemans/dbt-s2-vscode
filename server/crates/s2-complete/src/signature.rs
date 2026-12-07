@@ -13,6 +13,7 @@ pub(crate) fn prepare_signature_help(
     match cursor {
         Cursor::Sql(cursor) => prepare_sql_help(cursor, world),
         Cursor::Routine(cursor) => prepare_sql_help(cursor.query.as_ref()?, world),
+        Cursor::Pipeline(_) => None,
         Cursor::Jinja(cursor) => {
             let JinjaPlace::Argument { name, argument } = &cursor.place else {
                 return None;

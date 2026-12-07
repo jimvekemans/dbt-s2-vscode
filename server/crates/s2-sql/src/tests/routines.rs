@@ -397,3 +397,98 @@ fn a_name_is_found_where_it_is_declared() {
     assert_eq!(looped.role, DeclaredRole::LoopVariable);
     assert_eq!(found[0].find_declared_at(at("amount FROM", 1)), None);
 }
+
+fn pipeline_place(text_with_cursor: &str) -> Option<PipelinePlace> {
+    let offset = text_with_cursor.find('▮').unwrap();
+    let text = text_with_cursor.replacen('▮', "", 1);
+    let file = read_routine_file(&text);
+    let pipeline = file.pipelines().next()?;
+    pipeline.find_place(&text, offset)
+}
+
+fn words(list: &[&str]) -> Vec<String> {
+    list.iter().map(|word| word.to_string()).collect()
+}
+
+#[test]
+fn a_place_in_a_pipeline_is_told_by_the_words_before_it() {
+    let head = "create pipeline p as load data kafka 'h:9/t' batch_interval 5 ";
+    let options = Some(PipelinePlace::Options {
+        written: words(&["KAFKA", "BATCH_INTERVAL"]),
+    });
+    assert_eq!(pipeline_place(&format!("{head}▮")), options);
+    assert_eq!(pipeline_place(&format!("{head}max_par▮")), options);
+    let target = format!("{head}into table analytics.t ");
+    assert_eq!(
+        pipeline_place(&format!("{target}▮")),
+        Some(PipelinePlace::AfterTarget {
+            written: Vec::new()
+        })
+    );
+    assert_eq!(
+        pipeline_place(&format!("{target}format json ▮")),
+        Some(PipelinePlace::AfterTarget {
+            written: words(&["FORMAT", "JSON"])
+        })
+    );
+    let in_list = |list: &str| pipeline_place(&format!("{target}format json ({list}"));
+    assert_eq!(
+        in_list("▮"),
+        Some(PipelinePlace::Column {
+            written: Vec::new()
+        })
+    );
+    assert_eq!(
+        in_list("a <- a, b <- b.c, ▮"),
+        Some(PipelinePlace::Column {
+            written: words(&["a", "b"])
+        })
+    );
+    assert_eq!(in_list("a <- ▮"), None, "after the arrow");
+    assert_eq!(
+        in_list("a <- a)  ▮"),
+        Some(PipelinePlace::AfterTarget {
+            written: words(&["FORMAT", "JSON"])
+        }),
+        "after the list"
+    );
+    assert_eq!(
+        pipeline_place(&format!("{target}(a) set ▮")),
+        Some(PipelinePlace::Column {
+            written: Vec::new()
+        })
+    );
+    assert_eq!(pipeline_place(&format!("{target}(a) set b = ▮")), None);
+}
+
+#[test]
+fn no_place_is_given_inside_a_text_or_where_a_name_is_written() {
+    for text in [
+        "create pipeline p as load data kafka 'h:9/▮'",
+        "create pipeline p as load data ▮",
+        "create pipeline p as load data kafka ▮",
+        "create pipeline p as load data kafka 'h:9/t' into table ▮",
+        "create pipeline p as load data kafka 'h:9/t' into table a.▮",
+        "create pipeline p as load data kafka 'h:9/t' into table t (a <- '▮'",
+    ] {
+        assert_eq!(pipeline_place(text), None, "{text}");
+    }
+}
+
+#[test]
+fn the_pipeline_file_of_the_golden_is_read_by_the_parser_and_by_the_reader() {
+    let text = golden_file("pipelines/orders_feed.sql");
+    let outcomes = parse_statements_tolerantly(&text);
+    assert!(
+        matches!(outcomes.as_slice(), [StatementOutcome::Parsed { .. }]),
+        "{outcomes:?}"
+    );
+    let file = read_routine_file(&text);
+    let pipeline = file.pipelines().next().unwrap();
+    assert_eq!(pipeline.name, "orders_feed");
+    assert_eq!(pipeline.options.len(), 3);
+    assert_eq!(
+        slice(&text, pipeline.target.as_ref().unwrap().span),
+        "INTO TABLE analytics.sat_order"
+    );
+}

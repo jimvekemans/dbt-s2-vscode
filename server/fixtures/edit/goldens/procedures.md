@@ -94,6 +94,19 @@ END //
 DELIMITER ;
 ```
 
+### `pipelines/orders_feed.sql`
+
+```sql
+CREATE OR REPLACE PIPELINE orders_feed AS
+LOAD DATA KAFKA '127.0.0.1:9/orders'
+BATCH_INTERVAL 2500
+MAX_PARTITIONS_PER_BATCH 4
+DISABLE OUT_OF_ORDER OPTIMIZATION
+INTO TABLE analytics.sat_order
+FORMAT JSON
+(hub_order_hkey <- hub_order_hkey, amount <- amount, order_ts <- order_ts);
+```
+
 ## outline
 
 The outline (Ctrl+Shift+O) of a procedure file, as the editor nests it: `name | grey text |
@@ -147,6 +160,27 @@ clean_orders | procedure | 13:1-16:4
 
 The problem of the broken body is the only one of the file, and it lies in the first procedure:
 line 7, where the parenthesis is not closed. The second procedure has none.
+
+### The outline of a pipeline
+
+A pipeline shows its source, its options and its target table, in the order they are written.
+The source says its kind and where it reads from, as written; the options are in plain words:
+`batch interval` (grey text `<n> milliseconds`), `most partitions per batch`, `most retries per
+partition`, `most offsets per partition`, `resource pool`, `out-of-order optimization` (`on` or
+`off`) and `transform` (the program it runs); the target says `table` or `procedure` and its name.
+**A secret is never shown:** `CONFIG` and `CREDENTIALS` of a source are read and left out, in the
+outline, in a hover and in a list.
+
+`pipelines/orders_feed.sql`:
+
+```
+orders_feed | pipeline | 1:1-8:75
+  source | kafka 127.0.0.1:9/orders | 2:11-2:37
+  batch interval | 2500 milliseconds | 3:1-3:20
+  most partitions per batch | 4 | 4:1-4:27
+  out-of-order optimization | off | 5:1-5:34
+  target | table analytics.sat_order | 6:1-6:31
+```
 
 ## hover
 
@@ -240,6 +274,10 @@ The same cards on the names where the file creates them: `load_orders` in line 3
 line 19 of `procedures/load_orders.sql`. A call of a name that no file creates, and that
 SingleStore does not have, has no card.
 
+The target table of a pipeline, `analytics.sat_order` in line 6 of `pipelines/orders_feed.sql`,
+has the card a model shows for that table, as in a procedure. Nothing else of a pipeline has a
+card.
+
 ## completion
 
 Lists for completion in the body of a procedure or function (`completions.md` has the rules and
@@ -310,3 +348,59 @@ amount | parameter · decimal(18,2)
 
 The card beside a name of the routine in the list is the card of its hover (section `hover`),
 word for word.
+
+### Pipelines
+
+In a pipeline the list is the words that fit the place, and in the list of columns the columns of
+the target table. The file is `pipelines/orders_feed.sql`, changed and not saved. Where a word is
+written already it is not offered again.
+
+A new line after line 5, between the options and `INTO`, `▮`: `INTO` first, then the options not
+written yet, then what to do with a row that does not load.
+
+```
+into table | keyword | into table $1
+into procedure | keyword | into procedure $1
+max_retries_per_batch_partition | pipeline option | max_retries_per_batch_partition $1
+max_offsets_per_batch_partition | pipeline option | max_offsets_per_batch_partition $1
+replace | keyword
+ignore | keyword
+skip duplicate key errors | keyword
+skip all errors | keyword
+```
+
+Line 7 retyped as `▮`, after the target table:
+
+```
+format json | keyword
+format avro | keyword
+format parquet | keyword
+fields terminated by | keyword | fields terminated by '$1'
+lines terminated by | keyword | lines terminated by '$1'
+ignore lines | keyword | ignore $1 lines
+set | keyword | set $1 = $2
+on duplicate key update | keyword | on duplicate key update $1 = $2
+```
+
+Line 8 retyped as `(▮`, in the list of columns: the columns of the target table, as in a query
+that reads it.
+
+```
+hub_order_hkey | char(32) · sat_order
+amount | decimal(18,2) · sat_order
+order_ts | datetime(6) · sat_order
+```
+
+Line 8 retyped as `(hub_order_hkey <- hub_order_hkey, ▮`: the columns not written in the list yet.
+
+```
+amount | decimal(18,2) · sat_order
+order_ts | datetime(6) · sat_order
+```
+
+After `SET`, `... (hub_order_hkey <- hub_order_hkey) SET ▮`, all the columns of the target table are
+offered again, as above.
+
+Nothing is offered after `<-` (`(amount <- ▮`), inside the text of the source
+(`'127.0.0.1:9/orders▮'`), after `LOAD DATA`, or after `INTO TABLE`; and no column is offered for
+a target that dbt S2 does not know.

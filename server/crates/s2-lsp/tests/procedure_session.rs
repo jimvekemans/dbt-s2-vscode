@@ -70,6 +70,22 @@ const TESTS: &[Test] = &[
         "signature_help_works_in_a_query_of_a_body",
         signature_help_works_in_a_query_of_a_body,
     ),
+    (
+        "the_outline_of_a_pipeline_is_the_golden",
+        the_outline_of_a_pipeline_is_the_golden,
+    ),
+    (
+        "the_target_table_of_a_pipeline_has_the_card_of_a_model",
+        the_target_table_of_a_pipeline_has_the_card_of_a_model,
+    ),
+    (
+        "completion_in_a_pipeline_offers_the_words_that_fit_and_the_columns",
+        completion_in_a_pipeline_offers_the_words_that_fit_and_the_columns,
+    ),
+    (
+        "no_answer_about_a_pipeline_shows_a_secret",
+        no_answer_about_a_pipeline_shows_a_secret,
+    ),
 ];
 
 fn main() {
@@ -194,6 +210,7 @@ fn golden_block(section: &str, sentence: &str) -> String {
 const LOAD_ORDERS: &str = "procedures/load_orders.sql";
 const RELOAD_ORDERS: &str = "procedures/reload_orders.sql";
 const MONTH_END: &str = "procedures/month_end.sql";
+const ORDERS_FEED: &str = "pipelines/orders_feed.sql";
 const CUSTOMER_ORDERS: &str = "models/marts/customer_orders.sql";
 
 fn position_of(text: &str, offset: usize) -> (u32, u32) {
@@ -507,10 +524,12 @@ fn start_with_files(name: &str) -> Client {
     let load = golden_file(LOAD_ORDERS);
     let reload = golden_file(RELOAD_ORDERS);
     let month = golden_file(MONTH_END);
+    let feed = golden_file(ORDERS_FEED);
     let extra = [
         (LOAD_ORDERS, load.as_str()),
         (RELOAD_ORDERS, reload.as_str()),
         (MONTH_END, month.as_str()),
+        (ORDERS_FEED, feed.as_str()),
     ];
     Client::start(name, &extra)
 }
@@ -869,5 +888,127 @@ fn signature_help_works_in_a_query_of_a_body() {
     );
     let label = help["signatures"][0]["label"].as_str().unwrap_or_default();
     assert!(label.starts_with("upper("), "{help}");
+    client.shutdown();
+}
+
+fn the_outline_of_a_pipeline_is_the_golden() {
+    let mut client = start_with_files("outline-pipeline");
+    let golden = golden_block("outline", "`pipelines/orders_feed.sql`:");
+    assert_eq!(client.outline(ORDERS_FEED), lines_of(&golden), "saved");
+    let text = golden_file(ORDERS_FEED);
+    client.open(ORDERS_FEED, &text);
+    assert_eq!(client.outline(ORDERS_FEED), lines_of(&golden), "open");
+    client.shutdown();
+}
+
+fn the_target_table_of_a_pipeline_has_the_card_of_a_model() {
+    let mut client = start_with_files("hover-pipeline");
+    let text = golden_file(ORDERS_FEED);
+    let target = client
+        .hover_in(ORDERS_FEED, &text, "analytics.sat_order", 14)
+        .unwrap();
+    let model = std::fs::read_to_string(client.root.join(CUSTOMER_ORDERS)).unwrap();
+    let in_model = client
+        .hover_in(CUSTOMER_ORDERS, &model, "ref('sat_order')", 7)
+        .unwrap();
+    assert_eq!(plain(&target), plain(&in_model));
+    for (marker, shift) in [
+        ("orders_feed", 2),
+        ("KAFKA", 1),
+        ("BATCH_INTERVAL", 3),
+        ("FORMAT JSON", 1),
+        ("hub_order_hkey <-", 2),
+    ] {
+        assert_eq!(
+            client.hover_in(ORDERS_FEED, &text, marker, shift),
+            None,
+            "{marker}"
+        );
+    }
+    client.shutdown();
+}
+
+fn completion_in_a_pipeline_offers_the_words_that_fit_and_the_columns() {
+    let mut client = start_with_files("complete-pipeline");
+    let text = golden_file(ORDERS_FEED);
+    let between = insert_after(&text, 5, &["▮"]);
+    assert_eq!(
+        client.complete(ORDERS_FEED, &between),
+        list_after("A new line after line 5, between the options")
+    );
+    let after_target = replace_line(&text, 7, "▮");
+    assert_eq!(
+        client.complete(ORDERS_FEED, &after_target),
+        list_after("Line 7 retyped as `▮`")
+    );
+    let columns = replace_line(&text, 8, "(▮");
+    assert_eq!(
+        client.complete(ORDERS_FEED, &columns),
+        list_after("retyped as `(▮`")
+    );
+    let some_written = replace_line(&text, 8, "(hub_order_hkey <- hub_order_hkey, ▮");
+    assert_eq!(
+        client.complete(ORDERS_FEED, &some_written),
+        list_after("`(hub_order_hkey <- hub_order_hkey, ▮`")
+    );
+    let set = replace_line(&text, 8, "(hub_order_hkey <- hub_order_hkey)\nSET ▮;");
+    assert_eq!(
+        client.complete(ORDERS_FEED, &set),
+        list_after("retyped as `(▮`"),
+        "after SET all the columns"
+    );
+    for nothing in [
+        replace_line(&text, 8, "(amount <- ▮"),
+        text.replace("127.0.0.1:9/orders", "127.0.0.1:9/orders▮"),
+        replace_line(&text, 2, "LOAD DATA ▮"),
+        replace_line(&text, 6, "INTO TABLE ▮"),
+        replace_line(&text, 6, "INTO TABLE audit")
+            .replace("(hub_order_hkey <-", "(▮ hub_order_hkey <-"),
+    ] {
+        assert_eq!(
+            client.complete(ORDERS_FEED, &nothing),
+            Vec::<String>::new(),
+            "{nothing}"
+        );
+    }
+    client.shutdown();
+}
+
+fn no_answer_about_a_pipeline_shows_a_secret() {
+    let mut client = start_with_files("pipeline-secret");
+    let text = "CREATE PIPELINE from_s3 AS
+LOAD DATA S3 'bucket/orders'
+CONFIG '{\"region\": \"eu-west-1\"}'
+CREDENTIALS '{\"aws_secret_access_key\": \"S3CR3T-never-shown\"}'
+BATCH_INTERVAL 1000
+INTO TABLE analytics.sat_order
+FORMAT JSON
+(amount <- amount);
+";
+    client.open("pipelines/from_s3.sql", text);
+    let outline = client.request(
+        "textDocument/documentSymbol",
+        json!({"textDocument": {"uri": client.uri("pipelines/from_s3.sql")}}),
+    );
+    assert!(
+        outline[0]["children"].as_array().unwrap().len() >= 3,
+        "{outline}"
+    );
+    let mut everything = vec![outline.to_string()];
+    for (marker, shift) in [
+        ("CREDENTIALS", 3),
+        ("S3CR3T", 2),
+        ("CONFIG", 2),
+        ("'bucket", 3),
+    ] {
+        let found = client.hover_in("pipelines/from_s3.sql", text, marker, shift);
+        everything.push(format!("{found:?}"));
+    }
+    let typed = text.replace("BATCH_INTERVAL 1000", "▮");
+    everything.push(client.complete("pipelines/from_s3.sql", &typed).join("\n"));
+    for found in &everything {
+        assert!(!found.contains("S3CR3T"), "{found}");
+        assert!(!found.contains("eu-west-1"), "{found}");
+    }
     client.shutdown();
 }

@@ -4,7 +4,7 @@
 
 use sqlparser::tokenizer::Token;
 
-use crate::{TextSpan, locate_tokens, split_statements};
+use crate::{LocatedToken, TextSpan, locate_tokens, split_statements};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RoutineKind {
@@ -385,6 +385,158 @@ fn enter_step<'a>(
             statement: Some(TextSpan::new(child.span.start, child.reach_end)),
             names_allowed: true,
         },
+    }
+}
+
+/// What can be written at an offset of a pipeline, by the words before it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PipelinePlace {
+    /// After the source, before `INTO`: the options and `INTO`. The words written since
+    /// the source, in upper case.
+    Options { written: Vec<String> },
+    /// After the target: the clauses of the format. The words written, in upper case.
+    AfterTarget { written: Vec<String> },
+    /// Where a column of the target is named: in the list of columns, or after `SET`.
+    /// The columns written in that list, in lower case.
+    Column { written: Vec<String> },
+}
+
+impl Pipeline {
+    /// The place at `offset` of the statement in `text`; none inside a text, where a
+    /// name of a source or a table is written, or before the source.
+    pub fn find_place(&self, text: &str, offset: usize) -> Option<PipelinePlace> {
+        let before = text.get(self.span.start..offset)?;
+        let located = locate_tokens(before)?;
+        let mut significant: Vec<&LocatedToken> = located
+            .iter()
+            .filter(|located| {
+                !matches!(located.token, Token::Whitespace(_) | Token::EOF)
+            })
+            .collect();
+        let typing_a_word = significant.last().is_some_and(|last| {
+            matches!(&last.token, Token::Word(word) if word.quote_style.is_none())
+                && last.span.end == before.len()
+        });
+        if typing_a_word {
+            significant.pop();
+        }
+        let tokens: Vec<(Option<String>, &Token)> = significant
+            .iter()
+            .map(|located| {
+                let word = match &located.token {
+                    Token::Word(word) if word.quote_style.is_none() => {
+                        Some(word.value.to_ascii_uppercase())
+                    }
+                    _ => None,
+                };
+                (word, &located.token)
+            })
+            .collect();
+        let is_word = |index: usize, word: &str| {
+            tokens.get(index).and_then(|(found, _)| found.as_deref()) == Some(word)
+        };
+        let load = (0..tokens.len().saturating_sub(1))
+            .find(|at| is_word(*at, "LOAD") && is_word(at + 1, "DATA"))?;
+        let rest = &tokens[load + 2..];
+        let written_words = |tokens: &[(Option<String>, &Token)]| {
+            let mut depth = 0usize;
+            let mut found = Vec::new();
+            for (word, token) in tokens {
+                match token {
+                    Token::LParen => depth += 1,
+                    Token::RParen => depth = depth.saturating_sub(1),
+                    _ if depth == 0 => found.extend(word.clone()),
+                    _ => {}
+                }
+            }
+            found
+        };
+        let Some(into) = rest
+            .iter()
+            .position(|(word, _)| word.as_deref() == Some("INTO"))
+        else {
+            let has_location = rest.iter().any(|(_, token)| {
+                matches!(
+                    token,
+                    Token::SingleQuotedString(_) | Token::DoubleQuotedString(_)
+                )
+            });
+            return has_location.then(|| PipelinePlace::Options {
+                written: written_words(rest),
+            });
+        };
+        let after = &rest[into + 1..];
+        if !matches!(
+            after.first().and_then(|(word, _)| word.as_deref()),
+            Some("TABLE" | "PROCEDURE")
+        ) {
+            return None;
+        }
+        let mut end = 1;
+        while matches!(after.get(end), Some((_, Token::Word(_)))) {
+            end += 1;
+            if !matches!(after.get(end), Some((_, Token::Period))) {
+                break;
+            }
+            end += 1;
+            after.get(end)?;
+        }
+        if end == 1 {
+            return None;
+        }
+        let tail = &after[end..];
+        let mut depth = 0usize;
+        let mut in_list = false;
+        let mut list_is_open = false;
+        let mut item_starts = false;
+        let mut names = Vec::new();
+        let mut set_at = None;
+        for (index, (word, token)) in tail.iter().enumerate() {
+            match token {
+                Token::LParen => {
+                    depth += 1;
+                    if depth == 1 && !in_list && set_at.is_none() {
+                        in_list = true;
+                        list_is_open = true;
+                    }
+                    item_starts = depth == 1 && list_is_open;
+                }
+                Token::RParen => {
+                    depth = depth.saturating_sub(1);
+                    if depth == 0 {
+                        list_is_open = false;
+                    }
+                    item_starts = false;
+                }
+                Token::Comma => item_starts = depth == 1 && list_is_open,
+                Token::Word(found) if item_starts => {
+                    names.push(found.value.to_lowercase());
+                    item_starts = false;
+                }
+                _ => {
+                    item_starts = false;
+                    if depth == 0 && word.as_deref() == Some("SET") {
+                        set_at = Some(index);
+                    }
+                }
+            }
+        }
+        let last = tail.last();
+        if depth > 0 {
+            let at_name = matches!(last, Some((_, Token::LParen | Token::Comma)));
+            return (list_is_open && depth == 1 && at_name)
+                .then_some(PipelinePlace::Column { written: names });
+        }
+        if let Some(set) = set_at {
+            let at_name =
+                set + 1 == tail.len() || matches!(last, Some((_, Token::Comma)));
+            return at_name.then(|| PipelinePlace::Column {
+                written: Vec::new(),
+            });
+        }
+        Some(PipelinePlace::AfterTarget {
+            written: written_words(tail),
+        })
     }
 }
 

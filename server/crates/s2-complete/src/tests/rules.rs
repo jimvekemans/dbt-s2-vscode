@@ -1122,3 +1122,21 @@ end";
         }
     }
 }
+
+#[test]
+fn every_prefix_of_a_pipeline_completes_without_a_panic() {
+    let fixture = prepare_fixture();
+    let world = fixture.world(FileKind::Scratch);
+    let text = "create or replace pipeline p as
+load data kafka 'h:9/é' config '{}' credentials '{\"k\": \"v\"}'
+batch_interval 2500 with transform ('a', 'b', '')
+into table analytics.sat_order
+format json (hub_order_hkey <- hub_order_hkey, amount <- amount)
+set amount = 1;";
+    for (end, _) in text.char_indices().chain([(text.len(), ' ')]) {
+        let typed = &text[..end];
+        if let Some(cursor) = locate_pipeline_cursor(typed, end) {
+            let _ = gather_candidates(&Cursor::Pipeline(Box::new(cursor)), &world);
+        }
+    }
+}
