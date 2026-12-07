@@ -6,9 +6,9 @@ use std::path::Path;
 
 use s2_cards::{
     DefinedMacro, EnvVarFacts, EnvVarState, FunctionAbout, FunctionFacts, FunctionKind,
-    IntegerSize, Linked, MacroFacts, MacroOrigin, Parameters, Returns, SettingFacts,
-    Sign, TypeFacts, TypeShape, VariableFacts, VariableState, WordFacts, find_builtin,
-    find_setting, find_word,
+    IntegerSize, Linked, MacroFacts, MacroOrigin, Parameters, Rendered, Returns,
+    SettingFacts, Sign, TypeFacts, TypeShape, VariableFacts, VariableState, WordFacts,
+    find_builtin, find_setting, find_word,
 };
 use s2_draft::{JinjaTag, scan_jinja};
 use s2_functions::{Availability, find_docs_link, find_function};
@@ -166,7 +166,7 @@ pub fn describe_sign(written: &str) -> Option<WordFacts> {
 pub fn describe_macro(
     analysis: Option<&Analysis>,
     name: &str,
-    rendered: Option<String>,
+    rendered: Option<Rendered>,
 ) -> Option<MacroFacts> {
     if let Some(builtin) = find_builtin(name) {
         return Some(MacroFacts::Builtin(builtin));

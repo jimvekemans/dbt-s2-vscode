@@ -322,6 +322,23 @@ sat_order as (
 `{rendered}` stands for what the adapter's chunk macro renders in the fixture; the test takes it
 from the compile, the rest of the card is fixed.
 
+A macro call at or after the place where the file reads the environment (`env_var`, or a `var`
+set from it): what it rendered could hold what was read, so it is not shown.
+
+````
+**pick_column**(name) · macro · [macros/pick_column.sql]
+
+What it renders to is not shown: the environment is read here or earlier in this file.
+````
+
+When the call names the variable (`{{ get_env('S2_TOKEN') }}`), the sentence names it too.
+
+````
+**get_env**(name) · macro · [macros/get_env.sql]
+
+What it renders to is not shown: the environment variable `S2_TOKEN` is read here or earlier in this file.
+````
+
 ## variable
 
 `{{ var('first_day') }}` in a model, with `vars: {first_day: '2020-01-01'}` in `dbt_project.yml`.

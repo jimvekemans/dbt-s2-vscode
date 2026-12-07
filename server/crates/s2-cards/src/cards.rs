@@ -550,9 +550,23 @@ fn render_defined_macro(facts: &DefinedMacro) -> String {
     let mut card =
         CardText::new(first_line(&facts.name, &call, vec!["macro".into(), origin]));
     card.add_paragraph(cut_description_lines(facts.description.as_deref()));
-    if let Some(rendered) = &facts.rendered {
-        card.add_line("Renders to".to_string());
-        card.add_line(fence_sql(rendered));
+    match &facts.rendered {
+        Some(Rendered::Text(rendered)) => {
+            card.add_line("Renders to".to_string());
+            card.add_line(fence_sql(rendered));
+        }
+        Some(Rendered::NotShown { variable }) => {
+            let read = match variable {
+                Some(name) => {
+                    format!("the environment variable `{}`", name.replace('`', ""))
+                }
+                None => "the environment".to_string(),
+            };
+            card.add_line(format!(
+                "What it renders to is not shown: {read} is read here or earlier in this file."
+            ));
+        }
+        None => {}
     }
     card.finish()
 }

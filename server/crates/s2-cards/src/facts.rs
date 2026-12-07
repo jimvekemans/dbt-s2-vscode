@@ -313,7 +313,18 @@ pub struct DefinedMacro {
     /// Its leading comment.
     pub description: Option<String>,
     /// What the call renders to here, from the compile.
-    pub rendered: Option<String>,
+    pub rendered: Option<Rendered>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Rendered {
+    Text(String),
+    /// The environment was read here or earlier in the file: what Jinja wrote could
+    /// hold what it read, so it is not quoted.
+    NotShown {
+        /// The one the call names.
+        variable: Option<String>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

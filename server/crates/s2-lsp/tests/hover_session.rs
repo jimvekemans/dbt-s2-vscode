@@ -107,6 +107,22 @@ const TESTS: &[Test] = &[
         no_card_shows_the_value_of_an_environment_variable_in_compiled_sql,
     ),
     (
+        "a_macro_call_after_a_read_of_the_environment_says_it_shows_no_output",
+        a_macro_call_after_a_read_of_the_environment_says_it_shows_no_output,
+    ),
+    (
+        "no_card_shows_the_sql_of_an_ephemeral_model_that_read_the_environment",
+        no_card_shows_the_sql_of_an_ephemeral_model_that_read_the_environment,
+    ),
+    (
+        "a_value_that_is_an_ordinary_word_changes_no_card",
+        a_value_that_is_an_ordinary_word_changes_no_card,
+    ),
+    (
+        "a_model_that_reads_no_environment_variable_shows_what_its_macros_wrote",
+        a_model_that_reads_no_environment_variable_shows_what_its_macros_wrote,
+    ),
+    (
         "a_macro_card_has_the_parameters_of_the_macro_and_not_of_one_with_a_longer_name",
         a_macro_card_has_the_parameters_of_the_macro_and_not_of_one_with_a_longer_name,
     ),
@@ -146,7 +162,21 @@ fn main() {
         std::env::set_var("DBT_S2_HOVER_SECRET", HOVER_SECRET);
         std::env::set_var("DBT_S2_HOVER_TOKEN", HOVER_TOKEN);
         std::env::set_var("DBT_S2_HOVER_PLAIN", PLAIN_VALUE);
+        std::env::set_var("DBT_S2_HOVER_SHORT", SHORT_VALUE);
     };
+    if std::env::var_os(WORDS_CHILD).is_some() {
+        for (name, word) in WORD_VARIABLES {
+            // SAFETY: no other thread exists yet.
+            #[allow(unsafe_code)]
+            unsafe {
+                std::env::set_var(name, word)
+            };
+        }
+        let cards = hover_the_words("word-cards-child");
+        println!("CARDS {}", json!(cards));
+        let _ = std::fs::remove_dir_all(scratch_root());
+        return;
+    }
 
     let filter = std::env::args()
         .skip(1)
@@ -189,6 +219,17 @@ const HOVER_SECRET: &str = "hunter2-not-for-cards";
 /// Variables of the project: their values are no more in a card than a secret one's.
 const HOVER_TOKEN: &str = "tok-9f8e7d6c5b4a";
 const PLAIN_VALUE: &str = "plain-value-31415";
+/// Shorter than any length a search of the text could take.
+const SHORT_VALUE: &str = "q7z";
+
+/// Variables the project reads, whose values are words that stand in cards.
+const WORD_VARIABLES: [(&str, &str); 3] = [
+    ("DBT_S2_HOVER_WORD_A", "password"),
+    ("DBT_S2_HOVER_WORD_B", "macros"),
+    ("DBT_S2_HOVER_WORD_C", "analytics"),
+];
+/// Set for the child process that has `WORD_VARIABLES`.
+const WORDS_CHILD: &str = "S2_HOVER_WORDS_CHILD";
 
 struct NeverConnector;
 
@@ -1348,28 +1389,231 @@ fn an_environment_variable_never_shows_its_value() {
     client.shutdown();
 }
 
+/// Every shape in which a value can reach the compiled SQL: a card holds the Jinja that
+/// wrote it, not the value.
 fn no_card_shows_the_value_of_an_environment_variable_in_compiled_sql() {
     const MODEL: &str = "models/marts/env_values.sql";
-    const MACROS: &str = "macros/env_values.sql";
-    let macros = "{% macro written_with_env() %}'{{ env_var('DBT_S2_HOVER_TOKEN') }}'{% endmacro %}\n";
-    let text = "select\n    '{{ env_var(\"DBT_S2_HOVER_TOKEN\") }}' as token,\n    '{{ env_var(\"DBT_S2_HOVER_PLAIN\") }}' as plain,\n    {{ written_with_env() }} as through_a_macro\nfrom {{ ref('hub_customer') }}\n";
-    let mut client =
-        Client::start("env-values", &[(MODEL, text), (MACROS, macros)], json!({}));
+    const KEPT: &str = "models/marts/env_kept.sql";
+    const BRANCH: &str = "models/marts/env_branch.sql";
+    const DEFINED: &str = "models/marts/env_defined.sql";
+    let project =
+        std::fs::read_to_string(lint_vault().join("dbt_project.yml")).unwrap();
+    let with_vars = format!(
+        "{project}\nvars:\n  hover_token: \"{{{{ env_var('DBT_S2_HOVER_TOKEN') }}}}\"\n"
+    );
+    let macros = "{% macro written_with_env() %}'{{ env_var('DBT_S2_HOVER_TOKEN') }}'{% endmacro %}\n{% macro get_env(name) %}{{ env_var(name) }}{% endmacro %}\n{% macro shout(name) %}upper({{ name }}){% endmacro %}\n";
+    let text = "select\n    '{{ env_var(\"DBT_S2_HOVER_TOKEN\") }}' as token,\n    '{{ env_var(\"DBT_S2_HOVER_PLAIN\") }}' as plain,\n    {{ written_with_env() }} as through_a_macro,\n    '{{ env_var(\"DBT_S2_HOVER_TOKEN\") }}_suffix' as joined,\n    '{{ env_var(\"DBT_S2_HOVER_TOKEN\") | upper }}' as shouted,\n    '{{ env_var(\"DBT_S2_HOVER_SHORT\") }}' as short_value,\n    '{{ env_var(\"DBT_S2_HOVER_\" ~ \"TOKEN\") }}' as built_name,\n    '{{ get_env(\"DBT_S2_HOVER_TOKEN\") }}' as wrapped\nfrom {{ ref('hub_customer') }}\n";
+    let kept = "{% set kept = env_var(\"DBT_S2_HOVER_TOKEN\") %}\nselect\n    1 as one,\n    '{{ kept }}' as later\nfrom {{ ref('hub_customer') }}\n";
+    let branch = "select\n    {% if env_var(\"DBT_S2_HOVER_TOKEN\") == 'x' %}1{% else %}{{ shout('b') }}{% endif %} as picked,\n    2 as two\nfrom {{ ref('hub_customer') }}\n";
+    let defined = "select\n    '{{ var(\"hover_token\") }}' as from_var\nfrom {{ ref('hub_customer') }}\n";
+    let files = [
+        ("dbt_project.yml", with_vars.as_str()),
+        (MODEL, text),
+        (KEPT, kept),
+        (BRANCH, branch),
+        (DEFINED, defined),
+        ("macros/env_values.sql", macros),
+    ];
+    let mut client = Client::start("env-values", &files, json!({}));
+    for (file, text, cases) in [
+        (
+            MODEL,
+            text,
+            vec![
+                ("as token", 3, "'{{ env_var(\"DBT_S2_HOVER_TOKEN\") }}'"),
+                ("as plain", 3, "'{{ env_var(\"DBT_S2_HOVER_PLAIN\") }}'"),
+                ("as through_a_macro", 3, "{{ written_with_env() }}"),
+                (
+                    "as joined",
+                    3,
+                    "'{{ env_var(\"DBT_S2_HOVER_TOKEN\") }}_suffix'",
+                ),
+                (
+                    "as shouted",
+                    3,
+                    "'{{ env_var(\"DBT_S2_HOVER_TOKEN\") | upper }}'",
+                ),
+                (
+                    "as short_value",
+                    3,
+                    "'{{ env_var(\"DBT_S2_HOVER_SHORT\") }}'",
+                ),
+                (
+                    "as built_name",
+                    3,
+                    "'{{ env_var(\"DBT_S2_HOVER_\" ~ \"TOKEN\") }}'",
+                ),
+                ("as wrapped", 3, "'{{ get_env(\"DBT_S2_HOVER_TOKEN\") }}'"),
+            ],
+        ),
+        (KEPT, kept, vec![("as later", 3, "'{{ kept }}'")]),
+        (BRANCH, branch, vec![("as picked", 3, "{{ … }}")]),
+        (
+            DEFINED,
+            defined,
+            vec![("as from_var", 3, "'{{ var(\"hover_token\") }}'")],
+        ),
+    ] {
+        client.open(file, text);
+        client.text_analysed(file, 1);
+        for (marker, shift, expected) in cases {
+            let found = client
+                .hover_in(file, text, marker, shift)
+                .unwrap_or_else(|| panic!("a card at {marker}"));
+            assert!(found.contains(expected), "{marker}: {found}");
+            let lowered = found.to_lowercase();
+            for value in [HOVER_TOKEN, PLAIN_VALUE, SHORT_VALUE] {
+                assert!(
+                    !lowered.contains(&value.to_lowercase()),
+                    "{marker}: {found}"
+                );
+            }
+        }
+    }
+    client.shutdown();
+}
+
+/// The card of a macro call after a read of the environment holds no output.
+fn a_macro_call_after_a_read_of_the_environment_says_it_shows_no_output() {
+    const MODEL: &str = "models/marts/env_macro_calls.sql";
+    let macros = "{% macro written_with_env() %}'{{ env_var('DBT_S2_HOVER_TOKEN') }}'{% endmacro %}\n{% macro get_env(name) %}{{ env_var(name) }}{% endmacro %}\n{% macro shout(name) %}upper({{ name }}){% endmacro %}\n";
+    let text = "select\n    '{{ env_var(\"DBT_S2_HOVER_TOKEN\") }}' as token,\n    {{ written_with_env() }} as through_a_macro,\n    {{ get_env(\"DBT_S2_HOVER_TOKEN\") }} as wrapped\nfrom {{ ref('hub_customer') }}\n";
+    let mut client = Client::start(
+        "env-macro-calls",
+        &[(MODEL, text), ("macros/env_values.sql", macros)],
+        json!({}),
+    );
     client.open(MODEL, text);
     client.text_analysed(MODEL, 1);
-    for (marker, shift, call) in [
-        ("as token", 3, "env_var('DBT_S2_HOVER_TOKEN')"),
-        ("as plain", 3, "env_var('DBT_S2_HOVER_PLAIN')"),
-        ("as through_a_macro", 3, "env_var('DBT_S2_HOVER_TOKEN')"),
-        ("written_with_env() }}", 2, "env_var('DBT_S2_HOVER_TOKEN')"),
-    ] {
-        let found = client
-            .hover_in(MODEL, text, marker, shift)
-            .unwrap_or_else(|| panic!("a card at {marker}"));
-        assert!(!found.contains(HOVER_TOKEN), "{marker}: {found}");
-        assert!(!found.contains(PLAIN_VALUE), "{marker}: {found}");
-        assert!(found.contains(call), "{marker}: {found}");
+    let found = client
+        .hover_in(MODEL, text, "written_with_env() }}", 2)
+        .unwrap();
+    assert_eq!(
+        plain(&found),
+        "**written_with_env**() · macro · [macros/env_values.sql]\n\nWhat it renders to is not shown: the environment is read here or earlier in this file."
+    );
+    let found = client
+        .hover_in(MODEL, text, "get_env(\"DBT_S2_HOVER_TOKEN\") }}", 2)
+        .unwrap();
+    assert_eq!(
+        plain(&found),
+        "**get_env**(name) · macro · [macros/env_values.sql]\n\nWhat it renders to is not shown: the environment variable `DBT_S2_HOVER_TOKEN` is read here or earlier in this file."
+    );
+    assert!(!found.contains(HOVER_TOKEN), "{found}");
+    client.shutdown();
+}
+
+/// An ephemeral model that read the environment: no card of the model that reads it
+/// quotes the SQL injected into that one, steps included.
+fn no_card_shows_the_sql_of_an_ephemeral_model_that_read_the_environment() {
+    const EPHEMERAL: &str = "models/staging/eph_with_env.sql";
+    const DOWNSTREAM: &str = "models/marts/reads_eph.sql";
+    let ephemeral = "{{ config(materialized='ephemeral') }}\nselect '{{ env_var(\"DBT_S2_HOVER_TOKEN\") }}' as c, 7 as d\n";
+    let text = "with step as (\n    select c, d from {{ ref('eph_with_env') }}\n),\nsecond as (\n    select c as renamed, d from step\n)\nselect renamed, d as last_d from second\n";
+    let mut client = Client::start(
+        "env-ephemeral",
+        &[(EPHEMERAL, ephemeral), (DOWNSTREAM, text)],
+        json!({}),
+    );
+    client.open(DOWNSTREAM, text);
+    client.text_analysed(DOWNSTREAM, 1);
+    let mut cards = 0;
+    for (offset, _) in text.char_indices() {
+        let (line, character) = position_of(text, offset);
+        if let Some(found) = client.hover_at(DOWNSTREAM, line, character) {
+            cards += 1;
+            assert!(!found.contains(HOVER_TOKEN), "{offset}: {found}");
+        }
     }
+    assert!(cards > 10, "{cards} cards");
+    let found = client.hover_in(DOWNSTREAM, text, "as renamed", 3).unwrap();
+    assert!(found.starts_with("**renamed**"), "{found}");
+    client.shutdown();
+}
+
+/// The words a card holds do not change with the values of the variables the project
+/// reads: the same cards with and without a value that equals one of them, links
+/// included.
+fn a_value_that_is_an_ordinary_word_changes_no_card() {
+    let own = hover_the_words("word-cards");
+    let child = std::process::Command::new(std::env::current_exe().unwrap())
+        .env(WORDS_CHILD, "1")
+        .output()
+        .unwrap();
+    assert!(
+        child.status.success(),
+        "{}",
+        String::from_utf8_lossy(&child.stderr)
+    );
+    let output = String::from_utf8(child.stdout).unwrap();
+    let line = output
+        .lines()
+        .find_map(|line| line.strip_prefix("CARDS "))
+        .unwrap_or_else(|| panic!("no cards in {output}"));
+    let with_words: Vec<String> = serde_json::from_str(line).unwrap();
+    assert_eq!(own.len(), with_words.len());
+    for (without, with) in own.iter().zip(&with_words) {
+        assert_eq!(without, with);
+    }
+    assert!(own[0].starts_with("**password** ·"), "{}", own[0]);
+    assert!(own[1].contains("macros/zz_pick.sql"), "{}", own[1]);
+    assert!(own[2].contains("analytics"), "{}", own[2]);
+    for card in &own {
+        assert!(!card.contains("env_var("), "{card}");
+    }
+}
+
+/// The cards of a model with a column `password`, a macro in `macros/` and a relation
+/// in `analytics`, in a project that reads three variables; the project folder and the
+/// scratch folder are written `<project>`.
+fn hover_the_words(name: &str) -> Vec<String> {
+    const MODEL: &str = "models/marts/word_cards.sql";
+    let reading = "{% macro read_words() %}{{ env_var('DBT_S2_HOVER_WORD_A') }}{{ env_var('DBT_S2_HOVER_WORD_B') }}{{ env_var('DBT_S2_HOVER_WORD_C') }}{% endmacro %}\n";
+    let picking = "{% macro zz_pick() %}1{% endmacro %}\n";
+    let text = "select 1 as password, {{ zz_pick() }} as picked\nfrom {{ ref('hub_customer') }}\n";
+    let mut client = Client::start(
+        name,
+        &[
+            (MODEL, text),
+            ("macros/zz_words.sql", reading),
+            ("macros/zz_pick.sql", picking),
+        ],
+        json!({}),
+    );
+    client.open(MODEL, text);
+    client.text_analysed(MODEL, 1);
+    let root = client.root.display().to_string();
+    let cards = [
+        client.hover_in(MODEL, text, "as password", 3),
+        client.hover_in(MODEL, text, "zz_pick()", 2),
+        client.hover_in(MODEL, text, "ref('hub_customer')", 7),
+    ]
+    .map(|card| card.expect("a card").replace(&root, "<project>"));
+    client.shutdown();
+    cards.to_vec()
+}
+
+/// A column written by a macro, in a model that reads no variable of the environment,
+/// is quoted as compiled.
+fn a_model_that_reads_no_environment_variable_shows_what_its_macros_wrote() {
+    const MODEL: &str = "models/marts/no_environment.sql";
+    let macros = "{% macro shout(name) %}upper({{ name }}){% endmacro %}\n";
+    let text = "select\n    {{ shout('customer_bk') }} as loud\nfrom {{ ref('hub_customer') }}\n";
+    let mut client = Client::start(
+        "no-environment",
+        &[(MODEL, text), ("macros/shout.sql", macros)],
+        json!({}),
+    );
+    client.open(MODEL, text);
+    client.text_analysed(MODEL, 1);
+    let found = client.hover_in(MODEL, text, "as loud", 3).unwrap();
+    assert!(found.contains("```sql\nupper(customer_bk)\n```"), "{found}");
+    assert!(!found.contains("{{"), "{found}");
+    let found = client
+        .hover_in(MODEL, text, "shout('customer_bk')", 2)
+        .unwrap();
+    assert!(found.contains("Renders to"), "{found}");
+    assert!(found.contains("upper(customer_bk)"), "{found}");
     client.shutdown();
 }
 
