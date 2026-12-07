@@ -517,7 +517,7 @@ fn golden_cards() -> Vec<(&'static str, Expected)> {
             "setting",
             Whole(Card::Setting(SettingFacts {
                 setting: setting("tags"),
-                value: Some(Here::FromEnvironment),
+                value: Some(Here::Withheld),
                 link: None,
             })),
         ),
@@ -1650,9 +1650,11 @@ fn a_setting_set_from_the_environment_shows_the_text_that_set_it_or_says_so() {
         written.ends_with("\nHere, as written: \\[env_var('S2_TAG'), 'a'\\]"),
         "{written}"
     );
-    let unknown = card(Here::FromEnvironment);
+    let unknown = card(Here::Withheld);
     assert!(
-        unknown.ends_with("\nHere: not shown, it is set from the environment"),
+        unknown.ends_with(
+            "\nHere: not shown. This file reads the environment, and the value may come from it."
+        ),
         "{unknown}"
     );
 }

@@ -107,8 +107,40 @@ const TESTS: &[Test] = &[
         no_card_shows_the_value_of_an_environment_variable_in_compiled_sql,
     ),
     (
-        "no_card_shows_a_description_or_a_setting_set_from_the_environment",
-        no_card_shows_a_description_or_a_setting_set_from_the_environment,
+        "a_description_in_yaml_that_reads_the_environment_is_shown_as_written",
+        a_description_in_yaml_that_reads_the_environment_is_shown_as_written,
+    ),
+    (
+        "a_setting_in_a_config_call_that_reads_the_environment_is_shown_as_written",
+        a_setting_in_a_config_call_that_reads_the_environment_is_shown_as_written,
+    ),
+    (
+        "a_setting_in_dbt_project_yml_that_reads_the_environment_is_shown_as_written",
+        a_setting_in_dbt_project_yml_that_reads_the_environment_is_shown_as_written,
+    ),
+    (
+        "a_setting_in_a_properties_file_that_reads_the_environment_is_shown_as_written",
+        a_setting_in_a_properties_file_that_reads_the_environment_is_shown_as_written,
+    ),
+    (
+        "a_setting_set_through_a_variable_a_macro_a_dict_or_a_macro_config_is_not_shown",
+        a_setting_set_through_a_variable_a_macro_a_dict_or_a_macro_config_is_not_shown,
+    ),
+    (
+        "no_problem_quotes_a_setting_that_something_reading_the_environment_set",
+        no_problem_quotes_a_setting_that_something_reading_the_environment_set,
+    ),
+    (
+        "a_literal_setting_stays_shown_in_a_model_that_reads_the_environment",
+        a_literal_setting_stays_shown_in_a_model_that_reads_the_environment,
+    ),
+    (
+        "a_seed_and_a_snapshot_that_set_tags_from_the_environment_do_not_show_them",
+        a_seed_and_a_snapshot_that_set_tags_from_the_environment_do_not_show_them,
+    ),
+    (
+        "a_data_type_in_yaml_that_reads_the_environment_is_shown_nowhere",
+        a_data_type_in_yaml_that_reads_the_environment_is_shown_nowhere,
     ),
     (
         "a_macro_call_after_a_read_of_the_environment_says_it_shows_no_output",
@@ -167,6 +199,7 @@ fn main() {
         std::env::set_var("DBT_S2_HOVER_TOKEN", HOVER_TOKEN);
         std::env::set_var("DBT_S2_HOVER_PLAIN", PLAIN_VALUE);
         std::env::set_var("DBT_S2_HOVER_SHORT", SHORT_VALUE);
+        std::env::set_var("DBT_S2_HOVER_LENGTH", LENGTH_VALUE);
     };
     if std::env::var_os(WORDS_CHILD).is_some() {
         for (name, word) in WORD_VARIABLES {
@@ -225,6 +258,8 @@ const HOVER_TOKEN: &str = "tok-9f8e7d6c5b4a";
 const PLAIN_VALUE: &str = "plain-value-31415";
 /// Shorter than any length a search of the text could take.
 const SHORT_VALUE: &str = "q7z";
+/// What a type length reads.
+const LENGTH_VALUE: &str = "48611";
 
 /// Variables the project reads, whose values are words that stand in cards.
 const WORD_VARIABLES: [(&str, &str); 3] = [
@@ -352,7 +387,17 @@ impl Client {
     /// A ready session on a fresh copy of `lint_vault` with `extra_files`; `options`
     /// are more `initializationOptions`.
     fn start(name: &str, extra_files: &[(&str, &str)], options: Value) -> Client {
-        let mut client = Client::start_unready(name, extra_files, options);
+        Client::start_fixture("lint_vault", name, extra_files, options)
+    }
+
+    fn start_fixture(
+        fixture: &str,
+        name: &str,
+        extra_files: &[(&str, &str)],
+        options: Value,
+    ) -> Client {
+        let mut client =
+            Client::start_unready_fixture(fixture, name, extra_files, options);
         client.wait_for_status("ready");
         client
     }
@@ -362,10 +407,19 @@ impl Client {
         extra_files: &[(&str, &str)],
         options: Value,
     ) -> Client {
+        Client::start_unready_fixture("lint_vault", name, extra_files, options)
+    }
+
+    fn start_unready_fixture(
+        fixture: &str,
+        name: &str,
+        extra_files: &[(&str, &str)],
+        options: Value,
+    ) -> Client {
         let scratch = scratch_root().join(name);
         let _ = std::fs::remove_dir_all(&scratch);
         let project = scratch.join("project");
-        copy_directory(&lint_vault(), &project);
+        copy_directory(&fixtures().join(fixture), &project);
         for (path, text) in extra_files {
             let path = project.join(path);
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -1511,53 +1565,42 @@ fn no_card_shows_the_value_of_an_environment_variable_in_compiled_sql() {
     client.shutdown();
 }
 
-/// A description in YAML, and a setting in `config()`, in `dbt_project.yml` and in a
-/// properties file, that read the environment: the cards hold the text, not the value.
-fn no_card_shows_a_description_or_a_setting_set_from_the_environment() {
-    const DESCRIBED: &str = "models/marts/env_described.sql";
-    const COPY: &str = "models/marts/env_copy.sql";
-    const CONFIGURED: &str = "models/marts/env_configured.sql";
-    const IN_PROJECT: &str = "models/env_proj/in_project.sql";
-    const IN_PROJECT_YAML: &str = "models/env_proj/_in_project.yml";
-    const PROPERTIES: &str = "models/marts/env_properties.sql";
-    const PROPERTIES_YAML: &str = "models/marts/_env_properties.yml";
+/// What a card of the project must not hold: a value any of these variables has.
+fn assert_no_value(card: &str, what: &str) {
+    let lowered = card.to_lowercase();
+    for value in [HOVER_TOKEN, PLAIN_VALUE, SHORT_VALUE, LENGTH_VALUE] {
+        assert!(!lowered.contains(&value.to_lowercase()), "{what}: {card}");
+    }
+}
+
+const READS_EVERYTHING: &str = "select {{ ref('hub_customer') }}.hub_customer_hkey as a from {{ ref('hub_customer') }}\n";
+
+/// The project of the lint vault with `dbt_project.yml` also setting what a folder holds.
+fn project_with_folder(settings: &str) -> String {
     let project =
         std::fs::read_to_string(lint_vault().join("dbt_project.yml")).unwrap();
     let with_folder = project.replace(
         "    +materialized: view",
-        "    +materialized: view\n    env_proj:\n      +tags: [\"{{ env_var('DBT_S2_HOVER_TOKEN') }}\"]\n      +sort_key: [\"{{ env_var('DBT_S2_HOVER_PLAIN') }}\"]",
+        &format!("    +materialized: view\n    env_proj:\n{settings}"),
     );
     assert_ne!(with_folder, project);
+    with_folder
+}
+
+/// A description in YAML that reads the environment: in the column's card and in the card
+/// of the column that copies it, as the YAML writes it.
+fn a_description_in_yaml_that_reads_the_environment_is_shown_as_written() {
+    const DESCRIBED: &str = "models/marts/env_described.sql";
+    const COPY: &str = "models/marts/env_copy.sql";
     let described = "select hub_customer_hkey as tok\nfrom {{ ref('hub_customer') }}\n";
     let described_yaml = "version: 2\n\nmodels:\n  - name: env_described\n    description: \"{{ env_var('DBT_S2_HOVER_TOKEN') }} as a model\"\n    columns:\n      - name: tok\n        description: \"reads {{ env_var('DBT_S2_HOVER_TOKEN') }} here\"\n";
     let copy = "select tok as copied\nfrom {{ ref('env_described') }}\n";
-    let configured = "{{ config(tags=[env_var(\"DBT_S2_HOVER_TOKEN\")], shard_key=[env_var(\"DBT_S2_HOVER_PLAIN\")]) }}\nselect hub_customer_hkey from {{ ref('hub_customer') }}\n";
-    let in_project = "select hub_customer_hkey from {{ ref('hub_customer') }}\n";
-    let in_project_yaml = "version: 2\n\nmodels:\n  - name: in_project\n    config:\n      materialized: view\n      tags: [plain_tag]\n      sort_key: [hub_customer_hkey]\n";
-    let properties = "select hub_customer_hkey from {{ ref('hub_customer') }}\n";
-    let properties_yaml = "version: 2\n\nmodels:\n  - name: env_properties\n    config:\n      tags: [\"{{ env_var('DBT_S2_HOVER_TOKEN') }}\"]\n      primary_key: [\"{{ env_var('DBT_S2_HOVER_PLAIN') }}\"]\n";
-    let reading = "select\n    {{ ref('env_configured') }}.hub_customer_hkey as a\nfrom {{ ref('env_configured') }}\ncross join {{ ref('in_project') }}\ncross join {{ ref('env_properties') }}\n";
-    const READER: &str = "models/marts/env_reader.sql";
     let files = [
-        ("dbt_project.yml", with_folder.as_str()),
         (DESCRIBED, described),
         ("models/marts/_env_described.yml", described_yaml),
         (COPY, copy),
-        (CONFIGURED, configured),
-        (IN_PROJECT, in_project),
-        (IN_PROJECT_YAML, in_project_yaml),
-        (PROPERTIES, properties),
-        (PROPERTIES_YAML, properties_yaml),
-        (READER, reading),
     ];
-    let mut client = Client::start("env-yaml-settings", &files, json!({}));
-    let no_value = |card: &str, what: &str| {
-        let lowered = card.to_lowercase();
-        for value in [HOVER_TOKEN, PLAIN_VALUE] {
-            assert!(!lowered.contains(&value.to_lowercase()), "{what}: {card}");
-        }
-    };
-    // The description of a column, and of the column that copies it.
+    let mut client = Client::start("env-description", &files, json!({}));
     client.open(DESCRIBED, described);
     client.text_analysed(DESCRIBED, 1);
     let card = client.hover_in(DESCRIBED, described, "as tok", 3).unwrap();
@@ -1565,7 +1608,7 @@ fn no_card_shows_a_description_or_a_setting_set_from_the_environment() {
         card.contains("reads {{ env_var('DBT_S2_HOVER_TOKEN') }} here"),
         "{card}"
     );
-    no_value(&card, "the column");
+    assert_no_value(&card, "the column");
     client.open(COPY, copy);
     client.text_analysed(COPY, 1);
     let card = client.hover_in(COPY, copy, "as copied", 3).unwrap();
@@ -1573,7 +1616,7 @@ fn no_card_shows_a_description_or_a_setting_set_from_the_environment() {
         card.contains("reads {{ env_var('DBT_S2_HOVER_TOKEN') }} here"),
         "{card}"
     );
-    no_value(&card, "the copy");
+    assert_no_value(&card, "the copy");
     let card = client
         .hover_in(COPY, copy, "ref('env_described')", 7)
         .unwrap();
@@ -1581,63 +1624,102 @@ fn no_card_shows_a_description_or_a_setting_set_from_the_environment() {
         card.contains("{{ env_var('DBT_S2_HOVER_TOKEN') }} as a model"),
         "{card}"
     );
-    no_value(&card, "the model");
-    // The settings of a config() call: the card of the key and of the table.
+    assert_no_value(&card, "the model");
+    client.shutdown();
+}
+
+/// Road 1: the settings of a `config()` call whose argument reads the environment.
+fn a_setting_in_a_config_call_that_reads_the_environment_is_shown_as_written() {
+    const CONFIGURED: &str = "models/marts/env_configured.sql";
+    const READER: &str = "models/marts/env_reader.sql";
+    let configured = "{{ config(tags=[env_var(\"DBT_S2_HOVER_TOKEN\")], shard_key=[env_var(\"DBT_S2_HOVER_PLAIN\")]) }}\nselect hub_customer_hkey from {{ ref('hub_customer') }}\n";
+    let mut client = Client::start(
+        "env-config-call",
+        &[(CONFIGURED, configured), (READER, READS_EVERYTHING)],
+        json!({}),
+    );
     client.open(CONFIGURED, configured);
     client.text_analysed(CONFIGURED, 1);
-    let card = client.hover_in(CONFIGURED, configured, "tags=", 1).unwrap();
-    assert!(
-        card.contains("Here, as written: \\[env_var(\"DBT_S2_HOVER_TOKEN\")\\]"),
-        "{card}"
-    );
-    no_value(&card, "tags in config()");
-    let card = client
-        .hover_in(CONFIGURED, configured, "shard_key=", 2)
-        .unwrap();
-    assert!(
-        card.contains("Here, as written: \\[env_var(\"DBT_S2_HOVER_PLAIN\")\\]"),
-        "{card}"
-    );
-    no_value(&card, "shard_key in config()");
-    client.open(READER, reading);
-    client.text_analysed(READER, 1);
-    let card = client
-        .hover_in(READER, reading, "ref('env_configured')", 7)
-        .unwrap();
-    assert!(
-        card.contains("Shard key \\[env_var(\"DBT_S2_HOVER_PLAIN\")\\]")
-            || card.contains("Shard key env_var"),
-        "{card}"
-    );
-    no_value(&card, "the table of config()");
-    // dbt_project.yml: tags and sort_key of a folder.
-    client.open(IN_PROJECT_YAML, in_project_yaml);
-    let card = client
-        .hover_in(IN_PROJECT_YAML, in_project_yaml, "materialized:", 3)
-        .unwrap();
-    no_value(&card, "materialized in the properties file");
     for (marker, written) in [
-        ("tags:", "{{ env_var('DBT_S2_HOVER_TOKEN') }}"),
-        ("sort_key:", "{{ env_var('DBT_S2_HOVER_PLAIN') }}"),
+        ("tags=", "\\[env_var(\"DBT_S2_HOVER_TOKEN\")\\]"),
+        ("shard_key=", "\\[env_var(\"DBT_S2_HOVER_PLAIN\")\\]"),
     ] {
-        let card = client
-            .hover_in(IN_PROJECT_YAML, in_project_yaml, marker, 1)
-            .unwrap();
+        let card = client.hover_in(CONFIGURED, configured, marker, 2).unwrap();
         assert!(
             card.contains(&format!("Here, as written: {written}")),
             "{card}"
         );
-        no_value(&card, marker);
+        assert_no_value(&card, marker);
     }
-    client.open(IN_PROJECT, in_project);
-    client.text_analysed(IN_PROJECT, 1);
+    let reading = READS_EVERYTHING.replace("hub_customer", "env_configured");
+    client.open(READER, &reading);
+    client.text_analysed(READER, 1);
     let card = client
-        .hover_in(READER, reading, "ref('in_project')", 7)
+        .hover_in(READER, &reading, "ref('env_configured')", 7)
         .unwrap();
-    assert!(card.contains("Sort key"), "{card}");
-    assert!(card.contains("env_var('DBT_S2_HOVER_PLAIN')"), "{card}");
-    no_value(&card, "the table of dbt_project.yml");
-    // A properties file.
+    assert!(
+        card.contains("Shard key \\[env_var(\"DBT_S2_HOVER_PLAIN\")\\]"),
+        "{card}"
+    );
+    assert_no_value(&card, "the table");
+    client.shutdown();
+}
+
+/// Road 2: `dbt_project.yml` sets a folder from the environment.
+fn a_setting_in_dbt_project_yml_that_reads_the_environment_is_shown_as_written() {
+    const IN_PROJECT: &str = "models/env_proj/in_project.sql";
+    const IN_PROJECT_YAML: &str = "models/env_proj/_in_project.yml";
+    const READER: &str = "models/marts/env_reader.sql";
+    let project = project_with_folder(
+        "      +tags: [\"{{ env_var('DBT_S2_HOVER_TOKEN') }}\"]\n      +sort_key: [\"{{ env_var('DBT_S2_HOVER_PLAIN') }}\"]",
+    );
+    let in_project = "select hub_customer_hkey from {{ ref('hub_customer') }}\n";
+    let in_project_yaml = "version: 2\n\nmodels:\n  - name: in_project\n    config:\n      tags: [plain_tag]\n";
+    let reading = READS_EVERYTHING.replace("hub_customer", "in_project");
+    let files = [
+        ("dbt_project.yml", project.as_str()),
+        (IN_PROJECT, in_project),
+        (IN_PROJECT_YAML, in_project_yaml),
+        (READER, reading.as_str()),
+    ];
+    let mut client = Client::start("env-project-yml", &files, json!({}));
+    client.open(IN_PROJECT_YAML, in_project_yaml);
+    let card = client
+        .hover_in(IN_PROJECT_YAML, in_project_yaml, "tags:", 1)
+        .unwrap();
+    assert!(card.contains("Here, as written: "), "{card}");
+    assert!(
+        card.contains("{{ env_var('DBT_S2_HOVER_TOKEN') }}"),
+        "{card}"
+    );
+    assert_no_value(&card, "tags");
+    client.open(READER, &reading);
+    client.text_analysed(READER, 1);
+    let card = client
+        .hover_in(READER, &reading, "ref('in_project')", 7)
+        .unwrap();
+    assert!(
+        card.contains("Sort key {{ env_var('DBT_S2_HOVER_PLAIN') }}"),
+        "{card}"
+    );
+    assert_no_value(&card, "the table");
+    client.shutdown();
+}
+
+/// Road 3: the model's entry in a properties file.
+fn a_setting_in_a_properties_file_that_reads_the_environment_is_shown_as_written() {
+    const PROPERTIES: &str = "models/marts/env_properties.sql";
+    const PROPERTIES_YAML: &str = "models/marts/_env_properties.yml";
+    const READER: &str = "models/marts/env_reader.sql";
+    let properties = "select hub_customer_hkey from {{ ref('hub_customer') }}\n";
+    let properties_yaml = "version: 2\n\nmodels:\n  - name: env_properties\n    config:\n      tags: [\"{{ env_var('DBT_S2_HOVER_TOKEN') }}\"]\n      primary_key: [\"{{ env_var('DBT_S2_HOVER_PLAIN') }}\"]\n";
+    let reading = READS_EVERYTHING.replace("hub_customer", "env_properties");
+    let files = [
+        (PROPERTIES, properties),
+        (PROPERTIES_YAML, properties_yaml),
+        (READER, reading.as_str()),
+    ];
+    let mut client = Client::start("env-properties", &files, json!({}));
     client.open(PROPERTIES_YAML, properties_yaml);
     let card = client
         .hover_in(PROPERTIES_YAML, properties_yaml, "tags:", 1)
@@ -1646,13 +1728,198 @@ fn no_card_shows_a_description_or_a_setting_set_from_the_environment() {
         card.contains("Here, as written: {{ env_var('DBT_S2_HOVER_TOKEN') }}"),
         "{card}"
     );
-    no_value(&card, "tags in a properties file");
+    assert_no_value(&card, "tags");
+    client.open(READER, &reading);
+    client.text_analysed(READER, 1);
     let card = client
-        .hover_in(READER, reading, "ref('env_properties')", 7)
+        .hover_in(READER, &reading, "ref('env_properties')", 7)
         .unwrap();
-    assert!(card.contains("Primary key"), "{card}");
-    assert!(card.contains("env_var('DBT_S2_HOVER_PLAIN')"), "{card}");
-    no_value(&card, "the table of a properties file");
+    assert!(
+        card.contains("Primary key {{ env_var('DBT_S2_HOVER_PLAIN') }}"),
+        "{card}"
+    );
+    assert_no_value(&card, "the table");
+    client.shutdown();
+}
+
+/// The text of the argument does not name the environment: a variable, a macro, a dict
+/// and a `config()` inside a macro.
+fn a_setting_set_through_a_variable_a_macro_a_dict_or_a_macro_config_is_not_shown() {
+    const READER: &str = "models/marts/env_reader.sql";
+    let macros = "{% macro tag_from_env() %}{{ env_var('DBT_S2_HOVER_TOKEN') }}{% endmacro %}\n{% macro cfg_macro() %}{{ config(materialized='table', shard_key=[env_var('DBT_S2_HOVER_PLAIN')]) }}{% endmacro %}\n";
+    let from = "select hub_customer_hkey from {{ ref('hub_customer') }}\n";
+    let set_var = format!(
+        "{{% set t = env_var('DBT_S2_HOVER_TOKEN') %}}\n{{{{ config(materialized='table', tags=[t], shard_key=[t], primary_key=[t], unique_key=t) }}}}\n{from}"
+    );
+    let macro_arg = format!(
+        "{{{{ config(materialized='table', tags=[tag_from_env()], shard_key=[tag_from_env()]) }}}}\n{from}"
+    );
+    let dict = format!(
+        "{{% set d = {{'shard_key': [env_var('DBT_S2_HOVER_TOKEN')]}} %}}\n{{{{ config(materialized='table', **d) }}}}\n{from}"
+    );
+    let in_macro = format!("{{{{ cfg_macro() }}}}\n{from}");
+    let reading = "select 1 as a\nfrom {{ ref('env_set_var') }}\ncross join {{ ref('env_macro_arg') }}\ncross join {{ ref('env_dict') }}\ncross join {{ ref('env_in_macro') }}\n";
+    let files = [
+        ("macros/env_config.sql", macros),
+        ("models/marts/env_set_var.sql", set_var.as_str()),
+        ("models/marts/env_macro_arg.sql", macro_arg.as_str()),
+        ("models/marts/env_dict.sql", dict.as_str()),
+        ("models/marts/env_in_macro.sql", in_macro.as_str()),
+        (READER, reading),
+    ];
+    let mut client = Client::start("env-config-indirect", &files, json!({}));
+    client.open(READER, reading);
+    client.text_analysed(READER, 1);
+    for (model, shard, others) in [
+        ("env_set_var", "Shard key [t]", Some("primary key [t]")),
+        ("env_macro_arg", "Shard key [tag_from_env()]", None),
+        ("env_dict", NOT_SHOWN, None),
+        ("env_in_macro", NOT_SHOWN, None),
+    ] {
+        let marker = format!("ref('{model}')");
+        let card = client.hover_in(READER, reading, &marker, 7).unwrap();
+        assert!(
+            card.contains(&shard.replace('[', "\\[").replace(']', "\\]")),
+            "{model}: {card}"
+        );
+        if let Some(others) = others {
+            assert!(
+                card.contains(&others.replace('[', "\\[").replace(']', "\\]")),
+                "{model}: {card}"
+            );
+        }
+        assert_no_value(&card, model);
+    }
+    const SET_VAR: &str = "models/marts/env_set_var.sql";
+    client.open(SET_VAR, &set_var);
+    client.text_analysed(SET_VAR, 1);
+    let card = client
+        .hover_in(SET_VAR, &set_var, "unique_key=", 2)
+        .unwrap();
+    assert!(card.contains("Here, as written: t"), "{card}");
+    assert_no_value(&card, "unique_key");
+    const IN_MACRO: &str = "models/marts/env_in_macro.sql";
+    client.open(IN_MACRO, &in_macro);
+    client.text_analysed(IN_MACRO, 1);
+    let card = client
+        .hover_in(IN_MACRO, &in_macro, "cfg_macro", 2)
+        .unwrap();
+    assert_no_value(&card, "the macro that sets");
+    client.shutdown();
+}
+
+/// A lint finding that names the shard key of a model whose shard key a dict from the
+/// environment set.
+fn no_problem_quotes_a_setting_that_something_reading_the_environment_set() {
+    const MODEL: &str = "models/marts/env_problem.sql";
+    const YAML: &str = "models/marts/_env_problem.yml";
+    let model = "{% set d = {'shard_key': [env_var('DBT_S2_HOVER_TOKEN')]} %}\n{{ config(materialized='table', **d) }}\nselect hub_customer_hkey from {{ ref('hub_customer') }}\n";
+    let yaml = "version: 2\n\nmodels:\n  - name: env_problem\n    config:\n      primary_key: [hub_customer_hkey]\n";
+    let mut client =
+        Client::start("env-problem", &[(MODEL, model), (YAML, yaml)], json!({}));
+    client.open(MODEL, model);
+    client.text_analysed(MODEL, 1);
+    client.open(YAML, yaml);
+    for file in [MODEL, YAML] {
+        for problem in client.published(file).unwrap_or_default() {
+            let message = problem["message"].as_str().unwrap_or_default();
+            assert_no_value(message, file);
+        }
+    }
+    client.shutdown();
+}
+
+const NOT_SHOWN: &str = "Shard key not shown: this file reads the environment, and the value may come from it";
+
+/// A value that is written as a literal in the repository stays shown in a model that
+/// reads the environment, and the card does not say it was set from there.
+fn a_literal_setting_stays_shown_in_a_model_that_reads_the_environment() {
+    const READER: &str = "models/marts/env_reader.sql";
+    let model = "{% set extra = {} %}\n{{ config(materialized='table', tags=[env_var('DBT_S2_HOVER_TOKEN')], **extra) }}\nselect hub_customer_hkey from {{ ref('hub_customer') }}\n";
+    let yaml = "version: 2\n\nmodels:\n  - name: env_literal\n    config:\n      sort_key: [hub_customer_hkey]\n      primary_key: [hub_customer_hkey]\n";
+    let reading = READS_EVERYTHING.replace("hub_customer", "env_literal");
+    let files = [
+        ("models/marts/env_literal.sql", model),
+        ("models/marts/_env_literal.yml", yaml),
+        (READER, reading.as_str()),
+    ];
+    let mut client = Client::start("env-literal", &files, json!({}));
+    client.open(READER, &reading);
+    client.text_analysed(READER, 1);
+    let card = client
+        .hover_in(READER, &reading, "ref('env_literal')", 7)
+        .unwrap();
+    assert!(
+        card.contains("**env_literal** · table in analytics"),
+        "{card}"
+    );
+    assert!(card.contains("Sort key hub_customer_hkey"), "{card}");
+    assert!(card.contains("primary key hub_customer_hkey"), "{card}");
+    assert!(!card.contains("not shown"), "{card}");
+    assert_no_value(&card, "the table");
+    client.open("models/marts/_env_literal.yml", yaml);
+    let card = client
+        .hover_in("models/marts/_env_literal.yml", yaml, "sort_key:", 1)
+        .unwrap();
+    assert!(card.contains("\nHere: hub_customer_hkey"), "{card}");
+    client.shutdown();
+}
+
+/// A seed and a snapshot: settings in their properties, in `dbt_project.yml` and in the
+/// snapshot's own `config()`.
+fn a_seed_and_a_snapshot_that_set_tags_from_the_environment_do_not_show_them() {
+    let project =
+        std::fs::read_to_string(lint_vault().join("dbt_project.yml")).unwrap();
+    let with_sections = format!(
+        "{project}\nseeds:\n  lint_vault:\n    +tags: [\"{{{{ env_var('DBT_S2_HOVER_PLAIN') }}}}\"]\n"
+    );
+    let seeds = "version: 2\n\nseeds:\n  - name: s_env\n    config:\n      tags: [\"{{ env_var('DBT_S2_HOVER_TOKEN') }}\"]\n";
+    let snapshot = "{% snapshot snap_env %}\n{{ config(target_schema='snaps', unique_key='hub_customer_hkey', strategy='check', check_cols='all', tags=[env_var('DBT_S2_HOVER_TOKEN')]) }}\nselect hub_customer_hkey from {{ ref('hub_customer') }}\n{% endsnapshot %}\n";
+    let files = [
+        ("dbt_project.yml", with_sections.as_str()),
+        ("seeds/s_env.csv", "id\n1\n"),
+        ("seeds/_seeds.yml", seeds),
+        ("snapshots/snap_env.sql", snapshot),
+    ];
+    let mut client = Client::start("env-seed-snapshot", &files, json!({}));
+    client.open("seeds/_seeds.yml", seeds);
+    let card = client
+        .hover_in("seeds/_seeds.yml", seeds, "tags:", 1)
+        .unwrap();
+    assert!(card.contains("Here, as written: {{ env_var('DBT_S2_HOVER_TOKEN') }}, {{ env_var('DBT_S2_HOVER_PLAIN') }}"), "{card}");
+    assert_no_value(&card, "the seed");
+    client.open("snapshots/snap_env.sql", snapshot);
+    client.text_analysed("snapshots/snap_env.sql", 1);
+    let card = client
+        .hover_in("snapshots/snap_env.sql", snapshot, "tags=", 2)
+        .unwrap();
+    assert!(
+        card.contains("Here, as written: \\[env_var('DBT_S2_HOVER_TOKEN')\\]"),
+        "{card}"
+    );
+    assert_no_value(&card, "the snapshot");
+    client.shutdown();
+}
+
+/// A type that YAML writes from the environment is no type: not in the table card of the
+/// source, not in the cards of the columns that read it.
+fn a_data_type_in_yaml_that_reads_the_environment_is_shown_nowhere() {
+    const MODEL: &str = "models/marts/env_typed.sql";
+    let sources = "version: 2\n\nsources:\n  - name: typed\n    database: raw_vault\n    schema: raw_vault\n    tables:\n      - name: items\n        columns:\n          - name: kept\n            data_type: char(32)\n          - name: from_env\n            data_type: \"varchar({{ env_var('DBT_S2_HOVER_LENGTH') }})\"\n";
+    let model = "select kept, from_env\nfrom {{ source('typed', 'items') }}\n";
+    let files = [("models/typed_sources.yml", sources), (MODEL, model)];
+    let mut client = Client::start("env-data-type", &files, json!({}));
+    client.open(MODEL, model);
+    client.text_analysed(MODEL, 1);
+    let card = client.hover_in(MODEL, model, "source('typed'", 10).unwrap();
+    assert!(card.contains("kept char(32)"), "{card}");
+    assert_no_value(&card, "the source");
+    for marker in ["from_env\nfrom", "kept,"] {
+        let card = client.hover_in(MODEL, model, marker, 2).unwrap();
+        assert_no_value(&card, marker);
+    }
+    let card = client.hover_in(MODEL, model, "from_env", 2).unwrap();
+    assert!(!card.contains("varchar"), "{card}");
     client.shutdown();
 }
 
@@ -1781,7 +2048,9 @@ fn hover_the_words(name: &str) -> Vec<String> {
 fn a_model_that_reads_no_environment_variable_shows_what_its_macros_wrote() {
     const MODEL: &str = "models/marts/no_environment.sql";
     const COMMENTED: &str = "models/marts/no_environment_comment.sql";
-    let macros = "{% macro shout(name) %}upper({{ name }}){% endmacro %}\n{% macro commented(name) %}{# env_var is not used here #}lower({{ name }}){% endmacro %}\n";
+    const NAMED: &str = "models/marts/no_environment_string.sql";
+    let named = "select '{{ \"env_var\" }}' as s, {{ plain_col('customer_bk') }} as c\nfrom {{ ref('hub_customer') }}\n";
+    let macros = "{% macro plain_col(name) %}coalesce({{ name }}, 0){% endmacro %}\n{% macro shout(name) %}upper({{ name }}){% endmacro %}\n{% macro commented(name) %}{# env_var is not used here #}lower({{ name }}){% endmacro %}\n";
     let text = "select\n    {{ shout('customer_bk') }} as loud\nfrom {{ ref('hub_customer') }}\n";
     let commented = "{# env_var is not used here #}\nselect {{ commented('customer_bk') }} as quiet\nfrom {{ ref('hub_customer') }}\n";
     let mut client = Client::start(
@@ -1789,10 +2058,19 @@ fn a_model_that_reads_no_environment_variable_shows_what_its_macros_wrote() {
         &[
             (MODEL, text),
             (COMMENTED, commented),
+            (NAMED, named),
             ("macros/shout.sql", macros),
         ],
         json!({}),
     );
+    client.open(NAMED, named);
+    client.text_analysed(NAMED, 1);
+    let found = client
+        .hover_in(NAMED, named, "plain_col('customer_bk')", 2)
+        .unwrap();
+    assert!(found.contains("Renders to"), "{found}");
+    assert!(found.contains("coalesce(customer_bk, 0)"), "{found}");
+    assert!(!found.contains("not shown"), "{found}");
     client.open(COMMENTED, commented);
     client.text_analysed(COMMENTED, 1);
     let found = client

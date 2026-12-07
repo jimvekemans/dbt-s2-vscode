@@ -350,6 +350,7 @@ fn prepare_config(entry: &ManifestNode, kind: NodeKind) -> NodeConfig {
         chunk_output_by: standardize_text(&config.chunk_output_by),
         contract,
         allowed_rules,
+        from_environment: Default::default(),
     }
 }
 

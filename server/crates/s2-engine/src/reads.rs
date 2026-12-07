@@ -16,19 +16,96 @@ use s2_sourcemap::EnvironmentRead;
 
 const ENV_VAR: &str = "env_var";
 
-/// Whether `text` mentions `env_var` outside its Jinja comments.
+/// Whether the Jinja of `text` names `env_var`: in a tag, but not in a comment or a raw
+/// block, and not in a string unless it is called there (`render("{{ env_var('A') }}")`).
 pub(crate) fn mentions_env_var(text: &str) -> bool {
-    let mut rest = text;
-    while let Some(start) = rest.find("{#") {
-        if rest[..start].contains(ENV_VAR) {
+    if !text.contains(ENV_VAR) {
+        return false;
+    }
+    let mut at = 0;
+    while let Some(found) = text[at..].find('{') {
+        let start = at + found;
+        let kind = text[start..].get(..2);
+        let close = match kind {
+            Some("{#") => {
+                at = text[start..]
+                    .find("#}")
+                    .map_or(text.len(), |end| start + end + 2);
+                continue;
+            }
+            Some("{{") => "}}",
+            Some("{%") => "%}",
+            _ => {
+                at = start + 1;
+                continue;
+            }
+        };
+        let (body_end, next) = find_tag_end(text, start + 2, close);
+        let body = &text[start + 2..body_end];
+        if kind == Some("{%") && opens_raw_block(body) {
+            at = text[next..]
+                .find("endraw")
+                .and_then(|end| {
+                    text[next + end..]
+                        .find("%}")
+                        .map(|close| next + end + close + 2)
+                })
+                .unwrap_or(text.len());
+            continue;
+        }
+        if names_env_var(body) {
             return true;
         }
-        rest = match rest[start..].find("#}") {
-            Some(end) => &rest[start + end + 2..],
-            None => "",
-        };
+        at = next;
     }
-    rest.contains(ENV_VAR)
+    false
+}
+
+fn opens_raw_block(body: &str) -> bool {
+    let word = body.trim_start_matches(['-', '+']).trim_start();
+    word.strip_prefix("raw").is_some_and(|rest| {
+        !rest.starts_with(|c: char| c.is_alphanumeric() || c == '_')
+    })
+}
+
+/// Where the body of a tag ends (`close` outside any string) and where the text goes on.
+fn find_tag_end(text: &str, from: usize, close: &str) -> (usize, usize) {
+    let mut quote: Option<char> = None;
+    for (offset, character) in text[from..].char_indices() {
+        match (quote, character) {
+            (Some(open), c) if c == open => quote = None,
+            (Some(_), _) => {}
+            (None, '\'' | '"') => quote = Some(character),
+            (None, _) if text[from + offset..].starts_with(close) => {
+                return (from + offset, from + offset + close.len());
+            }
+            _ => {}
+        }
+    }
+    (text.len(), text.len())
+}
+
+/// Whether a text of Jinja outside any tag, or the body of one, names `env_var` outside a
+/// string, or inside one where it is called.
+pub(crate) fn names_env_var(body: &str) -> bool {
+    let mut quote: Option<char> = None;
+    let mut escaped = false;
+    for (at, character) in body.char_indices() {
+        match quote {
+            Some(_) if escaped => escaped = false,
+            Some(_) if character == '\\' => escaped = true,
+            Some(open) if character == open => quote = None,
+            None if matches!(character, '\'' | '"') => quote = Some(character),
+            _ => {}
+        }
+        if body[at..].starts_with(ENV_VAR) {
+            let called = body[at + ENV_VAR.len()..].trim_start().starts_with('(');
+            if quote.is_none() || called {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 /// What in the project reads the environment where the fork's call hooks cannot see it.
@@ -258,7 +335,18 @@ mod tests {
         assert!(mentions_env_var("select {{ env_var('A') }}"));
         assert!(!mentions_env_var("{# env_var is not used #}select 1"));
         assert!(mentions_env_var("{# a #}select {{ env_var('A') }}{# b #}"));
-        assert!(mentions_env_var("select env_var {# a #}"));
+        assert!(!mentions_env_var("select env_var {# a #}"), "outside a tag");
+        assert!(
+            !mentions_env_var("{{ \"env_var\" }}"),
+            "a string nothing calls"
+        );
+        assert!(mentions_env_var("{{ render(\"{{ env_var('A') }}\") }}"));
+        assert!(mentions_env_var("{% set f = env_var %}"));
+        assert!(!mentions_env_var(
+            "{% raw %}{{ env_var('A') }}{% endraw %}select 1"
+        ));
+        assert!(mentions_env_var("{% raw %}x{% endraw %}{{ env_var('A') }}"));
+        assert!(!mentions_env_var("select 'don''t' -- env_var"));
         assert!(!mentions_env_var("{# unclosed env_var"));
         assert!(!mentions_env_var("select 1"));
     }

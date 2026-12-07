@@ -156,6 +156,8 @@ pub struct TableFacts {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Built {
+    /// What it is built as was set from the environment.
+    Model,
     Table,
     View,
     Incremental,
@@ -379,8 +381,8 @@ pub enum Here {
     Value(String),
     /// The text that set it, which reads the environment: what it gave is not shown.
     Written(String),
-    /// Set from the environment, and the text that set it is not at hand.
-    FromEnvironment,
+    /// Something that reads the environment set it, and the text that did is not at hand.
+    Withheld,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -15,6 +15,7 @@ use s2_sourcemap::{EnvironmentRead, TextSpan};
 const TOKEN: &str = "tok-4711-made-up";
 const SHORT: &str = "abc";
 const PASSWORD: &str = "pw-0815-made-up";
+const LENGTH: &str = "48611";
 
 /// A model, and where its render first read the environment: the length of the output
 /// by then, the tags that had ended, the tags there are, the output since the last of
@@ -113,6 +114,25 @@ const SHAPES: &[Shape] = &[
         read: None,
         shown: "select 1 as a",
     },
+    // A name inside a string that nothing calls, and a raw block, read nothing.
+    Shape {
+        name: "name_in_a_string",
+        text: "select '{{ \"env_var\" }}' as s, {{ plain_col('one') }} as c\n",
+        read: None,
+        shown: "select 'env_var' as s, coalesce(one, 0) as c",
+    },
+    Shape {
+        name: "name_in_a_raw_block",
+        text: "{% raw %}-- env_var{% endraw %}\nselect {{ plain_col('one') }} as c\n",
+        read: None,
+        shown: "-- env_var\nselect coalesce(one, 0) as c",
+    },
+    Shape {
+        name: "name_in_a_string_of_a_macro",
+        text: "select {{ named_only() }} as c\n",
+        read: None,
+        shown: "select 'env_var' as c",
+    },
     // A call or filter block is no call of its own in the fork's spans.
     Shape {
         name: "call_block",
@@ -190,6 +210,42 @@ const EPHEMERAL_MODELS: &[(&str, &str)] = &[
     ("down_plain", "select c from {{ ref('eph_plain') }}\n"),
 ];
 
+/// Models, a seed and a snapshot whose settings are set in some way that reads the
+/// environment, or in none.
+const SETTING_MODELS: &[(&str, &str)] = &[
+    (
+        "set_var",
+        "{% set t = env_var(\"S2_READS_TOKEN\") %}\n{{ config(materialized='table', tags=[t], shard_key=[t], primary_key=[t], unique_key=t) }}\nselect 1 as a\n",
+    ),
+    (
+        "macro_arg",
+        "{{ config(materialized='table', shard_key=[get_env(\"S2_READS_TOKEN\")]) }}\nselect 1 as a\n",
+    ),
+    (
+        "config_direct",
+        "{{ config(materialized='table', tags=[env_var(\"S2_READS_TOKEN\")]) }}\nselect 1 as a\n",
+    ),
+    (
+        "dict_splat",
+        "{% set d = {'shard_key': [env_var(\"S2_READS_TOKEN\")]} %}\n{{ config(materialized='table', **d) }}\nselect 1 as a\n",
+    ),
+    ("in_macro", "{{ cfg_in_macro() }}\nselect 1 as a\n"),
+    (
+        "literal_in_a_tainted_render",
+        "{{ config(materialized='table', shard_key=['a']) }}\nselect '{{ env_var(\"S2_READS_TOKEN\") }}' as a\n",
+    ),
+    (
+        "splat_literal",
+        "{% set extra = {} %}\n{{ config(materialized='table', tags=[env_var(\"S2_READS_TOKEN\")], **extra) }}\nselect 1 as a\n",
+    ),
+    ("folder_proj/in_folder", "select 1 as a\n"),
+    ("props_env", "select 1 as a\n"),
+    (
+        "untouched",
+        "{{ config(materialized='table', shard_key=['a'], tags=['x']) }}\nselect 1 as a\n",
+    ),
+];
+
 type Test = (&'static str, fn());
 
 const TESTS: &[Test] = &[
@@ -205,6 +261,14 @@ const TESTS: &[Test] = &[
         "a_render_with_the_sql_of_an_ephemeral_model_that_read_the_environment_counts_as_read_from_its_start",
         a_render_with_the_sql_of_an_ephemeral_model_that_read_the_environment_counts_as_read_from_its_start,
     ),
+    (
+        "a_data_type_that_reads_the_environment_is_not_a_declared_type",
+        a_data_type_that_reads_the_environment_is_not_a_declared_type,
+    ),
+    (
+        "a_setting_that_something_reading_the_environment_set_is_not_kept",
+        a_setting_that_something_reading_the_environment_set_is_not_kept,
+    ),
     ("target_holds_no_password", target_holds_no_password),
     (
         "a_render_keeps_its_read_and_its_literal_runs_together",
@@ -217,6 +281,7 @@ fn main() {
         ("S2_READS_TOKEN", TOKEN),
         ("S2_READS_SHORT", SHORT),
         ("S2_READS_PASSWORD", PASSWORD),
+        ("S2_READS_LENGTH", LENGTH),
         ("DBT_ALLOW_EXPERIMENTAL_ADAPTERS", "true"),
     ] {
         // SAFETY: no other thread exists yet.
@@ -274,8 +339,10 @@ fn prepare_project(root: &Path) {
     write(
         "dbt_project.yml",
         "name: env_reads\nversion: '1.0.0'\nconfig-version: 2\nprofile: env_reads\n\
-         model-paths: ['models']\nmacro-paths: ['macros']\nvars:\n  \
-         token_var: \"{{ env_var('S2_READS_TOKEN') }}\"\n  plain_var: plain\n",
+         model-paths: ['models']\nmacro-paths: ['macros']\nseed-paths: ['seeds']\n\
+         snapshot-paths: ['snapshots']\nvars:\n  \
+         token_var: \"{{ env_var('S2_READS_TOKEN') }}\"\n  plain_var: plain\n\
+         models:\n  env_reads:\n    folder_proj:\n      +sort_key: [\"{{ env_var('S2_READS_TOKEN') }}\"]\n",
     );
     write(
         "profiles.yml",
@@ -293,6 +360,8 @@ fn prepare_project(root: &Path) {
         "{% macro get_env(name) %}{{ env_var(name) }}{% endmacro %}\n\
          {% macro apply(f, name) %}{{ f(name) }}{% endmacro %}\n\
          {% macro alias_read(name) %}{% set f = env_var %}{{ f(name) }}{% endmacro %}\n\
+         {% macro cfg_in_macro() %}{{ config(materialized='table', shard_key=[env_var('S2_READS_TOKEN')]) }}{% endmacro %}\n\
+         {% macro named_only() %}{{ \"'env_var'\" }}{% endmacro %}\n\
          {% macro commented() %}{# env_var is not used here #}1{% endmacro %}\n\
          {% macro wrapper_call() %}wrap({{ caller() }}){% endmacro %}\n\
          {% macro plain_col(name) %}coalesce({{ name }}, 0){% endmacro %}\n",
@@ -303,6 +372,27 @@ fn prepare_project(root: &Path) {
     for (name, text) in EPHEMERAL_MODELS {
         write(&format!("models/{name}.sql"), text);
     }
+    for (name, text) in SETTING_MODELS {
+        write(&format!("models/{name}.sql"), text);
+    }
+    write(
+        "models/settings.yml",
+        "version: 2\n\nmodels:\n  - name: dict_splat\n    config:\n      sort_key: [a]\n  - name: props_env\n    config:\n      tags: [\"{{ env_var('S2_READS_TOKEN') }}\"]\n  - name: splat_literal\n    config:\n      sort_key: [a]\n      primary_key: [a]\n",
+    );
+    write("seeds/seed_env.csv", "id\n1\n");
+    write("seeds/seed_plain.csv", "id\n1\n");
+    write(
+        "seeds/seeds.yml",
+        "version: 2\n\nseeds:\n  - name: seed_env\n    config:\n      tags: [\"{{ env_var('S2_READS_TOKEN') }}\"]\n  - name: seed_plain\n    config:\n      tags: [plain]\n",
+    );
+    write(
+        "snapshots/snap_env.sql",
+        "{% snapshot snap_env %}\n{{ config(target_schema='snaps', unique_key='id', strategy='check', check_cols='all', tags=[env_var(\"S2_READS_TOKEN\")]) }}\nselect 1 as id\n{% endsnapshot %}\n",
+    );
+    write(
+        "models/typed.yml",
+        "version: 2\n\nsources:\n  - name: raw\n    tables:\n      - name: items\n        columns:\n          - name: a\n            data_type: \"varchar({{ env_var('S2_READS_LENGTH') }})\"\n          - name: b\n            data_type: char(32)\n\nmodels:\n  - name: none\n    columns:\n      - name: a\n        data_type: \"varchar({{ env_var('S2_READS_LENGTH') }})\"\n",
+    );
 }
 
 fn load(name: &str) -> (EngineProject, ProjectSnapshot, PathBuf) {
@@ -469,5 +559,91 @@ fn a_render_with_the_sql_of_an_ephemeral_model_that_read_the_environment_counts_
     assert!(
         shown.contains("select 1 as c"),
         "an ephemeral model that read nothing is shown: {shown}"
+    );
+}
+
+/// Types written in YAML enter the catalog; one that reads the environment does not.
+fn a_data_type_that_reads_the_environment_is_not_a_declared_type() {
+    let (_, snapshot, _) = load("types");
+    let declared = |node: &str, column: &str| {
+        let node = &snapshot.nodes[&NodeId(node.to_string())];
+        node.declared_columns
+            .iter()
+            .find(|declared| declared.name == column)
+            .unwrap_or_else(|| panic!("{node:?} declares {column}"))
+            .data_type
+            .clone()
+    };
+    assert_eq!(
+        declared("source.env_reads.raw.items", "b").as_deref(),
+        Some("char(32)")
+    );
+    assert_eq!(declared("source.env_reads.raw.items", "a"), None);
+    assert_eq!(declared("model.env_reads.none", "a"), None);
+}
+
+/// The settings of a node whose settings something reading the environment set are not in
+/// the snapshot, with the text that set them where it is at hand.
+fn a_setting_that_something_reading_the_environment_set_is_not_kept() {
+    let (_, snapshot, _) = load("settings");
+    let config = |id: &str| snapshot.nodes[&NodeId(id.to_string())].config.clone();
+    let written = |config: &s2_project::NodeConfig, key: &str| {
+        config.from_environment.get(key).cloned()
+    };
+    let set_var = config("model.env_reads.set_var");
+    assert!(set_var.tags.is_empty() && set_var.shard_key.is_empty());
+    assert!(set_var.primary_key.is_empty() && set_var.unique_key.is_empty());
+    assert_eq!(written(&set_var, "tags"), Some(Some("[t]".to_string())));
+    assert_eq!(written(&set_var, "unique_key"), Some(Some("t".to_string())));
+    assert_eq!(set_var.materialization, s2_project::Materialization::Table);
+    let macro_arg = config("model.env_reads.macro_arg");
+    assert!(macro_arg.shard_key.is_empty());
+    assert_eq!(
+        written(&macro_arg, "shard_key"),
+        Some(Some("[get_env(\"S2_READS_TOKEN\")]".to_string()))
+    );
+    let direct = config("model.env_reads.config_direct");
+    assert!(direct.tags.is_empty());
+    assert_eq!(
+        written(&direct, "tags"),
+        Some(Some("[env_var(\"S2_READS_TOKEN\")]".to_string()))
+    );
+    let splat = config("model.env_reads.dict_splat");
+    assert!(splat.shard_key.is_empty());
+    assert_eq!(written(&splat, "shard_key"), Some(None));
+    assert_eq!(splat.sort_key, ["a"], "a literal of the repository is kept");
+    assert_eq!(written(&splat, "sort_key"), None);
+    let in_macro = config("model.env_reads.in_macro");
+    assert!(in_macro.shard_key.is_empty());
+    assert_eq!(written(&in_macro, "shard_key"), Some(None));
+    let literal = config("model.env_reads.literal_in_a_tainted_render");
+    assert_eq!(literal.shard_key, ["a"]);
+    assert!(literal.from_environment.is_empty());
+    let kept = config("model.env_reads.splat_literal");
+    assert_eq!(kept.sort_key, ["a"], "a literal of the repository is kept");
+    assert_eq!(kept.primary_key, ["a"]);
+    assert!(kept.tags.is_empty() && kept.from_environment.contains_key("tags"));
+    assert!(!kept.from_environment.contains_key("sort_key"));
+    let folder = config("model.env_reads.in_folder");
+    assert!(folder.sort_key.is_empty());
+    assert_eq!(
+        written(&folder, "sort_key"),
+        Some(Some("{{ env_var('S2_READS_TOKEN') }}".to_string()))
+    );
+    let properties = config("model.env_reads.props_env");
+    assert!(properties.tags.is_empty());
+    assert_eq!(
+        written(&properties, "tags"),
+        Some(Some("{{ env_var('S2_READS_TOKEN') }}".to_string()))
+    );
+    let seed = config("seed.env_reads.seed_env");
+    assert!(seed.tags.is_empty() && seed.from_environment.contains_key("tags"));
+    assert_eq!(config("seed.env_reads.seed_plain").tags, ["plain"]);
+    let snap = config("snapshot.env_reads.snap_env");
+    assert!(snap.tags.is_empty() && snap.from_environment.contains_key("tags"));
+    let untouched = config("model.env_reads.untouched");
+    assert_eq!(
+        (untouched.shard_key, untouched.tags),
+        (vec!["a".to_string()], vec!["x".to_string()])
     );
 }

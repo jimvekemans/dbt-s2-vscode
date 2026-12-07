@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 
 use dbt_compilation::traits::CompiledProject;
 use dbt_schemas::schemas::manifest::build_manifest;
+use dbt_yaml::Value;
 
 use s2_project::{
     CompiledRender, Materialization, NodeId, NodeKind, ProblemKind, ProjectNode,
@@ -14,6 +15,9 @@ use s2_project::{
 use s2_sourcemap::{RenderSpans, SourceMap};
 
 use crate::EngineError;
+use crate::environment::{read_environment_variables, reads_environment};
+use crate::packages::find_install_path;
+use crate::settings::drop_environment_settings;
 
 /// Nodes, configs and declared columns as the fork resolved them; no renders.
 pub(crate) fn prepare_base_snapshot(
@@ -26,12 +30,85 @@ pub(crate) fn prepare_base_snapshot(
             project: project_dir.to_path_buf(),
             message: format!("cannot serialize the manifest: {error}"),
         })?;
-    prepare_snapshot_from_manifest(&text, Some(project_dir)).map_err(|error| {
-        EngineError::Compile {
+    let mut snapshot = prepare_snapshot_from_manifest(&text, Some(project_dir))
+        .map_err(|error| EngineError::Compile {
             project: project_dir.to_path_buf(),
             message: error.to_string(),
+        })?;
+    drop_environment_types(&mut snapshot, project_dir);
+    Ok(snapshot)
+}
+
+/// A type that YAML writes from the environment is no declared type: no catalog, card or
+/// inference takes it. A YAML file that cannot be read leaves its types as they are.
+fn drop_environment_types(snapshot: &mut ProjectSnapshot, project_dir: &Path) {
+    let variables =
+        read_environment_variables(project_dir, &find_install_path(project_dir));
+    let mut documents: HashMap<PathBuf, Option<Value>> = HashMap::new();
+    for node in snapshot.nodes.values_mut() {
+        let Some(yaml) = node.yaml_path.clone() else {
+            continue;
+        };
+        if node
+            .declared_columns
+            .iter()
+            .all(|column| column.data_type.is_none())
+        {
+            continue;
         }
-    })
+        let document = documents.entry(yaml.clone()).or_insert_with(|| {
+            let text = std::fs::read_to_string(project_dir.join(&yaml)).ok()?;
+            dbt_yaml::from_str(&text).ok()
+        });
+        let Some(columns) = document
+            .as_ref()
+            .and_then(|document| find_yaml_entry(document, node))
+            .and_then(|entry| entry.get("columns"))
+            .and_then(Value::as_sequence)
+        else {
+            continue;
+        };
+        for declared in &mut node.declared_columns {
+            let written = columns
+                .iter()
+                .find(|column| is_named(column, &declared.name))
+                .and_then(|column| column.get("data_type"))
+                .and_then(Value::as_str);
+            if written.is_some_and(|text| reads_environment(text, &variables)) {
+                declared.data_type = None;
+            }
+        }
+    }
+}
+
+/// The entry of a node in the YAML file that declares it.
+pub(crate) fn find_yaml_entry<'v>(
+    document: &'v Value,
+    node: &ProjectNode,
+) -> Option<&'v Value> {
+    let named = |section: &'v Value, key: &str, name: &str| {
+        section
+            .get(key)?
+            .as_sequence()?
+            .iter()
+            .find(|entry| is_named(entry, name))
+    };
+    match node.kind {
+        NodeKind::Source => {
+            let source = node.id.0.split('.').nth(2)?;
+            named(named(document, "sources", source)?, "tables", &node.name)
+        }
+        NodeKind::Model => named(document, "models", &node.name),
+        NodeKind::Seed => named(document, "seeds", &node.name),
+        NodeKind::Snapshot => named(document, "snapshots", &node.name),
+    }
+}
+
+fn is_named(entry: &Value, name: &str) -> bool {
+    entry
+        .get("name")
+        .and_then(Value::as_str)
+        .is_some_and(|written| written.eq_ignore_ascii_case(name))
 }
 
 /// Enabled models and snapshots, with the variants each one renders in.
@@ -113,7 +190,11 @@ pub(crate) struct RenderStore {
 
 impl RenderStore {
     /// `base` with every enabled model's renders, or a problem saying why it has none.
-    pub fn assemble(&self, base: &ProjectSnapshot) -> ProjectSnapshot {
+    pub fn assemble(
+        &self,
+        base: &ProjectSnapshot,
+        project_dir: &Path,
+    ) -> ProjectSnapshot {
         let mut snapshot = base.clone();
         let mut problems = Vec::new();
         let wanted: Vec<(NodeId, Vec<RenderVariant>)> = gather_rendered_nodes(base)
@@ -143,6 +224,7 @@ impl RenderStore {
             }
         }
         snapshot.problems = problems;
+        drop_environment_settings(&mut snapshot, project_dir);
         snapshot
     }
 

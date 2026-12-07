@@ -350,7 +350,7 @@ impl EngineProject {
             self.update_store(&mut store, &base, RenderVariant::FullRefresh, &pass);
             full_refresh_cache = Some(pass.cache);
         }
-        let snapshot = store.assemble(&base);
+        let snapshot = store.assemble(&base, &self.project_dir);
         self.loaded = Some(Loaded {
             compiled,
             normal_cache: normal.cache,
@@ -441,7 +441,7 @@ impl EngineProject {
             };
         }
         loaded.store.retain_nodes(&base);
-        loaded.snapshot = loaded.store.assemble(&base);
+        loaded.snapshot = loaded.store.assemble(&base, &self.project_dir);
         loaded.base = base;
         loaded.compiled = compiled;
         let update = SnapshotUpdate {
@@ -550,7 +550,7 @@ impl EngineProject {
             self.loaded = Some(loaded);
             return Err(error);
         }
-        loaded.snapshot = loaded.store.assemble(&loaded.base);
+        loaded.snapshot = loaded.store.assemble(&loaded.base, &self.project_dir);
         let update = SnapshotUpdate {
             changed_nodes: gather_changed_nodes(
                 Some(&previous_snapshot),

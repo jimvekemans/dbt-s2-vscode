@@ -17,6 +17,7 @@ mod project;
 mod reads;
 mod reported;
 mod runtime;
+mod settings;
 mod snapshot;
 mod spans;
 

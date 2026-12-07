@@ -12,13 +12,12 @@ use s2_cards::{
 };
 use s2_draft::{JinjaTag, scan_jinja};
 use s2_functions::{Availability, find_docs_link, find_function};
-use s2_project::{Materialization, NodeId, Storage, TableKind};
+use s2_project::NodeId;
 use s2_types::{SqlType, read_column_type};
 
 use crate::analysis::Analysis;
 use crate::hover::link::link_file;
 use crate::hover::typing::parse_expression;
-use crate::hover::written::{EnvironmentSetting, find_environment_setting};
 use crate::paths::uri_from_path;
 use crate::protocol::command;
 
@@ -469,14 +468,12 @@ pub fn describe_setting(
     let found = analysis.zip(node).and_then(|(analysis, node)| {
         Some((analysis, analysis.find_project_node(node)?))
     });
-    let value = found.and_then(|(analysis, found)| {
-        let read = read_setting(&found.config, key);
-        match find_environment_setting(analysis, found, key) {
-            Some(EnvironmentSetting::Written(text)) => Some(Here::Written(text)),
-            Some(EnvironmentSetting::Unknown) => read.map(|_| Here::FromEnvironment),
-            None => read.map(Here::Value),
-        }
-    });
+    let value =
+        found.and_then(|(_, found)| match found.config.from_environment.get(key) {
+            Some(Some(text)) => Some(Here::Written(text.clone())),
+            Some(None) => Some(Here::Withheld),
+            None => found.config.read_setting(key).map(Here::Value),
+        });
     let link = found.and_then(|(analysis, found)| {
         let is_chunks = key == "chunks" && found.config.chunks.is_some();
         let plan = analysis
@@ -504,42 +501,6 @@ fn write_chunk_plan_command(uri: &str) -> String {
         }
     }
     format!("command:{}?{encoded}", command::SHOW_CHUNK_PLAN)
-}
-
-fn read_setting(config: &s2_project::NodeConfig, key: &str) -> Option<String> {
-    let list = |names: &[String]| (!names.is_empty()).then(|| names.join(", "));
-    match key {
-        "materialized" => match config.materialization {
-            Materialization::Table => Some("table".to_string()),
-            Materialization::View => Some("view".to_string()),
-            Materialization::Incremental => Some("incremental".to_string()),
-            Materialization::Ephemeral => Some("ephemeral".to_string()),
-            Materialization::Seed | Materialization::Other => None,
-        },
-        "shard_key" => list(&config.shard_key),
-        "sort_key" => list(&config.sort_key),
-        "primary_key" => list(&config.primary_key),
-        "unique_table_key" => list(&config.unique_table_key),
-        "fulltext_key" => list(&config.fulltext_key),
-        "unique_key" => list(&config.unique_key),
-        "tags" => list(&config.tags),
-        "full_refresh_strategy" => config.full_refresh_strategy.clone(),
-        "chunks" => config.chunks.map(|chunks| chunks.to_string()),
-        "chunk_output_by" => config.chunk_output_by.clone(),
-        "incremental_strategy" => config.incremental_strategy.clone(),
-        "reference" => {
-            (config.table_kind == TableKind::Reference).then(|| "true".to_string())
-        }
-        "storage_type" => Some(
-            match config.storage {
-                Storage::Columnstore => "columnstore",
-                Storage::Rowstore => "rowstore",
-            }
-            .to_string(),
-        ),
-        "enabled" => Some(config.enabled.to_string()),
-        _ => None,
-    }
 }
 
 #[cfg(test)]

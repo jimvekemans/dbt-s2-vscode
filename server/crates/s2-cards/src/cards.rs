@@ -248,6 +248,7 @@ pub(crate) fn render_alias(facts: &AliasFacts) -> String {
 /// What it is and where: `table in analytics`.
 fn describe_built(built: Built, database: Option<&str>) -> String {
     let noun = match built {
+        Built::Model => "model",
         Built::Table => "table",
         Built::View => "view",
         Built::Incremental => "incremental table",
@@ -632,8 +633,9 @@ pub(crate) fn render_setting(facts: &SettingFacts) -> String {
     let value = facts.value.as_ref().map(|here| match here {
         Here::Value(value) => format!("Here: {}", escape(value)),
         Here::Written(text) => format!("Here, as written: {}", escape(text)),
-        Here::FromEnvironment => {
-            "Here: not shown, it is set from the environment".to_string()
+        Here::Withheld => {
+            "Here: not shown. This file reads the environment, and the value may come from it."
+                .to_string()
         }
     });
     let here = match (value, &facts.link) {

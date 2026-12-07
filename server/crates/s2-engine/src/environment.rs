@@ -176,7 +176,14 @@ pub fn read_environment_variables(
 /// Whether `text` reads the environment: it mentions `env_var` outside a Jinja comment,
 /// or calls `var` for one of `variables`.
 pub fn reads_environment(text: &str, variables: &BTreeSet<String>) -> bool {
-    crate::reads::mentions_env_var(text) || calls_variable(text, variables)
+    let is_jinja = ["{{", "{%", "{#"]
+        .iter()
+        .any(|opening| text.contains(opening));
+    let names = match is_jinja {
+        true => crate::reads::mentions_env_var(text),
+        false => crate::reads::names_env_var(text),
+    };
+    names || calls_variable(text, variables)
 }
 
 fn calls_variable(text: &str, variables: &BTreeSet<String>) -> bool {
@@ -228,7 +235,7 @@ fn collect_defined_from_environment(vars: &Value, names: &mut BTreeSet<String>) 
 
 fn mentions_env_var(value: &Value) -> bool {
     match value {
-        Value::String(text, _) => text.contains("env_var"),
+        Value::String(text, _) => crate::reads::mentions_env_var(text),
         Value::Sequence(items, _) => items.iter().any(mentions_env_var),
         Value::Mapping(mapping, _) => mapping
             .iter()

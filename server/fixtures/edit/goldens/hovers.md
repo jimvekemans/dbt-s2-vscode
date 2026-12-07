@@ -408,13 +408,13 @@ Names to select models by: `dbt run --select tag:nightly`.
 Here, as written: {{ env_var('S2_TAG') }}
 ````
 
-When that text is not at hand (`config(**kwargs)` built from the environment), the card says so:
+When that text is not at hand (a `config()` built from a variable, a dict or a macro that reads the environment), the card says so:
 
 ````
 **tags** · setting · dbt
 
 Names to select models by: `dbt run --select tag:nightly`.
-Here: not shown, it is set from the environment
+Here: not shown. This file reads the environment, and the value may come from it.
 ````
 
 ## described

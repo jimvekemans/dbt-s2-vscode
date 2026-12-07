@@ -10,10 +10,11 @@ use s2_project::{Materialization, NodeId, NodeKind, ProjectNode, TableKind};
 
 use crate::analysis::Analysis;
 use crate::hover::link::{link_declaration, link_definition, link_node};
-use crate::hover::written::{
-    EnvironmentSetting, SET_FROM_THE_ENVIRONMENT, find_environment_setting,
-};
 use crate::symbols::source_name_of;
+
+/// What a table card says of a key whose value and text are not at hand.
+const NOT_SHOWN_KEY: &str =
+    "not shown: this file reads the environment, and the value may come from it";
 
 pub fn describe_table(analysis: &Analysis, node: &NodeId) -> Option<TableFacts> {
     let found = analysis.find_project_node(node)?;
@@ -24,7 +25,7 @@ pub fn describe_table(analysis: &Analysis, node: &NodeId) -> Option<TableFacts> 
         database: Some(found.relation.database.clone()),
         description: find_description(analysis, found),
         columns: describe_columns(analysis, found),
-        keys: describe_keys(analysis, found),
+        keys: describe_keys(found),
         warehouse: None,
         read_by: Some(readers.len()),
         defined_in: link_definition(analysis, node),
@@ -32,6 +33,9 @@ pub fn describe_table(analysis: &Analysis, node: &NodeId) -> Option<TableFacts> 
 }
 
 fn find_built(found: &ProjectNode) -> Built {
+    if found.config.from_environment.contains_key("materialized") {
+        return Built::Model;
+    }
     match found.kind {
         NodeKind::Source => Built::Source,
         NodeKind::Seed => Built::Seed,
@@ -70,24 +74,16 @@ fn describe_columns(analysis: &Analysis, found: &ProjectNode) -> TableColumns {
     }
 }
 
-/// The keys of the table. A key that was set from the environment is the text that set it,
-/// or says so; the rebuild is left out when its settings were.
-fn describe_keys(analysis: &Analysis, found: &ProjectNode) -> TableKeys {
+/// The keys of the table. A key whose value the engine did not keep is the text that set
+/// it, or says so; the rebuild is left out when its settings were not kept.
+fn describe_keys(found: &ProjectNode) -> TableKeys {
     let config = &found.config;
-    let key = |name: &str, columns: &[String]| match find_environment_setting(
-        analysis, found, name,
-    ) {
-        Some(EnvironmentSetting::Written(text)) => vec![text],
-        Some(EnvironmentSetting::Unknown) if !columns.is_empty() => {
-            vec![SET_FROM_THE_ENVIRONMENT.to_string()]
-        }
-        _ => columns.to_vec(),
+    let key = |name: &str, columns: &[String]| match config.from_environment.get(name) {
+        Some(Some(text)) => vec![text.clone()],
+        Some(None) => vec![NOT_SHOWN_KEY.to_string()],
+        None => columns.to_vec(),
     };
-    let rebuild_from_environment = ["chunks", "full_refresh_strategy"]
-        .iter()
-        .any(|name| find_environment_setting(analysis, found, name).is_some());
     let rebuilt = found.kind == NodeKind::Model
-        && !rebuild_from_environment
         && matches!(
             config.materialization,
             Materialization::Table | Materialization::Incremental
