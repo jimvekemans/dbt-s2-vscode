@@ -595,6 +595,9 @@ fn handle_message(
                 return false;
             }
             if let Some(files) = gather_changed_files(&note) {
+                if files.iter().any(|file| decides_shared_build(file)) {
+                    state.full_reads += 1;
+                }
                 state.unread_saves.extend(files.iter().cloned());
                 let _ = commands.send(WorkerCommand::FilesChanged(files));
             }
@@ -602,6 +605,14 @@ fn handle_message(
         Message::Response(_) => {}
     }
     false
+}
+
+/// Where the fallback target's models live comes from these two files.
+fn decides_shared_build(file: &std::path::Path) -> bool {
+    matches!(
+        file.file_name().and_then(|name| name.to_str()),
+        Some("profiles.yml" | "dbt_project.yml")
+    )
 }
 
 fn is_live_request(request: &Request) -> bool {

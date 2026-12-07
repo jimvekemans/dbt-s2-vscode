@@ -163,7 +163,7 @@ pub fn run_plan(
             target,
             cache_dir: &cache_dir,
         };
-        match read_shared_build(&ask) {
+        match read_shared_build(&ask, &|| false) {
             Ok(shared) => request.upstream = request.upstream.shared(Some(shared)),
             Err(reason) => eprintln!(
                 "The shared build is not used: {reason}. Missing upstream models are \

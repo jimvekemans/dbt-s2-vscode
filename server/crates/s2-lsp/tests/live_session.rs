@@ -36,7 +36,7 @@ const FRESH_PROCESS: &str = "DBT_S2_TEST_FRESH_PROCESS";
 
 type Test = (&'static str, fn());
 
-const TESTS: [Test; 45] = [
+const TESTS: [Test; 47] = [
     (
         "nothing_connects_before_an_explicit_go_live",
         nothing_connects_before_an_explicit_go_live,
@@ -77,6 +77,14 @@ const TESTS: [Test; 45] = [
     (
         "a_failing_shared_build_is_asked_once",
         a_failing_shared_build_is_asked_once,
+    ),
+    (
+        "a_cancel_stops_the_look_up_of_the_shared_build",
+        a_cancel_stops_the_look_up_of_the_shared_build,
+    ),
+    (
+        "a_look_up_of_the_shared_build_is_not_started_for_a_cancelled_request",
+        a_look_up_of_the_shared_build_is_not_started_for_a_cancelled_request,
     ),
     (
         "a_clean_check_feeds_the_engine_types_to_hover",
@@ -491,11 +499,19 @@ impl WarehouseConnector for FakeConnector {
     fn read_shared_build(
         &self,
         request: &s2_lsp::SharedBuildRequest,
+        cancelled: &dyn Fn() -> bool,
     ) -> Result<s2_live::SharedBuild, String> {
         self.shared_asks
             .lock()
             .unwrap()
             .push(request.target.clone());
+        if request.target == "slow" {
+            let started = Instant::now();
+            while !cancelled() && started.elapsed() < Duration::from_secs(3) {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            return Err("the look-up ended".into());
+        }
         if request.target == "broken" {
             return Err(
                 "cannot resolve the project under target broken: no such target".into(),
@@ -1569,6 +1585,22 @@ fn a_failing_shared_build_is_asked_once() {
         })
         .count();
     assert_eq!(warnings, 1, "logged once per failure kept");
+    let logged = client
+        .notifications
+        .iter()
+        .find_map(|note| {
+            note.params["message"]
+                .as_str()
+                .filter(|line| line.starts_with("The shared build is not used"))
+        })
+        .unwrap();
+    assert_eq!(
+        logged,
+        golden("shared-build-not-used").replace(
+            "dbt-s2 relations gave no answer within 30 s and was stopped",
+            "cannot resolve the project under target broken: no such target"
+        )
+    );
     let id = client.preview_with(
         "models/marts/customer_orders.sql",
         json!({"kind": "model"}),
@@ -1579,6 +1611,92 @@ fn a_failing_shared_build_is_asked_once() {
         *connector.shared_asks.lock().unwrap(),
         ["broken", "run"],
         "asked again for another target"
+    );
+    let preview_broken = |client: &mut Client| {
+        let id = client.preview_with(
+            "models/marts/customer_orders.sql",
+            json!({"kind": "model"}),
+            json!({"fallbackTarget": "broken"}),
+        );
+        client.wait_for_answer(&id).unwrap();
+    };
+    preview_broken(&mut client);
+    preview_broken(&mut client);
+    assert_eq!(connector.shared_asks.lock().unwrap().len(), 3, "kept again");
+    client.save_replacing("profiles.yml", "threads: 2", "threads: 3");
+    preview_broken(&mut client);
+    assert_eq!(
+        *connector.shared_asks.lock().unwrap(),
+        ["broken", "run", "broken", "broken"],
+        "asked again after profiles.yml was saved"
+    );
+    client.shutdown();
+}
+
+fn a_cancel_stops_the_look_up_of_the_shared_build() {
+    let (mut client, connector) = start_live_client("shared-cancel");
+    let id = client.preview_with(
+        "models/marts/customer_orders.sql",
+        json!({"kind": "model"}),
+        json!({"fallbackTarget": "slow"}),
+    );
+    let started = Instant::now();
+    while connector.shared_asks.lock().unwrap().is_empty() {
+        assert!(started.elapsed() < Duration::from_secs(20), "never asked");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let cancelled_at = Instant::now();
+    client.cancel(&id);
+    let result = client.wait_for_answer(&id).unwrap();
+    assert_eq!(result["outcome"], "cancelled", "{result}");
+    assert!(
+        cancelled_at.elapsed() < Duration::from_millis(1_500),
+        "the look-up went on for {:?}",
+        cancelled_at.elapsed()
+    );
+    let warnings = client
+        .notifications
+        .iter()
+        .filter(|note| {
+            note.method == "window/logMessage"
+                && note.params["message"].as_str().is_some_and(|line| {
+                    line.starts_with("The shared build is not used")
+                })
+        })
+        .count();
+    assert_eq!(
+        warnings, 0,
+        "a cancelled look-up is no failure to log or keep"
+    );
+    client.shutdown();
+}
+
+fn a_look_up_of_the_shared_build_is_not_started_for_a_cancelled_request() {
+    let (mut client, connector) = start_live_client("shared-cancelled-before");
+    let uri = open_scratch(
+        &mut client,
+        "select sleep(30) as linger;\nselect 1 as one;\n",
+    );
+    let run = |client: &mut Client, line: u32| {
+        let params = json!({"textDocument": {"uri": uri}, "character": 0, "line": line, "rowLimit": 2,
+                            "timeoutSeconds": 60});
+        client.send_request("dbtS2/runScratch", params)
+    };
+    let slow = run(&mut client, 0);
+    wait_until_running(&connector);
+    let queued = client.preview_with(
+        "models/marts/customer_orders.sql",
+        json!({"kind": "model"}),
+        json!({"fallbackTarget": "slow"}),
+    );
+    let fast = run(&mut client, 1);
+    client.wait_for_answer(&slow).unwrap();
+    let replaced = client.wait_for_answer(&queued).unwrap();
+    assert_eq!(replaced["outcome"], "cancelled", "{replaced}");
+    assert_eq!(client.wait_for_answer(&fast).unwrap()["outcome"], "rows");
+    assert!(
+        connector.shared_asks.lock().unwrap().is_empty(),
+        "nothing was looked up for a request nobody waits for"
     );
     client.shutdown();
 }

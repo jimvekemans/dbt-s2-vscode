@@ -54,14 +54,16 @@ impl WarehouseConnector for AdbcConnector {
     fn read_shared_build(
         &self,
         request: &SharedBuildRequest,
+        cancelled: &dyn Fn() -> bool,
     ) -> Result<s2_live::SharedBuild, String> {
-        crate::relations::read_shared_build(&crate::relations::SharedBuildAsk {
+        let ask = crate::relations::SharedBuildAsk {
             project_dir: &request.project_dir,
             profiles_dir: request.profiles_dir.as_deref(),
             vars: request.vars.as_deref(),
             target: &request.target,
             cache_dir: &request.cache_dir,
-        })
+        };
+        crate::relations::read_shared_build(&ask, cancelled)
     }
 }
 

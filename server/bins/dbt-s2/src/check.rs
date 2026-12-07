@@ -122,7 +122,7 @@ pub fn run_check(cli: &Cli, args: &CheckArgs) -> miette::Result<ExitCode> {
             target,
             cache_dir: &cache_dir,
         };
-        read_shared_build(&ask)
+        read_shared_build(&ask, &|| false)
             .inspect_err(|reason| {
                 eprintln!(
                     "The shared build is not used: {reason}. Missing upstream models \

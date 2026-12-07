@@ -86,9 +86,18 @@ pub struct SharedBuildAsk<'a> {
 /// How long the child may take before it is stopped and counts as failed.
 const RELATIONS_TIME_LIMIT: Duration = Duration::from_secs(30);
 
-/// The child's output, or why there is none: it did not start, or it ran past `limit`
-/// and was killed.
-fn run_within(command: &mut Command, limit: Duration) -> Result<Output, String> {
+const LOOK_UP_CANCELLED: &str = "the look-up was cancelled";
+
+/// The child's output, or why there is none: it did not start, it ran past `limit` and
+/// was killed, or `cancelled` turned true and it was killed.
+fn run_within(
+    command: &mut Command,
+    limit: Duration,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<Output, String> {
+    if cancelled() {
+        return Err(LOOK_UP_CANCELLED.to_string());
+    }
     let mut child = command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -110,6 +119,11 @@ fn run_within(command: &mut Command, limit: Duration) -> Result<Output, String> 
     let status = loop {
         match child.try_wait() {
             Ok(Some(status)) => break Some(status),
+            Ok(None) if cancelled() => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(LOOK_UP_CANCELLED.to_string());
+            }
             Ok(None) if Instant::now() < deadline => {
                 std::thread::sleep(Duration::from_millis(20));
             }
@@ -132,7 +146,10 @@ fn run_within(command: &mut Command, limit: Duration) -> Result<Output, String> 
 }
 
 /// Runs `dbt-s2 relations` for the target as a child of this process.
-pub fn read_shared_build(ask: &SharedBuildAsk) -> Result<SharedBuild, String> {
+pub fn read_shared_build(
+    ask: &SharedBuildAsk,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<SharedBuild, String> {
     let executable = std::env::current_exe()
         .map_err(|error| format!("cannot find the dbt-s2 program: {error}"))?;
     let mut command = Command::new(executable);
@@ -152,7 +169,7 @@ pub fn read_shared_build(ask: &SharedBuildAsk) -> Result<SharedBuild, String> {
     if let Some(vars) = ask.vars {
         command.arg("--vars").arg(vars);
     }
-    let output = run_within(&mut command, RELATIONS_TIME_LIMIT)?;
+    let output = run_within(&mut command, RELATIONS_TIME_LIMIT, cancelled)?;
     let failed = || {
         let said = String::from_utf8_lossy(&output.stderr);
         let last = said.lines().rev().find(|line| !line.trim().is_empty());
@@ -193,11 +210,34 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_cancel_stops_the_child_at_once() {
+        let started = std::time::Instant::now();
+        let mut slow = Command::new("sleep");
+        slow.arg("10");
+        let asked = started + Duration::from_millis(200);
+        let cancelled = || std::time::Instant::now() >= asked;
+        let stopped =
+            run_within(&mut slow, Duration::from_secs(30), &cancelled).unwrap_err();
+        assert!(
+            started.elapsed() < Duration::from_secs(3),
+            "{:?}",
+            started.elapsed()
+        );
+        assert_eq!(stopped, "the look-up was cancelled");
+        let mut before = Command::new("sleep");
+        before.arg("10");
+        let started = std::time::Instant::now();
+        assert!(run_within(&mut before, Duration::from_secs(30), &|| true).is_err());
+        assert!(started.elapsed() < Duration::from_secs(1));
+    }
+
+    #[test]
     fn a_child_past_its_time_is_stopped() {
         let started = std::time::Instant::now();
         let mut slow = Command::new("sleep");
         slow.arg("10");
-        let stopped = run_within(&mut slow, Duration::from_millis(200)).unwrap_err();
+        let stopped =
+            run_within(&mut slow, Duration::from_millis(200), &|| false).unwrap_err();
         assert!(started.elapsed() < Duration::from_secs(5));
         assert_eq!(
             stopped,
@@ -205,7 +245,7 @@ mod tests {
         );
         let mut quick = Command::new("echo");
         quick.arg("{}");
-        let output = run_within(&mut quick, Duration::from_secs(5)).unwrap();
+        let output = run_within(&mut quick, Duration::from_secs(5), &|| false).unwrap();
         assert_eq!(String::from_utf8_lossy(&output.stdout), "{}\n");
     }
 }

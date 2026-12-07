@@ -369,12 +369,15 @@ Lineage differs from the warehouse: dbt S2 traced 5 columns, SingleStore returns
 ## shared-build-not-used
 
 One log line, when the shared build under `dbtS2.live.fallbackTarget` cannot be read. Its
-answer, a failure included, is kept until the project is read again in full or the setting
-changes, so the line is written once per failure kept. The child `dbt-s2 relations` gets 30 s;
-after that it is stopped and counts as failed:
+answer, a failure included, is kept until the project is read again in full, `profiles.yml` or
+`dbt_project.yml` is saved, or the setting changes, so the line is written once per failure
+kept, and says when dbt S2 asks again. The child `dbt-s2 relations` gets 30 s; after that it
+is stopped and counts as failed. A request cancelled before the look-up starts or while it
+runs does not start it or stops it, and logs and keeps nothing. On the command line the line
+is printed without its last sentence:
 
 ```
-The shared build is not used: dbt-s2 relations gave no answer within 30 s and was stopped. Missing upstream models are computed on the fly.
+The shared build is not used: dbt-s2 relations gave no answer within 30 s and was stopped. Missing upstream models are computed on the fly. dbt S2 asks again when profiles.yml or dbt_project.yml is saved, when the project is read again in full (dbt S2: Reindex Project) or when dbtS2.live.fallbackTarget changes.
 ```
 
 ## upstream-cap

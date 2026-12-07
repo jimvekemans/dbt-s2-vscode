@@ -172,10 +172,12 @@ pub trait WarehouseConnector: Send + Sync {
     ) -> Result<Arc<dyn Warehouse>, WarehouseError>;
 
     /// Where each model lives under another target, resolved outside this process:
-    /// the engine holds one project per process.
+    /// the engine holds one project per process. `cancelled` turns true once the request
+    /// it is for is cancelled: the lookup stops then.
     fn read_shared_build(
         &self,
         request: &SharedBuildRequest,
+        _cancelled: &dyn Fn() -> bool,
     ) -> Result<s2_live::SharedBuild, String> {
         Err(format!(
             "this server cannot read the shared build of target {}",

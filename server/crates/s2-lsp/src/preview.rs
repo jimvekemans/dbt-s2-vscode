@@ -169,6 +169,8 @@ struct KeptSharedBuild {
 enum Asked {
     Now,
     Before,
+    /// The request was cancelled: nothing is kept, nothing is logged.
+    Cancelled,
 }
 
 impl SharedBuilds {
@@ -187,6 +189,7 @@ impl SharedBuilds {
         &self,
         target: &str,
         full_reads: u64,
+        token: &CancelToken,
     ) -> (Result<SharedBuild, String>, Asked) {
         if let Some(kept) = lock(&self.kept).as_ref()
             && kept.target == target
@@ -194,11 +197,18 @@ impl SharedBuilds {
         {
             return (kept.answer.clone(), Asked::Before);
         }
+        let cancelled = || token.is_cancelled();
+        if cancelled() {
+            return (Err("cancelled".to_string()), Asked::Cancelled);
+        }
         let ask = SharedBuildRequest {
             target: target.to_string(),
             ..self.ask.clone()
         };
-        let answer = self.connector.read_shared_build(&ask);
+        let answer = self.connector.read_shared_build(&ask, &cancelled);
+        if answer.is_err() && cancelled() {
+            return (answer, Asked::Cancelled);
+        }
         *lock(&self.kept) = Some(KeptSharedBuild {
             target: target.to_string(),
             full_reads,
@@ -386,6 +396,7 @@ impl LiveWorker {
                 let shared = self.find_shared_build(
                     job.params.fallback_target.as_deref(),
                     job.full_reads,
+                    &job.token,
                 );
                 run_plan(job, &live, prepare_upstream(None, shared))
             }
@@ -461,6 +472,7 @@ impl LiveWorker {
                 let shared = self.find_shared_build(
                     job.params.fallback_target.as_deref(),
                     job.full_reads,
+                    &job.token,
                 );
                 let upstream = prepare_upstream(None, shared);
                 run_check(job, &live, upstream)
@@ -483,15 +495,18 @@ impl LiveWorker {
         &self,
         target: Option<&str>,
         full_reads: u64,
+        token: &CancelToken,
     ) -> Option<SharedBuild> {
         let target = target.filter(|target| !target.trim().is_empty())?;
-        match self.shared_builds.read(target, full_reads) {
+        match self.shared_builds.read(target, full_reads, token) {
             (Ok(shared), _) => Some(shared),
-            (Err(_), Asked::Before) => None,
+            (Err(_), Asked::Before | Asked::Cancelled) => None,
             (Err(reason), Asked::Now) => {
                 let message = format!(
                     "The shared build is not used: {reason}. Missing upstream models are \
-                     computed on the fly."
+                     computed on the fly. dbt S2 asks again when profiles.yml or \
+                     dbt_project.yml is saved, when the project is read again in full \
+                     (dbt S2: Reindex Project) or when dbtS2.live.fallbackTarget changes."
                 );
                 let _ = self
                     .events
@@ -509,6 +524,7 @@ impl LiveWorker {
                 let shared = self.find_shared_build(
                     job.params.fallback_target.as_deref(),
                     job.full_reads,
+                    &job.token,
                 );
                 let upstream = prepare_upstream(job.params.inline_limit, shared);
                 run_preview(job, &live, kept, upstream)
