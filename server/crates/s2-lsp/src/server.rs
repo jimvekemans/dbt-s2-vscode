@@ -83,7 +83,7 @@ use crate::navigate::{
 };
 use crate::no_lineage::{describe_project_not_ready, find_no_lineage};
 use crate::paths::path_from_uri;
-use crate::plan::{PlanJob, PlanOf};
+use crate::plan::{PlanJob, PlanOf, prepare_cancelled_plan};
 use crate::preview::{
     CancelToken, ConnectionSlot, KeptSlot, LiveCommand, PREVIEW_OFFLINE, PreviewJob,
     SharedBuilds, prepare_cancelled_before_start, spawn_live_worker,
@@ -2294,6 +2294,7 @@ fn cancel_preview(connection: &Connection, state: &mut State, id: &RequestId) {
     if let Some(token) = state.running.get(id) {
         token.cancel();
     }
+    answer_cancelled_plans(connection, state);
 }
 
 fn cancel_previews(connection: &Connection, state: &mut State) {
@@ -2302,6 +2303,27 @@ fn cancel_previews(connection: &Connection, state: &mut State) {
     }
     for waiting in std::mem::take(&mut state.waiting) {
         answer_cancelled(connection, state, waiting);
+    }
+    answer_cancelled_plans(connection, state);
+}
+
+/// Explains and profiles cancelled while they wait for a save stop waiting.
+fn answer_cancelled_plans(connection: &Connection, state: &mut State) {
+    let (cancelled, waiting): (Vec<_>, Vec<_>) =
+        std::mem::take(&mut state.waiting_plans)
+            .into_iter()
+            .partition(|(_, job)| job.token.is_cancelled());
+    state.waiting_plans = waiting;
+    let target = state
+        .connection
+        .as_ref()
+        .and_then(find_target)
+        .unwrap_or_default();
+    for (_, job) in cancelled {
+        state.running.remove(&job.id);
+        let result = prepare_cancelled_plan(&job, &target);
+        let value = serde_json::to_value(result).unwrap_or_default();
+        send(connection, Response::new_ok(job.id, value));
     }
 }
 

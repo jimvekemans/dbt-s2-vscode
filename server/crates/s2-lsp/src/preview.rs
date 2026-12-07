@@ -328,6 +328,17 @@ impl LiveWorker {
         let live = lock(&self.connection).clone();
         let answer = match (live, prepare_read_only_statement(&job.statement.sql)) {
             (None, _) => Err(PREVIEW_OFFLINE.to_string()),
+            (Some(_), _) if job.token.is_cancelled() => {
+                let mut result = job.empty_result();
+                result.outcome = PreviewOutcome::Cancelled;
+                result.header = render_result_header(
+                    &job.facts(),
+                    &PreviewEnd::Cancelled {
+                        after: Duration::ZERO,
+                    },
+                );
+                Ok(result)
+            }
             (Some(_), Err(refusal)) => Err(format!("Not sent: {refusal}")),
             (Some(live), Ok(statement)) => {
                 let row_limit = job.row_limit as usize;

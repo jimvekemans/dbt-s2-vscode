@@ -36,7 +36,7 @@ const FRESH_PROCESS: &str = "DBT_S2_TEST_FRESH_PROCESS";
 
 type Test = (&'static str, fn());
 
-const TESTS: [Test; 26] = [
+const TESTS: [Test; 27] = [
     (
         "nothing_connects_before_an_explicit_go_live",
         nothing_connects_before_an_explicit_go_live,
@@ -113,6 +113,10 @@ const TESTS: [Test; 26] = [
     (
         "a_profile_past_the_time_limit_is_stopped",
         a_profile_past_the_time_limit_is_stopped,
+    ),
+    (
+        "a_replaced_profile_sends_nothing",
+        a_replaced_profile_sends_nothing,
     ),
     (
         "preview_right_after_a_save_runs_the_saved_text",
@@ -525,7 +529,8 @@ impl ShopWarehouse {
         .unwrap()
     }
 
-    fn run_until_cancelled(&self, limits: &QueryLimits) -> WarehouseError {
+    /// A statement holding `linger` takes half a second more to end once cancelled.
+    fn run_until_cancelled(&self, sql: &str, limits: &QueryLimits) -> WarehouseError {
         let run = Arc::new((Mutex::new(false), Condvar::new()));
         *self.running.lock().unwrap() = Some(run.clone());
         let started = Instant::now();
@@ -537,6 +542,9 @@ impl ShopWarehouse {
         let was_cancelled = *cancelled;
         drop(cancelled);
         *self.running.lock().unwrap() = None;
+        if was_cancelled && sql.contains("linger") {
+            std::thread::sleep(Duration::from_millis(500));
+        }
         match was_cancelled {
             true => WarehouseError::Cancelled,
             false => WarehouseError::TimedOut {
@@ -566,10 +574,12 @@ impl Warehouse for ShopWarehouse {
                 Self::one_text(&plan_fixture("explain"))
             }
             _ if sql.starts_with("profile ") && sql.contains("sleep(") => {
-                return Err(self.run_until_cancelled(limits));
+                return Err(self.run_until_cancelled(sql, limits));
             }
             _ if sql == "show profile json" => Self::one_text(&plan_fixture("profile")),
-            _ if sql.contains("sleep(") => return Err(self.run_until_cancelled(limits)),
+            _ if sql.contains("sleep(") => {
+                return Err(self.run_until_cancelled(sql, limits));
+            }
             _ => Self::three_rows(),
         };
         Ok(QueryResult {
@@ -602,7 +612,7 @@ impl Warehouse for ShopWarehouse {
             return Err(rejected(1146, &message));
         }
         if sql.contains("sleep(") {
-            return Err(self.run_until_cancelled(&QueryLimits::preview()));
+            return Err(self.run_until_cancelled(sql, &QueryLimits::preview()));
         }
         if sql.contains("statuss") {
             return Err(rejected(1054, "Unknown column 'statuss' in 'field list'"));
@@ -1810,6 +1820,78 @@ fn a_profile_past_the_time_limit_is_stopped() {
         "Stopped after 1 s, the time limit in dbtS2.live.timeoutSeconds. The statement \
          was cancelled on the server."
     );
+    client.shutdown();
+}
+
+fn wait_until_running(connector: &FakeConnector) {
+    let started = Instant::now();
+    while connector.warehouse.running.lock().unwrap().is_none() {
+        assert!(started.elapsed() < Duration::from_secs(20), "it never ran");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+fn a_replaced_profile_sends_nothing() {
+    let (mut client, connector) = start_live_client("profile-replaced");
+    let uri = open_scratch(
+        &mut client,
+        "select sleep(30) as linger;\nselect 1 as one;\n",
+    );
+    let run = |client: &mut Client, line: u32| {
+        let params = json!({"textDocument": {"uri": uri}, "line": line, "rowLimit": 2,
+                            "timeoutSeconds": 60});
+        client.send_request("dbtS2/runScratch", params)
+    };
+    let profile = |client: &mut Client| {
+        let params = json!({"textDocument": {"uri": client.uri("models/marts/customer_orders.sql")},
+                            "scope": {"kind": "model"}, "timeoutSeconds": 60});
+        client.send_request("dbtS2/profileQuery", params)
+    };
+    let slow = run(&mut client, 0);
+    wait_until_running(&connector);
+    let queued = profile(&mut client);
+    let fast = run(&mut client, 1);
+    assert_eq!(
+        client.wait_for_answer(&slow).unwrap()["outcome"],
+        "cancelled"
+    );
+    let replaced = client.wait_for_answer(&queued).unwrap();
+    assert_eq!(replaced["outcome"], "cancelled", "{replaced}");
+    assert_eq!(client.wait_for_answer(&fast).unwrap()["outcome"], "rows");
+
+    let slow = run(&mut client, 0);
+    wait_until_running(&connector);
+    let queued = run(&mut client, 1);
+    let fast = run(&mut client, 1);
+    client.wait_for_answer(&slow).unwrap();
+    let replaced = client.wait_for_answer(&queued).unwrap();
+    assert_eq!(replaced["outcome"], "cancelled", "{replaced}");
+    assert_eq!(client.wait_for_answer(&fast).unwrap()["outcome"], "rows");
+    let ones = connector
+        .warehouse
+        .sent()
+        .iter()
+        .filter(|(_, sql)| sql.contains("1 as one"))
+        .count();
+    assert_eq!(ones, 2, "the replaced run was not sent");
+
+    let path = client.project.join("models/marts/customer_orders.sql");
+    let text = std::fs::read_to_string(&path).unwrap();
+    std::fs::write(&path, format!("{text}\n")).unwrap();
+    let started = Instant::now();
+    let waiting = profile(&mut client);
+    let fast = run(&mut client, 1);
+    let replaced = client.wait_for_answer(&waiting).unwrap();
+    assert_eq!(replaced["outcome"], "cancelled", "{replaced}");
+    assert!(
+        started.elapsed() < Duration::from_secs(3),
+        "taken out of the ones that wait"
+    );
+    assert_eq!(client.wait_for_answer(&fast).unwrap()["outcome"], "rows");
+    std::thread::sleep(Duration::from_millis(5_500));
+    let log = client.request("dbtS2/statementLog", Value::Null);
+    let logged = std::fs::read_to_string(log["path"].as_str().unwrap()).unwrap();
+    assert!(!logged.contains("profile"), "{logged}");
     client.shutdown();
 }
 

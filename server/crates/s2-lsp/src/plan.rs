@@ -51,6 +51,9 @@ pub fn run_plan(
     live: &LiveConnection,
     upstream: UpstreamPolicy,
 ) -> Result<PlanResult, String> {
+    if job.token.is_cancelled() {
+        return Ok(prepare_cancelled_plan(job, live.details.target()));
+    }
     match &job.of {
         PlanOf::Model { node, template } => {
             run_model_plan(job, node, template, live, upstream)
@@ -58,6 +61,49 @@ pub fn run_plan(
         PlanOf::Scratch { name, statement } => {
             run_scratch_plan(job, name, statement, live)
         }
+    }
+}
+
+/// The answer to a plan cancelled or replaced before anything was sent.
+pub fn prepare_cancelled_plan(job: &PlanJob, target: &str) -> PlanResult {
+    let (model, shown) = match &job.of {
+        PlanOf::Model { node, .. } => {
+            let name = job
+                .analysis
+                .find_project_node(node)
+                .map(|node| node.name.clone())
+                .unwrap_or_default();
+            (name.clone(), name)
+        }
+        PlanOf::Scratch { name, statement } => (
+            name.clone(),
+            format!("{name} · line {}", statement.line + 1),
+        ),
+    };
+    let facts = HeaderFacts {
+        model: shown,
+        cte: None,
+        target: target.to_string(),
+        variant: None,
+        substitutions: None,
+        saved: SavedState::Saved,
+    };
+    PlanResult {
+        kind: job.kind,
+        outcome: PlanOutcome::Cancelled,
+        header: render_result_header(
+            &facts,
+            &PreviewEnd::Cancelled {
+                after: Duration::ZERO,
+            },
+        ),
+        model,
+        cte: None,
+        steps: Vec::new(),
+        raw: None,
+        profile_prompt: None,
+        problem: None,
+        sql: None,
     }
 }
 
@@ -175,6 +221,9 @@ fn run_model_plan(
                 return Ok(result);
             }
         };
+    if job.token.is_cancelled() {
+        return Ok(prepare_cancelled_plan(job, live.details.target()));
+    }
     result.cte = resolved.cte.clone();
     facts.cte = resolved.cte.clone();
     facts.variant = resolved.describe_variant().map(str::to_string);
