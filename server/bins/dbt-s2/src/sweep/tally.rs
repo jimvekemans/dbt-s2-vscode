@@ -91,6 +91,9 @@ pub enum Outcome {
     Answered,
     /// An answer with nothing in it: null, an empty list, an empty card.
     Empty,
+    /// The server's plain no: a refusal with a sentence for the user, as for a place
+    /// with no name to rename.
+    Refused,
     Error,
     /// A panic was caught while it ran, or the server called it an unexpected failure.
     Panic,
@@ -98,12 +101,13 @@ pub enum Outcome {
     Timeout,
 }
 
-/// One row of the table. Every request sent ends in exactly one of the five counts.
+/// One row of the table. Every request sent ends in exactly one of the six counts.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Tally {
     pub sent: u64,
     pub answered: u64,
     pub empty: u64,
+    pub refused: u64,
     pub errors: u64,
     pub panics: u64,
     pub timeouts: u64,
@@ -117,6 +121,7 @@ impl Tally {
         match outcome {
             Outcome::Answered => self.answered += 1,
             Outcome::Empty => self.empty += 1,
+            Outcome::Refused => self.refused += 1,
             Outcome::Error => self.errors += 1,
             Outcome::Panic => self.panics += 1,
             Outcome::Timeout => {
@@ -131,6 +136,7 @@ impl Tally {
         self.sent += other.sent;
         self.answered += other.answered;
         self.empty += other.empty;
+        self.refused += other.refused;
         self.errors += other.errors;
         self.panics += other.panics;
         self.timeouts += other.timeouts;
@@ -191,6 +197,7 @@ pub fn classify(reply: &Result<Value, ResponseError>, panics: u64) -> Outcome {
     match reply {
         _ if panics > 0 => Outcome::Panic,
         Err(error) if error.code == ErrorCode::InternalError as i32 => Outcome::Panic,
+        Err(error) if error.code == ErrorCode::RequestFailed as i32 => Outcome::Refused,
         Err(_) => Outcome::Error,
         Ok(value) if is_empty(value) => Outcome::Empty,
         Ok(_) => Outcome::Answered,
@@ -220,8 +227,12 @@ mod tests {
     }
 
     fn refused(code: ErrorCode) -> Result<Value, ResponseError> {
+        refused_with(code as i32)
+    }
+
+    fn refused_with(code: i32) -> Result<Value, ResponseError> {
         Err(ResponseError {
-            code: code as i32,
+            code,
             message: "no".to_string(),
             data: None,
         })
@@ -256,28 +267,35 @@ mod tests {
             Outcome::Answered,
             Outcome::Answered,
             Outcome::Empty,
+            Outcome::Refused,
             Outcome::Error,
             Outcome::Panic,
             Outcome::Timeout,
         ] {
             tally.record(outcome, took);
         }
-        assert_eq!(tally.sent, 6);
+        assert_eq!(tally.sent, 7);
         assert_eq!(
             (
                 tally.answered,
                 tally.empty,
+                tally.refused,
                 tally.errors,
                 tally.panics,
                 tally.timeouts
             ),
-            (2, 1, 1, 1, 1)
+            (2, 1, 1, 1, 1, 1)
         );
         assert_eq!(
             tally.sent,
-            tally.answered + tally.empty + tally.errors + tally.panics + tally.timeouts
+            tally.answered
+                + tally.empty
+                + tally.refused
+                + tally.errors
+                + tally.panics
+                + tally.timeouts
         );
-        assert_eq!(tally.times.len(), 5);
+        assert_eq!(tally.times.len(), 6);
     }
 
     #[test]
@@ -286,15 +304,24 @@ mod tests {
         tallies.record(Kind::Hover, Outcome::Answered, Duration::from_millis(10));
         tallies.record(Kind::Hover, Outcome::Empty, Duration::from_millis(30));
         tallies.record(Kind::References, Outcome::Error, Duration::from_millis(20));
+        let refusal = Duration::from_millis(20);
+        tallies.record(Kind::PrepareRename, Outcome::Refused, refusal);
         assert_eq!(tallies.find(Kind::Hover).sent, 2);
         assert_eq!(tallies.find(Kind::Definition), Tally::default());
         let total = tallies.find_total();
         assert_eq!(
-            (total.sent, total.answered, total.empty, total.errors),
-            (3, 1, 1, 1)
+            (
+                total.sent,
+                total.answered,
+                total.empty,
+                total.refused,
+                total.errors
+            ),
+            (4, 1, 1, 1, 1)
         );
         assert_eq!(total.find_median(), Duration::from_millis(20));
         assert_eq!(total.find_slowest(), Duration::from_millis(30));
+        assert_eq!(tallies.find(Kind::PrepareRename).refused, 1);
     }
 
     #[test]
@@ -316,13 +343,27 @@ mod tests {
                 "{nothing}"
             );
         }
-        assert_eq!(
-            classify(&refused(ErrorCode::InvalidParams), 0),
-            Outcome::Error
-        );
+        for code in [
+            ErrorCode::InvalidParams,
+            ErrorCode::MethodNotFound,
+            ErrorCode::ContentModified,
+        ] {
+            assert_eq!(classify(&refused(code), 0), Outcome::Error, "{code:?}");
+        }
+    }
+
+    #[test]
+    fn a_refusal_with_a_sentence_is_the_servers_plain_no_not_an_error() {
         assert_eq!(
             classify(&refused(ErrorCode::RequestFailed), 0),
-            Outcome::Error
+            Outcome::Refused
+        );
+        // The server's code for a file without lineage is this very code.
+        let no_lineage = refused_with(s2_lsp::protocol::method::NO_LINEAGE_ERROR);
+        assert_eq!(classify(&no_lineage, 0), Outcome::Refused);
+        assert_eq!(
+            classify(&refused(ErrorCode::RequestFailed), 1),
+            Outcome::Panic
         );
     }
 

@@ -104,10 +104,11 @@ const NAME_WIDTH: usize = 19;
 
 fn describe_row(name: &str, tally: &Tally) -> String {
     format!(
-        "{name:<NAME_WIDTH$}  {:>6}  {:>8}  {:>6}  {:>6}  {:>6}  {:>8}  {:>9.2}  {:>9.2}  {:>9.2}",
+        "{name:<NAME_WIDTH$}  {:>6}  {:>8}  {:>6}  {:>7}  {:>6}  {:>6}  {:>8}  {:>9.2}  {:>9.2}  {:>9.2}",
         tally.sent,
         tally.answered,
         tally.empty,
+        tally.refused,
         tally.errors,
         tally.panics,
         tally.timeouts,
@@ -119,11 +120,12 @@ fn describe_row(name: &str, tally: &Tally) -> String {
 
 fn describe_header() -> String {
     format!(
-        "{:<NAME_WIDTH$}  {:>6}  {:>8}  {:>6}  {:>6}  {:>6}  {:>8}  {:>9}  {:>9}  {:>9}",
+        "{:<NAME_WIDTH$}  {:>6}  {:>8}  {:>6}  {:>7}  {:>6}  {:>6}  {:>8}  {:>9}  {:>9}  {:>9}",
         "request",
         "sent",
         "answered",
         "empty",
+        "refused",
         "errors",
         "panics",
         "timeouts",
@@ -198,6 +200,7 @@ fn tally_to_json(name: &str, tally: &Tally) -> Value {
         "sent": tally.sent,
         "answered": tally.answered,
         "empty": tally.empty,
+        "refused": tally.refused,
         "errors": tally.errors,
         "panics": tally.panics,
         "timeouts": tally.timeouts,
@@ -262,9 +265,10 @@ mod tests {
         tallies.record(Kind::Hover, Outcome::Error, milliseconds(6));
         tallies.record(Kind::Completion, Outcome::Panic, milliseconds(8));
         tallies.record(Kind::Completion, Outcome::Timeout, Duration::ZERO);
+        tallies.record(Kind::PrepareRename, Outcome::Refused, milliseconds(1));
         Report {
             seed: 3,
-            positions: 5,
+            positions: 6,
             models: 12,
             columns: 340,
             indexing: Duration::from_millis(2500),
@@ -306,19 +310,19 @@ mod tests {
                 .find(|line| line.starts_with(kind.name()))
                 .unwrap_or_else(|| panic!("no row for {}\n{text}", kind.name()));
             let columns: Vec<&str> = row[NAME_WIDTH..].split_whitespace().collect();
-            assert_eq!(columns.len(), 9, "{row}");
+            assert_eq!(columns.len(), 10, "{row}");
         }
         let hover = text.lines().find(|line| line.starts_with("hover")).unwrap();
         let columns: Vec<&str> = hover[NAME_WIDTH..].split_whitespace().collect();
         assert_eq!(
             columns,
-            ["3", "1", "1", "1", "0", "0", "4.00", "6.00", "6.00"]
+            ["3", "1", "1", "0", "1", "0", "0", "4.00", "6.00", "6.00"]
         );
         let total = text.lines().find(|line| line.starts_with("total")).unwrap();
         let columns: Vec<&str> = total[NAME_WIDTH..].split_whitespace().collect();
         assert_eq!(
             columns,
-            ["5", "1", "1", "1", "1", "1", "4.00", "8.00", "8.00"]
+            ["6", "1", "1", "1", "1", "1", "1", "4.00", "8.00", "8.00"]
         );
     }
 
@@ -326,7 +330,7 @@ mod tests {
     fn the_text_says_what_was_swept_and_how_it_went() {
         let text = render_report(&sample());
         for expected in [
-            "sweep: 5 positions over 4 files, seed 3",
+            "sweep: 6 positions over 4 files, seed 3",
             "files in the project: model 9, yaml 2",
             "positions by file: model 4, yaml 1",
             "indexing: 2.50 s, 12 models, 340 columns",
@@ -354,8 +358,10 @@ mod tests {
         assert_eq!(hover["sent"], 3);
         assert_eq!(hover["errors"], 1);
         assert_eq!(hover["p50_ms"], 4.0);
-        assert_eq!(json["total"]["sent"], 5);
+        assert_eq!(json["total"]["sent"], 6);
         assert_eq!(json["total"]["timeouts"], 1);
+        assert_eq!(json["total"]["refused"], 1);
+        assert_eq!(hover["refused"], 0);
         assert_eq!(json["edit_to_diagnostics"]["median_ms"], 200.0);
         assert_eq!(json["edit_to_diagnostics"]["answered"], 4);
         assert_eq!(json["panics_outside_requests"], 1);
