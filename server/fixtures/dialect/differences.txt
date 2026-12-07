@@ -7,21 +7,7 @@
 -- reading.txt: the parser finds other strings, names or comments than the engine).
 
 query-087 | not-read | MOD as an infix operator is not parsed (read as an alias)
-query-103 | not-read | gap 7: ARRAY(<type> NULL) after :> is not parsed, so its subscript is not reached
 query-136 | not-read | LOCK IN SHARE MODE is not parsed
-query-160 | not-read | gap 1: SELECT ... INTO @variables / OUTFILE is not parsed
-query-161 | not-read | gap 1: SELECT ... INTO @variables / OUTFILE is not parsed
-query-163 | not-read | gap 1: SELECT ... INTO @variables / OUTFILE is not parsed
-query-164 | not-read | gap 1: SELECT ... INTO @variables / OUTFILE is not parsed
-query-165 | not-read | gap 1: SELECT ... INTO @variables / OUTFILE is not parsed
-query-166 | not-read | gap 1: SELECT ... INTO FS / S3 / GCS / AZURE / KAFKA / HDFS / LINK is not parsed
-query-167 | not-read | gap 1: SELECT ... INTO FS / S3 / GCS / AZURE / KAFKA / HDFS / LINK is not parsed
-query-168 | not-read | gap 1: SELECT ... INTO FS / S3 / GCS / AZURE / KAFKA / HDFS / LINK is not parsed
-query-169 | not-read | gap 1: SELECT ... INTO FS / S3 / GCS / AZURE / KAFKA / HDFS / LINK is not parsed
-query-170 | not-read | gap 1: SELECT ... INTO FS / S3 / GCS / AZURE / KAFKA / HDFS / LINK is not parsed
-query-171 | not-read | gap 1: SELECT ... INTO FS / S3 / GCS / AZURE / KAFKA / HDFS / LINK is not parsed
-query-172 | not-read | gap 1: SELECT ... INTO FS / S3 / GCS / AZURE / KAFKA / HDFS / LINK is not parsed
-query-173 | not-read | gap 1: SELECT ... INTO <name> (a procedure variable) is not parsed
 query-232 | not-read | END as a column alias after CASE ... END is not parsed
 dml-050 | not-read | UPDATE t1, t2 SET ... (tables separated by a comma) is not parsed
 dml-094 | not-read | LOAD DATA: SKIP ... ERRORS after the INTO TABLE clause is not parsed
@@ -33,12 +19,8 @@ table-106 | not-read | ALTER TABLE ... CHANGE <old> <new> without a type (Single
 table-113 | not-read | ALTER TABLE ... DROP KEY <name> is not parsed
 table-120 | not-read | ALTER TABLE ... RENAME <name> without TO is not parsed
 table-135 | not-read | ALTER TABLE ... ENGINE = <name> is not parsed
-table-164 | not-read | gap 3: CREATE DATABASE ... PARTITIONS is not parsed
 table-167 | not-read | CREATE DATABASE ... WITH SYNC DURABILITY is not parsed
 table-168 | not-read | CREATE DATABASE ... ON S3 is not parsed
-table-174 | not-read | DROP DATABASE ... FORCE is not parsed
-table-178 | not-read | gap 5: DROP TABLE ... FORCE is not parsed
-table-179 | not-read | gap 5: DROP TABLE ... FORCE is not parsed
 table-186 | not-read | DROP TABLES is not parsed
 routine-073 | not-read | not a parser difference: the engine checks rights before it reads a routine body, so this incomplete text is denied, not refused as syntax
 routine-101 | not-read | the routine characteristic DETERMINISTIC is not parsed
@@ -66,24 +48,12 @@ session-101 | not-read | CREATE LINK is not parsed
 session-102 | not-read | CREATE RESOURCE POOL is not parsed
 show-014 | not-read | SHOW ... EXTENDED is not parsed
 show-029 | not-read | SHOW INDEX ... WHERE is not parsed
-show-036 | not-read | gap 6: SHOW CREATE AGGREGATE is not parsed
-show-037 | not-read | gap 6: SHOW CREATE AGGREGATE is not parsed
 show-046 | not-read | SHOW ... EXTENDED is not parsed
 show-060 | not-read | SHOW ... EXTENDED is not parsed
 show-110 | not-read | EXPLAIN EXTENDED / JSON / MPL / MBC is not parsed
 show-111 | not-read | EXPLAIN EXTENDED / JSON / MPL / MBC is not parsed
 show-112 | not-read | EXPLAIN EXTENDED / JSON / MPL / MBC is not parsed
 show-113 | not-read | EXPLAIN EXTENDED / JSON / MPL / MBC is not parsed
-show-121 | not-read | gap 2: PROFILE <statement> is not parsed
-show-122 | not-read | gap 2: PROFILE <statement> is not parsed
-show-124 | not-read | gap 2: PROFILE <statement> is not parsed
-show-125 | not-read | gap 2: PROFILE <statement> is not parsed
-show-126 | not-read | gap 2: PROFILE <statement> is not parsed
-show-133 | not-read | gap 4: ANALYZE TABLE ... COLUMNS ... ENABLE/DISABLE is not parsed
-show-134 | not-read | gap 4: ANALYZE TABLE ... COLUMNS ... ENABLE/DISABLE is not parsed
-show-135 | not-read | gap 4: ANALYZE TABLE ... COLUMNS ... ENABLE/DISABLE is not parsed
-show-136 | not-read | gap 4: ANALYZE TABLE ... COLUMNS ... ENABLE/DISABLE is not parsed
-show-137 | not-read | gap 4: ANALYZE TABLE ... DROP is not parsed
 show-152 | not-read | CHECK TABLE is not parsed
 
 query-016 | read-but-refused | LIKE ... ESCAPE: MySQL syntax that SingleStore refuses as syntax; the shared MySQL reading accepts it
@@ -216,6 +186,7 @@ show-101 | read-but-refused | SHOW without a known object: SingleStore refuses i
 show-114 | read-but-refused | EXPLAIN FORMAT=... / EXPLAIN ANALYZE: MySQL syntax that SingleStore refuses as syntax; the shared MySQL reading accepts it
 show-115 | read-but-refused | EXPLAIN FORMAT=... / EXPLAIN ANALYZE: MySQL syntax that SingleStore refuses as syntax; the shared MySQL reading accepts it
 show-116 | read-but-refused | EXPLAIN INSERT ... VALUES: SingleStore refuses it as syntax
+show-123 | read-but-refused | PROFILE INSERT ... VALUES: SingleStore refuses it as syntax; the parser reads any statement after PROFILE
 show-131 | read-but-refused | SHOW PROFILE PROCESS: SingleStore refuses it as syntax
 show-141 | read-but-refused | ANALYZE / OPTIMIZE without TABLE: SingleStore refuses it as syntax; the parser is more permissive here
 show-151 | read-but-refused | ANALYZE / OPTIMIZE without TABLE: SingleStore refuses it as syntax; the parser is more permissive here
