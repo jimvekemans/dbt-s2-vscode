@@ -121,7 +121,7 @@ fn find_closing(text: &str, from: usize, closing: &str) -> (usize, Closing) {
                 }
                 b'{' => braces += 1,
                 b'}' if braces > 0 => braces -= 1,
-                _ if text[index..].starts_with(closing) => {
+                _ if bytes[index..].starts_with(closing.as_bytes()) => {
                     return (index, Closing::Closed);
                 }
                 _ => {}
