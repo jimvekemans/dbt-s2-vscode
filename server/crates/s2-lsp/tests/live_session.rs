@@ -36,7 +36,7 @@ const FRESH_PROCESS: &str = "DBT_S2_TEST_FRESH_PROCESS";
 
 type Test = (&'static str, fn());
 
-const TESTS: [Test; 29] = [
+const TESTS: [Test; 30] = [
     (
         "nothing_connects_before_an_explicit_go_live",
         nothing_connects_before_an_explicit_go_live,
@@ -121,6 +121,10 @@ const TESTS: [Test; 29] = [
     (
         "a_profile_past_the_time_limit_is_stopped",
         a_profile_past_the_time_limit_is_stopped,
+    ),
+    (
+        "a_crash_while_answering_costs_one_answer",
+        a_crash_while_answering_costs_one_answer,
     ),
     (
         "a_replaced_profile_sends_nothing",
@@ -576,6 +580,10 @@ impl Warehouse for ShopWarehouse {
             return result;
         }
         self.sent.lock().unwrap().push((channel, sql.to_string()));
+        assert!(
+            !sql.contains("crash_here"),
+            "the fake warehouse crashed on purpose"
+        );
         let batch = match sql {
             _ if sql.contains("information_schema.tables") => Self::table_rows(sql),
             _ if sql.starts_with("explain json ") => {
@@ -1897,6 +1905,30 @@ fn wait_until_running(connector: &FakeConnector) {
         assert!(started.elapsed() < Duration::from_secs(20), "it never ran");
         std::thread::sleep(Duration::from_millis(20));
     }
+}
+
+fn a_crash_while_answering_costs_one_answer() {
+    let (mut client, _) = start_live_client("live-crash");
+    let uri =
+        open_scratch(&mut client, "select 'crash_here' as c;\nselect 1 as one;\n");
+    let params = json!({"textDocument": {"uri": uri}, "line": 0, "rowLimit": 2,
+                        "timeoutSeconds": 60});
+    let id = client.send_request("dbtS2/runScratch", params);
+    let started = Instant::now();
+    assert_eq!(
+        client.wait_for_answer(&id).unwrap_err(),
+        golden("live-crash")
+    );
+    assert!(started.elapsed() < Duration::from_secs(5));
+    let logged = client.notifications.iter().any(|note| {
+        note.method == "window/logMessage"
+            && note.params["message"].as_str().is_some_and(|line| {
+                line.contains("the fake warehouse crashed on purpose")
+            })
+    });
+    assert!(logged, "the log has the panic");
+    assert_eq!(run_scratch(&mut client, &uri, 1)["outcome"], "rows");
+    client.shutdown();
 }
 
 fn a_replaced_profile_sends_nothing() {

@@ -2,6 +2,7 @@
 //! its request when the rows are in, the statement was refused or failed, or the
 //! request was cancelled. The main thread never waits on it.
 
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -23,6 +24,7 @@ use s2_warehouse::{
 };
 
 use crate::analysis::Analysis;
+use crate::buffer::describe_panic;
 use crate::check::{CheckDone, CheckJob, run_check};
 use crate::plan::{PlanJob, run_plan};
 use crate::protocol::{
@@ -98,9 +100,33 @@ impl CancelToken {
         self.wake.notify_all();
     }
 
+    /// Runs `work` while a second thread cancels it on the server once the token is
+    /// cancelled; the watch ends however `work` ends, a panic included.
+    pub(crate) fn run_watched<T>(
+        &self,
+        warehouse: &dyn Warehouse,
+        work: impl FnOnce() -> T,
+    ) -> T {
+        struct Finish<'a>(&'a CancelToken);
+        impl Drop for Finish<'_> {
+            fn drop(&mut self) {
+                self.0.finish();
+            }
+        }
+        std::thread::scope(|scope| {
+            let watcher = scope.spawn(|| self.watch(warehouse));
+            let outcome = {
+                let _finish = Finish(self);
+                work()
+            };
+            let _ = watcher.join();
+            outcome
+        })
+    }
+
     /// Until the statement ends: once cancelled, cancels it on the server, again and
     /// again.
-    pub(crate) fn watch(&self, warehouse: &dyn Warehouse) {
+    fn watch(&self, warehouse: &dyn Warehouse) {
         let mut state = lock(&self.state);
         let mut sent = 0;
         while !state.finished {
@@ -288,14 +314,50 @@ struct LiveWorker {
 impl LiveWorker {
     fn run(&self, commands: &Receiver<LiveCommand>) {
         for command in commands {
-            match command {
-                LiveCommand::Preview(job) => self.answer_preview(&job),
-                LiveCommand::Check(job) => self.answer_check(&job),
-                LiveCommand::Scratch(job) => self.answer_scratch(&job),
-                LiveCommand::Plan(job) => self.answer_plan(&job),
+            let (id, check) = match &command {
+                LiveCommand::Preview(job) => (job.id.clone(), None),
+                LiveCommand::Check(job) => (job.id.clone(), Some(job.as_ref())),
+                LiveCommand::Scratch(job) => (job.id.clone(), None),
+                LiveCommand::Plan(job) => (job.id.clone(), None),
                 LiveCommand::Shutdown => return,
+            };
+            let answered = catch_unwind(AssertUnwindSafe(|| match &command {
+                LiveCommand::Preview(job) => self.answer_preview(job),
+                LiveCommand::Check(job) => self.answer_check(job),
+                LiveCommand::Scratch(job) => self.answer_scratch(job),
+                LiveCommand::Plan(job) => self.answer_plan(job),
+                LiveCommand::Shutdown => {}
+            }));
+            if let Err(panic) = answered {
+                self.answer_crash(id, check, &describe_panic(panic.as_ref()));
             }
         }
+    }
+
+    /// One request failed inside dbt S2: it is answered, the log says why.
+    fn answer_crash(&self, id: RequestId, check: Option<&CheckJob>, reason: &str) {
+        let message = format!("A live request failed unexpectedly: {reason}");
+        let _ = self
+            .events
+            .send(WorkerEvent::Log(MessageType::ERROR, message));
+        let answer = Err(LIVE_CRASH.to_string());
+        let event = match check {
+            Some(job) => WorkerEvent::Checked(Box::new(CheckDone {
+                id,
+                uri: job.uri.clone(),
+                node: job.node.clone(),
+                answer,
+                diagnostics: None,
+                engine: None,
+                sql_hash: 0,
+            })),
+            None => WorkerEvent::Answer(Response::new_err(
+                id,
+                ErrorCode::RequestFailed as i32,
+                LIVE_CRASH.to_string(),
+            )),
+        };
+        let _ = self.events.send(event);
     }
 
     fn answer_plan(&self, job: &PlanJob) {
@@ -466,6 +528,9 @@ fn prepare_upstream(
         .on_the_fly(on_the_fly)
 }
 
+const LIVE_CRASH: &str =
+    "dbt S2 failed while answering this request; the log says why.";
+
 pub const PREVIEW_OFFLINE: &str =
     "dbt S2 is offline. Go live first: the warehouse is only read while live.";
 
@@ -556,14 +621,9 @@ pub(crate) fn send_statement(
         .max_rows(row_limit + 1)
         .timeout(Duration::from_secs(*timeout_seconds));
     let sent = Instant::now();
-    let outcome = std::thread::scope(|scope| {
-        let watcher = scope.spawn(|| token.watch(live.warehouse.as_ref()));
-        let outcome = live
-            .warehouse
-            .query(statement, Channel::Interactive, &limits);
-        token.finish();
-        let _ = watcher.join();
-        outcome
+    let outcome = token.run_watched(live.warehouse.as_ref(), || {
+        live.warehouse
+            .query(statement, Channel::Interactive, &limits)
     });
     match outcome {
         Ok(rows) => {

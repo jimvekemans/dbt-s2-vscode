@@ -245,20 +245,16 @@ fn send_plan(
     let timeout =
         Duration::from_secs(u64::from(job.params.timeout_seconds.clamp(1, 600)));
     let started = Instant::now();
-    let read = std::thread::scope(|scope| {
-        let watcher = scope.spawn(|| job.token.watch(live.warehouse.as_ref()));
-        let read = match job.kind {
+    let read = job
+        .token
+        .run_watched(live.warehouse.as_ref(), || match job.kind {
             PlanKind::Explain => {
                 explain_select(live.warehouse.as_ref(), select, timeout)
             }
             PlanKind::Profile => {
                 profile_select(live.warehouse.as_ref(), select, timeout)
             }
-        };
-        job.token.finish();
-        let _ = watcher.join();
-        read
-    });
+        });
     let read = match read {
         Ok(read) => read,
         Err(failure) => {

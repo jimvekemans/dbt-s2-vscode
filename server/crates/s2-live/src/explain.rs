@@ -154,7 +154,7 @@ fn round_to_two_figures(number: u64) -> u64 {
     while number / unit >= 100 {
         unit *= 10;
     }
-    let rounded = (number + unit / 2) / unit * unit;
+    let rounded = number.saturating_add(unit / 2) / unit * unit;
     match rounded {
         0 if number > 0 => number,
         _ => rounded,
@@ -212,5 +212,16 @@ mod tests {
         assert_eq!(round_to_two_figures(12_345_678), 12_000_000);
         assert_eq!(round_to_two_figures(7), 7);
         assert_eq!(round_to_two_figures(450_000), 450_000);
+    }
+
+    #[test]
+    fn the_estimate_is_rounded_without_overflow() {
+        let prompt =
+            render_profile_prompt("m", &scanning(18_400_000_000_000_000_000), 60);
+        assert!(
+            prompt.contains("about 18,000,000,000,000,000,000 rows"),
+            "{prompt}"
+        );
+        assert_eq!(round_to_two_figures(u64::MAX), 18_000_000_000_000_000_000);
     }
 }

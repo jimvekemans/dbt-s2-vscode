@@ -256,9 +256,12 @@ pub fn estimate_rows_read(tree: &PlanTree) -> u64 {
             .as_ref()
             .and_then(|scan| scan.estimated_table_rows)
             .unwrap_or_default();
-        own + node.children.iter().map(under).sum::<u64>()
+        node.children
+            .iter()
+            .map(under)
+            .fold(own, u64::saturating_add)
     }
-    tree.roots.iter().map(under).sum()
+    tree.roots.iter().map(under).fold(0, u64::saturating_add)
 }
 
 #[cfg(test)]

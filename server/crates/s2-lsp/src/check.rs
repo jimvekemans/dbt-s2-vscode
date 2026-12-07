@@ -107,13 +107,8 @@ pub fn run_check(
         };
     result.sql = Some(resolved.statement.as_str().to_string());
     let traced = gather_traced_columns(&job.analysis, &job.node);
-    let outcome = std::thread::scope(|scope| {
-        let watcher = scope.spawn(|| job.token.watch(live.warehouse.as_ref()));
-        let outcome =
-            check_against_warehouse(live.warehouse.as_ref(), &resolved, &traced);
-        job.token.finish();
-        let _ = watcher.join();
-        outcome
+    let outcome = job.token.run_watched(live.warehouse.as_ref(), || {
+        check_against_warehouse(live.warehouse.as_ref(), &resolved, &traced)
     });
     let outcome = match outcome {
         Ok(outcome) => outcome,

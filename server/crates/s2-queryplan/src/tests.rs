@@ -129,3 +129,13 @@ fn unknown_operator_is_kept_as_is() {
         Err(PlanError::NotJson(_))
     ));
 }
+
+#[test]
+fn the_estimate_never_overflows() {
+    let json = r#"{"explain":[{"executor":"NestedLoopJoin","inputs":[
+        {"executor":"ColumnStoreScan","table":"a","db":"d","est_table_rows":"9223372036854775808"},
+        {"executor":"ColumnStoreScan","table":"b","db":"d","est_table_rows":"9223372036854775808"},
+        {"executor":"ColumnStoreScan","table":"c","db":"d","est_table_rows":1e30}]}]}"#;
+    let tree = read_explain_json(json).unwrap();
+    assert_eq!(estimate_rows_read(&tree), u64::MAX);
+}

@@ -253,6 +253,15 @@ When the save is still not read then, nothing is sent and the request is answere
 Not sent: {file} changed since dbt S2 last read the project. Try again once it is read.
 ```
 
+## live-crash
+
+The answer to a preview, check, scratch run, explain or profile that failed inside dbt S2
+itself; the log has the reason, and the next request is answered as usual.
+
+```
+dbt S2 failed while answering this request; the log says why.
+```
+
 ## refused-statement
 
 Shown in the Results panel in place of rows, with the reason from the guard.
