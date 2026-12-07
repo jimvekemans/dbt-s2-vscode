@@ -15,4 +15,8 @@
 
 {% macro cfg_dispatched() %}{{ adapter.dispatch('cfg_dispatched')() }}{% endmacro %}
 
-{% macro default__cfg_dispatched() %}{{ config(materialized='table', sort_key=[env_var('S2W_PARSE_DISPATCH')]) }}{% endmacro %}
+{% macro default__cfg_dispatched() %}{{ config(materialized='table', shard_key=[env_var('S2W_PARSE_DISPATCH')]) }}{% endmacro %}
+
+{% macro cfg_alias_target() %}{{ env_var('S2W_PARSE_ALIAS') }}{% endmacro %}
+
+{% macro cfg_var_value() %}{{ var('walk_var') }}{% endmacro %}

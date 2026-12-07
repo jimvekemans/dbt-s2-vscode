@@ -255,6 +255,34 @@ const SETTING_MODELS: &[(&str, &str)] = &[
         "{% if not execute %}{{ cfg_dispatched() }}{% endif %}\nselect 1 as a\n",
     ),
     (
+        "parse_only_alias",
+        "{% set f = cfg_reach %}{% if not execute %}{{ config(materialized='table', shard_key=[f()]) }}{% endif %}\nselect 1 as a\n",
+    ),
+    (
+        "parse_only_var",
+        "{% if not execute %}{% set t = var('token_var') %}{{ config(materialized='table', shard_key=[t]) }}{% endif %}\nselect 1 as a\n",
+    ),
+    (
+        "parse_only_var_by_name",
+        "{% set n = 'token_' ~ 'var' %}{% if not execute %}{% set t = var(n) %}{{ config(materialized='table', shard_key=[t]) }}{% endif %}\nselect 1 as a\n",
+    ),
+    (
+        "parse_only_context",
+        "{% set n = 'cfg_' ~ 'reach' %}{% if not execute %}{{ config(materialized='table', shard_key=[context[n]()]) }}{% endif %}\nselect 1 as a\n",
+    ),
+    (
+        "parse_only_dispatch_by_name",
+        "{% set n = 'cfg_' ~ 'dispatched' %}{% if not execute %}{{ adapter.dispatch(n)() }}{% endif %}\nselect 1 as a\n",
+    ),
+    (
+        "parse_only_macro_var",
+        "{% if not execute %}{{ config(materialized='table', shard_key=[cfg_var()]) }}{% endif %}\nselect 1 as a\n",
+    ),
+    (
+        "plain_alias",
+        "{% set f = plain_col %}{% set k = var('plain_var') %}{{ config(materialized='table', shard_key=[k]) }}\nselect 1 as a\n",
+    ),
+    (
         "name_in_a_string_only",
         "{{ config(materialized='table', shard_key=[var('plain_var')]) }}\nselect '{{ \"env_var\" }}' as s\n",
     ),
@@ -400,6 +428,8 @@ fn prepare_project(root: &Path) {
          {% macro apply(f, name) %}{{ f(name) }}{% endmacro %}\n\
          {% macro alias_read(name) %}{% set f = env_var %}{{ f(name) }}{% endmacro %}\n\
          {% macro cfg_in_macro() %}{{ config(materialized='table', shard_key=[env_var('S2_READS_TOKEN')]) }}{% endmacro %}\n\
+         {% macro cfg_reach() %}{{ env_var('S2_READS_TOKEN') }}{% endmacro %}\n\
+         {% macro cfg_var() %}{{ var('token_var') }}{% endmacro %}\n\
          {% macro named_only() %}{{ \"'env_var'\" }}{% endmacro %}\n\
          {% macro cfg_wrapper() %}{{ cfg_in_macro() }}{% endmacro %}\n\
          {% macro cfg_dispatched() %}{{ adapter.dispatch('cfg_dispatched')() }}{% endmacro %}\n\
@@ -674,16 +704,33 @@ fn a_setting_that_something_reading_the_environment_set_is_not_kept() {
     assert_eq!(kept.primary_key, ["a"]);
     assert!(kept.tags.is_empty() && kept.from_environment.contains_key("tags"));
     assert!(!kept.from_environment.contains_key("sort_key"));
+    let mut kept: Vec<String> = Vec::new();
     for model in [
         "parse_only",
         "parse_only_macro",
         "parse_only_chain",
         "parse_only_dispatch",
+        "parse_only_alias",
+        "parse_only_var",
+        "parse_only_var_by_name",
+        "parse_only_context",
+        "parse_only_dispatch_by_name",
+        "parse_only_macro_var",
     ] {
         let parsed = config(&format!("model.env_reads.{model}"));
-        assert!(parsed.shard_key.is_empty(), "{model}: {parsed:?}");
-        assert!(parsed.from_environment.contains_key("shard_key"), "{model}");
+        if !parsed.shard_key.is_empty()
+            || !parsed.from_environment.contains_key("shard_key")
+        {
+            kept.push(format!("{model}: {:?}", parsed.shard_key));
+        }
     }
+    assert!(kept.is_empty(), "set while dbt parses, and kept: {kept:?}");
+    let plain = config("model.env_reads.plain_alias");
+    assert_eq!(
+        plain.shard_key,
+        ["plain"],
+        "a macro named and a variable called that read nothing"
+    );
     let named = config("model.env_reads.name_in_a_string_only");
     assert_eq!(
         named.shard_key,

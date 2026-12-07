@@ -186,7 +186,7 @@ pub fn reads_environment(text: &str, variables: &BTreeSet<String>) -> bool {
     names || calls_variable(text, variables)
 }
 
-fn calls_variable(text: &str, variables: &BTreeSet<String>) -> bool {
+pub(crate) fn calls_variable(text: &str, variables: &BTreeSet<String>) -> bool {
     text.match_indices("var").any(|(at, _)| {
         let before = text[..at].chars().next_back();
         if before.is_some_and(|c| c.is_alphanumeric() || c == '_' || c == '.') {

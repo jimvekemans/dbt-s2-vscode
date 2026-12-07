@@ -17,7 +17,7 @@ use s2_project::{
 
 use crate::environment::{read_environment_variables, reads_environment};
 use crate::packages::find_install_path;
-use crate::reads::{calls_macro, mentions_env_var};
+use crate::reads::reaches_environment;
 use crate::snapshot::{
     Yaml, find_template_path, find_yaml_entry, find_yaml_parent, read_yaml,
 };
@@ -80,11 +80,11 @@ pub(crate) fn drop_environment_settings(
         let project_files: Vec<&Value> =
             [root_project, own_project].into_iter().flatten().collect();
         // Settings are also set while dbt parses, which the record of the render does not
-        // see: a tag of the template that calls `env_var`, or a macro that reaches it,
-        // counts. So does a properties file that cannot be parsed and reads it.
-        let template_reads = template.as_deref().is_some_and(|text| {
-            mentions_env_var(text) || calls_macro(text, reaching_macros)
-        });
+        // see: a tag of the template that can reach the environment counts, wherever in
+        // the template it is. So does a properties file that cannot be parsed and reads it.
+        let template_reads = template
+            .as_deref()
+            .is_some_and(|text| reaches_environment(text, &variables, reaching_macros));
         let unparsed_reads = yaml.is_some_and(|yaml| yaml.reads);
         let render_reads = unparsed_reads
             || matches!(node.kind, NodeKind::Model | NodeKind::Snapshot)
