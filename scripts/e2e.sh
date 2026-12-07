@@ -11,11 +11,17 @@
 #   scripts/e2e.sh completion      # the lists and signatures of completions.md, on a copy of lint_vault
 #   scripts/e2e.sh reading         # colours, folds, selection, symbols, links, hints of reading.md
 #   scripts/e2e.sh format          # format.md with stand-ins for sqlfmt, on a copy of lint_vault
+#   scripts/e2e.sh rename          # F2, the preview, file renames and the light bulb of changes.md,
+#                                  # on a copy of rename_vault
 #   E2E_CORPUS=/path/to/project E2E_CORPUS_SCENES=/a.json:/b.json scripts/e2e.sh corpus
 #                                  # a real project, mounted read-only, cold then warm start
 #   server/scripts/fixture-warehouse.sh run --as ro -- scripts/e2e.sh live
 #                                  # live mode on the fixture warehouse: consent, sync, preview,
 #                                  # cancel, offline; the 14 scenes of plan scene 1 and 2.
+#   server/scripts/fixture-warehouse.sh run --as dev -- scripts/e2e.sh running
+#                                  # running dbt from the editor on a copy of fixtures/edit/running/shop:
+#                                  # a failing build, test problems, Ctrl+C, Show Runs (running.md).
+#                                  # Every relation it builds is l4probe__<model>, dropped afterwards.
 #   E2E_NETWORK=none scripts/e2e.sh mini
 #                                  # offline scenarios with no network at all (VS Code pinned to the
 #                                  # cached version: E2E_VSCODE_VERSION, default the newest cached)
@@ -125,6 +131,77 @@ live() {
   return $code
 }
 
+# The relations the running scenario builds, by their prefix, in the fixture database.
+probe_sql() { MYSQL_PWD="$SINGLESTORE_PASS" docker exec -i -e MYSQL_PWD "${SINGLESTORE_CONTAINER:-singlestore}" \
+  singlestore -u"$SINGLESTORE_USER" "$@" 2> >(grep -v -e getopt -e 'Using a password' >&2); }
+probe_list() {
+  echo "select table_name, table_type from information_schema.tables where table_schema = '$SINGLESTORE_DB' and table_name like 'l4probe\\_\\_%' order by 1" | probe_sql -N
+}
+probe_drop() {
+  local pass
+  for pass in 1 2 3; do
+    probe_list | while read -r name type; do
+      [ -n "$name" ] || continue
+      case "$type" in VIEW) echo "drop view if exists \`$name\`;" ;; *) echo "drop table if exists \`$name\`;" ;; esac
+    done | probe_sql --force "$SINGLESTORE_DB" 2>/dev/null || true
+    [ -z "$(probe_list)" ] && return 0
+  done
+  return 1
+}
+
+# dbt from the editor against the fixture warehouse, as the dev user. The fork needs glibc 2.39 and
+# the image has 2.36: dbt runs through the host's loader and C library, mounted read-only beside the
+# driver folder it looks for next to its executable.
+running() {
+  local missing=() name
+  for name in SINGLESTORE_HOST SINGLESTORE_PORT SINGLESTORE_USER SINGLESTORE_PASS SINGLESTORE_DB; do
+    [ -n "${!name:-}" ] || missing+=("$name")
+  done
+  if [ ${#missing[@]} -gt 0 ]; then
+    echo "running needs ${missing[*]}: run it as server/scripts/fixture-warehouse.sh run --as dev -- scripts/e2e.sh running" >&2
+    return 1
+  fi
+  local dbt="${DBT:-/opt/dbt/target/release/dbt}" drivers="${DBT_DRIVERS:-/opt/dbt/lib/dbt}"
+  [ -x "$dbt" ] && [ -d "$drivers" ] || { echo "running needs dbt at $dbt and its drivers in $drivers" >&2; return 1; }
+  local before; before="$(probe_list)"
+  if [ -n "$before" ]; then
+    echo "relations with the prefix l4probe__ exist already; nothing was run:" >&2
+    echo "$before" >&2
+    return 1
+  fi
+  local ws="$CACHE/work/running/shop" bin="$CACHE/work/running/bin" code=0
+  fresh_copy "$REPO/server/fixtures/edit/running/shop" "$ws"
+  (umask 077
+   for name in SINGLESTORE_HOST SINGLESTORE_PORT SINGLESTORE_USER SINGLESTORE_PASS SINGLESTORE_DB; do
+     printf '%s=%s\n' "$name" "${!name}"
+   done > "$ws/.env")
+  rm -rf "$bin" && mkdir -p "$bin"
+  printf '#!/bin/sh\nexec /opt/hostlib/ld-linux-x86-64.so.2 --library-path /opt/hostlib %s "$@"\n' "$dbt" > "$bin/dbt"
+  chmod +x "$bin/dbt"
+  local libs=() lib
+  for lib in /usr/lib64/ld-linux-x86-64.so.2 /usr/lib/libc.so.6 /usr/lib/libm.so.6 /usr/lib/libgcc_s.so.1 /usr/lib/libresolv.so.2; do
+    libs+=(-v "$lib:/opt/hostlib/$(basename "$lib"):ro")
+  done
+  # No VS Code download through the warehouse's network: the newest one already cached.
+  local version="${E2E_VSCODE_VERSION:-$(ls -d "$CACHE"/vscode/vscode-linux-x64-* 2>/dev/null | sed 's/.*-//' | sort -V | tail -n 1)}"
+  rm -rf "$CACHE/xdg-running"
+  E2E_VSCODE_VERSION="$version" run running "$ws" "" "$CACHE/xdg-running" \
+    --network "container:${SINGLESTORE_CONTAINER:-singlestore}" \
+    -v "$dbt:$dbt:ro" -v "$drivers:/opt/hostlib/lib/dbt:ro" "${libs[@]}" \
+    -e E2E_SETTINGS="{\"dbtS2.dbt.path\":\"$bin/dbt\"}" || code=$?
+
+  echo "    built by the run: $(probe_list | tr '\n' ' ')"
+  probe_drop || { echo "    FAILED: relations with the prefix l4probe__ are left"; code=1; }
+  echo "    left after dropping: $(probe_list | wc -l)"
+  local hits searched
+  hits="$(grep -rlaF -f <(printf '%s\n' "$SINGLESTORE_PASS") --exclude=.env \
+      "$REPORTS/running" "$CACHE/state-running" "$CACHE/xdg-running" "$ws" 2>/dev/null | wc -l)"
+  searched="$(find "$REPORTS/running" "$CACHE/state-running" "$CACHE/xdg-running" "$ws" -type f ! -name .env 2>/dev/null | wc -l)"
+  echo "    password search: $hits of $searched files written by the run contain it"
+  [ "$hits" = 0 ] || code=1
+  return $code
+}
+
 status=0
 for scenario in "${SCENARIOS[@]}"; do
   case "$scenario" in
@@ -146,6 +223,8 @@ for scenario in "${SCENARIOS[@]}"; do
       run editor "$CACHE/work/editor/ws" "" "$CACHE/xdg-editor" "${NETWORK_ARGS[@]}" || status=1 ;;
     live)
       live || status=1 ;;
+    running)
+      running || status=1 ;;
     lint)
       fresh_copy "$REPO/server/fixtures/lint_vault" "$CACHE/work/lint/lint_vault"
       rm -rf "$CACHE/xdg-lint"
@@ -187,12 +266,16 @@ for scenario in "${SCENARIOS[@]}"; do
       rm -rf "$CACHE/xdg-format"
       run format "$CACHE/work/format/lint_vault" "" "$CACHE/xdg-format" "${NETWORK_ARGS[@]}" \
         -e E2E_SETTINGS='{"[jinja-sql]":{"editor.formatOnSave":true}}' || status=1 ;;
+    rename)
+      fresh_copy "$REPO/server/fixtures/rename_vault" "$CACHE/work/rename/rename_vault"
+      rm -rf "$CACHE/xdg-rename"
+      run rename "$CACHE/work/rename/rename_vault" "" "$CACHE/xdg-rename" "${NETWORK_ARGS[@]}" || status=1 ;;
     corpus)
       : "${E2E_CORPUS:?set E2E_CORPUS to a dbt project to mount read-only}"
       rm -rf "$CACHE/xdg-corpus"
       run corpus-cold "$E2E_CORPUS" "${E2E_CORPUS_SCENES:-}" "$CACHE/xdg-corpus" -v "$E2E_CORPUS:$E2E_CORPUS:ro" || status=1
       run corpus-warm "$E2E_CORPUS" "${E2E_CORPUS_SCENES:-}" "$CACHE/xdg-corpus" -v "$E2E_CORPUS:$E2E_CORPUS:ro" || status=1 ;;
-    *) echo "unknown scenario $scenario (mini, packages, editor, corpus, live, lint, language, typing, completion, reading, format)" >&2; exit 2 ;;
+    *) echo "unknown scenario $scenario (mini, packages, editor, corpus, live, running, lint, language, typing, completion, reading, format, rename)" >&2; exit 2 ;;
   esac
 done
 exit $status

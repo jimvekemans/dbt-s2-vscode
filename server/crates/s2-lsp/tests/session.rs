@@ -265,6 +265,22 @@ const TESTS: &[Test] = &[
         "a_fix_names_the_problem_it_fixes",
         a_fix_names_the_problem_it_fixes,
     ),
+    (
+        "a_new_model_file_shows_its_model_problems_once_the_project_reads_it",
+        a_new_model_file_shows_its_model_problems_once_the_project_reads_it,
+    ),
+    (
+        "a_new_model_file_answers_and_saves_as_a_model_once_the_project_reads_it",
+        a_new_model_file_answers_and_saves_as_a_model_once_the_project_reads_it,
+    ),
+    (
+        "a_new_model_file_the_project_cannot_load_shows_why",
+        a_new_model_file_the_project_cannot_load_shows_why,
+    ),
+    (
+        "a_model_turned_on_again_loses_its_turned_off_hint",
+        a_model_turned_on_again_loses_its_turned_off_hint,
+    ),
 ];
 
 fn main() {
@@ -1624,6 +1640,7 @@ fn chunk_lenses(client: &mut Client, relative: &str) -> Vec<(u64, String, Value)
         .as_array()
         .unwrap()
         .iter()
+        .filter(|lens| lens["command"]["command"] != "dbtS2.buildModel")
         .map(|lens| {
             let command = &lens["command"];
             assert_eq!(command["command"], "dbtS2.showChunkPlan");
@@ -3047,5 +3064,94 @@ fn a_project_holding_a_chain_too_long_to_read_starts_and_serves_the_rest() {
     );
     client.open(other, &client.text(other));
     assert_eq!(client.text_analysed(other, 1), "current");
+    client.shutdown();
+}
+
+const NEW_MODEL: &str = "models/marts/new_model.sql";
+const NEW_MODEL_TEXT: &str =
+    "select hub_customer_hkey, customer_bk as bk\nfrom {{ ref('hub_customer') }}\n";
+
+fn mentions(found: &[Value], words: &str) -> bool {
+    found.iter().any(|diagnostic| {
+        diagnostic["message"]
+            .as_str()
+            .is_some_and(|message| message.contains(words))
+    })
+}
+
+/// The file's diagnostics, of any version, once one of them mentions `words`.
+fn wait_for_problem(client: &mut Client, relative: &str, words: &str) -> Vec<Value> {
+    loop {
+        let found = client.diagnostics_for(relative);
+        if mentions(&found, words) {
+            return found;
+        }
+        client.forget_diagnostics(relative);
+    }
+}
+
+/// A file made in a folder of models is checked as scratch SQL only until the
+/// project has read it.
+fn a_new_model_file_shows_its_model_problems_once_the_project_reads_it() {
+    let mut client = Client::started_and_ready("new-model-problems", &[]);
+    client.open(NEW_MODEL, BROKEN_JINJA);
+    let hinted =
+        client.wait_for_diagnostics_of_version(NEW_MODEL, 1, |found| !found.is_empty());
+    assert!(mentions(&hinted, "scratch file"), "{hinted:#?}");
+    client.save(NEW_MODEL, BROKEN_JINJA);
+    let found = wait_for_problem(&mut client, NEW_MODEL, "undefined_macro_x");
+    assert!(!mentions(&found, "scratch file"), "{found:#?}");
+    client.shutdown();
+}
+
+fn a_new_model_file_answers_and_saves_as_a_model_once_the_project_reads_it() {
+    let mut client = Client::started_and_ready("new-model-requests", &[]);
+    client.open(NEW_MODEL, NEW_MODEL_TEXT);
+    assert_eq!(client.text_analysed(NEW_MODEL, 1), "current");
+    client.save(NEW_MODEL, NEW_MODEL_TEXT);
+    client.wait_for_status("ready");
+    client.wait_for_hover(NEW_MODEL, NEW_MODEL_TEXT, "customer_bk");
+
+    let edited = NEW_MODEL_TEXT.replace("as bk", "as bk_again");
+    client.change(NEW_MODEL, 2, &edited);
+    client.save(NEW_MODEL, &edited);
+    client.wait_for_status("ready");
+    client.close(NEW_MODEL);
+    let at = client.at(NEW_MODEL, "bk_again", 0);
+    let column = client.request("dbtS2/columnAt", at);
+    assert_eq!(column["columns"][0]["column"], "bk_again", "{column}");
+    client.shutdown();
+}
+
+const UNSET_VARIABLE_MODEL: &str =
+    "select '{{ env_var('S2_SESSION_TEST_NOT_SET') }}' as x\n";
+
+fn a_new_model_file_the_project_cannot_load_shows_why() {
+    let mut client = Client::started_and_ready("new-model-not-loaded", &[]);
+    client.open(NEW_MODEL, UNSET_VARIABLE_MODEL);
+    let hinted =
+        client.wait_for_diagnostics_of_version(NEW_MODEL, 1, |found| !found.is_empty());
+    assert!(mentions(&hinted, "scratch file"), "{hinted:#?}");
+    client.save(NEW_MODEL, UNSET_VARIABLE_MODEL);
+    let found = wait_for_problem(&mut client, NEW_MODEL, "S2_SESSION_TEST_NOT_SET");
+    assert!(!mentions(&found, "scratch file"), "{found:#?}");
+    client.shutdown();
+}
+
+fn a_model_turned_on_again_loses_its_turned_off_hint() {
+    let mut client =
+        Client::started_and_ready("turned-on-again", &[(DISABLED, DISABLED_MODEL)]);
+    client.open(DISABLED, DISABLED_MODEL);
+    assert_eq!(
+        codes(&client.diagnostics_of_version(DISABLED, 1)),
+        ["turned-off"]
+    );
+    let turned_on = "select 1 as one\n";
+    client.change(DISABLED, 2, turned_on);
+    client.save(DISABLED, turned_on);
+    let found = client.wait_for_diagnostics_of_version(DISABLED, 2, |found| {
+        !codes(found).contains(&"turned-off".to_string())
+    });
+    assert!(!mentions(&found, "scratch file"), "{found:#?}");
     client.shutdown();
 }

@@ -79,6 +79,10 @@ const TESTS: &[Test] = &[
         a_hover_on_a_large_model_answers_in_time,
     ),
     (
+        "a_hover_on_a_column_read_three_times_per_step_answers_in_time",
+        a_hover_on_a_column_read_three_times_per_step_answers_in_time,
+    ),
+    (
         "hovering_everywhere_never_fails",
         hovering_everywhere_never_fails,
     ),
@@ -97,6 +101,14 @@ const TESTS: &[Test] = &[
     (
         "an_environment_variable_never_shows_its_value",
         an_environment_variable_never_shows_its_value,
+    ),
+    (
+        "no_card_shows_the_value_of_an_environment_variable_in_compiled_sql",
+        no_card_shows_the_value_of_an_environment_variable_in_compiled_sql,
+    ),
+    (
+        "a_macro_card_has_the_parameters_of_the_macro_and_not_of_one_with_a_longer_name",
+        a_macro_card_has_the_parameters_of_the_macro_and_not_of_one_with_a_longer_name,
     ),
     (
         "a_table_card_shows_warehouse_rows_only_after_a_sync",
@@ -131,7 +143,9 @@ fn main() {
     // SAFETY: no other thread exists yet.
     #[allow(unsafe_code)]
     unsafe {
-        std::env::set_var("DBT_S2_HOVER_SECRET", HOVER_SECRET)
+        std::env::set_var("DBT_S2_HOVER_SECRET", HOVER_SECRET);
+        std::env::set_var("DBT_S2_HOVER_TOKEN", HOVER_TOKEN);
+        std::env::set_var("DBT_S2_HOVER_PLAIN", PLAIN_VALUE);
     };
 
     let filter = std::env::args()
@@ -172,6 +186,9 @@ fn main() {
 
 /// An environment variable the server runs with; no card shows it.
 const HOVER_SECRET: &str = "hunter2-not-for-cards";
+/// Variables of the project: their values are no more in a card than a secret one's.
+const HOVER_TOKEN: &str = "tok-9f8e7d6c5b4a";
+const PLAIN_VALUE: &str = "plain-value-31415";
 
 struct NeverConnector;
 
@@ -1331,6 +1348,54 @@ fn an_environment_variable_never_shows_its_value() {
     client.shutdown();
 }
 
+fn no_card_shows_the_value_of_an_environment_variable_in_compiled_sql() {
+    const MODEL: &str = "models/marts/env_values.sql";
+    const MACROS: &str = "macros/env_values.sql";
+    let macros = "{% macro written_with_env() %}'{{ env_var('DBT_S2_HOVER_TOKEN') }}'{% endmacro %}\n";
+    let text = "select\n    '{{ env_var(\"DBT_S2_HOVER_TOKEN\") }}' as token,\n    '{{ env_var(\"DBT_S2_HOVER_PLAIN\") }}' as plain,\n    {{ written_with_env() }} as through_a_macro\nfrom {{ ref('hub_customer') }}\n";
+    let mut client =
+        Client::start("env-values", &[(MODEL, text), (MACROS, macros)], json!({}));
+    client.open(MODEL, text);
+    client.text_analysed(MODEL, 1);
+    for (marker, shift, call) in [
+        ("as token", 3, "env_var('DBT_S2_HOVER_TOKEN')"),
+        ("as plain", 3, "env_var('DBT_S2_HOVER_PLAIN')"),
+        ("as through_a_macro", 3, "env_var('DBT_S2_HOVER_TOKEN')"),
+        ("written_with_env() }}", 2, "env_var('DBT_S2_HOVER_TOKEN')"),
+    ] {
+        let found = client
+            .hover_in(MODEL, text, marker, shift)
+            .unwrap_or_else(|| panic!("a card at {marker}"));
+        assert!(!found.contains(HOVER_TOKEN), "{marker}: {found}");
+        assert!(!found.contains(PLAIN_VALUE), "{marker}: {found}");
+        assert!(found.contains(call), "{marker}: {found}");
+    }
+    client.shutdown();
+}
+
+fn a_macro_card_has_the_parameters_of_the_macro_and_not_of_one_with_a_longer_name() {
+    const MODEL: &str = "models/marts/macro_names.sql";
+    let macros = "{% macro get_columns_in_relation(relation, extra) %}1{% endmacro %}\n{% macro get_columns(a) %}2{% endmacro %}\n";
+    let text = "select {{ get_columns(1) }} as one, {{ get_columns_in_relation(1, 2) }} as two\n";
+    let mut client = Client::start(
+        "macro-names",
+        &[(MODEL, text), ("macros/macro_names.sql", macros)],
+        json!({}),
+    );
+    client.open(MODEL, text);
+    client.text_analysed(MODEL, 1);
+    let found = client.hover_in(MODEL, text, "get_columns(1)", 2).unwrap();
+    assert!(found.starts_with("**get_columns**(a)"), "{found}");
+    let found = client
+        .hover_in(MODEL, text, "get_columns_in_relation(", 2)
+        .unwrap();
+    assert!(
+        found.starts_with("**get_columns_in_relation**(relation, extra)"),
+        "{found}"
+    );
+    client.shutdown();
+}
+
 fn a_table_card_shows_warehouse_rows_only_after_a_sync() {
     let mut client = Client::start("warehouse-rows", &[], json!({}));
     for (file, marker, shift) in [
@@ -1542,6 +1607,37 @@ fn a_hover_on_a_large_model_answers_in_time() {
     println!("    {} lines: {times:?}", text.lines().count());
     for (marker, took, answered) in times {
         assert!(answered, "{marker}");
+        assert!(took < Duration::from_secs(1), "{marker}: {took:?}");
+    }
+    client.shutdown();
+}
+
+/// Twenty CTEs that each read the column of the one before three times: the type
+/// of the last is found from one answer per step, not one per path.
+fn a_hover_on_a_column_read_three_times_per_step_answers_in_time() {
+    const CHAINED: &str = "models/marts/chained_model.sql";
+    let mut text = String::from(
+        "with c0 as (\n    select hub_customer_hkey as k from {{ ref('hub_customer') }}\n)",
+    );
+    for index in 1..=20 {
+        text.push_str(&format!(
+            ",\nc{index} as (\n    select k + k + k as k from c{}\n)",
+            index - 1
+        ));
+    }
+    text.push_str("\nselect k from c20\n");
+    let mut client = Client::start("chained-hover", &[(CHAINED, &text)], json!({}));
+    client.open(CHAINED, &text);
+    client.text_analysed(CHAINED, 1);
+    for (marker, shift) in [
+        ("select k from c20", 7),
+        ("k + k + k as k from c19", 13),
+        ("k + k + k as k from c9", 0),
+    ] {
+        let started = Instant::now();
+        let found = client.hover_in(CHAINED, &text, marker, shift);
+        let took = started.elapsed();
+        assert!(found.is_some(), "{marker}");
         assert!(took < Duration::from_secs(1), "{marker}: {took:?}");
     }
     client.shutdown();

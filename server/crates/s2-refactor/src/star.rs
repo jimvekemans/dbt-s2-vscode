@@ -261,8 +261,11 @@ fn write_columns(
                 true => after,
                 false => star.end,
             };
+            let kept = text
+                .get(keyword.end..star.start)
+                .map_or(0, |between| between.trim_end().len());
             (
-                TextSpan::new(keyword.end, end),
+                TextSpan::new(keyword.end + kept, end),
                 format!("\n{inner}{list}{tail}"),
             )
         }

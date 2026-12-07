@@ -2,7 +2,7 @@
   "name": "dbt-s2",
   "displayName": "dbt S2",
   "description": "Column-level lineage for dbt projects on SingleStore, offline, and rows from the warehouse when you go live.",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "publisher": "dbt-s2",
   "private": true,
   "license": "UNLICENSED",
@@ -173,6 +173,47 @@
         "command": "dbtS2.explainRule",
         "title": "Explain Lint Rule",
         "category": "dbt S2"
+      },
+      {
+        "command": "dbtS2.buildModel",
+        "title": "Build Model",
+        "category": "dbt S2",
+        "icon": "$(play)"
+      },
+      {
+        "command": "dbtS2.buildWithUpstream",
+        "title": "Build with Upstream",
+        "category": "dbt S2"
+      },
+      {
+        "command": "dbtS2.buildWithDownstream",
+        "title": "Build with Downstream",
+        "category": "dbt S2"
+      },
+      {
+        "command": "dbtS2.buildWithBoth",
+        "title": "Build with Both",
+        "category": "dbt S2"
+      },
+      {
+        "command": "dbtS2.runModel",
+        "title": "Run Model",
+        "category": "dbt S2"
+      },
+      {
+        "command": "dbtS2.testModel",
+        "title": "Test Model",
+        "category": "dbt S2"
+      },
+      {
+        "command": "dbtS2.buildProject",
+        "title": "Build Project",
+        "category": "dbt S2"
+      },
+      {
+        "command": "dbtS2.showRuns",
+        "title": "Show Runs",
+        "category": "dbt S2"
       }
     ],
     "menus": {
@@ -207,6 +248,38 @@
         },
         {
           "command": "dbtS2.explainRule",
+          "when": "dbtS2.active"
+        },
+        {
+          "command": "dbtS2.buildModel",
+          "when": "dbtS2.editorInProject && resourceExtname == .sql"
+        },
+        {
+          "command": "dbtS2.buildWithUpstream",
+          "when": "dbtS2.editorInProject && resourceExtname == .sql"
+        },
+        {
+          "command": "dbtS2.buildWithDownstream",
+          "when": "dbtS2.editorInProject && resourceExtname == .sql"
+        },
+        {
+          "command": "dbtS2.buildWithBoth",
+          "when": "dbtS2.editorInProject && resourceExtname == .sql"
+        },
+        {
+          "command": "dbtS2.runModel",
+          "when": "dbtS2.editorInProject && resourceExtname == .sql"
+        },
+        {
+          "command": "dbtS2.testModel",
+          "when": "dbtS2.editorInProject && resourceExtname == .sql"
+        },
+        {
+          "command": "dbtS2.buildProject",
+          "when": "dbtS2.active"
+        },
+        {
+          "command": "dbtS2.showRuns",
           "when": "dbtS2.active"
         }
       ],
@@ -252,6 +325,43 @@
           "command": "dbtS2.switchCompiledVersion",
           "when": "resourceScheme == dbt-s2-compiled && dbtS2.compiledHasVariants",
           "group": "navigation@90"
+        }
+      ],
+      "editor/title/run": [
+        {
+          "command": "dbtS2.buildModel",
+          "when": "dbtS2.active && resourceExtname == .sql && resourceScheme == file",
+          "group": "dbtS2@1"
+        },
+        {
+          "command": "dbtS2.buildWithUpstream",
+          "when": "dbtS2.active && resourceExtname == .sql && resourceScheme == file",
+          "group": "dbtS2@2"
+        },
+        {
+          "command": "dbtS2.buildWithDownstream",
+          "when": "dbtS2.active && resourceExtname == .sql && resourceScheme == file",
+          "group": "dbtS2@3"
+        },
+        {
+          "command": "dbtS2.buildWithBoth",
+          "when": "dbtS2.active && resourceExtname == .sql && resourceScheme == file",
+          "group": "dbtS2@4"
+        },
+        {
+          "command": "dbtS2.runModel",
+          "when": "dbtS2.active && resourceExtname == .sql && resourceScheme == file",
+          "group": "dbtS2@5"
+        },
+        {
+          "command": "dbtS2.testModel",
+          "when": "dbtS2.active && resourceExtname == .sql && resourceScheme == file",
+          "group": "dbtS2@6"
+        },
+        {
+          "command": "dbtS2.showRuns",
+          "when": "dbtS2.active && resourceExtname == .sql && resourceScheme == file",
+          "group": "dbtS2@9"
         }
       ],
       "view/title": [
@@ -443,6 +553,21 @@
           "markdownDescription": "Path to the `dbt-s2` binary. Empty: the one bundled with the extension, else `dbt-s2` on `PATH`. Only your user settings can set this, not a workspace.",
           "scope": "machine"
         },
+        "dbtS2.dbt.path": {
+          "type": "string",
+          "default": "",
+          "markdownDescription": "Path to the `dbt` that the run commands start (Build Model and the others). Empty: `dbt` on `PATH`. Only your user settings can set this, not a workspace.",
+          "scope": "machine"
+        },
+        "dbtS2.dbt.buildArgs": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": [],
+          "markdownDescription": "Extra arguments for every run of dbt, after the ones dbt S2 gives (`--target`, `--profiles-dir`, `--vars`). A flag here wins over the same flag of dbt S2's; `--select` is the command's own and is left out.",
+          "scope": "resource"
+        },
         "dbtS2.live.driverPath": {
           "type": "string",
           "default": "",
@@ -506,6 +631,24 @@
         "key": "ctrl+'",
         "mac": "cmd+'",
         "when": "editorTextFocus && dbtS2.editorInProject && resourceExtname == .sql && !findWidgetVisible"
+      }
+    ],
+    "taskDefinitions": [
+      {
+        "type": "dbtS2",
+        "required": [
+          "command"
+        ],
+        "properties": {
+          "command": {
+            "type": "string",
+            "description": "The dbt S2 command that runs dbt."
+          },
+          "model": {
+            "type": "string",
+            "description": "The model it runs for."
+          }
+        }
       }
     ]
   },

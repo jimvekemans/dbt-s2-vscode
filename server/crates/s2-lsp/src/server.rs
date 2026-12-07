@@ -16,15 +16,16 @@ use lsp_server::{
 use lsp_types::notification::{
     DidChangeTextDocument, DidChangeWatchedFiles, DidCloseTextDocument,
     DidOpenTextDocument, DidSaveTextDocument, LogMessage, Notification as _,
-    PublishDiagnostics,
+    PublishDiagnostics, ShowMessage,
 };
 use lsp_types::request::{
     CallHierarchyIncomingCalls, CallHierarchyOutgoingCalls, CallHierarchyPrepare,
     CodeActionRequest, CodeLensRequest, Completion, DocumentHighlightRequest,
     DocumentLinkRequest, DocumentSymbolRequest, FoldingRangeRequest, Formatting,
-    GotoDefinition, HoverRequest, InlayHintRequest, References, Request as _,
-    ResolveCompletionItem, SelectionRangeRequest, SemanticTokensFullRequest,
-    SignatureHelpRequest, WorkspaceSymbolRequest,
+    GotoDefinition, HoverRequest, InlayHintRequest, PrepareRenameRequest, References,
+    Rename, Request as _, ResolveCompletionItem, SelectionRangeRequest,
+    SemanticTokensFullRequest, SignatureHelpRequest, WillRenameFiles,
+    WorkspaceSymbolRequest,
 };
 use lsp_types::{
     CallHierarchyIncomingCallsParams, CallHierarchyOutgoingCallsParams,
@@ -38,14 +39,15 @@ use lsp_types::{
     DocumentSymbolParams, GotoDefinitionParams, Hover, HoverContents, HoverParams,
     Location, LogMessageParams, MarkupContent, MarkupKind, MessageType, OneOf,
     OptionalVersionedTextDocumentIdentifier, Position, PublishDiagnosticsParams, Range,
-    ReferenceParams, SymbolKind, TextDocumentEdit, TextEdit, Uri, WorkspaceEdit,
+    ReferenceParams, RenameFilesParams, RenameParams, ShowMessageParams, SymbolKind,
+    TextDocumentEdit, TextDocumentPositionParams, TextEdit, Uri, WorkspaceEdit,
 };
 use lsp_types::{
     CompletionContext, CompletionItem, CompletionParams, CompletionResponse,
     CompletionTriggerKind, Documentation, ParameterInformation, ParameterLabel,
     SignatureHelpParams, SignatureInformation,
 };
-use s2_cards::{Stale, add_stale_line, render_card};
+use s2_cards::{Stale, add_stale_line};
 use s2_lint::Rule;
 use s2_sql::{SqlText, Utf16Position};
 use serde::Serialize;
@@ -61,12 +63,14 @@ use crate::completion::{
     CardContext, CompletionRequest, Trigger, describe_card, gather_completion,
     prepare_help, prepare_item, read_subject,
 };
+use crate::dbt_runs::DbtRunState;
 use crate::diagnostics::read_fix_data;
 use crate::documents::{DocumentStore, TextChange};
 use crate::format::{
     Occasion, format_file_text, is_sql_file, prepare_format_result,
     prepare_sqlfmt_command,
 };
+use crate::hidden::render_card_without_values;
 use crate::hover::{HoverInput, Problems, find_card};
 use crate::lint::{prepare_chunk_lens, prepare_explain_actions};
 use crate::live::{
@@ -83,18 +87,20 @@ use crate::preview::{
 };
 use crate::protocol::{
     CellText, CellTextParams, ChunkPlanParams, ChunkPlanView, CompiledSqlParams,
-    ConnectionPhase, DocumentPosition, EditorOptions, ExplainRuleParams, FileLocation,
-    FormatDocumentParams, FormatDocumentResult, GoLiveParams, ImpactReportParams,
-    LintOptions, MapDirection, MapRangeParams, MappedRanges, NeighbourhoodParams,
-    NoLineage, NoLineageReason, PlaceholderInfo, PreviewParams, RuleExplanation,
-    StatementLog, StatusParams, StatusPhase, TextAnalysedOutcome, TextAnalysedParams,
-    TextPosition, TextRange, TraceLevelParams, command, method,
+    ConnectionPhase, DbtCommandParams, DbtRunEndedParams, DocumentPosition,
+    EditorOptions, ExplainRuleParams, FileLocation, FormatDocumentParams,
+    FormatDocumentResult, GoLiveParams, ImpactReportParams, LintOptions, MapDirection,
+    MapRangeParams, MappedRanges, NeighbourhoodParams, NoLineage, NoLineageReason,
+    PlaceholderInfo, PreviewParams, RuleExplanation, StatementLog, StatusParams,
+    StatusPhase, TextAnalysedOutcome, TextAnalysedParams, TextPosition, TextRange,
+    TraceLevelParams, command, method,
 };
 use crate::reading::{
     ModelView, OnScreen, gather_colours, gather_document_links, gather_folding_ranges,
     gather_highlights, gather_macro_symbols, gather_readers, gather_reads,
     gather_selection_ranges, gather_star_hints, node_of_item, prepare_model_item,
 };
+use crate::refactor::{OpenText, RefactorAsk, RefactorJob, RefactorKind, ScreenText};
 use crate::reports::{
     map_range, prepare_compiled_sql, prepare_coverage, prepare_impact_report,
     prepare_neighbourhood, prepare_trace_level, reach_of, variant_of,
@@ -165,6 +171,13 @@ struct State {
     placeholder_names: BTreeSet<String>,
     /// `--vars`, as the client gave it.
     vars: Option<String>,
+    /// Renames and code actions handed to the worker and not answered yet.
+    refactors: HashMap<RequestId, (RefactorKind, Arc<AtomicBool>)>,
+    /// `(old, new)` URIs of files a rename answered with: the editor announces them as
+    /// file renames, and their `ref`s are changed already.
+    planned_renames: Vec<(String, String)>,
+    /// Runs of dbt: their lenses, problems and list.
+    dbt: DbtRunState,
 }
 
 /// What a file's colours were made from: the version of its text on screen, the
@@ -282,6 +295,7 @@ pub fn run(
         .iter()
         .map(|placeholder| placeholder.name.clone())
         .collect();
+    let dbt = DbtRunState::new(&options, root.clone(), &cache_dir);
     let (commands, worker) = spawn_worker(options, placeholders, event_sender.clone())
         .map_err(|error| LspError::Io(error.to_string()))?;
     let shared: ConnectionSlot = Arc::new(Mutex::new(None));
@@ -335,6 +349,9 @@ pub fn run(
         placeholder_names,
         vars,
         root,
+        refactors: HashMap::new(),
+        planned_renames: Vec::new(),
+        dbt,
     };
     let mut events: Receiver<WorkerEvent> = events;
     loop {
@@ -408,6 +425,13 @@ fn handle_message(
         Message::Request(request) if is_format_request(&request) => {
             start_format(connection, state, request);
         }
+        Message::Request(request) if request.method == method::DBT_RUN_ENDED => {
+            let response = end_dbt_run(connection, state, request);
+            send(connection, response);
+        }
+        Message::Request(request) if is_refactor_request(&request) => {
+            start_refactor(connection, state, commands, request);
+        }
         Message::Request(request) if is_live_request(&request) => {
             if request.method == method::GO_OFFLINE {
                 cancel_previews(connection, state);
@@ -427,6 +451,9 @@ fn handle_message(
             {
                 cancel_preview(connection, state, &id);
                 cancel_format(connection, state, &id);
+                if let Some((_, cancel)) = state.refactors.get(&id) {
+                    cancel.store(true, Ordering::Relaxed);
+                }
             }
         }
         Message::Notification(note) if note.method == method::EDITOR_OPTIONS => {
@@ -470,9 +497,14 @@ fn handle_message(
         Message::Notification(note) => {
             if note.method == DidSaveTextDocument::METHOD
                 && let Some(uri) = note.params["textDocument"]["uri"].as_str()
-                && state.buffers.contains_key(uri)
             {
-                publish_buffer_diagnostics(connection, state, uri, Moment::Settled);
+                if state.dbt.mark_saved(uri) {
+                    republish_diagnostics(connection, state, uri);
+                    refresh_code_lenses(connection, state);
+                }
+                if state.buffers.contains_key(uri) {
+                    publish_buffer_diagnostics(connection, state, uri, Moment::Settled);
+                }
             }
             let uri = note.params["textDocument"]["uri"]
                 .as_str()
@@ -585,8 +617,9 @@ fn route_live_request(
     None
 }
 
-/// Scratch SQL is read by nobody else: saving it changes nothing of the project. A new
-/// file in a folder of models is not scratch; the project has to read it.
+/// Scratch SQL is read by nobody else: saving it changes nothing of the project. The
+/// text-only check may be older than the project's last read, so the file's role is
+/// asked again: a file in a folder of models, known or not, is not scratch.
 fn is_scratch_sql(state: &State, uri: &str) -> bool {
     let text_only = state
         .buffers
@@ -595,8 +628,7 @@ fn is_scratch_sql(state: &State, uri: &str) -> bool {
     text_only
         && path_from_uri(uri).is_none_or(|path| {
             let served = state.analysis.as_ref();
-            find_file_role(&path, "", &state.root, served)
-                != FileRole::UnknownProjectFile
+            find_file_role(&path, "", &state.root, served) == FileRole::Scratch
         })
 }
 
@@ -706,6 +738,7 @@ fn apply_buffer_report(
                 buffer: index,
                 diagnostics,
             };
+            buffer.text_only = None;
             match parsed {
                 true => {
                     buffer.analysed = Some(analysed);
@@ -722,6 +755,7 @@ fn apply_buffer_report(
             }
         }
         BufferOutcome::Blocked(reason) => {
+            buffer.text_only = None;
             let newer = buffer
                 .analysed
                 .as_ref()
@@ -747,13 +781,21 @@ fn apply_buffer_report(
         }
     }
     send_text_analysed(connection, &uri, report.version, outcome);
-    if state.buffers.contains_key(&uri) {
-        publish_buffer_diagnostics(
+    match state.buffers.contains_key(&uri) {
+        true => publish_buffer_diagnostics(
             connection,
             state,
             &uri,
             Moment::Typing(Duration::ZERO),
-        );
+        ),
+        false => return_to_saved_diagnostics(connection, state, &uri),
+    }
+}
+
+/// The saved file's problems, when those of a text on screen were published last.
+fn return_to_saved_diagnostics(connection: &Connection, state: &mut State, uri: &str) {
+    if matches!(state.published_versions.get(uri), Some(Some(_))) {
+        republish_diagnostics(connection, state, uri);
     }
 }
 
@@ -773,7 +815,7 @@ fn publish_buffer_diagnostics(
     moment: Moment,
 ) {
     let Some((found, version)) = prepare_buffer_diagnostics(state, uri) else {
-        return;
+        return return_to_saved_diagnostics(connection, state, uri);
     };
     let Some(document) = state.documents.find(uri) else {
         return;
@@ -978,9 +1020,10 @@ fn publish_file_diagnostics(
     connection: &Connection,
     state: &mut State,
     uri: &str,
-    found: Vec<Diagnostic>,
+    mut found: Vec<Diagnostic>,
     version: Option<i32>,
 ) {
+    found.extend(state.dbt.problems_of(uri));
     state.published_versions.insert(uri.to_string(), version);
     let had_problems = state.files_with_problems.contains(uri);
     if found.is_empty() && !had_problems && version.is_none() {
@@ -1000,6 +1043,57 @@ fn publish_file_diagnostics(
     };
     let note = Notification::new(PublishDiagnostics::METHOD.to_string(), params);
     send(connection, note);
+}
+
+/// The file's problems as they stand, after its dbt problems changed.
+fn republish_diagnostics(connection: &Connection, state: &mut State, uri: &str) {
+    match prepare_buffer_diagnostics(state, uri) {
+        Some((on_screen, version)) => {
+            publish_file_diagnostics(connection, state, uri, on_screen, Some(version))
+        }
+        None => {
+            let saved = state
+                .saved_diagnostics
+                .get(uri)
+                .cloned()
+                .unwrap_or_default();
+            publish_file_diagnostics(connection, state, uri, saved, None)
+        }
+    }
+}
+
+fn end_dbt_run(
+    connection: &Connection,
+    state: &mut State,
+    request: Request,
+) -> Response {
+    let params: DbtRunEndedParams = match serde_json::from_value(request.params) {
+        Ok(params) => params,
+        Err(error) => {
+            let message = format!("invalid params for {}: {error}", request.method);
+            return Response::new_err(
+                request.id,
+                ErrorCode::InvalidParams as i32,
+                message,
+            );
+        }
+    };
+    let ended = state.dbt.end_run(state.analysis.as_ref(), params);
+    let (ended, touched) = match ended {
+        Ok(ended) => ended,
+        Err(message) => {
+            return Response::new_err(
+                request.id,
+                ErrorCode::RequestFailed as i32,
+                message,
+            );
+        }
+    };
+    for uri in touched {
+        republish_diagnostics(connection, state, &uri);
+    }
+    refresh_code_lenses(connection, state);
+    Response::new_ok(request.id, serde_json::to_value(ended).unwrap_or_default())
 }
 
 fn apply_event(connection: &Connection, state: &mut State, event: WorkerEvent) {
@@ -1044,6 +1138,9 @@ fn apply_event(connection: &Connection, state: &mut State, event: WorkerEvent) {
             state.running.remove(&response.id);
             send(connection, response)
         }
+        WorkerEvent::Refactored(outcome) => {
+            apply_refactored(connection, state, *outcome)
+        }
         WorkerEvent::Published {
             analysis,
             diagnostics,
@@ -1052,6 +1149,9 @@ fn apply_event(connection: &Connection, state: &mut State, event: WorkerEvent) {
             state.analysis_epoch += 1;
             if let Some(diagnostics) = diagnostics {
                 publish_diagnostics(connection, state, diagnostics);
+            }
+            for uri in state.dbt.take_restored() {
+                republish_diagnostics(connection, state, &uri);
             }
             state.unread_saves.clear();
             start_waiting_previews(connection, state, false);
@@ -1175,14 +1275,16 @@ fn dispatch(
             let params: ExplainRuleParams = parse(request)?;
             return explain_rule(&params.rule);
         }
-        CodeActionRequest::METHOD => {
-            let params: CodeActionParams = parse(request)?;
-            let uri = &params.text_document.uri;
-            let mut actions =
-                prepare_fix_actions(state, uri, &params.context.diagnostics);
-            actions.extend(prepare_explain_actions(&params.context.diagnostics));
-            return reply(actions);
+        method::DBT_COMMAND => {
+            let params: DbtCommandParams = parse(request)?;
+            let profile_target = state.connection.as_ref().and_then(find_target);
+            return state
+                .dbt
+                .compose(state.analysis.as_ref(), profile_target, params)
+                .map_err(|message| Refusal::Plain(ErrorCode::InvalidParams, message))
+                .and_then(reply);
         }
+        method::DBT_RUNS => return reply(state.dbt.list_runs()),
         _ => {}
     }
     match request.method.as_str() {
@@ -1349,10 +1451,16 @@ fn dispatch(
             let uri = params.text_document.uri.as_str();
             let view = prepare_view(state, analysis, uri);
             let analysis = &view.analysis;
-            let mut lenses = match state.live.phase {
-                ConnectionPhase::Live => prepare_code_lenses(analysis, uri),
-                _ => Vec::new(),
+            let is_model = find_node_of_uri(analysis, uri)
+                .and_then(|node| analysis.find_project_node(&node))
+                .is_some_and(|node| node.kind == s2_project::NodeKind::Model);
+            let mut lenses = match is_model {
+                true => state.dbt.prepare_lenses(uri),
+                false => Vec::new(),
             };
+            if state.live.phase == ConnectionPhase::Live {
+                lenses.extend(prepare_code_lenses(analysis, uri));
+            }
             let chunk_lens = find_node_of_uri(analysis, uri)
                 .and_then(|node| analysis.chunk_plan(&node))
                 .and_then(|plan| prepare_chunk_lens(plan, uri));
@@ -2288,7 +2396,11 @@ fn answer_resolve(state: &State, request: &Request) -> Answer {
             vars: state.vars.as_deref(),
         };
         // The card is about the item, not about the text being typed: no stale line.
-        let markdown = render_card(&describe_card(&thing, &context)?);
+        let markdown = render_card_without_values(
+            &describe_card(&thing, &context)?,
+            on_screen.project,
+            on_screen.text,
+        );
         Some(match view {
             Some(view) => view.links_forward(markdown),
             None => markdown,
@@ -2379,7 +2491,8 @@ fn answer_hover(state: &State, request: &Request) -> Answer {
             },
         };
         let found = find_card(&input)?;
-        let markdown = render_card(&found.card);
+        let markdown =
+            render_card_without_values(&found.card, on_screen.project, on_screen.text);
         Some(match (found.from_analysis, view) {
             (true, Some(view)) => view.add_note(view.links_forward(markdown)),
             _ => markdown,
@@ -2553,6 +2666,223 @@ fn answer_reading_request(state: &State, request: &Request) -> Answer {
         )),
     }
 }
+
+fn is_refactor_request(request: &Request) -> bool {
+    [
+        PrepareRenameRequest::METHOD,
+        Rename::METHOD,
+        WillRenameFiles::METHOD,
+        CodeActionRequest::METHOD,
+    ]
+    .contains(&request.method.as_str())
+}
+
+/// Hands a rename or a code action to the worker, which renders; answers at once what
+/// needs no project. A newer rename cancels the older one; code actions are asked for
+/// by several parts of the editor at once, and each cancels its own.
+fn start_refactor(
+    connection: &Connection,
+    state: &mut State,
+    commands: &Sender<WorkerCommand>,
+    request: Request,
+) {
+    let id = request.id.clone();
+    let ask = match read_refactor_ask(state, &request) {
+        Ok(ask) => ask,
+        Err(response) => return send(connection, response),
+    };
+    let Some(analysis) = state.analysis.clone() else {
+        let why = PROJECT_NOT_READ.to_string();
+        return send(connection, answer_without_project(id, ask, why));
+    };
+    let kind = ask.kind();
+    for (running, cancel) in state.refactors.values() {
+        if kind == RefactorKind::Rename && *running == kind {
+            cancel.store(true, Ordering::Relaxed);
+        }
+    }
+    let cancel = Arc::new(AtomicBool::new(false));
+    state.refactors.insert(id.clone(), (kind, cancel.clone()));
+    let job = RefactorJob {
+        id,
+        ask,
+        on_screen: gather_open_texts(state, &analysis),
+        analysis,
+        cancel,
+    };
+    let _ = commands.send(WorkerCommand::Refactor(Box::new(job)));
+}
+
+/// What the worker is asked; `Err` is the answer when nothing is to be asked.
+fn read_refactor_ask(
+    state: &mut State,
+    request: &Request,
+) -> Result<RefactorAsk, Response> {
+    let id = request.id.clone();
+    if state.shutdown_requested {
+        let message = "shutting down".to_string();
+        return Err(Response::new_err(
+            id,
+            ErrorCode::InvalidRequest as i32,
+            message,
+        ));
+    }
+    let invalid = |error: serde_json::Error| {
+        let message = format!("invalid params for {}: {error}", request.method);
+        Response::new_err(request.id.clone(), ErrorCode::InvalidParams as i32, message)
+    };
+    let params = request.params.clone();
+    let ask = match request.method.as_str() {
+        PrepareRenameRequest::METHOD => {
+            let at: TextDocumentPositionParams =
+                serde_json::from_value(params).map_err(invalid)?;
+            RefactorAsk::PrepareRename {
+                uri: at.text_document.uri.to_string(),
+                position: at.position,
+            }
+        }
+        Rename::METHOD => {
+            let rename: RenameParams =
+                serde_json::from_value(params).map_err(invalid)?;
+            let at = rename.text_document_position;
+            RefactorAsk::Rename {
+                uri: at.text_document.uri.to_string(),
+                position: at.position,
+                new_name: rename.new_name,
+            }
+        }
+        WillRenameFiles::METHOD => {
+            let renames: RenameFilesParams =
+                serde_json::from_value(params).map_err(invalid)?;
+            let files = forget_planned_renames(state, renames.files);
+            if files.is_empty() {
+                return Err(Response::new_ok(id, Value::Null));
+            }
+            RefactorAsk::RenameFiles(files)
+        }
+        _ => {
+            let params: CodeActionParams =
+                serde_json::from_value(params).map_err(invalid)?;
+            let uri = &params.text_document.uri;
+            let mut fixes =
+                prepare_fix_actions(state, uri, &params.context.diagnostics);
+            fixes.extend(prepare_explain_actions(&params.context.diagnostics));
+            RefactorAsk::CodeActions { params, fixes }
+        }
+    };
+    let uri = match &ask {
+        RefactorAsk::PrepareRename { uri, .. } | RefactorAsk::Rename { uri, .. } => {
+            Some(uri.clone())
+        }
+        RefactorAsk::CodeActions { params, .. } => {
+            Some(params.text_document.uri.to_string())
+        }
+        RefactorAsk::RenameFiles(_) => None,
+    };
+    match uri.is_some_and(|uri| is_scratch_sql(state, &uri)) {
+        true => {
+            let why = s2_refactor::describe_refusal(&s2_refactor::Refusal::NoName);
+            Err(answer_without_project(id, ask, why))
+        }
+        false => Ok(ask),
+    }
+}
+
+/// Renames the editor announces that a rename already answered for.
+fn forget_planned_renames(
+    state: &mut State,
+    files: Vec<lsp_types::FileRename>,
+) -> Vec<lsp_types::FileRename> {
+    files
+        .into_iter()
+        .filter(|file| {
+            let pair = (file.old_uri.clone(), file.new_uri.clone());
+            let planned = state
+                .planned_renames
+                .iter()
+                .position(|known| *known == pair);
+            if let Some(position) = planned {
+                state.planned_renames.remove(position);
+            }
+            planned.is_none()
+        })
+        .collect()
+}
+
+/// Before the project is read, and for scratch SQL: no rename, the quick fixes alone.
+fn answer_without_project(id: RequestId, ask: RefactorAsk, why: String) -> Response {
+    match ask {
+        RefactorAsk::PrepareRename { .. } | RefactorAsk::Rename { .. } => {
+            Response::new_err(id, ErrorCode::RequestFailed as i32, why)
+        }
+        RefactorAsk::RenameFiles(_) => Response::new_ok(id, Value::Null),
+        RefactorAsk::CodeActions { fixes, .. } => {
+            Response::new_ok(id, serde_json::to_value(fixes).unwrap_or_default())
+        }
+    }
+}
+
+/// Every open file of the project, with the analysis of its text when it is current.
+fn gather_open_texts(state: &State, analysis: &Analysis) -> Vec<OpenText> {
+    state
+        .documents
+        .gather_open()
+        .filter_map(|(uri, document)| {
+            let path = analysis.relative_path(&path_from_uri(uri)?)?;
+            let analysed = state
+                .buffers
+                .get(uri)
+                .and_then(|buffer| buffer.analysed.as_ref())
+                .filter(|analysed| analysed.text == document.text)
+                .map(|analysed| analysed.buffer.clone());
+            Some(OpenText {
+                screen: ScreenText {
+                    path,
+                    version: Some(document.version),
+                    text: document.text.clone(),
+                },
+                analysed,
+            })
+        })
+        .collect()
+}
+
+/// The places a change leaves go out before its answer, so that the client knows them
+/// when the editor makes the change.
+fn apply_refactored(
+    connection: &Connection,
+    state: &mut State,
+    outcome: crate::refactor::RefactorOutcome,
+) {
+    state.refactors.remove(&outcome.response.id);
+    state.planned_renames.extend(outcome.renamed_files);
+    let kept = state
+        .planned_renames
+        .len()
+        .saturating_sub(PLANNED_RENAMES_KEPT);
+    state.planned_renames.drain(..kept);
+    if let Some(places) = outcome.places {
+        send(
+            connection,
+            Notification::new(method::CHANGE_PLACES.to_string(), places),
+        );
+    }
+    for message in outcome.messages {
+        let params = ShowMessageParams {
+            typ: MessageType::WARNING,
+            message,
+        };
+        send(
+            connection,
+            Notification::new(ShowMessage::METHOD.to_string(), params),
+        );
+    }
+    send(connection, outcome.response);
+}
+
+const PLANNED_RENAMES_KEPT: usize = 32;
+const PROJECT_NOT_READ: &str =
+    "dbt S2 is still reading the project; try again when it is ready.";
 
 fn is_format_request(request: &Request) -> bool {
     request.method == method::FORMAT_DOCUMENT || request.method == Formatting::METHOD

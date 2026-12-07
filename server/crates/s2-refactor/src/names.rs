@@ -30,17 +30,33 @@ pub(crate) fn is_word_character(character: char) -> bool {
     character.is_alphanumeric() || character == '_' || character == '$'
 }
 
-/// Byte offsets of the whole-word occurrences of `word` in `text`, without regard to
-/// case.
+/// Byte offsets in `text` of the whole-word occurrences of `word`, without regard to
+/// case. An occurrence that does not have the length of `word` in `text` (a character
+/// that lowercasing makes longer or shorter) is not one.
 pub(crate) fn find_words(text: &str, word: &str) -> Vec<usize> {
-    let lower = text.to_lowercase();
-    let word = word.to_lowercase();
-    if lower.len() != text.len() || word.is_empty() {
+    let word: String = word.chars().flat_map(char::to_lowercase).collect();
+    if word.is_empty() {
         return Vec::new();
+    }
+    let mut lower = String::with_capacity(text.len());
+    // For each byte of `lower`, where in `text` the character it comes from starts.
+    let mut origins: Vec<usize> = Vec::with_capacity(text.len());
+    for (at, character) in text.char_indices() {
+        for lowered in character.to_lowercase() {
+            lower.push(lowered);
+            origins.extend(std::iter::repeat_n(at, lowered.len_utf8()));
+        }
     }
     lower
         .match_indices(&word)
-        .map(|(at, _)| at)
+        .filter_map(|(start, _)| {
+            let end = start + word.len();
+            let at = origins[start];
+            let to = origins.get(end).copied().unwrap_or(text.len());
+            let whole = (start == 0 || origins[start - 1] != at)
+                && (end == origins.len() || origins[end - 1] != to);
+            (whole && to - at == word.len()).then_some(at)
+        })
         .filter(|at| {
             let before = text[..*at].chars().next_back();
             let after = text[at + word.len()..].chars().next();

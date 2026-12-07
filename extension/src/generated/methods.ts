@@ -24,10 +24,16 @@ export const EXPLAIN_RULE = "dbtS2/explainRule";
 export const LINT_OPTIONS = "dbtS2/lintOptions";
 export const EDITOR_OPTIONS = "dbtS2/editorOptions";
 export const FORMAT_DOCUMENT = "dbtS2/formatDocument";
+export const CHANGE_PLACES = "dbtS2/changePlaces";
+export const DBT_COMMAND = "dbtS2/dbtCommand";
+export const DBT_RUN_ENDED = "dbtS2/dbtRunEnded";
+export const DBT_RUNS = "dbtS2/runs";
 export const PREVIEW_MODEL_COMMAND = "dbtS2.previewModel";
 export const PREVIEW_CTE_COMMAND = "dbtS2.previewCte";
 export const SHOW_CHUNK_PLAN_COMMAND = "dbtS2.showChunkPlan";
 export const EXPLAIN_RULE_COMMAND = "dbtS2.explainRule";
+export const BUILD_MODEL_COMMAND = "dbtS2.buildModel";
+export const SHOW_RUNS_COMMAND = "dbtS2.showRuns";
 
 /** The error code of a request about a file without lineage; `data` is a `NoLineage`. */
 export const NO_LINEAGE_ERROR = -32803;

@@ -161,12 +161,7 @@ fn find_type_of_call(view: &ModelView, at: TextSpan) -> Option<s2_types::SqlType
     let render = view.render()?;
     let start = view.compiled_offset(render, at.start)?;
     let call = find_call_around(render.compiled.as_str(), start)?;
-    ItemTypes {
-        analysis: view.analysis,
-        render,
-        node: &view.file.node,
-    }
-    .find_expression_type(call)
+    ItemTypes::new(view.analysis, render, &view.file.node).find_expression_type(call)
 }
 
 /// `name(…)`, with the `over (…)` after it when there is one.

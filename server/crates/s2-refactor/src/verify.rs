@@ -530,6 +530,7 @@ impl Sides<'_> {
     fn compare(&self) -> Vec<Difference> {
         let mut found = Vec::new();
         self.compare_outputs(&mut found);
+        self.compare_modifiers(&mut found);
         self.compare_schema(&mut found);
         self.compare_usages(&mut found);
         self.compare_reads(&mut found);
@@ -602,6 +603,27 @@ impl Sides<'_> {
                     DifferenceKind::Outputs { what },
                 ));
             }
+        }
+    }
+
+    /// `distinct` and the other words after `select` change the rows without changing a
+    /// column. Selects that were added or taken away are for the other comparisons.
+    fn compare_modifiers(&self, found: &mut Vec<Difference>) {
+        let (old, new) = (&self.old.syntax.selects, &self.new.syntax.selects);
+        if old.len() != new.len() {
+            return;
+        }
+        for (before, after) in old.iter().zip(new) {
+            if before.modifiers == after.modifiers {
+                continue;
+            }
+            let what = format!(
+                "a select was `select{}` and is `select{}`",
+                before.modifiers, after.modifiers
+            );
+            let keyword =
+                TextSpan::new(after.span.start, after.span.start + "select".len());
+            found.push(self.report(Some(keyword), DifferenceKind::Outputs { what }));
         }
     }
 

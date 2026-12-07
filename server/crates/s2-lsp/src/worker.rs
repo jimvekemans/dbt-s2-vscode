@@ -38,6 +38,7 @@ use crate::protocol::{
     ConnectionState, GoLiveResult, PlaceholderInfo, StatusParams, StatusPhase,
     SyncCatalogResult,
 };
+use crate::refactor::{RefactorJob, RefactorKind, RefactorOutcome, answer_refactor};
 use crate::reports::{count_columns, describe_counts, share};
 use crate::scratch::{
     FileRole, check_macro_text, check_scratch_text, check_turned_off_text,
@@ -58,6 +59,8 @@ pub enum WorkerCommand {
     ForgetWarehouseColumns,
     /// The lint rules the client turned off, by name.
     LintOptions(Vec<String>),
+    /// A rename or another change to plan and prove with the engine.
+    Refactor(Box<RefactorJob>),
     Shutdown,
 }
 
@@ -148,6 +151,8 @@ pub enum WorkerEvent {
     Connection(LiveState),
     /// The answer to a request the main thread handed on.
     Answer(Response),
+    /// The answer to a rename or another change, with what the client is told besides.
+    Refactored(Box<RefactorOutcome>),
 }
 
 pub fn spawn_worker(
@@ -167,6 +172,7 @@ pub fn spawn_worker(
                 engine: None,
                 current: None,
                 last_good: None,
+                broken_files: BTreeSet::new(),
                 columns_read_at: None,
                 from_yaml: None,
                 named_without_columns: BTreeSet::new(),
@@ -188,6 +194,8 @@ struct Worker {
     engine: Option<EngineProject>,
     current: Option<IndexedProject>,
     last_good: Option<Analysis>,
+    /// Project-relative: the files the last read of the project found broken.
+    broken_files: BTreeSet<PathBuf>,
     /// When the warehouse columns in use were read.
     columns_read_at: Option<SystemTime>,
     /// Measured when the project was indexed, before kept warehouse columns.
@@ -254,6 +262,7 @@ impl Worker {
                     self.apply_disabled_rules(&rules);
                     self.guard(|worker| worker.relint());
                 }
+                WorkerCommand::Refactor(job) => self.answer_refactor(&job),
                 WorkerCommand::Shutdown => return,
             }
         }
@@ -344,7 +353,15 @@ impl Worker {
             FileRole::TurnedOff => {
                 Some((Scratch::MacroFile, check_turned_off as CheckText))
             }
-            FileRole::UnknownProjectFile if served.is_none() => None,
+            // The project has read it and reported on it: the saved problems stand.
+            FileRole::UnknownProjectFile
+                if served.is_none()
+                    || self
+                        .broken_files
+                        .contains(&self.relative_path_of(&text.path)) =>
+            {
+                None
+            }
             FileRole::UnknownProjectFile | FileRole::Scratch => {
                 Some((Scratch::Sql, check_scratch as CheckText))
             }
@@ -417,6 +434,40 @@ impl Worker {
         let _ = self
             .events
             .send(WorkerEvent::BufferAnalysed(Box::new(report)));
+    }
+
+    /// A panic costs this answer only; the project stays.
+    fn answer_refactor(&self, job: &RefactorJob) {
+        let started = Instant::now();
+        let cancelled = job.cancel.load(std::sync::atomic::Ordering::Relaxed);
+        let outcome = match (&self.engine, cancelled) {
+            (_, true) => RefactorOutcome::cancelled(job.id.clone()),
+            (None, false) => RefactorOutcome::refuse_with(
+                job.id.clone(),
+                "dbt S2 is still reading the project; try again when it is ready."
+                    .to_string(),
+            ),
+            (Some(engine), false) => {
+                catch_unwind(AssertUnwindSafe(|| answer_refactor(engine, job)))
+                    .unwrap_or_else(|panic| {
+                        let message = describe_panic(panic.as_ref());
+                        self.log(
+                            MessageType::ERROR,
+                            format!("a rename or code action failed: {message}"),
+                        );
+                        RefactorOutcome::fail(job.id.clone())
+                    })
+            }
+        };
+        if job.ask.kind() != RefactorKind::CodeActions {
+            let line = format!(
+                "{} answered in {} ms",
+                job.ask.describe(),
+                started.elapsed().as_millis()
+            );
+            self.log(MessageType::LOG, line);
+        }
+        let _ = self.events.send(WorkerEvent::Refactored(Box::new(outcome)));
     }
 
     /// Waits for the debounce to pass without a new change; returns any other command
@@ -722,12 +773,14 @@ impl Worker {
         };
         let fresh = Analysis::build(current.clone(), root, Staleness::default(), facts);
         let base = gather_diagnostics(&fresh);
+        self.broken_files = gather_broken_files(&fresh);
         let newly_broken: BTreeSet<PathBuf> = match &self.last_good {
             Some(last_good) => {
                 let before = gather_broken_files(last_good);
-                gather_broken_files(&fresh)
-                    .into_iter()
-                    .filter(|file| !before.contains(file))
+                self.broken_files
+                    .iter()
+                    .filter(|file| !before.contains(*file))
+                    .cloned()
                     .collect()
             }
             None => BTreeSet::new(),

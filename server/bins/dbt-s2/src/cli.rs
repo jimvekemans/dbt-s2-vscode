@@ -16,6 +16,8 @@ Examples:
   dbt-s2 preview --project . order_payments --cte paid
   dbt-s2 diagnose --project . models/marts/dim_customer.sql
   dbt-s2 format --project . models/marts/dim_customer.sql --check
+  dbt-s2 rename --project . hub_customer.hub_customer_hkey customer_hkey --dry-run
+  dbt-s2 runs --project .
 
 Where the project comes from:
   --project <dir>    compile the project offline, in-process, with the embedded dbt
@@ -105,6 +107,73 @@ An empty list prints nothing, and the reason on standard error.
 Exit codes:
   0  a list was printed
   1  the list is empty, or the project does not compile, or --stdin read nothing
+  2  usage error";
+
+const RENAME_HELP: &str = "\
+Examples:
+  dbt-s2 rename --project . hub_customer.hub_customer_hkey customer_hkey --dry-run
+  dbt-s2 rename --project . raw.hub_customer.customer_bk customer_key
+  dbt-s2 rename --project . models/marts/customer_orders.sql --at 1:6 hubs --dry-run
+
+Renames a column of a model (<model>.<column>) or of a source (<source>.<table>.<column>)
+everywhere it means that column, and nowhere else: in the SQL of every model that reads
+it, in YAML keys and tests, through select * and into the arguments of Jinja calls. With
+--at, renames what stands at that place of the file instead, as F2 in the editor does: a
+CTE, a table alias, a column, a model inside ref( ), a macro. --at is a line and a
+column, both from 1, the column in characters.
+
+Before anything is written, every model the rename touches is rendered and traced again
+with the edits; each must return what it returned before. A model or macro is renamed
+by name and says so.
+
+Prints the report: what is renamed, the counts, how it was proven, every edit with its
+place, the places to change by hand and to look at, and what to do after the rename.
+Without --dry-run the files are written too, and a renamed model's file is renamed.
+When the rename cannot be made, nothing is written and the reason is printed on standard
+error.
+
+Exit codes:
+  0  renamed (with --dry-run: the rename can be made)
+  1  the rename cannot be made, or the project does not compile
+  2  usage error";
+
+const RUNS_HELP: &str = "\
+Examples:
+  dbt-s2 runs --project .
+
+The last 20 runs of dbt the editor started for the project, newest first, as Show
+Runs lists them: one line per run,
+  <command> <model>   <outcome> · <time it ended, HH:MM>
+the outcome from the 42nd column. The list is kept in the project's cache folder
+(--cache-dir). No run yet prints nothing.
+
+Exit codes:
+  0  printed
+  2  usage error";
+
+const OUTCOME_HELP: &str = "\
+Examples:
+  dbt-s2 outcome --project . --target-path target --started 2026-12-06T14:01:50+01:00 --exit 1
+  dbt-s2 outcome --project . --target-path target --started 2026-12-06T13:01:50Z --exit 130 \\
+    --ended 2026-12-06T13:01:54Z
+
+What the editor puts on each model after a run of dbt that has ended: reads
+run_results.json and manifest.json in --target-path, and only a results file written
+after --started. Prints one line per model the run included,
+  <model>  <the lens beside Build>
+then one line per problem,
+  <file>:<line>:<column>-<line>:<column> <severity> <code> <message>
+lines and columns from 1, then the message at the end of the run, if there is one.
+--exit is dbt's exit code: 130 is a run that was stopped, 127 a dbt that was not
+found. The time of day is the end's (--ended, default: when the results file was
+written, else now), in this computer's time zone.
+
+The place of a name SingleStore refused is found in the template through the
+compiled SQL, so the project is compiled offline when a problem needs it.
+
+Exit codes:
+  0  printed
+  1  the project does not compile
   2  usage error";
 
 const FUNCTIONS_HELP: &str = "\
@@ -450,9 +519,21 @@ pub enum Command {
     #[command(after_long_help = COMPLETE_HELP)]
     Complete(HoverArgs),
 
+    /// Rename a column, CTE, alias, model or macro where it means that thing
+    #[command(after_long_help = RENAME_HELP)]
+    Rename(RenameArgs),
+
     /// The functions of SingleStore, or the card of one
     #[command(after_long_help = FUNCTIONS_HELP)]
     Functions(FunctionsArgs),
+
+    /// The last runs of dbt the editor started for a project
+    #[command(after_long_help = RUNS_HELP)]
+    Runs(RunsArgs),
+
+    /// What the editor puts on each model after a run of dbt
+    #[command(after_long_help = OUTCOME_HELP)]
+    Outcome(OutcomeArgs),
 
     /// Format SQL files with the team's sqlfmt, changing nothing but the layout
     #[command(after_long_help = FORMAT_HELP)]
@@ -813,6 +894,80 @@ pub struct HoverArgs {
 }
 
 #[derive(Debug, Args)]
+pub struct RenameArgs {
+    /// What to rename: <model>.<column>, <source>.<table>.<column>, or with --at a file
+    /// of the project
+    pub target: String,
+
+    /// The new name
+    pub new_name: String,
+
+    /// The place of the name in the file, as <line>:<column>, both from 1
+    #[arg(long, value_parser = read_place)]
+    pub at: Option<Place>,
+
+    /// Print the report and write nothing
+    #[arg(long)]
+    pub dry_run: bool,
+
+    /// dbt project to rename in (holds dbt_project.yml)
+    #[arg(long, env = "DBT_S2_PROJECT", default_value = ".")]
+    pub project: PathBuf,
+
+    #[command(flatten)]
+    pub engine: EngineArgs,
+
+    /// Whether to use the warehouse columns kept for this project's connection (by
+    /// dbt-s2 sync or the editor)
+    #[arg(long, env = "DBT_S2_WAREHOUSE_COLUMNS", default_value = "kept")]
+    pub warehouse_columns: WarehouseColumnsArg,
+}
+
+#[derive(Debug, Args)]
+pub struct RunsArgs {
+    /// dbt project whose runs to list (holds dbt_project.yml)
+    #[arg(long, env = "DBT_S2_PROJECT", default_value = ".")]
+    pub project: PathBuf,
+
+    /// The project's cache folder, where the list is kept
+    /// (default: ~/.cache/dbt-s2/projects/<project>-<hash>)
+    #[arg(long, env = "DBT_S2_CACHE_DIR")]
+    pub cache_dir: Option<PathBuf>,
+}
+
+#[derive(Debug, Args)]
+pub struct OutcomeArgs {
+    /// The run's target folder, with run_results.json and manifest.json
+    #[arg(long)]
+    pub target_path: PathBuf,
+
+    /// When the run started, RFC 3339 (2026-12-06T14:01:50+01:00)
+    #[arg(long, value_parser = read_time)]
+    pub started: chrono::DateTime<chrono::FixedOffset>,
+
+    /// When the run ended, RFC 3339 (default: when the results file was written, else
+    /// now)
+    #[arg(long, value_parser = read_time)]
+    pub ended: Option<chrono::DateTime<chrono::FixedOffset>>,
+
+    /// dbt's exit code
+    #[arg(long = "exit")]
+    pub exit_code: i32,
+
+    /// dbt project the run built (holds dbt_project.yml)
+    #[arg(long, env = "DBT_S2_PROJECT", default_value = ".")]
+    pub project: PathBuf,
+
+    #[command(flatten)]
+    pub engine: EngineArgs,
+}
+
+fn read_time(text: &str) -> Result<chrono::DateTime<chrono::FixedOffset>, String> {
+    chrono::DateTime::parse_from_rfc3339(text)
+        .map_err(|error| format!("{text:?} is no RFC 3339 time: {error}"))
+}
+
+#[derive(Debug, Args)]
 pub struct FunctionsArgs {
     /// A function; without one, every function is listed
     pub name: Option<String>,
@@ -984,7 +1139,10 @@ impl Command {
             | Command::Format(_)
             | Command::Hover(_)
             | Command::Complete(_)
+            | Command::Rename(_)
             | Command::Functions(_)
+            | Command::Runs(_)
+            | Command::Outcome(_)
             | Command::Diagnose(_) => None,
             Command::Lineage(args) => Some(&args.source),
             Command::Trace(args) => Some(&args.source),
@@ -1278,8 +1436,17 @@ mod tests {
 
     #[test]
     fn version_is_the_extension_version() {
+        let manifest = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../../extension/package.json"
+        );
+        let package: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(manifest).unwrap()).unwrap();
         let error = Cli::try_parse_from(["dbt-s2", "--version"]).unwrap_err();
-        assert_eq!(error.to_string().trim(), "dbt-s2 0.4.0");
+        assert_eq!(
+            error.to_string().trim(),
+            format!("dbt-s2 {}", package["version"].as_str().unwrap())
+        );
     }
 
     #[test]
@@ -1289,7 +1456,7 @@ mod tests {
         for sub in root.get_subcommands() {
             names.push(vec!["dbt-s2", sub.get_name(), "--help"]);
         }
-        assert_eq!(names.len(), 17);
+        assert_eq!(names.len(), 20);
         for argv in names {
             let error = Cli::try_parse_from(&argv).unwrap_err();
             assert_eq!(

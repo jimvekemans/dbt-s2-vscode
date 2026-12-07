@@ -40,9 +40,18 @@ pub fn plan_yaml_columns(world: &World, model: &NodeId) -> Result<ChangeSet, Ref
         )));
     }
     match find_entry_file(world, node) {
-        Some((path, text)) => add_columns(world, node, lineage, &path, &text),
+        Some((path, text)) => add_columns(node, lineage, &path, &text),
         None => describe_model(world, node, lineage),
     }
+}
+
+/// The name of the model whose entry in the `models:` list of a properties file holds
+/// `offset`.
+pub fn find_model_entry_at(text: &str, offset: usize) -> Option<String> {
+    let yaml = YamlText::new(text);
+    let line = yaml.find_line_of(offset)?;
+    let (section, name, _) = yaml.find_entry_at(line)?;
+    (section == "models").then_some(name)
 }
 
 /// The file whose `models:` or `snapshots:` has an entry named like the model.
@@ -68,7 +77,6 @@ fn find_entry_file(world: &World, node: &ProjectNode) -> Option<(PathBuf, String
 }
 
 fn add_columns(
-    world: &World,
     node: &ProjectNode,
     lineage: &NodeLineage,
     path: &Path,
@@ -152,8 +160,48 @@ fn add_columns(
         &written,
         None,
     ));
-    let _ = world;
     Ok(changes)
+}
+
+/// Words that a YAML reader takes for another kind of value.
+const NOT_STRINGS: [&str; 10] = [
+    "null", "true", "false", "yes", "no", "on", "off", "y", "n", "nan",
+];
+
+/// A value as a YAML scalar that reads back as the same string: bare when it can be,
+/// else in double quotes.
+pub(crate) fn write_scalar(value: &str) -> String {
+    let starts_like_a_word = value
+        .chars()
+        .next()
+        .is_some_and(|first| first.is_alphabetic() || first == '_');
+    let breaks_a_line =
+        |c: char| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}' | '\u{feff}');
+    let is_bare = starts_like_a_word
+        && !value.contains(breaks_a_line)
+        && !value.contains(": ")
+        && !value.contains(" #")
+        && !value.ends_with([':', ' '])
+        && !NOT_STRINGS
+            .iter()
+            .any(|word| word.eq_ignore_ascii_case(value));
+    if is_bare {
+        return value.to_string();
+    }
+    let mut quoted = String::with_capacity(value.len() + 2);
+    quoted.push('"');
+    for c in value.chars() {
+        match c {
+            '"' => quoted.push_str("\\\""),
+            '\\' => quoted.push_str("\\\\"),
+            '\n' => quoted.push_str("\\n"),
+            '\t' => quoted.push_str("\\t"),
+            c if breaks_a_line(c) => quoted.push_str(&format!("\\u{:04x}", c as u32)),
+            c => quoted.push(c),
+        }
+    }
+    quoted.push('"');
+    quoted
 }
 
 /// The indent of the `- name:` line.
@@ -171,7 +219,11 @@ fn column_lines(
 ) -> String {
     let mut lines = String::new();
     for column in columns {
-        lines.push_str(&format!("{}- name: {}\n", " ".repeat(indent), column.name));
+        lines.push_str(&format!(
+            "{}- name: {}\n",
+            " ".repeat(indent),
+            write_scalar(&column.name)
+        ));
         let inner = " ".repeat(indent + 2);
         if style.description {
             lines.push_str(&format!("{inner}description: \"\"\n"));
@@ -180,7 +232,7 @@ fn column_lines(
             .then_some(column.data_type.as_ref())
             .flatten();
         if let Some(data_type) = typed {
-            lines.push_str(&format!("{inner}data_type: {data_type}\n"));
+            lines.push_str(&format!("{inner}data_type: {}\n", write_scalar(data_type)));
         }
     }
     lines
@@ -278,7 +330,7 @@ fn write_entry(
     let inner = " ".repeat(indent + 2);
     let mut text = format!(
         "{pad}- name: {}\n{inner}description: \"\"\n{inner}columns:\n",
-        node.name
+        write_scalar(&node.name)
     );
     text.push_str(&column_lines(columns, style, indent + 4, every_type));
     text

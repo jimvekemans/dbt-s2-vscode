@@ -19,6 +19,7 @@ use crate::buffer::{
 use crate::completion::{CompletionRequest, Trigger, describe_item, gather_completion};
 use crate::diagnostics::gather_diagnostics;
 use crate::documents::TextChange;
+use crate::hidden::render_card_without_values;
 use crate::hover::{HoverInput, Problems, find_card};
 use crate::lint::{merge_diagnostics, run_lint};
 use crate::reading::{ModelView, OnScreen};
@@ -70,6 +71,16 @@ pub struct Typed {
 }
 
 impl Diagnoser {
+    /// Where a name the engine refused stands in a model's template, as the problem
+    /// of a run of dbt places it.
+    pub fn locate_refused_name(
+        &self,
+        relative: &Path,
+        name: &str,
+    ) -> Option<s2_dbt::Place> {
+        crate::dbt_runs::locate_name_in(&self.served, relative, name)
+    }
+
     /// `root` is the project folder as the engine reports paths under it.
     pub fn new(
         engine: EngineProject,
@@ -190,7 +201,11 @@ impl Diagnoser {
             },
         };
         let card = find_card(&input)?;
-        Some(s2_cards::render_card(&card.card))
+        Some(render_card_without_values(
+            &card.card,
+            Some(&self.served),
+            text,
+        ))
     }
 
     /// The list the editor shows at `at` of `text`, as the text on screen of the file

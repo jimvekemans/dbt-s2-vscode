@@ -42,7 +42,7 @@ fn find_in_sql(
         .filter(|tag| tag.span.start <= offset && offset <= tag.span.end)
         .min_by_key(|tag| tag.span.len());
     if let Some(tag) = tag {
-        return find_in_tag(world, file, text, offset, tag);
+        return find_in_tag(world, file, offset, tag);
     }
     if let Some(found) = find_macro_definition_at(world, file, offset) {
         return found;
@@ -72,7 +72,6 @@ fn find_macro_definition_at(
 fn find_in_tag(
     world: &World,
     file: &Path,
-    text: &str,
     offset: usize,
     tag: &s2_draft::JinjaTag,
 ) -> Result<Found, Refusal> {
@@ -96,7 +95,6 @@ fn find_in_tag(
             }
         }
     }
-    let _ = text;
     Err(Refusal::NoName)
 }
 

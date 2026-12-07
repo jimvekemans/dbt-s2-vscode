@@ -12,6 +12,9 @@ import {
   type ErrorHandler,
   LanguageClient,
   type LanguageClientOptions,
+  LSPErrorCodes,
+  RenameRequest,
+  ResponseError,
   RevealOutputChannelOn,
   type ServerOptions,
   State,
@@ -25,12 +28,14 @@ import type { LintOptions } from "./generated/LintOptions";
 import type { EditorOptions } from "./generated/EditorOptions";
 import type { FormatDocumentParams } from "./generated/FormatDocumentParams";
 import type { FormatDocumentResult } from "./generated/FormatDocumentResult";
-import { EDITOR_OPTIONS, FORMAT_DOCUMENT, INSTALL_PACKAGES, LINT_OPTIONS, STATUS, TEXT_ANALYSED } from "./generated/methods";
+import type { ChangePlacesParams } from "./generated/ChangePlacesParams";
+import { CHANGE_PLACES, EDITOR_OPTIONS, FORMAT_DOCUMENT, INSTALL_PACKAGES, LINT_OPTIONS, STATUS, TEXT_ANALYSED } from "./generated/methods";
 import type { StatusParams } from "./generated/StatusParams";
 import { formatReaction, SaveWindow } from "./format";
 import { EDITOR_SETTINGS, editorOptions, initializationOptions } from "./initOptions";
 import { DISABLED_RULES_SETTING } from "./lintText";
 import { PROJECT_YAML_TO_SERVER, routeOf, syncFilters, type DocumentPlace, type ProjectPlace, type Route, type SyncFilter } from "./scratch";
+import { prepareVsCodePreview } from "./renamePreview";
 import { chooseServerPath } from "./serverPath";
 import { isProjectFolderEvent } from "./watch";
 
@@ -76,6 +81,11 @@ export class ProjectServer implements vscode.Disposable {
   readonly onDidChange = this.changed.event;
   private readonly analysed = new vscode.EventEmitter<TextAnalysedParams>();
   readonly onDidAnalyse = this.analysed.event;
+  private readonly planned = new vscode.EventEmitter<ChangePlacesParams>();
+  /** A rename the server answered leaves places to the user. */
+  readonly onDidPlanChange = this.planned.event;
+  /** What the newest rename leaves to the user, for its preview. */
+  private plannedPlaces: ChangePlacesParams | undefined;
   /** The document selector the running client was started with. */
   filterKey: string | undefined;
   private generation = 0;
@@ -164,7 +174,8 @@ export class ProjectServer implements vscode.Disposable {
     return envFileCandidates(this.folder.uri.fsPath, this.projectDir, extra);
   }
 
-  private buildEnv(): Env {
+  /** The environment the server reads the project with; dbt runs in it too. */
+  buildEnv(): Env {
     const files: Env[] = [];
     let soFar: Env = { ...(process.env as Env) };
     for (const file of this.envFiles()) {
@@ -272,6 +283,7 @@ export class ProjectServer implements vscode.Disposable {
       markdown: { isTrusted: { enabledCommands: CARD_COMMANDS } },
       middleware: {
         provideDocumentFormattingEdits: (document, _options, token) => this.format(document, token),
+        provideRenameEdits: (document, position, newName, token) => this.rename(document, position, newName, token),
       },
       synchronize: { fileEvents: watcher },
       initializationFailedHandler: (error) => {
@@ -291,6 +303,11 @@ export class ProjectServer implements vscode.Disposable {
     client.onNotification(TEXT_ANALYSED, (params: TextAnalysedParams) => {
       if (generation === this.generation) this.analysed.fire(params);
     });
+    client.onNotification(CHANGE_PLACES, (params: ChangePlacesParams) => {
+      if (generation !== this.generation) return;
+      this.plannedPlaces = params;
+      this.planned.fire(params);
+    });
     client.onDidChangeState((event) => {
       if (generation !== this.generation) return;
       if (event.newState === State.Running) this.state = { kind: "running" };
@@ -307,6 +324,32 @@ export class ProjectServer implements vscode.Disposable {
       this.changed.fire(this);
       return;
     }
+  }
+
+  /** The server's rename, previewed as VS Code shows it; a refusal is shown in place. */
+  private async rename(
+    document: vscode.TextDocument,
+    position: vscode.Position,
+    newName: string,
+    token: vscode.CancellationToken,
+  ): Promise<vscode.WorkspaceEdit | null> {
+    const client = this.client;
+    if (!client) return null;
+    this.plannedPlaces = undefined;
+    const params = {
+      textDocument: client.code2ProtocolConverter.asTextDocumentIdentifier(document),
+      position: client.code2ProtocolConverter.asPosition(position),
+      newName,
+    };
+    let edit;
+    try {
+      edit = await client.sendRequest(RenameRequest.type, params, token);
+    } catch (error) {
+      if (error instanceof ResponseError && error.code === LSPErrorCodes.RequestCancelled) return null;
+      throw new Error(error instanceof Error ? error.message : String(error));
+    }
+    if (!edit || token.isCancellationRequested) return null;
+    return client.protocol2CodeConverter.asWorkspaceEdit(prepareVsCodePreview(edit, this.plannedPlaces), token);
   }
 
   private disposeWatchers(): void {
@@ -388,6 +431,9 @@ export class Projects implements vscode.Disposable {
   readonly analysed = new AnalysedTexts();
   private readonly analysedEvent = new vscode.EventEmitter<TextAnalysedParams>();
   readonly onDidAnalyse = this.analysedEvent.event;
+  private readonly plannedEvent = new vscode.EventEmitter<ChangePlacesParams>();
+  /** A rename leaves places to the user, from any server. */
+  readonly onDidPlanChange = this.plannedEvent.event;
   /** Per file: why its last format on save wrote nothing. */
   private readonly formatNotes = new Map<string, string>();
   private readonly saves = new SaveWindow();
@@ -508,6 +554,7 @@ export class Projects implements vscode.Disposable {
         if (this.analysed.note(params)) this.lineEvent.fire(params.uri);
         this.analysedEvent.fire(params);
       });
+      server.onDidPlanChange((params) => this.plannedEvent.fire(params));
       this.servers.set(dir, server);
     }
     // Which server gets scratch SQL depends on all the projects.

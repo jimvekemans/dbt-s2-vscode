@@ -16,12 +16,14 @@ s2-project.workspace = true
 s2-graph.workspace = true
 s2-engine.workspace = true
 s2-lsp.workspace = true
+s2-refactor.workspace = true
 s2-functions.workspace = true
 s2-warehouse.workspace = true
 s2-adbc.workspace = true
 s2-live.workspace = true
 s2-lint.workspace = true
 s2-sourcemap.workspace = true
+s2-dbt.workspace = true
 chrono = { version = "0.4", default-features = false, features = ["std", "clock"] }
 clap.workspace = true
 lsp-types = "0.97.0"

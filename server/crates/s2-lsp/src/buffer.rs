@@ -265,7 +265,7 @@ fn render_variants(
 }
 
 /// The variants the engine renders the model in.
-fn gather_variants(node: &ProjectNode) -> Vec<RenderVariant> {
+pub(crate) fn gather_variants(node: &ProjectNode) -> Vec<RenderVariant> {
     match node.config.materialization {
         Materialization::Incremental => {
             vec![RenderVariant::Normal, RenderVariant::FullRefresh]

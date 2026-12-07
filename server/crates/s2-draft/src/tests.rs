@@ -213,6 +213,27 @@ fn every_prefix_of_every_template_scans() {
     }
 }
 
+#[test]
+fn a_character_wider_than_a_byte_inside_a_tag_scans() {
+    let text = "{% set café = 1 %}select {{ ref(‘hub_customer’) ×}}, '日本' {{ 🙂";
+    let scan = scan_jinja(text);
+    let spans: Vec<&str> = scan.tags.iter().map(|tag| slice(text, tag.span)).collect();
+    assert_eq!(
+        spans,
+        ["{% set café = 1 %}", "{{ ref(‘hub_customer’) ×}}", "{{ 🙂"]
+    );
+    assert_eq!(scan.tags[2].closing, Closing::Unclosed);
+    let names = project_names();
+    for (cut, _) in text.char_indices().chain([(text.len(), ' ')]) {
+        let prefix = &text[..cut];
+        for tag in &scan_jinja(prefix).tags {
+            assert!(prefix.is_char_boundary(tag.inner.end), "{prefix}");
+            assert!(prefix.is_char_boundary(tag.span.end), "{prefix}");
+        }
+        prepare_scratch_text(prefix, &names);
+    }
+}
+
 fn project_names() -> ProjectNames {
     ProjectNames {
         models: ["hub_customer", "sat_customer"]

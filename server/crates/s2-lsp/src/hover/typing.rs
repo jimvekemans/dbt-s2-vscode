@@ -1,6 +1,9 @@
 //! The type of a select item or a call inside the file, from the columns the analysis
 //! resolved: what `s2_types` proves, and nothing it does not.
 
+use std::cell::RefCell;
+use std::collections::HashMap;
+
 use s2_graph::ColumnId;
 use s2_lineage::SymbolKind;
 use s2_sourcemap::TextSpan;
@@ -19,9 +22,27 @@ const MAX_DEPTH: usize = 32;
 
 /// One render of a model, with the project around it.
 pub struct ItemTypes<'a> {
-    pub analysis: &'a Analysis,
-    pub render: &'a RenderIndex,
-    pub node: &'a s2_project::NodeId,
+    analysis: &'a Analysis,
+    render: &'a RenderIndex,
+    node: &'a s2_project::NodeId,
+    /// A column read several times by each step of a chain of CTEs costs one answer
+    /// per step, not one per path. An item still being read answers none.
+    answers: RefCell<HashMap<TextSpan, Option<SqlType>>>,
+}
+
+impl<'a> ItemTypes<'a> {
+    pub fn new(
+        analysis: &'a Analysis,
+        render: &'a RenderIndex,
+        node: &'a s2_project::NodeId,
+    ) -> Self {
+        ItemTypes {
+            analysis,
+            render,
+            node,
+            answers: RefCell::new(HashMap::new()),
+        }
+    }
 }
 
 impl ItemTypes<'_> {
@@ -40,6 +61,17 @@ impl ItemTypes<'_> {
         if depth > MAX_DEPTH {
             return None;
         }
+        let known = self.answers.borrow().get(&item).cloned();
+        if let Some(answer) = known {
+            return answer;
+        }
+        self.answers.borrow_mut().insert(item, None);
+        let answer = self.read_item_type(item, depth);
+        self.answers.borrow_mut().insert(item, answer.clone());
+        answer
+    }
+
+    fn read_item_type(&self, item: TextSpan, depth: usize) -> Option<SqlType> {
         if let Some(output) = self.render.find_output(item) {
             let column = ColumnId::new(self.node, &output.name);
             return self.find_column_type(&column);

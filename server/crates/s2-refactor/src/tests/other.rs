@@ -168,3 +168,189 @@ fn or_into_the_one_yaml_file_of_its_folder() {
         "  - name: customer_keys\n    description: \"\"\n    columns:\n      - name: hub_customer_hkey\n        description: \"\"\n      - name: customer_bk\n        description: \"\"\n"
     ), "{text}");
 }
+
+#[test]
+fn expanding_a_star_keeps_what_stands_between_select_and_the_star() {
+    let columns = "\n    hub_customer_hkey,\n    customer_bk,\n    dv_load_ts\nfrom {{ ref('hub_customer') }}\n";
+    for kept in [
+        " distinct",
+        " all",
+        " straight_join",
+        " sql_no_cache",
+        " distinct straight_join",
+        " -- note",
+        " /*+ hint */",
+        " {# why #}",
+    ] {
+        let text = format!("select{kept}\n  * from {{{{ ref('hub_customer') }}}}\n");
+        let vault = Vault::rename_vault()
+            .with_files(&[("models/marts/star_modifiers.sql", &text)]);
+        let changes = expand(&vault, "models/marts/star_modifiers.sql", 2, 3)
+            .unwrap_or_else(|refusal| panic!("{kept}: {}", describe_refusal(&refusal)));
+        let after = apply_change(&vault, &changes);
+        assert_eq!(
+            after.text("models/marts/star_modifiers.sql"),
+            format!("select{kept}{columns}"),
+            "{kept}"
+        );
+    }
+}
+
+#[test]
+fn a_star_after_a_distinct_on_one_line_is_expanded_in_place() {
+    let text = "select distinct * from {{ ref('hub_customer') }} limit 5\n";
+    let vault =
+        Vault::rename_vault().with_files(&[("models/marts/star_distinct.sql", text)]);
+    let changes = expand(&vault, "models/marts/star_distinct.sql", 1, 17).unwrap();
+    let after = apply_change(&vault, &changes);
+    assert_eq!(
+        after.text("models/marts/star_distinct.sql"),
+        "select distinct\n    hub_customer_hkey,\n    customer_bk,\n    dv_load_ts\nfrom {{ ref('hub_customer') }} limit 5\n"
+    );
+}
+
+/// The `name:` of each column of the one entry of `models:`, as a YAML reader has them.
+fn read_column_names(yaml: &str) -> Vec<String> {
+    let document: dbt_yaml::Value = dbt_yaml::from_str(yaml)
+        .unwrap_or_else(|error| panic!("{error}: not YAML:\n{yaml}"));
+    let columns = document["models"][0]["columns"]
+        .as_sequence()
+        .unwrap_or_else(|| panic!("no columns in\n{yaml}"));
+    columns
+        .iter()
+        .map(|column| match &column["name"] {
+            dbt_yaml::Value::String(name, ..) => name.clone(),
+            other => panic!("a name that reads as {other:?} in\n{yaml}"),
+        })
+        .collect()
+}
+
+const ODD_NAMES: &str = "select hub_customer_hkey as `#id`, customer_bk as `% share`, dv_load_ts as `a: b`, customer_bk as `null`, customer_bk as `1st`, customer_bk as `it's \"x\"`, customer_bk as `yes`, customer_bk as `a #b`, customer_bk as `- x`, customer_bk as `é ü` from {{ ref('hub_customer') }}\n";
+const ODD_COLUMNS: [&str; 10] = [
+    "#id",
+    "% share",
+    "a: b",
+    "null",
+    "1st",
+    "it's \"x\"",
+    "yes",
+    "a #b",
+    "- x",
+    "é ü",
+];
+
+#[test]
+fn a_new_yaml_file_reads_back_the_names_it_was_written_from() {
+    let vault =
+        Vault::rename_vault().with_files(&[("models/marts/odd_names.sql", ODD_NAMES)]);
+    let changes = plan_yaml_columns(&vault.world(), &model_id("odd_names")).unwrap();
+    let text = &changes.new_files[0].text;
+    assert_eq!(read_column_names(text), ODD_COLUMNS, "{text}");
+}
+
+#[test]
+fn columns_added_to_an_entry_read_back_the_names_they_were_written_from() {
+    let yaml = "version: 2\n\nmodels:\n  - name: odd_names\n    columns:\n      - name: plain\n";
+    let vault = Vault::rename_vault().with_files(&[
+        ("models/marts/odd_names.sql", ODD_NAMES),
+        ("models/marts/odd_names.yml", yaml),
+    ]);
+    let changes = plan_yaml_columns(&vault.world(), &model_id("odd_names")).unwrap();
+    let after = apply_change(&vault, &changes);
+    let text = after.text("models/marts/odd_names.yml");
+    let mut expected = vec!["plain"];
+    expected.extend(ODD_COLUMNS);
+    assert_eq!(read_column_names(text), expected, "{text}");
+}
+
+#[test]
+fn a_value_that_yaml_would_not_read_back_as_the_same_string_is_quoted() {
+    use crate::yaml_columns::write_scalar;
+    for value in [
+        "datetime(6)",
+        "decimal(18,2)",
+        "varchar(20)",
+        "bigint unsigned",
+        "enum('a','b')",
+        "enum('a: b')",
+        "varchar(20) # note",
+        "null",
+        "Null",
+        "~",
+        "true",
+        "yes",
+        "No",
+        "on",
+        "0x1f",
+        "1e3",
+        "12",
+        "2020-01-01",
+        "12:30",
+        ".inf",
+        "- a",
+        "? a",
+        "a:",
+        "a ",
+        " a",
+        "",
+        "@a",
+        "`a`",
+        "{a}",
+        "[a]",
+        "*a",
+        "&a",
+        "!a",
+        "|a",
+        ">a",
+        "%a",
+        "tab\there",
+        "new\nline",
+        "back\\slash",
+        "q\"uote",
+        "bell\u{7}",
+        "line\u{2028}break",
+        "日本",
+    ] {
+        let written = write_scalar(value);
+        let yaml = format!("key: {written}\n");
+        let read: dbt_yaml::Value = dbt_yaml::from_str(&yaml)
+            .unwrap_or_else(|error| panic!("{value:?} as {written}: {error}"));
+        assert_eq!(read["key"].as_str(), Some(value), "{value:?} as {written}");
+    }
+    assert_eq!(write_scalar("datetime(6)"), "datetime(6)");
+    assert_eq!(write_scalar("decimal(18,2)"), "decimal(18,2)");
+    assert_eq!(write_scalar("hub_customer_hkey"), "hub_customer_hkey");
+}
+
+#[test]
+fn words_are_found_at_the_offsets_of_the_text_whatever_lowercasing_does_to_it() {
+    use crate::names::find_words;
+    fn found<'t>(text: &'t str, word: &str) -> Vec<&'t str> {
+        find_words(text, word)
+            .into_iter()
+            .map(|at| &text[at..at + word.len()])
+            .collect()
+    }
+    // U+0130 grows by a byte when lowercased, U+212A shrinks by two.
+    assert_eq!(find_words("select \u{130} as old", "old"), [13]);
+    assert_eq!(find_words("select \u{212a} as old", "old"), [14]);
+    assert_eq!(find_words("\u{130}\u{130} x \u{212a}", "x"), [5]);
+    assert_eq!(find_words("\u{130}\u{130} \u{212a} x X", "x"), [9, 11]);
+    assert_eq!(found("Old OLD old_x xold", "old"), ["Old", "OLD"]);
+    assert_eq!(found("`Ölçü` ölçü", "ölçü"), ["Ölçü", "ölçü"]);
+    // A match that is not made of whole characters is none.
+    assert!(find_words("\u{212a}", "k").is_empty());
+    assert!(find_words("\u{130}", "i").is_empty());
+    assert!(find_words("old", "").is_empty());
+}
+
+#[test]
+fn the_model_entry_at_a_place_of_a_properties_file() {
+    let vault = Vault::rename_vault();
+    let text = vault.text("models/marts/marts.yml");
+    let at = |marker: &str| text.find(marker).unwrap();
+    let found = |offset| crate::find_model_entry_at(text, offset);
+    assert_eq!(found(at("chunks: 4")), Some("customer_orders".to_string()));
+    assert_eq!(found(at("all_keys")), Some("all_keys".to_string()));
+    assert_eq!(found(at("version")), None);
+}
