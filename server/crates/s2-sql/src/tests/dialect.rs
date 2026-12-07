@@ -541,11 +541,29 @@ fn find_reading_differences() -> Found {
     found
 }
 
+/// Forms that no corpus entry holds whole. The engine's answers to query-190 and query-194
+/// stop right after `qualify` and `top`: it reads them as names. Neither form was sent.
+const NAME_FORMS: [(&str, &str); 2] = [
+    ("name-01", "select * from t qualify"),
+    ("name-02", "select a top from t"),
+];
+
+fn find_name_form_differences() -> Found {
+    NAME_FORMS
+        .into_iter()
+        .filter_map(|(id, sql)| match read_statements(sql) {
+            Ok(_) => None,
+            Err(error) => Some((id.to_string(), Difference::NotRead, error)),
+        })
+        .collect()
+}
+
 #[test]
 fn parser_reads_the_dialect_corpus_as_listed() {
     let (found, counts) = run_with_large_stack(|| {
         let (mut found, counts) = find_corpus_differences();
         found.extend(find_reading_differences());
+        found.extend(find_name_form_differences());
         (found, counts)
     });
     let mut wrong = Vec::new();

@@ -11,6 +11,7 @@
 -- documentation only; what the parser does); read-differently (a case of
 -- fixtures/live/guard/engine_reading.json: what the parser reads differs from the engine's
 -- recorded answer).
+-- Ids `name-NN` are forms that no corpus entry holds whole; their text is in the s2-sql test.
 -- The kinds not-read, read-as-other, read-differently, syntax-elsewhere, unread-read and
 -- unread-not-read are what the parser does not close: their reason starts "not closed in the
 -- alpha" (checked by the s2-sql test what_the_parser_does_not_close_says_so).
@@ -30,6 +31,8 @@ show-111 | not-read | not closed in the alpha: EXPLAIN EXTENDED / JSON / MPL / M
 show-112 | not-read | not closed in the alpha: EXPLAIN EXTENDED / JSON / MPL / MBC is not parsed
 show-113 | not-read | not closed in the alpha: EXPLAIN EXTENDED / JSON / MPL / MBC is not parsed
 show-152 | not-read | not closed in the alpha: CHECK TABLE is not parsed
+name-01 | not-read | not closed in the alpha: QUALIFY as a table alias (select * from t qualify) is read as the QUALIFY clause; the engine reads a name (query-190 stops after the word; this form was not sent)
+name-02 | not-read | not closed in the alpha: TOP as a column alias (select a top from t) is read as the start of TOP; the engine reads a name (query-194 stops after the word; this form was not sent)
 
 query-016 | read-but-refused | LIKE ... ESCAPE: MySQL syntax that SingleStore refuses as syntax; the shared MySQL reading accepts it
 query-028 | read-but-refused | = ANY / > ALL (subquery): MySQL syntax that SingleStore refuses as syntax; the shared MySQL reading accepts it
