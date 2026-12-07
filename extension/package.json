@@ -556,7 +556,7 @@
         "dbtS2.dbt.path": {
           "type": "string",
           "default": "",
-          "markdownDescription": "Path to the `dbt` that the run commands start (Build Model and the others). Empty: `dbt` on `PATH`. Only your user settings can set this, not a workspace.",
+          "markdownDescription": "The `dbt` that the run commands start (Build Model and the others). A value without a `/` (`dbtf`) is a program name, found on `PATH`; a value with one is a path, from the workspace folder when it is relative. Empty: `dbt` on `PATH`. Only your user settings can set this, not a workspace.",
           "scope": "machine"
         },
         "dbtS2.dbt.buildArgs": {
