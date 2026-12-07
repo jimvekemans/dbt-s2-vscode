@@ -141,6 +141,23 @@ async function open(file) {
   return vscode.window.showTextDocument(doc, { viewColumn: vscode.ViewColumn.One, preview: false });
 }
 
+/** Puts a file back as `original`, in the editor and on disk, whatever a step did to it; never throws. */
+async function restoreFile(file, original) {
+  try {
+    const ed = await open(file);
+    if (ed.document.isDirty) {
+      await focusEditor();
+      await vscode.commands.executeCommand("workbench.action.files.revert");
+    }
+    if (ed.document.getText() !== original) {
+      await ed.edit((edit) => edit.replace(ed.document.validateRange(new vscode.Range(0, 0, ed.document.lineCount, 0)), original));
+      await ed.document.save();
+    }
+  } catch (error) {
+    say(`[e2e]   could not restore ${file}: ${error.message}`);
+  }
+}
+
 function editor() {
   const ed = vscode.window.activeTextEditor;
   check(ed, "no active editor");
@@ -951,25 +968,34 @@ async function liveChecks() {
     const file = "models/marts/customer_orders.sql";
     const ed = await open(file);
     const uri = ed.document.uri;
-    const line = ed.document.getText().split("\n").findIndex((l) => l.trim() === "c.region,");
+    const original = ed.document.getText();
+    const line = original.split("\n").findIndex((l) => l.trim() === "c.region,");
     check(line >= 0, "no line c.region, in customer_orders");
     const whole = ed.document.lineAt(line).range;
     const fromWarehouse = () => vscode.languages.getDiagnostics(uri).filter((d) => d.source === "dbt S2 (warehouse)");
-    await ed.edit((edit) => edit.replace(whole, "    c.regionn,"));
-    await ed.document.save();
-    const [found] = await waitFor(() => (fromWarehouse().length > 0 ? fromWarehouse() : undefined), 30000, "the warehouse's problem on customer_orders");
-    const expected = golden("diagnostic-unknown-column").replace("o.statuss", "c.regionn");
-    check(found.message === expected, `message: ${found.message}, expected: ${expected}`);
-    check(found.severity === vscode.DiagnosticSeverity.Error, `severity ${SEVERITY[found.severity]}`);
-    check(found.range.start.line === line && found.range.start.character === 6, `placed at ${found.range.start.line + 1}:${found.range.start.character + 1}, expected ${line + 1}:7`);
-    await vscode.commands.executeCommand("workbench.actions.view.problems");
-    await sleep(1200);
-    const problemShot = shot("13 check on save");
-    await ed.edit((edit) => edit.replace(ed.document.lineAt(line).range, "    c.region,"));
-    await ed.document.save();
-    await waitFor(() => fromWarehouse().length === 0 || undefined, 30000, "the problem to go once fixed");
-    await vscode.commands.executeCommand("workbench.action.closePanel");
-    return { message: found.message, line: line + 1, shot: problemShot };
+    const written = "    c.regionn,";
+    try {
+      await ed.edit((edit) => edit.replace(whole, written));
+      await ed.document.save();
+      const [found] = await waitFor(() => (fromWarehouse().length > 0 ? fromWarehouse() : undefined), 30000, "the warehouse's problem on customer_orders");
+      const expected = golden("diagnostic-unknown-column").replace("o.statuss", "c.regionn");
+      check(found.message === expected, `message: ${found.message}, expected: ${expected}`);
+      check(found.severity === vscode.DiagnosticSeverity.Error, `severity ${SEVERITY[found.severity]}`);
+      // "On the column reference": it starts at the qualifier, not at the column's name.
+      const start = written.indexOf("c.regionn");
+      check(found.range.start.line === line && found.range.start.character === start, `placed at ${found.range.start.line + 1}:${found.range.start.character + 1}, expected ${line + 1}:${start + 1}`);
+      await vscode.commands.executeCommand("workbench.actions.view.problems");
+      await sleep(1200);
+      const problemShot = shot("13 check on save");
+      await restoreFile(file, original);
+      await waitFor(() => fromWarehouse().length === 0 || undefined, 30000, "the problem to go once fixed");
+      return { message: found.message, line: line + 1, shot: problemShot };
+    } finally {
+      // A failure must not leave the wrong column in the file for the steps after this one.
+      await restoreFile(file, original);
+      await waitFor(() => fromWarehouse().length === 0 || undefined, 15000, "the problem to go").catch(() => undefined);
+      await vscode.commands.executeCommand("workbench.action.closePanel");
+    }
   });
 
   await step("14 scratch SQL: Ctrl+Enter runs the SELECT under the cursor", async () => {
@@ -1014,24 +1040,29 @@ async function liveChecks() {
   });
 
   await step("15b Explain with unsaved changes: the header says the plan is of the saved version", async () => {
-    const ed = await open("models/marts/order_payments.sql");
-    await ed.edit((edit) => edit.insert(new vscode.Position(ed.document.lineCount - 1, 0), "-- not saved\n"));
-    check(ed.document.isDirty, "the edit left the file clean");
-    await vscode.commands.executeCommand("dbtS2.explain");
-    const header = await waitFor(
-      () => cdp.workbench("(() => { const p = [...document.querySelectorAll('.pane')].find(p => (p.querySelector('.pane-header')?.innerText || '').toUpperCase().includes('QUERY PLAN')); const m = p?.querySelector('.message, .tree-explorer-viewlet-tree-view-message')?.innerText || ''; return m.startsWith('order_payments') ? m : undefined; })()"),
-      30000,
-      "the plan of order_payments",
-    );
-    // The golden's header, whose time is whatever the plan took.
-    const [head, tail] = golden("plan-header-unsaved").split("0.1 s");
-    check(header.startsWith(head) && header.endsWith(tail) && /^[\d.]+ s$/.test(header.slice(head.length, header.length - tail.length)), `the plan's header: ${header}`);
-    await sleep(800);
-    const shotName = shot("15b plan of the saved version");
-    await focusEditor();
-    await vscode.commands.executeCommand("workbench.action.files.revert");
-    await waitFor(() => !editor().document.isDirty, 5000, "the unsaved change to be reverted");
-    return { header, shot: shotName };
+    const file = "models/marts/order_payments.sql";
+    const ed = await open(file);
+    const original = ed.document.getText();
+    try {
+      await ed.edit((edit) => edit.insert(new vscode.Position(ed.document.lineCount - 1, 0), "-- not saved\n"));
+      check(ed.document.isDirty, "the edit left the file clean");
+      await vscode.commands.executeCommand("dbtS2.explain");
+      const header = await waitFor(
+        () => cdp.workbench("(() => { const p = [...document.querySelectorAll('.pane')].find(p => (p.querySelector('.pane-header')?.innerText || '').toUpperCase().includes('QUERY PLAN')); const m = p?.querySelector('.message, .tree-explorer-viewlet-tree-view-message')?.innerText || ''; return m.startsWith('order_payments') ? m : undefined; })()"),
+        30000,
+        "the plan of order_payments",
+      );
+      // The golden's header, whose time is whatever the plan took.
+      const [head, tail] = golden("plan-header-unsaved").split("0.1 s");
+      check(header.startsWith(head) && header.endsWith(tail) && /^[\d.]+ s$/.test(header.slice(head.length, header.length - tail.length)), `the plan's header: ${header}`);
+      await sleep(800);
+      const shotName = shot("15b plan of the saved version");
+      await restoreFile(file, original);
+      check(!ed.document.isDirty && ed.document.getText() === original, "the unsaved change was not reverted");
+      return { header, shot: shotName };
+    } finally {
+      await restoreFile(file, original);
+    }
   });
 
   await step("16 Go Offline: 100.0% certain · offline, and the age in the tooltip", async () => {
