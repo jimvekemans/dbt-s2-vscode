@@ -36,7 +36,7 @@ const FRESH_PROCESS: &str = "DBT_S2_TEST_FRESH_PROCESS";
 
 type Test = (&'static str, fn());
 
-const TESTS: [Test; 41] = [
+const TESTS: [Test; 42] = [
     (
         "nothing_connects_before_an_explicit_go_live",
         nothing_connects_before_an_explicit_go_live,
@@ -101,6 +101,10 @@ const TESTS: [Test; 41] = [
     (
         "an_error_in_a_model_computed_on_the_fly_says_so",
         an_error_in_a_model_computed_on_the_fly_says_so,
+    ),
+    (
+        "a_refused_name_that_the_checked_model_also_has_is_found_upstream",
+        a_refused_name_that_the_checked_model_also_has_is_found_upstream,
     ),
     (
         "lineage_differing_from_the_warehouse_is_said",
@@ -693,6 +697,9 @@ impl Warehouse for ShopWarehouse {
         }
         if sql.contains("nosuch_up") {
             return Err(rejected(1054, "Unknown column 'nosuch_up' in 'field list'"));
+        }
+        if sql.contains("x.region") {
+            return Err(rejected(1054, "Unknown column 'x.region' in 'field list'"));
         }
         if sql.contains("o.region") {
             return Err(rejected(1054, "Unknown column 'o.region' in 'field list'"));
@@ -1740,6 +1747,34 @@ fn an_error_in_a_model_computed_on_the_fly_says_so() {
         problems[0]["range"]["start"],
         json!({"line": 4, "character": 8}),
         "on the ref of stg_customers: {problems:?}"
+    );
+    client.shutdown();
+}
+
+fn a_refused_name_that_the_checked_model_also_has_is_found_upstream() {
+    let (mut client, _) = start_live_client("check-upstream-qualified");
+    let upstream = "models/staging/stg_customers.sql";
+    client.save_replacing(upstream, "    region,\n", "    x.region,\n");
+    client.save_replacing(
+        upstream,
+        "{{ source('shop', 'raw_customers') }}",
+        "{{ source('shop', 'raw_customers') }} x",
+    );
+    let id = client.check(upstream);
+    assert_eq!(client.wait_for_answer(&id).unwrap()["outcome"], "rejected");
+    let file = "models/marts/customer_orders.sql";
+    let id = client.check(file);
+    let result = client.wait_for_answer(&id).unwrap();
+    assert_eq!(result["outcome"], "rejected", "{result}");
+    let sentence =
+        golden("diagnostic-upstream-on-the-fly").replace("nosuch_up", "x.region");
+    assert_eq!(result["message"], sentence);
+    let problems = client.warehouse_problems(file);
+    assert_eq!(problems[0]["message"], sentence);
+    assert_eq!(
+        problems[0]["range"]["start"],
+        json!({"line": 4, "character": 8}),
+        "on the ref of stg_customers, not on c.region: {problems:?}"
     );
     client.shutdown();
 }

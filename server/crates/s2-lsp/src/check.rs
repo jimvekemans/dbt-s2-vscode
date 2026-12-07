@@ -232,23 +232,24 @@ pub(crate) fn locate_rejection(
             let own = find_checked_render(file, resolved)
                 .map(|render| render.compiled.as_str())
                 .unwrap_or_default();
-            match find_reference(own, qualifier.as_deref(), &name) {
-                Some(_) => (place(&name, qualifier.as_deref()), None),
-                None => match find_upstream_holding(
-                    resolved,
-                    own,
-                    qualifier.as_deref(),
-                    &name,
-                ) {
-                    Some((through, holder)) => {
-                        let holder = analysis
-                            .find_project_node(holder)
-                            .map(|node| node.name.clone());
-                        (place(&through.table, None), holder)
+            let spellings = match qualifier.as_deref() {
+                Some(qualifier) => vec![Some(qualifier), None],
+                None => vec![None],
+            };
+            spellings
+                .into_iter()
+                .find_map(|qualifier| {
+                    if find_reference(own, qualifier, &name).is_some() {
+                        return Some((place(&name, qualifier), None));
                     }
-                    None => (None, None),
-                },
-            }
+                    let (through, holder) =
+                        find_upstream_holding(resolved, own, qualifier, &name)?;
+                    let holder = analysis
+                        .find_project_node(holder)
+                        .map(|node| node.name.clone());
+                    Some((place(&through.table, None), holder))
+                })
+                .unwrap_or((None, None))
         }
         ErrorTarget::Near { text, line } => {
             (locate_near(analysis, file, resolved, &text, line), None)
@@ -321,8 +322,8 @@ fn find_checked_render<'a>(
         .or_else(|| file.renders.first())
 }
 
-/// The first `qualifier.name` in the SQL, else its first `name`; the span covers both
-/// parts.
+/// The first `qualifier.name` in the SQL, or without a qualifier its first `name`; the
+/// span covers both parts.
 fn find_reference(sql: &str, qualifier: Option<&str>, name: &str) -> Option<TextSpan> {
     let tokens = s2_sql::locate_tokens(sql)?;
     let words: Vec<&s2_sql::LocatedToken> = tokens
@@ -330,22 +331,20 @@ fn find_reference(sql: &str, qualifier: Option<&str>, name: &str) -> Option<Text
         .filter(|located| !matches!(located.token, Token::Whitespace(_)))
         .collect();
     let is_word = |located: &s2_sql::LocatedToken, text: &str| matches!(&located.token, Token::Word(word) if word.value.eq_ignore_ascii_case(text));
-    let qualified = qualifier.and_then(|qualifier| {
-        words.windows(3).find_map(|three| {
-            let [first, dot, last] = three else {
-                return None;
-            };
-            (is_word(first, qualifier)
-                && matches!(dot.token, Token::Period)
-                && is_word(last, name))
-            .then(|| TextSpan::new(first.span.start, last.span.end))
-        })
-    });
-    qualified.or_else(|| {
-        words
+    let Some(qualifier) = qualifier else {
+        return words
             .iter()
             .find(|located| is_word(located, name))
-            .map(|located| located.span)
+            .map(|located| located.span);
+    };
+    words.windows(3).find_map(|three| {
+        let [first, dot, last] = three else {
+            return None;
+        };
+        (is_word(first, qualifier)
+            && matches!(dot.token, Token::Period)
+            && is_word(last, name))
+        .then(|| TextSpan::new(first.span.start, last.span.end))
     })
 }
 
