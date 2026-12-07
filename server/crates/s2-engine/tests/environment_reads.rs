@@ -17,11 +17,12 @@ const SHORT: &str = "abc";
 const PASSWORD: &str = "pw-0815-made-up";
 
 /// A model, and where its render first read the environment: the length of the output
-/// by then, the tags that had ended, the tags there are, the variable asked for.
+/// by then, the tags that had ended, the tags there are, the output since the last of
+/// those, the variable asked for.
 struct Shape {
     name: &'static str,
     text: &'static str,
-    read: Option<(usize, usize, usize, Option<&'static str>)>,
+    read: Option<(usize, usize, usize, usize, Option<&'static str>)>,
     /// What a card shows of the compiled SQL.
     shown: &'static str,
 }
@@ -30,55 +31,55 @@ const SHAPES: &[Shape] = &[
     Shape {
         name: "direct",
         text: "select '{{ env_var(\"S2_READS_TOKEN\") }}' as t\n",
-        read: Some((8, 0, 1, Some("S2_READS_TOKEN"))),
+        read: Some((8, 0, 1, 8, Some("S2_READS_TOKEN"))),
         shown: "select '{{ env_var(\"S2_READS_TOKEN\") }}' as t",
     },
     Shape {
         name: "joined",
         text: "select '{{ env_var(\"S2_READS_TOKEN\") }}_suffix' as t\n",
-        read: Some((8, 0, 1, Some("S2_READS_TOKEN"))),
+        read: Some((8, 0, 1, 8, Some("S2_READS_TOKEN"))),
         shown: "select '{{ env_var(\"S2_READS_TOKEN\") }}_suffix' as t",
     },
     Shape {
         name: "upper",
         text: "select '{{ env_var(\"S2_READS_TOKEN\") | upper }}' as t\n",
-        read: Some((8, 0, 1, Some("S2_READS_TOKEN"))),
+        read: Some((8, 0, 1, 8, Some("S2_READS_TOKEN"))),
         shown: "select '{{ env_var(\"S2_READS_TOKEN\") | upper }}' as t",
     },
     Shape {
         name: "short",
         text: "select '{{ env_var(\"S2_READS_SHORT\") }}' as t\n",
-        read: Some((8, 0, 1, Some("S2_READS_SHORT"))),
+        read: Some((8, 0, 1, 8, Some("S2_READS_SHORT"))),
         shown: "select '{{ env_var(\"S2_READS_SHORT\") }}' as t",
     },
     Shape {
         name: "built",
         text: "select '{{ env_var(\"S2_READS_\" ~ \"TOKEN\") }}' as t\n",
-        read: Some((8, 0, 1, Some("S2_READS_TOKEN"))),
+        read: Some((8, 0, 1, 8, Some("S2_READS_TOKEN"))),
         shown: "select '{{ env_var(\"S2_READS_\" ~ \"TOKEN\") }}' as t",
     },
     Shape {
         name: "wrapper",
         text: "select '{{ get_env(\"S2_READS_TOKEN\") }}' as t\n",
-        read: Some((8, 0, 1, Some("S2_READS_TOKEN"))),
+        read: Some((8, 0, 1, 8, Some("S2_READS_TOKEN"))),
         shown: "select '{{ get_env(\"S2_READS_TOKEN\") }}' as t",
     },
     Shape {
         name: "kept",
         text: "{% set t = env_var(\"S2_READS_TOKEN\") %}select 1 as a, '{{ t }}' as t\n",
-        read: Some((0, 1, 2, Some("S2_READS_TOKEN"))),
+        read: Some((0, 1, 2, 0, Some("S2_READS_TOKEN"))),
         shown: "select 1 as a, '{{ t }}' as t",
     },
     Shape {
         name: "only_if",
         text: "select 1 as a {% if env_var(\"S2_READS_TOKEN\") == 'x' %}, 2 as b{% endif %}\n",
-        read: Some((14, 1, 1, Some("S2_READS_TOKEN"))),
+        read: Some((14, 1, 1, 0, Some("S2_READS_TOKEN"))),
         shown: "select 1 as a",
     },
     Shape {
         name: "project_variable",
         text: "select '{{ var(\"token_var\") }}' as t\n",
-        read: Some((8, 0, 1, None)),
+        read: Some((8, 0, 1, 8, None)),
         shown: "select '{{ var(\"token_var\") }}' as t",
     },
     Shape {
@@ -96,38 +97,76 @@ const SHAPES: &[Shape] = &[
     Shape {
         name: "after_a_ref",
         text: "select a from {{ ref('none') }} where t = '{{ env_var(\"S2_READS_TOKEN\") }}'\n",
-        read: Some((44, 1, 2, Some("S2_READS_TOKEN"))),
+        read: Some((44, 1, 2, 12, Some("S2_READS_TOKEN"))),
         shown: "select a from `analytics`.`none` where t = '{{ env_var(\"S2_READS_TOKEN\") }}'",
+    },
+    // A Jinja comment that names env_var reads nothing.
+    Shape {
+        name: "comment_in_the_template",
+        text: "{# env_var is not used here #}\nselect 1 as a\n",
+        read: None,
+        shown: "\nselect 1 as a",
+    },
+    Shape {
+        name: "comment_in_a_macro",
+        text: "select {{ commented() }} as a\n",
+        read: None,
+        shown: "select 1 as a",
+    },
+    // A call or filter block is no call of its own in the fork's spans.
+    Shape {
+        name: "call_block",
+        text: "select 1 as a, {% call wrapper_call() %}'{{ env_var(\"S2_READS_TOKEN\") }}'{% endcall %} as tok\n",
+        read: Some((15, 1, 1, 0, Some("S2_READS_TOKEN"))),
+        shown: "select 1 as a, {{ … }} as tok",
+    },
+    Shape {
+        name: "call_block_then_macro",
+        text: "select 1 as a, {% call wrapper_call() %}'{{ env_var(\"S2_READS_TOKEN\") }}'{% endcall %} as tok, {{ plain_col('one') }} as p\n",
+        read: Some((15, 1, 2, 0, Some("S2_READS_TOKEN"))),
+        shown: "select 1 as a, {{ … }} as tok, {{ plain_col('one') }} as p",
+    },
+    Shape {
+        name: "filter_block",
+        text: "select 1 as a, '{% filter upper %}{{ env_var(\"S2_READS_TOKEN\") }}{% endfilter %}' as tok\n",
+        read: Some((16, 1, 1, 0, Some("S2_READS_TOKEN"))),
+        shown: "select 1 as a, '{{ … }}' as tok",
+    },
+    Shape {
+        name: "filter_block_then_macro",
+        text: "select 1 as a, '{% filter upper %}{{ env_var(\"S2_READS_TOKEN\") }}{% endfilter %}' as tok, {{ plain_col('one') }} as p\n",
+        read: Some((16, 1, 2, 0, Some("S2_READS_TOKEN"))),
+        shown: "select 1 as a, '{{ … }}' as tok, {{ plain_col('one') }} as p",
     },
     // The fork does not report these calls by the name `env_var`.
     Shape {
         name: "in_a_string",
         text: "select '{{ render(\"{{ env_var('S2_READS_TOKEN') }}\") }}' as t\n",
-        read: Some((8, 0, 1, None)),
+        read: Some((8, 0, 1, 8, None)),
         shown: "select '{{ render(\"{{ env_var('S2_READS_TOKEN') }}\") }}' as t",
     },
     Shape {
         name: "in_a_dict",
         text: "{% set d = {'k': env_var} %}select '{{ d.k(\"S2_READS_TOKEN\") }}' as t\n",
-        read: Some((0, 1, 2, None)),
+        read: Some((0, 1, 2, 0, None)),
         shown: "select '{{ d.k(\"S2_READS_TOKEN\") }}' as t",
     },
     Shape {
         name: "as_an_argument",
         text: "select '{{ apply(env_var, \"S2_READS_TOKEN\") }}' as t\n",
-        read: Some((8, 0, 1, None)),
+        read: Some((8, 0, 1, 8, None)),
         shown: "select '{{ apply(env_var, \"S2_READS_TOKEN\") }}' as t",
     },
     Shape {
         name: "aliased_in_a_macro",
         text: "select '{{ alias_read(\"S2_READS_TOKEN\") }}' as t\n",
-        read: Some((8, 0, 1, None)),
+        read: Some((8, 0, 1, 8, None)),
         shown: "select '{{ alias_read(\"S2_READS_TOKEN\") }}' as t",
     },
     Shape {
         name: "unseen_before_seen",
         text: "select '{{ render(\"{{ env_var('S2_READS_TOKEN') }}\") }}', '{{ env_var(\"S2_READS_SHORT\") }}'\n",
-        read: Some((8, 0, 2, None)),
+        read: Some((8, 0, 2, 8, None)),
         shown: "select '{{ render(\"{{ env_var('S2_READS_TOKEN') }}\") }}', '{{ env_var(\"S2_READS_SHORT\") }}'",
     },
 ];
@@ -253,7 +292,10 @@ fn prepare_project(root: &Path) {
         "macros/env_macros.sql",
         "{% macro get_env(name) %}{{ env_var(name) }}{% endmacro %}\n\
          {% macro apply(f, name) %}{{ f(name) }}{% endmacro %}\n\
-         {% macro alias_read(name) %}{% set f = env_var %}{{ f(name) }}{% endmacro %}\n",
+         {% macro alias_read(name) %}{% set f = env_var %}{{ f(name) }}{% endmacro %}\n\
+         {% macro commented() %}{# env_var is not used here #}1{% endmacro %}\n\
+         {% macro wrapper_call() %}wrap({{ caller() }}){% endmacro %}\n\
+         {% macro plain_col(name) %}coalesce({{ name }}, 0){% endmacro %}\n",
     );
     for shape in SHAPES {
         write(&format!("models/{}.sql", shape.name), shape.text);
@@ -278,15 +320,20 @@ fn model_id(name: &str) -> NodeId {
     NodeId(format!("model.env_reads.{name}"))
 }
 
-fn describe_read(read: Option<(usize, usize, usize, Option<&str>)>) -> EnvironmentRead {
+fn describe_read(
+    read: Option<(usize, usize, usize, usize, Option<&str>)>,
+) -> EnvironmentRead {
     match read {
         None => EnvironmentRead::Never,
-        Some((offset, calls_before, calls, variable)) => EnvironmentRead::At {
-            offset,
-            calls_before,
-            calls,
-            variable: variable.map(str::to_string),
-        },
+        Some((offset, calls_before, calls, after_previous, variable)) => {
+            EnvironmentRead::At {
+                offset,
+                calls_before,
+                calls,
+                after_previous,
+                variable: variable.map(str::to_string),
+            }
+        }
     }
 }
 

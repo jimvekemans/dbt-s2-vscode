@@ -16,6 +16,21 @@ use s2_sourcemap::EnvironmentRead;
 
 const ENV_VAR: &str = "env_var";
 
+/// Whether `text` mentions `env_var` outside its Jinja comments.
+pub(crate) fn mentions_env_var(text: &str) -> bool {
+    let mut rest = text;
+    while let Some(start) = rest.find("{#") {
+        if rest[..start].contains(ENV_VAR) {
+            return true;
+        }
+        rest = match rest[start..].find("#}") {
+            Some(end) => &rest[start + end + 2..],
+            None => "",
+        };
+    }
+    rest.contains(ENV_VAR)
+}
+
 /// What in the project reads the environment where the fork's call hooks cannot see it.
 #[derive(Debug, Default)]
 pub(crate) struct EnvironmentSources {
@@ -43,7 +58,7 @@ pub(crate) fn prepare_listeners(
     let reads = Rc::new(EnvironmentReadListener {
         location,
         sources,
-        source: source.contains(ENV_VAR).then(|| source.to_string()),
+        source: mentions_env_var(source).then(|| source.to_string()),
         calls: default.clone(),
         first: RefCell::new(None),
         called: Cell::new(false),
@@ -144,7 +159,7 @@ impl EnvironmentReadListener {
             calls.iter().find_map(|(tag, output)| {
                 let text =
                     source.get(tag.start_offset as usize..tag.end_offset as usize)?;
-                text.contains(ENV_VAR).then_some(output.start_offset)
+                mentions_env_var(text).then_some(output.start_offset)
             })
         });
         let first = self.first.borrow();
@@ -157,10 +172,15 @@ impl EnvironmentReadListener {
             (Some(read), _) => (read.offset, read.variable.clone()),
         };
         let offset = offset as usize;
+        let calls_before = find_calls_before(calls, offset);
+        let ended = calls_before
+            .checked_sub(1)
+            .map_or(0, |previous| calls[previous].1.end_offset as usize);
         EnvironmentRead::At {
             offset,
-            calls_before: find_calls_before(calls, offset),
+            calls_before,
             calls: calls.len(),
+            after_previous: offset.saturating_sub(ended),
             variable,
         }
     }
@@ -226,5 +246,20 @@ impl RenderingEventListener for EnvironmentReadListener {
             }
             _ => {}
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_jinja_comment_that_names_env_var_is_no_mention() {
+        assert!(mentions_env_var("select {{ env_var('A') }}"));
+        assert!(!mentions_env_var("{# env_var is not used #}select 1"));
+        assert!(mentions_env_var("{# a #}select {{ env_var('A') }}{# b #}"));
+        assert!(mentions_env_var("select env_var {# a #}"));
+        assert!(!mentions_env_var("{# unclosed env_var"));
+        assert!(!mentions_env_var("select 1"));
     }
 }

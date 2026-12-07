@@ -38,6 +38,8 @@ pub enum EnvironmentRead {
         /// How many of the `calls` macro calls had ended by then.
         calls_before: usize,
         calls: usize,
+        /// The output written since the last of those calls ended.
+        after_previous: usize,
         /// What it asked for, when it asked for one variable.
         variable: Option<String>,
     },
@@ -290,36 +292,50 @@ impl SourceMap {
 pub const UNKNOWN_TAG: &str = "{{ … }}";
 
 /// The compiled offset from which Jinja's output is shown as its tags: none when the
-/// render never read the environment, 0 when it did not say where.
+/// render never read the environment, 0 when it did not say where. The read is placed
+/// from the call that ended before it, so what a block the fork does not record wrote
+/// is after it; the start of the next call moves it earlier, never later.
 fn locate_first_read(
     read: &EnvironmentRead,
     calls: &[SpanPair],
     template: &str,
     compiled: &str,
 ) -> Option<usize> {
-    match read {
-        EnvironmentRead::Never => None,
-        EnvironmentRead::Unknown => Some(0),
-        EnvironmentRead::At {
-            calls_before,
-            calls: recorded,
-            ..
-        } => {
-            if *recorded != calls.len() {
-                return Some(0);
-            }
-            let Some(next) = calls.get(*calls_before) else {
-                return Some(compiled.len());
-            };
-            let found = template
-                .get(next.template.start..next.template.end)
+    let EnvironmentRead::At {
+        calls_before,
+        calls: recorded,
+        after_previous,
+        ..
+    } = read
+    else {
+        return match read {
+            EnvironmentRead::Never => None,
+            _ => Some(0),
+        };
+    };
+    let is_found = |call: &SpanPair| {
+        template
+            .get(call.template.start..call.template.end)
+            .is_some()
+            && compiled
+                .get(call.rendered.start..call.rendered.end)
                 .is_some()
-                && compiled
-                    .get(next.rendered.start..next.rendered.end)
-                    .is_some();
-            Some(if found { next.rendered.start } else { 0 })
-        }
+    };
+    if *recorded != calls.len() {
+        return Some(0);
     }
+    let after_read = match calls_before.checked_sub(1).map(|previous| &calls[previous])
+    {
+        Some(previous) if !is_found(previous) => return Some(0),
+        Some(previous) => previous.rendered.end + after_previous,
+        None => *after_previous,
+    };
+    let before_next = match calls.get(*calls_before) {
+        Some(next) if !is_found(next) => return Some(0),
+        Some(next) => next.rendered.start,
+        None => compiled.len(),
+    };
+    Some(after_read.min(before_next))
 }
 
 /// Where dbt pastes the model's own render when it puts ephemeral CTEs in front of a

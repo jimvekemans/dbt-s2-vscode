@@ -37,6 +37,7 @@ use crate::environment::{
     gather_package_variables,
 };
 use crate::packages::{check_packages, find_install_path};
+use crate::reads::mentions_env_var;
 use crate::reported::{
     Reparsed, ReportedProblems, gather_located_errors, take_reported_errors,
 };
@@ -978,7 +979,6 @@ fn prepare_feature_stack(
     stack.configure(&config).into()
 }
 
-/// What a macro file's block defines: a macro, a materialization or a test.
 /// `package.macro` of each macro whose text mentions `env_var`.
 fn gather_macros_reading_environment(
     project: &dyn dbt_compilation::traits::CompiledProject,
@@ -988,11 +988,12 @@ fn gather_macros_reading_environment(
         .macros
         .macros
         .values()
-        .filter(|found| found.macro_sql.contains("env_var"))
+        .filter(|found| mentions_env_var(&found.macro_sql))
         .map(|found| format!("{}.{}", found.package_name, found.name))
         .collect()
 }
 
+/// What a macro file's block defines: a macro, a materialization or a test.
 fn read_macro_kind(macro_sql: &str) -> MacroFactKind {
     let word = macro_sql
         .trim_start()

@@ -591,6 +591,10 @@ fn model_reading_the_environment(read_by: Option<usize>) -> Fixture {
             offset: fixture.spans.macro_calls[call].rendered.start,
             calls_before: call,
             calls,
+            after_previous: fixture.spans.macro_calls[call].rendered.start
+                - call.checked_sub(1).map_or(0, |previous| {
+                    fixture.spans.macro_calls[previous].rendered.end
+                }),
             variable: Some("S2_TOKEN".to_string()),
         },
     };
@@ -640,6 +644,7 @@ fn a_render_that_read_the_environment_after_every_call_shows_its_compiled_text()
         offset: fixture.rendered.len(),
         calls_before: calls,
         calls,
+        after_previous: 1,
         variable: None,
     };
     let (_, compiled, _) = fixture.source_map();
@@ -693,6 +698,7 @@ fn text_a_block_wrote_is_shown_as_an_ellipsis_but_its_literal_text_is_not_touche
         offset: find(&fixture.rendered, "x_a").start,
         calls_before: 0,
         calls,
+        after_previous: find(&fixture.rendered, "x_a").start,
         variable: None,
     };
     let (template, compiled, source_map) = fixture.source_map();
@@ -742,4 +748,47 @@ fn ephemeral_sql_injected_into_a_render_that_read_the_environment_is_shown_as_an
         TextSpan::new(0, compiled.len()),
     );
     assert_eq!(shown, "{{ … }}select c from {{ ref('eph') }}");
+}
+
+/// `select a, <block output> as t from <call>`: a call block, which the fork does not
+/// record as a call of its own, wrote the output after the read.
+fn model_with_an_unrecorded_block(followed_by_a_call: bool) -> Fixture {
+    let mut fixture = Fixture::default();
+    fixture.literal("select a, ");
+    let offset = fixture.rendered.len();
+    fixture.tag("{% call wrap() %}'{{ env_var('S2_TOKEN') }}'{% endcall %}");
+    fixture.push_rendered("wrap('tok-12345')");
+    fixture.literal(" as t from ");
+    let mut calls = 0;
+    if followed_by_a_call {
+        fixture.macro_call("{{ ref('orders') }}", "analytics.orders");
+        calls = 1;
+    } else {
+        fixture.literal("orders");
+    }
+    fixture.spans.environment = EnvironmentRead::At {
+        offset,
+        calls_before: 0,
+        calls,
+        after_previous: offset,
+        variable: Some("S2_TOKEN".to_string()),
+    };
+    fixture
+}
+
+#[test]
+fn what_a_block_wrote_after_the_read_is_not_shown_as_compiled_even_when_no_call_follows()
+ {
+    assert_eq!(
+        show(&model_with_an_unrecorded_block(false)),
+        "select a, {{ … }} as t from orders"
+    );
+}
+
+#[test]
+fn what_a_block_wrote_before_the_next_call_is_not_shown_as_compiled() {
+    assert_eq!(
+        show(&model_with_an_unrecorded_block(true)),
+        "select a, {{ … }} as t from {{ ref('orders') }}"
+    );
 }
