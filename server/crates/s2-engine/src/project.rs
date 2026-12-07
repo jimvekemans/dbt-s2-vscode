@@ -1,6 +1,6 @@
 //! `EngineProject`: the `ProjectSource` adapter over the in-process fork.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -34,6 +34,7 @@ use crate::driver::{
 };
 use crate::environment::{
     check_environment, check_gitignore, gather_environment_variables,
+    gather_package_variables,
 };
 use crate::packages::{check_packages, find_install_path};
 use crate::reported::{
@@ -322,6 +323,7 @@ impl EngineProject {
         };
         let mut base =
             prepare_base_snapshot(compiled.project.as_ref(), &self.project_dir)?;
+        self.note_ephemerals(&base);
         base.load_problems = self.update_load_problems(None, Reparsed::Everything);
         self.client.update_relations(&base);
         self.client
@@ -362,6 +364,18 @@ impl EngineProject {
         Ok(snapshot)
     }
 
+    /// Where the SQL of the ephemeral models comes from, for the renders that read them.
+    fn note_ephemerals(&self, base: &ProjectSnapshot) {
+        let ephemerals: BTreeMap<String, PathBuf> = base
+            .nodes
+            .values()
+            .filter(|node| node.is_ephemeral())
+            .filter_map(|node| Some((node.id.0.clone(), node.file_path.clone()?)))
+            .collect();
+        self.spans
+            .update_sources(|sources| sources.ephemerals = ephemerals);
+    }
+
     /// YAML-declared sources and seeds, under the warehouse columns the client already
     /// had: those outrank YAML and survive a reload.
     fn prepare_introspection_catalog(&self, base: &ProjectSnapshot) -> Catalog {
@@ -400,6 +414,7 @@ impl EngineProject {
         let mut loaded = self.loaded.take().expect("checked above");
         let mut base =
             prepare_base_snapshot(compiled.project.as_ref(), &self.project_dir)?;
+        self.note_ephemerals(&base);
         base.load_problems = self
             .update_load_problems(None, Reparsed::ChangedFiles { now_loaded: &base });
         self.client.update_relations(&base);
@@ -612,7 +627,8 @@ impl EngineProject {
         if let Ok(project_yml) =
             std::fs::read_to_string(self.project_dir.join("dbt_project.yml"))
         {
-            let variables = gather_environment_variables(&project_yml);
+            let mut variables = gather_environment_variables(&project_yml);
+            variables.extend(gather_package_variables(&self.install_path));
             self.spans
                 .update_sources(|sources| sources.variables = variables);
         }
@@ -741,6 +757,7 @@ impl EngineProject {
         let listeners = Arc::new(BufferSpanFactory::new(
             self.client.clone(),
             self.spans.find_sources(),
+            self.spans.gather_ephemerals_reading_environment(),
         ));
         let span = dbt_common::tracing::create_root_info_span(
             dbt_common::tracing::invocation::create_invocation_attributes(

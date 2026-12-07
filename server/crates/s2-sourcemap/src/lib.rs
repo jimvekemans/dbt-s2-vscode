@@ -142,6 +142,11 @@ impl SourceMap {
         }
     }
 
+    /// Whether the render read the environment at all.
+    pub fn reads_environment(&self) -> bool {
+        self.environment_from.is_some()
+    }
+
     /// Whether `compiled` starts where the environment was read or after.
     pub fn is_read_before(&self, compiled: TextSpan) -> bool {
         self.environment_from
@@ -184,7 +189,8 @@ impl SourceMap {
     }
 
     /// The tags whose output overlaps `produced`; `{{ … }}` for what no call of its own
-    /// wrote (a block's body, injected text).
+    /// wrote (a block's body, injected text: the fork records that as a call with no
+    /// template text).
     fn describe_tags(&self, template: &str, produced: TextSpan) -> String {
         let mut tags = String::new();
         let mut cursor = produced.start;
@@ -196,7 +202,9 @@ impl SourceMap {
             if call.rendered.start > cursor {
                 tags.push_str(UNKNOWN_TAG);
             }
-            let written = template.get(call.template.start..call.template.end);
+            let written = template
+                .get(call.template.start..call.template.end)
+                .filter(|written| !written.is_empty());
             tags.push_str(written.unwrap_or(UNKNOWN_TAG));
             cursor = cursor.max(call.rendered.end);
         }
@@ -279,7 +287,7 @@ impl SourceMap {
 }
 
 /// What a card shows of text no tag can be named for.
-const UNKNOWN_TAG: &str = "{{ … }}";
+pub const UNKNOWN_TAG: &str = "{{ … }}";
 
 /// The compiled offset from which Jinja's output is shown as its tags: none when the
 /// render never read the environment, 0 when it did not say where.

@@ -132,6 +132,25 @@ const SHAPES: &[Shape] = &[
     },
 ];
 
+/// Ephemeral models, and models that read them.
+const EPHEMERAL_MODELS: &[(&str, &str)] = &[
+    (
+        "eph_reading",
+        "{{ config(materialized='ephemeral') }}\nselect '{{ env_var(\"S2_READS_TOKEN\") }}' as c\n",
+    ),
+    (
+        "eph_outer",
+        "{{ config(materialized='ephemeral') }}\nselect c from {{ ref('eph_reading') }}\n",
+    ),
+    (
+        "eph_plain",
+        "{{ config(materialized='ephemeral') }}\nselect 1 as c\n",
+    ),
+    ("down_direct", "select c from {{ ref('eph_reading') }}\n"),
+    ("down_chain", "select c from {{ ref('eph_outer') }}\n"),
+    ("down_plain", "select c from {{ ref('eph_plain') }}\n"),
+];
+
 type Test = (&'static str, fn());
 
 const TESTS: &[Test] = &[
@@ -142,6 +161,10 @@ const TESTS: &[Test] = &[
     (
         "every_shape_is_shown_as_its_tags_from_the_first_read_on",
         every_shape_is_shown_as_its_tags_from_the_first_read_on,
+    ),
+    (
+        "a_render_with_the_sql_of_an_ephemeral_model_that_read_the_environment_counts_as_read_from_its_start",
+        a_render_with_the_sql_of_an_ephemeral_model_that_read_the_environment_counts_as_read_from_its_start,
     ),
     ("target_holds_no_password", target_holds_no_password),
     (
@@ -234,6 +257,9 @@ fn prepare_project(root: &Path) {
     );
     for shape in SHAPES {
         write(&format!("models/{}.sql", shape.name), shape.text);
+    }
+    for (name, text) in EPHEMERAL_MODELS {
+        write(&format!("models/{name}.sql"), text);
     }
 }
 
@@ -354,5 +380,47 @@ fn a_render_keeps_its_read_and_its_literal_runs_together() {
     assert_eq!(
         show_render(&update.snapshot, &project, "direct"),
         "select '{{ env_var(\"S2_READS_SHORT\") }}' as t, 2 as b"
+    );
+}
+
+fn a_render_with_the_sql_of_an_ephemeral_model_that_read_the_environment_counts_as_read_from_its_start()
+ {
+    let (engine, snapshot, project) = load("ephemeral");
+    for name in ["down_direct", "down_chain"] {
+        let text = EPHEMERAL_MODELS
+            .iter()
+            .find(|(model, _)| *model == name)
+            .unwrap()
+            .1;
+        let buffer = engine
+            .render_buffer(&model_id(name), RenderVariant::Normal, text)
+            .unwrap();
+        assert!(
+            buffer.sql.contains(TOKEN),
+            "the SQL is injected: {}",
+            buffer.sql
+        );
+        assert_eq!(buffer.spans.environment, EnvironmentRead::Unknown, "{name}");
+        let shown = show_render(&snapshot, &project, name);
+        assert!(!shown.contains(TOKEN), "{name}: {shown}");
+        assert!(shown.starts_with("{{ … }}"), "{name}: {shown}");
+        assert!(
+            shown.contains("select c from {{ ref('eph_"),
+            "{name}: {shown}"
+        );
+    }
+    let plain = EPHEMERAL_MODELS
+        .iter()
+        .find(|(model, _)| *model == "down_plain")
+        .unwrap()
+        .1;
+    let buffer = engine
+        .render_buffer(&model_id("down_plain"), RenderVariant::Normal, plain)
+        .unwrap();
+    assert_eq!(buffer.spans.environment, EnvironmentRead::Never);
+    let shown = show_render(&snapshot, &project, "down_plain");
+    assert!(
+        shown.contains("select 1 as c"),
+        "an ephemeral model that read nothing is shown: {shown}"
     );
 }

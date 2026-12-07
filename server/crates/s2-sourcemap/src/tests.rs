@@ -720,3 +720,26 @@ fn the_environment_is_read_from_where_the_first_read_put_the_call() {
     assert!(!never.is_read_before(call));
     assert_eq!(never.environment_variable(), None);
 }
+
+#[test]
+fn ephemeral_sql_injected_into_a_render_that_read_the_environment_is_shown_as_an_ellipsis()
+ {
+    let mut fixture = Fixture::default();
+    fixture.literal("select c from ");
+    fixture.macro_call("{{ ref('eph') }}", "__dbt__cte__eph");
+    let injected = "with __dbt__cte__eph as (select 'tok-12345' as c)\n";
+    fixture.inject(0, injected);
+    fixture.spans.environment = EnvironmentRead::Unknown;
+    let (template, compiled, mut spans) = fixture.build();
+    spans.macro_calls.push(SpanPair {
+        template: TextSpan::new(0, 0),
+        rendered: TextSpan::new(0, injected.len()),
+    });
+    let source_map = SourceMap::from_render_spans(&spans, &template, &compiled);
+    let shown = source_map.show_compiled(
+        &template,
+        &compiled,
+        TextSpan::new(0, compiled.len()),
+    );
+    assert_eq!(shown, "{{ … }}select c from {{ ref('eph') }}");
+}

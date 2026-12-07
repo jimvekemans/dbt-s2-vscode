@@ -27,7 +27,7 @@ use minijinja::MacroSpans;
 use minijinja::listener::RenderingEventListener;
 
 use s2_project::RenderVariant;
-use s2_sourcemap::{RenderSpans, SpanPair, TextSpan};
+use s2_sourcemap::{EnvironmentRead, RenderSpans, SpanPair, TextSpan};
 
 use crate::client::CatalogClient;
 use crate::reads::{EnvironmentSources, find_environment_read, prepare_listeners};
@@ -104,9 +104,32 @@ impl SpanRecordingFactory {
         let mut changed = EnvironmentSources {
             variables: sources.variables.clone(),
             macros: sources.macros.clone(),
+            ephemerals: sources.ephemerals.clone(),
         };
         update(&mut changed);
         *sources = Arc::new(changed);
+    }
+
+    /// Whether the last render of an ephemeral model read the environment, or is not
+    /// known. Ephemeral models render in the normal variant only.
+    fn reads_environment(&self, file: &Path) -> bool {
+        let key = (RenderVariant::Normal, file.to_path_buf());
+        let spans = self.spans.lock().unwrap();
+        spans
+            .get(&key)
+            .is_none_or(|spans| spans.environment != EnvironmentRead::Never)
+    }
+
+    /// The files of the ephemeral models whose renders read the environment, or are
+    /// not known.
+    pub fn gather_ephemerals_reading_environment(&self) -> BTreeSet<PathBuf> {
+        let sources = self.find_sources();
+        sources
+            .ephemerals
+            .values()
+            .filter(|file| self.reads_environment(file))
+            .cloned()
+            .collect()
     }
 
     pub fn find_sources(&self) -> Arc<EnvironmentSources> {
@@ -230,7 +253,9 @@ impl RenderingEventListenerFactory for SpanRecordingFactory {
         listener: Rc<dyn RenderingEventListener>,
     ) {
         self.client.end_render(filename);
-        if let Some(environment) = find_environment_read(&listener) {
+        if let Some(reads) = find_environment_read(&listener) {
+            let environment =
+                reads.include_ephemerals(|file| self.reads_environment(file));
             self.update_spans(filename, |spans| spans.environment = environment);
         }
         if let Some(default_listener) = listener

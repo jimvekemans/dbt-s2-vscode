@@ -2,6 +2,7 @@
 //! last render pass, the way `renderable/default.rs` renders it, minus every write
 //! (compiled-SQL cache, ephemeral files) and minus the shared span records.
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
@@ -38,6 +39,8 @@ pub(crate) struct BufferSpanFactory {
     inner: DefaultRenderingEventListenerFactory,
     client: Arc<CatalogClient>,
     sources: Arc<EnvironmentSources>,
+    /// The ephemeral models whose saved renders read the environment, or are not known.
+    ephemerals_reading: BTreeSet<PathBuf>,
     spans: Mutex<RenderSpans>,
 }
 
@@ -45,11 +48,13 @@ impl BufferSpanFactory {
     pub fn new(
         client: Arc<CatalogClient>,
         sources: Arc<EnvironmentSources>,
+        ephemerals_reading: BTreeSet<PathBuf>,
     ) -> BufferSpanFactory {
         BufferSpanFactory {
             inner: DefaultRenderingEventListenerFactory::default(),
             client,
             sources,
+            ephemerals_reading,
             spans: Mutex::new(RenderSpans::default()),
         }
     }
@@ -85,8 +90,9 @@ impl RenderingEventListenerFactory for BufferSpanFactory {
         listener: Rc<dyn RenderingEventListener>,
     ) {
         self.client.end_render(filename);
-        if let Some(environment) = find_environment_read(&listener) {
-            self.spans.lock().unwrap().environment = environment;
+        if let Some(reads) = find_environment_read(&listener) {
+            self.spans.lock().unwrap().environment =
+                reads.include_ephemerals(|file| self.ephemerals_reading.contains(file));
         }
         if let Some(default_listener) = listener
             .as_any()

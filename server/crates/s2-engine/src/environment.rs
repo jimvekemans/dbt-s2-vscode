@@ -160,6 +160,20 @@ pub(crate) fn gather_environment_variables(project_yml: &str) -> BTreeSet<String
     names
 }
 
+/// As `gather_environment_variables`, over the dbt_project.yml of each installed package.
+pub(crate) fn gather_package_variables(install_path: &Path) -> BTreeSet<String> {
+    let Ok(packages) = std::fs::read_dir(install_path) else {
+        return BTreeSet::new();
+    };
+    packages
+        .flatten()
+        .filter_map(|package| {
+            std::fs::read_to_string(package.path().join("dbt_project.yml")).ok()
+        })
+        .flat_map(|project_yml| gather_environment_variables(&project_yml))
+        .collect()
+}
+
 fn collect_defined_from_environment(vars: &Value, names: &mut BTreeSet<String>) {
     let Some(vars) = vars.as_mapping() else {
         return;
@@ -366,5 +380,31 @@ vars:
         );
         assert!(gather_environment_variables("name: shop\n").is_empty());
         assert!(gather_environment_variables("vars: [not a mapping").is_empty());
+    }
+
+    #[test]
+    fn the_variables_of_installed_packages_are_read_too() {
+        let root = std::env::temp_dir()
+            .join(format!("dbt-s2-package-variables-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        for (package, project_yml) in [
+            (
+                "alpha",
+                "name: alpha\nvars:\n  alpha_token: \"{{ env_var('ALPHA_TOKEN') }}\"\n  alpha_plain: 1\n",
+            ),
+            ("beta", "name: beta\nvars:\n  beta_plain: two\n"),
+        ] {
+            std::fs::create_dir_all(root.join(package)).unwrap();
+            std::fs::write(root.join(package).join("dbt_project.yml"), project_yml)
+                .unwrap();
+        }
+        std::fs::create_dir_all(root.join("no_project_file")).unwrap();
+        let found: Vec<String> = gather_package_variables(&root).into_iter().collect();
+        let _ = std::fs::remove_dir_all(&root);
+        assert_eq!(found, ["alpha_token"]);
+        assert!(
+            gather_package_variables(&root).is_empty(),
+            "no folder, no variables"
+        );
     }
 }

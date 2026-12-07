@@ -2,8 +2,8 @@
 
 use std::any::Any;
 use std::cell::{Cell, RefCell};
-use std::collections::BTreeSet;
-use std::path::Path;
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -23,6 +23,9 @@ pub(crate) struct EnvironmentSources {
     pub variables: BTreeSet<String>,
     /// `package.macro` of each macro whose text mentions `env_var`.
     pub macros: BTreeSet<String>,
+    /// The file of each ephemeral model, by unique id: its SQL is injected into the
+    /// models that read it.
+    pub ephemerals: BTreeMap<String, PathBuf>,
 }
 
 /// The default listener and ours, counting the output the same way. `source` is the text
@@ -44,18 +47,44 @@ pub(crate) fn prepare_listeners(
         calls: default.clone(),
         first: RefCell::new(None),
         called: Cell::new(false),
+        ephemerals: RefCell::new(Vec::new()),
     });
     vec![reads, default]
+}
+
+/// What a render saw of the environment.
+pub(crate) struct RenderReads {
+    pub read: EnvironmentRead,
+    /// The files of the ephemeral models it reads.
+    pub ephemerals: Vec<PathBuf>,
+}
+
+impl RenderReads {
+    /// The SQL of an ephemeral model is injected into the models that read it: when
+    /// that model's render read the environment, or is not known, this render counts
+    /// as read from its start.
+    pub fn include_ephemerals(
+        self,
+        reads_environment: impl Fn(&Path) -> bool,
+    ) -> EnvironmentRead {
+        match self.ephemerals.iter().any(|file| reads_environment(file)) {
+            true => EnvironmentRead::Unknown,
+            false => self.read,
+        }
+    }
 }
 
 /// What `listener` saw, when it is ours.
 pub(crate) fn find_environment_read(
     listener: &Rc<dyn RenderingEventListener>,
-) -> Option<EnvironmentRead> {
+) -> Option<RenderReads> {
     let reads = listener
         .as_any()
         .downcast_ref::<EnvironmentReadListener>()?;
-    Some(reads.describe_read())
+    Some(RenderReads {
+        read: reads.describe_read(),
+        ephemerals: reads.ephemerals.borrow().clone(),
+    })
 }
 
 #[derive(Debug)]
@@ -80,6 +109,7 @@ struct EnvironmentReadListener {
     first: RefCell<Option<FirstRead>>,
     /// A call of `env_var` or of such a `var` has been seen: nothing later counts.
     called: Cell<bool>,
+    ephemerals: RefCell<Vec<PathBuf>>,
 }
 
 impl EnvironmentReadListener {
@@ -172,6 +202,15 @@ impl RenderingEventListener for EnvironmentReadListener {
     ) {
         if self.first.borrow().is_none() && self.sources.macros.contains(name) {
             self.note_macro_start();
+        }
+    }
+
+    fn on_ref_or_source_resolved(&self, unique_id: &str) {
+        if let Some(file) = self.sources.ephemerals.get(unique_id) {
+            let mut ephemerals = self.ephemerals.borrow_mut();
+            if !ephemerals.contains(file) {
+                ephemerals.push(file.clone());
+            }
         }
     }
 
