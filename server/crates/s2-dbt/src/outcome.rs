@@ -1,6 +1,6 @@
 //! What a run did to each model, read from its target folder.
 
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::Path;
 use std::time::Duration;
 
@@ -205,6 +205,7 @@ pub fn read_run(
         verb: verb.as_deref(),
         manifest: &manifest,
         results: &node_results,
+        statuses: index_statuses(&node_results),
         project_dir,
         locator,
     };
@@ -227,8 +228,27 @@ struct RunFacts<'a> {
     verb: Option<&'a str>,
     manifest: &'a ManifestFile,
     results: &'a [NodeResult],
+    /// By unique id; the first result of an id.
+    statuses: HashMap<&'a str, &'a str>,
     project_dir: &'a Path,
     locator: &'a dyn NameLocator,
+}
+
+fn index_statuses(results: &[NodeResult]) -> HashMap<&str, &str> {
+    let mut statuses = HashMap::new();
+    for result in results {
+        statuses
+            .entry(result.unique_id.as_str())
+            .or_insert(result.status.as_str());
+    }
+    statuses
+}
+
+/// The nearest failure upstream of a model, and how many steps away it is.
+#[derive(Clone)]
+struct Reach {
+    cause: SkipCause,
+    steps: usize,
 }
 
 fn is_test(unique_id: &str) -> bool {
@@ -244,8 +264,8 @@ fn name_from_id(unique_id: &str) -> String {
         .to_string()
 }
 
-impl RunFacts<'_> {
-    fn node(&self, unique_id: &str) -> Option<&ManifestNode> {
+impl<'a> RunFacts<'a> {
+    fn node(&self, unique_id: &str) -> Option<&'a ManifestNode> {
         self.manifest.nodes.get(unique_id)
     }
 
@@ -267,10 +287,7 @@ impl RunFacts<'_> {
     }
 
     fn status_of(&self, unique_id: &str) -> Option<&str> {
-        self.results
-            .iter()
-            .find(|result| result.unique_id == unique_id)
-            .map(|result| result.status.as_str())
+        self.statuses.get(unique_id).copied()
     }
 
     /// Models whose tests failed in this run.
@@ -285,6 +302,8 @@ impl RunFacts<'_> {
 
     fn gather_models(&self) -> Vec<ModelOutcome> {
         let mut order: Vec<String> = Vec::new();
+        let mut listed: HashSet<String> = HashSet::new();
+        let mut reached: HashMap<&str, Option<Reach>> = HashMap::new();
         let mut states: BTreeMap<String, ModelState> = BTreeMap::new();
         let mut tests: BTreeMap<String, TestCounts> = BTreeMap::new();
         let mut files: BTreeMap<String, String> = BTreeMap::new();
@@ -302,7 +321,7 @@ impl RunFacts<'_> {
                     "fail" | "error" => counts.failed += 1,
                     _ => continue,
                 }
-                if !order.contains(&model) {
+                if listed.insert(model.clone()) {
                     order.push(model);
                 }
                 continue;
@@ -313,9 +332,11 @@ impl RunFacts<'_> {
                 "warn" => ModelState::BuiltWithWarning,
                 "reused" => ModelState::Reused,
                 "error" | "fail" => ModelState::Failed { seconds },
-                "skipped" => {
-                    ModelState::Skipped(self.find_skip_cause(id, &failed_tests))
-                }
+                "skipped" => ModelState::Skipped(self.find_skip_cause(
+                    id,
+                    &failed_tests,
+                    &mut reached,
+                )),
                 _ => continue,
             };
             if matches!(state, ModelState::Failed { .. })
@@ -327,7 +348,7 @@ impl RunFacts<'_> {
                 files.insert(id.clone(), file);
             }
             states.insert(id.clone(), state);
-            if !order.contains(id) {
+            if listed.insert(id.clone()) {
                 order.push(id.clone());
             }
         }
@@ -349,30 +370,66 @@ impl RunFacts<'_> {
     /// The nearest step upstream that failed: a model, or a test of a model.
     fn find_skip_cause(
         &self,
-        model: &str,
+        model: &'a str,
         failed_tests: &BTreeSet<String>,
+        reached: &mut HashMap<&'a str, Option<Reach>>,
     ) -> SkipCause {
-        let mut queue: VecDeque<String> = self
-            .node(model)
-            .map(|node| node.parents().to_vec())
-            .unwrap_or_default()
-            .into();
-        let mut seen = BTreeSet::new();
-        while let Some(parent) = queue.pop_front() {
-            if !seen.insert(parent.clone()) {
+        self.reach_failure(model, failed_tests, reached)
+            .map_or(SkipCause::Unknown, |reach| reach.cause)
+    }
+
+    /// What `model` is first stopped by upstream, found once for every model on the way:
+    /// the nearest failure, the earlier parent first among equals.
+    fn reach_failure(
+        &self,
+        model: &'a str,
+        failed_tests: &BTreeSet<String>,
+        reached: &mut HashMap<&'a str, Option<Reach>>,
+    ) -> Option<Reach> {
+        let failure = |id: &str| match self.status_of(id) {
+            Some("error" | "fail") => Some(SkipCause::ModelFailed(self.name_of(id))),
+            _ if failed_tests.contains(id) => {
+                Some(SkipCause::TestFailed(self.name_of(id)))
+            }
+            _ => None,
+        };
+        let mut stack = vec![model];
+        let mut open: HashSet<&str> = HashSet::new();
+        while let Some(&current) = stack.last() {
+            if reached.contains_key(current) {
+                stack.pop();
                 continue;
             }
-            if matches!(self.status_of(&parent), Some("error" | "fail")) {
-                return SkipCause::ModelFailed(self.name_of(&parent));
+            let parents = self.node(current).map_or(&[][..], ManifestNode::parents);
+            let waiting: Vec<&'a str> = parents
+                .iter()
+                .map(String::as_str)
+                .filter(|parent| {
+                    !reached.contains_key(parent)
+                        && !open.contains(parent)
+                        && failure(parent).is_none()
+                })
+                .collect();
+            if !waiting.is_empty() {
+                open.insert(current);
+                stack.extend(waiting);
+                continue;
             }
-            if failed_tests.contains(&parent) {
-                return SkipCause::TestFailed(self.name_of(&parent));
-            }
-            if let Some(node) = self.node(&parent) {
-                queue.extend(node.parents().iter().cloned());
-            }
+            let nearest = parents
+                .iter()
+                .filter_map(|parent| match failure(parent) {
+                    Some(cause) => Some(Reach { cause, steps: 1 }),
+                    None => reached.get(parent.as_str())?.as_ref().map(|found| Reach {
+                        cause: found.cause.clone(),
+                        steps: found.steps + 1,
+                    }),
+                })
+                .min_by_key(|reach| reach.steps);
+            reached.insert(current, nearest);
+            open.remove(current);
+            stack.pop();
         }
-        SkipCause::Unknown
+        reached.get(model)?.clone()
     }
 
     /// Errors first, then by file and place.

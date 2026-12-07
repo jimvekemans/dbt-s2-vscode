@@ -574,3 +574,176 @@ fn a_run_that_selected_nothing_is_no_failure() {
     let failed = read_case("nothing_selected", &finished(1), "build");
     assert_eq!(failed.stop, RunStop::BeforeAnyModel);
 }
+
+/// A run folder under the temp folder, removed when dropped.
+struct RunFolder(PathBuf);
+
+impl RunFolder {
+    fn write(
+        name: &str,
+        manifest: &serde_json::Value,
+        results: &[serde_json::Value],
+    ) -> Self {
+        let folder =
+            std::env::temp_dir().join(format!("s2-dbt-{name}-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let results = serde_json::json!({
+            "metadata": {"generated_at": "2026-12-06T12:00:00Z"},
+            "results": results,
+            "args": {"command": "build"},
+        });
+        std::fs::write(folder.join("run_results.json"), results.to_string()).unwrap();
+        std::fs::write(folder.join("manifest.json"), manifest.to_string()).unwrap();
+        RunFolder(folder)
+    }
+}
+
+impl Drop for RunFolder {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn model_node(id: &str, parents: &[String]) -> serde_json::Value {
+    serde_json::json!({
+        "name": id.rsplit('.').next().unwrap(),
+        "original_file_path": format!("models/{id}.sql"),
+        "depends_on": {"nodes": parents},
+    })
+}
+
+fn result_of(id: &str, status: &str) -> serde_json::Value {
+    serde_json::json!({"status": status, "unique_id": id, "execution_time": 0.5, "message": "x"})
+}
+
+#[test]
+fn a_failed_build_of_a_large_project_is_read_at_once() {
+    const LAYERS: usize = 60;
+    const WIDTH: usize = 100;
+    let id = |layer: usize, column: usize| format!("model.p.m_{layer}_{column}");
+    let mut nodes = serde_json::Map::new();
+    let mut results = Vec::new();
+    for layer in 0..LAYERS {
+        for column in 0..WIDTH {
+            let parents: Vec<String> = match layer {
+                0 => Vec::new(),
+                _ => (0..3)
+                    .map(|step| id(layer - 1, (column + step) % WIDTH))
+                    .collect(),
+            };
+            nodes.insert(id(layer, column), model_node(&id(layer, column), &parents));
+            let status = if layer == 0 { "error" } else { "skipped" };
+            results.push(result_of(&id(layer, column), status));
+        }
+    }
+    let folder =
+        RunFolder::write("large", &serde_json::json!({"nodes": nodes}), &results);
+    let started = std::time::Instant::now();
+    let run = read_run(
+        &folder.0,
+        &folder.0,
+        &finished(1),
+        Some("build"),
+        &NoLocator,
+    );
+    let took = started.elapsed();
+    assert!(took < Duration::from_millis(500), "read in {took:?}");
+    assert_eq!(run.models.len(), LAYERS * WIDTH);
+    let deep = run
+        .models
+        .iter()
+        .find(|outcome| outcome.unique_id == id(LAYERS - 1, 7))
+        .unwrap();
+    assert_eq!(
+        deep.state,
+        ModelState::Skipped(SkipCause::ModelFailed("m_0_7".to_string()))
+    );
+}
+
+#[test]
+fn a_skip_names_the_nearest_failure_in_any_graph() {
+    const COUNT: usize = 300;
+    let mut seed = 7_u64;
+    let mut draw = move |bound: usize| {
+        seed = seed
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        (seed >> 33) as usize % bound
+    };
+    let id = |index: usize| format!("model.p.m_{index}");
+    let mut nodes = serde_json::Map::new();
+    let mut results = Vec::new();
+    let mut parents_of: Vec<Vec<usize>> = Vec::new();
+    let mut failed_of: Vec<bool> = Vec::new();
+    let mut tested_of: Vec<bool> = Vec::new();
+    for index in 0..COUNT {
+        let parents: Vec<usize> = match index {
+            0 => Vec::new(),
+            _ => (0..draw(4)).map(|_| draw(index)).collect(),
+        };
+        let status = match draw(10) {
+            0 => "error",
+            1..=3 => "success",
+            _ => "skipped",
+        };
+        let ids: Vec<String> = parents.iter().map(|parent| id(*parent)).collect();
+        nodes.insert(id(index), model_node(&id(index), &ids));
+        results.push(result_of(&id(index), status));
+        let tested = index % 13 == 5;
+        if tested {
+            let test = format!("test.p.t_{index}");
+            let mut node = model_node(&test, &[id(index)]);
+            node["attached_node"] = id(index).into();
+            nodes.insert(test.clone(), node);
+            results.push(result_of(&test, "fail"));
+        }
+        parents_of.push(parents);
+        failed_of.push(status == "error");
+        tested_of.push(tested);
+    }
+    let folder =
+        RunFolder::write("graph", &serde_json::json!({"nodes": nodes}), &results);
+    let run = read_run(
+        &folder.0,
+        &folder.0,
+        &finished(1),
+        Some("build"),
+        &NoLocator,
+    );
+    let search = |start: usize| {
+        let mut queue: std::collections::VecDeque<usize> =
+            parents_of[start].iter().copied().collect();
+        let mut seen = std::collections::BTreeSet::new();
+        while let Some(parent) = queue.pop_front() {
+            if !seen.insert(parent) {
+                continue;
+            }
+            let name = format!("m_{parent}");
+            if failed_of[parent] {
+                return SkipCause::ModelFailed(name);
+            }
+            if tested_of[parent] {
+                return SkipCause::TestFailed(name);
+            }
+            queue.extend(parents_of[parent].iter().copied());
+        }
+        SkipCause::Unknown
+    };
+    let mut seen_causes = [0_usize; 3];
+    for outcome in &run.models {
+        let ModelState::Skipped(found) = &outcome.state else {
+            continue;
+        };
+        let index: usize = outcome.name[2..].parse().unwrap();
+        assert_eq!(found, &search(index), "{}", outcome.name);
+        seen_causes[match found {
+            SkipCause::ModelFailed(_) => 0,
+            SkipCause::TestFailed(_) => 1,
+            SkipCause::Unknown => 2,
+        }] += 1;
+    }
+    assert!(
+        seen_causes.iter().all(|count| *count >= 3),
+        "{seen_causes:?}"
+    );
+}
