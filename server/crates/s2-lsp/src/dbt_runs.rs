@@ -12,6 +12,7 @@ use s2_dbt::{
     DbtCommand, EndSeverity, ModelOutcome, NameLocator, Place, Point, ProjectSettings,
     RunEnd, RunEntry, Severity, Since,
 };
+use s2_project::NodeKind;
 use s2_sql::sqlparser::tokenizer::Token;
 
 use crate::ServerOptions;
@@ -23,10 +24,33 @@ use crate::protocol::{
 };
 
 const SOURCE: &str = "dbt";
+const NOT_A_MODEL: &str = "dbt S2: open a model of the project first.";
 const DEFAULT_TARGET_PATH: &str = "target";
+
+/// What dbt reads from the environment of its task. The server runs in the environment the
+/// extension gives the task, so its own is the same.
+#[derive(Debug, Clone, Default)]
+struct DbtEnvironment {
+    target: Option<String>,
+    profiles_dir: Option<PathBuf>,
+    target_path: Option<String>,
+}
+
+impl DbtEnvironment {
+    fn read_process() -> DbtEnvironment {
+        let read =
+            |name: &str| std::env::var(name).ok().filter(|value| !value.is_empty());
+        DbtEnvironment {
+            target: read("DBT_TARGET"),
+            profiles_dir: read("DBT_PROFILES_DIR").map(PathBuf::from),
+            target_path: read("DBT_TARGET_PATH"),
+        }
+    }
+}
 
 pub struct DbtRunState {
     root: PathBuf,
+    environment: DbtEnvironment,
     target: Option<String>,
     profiles_dir: Option<PathBuf>,
     vars: Option<String>,
@@ -37,6 +61,16 @@ pub struct DbtRunState {
     outcomes_path: PathBuf,
     /// Files whose problems were read back from the last session and not yet published.
     restored: BTreeSet<String>,
+}
+
+/// What the end of a run changed.
+pub struct EndedRun {
+    pub ended: DbtRunEnded,
+    /// The URIs whose problems changed.
+    pub touched: BTreeSet<String>,
+    /// Files of the cache folder that could not be written: they only keep what a restart
+    /// reads back.
+    pub unkept: Vec<String>,
 }
 
 struct KeptOutcome {
@@ -62,6 +96,7 @@ impl DbtRunState {
     ) -> DbtRunState {
         let mut state = DbtRunState {
             root,
+            environment: DbtEnvironment::read_process(),
             target: options.target.clone(),
             profiles_dir: options.profiles_dir.clone(),
             vars: options.vars.clone(),
@@ -170,26 +205,32 @@ impl DbtRunState {
             model.as_deref(),
             &settings,
             &params.build_args,
-        );
+        )?;
         let project = analysis
             .map(|analysis| analysis.project.snapshot.project_name.clone())
             .filter(|name| !name.is_empty())
             .unwrap_or_else(|| name_folder(&self.root));
         let question = (command == DbtCommand::BuildProject).then(|| {
             let home = std::env::var_os("HOME").map(PathBuf::from);
+            let profiles_dir = find_flag_value(&arguments, &["--profiles-dir"])
+                .map(PathBuf::from)
+                .or_else(|| self.environment.profiles_dir.clone())
+                .map(|dir| self.root.join(dir));
+            let named_profile = || {
+                let dir = profiles_dir.as_deref()?;
+                s2_dbt::find_default_target(&self.root, Some(dir), home.as_deref())
+            };
             let target = find_flag_value(&arguments, &["--target", "-t"])
+                .or_else(|| self.environment.target.clone())
+                .or_else(named_profile)
                 .or(profile_target)
                 .or_else(|| {
-                    s2_dbt::find_default_target(
-                        &self.root,
-                        self.profiles_dir.as_deref(),
-                        home.as_deref(),
-                    )
+                    s2_dbt::find_default_target(&self.root, None, home.as_deref())
                 });
             s2_dbt::write_build_project_question(&project, target.as_deref())
         });
         let target_path = find_flag_value(&arguments, &["--target-path"])
-            .or_else(|| std::env::var("DBT_TARGET_PATH").ok())
+            .or_else(|| self.environment.target_path.clone())
             .unwrap_or_else(|| DEFAULT_TARGET_PATH.to_string());
         Ok(DbtCommandLine {
             command_line: s2_dbt::show_command_line("dbt", &arguments),
@@ -206,12 +247,12 @@ impl DbtRunState {
     }
 
     /// Reads the run; the outcomes and problems of the models it includes are
-    /// replaced. Gives the message and the URIs whose problems changed.
+    /// replaced.
     pub fn end_run(
         &mut self,
         analysis: Option<&Analysis>,
         params: DbtRunEndedParams,
-    ) -> Result<(DbtRunEnded, BTreeSet<String>), String> {
+    ) -> Result<EndedRun, String> {
         let read_time = |text: &str| {
             DateTime::parse_from_rfc3339(text)
                 .map(|time| time.with_timezone(&Local).fixed_offset())
@@ -274,12 +315,19 @@ impl DbtRunState {
             ended: run.ended,
         };
         let runs = s2_dbt::keep_run(s2_dbt::read_runs(&self.runs_path), entry);
-        s2_dbt::write_runs(&self.runs_path, &runs).map_err(|error| {
-            format!("cannot write {}: {error}", self.runs_path.display())
-        })?;
-        self.write_outcomes().map_err(|error| {
-            format!("cannot write {}: {error}", self.outcomes_path.display())
-        })?;
+        let unkept: Vec<String> = [
+            s2_dbt::write_runs(&self.runs_path, &runs)
+                .err()
+                .map(|error| {
+                    format!("cannot write {}: {error}", self.runs_path.display())
+                }),
+            self.write_outcomes().err().map(|error| {
+                format!("cannot write {}: {error}", self.outcomes_path.display())
+            }),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
         let message = s2_dbt::write_end_message(&run);
         let ended = DbtRunEnded {
             severity: match message.as_ref().map(|message| message.severity) {
@@ -289,7 +337,11 @@ impl DbtRunState {
             show_runs: message.as_ref().is_some_and(|message| message.show_runs),
             message: message.map(|message| message.text),
         };
-        Ok((ended, touched))
+        Ok(EndedRun {
+            ended,
+            touched,
+            unkept,
+        })
     }
 
     fn find_model_uri(
@@ -375,19 +427,43 @@ impl DbtRunState {
     }
 }
 
-/// The model's name in the project, else its file's.
+/// The model's name in the project; its file's when the project has not read a new file
+/// in a folder of models yet. A seed or snapshot goes by its own name.
 fn name_model_of(analysis: Option<&Analysis>, uri: &str) -> Result<String, String> {
     let path = path_from_uri(uri).ok_or_else(|| format!("not a file: {uri}"))?;
-    let named = analysis.and_then(|analysis| {
-        let node = analysis.node_of_file(&path)?;
-        Some(analysis.find_project_node(node)?.name.clone())
-    });
-    named
-        .or_else(|| {
-            path.file_stem()
-                .map(|stem| stem.to_string_lossy().to_string())
+    let stem = || {
+        path.file_stem()
+            .map(|stem| stem.to_string_lossy().to_string())
+            .ok_or_else(|| NOT_A_MODEL.to_string())
+    };
+    let Some(analysis) = analysis else {
+        return stem();
+    };
+    let node = analysis
+        .node_of_any_file(&path)
+        .and_then(|node| analysis.find_project_node(&node));
+    match node {
+        Some(found) if found.kind != NodeKind::Source => Ok(found.name.clone()),
+        Some(_) => Err(NOT_A_MODEL.to_string()),
+        None if is_in_model_folder(analysis, &path) => stem(),
+        None => Err(NOT_A_MODEL.to_string()),
+    }
+}
+
+/// A `.sql` file under the project's folders of models.
+fn is_in_model_folder(analysis: &Analysis, path: &Path) -> bool {
+    let Ok(relative) = path.strip_prefix(&analysis.root) else {
+        return false;
+    };
+    let folders = match analysis.project_folders() {
+        Some(folders) => folders.models.clone(),
+        None => vec![PathBuf::from("models")],
+    };
+    path.extension().is_some_and(|extension| extension == "sql")
+        && folders.iter().any(|folder| {
+            let folder = folder.strip_prefix(&analysis.root).unwrap_or(folder);
+            !folder.as_os_str().is_empty() && relative.starts_with(folder)
         })
-        .ok_or_else(|| format!("not a model file: {uri}"))
 }
 
 fn name_folder(root: &Path) -> String {
@@ -396,7 +472,8 @@ fn name_folder(root: &Path) -> String {
         .unwrap_or_default()
 }
 
-/// The value of the last of `flags` in the arguments, given apart or with `=`.
+/// The value of the last of `flags` in the arguments, given apart, with `=`, or right
+/// after a short flag.
 fn find_flag_value(arguments: &[String], flags: &[&str]) -> Option<String> {
     let mut found = None;
     for (index, argument) in arguments.iter().enumerate() {
@@ -404,6 +481,12 @@ fn find_flag_value(arguments: &[String], flags: &[&str]) -> Option<String> {
             if argument == flag {
                 found = arguments.get(index + 1).cloned();
             } else if let Some(value) = argument.strip_prefix(&format!("{flag}=")) {
+                found = Some(value.to_string());
+            } else if !flag.starts_with("--")
+                && let Some(value) = argument
+                    .strip_prefix(flag)
+                    .filter(|value| !value.is_empty())
+            {
                 found = Some(value.to_string());
             }
         }
@@ -481,4 +564,153 @@ pub fn locate_name_in(
         start: point(location.range.start.line, location.range.start.character),
         end: point(location.range.end.line, location.range.end.character),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::protocol::InitializationOptions;
+
+    fn running() -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/edit/running")
+    }
+
+    fn make_state(cache: &Path) -> DbtRunState {
+        let shop = running().join("shop").canonicalize().unwrap();
+        let options = ServerOptions::from_initialization(InitializationOptions {
+            project_dir: shop.display().to_string(),
+            ..InitializationOptions::default()
+        });
+        let mut state = DbtRunState::new(&options, shop, cache);
+        state.environment = DbtEnvironment::default();
+        state
+    }
+
+    fn make_cache(name: &str) -> PathBuf {
+        let cache =
+            std::env::temp_dir().join(format!("s2-lsp-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&cache);
+        std::fs::create_dir_all(&cache).unwrap();
+        cache
+    }
+
+    fn end_params(command: DbtCommandKind, case: &str) -> DbtRunEndedParams {
+        DbtRunEndedParams {
+            command,
+            model: None,
+            command_line: "dbt run".to_string(),
+            target_path: running().join(case).display().to_string(),
+            started: "2026-12-06T11:00:00Z".to_string(),
+            ended: "2026-12-06T13:02:00Z".to_string(),
+            exit_code: 1,
+        }
+    }
+
+    fn strings(values: &[&str]) -> Vec<String> {
+        values.iter().map(|value| value.to_string()).collect()
+    }
+
+    #[test]
+    fn a_flag_value_is_found_apart_attached_and_after_a_short_flag() {
+        let find = |arguments: &[&str]| {
+            find_flag_value(&strings(arguments), &["--target", "-t"])
+        };
+        assert_eq!(find(&["-t", "a"]).as_deref(), Some("a"));
+        assert_eq!(find(&["--target=b"]).as_deref(), Some("b"));
+        assert_eq!(find(&["-tc"]).as_deref(), Some("c"));
+        assert_eq!(find(&["-t", "a", "-td"]).as_deref(), Some("d"));
+        assert_eq!(find(&["--target-path", "x", "--threads", "4"]), None);
+    }
+
+    fn ask_question(
+        state: &DbtRunState,
+        profile_target: Option<&str>,
+        build_args: &[&str],
+    ) -> String {
+        let params = DbtCommandParams {
+            command: DbtCommandKind::BuildProject,
+            uri: None,
+            model: None,
+            build_args: strings(build_args),
+        };
+        let line = state
+            .compose(None, profile_target.map(str::to_string), params)
+            .unwrap();
+        line.question.unwrap()
+    }
+
+    fn make_profiles(cache: &Path, folder: &str, target: &str) -> PathBuf {
+        let dir = cache.join(folder);
+        std::fs::create_dir_all(&dir).unwrap();
+        let text = format!("live_shop:\n  target: {target}\n  outputs: {{}}\n");
+        std::fs::write(dir.join("profiles.yml"), text).unwrap();
+        dir
+    }
+
+    #[test]
+    fn the_question_names_the_target_the_build_uses() {
+        let cache = make_cache("question-target");
+        let mut state = make_state(&cache);
+        let ask = |state: &DbtRunState, live: Option<&str>, args: &[&str]| {
+            ask_question(state, live, args)
+        };
+        let named =
+            |target: &str| format!("Build every model of shop with target {target}?");
+        assert_eq!(ask(&state, None, &[]), named("default"));
+        assert_eq!(ask(&state, Some("live"), &[]), named("live"));
+        state.environment.target = Some("from_env".to_string());
+        assert_eq!(ask(&state, Some("live"), &[]), named("from_env"));
+        assert_eq!(ask(&state, None, &["-tdev"]), named("dev"));
+        assert_eq!(
+            ask(&state, None, &["--target", "flagged"]),
+            named("flagged")
+        );
+        state.target = Some("setting".to_string());
+        assert_eq!(ask(&state, None, &[]), named("setting"));
+        let _ = std::fs::remove_dir_all(&cache);
+    }
+
+    #[test]
+    fn the_question_reads_the_profile_where_dbt_does() {
+        let cache = make_cache("question-profile");
+        let from_env = make_profiles(&cache, "env", "env_default");
+        let from_flag = make_profiles(&cache, "flag", "flag_default");
+        let mut state = make_state(&cache);
+        let named =
+            |target: &str| format!("Build every model of shop with target {target}?");
+        state.environment.profiles_dir = Some(from_env.clone());
+        assert_eq!(
+            ask_question(&state, Some("live"), &[]),
+            named("env_default")
+        );
+        let flag = ["--profiles-dir", from_flag.to_str().unwrap()];
+        assert_eq!(
+            ask_question(&state, Some("live"), &flag),
+            named("flag_default")
+        );
+        state.environment.target = Some("from_env".to_string());
+        assert_eq!(ask_question(&state, None, &[]), named("from_env"));
+        let _ = std::fs::remove_dir_all(&cache);
+    }
+
+    #[test]
+    fn a_run_whose_files_cannot_be_kept_still_gives_its_message_and_problems() {
+        let cache = make_cache("unkept");
+        for file in [s2_dbt::RUNS_FILE, s2_dbt::OUTCOMES_FILE] {
+            std::fs::create_dir_all(cache.join(file)).unwrap();
+        }
+        let mut state = make_state(&cache);
+        let ended = state
+            .end_run(None, end_params(DbtCommandKind::RunModel, "refused"))
+            .unwrap();
+        assert_eq!(
+            ended.ended.message.as_deref(),
+            Some("dbt run: 1 model failed, 1 skipped. See Problems.")
+        );
+        assert_eq!(ended.unkept.len(), 2, "{:?}", ended.unkept);
+        assert_eq!(ended.touched.len(), 1);
+        let uri = ended.touched.first().unwrap();
+        assert_eq!(state.problems_of(uri).len(), 1);
+        let _ = std::fs::remove_dir_all(&cache);
+    }
 }

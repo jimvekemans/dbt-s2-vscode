@@ -28,10 +28,12 @@ export const RUN_AGAIN = "Run Again";
 export const SHOW_PROBLEMS = "Show Problems";
 export const NOT_A_MODEL = "dbt S2: open a model of the project first.";
 
-/** `dbtS2.dbt.path`, expanded; else `dbt` from the PATH. */
+/** `dbtS2.dbt.path`: a path, expanded; a name without a `/`, for the PATH; empty: `dbt`. */
 export function chooseDbtProgram(setting: string | undefined, workspaceDir: string, home: string): string {
   const trimmed = setting?.trim() ?? "";
-  return trimmed === "" ? "dbt" : expandPath(trimmed, workspaceDir, home);
+  if (trimmed === "") return "dbt";
+  const isPath = trimmed.includes("/") || trimmed === "~" || trimmed.includes("${workspaceFolder}");
+  return isPath ? expandPath(trimmed, workspaceDir, home) : trimmed;
 }
 
 /** `dbtS2.dbt.buildArgs`: strings only. */

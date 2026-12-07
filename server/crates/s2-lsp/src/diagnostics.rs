@@ -334,9 +334,12 @@ fn range_at_word(template: &SqlText, at: LineColumn) -> TextRange {
     let Some(start) = template.byte_offset(at) else {
         return TextRange::default();
     };
-    let word = template.as_str()[start..]
-        .find(|c: char| !(c.is_alphanumeric() || c == '_'))
-        .unwrap_or(template.as_str().len() - start);
+    let rest = &template.as_str()[start..];
+    let word = match rest.find(|c: char| !(c.is_alphanumeric() || c == '_')) {
+        Some(0) => rest.chars().next().map_or(1, char::len_utf8),
+        Some(length) => length,
+        None => rest.len(),
+    };
     range_of(template, TextSpan::new(start, start + word.max(1)))
 }
 
@@ -644,6 +647,22 @@ fn prepare_diagnostic(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_problem_on_a_character_that_is_no_word_covers_the_whole_character() {
+        for (character, units) in [("€", 1), ("😀", 2), ("(", 1)] {
+            let template = SqlText::new(&format!("select {character}x from t"));
+            let range = range_at_word(&template, LineColumn { line: 1, column: 8 });
+            assert_eq!(
+                (range.start.character, range.end.character),
+                (7, 7 + units),
+                "{character}"
+            );
+        }
+        let word = SqlText::new("select café_1 from t");
+        let range = range_at_word(&word, LineColumn { line: 1, column: 8 });
+        assert_eq!((range.start.character, range.end.character), (7, 13));
+    }
 
     #[test]
     fn engine_message_loses_its_location_line_and_prefix() {

@@ -1078,8 +1078,7 @@ fn end_dbt_run(
             );
         }
     };
-    let ended = state.dbt.end_run(state.analysis.as_ref(), params);
-    let (ended, touched) = match ended {
+    let ended = match state.dbt.end_run(state.analysis.as_ref(), params) {
         Ok(ended) => ended,
         Err(message) => {
             return Response::new_err(
@@ -1089,11 +1088,24 @@ fn end_dbt_run(
             );
         }
     };
-    for uri in touched {
+    for message in ended.unkept {
+        let params = LogMessageParams {
+            typ: MessageType::WARNING,
+            message,
+        };
+        send(
+            connection,
+            Notification::new(LogMessage::METHOD.to_string(), params),
+        );
+    }
+    for uri in ended.touched {
         republish_diagnostics(connection, state, &uri);
     }
     refresh_code_lenses(connection, state);
-    Response::new_ok(request.id, serde_json::to_value(ended).unwrap_or_default())
+    Response::new_ok(
+        request.id,
+        serde_json::to_value(ended.ended).unwrap_or_default(),
+    )
 }
 
 fn apply_event(connection: &Connection, state: &mut State, event: WorkerEvent) {

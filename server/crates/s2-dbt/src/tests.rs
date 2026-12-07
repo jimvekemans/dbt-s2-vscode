@@ -146,11 +146,13 @@ fn every_command_line_is_the_golden() {
             Some("stg_orders"),
             &ProjectSettings::default(),
             &[],
-        );
+        )
+        .unwrap();
         assert_eq!(show_command_line("dbt", &arguments), shown.trim());
     }
     let arguments =
-        compose_arguments(DbtCommand::BuildModel, Some("stg_orders"), &settings(), &[]);
+        compose_arguments(DbtCommand::BuildModel, Some("stg_orders"), &settings(), &[])
+            .unwrap();
     assert_eq!(
         show_command_line("dbt", &arguments),
         golden("the command line", 0)
@@ -170,7 +172,8 @@ fn build_args_come_last_and_win() {
         Some("stg_orders"),
         &settings(),
         &build_args,
-    );
+    )
+    .unwrap();
     assert_eq!(
         show_command_line("dbt", &arguments),
         golden("the command line", 1)
@@ -180,7 +183,8 @@ fn build_args_come_last_and_win() {
         Some("stg_orders"),
         &settings(),
         &strings(&["-t", "dev", "--vars={a: 1}"]),
-    );
+    )
+    .unwrap();
     assert_eq!(
         short,
         strings(&[
@@ -199,7 +203,8 @@ fn build_args_come_last_and_win() {
         Some("stg_orders"),
         &ProjectSettings::default(),
         &strings(&["--select", "a", "b", "--fail-fast", "-s=c"]),
-    );
+    )
+    .unwrap();
     assert_eq!(
         selecting,
         strings(&["test", "--select", "stg_orders", "--fail-fast"])
@@ -221,7 +226,8 @@ fn an_argument_with_a_space_is_quoted_when_shown() {
         Some("my model"),
         &ProjectSettings::default(),
         &[],
-    );
+    )
+    .unwrap();
     assert_eq!(arguments, strings(&["build", "--select", "+my model"]));
     assert_eq!(
         show_command_line("dbt", &arguments),
@@ -549,4 +555,347 @@ fn the_list_keeps_the_last_twenty_runs_and_survives_a_rewrite() {
     assert_eq!(read_runs(&path), runs);
     std::fs::remove_dir_all(&folder).unwrap();
     assert_eq!(read_runs(&path), Vec::new());
+}
+
+#[test]
+fn a_run_that_selected_nothing_is_no_failure() {
+    let tested = read_case("nothing_to_test", &finished(0), "test");
+    let built = read_case("nothing_selected", &finished(0), "build");
+    for run in [&tested, &built] {
+        assert_eq!(run.stop, RunStop::NothingToDo);
+        assert!(run.models.is_empty() && run.problems.is_empty());
+        assert_eq!(write_run_summary(run), "nothing to do");
+    }
+    let message = write_end_message(&tested).unwrap();
+    assert_eq!(
+        message.text,
+        "dbt test: nothing to do. This model has no tests."
+    );
+    assert_eq!(message.severity, EndSeverity::Warning);
+    assert!(!message.show_runs);
+    assert_eq!(
+        write_end_message(&built).unwrap().text,
+        "dbt build: nothing to do. No model was selected."
+    );
+    let failed = read_case("nothing_selected", &finished(1), "build");
+    assert_eq!(failed.stop, RunStop::BeforeAnyModel);
+}
+
+/// A run folder under the temp folder, removed when dropped.
+struct RunFolder(PathBuf);
+
+impl RunFolder {
+    fn write(
+        name: &str,
+        manifest: &serde_json::Value,
+        results: &[serde_json::Value],
+    ) -> Self {
+        let folder =
+            std::env::temp_dir().join(format!("s2-dbt-{name}-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let results = serde_json::json!({
+            "metadata": {"generated_at": "2026-12-06T12:00:00Z"},
+            "results": results,
+            "args": {"command": "build"},
+        });
+        std::fs::write(folder.join("run_results.json"), results.to_string()).unwrap();
+        std::fs::write(folder.join("manifest.json"), manifest.to_string()).unwrap();
+        RunFolder(folder)
+    }
+}
+
+impl Drop for RunFolder {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn model_node(id: &str, parents: &[String]) -> serde_json::Value {
+    serde_json::json!({
+        "name": id.rsplit('.').next().unwrap(),
+        "original_file_path": format!("models/{id}.sql"),
+        "depends_on": {"nodes": parents},
+    })
+}
+
+fn result_of(id: &str, status: &str) -> serde_json::Value {
+    serde_json::json!({"status": status, "unique_id": id, "execution_time": 0.5, "message": "x"})
+}
+
+#[test]
+fn a_failed_build_of_a_large_project_is_read_at_once() {
+    const LAYERS: usize = 60;
+    const WIDTH: usize = 100;
+    let id = |layer: usize, column: usize| format!("model.p.m_{layer}_{column}");
+    let mut nodes = serde_json::Map::new();
+    let mut results = Vec::new();
+    for layer in 0..LAYERS {
+        for column in 0..WIDTH {
+            let parents: Vec<String> = match layer {
+                0 => Vec::new(),
+                _ => (0..3)
+                    .map(|step| id(layer - 1, (column + step) % WIDTH))
+                    .collect(),
+            };
+            nodes.insert(id(layer, column), model_node(&id(layer, column), &parents));
+            let status = if layer == 0 { "error" } else { "skipped" };
+            results.push(result_of(&id(layer, column), status));
+        }
+    }
+    let folder =
+        RunFolder::write("large", &serde_json::json!({"nodes": nodes}), &results);
+    let started = std::time::Instant::now();
+    let run = read_run(
+        &folder.0,
+        &folder.0,
+        &finished(1),
+        Some("build"),
+        &NoLocator,
+    );
+    let took = started.elapsed();
+    assert!(took < Duration::from_millis(500), "read in {took:?}");
+    assert_eq!(run.models.len(), LAYERS * WIDTH);
+    let deep = run
+        .models
+        .iter()
+        .find(|outcome| outcome.unique_id == id(LAYERS - 1, 7))
+        .unwrap();
+    assert_eq!(
+        deep.state,
+        ModelState::Skipped(SkipCause::ModelFailed("m_0_7".to_string()))
+    );
+}
+
+#[test]
+fn a_skip_names_the_nearest_failure_in_any_graph() {
+    const COUNT: usize = 300;
+    let mut seed = 7_u64;
+    let mut draw = move |bound: usize| {
+        seed = seed
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        (seed >> 33) as usize % bound
+    };
+    let id = |index: usize| format!("model.p.m_{index}");
+    let mut nodes = serde_json::Map::new();
+    let mut results = Vec::new();
+    let mut parents_of: Vec<Vec<usize>> = Vec::new();
+    let mut failed_of: Vec<bool> = Vec::new();
+    let mut tested_of: Vec<bool> = Vec::new();
+    for index in 0..COUNT {
+        let parents: Vec<usize> = match index {
+            0 => Vec::new(),
+            _ => (0..draw(4)).map(|_| draw(index)).collect(),
+        };
+        let status = match draw(10) {
+            0 => "error",
+            1..=3 => "success",
+            _ => "skipped",
+        };
+        let ids: Vec<String> = parents.iter().map(|parent| id(*parent)).collect();
+        nodes.insert(id(index), model_node(&id(index), &ids));
+        results.push(result_of(&id(index), status));
+        let tested = index % 13 == 5;
+        if tested {
+            let test = format!("test.p.t_{index}");
+            let mut node = model_node(&test, &[id(index)]);
+            node["attached_node"] = id(index).into();
+            nodes.insert(test.clone(), node);
+            results.push(result_of(&test, "fail"));
+        }
+        parents_of.push(parents);
+        failed_of.push(status == "error");
+        tested_of.push(tested);
+    }
+    let folder =
+        RunFolder::write("graph", &serde_json::json!({"nodes": nodes}), &results);
+    let run = read_run(
+        &folder.0,
+        &folder.0,
+        &finished(1),
+        Some("build"),
+        &NoLocator,
+    );
+    let search = |start: usize| {
+        let mut queue: std::collections::VecDeque<usize> =
+            parents_of[start].iter().copied().collect();
+        let mut seen = std::collections::BTreeSet::new();
+        while let Some(parent) = queue.pop_front() {
+            if !seen.insert(parent) {
+                continue;
+            }
+            let name = format!("m_{parent}");
+            if failed_of[parent] {
+                return SkipCause::ModelFailed(name);
+            }
+            if tested_of[parent] {
+                return SkipCause::TestFailed(name);
+            }
+            queue.extend(parents_of[parent].iter().copied());
+        }
+        SkipCause::Unknown
+    };
+    let mut seen_causes = [0_usize; 3];
+    for outcome in &run.models {
+        let ModelState::Skipped(found) = &outcome.state else {
+            continue;
+        };
+        let index: usize = outcome.name[2..].parse().unwrap();
+        assert_eq!(found, &search(index), "{}", outcome.name);
+        seen_causes[match found {
+            SkipCause::ModelFailed(_) => 0,
+            SkipCause::TestFailed(_) => 1,
+            SkipCause::Unknown => 2,
+        }] += 1;
+    }
+    assert!(
+        seen_causes.iter().all(|count| *count >= 3),
+        "{seen_causes:?}"
+    );
+}
+
+#[test]
+fn a_short_flag_with_its_value_attached_is_that_flag() {
+    let attached = compose_arguments(
+        DbtCommand::RunModel,
+        Some("m"),
+        &settings(),
+        &strings(&["-tdev"]),
+    )
+    .unwrap();
+    assert_eq!(
+        attached,
+        strings(&[
+            "run",
+            "--select",
+            "m",
+            "--profiles-dir",
+            "profiles",
+            "--vars",
+            "{run_date: 2024-01-01}",
+            "-tdev"
+        ])
+    );
+    let selecting = compose_arguments(
+        DbtCommand::TestModel,
+        Some("m"),
+        &ProjectSettings::default(),
+        &strings(&["-sa", "-mb", "--selector", "daily", "--fail-fast"]),
+    )
+    .unwrap();
+    assert_eq!(
+        selecting,
+        strings(&["test", "--select", "m", "--fail-fast"])
+    );
+    let equals = compose_arguments(
+        DbtCommand::TestModel,
+        Some("m"),
+        &ProjectSettings::default(),
+        &strings(&["--selector=daily", "--fail-fast"]),
+    )
+    .unwrap();
+    assert_eq!(equals, strings(&["test", "--select", "m", "--fail-fast"]));
+}
+
+#[test]
+fn a_model_named_like_a_flag_is_refused() {
+    for name in ["-x", "--vars"] {
+        for command in DbtCommand::ALL
+            .into_iter()
+            .filter(|command| *command != DbtCommand::BuildProject)
+        {
+            let refused =
+                compose_arguments(command, Some(name), &settings(), &[]).unwrap_err();
+            assert_eq!(
+                refused,
+                format!(
+                    "dbt S2 cannot run dbt on a model named {name}: dbt would read the name as a flag."
+                )
+            );
+        }
+    }
+    let plain = compose_arguments(DbtCommand::RunModel, Some("x-y"), &settings(), &[]);
+    assert!(plain.is_ok());
+}
+
+#[test]
+fn a_failed_test_without_a_manifest_is_counted_and_placed_on_the_project_file() {
+    let folder =
+        std::env::temp_dir().join(format!("s2-dbt-nomanifest-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::copy(
+        running().join("build_test_failed/run_results.json"),
+        folder.join("run_results.json"),
+    )
+    .unwrap();
+    let run = read_run(&folder, &shop(), &finished(1), Some("build"), &NoLocator);
+    std::fs::remove_dir_all(&folder).unwrap();
+    assert_eq!(
+        describe_problems(&run),
+        vec![
+            "dbt_project.yml 1:1-1:1 Error test-failed: unique_stg_orders_customer_id failed: 50000 rows, configured to fail if != 0."
+        ]
+    );
+    assert_eq!(
+        write_end_message(&run).unwrap().text,
+        "dbt build: 1 test failed, 2 models skipped. See Problems."
+    );
+}
+
+#[test]
+fn a_failed_unit_test_is_counted_and_placed_like_a_failed_test() {
+    let manifest = serde_json::json!({
+        "nodes": {
+            "model.p.input": model_node("model.p.input", &[]),
+            "model.p.stg": model_node("model.p.stg", &[]),
+            "model.p.after": model_node("model.p.after", &["model.p.stg".to_string()]),
+        },
+        "unit_tests": {
+            "unit_test.p.stg.totals_add_up": {
+                "name": "totals_add_up",
+                "original_file_path": "models/unit.yml",
+                "tested_node_unique_id": "model.p.stg",
+                "depends_on": {"nodes": ["model.p.input", "model.p.stg"]},
+            },
+            "unit_test.p.stg.not_what_dbt_writes": {"original_file_path": 3},
+        },
+    });
+    let mut failed = result_of("unit_test.p.stg.totals_add_up", "fail");
+    failed["message"] = "expected 1, got 2".into();
+    let results = [
+        failed,
+        result_of("model.p.stg", "skipped"),
+        result_of("model.p.after", "skipped"),
+    ];
+    let folder = RunFolder::write("unit", &manifest, &results);
+    std::fs::create_dir_all(folder.0.join("models")).unwrap();
+    std::fs::write(
+        folder.0.join("models/unit.yml"),
+        "unit_tests:\n  - name: totals_add_up\n    model: stg\n",
+    )
+    .unwrap();
+    let run = read_run(
+        &folder.0,
+        &folder.0,
+        &finished(1),
+        Some("build"),
+        &NoLocator,
+    );
+    assert_eq!(
+        describe_problems(&run),
+        vec![
+            "models/unit.yml 2:11-2:24 Error test-failed: totals_add_up failed: Expected 1, got 2."
+        ]
+    );
+    assert_eq!(
+        write_end_message(&run).unwrap().text,
+        "dbt build: 1 test failed, 2 models skipped. See Problems."
+    );
+    let stg = run.models.iter().find(|model| model.name == "stg").unwrap();
+    assert_eq!(stg.tests.failed, 1);
+    assert!(
+        run.problems
+            .iter()
+            .all(|problem| problem.model == "model.p.stg")
+    );
 }

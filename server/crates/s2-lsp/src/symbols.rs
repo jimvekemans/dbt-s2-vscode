@@ -247,11 +247,12 @@ fn read_source_lines(yaml: &str) -> SourceLines {
         }
         let indent = line.len() - trimmed.len();
         let is_entry = trimmed.starts_with("- ");
-        while blocks
-            .last()
-            .is_some_and(|(key, _)| *key > indent || (*key == indent && !is_entry))
+        while let Some((_, left)) =
+            blocks.pop_if(|(key, _)| *key > indent || (*key == indent && !is_entry))
         {
-            blocks.pop();
+            if left == Entries::Tables {
+                reader.table = None;
+            }
         }
         while open.last().is_some_and(|entry| entry.key_indent > indent) {
             open.pop();
@@ -568,6 +569,14 @@ mod tests {
         assert_eq!(lines.find_table("other", "orders").unwrap().line, 16);
         assert!(lines.find_table("raw", "not_this").is_none());
         assert_eq!(lines.tables.len(), 3);
+    }
+
+    #[test]
+    fn the_columns_of_a_later_models_block_do_not_belong_to_the_last_source_table() {
+        let yaml = "sources:\n  - name: raw\n    tables:\n      - name: orders\n        columns:\n          - name: id\nmodels:\n  - name: m\n    columns:\n      - name: x\n";
+        let lines = read_source_lines(yaml);
+        let orders = lines.find_table("raw", "orders").unwrap();
+        assert_eq!(orders.columns.keys().collect::<Vec<_>>(), ["id"]);
     }
 
     #[test]
