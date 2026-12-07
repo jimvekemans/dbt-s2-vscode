@@ -21,7 +21,8 @@
 #                                  # explain, offline: 17 scenes.
 #   server/scripts/fixture-warehouse.sh run --as dev -- scripts/e2e.sh running
 #                                  # running dbt from the editor on a copy of fixtures/edit/running/shop:
-#                                  # a failing build, test problems, Ctrl+C, Show Runs (running.md).
+#                                  # a failing build, test problems, Ctrl+C, Show Runs, the question
+#                                  # about a workspace's target (running.md).
 #                                  # Every relation it builds is l4probe__<model>, dropped afterwards.
 #   E2E_NETWORK=none scripts/e2e.sh mini
 #                                  # offline scenarios with no network at all (VS Code pinned to the
@@ -189,7 +190,7 @@ running() {
   E2E_VSCODE_VERSION="$version" run running "$ws" "" "$CACHE/xdg-running" \
     --network "container:${SINGLESTORE_CONTAINER:-singlestore}" \
     -v "$dbt:$dbt:ro" -v "$drivers:/opt/hostlib/lib/dbt:ro" "${libs[@]}" \
-    -e E2E_SETTINGS="{\"dbtS2.dbt.path\":\"$bin/dbt\"}" || code=$?
+    -e E2E_SETTINGS="{\"dbtS2.dbt.path\":\"$bin/dbt\",\"window.dialogStyle\":\"custom\"}" -e E2E_DRIVER=1 || code=$?
 
   echo "    built by the run: $(probe_list | tr '\n' ' ')"
   probe_drop || { echo "    FAILED: relations with the prefix l4probe__ are left"; code=1; }

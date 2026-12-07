@@ -832,8 +832,14 @@ async function liveChecks() {
     check(rows > 1, `${rows} rows in the grid`);
     const panelWidth = await headerWhole(header);
     const readTabs = () => cdp.workbench("[...document.querySelectorAll('.part.panel .composite-bar .action-item .action-label')].map(e => (e.getAttribute('aria-label') || e.innerText || '').trim())");
-    const tabs = await readTabs();
-    if (!(tabs.some((t) => t.startsWith("Lineage")) && tabs.some((t) => t.startsWith("Results")))) {
+    // Results opening offers the Lineage tab again: VS Code can have dropped it while the panel was closed.
+    const both = (tabs) => tabs.some((t) => t.startsWith("Lineage")) && tabs.some((t) => t.startsWith("Results"));
+    let tabs = await readTabs();
+    for (let i = 0; i < 25 && !both(tabs); i++) {
+      await sleep(200);
+      tabs = await readTabs();
+    }
+    if (!both(tabs)) {
       const commands = await vscode.commands.getCommands(true);
       const known = ["dbtS2.lineage.focus", "dbtS2.results.focus", "workbench.view.extension.dbtS2Panel", "workbench.view.extension.dbtS2Results"].filter((c) => commands.includes(c));
       await sleep(3000);
@@ -3113,6 +3119,55 @@ async function runningChecks() {
     const shotName = shot("running 4 show runs");
     await escape();
     return { rows: pick.rows, shot: shotName };
+  });
+
+  await step("running 5: a target in the workspace's build arguments is asked about once", async () => {
+    // A dialog with a message and no detail has no .dialog-message-text: the message is in .dialog-message-detail.
+    const readDialog = () =>
+      cdp.workbench("(() => { const d = document.querySelector('.monaco-dialog-box'); return d ? { message: d.querySelector('.dialog-message-container')?.innerText ?? '', buttons: [...d.querySelectorAll('.dialog-buttons .monaco-button')].map(b => b.innerText.trim()) } : undefined; })()");
+    const clickDialog = (label) =>
+      cdp.workbench(`(() => { const b = [...document.querySelectorAll('.monaco-dialog-box .dialog-buttons .monaco-button')].find(b => b.innerText.trim() === ${JSON.stringify(label)}); if (!b) return false; b.click(); return true; })()`);
+    const [message, buttonLine] = runningGolden("the command line", 3).replaceAll("prod", "default").split("\n");
+    const button = buttonLine.replace(/^button: /, "");
+    const tested = "dbt test: 1 test failed, 1 warned. See Problems.";
+    await setBuildArgs(["--target", "default"]);
+    const runsBefore = (await api.runs.listRuns(server())).length;
+    const tasksBefore = vscode.tasks.taskExecutions.length;
+    await open(STG_ORDERS);
+
+    // Declined: nothing runs.
+    const declined = vscode.commands.executeCommand("dbtS2.testModel", fileUri(STG_ORDERS));
+    const asked = await waitFor(readDialog, 10000, "the question about the target");
+    const shotName = shot("running 5 the target question");
+    check(oneSpace(asked.message) === message, `the question reads "${asked.message}"`);
+    check(asked.buttons.includes(button) && asked.buttons.includes("Cancel"), `buttons ${JSON.stringify(asked.buttons)}`);
+    check(await clickDialog("Cancel"), "could not click Cancel");
+    await declined;
+    await sleep(1500);
+    check(vscode.tasks.taskExecutions.length === tasksBefore, "a task runs although the question was declined");
+    check((await api.runs.listRuns(server())).length === runsBefore, "a run was kept although the question was declined");
+
+    // Accepted: dbt runs with the target.
+    const ended = new Promise((resolve) => {
+      const subscription = api.runs.onDidEndRun((result) => {
+        subscription.dispose();
+        resolve(result);
+      });
+    });
+    const accepted = vscode.commands.executeCommand("dbtS2.testModel", fileUri(STG_ORDERS));
+    await waitFor(readDialog, 10000, "the question, asked again after a no");
+    check(await clickDialog(button), `could not click ${button}`);
+    await accepted;
+    const first = await Promise.race([ended, sleep(240000).then(() => undefined)]);
+    check(first?.message === tested, `after yes: "${first?.message}"`);
+
+    // The same target again: no question.
+    const second = runDbt("dbtS2.testModel", STG_ORDERS);
+    const askedAgain = await waitFor(readDialog, 4000, "no question").then(() => true, () => false);
+    check(!askedAgain, "the question was asked a second time for the same target");
+    check((await second).result.message === tested, "the run after the remembered yes");
+    await setBuildArgs(undefined);
+    return { question: asked.message, buttons: asked.buttons, shot: shotName };
   });
 }
 
