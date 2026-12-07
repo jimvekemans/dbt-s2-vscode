@@ -36,7 +36,7 @@ const FRESH_PROCESS: &str = "DBT_S2_TEST_FRESH_PROCESS";
 
 type Test = (&'static str, fn());
 
-const TESTS: [Test; 49] = [
+const TESTS: [Test; 50] = [
     (
         "nothing_connects_before_an_explicit_go_live",
         nothing_connects_before_an_explicit_go_live,
@@ -133,6 +133,10 @@ const TESTS: [Test; 49] = [
     (
         "a_request_asked_after_the_read_failed_is_refused_at_once",
         a_request_asked_after_the_read_failed_is_refused_at_once,
+    ),
+    (
+        "a_request_whose_second_save_is_being_read_keeps_waiting",
+        a_request_whose_second_save_is_being_read_keeps_waiting,
     ),
     (
         "a_request_waiting_when_the_project_cannot_be_read_is_refused_at_once",
@@ -2159,6 +2163,28 @@ fn a_request_asked_after_the_read_failed_is_refused_at_once() {
         "nothing was checked"
     );
     assert_eq!(connector.warehouse.sent().len(), sent, "nothing was sent");
+    client.shutdown();
+}
+
+fn a_request_whose_second_save_is_being_read_keeps_waiting() {
+    let (mut client, _) = start_live_client("second-save-in-flight");
+    let file = "models/staging/stg_orders.sql";
+    let broken = " {{ ref('no_such_model_f') }}";
+    client.save_replacing(
+        file,
+        "{{ source('shop', 'raw_orders') }}",
+        &format!("{{{{ source('shop', 'raw_orders') }}}}{broken}"),
+    );
+    // After the 50 ms the server waits for more saves, while the first is being read.
+    std::thread::sleep(Duration::from_millis(110));
+    client.save_replacing(file, broken, "");
+    client.save_replacing(file, "    status,\n", "    status as second_save,\n");
+    let check = client.check(file);
+    let result = client.wait_for_answer(&check).unwrap();
+    assert!(
+        result["sql"].as_str().unwrap().contains("second_save"),
+        "the second save was checked: {result}"
+    );
     client.shutdown();
 }
 

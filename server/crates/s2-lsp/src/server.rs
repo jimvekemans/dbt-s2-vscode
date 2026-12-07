@@ -148,8 +148,11 @@ struct State {
     formats: HashMap<String, RunningFormat>,
     next_format_run: u64,
     events: Sender<WorkerEvent>,
-    /// Saved files the index worker has not read yet.
-    unread_saves: BTreeSet<PathBuf>,
+    /// Saved files the index worker has not read yet, with the number of the
+    /// `FilesChanged` command that announced the newest save.
+    unread_saves: BTreeMap<PathBuf, u64>,
+    /// `FilesChanged` commands sent.
+    saves_sent: u64,
     /// Saves a reading was published for without serving them (the project did not
     /// compile), by a hash of the text on disk then.
     failed_saves: BTreeMap<PathBuf, u64>,
@@ -390,7 +393,8 @@ pub fn run(
         formats: HashMap::new(),
         next_format_run: 0,
         events: format_events,
-        unread_saves: BTreeSet::new(),
+        unread_saves: BTreeMap::new(),
+        saves_sent: 0,
         failed_saves: BTreeMap::new(),
         waiting: Vec::new(),
         running: HashMap::new(),
@@ -601,7 +605,10 @@ fn handle_message(
                 if files.iter().any(|file| decides_shared_build(file)) {
                     state.full_reads += 1;
                 }
-                state.unread_saves.extend(files.iter().cloned());
+                state.saves_sent += 1;
+                for file in &files {
+                    state.unread_saves.insert(file.clone(), state.saves_sent);
+                }
                 let _ = commands.send(WorkerCommand::FilesChanged(files));
             }
         }
@@ -1260,6 +1267,7 @@ fn apply_event(connection: &Connection, state: &mut State, event: WorkerEvent) {
         WorkerEvent::Published {
             analysis,
             diagnostics,
+            saves_read,
         } => {
             state.analysis =
                 Some(analysis.with_engine_types(state.checks.engine.clone()));
@@ -1275,17 +1283,19 @@ fn apply_event(connection: &Connection, state: &mut State, event: WorkerEvent) {
                 true => StatusPhase::Stale,
                 false => StatusPhase::Ready,
             });
-            match stale {
-                true => {
-                    for path in std::mem::take(&mut state.unread_saves) {
-                        if let Some(hash) = hash_text_of(&path) {
-                            state.failed_saves.insert(path, hash);
-                        }
-                    }
-                }
-                false => {
-                    state.unread_saves.clear();
-                    state.failed_saves.clear();
+            if !stale {
+                state.failed_saves.clear();
+            }
+            let covered: Vec<PathBuf> = state
+                .unread_saves
+                .iter()
+                .filter(|(_, number)| **number <= saves_read)
+                .map(|(path, _)| path.clone())
+                .collect();
+            for path in covered {
+                state.unread_saves.remove(&path);
+                if let Some(hash) = hash_text_of(&path).filter(|_| stale) {
+                    state.failed_saves.insert(path, hash);
                 }
             }
             release_waiting(connection, state, Road::Published);
@@ -2191,7 +2201,7 @@ fn start_check(
 /// The save was announced and not read yet, or the file on disk is not the text the
 /// analysis read: the editor may ask before its save notification arrives.
 fn is_save_unread(state: &State, path: &std::path::Path) -> bool {
-    if state.unread_saves.contains(path) {
+    if state.unread_saves.contains_key(path) {
         return true;
     }
     let analysed = state.analysis.as_ref().and_then(|analysis| {
@@ -2260,7 +2270,7 @@ fn find_wait(state: &State, uri: &str, road: Road) -> Wait {
             shown.display()
         ))
     };
-    if state.unread_saves.contains(&path) {
+    if state.unread_saves.contains_key(&path) {
         return match road {
             Road::TimeOut => not_read(),
             _ => Wait::Goes,
@@ -3102,7 +3112,7 @@ fn answer_completion(state: &State, request: &Request) -> Answer {
         _ => Trigger::Invoked,
     };
     let path = path_from_uri(uri).unwrap_or_default();
-    let unread: Vec<PathBuf> = state.unread_saves.iter().cloned().collect();
+    let unread: Vec<PathBuf> = state.unread_saves.keys().cloned().collect();
     let items = with_on_screen(state, uri, |on_screen| {
         let request = CompletionRequest {
             on_screen,
@@ -3166,7 +3176,7 @@ fn answer_signature_help(state: &State, request: &Request) -> Answer {
     let at = &params.text_document_position_params;
     let uri = at.text_document.uri.as_str();
     let path = path_from_uri(uri).unwrap_or_default();
-    let unread: Vec<PathBuf> = state.unread_saves.iter().cloned().collect();
+    let unread: Vec<PathBuf> = state.unread_saves.keys().cloned().collect();
     let help = with_on_screen(state, uri, |on_screen| {
         prepare_help(&CompletionRequest {
             on_screen,

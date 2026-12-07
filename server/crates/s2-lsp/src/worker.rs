@@ -137,6 +137,9 @@ pub enum WorkerEvent {
     Published {
         analysis: Analysis,
         diagnostics: Option<BTreeMap<String, Vec<Diagnostic>>>,
+        /// How many `FilesChanged` commands the worker had taken when it read: the
+        /// saves they announce are read, or failed, in this one.
+        saves_read: u64,
     },
     /// All the diagnostics, with nothing to serve.
     Diagnostics(BTreeMap<String, Vec<Diagnostic>>),
@@ -183,6 +186,7 @@ pub fn spawn_worker(
                 lint_base: None,
                 buffers: BTreeMap::new(),
                 served_lint: std::sync::Mutex::new(BTreeMap::new()),
+                saves_read: 0,
             };
             worker.run(&received);
         })?;
@@ -212,6 +216,8 @@ struct Worker {
     buffers: BTreeMap<String, OpenBuffer>,
     /// The lint's diagnostics of the last index run, by file URI.
     served_lint: std::sync::Mutex<BTreeMap<String, Vec<Diagnostic>>>,
+    /// `FilesChanged` commands taken so far.
+    saves_read: u64,
 }
 
 struct OpenBuffer {
@@ -245,6 +251,7 @@ impl Worker {
                     self.buffers.remove(&uri);
                 }
                 WorkerCommand::FilesChanged(mut files) => {
+                    self.saves_read += 1;
                     pending = self.collect_more_changes(commands, &mut files);
                     self.guard(|worker| worker.refresh(&files));
                 }
@@ -475,13 +482,16 @@ impl Worker {
     /// Waits for the debounce to pass without a new change; returns any other command
     /// that arrived meanwhile.
     fn collect_more_changes(
-        &self,
+        &mut self,
         commands: &Receiver<WorkerCommand>,
         files: &mut Vec<PathBuf>,
     ) -> Option<WorkerCommand> {
         loop {
             match commands.recv_timeout(self.options.debounce) {
-                Ok(WorkerCommand::FilesChanged(more)) => files.extend(more),
+                Ok(WorkerCommand::FilesChanged(more)) => {
+                    self.saves_read += 1;
+                    files.extend(more);
+                }
                 Ok(other) => return Some(other),
                 Err(RecvTimeoutError::Timeout) => return None,
                 Err(RecvTimeoutError::Disconnected) => {
@@ -903,6 +913,7 @@ impl Worker {
         let _ = self.events.send(WorkerEvent::Published {
             analysis,
             diagnostics,
+            saves_read: self.saves_read,
         });
         let _ = self.events.send(WorkerEvent::Status(status));
     }
