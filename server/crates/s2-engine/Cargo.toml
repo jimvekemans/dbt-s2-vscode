@@ -86,5 +86,9 @@ harness = false
 name = "environment_reads"
 harness = false
 
+[[test]]
+name = "shown_names"
+harness = false
+
 [dev-dependencies]
 s2-graph.workspace = true

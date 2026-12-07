@@ -34,12 +34,18 @@ pub(crate) struct ReachingMacros {
     defined: BTreeSet<String>,
     reaching: BTreeSet<String>,
     names: BTreeSet<String>,
+    packages: BTreeSet<String>,
 }
 
 impl ReachingMacros {
     pub fn new(root: &str, defined: BTreeSet<String>) -> ReachingMacros {
+        let packages = defined
+            .iter()
+            .filter_map(|id| id.split_once('.').map(|(package, _)| package.to_string()))
+            .collect();
         ReachingMacros {
             root: root.to_string(),
+            packages,
             defined,
             reaching: BTreeSet::new(),
             names: BTreeSet::new(),
@@ -143,11 +149,22 @@ fn reaches_by_word(
             },
             None => !macros.is_empty(),
         },
-        ("context", _) if !attribute => {
-            !macros.is_empty() && rest.starts_with(['[', '.'])
+        ("context", _) if !attribute => !macros.is_empty(),
+        (package, _) if !attribute && macros.packages.contains(package) => {
+            !macros.is_empty() && is_looked_up_in(rest)
         }
         _ => false,
     }
+}
+
+/// Whether `rest`, what follows a package's name, looks a macro up in it by a name: `[…]`
+/// or `.get(…)`.
+fn is_looked_up_in(rest: &str) -> bool {
+    rest.starts_with('[')
+        || rest
+            .strip_prefix('.')
+            .and_then(|after| after.trim_start().strip_prefix("get"))
+            .is_some_and(|after| after.trim_start().starts_with('('))
 }
 
 /// What the word of a call is written after: nothing, a package, or something else.
@@ -175,7 +192,7 @@ fn find_qualifier(body: &str, at: usize) -> Qualifier<'_> {
 
 /// The text of the string that is the whole first argument of a call, `arguments` being
 /// what follows its `(`, and what comes after that string.
-fn plain_first_argument(arguments: &str) -> Option<(&str, &str)> {
+pub(crate) fn plain_first_argument(arguments: &str) -> Option<(&str, &str)> {
     let arguments = arguments.trim_start();
     let quote = arguments
         .chars()
@@ -314,6 +331,8 @@ pub(crate) struct EnvironmentSources {
     /// The macros that read the environment, directly or through macros they call; an
     /// implementation `default__x` stands for `x`.
     pub reaching_macros: ReachingMacros,
+    /// What `target.*` shows: dbt S2 shows it too.
+    pub target_names: BTreeSet<String>,
     /// The file of each ephemeral model, by unique id: its SQL is injected into the
     /// models that read it.
     pub ephemerals: BTreeMap<String, PathBuf>,
@@ -564,7 +583,7 @@ mod tests {
     #[test]
     fn a_tag_that_names_a_macro_calls_dispatches_to_or_looks_it_up_reaches_it() {
         let none = names(&[]);
-        let reaching = macros(&["shop.cfg"], &["shop.cfg"]);
+        let reaching = macros(&["shop.cfg", "pkg.other"], &["shop.cfg"]);
         for text in [
             "{{ cfg() }}",
             "{% if x %}{{ cfg ( 1) }}{% endif %}",
@@ -576,6 +595,11 @@ mod tests {
             "{{ adapter.dispatch(name)() }}",
             "{{ context[name]() }}",
             "{{ context.get(name)() }}",
+            "{% set c = context %}",
+            "{{ pkg['x']() }}",
+            "{{ pkg [name]() }}",
+            "{{ pkg.get('x')() }}",
+            "{{ pkg . get (name)() }}",
         ] {
             assert!(
                 reaches_environment(text, &none, &reaching, "shop"),
@@ -587,8 +611,10 @@ mod tests {
             "cfg()",
             "{# cfg() #}",
             "{{ adapter.dispatch('other')() }}",
-            "{{ context }}",
             "{{ x.context }}",
+            "{{ pkg }}",
+            "{{ pkg.getter }}",
+            "{{ x.pkg['k'] }}",
             "{{ cfg_other() }}",
             "{% raw %}{{ cfg() }}{% endraw %}",
         ] {

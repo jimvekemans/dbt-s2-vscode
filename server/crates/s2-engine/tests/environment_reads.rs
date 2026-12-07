@@ -279,6 +279,29 @@ const SETTING_MODELS: &[(&str, &str)] = &[
         "{% if not execute %}{{ config(materialized='table', shard_key=[cfg_var()]) }}{% endif %}\nselect 1 as a\n",
     ),
     (
+        "indexes_env",
+        "{{ config(materialized='table', shard_key=['a'], indexes=[{'columns': [env_var(\"S2_READS_TOKEN\")], 'unique': True}]) }}\nselect 1 as a\n",
+    ),
+    (
+        "indexes_literal",
+        "{{ config(materialized='table', shard_key=['a'], indexes=[{'columns': ['a'], 'unique': True}]) }}\nselect '{{ env_var(\"S2_READS_TOKEN\") }}' as a\n",
+    ),
+    (
+        "net_context_alias",
+        "{% set c = context %}{% if not execute %}{% set t = c['cfg_reach']() %}{{ config(materialized='table', shard_key=[t]) }}{% endif %}\nselect 1 as a\n",
+    ),
+    (
+        "net_pkg_subscript",
+        "{% if not execute %}{% set t = pkg_env['same_name']() %}{{ config(materialized='table', shard_key=[t]) }}{% endif %}\nselect 1 as a\n",
+    ),
+    (
+        "net_plain",
+        "{% set k = 'shard_by_' ~ 'customer' %}{{ config(materialized='table', shard_key=[k]) }}\nselect 1 as a\n",
+    ),
+    ("color_env", "select 1 as a\n"),
+    ("color_plain", "select 1 as a\n"),
+    ("chained", "select 1 as a\n"),
+    (
         "same_name_root",
         "{% if not execute %}{{ config(materialized='table', shard_key=[same_name()]) }}{% endif %}\nselect 1 as a\n",
     ),
@@ -420,7 +443,8 @@ fn prepare_project(root: &Path) {
         "name: env_reads\nversion: '1.0.0'\nconfig-version: 2\nprofile: env_reads\n\
          model-paths: ['models']\nmacro-paths: ['macros']\nseed-paths: ['seeds']\n\
          snapshot-paths: ['snapshots']\nvars:\n  \
-         token_var: \"{{ env_var('S2_READS_TOKEN') }}\"\n  plain_var: plain\n\
+         token_var: \"{{ env_var('S2_READS_TOKEN') }}\"\n  plain_var: plain\n  \
+         token_len: \"{{ env_var('S2_READS_LENGTH') }}\"\n  via_var: \"{{ var('token_len') }}\"\n\
          models:\n  env_reads:\n    folder_proj:\n      +sort_key: [\"{{ env_var('S2_READS_TOKEN') }}\"]\n",
     );
     write(
@@ -464,7 +488,7 @@ fn prepare_project(root: &Path) {
     }
     write(
         "models/settings.yml",
-        "version: 2\n\nmodels:\n  - name: dict_splat\n    config:\n      sort_key: [a]\n  - name: props_env\n    config:\n      tags: [\"{{ env_var('S2_READS_TOKEN') }}\"]\n  - name: splat_literal\n    config:\n      sort_key: [a]\n      primary_key: [a]\n",
+        "version: 2\n\nmodels:\n  - name: dict_splat\n    config:\n      sort_key: [a]\n  - name: props_env\n    config:\n      tags: [\"{{ env_var('S2_READS_TOKEN') }}\"]\n  - name: splat_literal\n    config:\n      sort_key: [a]\n      primary_key: [a]\n  - name: color_env\n    config:\n      docs:\n        node_color: \"{{ env_var('S2_READS_TOKEN') }}\"\n      meta:\n        dbt_s2:\n          allow: [\"{{ env_var('S2_READS_TOKEN') }}\"]\n  - name: color_plain\n    config:\n      docs:\n        node_color: red\n      meta:\n        dbt_s2:\n          allow: [table-keys]\n",
     );
     write(
         "dbt_packages/pkg_env/dbt_project.yml",
@@ -502,7 +526,7 @@ fn prepare_project(root: &Path) {
     );
     write(
         "models/typed.yml",
-        "version: 2\n\nsources:\n  - name: raw\n    config:\n      tags: [\"{{ env_var('S2_READS_TOKEN') }}\"]\n    tables:\n      - name: items\n        columns:\n          - name: a\n            data_type: \"varchar({{ env_var('S2_READS_LENGTH') }})\"\n          - name: b\n            data_type: char(32)\n\nmodels:\n  - name: none\n    columns:\n      - name: a\n        data_type: \"varchar({{ env_var('S2_READS_LENGTH') }})\"\n",
+        "version: 2\n\nsources:\n  - name: raw\n    config:\n      tags: [\"{{ env_var('S2_READS_TOKEN') }}\"]\n    tables:\n      - name: items\n        columns:\n          - name: a\n            data_type: \"varchar({{ env_var('S2_READS_LENGTH') }})\"\n          - name: b\n            data_type: char(32)\n\nmodels:\n  - name: none\n    columns:\n      - name: a\n        data_type: \"varchar({{ env_var('S2_READS_LENGTH') }})\"\n  - name: chained\n    columns:\n      - name: a\n        data_type: \"varchar({{ var('via_var') }})\"\n",
     );
 }
 
@@ -698,6 +722,11 @@ fn a_data_type_that_reads_the_environment_is_not_a_declared_type() {
     }
     assert_eq!(declared("source.env_reads.raw.items", "a"), None);
     assert_eq!(declared("model.env_reads.none", "a"), None);
+    assert_eq!(
+        declared("model.env_reads.chained", "a"),
+        None,
+        "a variable defined from another variable that reads the environment"
+    );
 }
 
 /// The settings of a node whose settings something reading the environment set are not in
@@ -754,6 +783,8 @@ fn a_setting_that_something_reading_the_environment_set_is_not_kept() {
         "parse_only_context",
         "parse_only_dispatch_by_name",
         "parse_only_macro_var",
+        "net_context_alias",
+        "net_pkg_subscript",
     ] {
         let parsed = config(&format!("model.env_reads.{model}"));
         if !parsed.shard_key.is_empty()
@@ -763,6 +794,30 @@ fn a_setting_that_something_reading_the_environment_set_is_not_kept() {
         }
     }
     assert!(kept.is_empty(), "set while dbt parses, and kept: {kept:?}");
+    let net = config("model.env_reads.net_plain");
+    assert_eq!(
+        net.shard_key,
+        ["shard_by_customer"],
+        "no value of a variable the project names is part of it"
+    );
+    let indexes = config("model.env_reads.indexes_env");
+    assert!(indexes.indexes.is_empty(), "{indexes:?}");
+    assert!(indexes.from_environment.contains_key("indexes"));
+    assert_eq!(indexes.shard_key, ["a"], "a literal beside it is kept");
+    let literal_indexes = config("model.env_reads.indexes_literal");
+    assert_eq!(
+        literal_indexes.indexes.len(),
+        1,
+        "a literal of the repository"
+    );
+    let colored = config("model.env_reads.color_env");
+    assert_eq!(colored.node_color, None);
+    assert!(colored.allowed_rules.is_empty(), "{colored:?}");
+    assert!(colored.from_environment.contains_key("node_color"));
+    assert!(colored.from_environment.contains_key("allowed_rules"));
+    let plain_colored = config("model.env_reads.color_plain");
+    assert_eq!(plain_colored.node_color.as_deref(), Some("red"));
+    assert_eq!(plain_colored.allowed_rules, ["table-keys"]);
     let plain = config("model.env_reads.plain_alias");
     assert_eq!(
         plain.shard_key,

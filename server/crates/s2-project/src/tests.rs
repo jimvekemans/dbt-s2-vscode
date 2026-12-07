@@ -373,3 +373,54 @@ fn allowed_rules_come_from_meta_under_config_or_on_the_model() {
         model_config("{}", r#", "meta": {"dbt_s2": {"allow": "select-star"}}"#);
     assert_eq!(on_the_model.allowed_rules, ["select-star"]);
 }
+
+fn filled_config() -> NodeConfig {
+    let words = |word: &str| vec![word.to_string()];
+    NodeConfig {
+        shard_key: words("a"),
+        sort_key: words("b"),
+        chunks: Some(4),
+        full_refresh_strategy: Some("drop".to_string()),
+        tags: words("c"),
+        node_color: Some("red".to_string()),
+        primary_key: words("d"),
+        unique_table_key: words("e"),
+        fulltext_key: words("f"),
+        unique_key: words("g"),
+        indexes: vec![IndexSetting {
+            columns: words("h"),
+            unique: Uniqueness::Unique,
+        }],
+        table_kind: TableKind::Reference,
+        storage: Storage::Rowstore,
+        incremental_strategy: Some("merge".to_string()),
+        chunk_output_by: Some("i".to_string()),
+        allowed_rules: words("j"),
+        ..NodeConfig::default()
+    }
+}
+
+#[test]
+fn every_setting_holds_its_text_and_every_one_can_be_dropped() {
+    let filled = filled_config();
+    let settings = filled.settings();
+    let defaults = NodeConfig::default().settings();
+    assert_eq!(settings.len(), defaults.len());
+    for setting in &settings {
+        let default = defaults
+            .iter()
+            .find(|other| other.key == setting.key)
+            .unwrap();
+        assert_ne!(
+            setting.texts, default.texts,
+            "{} holds something",
+            setting.key
+        );
+        let mut config = filled.clone();
+        config.drop_setting(setting.key, Some("written".to_string()));
+        let after = config.settings();
+        let now = after.iter().find(|other| other.key == setting.key).unwrap();
+        assert_eq!(now.texts, default.texts, "{} is cleared", setting.key);
+        assert!(config.has_dropped(&[setting.key]), "{}", setting.key);
+    }
+}

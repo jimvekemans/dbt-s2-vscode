@@ -344,3 +344,23 @@ fn a_table_whose_storage_the_environment_set_gets_no_finding_that_needs_it() {
         rendered(&found.report)
     );
 }
+
+#[test]
+fn indexes_the_environment_set_are_in_no_message() {
+    let mut node = table("t", "select k as order_id, m as customer_id from raw.a");
+    node.config.shard_key = strings(&["order_id"]);
+    node.config.indexes = vec![IndexSetting {
+        columns: strings(&["tok_from_the_environment"]),
+        unique: Uniqueness::Unique,
+    }];
+    let linted = lint_with_raw(vec![node.clone()]);
+    assert!(
+        messages(&linted.report)
+            .iter()
+            .any(|message| message.contains("tok_from_the_environment")),
+        "a finding names the column"
+    );
+    assert!(!linted.report.findings.is_empty());
+    not_kept(&mut node, "indexes");
+    assert!(lint_with_raw(vec![node]).report.findings.is_empty());
+}
