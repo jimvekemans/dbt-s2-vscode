@@ -184,5 +184,5 @@ test("everything_the_page_promises_before_0_5_0_exists", (t) => {
   assert.ok(page.includes(`"editor.defaultFormatter": "${manifest.publisher}.${manifest.name}"`));
   t.diagnostic(`not yet (0.5.0): ${notYet.join("; ")}`);
   assert.deepEqual(missing, []);
-  assert.ok(notYet.length > 0);
+  assert.deepEqual(notYet, []);
 });
