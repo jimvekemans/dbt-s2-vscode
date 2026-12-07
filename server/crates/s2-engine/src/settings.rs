@@ -11,21 +11,33 @@ use std::path::{Path, PathBuf};
 
 use dbt_yaml::Value;
 use s2_draft::scan_jinja;
-use s2_project::{
-    NodeConfig, NodeId, NodeKind, ProjectNode, ProjectSnapshot, SETTING_KEYS,
-};
+use s2_project::{NodeConfig, NodeId, NodeKind, ProjectNode, ProjectSnapshot};
 
-use crate::environment::{read_environment_variables, reads_environment};
+use crate::environment::{NamedValues, read_environment_variables, reads_environment};
 use crate::packages::find_install_path;
 use crate::reads::{ReachingMacros, reaches_environment};
 use crate::snapshot::{
     Yaml, find_template_path, find_yaml_entry, find_yaml_parent, parse_yaml, read_yaml,
 };
 
-/// A text that set a key: as written, and the value it gives when it is a literal.
+/// A text that set a key: as written, and what it gives when it is a literal.
 struct Origin {
     written: String,
     literal: Option<String>,
+    /// The scalars of a literal written as a list or a map.
+    literal_items: Option<Vec<String>>,
+}
+
+impl Origin {
+    /// Whether the origin is a literal that gives the value: as a whole, or as every text
+    /// of it.
+    fn gives(&self, value: &str, texts: &[String]) -> bool {
+        self.literal.as_deref() == Some(value)
+            || self
+                .literal_items
+                .as_ref()
+                .is_some_and(|items| texts.iter().all(|text| items.contains(text)))
+    }
 }
 
 /// Drops the values of the settings that read the environment from `snapshot`.
@@ -58,13 +70,14 @@ pub(crate) fn drop_environment_settings(
     let root_project = projects
         .get(&snapshot.project_name)
         .and_then(Option::as_ref);
+    let named = NamedValues::gather(project_dir);
+    let defaults = NodeConfig::default().settings();
     let mut dropped: Vec<(NodeId, &str, Option<String>)> = Vec::new();
     for node in snapshot.nodes.values() {
-        let Some(values) = Some(SETTING_KEYS.map(|key| node.config.read_setting(key)))
-            .filter(|values| values.iter().any(Option::is_some))
-        else {
+        let settings = node.config.settings();
+        if settings.iter().all(|setting| setting.texts.is_empty()) {
             continue;
-        };
+        }
         let template = match node.kind {
             NodeKind::Model | NodeKind::Snapshot => {
                 find_template_path(snapshot, node, project_dir, &install_path)
@@ -101,26 +114,43 @@ pub(crate) fn drop_environment_settings(
                             .as_ref()
                             .is_none_or(|source_map| source_map.reads_environment())
                     }));
-        for (key, value) in SETTING_KEYS.iter().zip(values) {
-            // What a model is built as is one of a closed list of words: it carries no
-            // value, and every reader of the materialization needs it.
-            let Some(value) = value.filter(|_| *key != "materialized") else {
+        for setting in settings {
+            if setting.texts.is_empty() {
                 continue;
-            };
-            let origins =
-                find_origins(node, template.as_deref(), &project_files, document, key);
+            }
+            let value = setting.texts.join(", ");
+            let origins = find_origins(
+                node,
+                template.as_deref(),
+                &project_files,
+                document,
+                setting.config_key,
+            );
             let key_reads = origins
                 .iter()
                 .any(|origin| reads_environment(&origin.written, &variables));
             let is_literal = origins
                 .iter()
-                .any(|origin| origin.literal.as_deref() == Some(value.as_str()));
+                .any(|origin| origin.gives(&value, &setting.texts));
             // A default tells the reader the variable's value when the variable sets it.
-            let is_default = NodeConfig::default().read_setting(key).as_ref()
-                == Some(&value)
+            let is_default = defaults
+                .iter()
+                .find(|default| default.key == setting.key)
+                .is_some_and(|default| default.texts == setting.texts)
                 && !key_reads
                 && !unparsed_reads;
-            if !(render_reads || key_reads) || is_literal || is_default {
+            if is_literal || is_default {
+                continue;
+            }
+            // The record and the text say it read the environment; if they say nothing, a
+            // text that holds the value of a variable the project names read it too.
+            let holds_value = || {
+                [value.as_str()]
+                    .into_iter()
+                    .chain(setting.texts.iter().map(String::as_str))
+                    .any(|text| named.held_by(text))
+            };
+            if !(render_reads || key_reads || holds_value()) {
                 continue;
             }
             let mut written: Vec<&str> = Vec::new();
@@ -130,7 +160,7 @@ pub(crate) fn drop_environment_settings(
                 }
             }
             let written = (!written.is_empty()).then(|| written.join(", "));
-            dropped.push((node.id.clone(), key, written));
+            dropped.push((node.id.clone(), setting.key, written));
         }
     }
     for (id, key, written) in dropped {
@@ -158,6 +188,7 @@ fn find_origins(
                     origins.push(Origin {
                         written: value.to_string(),
                         literal: read_literal(value),
+                        literal_items: read_literal_items(value),
                     });
                 }
             }
@@ -183,8 +214,11 @@ fn find_origins(
     for value in values {
         let written = write_yaml_value(value);
         let is_jinja = written.contains("{{") || written.contains("{%");
+        let mut items = Vec::new();
+        collect_yaml_scalars(value, &mut items);
         origins.push(Origin {
             literal: (!is_jinja).then(|| written.clone()),
+            literal_items: (!is_jinja).then_some(items),
             written,
         });
     }
@@ -240,17 +274,19 @@ fn collect_project_settings<'v>(
         let Some(name) = name.as_str() else {
             continue;
         };
-        match (value.as_mapping().is_some(), path.split_first()) {
-            (false, _) if name.trim_start_matches('+') == key => values.push(value),
-            (true, Some((first, rest))) if name == first => {
-                collect_project_settings(value, rest, key, values)
-            }
-            _ => {}
+        if name.trim_start_matches('+') == key {
+            values.push(value);
+        }
+        if let (true, Some((first, rest))) =
+            (value.as_mapping().is_some(), path.split_first())
+            && name == first
+        {
+            collect_project_settings(value, rest, key, values);
         }
     }
 }
 
-/// A YAML value as it is written: a list as its items, joined.
+/// A YAML value as it is written: a list as its items, a map as its values, joined.
 fn write_yaml_value(value: &Value) -> String {
     match value {
         Value::String(text, _) => text.clone(),
@@ -261,7 +297,25 @@ fn write_yaml_value(value: &Value) -> String {
             .map(write_yaml_value)
             .collect::<Vec<_>>()
             .join(", "),
+        Value::Mapping(entries, _) => entries
+            .values()
+            .map(write_yaml_value)
+            .collect::<Vec<_>>()
+            .join(", "),
         _ => String::new(),
+    }
+}
+
+/// Every scalar of a YAML value, as a card would word it.
+fn collect_yaml_scalars(value: &Value, found: &mut Vec<String>) {
+    match value {
+        Value::Sequence(items, _) => items
+            .iter()
+            .for_each(|item| collect_yaml_scalars(item, found)),
+        Value::Mapping(entries, _) => entries
+            .values()
+            .for_each(|entry| collect_yaml_scalars(entry, found)),
+        _ => found.push(write_yaml_value(value)),
     }
 }
 
@@ -315,6 +369,34 @@ fn read_literal(text: &str) -> Option<String> {
         return items.map(|items| items.join(", "));
     }
     read_scalar(text)
+}
+
+/// The scalars of a literal argument written as a list or a map of scalars, nested as
+/// deep as it goes; `None` when anything in it is not a literal.
+fn read_literal_items(text: &str) -> Option<Vec<String>> {
+    let mut items = Vec::new();
+    let mut rest = text.trim();
+    while let Some(next) = rest.chars().next() {
+        match next {
+            '[' | ']' | '{' | '}' | ',' | ':' => rest = rest[1..].trim_start(),
+            '\'' | '"' => {
+                let end = rest[1..].find(next)? + 1;
+                items.push(read_scalar(&rest[..=end])?);
+                rest = rest[end + 1..].trim_start();
+            }
+            _ => {
+                let end = rest
+                    .find(|c: char| {
+                        matches!(c, '[' | ']' | '{' | '}' | ',' | ':')
+                            || c.is_whitespace()
+                    })
+                    .unwrap_or(rest.len());
+                items.push(read_scalar(&rest[..end])?);
+                rest = rest[end..].trim_start();
+            }
+        }
+    }
+    Some(items)
 }
 
 fn read_scalar(text: &str) -> Option<String> {

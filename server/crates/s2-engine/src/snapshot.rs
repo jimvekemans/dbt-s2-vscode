@@ -15,7 +15,7 @@ use s2_project::{
 use s2_sourcemap::{RenderSpans, SourceMap};
 
 use crate::EngineError;
-use crate::environment::{read_environment_variables, reads_environment};
+use crate::environment::{NamedValues, read_environment_variables, reads_environment};
 use crate::packages::find_install_path;
 use crate::reads::ReachingMacros;
 use crate::settings::drop_environment_settings;
@@ -77,6 +77,7 @@ pub(crate) fn parse_yaml(text: &str) -> Option<Value> {
 fn drop_environment_types(snapshot: &mut ProjectSnapshot, project_dir: &Path) {
     let variables =
         read_environment_variables(project_dir, &find_install_path(project_dir));
+    let named = NamedValues::gather(project_dir);
     let mut documents: HashMap<PathBuf, Yaml> = HashMap::new();
     for node in snapshot.nodes.values_mut() {
         let Some(yaml) = node.yaml_path.clone() else {
@@ -98,22 +99,38 @@ fn drop_environment_types(snapshot: &mut ProjectSnapshot, project_dir: &Path) {
             }
             continue;
         }
-        let Some(columns) = yaml
+        let columns = yaml
             .document
             .as_ref()
             .and_then(|document| find_yaml_entry(document, node))
             .and_then(|entry| entry.get("columns"))
-            .and_then(Value::as_sequence)
-        else {
-            continue;
-        };
+            .and_then(Value::as_sequence);
         for declared in &mut node.declared_columns {
             let written = columns
-                .iter()
-                .find(|column| is_named(column, &declared.name))
+                .and_then(|columns| {
+                    columns
+                        .iter()
+                        .find(|column| is_named(column, &declared.name))
+                })
                 .and_then(|column| column.get("data_type"))
                 .and_then(Value::as_str);
             if written.is_some_and(|text| reads_environment(text, &variables)) {
+                declared.data_type = None;
+                continue;
+            }
+            // What the YAML writes as a literal tells nothing the repository does not; any
+            // other type that holds the value of a variable the project names read it.
+            let literal = written.is_some_and(|text| {
+                !text.contains("{{")
+                    && !text.contains("{%")
+                    && declared.data_type.as_deref() == Some(text)
+            });
+            if !literal
+                && declared
+                    .data_type
+                    .as_deref()
+                    .is_some_and(|text| named.held_by(text))
+            {
                 declared.data_type = None;
             }
         }

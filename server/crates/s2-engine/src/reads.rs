@@ -175,7 +175,7 @@ fn find_qualifier(body: &str, at: usize) -> Qualifier<'_> {
 
 /// The text of the string that is the whole first argument of a call, `arguments` being
 /// what follows its `(`, and what comes after that string.
-fn plain_first_argument(arguments: &str) -> Option<(&str, &str)> {
+pub(crate) fn plain_first_argument(arguments: &str) -> Option<(&str, &str)> {
     let arguments = arguments.trim_start();
     let quote = arguments
         .chars()

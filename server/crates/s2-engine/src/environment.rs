@@ -147,6 +147,106 @@ fn read_text(path: &Path) -> Result<String, EngineError> {
     })
 }
 
+/// The values of the environment variables the project can name, to see whether a text
+/// holds one. Used for that comparison only: it has no `Debug`, `Clone` or `Serialize`, and
+/// nothing stores, logs or words a value.
+pub(crate) struct NamedValues {
+    values: Vec<String>,
+}
+
+/// Fewer characters than this are no part of a text: they count when the text is the value.
+const LEAST_PART: usize = 4;
+
+impl NamedValues {
+    /// The variables `env_var('NAME')` names with a literal name in the `.sql`, `.yml` and
+    /// `.yaml` files under `project_dir` (templates, macros, properties files,
+    /// dbt_project.yml, installed packages); when some call names one otherwise, every
+    /// variable of the environment that dbt S2 did not set itself.
+    pub fn gather(project_dir: &Path) -> NamedValues {
+        let mut names = BTreeSet::new();
+        let mut computed = false;
+        find_environment_names_in(project_dir, &mut names, &mut computed);
+        let mut values: Vec<String> = match computed {
+            true => std::env::vars()
+                .filter(|(name, value)| {
+                    name != EXPERIMENTAL_ADAPTERS_VARIABLE && value != PLACEHOLDER_VALUE
+                })
+                .map(|(_, value)| value)
+                .collect(),
+            false => names
+                .iter()
+                .filter_map(|name| std::env::var(name).ok())
+                .collect(),
+        };
+        values.retain(|value| !value.is_empty());
+        values.sort();
+        values.dedup();
+        NamedValues { values }
+    }
+
+    /// Whether `text` holds a value: as a part when the value has 4 characters or more,
+    /// else as the whole text.
+    pub fn held_by(&self, text: &str) -> bool {
+        self.values
+            .iter()
+            .any(|value| match value.chars().count() >= LEAST_PART {
+                true => text.contains(value.as_str()),
+                false => text == value,
+            })
+    }
+}
+
+fn find_environment_names_in(
+    folder: &Path,
+    names: &mut BTreeSet<String>,
+    computed: &mut bool,
+) {
+    let Ok(entries) = std::fs::read_dir(folder) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let name = entry.file_name().to_string_lossy().to_string();
+        if path.is_dir() {
+            let skipped = name.starts_with('.')
+                || ["target", "logs", "dbt_internal_packages", "node_modules"]
+                    .contains(&name.as_str());
+            if !skipped {
+                find_environment_names_in(&path, names, computed);
+            }
+        } else if ["sql", "yml", "yaml"]
+            .iter()
+            .any(|extension| name.ends_with(&format!(".{extension}")))
+            && let Ok(text) = std::fs::read_to_string(&path)
+        {
+            *computed |= find_environment_names(&text, names);
+        }
+    }
+}
+
+/// Adds the names `env_var('NAME')` gives in `text`; whether some call or mention names a
+/// variable in another way (a computed name, an alias).
+pub(crate) fn find_environment_names(text: &str, names: &mut BTreeSet<String>) -> bool {
+    let mut computed = false;
+    for (at, _) in text.match_indices("env_var") {
+        let after = &text[at + "env_var".len()..];
+        if after.starts_with(|c: char| c.is_alphanumeric() || c == '_') {
+            continue;
+        }
+        let Some(arguments) = after.trim_start().strip_prefix('(') else {
+            computed = true;
+            continue;
+        };
+        match crate::reads::plain_first_argument(arguments) {
+            Some((name, _)) => {
+                names.insert(name.to_string());
+            }
+            None => computed = true,
+        }
+    }
+    computed
+}
+
 /// The names under `vars:` in dbt_project.yml, at any depth, whose definition mentions
 /// `env_var`.
 pub(crate) fn gather_environment_variables(project_yml: &str) -> BTreeSet<String> {
@@ -476,5 +576,36 @@ vars:
         ] {
             assert!(!reads_environment(text, &variables), "{text}");
         }
+    }
+
+    #[test]
+    fn the_variables_a_project_names_are_those_its_calls_name_by_a_literal() {
+        let mut names = BTreeSet::new();
+        let computed = find_environment_names(
+            "{{ env_var('A') }} {{ env_var( \"B\", 'x') }} {# env_var('C') #} env_variable('D')",
+            &mut names,
+        );
+        assert!(!computed);
+        assert_eq!(names.into_iter().collect::<Vec<_>>(), ["A", "B", "C"]);
+        for text in [
+            "{{ env_var(name) }}",
+            "{{ env_var('A' ~ x) }}",
+            "{% set f = env_var %}",
+        ] {
+            let mut names = BTreeSet::new();
+            assert!(find_environment_names(text, &mut names), "{text}");
+        }
+    }
+
+    #[test]
+    fn a_text_holds_a_value_as_a_part_from_four_characters_and_as_a_whole_below() {
+        let named = NamedValues {
+            values: vec!["abcd".to_string(), "xy".to_string()],
+        };
+        assert!(named.held_by("a abcd b"));
+        assert!(named.held_by("xy"));
+        assert!(!named.held_by("xyz"));
+        assert!(!named.held_by("abc"));
+        assert!(!NamedValues { values: Vec::new() }.held_by("abcd"));
     }
 }

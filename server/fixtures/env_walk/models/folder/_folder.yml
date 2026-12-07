@@ -42,5 +42,16 @@ models:
   - name: parse_context
   - name: parse_dispatch_by_name
   - name: parse_macro_var
+  - name: net_context_alias
+  - name: net_pkg_subscript
+  - name: cfg_indexes
+  - name: cfg_fields
+  - name: cfg_colored
+    config:
+      docs:
+        node_color: "{{ env_var('S2W_PROP_COLOR') }}"
+      meta:
+        dbt_s2:
+          allow: ["{{ env_var('S2W_PROP_ALLOW') }}"]
   - name: reads_pkg
   - name: mat_unknown
