@@ -1,7 +1,7 @@
 //! The immutable snapshot the main thread answers from: the indexed project plus
 //! per-file position indexes, built lazily on first use.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
@@ -46,6 +46,32 @@ pub struct Analysis {
     index: Arc<ProjectIndex>,
     pub stale: Staleness,
     buffer: Option<Arc<BufferIndex>>,
+    engine: Arc<EngineTypes>,
+}
+
+/// SingleStore's columns of each checked model, for the compiled SQL they were
+/// checked for.
+pub type EngineTypes = BTreeMap<NodeId, CheckedColumns>;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CheckedColumns {
+    pub sql_hash: u64,
+    /// Name and type, in the engine's order.
+    pub columns: Vec<(String, String)>,
+    /// The connection and target checked on, as `describe_checked_connection` says.
+    pub connection: String,
+    /// The models computed on the fly for the check, with the hash of their SQL then.
+    pub upstream: Vec<(NodeId, u64)>,
+}
+
+/// Of every render of the node, in order: what a check is tied to.
+pub fn hash_compiled_sql(node: &ProjectNode) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    for render in &node.renders {
+        render.sql.hash(&mut hasher);
+    }
+    hasher.finish()
 }
 
 /// One model as the text on screen has it: what the project index has for a saved
@@ -93,6 +119,7 @@ impl Analysis {
             index: Arc::new(index),
             stale,
             buffer: None,
+            engine: Arc::default(),
         }
     }
 
@@ -101,6 +128,7 @@ impl Analysis {
             index: self.index.clone(),
             stale,
             buffer: self.buffer.clone(),
+            engine: self.engine.clone(),
         }
     }
 
@@ -110,7 +138,36 @@ impl Analysis {
             index: self.index.clone(),
             stale: self.stale.clone(),
             buffer: Some(buffer),
+            engine: self.engine.clone(),
         }
+    }
+
+    pub fn with_engine_types(&self, engine: Arc<EngineTypes>) -> Analysis {
+        Analysis {
+            engine,
+            ..self.clone()
+        }
+    }
+
+    /// SingleStore's type of a model's column, when a check of the SQL the model
+    /// has now returned it.
+    pub fn find_engine_type(&self, node: &NodeId, column: &str) -> Option<&str> {
+        let checked = self.engine.get(node)?;
+        let project_node = self.find_project_node(node)?;
+        if hash_compiled_sql(project_node) != checked.sql_hash {
+            return None;
+        }
+        let upstream_changed = checked.upstream.iter().any(|(upstream, sql_hash)| {
+            self.find_project_node(upstream).map(hash_compiled_sql) != Some(*sql_hash)
+        });
+        if upstream_changed {
+            return None;
+        }
+        checked
+            .columns
+            .iter()
+            .find(|(name, _)| name.eq_ignore_ascii_case(column))
+            .map(|(_, engine_type)| engine_type.as_str())
     }
 
     pub fn is_stale(&self) -> bool {

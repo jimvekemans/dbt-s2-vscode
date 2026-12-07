@@ -81,6 +81,44 @@ impl Diagnoser {
         crate::dbt_runs::locate_name_in(&self.served, relative, name)
     }
 
+    pub fn project(&self) -> &IndexedProject {
+        &self.project
+    }
+
+    /// Lineage's output columns of the model, when it knows all of them: what a check
+    /// compares SingleStore's columns with.
+    pub fn traced_columns(&self, node: &s2_project::NodeId) -> Vec<String> {
+        crate::check::gather_traced_columns(&self.served, node)
+    }
+
+    /// Where a check's problem stands in the model's template: a rejection as the
+    /// editor places it, a difference of columns on the first line; and the problem's
+    /// text when the editor says more than the engine.
+    pub fn locate_check_problem(
+        &self,
+        node: &s2_project::NodeId,
+        resolved: &s2_live::ResolvedStatement,
+        outcome: &s2_live::CheckOutcome,
+    ) -> Option<(PathBuf, lsp_types::Range, Option<String>)> {
+        let file = self.served.file_index(node)?;
+        let (range, upstream) = match outcome {
+            s2_live::CheckOutcome::Rejected { code, message } => {
+                crate::check::locate_rejection(
+                    &self.served,
+                    file,
+                    resolved,
+                    *code,
+                    message,
+                )
+            }
+            _ => (crate::check::first_line(file), None),
+        };
+        let problem = upstream.zip(outcome.describe()).map(|(model, described)| {
+            crate::check::describe_upstream_problem(&described, &model)
+        });
+        Some((file.path.clone(), range, problem))
+    }
+
     /// `root` is the project folder as the engine reports paths under it.
     pub fn new(
         engine: EngineProject,

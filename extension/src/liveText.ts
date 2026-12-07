@@ -1,6 +1,7 @@
 // What a user reads about live mode: the status bar, the consent prompt, notices.
 // Only type imports, so `dev/smoke-live.mjs` can load this file with Node's type stripping.
 
+import type { CheckResult } from "./generated/CheckResult";
 import type { ConnectionState } from "./generated/ConnectionState";
 import type { ConnectionTarget } from "./generated/ConnectionTarget";
 import type { GoLiveParams } from "./generated/GoLiveParams";
@@ -161,4 +162,16 @@ export function describeStatus(status: StatusParams): StatusView {
   else if (connection.message) paragraphs.push(connection.message);
   if (connection.columnsReadAt) paragraphs.push(columnsAsOf(connection.columnsReadAt, connection.columnsAgeSeconds));
   return { text, background, paragraphs };
+}
+
+/** After Check Model: what SingleStore said, in one line. */
+export function checkNotice(result: CheckResult): string {
+  switch (result.outcome) {
+    case "clean":
+      return `${result.model}: SingleStore accepts it: ${count(result.columns.length, "column")}.`;
+    case "cancelled":
+      return `${result.model}: the check was replaced by a newer one.`;
+    default:
+      return `${result.model}: ${result.message ?? "SingleStore did not accept it."}`;
+  }
 }

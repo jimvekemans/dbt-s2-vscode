@@ -1,6 +1,6 @@
 # dbt S2
 
-Column-level lineage for dbt v2 projects on SingleStore, inside VS Code. It works offline; an opt-in, read-only live mode adds the warehouse's real columns and row previews.
+Column-level lineage for dbt v2 projects on SingleStore, inside VS Code. It works offline; an opt-in, read-only live mode adds the warehouse's real columns, row previews, SingleStore's own verdict on a model's SQL and the plan of a query.
 
 Put the cursor on a column in a model and:
 
@@ -21,7 +21,10 @@ While you write (see [Writing models](#writing-models)): completion of tables, c
 While live (see [Live mode](#live-mode)):
 
 - **Sync Catalog from Warehouse** reads the real columns of your sources, so columns the YAML does not list are traced too, and reports where YAML and warehouse differ.
-- **Alt+Enter** previews the model, **Alt+Shift+Enter** the CTE at the cursor: the first rows in the Results panel, with the engine's types, a Cancel that stops the query on the warehouse, and *Open SQL* for exactly what was sent.
+- **Alt+Enter** previews the model, **Alt+Shift+Enter** the CTE at the cursor: the first rows in the Results panel, with the engine's types, a Cancel that stops the query on the warehouse, and *Open SQL* for exactly what was sent. A model whose upstream models are not built is previewed all the same: dbt S2 reads them from the team's shared build or computes them on the fly.
+- **Check on save** asks SingleStore whether it accepts the model's SQL. When it does not, its own error appears on the line of the template, for example `Unknown column 'o.statuss' in 'field list' (SingleStore 1054)`.
+- **Alt+Enter** or **Ctrl+Enter** in a scratch SQL file runs the statement at the cursor, with `ref` and `source` filled in.
+- **Explain** shows SingleStore's plan as a tree in the **Query Plan** view, with the steps that move rows between leaves marked; **Profile** runs the query once, after asking, and shows what each step did.
 
 The extension starts a language server, `dbt-s2`, written in Rust. It embeds the dbt v2 engine, compiles the project without a warehouse, parses every model with a SingleStore SQL parser and traces each output column.
 
@@ -51,7 +54,7 @@ dbt S2 brings the `jinja-sql` language: the `.sql` files of a project's models, 
 - **Go to Symbol in Workspace** (Ctrl+T) finds models, sources, seeds, snapshots and macros by any part of their name, and a column as `model.column`.
 - **Show Call Hierarchy** on a model (or on its name in `ref( )`) lists the models that read it and the ones it reads.
 - **Format Document** and format on save run your team's `sqlfmt` (from `PATH`, or `dbtS2.format.sqlfmtPath` with `dbtS2.format.sqlfmtArgs`) and write its result only when it changes nothing but the layout: white space, line breaks, the case of SQL words, wrapped comments. A result that would change a name is refused with the reason, as a notification when you format by hand and in the status bar when you save; a save never waits longer than 3 seconds for it.
-- **Scratch SQL.** An untitled SQL editor, a `.sql` file of the project that is no model, or a loose `.sql` file next to the project gets completion, hover and errors against the project's tables, with `ref` and `source` filled in.
+- **Scratch SQL.** An untitled SQL editor, a `.sql` file of the project that is no model, or a loose `.sql` file next to the project gets completion, hover and errors against the project's tables, with `ref` and `source` filled in. While live it also runs (see [Live mode](#live-mode)).
 
 ## Changing code safely
 
@@ -101,8 +104,12 @@ All settings are optional; a fresh checkout works with none.
 | `dbtS2.live.rowLimit` | 200 | Rows a preview shows at most: 50, 200, 1,000 or 5,000. The Results panel can change it for the session. |
 | `dbtS2.live.timeoutSeconds` | 60 | Seconds (1 to 600) after which a preview is stopped, on the warehouse too. |
 | `dbtS2.live.driverPath` | bundled driver | The SingleStore driver file used when going live; else the bundled one, else the one in `/usr/local/lib/dbt`. |
+| `dbtS2.live.fallbackTarget` | none | A target of your dbt profile whose tables a preview, check, explain or profile reads when an upstream model is not built on the active target, for example the team's nightly build `run`. Empty: a missing upstream model is computed on the fly, at most 20. Does not switch live mode on. |
+| `dbtS2.live.checkOnSave` | true | While live, ask SingleStore after each save of a model whether it accepts the model's SQL, and with which columns: its problems appear on the template, its types in hover. Does not switch live mode on. |
 
 `dbtS2.server.path`, `dbtS2.live.driverPath`, `dbtS2.format.sqlfmtPath` and `dbtS2.dbt.path` name code that dbt S2 runs, so only your user settings can set them; a workspace, and so a cloned repository, cannot. For the same reason `PATH` and the names that start with `LD_` come from your shell only: dbt S2 leaves them out of the `.env` files and of `dbtS2.env`, and the output channel names each one it left out, never its value.
+
+A repository's settings file (`.vscode/settings.json`) can set `dbtS2.live.fallbackTarget` and `dbtS2.live.checkOnSave`, so that a team shares them; both have the scope `resource`, so a multi-root workspace can set them for each folder. Neither one switches live mode on, and a change is used at the next save or request, without a restart.
 
 The editing settings (`completion.modelsAsRef`, `format.*`, `inlayHints.starColumns`) take effect at once, without a restart.
 
@@ -133,10 +140,20 @@ Live mode is one read-only connection to the SingleStore of the active target. I
 
 - A preview runs the last saved version of the model, compiled by dbt S2, and says so when the editor has unsaved changes.
 - An incremental model is previewed as its incremental run when its own table exists, else as a full refresh; the panel switches between the two.
-- Every table the statement reads must exist. When one does not, nothing is sent and the panel says which, with the `dbt run --select …` line that builds it.
+- A source or seed the statement reads must exist. When one does not, nothing is sent and the panel says which, with the `dbt seed --select …` line that loads a seed. A missing upstream model does not stop a preview: see *Missing upstream models*.
 - NULL and an empty text look different; numbers are exact, however large; a long value is cut in the grid and shown whole when you click it; JSON is laid out in the detail pane.
 - Copy as TSV or Markdown, for the whole page or a selection. *Open SQL* shows the statement that was sent.
 - *Cancel* (or a newer preview, or closing VS Code) stops the statement on the warehouse.
+
+**Missing upstream models.** When an upstream model is not built on the active target, dbt S2 reads its table under `dbtS2.live.fallbackTarget` if that setting names a target where the table exists. Every other missing model is computed on the fly: its SQL stands before yours as a CTE named `__s2__<model>`, level by level, at most 20 models. The header says which, for example `daily_revenue · default · 200 rows, more exist · 2.3 s · 2 tables from the shared build (run), 1 computed on the fly`, and *Open SQL* shows what was sent. Past 20, nothing is sent: `Cannot preview daily_revenue: 23 upstream models are not built, and dbt S2 computes at most 20 on the fly. Build them first:` with the `dbt run --select …` line. A missing source still stops the preview. When the shared build cannot be read, the output channel says so once (`The shared build is not used: …`) and every missing model is computed on the fly; dbt S2 asks again when `dbt_project.yml` or a `profiles.yml` is saved in the editor, when the project is read again in full (*dbt S2: Reindex Project*) or when `dbtS2.live.fallbackTarget` changes.
+
+**Check on save.** While live, after each save of a model (`dbtS2.live.checkOnSave`) and on demand with *dbt S2: Check Model Against Warehouse*, dbt S2 asks SingleStore whether it accepts the model's SQL, without reading rows. What it refuses appears in the Problems panel, from `dbt S2 (warehouse)`, on the line of the template, in SingleStore's own words and with its number: an unknown column on the column (`Unknown column 'o.statuss' in 'field list' (SingleStore 1054)`), a missing table on its `ref(...)` or `source(...)` call (`Table 'dbt_s2_fixture.raw_regions' doesn't exist (SingleStore 1146)`), a syntax error at the text SingleStore names (`Syntax error near 'form stg_orders o' (SingleStore 1064)`). When the name is in an upstream model computed on the fly, the text ends `It is in stg_customers, which dbt S2 computed on the fly because it is not built.` When SingleStore accepts the SQL but returns other columns than dbt S2 traced, the first line of the model gets a warning: `Lineage differs from the warehouse: dbt S2 traced 5 columns, SingleStore returns 6. Not traced: note.` A model it accepts shows SingleStore's own types first in the hover of its columns.
+
+**Run a scratch statement.** In a scratch SQL file, Alt+Enter or Ctrl+Enter, or *Run* above a statement, runs the statement the cursor is in, from its first word to its `;`. Outside any statement (a blank line, a comment, after a `;`) the nearest one above runs, and when there is none above, the first one below. The header starts with the file and the line, for example `Untitled-1 · line 3 · default · 200 rows, more exist · 0.0 s`. The same limits and the same guard as a preview apply. A file with no statement says `There is no SQL statement in this file.`; a model of the project says `<file> is a model of this project: use Preview Model to see its rows.` (`snapshot` for a snapshot)
+
+**Explain and Profile.** *Explain* (above a model's first line and above each statement of a scratch file, or *dbt S2: Explain Model*) asks SingleStore for its plan and shows it in the **Query Plan** view as a tree: each step, the table a scan reads (click to open its model, seed or source), and the rows SingleStore expects. The view starts with how many steps move rows between leaves, and each of them carries a warning icon and, on hover, one sentence that says why. *Open Raw Plan* shows SingleStore's own plan. *Profile Model* (in the view's title) asks first, for example `Profile customer_orders?` with `This runs the whole query: about 400,000 rows are read and then discarded. It stops after 120 s.` and the button `Run and profile`; it then shows the rows and the milliseconds of each step. Only a statement that was just explained can be profiled: `Not run: a profile runs only a statement that was explained first. Explain it, then profile it.` When the model, what it reads or the connection changed since, `Not run: <model>, what it reads or the connection changed since it was explained. Explain it again, then profile it.` The plan is of the last saved version of a model, and with unsaved changes in the editor its header says so: `order_payments · default · plan · 0.1 s · last saved version`. A plan nested too deep to read says `SingleStore's plan could not be read: the plan is more than 1,000 steps deep, the most dbt S2 reads.`
+
+A preview, check, explain or profile asked before dbt S2 has read your last save waits for it, at most 5 seconds. Then nothing is sent, and the answer is `Not sent: <file> changed since dbt S2 last read the project. Try again once it is read.` When the project does not compile, it is answered at once with `Not sent: <file> changed since dbt S2 last read the project, and the project does not compile now. Fix what Problems shows, then try again.`
 
 **Limits on every statement.** At most the chosen number of rows (dbt S2 asks for one more, to know whether more exist), 16 MB, and `dbtS2.live.timeoutSeconds`; at either limit the statement is stopped on the warehouse.
 
@@ -144,12 +161,15 @@ Live mode is one read-only connection to the SingleStore of the active target. I
 
 | Statement | When |
 |---|---|
-| The SELECT of the model or CTE you preview, as you wrote it, with a row limit added | preview |
+| The SELECT of the model or CTE you preview, as you wrote it, with a row limit added | preview, or a statement you run in a scratch file |
+| The same SELECT, asked for its columns and no rows | check |
+| `explain json` and the same SELECT | explain |
+| `profile` and the same SELECT, then `show profile json` | profile, after you confirm |
 | `select … from information_schema.columns` / `.tables` for named tables | sync; before a preview, to see that its tables exist |
 | `select current_user(), @@memsql_version, @@sql_mode`, and one fixed SELECT of constants that proves the server reads comments and text values the way dbt S2 does | each new session |
 | `select connection_id(), aggregator_id(), @@session.time_zone`, `kill query` for dbt S2's own statement | by the driver: to connect and to cancel |
 
-A statement is sent only when dbt S2's own SQL parser reads it as exactly one query that changes nothing: no second statement, no `INTO`, no locking clause, no data change nested inside, and no `/*!` comment anywhere. Whatever the parser cannot read is refused. Live mode is refused altogether when the session's `sql_mode` holds `ANSI_QUOTES`, `NO_BACKSLASH_ESCAPES` or `ANSI`, because text values would then end elsewhere for the server than for the parser. One limit of the promise: a SELECT can call functions defined in your database, external ones included; dbt S2 runs the SELECT you wrote and adds nothing to it.
+A statement, whatever it is sent for, is sent only when dbt S2's own SQL parser reads it as exactly one query that changes nothing: no second statement, no `INTO`, no locking clause, no data change nested inside, and no `/*!` comment anywhere. Whatever the parser cannot read is refused. Live mode is refused altogether when the session's `sql_mode` holds `ANSI_QUOTES`, `NO_BACKSLASH_ESCAPES` or `ANSI`, because text values would then end elsewhere for the server than for the parser. One limit of the promise: a SELECT can call functions defined in your database, external ones included; dbt S2 runs the SELECT you wrote and adds nothing to it.
 
 Everything sent is appended to the statement log, plain SQL with a comment line per statement: *dbt S2: Show Statement Log* opens it (`live/statements.sql` in the project's cache folder).
 
@@ -163,6 +183,11 @@ dbt-s2 ping --project . --verbose             # adds what helps when the first c
 dbt-s2 sync --project . --report columns.md
 dbt-s2 preview --project . order_payments --cte paid --limit 50 --output csv
 dbt-s2 preview --project . order_payments --print-sql   # what would be sent; opens no connection
+dbt-s2 preview --project . daily_revenue --fallback-target run --inline-limit 20
+dbt-s2 check --project . order_payments       # SingleStore's verdict on a model's SQL; --all: every model
+dbt-s2 explain --project . order_payments --cte paid   # the plan as a tree; --output json: SingleStore's own
+dbt-s2 profile --project . order_payments --yes        # runs the query once; without --yes it only asks
+dbt-s2 relations --project .                  # where each model lives under the active target
 ```
 
 `dbt-s2` reads the same `.env` files as the editor: `.env` and `.devcontainer/.env` in the current folder and in the project folder, then the file given with `--env-file`. A file's value wins over the shell's, except for `PATH` and the names that start with `LD_`: only your shell sets those, and a warning names each one a file set. `ping --verbose` says where each variable of the profile came from, by name and file, never its value.
@@ -231,7 +256,7 @@ dbt-s2 chunks customer_orders --project . [--format json]
 
 ## Known limits
 
-- **A preview needs the tables it reads.** When an upstream model is not built on the active target, the preview is not sent; reading a shared build instead, or computing the upstream model on the fly, is not in this version.
+- **A preview needs the sources and seeds it reads.** A missing source or seed stops it, with the command that loads a seed. A missing upstream model is read from the shared build or computed on the fly, at most 20 of them; a model that cannot be computed, or a 21st, stops it with the `dbt run --select …` line that builds them.
 - **A killed server leaves its statement running.** Cancel, a newer preview, going offline, closing VS Code and the time limit all stop the statement on the warehouse. If the `dbt-s2` process itself is killed, the statement it was running goes on until it ends.
 - **Live mode was measured on SingleStore 10.10 without encryption.** `ssl_mode: required` with the cleartext plugin builds the same connection string as dbt and is covered by tests, but has not met a server yet; `dbt-s2 ping --verbose` is the first thing to run when it fails.
 - **Disabled models have no lineage.** A model with `enabled: false` is not compiled; opening it says so and how to turn it on.

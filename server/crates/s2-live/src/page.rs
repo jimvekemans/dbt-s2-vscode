@@ -118,7 +118,7 @@ fn describe_column(field: &Field) -> ResultColumn {
 
 /// The driver's `sql.database_type_name`, lowercased, with precision and scale of a
 /// decimal and the fractional seconds of a time type.
-fn describe_type(field: &Field) -> String {
+pub(crate) fn describe_type(field: &Field) -> String {
     let metadata = field.metadata();
     let Some(name) = metadata.get("sql.database_type_name") else {
         return field.data_type().to_string().to_lowercase();

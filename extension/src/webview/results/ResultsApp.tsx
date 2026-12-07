@@ -13,7 +13,6 @@ import {
   ROW_LIMITS,
   rowsWord,
   runningText,
-  STALE_NOTE,
   toMarkdown,
   toTsv,
   VARIANT_LABELS,
@@ -192,14 +191,6 @@ function Result({ result, texts }: { result: PreviewResult; texts: CellTexts }) 
   const page = result.page;
   return (
     <div className="result">
-      {result.stale && (
-        <div className="stale" role="status">
-          <span>{STALE_NOTE}</span>
-          <button className="button" onClick={() => vscode.postMessage({ type: "rerun" })}>
-            Rerun
-          </button>
-        </div>
-      )}
       {isEmptyIncremental(result) && (
         <div className="stale" role="status">
           <span>{incrementalEmptyText(result.model)}</span>

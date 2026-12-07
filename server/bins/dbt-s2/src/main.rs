@@ -4,6 +4,7 @@
 mod console;
 
 mod actual;
+mod check;
 mod cli;
 mod commands;
 mod complete;
@@ -16,7 +17,9 @@ mod hover;
 mod lint;
 mod live;
 mod output;
+mod plan;
 mod preview;
+mod relations;
 mod rename;
 mod runs;
 mod shadow;
@@ -77,6 +80,18 @@ fn run() -> miette::Result<ExitCode> {
         Command::Ping(args) => return live::run_ping(&cli, args, &environment),
         Command::Sync(args) => return sync::run_sync(&cli, args),
         Command::Preview(args) => return preview::run_preview(&cli, args),
+        Command::Relations(args) => return relations::run_relations(&cli, args),
+        Command::Check(args) => return check::run_check(&cli, args),
+        Command::Explain(args) => {
+            return plan::run_plan(&cli, args, plan::PlanAsk::Explain);
+        }
+        Command::Profile(args) => {
+            let ask = match args.yes {
+                true => plan::PlanAsk::ProfileConfirmed,
+                false => plan::PlanAsk::ProfileUnconfirmed,
+            };
+            return plan::run_plan(&cli, &args.plan, ask);
+        }
         Command::Diagnose(args) => return diagnose::run_diagnose(&cli, args),
         Command::Format(args) => return format::run_format(args),
         Command::Hover(args) => return hover::run_hover(&cli, args, &environment),

@@ -276,6 +276,82 @@ Exit codes:
   1  the model is not in the project, or the project does not compile
   2  usage error";
 
+const EXPLAIN_HELP: &str = "\
+Examples:
+  dbt-s2 explain --project . customer_orders
+  dbt-s2 explain --project . order_payments --cte paid
+  dbt-s2 explain --project . customer_orders --output json > plan.json
+
+Sends `EXPLAIN JSON` of the statement a preview would send (missing upstream models
+read from --fallback-target or computed on the fly, as a preview does) and prints the
+plan as a tree: each step with what it works on and its estimated rows. A Repartition
+or Broadcast step, which moves rows between leaves, has one sentence below it saying
+why that costs. Nothing is run.
+
+Exit codes:
+  0  the plan was printed (or, with --print-sql, the statements were)
+  1  not sent (the guard refused it, or a table it reads is missing), rejected by
+     SingleStore, or cannot go live
+  2  usage error
+  3  cannot connect: host unreachable, login refused, encryption failed";
+
+const PROFILE_HELP: &str = "\
+Examples:
+  dbt-s2 profile --project . customer_orders
+  dbt-s2 profile --project . customer_orders --yes --timeout 120
+
+Runs the whole statement a preview would send, as `PROFILE`, counts and drops its
+rows, then reads `SHOW PROFILE JSON` on the same session and prints the plan with the
+rows and milliseconds of each step. It asks first: without --yes it prints the question
+with the plan's estimate of the rows read (an EXPLAIN is sent for it) and runs nothing.
+--timeout stops the statement on the warehouse.
+
+Exit codes:
+  0  the profile was printed (or, with --print-sql, the statements were)
+  1  not confirmed with --yes, not sent, rejected, or stopped by the time limit
+  2  usage error
+  3  cannot connect: host unreachable, login refused, encryption failed";
+
+const CHECK_HELP: &str = "\
+Examples:
+  dbt-s2 check --project . order_payments
+  dbt-s2 check --project . --all
+  dbt-s2 check --project . --all --fallback-target run
+
+Asks SingleStore for the result shape of each model's compiled SQL, without rows:
+the statement a preview of the whole model sends, with missing upstream models read
+from --fallback-target or computed on the fly, as a preview does. One line per model:
+
+  <model> · clean · <n> columns
+  <model> · rejected, then <file>:<line>:<column>: SingleStore's message and number
+  <model> · differs, then the columns lineage traced and SingleStore returns
+  <model> · not sent, then why (a missing source, more than 20 missing models)
+
+A rejection is placed on the template as the editor places it: an unknown column
+(1054) on its reference, a missing table (1146) on its ref() or source() call, a
+syntax error (1064) on the line of the text after `near`. Statements sent are
+appended to <cache dir>/live/statements.sql.
+
+Exit codes:
+  0  every model checked is clean (or, with --print-sql, the statements were printed)
+  1  a model was rejected, differs from lineage, or was not sent; or cannot go live
+  2  usage error
+  3  cannot connect: host unreachable, login refused, encryption failed";
+
+const RELATIONS_HELP: &str = "\
+Examples:
+  dbt-s2 relations --project . --target run
+  dbt-s2 relations --project . --target run --output json
+
+Resolves the project under the target the way dbt does (profiles, configs, aliases)
+without rendering any model, and prints where each model, seed and snapshot is built.
+Opens no connection. Unless --cache-dir is given, the engine works in a folder of its
+own, <cache dir>/relations/<target>, so it never disturbs the editor's.
+
+The editor reads this list for dbtS2.live.fallbackTarget: a model whose table is
+missing on the active target is then read from its table under that target.
+";
+
 const PREVIEW_HELP: &str = "\
 Examples:
   dbt-s2 preview --project . order_payments
@@ -288,10 +364,13 @@ Compiles the project offline, then sends one read-only SELECT: the model's compi
 SQL as written, or the part of it up to one CTE of its main query followed by
 `select * from <cte>`. A row limit is appended (one row more than shown, so the
 header can say whether more exist); a statement with a LIMIT of its own is sent as
-written, and a UNION is wrapped in `select * from (...) limit N`. Before that, one
-read of information_schema.tables checks that every table it reads exists: a missing
-source, or an upstream model that is not built on the target, stops the preview with
-the dbt command that builds it. Nothing else is sent; the project is never run.
+written, and a UNION is wrapped in `select * from (...) limit N`. Before that, a read
+of information_schema.tables checks that every table it reads exists. An upstream
+model that is not built on the target is read from its table under --fallback-target
+when that exists, else computed on the fly: its compiled SQL (full refresh) becomes a
+CTE `__s2__<model>`, at most --inline-limit models. The header counts both. A missing
+source, or more missing models than that, stops the preview with the dbt command that
+builds them. Nothing else is sent; the project is never run.
 
 --variant auto previews an incremental model as its incremental run when its own
 table exists, else as the full refresh.
@@ -304,7 +383,7 @@ shows. Statements sent are appended to <cache dir>/live/statements.sql.
 Environment:
   DBT_S2_PROJECT, DBT_S2_PROFILES_DIR, DBT_S2_TARGET, DBT_S2_VARS, DBT_S2_CACHE_DIR,
   DBT_S2_DRIVER, DBT_S2_PRINT_SQL, DBT_S2_ROW_LIMIT, DBT_S2_TIMEOUT_SECONDS,
-  DBT_S2_ENV_FILE, and the variables profiles.yml reads (for example
+  DBT_S2_FALLBACK_TARGET, DBT_S2_INLINE_LIMIT, DBT_S2_ENV_FILE, and the variables profiles.yml reads (for example
   SINGLESTORE_HOST, SINGLESTORE_PASS), from your shell, then .env and
   .devcontainer/.env of the current folder and of the project, then --env-file; a
   file's value wins over the shell's, except for PATH and names that start with
@@ -503,6 +582,22 @@ pub enum Command {
     #[command(after_long_help = PREVIEW_HELP)]
     Preview(PreviewArgs),
 
+    /// SingleStore's plan of a model or CTE, as a tree with flagged steps
+    #[command(after_long_help = EXPLAIN_HELP)]
+    Explain(ExplainArgs),
+
+    /// Run a model or CTE whole, its rows dropped, and show what each step did
+    #[command(after_long_help = PROFILE_HELP)]
+    Profile(ProfileArgs),
+
+    /// Ask SingleStore whether it accepts a model's SQL, and with which columns
+    #[command(after_long_help = CHECK_HELP)]
+    Check(CheckArgs),
+
+    /// Where each model lives under a target; resolves the project, renders nothing
+    #[command(after_long_help = RELATIONS_HELP)]
+    Relations(RelationsArgs),
+
     /// Check chunked rebuilds, key settings and YAML columns of a project's models
     #[command(
         after_long_help = LINT_HELP,
@@ -582,7 +677,7 @@ pub struct SourceArgs {
 }
 
 /// How the embedded engine compiles a --project.
-#[derive(Debug, Args)]
+#[derive(Debug, Clone, Args)]
 pub struct EngineArgs {
     /// Folder with profiles.yml for --project (default: the project folder)
     #[arg(long, env = "DBT_S2_PROFILES_DIR")]
@@ -1133,6 +1228,132 @@ pub struct PreviewArgs {
     /// SQL ending in `;`, and open no connection; every table is assumed to exist
     #[arg(long, env = "DBT_S2_PRINT_SQL")]
     pub print_sql: bool,
+
+    /// Read a missing upstream model from its table under this target (the team's
+    /// shared build), when that table exists
+    #[arg(long, env = "DBT_S2_FALLBACK_TARGET")]
+    pub fallback_target: Option<String>,
+
+    /// Upstream models computed on the fly at most, when their tables are missing;
+    /// 0 stops at the first missing one
+    #[arg(long, env = "DBT_S2_INLINE_LIMIT", default_value = "20",
+          value_parser = clap::value_parser!(u32).range(0..=100))]
+    pub inline_limit: u32,
+}
+
+#[derive(Debug, Args)]
+pub struct ExplainArgs {
+    /// Model name or unique id, e.g. order_payments
+    pub model: String,
+
+    /// The plan of this CTE of the model's main query instead of the whole model
+    #[arg(long)]
+    pub cte: Option<String>,
+
+    /// dbt project whose model and profile are used (holds dbt_project.yml)
+    #[arg(long, env = "DBT_S2_PROJECT", default_value = ".")]
+    pub project: PathBuf,
+
+    #[command(flatten)]
+    pub engine: EngineArgs,
+
+    /// Seconds after which the statement is stopped on the warehouse, 1 to 600
+    #[arg(long, env = "DBT_S2_TIMEOUT_SECONDS", default_value = "60",
+          value_parser = clap::value_parser!(u32).range(1..=600))]
+    pub timeout: u32,
+
+    /// How to print the plan
+    #[arg(long, default_value = "tree")]
+    pub output: PlanOutputArg,
+
+    /// The SingleStore driver file (libadbc_driver_singlestore.so), an absolute path;
+    /// searched before the bundled and the system location
+    #[arg(long, env = "DBT_S2_DRIVER")]
+    pub driver: Option<PathBuf>,
+
+    /// Print the statements that would be sent, as SQL ending in `;`, and open no
+    /// connection; every table is assumed to exist
+    #[arg(long, env = "DBT_S2_PRINT_SQL")]
+    pub print_sql: bool,
+
+    /// Read a missing upstream model from its table under this target (the team's
+    /// shared build), when that table exists
+    #[arg(long, env = "DBT_S2_FALLBACK_TARGET")]
+    pub fallback_target: Option<String>,
+}
+
+#[derive(Debug, Args)]
+pub struct ProfileArgs {
+    #[command(flatten)]
+    pub plan: ExplainArgs,
+
+    /// Run it: without this, only the question with the plan's estimate is printed
+    #[arg(long)]
+    pub yes: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum PlanOutputArg {
+    /// One line per step, indented; a flagged step's sentence below it
+    Tree,
+    /// SingleStore's JSON, as it gave it
+    Json,
+}
+
+#[derive(Debug, Args)]
+#[group(id = "which", required = true, multiple = false)]
+pub struct CheckArgs {
+    /// Model name or unique id, e.g. order_payments
+    #[arg(group = "which")]
+    pub model: Option<String>,
+
+    /// Check every model of the project that is not ephemeral
+    #[arg(long, group = "which")]
+    pub all: bool,
+
+    /// dbt project whose models and profile are used (holds dbt_project.yml)
+    #[arg(long, env = "DBT_S2_PROJECT", default_value = ".")]
+    pub project: PathBuf,
+
+    #[command(flatten)]
+    pub engine: EngineArgs,
+
+    /// The SingleStore driver file (libadbc_driver_singlestore.so), an absolute path;
+    /// searched before the bundled and the system location
+    #[arg(long, env = "DBT_S2_DRIVER")]
+    pub driver: Option<PathBuf>,
+
+    /// Print the statements whose columns would be asked for, as SQL ending in `;`,
+    /// and open no connection; every table is assumed to exist
+    #[arg(long, env = "DBT_S2_PRINT_SQL")]
+    pub print_sql: bool,
+
+    /// Read a missing upstream model from its table under this target (the team's
+    /// shared build), when that table exists
+    #[arg(long, env = "DBT_S2_FALLBACK_TARGET")]
+    pub fallback_target: Option<String>,
+}
+
+#[derive(Debug, Args)]
+pub struct RelationsArgs {
+    /// dbt project to resolve (holds dbt_project.yml)
+    #[arg(long, env = "DBT_S2_PROJECT", default_value = ".")]
+    pub project: PathBuf,
+
+    #[command(flatten)]
+    pub engine: EngineArgs,
+
+    /// How to print the list
+    #[arg(long, default_value = "text")]
+    pub output: RelationsOutputArg,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum RelationsOutputArg {
+    /// One line per model: unique id, then database.table
+    Text,
+    /// One line of JSON: the target and, by unique id, database and table
+    Json,
 }
 
 impl Command {
@@ -1143,6 +1364,10 @@ impl Command {
             | Command::Ping(_)
             | Command::Sync(_)
             | Command::Preview(_)
+            | Command::Relations(_)
+            | Command::Check(_)
+            | Command::Explain(_)
+            | Command::Profile(_)
             | Command::Format(_)
             | Command::Hover(_)
             | Command::Complete(_)
@@ -1463,7 +1688,7 @@ mod tests {
         for sub in root.get_subcommands() {
             names.push(vec!["dbt-s2", sub.get_name(), "--help"]);
         }
-        assert_eq!(names.len(), 20);
+        assert_eq!(names.len(), 24);
         for argv in names {
             let error = Cli::try_parse_from(&argv).unwrap_err();
             assert_eq!(

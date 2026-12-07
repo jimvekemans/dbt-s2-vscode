@@ -12,10 +12,10 @@ use s2_catalog::RelationKey;
 use s2_engine::{ConnectionStatus, EngineProject};
 use s2_graph::index_project;
 use s2_live::{
-    CannotResolve, CellKind, HeaderFacts, PreviewEnd, ResultCell, ResultPage,
-    SavedState, StatementRequest, StatementScope, TableLookup, VariantChoice,
-    WarehouseTables, describe_rejection, read_cell_text, render_page_json,
-    render_result_header, resolve_statement, shape_preview_statement,
+    CannotResolve, CellKind, HeaderFacts, OnTheFly, PreviewEnd, ResultCell, ResultPage,
+    SavedState, StatementRequest, StatementScope, TableLookup, UpstreamPolicy,
+    VariantChoice, WarehouseTables, describe_rejection, read_cell_text,
+    render_page_json, render_result_header, resolve_statement, shape_preview_statement,
     shape_result_page,
 };
 use s2_project::{ProjectSource, SourceColumns};
@@ -26,6 +26,7 @@ use s2_warehouse::{
 
 use crate::cli::{Cli, PreviewArgs, PreviewOutputArg, PreviewVariantArg};
 use crate::live::{CANNOT_CONNECT, describe_driver, describe_profile, report_failure};
+use crate::relations::{SharedBuildAsk, read_shared_build};
 use crate::source::{
     EngineOutput, engine_messages, find_cache_dir, prepare_engine_options,
     report_engine_output,
@@ -77,6 +78,10 @@ pub fn run_preview(cli: &Cli, args: &PreviewArgs) -> miette::Result<ExitCode> {
         session_database: Some(details.database()),
         target: details.target().to_string(),
         user: details.user(),
+        upstream: UpstreamPolicy::default().on_the_fly(match args.inline_limit {
+            0 => OnTheFly::Off,
+            limit => OnTheFly::UpTo(limit as usize),
+        }),
     };
     let row_limit = args.limit as usize;
     if args.print_sql {
@@ -129,6 +134,24 @@ pub fn run_preview(cli: &Cli, args: &PreviewArgs) -> miette::Result<ExitCode> {
     let tables = WarehouseTables {
         warehouse: &warehouse,
     };
+    let mut request = request;
+    if let Some(target) = &args.fallback_target {
+        let cache_dir = find_cache_dir(&args.engine, &args.project);
+        let ask = SharedBuildAsk {
+            project_dir: &args.project,
+            profiles_dir: args.engine.profiles_dir.as_deref(),
+            vars: args.engine.vars.as_deref(),
+            target,
+            cache_dir: &cache_dir,
+        };
+        match read_shared_build(&ask, &|| false) {
+            Ok(shared) => request.upstream = request.upstream.shared(Some(shared)),
+            Err(reason) => eprintln!(
+                "The shared build is not used: {reason}. Missing upstream models are \
+                 computed on the fly."
+            ),
+        }
+    }
     let resolved = match resolve_statement(&request, &project.lineage, &tables) {
         Ok(resolved) => resolved,
         Err(CannotResolve::Lookup(error)) => {
@@ -153,6 +176,7 @@ pub fn run_preview(cli: &Cli, args: &PreviewArgs) -> miette::Result<ExitCode> {
         cte: resolved.cte.clone(),
         target: details.target().to_string(),
         variant: resolved.describe_variant().map(str::to_string),
+        substitutions: resolved.describe_substitutions(),
         saved: SavedState::Saved,
     };
     match outcome {
@@ -208,6 +232,7 @@ fn facts_before_resolution(
         cte: args.cte.clone(),
         target: details.target().to_string(),
         variant: None,
+        substitutions: None,
         saved: SavedState::Saved,
     }
 }
@@ -461,7 +486,7 @@ mod tests {
         let tables = WarehouseTables {
             warehouse: &warehouse,
         };
-        let (mut accepted, mut missing) = (0, 0);
+        let (mut accepted, mut missing, mut computed) = (0, 0, 0);
         let models = project
             .snapshot
             .enabled_nodes()
@@ -480,6 +505,7 @@ mod tests {
                     session_database: Some(details.database()),
                     target: details.target().to_string(),
                     user: details.user(),
+                    upstream: s2_live::UpstreamPolicy::default(),
                 };
                 let resolved =
                     match resolve_statement(&request, &project.lineage, &tables) {
@@ -492,6 +518,7 @@ mod tests {
                             panic!("{} {scope:?}: {}", node.name, other.message())
                         }
                     };
+                computed += resolved.substitutions.len();
                 let shaped = shape_preview_statement(&resolved, 200);
                 let explain = s2_warehouse::explain_statement(&shaped).unwrap();
                 if let Err(error) = warehouse.query(
@@ -507,11 +534,12 @@ mod tests {
         let _ = warehouse.close();
         let _ = std::fs::remove_dir_all(&root);
         eprintln!("EXPLAIN accepted {accepted}; {missing} have a table missing");
+        assert_eq!(missing, 0);
         assert_eq!(
-            missing, 1,
-            "customer_orders reads stg_customers, which is not built"
+            computed, 1,
+            "customer_orders reads stg_customers, which is not built: computed on the fly"
         );
-        assert_eq!(accepted, 11, "8 models and 3 CTEs");
+        assert_eq!(accepted, 12, "9 models and 3 CTEs");
     }
 
     #[test]

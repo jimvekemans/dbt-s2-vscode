@@ -16,9 +16,9 @@ use dbt_jinja_utils::listener::DefaultJinjaTypeCheckEventListenerFactory;
 
 use s2_catalog::Catalog;
 use s2_project::{
-    IntrospectedRelation, LoadProblem, NodeId, ProjectError, ProjectSnapshot,
-    ProjectSource, RenderVariant, SnapshotUpdate, SourceColumns, gather_changed_nodes,
-    gather_declared_schemas,
+    IntrospectedRelation, LoadProblem, Materialization, NodeId, NodeKind, ProjectError,
+    ProjectSnapshot, ProjectSource, RenderVariant, SnapshotUpdate, SourceColumns,
+    gather_changed_nodes, gather_declared_schemas,
 };
 
 use crate::buffer::{
@@ -49,7 +49,10 @@ use crate::snapshot::{
     prepare_base_snapshot, prepare_compiled_path, prepare_render,
 };
 use crate::spans::{Selection, SpanCtxFactory, SpanRecordingFactory};
-use crate::{BufferRender, CannotRender, EngineError, EngineOptions, ProjectFolders};
+use crate::{
+    BufferRender, CannotRender, EngineError, EngineOptions, ProjectFolders,
+    RelationNames,
+};
 
 const NORMAL_TARGET: &str = "target";
 const FULL_REFRESH_TARGET: &str = "target_full_refresh";
@@ -266,6 +269,29 @@ impl EngineProject {
     /// the last load, refresh or introspection re-render, project-relative.
     pub fn last_rendered_files(&self) -> &[(RenderVariant, PathBuf)] {
         &self.last_rendered
+    }
+
+    /// Where each enabled model, seed and snapshot lives under the target the project
+    /// was opened with: the project resolved, no model rendered.
+    pub fn list_relation_names(&mut self) -> Result<RelationNames, EngineError> {
+        let compiled = match self.compile(None)? {
+            Ok(compiled) => compiled,
+            Err(error) => return Err(self.load_error(&error)),
+        };
+        let target = compiled.project.resolved_state().dbt_profile.target.clone();
+        let base = prepare_base_snapshot(compiled.project.as_ref(), &self.project_dir)?;
+        let relations = base
+            .enabled_nodes()
+            .filter(|node| {
+                matches!(
+                    node.kind,
+                    NodeKind::Model | NodeKind::Seed | NodeKind::Snapshot
+                )
+            })
+            .filter(|node| node.config.materialization != Materialization::Ephemeral)
+            .map(|node| (node.id.clone(), node.relation.clone()))
+            .collect();
+        Ok(RelationNames { target, relations })
     }
 
     /// Where live mode would connect, from the profile the fork resolved. Resolves the

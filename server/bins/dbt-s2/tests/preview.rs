@@ -281,11 +281,15 @@ fn impact_and_compiled_take_warehouse_columns() {
 // ----------------------------------------------------------------------------------
 
 fn live_preview(name: &str, arguments: &[&str]) -> Run {
-    assert_eq!(std::env::var("DBT_S2_LIVE_TESTS").as_deref(), Ok("1"));
     let (project, cache) = prepare_copy("live_shop", name);
+    live_preview_in(&project, &cache, arguments)
+}
+
+fn live_preview_in(project: &Path, cache: &Path, arguments: &[&str]) -> Run {
+    assert_eq!(std::env::var("DBT_S2_LIVE_TESTS").as_deref(), Ok("1"));
     let mut full = vec!["preview"];
     full.extend(arguments);
-    full.extend(["--project", text(&project), "--cache-dir", text(&cache)]);
+    full.extend(["--project", text(project), "--cache-dir", text(cache)]);
     let ran = run(&full, Profile::Live);
     let password = std::env::var("SINGLESTORE_PASS").unwrap();
     assert!(!ran.stdout.contains(&password) && !ran.stderr.contains(&password));
@@ -375,7 +379,7 @@ fn preview_of_an_incremental_model_runs_incrementally_when_its_table_exists() {
 #[test]
 #[ignore = "needs the local warehouse: server/scripts/fixture-warehouse.sh run"]
 fn preview_of_a_model_whose_upstream_is_not_built_sends_nothing() {
-    let ran = live_preview("live-missing", &["customer_orders"]);
+    let ran = live_preview("live-missing", &["customer_orders", "--inline-limit", "0"]);
     assert_eq!(ran.code, 1, "{}", ran.stderr);
     assert_eq!(ran.stdout.trim_end(), golden("result-header-not-sent"));
     let said: Vec<&str> = ran.stderr.trim_end().lines().collect();
@@ -384,6 +388,271 @@ fn preview_of_a_model_whose_upstream_is_not_built_sends_nothing() {
         golden("upstream-missing"),
         "the last two lines, after the engine's warnings"
     );
+}
+
+#[test]
+#[ignore = "needs the local warehouse: server/scripts/fixture-warehouse.sh run"]
+fn a_missing_upstream_without_a_shared_build_is_computed_on_the_fly() {
+    let ran = live_preview("live-on-the-fly", &["customer_orders", "--output", "csv"]);
+    assert_eq!(ran.code, 0, "{}", ran.stderr);
+    let mut lines = ran.stdout.lines();
+    let header = lines.next().unwrap();
+    assert!(
+        header.starts_with("customer_orders · default · ")
+            && header.ends_with(" · 1 computed on the fly"),
+        "{header}"
+    );
+    assert_eq!(lines.next(), Some("region,orders,amount"));
+    assert!(lines.count() > 0, "rows of every region");
+}
+
+/// The shared build's stg_customers is the source table itself: under target `shared`
+/// the copy's stg_customers is aliased to raw_customers, which exists.
+#[test]
+#[ignore = "needs the local warehouse: server/scripts/fixture-warehouse.sh run"]
+fn a_missing_upstream_uses_the_shared_build() {
+    let (project, cache) = prepare_copy("live_shop", "live-shared");
+    let model = project.join("models/staging/stg_customers.sql");
+    let sql = std::fs::read_to_string(&model).unwrap();
+    let alias = "{{ config(alias=('raw_customers' if target.name == 'shared' else 'stg_customers')) }}\n";
+    std::fs::write(&model, format!("{alias}{sql}")).unwrap();
+    let profiles = project.join("profiles.yml");
+    let text_of_profiles = std::fs::read_to_string(&profiles).unwrap();
+    let (head, run_target) = text_of_profiles.split_once("    run:\n").unwrap();
+    let default_target = head.split_once("    default:\n").unwrap().1;
+    std::fs::write(
+        &profiles,
+        format!("{head}    run:\n{run_target}    shared:\n{default_target}"),
+    )
+    .unwrap();
+    let ran = live_preview_in(
+        &project,
+        &cache,
+        &["customer_orders", "--fallback-target", "shared"],
+    );
+    assert_eq!(ran.code, 0, "{}", ran.stderr);
+    let header = ran.stdout.lines().next().unwrap();
+    assert!(
+        header.ends_with(" · 1 table from the shared build (shared)"),
+        "{header}"
+    );
+    let log = std::fs::read_to_string(cache.join("live/statements.sql")).unwrap();
+    assert!(log.contains("`dbt_s2_fixture`.`raw_customers` c"), "{log}");
+}
+
+/// `dbt-s2 check` with the probe model's SQL, on the live warehouse.
+fn live_check(name: &str, probe: &str, arguments: &[&str]) -> Run {
+    assert_eq!(std::env::var("DBT_S2_LIVE_TESTS").as_deref(), Ok("1"));
+    let (project, cache) = prepare_copy("live_shop", name);
+    std::fs::write(project.join("models/staging/probe.sql"), probe).unwrap();
+    let mut full = vec!["check"];
+    full.extend(arguments);
+    full.extend(["--project", text(&project), "--cache-dir", text(&cache)]);
+    run(&full, Profile::Live)
+}
+
+#[test]
+#[ignore = "needs the local warehouse: server/scripts/fixture-warehouse.sh run"]
+fn a_rejected_check_is_placed_on_the_template_from_the_command_line() {
+    let unknown = "select\n    order_id,\n    statuss\nfrom {{ ref('stg_orders') }}\n";
+    let ran = live_check("check-1054", unknown, &["probe"]);
+    assert_eq!(ran.code, 1, "{}", ran.stderr);
+    assert_eq!(
+        ran.stdout.trim_end(),
+        "probe · rejected\n  models/staging/probe.sql:3:5: Unknown column 'statuss' in \
+         'field list' (SingleStore 1054)"
+    );
+    let syntax = "select order_id\nfrom {{ ref('stg_orders') }}\n\
+                  qualify row_number() over (order by order_id) = 1\n";
+    let ran = live_check("check-1064", syntax, &["probe"]);
+    assert_eq!(
+        ran.stdout.trim_end(),
+        "probe · rejected\n  models/staging/probe.sql:3:9: Syntax error near \
+         'row_number() over (order by order_id) = 1' (SingleStore 1064)"
+    );
+}
+
+#[test]
+#[ignore = "needs the local warehouse: server/scripts/fixture-warehouse.sh run"]
+fn check_all_passes_the_fixture_and_computes_what_is_not_built() {
+    let ran = live_check("check-all", "select 1 as one\n", &["--all"]);
+    assert_eq!(ran.code, 0, "{}\n{}", ran.stdout, ran.stderr);
+    let lines: Vec<&str> = ran.stdout.lines().collect();
+    assert_eq!(lines.len(), 9, "{}", ran.stdout);
+    assert!(lines.contains(&"customer_orders · clean · 3 columns"));
+    assert!(lines.contains(&"probe · clean · 1 column"));
+}
+
+#[test]
+fn check_print_sql_opens_no_connection() {
+    let (project, cache) = prepare_copy("live_shop", "check-print-sql");
+    let ran = run(
+        &[
+            "check",
+            "stg_orders",
+            "--print-sql",
+            "--project",
+            text(&project),
+            "--cache-dir",
+            text(&cache),
+        ],
+        Profile::Offline,
+    );
+    assert_eq!(ran.code, 0, "{}", ran.stderr);
+    assert!(
+        ran.stdout
+            .starts_with("-- dbt-s2 check: what would be sent to 127.0.0.1:3306")
+    );
+    assert!(
+        ran.stdout.contains("from `dbt_s2_fixture`.`raw_orders`;"),
+        "{}",
+        ran.stdout
+    );
+}
+
+/// `dbt-s2 <command>` on a copy with the probe model, on the live warehouse.
+fn live_plan(name: &str, probe: &str, arguments: &[&str]) -> (Run, PathBuf) {
+    assert_eq!(std::env::var("DBT_S2_LIVE_TESTS").as_deref(), Ok("1"));
+    let (project, cache) = prepare_copy("live_shop", name);
+    std::fs::write(project.join("models/staging/probe.sql"), probe).unwrap();
+    let mut full = arguments.to_vec();
+    full.extend(["--project", text(&project), "--cache-dir", text(&cache)]);
+    (run(&full, Profile::Live), cache)
+}
+
+#[test]
+#[ignore = "needs the local warehouse: server/scripts/fixture-warehouse.sh run"]
+fn the_explain_tree_flags_repartition_and_broadcast() {
+    let (ran, _) = live_plan(
+        "explain-tree",
+        "select 1 as one\n",
+        &["explain", "customer_orders"],
+    );
+    assert_eq!(ran.code, 0, "{}", ran.stderr);
+    let lines: Vec<&str> = ran.stdout.lines().collect();
+    assert!(
+        lines[0].starts_with("customer_orders · default · plan · "),
+        "{}",
+        ran.stdout
+    );
+    let flagged: Vec<&str> = lines
+        .iter()
+        .filter(|line| line.trim_start().starts_with("! "))
+        .copied()
+        .collect();
+    assert_eq!(flagged.len(), 2, "{}", ran.stdout);
+    assert!(
+        flagged[0].contains("Rows are sent between leaves to be regrouped on region")
+    );
+    assert!(flagged[1].contains("Every row of raw_customers is copied to every leaf"));
+}
+
+#[test]
+#[ignore = "needs the local warehouse: server/scripts/fixture-warehouse.sh run"]
+fn profile_asks_first_with_the_estimate_from_the_command_line() {
+    let (ran, cache) = live_plan(
+        "profile-asks",
+        "select 1 as one\n",
+        &["profile", "order_payments"],
+    );
+    assert_eq!(ran.code, 1, "{}", ran.stderr);
+    assert!(
+        ran.stderr.contains(
+            "Profile order_payments?\n\nThis runs the whole query: about 700,000 rows are \
+             read and then discarded. It stops after 60 s.\nNot run: add --yes to run it."
+        ),
+        "{}",
+        ran.stderr
+    );
+    let log = std::fs::read_to_string(cache.join("live/statements.sql")).unwrap();
+    assert!(log.contains("explain json "), "{log}");
+    assert!(!log.contains("\nprofile "), "nothing was profiled: {log}");
+}
+
+#[test]
+#[ignore = "needs the local warehouse: server/scripts/fixture-warehouse.sh run"]
+fn a_profile_past_the_time_limit_is_stopped_on_the_warehouse() {
+    let probe = "select sleep(30) as slept_l4\n";
+    let started = Instant::now();
+    let (ran, _) = live_plan(
+        "profile-time-limit",
+        probe,
+        &["profile", "probe", "--yes", "--timeout", "1"],
+    );
+    let took = started.elapsed();
+    assert_eq!(ran.code, 1, "{}", ran.stderr);
+    assert!(
+        ran.stderr.contains("Stopped after 1 s, the time limit."),
+        "{}",
+        ran.stderr
+    );
+    let gone_by = Instant::now() + Duration::from_secs(2);
+    while count_running_queries("slept_l4") > 0 {
+        assert!(Instant::now() < gone_by, "still on the server");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    eprintln!("profile stopped; the command took {took:?}");
+}
+
+#[test]
+fn relations_for_another_target_are_listed_without_rendering() {
+    let (project, cache) = prepare_copy("live_shop", "relations");
+    let profiles = project.join("profiles.yml");
+    let text_of_profiles = std::fs::read_to_string(&profiles).unwrap();
+    let (head, run_target) = text_of_profiles.split_once("    run:\n").unwrap();
+    let run_target = run_target.replace(
+        "database: \"{{ env_var('SINGLESTORE_DB') }}\"",
+        "database: dbt_s2_nightly",
+    );
+    std::fs::write(&profiles, format!("{head}    run:\n{run_target}")).unwrap();
+    let ran = run(
+        &[
+            "relations",
+            "--project",
+            text(&project),
+            "--target",
+            "run",
+            "--cache-dir",
+            text(&cache),
+            "--output",
+            "json",
+        ],
+        Profile::Offline,
+    );
+    assert_eq!(ran.code, 0, "{}", ran.stderr);
+    let line = ran
+        .stdout
+        .lines()
+        .rev()
+        .find(|line| line.starts_with('{'))
+        .unwrap();
+    let listed: Value = serde_json::from_str(line).unwrap();
+    assert_eq!(listed["target"], "run");
+    assert_eq!(
+        listed["relations"]["model.live_shop.stg_orders"],
+        json!({"database": "dbt_s2_nightly", "table": "stg_orders"})
+    );
+    assert!(
+        listed["relations"]
+            .get("model.live_shop.paid_orders")
+            .is_none(),
+        "an ephemeral model has no table"
+    );
+    let mut rendered = Vec::new();
+    let mut folders = vec![cache.clone()];
+    while let Some(folder) = folders.pop() {
+        for entry in std::fs::read_dir(&folder).unwrap() {
+            let path = entry.unwrap().path();
+            match path.is_dir() {
+                true => folders.push(path),
+                false if path.extension().is_some_and(|ext| ext == "sql") => {
+                    rendered.push(path)
+                }
+                false => {}
+            }
+        }
+    }
+    assert!(rendered.is_empty(), "rendered: {rendered:?}");
 }
 
 // ----------------------------------------------------------------------------------
@@ -735,15 +1004,16 @@ fn explain_previews_counts_what_singlestore_accepts() {
     let lines: Vec<&str> = ran.stdout.lines().collect();
     assert_eq!(
         lines[1].trim(),
-        "models: 9 total, 8 resolved, 0 not sent, 1 table missing, 0 not resolved, 8 \
-         accepted by SingleStore, 0 rejected"
+        "models: 9 total, 9 resolved, 0 not sent, 0 table missing, 0 not resolved, 9 \
+         accepted by SingleStore, 0 rejected",
+        "customer_orders computes the unbuilt stg_customers on the fly"
     );
     assert_eq!(
         lines[2].trim(),
         "main-query CTEs: 3 total, 3 resolved, 0 not sent, 0 table missing, 0 not \
          resolved, 3 accepted by SingleStore, 0 rejected"
     );
-    assert_eq!(lines[3].trim(), "shapes: limit appended 11");
+    assert_eq!(lines[3].trim(), "shapes: limit appended 12");
     assert_eq!(
         lines[4].trim(),
         "statements naming a table without its database: 0"
@@ -763,7 +1033,7 @@ fn explain_previews_counts_what_singlestore_accepts() {
         1,
         "one lookup"
     );
-    assert_eq!(log.matches("explain json").count(), 11);
+    assert_eq!(log.matches("explain json").count(), 12);
 }
 
 #[test]

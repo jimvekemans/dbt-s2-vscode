@@ -35,6 +35,14 @@ pub use options::{
 };
 pub use project::{EngineProject, EngineStats, MacroFact, MacroFactKind};
 
+/// Where each model lives under one target.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RelationNames {
+    pub target: String,
+    pub relations:
+        std::collections::BTreeMap<s2_project::NodeId, s2_catalog::RelationKey>,
+}
+
 /// The SQL the text on screen renders to, with the spans of that render.
 #[derive(Debug, Clone)]
 pub struct BufferRender {

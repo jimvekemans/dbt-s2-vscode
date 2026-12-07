@@ -3057,6 +3057,7 @@ dependencies = [
  "s2-live",
  "s2-lsp",
  "s2-project",
+ "s2-queryplan",
  "s2-refactor",
  "s2-sourcemap",
  "s2-sql",
@@ -7876,6 +7877,7 @@ dependencies = [
  "s2-graph",
  "s2-lineage",
  "s2-project",
+ "s2-queryplan",
  "s2-sourcemap",
  "s2-sql",
  "s2-warehouse",
@@ -7909,6 +7911,7 @@ dependencies = [
  "s2-live",
  "s2-outline",
  "s2-project",
+ "s2-queryplan",
  "s2-refactor",
  "s2-sourcemap",
  "s2-sql",
@@ -7934,6 +7937,15 @@ version = "0.5.0"
 dependencies = [
  "s2-catalog",
  "s2-sourcemap",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "s2-queryplan"
+version = "0.5.0"
+dependencies = [
  "serde",
  "serde_json",
  "thiserror 2.0.21",

@@ -7,6 +7,7 @@
 
 mod analysis;
 mod buffer;
+mod check;
 mod completion;
 mod dbt_runs;
 mod describe;
@@ -25,12 +26,14 @@ mod names;
 mod navigate;
 mod no_lineage;
 mod paths;
+mod plan;
 mod preview;
 pub mod protocol;
 mod reading;
 pub mod refactor;
 mod reports;
 mod scratch;
+mod scratch_run;
 mod server;
 mod shown_sql;
 mod stars;
@@ -166,6 +169,31 @@ pub trait WarehouseConnector: Send + Sync {
         &self,
         request: &ConnectRequest,
     ) -> Result<Arc<dyn Warehouse>, WarehouseError>;
+
+    /// Where each model lives under another target, resolved outside this process:
+    /// the engine holds one project per process. `cancelled` turns true once the request
+    /// it is for is cancelled: the lookup stops then.
+    fn read_shared_build(
+        &self,
+        request: &SharedBuildRequest,
+        _cancelled: &dyn Fn() -> bool,
+    ) -> Result<s2_live::SharedBuild, String> {
+        Err(format!(
+            "this server cannot read the shared build of target {}",
+            request.target
+        ))
+    }
+}
+
+/// The project as the server reads it, under another target.
+#[derive(Debug, Clone)]
+pub struct SharedBuildRequest {
+    pub project_dir: PathBuf,
+    pub profiles_dir: Option<PathBuf>,
+    pub vars: Option<String>,
+    pub target: String,
+    /// The server's cache folder; the child works in a folder of its own under it.
+    pub cache_dir: PathBuf,
 }
 
 pub struct ConnectRequest {

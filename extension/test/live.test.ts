@@ -6,6 +6,7 @@ import type { ConnectionState } from "../src/generated/ConnectionState";
 import type { ConnectionTarget } from "../src/generated/ConnectionTarget";
 import type { StatusParams } from "../src/generated/StatusParams";
 import {
+  checkNotice,
   columnsAsOf,
   consentKey,
   consentPrompt,
@@ -163,4 +164,13 @@ test("nothing a user reads says ADBC, Arrow, sidecar or snapshot", () => {
     fs.readFileSync(fileURLToPath(new URL("../../package.json", import.meta.url)), "utf8"),
   ];
   for (const text of texts) assert.doesNotMatch(text, /\b(adbc|arrow|sidecar|snapshot)\b/i);
+});
+
+test("check_notice_says_what_singlestore_said", () => {
+  const columns = [{ name: "order_id", type: "bigint" }];
+  const base = { model: "stg_orders", message: null, columns: [], sql: null };
+  assert.equal(checkNotice({ ...base, outcome: "clean", columns }), "stg_orders: SingleStore accepts it: 1 column.");
+  const rejected = golden("diagnostic-unknown-column");
+  assert.equal(checkNotice({ ...base, outcome: "rejected", message: rejected }), `stg_orders: ${rejected}`);
+  assert.equal(checkNotice({ ...base, outcome: "cancelled" }), "stg_orders: the check was replaced by a newer one.");
 });

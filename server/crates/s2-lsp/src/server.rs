@@ -55,10 +55,12 @@ use serde::de::DeserializeOwned;
 use serde_json::Value;
 
 use crate::analysis::{Analysis, BufferIndex, FileIndex, range_of, read_macro_names};
+use crate::analysis::{EngineTypes, hash_compiled_sql};
 use crate::buffer::{
     Blocked, BufferOutcome, Scratch, compose_buffer_diagnostics, move_diagnostics,
     move_range,
 };
+use crate::check::{CheckDone, CheckJob, describe_checked_connection};
 use crate::completion::{
     CardContext, CompletionRequest, Trigger, describe_card, gather_completion,
     prepare_help, prepare_item, read_subject,
@@ -80,20 +82,23 @@ use crate::navigate::{
 };
 use crate::no_lineage::{describe_project_not_ready, find_no_lineage};
 use crate::paths::path_from_uri;
+use crate::plan::{PlanJob, PlanOf, prepare_cancelled_plan};
 use crate::preview::{
     CancelToken, ConnectionSlot, KeptSlot, LiveCommand, PREVIEW_OFFLINE, PreviewJob,
-    prepare_cancelled_before_start, spawn_live_worker,
+    SharedBuilds, prepare_cancelled_before_start, spawn_live_worker,
 };
+use crate::preview::{ScratchJob, describe_scratch_file, refuse_scratch_statement};
 use crate::protocol::{
-    CellText, CellTextParams, ChunkPlanParams, ChunkPlanView, CompiledSqlParams,
-    ConnectionPhase, DbtCommandParams, DbtRunEndedParams, DocumentPosition,
-    EditorOptions, ExplainRuleParams, FileLocation, FormatDocumentParams,
-    FormatDocumentResult, GoLiveParams, ImpactReportParams, LintOptions, MapDirection,
-    MapRangeParams, MappedRanges, NeighbourhoodParams, NoLineage, NoLineageReason,
-    PlaceholderInfo, PreviewParams, RuleExplanation, StatementLog, StatusParams,
-    StatusPhase, TextAnalysedOutcome, TextAnalysedParams, TextPosition, TextRange,
-    TraceLevelParams, command, method,
+    CellText, CellTextParams, CheckParams, ChunkPlanParams, ChunkPlanView,
+    CompiledSqlParams, ConnectionPhase, DbtCommandParams, DbtRunEndedParams,
+    DocumentPosition, EditorOptions, ExplainRuleParams, FileLocation,
+    FormatDocumentParams, FormatDocumentResult, GoLiveParams, ImpactReportParams,
+    LintOptions, MapDirection, MapRangeParams, MappedRanges, NeighbourhoodParams,
+    NoLineage, NoLineageReason, PlaceholderInfo, PreviewParams, RuleExplanation,
+    StatementLog, StatusParams, StatusPhase, TextAnalysedOutcome, TextAnalysedParams,
+    TextPosition, TextRange, TraceLevelParams, command, method,
 };
+use crate::protocol::{PlanKind, PlanParams, ScratchRunParams};
 use crate::reading::{
     ModelView, OnScreen, gather_colours, gather_document_links, gather_folding_ranges,
     gather_highlights, gather_macro_symbols, gather_readers, gather_reads,
@@ -105,13 +110,15 @@ use crate::reports::{
     prepare_neighbourhood, prepare_trace_level, reach_of, variant_of,
 };
 use crate::scratch::{FileRole, check_scratch_text, find_file_role};
+use crate::scratch_run::{find_scratch_statement, gather_scratch_statements};
 use crate::symbols::answer_workspace_symbols;
 use crate::waiting::{Moment, select_published};
 use crate::worker::{
     BufferReport, BufferText, WorkerCommand, WorkerEvent, spawn_worker,
 };
 use crate::{
-    AsYouType, ClientRefreshes, LspError, Refresh, ServerOptions, WarehouseConnector,
+    AsYouType, ClientRefreshes, LspError, Refresh, ServerOptions, SharedBuildRequest,
+    WarehouseConnector,
 };
 
 /// How long a preview waits for a save of its model to be read.
@@ -140,8 +147,14 @@ struct State {
     formats: HashMap<String, RunningFormat>,
     next_format_run: u64,
     events: Sender<WorkerEvent>,
-    /// Saved files the index worker has not read yet.
-    unread_saves: BTreeSet<PathBuf>,
+    /// Saved files the index worker has not read yet, with the number of the
+    /// `FilesChanged` command that announced the newest save.
+    unread_saves: BTreeMap<PathBuf, u64>,
+    /// `FilesChanged` commands sent.
+    saves_sent: u64,
+    /// Saves a reading was published for without serving them (the project did not
+    /// compile), by a hash of the text on disk then.
+    failed_saves: BTreeMap<PathBuf, u64>,
     /// Previews waiting for a save of their model to be read.
     waiting: Vec<WaitingPreview>,
     /// Previews handed to the live worker and not answered yet.
@@ -157,6 +170,8 @@ struct State {
     as_you_type: AsYouType,
     /// The worker is reading the whole project again.
     reading_again: bool,
+    /// How often the worker started reading the whole project.
+    full_reads: u64,
     /// The project folder, as the engine reports paths under it.
     root: PathBuf,
     /// By URI: the document version the last diagnostics were published for.
@@ -177,6 +192,38 @@ struct State {
     planned_renames: Vec<crate::refactor::PlannedFileRename>,
     /// Runs of dbt: their lenses, problems and list.
     dbt: DbtRunState,
+    /// Checks of models against the warehouse.
+    checks: CheckState,
+    /// Explains and profiles waiting for a save of their model to be read, until the
+    /// deadline.
+    waiting_plans: Vec<(Instant, PlanJob)>,
+}
+
+#[derive(Default)]
+struct CheckState {
+    /// Waiting for a save of their model to be read, until the deadline.
+    waiting: Vec<(Instant, CheckJob)>,
+    /// Handed to the live worker, by request: the file and the token.
+    running: HashMap<RequestId, (String, Arc<CancelToken>)>,
+    /// By URI: the last check's problems and the compiled SQL they are for.
+    problems: BTreeMap<String, (s2_project::NodeId, u64, Vec<Diagnostic>)>,
+    engine: Arc<EngineTypes>,
+}
+
+impl CheckState {
+    /// Those of the last check, while the model's compiled SQL is the one checked.
+    fn problems_of(&self, uri: &str, analysis: Option<&Analysis>) -> Vec<Diagnostic> {
+        let Some((node, sql_hash, problems)) = self.problems.get(uri) else {
+            return Vec::new();
+        };
+        let current = analysis
+            .and_then(|analysis| analysis.project_index().find_project_node(node))
+            .map(hash_compiled_sql);
+        match current == Some(*sql_hash) {
+            true => problems.clone(),
+            false => Vec::new(),
+        }
+    }
 }
 
 /// What a file's colours were made from: the version of its text on screen, the
@@ -290,6 +337,7 @@ pub fn run(
     let format_events = event_sender.clone();
     let root = options.project_root();
     let vars = options.vars.clone();
+    let profiles_dir = options.profiles_dir.clone();
     let placeholder_names: BTreeSet<String> = placeholders
         .iter()
         .map(|placeholder| placeholder.name.clone())
@@ -299,9 +347,23 @@ pub fn run(
         .map_err(|error| LspError::Io(error.to_string()))?;
     let shared: ConnectionSlot = Arc::new(Mutex::new(None));
     let kept: KeptSlot = Arc::new(Mutex::new(None));
-    let (live_commands, live_worker) =
-        spawn_live_worker(shared.clone(), kept.clone(), event_sender.clone())
-            .map_err(|error| LspError::Io(error.to_string()))?;
+    let shared_builds = SharedBuilds::new(
+        connector.clone(),
+        SharedBuildRequest {
+            project_dir: root.clone(),
+            profiles_dir: profiles_dir.clone(),
+            vars: vars.clone(),
+            target: String::new(),
+            cache_dir: cache_dir.clone(),
+        },
+    );
+    let (live_commands, live_worker) = spawn_live_worker(
+        shared.clone(),
+        kept.clone(),
+        shared_builds,
+        event_sender.clone(),
+    )
+    .map_err(|error| LspError::Io(error.to_string()))?;
     let (meta, meta_worker) = spawn_meta_worker(
         cache_dir.clone(),
         connector,
@@ -330,7 +392,9 @@ pub fn run(
         formats: HashMap::new(),
         next_format_run: 0,
         events: format_events,
-        unread_saves: BTreeSet::new(),
+        unread_saves: BTreeMap::new(),
+        saves_sent: 0,
+        failed_saves: BTreeMap::new(),
         waiting: Vec::new(),
         running: HashMap::new(),
         next_result_id: 0,
@@ -341,6 +405,9 @@ pub fn run(
         saved_diagnostics: BTreeMap::new(),
         as_you_type,
         reading_again: false,
+        full_reads: 0,
+        checks: CheckState::default(),
+        waiting_plans: Vec::new(),
         published_versions: BTreeMap::new(),
         macros_before_project: OnceLock::new(),
         analysis_epoch: 0,
@@ -356,7 +423,9 @@ pub fn run(
     loop {
         let settle = state.buffers.values().filter_map(|buffer| buffer.settle_at);
         let previews = state.waiting.iter().map(|waiting| waiting.deadline);
-        let timer = match previews.chain(settle).min() {
+        let checks = state.checks.waiting.iter().map(|(deadline, _)| *deadline);
+        let plans = state.waiting_plans.iter().map(|(deadline, _)| *deadline);
+        let timer = match previews.chain(checks).chain(plans).chain(settle).min() {
             Some(deadline) => crossbeam_channel::at(deadline),
             None => crossbeam_channel::never(),
         };
@@ -372,7 +441,7 @@ pub fn run(
                 Err(_) => events = crossbeam_channel::never(),
             },
             recv(timer) -> _ => {
-                start_expired_previews(connection, &mut state);
+                release_waiting(connection, &mut state, Road::TimeOut);
                 publish_settled_diagnostics(connection, &mut state);
             }
         }
@@ -421,6 +490,24 @@ fn handle_message(
                 send(connection, response);
             }
         }
+        Message::Request(request)
+            if request.method == method::EXPLAIN_QUERY
+                || request.method == method::PROFILE_QUERY =>
+        {
+            if let Some(response) = start_plan(connection, state, request) {
+                send(connection, response);
+            }
+        }
+        Message::Request(request) if request.method == method::RUN_SCRATCH => {
+            if let Some(response) = start_scratch_run(connection, state, request) {
+                send(connection, response);
+            }
+        }
+        Message::Request(request) if request.method == method::CHECK_MODEL => {
+            if let Some(response) = start_check(connection, state, request) {
+                send(connection, response);
+            }
+        }
         Message::Request(request) if is_format_request(&request) => {
             start_format(connection, state, request);
         }
@@ -434,6 +521,7 @@ fn handle_message(
         Message::Request(request) if is_live_request(&request) => {
             if request.method == method::GO_OFFLINE {
                 cancel_previews(connection, state);
+                cancel_checks(connection, state, None);
             }
             if let Some(response) = route_live_request(state, meta, request) {
                 send(connection, response);
@@ -449,6 +537,7 @@ fn handle_message(
                 serde_json::from_value::<RequestId>(note.params["id"].clone())
             {
                 cancel_preview(connection, state, &id);
+                cancel_check(connection, state, &id);
                 cancel_format(connection, state, &id);
                 if let Some((_, cancel)) = state.refactors.get(&id) {
                     cancel.store(true, Ordering::Relaxed);
@@ -512,13 +601,27 @@ fn handle_message(
                 return false;
             }
             if let Some(files) = gather_changed_files(&note) {
-                state.unread_saves.extend(files.iter().cloned());
+                if files.iter().any(|file| decides_shared_build(file)) {
+                    state.full_reads += 1;
+                }
+                state.saves_sent += 1;
+                for file in &files {
+                    state.unread_saves.insert(file.clone(), state.saves_sent);
+                }
                 let _ = commands.send(WorkerCommand::FilesChanged(files));
             }
         }
         Message::Response(_) => {}
     }
     false
+}
+
+/// Where the fallback target's models live comes from these two files.
+fn decides_shared_build(file: &std::path::Path) -> bool {
+    matches!(
+        file.file_name().and_then(|name| name.to_str()),
+        Some("profiles.yml" | "dbt_project.yml")
+    )
 }
 
 fn is_live_request(request: &Request) -> bool {
@@ -1023,6 +1126,7 @@ fn publish_file_diagnostics(
     version: Option<i32>,
 ) {
     found.extend(state.dbt.problems_of(uri));
+    found.extend(state.checks.problems_of(uri, state.analysis.as_ref()));
     state.published_versions.insert(uri.to_string(), version);
     let had_problems = state.files_with_problems.contains(uri);
     if found.is_empty() && !had_problems && version.is_none() {
@@ -1117,10 +1221,14 @@ fn apply_event(connection: &Connection, state: &mut State, event: WorkerEvent) {
             answer_format(connection, state, &uri, run, outcome);
         }
         WorkerEvent::Status(status) => {
-            state.reading_again = status.phase == StatusPhase::Indexing;
+            let reading_again = status.phase == StatusPhase::Indexing;
+            if reading_again && !state.reading_again {
+                state.full_reads += 1;
+            }
+            state.reading_again = reading_again;
             if status.phase == StatusPhase::Error {
                 state.unread_saves.clear();
-                start_waiting_previews(connection, state, true);
+                release_waiting(connection, state, Road::ReadFailed);
             }
             state.phase = Some(status.phase);
             state.status_message = status.message.clone();
@@ -1132,6 +1240,7 @@ fn apply_event(connection: &Connection, state: &mut State, event: WorkerEvent) {
             state.live = live;
             if changed && state.live.phase != ConnectionPhase::Live {
                 cancel_previews(connection, state);
+                cancel_checks(connection, state, None);
             }
             send_status(connection, state);
             if changed {
@@ -1144,19 +1253,23 @@ fn apply_event(connection: &Connection, state: &mut State, event: WorkerEvent) {
         } => {
             state.connection = status;
             state.relations_to_sync = relations;
+            forget_engine_types_of_other_connections(state);
         }
         WorkerEvent::Answer(response) => {
             state.running.remove(&response.id);
             send(connection, response)
         }
+        WorkerEvent::Checked(done) => finish_check(connection, state, *done),
         WorkerEvent::Refactored(outcome) => {
             apply_refactored(connection, state, *outcome)
         }
         WorkerEvent::Published {
             analysis,
             diagnostics,
+            saves_read,
         } => {
-            state.analysis = Some(analysis);
+            state.analysis =
+                Some(analysis.with_engine_types(state.checks.engine.clone()));
             state.analysis_epoch += 1;
             if let Some(diagnostics) = diagnostics {
                 publish_diagnostics(connection, state, diagnostics);
@@ -1164,8 +1277,27 @@ fn apply_event(connection: &Connection, state: &mut State, event: WorkerEvent) {
             for uri in state.dbt.take_restored() {
                 republish_diagnostics(connection, state, &uri);
             }
-            state.unread_saves.clear();
-            start_waiting_previews(connection, state, false);
+            let stale = state.analysis.as_ref().is_some_and(Analysis::is_stale);
+            state.phase = Some(match stale {
+                true => StatusPhase::Stale,
+                false => StatusPhase::Ready,
+            });
+            if !stale {
+                state.failed_saves.clear();
+            }
+            let covered: Vec<PathBuf> = state
+                .unread_saves
+                .iter()
+                .filter(|(_, number)| **number <= saves_read)
+                .map(|(path, _)| path.clone())
+                .collect();
+            for path in covered {
+                state.unread_saves.remove(&path);
+                if let Some(hash) = hash_text_of(&path).filter(|_| stale) {
+                    state.failed_saves.insert(path, hash);
+                }
+            }
+            release_waiting(connection, state, Road::Published);
             refresh_code_lenses(connection, state);
             refresh_reading_aids(connection, state);
         }
@@ -1183,6 +1315,36 @@ fn apply_event(connection: &Connection, state: &mut State, event: WorkerEvent) {
             );
         }
     }
+}
+
+/// The target and connection of the profile now, as the engine types name them.
+fn describe_current_connection(state: &State) -> Option<String> {
+    match &state.connection {
+        Some(s2_engine::ConnectionStatus::Ready(details)) => {
+            Some(describe_checked_connection(details))
+        }
+        _ => None,
+    }
+}
+
+/// Engine types checked on another target or connection than the profile's now.
+fn forget_engine_types_of_other_connections(state: &mut State) {
+    let current = describe_current_connection(state);
+    let kept: EngineTypes = state
+        .checks
+        .engine
+        .iter()
+        .filter(|(_, checked)| current.as_deref() == Some(checked.connection.as_str()))
+        .map(|(node, checked)| (node.clone(), checked.clone()))
+        .collect();
+    if kept.len() == state.checks.engine.len() {
+        return;
+    }
+    state.checks.engine = Arc::new(kept);
+    state.analysis = state
+        .analysis
+        .as_ref()
+        .map(|analysis| analysis.with_engine_types(state.checks.engine.clone()));
 }
 
 /// The worker's last status, with the connection as the metadata worker reported it.
@@ -1311,13 +1473,12 @@ fn dispatch(
     let document_uri = request.params["textDocument"]["uri"]
         .as_str()
         .or(request.params["uri"].as_str());
-    if document_uri.is_some_and(|uri| is_scratch_sql(state, uri)) {
-        return Ok(match request.method.as_str() {
-            DocumentSymbolRequest::METHOD | CodeLensRequest::METHOD => {
-                Value::Array(Vec::new())
-            }
-            _ => Value::Null,
-        });
+    if let Some(uri) = document_uri.filter(|uri| is_scratch_sql(state, uri)) {
+        return match request.method.as_str() {
+            CodeLensRequest::METHOD => reply(prepare_scratch_lenses(state, uri)),
+            DocumentSymbolRequest::METHOD => Ok(Value::Array(Vec::new())),
+            _ => Ok(Value::Null),
+        };
     }
     let Some(analysis) = state.analysis.as_ref() else {
         let not_ready = describe_project_not_ready(state.phase, &state.status_message);
@@ -1700,6 +1861,10 @@ fn start_preview(
     if let Some(no_lineage) = find_no_lineage(analysis, &path) {
         return Some(refuse_no_lineage(id, no_lineage));
     }
+    let wait = find_wait(state, &uri, Road::Asked);
+    if let Wait::Refused(sentence) = wait {
+        return Some(refuse_unread_save(id, sentence));
+    }
     for (_, token) in state.running.iter() {
         token.cancel();
     }
@@ -1716,11 +1881,582 @@ fn start_preview(
         token: Arc::new(CancelToken::default()),
         deadline: Instant::now() + SAVE_WAIT,
     };
-    match state.unread_saves.contains(&path) {
-        true => state.waiting.push(waiting),
-        false => hand_to_live_worker(connection, state, waiting, false),
+    match wait {
+        Wait::Read => hand_to_live_worker(connection, state, waiting),
+        Wait::Goes | Wait::Refused(_) => state.waiting.push(waiting),
     }
     None
+}
+
+type Refused = Box<dyn FnOnce(RequestId) -> Response>;
+
+/// The model of the file and its template, or how to refuse.
+fn find_model_to_plan(state: &State, uri: &str) -> Result<PlanOf, Refused> {
+    let Some(path) = path_from_uri(uri) else {
+        let message = format!("not a file: {uri}");
+        return Err(Box::new(move |id| {
+            Response::new_err(id, ErrorCode::InvalidParams as i32, message)
+        }));
+    };
+    let Some(analysis) = state.analysis.as_ref() else {
+        let not_ready = describe_project_not_ready(state.phase, &state.status_message);
+        return Err(Box::new(move |id| refuse_no_lineage(id, not_ready)));
+    };
+    if let Some(no_lineage) = find_no_lineage(analysis, &path) {
+        return Err(Box::new(move |id| refuse_no_lineage(id, no_lineage)));
+    }
+    let Some(node) = analysis.node_of_file(&path).cloned() else {
+        return Err(Box::new(|id| {
+            let message = "not a model of this project".to_string();
+            Response::new_err(id, ErrorCode::RequestFailed as i32, message)
+        }));
+    };
+    let template = analysis
+        .file_index(&node)
+        .map(|file| file.template.as_str().to_string())
+        .unwrap_or_default();
+    Ok(PlanOf::Model { node, template })
+}
+
+/// Explain or profile on the live worker; replaces any running preview. `Some` when
+/// it is answered at once.
+fn start_plan(
+    connection: &Connection,
+    state: &mut State,
+    request: Request,
+) -> Option<Response> {
+    let id = request.id.clone();
+    let failed = |code: ErrorCode, message: String| {
+        Some(Response::new_err(id.clone(), code as i32, message))
+    };
+    if state.shutdown_requested {
+        return failed(ErrorCode::InvalidRequest, "shutting down".to_string());
+    }
+    let kind = match request.method == method::PROFILE_QUERY {
+        true => PlanKind::Profile,
+        false => PlanKind::Explain,
+    };
+    let params: PlanParams = match serde_json::from_value(request.params) {
+        Ok(params) => params,
+        Err(error) => {
+            let message = format!("invalid params for {}: {error}", request.method);
+            return failed(ErrorCode::InvalidParams, message);
+        }
+    };
+    if state.live.phase != ConnectionPhase::Live {
+        return failed(ErrorCode::RequestFailed, PREVIEW_OFFLINE.to_string());
+    }
+    if kind == PlanKind::Profile && params.explained.is_none() {
+        let message = "Not run: a profile runs only a statement that was explained \
+                       first. Explain it, then profile it."
+            .to_string();
+        return failed(ErrorCode::RequestFailed, message);
+    }
+    let uri = params.text_document.uri.clone();
+    let of = match is_scratch_sql(state, &uri) {
+        true => {
+            let text = read_text_on_screen(state, &uri);
+            let line = params.line.unwrap_or_default();
+            let character = params.character.unwrap_or_default();
+            let found =
+                find_scratch_statement(&text, line, character, state.analysis.as_ref());
+            let statement = match found {
+                Ok(statement) => statement,
+                Err(none) => {
+                    return failed(
+                        ErrorCode::RequestFailed,
+                        none.describe().to_string(),
+                    );
+                }
+            };
+            PlanOf::Scratch {
+                name: describe_scratch_file(&uri),
+                statement,
+            }
+        }
+        false => match find_model_to_plan(state, &uri) {
+            Ok(of) => of,
+            Err(refused) => return Some(refused(id)),
+        },
+    };
+    let Some(analysis) = state.analysis.clone() else {
+        let not_ready = describe_project_not_ready(state.phase, &state.status_message);
+        return Some(refuse_no_lineage(id, not_ready));
+    };
+    let wait = find_wait(state, &uri, Road::Asked);
+    if let Wait::Refused(sentence) = wait {
+        return Some(refuse_unread_save(id, sentence));
+    }
+    let job = PlanJob {
+        id: id.clone(),
+        kind,
+        params,
+        analysis,
+        of,
+        token: Arc::new(CancelToken::default()),
+        full_reads: state.full_reads,
+    };
+    cancel_previews(connection, state);
+    state.running.insert(id, job.token.clone());
+    match wait {
+        Wait::Read => send_plan_job(state, job),
+        Wait::Goes | Wait::Refused(_) => {
+            state.waiting_plans.push((Instant::now() + SAVE_WAIT, job));
+        }
+    }
+    None
+}
+
+/// With the newest analysis, which read the save it may have waited for.
+fn send_plan_job(state: &mut State, job: PlanJob) {
+    let job = match state.analysis.as_ref() {
+        Some(analysis) => PlanJob {
+            analysis: analysis.clone(),
+            ..job
+        },
+        None => job,
+    };
+    let _ = state.live_commands.send(LiveCommand::Plan(Box::new(job)));
+}
+
+/// The statement on the line, through the guard here and sent by the live worker;
+/// `Some` when it is answered at once. Replaces any running preview.
+fn start_scratch_run(
+    connection: &Connection,
+    state: &mut State,
+    request: Request,
+) -> Option<Response> {
+    let id = request.id.clone();
+    let failed = |code: ErrorCode, message: String| {
+        Some(Response::new_err(id.clone(), code as i32, message))
+    };
+    if state.shutdown_requested {
+        return failed(ErrorCode::InvalidRequest, "shutting down".to_string());
+    }
+    let params: ScratchRunParams = match serde_json::from_value(request.params) {
+        Ok(params) => params,
+        Err(error) => {
+            let message = format!("invalid params for {}: {error}", request.method);
+            return failed(ErrorCode::InvalidParams, message);
+        }
+    };
+    if state.live.phase != ConnectionPhase::Live {
+        return failed(ErrorCode::RequestFailed, PREVIEW_OFFLINE.to_string());
+    }
+    let uri = params.text_document.uri.clone();
+    if let Some(refusal) = refuse_scratch_file(state, &uri) {
+        return failed(ErrorCode::RequestFailed, refusal);
+    }
+    let text = read_text_on_screen(state, &uri);
+    let found = find_scratch_statement(
+        &text,
+        params.line,
+        params.character,
+        state.analysis.as_ref(),
+    );
+    let statement = match found {
+        Ok(statement) => statement,
+        Err(none) => {
+            return failed(ErrorCode::RequestFailed, none.describe().to_string());
+        }
+    };
+    cancel_previews(connection, state);
+    state.next_result_id += 1;
+    let target = state
+        .connection
+        .as_ref()
+        .and_then(find_target)
+        .unwrap_or_default();
+    let job = ScratchJob {
+        id: id.clone(),
+        result_id: state.next_result_id,
+        name: describe_scratch_file(&uri),
+        statement,
+        target,
+        row_limit: params.row_limit.clamp(1, 5_000),
+        timeout_seconds: params.timeout_seconds.clamp(1, 600),
+        token: Arc::new(CancelToken::default()),
+    };
+    if let Some(answer) = refuse_scratch_statement(&job) {
+        return Some(Response::new_ok(
+            id,
+            serde_json::to_value(answer).unwrap_or_default(),
+        ));
+    }
+    state.running.insert(id, job.token.clone());
+    let _ = state
+        .live_commands
+        .send(LiveCommand::Scratch(Box::new(job)));
+    None
+}
+
+/// A model or snapshot is previewed, and only SQL is run; a file of the project is not
+/// told apart before the project is read.
+fn refuse_scratch_file(state: &State, uri: &str) -> Option<String> {
+    refuse_scratch_path(
+        &state.root,
+        state.analysis.as_ref(),
+        (state.phase, &state.status_message),
+        uri,
+    )
+}
+
+fn refuse_scratch_path(
+    root: &std::path::Path,
+    analysis: Option<&Analysis>,
+    (phase, status_message): (Option<StatusPhase>, &str),
+    uri: &str,
+) -> Option<String> {
+    let path = path_from_uri(uri)?;
+    let name = describe_scratch_file(uri);
+    if path.extension().and_then(|extension| extension.to_str()) != Some("sql") {
+        return Some(format!(
+            "{name} is not a SQL file: Run Statement runs statements of .sql files."
+        ));
+    }
+    let Some(analysis) = analysis else {
+        return path.starts_with(root).then(|| match phase {
+            None | Some(StatusPhase::Indexing) => PROJECT_NOT_READ.to_string(),
+            Some(_) => describe_project_not_ready(phase, status_message).message,
+        });
+    };
+    let node = analysis.find_project_node(analysis.node_of_file(&path)?)?;
+    let kind = match node.kind {
+        s2_project::NodeKind::Model => "model",
+        s2_project::NodeKind::Snapshot => "snapshot",
+        _ => return None,
+    };
+    Some(format!(
+        "{name} is a {kind} of this project: use Preview Model to see its rows."
+    ))
+}
+
+/// Hands the check to the live worker, or holds it while a save of its model is being
+/// read; a newer check of the same file cancels the older one. `Some` when it is
+/// answered at once.
+fn start_check(
+    connection: &Connection,
+    state: &mut State,
+    request: Request,
+) -> Option<Response> {
+    let id = request.id.clone();
+    let failed = |code: ErrorCode, message: String| {
+        Some(Response::new_err(id.clone(), code as i32, message))
+    };
+    if state.shutdown_requested {
+        return failed(ErrorCode::InvalidRequest, "shutting down".to_string());
+    }
+    let params: CheckParams = match serde_json::from_value(request.params) {
+        Ok(params) => params,
+        Err(error) => {
+            let message = format!("invalid params for {}: {error}", request.method);
+            return failed(ErrorCode::InvalidParams, message);
+        }
+    };
+    if state.live.phase != ConnectionPhase::Live {
+        return failed(ErrorCode::RequestFailed, PREVIEW_OFFLINE.to_string());
+    }
+    let uri = params.text_document.uri.clone();
+    let Some(path) = path_from_uri(&uri) else {
+        return failed(ErrorCode::InvalidParams, format!("not a file: {uri}"));
+    };
+    let Some(analysis) = state.analysis.as_ref() else {
+        let not_ready = describe_project_not_ready(state.phase, &state.status_message);
+        return Some(refuse_no_lineage(id, not_ready));
+    };
+    if let Some(no_lineage) = find_no_lineage(analysis, &path) {
+        return Some(refuse_no_lineage(id, no_lineage));
+    }
+    let Some(node) = analysis.node_of_file(&path).cloned() else {
+        return failed(
+            ErrorCode::RequestFailed,
+            "not a model of this project".to_string(),
+        );
+    };
+    let analysis = analysis.clone();
+    let wait = find_wait(state, &uri, Road::Asked);
+    if let Wait::Refused(sentence) = wait {
+        return Some(refuse_unread_save(id, sentence));
+    }
+    cancel_checks(connection, state, Some(&uri));
+    let job = CheckJob {
+        id,
+        uri,
+        node,
+        params,
+        analysis,
+        token: Arc::new(CancelToken::default()),
+        full_reads: state.full_reads,
+    };
+    match wait {
+        Wait::Read => hand_check_to_live_worker(state, job),
+        Wait::Goes | Wait::Refused(_) => {
+            state.checks.waiting.push((Instant::now() + SAVE_WAIT, job));
+        }
+    }
+    None
+}
+
+/// The save was announced and not read yet, or the file on disk is not the text the
+/// analysis read: the editor may ask before its save notification arrives.
+fn is_save_unread(state: &State, path: &std::path::Path) -> bool {
+    if state.unread_saves.contains_key(path) {
+        return true;
+    }
+    let analysed = state.analysis.as_ref().and_then(|analysis| {
+        let node = analysis.node_of_file(path)?;
+        analysis
+            .file_index(node)
+            .map(|file| file.template.as_str().to_string())
+    });
+    match (analysed, std::fs::read_to_string(path)) {
+        (Some(analysed), Ok(on_disk)) => analysed != on_disk,
+        _ => false,
+    }
+}
+
+/// What asks whether a request goes on: it was just made, or what ended its wait.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Road {
+    /// The request was just made.
+    Asked,
+    /// A reading was published.
+    Published,
+    /// The project could not be read at all.
+    ReadFailed,
+    /// The 5 s are over.
+    TimeOut,
+}
+
+/// What a request does on its road.
+enum Wait {
+    /// The reading holds its save: it goes on, with the newest analysis.
+    Read,
+    /// A reading that may bring its text is on its way, or the editor's save notification
+    /// may still come: it waits on.
+    Goes,
+    /// Nothing is sent: this is why.
+    Refused(String),
+}
+
+fn hash_text_of(path: &std::path::Path) -> Option<u64> {
+    use std::hash::{Hash, Hasher};
+    let text = std::fs::read_to_string(path).ok()?;
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    text.hash(&mut hasher);
+    Some(hasher.finish())
+}
+
+/// What is known about a request's file when its road asks.
+#[derive(Debug, Clone, Copy, Default)]
+struct SaveFacts {
+    /// The saved text is not the text of the reading that is served.
+    unread: bool,
+    /// A save of it was announced and no reading was published for it yet.
+    on_its_way: bool,
+    /// The text on disk is one a published reading did not serve.
+    failed_text: bool,
+    /// The served reading is the older one, kept because the project does not compile.
+    stale: bool,
+    /// The project could not be read at all.
+    unreadable: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Verdict {
+    Read,
+    Goes,
+    NotCompiling,
+    NotRead,
+}
+
+fn decide_wait(facts: SaveFacts, road: Road) -> Verdict {
+    if !facts.unread {
+        return Verdict::Read;
+    }
+    if facts.on_its_way {
+        return match road {
+            Road::TimeOut => Verdict::NotRead,
+            _ => Verdict::Goes,
+        };
+    }
+    let read_just_failed = match road {
+        Road::ReadFailed => true,
+        Road::Published | Road::TimeOut => facts.stale,
+        Road::Asked => false,
+    };
+    if read_just_failed || facts.unreadable || facts.failed_text {
+        return Verdict::NotCompiling;
+    }
+    match road {
+        Road::TimeOut => Verdict::NotRead,
+        Road::Asked | Road::Published | Road::ReadFailed => Verdict::Goes,
+    }
+}
+
+fn find_wait(state: &State, uri: &str, road: Road) -> Wait {
+    let Some(path) = path_from_uri(uri) else {
+        return Wait::Read;
+    };
+    let facts = SaveFacts {
+        unread: is_save_unread(state, &path),
+        on_its_way: state.unread_saves.contains_key(&path),
+        failed_text: state
+            .failed_saves
+            .get(&path)
+            .is_some_and(|hash| Some(*hash) == hash_text_of(&path)),
+        stale: state.analysis.as_ref().is_some_and(Analysis::is_stale),
+        unreadable: state.phase == Some(StatusPhase::Error),
+    };
+    let shown = path.strip_prefix(&state.root).unwrap_or(&path);
+    match decide_wait(facts, road) {
+        Verdict::Read => Wait::Read,
+        Verdict::Goes => Wait::Goes,
+        Verdict::NotCompiling => Wait::Refused(format!(
+            "Not sent: {} changed since dbt S2 last read the project, and the project \
+             does not compile now. Fix what Problems shows, then try again.",
+            shown.display()
+        )),
+        Verdict::NotRead => Wait::Refused(format!(
+            "Not sent: {} changed since dbt S2 last read the project. Try again once it \
+             is read.",
+            shown.display()
+        )),
+    }
+}
+
+/// Previews, checks, explains and profiles that wait for a save: each is sent when its
+/// save is read, refused when it will not be, and kept waiting while another reading is
+/// on its way. Only the ones whose time is up go on a `Road::TimeOut`.
+fn release_waiting(connection: &Connection, state: &mut State, road: Road) {
+    let now = Instant::now();
+    let decide = |state: &State, uri: &str, deadline: Instant| match road {
+        Road::TimeOut if deadline > now => Wait::Goes,
+        _ => find_wait(state, uri, road),
+    };
+    for waiting in std::mem::take(&mut state.waiting) {
+        let uri = waiting.params.text_document.uri.clone();
+        match decide(state, &uri, waiting.deadline) {
+            Wait::Read => hand_to_live_worker(connection, state, waiting),
+            Wait::Goes => state.waiting.push(waiting),
+            Wait::Refused(sentence) => {
+                send(connection, refuse_unread_save(waiting.id, sentence));
+            }
+        }
+    }
+    for (deadline, job) in std::mem::take(&mut state.checks.waiting) {
+        match decide(state, &job.uri, deadline) {
+            Wait::Read => hand_check_to_live_worker(state, job),
+            Wait::Goes => state.checks.waiting.push((deadline, job)),
+            Wait::Refused(sentence) => {
+                send(connection, refuse_unread_save(job.id, sentence));
+            }
+        }
+    }
+    for (deadline, job) in std::mem::take(&mut state.waiting_plans) {
+        let uri = job.params.text_document.uri.clone();
+        match decide(state, &uri, deadline) {
+            Wait::Read => send_plan_job(state, job),
+            Wait::Goes => state.waiting_plans.push((deadline, job)),
+            Wait::Refused(sentence) => {
+                state.running.remove(&job.id);
+                send(connection, refuse_unread_save(job.id, sentence));
+            }
+        }
+    }
+}
+
+fn refuse_unread_save(id: RequestId, refusal: String) -> Response {
+    Response::new_err(id, ErrorCode::RequestFailed as i32, refusal)
+}
+
+fn hand_check_to_live_worker(state: &mut State, job: CheckJob) {
+    let job = match state.analysis.as_ref() {
+        Some(analysis) => CheckJob {
+            analysis: analysis.clone(),
+            ..job
+        },
+        None => job,
+    };
+    state
+        .checks
+        .running
+        .insert(job.id.clone(), (job.uri.clone(), job.token.clone()));
+    let _ = state.live_commands.send(LiveCommand::Check(Box::new(job)));
+}
+
+/// Of one file, or of every file.
+fn cancel_checks(connection: &Connection, state: &mut State, uri: Option<&str>) {
+    let applies = |of: &str| uri.is_none_or(|uri| uri == of);
+    for (of, token) in state.checks.running.values() {
+        if applies(of) {
+            token.cancel();
+        }
+    }
+    let (cancelled, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut state.checks.waiting)
+        .into_iter()
+        .partition(|(_, job)| applies(&job.uri));
+    state.checks.waiting = kept;
+    for (_, job) in cancelled {
+        send(connection, answer_check_cancelled(job.id));
+    }
+}
+
+fn cancel_check(connection: &Connection, state: &mut State, id: &RequestId) {
+    if let Some(position) = state
+        .checks
+        .waiting
+        .iter()
+        .position(|(_, job)| job.id == *id)
+    {
+        let (_, job) = state.checks.waiting.remove(position);
+        return send(connection, answer_check_cancelled(job.id));
+    }
+    if let Some((_, token)) = state.checks.running.get(id) {
+        token.cancel();
+    }
+}
+
+fn answer_check_cancelled(id: RequestId) -> Response {
+    Response::new_err(
+        id,
+        ErrorCode::RequestCanceled as i32,
+        "A newer check of this file replaced this one.".to_string(),
+    )
+}
+
+/// Keeps the engine's columns and problems, publishes them, and answers.
+fn finish_check(connection: &Connection, state: &mut State, done: CheckDone) {
+    state.checks.running.remove(&done.id);
+    let current = describe_current_connection(state);
+    let engine = done
+        .engine
+        .filter(|checked| current.as_deref() == Some(checked.connection.as_str()));
+    if let Some(engine) = engine {
+        let mut types = (*state.checks.engine).clone();
+        types.insert(done.node.clone(), engine);
+        state.checks.engine = Arc::new(types);
+        state.analysis = state
+            .analysis
+            .as_ref()
+            .map(|analysis| analysis.with_engine_types(state.checks.engine.clone()));
+    }
+    if let Some(diagnostics) = done.diagnostics {
+        state.checks.problems.insert(
+            done.uri.clone(),
+            (done.node.clone(), done.sql_hash, diagnostics),
+        );
+        republish_diagnostics(connection, state, &done.uri);
+    }
+    let response = match done.answer {
+        Ok(result) => {
+            Response::new_ok(done.id, serde_json::to_value(result).unwrap_or_default())
+        }
+        Err(message) => {
+            Response::new_err(done.id, ErrorCode::RequestFailed as i32, message)
+        }
+    };
+    send(connection, response);
 }
 
 fn refuse_no_lineage(id: RequestId, no_lineage: NoLineage) -> Response {
@@ -1734,11 +2470,7 @@ fn refuse_no_lineage(id: RequestId, no_lineage: NoLineage) -> Response {
     }
 }
 
-fn prepare_job(
-    state: &State,
-    waiting: &WaitingPreview,
-    stale: bool,
-) -> Option<PreviewJob> {
+fn prepare_job(state: &State, waiting: &WaitingPreview) -> Option<PreviewJob> {
     let analysis = state.analysis.as_ref()?;
     let node = analysis.node_of_file(&waiting.path)?.clone();
     let template = analysis
@@ -1752,8 +2484,8 @@ fn prepare_job(
         analysis: analysis.clone(),
         node,
         template,
-        stale,
         token: waiting.token.clone(),
+        full_reads: state.full_reads,
     })
 }
 
@@ -1761,9 +2493,8 @@ fn hand_to_live_worker(
     connection: &Connection,
     state: &mut State,
     waiting: WaitingPreview,
-    stale: bool,
 ) {
-    let Some(job) = prepare_job(state, &waiting, stale) else {
+    let Some(job) = prepare_job(state, &waiting) else {
         let message = "This file is no model of the project any more.".to_string();
         let response =
             Response::new_err(waiting.id, ErrorCode::RequestFailed as i32, message);
@@ -1775,32 +2506,13 @@ fn hand_to_live_worker(
         .send(LiveCommand::Preview(Box::new(job)));
 }
 
-/// The save was read (or failed): the waiting previews run now.
-fn start_waiting_previews(connection: &Connection, state: &mut State, stale: bool) {
-    for waiting in std::mem::take(&mut state.waiting) {
-        hand_to_live_worker(connection, state, waiting, stale);
-    }
-}
-
-/// Waited long enough: they run on the lineage there is, marked stale.
-fn start_expired_previews(connection: &Connection, state: &mut State) {
-    let now = Instant::now();
-    let (expired, waiting): (Vec<_>, Vec<_>) = std::mem::take(&mut state.waiting)
-        .into_iter()
-        .partition(|waiting| waiting.deadline <= now);
-    state.waiting = waiting;
-    for waiting in expired {
-        hand_to_live_worker(connection, state, waiting, true);
-    }
-}
-
 fn answer_cancelled(connection: &Connection, state: &State, waiting: WaitingPreview) {
     let target = state
         .connection
         .as_ref()
         .and_then(find_target)
         .unwrap_or_default();
-    let response = match prepare_job(state, &waiting, false) {
+    let response = match prepare_job(state, &waiting) {
         Some(job) => {
             let result = prepare_cancelled_before_start(&job, &target);
             Response::new_ok(
@@ -1827,6 +2539,7 @@ fn cancel_preview(connection: &Connection, state: &mut State, id: &RequestId) {
     if let Some(token) = state.running.get(id) {
         token.cancel();
     }
+    answer_cancelled_plans(connection, state);
 }
 
 fn cancel_previews(connection: &Connection, state: &mut State) {
@@ -1835,6 +2548,27 @@ fn cancel_previews(connection: &Connection, state: &mut State) {
     }
     for waiting in std::mem::take(&mut state.waiting) {
         answer_cancelled(connection, state, waiting);
+    }
+    answer_cancelled_plans(connection, state);
+}
+
+/// Explains and profiles cancelled while they wait for a save stop waiting.
+fn answer_cancelled_plans(connection: &Connection, state: &mut State) {
+    let (cancelled, waiting): (Vec<_>, Vec<_>) =
+        std::mem::take(&mut state.waiting_plans)
+            .into_iter()
+            .partition(|(_, job)| job.token.is_cancelled());
+    state.waiting_plans = waiting;
+    let target = state
+        .connection
+        .as_ref()
+        .and_then(find_target)
+        .unwrap_or_default();
+    for (_, job) in cancelled {
+        state.running.remove(&job.id);
+        let result = prepare_cancelled_plan(&job, &target);
+        let value = serde_json::to_value(result).unwrap_or_default();
+        send(connection, Response::new_ok(job.id, value));
     }
 }
 
@@ -1912,7 +2646,39 @@ fn read_cell(state: &State, params: CellTextParams) -> Answer {
     }
 }
 
-/// `Preview` on the first line, `Preview <cte>` where each main-query CTE starts.
+/// `Run · Explain` above each statement of a scratch file, while live.
+fn prepare_scratch_lenses(state: &State, uri: &str) -> Vec<CodeLens> {
+    if state.live.phase != ConnectionPhase::Live {
+        return Vec::new();
+    }
+    let text = read_text_on_screen(state, uri);
+    let lens = |line: u32, character: u32, title: &str, name: &str| CodeLens {
+        range: Range::new(Position::new(line, 0), Position::new(line, 0)),
+        command: Some(Command {
+            title: title.to_string(),
+            command: name.to_string(),
+            arguments: Some(vec![
+                Value::String(uri.to_string()),
+                Value::from(line),
+                Value::from(character),
+            ]),
+        }),
+        data: None,
+    };
+    gather_scratch_statements(&text, state.analysis.as_ref())
+        .into_iter()
+        .flat_map(|statement| {
+            let (line, character) = (statement.line, statement.character);
+            [
+                lens(line, character, "Run", command::RUN_SCRATCH),
+                lens(line, character, "Explain", command::EXPLAIN),
+            ]
+        })
+        .collect()
+}
+
+/// `Preview · Explain` on the first line, `Preview <cte>` where each main-query CTE
+/// starts.
 fn prepare_code_lenses(analysis: &Analysis, uri: &str) -> Vec<CodeLens> {
     let Some(file) = find_file(analysis, uri) else {
         return Vec::new();
@@ -1926,12 +2692,20 @@ fn prepare_code_lenses(analysis: &Analysis, uri: &str) -> Vec<CodeLens> {
         }),
         data: None,
     };
-    let mut lenses = vec![lens(
-        0,
-        "Preview".to_string(),
-        command::PREVIEW_MODEL,
-        vec![Value::String(uri.to_string())],
-    )];
+    let mut lenses = vec![
+        lens(
+            0,
+            "Preview".to_string(),
+            command::PREVIEW_MODEL,
+            vec![Value::String(uri.to_string())],
+        ),
+        lens(
+            0,
+            "Explain".to_string(),
+            command::EXPLAIN,
+            vec![Value::String(uri.to_string())],
+        ),
+    ];
     let Some(render) = file.renders.first() else {
         return lenses;
     };
@@ -2368,7 +3142,7 @@ fn answer_completion(state: &State, request: &Request) -> Answer {
         _ => Trigger::Invoked,
     };
     let path = path_from_uri(uri).unwrap_or_default();
-    let unread: Vec<PathBuf> = state.unread_saves.iter().cloned().collect();
+    let unread: Vec<PathBuf> = state.unread_saves.keys().cloned().collect();
     let items = with_on_screen(state, uri, |on_screen| {
         let request = CompletionRequest {
             on_screen,
@@ -2428,7 +3202,7 @@ fn answer_signature_help(state: &State, request: &Request) -> Answer {
     let at = &params.text_document_position_params;
     let uri = at.text_document.uri.as_str();
     let path = path_from_uri(uri).unwrap_or_default();
-    let unread: Vec<PathBuf> = state.unread_saves.iter().cloned().collect();
+    let unread: Vec<PathBuf> = state.unread_saves.keys().cloned().collect();
     let help = with_on_screen(state, uri, |on_screen| {
         prepare_help(&CompletionRequest {
             on_screen,
@@ -3108,6 +3882,82 @@ mod tests {
             format!(
                 "- [a.a]({uri}#L1,8)\n- a.old\n- [t]({uri}#L4,6)\n- [x.y](file:///p/x.sql#L2,1)\n"
             )
+        );
+    }
+
+    #[test]
+    fn a_file_of_the_project_is_not_run_as_scratch_sql_before_the_project_is_read() {
+        let root = std::path::Path::new("/p");
+        let refuse = |uri: &str, phase: Option<StatusPhase>, message: &str| {
+            refuse_scratch_path(root, None, (phase, message), uri)
+        };
+        let goldens = std::fs::read_to_string(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../fixtures/live/goldens/messages.md"),
+        )
+        .unwrap();
+        let section = goldens
+            .split("\n## run-statement-not-read\n")
+            .nth(1)
+            .unwrap();
+        let reading = section.split("```\n").nth(1).unwrap().trim_end();
+        let inside = "file:///p/models/stg_orders.sql";
+        assert_eq!(refuse(inside, None, "").as_deref(), Some(reading));
+        assert_eq!(
+            refuse(inside, Some(StatusPhase::Indexing), "").as_deref(),
+            Some(reading)
+        );
+        let failed = refuse(inside, Some(StatusPhase::Error), "No profile.").unwrap();
+        assert!(failed.contains("could not read the project"), "{failed}");
+        assert!(failed.ends_with("No profile."), "{failed}");
+        assert_eq!(refuse("file:///elsewhere/x.sql", None, ""), None);
+        assert_eq!(
+            refuse("file:///p/notes.txt", None, "").as_deref(),
+            Some(
+                "notes.txt is not a SQL file: Run Statement runs statements of .sql files."
+            )
+        );
+    }
+
+    #[test]
+    fn a_request_is_refused_as_not_compiling_only_when_nothing_can_still_read_its_save()
+    {
+        let facts = |more: fn(&mut SaveFacts)| {
+            let mut facts = SaveFacts {
+                unread: true,
+                ..SaveFacts::default()
+            };
+            more(&mut facts);
+            facts
+        };
+        let slow_read = facts(|facts| {
+            facts.on_its_way = true;
+            facts.stale = true;
+        });
+        assert_eq!(decide_wait(slow_read, Road::Published), Verdict::Goes);
+        assert_eq!(
+            decide_wait(slow_read, Road::TimeOut),
+            Verdict::NotRead,
+            "a reading still on its way is slow, it is not a project that does not compile"
+        );
+        let unannounced = facts(|_| {});
+        assert_eq!(decide_wait(unannounced, Road::Asked), Verdict::Goes);
+        assert_eq!(decide_wait(unannounced, Road::TimeOut), Verdict::NotRead);
+        let broken_elsewhere = facts(|facts| facts.stale = true);
+        assert_eq!(decide_wait(broken_elsewhere, Road::Asked), Verdict::Goes);
+        assert_eq!(
+            decide_wait(broken_elsewhere, Road::TimeOut),
+            Verdict::NotCompiling
+        );
+        let failed = facts(|facts| {
+            facts.stale = true;
+            facts.failed_text = true;
+        });
+        assert_eq!(decide_wait(failed, Road::Asked), Verdict::NotCompiling);
+        assert_eq!(
+            decide_wait(SaveFacts::default(), Road::TimeOut),
+            Verdict::Read,
+            "a file that is read goes on"
         );
     }
 }

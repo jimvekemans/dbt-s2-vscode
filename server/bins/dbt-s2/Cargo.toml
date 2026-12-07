@@ -21,6 +21,7 @@ s2-functions.workspace = true
 s2-warehouse.workspace = true
 s2-adbc.workspace = true
 s2-live.workspace = true
+s2-queryplan.workspace = true
 s2-lint.workspace = true
 s2-sourcemap.workspace = true
 s2-dbt.workspace = true

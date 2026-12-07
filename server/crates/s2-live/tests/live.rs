@@ -74,6 +74,8 @@ fn resolved_select(sql: &str) -> ResolvedStatement {
         statement: prepare_read_only_statement(sql).unwrap(),
         reads: Vec::new(),
         unqualified_reads: Vec::new(),
+        substitutions: Vec::new(),
+        shared_target: None,
     }
 }
 

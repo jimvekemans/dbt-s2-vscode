@@ -12,6 +12,8 @@ pub struct HeaderFacts {
     pub target: String,
     /// `incremental run` or `full refresh`; incremental models only.
     pub variant: Option<String>,
+    /// `2 tables from the shared build (run), 1 computed on the fly`.
+    pub substitutions: Option<String>,
     pub saved: SavedState,
 }
 
@@ -102,7 +104,8 @@ impl PreviewEnd {
     }
 }
 
-/// Segments joined by ` · `: scope, model, target, variant, outcome, saved state.
+/// Segments joined by ` · `: scope, model, target, variant, outcome, substitutions,
+/// saved state.
 pub fn render_result_header(facts: &HeaderFacts, end: &PreviewEnd) -> String {
     let mut segments: Vec<String> = Vec::new();
     if let Some(cte) = &facts.cte {
@@ -153,6 +156,11 @@ pub fn render_result_header(facts: &HeaderFacts, end: &PreviewEnd) -> String {
             describe_duration(*after)
         )),
     }
+    if let Some(substitutions) = &facts.substitutions
+        && !matches!(end, PreviewEnd::NotSent)
+    {
+        segments.push(substitutions.clone());
+    }
     if facts.saved == SavedState::UnsavedChanges {
         segments.push("last saved version".to_string());
     }
@@ -188,6 +196,10 @@ pub fn group_thousands(number: usize) -> String {
     grouped
 }
 
+/// How the driver ends the statement it wraps to ask for columns only; the engine's
+/// `near` text can hold it.
+pub(crate) const DRIVER_WRAPPER_END: &str = ") AS subquery LIMIT 0";
+
 /// The engine's message as a diagnostic shows it: `… (SingleStore 1054)`, without
 /// the MySQL manual's boilerplate and the statement's own line number.
 pub fn describe_rejection(code: i32, message: &str) -> String {
@@ -199,6 +211,10 @@ pub fn describe_rejection(code: i32, message: &str) -> String {
             let near = match near.rfind(" at line ") {
                 Some(line) => &near[..line],
                 None => near,
+            };
+            let near = match near.strip_suffix(&format!("{DRIVER_WRAPPER_END}'")) {
+                Some(inside) => format!("{inside}'"),
+                None => near.to_string(),
             };
             format!("Syntax error near {near}")
         }
