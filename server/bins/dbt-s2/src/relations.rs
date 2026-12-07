@@ -38,7 +38,7 @@ pub fn run_relations(cli: &Cli, args: &RelationsArgs) -> miette::Result<ExitCode
                 .max()
                 .unwrap_or_default();
             for (id, relation) in &names.relations {
-                println!("{:<width$}  {}.{}", id.0, relation.database, relation.table);
+                sayln!("{:<width$}  {}.{}", id.0, relation.database, relation.table);
             }
         }
         RelationsOutputArg::Json => {
@@ -52,7 +52,7 @@ pub fn run_relations(cli: &Cli, args: &RelationsArgs) -> miette::Result<ExitCode
                 })
                 .collect();
             let json = json!({"target": names.target, "relations": relations});
-            println!("{json}");
+            sayln!("{json}");
         }
     }
     Ok(ExitCode::SUCCESS)

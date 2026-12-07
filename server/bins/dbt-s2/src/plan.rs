@@ -94,7 +94,7 @@ pub fn run_plan(
     let timeout = Duration::from_secs(u64::from(args.timeout));
 
     if args.print_sql {
-        println!(
+        sayln!(
             "-- dbt-s2 {}: what would be sent to {} as {}. No connection was opened; every \
              table is assumed to exist.",
             match ask {
@@ -233,7 +233,7 @@ fn print_plan(
     args: &ExplainArgs,
 ) {
     if args.output == PlanOutputArg::Json {
-        println!("{}", read.json);
+        sayln!("{}", read.json);
         return;
     }
     let mut segments = vec![name.to_string()];
@@ -246,8 +246,8 @@ fn print_plan(
         None => "plan".to_string(),
     });
     segments.push(s2_warehouse::describe_duration(read.elapsed));
-    println!("{}", segments.join(" · "));
-    print!("{}", render_plan_text(&read.tree));
+    sayln!("{}", segments.join(" · "));
+    say!("{}", render_plan_text(&read.tree));
 }
 
 fn report_plan_failure(

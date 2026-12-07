@@ -72,7 +72,7 @@ pub fn run_check(cli: &Cli, args: &CheckArgs) -> miette::Result<ExitCode> {
     };
 
     if args.print_sql {
-        println!(
+        sayln!(
             "-- dbt-s2 check: what would be sent to {} as {}, each statement asked for \
              its columns only. No connection was opened; every table is assumed to exist.",
             details.address(),
@@ -86,8 +86,8 @@ pub fn run_check(cli: &Cli, args: &CheckArgs) -> miette::Result<ExitCode> {
             let upstream = UpstreamPolicy::default();
             match resolve_statement(&request(node, upstream), &project.lineage, &tables)
             {
-                Ok(resolved) => println!("{};", resolved.statement.as_str()),
-                Err(refused) => println!("-- {}", refused.message()),
+                Ok(resolved) => sayln!("{};", resolved.statement.as_str()),
+                Err(refused) => sayln!("-- {}", refused.message()),
             }
         }
         return Ok(ExitCode::SUCCESS);
@@ -152,10 +152,10 @@ pub fn run_check(cli: &Cli, args: &CheckArgs) -> miette::Result<ExitCode> {
             }
             Err(refused) => {
                 found += 1;
-                println!("{name} · not sent");
-                println!("  {}", refused.message());
+                sayln!("{name} · not sent");
+                sayln!("  {}", refused.message());
                 if let Some(command) = refused.command() {
-                    println!("  {command}");
+                    sayln!("  {command}");
                 }
                 continue;
             }
@@ -170,7 +170,7 @@ pub fn run_check(cli: &Cli, args: &CheckArgs) -> miette::Result<ExitCode> {
             }
         };
         let Some(problem) = outcome.describe() else {
-            println!(
+            sayln!(
                 "{name} · clean · {}",
                 describe_columns(outcome.columns().len())
             );
@@ -181,15 +181,15 @@ pub fn run_check(cli: &Cli, args: &CheckArgs) -> miette::Result<ExitCode> {
             CheckOutcome::Rejected { .. } => "rejected",
             _ => "differs",
         };
-        println!("{name} · {verdict}");
+        sayln!("{name} · {verdict}");
         match diagnoser.locate_check_problem(node, &resolved, &outcome) {
-            Some((path, range)) => println!(
+            Some((path, range)) => sayln!(
                 "  {}:{}:{}: {problem}",
                 path.display(),
                 range.start.line + 1,
                 range.start.character + 1
             ),
-            None => println!("  {problem}"),
+            None => sayln!("  {problem}"),
         }
     }
     let _ = warehouse.close();
