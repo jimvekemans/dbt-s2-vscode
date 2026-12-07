@@ -1759,3 +1759,17 @@ fn computed_models_stand_in_the_order_of_what_they_read() {
     .unwrap_err();
     assert_eq!(refused.message(), golden("upstream-cycle"));
 }
+
+#[test]
+fn a_model_whose_sql_cannot_be_read_says_why() {
+    let refused = resolve_sql(
+        "select order_id\nform `dbt_s2_fixture`.`raw_orders`",
+        &FakeTables::fixture(),
+    )
+    .unwrap_err();
+    let message = refused.message();
+    assert!(
+        message.starts_with("Not sent: dbt S2 could not read this SQL ("),
+        "{message}"
+    );
+}

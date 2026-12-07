@@ -15,8 +15,9 @@ use s2_sql::sqlparser::ast::{
 };
 use s2_sql::{ParsedSql, locate_span, parse_statements};
 use s2_warehouse::{
-    Channel, NotReadOnly, QueryLimits, ReadOnlySql, Warehouse, WarehouseError,
-    list_tables_statement, prepare_read_only_statement, standardize_database_name,
+    Channel, NotReadOnly, QueryLimits, ReadOnlySql, RefusalReason, Warehouse,
+    WarehouseError, list_tables_statement, prepare_read_only_statement,
+    standardize_database_name,
 };
 
 use crate::relations::describe_source;
@@ -443,7 +444,19 @@ fn build_statement(
         model: node.name.clone(),
         reason: reason.to_string(),
     };
-    let model = find_model_statement(&parsed).map_err(no_anchor)?;
+    let model = find_model_statement(&parsed).map_err(|reason| {
+        match prepare_read_only_statement(compiled) {
+            Err(refusal)
+                if matches!(refusal.reason, RefusalReason::Unreadable { .. }) =>
+            {
+                CannotResolve::NotReadOnly {
+                    sql: compiled.to_string(),
+                    refusal,
+                }
+            }
+            _ => no_anchor(reason),
+        }
+    })?;
     let ctes = gather_ctes(&parsed, model.main);
     let cte = match scope {
         StatementScope::Model => None,
