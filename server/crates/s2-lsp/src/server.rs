@@ -2696,8 +2696,9 @@ fn start_refactor(
         return send(connection, answer_without_project(id, ask, why));
     };
     let kind = ask.kind();
+    let replaces = matches!(ask, RefactorAsk::Rename { .. });
     for (running, cancel) in state.refactors.values() {
-        if kind == RefactorKind::Rename && *running == kind {
+        if replaces && *running == RefactorKind::Rename {
             cancel.store(true, Ordering::Relaxed);
         }
     }

@@ -190,6 +190,25 @@ pub(crate) fn answer_refactor(
         .collect();
     let files = EditorFiles::new(&index.root, screens, index.project_folders());
     let unsaved = files.gather_unsaved();
+    let reads_project = matches!(
+        job.ask,
+        RefactorAsk::Rename { .. } | RefactorAsk::RenameFiles(_)
+    );
+    if reads_project && let Some(file) = find_unread_save(index, &files, &unsaved) {
+        let sentence = format!(
+            "{} changed since dbt S2 last read the project. Try again once it is read.",
+            file.display()
+        );
+        return match job.ask {
+            RefactorAsk::RenameFiles(_) => RefactorOutcome {
+                messages: vec![format!(
+                    "No ref was changed for this rename: {sentence}"
+                )],
+                ..RefactorOutcome::answer(job.id.clone(), serde_json::Value::Null)
+            },
+            _ => RefactorOutcome::refuse_with(job.id.clone(), sentence),
+        };
+    }
     let request_file = match &job.ask {
         RefactorAsk::PrepareRename { uri, .. } | RefactorAsk::Rename { uri, .. } => {
             Some(uri.as_str())
@@ -244,6 +263,24 @@ pub(crate) fn answer_refactor(
         true => RefactorOutcome::cancelled(job.id.clone()),
         false => outcome,
     }
+}
+
+/// A saved model whose text is not the text the analysis read: a save the worker read
+/// after the request took its analysis.
+fn find_unread_save(
+    index: &ProjectIndex,
+    files: &EditorFiles,
+    unsaved: &[PathBuf],
+) -> Option<PathBuf> {
+    index
+        .indexed_templates()
+        .filter(|(path, _)| !unsaved.contains(path))
+        .find(|(path, indexed)| {
+            files
+                .read_file(path)
+                .is_some_and(|text| !ports::is_saved_text(&text, indexed))
+        })
+        .map(|(path, _)| path.clone())
 }
 
 /// A request on a file whose text on screen does not render: code actions answer the
