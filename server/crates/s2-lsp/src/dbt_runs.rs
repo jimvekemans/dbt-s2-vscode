@@ -27,8 +27,30 @@ const SOURCE: &str = "dbt";
 const NOT_A_MODEL: &str = "dbt S2: open a model of the project first.";
 const DEFAULT_TARGET_PATH: &str = "target";
 
+/// What dbt reads from the environment of its task. The server runs in the environment the
+/// extension gives the task, so its own is the same.
+#[derive(Debug, Clone, Default)]
+struct DbtEnvironment {
+    target: Option<String>,
+    profiles_dir: Option<PathBuf>,
+    target_path: Option<String>,
+}
+
+impl DbtEnvironment {
+    fn read_process() -> DbtEnvironment {
+        let read =
+            |name: &str| std::env::var(name).ok().filter(|value| !value.is_empty());
+        DbtEnvironment {
+            target: read("DBT_TARGET"),
+            profiles_dir: read("DBT_PROFILES_DIR").map(PathBuf::from),
+            target_path: read("DBT_TARGET_PATH"),
+        }
+    }
+}
+
 pub struct DbtRunState {
     root: PathBuf,
+    environment: DbtEnvironment,
     target: Option<String>,
     profiles_dir: Option<PathBuf>,
     vars: Option<String>,
@@ -74,6 +96,7 @@ impl DbtRunState {
     ) -> DbtRunState {
         let mut state = DbtRunState {
             root,
+            environment: DbtEnvironment::read_process(),
             target: options.target.clone(),
             profiles_dir: options.profiles_dir.clone(),
             vars: options.vars.clone(),
@@ -189,19 +212,25 @@ impl DbtRunState {
             .unwrap_or_else(|| name_folder(&self.root));
         let question = (command == DbtCommand::BuildProject).then(|| {
             let home = std::env::var_os("HOME").map(PathBuf::from);
+            let profiles_dir = find_flag_value(&arguments, &["--profiles-dir"])
+                .map(PathBuf::from)
+                .or_else(|| self.environment.profiles_dir.clone())
+                .map(|dir| self.root.join(dir));
+            let named_profile = || {
+                let dir = profiles_dir.as_deref()?;
+                s2_dbt::find_default_target(&self.root, Some(dir), home.as_deref())
+            };
             let target = find_flag_value(&arguments, &["--target", "-t"])
+                .or_else(|| self.environment.target.clone())
+                .or_else(named_profile)
                 .or(profile_target)
                 .or_else(|| {
-                    s2_dbt::find_default_target(
-                        &self.root,
-                        self.profiles_dir.as_deref(),
-                        home.as_deref(),
-                    )
+                    s2_dbt::find_default_target(&self.root, None, home.as_deref())
                 });
             s2_dbt::write_build_project_question(&project, target.as_deref())
         });
         let target_path = find_flag_value(&arguments, &["--target-path"])
-            .or_else(|| std::env::var("DBT_TARGET_PATH").ok())
+            .or_else(|| self.environment.target_path.clone())
             .unwrap_or_else(|| DEFAULT_TARGET_PATH.to_string());
         Ok(DbtCommandLine {
             command_line: s2_dbt::show_command_line("dbt", &arguments),
@@ -552,7 +581,9 @@ mod tests {
             project_dir: shop.display().to_string(),
             ..InitializationOptions::default()
         });
-        DbtRunState::new(&options, shop, cache)
+        let mut state = DbtRunState::new(&options, shop, cache);
+        state.environment = DbtEnvironment::default();
+        state
     }
 
     fn make_cache(name: &str) -> PathBuf {
@@ -589,6 +620,77 @@ mod tests {
         assert_eq!(find(&["-tc"]).as_deref(), Some("c"));
         assert_eq!(find(&["-t", "a", "-td"]).as_deref(), Some("d"));
         assert_eq!(find(&["--target-path", "x", "--threads", "4"]), None);
+    }
+
+    fn ask_question(
+        state: &DbtRunState,
+        profile_target: Option<&str>,
+        build_args: &[&str],
+    ) -> String {
+        let params = DbtCommandParams {
+            command: DbtCommandKind::BuildProject,
+            uri: None,
+            model: None,
+            build_args: strings(build_args),
+        };
+        let line = state
+            .compose(None, profile_target.map(str::to_string), params)
+            .unwrap();
+        line.question.unwrap()
+    }
+
+    fn make_profiles(cache: &Path, folder: &str, target: &str) -> PathBuf {
+        let dir = cache.join(folder);
+        std::fs::create_dir_all(&dir).unwrap();
+        let text = format!("live_shop:\n  target: {target}\n  outputs: {{}}\n");
+        std::fs::write(dir.join("profiles.yml"), text).unwrap();
+        dir
+    }
+
+    #[test]
+    fn the_question_names_the_target_the_build_uses() {
+        let cache = make_cache("question-target");
+        let mut state = make_state(&cache);
+        let ask = |state: &DbtRunState, live: Option<&str>, args: &[&str]| {
+            ask_question(state, live, args)
+        };
+        let named =
+            |target: &str| format!("Build every model of shop with target {target}?");
+        assert_eq!(ask(&state, None, &[]), named("default"));
+        assert_eq!(ask(&state, Some("live"), &[]), named("live"));
+        state.environment.target = Some("from_env".to_string());
+        assert_eq!(ask(&state, Some("live"), &[]), named("from_env"));
+        assert_eq!(ask(&state, None, &["-tdev"]), named("dev"));
+        assert_eq!(
+            ask(&state, None, &["--target", "flagged"]),
+            named("flagged")
+        );
+        state.target = Some("setting".to_string());
+        assert_eq!(ask(&state, None, &[]), named("setting"));
+        let _ = std::fs::remove_dir_all(&cache);
+    }
+
+    #[test]
+    fn the_question_reads_the_profile_where_dbt_does() {
+        let cache = make_cache("question-profile");
+        let from_env = make_profiles(&cache, "env", "env_default");
+        let from_flag = make_profiles(&cache, "flag", "flag_default");
+        let mut state = make_state(&cache);
+        let named =
+            |target: &str| format!("Build every model of shop with target {target}?");
+        state.environment.profiles_dir = Some(from_env.clone());
+        assert_eq!(
+            ask_question(&state, Some("live"), &[]),
+            named("env_default")
+        );
+        let flag = ["--profiles-dir", from_flag.to_str().unwrap()];
+        assert_eq!(
+            ask_question(&state, Some("live"), &flag),
+            named("flag_default")
+        );
+        state.environment.target = Some("from_env".to_string());
+        assert_eq!(ask_question(&state, None, &[]), named("from_env"));
+        let _ = std::fs::remove_dir_all(&cache);
     }
 
     #[test]
