@@ -262,6 +262,22 @@ itself; the log has the reason, and the next request is answered as usual.
 dbt S2 failed while answering this request; the log says why.
 ```
 
+## run-statement-model
+
+*Run Statement* runs a statement of a `.sql` file that is no model and no snapshot of the
+project: scratch files, analyses, singular tests, files outside the project. For a model or a
+snapshot (`{kind}` is `model` or `snapshot`), nothing is sent and it answers:
+
+```
+{file} is a {kind} of this project: use Preview Model to see its rows.
+```
+
+## run-statement-not-sql
+
+```
+{file} is not a SQL file: Run Statement runs statements of .sql files.
+```
+
 ## refused-statement
 
 Shown in the Results panel in place of rows, with the reason from the guard.

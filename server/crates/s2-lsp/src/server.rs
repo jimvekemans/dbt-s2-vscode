@@ -1858,6 +1858,9 @@ fn start_plan(
     let failed = |code: ErrorCode, message: String| {
         Some(Response::new_err(id.clone(), code as i32, message))
     };
+    if state.shutdown_requested {
+        return failed(ErrorCode::InvalidRequest, "shutting down".to_string());
+    }
     let kind = match request.method == method::PROFILE_QUERY {
         true => PlanKind::Profile,
         false => PlanKind::Explain,
@@ -1946,6 +1949,9 @@ fn start_scratch_run(
     let failed = |code: ErrorCode, message: String| {
         Some(Response::new_err(id.clone(), code as i32, message))
     };
+    if state.shutdown_requested {
+        return failed(ErrorCode::InvalidRequest, "shutting down".to_string());
+    }
     let params: ScratchRunParams = match serde_json::from_value(request.params) {
         Ok(params) => params,
         Err(error) => {
@@ -1957,6 +1963,9 @@ fn start_scratch_run(
         return failed(ErrorCode::RequestFailed, PREVIEW_OFFLINE.to_string());
     }
     let uri = params.text_document.uri.clone();
+    if let Some(refusal) = refuse_scratch_file(state, &uri) {
+        return failed(ErrorCode::RequestFailed, refusal);
+    }
     let text = read_text_on_screen(state, &uri);
     let Some(statement) =
         find_scratch_statement(&text, params.line, state.analysis.as_ref())
@@ -1992,6 +2001,27 @@ fn start_scratch_run(
         .live_commands
         .send(LiveCommand::Scratch(Box::new(job)));
     None
+}
+
+/// A model or snapshot is previewed, and only SQL is run.
+fn refuse_scratch_file(state: &State, uri: &str) -> Option<String> {
+    let path = path_from_uri(uri)?;
+    let name = describe_scratch_file(uri);
+    if path.extension().and_then(|extension| extension.to_str()) != Some("sql") {
+        return Some(format!(
+            "{name} is not a SQL file: Run Statement runs statements of .sql files."
+        ));
+    }
+    let analysis = state.analysis.as_ref()?;
+    let node = analysis.find_project_node(analysis.node_of_file(&path)?)?;
+    let kind = match node.kind {
+        s2_project::NodeKind::Model => "model",
+        s2_project::NodeKind::Snapshot => "snapshot",
+        _ => return None,
+    };
+    Some(format!(
+        "{name} is a {kind} of this project: use Preview Model to see its rows."
+    ))
 }
 
 /// Hands the check to the live worker, or holds it while a save of its model is being

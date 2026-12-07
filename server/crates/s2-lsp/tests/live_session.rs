@@ -36,7 +36,7 @@ const FRESH_PROCESS: &str = "DBT_S2_TEST_FRESH_PROCESS";
 
 type Test = (&'static str, fn());
 
-const TESTS: [Test; 33] = [
+const TESTS: [Test; 35] = [
     (
         "nothing_connects_before_an_explicit_go_live",
         nothing_connects_before_an_explicit_go_live,
@@ -113,6 +113,14 @@ const TESTS: [Test; 33] = [
     (
         "a_scratch_select_runs_through_the_guard",
         a_scratch_select_runs_through_the_guard,
+    ),
+    (
+        "run_statement_answers_only_for_scratch_sql",
+        run_statement_answers_only_for_scratch_sql,
+    ),
+    (
+        "live_requests_after_shutdown_are_refused",
+        live_requests_after_shutdown_are_refused,
     ),
     (
         "a_scratch_write_is_refused_with_its_reason",
@@ -1810,6 +1818,63 @@ fn a_scratch_select_runs_through_the_guard() {
         .collect();
     assert_eq!(interactive, [sent]);
     client.shutdown();
+}
+
+fn run_statement_answers_only_for_scratch_sql() {
+    let (mut client, connector) = start_live_client("scratch-kinds");
+    let ask = |client: &mut Client, relative: &str| {
+        let params = json!({"textDocument": {"uri": client.uri(relative)}, "line": 0,
+                            "rowLimit": 2, "timeoutSeconds": 60});
+        let id = client.send_request("dbtS2/runScratch", params);
+        client.wait_for_answer(&id)
+    };
+    assert_eq!(
+        ask(&mut client, "models/staging/stg_orders.sql").unwrap_err(),
+        golden("run-statement-model")
+            .replace("{file}", "stg_orders.sql")
+            .replace("{kind}", "model")
+    );
+    assert_eq!(
+        ask(&mut client, "dbt_project.yml").unwrap_err(),
+        golden("run-statement-not-sql").replace("{file}", "dbt_project.yml")
+    );
+    let interactive = connector
+        .warehouse
+        .sent()
+        .into_iter()
+        .filter(|(channel, _)| *channel == Channel::Interactive)
+        .count();
+    assert_eq!(interactive, 0);
+    std::fs::create_dir_all(client.project.join("analyses")).unwrap();
+    std::fs::write(
+        client.project.join("analyses/look.sql"),
+        "select 1 as one\n",
+    )
+    .unwrap();
+    assert_eq!(
+        ask(&mut client, "analyses/look.sql").unwrap()["outcome"],
+        "rows"
+    );
+    client.shutdown();
+}
+
+fn live_requests_after_shutdown_are_refused() {
+    let (mut client, connector) = start_live_client("live-after-shutdown");
+    let uri = open_scratch(&mut client, "select 1 as one;\n");
+    let sent = connector.warehouse.sent().len();
+    client.request("shutdown", Value::Null);
+    let scratch = json!({"textDocument": {"uri": uri}, "line": 0, "rowLimit": 2,
+                         "timeoutSeconds": 60});
+    let refused = client.ask("dbtS2/runScratch", scratch).unwrap_err();
+    assert_eq!(refused, "shutting down");
+    for method in ["dbtS2/explainQuery", "dbtS2/profileQuery"] {
+        let params = json!({"textDocument": {"uri": client.uri("models/marts/order_payments.sql")},
+                            "scope": {"kind": "model"}, "timeoutSeconds": 60});
+        assert_eq!(client.ask(method, params).unwrap_err(), "shutting down");
+    }
+    assert_eq!(connector.warehouse.sent().len(), sent, "nothing was sent");
+    client.notify("exit", Value::Null);
+    client.server.take().unwrap().join().unwrap();
 }
 
 fn a_scratch_write_is_refused_with_its_reason() {
