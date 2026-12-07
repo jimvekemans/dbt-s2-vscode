@@ -617,8 +617,9 @@ fn route_live_request(
     None
 }
 
-/// Scratch SQL is read by nobody else: saving it changes nothing of the project. A new
-/// file in a folder of models is not scratch; the project has to read it.
+/// Scratch SQL is read by nobody else: saving it changes nothing of the project. The
+/// text-only check may be older than the project's last read, so the file's role is
+/// asked again: a file in a folder of models, known or not, is not scratch.
 fn is_scratch_sql(state: &State, uri: &str) -> bool {
     let text_only = state
         .buffers
@@ -627,8 +628,7 @@ fn is_scratch_sql(state: &State, uri: &str) -> bool {
     text_only
         && path_from_uri(uri).is_none_or(|path| {
             let served = state.analysis.as_ref();
-            find_file_role(&path, "", &state.root, served)
-                != FileRole::UnknownProjectFile
+            find_file_role(&path, "", &state.root, served) == FileRole::Scratch
         })
 }
 
@@ -738,6 +738,7 @@ fn apply_buffer_report(
                 buffer: index,
                 diagnostics,
             };
+            buffer.text_only = None;
             match parsed {
                 true => {
                     buffer.analysed = Some(analysed);
@@ -754,6 +755,7 @@ fn apply_buffer_report(
             }
         }
         BufferOutcome::Blocked(reason) => {
+            buffer.text_only = None;
             let newer = buffer
                 .analysed
                 .as_ref()
@@ -779,13 +781,21 @@ fn apply_buffer_report(
         }
     }
     send_text_analysed(connection, &uri, report.version, outcome);
-    if state.buffers.contains_key(&uri) {
-        publish_buffer_diagnostics(
+    match state.buffers.contains_key(&uri) {
+        true => publish_buffer_diagnostics(
             connection,
             state,
             &uri,
             Moment::Typing(Duration::ZERO),
-        );
+        ),
+        false => return_to_saved_diagnostics(connection, state, &uri),
+    }
+}
+
+/// The saved file's problems, when those of a text on screen were published last.
+fn return_to_saved_diagnostics(connection: &Connection, state: &mut State, uri: &str) {
+    if matches!(state.published_versions.get(uri), Some(Some(_))) {
+        republish_diagnostics(connection, state, uri);
     }
 }
 
@@ -805,7 +815,7 @@ fn publish_buffer_diagnostics(
     moment: Moment,
 ) {
     let Some((found, version)) = prepare_buffer_diagnostics(state, uri) else {
-        return;
+        return return_to_saved_diagnostics(connection, state, uri);
     };
     let Some(document) = state.documents.find(uri) else {
         return;
