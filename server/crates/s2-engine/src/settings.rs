@@ -6,7 +6,7 @@
 //! `dbt_project.yml` for that key reads it; or when it equals a literal written for that
 //! key in the repository, which tells nothing the repository does not, or is the default.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use dbt_yaml::Value;
@@ -17,7 +17,7 @@ use s2_project::{
 
 use crate::environment::{read_environment_variables, reads_environment};
 use crate::packages::find_install_path;
-use crate::reads::reaches_environment;
+use crate::reads::{ReachingMacros, reaches_environment};
 use crate::snapshot::{
     Yaml, find_template_path, find_yaml_entry, find_yaml_parent, parse_yaml, read_yaml,
 };
@@ -32,7 +32,7 @@ struct Origin {
 pub(crate) fn drop_environment_settings(
     snapshot: &mut ProjectSnapshot,
     project_dir: &Path,
-    reaching_macros: &BTreeSet<String>,
+    reaching_macros: &ReachingMacros,
 ) {
     let install_path = find_install_path(project_dir);
     let variables = read_environment_variables(project_dir, &install_path);
@@ -82,9 +82,14 @@ pub(crate) fn drop_environment_settings(
         // Settings are also set while dbt parses, which the record of the render does not
         // see: a tag of the template that can reach the environment counts, wherever in
         // the template it is. So does a properties file that cannot be parsed and reads it.
-        let template_reads = template
-            .as_deref()
-            .is_some_and(|text| reaches_environment(text, &variables, reaching_macros));
+        let template_reads = template.as_deref().is_some_and(|text| {
+            reaches_environment(
+                text,
+                &variables,
+                reaching_macros,
+                node.id.0.split('.').nth(1).unwrap_or_default(),
+            )
+        });
         let unparsed_reads = yaml.is_some_and(|yaml| yaml.reads);
         let render_reads = unparsed_reads
             || matches!(node.kind, NodeKind::Model | NodeKind::Snapshot)

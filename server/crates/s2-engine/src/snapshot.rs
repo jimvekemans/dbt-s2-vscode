@@ -17,6 +17,7 @@ use s2_sourcemap::{RenderSpans, SourceMap};
 use crate::EngineError;
 use crate::environment::{read_environment_variables, reads_environment};
 use crate::packages::find_install_path;
+use crate::reads::ReachingMacros;
 use crate::settings::drop_environment_settings;
 
 /// Nodes, configs and declared columns as the fork resolved them; no renders.
@@ -245,7 +246,7 @@ impl RenderStore {
         &self,
         base: &ProjectSnapshot,
         project_dir: &Path,
-        reaching_macros: &BTreeSet<String>,
+        reaching_macros: &ReachingMacros,
     ) -> ProjectSnapshot {
         let mut snapshot = base.clone();
         let mut problems = Vec::new();

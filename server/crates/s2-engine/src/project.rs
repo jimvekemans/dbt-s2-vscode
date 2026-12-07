@@ -37,7 +37,7 @@ use crate::environment::{
     gather_package_variables,
 };
 use crate::packages::{check_packages, find_install_path};
-use crate::reads::{mentions_env_var, reaches_environment};
+use crate::reads::{ReachingMacros, mentions_env_var, reaches_environment};
 use crate::reported::{
     Reparsed, ReportedProblems, gather_located_errors, take_reported_errors,
 };
@@ -653,8 +653,11 @@ impl EngineProject {
         if let Ok(Ok(pass)) = &compiled {
             let macros = gather_macros_reading_environment(pass.project.as_ref());
             let variables = self.spans.find_sources().variables.clone();
-            let reaching =
-                gather_macros_reaching_environment(pass.project.as_ref(), &variables);
+            let reaching = gather_macros_reaching_environment(
+                pass.project.as_ref(),
+                &variables,
+                &pass.project.root_project().name,
+            );
             self.spans.update_sources(|sources| {
                 sources.macros = macros;
                 sources.reaching_macros = reaching;
@@ -1011,36 +1014,54 @@ fn gather_macros_reading_environment(
         .collect()
 }
 
-/// The names of the macros that read the environment: a tag of their text can reach it
-/// (see `reaches_environment`), directly or through macros that do.
+/// The macros that read the environment: a tag of their text can reach it (see
+/// `reaches_environment`), directly or through macros that do.
 fn gather_macros_reaching_environment(
     project: &dyn dbt_compilation::traits::CompiledProject,
     variables: &BTreeSet<String>,
-) -> BTreeSet<String> {
-    let macros: Vec<(&str, &str)> = project
+    root: &str,
+) -> ReachingMacros {
+    let macros: Vec<(&str, &str, &str)> = project
         .resolved_state()
         .macros
         .macros
         .values()
-        .map(|found| (found.name.as_str(), found.macro_sql.as_str()))
+        .map(|found| {
+            (
+                found.package_name.as_str(),
+                found.name.as_str(),
+                found.macro_sql.as_str(),
+            )
+        })
         .collect();
-    let mut reaching: BTreeSet<String> = BTreeSet::new();
+    let mut defined: BTreeSet<String> = BTreeSet::new();
+    for (package, name, _) in &macros {
+        defined.insert(format!("{package}.{name}"));
+        if let Some((_, base)) = name.split_once("__") {
+            defined.insert(format!("{package}.{base}"));
+        }
+    }
+    let mut reaching = ReachingMacros::new(root, defined);
     loop {
         let before = reaching.len();
         let implemented: Vec<String> = reaching
-            .iter()
-            .filter_map(|name| name.split_once("__").map(|(_, base)| base.to_string()))
+            .ids()
+            .filter_map(|id| {
+                let (package, name) = id.split_once('.')?;
+                let (_, base) = name.split_once("__")?;
+                Some(format!("{package}.{base}"))
+            })
             .collect();
-        reaching.extend(implemented);
+        implemented.into_iter().for_each(|id| reaching.add(id));
         let callers: Vec<String> = macros
             .iter()
-            .filter(|(name, text)| {
-                !reaching.contains(*name)
-                    && reaches_environment(text, variables, &reaching)
+            .filter(|(package, name, text)| {
+                !reaching.contains(&format!("{package}.{name}"))
+                    && reaches_environment(text, variables, &reaching, package)
             })
-            .map(|(name, _)| name.to_string())
+            .map(|(package, name, _)| format!("{package}.{name}"))
             .collect();
-        reaching.extend(callers);
+        callers.into_iter().for_each(|id| reaching.add(id));
         if reaching.len() == before {
             return reaching;
         }

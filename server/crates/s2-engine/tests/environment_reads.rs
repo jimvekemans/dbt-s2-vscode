@@ -279,6 +279,18 @@ const SETTING_MODELS: &[(&str, &str)] = &[
         "{% if not execute %}{{ config(materialized='table', shard_key=[cfg_var()]) }}{% endif %}\nselect 1 as a\n",
     ),
     (
+        "same_name_root",
+        "{% if not execute %}{{ config(materialized='table', shard_key=[same_name()]) }}{% endif %}\nselect 1 as a\n",
+    ),
+    (
+        "same_name_package",
+        "{% if not execute %}{{ config(materialized='table', shard_key=[pkg_env.same_name()]) }}{% endif %}\nselect 1 as a\n",
+    ),
+    (
+        "same_dispatch_root",
+        "{% if not execute %}{{ config(materialized='table', shard_key=[same_dispatch()]) }}{% endif %}\nselect 1 as a\n",
+    ),
+    (
         "plain_alias",
         "{% set f = plain_col %}{% set k = var('plain_var') %}{{ config(materialized='table', shard_key=[k]) }}\nselect 1 as a\n",
     ),
@@ -430,6 +442,9 @@ fn prepare_project(root: &Path) {
          {% macro cfg_in_macro() %}{{ config(materialized='table', shard_key=[env_var('S2_READS_TOKEN')]) }}{% endmacro %}\n\
          {% macro cfg_reach() %}{{ env_var('S2_READS_TOKEN') }}{% endmacro %}\n\
          {% macro cfg_var() %}{{ var('token_var') }}{% endmacro %}\n\
+         {% macro same_name() %}plain{% endmacro %}\n\
+         {% macro same_dispatch() %}{{ adapter.dispatch('same_dispatch')() }}{% endmacro %}\n\
+         {% macro default__same_dispatch() %}plain{% endmacro %}\n\
          {% macro named_only() %}{{ \"'env_var'\" }}{% endmacro %}\n\
          {% macro cfg_wrapper() %}{{ cfg_in_macro() }}{% endmacro %}\n\
          {% macro cfg_dispatched() %}{{ adapter.dispatch('cfg_dispatched')() }}{% endmacro %}\n\
@@ -454,6 +469,10 @@ fn prepare_project(root: &Path) {
     write(
         "dbt_packages/pkg_env/dbt_project.yml",
         "name: pkg_env\nversion: '1.0.0'\nconfig-version: 2\nprofile: env_reads\nmodel-paths: ['models']\nmodels:\n  pkg_env:\n    +tags: [\"{{ env_var('S2_READS_TOKEN') }}\"]\n",
+    );
+    write(
+        "dbt_packages/pkg_env/macros/pkg_macros.sql",
+        "{% macro same_name() %}{{ env_var('S2_READS_TOKEN') }}{% endmacro %}\n{% macro default__same_dispatch() %}{{ env_var('S2_READS_TOKEN') }}{% endmacro %}\n",
     );
     write(
         "dbt_packages/pkg_env/models/pkg_model.sql",
@@ -750,6 +769,18 @@ fn a_setting_that_something_reading_the_environment_set_is_not_kept() {
         ["plain"],
         "a macro named and a variable called that read nothing"
     );
+    // Macros of the same name in another package: the root project's own decides.
+    for model in ["same_name_root", "same_dispatch_root"] {
+        let own = config(&format!("model.env_reads.{model}"));
+        assert_eq!(
+            own.shard_key,
+            ["plain"],
+            "{model}: the root's macro reads nothing"
+        );
+    }
+    let packaged_macro = config("model.env_reads.same_name_package");
+    assert!(packaged_macro.shard_key.is_empty());
+    assert!(packaged_macro.from_environment.contains_key("shard_key"));
     let named = config("model.env_reads.name_in_a_string_only");
     assert_eq!(
         named.shard_key,
