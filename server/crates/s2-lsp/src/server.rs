@@ -2043,8 +2043,23 @@ fn start_scratch_run(
     None
 }
 
-/// A model or snapshot is previewed, and only SQL is run.
+/// A model or snapshot is previewed, and only SQL is run; a file of the project is not
+/// told apart before the project is read.
 fn refuse_scratch_file(state: &State, uri: &str) -> Option<String> {
+    refuse_scratch_path(
+        &state.root,
+        state.analysis.as_ref(),
+        (state.phase, &state.status_message),
+        uri,
+    )
+}
+
+fn refuse_scratch_path(
+    root: &std::path::Path,
+    analysis: Option<&Analysis>,
+    (phase, status_message): (Option<StatusPhase>, &str),
+    uri: &str,
+) -> Option<String> {
     let path = path_from_uri(uri)?;
     let name = describe_scratch_file(uri);
     if path.extension().and_then(|extension| extension.to_str()) != Some("sql") {
@@ -2052,7 +2067,12 @@ fn refuse_scratch_file(state: &State, uri: &str) -> Option<String> {
             "{name} is not a SQL file: Run Statement runs statements of .sql files."
         ));
     }
-    let analysis = state.analysis.as_ref()?;
+    let Some(analysis) = analysis else {
+        return path.starts_with(root).then(|| match phase {
+            None | Some(StatusPhase::Indexing) => PROJECT_NOT_READ.to_string(),
+            Some(_) => describe_project_not_ready(phase, status_message).message,
+        });
+    };
     let node = analysis.find_project_node(analysis.node_of_file(&path)?)?;
     let kind = match node.kind {
         s2_project::NodeKind::Model => "model",
@@ -3753,6 +3773,40 @@ mod tests {
             moved,
             format!(
                 "- [a.a]({uri}#L1,8)\n- a.old\n- [t]({uri}#L4,6)\n- [x.y](file:///p/x.sql#L2,1)\n"
+            )
+        );
+    }
+
+    #[test]
+    fn a_file_of_the_project_is_not_run_as_scratch_sql_before_the_project_is_read() {
+        let root = std::path::Path::new("/p");
+        let refuse = |uri: &str, phase: Option<StatusPhase>, message: &str| {
+            refuse_scratch_path(root, None, (phase, message), uri)
+        };
+        let goldens = std::fs::read_to_string(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../fixtures/live/goldens/messages.md"),
+        )
+        .unwrap();
+        let section = goldens
+            .split("\n## run-statement-not-read\n")
+            .nth(1)
+            .unwrap();
+        let reading = section.split("```\n").nth(1).unwrap().trim_end();
+        let inside = "file:///p/models/stg_orders.sql";
+        assert_eq!(refuse(inside, None, "").as_deref(), Some(reading));
+        assert_eq!(
+            refuse(inside, Some(StatusPhase::Indexing), "").as_deref(),
+            Some(reading)
+        );
+        let failed = refuse(inside, Some(StatusPhase::Error), "No profile.").unwrap();
+        assert!(failed.contains("could not read the project"), "{failed}");
+        assert!(failed.ends_with("No profile."), "{failed}");
+        assert_eq!(refuse("file:///elsewhere/x.sql", None, ""), None);
+        assert_eq!(
+            refuse("file:///p/notes.txt", None, "").as_deref(),
+            Some(
+                "notes.txt is not a SQL file: Run Statement runs statements of .sql files."
             )
         );
     }

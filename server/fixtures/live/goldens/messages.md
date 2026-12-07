@@ -297,6 +297,17 @@ statement. Only a file without any statement answers, with:
 There is no SQL statement in this file.
 ```
 
+## run-statement-not-read
+
+*Run Statement* in a `.sql` file inside the project, before the project has been read: it
+cannot be told from a model or a snapshot yet, so nothing is sent. Files outside the project
+are not affected. When the project could not be read, the sentence of that failure is
+given instead (`dbt S2 could not read the project, so there is no lineage yet. <why>`).
+
+```
+dbt S2 is still reading the project; try again when it is ready.
+```
+
 ## run-statement-model
 
 *Run Statement* runs a statement of a `.sql` file that is no model and no snapshot of the
