@@ -8,8 +8,12 @@ import {
   chooseDbtProgram,
   exitCodeOf,
   readBuildArgs,
+  readTargetFlag,
   runPickItems,
+  targetQuestion,
+  targetToConfirm,
   timeOfDay,
+  withTargetAnswer,
 } from "../src/dbtText";
 
 const read = (relative: string) => fs.readFileSync(new URL(relative, import.meta.url), "utf8");
@@ -105,4 +109,58 @@ test("a row of Show Runs is its label, description and command line", () => {
     detail: "dbt run --select stg_orders",
   };
   assert.deepEqual(runPickItems([row]), [{ label: row.label, description: row.description, detail: row.detail, row }]);
+});
+
+// The shapes of the Rust test `a_flag_value_is_found_apart_attached_and_after_a_short_flag` (s2-lsp, dbt_runs.rs).
+test("a target is found apart, attached and after a short flag, the last one winning", () => {
+  assert.equal(readTargetFlag(["-t", "a"]), "a");
+  assert.equal(readTargetFlag(["--target=b"]), "b");
+  assert.equal(readTargetFlag(["-tc"]), "c");
+  assert.equal(readTargetFlag(["-t", "a", "-td"]), "d");
+  assert.equal(readTargetFlag(["--target-path", "x", "--threads", "4"]), undefined);
+  assert.equal(readTargetFlag(["--target", "a", "--defer", "--target=b"]), "b");
+  assert.equal(readTargetFlag(["--target=b", "-t", "a"]), "a");
+  assert.equal(readTargetFlag(["-t=e"]), "e");
+  assert.equal(readTargetFlag(["--target"]), undefined);
+  assert.equal(readTargetFlag(["-t", "a", "--target"]), undefined);
+  assert.equal(readTargetFlag([]), undefined);
+});
+
+test("a target is asked about only when the workspace's value names it, once per folder and target", () => {
+  const folder = "file:///w/shop";
+  const none: string[] = [];
+  assert.equal(targetToConfirm({ workspaceValue: ["--target", "prod"] }, none, folder), "prod");
+  assert.equal(targetToConfirm({ workspaceFolderValue: ["--defer", "-tprod"] }, none, folder), "prod");
+  assert.equal(targetToConfirm({ workspaceFolderValue: ["--target", "dev"], workspaceValue: ["--target", "prod"] }, none, folder), "dev");
+  assert.equal(targetToConfirm({ workspaceValue: ["-t", "a", "--target=b"] }, none, folder), "b");
+  // The value that applies is the folder's: it names no target, so there is nothing to ask.
+  assert.equal(targetToConfirm({ workspaceFolderValue: ["--defer"], workspaceValue: ["--target", "prod"] }, none, folder), undefined);
+  assert.equal(targetToConfirm({ workspaceFolderValue: [], workspaceValue: ["--target", "prod"] }, none, folder), undefined);
+  // The user's own settings never ask, and do not hide the workspace's.
+  assert.equal(targetToConfirm({ globalValue: ["--target", "prod"] }, none, folder), undefined);
+  assert.equal(targetToConfirm({ globalValue: ["--target", "dev"], workspaceValue: ["--target", "prod"] }, none, folder), "prod");
+  for (const inspected of [undefined, {}, { workspaceValue: [] }, { workspaceValue: ["--target="] }, { workspaceValue: ["--target", 3] }]) {
+    assert.equal(targetToConfirm(inspected, none, folder), undefined, JSON.stringify(inspected));
+  }
+});
+
+test("a yes is remembered for the folder and the target, and another target or folder asks again", () => {
+  const inspected = { workspaceValue: ["--target", "prod"] };
+  const accepted = withTargetAnswer([], "file:///w/shop", "prod");
+  assert.equal(targetToConfirm(inspected, accepted, "file:///w/shop"), undefined);
+  assert.equal(targetToConfirm(inspected, accepted, "file:///w/other"), "prod");
+  assert.equal(targetToConfirm({ workspaceValue: ["--target", "dev"] }, accepted, "file:///w/shop"), "dev");
+  assert.deepEqual(withTargetAnswer(accepted, "file:///w/shop", "prod"), accepted, "a second yes adds nothing");
+  assert.equal(withTargetAnswer(accepted, "file:///w/shop", "dev").length, 2);
+  assert.notDeepEqual(withTargetAnswer([], "a", "b c"), withTargetAnswer([], "a b", "c"));
+});
+
+test("the question and its button are the golden's, for any target", () => {
+  const [message, button] = goldenBlocks("the command line")[3].split("\nbutton: ");
+  assert.deepEqual(targetQuestion("prod"), { message, button });
+  assert.deepEqual(targetQuestion("qa-2"), { message: message.replaceAll("prod", "qa-2"), button: button.replaceAll("prod", "qa-2") });
+});
+
+test("dbtS2.dbt.buildArgs says that a target of the workspace asks first", () => {
+  assert.match(manifest().contributes.configuration.properties["dbtS2.dbt.buildArgs"].markdownDescription, /`--target` .* asks before the first dbt command/);
 });

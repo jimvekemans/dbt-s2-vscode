@@ -87,6 +87,22 @@ use: the `--target` of the command line, else `DBT_TARGET` of the task's environ
 default target of the profile, read where dbt reads it (`--profiles-dir`, `DBT_PROFILES_DIR`,
 the project folder, `~/.dbt`).
 
+One more question comes first, before any command of a folder (*Run Again* included), when the
+value of `dbtS2.dbt.buildArgs` that applies comes from the workspace (the workspace folder's,
+else the workspace's; never your user settings) and names a target (`--target x`,
+`--target=x`, `-t x`, `-tx`; the last one wins). A cloned repository could otherwise send
+every run to a target of its choosing:
+
+```
+The settings of this workspace add --target prod to every dbt command that dbt S2 starts. Run dbt with target prod?
+button: Run with target prod
+```
+
+It is modal and has that one button. Declined or closed, nothing runs and nothing more is said.
+Accepted, it is remembered for that workspace folder and that target, in the workspace's state
+and never in a setting or the repository; another target asks again. *Build Project* asks its
+own question after it.
+
 ## on the model
 
 The lens beside `Build`, for each model the run included, then ` · ` and the time of day the

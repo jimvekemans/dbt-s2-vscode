@@ -29,7 +29,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<DbtS2A
   const live = new LiveMode(projects, reports, context.globalState);
   const trace = new ColumnTrace(projects);
   const changes = new ChangePlaces(projects);
-  const runs = new DbtRuns(projects);
+  const runs = new DbtRuns(projects, context.workspaceState);
   context.subscriptions.push(
     changes,
     runs,

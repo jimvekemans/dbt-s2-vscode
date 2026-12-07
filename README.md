@@ -93,7 +93,7 @@ All settings are optional; a fresh checkout works with none.
 | `dbtS2.format.sqlfmtArgs` | none | Extra arguments for `sqlfmt`, before the `-` that makes it read standard input. |
 | `dbtS2.inlayHints.starColumns` | true | After a `*` whose columns are known, how many columns it stands for. |
 | `dbtS2.dbt.path` | `dbt` on `PATH` | The `dbt` the run commands start. |
-| `dbtS2.dbt.buildArgs` | none | Extra arguments for every run, after the ones dbt S2 gives; a flag here wins over dbt S2's (`["--defer", "--state", "prod-artifacts"]`). |
+| `dbtS2.dbt.buildArgs` | none | Extra arguments for every run, after the ones dbt S2 gives; a flag here wins over dbt S2's (`["--defer", "--state", "prod-artifacts"]`). When a workspace sets a target here (`--target` or `-t`), dbt S2 asks before the first dbt command in that folder, and again for another target. |
 | `dbtS2.lineage.depth` | 1 | Models shown on each side of the centre when the Lineage panel opens. |
 | `dbtS2.lint.disabledRules` | none | Lint rules that are not reported in this workspace, by id: `["shard-key", "select-star"]`. Takes effect at once. |
 | `dbtS2.server.path` | bundled binary | Path to another `dbt-s2` binary; else the bundled one, else `dbt-s2` on `PATH`. |
