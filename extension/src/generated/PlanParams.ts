@@ -19,4 +19,9 @@ explained?: string,
 /**
  * Seconds after which the statement is stopped on the warehouse, 1 to 600.
  */
-timeoutSeconds: number, fallbackTarget?: string, };
+timeoutSeconds: number, 
+/**
+ * The editor holds changes that are not saved: the plan is of the saved file and
+ * its header says so.
+ */
+unsaved: boolean, fallbackTarget?: string, };

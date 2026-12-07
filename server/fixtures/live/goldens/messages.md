@@ -463,6 +463,15 @@ Profile customer_orders?
 This runs the whole query: about 400,000 rows are read and then discarded. It stops after 120 s.
 ```
 
+## plan-header-unsaved
+
+The header of an explain or a profile, when the editor holds changes that are not saved: the
+request says so, the plan is of the saved file, and the header ends as a preview's does.
+
+```
+order_payments · default · plan · 0.1 s · last saved version
+```
+
 ## plan-too-deep
 
 In the Query Plan view, when SingleStore's plan nests more steps than dbt S2 reads.

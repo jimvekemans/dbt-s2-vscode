@@ -89,7 +89,7 @@ pub fn prepare_cancelled_plan(job: &PlanJob, target: &str) -> PlanResult {
         target: target.to_string(),
         variant: None,
         substitutions: None,
-        saved: SavedState::Saved,
+        saved: saved_state(job),
     };
     PlanResult {
         kind: job.kind,
@@ -123,7 +123,7 @@ fn run_scratch_plan(
         target: live.details.target().to_string(),
         variant: None,
         substitutions: None,
-        saved: SavedState::Saved,
+        saved: saved_state(job),
     };
     let mut result = PlanResult {
         kind: job.kind,
@@ -188,7 +188,7 @@ fn run_model_plan(
         target: live.details.target().to_string(),
         variant: None,
         substitutions: None,
-        saved: SavedState::Saved,
+        saved: saved_state(job),
     };
     let request = StatementRequest {
         project: &job.analysis.project.snapshot,
@@ -338,7 +338,18 @@ fn describe_plan_header(
     });
     segments.push(s2_warehouse::describe_duration(read.elapsed));
     segments.extend(facts.substitutions.clone());
+    if facts.saved == SavedState::UnsavedChanges {
+        segments.push("last saved version".to_string());
+    }
     segments.join(" · ")
+}
+
+/// A model is planned from its saved file; a scratch statement from the text on screen.
+fn saved_state(job: &PlanJob) -> SavedState {
+    match (&job.of, job.params.unsaved) {
+        (PlanOf::Model { .. }, true) => SavedState::UnsavedChanges,
+        _ => SavedState::Saved,
+    }
 }
 
 fn fail(

@@ -36,7 +36,7 @@ const FRESH_PROCESS: &str = "DBT_S2_TEST_FRESH_PROCESS";
 
 type Test = (&'static str, fn());
 
-const TESTS: [Test; 50] = [
+const TESTS: [Test; 51] = [
     (
         "nothing_connects_before_an_explicit_go_live",
         nothing_connects_before_an_explicit_go_live,
@@ -173,6 +173,10 @@ const TESTS: [Test; 50] = [
     (
         "a_scratch_write_is_refused_with_its_reason",
         a_scratch_write_is_refused_with_its_reason,
+    ),
+    (
+        "an_explain_or_profile_on_unsaved_changes_says_it_ran_the_saved_file",
+        an_explain_or_profile_on_unsaved_changes_says_it_ran_the_saved_file,
     ),
     (
         "the_explain_tree_flags_repartition_and_broadcast",
@@ -2618,6 +2622,76 @@ fn a_profile_asked_on_another_connection_is_refused() {
     let explained = plan(&mut client, "dbtS2/explainQuery", file, 60);
     let id = profile_explained(&mut client, file, 60, &explained);
     assert_eq!(client.wait_for_answer(&id).unwrap()["outcome"], "plan");
+    client.shutdown();
+}
+
+fn an_explain_or_profile_on_unsaved_changes_says_it_ran_the_saved_file() {
+    let (mut client, _) = start_live_client("plan-unsaved");
+    let file = "models/marts/order_payments.sql";
+    let shown = |result: &Value| {
+        let header = result["header"].as_str().unwrap();
+        let mut segments: Vec<&str> = header.split(" · ").collect();
+        let at = segments
+            .iter()
+            .position(|segment| segment.ends_with(" s"))
+            .unwrap();
+        segments[at] = "0.1 s";
+        segments.join(" · ")
+    };
+    let saved = plan(&mut client, "dbtS2/explainQuery", file, 60);
+    assert!(
+        !saved["header"].as_str().unwrap().contains("last saved"),
+        "{saved}"
+    );
+    let uri = client.uri(file);
+    let params = |extra: Value| {
+        let mut params = json!({"textDocument": {"uri": uri},
+                                "scope": {"kind": "model"}, "timeoutSeconds": 60,
+                                "unsaved": true});
+        for (key, value) in extra.as_object().unwrap() {
+            params[key] = value.clone();
+        }
+        params
+    };
+    let explain = params(json!({}));
+    let id = client.send_request("dbtS2/explainQuery", explain);
+    let explained = client.wait_for_answer(&id).unwrap();
+    assert_eq!(
+        shown(&explained),
+        golden("plan-header-unsaved"),
+        "{explained}"
+    );
+    let profile = params(json!({"explained": explained["statementToken"]}));
+    let id = client.send_request("dbtS2/profileQuery", profile);
+    let profiled = client.wait_for_answer(&id).unwrap();
+    assert!(
+        profiled["header"]
+            .as_str()
+            .unwrap()
+            .ends_with(" · last saved version"),
+        "{profiled}"
+    );
+    let scratch = open_scratch(&mut client, "select 1 as one;\n");
+    let started = Instant::now();
+    while client
+        .request(
+            "textDocument/codeLens",
+            json!({"textDocument": {"uri": scratch}}),
+        )
+        .as_array()
+        .is_none_or(Vec::is_empty)
+    {
+        assert!(started.elapsed() < Duration::from_secs(20), "never scratch");
+    }
+    let mut on_screen = params(json!({"line": 0, "character": 0}));
+    on_screen["textDocument"] = json!({"uri": scratch});
+    let id = client.send_request("dbtS2/explainQuery", on_screen);
+    let planned = client.wait_for_answer(&id).unwrap();
+    assert_eq!(planned["outcome"], "plan", "{planned}");
+    assert!(
+        !planned["header"].as_str().unwrap().contains("last saved"),
+        "a scratch statement is the text on screen: {planned}"
+    );
     client.shutdown();
 }
 

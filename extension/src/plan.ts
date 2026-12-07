@@ -76,10 +76,12 @@ export class QueryPlan implements vscode.TreeDataProvider<Node>, vscode.Disposab
     const cancel = new vscode.CancellationTokenSource();
     this.running = cancel;
     const settings = vscode.workspace.getConfiguration("dbtS2", server.folder.uri);
+    const document = vscode.workspace.textDocuments.find((doc) => doc.uri.toString() === uri.toString());
     const params: PlanParams = {
       textDocument: { uri: uri.toString() },
       scope: { kind: "model" },
       timeoutSeconds: Math.min(600, Math.max(1, Math.round(settings.get<number>("live.timeoutSeconds") ?? 60))),
+      unsaved: document?.isDirty ?? false,
     };
     if (line !== undefined) params.line = line;
     if (character !== undefined) params.character = character;

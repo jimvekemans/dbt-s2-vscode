@@ -618,6 +618,10 @@ pub struct PlanParams {
     pub explained: Option<String>,
     /// Seconds after which the statement is stopped on the warehouse, 1 to 600.
     pub timeout_seconds: u32,
+    /// The editor holds changes that are not saved: the plan is of the saved file and
+    /// its header says so.
+    #[serde(default)]
+    pub unsaved: bool,
     #[serde(default)]
     #[ts(optional)]
     pub fallback_target: Option<String>,
