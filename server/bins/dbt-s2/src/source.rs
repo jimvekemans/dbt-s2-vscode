@@ -121,6 +121,7 @@ fn find_project(cli: &Cli) -> Option<(&EngineArgs, &Path)> {
             Some((&args.engine, args.project.as_path()))
         }
         Command::Rename(args) => Some((&args.engine, args.project.as_path())),
+        Command::Sweep(args) => Some((&args.engine, args.project.as_path())),
         Command::Outcome(args) => Some((&args.engine, args.project.as_path())),
         command => {
             let source = command.source()?;
@@ -144,8 +145,18 @@ pub fn apply_offline_environment(
     Ok(placeholders)
 }
 
-/// One line per file, naming what it set that only the shell sets; never a value.
-pub fn report_ignored_variables(ignored: &[IgnoredNames]) {
+/// One line per file, naming what it set that only the shell sets; never a value. Where
+/// no name may reach the terminal, one line with the count.
+pub fn report_ignored_variables(ignored: &[IgnoredNames], output: EngineOutput) {
+    if output == EngineOutput::Nothing {
+        if !ignored.is_empty() {
+            eprintln!(
+                "{} env files set variables that only your shell sets; they are ignored.",
+                ignored.len()
+            );
+        }
+        return;
+    }
     for file in ignored {
         kit_log::warn(
             "env file variables ignored: only your shell sets PATH and names that start with LD_",
@@ -346,14 +357,15 @@ pub fn report_engine_output(
     }
 }
 
-/// `corpus --shadow-ddl` and `--explain-previews` may run on a project whose names
-/// must not reach the terminal.
+/// `corpus --shadow-ddl`, `--explain-previews` and `sweep` may run on a project whose
+/// names must not reach the terminal.
 pub fn engine_output_of(cli: &Cli) -> EngineOutput {
     match &cli.command {
         Command::Corpus(args) if args.shadow_ddl.is_some() || args.explain_previews => {
             EngineOutput::Nothing
         }
         Command::Diagnose(args) if args.all => EngineOutput::Nothing,
+        Command::Sweep(_) => EngineOutput::Nothing,
         _ => EngineOutput::Everything,
     }
 }

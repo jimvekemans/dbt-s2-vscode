@@ -193,6 +193,52 @@ Exit codes:
   1  no function of that name
   2  usage error";
 
+const SWEEP_HELP: &str = "\
+Examples:
+  dbt-s2 sweep --project . --positions 300
+  dbt-s2 sweep --project . --positions 1000 --seed 7 --cache-dir /tmp/sweep-cache
+  dbt-s2 sweep --project . --positions 300 --format json > sweep.json
+
+Starts the language server inside this command, lets it read the project as the editor
+does, and sends it every request the editor sends: hover, completion (and resolving one
+item of the list), signature help, definition, references, highlights, document and
+workspace symbols, code lens, code actions, inlay hints, document links, semantic
+tokens, folding and selection ranges, prepare rename, and call hierarchy. It asks at
+--positions places spread over the .sql and .yml files of the project (models, macros,
+tests, snapshots, analyses, YAML, other .sql), every kind getting some, and opens each
+file once to count the problems the server publishes for it. The same --seed picks the
+same places. Files under target/, dbt_packages/, logs/ and hidden folders are left out.
+Formatting, the rename itself and everything that needs a warehouse are not sent; the
+project is not written to and no database is used.
+
+The table has a row per kind of request: how many were sent, and how each ended:
+answered (with something in it), empty (null or an empty list), refused (the server's
+plain no, with a sentence for the user, as for a place with no name to rename), errors
+(any other error response), panics (one was caught meanwhile) and timeouts (no answer
+within 60 seconds), then the time of those that came back, in milliseconds: p50 (the
+median), p95 (the 95th percentile) and max. Above it: the time to read the project,
+the models and columns it has, and the peak memory after reading and at the end. Below
+it: the time from a one-character edit of the largest model to its fresh diagnostics
+(median of 5). The diagnostics row counts SQL files opened, not places; its times, like
+the edit's, include the pause the server keeps for more typing before it reads a text.
+
+It prints numbers and fixed words only, on standard output and on standard error: never
+a file, model or column name, or any text of the project. --format json prints the same
+numbers as one JSON object.
+
+Environment:
+  DBT_S2_PROJECT, DBT_S2_PROFILES_DIR, DBT_S2_TARGET, DBT_S2_VARS, DBT_S2_CACHE_DIR,
+  DBT_S2_ENV_FILE, and the variables profiles.yml reads (for example
+  SINGLESTORE_HOST, SINGLESTORE_PASS), from your shell, then .env and
+  .devcontainer/.env of the current folder and of the project, then --env-file; a
+  file's value wins over the shell's, except for PATH and names that start with LD_:
+  only your shell sets those.
+
+Exit codes:
+  0  swept, and no request ended in an error, a panic or without an answer
+  1  a request did, or the server stopped early, or the project does not load
+  2  usage error";
+
 const FORMAT_HELP: &str = "\
 Examples:
   dbt-s2 format --project . models/marts/dim_customer.sql
@@ -489,8 +535,8 @@ pub struct Cli {
     #[arg(long, env = "DBT_S2_PROJECT_DIR", global = true, default_value = ".")]
     pub project_dir: PathBuf,
 
-    /// Output as human-readable text or as JSON; only trace, impact, corpus, lint and
-    /// chunks write JSON
+    /// Output as human-readable text or as JSON; only trace, impact, corpus, lint,
+    /// chunks and sweep write JSON
     #[arg(long, env = "DBT_S2_FORMAT", global = true, default_value = "text")]
     pub format: OutputFormat,
 
@@ -636,6 +682,11 @@ pub enum Command {
     /// What the editor puts on each model after a run of dbt
     #[command(after_long_help = OUTCOME_HELP)]
     Outcome(OutcomeArgs),
+
+    /// Send the language server every request of the editor at places spread over a
+    /// project, and count the answers and their times
+    #[command(after_long_help = SWEEP_HELP)]
+    Sweep(SweepArgs),
 
     /// Format SQL files with the team's sqlfmt, changing nothing but the layout
     #[command(after_long_help = FORMAT_HELP)]
@@ -993,6 +1044,25 @@ pub struct HoverArgs {
     /// dbt-s2 sync or the editor)
     #[arg(long, env = "DBT_S2_WAREHOUSE_COLUMNS", default_value = "kept")]
     pub warehouse_columns: WarehouseColumnsArg,
+}
+
+#[derive(Debug, Args)]
+pub struct SweepArgs {
+    /// dbt project to sweep (holds dbt_project.yml)
+    #[arg(long, env = "DBT_S2_PROJECT", default_value = ".")]
+    pub project: PathBuf,
+
+    /// How many places to ask at, spread over the project's files
+    #[arg(long, default_value = "200",
+          value_parser = clap::value_parser!(u32).range(1..=100_000))]
+    pub positions: u32,
+
+    /// The same seed picks the same files and places
+    #[arg(long, default_value = "1")]
+    pub seed: u64,
+
+    #[command(flatten)]
+    pub engine: EngineArgs,
 }
 
 #[derive(Debug, Args)]
@@ -1375,6 +1445,7 @@ impl Command {
             | Command::Functions(_)
             | Command::Runs(_)
             | Command::Outcome(_)
+            | Command::Sweep(_)
             | Command::Diagnose(_) => None,
             Command::Lineage(args) => Some(&args.source),
             Command::Trace(args) => Some(&args.source),
@@ -1427,7 +1498,7 @@ where
             clap::error::ErrorKind::ArgumentConflict,
             format!(
                 "`dbt-s2 {name}` does not write JSON: it prints {prints}. \
-                 `--format json` is for trace, impact, corpus, lint and chunks."
+                 `--format json` is for trace, impact, corpus, lint, chunks and sweep."
             ),
         ));
     }
@@ -1592,6 +1663,67 @@ mod tests {
     }
 
     #[test]
+    fn sweep_help_documents_the_numbers_the_flags_and_that_no_name_is_printed() {
+        let mut sweep = Cli::command().find_subcommand("sweep").unwrap().clone();
+        let help = sweep.render_long_help().to_string();
+        for expected in [
+            "--positions",
+            "--seed",
+            "--cache-dir",
+            "--format json",
+            "numbers and fixed words only",
+            "answered",
+            "empty",
+            "refused",
+            "timeouts",
+            "p50",
+            "peak memory",
+            "one-character edit",
+            "Exit codes:",
+            "2  usage error",
+        ] {
+            assert!(
+                help.contains(expected),
+                "dbt-s2 sweep --help lacks {expected}"
+            );
+        }
+        for word in ["ADBC", "Arrow", "sidecar"] {
+            assert!(!help.contains(word), "dbt-s2 sweep --help says {word}");
+        }
+    }
+
+    #[test]
+    fn sweep_takes_the_project_the_positions_and_the_seed() {
+        let cli = read_arguments([
+            "dbt-s2",
+            "sweep",
+            "--project",
+            "p",
+            "--positions",
+            "40",
+            "--seed",
+            "7",
+            "--cache-dir",
+            "c",
+            "--format",
+            "json",
+        ])
+        .unwrap();
+        let Command::Sweep(args) = cli.command else {
+            panic!("not a sweep");
+        };
+        assert_eq!(args.project, PathBuf::from("p"));
+        assert_eq!((args.positions, args.seed), (40, 7));
+        assert_eq!(args.engine.cache_dir, Some(PathBuf::from("c")));
+        assert_eq!(cli.format, OutputFormat::Json);
+        for bad in [["--positions", "0"], ["--positions", "many"]] {
+            let error =
+                read_arguments(["dbt-s2", "sweep", bad[0], bad[1]]).unwrap_err();
+            assert_eq!(error.kind(), clap::error::ErrorKind::ValueValidation);
+        }
+    }
+
+    #[test]
     fn format_help_documents_the_lines_and_exit_codes() {
         let mut format = Cli::command().find_subcommand("format").unwrap().clone();
         let help = format.render_long_help().to_string();
@@ -1688,7 +1820,7 @@ mod tests {
         for sub in root.get_subcommands() {
             names.push(vec!["dbt-s2", sub.get_name(), "--help"]);
         }
-        assert_eq!(names.len(), 24);
+        assert_eq!(names.len(), 25);
         for argv in names {
             let error = Cli::try_parse_from(&argv).unwrap_err();
             assert_eq!(

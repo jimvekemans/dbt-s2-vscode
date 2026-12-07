@@ -27,6 +27,7 @@ s2-sourcemap.workspace = true
 s2-dbt.workspace = true
 chrono = { version = "0.4", default-features = false, features = ["std", "clock"] }
 clap.workspace = true
+lsp-server = "0.10.0"
 lsp-types = "0.97.0"
 miette.workspace = true
 serde_json.workspace = true
@@ -37,4 +38,3 @@ s2-format = { path = "../../crates/s2-format" }
 [dev-dependencies]
 s2-cards = { path = "../../crates/s2-cards" }
 arrow.workspace = true
-lsp-server = "0.10.0"
