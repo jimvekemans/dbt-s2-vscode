@@ -583,7 +583,6 @@ pub struct PreviewResult {
     /// The statement as it was sent, or as it would have been; null when none could
     /// be built.
     pub sql: Option<String>,
-    pub stale: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]

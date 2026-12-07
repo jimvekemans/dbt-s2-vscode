@@ -19,7 +19,6 @@ import {
   runningText,
   previewHint,
   sqlPreamble,
-  STALE_NOTE,
   toCsv,
   toMarkdown,
   toTsv,
@@ -160,7 +159,6 @@ function result(overrides: Partial<PreviewResult>): PreviewResult {
     moreRows: false,
     problem: null,
     sql: "select 1",
-    stale: false,
     ...overrides,
   };
 }
@@ -222,7 +220,6 @@ test("nothing in the Results panel says ADBC, Arrow, sidecar or snapshot", () =>
     previewHint(false),
     previewHint(true),
     LIVE_HINT,
-    STALE_NOTE,
     ...Object.values(VARIANT_LABELS),
     sqlPreamble(result({})),
     read("../../src/resultsPanel.ts"),

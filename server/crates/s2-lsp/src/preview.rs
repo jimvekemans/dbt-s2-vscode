@@ -280,7 +280,6 @@ impl ScratchJob {
             more_rows: false,
             problem: None,
             sql: Some(self.statement.sql.clone()),
-            stale: false,
         }
     }
 }
@@ -808,7 +807,6 @@ fn prepare_result(job: &PreviewJob, model: &str, target: &str) -> PreviewResult 
         more_rows: false,
         problem: None,
         sql: None,
-        stale: false,
     }
 }
 

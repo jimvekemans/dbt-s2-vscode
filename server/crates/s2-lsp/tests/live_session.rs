@@ -1430,7 +1430,10 @@ fn preview_rows_of_a_model_and_a_cte() {
     );
     assert_eq!(result["node"], "model.live_shop.order_payments");
     assert_eq!(result["moreRows"], true);
-    assert_eq!(result["stale"], false);
+    assert!(
+        result.get("stale").is_none(),
+        "a preview is never stale: {result}"
+    );
     let page = &result["page"];
     assert_eq!(
         page["columns"][0],
@@ -3187,6 +3190,9 @@ fn preview_right_after_a_save_runs_the_saved_text() {
             .starts_with("select payment_id, paid_amount"),
         "{result}"
     );
-    assert_eq!(result["stale"], false);
+    assert!(
+        result.get("stale").is_none(),
+        "a preview is never stale: {result}"
+    );
     client.shutdown();
 }
