@@ -1581,3 +1581,76 @@ fn a_model_that_cannot_be_computed_is_named_to_build() {
     assert_eq!(refused.message(), message);
     assert_eq!(refused.command(), Some(command));
 }
+
+/// customer_orders replaced by a model whose compiled SQL is `sql`, reading
+/// stg_customers.
+fn resolve_customer_orders(
+    sql: &str,
+    tables: &[&str],
+) -> Result<ResolvedStatement, CannotResolve> {
+    let mut project = shop_project();
+    let node = model("customer_orders", sql, &["stg_customers"]);
+    project.nodes.insert(node.id.clone(), node);
+    resolve_with(
+        &project,
+        "customer_orders",
+        UpstreamPolicy::default(),
+        &FakeTables::with(tables),
+    )
+}
+
+#[test]
+fn a_cte_hides_a_table_only_where_it_is_in_scope() {
+    let resolved = resolve_customer_orders(
+        "with stg_customers as (select * from stg_customers) select region from stg_customers",
+        &["raw_customers"],
+    )
+    .unwrap();
+    assert_eq!(
+        resolved.statement.as_str(),
+        "with `__s2__stg_customers` as (\nselect customer_id, region from \
+         `dbt_s2_fixture`.`raw_customers`\n),\nstg_customers as (select * from \
+         `__s2__stg_customers` as stg_customers) select region from stg_customers"
+    );
+    let resolved = resolve_customer_orders(
+        "select * from stg_customers where region in \
+         (with stg_customers as (select 'a' as region) select region from stg_customers)",
+        &["raw_customers"],
+    )
+    .unwrap();
+    assert!(
+        resolved
+            .statement
+            .as_str()
+            .contains("select * from `__s2__stg_customers` as stg_customers where"),
+        "{}",
+        resolved.statement.as_str()
+    );
+    assert_eq!(resolved.substitutions.len(), 1);
+
+    let reads = |sql: &str| {
+        gather_table_reads(sql, DATABASE)
+            .unwrap()
+            .relations
+            .into_iter()
+            .map(|read| read.table)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(reads("with x as (select * from x) select * from x"), ["x"]);
+    assert_eq!(
+        reads("with a as (select * from b), b as (select 1) select * from a, b"),
+        ["b"],
+        "a later CTE is not in scope in an earlier one"
+    );
+    assert!(
+        reads(
+            "with recursive r as (select 1 union all select * from r) select * from r"
+        )
+        .is_empty()
+    );
+    assert_eq!(
+        reads("select * from (with t as (select 1) select * from t) d, t"),
+        ["t"],
+        "a CTE of a subquery is not in scope outside it"
+    );
+}

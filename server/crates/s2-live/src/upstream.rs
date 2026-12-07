@@ -15,8 +15,8 @@ use s2_sql::{locate_span, parse_statements};
 use s2_warehouse::{ReadOnlySql, prepare_read_only_statement};
 
 use crate::statement::{
-    CannotResolve, MissingTables, StatementRequest, TableLookup, TableReads, fold,
-    gather_table_reads, read_model_statement, resolve_key,
+    CannotResolve, CteScopes, MissingTables, StatementRequest, TableLookup, TableReads,
+    fold, gather_table_reads, read_model_statement, resolve_key,
 };
 
 /// Models computed on the fly at most, unless the request says otherwise.
@@ -400,7 +400,7 @@ fn rename_tables(
     let _ = statement.statement.visit(&mut walk);
     let mut edits: Vec<(TextSpan, String)> = Vec::new();
     for factor in &walk.factors {
-        let Some(key) = resolve_key(&factor.parts, &walk.ctes, session_database) else {
+        let Some(key) = resolve_key(&factor.parts, session_database) else {
             continue;
         };
         let Some(replacement) = renames.get(&fold(&key)) else {
@@ -468,7 +468,7 @@ fn quote_name(name: &str) -> String {
 #[derive(Default)]
 struct FactorWalk {
     factors: Vec<NamedFactor>,
-    ctes: BTreeSet<String>,
+    scopes: CteScopes,
 }
 
 struct NamedFactor {
@@ -481,11 +481,12 @@ impl Visitor for FactorWalk {
     type Break = ();
 
     fn pre_visit_query(&mut self, query: &Query) -> ControlFlow<()> {
-        if let Some(with) = &query.with {
-            for cte in &with.cte_tables {
-                self.ctes.insert(cte.alias.name.value.to_lowercase());
-            }
-        }
+        self.scopes.enter(query);
+        ControlFlow::Continue(())
+    }
+
+    fn post_visit_query(&mut self, _query: &Query) -> ControlFlow<()> {
+        self.scopes.leave();
         ControlFlow::Continue(())
     }
 
@@ -502,7 +503,7 @@ impl Visitor for FactorWalk {
                     other => parts.push(other.to_string()),
                 }
             }
-            if spans.len() == parts.len() {
+            if spans.len() == parts.len() && !self.scopes.is_cte(&parts) {
                 self.factors.push(NamedFactor {
                     parts,
                     spans,

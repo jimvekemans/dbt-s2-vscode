@@ -690,7 +690,7 @@ pub fn gather_table_reads(sql: &str, session_database: &str) -> Option<TableRead
     let mut reads = TableReads::default();
     let mut seen: BTreeSet<RelationKey> = BTreeSet::new();
     for name in walk.names {
-        let Some(key) = resolve_key(&name, &walk.ctes, session_database) else {
+        let Some(key) = resolve_key(&name, session_database) else {
             continue;
         };
         if !seen.insert(fold(&key)) {
@@ -704,14 +704,12 @@ pub fn gather_table_reads(sql: &str, session_database: &str) -> Option<TableRead
     Some(reads)
 }
 
-/// The relation a table name reads; `None` for a CTE of the statement.
+/// The relation a table name that is no CTE reads.
 pub(crate) fn resolve_key(
     name: &[String],
-    ctes: &BTreeSet<String>,
     session_database: &str,
 ) -> Option<RelationKey> {
     match name {
-        [table] if ctes.contains(&table.to_lowercase()) => None,
         [table] => Some(RelationKey::new(session_database, table)),
         [.., database, table] => Some(RelationKey::new(
             &standardize_database_name(database),
@@ -721,26 +719,101 @@ pub(crate) fn resolve_key(
     }
 }
 
+/// The CTE names in scope during a walk. A name is a CTE inside the query its `WITH`
+/// belongs to: in the later CTEs of that `WITH`, its body, and their subqueries; in
+/// its own definition only when the `WITH` is recursive.
+#[derive(Default)]
+pub(crate) struct CteScopes {
+    frames: Vec<CteFrame>,
+}
+
+struct CteFrame {
+    /// In scope where the query starts.
+    outer: BTreeSet<String>,
+    /// Its own CTEs, lowercase, and the query of each.
+    names: Vec<String>,
+    queries: Vec<*const Query>,
+    recursive: bool,
+}
+
+impl CteScopes {
+    pub(crate) fn enter(&mut self, query: &Query) {
+        let outer = match self.frames.last() {
+            None => BTreeSet::new(),
+            Some(parent) => {
+                let position = parent
+                    .queries
+                    .iter()
+                    .position(|cte_query| std::ptr::eq(*cte_query, query));
+                let visible = match position {
+                    Some(at) if parent.recursive => &parent.names[..=at],
+                    Some(at) => &parent.names[..at],
+                    None => &parent.names[..],
+                };
+                let mut outer = parent.outer.clone();
+                outer.extend(visible.iter().cloned());
+                outer
+            }
+        };
+        let (names, queries, recursive) = match &query.with {
+            Some(with) => (
+                with.cte_tables
+                    .iter()
+                    .map(|cte| cte.alias.name.value.to_lowercase())
+                    .collect(),
+                with.cte_tables
+                    .iter()
+                    .map(|cte| &*cte.query as *const Query)
+                    .collect(),
+                with.recursive,
+            ),
+            None => (Vec::new(), Vec::new(), false),
+        };
+        self.frames.push(CteFrame {
+            outer,
+            names,
+            queries,
+            recursive,
+        });
+    }
+
+    pub(crate) fn leave(&mut self) {
+        self.frames.pop();
+    }
+
+    /// A one-part name that is a CTE here.
+    pub(crate) fn is_cte(&self, name: &[String]) -> bool {
+        let [table] = name else {
+            return false;
+        };
+        let table = table.to_lowercase();
+        self.frames.last().is_some_and(|frame| {
+            frame.outer.contains(&table) || frame.names.contains(&table)
+        })
+    }
+}
+
 #[derive(Default)]
 struct TableWalk {
     names: Vec<Vec<String>>,
-    ctes: BTreeSet<String>,
+    scopes: CteScopes,
 }
 
 impl Visitor for TableWalk {
     type Break = ();
 
     fn pre_visit_query(&mut self, query: &Query) -> ControlFlow<()> {
-        if let Some(with) = &query.with {
-            for cte in &with.cte_tables {
-                self.ctes.insert(cte.alias.name.value.to_lowercase());
-            }
-        }
+        self.scopes.enter(query);
+        ControlFlow::Continue(())
+    }
+
+    fn post_visit_query(&mut self, _query: &Query) -> ControlFlow<()> {
+        self.scopes.leave();
         ControlFlow::Continue(())
     }
 
     fn pre_visit_relation(&mut self, relation: &ObjectName) -> ControlFlow<()> {
-        let parts = relation
+        let parts: Vec<String> = relation
             .0
             .iter()
             .map(|part| match part {
@@ -748,7 +821,9 @@ impl Visitor for TableWalk {
                 other => other.to_string(),
             })
             .collect();
-        self.names.push(parts);
+        if !self.scopes.is_cte(&parts) {
+            self.names.push(parts);
+        }
         ControlFlow::Continue(())
     }
 }
