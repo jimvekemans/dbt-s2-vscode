@@ -36,7 +36,7 @@ const FRESH_PROCESS: &str = "DBT_S2_TEST_FRESH_PROCESS";
 
 type Test = (&'static str, fn());
 
-const TESTS: [Test; 36] = [
+const TESTS: [Test; 37] = [
     (
         "nothing_connects_before_an_explicit_go_live",
         nothing_connects_before_an_explicit_go_live,
@@ -74,6 +74,10 @@ const TESTS: [Test; 36] = [
         a_missing_upstream_uses_the_shared_build,
     ),
     ("preview_fails_while_offline", preview_fails_while_offline),
+    (
+        "a_failing_shared_build_is_asked_once",
+        a_failing_shared_build_is_asked_once,
+    ),
     (
         "a_clean_check_feeds_the_engine_types_to_hover",
         a_clean_check_feeds_the_engine_types_to_hover,
@@ -460,6 +464,11 @@ impl WarehouseConnector for FakeConnector {
             .lock()
             .unwrap()
             .push(request.target.clone());
+        if request.target == "broken" {
+            return Err(
+                "cannot resolve the project under target broken: no such target".into(),
+            );
+        }
         let id = s2_project::NodeId("model.live_shop.stg_customers".to_string());
         let relation = s2_catalog::RelationKey::new(DATABASE, "nightly_stg_customers");
         Ok(s2_live::SharedBuild {
@@ -1473,6 +1482,43 @@ fn a_missing_upstream_uses_the_shared_build() {
         connector.shared_asks.lock().unwrap().len(),
         1,
         "read once until the project is read whole again"
+    );
+    client.shutdown();
+}
+
+fn a_failing_shared_build_is_asked_once() {
+    let (mut client, connector) = start_live_client("shared-broken");
+    for _ in 0..3 {
+        let id = client.preview_with(
+            "models/marts/customer_orders.sql",
+            json!({"kind": "model"}),
+            json!({"fallbackTarget": "broken"}),
+        );
+        let result = client.wait_for_answer(&id).unwrap();
+        assert_eq!(result["outcome"], "rows", "computed on the fly: {result}");
+    }
+    assert_eq!(*connector.shared_asks.lock().unwrap(), ["broken"]);
+    let warnings = client
+        .notifications
+        .iter()
+        .filter(|note| {
+            note.method == "window/logMessage"
+                && note.params["message"].as_str().is_some_and(|line| {
+                    line.starts_with("The shared build is not used")
+                })
+        })
+        .count();
+    assert_eq!(warnings, 1, "logged once per failure kept");
+    let id = client.preview_with(
+        "models/marts/customer_orders.sql",
+        json!({"kind": "model"}),
+        json!({"fallbackTarget": "run"}),
+    );
+    client.wait_for_answer(&id).unwrap();
+    assert_eq!(
+        *connector.shared_asks.lock().unwrap(),
+        ["broken", "run"],
+        "asked again for another target"
     );
     client.shutdown();
 }

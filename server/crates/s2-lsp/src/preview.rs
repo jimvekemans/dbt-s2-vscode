@@ -149,13 +149,26 @@ impl CancelToken {
     }
 }
 
-/// Where models live under the fallback target: read once per target, again after
-/// the project was read whole.
+/// Where models live under the fallback target: asked once per target, a failure
+/// included, again after the project was read whole.
 pub struct SharedBuilds {
     pub connector: Arc<dyn WarehouseConnector>,
     /// `target` is filled in per request.
     pub ask: SharedBuildRequest,
-    kept: Mutex<Option<(String, u64, SharedBuild)>>,
+    kept: Mutex<Option<KeptSharedBuild>>,
+}
+
+struct KeptSharedBuild {
+    target: String,
+    full_reads: u64,
+    answer: Result<SharedBuild, String>,
+}
+
+/// Whether the answer was asked for now or kept from before.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Asked {
+    Now,
+    Before,
 }
 
 impl SharedBuilds {
@@ -170,20 +183,28 @@ impl SharedBuilds {
         }
     }
 
-    fn read(&self, target: &str, full_reads: u64) -> Result<SharedBuild, String> {
-        if let Some((kept_target, kept_reads, shared)) = lock(&self.kept).as_ref()
-            && kept_target == target
-            && *kept_reads == full_reads
+    fn read(
+        &self,
+        target: &str,
+        full_reads: u64,
+    ) -> (Result<SharedBuild, String>, Asked) {
+        if let Some(kept) = lock(&self.kept).as_ref()
+            && kept.target == target
+            && kept.full_reads == full_reads
         {
-            return Ok(shared.clone());
+            return (kept.answer.clone(), Asked::Before);
         }
         let ask = SharedBuildRequest {
             target: target.to_string(),
             ..self.ask.clone()
         };
-        let shared = self.connector.read_shared_build(&ask)?;
-        *lock(&self.kept) = Some((target.to_string(), full_reads, shared.clone()));
-        Ok(shared)
+        let answer = self.connector.read_shared_build(&ask);
+        *lock(&self.kept) = Some(KeptSharedBuild {
+            target: target.to_string(),
+            full_reads,
+            answer: answer.clone(),
+        });
+        (answer, Asked::Now)
     }
 }
 
@@ -467,8 +488,9 @@ impl LiveWorker {
     ) -> Option<SharedBuild> {
         let target = target.filter(|target| !target.trim().is_empty())?;
         match self.shared_builds.read(target, full_reads) {
-            Ok(shared) => Some(shared),
-            Err(reason) => {
+            (Ok(shared), _) => Some(shared),
+            (Err(_), Asked::Before) => None,
+            (Err(reason), Asked::Now) => {
                 let message = format!(
                     "The shared build is not used: {reason}. Missing upstream models are \
                      computed on the fly."

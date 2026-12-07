@@ -3,8 +3,10 @@
 //! child process, because the engine holds one project per process.
 
 use std::collections::BTreeMap;
+use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitCode, Stdio};
+use std::process::{Command, ExitCode, Output, Stdio};
+use std::time::{Duration, Instant};
 
 use miette::IntoDiagnostic;
 use s2_catalog::RelationKey;
@@ -81,6 +83,54 @@ pub struct SharedBuildAsk<'a> {
     pub cache_dir: &'a Path,
 }
 
+/// How long the child may take before it is stopped and counts as failed.
+const RELATIONS_TIME_LIMIT: Duration = Duration::from_secs(30);
+
+/// The child's output, or why there is none: it did not start, or it ran past `limit`
+/// and was killed.
+fn run_within(command: &mut Command, limit: Duration) -> Result<Output, String> {
+    let mut child = command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|error| format!("cannot start dbt-s2 relations: {error}"))?;
+    let read_all = |pipe: Option<Box<dyn Read + Send>>| {
+        std::thread::spawn(move || {
+            let mut bytes = Vec::new();
+            if let Some(mut pipe) = pipe {
+                let _ = pipe.read_to_end(&mut bytes);
+            }
+            bytes
+        })
+    };
+    let stdout = read_all(child.stdout.take().map(|pipe| Box::new(pipe) as _));
+    let stderr = read_all(child.stderr.take().map(|pipe| Box::new(pipe) as _));
+    let deadline = Instant::now() + limit;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break Some(status),
+            Ok(None) if Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            _ => break None,
+        }
+    };
+    let Some(status) = status else {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(format!(
+            "dbt-s2 relations gave no answer within {} s and was stopped",
+            limit.as_secs()
+        ));
+    };
+    Ok(Output {
+        status,
+        stdout: stdout.join().unwrap_or_default(),
+        stderr: stderr.join().unwrap_or_default(),
+    })
+}
+
 /// Runs `dbt-s2 relations` for the target as a child of this process.
 pub fn read_shared_build(ask: &SharedBuildAsk) -> Result<SharedBuild, String> {
     let executable = std::env::current_exe()
@@ -95,19 +145,14 @@ pub fn read_shared_build(ask: &SharedBuildAsk) -> Result<SharedBuild, String> {
         .arg("--project")
         .arg(ask.project_dir)
         .arg("--cache-dir")
-        .arg(prepare_relations_cache_dir(ask.cache_dir, ask.target))
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
+        .arg(prepare_relations_cache_dir(ask.cache_dir, ask.target));
     if let Some(profiles_dir) = ask.profiles_dir {
         command.arg("--profiles-dir").arg(profiles_dir);
     }
     if let Some(vars) = ask.vars {
         command.arg("--vars").arg(vars);
     }
-    let output = command
-        .output()
-        .map_err(|error| format!("cannot start dbt-s2 relations: {error}"))?;
+    let output = run_within(&mut command, RELATIONS_TIME_LIMIT)?;
     let failed = || {
         let said = String::from_utf8_lossy(&output.stderr);
         let last = said.lines().rev().find(|line| !line.trim().is_empty());
@@ -141,4 +186,26 @@ pub fn read_shared_build(ask: &SharedBuildAsk) -> Result<SharedBuild, String> {
         target: ask.target.to_string(),
         relations,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_child_past_its_time_is_stopped() {
+        let started = std::time::Instant::now();
+        let mut slow = Command::new("sleep");
+        slow.arg("10");
+        let stopped = run_within(&mut slow, Duration::from_millis(200)).unwrap_err();
+        assert!(started.elapsed() < Duration::from_secs(5));
+        assert_eq!(
+            stopped,
+            "dbt-s2 relations gave no answer within 0 s and was stopped"
+        );
+        let mut quick = Command::new("echo");
+        quick.arg("{}");
+        let output = run_within(&mut quick, Duration::from_secs(5)).unwrap();
+        assert_eq!(String::from_utf8_lossy(&output.stdout), "{}\n");
+    }
 }

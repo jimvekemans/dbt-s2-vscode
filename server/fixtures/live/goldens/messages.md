@@ -344,6 +344,17 @@ On the model's first line. Severity warning.
 Lineage differs from the warehouse: dbt S2 traced 5 columns, SingleStore returns 6. Not traced: note.
 ```
 
+## shared-build-not-used
+
+One log line, when the shared build under `dbtS2.live.fallbackTarget` cannot be read. Its
+answer, a failure included, is kept until the project is read again in full or the setting
+changes, so the line is written once per failure kept. The child `dbt-s2 relations` gets 30 s;
+after that it is stopped and counts as failed:
+
+```
+The shared build is not used: dbt-s2 relations gave no answer within 30 s and was stopped. Missing upstream models are computed on the fly.
+```
+
 ## upstream-cap
 
 On the first `ref(...)` whose model is missing.
