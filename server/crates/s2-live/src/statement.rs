@@ -968,7 +968,18 @@ fn describe_missing_tables(
         .iter()
         .map(|(_, read)| format!("{}.{}", read.database, read.table))
         .collect();
+    let all_seeds = models.iter().all(|(model, _)| model.kind == NodeKind::Seed);
     let message = match models.len() {
+        1 if all_seeds => format!(
+            "Cannot preview {}: seed {} is not loaded on target {} (no table {}).",
+            node.name, names[0], request.target, tables[0]
+        ),
+        count if all_seeds => format!(
+            "Cannot preview {}: {count} seeds are not loaded on target {} (no tables {}).",
+            node.name,
+            request.target,
+            tables.join(", ")
+        ),
         1 => format!(
             "Cannot preview {}: upstream model {} is not built on target {} (no table {}).",
             node.name, names[0], request.target, tables[0]
@@ -985,6 +996,7 @@ fn describe_missing_tables(
         .iter()
         .all(|(model, _)| model.kind == NodeKind::Model)
     {
+        _ if all_seeds => "seed",
         true => "run",
         false => "build",
     };

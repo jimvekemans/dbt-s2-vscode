@@ -1784,3 +1784,30 @@ fn a_cte_named_like_one_dbt_s2_adds_is_refused() {
     .unwrap_err();
     assert_eq!(refused.message(), golden("upstream-cte-name-taken"));
 }
+
+#[test]
+fn a_missing_seed_is_called_a_seed() {
+    let mut project = shop_project();
+    let mut seed = model("regions", "", &[]);
+    seed.id = NodeId("seed.live_shop.regions".to_string());
+    seed.kind = NodeKind::Seed;
+    seed.renders.clear();
+    project.nodes.insert(seed.id.clone(), seed);
+    let top = model(
+        "customer_orders",
+        "select region from `dbt_s2_fixture`.`regions`",
+        &[],
+    );
+    project.nodes.insert(top.id.clone(), top);
+    let refused = resolve_with(
+        &project,
+        "customer_orders",
+        UpstreamPolicy::default(),
+        &FakeTables::fixture(),
+    )
+    .unwrap_err();
+    let golden_text = golden("seed-missing");
+    let (message, command) = golden_text.split_once('\n').unwrap();
+    assert_eq!(refused.message(), message);
+    assert_eq!(refused.command(), Some(command));
+}

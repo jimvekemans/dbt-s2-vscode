@@ -179,6 +179,17 @@ Cannot preview order_payments: 2 upstream models are not built on target default
 dbt run --select stg_orders stg_payments
 ```
 
+## seed-missing
+
+A missing seed is named as a seed, with the command that loads it. Several seeds: `N seeds
+are not loaded … (no tables …)`; seeds and models together keep the wording of
+upstream-missing-several, with `dbt build`.
+
+```
+Cannot preview customer_orders: seed regions is not loaded on target default (no table dbt_s2_fixture.regions).
+dbt seed --select regions
+```
+
 ## source-missing
 
 A missing source comes before missing models: no dbt command builds it.
