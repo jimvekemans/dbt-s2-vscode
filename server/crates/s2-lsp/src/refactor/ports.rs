@@ -178,6 +178,20 @@ impl ProjectFiles for EditorFiles {
         self.listed.clone()
     }
 
+    fn has_file(&self, path: &Path) -> bool {
+        self.on_screen.contains_key(path)
+            || std::fs::symlink_metadata(self.root.join(path)).is_ok()
+    }
+
+    fn links_outside(&self, path: &Path) -> bool {
+        let real = std::fs::canonicalize(self.root.join(path));
+        let root = std::fs::canonicalize(&self.root);
+        match (real, root) {
+            (Ok(real), Ok(root)) => !real.starts_with(root),
+            _ => false,
+        }
+    }
+
     fn package_folder(&self) -> PathBuf {
         self.packages.clone()
     }

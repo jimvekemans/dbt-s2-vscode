@@ -82,6 +82,13 @@ pub enum Refusal {
     MacroExists {
         new: String,
     },
+    SeedExists {
+        new: String,
+    },
+    /// A file the change would rename onto.
+    FileExists {
+        file: PathBuf,
+    },
     /// The model does not render after the edits.
     NotRendered {
         file: PathBuf,
@@ -174,6 +181,8 @@ pub fn describe_refusal(refusal: &Refusal) -> String {
         ),
         Refusal::ModelExists { new } => format!("There is a model {new} already."),
         Refusal::MacroExists { new } => format!("There is a macro {new} already."),
+        Refusal::SeedExists { new } => format!("There is a seed {new} already."),
+        Refusal::FileExists { file } => format!("{} exists already.", file.display()),
         Refusal::NotRendered { file, message } => format!(
             "After the edits {} does not render: {message}",
             file.display()

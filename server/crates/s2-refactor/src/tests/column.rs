@@ -1094,3 +1094,15 @@ fn a_model_rename_reads_yaml_files_and_lists_what_names_the_model_and_is_not_cha
         ]
     );
 }
+
+#[test]
+fn a_model_rename_onto_a_file_that_exists_is_refused() {
+    let vault = Vault::rename_vault()
+        .with_files(&[("models/raw_vault/hub_client.yml", "version: 2\n")]);
+    let thing = crate::Thing::Model(super::vault::model_id("hub_customer"));
+    let refusal = plan_rename(&vault.world(), &thing, "hub_client").unwrap_err();
+    assert_eq!(
+        crate::describe_refusal(&refusal),
+        "models/raw_vault/hub_client.yml exists already."
+    );
+}

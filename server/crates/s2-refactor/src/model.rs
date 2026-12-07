@@ -38,15 +38,21 @@ pub(crate) fn plan_model_rename(
     if old == new {
         return Err(Refusal::SameName { name: old });
     }
-    let taken = world
-        .project
-        .snapshot
-        .enabled_nodes()
-        .any(|other| has_template(other) && other.name == new);
-    if taken {
-        return Err(Refusal::ModelExists {
-            new: new.to_string(),
-        });
+    let taken = world.project.snapshot.nodes.values().find(|other| {
+        other.name == new && (has_template(other) || other.kind == NodeKind::Seed)
+    });
+    match taken.map(|other| other.kind) {
+        Some(NodeKind::Seed) => {
+            return Err(Refusal::SeedExists {
+                new: new.to_string(),
+            });
+        }
+        Some(_) => {
+            return Err(Refusal::ModelExists {
+                new: new.to_string(),
+            });
+        }
+        None => {}
     }
     let mut changes = ChangeSet::new(
         format!("Rename the model {old} to {new}"),
@@ -94,6 +100,15 @@ pub(crate) fn plan_model_rename(
         changes.renamed_files.push(FileRename {
             from: yaml.clone(),
             to: yaml.with_file_name(format!("{new}.{extension}")),
+        });
+    }
+    if let Some(taken) = changes
+        .renamed_files
+        .iter()
+        .find(|rename| world.files.has_file(&rename.to))
+    {
+        return Err(Refusal::FileExists {
+            file: taken.to.clone(),
         });
     }
     list_readers_without_ref(world, node.id.clone(), &old, &mut changes);

@@ -8,7 +8,7 @@ use s2_project::{NodeId, NodeKind, ProjectNode};
 use s2_sql::TextSpan;
 
 use crate::World;
-use crate::changes::ChangeSet;
+use crate::changes::{ChangeSet, Edit, HandPlace};
 use crate::column::{display_node, plan_column_rename, plan_file_column_rename};
 use crate::inline::plan_name_rename;
 use crate::model::{plan_macro_rename, plan_model_rename};
@@ -125,7 +125,7 @@ pub fn plan_rename(
         open: None,
         ..*world
     };
-    match thing {
+    let planned = match thing {
         Thing::Column(column) => {
             refuse_unsaved(world, plan_column_rename(&saved, column, new)?)
         }
@@ -157,7 +157,36 @@ pub fn plan_rename(
         Thing::Macro(name) => {
             refuse_unsaved(world, plan_macro_rename(&saved, name, new)?)
         }
+    };
+    planned.map(|changes| hand_over_linked_files(world, changes))
+}
+
+/// A file that links to a file outside the project is not written through: its edits
+/// are left to change by hand.
+fn hand_over_linked_files(world: &World, mut changes: ChangeSet) -> ChangeSet {
+    let (linked, kept): (Vec<Edit>, Vec<Edit>) = changes
+        .edits
+        .into_iter()
+        .partition(|edit| world.files.links_outside(&edit.file));
+    changes.edits = kept;
+    for edit in linked {
+        changes.by_hand.push(HandPlace {
+            reason: format!(
+                "{} is a link to a file outside the project, and a rename does not write \
+                 there: change {} to {} here.",
+                edit.file.display(),
+                edit.old,
+                edit.text
+            ),
+            file: edit.file,
+            span: edit.span,
+            at: edit.at,
+        });
     }
+    changes
+        .by_hand
+        .sort_by_key(|place| (place.file.clone(), place.span.start));
+    changes
 }
 
 /// A change that leaves the file reads the saved project: the files it changes must
@@ -191,4 +220,5 @@ pub fn plan_rename_file(
         .map(|stem| stem.to_string_lossy().to_string())
         .ok_or(Refusal::NoName)?;
     refuse_unsaved(world, plan_model_rename(&saved, &node.id, &new, Some(to))?)
+        .map(|changes| hand_over_linked_files(world, changes))
 }

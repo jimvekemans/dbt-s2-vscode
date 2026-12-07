@@ -218,3 +218,94 @@ fn a_refused_rename_exits_one_with_its_sentence() {
     );
     assert_eq!(read_files(&project), before);
 }
+
+/// Renames `sat_order` from its `ref` on line 15 of `customer_orders.sql`.
+fn rename_sat_order(project: &Path, cache: &Path, new: &str) -> Ran {
+    rename(
+        project,
+        cache,
+        &["models/marts/customer_orders.sql", "--at", "15:27", new],
+    )
+}
+
+#[test]
+fn a_model_rename_onto_a_name_that_is_taken_writes_nothing() {
+    let (project, cache) = prepare_copy("taken");
+    let disabled = "{{ config(enabled=false) }}\nselect 1 as kept\n";
+    std::fs::write(project.join("models/raw_vault/sat_order_v2.sql"), disabled)
+        .unwrap();
+    std::fs::create_dir_all(project.join("seeds")).unwrap();
+    std::fs::write(project.join("seeds/cities.csv"), "city\nGhent\n").unwrap();
+    let before = read_files(&project);
+
+    let ran = rename_sat_order(&project, &cache, "sat_order_v2");
+    assert_eq!(ran.code, 1, "{}", ran.stdout);
+    assert_eq!(
+        ran.stderr.lines().last().unwrap(),
+        "There is a model sat_order_v2 already."
+    );
+    let ran = rename_sat_order(&project, &cache, "cities");
+    assert_eq!(ran.code, 1, "{}", ran.stdout);
+    assert_eq!(
+        ran.stderr.lines().last().unwrap(),
+        "There is a seed cities already."
+    );
+    assert_eq!(read_files(&project), before);
+    let kept =
+        std::fs::read_to_string(project.join("models/raw_vault/sat_order_v2.sql"));
+    assert_eq!(kept.unwrap(), disabled);
+}
+
+#[test]
+fn a_file_that_cannot_be_written_is_found_before_anything_is_written() {
+    let (project, cache) = prepare_copy("read-only");
+    let locked = project.join("models/marts/dim_customer.sql");
+    let mut permissions = std::fs::metadata(&locked).unwrap().permissions();
+    permissions.set_readonly(true);
+    std::fs::set_permissions(&locked, permissions).unwrap();
+    // A user who may write a read-only file has nothing to find.
+    if std::fs::OpenOptions::new()
+        .append(true)
+        .open(&locked)
+        .is_ok()
+    {
+        return;
+    }
+    let before = read_files(&project);
+    let ran = rename(&project, &cache, &HUB_KEY);
+    assert_eq!(ran.code, 1, "{}", ran.stdout);
+    let said = one_line(&ran.stderr);
+    assert!(
+        said.contains("cannot write models/marts/dim_customer.sql: ")
+            && said.contains("Nothing was written."),
+        "{}",
+        ran.stderr
+    );
+    assert_eq!(read_files(&project), before);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_model_that_links_outside_the_project_is_left_to_change_by_hand() {
+    let (project, cache) = prepare_copy("link");
+    let outside = project.parent().unwrap().join("outside");
+    std::fs::create_dir_all(&outside).unwrap();
+    let model = project.join("models/marts/dim_customer.sql");
+    let target = outside.join("dim_customer.sql");
+    std::fs::rename(&model, &target).unwrap();
+    std::os::unix::fs::symlink(&target, &model).unwrap();
+    let text = std::fs::read_to_string(&target).unwrap();
+
+    let ran = rename(&project, &cache, &HUB_KEY);
+    assert_eq!(ran.code, 0, "{}", ran.stderr);
+    assert_eq!(std::fs::read_to_string(&target).unwrap(), text);
+    assert!(
+        one_line(&ran.stdout).contains(
+            "models/marts/dim_customer.sql:2:15 models/marts/dim_customer.sql is a link to \
+             a file outside the project, and a rename does not write there: change \
+             hub_customer_hkey to customer_hkey as hub_customer_hkey here."
+        ),
+        "{}",
+        ran.stdout
+    );
+}
