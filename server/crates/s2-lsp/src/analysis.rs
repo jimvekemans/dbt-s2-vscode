@@ -284,6 +284,8 @@ pub struct ProjectIndex {
     folders: Option<ProjectFolders>,
     symbols: ProjectSymbols,
     completion: Arc<CompletionIndex>,
+    /// The `vars:` that dbt_project.yml defines from `env_var`.
+    environment_variables: OnceLock<BTreeSet<String>>,
 }
 
 /// What only the engine knows about the project.
@@ -412,6 +414,7 @@ impl ProjectIndex {
             folders: None,
             symbols: ProjectSymbols::default(),
             completion: Arc::new(CompletionIndex::default()),
+            environment_variables: OnceLock::new(),
         };
         (index.known_models, index.known_sources) =
             gather_known_names(&index.project.snapshot);
@@ -434,6 +437,19 @@ impl ProjectIndex {
 
     pub fn chunk_plan(&self, node: &NodeId) -> Option<&ChunkPlanView> {
         self.chunk_plans.get(node)
+    }
+
+    /// Whether a text of the project reads the environment: `env_var`, or a `var` defined
+    /// from it.
+    pub fn reads_environment(&self, text: &str) -> bool {
+        let variables = self.environment_variables.get_or_init(|| {
+            let packages = self.folders.as_ref().map_or_else(
+                || PathBuf::from("dbt_packages"),
+                |found| found.packages.clone(),
+            );
+            s2_engine::read_environment_variables(&self.root, &self.root.join(packages))
+        });
+        s2_engine::reads_environment(text, variables)
     }
 
     /// The enabled models, by name, as `ref` names them.

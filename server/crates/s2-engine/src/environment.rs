@@ -160,6 +160,44 @@ pub(crate) fn gather_environment_variables(project_yml: &str) -> BTreeSet<String
     names
 }
 
+/// The `vars:` of the project's and its installed packages' dbt_project.yml that are
+/// defined from `env_var`.
+pub fn read_environment_variables(
+    project_dir: &Path,
+    install_path: &Path,
+) -> BTreeSet<String> {
+    let mut variables = std::fs::read_to_string(project_dir.join("dbt_project.yml"))
+        .map(|project_yml| gather_environment_variables(&project_yml))
+        .unwrap_or_default();
+    variables.extend(gather_package_variables(install_path));
+    variables
+}
+
+/// Whether `text` reads the environment: it mentions `env_var` outside a Jinja comment,
+/// or calls `var` for one of `variables`.
+pub fn reads_environment(text: &str, variables: &BTreeSet<String>) -> bool {
+    crate::reads::mentions_env_var(text) || calls_variable(text, variables)
+}
+
+fn calls_variable(text: &str, variables: &BTreeSet<String>) -> bool {
+    text.match_indices("var").any(|(at, _)| {
+        let before = text[..at].chars().next_back();
+        if before.is_some_and(|c| c.is_alphanumeric() || c == '_' || c == '.') {
+            return false;
+        }
+        let Some(rest) = text[at + 3..].trim_start().strip_prefix('(') else {
+            return false;
+        };
+        let rest = rest.trim_start();
+        let Some(quote) = rest.chars().next().filter(|c| matches!(c, '\'' | '"'))
+        else {
+            return false;
+        };
+        let name = rest[1..].split(quote).next().unwrap_or_default();
+        variables.contains(name)
+    })
+}
+
 /// As `gather_environment_variables`, over the dbt_project.yml of each installed package.
 pub(crate) fn gather_package_variables(install_path: &Path) -> BTreeSet<String> {
     let Ok(packages) = std::fs::read_dir(install_path) else {
@@ -406,5 +444,28 @@ vars:
             gather_package_variables(&root).is_empty(),
             "no folder, no variables"
         );
+    }
+
+    #[test]
+    fn a_text_reads_the_environment_by_env_var_or_by_a_variable_defined_from_it() {
+        let variables: BTreeSet<String> = ["from_env".to_string()].into();
+        for text in [
+            "{{ env_var('A') }}",
+            "{{ var('from_env') }}",
+            "{{ var( \"from_env\", 1) }}",
+            "tags: {{var('from_env')}}",
+        ] {
+            assert!(reads_environment(text, &variables), "{text}");
+        }
+        for text in [
+            "{{ var('plain') }}",
+            "{{ my_var('from_env') }}",
+            "{{ x.var('from_env') }}",
+            "{# env_var #}one",
+            "a variable from_env",
+            "",
+        ] {
+            assert!(!reads_environment(text, &variables), "{text}");
+        }
     }
 }

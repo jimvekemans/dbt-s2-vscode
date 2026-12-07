@@ -373,11 +373,20 @@ pub enum EnvVarState {
     Missing,
 }
 
+/// The value of a setting here.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Here {
+    Value(String),
+    /// The text that set it, which reads the environment: what it gave is not shown.
+    Written(String),
+    /// Set from the environment, and the text that set it is not at hand.
+    FromEnvironment,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SettingFacts {
     pub setting: &'static Setting,
-    /// The value here, as written.
-    pub value: Option<String>,
+    pub value: Option<Here>,
     /// A command or page that shows more.
     pub link: Option<Linked>,
 }

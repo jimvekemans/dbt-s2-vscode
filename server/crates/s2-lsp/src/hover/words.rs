@@ -6,7 +6,7 @@ use std::path::Path;
 
 use s2_cards::{
     DefinedMacro, EnvVarFacts, EnvVarState, FunctionAbout, FunctionFacts, FunctionKind,
-    IntegerSize, Linked, MacroFacts, MacroOrigin, Parameters, Rendered, Returns,
+    Here, IntegerSize, Linked, MacroFacts, MacroOrigin, Parameters, Rendered, Returns,
     SettingFacts, Sign, TypeFacts, TypeShape, VariableFacts, VariableState, WordFacts,
     find_builtin, find_setting, find_word,
 };
@@ -18,6 +18,7 @@ use s2_types::{SqlType, read_column_type};
 use crate::analysis::Analysis;
 use crate::hover::link::link_file;
 use crate::hover::typing::parse_expression;
+use crate::hover::written::{EnvironmentSetting, find_environment_setting};
 use crate::paths::uri_from_path;
 use crate::protocol::command;
 
@@ -468,7 +469,14 @@ pub fn describe_setting(
     let found = analysis.zip(node).and_then(|(analysis, node)| {
         Some((analysis, analysis.find_project_node(node)?))
     });
-    let value = found.and_then(|(_, found)| read_setting(&found.config, key));
+    let value = found.and_then(|(analysis, found)| {
+        let read = read_setting(&found.config, key);
+        match find_environment_setting(analysis, found, key) {
+            Some(EnvironmentSetting::Written(text)) => Some(Here::Written(text)),
+            Some(EnvironmentSetting::Unknown) => read.map(|_| Here::FromEnvironment),
+            None => read.map(Here::Value),
+        }
+    });
     let link = found.and_then(|(analysis, found)| {
         let is_chunks = key == "chunks" && found.config.chunks.is_some();
         let plan = analysis

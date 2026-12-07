@@ -485,7 +485,7 @@ fn golden_cards() -> Vec<(&'static str, Expected)> {
             "setting",
             Whole(Card::Setting(SettingFacts {
                 setting: setting("shard_key"),
-                value: Some("hub_customer_hkey".to_string()),
+                value: Some(Here::Value("hub_customer_hkey".to_string())),
                 link: None,
             })),
         ),
@@ -493,7 +493,7 @@ fn golden_cards() -> Vec<(&'static str, Expected)> {
             "setting",
             Whole(Card::Setting(SettingFacts {
                 setting: setting("chunks"),
-                value: Some("4".to_string()),
+                value: Some(Here::Value("4".to_string())),
                 link: Some(link("Show Chunk Plan")),
             })),
         ),
@@ -501,7 +501,23 @@ fn golden_cards() -> Vec<(&'static str, Expected)> {
             "setting",
             Whole(Card::Setting(SettingFacts {
                 setting: setting("full_refresh_strategy"),
-                value: Some("swap".to_string()),
+                value: Some(Here::Value("swap".to_string())),
+                link: None,
+            })),
+        ),
+        (
+            "setting",
+            Whole(Card::Setting(SettingFacts {
+                setting: setting("tags"),
+                value: Some(Here::Written("{{ env_var('S2_TAG') }}".to_string())),
+                link: None,
+            })),
+        ),
+        (
+            "setting",
+            Whole(Card::Setting(SettingFacts {
+                setting: setting("tags"),
+                value: Some(Here::FromEnvironment),
                 link: None,
             })),
         ),
@@ -610,7 +626,7 @@ fn wide_table(columns: usize) -> TableFacts {
 fn every_card_of_the_golden_is_rendered_word_for_word() {
     let blocks = golden_blocks();
     let cards = golden_cards();
-    assert_eq!(blocks.len(), 42, "blocks in hovers.md");
+    assert_eq!(blocks.len(), 44, "blocks in hovers.md");
     assert_eq!(cards.len(), blocks.len(), "a card for every block");
     for ((section, block), (card_section, expected)) in blocks.iter().zip(&cards) {
         assert_eq!(section, card_section, "{block}");
@@ -1005,7 +1021,7 @@ fn fullest_cards() -> Vec<Card> {
         })),
         Card::Setting(SettingFacts {
             setting: setting("chunks"),
-            value: Some("8".to_string()),
+            value: Some(Here::Value("8".to_string())),
             link: Some(link("Show Chunk Plan")),
         }),
     ]
@@ -1028,7 +1044,7 @@ fn no_card_is_longer_than_twelve_lines() {
     cards.extend(SETTINGS.iter().map(|setting| {
         Card::Setting(SettingFacts {
             setting,
-            value: Some("x".to_string()),
+            value: Some(Here::Value("x".to_string())),
             link: None,
         })
     }));
@@ -1617,5 +1633,26 @@ fn a_macro_call_after_a_read_of_the_environment_says_why_it_shows_no_output() {
     assert_eq!(
         card(Some("S2_TOKEN")),
         "**get_token**(name) · macro · dbt\n\nWhat it renders to is not shown: the environment variable `S2_TOKEN` is read here or earlier in this file."
+    );
+}
+
+#[test]
+fn a_setting_set_from_the_environment_shows_the_text_that_set_it_or_says_so() {
+    let card = |value: Here| {
+        plain(&Card::Setting(SettingFacts {
+            setting: find_setting("tags").unwrap(),
+            value: Some(value),
+            link: None,
+        }))
+    };
+    let written = card(Here::Written("[env_var('S2_TAG'), 'a']".to_string()));
+    assert!(
+        written.ends_with("\nHere, as written: \\[env_var('S2_TAG'), 'a'\\]"),
+        "{written}"
+    );
+    let unknown = card(Here::FromEnvironment);
+    assert!(
+        unknown.ends_with("\nHere: not shown, it is set from the environment"),
+        "{unknown}"
     );
 }

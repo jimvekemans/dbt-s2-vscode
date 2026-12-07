@@ -397,6 +397,26 @@ Here: swap
 
 A key dbt S2 has no words for has no card.
 
+A setting that a `config()` call, `dbt_project.yml` or a properties file writes from the
+environment (`tags: ["{{ env_var('S2_TAG') }}"]`) shows the text that set it, not what the
+environment gave:
+
+````
+**tags** · setting · dbt
+
+Names to select models by: `dbt run --select tag:nightly`.
+Here, as written: {{ env_var('S2_TAG') }}
+````
+
+When that text is not at hand (`config(**kwargs)` built from the environment), the card says so:
+
+````
+**tags** · setting · dbt
+
+Names to select models by: `dbt run --select tag:nightly`.
+Here: not shown, it is set from the environment
+````
+
 ## described
 
 When the YAML describes a model, a source table or a column, the card says so right under the

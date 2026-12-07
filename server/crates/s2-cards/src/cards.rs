@@ -629,11 +629,16 @@ pub(crate) fn render_setting(facts: &SettingFacts) -> String {
         SettingKind::Dbt => "setting · dbt",
     };
     let mut card = CardText::new(first_line(facts.setting.key, "", vec![kind.into()]));
-    let here = match (&facts.value, &facts.link) {
-        (Some(value), Some(more)) => {
-            Some(format!("Here: {} · see {}", escape(value), link(more)))
+    let value = facts.value.as_ref().map(|here| match here {
+        Here::Value(value) => format!("Here: {}", escape(value)),
+        Here::Written(text) => format!("Here, as written: {}", escape(text)),
+        Here::FromEnvironment => {
+            "Here: not shown, it is set from the environment".to_string()
         }
-        (Some(value), None) => Some(format!("Here: {}", escape(value))),
+    });
+    let here = match (value, &facts.link) {
+        (Some(value), Some(more)) => Some(format!("{value} · see {}", link(more))),
+        (Some(value), None) => Some(value),
         (None, Some(more)) => Some(format!("See {}", link(more))),
         (None, None) => None,
     };

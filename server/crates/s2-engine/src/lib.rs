@@ -25,7 +25,8 @@ use std::path::PathBuf;
 pub use connection::ConnectionStatus;
 pub use environment::{
     EXPERIMENTAL_ADAPTERS_VARIABLE, EnvPlaceholder, gather_missing_env_vars,
-    gather_offline_environment, gather_profile_variables,
+    gather_offline_environment, gather_profile_variables, read_environment_variables,
+    reads_environment,
 };
 pub use notes::{COLUMNS_UNKNOWN_CODE, EngineNote, NoteLevel, take_engine_notes};
 pub use options::{

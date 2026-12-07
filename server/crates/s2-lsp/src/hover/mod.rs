@@ -8,6 +8,7 @@ mod steps;
 mod table;
 mod typing;
 mod words;
+mod written;
 mod yaml;
 
 use std::collections::BTreeSet;

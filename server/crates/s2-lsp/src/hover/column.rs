@@ -16,6 +16,7 @@ use crate::analysis::{Analysis, FileIndex, LocatedSymbol, LocatedTarget, RenderI
 use crate::describe::explain_untraced;
 use crate::hover::link::{link_column, link_node, write_place};
 use crate::hover::typing::ItemTypes;
+use crate::hover::written::{find_written_column_description, show_yaml_text};
 use crate::navigate::{gather_item_sources, name_of_item, split_alias};
 
 /// One render of a model's file, with the project around it.
@@ -159,7 +160,9 @@ fn find_description(analysis: &Analysis, column: &ColumnId) -> Option<String> {
             .find(|declared| declared.name.eq_ignore_ascii_case(&current.column));
         let text = declared.map(|declared| declared.description.trim());
         if let Some(text) = text.filter(|text| !text.is_empty()) {
-            return Some(text.to_string());
+            let written =
+                find_written_column_description(analysis, node, &current.column);
+            return Some(show_yaml_text(analysis, written, text.to_string()));
         }
         let copies =
             analysis
