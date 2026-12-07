@@ -24,6 +24,7 @@ mod rename;
 mod runs;
 mod shadow;
 mod source;
+mod sweep;
 mod sync;
 
 use std::io::IsTerminal;
