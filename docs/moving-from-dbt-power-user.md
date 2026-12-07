@@ -20,6 +20,10 @@ In `.vscode/settings.json`, or the `settings` block of `devcontainer.json`:
 "files.associations": { "*.sql": "jinja-sql" }    // may stay; dbt S2 brings the language itself
 ```
 
+The same file can also set two things for the whole team: `dbtS2.live.fallbackTarget` (the shared
+build, for example `"run"`, read for upstream models that are not built on your target) and
+`dbtS2.live.checkOnSave` (on by default).
+
 Remove every setting that starts with `dbt.`: dbt S2 reads none of them (the table at the end names
 the ones that have a successor). In `devcontainer.json`, take `innoverio.vscode-dbt-power-user`
 out of the extensions list and install dbt S2 as the [README](../README.md#install) says.
@@ -31,8 +35,8 @@ dbt S2 finds dbt Power User enabled, the tooltip of its status bar entry says so
 
 | In dbt Power User | In dbt S2 | From |
 |---|---|---|
-| **Ctrl+Enter**, *Execute dbt SQL* | **Ctrl+Enter**, *Preview Model*: the first 200 rows in the **Results** panel. **Alt+Shift+Enter** previews the CTE under the cursor. Once per session you choose *Go Live* first. | 0.4.0 |
-| Run the selected text | A selection is not run on its own. Preview the CTE under the cursor, or put the statement in a scratch SQL file and press Ctrl+Enter there. | 0.5.0 |
+| **Ctrl+Enter**, *Execute dbt SQL* | **Ctrl+Enter**, *Preview Model*: the first 200 rows in the **Results** panel. **Alt+Shift+Enter** previews the CTE under the cursor. Once per session you choose *Go Live* first. A model whose upstream models are not built is previewed all the same: dbt S2 reads them from the shared build in `dbtS2.live.fallbackTarget` or computes them on the fly. | 0.4.0, upstream 0.5.0 |
+| Run the selected text | A selection is not run on its own. Preview the CTE under the cursor, or put the statement in a scratch SQL file and press Ctrl+Enter there: *Run Statement at Cursor* runs the statement the cursor is in, from its first word to its `;`. | 0.5.0 |
 | **Ctrl+'**, *Compiled dbt Preview* | **Ctrl+'**, *Open Compiled SQL*: beside the model, follows what you type, needs no warehouse. *Switch Normal / Full-Refresh Version* shows the other variant. | 0.4.0 |
 | *Compile dbt Model*, *Open dbt target folder compiled SQL* | Not needed: every model is compiled as you type. *Open Compiled SQL* shows the result. | 0.4.0 |
 | Format on save (`sqlfmt`) | The same `sqlfmt`, on save and with **Shift+Alt+F**. If the result would change more than layout, nothing is written and a message says why. | 0.4.0 |
@@ -43,7 +47,7 @@ dbt S2 finds dbt Power User enabled, the tooltip of its status bar entry says so
 | Go to a model, source or macro | **F12**, as before. On a column, F12 goes to where it comes from and **Shift+F12** lists what uses it. | 0.4.0 |
 | Hover on a model or macro | A card on every name: columns with types, keys, what a macro renders to here. | 0.4.0 |
 | Parent and children trees in the side bar | The **Lineage** panel, and *Show Call Hierarchy* on a model. | 0.4.0 |
-| *Validate SQL* | Errors appear while you type, on the line of your template. Live, *Check Model Against Warehouse* asks SingleStore itself. | 0.4.0, check 0.5.0 |
+| *Validate SQL* | Errors appear while you type, on the line of your template. Live, SingleStore itself is asked after each save (`dbtS2.live.checkOnSave`) and by *Check Model Against Warehouse*: what it refuses lands on the line of your template, in its own words and with its number. | 0.4.0, check 0.5.0 |
 | *Project Healthcheck* | The lints: key settings SingleStore refuses, chunked rebuilds that lose or repeat rows, YAML columns the SQL no longer returns. | 0.4.0 |
 | *Re-parse project* | *Reindex Project*. Rarely needed: dbt S2 follows your saves. | 0.4.0 |
 | Packages installed when the project opens | One question when packages are missing, or *Install Packages*. | 0.4.0 |
@@ -53,7 +57,7 @@ dbt S2 finds dbt Power User enabled, the tooltip of its status bar entry says so
 | *Build dbt Project* | *Build Project* | 0.4.1 |
 | *Re-run Command*, run history | *Show Runs*: what ran, how it ended, run it again. | 0.4.1 |
 | *Apply defer configuration* | The setting `dbtS2.dbt.buildArgs`, for example `["--defer", "--state", "<folder>"]`. | 0.4.1 |
-| *Profile CTEs* | *Explain Model* shows the plan with the costly steps marked; *Profile Model* shows where the time went. | 0.5.0 |
+| *Profile CTEs* | *Explain Model* shows SingleStore's plan in the **Query Plan** view, with the steps that move rows between leaves marked; *Profile Model* runs the query once, after asking, and shows the rows and milliseconds of each step. | 0.5.0 |
 | *Generate Documentation YML* | The light bulb in a model: *Describe customer_keys in customer_keys.yml* where the model has no YAML entry, *Add 1 column to customers_current.yml* where its entry lacks columns (in the YAML file too). | 0.4.1 |
 
 ## What is gone
@@ -69,8 +73,8 @@ dbt S2 finds dbt Power User enabled, the tooltip of its status bar entry says so
 ## What works differently
 
 - **dbt S2 cannot change your warehouse.** Its own connection is read-only: it sends a single
-  SELECT, the plan of one, or a read of the catalogue, and refuses anything else before it is
-  sent. Building is your `dbt`, in a terminal, started by you.
+  SELECT, its plan or its profile, or a read of the catalogue, and refuses anything else before
+  it is sent. Building is your `dbt`, in a terminal, started by you.
 - **It compiles with the dbt this project runs** (the v2 engine), not with a Python dbt beside it.
   The compiled SQL you see is the SQL a run sends.
 - **It works without a connection.** Lineage, completion, errors and compiled SQL need no
