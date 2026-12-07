@@ -139,6 +139,10 @@ const TESTS: &[Test] = &[
         a_setting_set_to_its_default_from_the_environment_reads_like_one_set_to_another_value,
     ),
     (
+        "what_a_model_is_built_as_is_kept_when_the_environment_set_it",
+        what_a_model_is_built_as_is_kept_when_the_environment_set_it,
+    ),
+    (
         "a_setting_set_only_while_dbt_parses_is_not_shown",
         a_setting_set_only_while_dbt_parses_is_not_shown,
     ),
@@ -212,6 +216,8 @@ fn main() {
         std::env::set_var("DBT_S2_HOVER_PLAIN", PLAIN_VALUE);
         std::env::set_var("DBT_S2_HOVER_SHORT", SHORT_VALUE);
         std::env::set_var("DBT_S2_HOVER_LENGTH", LENGTH_VALUE);
+        std::env::set_var("DBT_S2_HOVER_MATERIALIZED", "table");
+        std::env::set_var("DBT_S2_HOVER_MATERIALIZED_UNKNOWN", UNKNOWN_KIND);
         std::env::set_var("DBT_S2_HOVER_STORAGE_DEFAULT", "columnstore");
         std::env::set_var("DBT_S2_HOVER_STORAGE_OTHER", "rowstore");
     };
@@ -279,6 +285,8 @@ const HOVER_TOKEN: &str = "tok-9f8e7d6c5b4a";
 const PLAIN_VALUE: &str = "plain-value-31415";
 /// Shorter than any length a search of the text could take.
 const SHORT_VALUE: &str = "q7z";
+/// A materialization that no dbt S2 list has.
+const UNKNOWN_KIND: &str = "zk-custom-kind-4711";
 /// What a type length reads.
 const LENGTH_VALUE: &str = "48611";
 
@@ -531,6 +539,34 @@ impl Client {
             }
             self.receive();
         }
+    }
+
+    /// Reads what the server sends until it has sent nothing for `quiet`.
+    fn settle(&mut self, quiet: Duration) {
+        self.writer.set_read_timeout(Some(quiet)).unwrap();
+        loop {
+            match Message::read(&mut self.reader) {
+                Ok(Some(Message::Notification(note))) => self.notifications.push(note),
+                Ok(Some(Message::Request(request))) => {
+                    let response = Response::new_ok(request.id.clone(), Value::Null);
+                    self.send(response.into());
+                }
+                Ok(Some(Message::Response(response))) => self.responses.push(response),
+                Ok(None) => break,
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                    ) =>
+                {
+                    break;
+                }
+                Err(error) => panic!("{error}"),
+            }
+        }
+        self.writer
+            .set_read_timeout(Some(Duration::from_secs(120)))
+            .unwrap();
     }
 
     fn wait_for_status(&mut self, phase: &str) {
@@ -1618,11 +1654,72 @@ fn walk_tokens() -> Vec<(String, String)> {
                 .any(|ending| name.ends_with(ending));
             let value = match numeric {
                 true => (51_000 + index).to_string(),
-                false => format!("zw{index:02}-{}", name.to_lowercase()),
+                false => decorate_token(&name, index),
             };
             (name, value)
         })
         .collect()
+}
+
+/// A token that a card may escape or reformat: a leading and a trailing `_`, `*`, `[`, `<`,
+/// and, where the variable lands in YAML only, a backtick and a backslash. Every fifth
+/// stays plain.
+fn decorate_token(name: &str, index: usize) -> String {
+    let token = format!("zw{index:02}-{}", name.to_lowercase());
+    let yaml_only = [
+        "S2W_SRC_",
+        "S2W_PROP_",
+        "S2W_SEED_",
+        "S2W_SNAP_",
+        "S2W_PROJ_",
+        "S2W_PKG_",
+    ]
+    .iter()
+    .any(|start| name.starts_with(start))
+        && name != "S2W_SNAP_CFG";
+    let mut forms = vec!["{}", "_{}_", "*{}*", "[{}]", "<{}>"];
+    if yaml_only {
+        forms.extend(["`{}`", "\\{}\\"]);
+    }
+    forms[index % forms.len()].replace("{}", &token)
+}
+
+/// Markdown with its escapes undone: a backslash before punctuation, and the entities.
+fn unescape_markdown(text: &str) -> String {
+    let mut plain = String::with_capacity(text.len());
+    let mut characters = text.chars().peekable();
+    while let Some(character) = characters.next() {
+        match (character, characters.peek()) {
+            ('\\', Some(next)) if next.is_ascii_punctuation() => {
+                plain.push(*next);
+                characters.next();
+            }
+            _ => plain.push(character),
+        }
+    }
+    plain
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&amp;", "&")
+}
+
+/// `text` without the separators between two digits: "51,034" is "51034".
+fn join_digits(text: &str) -> String {
+    let characters: Vec<char> = text.chars().collect();
+    let mut joined = String::with_capacity(text.len());
+    for (at, character) in characters.iter().enumerate() {
+        let separator = matches!(
+            character,
+            ',' | '.' | '_' | ' ' | '\'' | '\u{a0}' | '\u{202f}'
+        );
+        let between_digits = at > 0
+            && characters[at - 1].is_ascii_digit()
+            && characters.get(at + 1).is_some_and(char::is_ascii_digit);
+        if !(separator && between_digits) {
+            joined.push(*character);
+        }
+    }
+    joined
 }
 
 /// The card at the start of every token of every file of `fixtures/env_walk`, and the
@@ -1651,11 +1748,23 @@ fn no_card_or_problem_of_a_project_that_reads_the_environment_everywhere_shows_a
     gather_files(&client.root.clone(), &client.root.clone(), &mut files);
     files.sort();
     assert!(files.len() > 15, "{files:?}");
+    // The card as plain text, and the same with its numbers joined: a token that a card
+    // escapes, re-quotes or prints with separators, or whose first eight characters are
+    // left, is found as well.
     let leaked_in = |text: &str| -> Vec<String> {
-        let lowered = text.to_lowercase();
+        let plain = unescape_markdown(text).to_lowercase();
+        let joined = join_digits(&plain);
         tokens
             .iter()
-            .filter(|(_, value)| lowered.contains(&value.to_lowercase()))
+            .filter(|(_, value)| {
+                let value = value.to_lowercase();
+                let start = value.find("zw").unwrap_or(0);
+                let beginning: String = value[start..].chars().take(8).collect();
+                plain.contains(&value)
+                    || joined.contains(&value)
+                    || (value.starts_with(|c: char| !c.is_ascii_digit())
+                        && plain.contains(&beginning))
+            })
             .map(|(name, _)| name.clone())
             .collect()
     };
@@ -1701,6 +1810,19 @@ fn no_card_or_problem_of_a_project_that_reads_the_environment_everywhere_shows_a
             }
         }
     }
+    // A problem can arrive after the file's hovers: read them all once more when nothing
+    // has come for a while.
+    client.settle(Duration::from_secs(3));
+    for file in &files {
+        for problem in client.published(file).unwrap_or_default() {
+            let message = problem["message"].as_str().unwrap_or_default();
+            let found = leaked_in(message);
+            let line = format!("{file}: a problem holds {found:?}: {message}");
+            if !found.is_empty() && !leaks.contains(&line) {
+                leaks.push(format!("late {line}"));
+            }
+        }
+    }
     client.shutdown();
     assert!(
         leaks.is_empty(),
@@ -1713,7 +1835,13 @@ fn no_card_or_problem_of_a_project_that_reads_the_environment_everywhere_shows_a
 /// What a card of the project must not hold: a value any of these variables has.
 fn assert_no_value(card: &str, what: &str) {
     let lowered = card.to_lowercase();
-    for value in [HOVER_TOKEN, PLAIN_VALUE, SHORT_VALUE, LENGTH_VALUE] {
+    for value in [
+        HOVER_TOKEN,
+        PLAIN_VALUE,
+        SHORT_VALUE,
+        LENGTH_VALUE,
+        UNKNOWN_KIND,
+    ] {
         assert!(!lowered.contains(&value.to_lowercase()), "{what}: {card}");
     }
 }
@@ -1994,6 +2122,72 @@ fn a_setting_set_to_its_default_from_the_environment_reads_like_one_set_to_anoth
         cards.push(card.replace("STORAGE_OTHER", "STORAGE_DEFAULT"));
     }
     assert_eq!(cards[0], cards[1]);
+    client.shutdown();
+}
+
+/// An ephemeral model whose materialization a variable gives, in a file that reads the
+/// environment; a known kind that the environment gives; one no list knows.
+fn what_a_model_is_built_as_is_kept_when_the_environment_set_it() {
+    const CHILD: &str = "models/marts/env_mat_child.sql";
+    let ephemeral = "{% set mat = 'ephemeral' %}\n{{ config(materialized=mat) }}\nselect hub_customer_hkey, '{{ env_var(\"DBT_S2_HOVER_TOKEN\") }}' as tok from {{ ref('hub_customer') }}\n";
+    let child = "select tok as copied\nfrom {{ ref('env_mat_ephemeral') }}\n";
+    let known = "{{ config(materialized=env_var('DBT_S2_HOVER_MATERIALIZED'), chunks=4, full_refresh_strategy='swap') }}\nselect hub_customer_hkey from {{ ref('hub_customer') }}\n";
+    let literal = known.replace("env_var('DBT_S2_HOVER_MATERIALIZED')", "'table'");
+    let unknown = "{{ config(materialized=env_var('DBT_S2_HOVER_MATERIALIZED_UNKNOWN')) }}\nselect hub_customer_hkey from {{ ref('hub_customer') }}\n";
+    let reading = "select 1 as a\nfrom {{ ref('env_mat_known') }}\ncross join {{ ref('env_mat_literal') }}\ncross join {{ ref('env_mat_unknown') }}\n";
+    const READER: &str = "models/marts/env_mat_reader.sql";
+    let files = [
+        ("models/marts/env_mat_ephemeral.sql", ephemeral),
+        (CHILD, child),
+        ("models/marts/env_mat_known.sql", known),
+        ("models/marts/env_mat_literal.sql", literal.as_str()),
+        ("models/marts/env_mat_unknown.sql", unknown),
+        (READER, reading),
+    ];
+    let mut client = Client::start("env-materialization", &files, json!({}));
+    client.open(CHILD, child);
+    client.text_analysed(CHILD, 1);
+    let card = client
+        .hover_in(CHILD, child, "ref('env_mat_ephemeral')", 7)
+        .unwrap();
+    assert!(
+        card.contains("ephemeral model, a CTE in each model that reads it"),
+        "{card}"
+    );
+    assert_no_value(&card, "the ephemeral model");
+    let card = client.hover_in(CHILD, child, "as copied", 3).unwrap();
+    assert!(
+        card.contains("Comes from"),
+        "the lineage of the child: {card}"
+    );
+    assert_no_value(&card, "the child");
+    client.open(READER, reading);
+    client.text_analysed(READER, 1);
+    let known_card = client
+        .hover_in(READER, reading, "ref('env_mat_known')", 7)
+        .unwrap();
+    let literal_card = client
+        .hover_in(READER, reading, "ref('env_mat_literal')", 7)
+        .unwrap();
+    for card in [&known_card, &literal_card] {
+        assert!(card.contains("table in analytics"), "{card}");
+        assert!(
+            card.contains("ebuilt in 4 chunks, then swapped in"),
+            "{card}"
+        );
+    }
+    let unknown_card = client
+        .hover_in(READER, reading, "ref('env_mat_unknown')", 7)
+        .unwrap();
+    assert_no_value(&unknown_card, "an unknown kind");
+    assert!(
+        unknown_card.contains("· model ·") || unknown_card.contains("· model\n"),
+        "{unknown_card}"
+    );
+    assert!(
+        !unknown_card.contains("table in analytics"),
+        "{unknown_card}"
+    );
     client.shutdown();
 }
 
