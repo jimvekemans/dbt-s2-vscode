@@ -39,6 +39,16 @@ pub struct DbtRunState {
     restored: BTreeSet<String>,
 }
 
+/// What the end of a run changed.
+pub struct EndedRun {
+    pub ended: DbtRunEnded,
+    /// The URIs whose problems changed.
+    pub touched: BTreeSet<String>,
+    /// Files of the cache folder that could not be written: they only keep what a restart
+    /// reads back.
+    pub unkept: Vec<String>,
+}
+
 struct KeptOutcome {
     /// Project-relative.
     file: String,
@@ -206,12 +216,12 @@ impl DbtRunState {
     }
 
     /// Reads the run; the outcomes and problems of the models it includes are
-    /// replaced. Gives the message and the URIs whose problems changed.
+    /// replaced.
     pub fn end_run(
         &mut self,
         analysis: Option<&Analysis>,
         params: DbtRunEndedParams,
-    ) -> Result<(DbtRunEnded, BTreeSet<String>), String> {
+    ) -> Result<EndedRun, String> {
         let read_time = |text: &str| {
             DateTime::parse_from_rfc3339(text)
                 .map(|time| time.with_timezone(&Local).fixed_offset())
@@ -274,12 +284,19 @@ impl DbtRunState {
             ended: run.ended,
         };
         let runs = s2_dbt::keep_run(s2_dbt::read_runs(&self.runs_path), entry);
-        s2_dbt::write_runs(&self.runs_path, &runs).map_err(|error| {
-            format!("cannot write {}: {error}", self.runs_path.display())
-        })?;
-        self.write_outcomes().map_err(|error| {
-            format!("cannot write {}: {error}", self.outcomes_path.display())
-        })?;
+        let unkept: Vec<String> = [
+            s2_dbt::write_runs(&self.runs_path, &runs)
+                .err()
+                .map(|error| {
+                    format!("cannot write {}: {error}", self.runs_path.display())
+                }),
+            self.write_outcomes().err().map(|error| {
+                format!("cannot write {}: {error}", self.outcomes_path.display())
+            }),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
         let message = s2_dbt::write_end_message(&run);
         let ended = DbtRunEnded {
             severity: match message.as_ref().map(|message| message.severity) {
@@ -289,7 +306,11 @@ impl DbtRunState {
             show_runs: message.as_ref().is_some_and(|message| message.show_runs),
             message: message.map(|message| message.text),
         };
-        Ok((ended, touched))
+        Ok(EndedRun {
+            ended,
+            touched,
+            unkept,
+        })
     }
 
     fn find_model_uri(
@@ -418,27 +439,6 @@ fn find_flag_value(arguments: &[String], flags: &[&str]) -> Option<String> {
     found
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn strings(values: &[&str]) -> Vec<String> {
-        values.iter().map(|value| value.to_string()).collect()
-    }
-
-    #[test]
-    fn a_flag_value_is_found_apart_attached_and_after_a_short_flag() {
-        let find = |arguments: &[&str]| {
-            find_flag_value(&strings(arguments), &["--target", "-t"])
-        };
-        assert_eq!(find(&["-t", "a"]).as_deref(), Some("a"));
-        assert_eq!(find(&["--target=b"]).as_deref(), Some("b"));
-        assert_eq!(find(&["-tc"]).as_deref(), Some("c"));
-        assert_eq!(find(&["-t", "a", "-td"]).as_deref(), Some("d"));
-        assert_eq!(find(&["--target-path", "x", "--threads", "4"]), None);
-    }
-}
-
 fn convert_command(kind: DbtCommandKind) -> DbtCommand {
     match kind {
         DbtCommandKind::BuildModel => DbtCommand::BuildModel,
@@ -509,4 +509,80 @@ pub fn locate_name_in(
         start: point(location.range.start.line, location.range.start.character),
         end: point(location.range.end.line, location.range.end.character),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::protocol::InitializationOptions;
+
+    fn running() -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/edit/running")
+    }
+
+    fn make_state(cache: &Path) -> DbtRunState {
+        let shop = running().join("shop").canonicalize().unwrap();
+        let options = ServerOptions::from_initialization(InitializationOptions {
+            project_dir: shop.display().to_string(),
+            ..InitializationOptions::default()
+        });
+        DbtRunState::new(&options, shop, cache)
+    }
+
+    fn make_cache(name: &str) -> PathBuf {
+        let cache =
+            std::env::temp_dir().join(format!("s2-lsp-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&cache);
+        std::fs::create_dir_all(&cache).unwrap();
+        cache
+    }
+
+    fn end_params(command: DbtCommandKind, case: &str) -> DbtRunEndedParams {
+        DbtRunEndedParams {
+            command,
+            model: None,
+            command_line: "dbt run".to_string(),
+            target_path: running().join(case).display().to_string(),
+            started: "2026-12-06T11:00:00Z".to_string(),
+            ended: "2026-12-06T13:02:00Z".to_string(),
+            exit_code: 1,
+        }
+    }
+
+    fn strings(values: &[&str]) -> Vec<String> {
+        values.iter().map(|value| value.to_string()).collect()
+    }
+
+    #[test]
+    fn a_flag_value_is_found_apart_attached_and_after_a_short_flag() {
+        let find = |arguments: &[&str]| {
+            find_flag_value(&strings(arguments), &["--target", "-t"])
+        };
+        assert_eq!(find(&["-t", "a"]).as_deref(), Some("a"));
+        assert_eq!(find(&["--target=b"]).as_deref(), Some("b"));
+        assert_eq!(find(&["-tc"]).as_deref(), Some("c"));
+        assert_eq!(find(&["-t", "a", "-td"]).as_deref(), Some("d"));
+        assert_eq!(find(&["--target-path", "x", "--threads", "4"]), None);
+    }
+
+    #[test]
+    fn a_run_whose_files_cannot_be_kept_still_gives_its_message_and_problems() {
+        let cache = make_cache("unkept");
+        for file in [s2_dbt::RUNS_FILE, s2_dbt::OUTCOMES_FILE] {
+            std::fs::create_dir_all(cache.join(file)).unwrap();
+        }
+        let mut state = make_state(&cache);
+        let ended = state
+            .end_run(None, end_params(DbtCommandKind::RunModel, "refused"))
+            .unwrap();
+        assert_eq!(
+            ended.ended.message.as_deref(),
+            Some("dbt run: 1 model failed, 1 skipped. See Problems.")
+        );
+        assert_eq!(ended.unkept.len(), 2, "{:?}", ended.unkept);
+        assert_eq!(ended.touched.len(), 1);
+        let uri = ended.touched.first().unwrap();
+        assert_eq!(state.problems_of(uri).len(), 1);
+        let _ = std::fs::remove_dir_all(&cache);
+    }
 }
