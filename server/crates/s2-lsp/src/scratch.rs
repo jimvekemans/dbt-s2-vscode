@@ -254,15 +254,13 @@ fn gather_syntax_problems(statements: &[StatementOutcome]) -> Vec<Problem> {
 
 /// What `ref` and `source` name in this project, as SQL.
 pub(crate) fn prepare_project_names(analysis: &Analysis) -> ProjectNames {
-    let quoted =
-        |key: &s2_catalog::RelationKey| format!("`{}`.`{}`", key.database, key.table);
     ProjectNames {
         models: analysis
             .known_models()
             .iter()
             .map(|model: &KnownModel| ScratchModel {
                 name: model.name.clone(),
-                relation: quoted(&model.relation),
+                relation: quote_relation(&model.relation),
             })
             .collect(),
         sources: analysis
@@ -271,10 +269,16 @@ pub(crate) fn prepare_project_names(analysis: &Analysis) -> ProjectNames {
             .map(|source: &KnownSource| ScratchSource {
                 source: source.source.clone(),
                 table: source.table.clone(),
-                relation: quoted(&source.relation),
+                relation: quote_relation(&source.relation),
             })
             .collect(),
     }
+}
+
+/// `` `database`.`table` ``, a backtick in a name doubled.
+fn quote_relation(key: &s2_catalog::RelationKey) -> String {
+    let quote = |name: &str| format!("`{}`", name.replace('`', "``"));
+    format!("{}.{}", quote(&key.database), quote(&key.table))
 }
 
 #[cfg(test)]
@@ -282,6 +286,12 @@ mod tests {
     use std::path::{Path, PathBuf};
 
     use super::*;
+
+    #[test]
+    fn names_are_quoted_with_their_backticks_doubled() {
+        let key = s2_catalog::RelationKey::new("shop`db", "odd`name");
+        assert_eq!(quote_relation(&key), "`shop``db`.`odd``name`");
+    }
 
     const ROOT: &str = "/p";
 
