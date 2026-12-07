@@ -12,6 +12,7 @@ use s2_dbt::{
     DbtCommand, EndSeverity, ModelOutcome, NameLocator, Place, Point, ProjectSettings,
     RunEnd, RunEntry, Severity, Since,
 };
+use s2_project::NodeKind;
 use s2_sql::sqlparser::tokenizer::Token;
 
 use crate::ServerOptions;
@@ -23,6 +24,7 @@ use crate::protocol::{
 };
 
 const SOURCE: &str = "dbt";
+const NOT_A_MODEL: &str = "dbt S2: open a model of the project first.";
 const DEFAULT_TARGET_PATH: &str = "target";
 
 pub struct DbtRunState {
@@ -396,19 +398,43 @@ impl DbtRunState {
     }
 }
 
-/// The model's name in the project, else its file's.
+/// The model's name in the project; its file's when the project has not read a new file
+/// in a folder of models yet. A seed or snapshot goes by its own name.
 fn name_model_of(analysis: Option<&Analysis>, uri: &str) -> Result<String, String> {
     let path = path_from_uri(uri).ok_or_else(|| format!("not a file: {uri}"))?;
-    let named = analysis.and_then(|analysis| {
-        let node = analysis.node_of_file(&path)?;
-        Some(analysis.find_project_node(node)?.name.clone())
-    });
-    named
-        .or_else(|| {
-            path.file_stem()
-                .map(|stem| stem.to_string_lossy().to_string())
+    let stem = || {
+        path.file_stem()
+            .map(|stem| stem.to_string_lossy().to_string())
+            .ok_or_else(|| NOT_A_MODEL.to_string())
+    };
+    let Some(analysis) = analysis else {
+        return stem();
+    };
+    let node = analysis
+        .node_of_any_file(&path)
+        .and_then(|node| analysis.find_project_node(&node));
+    match node {
+        Some(found) if found.kind != NodeKind::Source => Ok(found.name.clone()),
+        Some(_) => Err(NOT_A_MODEL.to_string()),
+        None if is_in_model_folder(analysis, &path) => stem(),
+        None => Err(NOT_A_MODEL.to_string()),
+    }
+}
+
+/// A `.sql` file under the project's folders of models.
+fn is_in_model_folder(analysis: &Analysis, path: &Path) -> bool {
+    let Ok(relative) = path.strip_prefix(&analysis.root) else {
+        return false;
+    };
+    let folders = match analysis.project_folders() {
+        Some(folders) => folders.models.clone(),
+        None => vec![PathBuf::from("models")],
+    };
+    path.extension().is_some_and(|extension| extension == "sql")
+        && folders.iter().any(|folder| {
+            let folder = folder.strip_prefix(&analysis.root).unwrap_or(folder);
+            !folder.as_os_str().is_empty() && relative.starts_with(folder)
         })
-        .ok_or_else(|| format!("not a model file: {uri}"))
 }
 
 fn name_folder(root: &Path) -> String {
