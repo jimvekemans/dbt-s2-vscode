@@ -6,6 +6,8 @@
 #   up        create the database and the user; refuses when a name exists that it did not create
 #   down      drop exactly what `up` created, and nothing else
 #   status    what exists, whether this script created it, and whether sending is paused
+#   pause     stop `sql` and `run` from now on, and wait until none is running
+#   resume    let them work again
 #   sql [client options...] < statements
 #             send statements as the scratch user, in the scratch database, through the
 #             container's own client
@@ -18,10 +20,10 @@
 # cluster-wide. The random password is kept in ~/.cache/dbt-s2/live/dbt_s2_dialect.env
 # (mode 600) and never printed.
 #
-# `sql` and `run` refuse while ~/.cache/dbt-s2/live/dialect-paused exists: the live tests of
-# fixture-warehouse.sh fail when a data-changing statement runs anywhere meanwhile. Both hold
-# ~/.cache/dbt-s2/live/dialect.lock while they work, so
-# `flock ~/.cache/dbt-s2/live/dialect.lock true` returns when none is running.
+# `sql` and `run` work only while ~/.cache/dbt-s2/live/dialect-sending holds the word `open`
+# (`resume` writes it, `pause` writes `paused`): the live tests of fixture-warehouse.sh fail
+# when a data-changing statement runs anywhere meanwhile. Both hold
+# ~/.cache/dbt-s2/live/dialect.lock while they work, and `pause` waits for that lock.
 #
 # Env: SINGLESTORE_ADMIN_PASSWORD (up, down and status), SINGLESTORE_ADMIN_USER (root),
 #      SINGLESTORE_HOST (127.0.0.1), SINGLESTORE_PORT (3306), SINGLESTORE_HTTP_PORT (9000),
@@ -32,7 +34,7 @@ set -euo pipefail
 
 state="$HOME/.cache/dbt-s2/live"
 record="$state/dialect-created.txt"
-paused="$state/dialect-paused"
+sending="$state/dialect-sending"
 lock="$state/dialect.lock"
 name=dbt_s2_dialect # the database and the user
 
@@ -112,12 +114,25 @@ cmd_status() {
     if recorded "$kind"; then mine="created by this script"; else mine="not created by this script"; fi
     printf '%-8s %-16s %-7s %s\n' "$kind" "$name" "$here" "$mine"
   done
-  if [ -e "$paused" ]; then echo "sending is paused ($paused exists)"; else echo "sending is not paused"; fi
+  if sending_is_open; then echo "sending is open"; else echo "sending is paused ($sending does not say open)"; fi
 }
 
+sending_is_open() { [ "$(cat "$sending" 2> /dev/null)" = open ]; }
+cmd_pause() {
+  mkdir -p "$state"
+  echo paused > "$sending"
+  exec 9> "$lock"
+  flock 9
+  echo "sending is paused and none is running"
+}
+cmd_resume() {
+  mkdir -p "$state"
+  echo open > "$sending"
+  echo "sending is open"
+}
 refuse_while_paused() {
-  if [ -e "$paused" ]; then
-    die "sending is paused for now: other tests on this engine must not see a data-changing statement. Try again later; do not remove $paused"
+  if ! sending_is_open; then
+    die "sending is paused for now: other tests on this engine must not see a data-changing statement. Try again later; do not change $sending"
   fi
 }
 hold() { # the lock stays with this script, and with what it starts, until they end
@@ -150,6 +165,8 @@ case "${1:-}" in
   up) cmd_up ;;
   down) cmd_down ;;
   status) cmd_status ;;
+  pause) cmd_pause ;;
+  resume) cmd_resume ;;
   sql) shift; cmd_sql "$@" ;;
   run) shift; cmd_run "$@" ;;
   *) sed -n '2,/^set -euo/p' "$0" | sed '$d; s/^# \{0,1\}//'; exit 2 ;;
