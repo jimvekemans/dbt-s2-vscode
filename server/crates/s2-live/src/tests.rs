@@ -698,3 +698,41 @@ fn relations_without_columns_are_named_once_in_our_words() {
         .trim_end();
     assert_eq!(describe_relation_without_columns(&unknown[1]), golden);
 }
+
+#[test]
+fn the_goldens_keep_the_words_their_header_promises() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fixtures/live/goldens/messages.md");
+    let goldens = std::fs::read_to_string(path).unwrap();
+    let header = goldens.split("\n## ").next().unwrap().replace('\n', " ");
+    let never: Vec<&str> = header
+        .split_once("Words that never appear in any of them: ")
+        .unwrap()
+        .1
+        .split_once('.')
+        .unwrap()
+        .0
+        .split(", ")
+        .collect();
+    let mut says_snapshot = Vec::new();
+    for section in goldens.split("\n## ").skip(1) {
+        let name = section.lines().next().unwrap();
+        let blocks = section.split("```\n").skip(1).step_by(2);
+        for block in blocks {
+            // `{kind}` is a model or a snapshot of the project.
+            let printed =
+                block.replace("{kind}", "model") + &block.replace("{kind}", "snapshot");
+            for word in &never {
+                assert!(!printed.contains(word), "{name} says {word}");
+            }
+            if printed.contains("snapshot") {
+                says_snapshot.push(name);
+            }
+        }
+    }
+    assert_eq!(
+        says_snapshot,
+        ["run-statement-model"],
+        "the word snapshot is for a dbt snapshot only"
+    );
+}

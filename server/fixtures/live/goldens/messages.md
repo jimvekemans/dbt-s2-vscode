@@ -2,7 +2,8 @@
 
 Golden texts for M6. Tests compare against these blocks verbatim (the text inside each fence).
 Names come from the `live_shop` fixture. Words that never appear in any of them: ADBC, Arrow,
-sidecar, snapshot.
+sidecar. The word snapshot appears only where it names a dbt snapshot of the project
+(`run-statement-model`), never for what dbt S2 itself stores.
 
 Numbers use a comma for thousands. Times: `0.4 s` below ten seconds, `12 s` from ten, `1 min 05 s`
 from sixty. Segments of a result header are joined by ` · `.
