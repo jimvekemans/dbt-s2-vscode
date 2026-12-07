@@ -784,3 +784,292 @@ fn a_call_that_jinja_wrote_is_not_a_problem() {
         "{found:#?}"
     );
 }
+
+/// The problems of the forms SingleStore refuses, of a scratch text.
+fn form_problems(template: &str) -> Vec<Problem> {
+    analyse(template, TextKind::Scratch)
+        .problems
+        .into_iter()
+        .filter(|problem| problem.code == ProblemCode::UnsupportedSyntax)
+        .collect()
+}
+
+/// (text, place, golden block): the examples of `## unsupported-syntax`, one per form.
+const REFUSED_FORMS: [(&str, &str, usize); 10] = [
+    (
+        "select hub_order_hkey, sum(amount) from analytics.sat_order group by hub_order_hkey with rollup",
+        "1:85-1:96",
+        0,
+    ),
+    (
+        "select customer_bk from analytics.hub_customer where customer_bk ilike 'a%'",
+        "1:66-1:71",
+        1,
+    ),
+    (
+        "select hub_order_hkey from analytics.sat_order qualify row_number() over (order by order_ts) = 1",
+        "1:48-1:55",
+        2,
+    ),
+    (
+        "select customer_bk -> '$.name' from analytics.hub_customer",
+        "1:20-1:22",
+        3,
+    ),
+    (
+        "select customer_bk ->> '$.name' from analytics.hub_customer",
+        "1:20-1:23",
+        4,
+    ),
+    (
+        "create or replace table archive_orders (amount int)",
+        "1:8-1:18",
+        5,
+    ),
+    (
+        "create or replace view archive_orders as select amount from analytics.sat_order",
+        "1:8-1:18",
+        6,
+    ),
+    (
+        "select top 10 amount from analytics.sat_order",
+        "1:8-1:11",
+        7,
+    ),
+    (
+        "select amount from analytics.sat_order fetch first 10 rows only",
+        "1:40-1:45",
+        8,
+    ),
+    (
+        "select h.customer_bk from analytics.hub_customer h left join analytics.sat_order o",
+        "1:62-1:83",
+        9,
+    ),
+];
+
+#[test]
+fn a_form_singlestore_refuses_is_an_error_at_the_form() {
+    let blocks = golden_blocks("unsupported-syntax");
+    assert_eq!(blocks.len(), REFUSED_FORMS.len(), "one message per form");
+    for (template, at, block) in REFUSED_FORMS {
+        let found = form_problems(template);
+        assert_eq!(found.len(), 1, "{template}: {found:#?}");
+        assert_eq!(found[0].severity, Severity::Error, "{template}");
+        assert_eq!(found[0].message, blocks[block], "{template}");
+        assert_eq!(place(template, found[0].at), at, "{template}");
+        assert!(found[0].fixes.is_empty(), "{template}");
+    }
+}
+
+#[test]
+fn the_forms_are_found_in_a_model_and_in_every_place_a_query_stands() {
+    let blocks = golden_blocks("unsupported-syntax");
+    let template = change_line(&customer_orders(), 36, "    left join countries");
+    let found: Vec<Problem> = analyse(&template, model())
+        .problems
+        .into_iter()
+        .filter(|problem| problem.code == ProblemCode::UnsupportedSyntax)
+        .collect();
+    assert_eq!(found.len(), 1, "{found:#?}");
+    assert_eq!(found[0].message, blocks[9]);
+    assert_eq!(place(&template, found[0].at), "36:15-36:24");
+
+    for template in [
+        "select * from (select top 1 amount from analytics.sat_order) s",
+        "with c as (select top 1 amount from analytics.sat_order) select * from c",
+        "select 1 as v union all select top 1 amount from analytics.sat_order",
+        "select amount from analytics.sat_order where amount in (select top 1 amount from analytics.sat_order)",
+        "insert into archive_orders select top 1 amount from analytics.sat_order",
+        "create view archive_orders as select top 1 amount from analytics.sat_order",
+        "create table archive_orders as select top 1 amount from analytics.sat_order",
+    ] {
+        let found = form_problems(template);
+        assert_eq!(found.len(), 1, "{template}: {found:#?}");
+        assert_eq!(found[0].message, blocks[7], "{template}");
+        let word = &template[found[0].at.start..found[0].at.end];
+        assert_eq!(word, "top", "{template}");
+    }
+
+    let template = "select top 1 amount from analytics.sat_order where order_ts ilike 'a' \
+                    qualify row_number() over (order by order_ts) = 1";
+    let found = form_problems(template);
+    let words: Vec<&str> = found
+        .iter()
+        .map(|problem| &template[problem.at.start..problem.at.end])
+        .collect();
+    assert_eq!(words, ["top", "ilike", "qualify"]);
+
+    let template = "select 1;\nselect top 1 amount from analytics.sat_order;\nselect 2";
+    let found = form_problems(template);
+    assert_eq!(found.len(), 1, "{found:#?}");
+    assert_eq!(place(template, found[0].at), "2:8-2:11");
+
+    let template =
+        "select a ilike 'x' or b ilike 'y' or c ilike 'z' from analytics.sat_order";
+    let found = form_problems(template);
+    let places: Vec<String> = found
+        .iter()
+        .map(|problem| place(template, problem.at))
+        .collect();
+    assert_eq!(places, ["1:10-1:15", "1:25-1:30", "1:40-1:45"]);
+}
+
+#[test]
+fn the_words_of_a_form_singlestore_accepts_are_no_problem() {
+    for template in [
+        "select hub_order_hkey, sum(amount) from analytics.sat_order group by rollup (hub_order_hkey)",
+        "select hub_order_hkey, order_ts, sum(amount) from analytics.sat_order group by cube (hub_order_hkey, order_ts)",
+        "select customer_bk from analytics.hub_customer where customer_bk like 'a%'",
+        "select customer_bk from analytics.hub_customer where customer_bk not like 'a%'",
+        "select customer_bk::name, customer_bk::%name from analytics.hub_customer",
+        "select customer_bk from analytics.hub_customer limit 1, 2",
+        "select customer_bk from analytics.hub_customer order by customer_bk limit 2 offset 1",
+        "create view archive_orders as select amount from analytics.sat_order",
+        "alter view archive_orders as select amount from analytics.sat_order",
+        "create or replace procedure p() as begin echo select 1; end",
+        "create or replace function f(a int) returns int as begin return a; end",
+        "select h.customer_bk from analytics.hub_customer h join analytics.sat_order o",
+        "select h.customer_bk from analytics.hub_customer h cross join analytics.sat_order o",
+        "select h.customer_bk from analytics.hub_customer h left join analytics.sat_order o on o.hub_order_hkey = h.hub_customer_hkey",
+        "select h.customer_bk from analytics.hub_customer h left join analytics.sat_order o using (hub_order_hkey)",
+        "select h.customer_bk from analytics.hub_customer h natural left join analytics.sat_order o",
+        "select h.customer_bk from analytics.hub_customer h left join (analytics.sat_order o join analytics.ref_country c on true) on true",
+        "select 'top 1 ilike qualify with rollup -> fetch first' as words from analytics.sat_order",
+        "select amount as `qualify`, amount as `top` from analytics.sat_order -- ilike qualify",
+        "select amount /* ilike -> top fetch qualify */ from analytics.sat_order",
+        "select t.amount from analytics.sat_order as t -- top 1",
+    ] {
+        let all = analyse(template, TextKind::Scratch).problems;
+        assert!(
+            all.iter()
+                .all(|problem| problem.code != ProblemCode::SqlSyntax),
+            "{template} is read: {all:#?}"
+        );
+        let found = form_problems(template);
+        assert!(found.is_empty(), "{template}: {found:#?}");
+    }
+}
+
+#[test]
+fn a_form_that_jinja_wrote_is_not_a_problem() {
+    let project = lint_vault();
+    let template = "select top 1 amount from analytics.sat_order";
+    let text = SqlText::new(template);
+    let statements = parse_statements_tolerantly(template);
+    let produced = [TextSpan::new(7, 10)];
+    let world = World {
+        schemas: &project.catalog,
+        default_database: DatabaseName("analytics".to_string()),
+        kind: TextKind::Scratch,
+        models: &project.models,
+        sources: &project.sources,
+        produced_by_jinja: &produced,
+    };
+    let found = gather_problems(&text, &statements, &world);
+    assert!(
+        found
+            .iter()
+            .all(|problem| problem.code != ProblemCode::UnsupportedSyntax),
+        "{found:#?}"
+    );
+}
+
+/// The statements of one entry of `fixtures/dialect/*.sql`.
+struct CorpusEntry {
+    id: String,
+    verdict: String,
+    text: String,
+}
+
+fn corpus() -> Vec<CorpusEntry> {
+    let mut entries = Vec::new();
+    for family in [
+        "dml",
+        "pipelines",
+        "queries",
+        "routines",
+        "session",
+        "show",
+        "tables",
+    ] {
+        let path = fixtures().join(format!("dialect/{family}.sql"));
+        let text = std::fs::read_to_string(path).unwrap();
+        for chunk in text.split("\n--@ ").skip(1) {
+            let (header, statement) = chunk.split_once('\n').unwrap_or((chunk, ""));
+            let mut fields = header.split(" | ");
+            entries.push(CorpusEntry {
+                id: fields.next().unwrap().to_string(),
+                verdict: fields.next().unwrap().to_string(),
+                text: statement.trim().to_string(),
+            });
+        }
+    }
+    entries
+}
+
+fn corpus_form_problems(text: &str) -> Vec<Problem> {
+    let project = lint_vault();
+    let statements = parse_statements_tolerantly(text);
+    let world = World {
+        schemas: &project.catalog,
+        default_database: DatabaseName("analytics".to_string()),
+        kind: TextKind::Scratch,
+        models: &project.models,
+        sources: &project.sources,
+        produced_by_jinja: &[],
+    };
+    gather_problems(&SqlText::new(text), &statements, &world)
+        .into_iter()
+        .filter(|problem| problem.code == ProblemCode::UnsupportedSyntax)
+        .collect()
+}
+
+#[test]
+fn no_statement_singlestore_reads_gets_one_of_these_problems() {
+    let entries = corpus();
+    assert!(entries.len() > 1000, "{} entries", entries.len());
+    let mut read = 0;
+    for entry in &entries {
+        // `syntax` was refused as syntax; `unread` and `documented` were not read whole.
+        if matches!(entry.verdict.as_str(), "syntax" | "unread" | "documented") {
+            continue;
+        }
+        read += 1;
+        let found = corpus_form_problems(&entry.text);
+        assert!(
+            found.is_empty(),
+            "{} ({}): {}\n{found:#?}",
+            entry.id,
+            entry.verdict,
+            entry.text
+        );
+    }
+    assert!(read > 700, "{read} statements read by SingleStore");
+}
+
+#[test]
+fn each_form_is_found_in_the_entry_singlestore_refused_for_it() {
+    let blocks = golden_blocks("unsupported-syntax");
+    let entries = corpus();
+    let refused = [
+        ("query-036", 0),
+        ("query-191", 1),
+        ("query-190", 2),
+        ("query-231", 3),
+        ("query-230", 4),
+        ("table-061", 5),
+        ("table-062", 5),
+        ("table-145", 6),
+        ("query-194", 7),
+        ("query-193", 8),
+        ("query-183", 9),
+    ];
+    for (id, block) in refused {
+        let entry = entries.iter().find(|entry| entry.id == id).unwrap();
+        assert_eq!(entry.verdict, "syntax", "{id}");
+        let found = corpus_form_problems(&entry.text);
+        assert_eq!(found.len(), 1, "{id}: {}\n{found:#?}", entry.text);
+        assert_eq!(found[0].message, blocks[block], "{id}");
+    }
+}

@@ -32,6 +32,7 @@ not-a-ref             warning  a model read by its table name instead of through
 jinja                 error    a Jinja tag that is not complete or does not render
 unsupported-function  error    a function SingleStore refuses in a query
 argument-count        error    a function called with a number of arguments it never takes
+unsupported-syntax    error    a form of SQL that SingleStore refuses
 ```
 
 ## unknown-column
@@ -260,6 +261,82 @@ In a scratch file, `select nullif(amount) from analytics.sat_order`:
 Nothing is said about a name the catalogue does not hold (it may be a function of your own
 database), about a count that was not measured as refused, or about a call inside a Jinja call
 that changed since the last save.
+
+## unsupported-syntax
+
+A form SingleStore refuses as a syntax error, that other databases accept. Severity `error`;
+the place is the form itself (for a join without `on`, the table that lacks it). Each of the
+forms below was refused by SingleStore when it was measured. The same words in a form it
+accepts are no problem: `group by rollup (…)`, `like`, `column::key`, `limit`, `create view`,
+`create or replace procedure`, a `join` or `cross join` without `on`. Each fenced block is one
+whole message. In a scratch file:
+
+`select hub_order_hkey, sum(amount) from analytics.sat_order group by hub_order_hkey with rollup`.
+Place `1:85-1:96`.
+
+```
+SingleStore does not accept `with rollup`. Write `group by rollup (a, b)` instead, with your columns in the brackets.
+```
+
+`select customer_bk from analytics.hub_customer where customer_bk ilike 'a%'`. Place `1:66-1:71`.
+
+```
+SingleStore does not accept `ilike`. Write `like`, with `lower()` around both sides if capital letters must not count.
+```
+
+`select hub_order_hkey from analytics.sat_order qualify row_number() over (order by order_ts) = 1`.
+Place `1:48-1:55`.
+
+```
+SingleStore does not accept `qualify`. Compute the window function in a subquery or CTE, then filter on that column with `where` in the select that reads it.
+```
+
+`select customer_bk -> '$.name' from analytics.hub_customer`. Place `1:20-1:22`.
+
+```
+SingleStore does not accept `->`. To read a key of a JSON column write `column::key`.
+```
+
+`select customer_bk ->> '$.name' from analytics.hub_customer`. Place `1:20-1:23`.
+
+```
+SingleStore does not accept `->>`. To read a key of a JSON column as text write `column::%key`.
+```
+
+`create or replace table archive_orders (amount int)`. Place `1:8-1:18`.
+
+```
+SingleStore does not accept `create or replace table`. Write `drop table if exists` with the name of the table, then `create table`.
+```
+
+`create or replace view archive_orders as select amount from analytics.sat_order`. Place `1:8-1:18`.
+
+```
+SingleStore does not accept `create or replace view`. Write `create view`, or `alter view` to change a view that exists.
+```
+
+`select top 10 amount from analytics.sat_order`. Place `1:8-1:11`.
+
+```
+SingleStore does not accept `top`. Write `limit` and the number of rows at the end of the select.
+```
+
+`select amount from analytics.sat_order fetch first 10 rows only`. Place `1:40-1:45`.
+
+```
+SingleStore does not accept `fetch`. Write `limit` and the number of rows at the end of the select.
+```
+
+`select h.customer_bk from analytics.hub_customer h left join analytics.sat_order o`. Place
+`1:62-1:83`.
+
+```
+SingleStore does not accept `left join` without `on`. Write `on` and the condition that matches the rows, or `using` and the shared column.
+```
+
+No fix is offered. Nothing is said about text that Jinja wrote, or about a form that was not
+refused when measured: `right join` and `full join` without `on`, `top (10)`, and
+`create or replace` of a temporary or external table.
 
 ## also said
 

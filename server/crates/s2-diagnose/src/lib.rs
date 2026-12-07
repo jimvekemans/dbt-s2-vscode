@@ -2,6 +2,7 @@
 //! models read without `ref()` (pure: text and what the project knows in, problems
 //! out).
 
+mod forms;
 mod functions;
 mod messages;
 mod names;
@@ -31,10 +32,11 @@ pub enum ProblemCode {
     Jinja,
     UnsupportedFunction,
     ArgumentCount,
+    UnsupportedSyntax,
 }
 
 impl ProblemCode {
-    pub const ALL: [ProblemCode; 8] = [
+    pub const ALL: [ProblemCode; 9] = [
         ProblemCode::SqlSyntax,
         ProblemCode::UnknownColumn,
         ProblemCode::AmbiguousColumn,
@@ -43,6 +45,7 @@ impl ProblemCode {
         ProblemCode::Jinja,
         ProblemCode::UnsupportedFunction,
         ProblemCode::ArgumentCount,
+        ProblemCode::UnsupportedSyntax,
     ];
 
     pub fn id(self) -> &'static str {
@@ -55,6 +58,7 @@ impl ProblemCode {
             ProblemCode::Jinja => "jinja",
             ProblemCode::UnsupportedFunction => "unsupported-function",
             ProblemCode::ArgumentCount => "argument-count",
+            ProblemCode::UnsupportedSyntax => "unsupported-syntax",
         }
     }
 
@@ -64,7 +68,8 @@ impl ProblemCode {
             ProblemCode::SqlSyntax
             | ProblemCode::Jinja
             | ProblemCode::UnsupportedFunction
-            | ProblemCode::ArgumentCount => Severity::Error,
+            | ProblemCode::ArgumentCount
+            | ProblemCode::UnsupportedSyntax => Severity::Error,
             _ => Severity::Warning,
         }
     }
@@ -87,6 +92,7 @@ impl ProblemCode {
             ProblemCode::ArgumentCount => {
                 "a function called with a number of arguments it never takes"
             }
+            ProblemCode::UnsupportedSyntax => "a form of SQL that SingleStore refuses",
         }
     }
 }
@@ -171,7 +177,7 @@ pub fn gather_problems(
             StatementOutcome::Broken { problem, .. } => {
                 problems.push(convert_syntax_problem(problem))
             }
-            StatementOutcome::Parsed { statement, .. } => {
+            StatementOutcome::Parsed { statement, span } => {
                 if let Statement::Query(query) = statement.as_ref()
                     && let Some(lineage) = trace_safely(text, query, world)
                 {
@@ -180,6 +186,7 @@ pub fn gather_problems(
                 if let Statement::Query(query) = statement.as_ref() {
                     problems.extend(functions::check_functions(text, query, world));
                 }
+                problems.extend(forms::check_forms(text, statement, *span, world));
             }
         }
     }

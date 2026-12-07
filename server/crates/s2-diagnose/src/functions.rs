@@ -84,7 +84,7 @@ impl Calls<'_> {
     }
 }
 
-fn problem(code: ProblemCode, at: TextSpan, message: String) -> Problem {
+pub(crate) fn problem(code: ProblemCode, at: TextSpan, message: String) -> Problem {
     Problem {
         code,
         severity: code.severity(),
