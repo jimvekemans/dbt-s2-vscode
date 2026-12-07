@@ -17,6 +17,7 @@ interface Asked {
   server: ProjectServer;
   uri: vscode.Uri;
   line: number | undefined;
+  character: number | undefined;
 }
 
 export class QueryPlan implements vscode.TreeDataProvider<Node>, vscode.Disposable {
@@ -33,13 +34,13 @@ export class QueryPlan implements vscode.TreeDataProvider<Node>, vscode.Disposab
     this.view = vscode.window.createTreeView("dbtS2.queryPlan", { treeDataProvider: this, showCollapseAll: true });
     this.disposables.push(
       this.view,
-      vscode.commands.registerCommand(EXPLAIN_COMMAND, (arg?: unknown, line?: unknown) => this.explainIn(arg, line)),
+      vscode.commands.registerCommand(EXPLAIN_COMMAND, (arg?: unknown, line?: unknown, character?: unknown) => this.explainIn(arg, line, character)),
       vscode.commands.registerCommand("dbtS2.profile", () => this.profile()),
       vscode.commands.registerCommand("dbtS2.openRawPlan", () => this.openRaw()),
     );
   }
 
-  private async explainIn(arg: unknown, line: unknown): Promise<void> {
+  private async explainIn(arg: unknown, line: unknown, character: unknown): Promise<void> {
     const uri = typeof arg === "string" && arg !== "" ? vscode.Uri.parse(arg) : arg instanceof vscode.Uri ? arg : vscode.window.activeTextEditor?.document.uri;
     const document = vscode.workspace.textDocuments.find((doc) => doc.uri.toString() === uri?.toString());
     const route = this.projects.routeFor(document);
@@ -48,14 +49,15 @@ export class QueryPlan implements vscode.TreeDataProvider<Node>, vscode.Disposab
       void vscode.window.showInformationMessage("dbt S2 explains a model or a scratch SQL statement: open one first.");
       return;
     }
-    const at = typeof line === "number" ? line : route?.scratch ? vscode.window.activeTextEditor?.selection.active.line : undefined;
-    this.asked = { server, uri, line: at };
+    const active = route?.scratch ? vscode.window.activeTextEditor?.selection.active : undefined;
+    const at = typeof line === "number" ? { line, character: typeof character === "number" ? character : 0 } : active && { line: active.line, character: active.character };
+    this.asked = { server, uri, line: at?.line, character: at?.character };
     await this.ask(EXPLAIN_QUERY, this.asked);
   }
 
   /** Asks first, always, with the plan's estimate; explains when nothing was explained yet. */
   private async profile(): Promise<void> {
-    if (!this.asked) await this.explainIn(undefined, undefined);
+    if (!this.asked) await this.explainIn(undefined, undefined, undefined);
     const asked = this.asked;
     const prompt = this.result?.profilePrompt;
     if (!asked || !prompt) return;
@@ -66,7 +68,7 @@ export class QueryPlan implements vscode.TreeDataProvider<Node>, vscode.Disposab
   }
 
   private async ask(method: string, asked: Asked): Promise<void> {
-    const { server, uri, line } = asked;
+    const { server, uri, line, character } = asked;
     if (server.status?.connection.phase !== "live") return this.show({ type: "message", text: NOT_LIVE, icon: "plug" });
     this.running?.cancel();
     const cancel = new vscode.CancellationTokenSource();
@@ -78,6 +80,7 @@ export class QueryPlan implements vscode.TreeDataProvider<Node>, vscode.Disposab
       timeoutSeconds: Math.min(600, Math.max(1, Math.round(settings.get<number>("live.timeoutSeconds") ?? 60))),
     };
     if (line !== undefined) params.line = line;
+    if (character !== undefined) params.character = character;
     const fallbackTarget = settings.get<string>("live.fallbackTarget")?.trim();
     if (fallbackTarget) params.fallbackTarget = fallbackTarget;
     await vscode.commands.executeCommand("dbtS2.queryPlan.focus");

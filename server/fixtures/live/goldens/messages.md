@@ -262,6 +262,19 @@ itself; the log has the reason, and the next request is answered as usual.
 dbt S2 failed while answering this request; the log says why.
 ```
 
+## run-statement-none
+
+Which statement *Run Statement* (and *Explain* in a scratch file) runs: the request carries the
+cursor's line and character. The statement the cursor is in runs, from its first word to its
+`;`. Outside any statement (a blank line, a comment, after a `;`) the nearest statement above
+runs; when there is none above, the first one below. So in `select 'A'; select 'B'` the one
+the cursor is in runs, and a cursor on a comment that opens the file runs the first
+statement. Only a file without any statement answers, with:
+
+```
+There is no SQL statement in this file.
+```
+
 ## run-statement-model
 
 *Run Statement* runs a statement of a `.sql` file that is no model and no snapshot of the

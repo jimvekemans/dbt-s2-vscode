@@ -125,6 +125,7 @@ use crate::{
 /// How long a preview waits for a save of its model to be read.
 const SAVE_WAIT: Duration = Duration::from_secs(5);
 const STATEMENT_LOG_FILE: &str = "live/statements.sql";
+const NO_STATEMENT: &str = "There is no SQL statement in this file.";
 
 struct State {
     analysis: Option<Analysis>,
@@ -1880,12 +1881,11 @@ fn start_plan(
         true => {
             let text = read_text_on_screen(state, &uri);
             let line = params.line.unwrap_or_default();
-            let Some(statement) =
-                find_scratch_statement(&text, line, state.analysis.as_ref())
-            else {
-                let message =
-                    "There is no SQL statement on or above this line.".to_string();
-                return failed(ErrorCode::RequestFailed, message);
+            let character = params.character.unwrap_or_default();
+            let found =
+                find_scratch_statement(&text, line, character, state.analysis.as_ref());
+            let Some(statement) = found else {
+                return failed(ErrorCode::RequestFailed, NO_STATEMENT.to_string());
             };
             PlanOf::Scratch {
                 name: describe_scratch_file(&uri),
@@ -1967,11 +1967,14 @@ fn start_scratch_run(
         return failed(ErrorCode::RequestFailed, refusal);
     }
     let text = read_text_on_screen(state, &uri);
-    let Some(statement) =
-        find_scratch_statement(&text, params.line, state.analysis.as_ref())
-    else {
-        let message = "There is no SQL statement on or above this line.".to_string();
-        return failed(ErrorCode::RequestFailed, message);
+    let found = find_scratch_statement(
+        &text,
+        params.line,
+        params.character,
+        state.analysis.as_ref(),
+    );
+    let Some(statement) = found else {
+        return failed(ErrorCode::RequestFailed, NO_STATEMENT.to_string());
     };
     cancel_previews(connection, state);
     state.next_result_id += 1;
@@ -2458,21 +2461,26 @@ fn prepare_scratch_lenses(state: &State, uri: &str) -> Vec<CodeLens> {
         return Vec::new();
     }
     let text = read_text_on_screen(state, uri);
-    let lens = |line: u32, title: &str, name: &str| CodeLens {
+    let lens = |line: u32, character: u32, title: &str, name: &str| CodeLens {
         range: Range::new(Position::new(line, 0), Position::new(line, 0)),
         command: Some(Command {
             title: title.to_string(),
             command: name.to_string(),
-            arguments: Some(vec![Value::String(uri.to_string()), Value::from(line)]),
+            arguments: Some(vec![
+                Value::String(uri.to_string()),
+                Value::from(line),
+                Value::from(character),
+            ]),
         }),
         data: None,
     };
     gather_scratch_statements(&text, state.analysis.as_ref())
         .into_iter()
         .flat_map(|statement| {
+            let (line, character) = (statement.line, statement.character);
             [
-                lens(statement.line, "Run", command::RUN_SCRATCH),
-                lens(statement.line, "Explain", command::EXPLAIN),
+                lens(line, character, "Run", command::RUN_SCRATCH),
+                lens(line, character, "Explain", command::EXPLAIN),
             ]
         })
         .collect()

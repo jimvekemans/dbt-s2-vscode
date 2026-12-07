@@ -32,8 +32,8 @@ import type { ColumnTrace } from "./trace";
 
 const SENT_SCHEME = "dbt-s2-sent";
 
-/** A model or CTE previewed, or the statement on a line of a scratch file run. */
-type Scope = PreviewScope | { kind: "scratch"; line: number };
+/** A model or CTE previewed, or the statement at a cursor of a scratch file run. */
+type Scope = PreviewScope | { kind: "scratch"; line: number; character: number };
 
 interface Preview {
   server: ProjectServer;
@@ -98,10 +98,10 @@ export class ResultsPanel implements vscode.WebviewViewProvider, vscode.TextDocu
         const position = editor?.selection.active;
         return this.previewIn(editor?.document.uri, position ? { kind: "at", position: { line: position.line, character: position.character } } : { kind: "model" });
       }),
-      vscode.commands.registerCommand(RUN_SCRATCH_COMMAND, (arg?: unknown, line?: unknown) => {
-        const editor = vscode.window.activeTextEditor;
+      vscode.commands.registerCommand(RUN_SCRATCH_COMMAND, (arg?: unknown, line?: unknown, character?: unknown) => {
+        const active = vscode.window.activeTextEditor?.selection.active;
         const uri = uriOf(arg);
-        const at = typeof line === "number" ? line : editor?.selection.active.line;
+        const at = typeof line === "number" ? { line, character: typeof character === "number" ? character : 0 } : active && { line: active.line, character: active.character };
         return this.runScratchIn(uri, at);
       }),
       vscode.commands.registerCommand("dbtS2.cancelQuery", () => this.cancel()),
@@ -206,14 +206,14 @@ export class ResultsPanel implements vscode.WebviewViewProvider, vscode.TextDocu
     await this.run({ server, uri, scope });
   }
 
-  private async runScratchIn(uri: vscode.Uri | undefined, line: number | undefined): Promise<void> {
+  private async runScratchIn(uri: vscode.Uri | undefined, at: { line: number; character: number } | undefined): Promise<void> {
     const document = vscode.workspace.textDocuments.find((doc) => doc.uri.toString() === uri?.toString());
     const route = this.projects.routeFor(document);
-    if (!uri || !route || line === undefined) {
+    if (!uri || !route || at === undefined) {
       void vscode.window.showInformationMessage("dbt S2 runs scratch SQL: open a .sql file that is no model of a dbt project first.");
       return;
     }
-    await this.run({ server: route.server, uri, scope: { kind: "scratch", line } });
+    await this.run({ server: route.server, uri, scope: { kind: "scratch", line: at.line, character: at.character } });
   }
 
   private async run(preview: Preview): Promise<void> {
@@ -259,7 +259,7 @@ export class ResultsPanel implements vscode.WebviewViewProvider, vscode.TextDocu
     const uri = preview.uri.toString();
     const timeoutSeconds = this.timeoutSeconds(server);
     if (scope.kind === "scratch") {
-      const params: ScratchRunParams = { textDocument: { uri }, line: scope.line, rowLimit: this.rowLimit, timeoutSeconds };
+      const params: ScratchRunParams = { textDocument: { uri }, line: scope.line, character: scope.character, rowLimit: this.rowLimit, timeoutSeconds };
       return server.request<PreviewResult>(RUN_SCRATCH, params, token);
     }
     const params: PreviewParams = { textDocument: { uri }, scope, rowLimit: this.rowLimit, timeoutSeconds, unsaved: document?.isDirty ?? false };

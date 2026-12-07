@@ -1763,7 +1763,7 @@ fn open_scratch(client: &mut Client, text: &str) -> String {
 }
 
 fn run_scratch(client: &mut Client, uri: &str, line: u32) -> Value {
-    let params = json!({"textDocument": {"uri": uri}, "line": line, "rowLimit": 2,
+    let params = json!({"textDocument": {"uri": uri}, "character": 0, "line": line, "rowLimit": 2,
                         "timeoutSeconds": 60});
     let id = client.send_request("dbtS2/runScratch", params);
     client.wait_for_answer(&id).unwrap()
@@ -1797,7 +1797,7 @@ fn a_scratch_select_runs_through_the_guard() {
         "{lenses}"
     );
     assert_eq!(lenses[2]["command"]["title"], "Run");
-    assert_eq!(lenses[2]["command"]["arguments"], json!([uri, 3]));
+    assert_eq!(lenses[2]["command"]["arguments"], json!([uri, 3, 0]));
     assert_eq!(lenses[3]["command"]["title"], "Explain");
 
     let result = run_scratch(&mut client, &uri, 4);
@@ -1823,7 +1823,7 @@ fn a_scratch_select_runs_through_the_guard() {
 fn run_statement_answers_only_for_scratch_sql() {
     let (mut client, connector) = start_live_client("scratch-kinds");
     let ask = |client: &mut Client, relative: &str| {
-        let params = json!({"textDocument": {"uri": client.uri(relative)}, "line": 0,
+        let params = json!({"textDocument": {"uri": client.uri(relative)}, "line": 0, "character": 0,
                             "rowLimit": 2, "timeoutSeconds": 60});
         let id = client.send_request("dbtS2/runScratch", params);
         client.wait_for_answer(&id)
@@ -1855,6 +1855,12 @@ fn run_statement_answers_only_for_scratch_sql() {
         ask(&mut client, "analyses/look.sql").unwrap()["outcome"],
         "rows"
     );
+    std::fs::write(client.project.join("analyses/none.sql"), "-- nothing yet\n")
+        .unwrap();
+    assert_eq!(
+        ask(&mut client, "analyses/none.sql").unwrap_err(),
+        golden("run-statement-none")
+    );
     client.shutdown();
 }
 
@@ -1863,7 +1869,7 @@ fn live_requests_after_shutdown_are_refused() {
     let uri = open_scratch(&mut client, "select 1 as one;\n");
     let sent = connector.warehouse.sent().len();
     client.request("shutdown", Value::Null);
-    let scratch = json!({"textDocument": {"uri": uri}, "line": 0, "rowLimit": 2,
+    let scratch = json!({"textDocument": {"uri": uri}, "character": 0, "line": 0, "rowLimit": 2,
                          "timeoutSeconds": 60});
     let refused = client.ask("dbtS2/runScratch", scratch).unwrap_err();
     assert_eq!(refused, "shutting down");
@@ -2117,7 +2123,7 @@ fn a_crash_while_answering_costs_one_answer() {
     let (mut client, _) = start_live_client("live-crash");
     let uri =
         open_scratch(&mut client, "select 'crash_here' as c;\nselect 1 as one;\n");
-    let params = json!({"textDocument": {"uri": uri}, "line": 0, "rowLimit": 2,
+    let params = json!({"textDocument": {"uri": uri}, "character": 0, "line": 0, "rowLimit": 2,
                         "timeoutSeconds": 60});
     let id = client.send_request("dbtS2/runScratch", params);
     let started = Instant::now();
@@ -2144,7 +2150,7 @@ fn a_replaced_profile_sends_nothing() {
         "select sleep(30) as linger;\nselect 1 as one;\n",
     );
     let run = |client: &mut Client, line: u32| {
-        let params = json!({"textDocument": {"uri": uri}, "line": line, "rowLimit": 2,
+        let params = json!({"textDocument": {"uri": uri}, "character": 0, "line": line, "rowLimit": 2,
                             "timeoutSeconds": 60});
         client.send_request("dbtS2/runScratch", params)
     };

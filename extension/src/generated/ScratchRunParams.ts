@@ -3,9 +3,10 @@ import type { DocumentRef } from "./DocumentRef";
 
 export type ScratchRunParams = { textDocument: DocumentRef, 
 /**
- * 0-based: the statement on this line, or the last one that starts before it.
+ * The cursor, 0-based, the character in UTF-16 units: the statement it is in, from
+ * its first word to its `;`; outside any, the nearest one above, else the first.
  */
-line: number, 
+line: number, character: number, 
 /**
  * As for a preview.
  */

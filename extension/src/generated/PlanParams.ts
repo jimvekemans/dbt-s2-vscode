@@ -8,10 +8,10 @@ export type PlanParams = { textDocument: DocumentRef,
  */
 scope: PreviewScope, 
 /**
- * Of a scratch file: the statement on this 0-based line, or the last one that
- * starts before it.
+ * Of a scratch file: the cursor, 0-based, the character in UTF-16 units. The
+ * statement it is in runs; outside any, the nearest one above, else the first.
  */
-line?: number, 
+line?: number, character?: number, 
 /**
  * Seconds after which the statement is stopped on the warehouse, 1 to 600.
  */

@@ -604,11 +604,14 @@ pub struct PlanParams {
     pub text_document: DocumentRef,
     /// Of a model; ignored for a scratch file.
     pub scope: PreviewScope,
-    /// Of a scratch file: the statement on this 0-based line, or the last one that
-    /// starts before it.
+    /// Of a scratch file: the cursor, 0-based, the character in UTF-16 units. The
+    /// statement it is in runs; outside any, the nearest one above, else the first.
     #[serde(default)]
     #[ts(optional)]
     pub line: Option<u32>,
+    #[serde(default)]
+    #[ts(optional)]
+    pub character: Option<u32>,
     /// Seconds after which the statement is stopped on the warehouse, 1 to 600.
     pub timeout_seconds: u32,
     #[serde(default)]
@@ -690,8 +693,10 @@ pub struct PlanStep {
 #[ts(export_to = "ScratchRunParams.ts")]
 pub struct ScratchRunParams {
     pub text_document: DocumentRef,
-    /// 0-based: the statement on this line, or the last one that starts before it.
+    /// The cursor, 0-based, the character in UTF-16 units: the statement it is in, from
+    /// its first word to its `;`; outside any, the nearest one above, else the first.
     pub line: u32,
+    pub character: u32,
     /// As for a preview.
     pub row_limit: u32,
     pub timeout_seconds: u32,
