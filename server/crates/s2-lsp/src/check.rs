@@ -15,10 +15,12 @@ use s2_live::{
 use s2_project::NodeId;
 use s2_sourcemap::TextSpan;
 
-use crate::analysis::{Analysis, CheckedColumns, FileIndex, hash_compiled_sql};
-use crate::dbt_runs::locate_name_in;
+use crate::analysis::{
+    Analysis, CheckedColumns, FileIndex, RenderIndex, hash_compiled_sql,
+};
 use crate::preview::{CancelToken, LiveConnection};
 use crate::protocol::{CheckOutcomeName, CheckParams, CheckResult, ResultColumnType};
+use s2_sql::sqlparser::tokenizer::Token;
 
 /// The source of every problem a check publishes.
 pub const WAREHOUSE_SOURCE: &str = "dbt S2 (warehouse)";
@@ -187,12 +189,15 @@ pub(crate) fn locate_rejection(
     message: &str,
 ) -> Range {
     let located = match locate_warehouse_error(code, message) {
-        ErrorTarget::Name(name) => {
-            locate_name_in(analysis, &file.path, &name).map(|place| {
-                Range::new(
-                    Position::new(place.start.line, place.start.character),
-                    Position::new(place.end.line, place.end.character),
-                )
+        ErrorTarget::Name { qualifier, name } => {
+            let render = find_checked_render(file, resolved);
+            render.and_then(|render| {
+                let span = find_reference(
+                    render.compiled.as_str(),
+                    qualifier.as_deref(),
+                    &name,
+                )?;
+                to_range(analysis.location_in_file(file, render, span)?)
             })
         }
         ErrorTarget::Near { text, line } => {
@@ -201,6 +206,53 @@ pub(crate) fn locate_rejection(
         ErrorTarget::Model => None,
     };
     located.unwrap_or_else(|| first_line(file))
+}
+
+fn find_checked_render<'a>(
+    file: &'a FileIndex,
+    resolved: &ResolvedStatement,
+) -> Option<&'a RenderIndex> {
+    file.renders
+        .iter()
+        .find(|render| render.variant == resolved.variant)
+        .or_else(|| file.renders.first())
+}
+
+/// The first `qualifier.name` in the SQL, else its first `name`; the span covers both
+/// parts.
+fn find_reference(sql: &str, qualifier: Option<&str>, name: &str) -> Option<TextSpan> {
+    let tokens = s2_sql::locate_tokens(sql)?;
+    let words: Vec<&s2_sql::LocatedToken> = tokens
+        .iter()
+        .filter(|located| !matches!(located.token, Token::Whitespace(_)))
+        .collect();
+    let is_word = |located: &s2_sql::LocatedToken, text: &str| matches!(&located.token, Token::Word(word) if word.value.eq_ignore_ascii_case(text));
+    let qualified = qualifier.and_then(|qualifier| {
+        words.windows(3).find_map(|three| {
+            let [first, dot, last] = three else {
+                return None;
+            };
+            (is_word(first, qualifier)
+                && matches!(dot.token, Token::Period)
+                && is_word(last, name))
+            .then(|| TextSpan::new(first.span.start, last.span.end))
+        })
+    });
+    qualified.or_else(|| {
+        words
+            .iter()
+            .find(|located| is_word(located, name))
+            .map(|located| located.span)
+    })
+}
+
+fn to_range(location: crate::protocol::FileLocation) -> Option<Range> {
+    let point =
+        |at: &crate::protocol::TextPosition| Position::new(at.line, at.character);
+    Some(Range::new(
+        point(&location.range.start),
+        point(&location.range.end),
+    ))
 }
 
 fn locate_near(

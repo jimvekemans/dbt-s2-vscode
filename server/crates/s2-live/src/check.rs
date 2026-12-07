@@ -168,8 +168,12 @@ pub fn compare_engine_columns(
 /// What in the statement a rejection names.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ErrorTarget {
-    /// A column (1054) or a table (1146), by its last name part.
-    Name(String),
+    /// A column (1054), with the qualifier the engine names it by, or a table (1146),
+    /// by its last name part.
+    Name {
+        qualifier: Option<String>,
+        name: String,
+    },
     /// A syntax error (1064): the text after `near`, and the line of the statement
     /// it starts on, 1-based.
     Near { text: String, line: Option<usize> },
@@ -183,17 +187,23 @@ pub fn locate_warehouse_error(code: i32, message: &str) -> ErrorTarget {
         let end = start + message[start..].find('\'')?;
         Some(message[start..end].to_string())
     };
-    let last_part = |name: String| match name.rsplit_once('.') {
-        Some((_, last)) => last.to_string(),
-        None => name,
+    let split = |name: String| match name.rsplit_once('.') {
+        Some((before, last)) => {
+            let qualifier = before.rsplit('.').next().unwrap_or(before);
+            (Some(qualifier.to_string()), last.to_string())
+        }
+        None => (None, name),
     };
     let target = match code {
         1054 => quoted_after("Unknown column '")
-            .map(last_part)
-            .map(ErrorTarget::Name),
+            .map(split)
+            .map(|(qualifier, name)| ErrorTarget::Name { qualifier, name }),
         1146 => quoted_after("Table '")
-            .map(last_part)
-            .map(ErrorTarget::Name),
+            .map(split)
+            .map(|(_, name)| ErrorTarget::Name {
+                qualifier: None,
+                name,
+            }),
         1064 => read_near(message),
         _ => None,
     };
@@ -333,7 +343,10 @@ mod tests {
     fn unknown_column_error_maps_to_its_reference() {
         assert_eq!(
             locate_warehouse_error(1054, "Unknown column 'o.statuss' in 'field list'"),
-            ErrorTarget::Name("statuss".to_string())
+            ErrorTarget::Name {
+                qualifier: Some("o".to_string()),
+                name: "statuss".to_string()
+            }
         );
     }
 
@@ -344,7 +357,10 @@ mod tests {
                 1146,
                 "Table 'dbt_s2_fixture.raw_regions' doesn't exist"
             ),
-            ErrorTarget::Name("raw_regions".to_string())
+            ErrorTarget::Name {
+                qualifier: None,
+                name: "raw_regions".to_string()
+            }
         );
         assert_eq!(locate_warehouse_error(1045, "denied"), ErrorTarget::Model);
     }

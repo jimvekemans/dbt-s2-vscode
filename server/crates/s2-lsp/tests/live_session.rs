@@ -36,7 +36,7 @@ const FRESH_PROCESS: &str = "DBT_S2_TEST_FRESH_PROCESS";
 
 type Test = (&'static str, fn());
 
-const TESTS: [Test; 31] = [
+const TESTS: [Test; 32] = [
     (
         "nothing_connects_before_an_explicit_go_live",
         nothing_connects_before_an_explicit_go_live,
@@ -81,6 +81,10 @@ const TESTS: [Test; 31] = [
     (
         "a_rejected_check_is_placed_on_the_template",
         a_rejected_check_is_placed_on_the_template,
+    ),
+    (
+        "an_unknown_column_is_placed_on_the_reference_the_engine_names",
+        an_unknown_column_is_placed_on_the_reference_the_engine_names,
     ),
     (
         "lineage_differing_from_the_warehouse_is_said",
@@ -645,6 +649,9 @@ impl Warehouse for ShopWarehouse {
         }
         if sql.contains("linger") {
             std::thread::sleep(Duration::from_millis(1_500));
+        }
+        if sql.contains("o.region") {
+            return Err(rejected(1054, "Unknown column 'o.region' in 'field list'"));
         }
         if sql.contains("statuss") {
             return Err(rejected(1054, "Unknown column 'statuss' in 'field list'"));
@@ -1541,6 +1548,26 @@ fn a_rejected_check_is_placed_on_the_template() {
     assert!(
         client.warehouse_problems(file).is_empty(),
         "fixed, then gone"
+    );
+    client.shutdown();
+}
+
+fn an_unknown_column_is_placed_on_the_reference_the_engine_names() {
+    let (mut client, _) = start_live_client("check-qualified");
+    let file = "models/marts/customer_orders.sql";
+    client.save_replacing(
+        file,
+        "    c.region,\n",
+        "    c.region,\n    o.region as order_region,\n",
+    );
+    let id = client.check(file);
+    let result = client.wait_for_answer(&id).unwrap();
+    assert_eq!(result["outcome"], "rejected", "{result}");
+    let problems = client.warehouse_problems(file);
+    assert_eq!(
+        problems[0]["range"],
+        json!({"start": {"line": 2, "character": 4}, "end": {"line": 2, "character": 12}}),
+        "{problems:?}"
     );
     client.shutdown();
 }
