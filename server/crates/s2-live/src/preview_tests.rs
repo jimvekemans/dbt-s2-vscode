@@ -1758,6 +1758,35 @@ fn computed_models_stand_in_the_order_of_what_they_read() {
     ])
     .unwrap_err();
     assert_eq!(refused.message(), golden("upstream-cycle"));
+
+    let beside = resolve(vec![
+        model(
+            "zz_base",
+            "select order_id from `dbt_s2_fixture`.`aa_mid`",
+            &[],
+        ),
+        model(
+            "aa_mid",
+            "select order_id from `dbt_s2_fixture`.`zz_base`",
+            &[],
+        ),
+        model(
+            "mm_third",
+            "select order_id from `dbt_s2_fixture`.`aa_mid`",
+            &[],
+        ),
+        model(
+            "customer_orders",
+            "select order_id from `dbt_s2_fixture`.`aa_mid`, `dbt_s2_fixture`.`mm_third`",
+            &[],
+        ),
+    ])
+    .unwrap_err();
+    assert_eq!(
+        beside.message(),
+        golden("upstream-cycle"),
+        "mm_third only reads the cycle, it is not on it"
+    );
 }
 
 #[test]
@@ -1783,6 +1812,36 @@ fn a_cte_named_like_one_dbt_s2_adds_is_refused() {
     )
     .unwrap_err();
     assert_eq!(refused.message(), golden("upstream-cte-name-taken"));
+}
+
+#[test]
+fn a_cte_named_like_one_dbt_s2_adds_names_the_model_that_holds_it() {
+    let mut project = shop_project();
+    for node in [
+        model(
+            "up",
+            "with `__s2__up` as (select 1 as order_id) select order_id from `__s2__up`",
+            &[],
+        ),
+        model(
+            "customer_orders",
+            "select order_id from `dbt_s2_fixture`.`up`",
+            &["up"],
+        ),
+    ] {
+        project.nodes.insert(node.id.clone(), node);
+    }
+    let refused = resolve_with(
+        &project,
+        "customer_orders",
+        UpstreamPolicy::default(),
+        &FakeTables::fixture(),
+    )
+    .unwrap_err();
+    assert_eq!(
+        refused.message(),
+        golden("upstream-cte-name-taken-upstream")
+    );
 }
 
 #[test]

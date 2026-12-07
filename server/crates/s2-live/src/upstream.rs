@@ -288,17 +288,27 @@ pub(crate) fn substitute_upstream(
         }
         Ok(writer(read)?.and_then(|model| renames.get(&model.id).cloned()))
     };
-    let mut taken_names = gather_cte_names(text);
-    for known in &inlined {
-        taken_names.extend(gather_cte_names(&known.text));
-    }
-    if let Some(known) = inlined
+    let holds =
+        |sql: &str, cte: &str| gather_cte_names(sql).contains(&cte.to_lowercase());
+    let clash = inlined
         .iter()
-        .find(|known| taken_names.contains(&known.cte.to_lowercase()))
-    {
+        .find(|known| holds(text, &known.cte))
+        .map(|known| (None, known))
+        .or_else(|| {
+            inlined.iter().find_map(|known| {
+                let holder =
+                    inlined.iter().find(|other| holds(&other.text, &known.cte));
+                holder.map(|holder| (Some(holder), known))
+            })
+        });
+    if let Some((holder, known)) = clash {
+        let holder = match holder {
+            Some(holder) => format!("upstream model {}", holder.node.name),
+            None => "it".to_string(),
+        };
         return Err(no_anchor(&format!(
-            "it has a CTE named {}, the name dbt S2 gives {} when it computes it on the \
-             fly; rename that CTE",
+            "{holder} has a CTE named {}, the name dbt S2 gives {} when it computes it on \
+             the fly; rename that CTE",
             known.cte, known.node.name
         )));
     }
@@ -364,11 +374,7 @@ fn order_by_reads<'a>(
                 .all(|cte| ordered.iter().any(|done| done.cte == *cte))
         });
         let Some(ready) = ready else {
-            let mut names: Vec<&str> = left
-                .iter()
-                .map(|(known, _)| known.node.name.as_str())
-                .collect();
-            names.sort_unstable();
+            let names = find_cycle(&left);
             let (last, first) = names.split_last().unwrap_or((&"", &[]));
             return Err(CannotResolve::NoAnchor {
                 model: node.name.clone(),
@@ -382,6 +388,42 @@ fn order_by_reads<'a>(
         ordered.push(left.remove(ready).0);
     }
     Ok(ordered)
+}
+
+/// The names, sorted, of the models of the first cycle among those that wait for each
+/// other; a model that only reads a cycle is not on it.
+fn find_cycle<'a>(left: &'a [(Inlined, BTreeSet<String>)]) -> Vec<&'a str> {
+    let reached = |from: usize| {
+        let mut seen: BTreeSet<usize> = BTreeSet::new();
+        let mut open = vec![from];
+        while let Some(at) = open.pop() {
+            for cte in &left[at].1 {
+                let next = left.iter().position(|(known, _)| known.cte == *cte);
+                if let Some(next) = next
+                    && seen.insert(next)
+                {
+                    open.push(next);
+                }
+            }
+        }
+        seen
+    };
+    let reach: Vec<BTreeSet<usize>> = (0..left.len()).map(reached).collect();
+    let name = |at: usize| left[at].0.node.name.as_str();
+    let first = (0..left.len())
+        .filter(|at| reach[*at].contains(at))
+        .min_by_key(|at| name(*at));
+    let mut names: Vec<&str> = match first {
+        Some(first) => (0..left.len())
+            .filter(|at| {
+                *at == first || reach[first].contains(at) && reach[*at].contains(&first)
+            })
+            .map(name)
+            .collect(),
+        None => (0..left.len()).map(name).collect(),
+    };
+    names.sort_unstable();
+    names
 }
 
 /// `__s2__<model>`, unique without case among the CTEs added.

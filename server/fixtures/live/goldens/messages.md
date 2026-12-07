@@ -397,6 +397,15 @@ CTE of that name, nothing is sent.
 Cannot preview customer_orders: it has a CTE named __s2__stg_customers, the name dbt S2 gives stg_customers when it computes it on the fly; rename that CTE.
 ```
 
+## upstream-cte-name-taken-upstream
+
+The same, when the CTE is in an upstream model's SQL: the sentence names the model that
+holds it.
+
+```
+Cannot preview customer_orders: upstream model up has a CTE named __s2__up, the name dbt S2 gives up when it computes it on the fly; rename that CTE.
+```
+
 ## upstream-case
 
 A missing table is the model whose table it spells exactly; without one, the only model whose
@@ -409,7 +418,8 @@ Cannot preview customer_orders: dbt_s2_fixture.DUP may be the table of Dup or of
 ## upstream-cycle
 
 The models computed on the fly stand in the order of the tables each one's compiled SQL reads.
-When they read each other's tables, nothing is sent.
+When they read each other's tables, nothing is sent, and the sentence names the models on
+that cycle, not the ones that only read it.
 
 ```
 Cannot preview customer_orders: upstream models aa_mid and zz_base read each other's tables, so they cannot be computed on the fly.
