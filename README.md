@@ -30,7 +30,7 @@ The extension starts a language server, `dbt-s2`, written in Rust. It embeds the
 The package is built for Linux on x86-64 (glibc 2.34 or newer: Debian 12, Ubuntu 22.04, RHEL/UBI 9 and 10, and the team's devcontainer).
 
 ```sh
-code --install-extension dbt-s2-linux-x64-0.4.0.vsix
+code --install-extension dbt-s2-linux-x64-0.4.1.vsix
 ```
 
 or, in VS Code: Extensions view, `...` menu, *Install from VSIX...*. Inside a devcontainer, install it in the container (the Extensions view offers *Install in Dev Container*).

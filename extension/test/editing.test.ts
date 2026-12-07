@@ -139,9 +139,11 @@ const NOT_COMMANDS = new Map([
   ["Save as CSV…", "src/webview/results/ResultsApp.tsx"],
   ["Open SQL", "src/webview/results/ResultsApp.tsx"],
   ["Show Call Hierarchy", ""],
+  ["Describe customer_keys in customer_keys.yml", "../server/fixtures/edit/goldens/changes.md"],
+  ["Add 1 column to customers_current.yml", "../server/fixtures/edit/goldens/changes.md"],
 ]);
 
-test("everything_the_page_promises_for_0_4_0_exists", (t) => {
+test("everything_the_page_promises_before_0_5_0_exists", (t) => {
   const page = fs.readFileSync(path.join(repoDir, "docs/moving-from-dbt-power-user.md"), "utf8");
   const titles = new Set<string>(manifest.contributes.commands.map((c: { title: string }) => c.title));
   const settings = new Set(Object.keys(manifest.contributes.configuration.properties));
@@ -154,13 +156,13 @@ test("everything_the_page_promises_for_0_4_0_exists", (t) => {
     ...tableRows(page, "Settings that have a successor").map((cells) => ({ text: cells[1], from: cells[1].includes("(0.5.0)") ? "0.5.0" : "0.4.0" })),
   ];
   for (const { text, from } of rows) {
-    const only05 = !from.includes("0.4.0");
+    const only05 = !from.includes("0.4.");
     const names = [...text.matchAll(/(?<!\*)\*([^*]+)\*(?!\*)/g)].map((m) => m[1]);
     const keys = [...text.matchAll(/\*\*((?:Ctrl|Alt|Shift|F\d)[^*]*)\*\*/g)].map((m) => m[1]);
     const settingNames = [...text.matchAll(/`(dbtS2\.[\w.]+)`/g)].map((m) => m[1]);
     const found = (what: string, ok: boolean) => {
       if (ok) return;
-      // A row for 0.5.0, or for 0.4.0 with a part in 0.5.0: listed, not failed.
+      // A row for 0.5.0, or an earlier one with a part in 0.5.0: listed, not failed.
       if (only05 || from.includes("0.5.0")) notYet.push(what);
       else missing.push(what);
     };
