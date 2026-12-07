@@ -958,7 +958,9 @@ async function liveChecks() {
     await ed.edit((edit) => edit.replace(whole, "    c.regionn,"));
     await ed.document.save();
     const [found] = await waitFor(() => (fromWarehouse().length > 0 ? fromWarehouse() : undefined), 30000, "the warehouse's problem on customer_orders");
-    check(/^Unknown column '(c\.)?regionn' in 'field list' \(SingleStore 1054\)$/.test(found.message), `message: ${found.message}`);
+    const expected = golden("diagnostic-unknown-column").replace("o.statuss", "c.regionn");
+    check(found.message === expected, `message: ${found.message}, expected: ${expected}`);
+    check(found.severity === vscode.DiagnosticSeverity.Error, `severity ${SEVERITY[found.severity]}`);
     check(found.range.start.line === line && found.range.start.character === 6, `placed at ${found.range.start.line + 1}:${found.range.start.character + 1}, expected ${line + 1}:7`);
     await vscode.commands.executeCommand("workbench.actions.view.problems");
     await sleep(1200);
@@ -984,10 +986,14 @@ async function liveChecks() {
     await pressKeys("Enter", "Enter", 13, CTRL);
     const name = path.basename(doc.uri.path);
     const header = await waitForHeader((h) => h.startsWith(`${name} · line 3 · default · `), 30000, "the scratch header");
-    check(/ · 200 rows, more exist · [\d.]+ s$/.test(header), `header: ${header}`);
+    // The golden's `<rows> · <time>`: the same words for a scratch statement as for a CTE.
+    const [capped] = golden("result-header-cte-capped").match(/\d+ rows, more exist/);
+    check(new RegExp(` · ${capped} · [\\d.]+ s$`).test(header), `header: ${header}`);
     await headerWhole(header);
     await settled();
-    return { header, lenses, shot: shot("14 scratch run") };
+    const heads = await inResults("(d) => [...d.querySelectorAll('.head-cell .head-name')].map(h => h.innerText)");
+    check(["order_id", "amount"].every((column) => heads.includes(column)), `the grid's columns: ${JSON.stringify(heads)}`);
+    return { header, lenses, heads, shot: shot("14 scratch run") };
   });
 
   await step("15 Explain: the plan of customer_orders in Query Plan, flagged steps first", async () => {
@@ -1002,8 +1008,30 @@ async function liveChecks() {
     check(shown.rows[0] === "2 steps move rows between leaves", `first row: ${shown.rows[0]}`);
     check(shown.rows.some((r) => r.startsWith("Broadcast")), `rows: ${shown.rows.join(" | ")}`);
     check(shown.rows.some((r) => r.startsWith("ColumnStoreScan dbt_s2_fixture.raw_orders")), `rows: ${shown.rows.join(" | ")}`);
+    check(/^customer_orders · default · plan · [\d.]+ s · 1 computed on the fly$/.test(shown.message), `the plan's header: ${shown.message}`);
     await sleep(800);
     return { rows: shown.rows.slice(0, 8), message: shown.message, shot: shot("15 query plan") };
+  });
+
+  await step("15b Explain with unsaved changes: the header says the plan is of the saved version", async () => {
+    const ed = await open("models/marts/order_payments.sql");
+    await ed.edit((edit) => edit.insert(new vscode.Position(ed.document.lineCount - 1, 0), "-- not saved\n"));
+    check(ed.document.isDirty, "the edit left the file clean");
+    await vscode.commands.executeCommand("dbtS2.explain");
+    const header = await waitFor(
+      () => cdp.workbench("(() => { const p = [...document.querySelectorAll('.pane')].find(p => (p.querySelector('.pane-header')?.innerText || '').toUpperCase().includes('QUERY PLAN')); const m = p?.querySelector('.message, .tree-explorer-viewlet-tree-view-message')?.innerText || ''; return m.startsWith('order_payments') ? m : undefined; })()"),
+      30000,
+      "the plan of order_payments",
+    );
+    // The golden's header, whose time is whatever the plan took.
+    const [head, tail] = golden("plan-header-unsaved").split("0.1 s");
+    check(header.startsWith(head) && header.endsWith(tail) && /^[\d.]+ s$/.test(header.slice(head.length, header.length - tail.length)), `the plan's header: ${header}`);
+    await sleep(800);
+    const shotName = shot("15b plan of the saved version");
+    await focusEditor();
+    await vscode.commands.executeCommand("workbench.action.files.revert");
+    await waitFor(() => !editor().document.isDirty, 5000, "the unsaved change to be reverted");
+    return { header, shot: shotName };
   });
 
   await step("16 Go Offline: 100.0% certain · offline, and the age in the tooltip", async () => {
