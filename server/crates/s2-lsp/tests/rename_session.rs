@@ -76,8 +76,8 @@ const TESTS: &[Test] = &[
         a_prepare_rename_does_not_cancel_a_running_rename,
     ),
     (
-        "a_model_saved_with_a_byte_order_mark_does_not_block_a_rename",
-        a_model_saved_with_a_byte_order_mark_does_not_block_a_rename,
+        "a_model_saved_with_a_byte_order_mark_is_renamed_where_the_editor_shows_it",
+        a_model_saved_with_a_byte_order_mark_is_renamed_where_the_editor_shows_it,
     ),
 ];
 
@@ -1072,10 +1072,25 @@ fn a_prepare_rename_does_not_cancel_a_running_rename() {
     client.shutdown();
 }
 
-fn a_model_saved_with_a_byte_order_mark_does_not_block_a_rename() {
-    let marked = ("models/marts/marked.sql", "\u{feff}select 1 as one\n");
-    let mut client = Client::start("byte-order-mark", &[marked]);
+fn a_model_saved_with_a_byte_order_mark_is_renamed_where_the_editor_shows_it() {
+    const MARKED: &str = "models/marts/marked.sql";
+    // The editor shows the file without its mark, and counts characters without it.
+    let shown = "select hub_customer_hkey from {{ ref('hub_customer') }}\n";
+    let saved = format!("\u{feff}{shown}");
+    let mut client = Client::start("byte-order-mark", &[(MARKED, &saved)]);
     let edit = client.rename(HUB, HUB_KEY, "customer_hkey").unwrap();
-    assert!(edit["documentChanges"].as_array().unwrap().len() > 5);
+    let edits = client.describe_edits(&edit, &[(MARKED, shown)]);
+    let expected =
+        format!("{MARKED} 1:8 hub_customer_hkey → customer_hkey as hub_customer_hkey");
+    assert!(edits.contains(&expected), "{edits:#?}");
+
+    client.open(MARKED, shown);
+    let found = client.prepare_rename(MARKED, (0, 7)).unwrap();
+    assert_eq!(
+        found,
+        json!({"range": {"start": {"line": 0, "character": 7},
+                         "end": {"line": 0, "character": 24}},
+               "placeholder": "hub_customer_hkey"})
+    );
     client.shutdown();
 }

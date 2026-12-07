@@ -13,12 +13,11 @@ use lsp_types::{
 use s2_refactor::{ChangeSet, ProjectFiles, Proof, describe_change_set};
 use s2_sql::{SqlText, TextSpan};
 
-use crate::analysis::range_of;
 use crate::protocol::{
     ChangePlace, ChangePlacesParams, PlannedEdit, PlannedRename, TextPosition,
     TextRange,
 };
-use crate::refactor::ports::EditorFiles;
+use crate::refactor::ports::{EditorFiles, editor_range_of};
 
 /// Whether the editor applies the edit at once or shows it first.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -127,7 +126,7 @@ pub fn prepare_workspace_edit(
 
 fn prepare_text_edit(text: &SqlText, span: TextSpan, new_text: &str) -> TextEdit {
     TextEdit {
-        range: to_lsp_range(range_of(text, span)),
+        range: to_lsp_range(editor_range_of(text, span)),
         new_text: new_text.to_string(),
     }
 }
@@ -178,7 +177,7 @@ pub fn prepare_change_places(
         let text = files.read_file(file).unwrap_or_default();
         ChangePlace {
             uri: files.uri_of(file),
-            range: range_of(&SqlText::new(&text), span),
+            range: editor_range_of(&SqlText::new(&text), span),
             place: format!("{}:{line}:{column}", file.display()),
             reason: reason.to_string(),
         }
@@ -189,7 +188,7 @@ pub fn prepare_change_places(
         for edit in changes.edits.iter().filter(|edit| &edit.file == file) {
             edits.push(PlannedEdit {
                 uri: files.uri_of(file),
-                range: range_of(&text, edit.span),
+                range: editor_range_of(&text, edit.span),
                 new_text: edit.text.clone(),
             });
         }

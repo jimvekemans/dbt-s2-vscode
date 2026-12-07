@@ -13,10 +13,9 @@ use s2_refactor::{
     ChangeSet, ProjectFiles, Refusal, World, count_star_columns, describe_refusal,
     find_model_entry_at, plan_expand_star, plan_qualify, plan_yaml_columns,
 };
-use s2_sql::{SqlText, Utf16Position};
 
 use crate::refactor::edits::{Confirmation, prepare_workspace_edit};
-use crate::refactor::ports::EditorFiles;
+use crate::refactor::ports::{EditorFiles, offset_of_editor_position};
 
 /// Sentences that say a change has nothing to do at the place: no action at all.
 const NOTHING_HERE: [&str; 4] = [
@@ -51,10 +50,7 @@ pub fn gather_refactor_actions(
     let Some(text) = files.read_file(relative) else {
         return Vec::new();
     };
-    let Some(offset) = SqlText::new(&text).byte_offset_of_utf16(Utf16Position {
-        line: params.range.start.line,
-        character: params.range.start.character,
-    }) else {
+    let Some(offset) = offset_of_editor_position(&text, params.range.start) else {
         return Vec::new();
     };
     let selected = match params.range.start == params.range.end {
