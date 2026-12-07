@@ -1702,3 +1702,60 @@ fn a_read_is_the_model_whose_table_it_spells() {
         resolved.statement.as_str()
     );
 }
+
+#[test]
+fn computed_models_stand_in_the_order_of_what_they_read() {
+    let resolve = |nodes: Vec<ProjectNode>| {
+        let mut project = shop_project();
+        for node in nodes {
+            project.nodes.insert(node.id.clone(), node);
+        }
+        resolve_with(
+            &project,
+            "customer_orders",
+            UpstreamPolicy::default(),
+            &FakeTables::with(&["raw_orders"]),
+        )
+    };
+    let top = || {
+        model(
+            "customer_orders",
+            "select order_id from `dbt_s2_fixture`.`aa_mid`",
+            &["aa_mid"],
+        )
+    };
+    let resolved = resolve(vec![
+        model(
+            "zz_base",
+            "select order_id from `dbt_s2_fixture`.`raw_orders`",
+            &[],
+        ),
+        model(
+            "aa_mid",
+            "select order_id from `dbt_s2_fixture`.`zz_base`",
+            &[],
+        ),
+        top(),
+    ])
+    .unwrap();
+    let sql = resolved.statement.as_str();
+    let base = sql.find("`__s2__zz_base` as (").unwrap();
+    let mid = sql.find("`__s2__aa_mid` as (").unwrap();
+    assert!(base < mid, "{sql}");
+
+    let refused = resolve(vec![
+        model(
+            "zz_base",
+            "select order_id from `dbt_s2_fixture`.`aa_mid`",
+            &[],
+        ),
+        model(
+            "aa_mid",
+            "select order_id from `dbt_s2_fixture`.`zz_base`",
+            &[],
+        ),
+        top(),
+    ])
+    .unwrap_err();
+    assert_eq!(refused.message(), golden("upstream-cycle"));
+}

@@ -144,6 +144,8 @@ struct Inlined<'a> {
     node: &'a ProjectNode,
     cte: String,
     text: String,
+    /// The tables its compiled SQL reads, as spelled.
+    reads: Vec<RelationKey>,
 }
 
 /// Swaps every missing model table for its shared build or a CTE computing it, level by
@@ -237,12 +239,13 @@ pub(crate) fn substitute_upstream(
                 read: read.clone(),
                 cte: cte.clone(),
             });
+            asked.extend(reads.iter().cloned());
             inlined.push(Inlined {
                 node: model,
                 cte,
                 text: inline_text,
+                reads,
             });
-            asked.extend(reads);
         }
         if !cannot.is_empty() {
             return Err(crate::statement::refuse_missing(
@@ -281,6 +284,7 @@ pub(crate) fn substitute_upstream(
         }
         Ok(writer(read)?.and_then(|model| renames.get(&model.id).cloned()))
     };
+    let inlined = order_by_reads(inlined, &replace, node)?;
     let mut definitions = Vec::new();
     for known in &inlined {
         let body = rename_tables(&known.text, &session_database, &replace, &no_anchor)?;
@@ -312,6 +316,54 @@ pub(crate) fn substitute_upstream(
         reads,
         substitutions,
     })
+}
+
+/// Each CTE after the ones its SQL reads; in lineage order where that leaves a choice.
+fn order_by_reads<'a>(
+    inlined: Vec<Inlined<'a>>,
+    replace: &dyn Fn(&RelationKey) -> Result<Option<Replacement>, CannotResolve>,
+    node: &ProjectNode,
+) -> Result<Vec<Inlined<'a>>, CannotResolve> {
+    let mut needs: Vec<BTreeSet<String>> = Vec::new();
+    for known in &inlined {
+        let mut ctes = BTreeSet::new();
+        for read in &known.reads {
+            if let Some(Replacement::Cte(cte)) = replace(read)?
+                && cte != known.cte
+            {
+                ctes.insert(cte);
+            }
+        }
+        needs.push(ctes);
+    }
+    let mut left: Vec<(Inlined, BTreeSet<String>)> =
+        inlined.into_iter().zip(needs).collect();
+    let mut ordered: Vec<Inlined> = Vec::new();
+    while !left.is_empty() {
+        let ready = left.iter().position(|(_, needs)| {
+            needs
+                .iter()
+                .all(|cte| ordered.iter().any(|done| done.cte == *cte))
+        });
+        let Some(ready) = ready else {
+            let mut names: Vec<&str> = left
+                .iter()
+                .map(|(known, _)| known.node.name.as_str())
+                .collect();
+            names.sort_unstable();
+            let (last, first) = names.split_last().unwrap_or((&"", &[]));
+            return Err(CannotResolve::NoAnchor {
+                model: node.name.clone(),
+                reason: format!(
+                    "upstream models {} and {last} read each other's tables, so they \
+                     cannot be computed on the fly",
+                    first.join(", ")
+                ),
+            });
+        };
+        ordered.push(left.remove(ready).0);
+    }
+    Ok(ordered)
 }
 
 /// `__s2__<model>`, unique without case among the CTEs added.

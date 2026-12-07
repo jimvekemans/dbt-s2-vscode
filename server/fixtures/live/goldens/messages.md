@@ -306,6 +306,15 @@ table matches it without case. With several such, nothing is sent.
 Cannot preview customer_orders: dbt_s2_fixture.DUP may be the table of Dup or of dup, whose names differ only in case; write it as one of them spells it.
 ```
 
+## upstream-cycle
+
+The models computed on the fly stand in the order of the tables each one's compiled SQL reads.
+When they read each other's tables, nothing is sent.
+
+```
+Cannot preview customer_orders: upstream models aa_mid and zz_base read each other's tables, so they cannot be computed on the fly.
+```
+
 ## profile-prompt
 
 Modal. Button: `Run and profile`.
