@@ -1,6 +1,9 @@
 //! Environment variables the fork reads that an offline run may not have.
 
+use std::collections::BTreeSet;
 use std::path::Path;
+
+use dbt_yaml::Value;
 
 use crate::{EngineError, EngineOptions};
 
@@ -142,6 +145,45 @@ fn read_text(path: &Path) -> Result<String, EngineError> {
         path: path.to_path_buf(),
         reason: error.to_string(),
     })
+}
+
+/// The names under `vars:` in dbt_project.yml, at any depth, whose definition mentions
+/// `env_var`.
+pub(crate) fn gather_environment_variables(project_yml: &str) -> BTreeSet<String> {
+    let mut names = BTreeSet::new();
+    let Ok(project) = dbt_yaml::from_str::<Value>(project_yml) else {
+        return names;
+    };
+    if let Some(vars) = project.as_mapping().and_then(|project| project.get("vars")) {
+        collect_defined_from_environment(vars, &mut names);
+    }
+    names
+}
+
+fn collect_defined_from_environment(vars: &Value, names: &mut BTreeSet<String>) {
+    let Some(vars) = vars.as_mapping() else {
+        return;
+    };
+    for (name, definition) in vars {
+        if let Some(name) = name.as_str()
+            && mentions_env_var(definition)
+        {
+            names.insert(name.to_string());
+        }
+        collect_defined_from_environment(definition, names);
+    }
+}
+
+fn mentions_env_var(value: &Value) -> bool {
+    match value {
+        Value::String(text, _) => text.contains("env_var"),
+        Value::Sequence(items, _) => items.iter().any(mentions_env_var),
+        Value::Mapping(mapping, _) => mapping
+            .iter()
+            .any(|(key, value)| mentions_env_var(key) || mentions_env_var(value)),
+        Value::Tagged(tagged, _) => mentions_env_var(&tagged.value),
+        _ => false,
+    }
 }
 
 /// `profile: "name"  # comment` in dbt_project.yml.
@@ -301,5 +343,28 @@ shop:
     fn profile_name_loses_quotes_and_comments() {
         let project = "name: shop\nprofile: \"shop\" # must match profiles.yml\n";
         assert_eq!(find_profile_name(project), Some("shop".to_string()));
+    }
+
+    #[test]
+    fn the_variables_defined_from_the_environment_are_found_at_any_depth() {
+        let project = r#"
+name: shop
+vars:
+  plain: one
+  from_env: "{{ env_var('SHOP_TOKEN') }}"
+  with_default: "{{ env_var('SHOP_DAY', '2020-01-01') }}"
+  listed: ["a", "{{ env_var('SHOP_ITEM') }}"]
+  shop:
+    scoped: "{{ env_var('SHOP_SCOPED') }}"
+    scoped_plain: two
+"#;
+        let found: Vec<String> =
+            gather_environment_variables(project).into_iter().collect();
+        assert_eq!(
+            found,
+            ["from_env", "listed", "scoped", "shop", "with_default"]
+        );
+        assert!(gather_environment_variables("name: shop\n").is_empty());
+        assert!(gather_environment_variables("vars: [not a mapping").is_empty());
     }
 }

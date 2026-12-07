@@ -198,7 +198,7 @@ impl Placement<'_> {
     }
 }
 
-fn overlaps(a: TextSpan, b: TextSpan) -> bool {
+pub(crate) fn overlaps(a: TextSpan, b: TextSpan) -> bool {
     a.start < b.end && b.start < a.end
 }
 

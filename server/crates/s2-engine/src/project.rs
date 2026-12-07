@@ -32,7 +32,9 @@ use crate::driver::{
     CompiledPass, Driver, PassArgs, RenderedPass, Schedule, evict_renders,
     is_cache_error, is_no_files_changed,
 };
-use crate::environment::{check_environment, check_gitignore};
+use crate::environment::{
+    check_environment, check_gitignore, gather_environment_variables,
+};
 use crate::packages::{check_packages, find_install_path};
 use crate::reported::{
     Reparsed, ReportedProblems, gather_located_errors, take_reported_errors,
@@ -607,11 +609,23 @@ impl EngineProject {
     ) -> Result<Result<CompiledPass, Box<FsError>>, EngineError> {
         // Whatever an earlier pass reported and nobody took is out of date now.
         let _ = take_reported_errors(self.normal_args.arg.io.invocation_id.as_u128());
+        if let Ok(project_yml) =
+            std::fs::read_to_string(self.project_dir.join("dbt_project.yml"))
+        {
+            let variables = gather_environment_variables(&project_yml);
+            self.spans
+                .update_sources(|sources| sources.variables = variables);
+        }
         let future = self
             .driver
             .clone()
             .compile(self.normal_args.clone(), previous);
-        run_on_engine("compiling", future)
+        let compiled = run_on_engine("compiling", future);
+        if let Ok(Ok(pass)) = &compiled {
+            let macros = gather_macros_reading_environment(pass.project.as_ref());
+            self.spans.update_sources(|sources| sources.macros = macros);
+        }
+        compiled
     }
 
     fn render(
@@ -724,7 +738,10 @@ impl EngineProject {
         let Some(kept) = self.spans.find_context(variant) else {
             return Err(CannotRender::NotInProject);
         };
-        let listeners = Arc::new(BufferSpanFactory::new(self.client.clone()));
+        let listeners = Arc::new(BufferSpanFactory::new(
+            self.client.clone(),
+            self.spans.find_sources(),
+        ));
         let span = dbt_common::tracing::create_root_info_span(
             dbt_common::tracing::invocation::create_invocation_attributes(
                 "dbt",
@@ -945,6 +962,20 @@ fn prepare_feature_stack(
 }
 
 /// What a macro file's block defines: a macro, a materialization or a test.
+/// `package.macro` of each macro whose text mentions `env_var`.
+fn gather_macros_reading_environment(
+    project: &dyn dbt_compilation::traits::CompiledProject,
+) -> BTreeSet<String> {
+    project
+        .resolved_state()
+        .macros
+        .macros
+        .values()
+        .filter(|found| found.macro_sql.contains("env_var"))
+        .map(|found| format!("{}.{}", found.package_name, found.name))
+        .collect()
+}
+
 fn read_macro_kind(macro_sql: &str) -> MacroFactKind {
     let word = macro_sql
         .trim_start()

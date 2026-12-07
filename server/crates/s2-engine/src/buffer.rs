@@ -22,12 +22,13 @@ use dbt_schemas::schemas::{InternalDbtNodeAttributes, NodePathKind};
 use dbt_tasks_core::context::TaskRunnerCtx;
 use dbt_tasks_core::task::run_blocking_task_operation_with_wait_parents;
 use dbt_telemetry::NodeType;
+use minijinja::MacroSpans;
 use minijinja::listener::RenderingEventListener;
-use minijinja::{MacroSpans, OutputTrackerLocation};
 
 use s2_sourcemap::{RenderSpans, SpanPair, TextSpan};
 
 use crate::client::CatalogClient;
+use crate::reads::{EnvironmentSources, find_environment_read, prepare_listeners};
 use crate::spans::KeptContext;
 use crate::{CannotRender, TemplatePlace};
 
@@ -36,14 +37,19 @@ use crate::{CannotRender, TemplatePlace};
 pub(crate) struct BufferSpanFactory {
     inner: DefaultRenderingEventListenerFactory,
     client: Arc<CatalogClient>,
+    sources: Arc<EnvironmentSources>,
     spans: Mutex<RenderSpans>,
 }
 
 impl BufferSpanFactory {
-    pub fn new(client: Arc<CatalogClient>) -> BufferSpanFactory {
+    pub fn new(
+        client: Arc<CatalogClient>,
+        sources: Arc<EnvironmentSources>,
+    ) -> BufferSpanFactory {
         BufferSpanFactory {
             inner: DefaultRenderingEventListenerFactory::default(),
             client,
+            sources,
             spans: Mutex::new(RenderSpans::default()),
         }
     }
@@ -60,10 +66,17 @@ impl RenderingEventListenerFactory for BufferSpanFactory {
         _offset: &dbt_frontend_common::error::CodeLocation,
     ) -> Vec<Rc<dyn RenderingEventListener>> {
         self.client.begin_render(filename);
-        vec![Rc::new(DefaultRenderingEventListener::with_tracker(
-            self.inner.quiet,
-            Rc::new(OutputTrackerLocation::default()),
-        ))]
+        prepare_listeners(self.inner.quiet, self.sources.clone(), "")
+    }
+
+    fn create_listener_bundle(
+        &self,
+        filename: &Path,
+        _offset: &dbt_frontend_common::error::CodeLocation,
+        source_sql: &str,
+    ) -> Vec<Rc<dyn RenderingEventListener>> {
+        self.client.begin_render(filename);
+        prepare_listeners(self.inner.quiet, self.sources.clone(), source_sql)
     }
 
     fn destroy_listener(
@@ -72,6 +85,9 @@ impl RenderingEventListenerFactory for BufferSpanFactory {
         listener: Rc<dyn RenderingEventListener>,
     ) {
         self.client.end_render(filename);
+        if let Some(environment) = find_environment_read(&listener) {
+            self.spans.lock().unwrap().environment = environment;
+        }
         if let Some(default_listener) = listener
             .as_any()
             .downcast_ref::<DefaultRenderingEventListener>()

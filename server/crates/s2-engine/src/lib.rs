@@ -14,6 +14,7 @@ mod notes;
 mod options;
 mod packages;
 mod project;
+mod reads;
 mod reported;
 mod runtime;
 mod snapshot;

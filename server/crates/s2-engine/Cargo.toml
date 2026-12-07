@@ -81,5 +81,9 @@ harness = false
 name = "first_open"
 harness = false
 
+[[test]]
+name = "environment_reads"
+harness = false
+
 [dev-dependencies]
 s2-graph.workspace = true

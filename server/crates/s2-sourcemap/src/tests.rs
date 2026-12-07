@@ -572,3 +572,151 @@ fn what_jinja_wrote_is_everything_but_the_copied_text() {
         .collect();
     assert_eq!(texts, ["analytics.stg_customer"]);
 }
+
+/// `select '<token>' as t, <a> as a from <b>` with the environment read by the call
+/// numbered `read_by` (0-based, in output order); `None`: never read.
+fn model_reading_the_environment(read_by: Option<usize>) -> Fixture {
+    let mut fixture = Fixture::default();
+    fixture.literal("select '");
+    fixture.macro_call("{{ env_var('S2_TOKEN') }}", "tok-12345");
+    fixture.literal("_suffix' as t, ");
+    fixture.macro_call("{{ pick_column('a') }}", "a");
+    fixture.literal(" as a from ");
+    fixture.macro_call("{{ ref('orders') }}", "analytics.orders");
+    fixture.literal("\n");
+    let calls = fixture.spans.macro_calls.len();
+    fixture.spans.environment = match read_by {
+        None => EnvironmentRead::Never,
+        Some(call) => EnvironmentRead::At {
+            offset: fixture.spans.macro_calls[call].rendered.start,
+            calls_before: call,
+            calls,
+            variable: Some("S2_TOKEN".to_string()),
+        },
+    };
+    fixture
+}
+
+fn show(fixture: &Fixture) -> String {
+    let (template, compiled, source_map) = fixture.source_map();
+    source_map.show_compiled(&template, &compiled, TextSpan::new(0, compiled.len()))
+}
+
+#[test]
+fn a_render_that_never_read_the_environment_shows_its_compiled_text() {
+    let fixture = model_reading_the_environment(None);
+    let (_, compiled, _) = fixture.source_map();
+    assert_eq!(show(&fixture), compiled);
+}
+
+#[test]
+fn what_jinja_wrote_from_the_first_read_on_is_shown_as_its_tags() {
+    let shown = show(&model_reading_the_environment(Some(0)));
+    assert_eq!(
+        shown,
+        "select '{{ env_var('S2_TOKEN') }}_suffix' as t, {{ pick_column('a') }} as a from {{ ref('orders') }}\n"
+    );
+}
+
+#[test]
+fn what_jinja_wrote_before_the_first_read_is_shown_as_compiled() {
+    let shown = show(&model_reading_the_environment(Some(1)));
+    assert_eq!(
+        shown,
+        "select 'tok-12345_suffix' as t, {{ pick_column('a') }} as a from {{ ref('orders') }}\n"
+    );
+    let shown = show(&model_reading_the_environment(Some(2)));
+    assert_eq!(
+        shown,
+        "select 'tok-12345_suffix' as t, a as a from {{ ref('orders') }}\n"
+    );
+}
+
+#[test]
+fn a_render_that_read_the_environment_after_every_call_shows_its_compiled_text() {
+    let mut fixture = model_reading_the_environment(None);
+    let calls = fixture.spans.macro_calls.len();
+    fixture.spans.environment = EnvironmentRead::At {
+        offset: fixture.rendered.len(),
+        calls_before: calls,
+        calls,
+        variable: None,
+    };
+    let (_, compiled, _) = fixture.source_map();
+    assert_eq!(show(&fixture), compiled);
+}
+
+#[test]
+fn a_render_whose_environment_reads_are_not_known_counts_as_read_from_its_start() {
+    let mut fixture = model_reading_the_environment(None);
+    fixture.spans.environment = EnvironmentRead::Unknown;
+    assert_eq!(
+        show(&fixture),
+        "select '{{ env_var('S2_TOKEN') }}_suffix' as t, {{ pick_column('a') }} as a from {{ ref('orders') }}\n"
+    );
+}
+
+#[test]
+fn a_read_that_does_not_line_up_with_the_macro_calls_counts_as_from_the_start() {
+    let mut fixture = model_reading_the_environment(Some(2));
+    let EnvironmentRead::At { calls, .. } = &mut fixture.spans.environment else {
+        panic!("a read");
+    };
+    *calls += 1;
+    assert_eq!(
+        show(&fixture),
+        "select '{{ env_var('S2_TOKEN') }}_suffix' as t, {{ pick_column('a') }} as a from {{ ref('orders') }}\n"
+    );
+}
+
+#[test]
+fn a_span_shows_only_the_stretches_it_holds() {
+    let fixture = model_reading_the_environment(Some(0));
+    let (template, compiled, source_map) = fixture.source_map();
+    let token = find(&compiled, "tok-12345_suffix' as t");
+    assert_eq!(
+        source_map.show_compiled(&template, &compiled, token),
+        "{{ env_var('S2_TOKEN') }}_suffix' as t"
+    );
+    let cut = find(&compiled, "ok-12345");
+    assert_eq!(
+        source_map.show_compiled(&template, &compiled, cut),
+        "{{ env_var('S2_TOKEN') }}"
+    );
+}
+
+#[test]
+fn text_a_block_wrote_is_shown_as_an_ellipsis_but_its_literal_text_is_not_touched() {
+    let mut fixture = model_with_for_block();
+    let calls = fixture.spans.macro_calls.len();
+    fixture.spans.environment = EnvironmentRead::At {
+        offset: find(&fixture.rendered, "x_a").start,
+        calls_before: 0,
+        calls,
+        variable: None,
+    };
+    let (template, compiled, source_map) = fixture.source_map();
+    assert_eq!(
+        source_map.show_compiled(
+            &template,
+            &compiled,
+            TextSpan::new(0, compiled.len())
+        ),
+        "select\n    x_{{ … }},\n    x_{{ … }},\n    1 as one\nfrom t"
+    );
+}
+
+#[test]
+fn the_environment_is_read_from_where_the_first_read_put_the_call() {
+    let fixture = model_reading_the_environment(Some(1));
+    let (_, compiled, source_map) = fixture.source_map();
+    let call = find(&compiled, "a as a");
+    let call = TextSpan::new(call.start, call.start + 1);
+    assert!(source_map.is_read_before(call));
+    assert_eq!(source_map.environment_variable(), Some("S2_TOKEN"));
+    let before = find(&compiled, "tok-12345");
+    assert!(!source_map.is_read_before(before));
+    let (_, _, never) = model_reading_the_environment(None).source_map();
+    assert!(!never.is_read_before(call));
+    assert_eq!(never.environment_variable(), None);
+}
