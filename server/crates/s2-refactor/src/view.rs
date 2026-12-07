@@ -77,14 +77,13 @@ impl<'w> World<'w> {
 
     pub(crate) fn find_node_of_file(&self, file: &Path) -> Option<&'w ProjectNode> {
         if let Some(open) = self.open
-            && open.node.file_path.as_deref() == Some(file)
+            && find_node_file(self, open.node).as_deref() == Some(file)
         {
             return self.project.snapshot.nodes.get(&open.node.id);
         }
-        self.project
-            .snapshot
-            .enabled_nodes()
-            .find(|node| node.file_path.as_deref() == Some(file) && has_template(node))
+        self.project.snapshot.enabled_nodes().find(|node| {
+            has_template(node) && find_node_file(self, node).as_deref() == Some(file)
+        })
     }
 
     /// The column of the relation a base column names, in the project.
@@ -95,6 +94,26 @@ impl<'w> World<'w> {
             .nodes
             .contains_key(&resolved.node)
             .then_some(resolved)
+    }
+}
+
+/// The package a node comes from; `None` for the project's own.
+pub(crate) fn find_package<'n>(
+    world: &World,
+    node: &'n ProjectNode,
+) -> Option<&'n str> {
+    let package = node.id.0.split('.').nth(1)?;
+    let own = package.is_empty() || package == world.project.snapshot.project_name;
+    (!own).then_some(package)
+}
+
+/// The node's file among the project's files: a package's own paths are under the
+/// package's folder.
+pub(crate) fn find_node_file(world: &World, node: &ProjectNode) -> Option<PathBuf> {
+    let file = node.file_path.as_ref()?;
+    match find_package(world, node) {
+        None => Some(file.clone()),
+        Some(package) => Some(world.files.package_folder().join(package).join(file)),
     }
 }
 
@@ -112,7 +131,7 @@ impl<'w> ModelView<'w> {
         node: &'w ProjectNode,
         lineage: &'w NodeLineage,
     ) -> Option<ModelView<'w>> {
-        let path = node.file_path.clone()?;
+        let path = find_node_file(world, node)?;
         let template = SqlText::new(&world.files.read_file(&path)?);
         let tags = s2_draft::scan_jinja(template.as_str())
             .tags

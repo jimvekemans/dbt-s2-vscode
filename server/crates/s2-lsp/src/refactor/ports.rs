@@ -97,6 +97,7 @@ pub struct EditorFiles {
     root: PathBuf,
     on_screen: BTreeMap<PathBuf, ScreenText>,
     listed: Vec<PathBuf>,
+    packages: PathBuf,
     read: RefCell<BTreeMap<PathBuf, Option<String>>>,
 }
 
@@ -114,6 +115,16 @@ impl EditorFiles {
                 .map(|screen| (screen.path.clone(), screen))
                 .collect(),
             listed: list_project_files(root, folders),
+            packages: folders
+                .map(|folders| {
+                    let packages = &folders.packages;
+                    packages
+                        .strip_prefix(root)
+                        .unwrap_or(packages)
+                        .to_path_buf()
+                })
+                .filter(|packages| !packages.as_os_str().is_empty())
+                .unwrap_or_else(|| PathBuf::from("dbt_packages")),
             read: RefCell::new(BTreeMap::new()),
         }
     }
@@ -165,6 +176,10 @@ impl ProjectFiles for EditorFiles {
 
     fn list_files(&self) -> Vec<PathBuf> {
         self.listed.clone()
+    }
+
+    fn package_folder(&self) -> PathBuf {
+        self.packages.clone()
     }
 }
 

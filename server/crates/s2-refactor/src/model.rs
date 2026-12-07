@@ -14,7 +14,7 @@ use crate::column::check_new_name_plain;
 use crate::macros::find_macro_definitions;
 use crate::names::find_words;
 use crate::refusal::Refusal;
-use crate::view::has_template;
+use crate::view::{find_node_file, find_package, has_template};
 use crate::yaml::{TestTarget, YamlText};
 
 /// The calls that are not a macro of the project that reads the model: they hold
@@ -63,7 +63,7 @@ pub(crate) fn plan_model_rename(
             Some("sql") => {
                 scan_refs(&file, &text, &old, new, &project_name, &mut changes);
             }
-            Some("yml") => {
+            Some("yml" | "yaml") => {
                 scan_yaml_names(world, &file, &text, node, new, &mut changes)
             }
             _ => {}
@@ -200,6 +200,18 @@ fn scan_yaml_names(
             ));
         }
     }
+    for at in find_words(text, &node.name) {
+        let span = TextSpan::new(at, at + node.name.len());
+        let line = &text[text[..at].rfind('\n').map_or(0, |end| end + 1)..at];
+        let edited = changes
+            .edits
+            .iter()
+            .any(|edit| edit.file == file && edit.span.contains(span));
+        let names_model = line.contains("ref(") || line.trim_start() == "model: ";
+        if names_model && !edited {
+            changes.look_at.push(look_place(file, &sql, span, None));
+        }
+    }
 }
 
 /// A model that depends on the renamed one and has no edit and no line of its own.
@@ -220,9 +232,23 @@ fn list_readers_without_ref(
         let Some(node) = world.project.snapshot.nodes.get(&reader) else {
             continue;
         };
-        let (true, Some(file)) = (has_template(node), node.file_path.clone()) else {
+        let (true, Some(file)) = (has_template(node), find_node_file(world, node))
+        else {
             continue;
         };
+        if let Some(package) = find_package(world, node) {
+            changes.by_hand.push(HandPlace {
+                file,
+                span: TextSpan::new(0, 0),
+                at: s2_sql::LineColumn { line: 1, column: 1 },
+                reason: format!(
+                    "{} belongs to the package {package} and reads the model: a rename \
+                     does not change a package.",
+                    node.name
+                ),
+            });
+            continue;
+        }
         let covered = changes.edits.iter().any(|edit| edit.file == file)
             || changes.by_hand.iter().any(|place| place.file == file);
         if covered {
@@ -322,7 +348,7 @@ fn scan_macro_uses(
                     continue;
                 };
                 if value == old && !named.contains(at) {
-                    changes.look_at.push(look_place(file, &sql, *at));
+                    changes.look_at.push(look_place(file, &sql, *at, None));
                 }
             }
         }
@@ -332,13 +358,21 @@ fn scan_macro_uses(
 fn look_at_words(file: &Path, text: &str, old: &str, changes: &mut ChangeSet) {
     let sql = SqlText::new(text);
     for at in find_words(text, old) {
-        changes
-            .look_at
-            .push(look_place(file, &sql, TextSpan::new(at, at + old.len())));
+        changes.look_at.push(look_place(
+            file,
+            &sql,
+            TextSpan::new(at, at + old.len()),
+            None,
+        ));
     }
 }
 
-fn look_place(file: &Path, sql: &SqlText, span: TextSpan) -> LookPlace {
+pub(crate) fn look_place(
+    file: &Path,
+    sql: &SqlText,
+    span: TextSpan,
+    reason: Option<String>,
+) -> LookPlace {
     let at = sql.line_column(span.start);
     let line = sql
         .as_str()
@@ -351,6 +385,7 @@ fn look_place(file: &Path, sql: &SqlText, span: TextSpan) -> LookPlace {
         span,
         at,
         text: line.to_string(),
+        reason,
     }
 }
 

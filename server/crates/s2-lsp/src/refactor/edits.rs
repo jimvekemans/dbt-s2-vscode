@@ -227,7 +227,7 @@ pub fn prepare_change_places(
                     look.span,
                     look.at.line,
                     look.at.column,
-                    &look.text,
+                    look.reason.as_deref().unwrap_or(&look.text),
                 )
             })
             .collect(),

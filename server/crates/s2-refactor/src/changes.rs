@@ -82,6 +82,8 @@ pub struct LookPlace {
     pub at: LineColumn,
     /// The line it stands in.
     pub text: String,
+    /// Why what it means there is not known, when the line does not say it.
+    pub reason: Option<String>,
 }
 
 /// The other places that spell the old name and stay.

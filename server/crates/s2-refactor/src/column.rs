@@ -28,8 +28,8 @@ use crate::syntax::{Item, ItemShape, Reader};
 use crate::verify::{
     Check, Difference, RenamedName, prepare_check, refuse_difference, verify_model,
 };
-use crate::view::{ModelView, Place, RenderView, Symbol, has_template};
-use crate::yaml::{TestTarget, YamlText, find_column_entry};
+use crate::view::{ModelView, Place, RenderView, Symbol, find_package, has_template};
+use crate::yaml::{TestTarget, YamlText, find_column_entry, is_yaml_file};
 
 /// How many times a file is rendered at most while its Jinja arguments are tried.
 const MAX_RENDERS_PER_FILE: usize = 3;
@@ -146,6 +146,7 @@ pub(crate) fn plan_column_rename(
     );
     changes.renamed_columns = renamed;
     prove_models(&mut ctx, &mut scans, &mut changes)?;
+    changes.by_hand.extend(list_package_readers(&ctx));
     scan_yaml(&ctx, &mut changes);
     check_stale(&ctx, &changes)?;
     sort_edits(&ctx, &mut changes);
@@ -282,8 +283,80 @@ fn gather_touched<'w>(ctx: &Context<'w>) -> Vec<&'w ProjectNode> {
     touched
         .iter()
         .filter_map(|id| snapshot.nodes.get(id))
-        .filter(|node| has_template(node))
+        .filter(|node| has_template(node) && find_package(ctx.world, node).is_none())
         .collect()
+}
+
+/// A model of a package that reads a renamed column is not changed: each place where
+/// it reads the column is left to change by hand.
+fn list_package_readers(ctx: &Context) -> Vec<HandPlace> {
+    let world = ctx.world;
+    let mut readers: BTreeSet<NodeId> = BTreeSet::new();
+    for column in &ctx.renamed {
+        readers.insert(column.node.clone());
+        readers.extend(
+            world
+                .project
+                .lineage
+                .children_of(&column.node)
+                .iter()
+                .cloned(),
+        );
+    }
+    let mut places = Vec::new();
+    for id in readers {
+        let Some(node) = world.project.snapshot.nodes.get(&id) else {
+            continue;
+        };
+        let Some(package) = find_package(world, node) else {
+            continue;
+        };
+        if !has_template(node) {
+            continue;
+        }
+        let reason = format!(
+            "{} belongs to the package {package} and reads {} here: a rename does not \
+             change a package. The model has an error at this place until it is changed.",
+            node.name, ctx.old
+        );
+        let Some(view) = world.find_view(&node.id) else {
+            if let Some(file) = crate::view::find_node_file(world, node) {
+                places.push(HandPlace {
+                    file,
+                    span: TextSpan::new(0, 0),
+                    at: s2_sql::LineColumn { line: 1, column: 1 },
+                    reason,
+                });
+            }
+            continue;
+        };
+        let mut spans: BTreeSet<TextSpan> = BTreeSet::new();
+        for render in &view.renders {
+            for symbol in &render.symbols {
+                let spells = symbol.kind == s2_lineage::SymbolKind::Column
+                    && same_column(&symbol.name, &ctx.old);
+                if !spells
+                    || matches!(read_targets(ctx, render, symbol), TargetReads::None)
+                {
+                    continue;
+                }
+                let at = match view.find_place(render, symbol.at) {
+                    Place::Written(at) | Place::Jinja(at) => at,
+                    Place::Nowhere => TextSpan::new(0, 0),
+                };
+                spans.insert(at);
+            }
+        }
+        for span in spans {
+            places.push(HandPlace {
+                file: view.path.clone(),
+                span,
+                at: view.template.line_column(span.start),
+                reason: reason.clone(),
+            });
+        }
+    }
+    places
 }
 
 /// A change that leaves the file reads the saved project: a model it reads again must
@@ -297,6 +370,7 @@ fn refuse_unsaved_files(
         .renamed
         .iter()
         .filter_map(|column| ctx.world.project.snapshot.nodes.get(&column.node))
+        .filter(|node| find_package(ctx.world, node).is_none())
         .filter_map(|node| node.yaml_path.as_ref());
     for file in files.chain(yaml) {
         if ctx.world.unsaved.contains(file) {
@@ -1088,6 +1162,9 @@ fn scan_yaml(ctx: &Context, changes: &mut ChangeSet) {
         let Some(node) = world.project.snapshot.nodes.get(&column.node) else {
             continue;
         };
+        if find_package(world, node).is_some() {
+            continue;
+        }
         let old = find_written_name(world, column).unwrap_or(ctx.old.clone());
         if let Some(yaml_path) = &node.yaml_path
             && let Some(text) = world.files.read_file(yaml_path)
@@ -1110,7 +1187,7 @@ fn scan_yaml(ctx: &Context, changes: &mut ChangeSet) {
         }
     }
     for file in world.files.list_files() {
-        if file.extension().is_none_or(|ext| ext != "yml") {
+        if !crate::yaml::is_yaml_file(&file) {
             continue;
         }
         let Some(text) = world.files.read_file(&file) else {
@@ -1163,6 +1240,7 @@ fn scan_yaml(ctx: &Context, changes: &mut ChangeSet) {
                 span,
                 at,
                 text: line,
+                reason: None,
             })
         })
         .collect();
@@ -1255,6 +1333,17 @@ fn scan_config_call(
             ));
         }
     }
+    for item in crate::yaml::find_config_items(text) {
+        if item.key == "indexes" && same_column(&item.name, old) {
+            edits.push(Edit::replace(
+                path.to_path_buf(),
+                &sql,
+                item.span,
+                new,
+                Some("indexes in config()"),
+            ));
+        }
+    }
 }
 
 fn check_stale(ctx: &Context, changes: &ChangeSet) -> Result<(), Refusal> {
@@ -1323,8 +1412,9 @@ fn gather_notes(ctx: &Context, changes: &mut ChangeSet) {
     changes.notes = notes;
 }
 
-/// The places of the whole project that spell the name and are no edit, nothing to
-/// change by hand, and nothing to look at.
+/// Every whole-word place of the name in the project that no edit and no listed place
+/// covers: another column where a traced model or a YAML key says so, else a place
+/// to look at.
 fn count_other_places(ctx: &Context, changes: &mut ChangeSet) {
     let mut named: Vec<(PathBuf, TextSpan)> = Vec::new();
     for place in &changes.look_at {
@@ -1333,34 +1423,209 @@ fn count_other_places(ctx: &Context, changes: &mut ChangeSet) {
     for edit in &changes.edits {
         named.push((edit.file.clone(), edit.span));
     }
+    for place in &changes.by_hand {
+        named.push((place.file.clone(), place.span));
+    }
     for (file, span) in changes_named_elsewhere(ctx, changes) {
         named.push((file, span));
     }
     let mut count = 0;
+    let mut looks = Vec::new();
     for file in ctx.world.files.list_files() {
-        let is_source = file
-            .extension()
-            .is_some_and(|ext| ext == "sql" || ext == "yml");
-        if !is_source {
+        let yaml = is_yaml_file(&file);
+        if !yaml && file.extension().is_none_or(|ext| ext != "sql") {
             continue;
         }
         let Some(text) = ctx.world.files.read_file(&file) else {
             continue;
         };
-        for at in find_words(&text, &ctx.old) {
-            let span = TextSpan::new(at, at + ctx.old.len());
-            let covered = named
-                .iter()
-                .any(|(other, taken)| *other == file && taken.contains(span));
-            if !covered {
-                count += 1;
+        let open: Vec<TextSpan> = find_words(&text, &ctx.old)
+            .into_iter()
+            .map(|at| TextSpan::new(at, at + ctx.old.len()))
+            .filter(|span| {
+                !named
+                    .iter()
+                    .any(|(other, taken)| *other == file && taken.contains(*span))
+            })
+            .collect();
+        if open.is_empty() {
+            continue;
+        }
+        let (known, reason) = match yaml {
+            true => (find_yaml_other_columns(ctx, &file, &text), None),
+            false => find_sql_other_columns(ctx, &file, &text),
+        };
+        let sql = SqlText::new(&text);
+        for span in open {
+            match known.iter().any(|known| known.contains(span)) {
+                true => count += 1,
+                false => looks.push(crate::model::look_place(
+                    &file,
+                    &sql,
+                    span,
+                    reason.clone(),
+                )),
             }
         }
     }
+    changes.look_at.extend(looks);
+    changes
+        .look_at
+        .sort_by_key(|place| (place.file.clone(), place.span.start));
     changes.other_places = Some(OtherPlaces {
         name: ctx.old.clone(),
         count,
     });
+}
+
+fn keeps_old_name(ctx: &Context, node: &ProjectNode) -> bool {
+    !ctx.renamed.contains(&ColumnId::new(&node.id, &ctx.old))
+}
+
+/// The places of a YAML file where a key says the name is a column of a model or
+/// source that keeps it: a column entry, a key setting, the `field` of a
+/// relationships test.
+fn find_yaml_other_columns(ctx: &Context, file: &Path, text: &str) -> Vec<TextSpan> {
+    let world = ctx.world;
+    let yaml = YamlText::new(text);
+    let mut known = Vec::new();
+    for node in world.project.snapshot.enabled_nodes() {
+        let own_file = node.yaml_path.as_deref() == Some(file)
+            && find_package(world, node).is_none();
+        if !own_file || !keeps_old_name(ctx, node) {
+            continue;
+        }
+        let entry = match node.kind {
+            NodeKind::Model | NodeKind::Snapshot => yaml
+                .find_entry("models", &node.name)
+                .or_else(|| yaml.find_entry("snapshots", &node.name)),
+            NodeKind::Seed => yaml.find_entry("seeds", &node.name),
+            NodeKind::Source => {
+                crate::verify::find_source_table(&yaml, &node.id, &node.name)
+            }
+        };
+        let Some(entry) = entry else {
+            continue;
+        };
+        for column in yaml.find_columns(entry.clone()) {
+            if same_column(&column.name, &ctx.old) {
+                known.push(column.name_span);
+            }
+        }
+        for item in yaml.find_key_items(entry) {
+            if same_column(&item.name, &ctx.old) {
+                known.push(item.span);
+            }
+        }
+    }
+    for test in yaml.find_relationships() {
+        let Some(field) = &test.field else { continue };
+        let other = same_column(&field.name, &ctx.old)
+            && world
+                .project
+                .snapshot
+                .enabled_nodes()
+                .any(|node| points_at(&test.to, node) && keeps_old_name(ctx, node));
+        if other {
+            known.push(field.span);
+        }
+    }
+    known
+}
+
+/// The places of a `.sql` file where a traced model reads or names another column,
+/// and why the others are not known.
+fn find_sql_other_columns(
+    ctx: &Context,
+    file: &Path,
+    text: &str,
+) -> (Vec<TextSpan>, Option<String>) {
+    let view = ctx.world.find_view_of_file(file);
+    let reason = match &view {
+        Some(view) => {
+            let traced = view.lineage.status == s2_graph::NodeStatus::Traced
+                && !view.renders.is_empty();
+            if traced {
+                return (find_model_other_columns(ctx, view), None);
+            }
+            "This model has an error, so what the name means here is not known."
+        }
+        None if defines_macro(text) => {
+            "This file defines a macro. What the name means here depends on where the \
+             macro is called."
+        }
+        None if file.starts_with("tests") => {
+            "This file is a singular test. dbt S2 does not trace tests, so what the name \
+             means here is not known."
+        }
+        None if file.starts_with("analyses") => {
+            "This file is an analysis. dbt S2 does not trace analyses, so what the name \
+             means here is not known."
+        }
+        None => {
+            "This file is not a model that dbt S2 traces, so what the name means here is \
+             not known."
+        }
+    };
+    (Vec::new(), Some(reason.to_string()))
+}
+
+fn defines_macro(text: &str) -> bool {
+    scan_jinja(text).tags.iter().any(|tag| {
+        tag.block_role == s2_draft::BlockRole::Opens
+            && matches!(tag.block_word.as_deref(), Some("macro" | "test"))
+    })
+}
+
+/// The places where a traced model reads another column of that name, names a column
+/// of its own that keeps it, or a Jinja call renders only such reads.
+fn find_model_other_columns(ctx: &Context, view: &ModelView) -> Vec<TextSpan> {
+    let mut known = Vec::new();
+    let mut other_calls: BTreeSet<TextSpan> = BTreeSet::new();
+    let mut renamed_calls: BTreeSet<TextSpan> = BTreeSet::new();
+    for render in &view.renders {
+        for symbol in &render.symbols {
+            let spells = symbol.kind == s2_lineage::SymbolKind::Column
+                && same_column(&symbol.name, &ctx.old)
+                && !symbol.targets.is_empty();
+            if !spells {
+                continue;
+            }
+            let other = matches!(read_targets(ctx, render, symbol), TargetReads::None);
+            match (view.find_place(render, symbol.at), other) {
+                (Place::Written(at), true) => known.push(at),
+                (Place::Jinja(call), true) => {
+                    other_calls.insert(call);
+                }
+                (Place::Jinja(call), false) => {
+                    renamed_calls.insert(call);
+                }
+                _ => {}
+            }
+        }
+    }
+    known.extend(other_calls.difference(&renamed_calls));
+    if !keeps_old_name(ctx, view.node) {
+        return known;
+    }
+    for render in &view.renders {
+        for item in &render.syntax.items {
+            let ItemShape::Aliased { alias, .. } = &item.shape else {
+                continue;
+            };
+            if same_column(render.compiled.slice(*alias), &ctx.old)
+                && let Place::Written(at) = view.find_place(render, *alias)
+            {
+                known.push(at);
+            }
+        }
+    }
+    for item in crate::yaml::find_config_items(view.template.as_str()) {
+        if same_column(&item.name, &ctx.old) {
+            known.push(item.span);
+        }
+    }
+    known
 }
 
 /// Where the by-hand places say the name stands in other files: the macros' own lines.

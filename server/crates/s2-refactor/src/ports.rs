@@ -31,6 +31,11 @@ pub trait ProjectFiles {
     /// Every `.sql` and `.yml` file of the project: models, macros, tests, snapshots,
     /// analyses and properties.
     fn list_files(&self) -> Vec<PathBuf>;
+
+    /// Where packages are installed, project-relative.
+    fn package_folder(&self) -> PathBuf {
+        PathBuf::from("dbt_packages")
+    }
 }
 
 /// The model of the file on screen, as the text on screen has it.

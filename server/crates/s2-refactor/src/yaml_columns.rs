@@ -59,7 +59,7 @@ fn find_entry_file(world: &World, node: &ProjectNode) -> Option<(PathBuf, String
     let mut candidates: Vec<PathBuf> = node.yaml_path.iter().cloned().collect();
     candidates.extend(world.files.list_files());
     for path in candidates {
-        if path.extension().is_none_or(|ext| ext != "yml") {
+        if !crate::yaml::is_yaml_file(&path) {
             continue;
         }
         let Some(text) = world.files.read_file(&path) else {
@@ -306,7 +306,7 @@ fn find_lists_in(world: &World, folder: &Path) -> Vec<(PathBuf, String)> {
     let mut found = Vec::new();
     for path in world.files.list_files() {
         let direct = path.parent() == Some(folder);
-        if !direct || path.extension().is_none_or(|ext| ext != "yml") {
+        if !direct || !crate::yaml::is_yaml_file(&path) {
             continue;
         }
         let Some(text) = world.files.read_file(&path) else {

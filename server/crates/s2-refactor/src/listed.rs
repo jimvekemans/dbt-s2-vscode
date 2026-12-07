@@ -177,7 +177,7 @@ fn check_relationships(check: &Check, nodes: &BTreeSet<NodeId>) -> Vec<Differenc
     let world = &check.world;
     let mut found = Vec::new();
     for file in world.files.list_files() {
-        if file.extension().is_none_or(|ext| ext != "yml") {
+        if !crate::yaml::is_yaml_file(&file) {
             continue;
         }
         let (Some(before), Some(after)) =
