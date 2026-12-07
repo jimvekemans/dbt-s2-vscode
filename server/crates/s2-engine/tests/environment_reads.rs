@@ -238,6 +238,34 @@ const SETTING_MODELS: &[(&str, &str)] = &[
         "splat_literal",
         "{% set extra = {} %}\n{{ config(materialized='table', tags=[env_var(\"S2_READS_TOKEN\")], **extra) }}\nselect 1 as a\n",
     ),
+    (
+        "parse_only",
+        "{% if not execute %}{{ config(materialized='table', shard_key=[env_var(\"S2_READS_TOKEN\")]) }}{% endif %}\nselect 1 as a\n",
+    ),
+    (
+        "parse_only_macro",
+        "{% if not execute %}{{ cfg_in_macro() }}{% endif %}\nselect 1 as a\n",
+    ),
+    (
+        "parse_only_chain",
+        "{% if not execute %}{{ cfg_wrapper() }}{% endif %}\nselect 1 as a\n",
+    ),
+    (
+        "parse_only_dispatch",
+        "{% if not execute %}{{ cfg_dispatched() }}{% endif %}\nselect 1 as a\n",
+    ),
+    (
+        "name_in_a_string_only",
+        "{{ config(materialized='table', shard_key=[var('plain_var')]) }}\nselect '{{ \"env_var\" }}' as s\n",
+    ),
+    (
+        "storage_default",
+        "{{ config(materialized='table', storage_type=env_var(\"S2_READS_STORAGE_DEFAULT\")) }}\nselect 1 as a\n",
+    ),
+    (
+        "storage_other",
+        "{{ config(materialized='table', storage_type=env_var(\"S2_READS_STORAGE_OTHER\")) }}\nselect 1 as a\n",
+    ),
     ("folder_proj/in_folder", "select 1 as a\n"),
     ("props_env", "select 1 as a\n"),
     (
@@ -282,6 +310,8 @@ fn main() {
         ("S2_READS_SHORT", SHORT),
         ("S2_READS_PASSWORD", PASSWORD),
         ("S2_READS_LENGTH", LENGTH),
+        ("S2_READS_STORAGE_DEFAULT", "columnstore"),
+        ("S2_READS_STORAGE_OTHER", "rowstore"),
         ("DBT_ALLOW_EXPERIMENTAL_ADAPTERS", "true"),
     ] {
         // SAFETY: no other thread exists yet.
@@ -362,6 +392,9 @@ fn prepare_project(root: &Path) {
          {% macro alias_read(name) %}{% set f = env_var %}{{ f(name) }}{% endmacro %}\n\
          {% macro cfg_in_macro() %}{{ config(materialized='table', shard_key=[env_var('S2_READS_TOKEN')]) }}{% endmacro %}\n\
          {% macro named_only() %}{{ \"'env_var'\" }}{% endmacro %}\n\
+         {% macro cfg_wrapper() %}{{ cfg_in_macro() }}{% endmacro %}\n\
+         {% macro cfg_dispatched() %}{{ adapter.dispatch('cfg_dispatched')() }}{% endmacro %}\n\
+         {% macro default__cfg_dispatched() %}{{ config(materialized='table', shard_key=[env_var('S2_READS_TOKEN')]) }}{% endmacro %}\n\
          {% macro commented() %}{# env_var is not used here #}1{% endmacro %}\n\
          {% macro wrapper_call() %}wrap({{ caller() }}){% endmacro %}\n\
          {% macro plain_col(name) %}coalesce({{ name }}, 0){% endmacro %}\n",
@@ -379,6 +412,14 @@ fn prepare_project(root: &Path) {
         "models/settings.yml",
         "version: 2\n\nmodels:\n  - name: dict_splat\n    config:\n      sort_key: [a]\n  - name: props_env\n    config:\n      tags: [\"{{ env_var('S2_READS_TOKEN') }}\"]\n  - name: splat_literal\n    config:\n      sort_key: [a]\n      primary_key: [a]\n",
     );
+    write(
+        "dbt_packages/pkg_env/dbt_project.yml",
+        "name: pkg_env\nversion: '1.0.0'\nconfig-version: 2\nprofile: env_reads\nmodel-paths: ['models']\nmodels:\n  pkg_env:\n    +tags: [\"{{ env_var('S2_READS_TOKEN') }}\"]\n",
+    );
+    write(
+        "dbt_packages/pkg_env/models/pkg_model.sql",
+        "select 1 as a\n",
+    );
     write("seeds/seed_env.csv", "id\n1\n");
     write("seeds/seed_plain.csv", "id\n1\n");
     write(
@@ -391,7 +432,7 @@ fn prepare_project(root: &Path) {
     );
     write(
         "models/typed.yml",
-        "version: 2\n\nsources:\n  - name: raw\n    tables:\n      - name: items\n        columns:\n          - name: a\n            data_type: \"varchar({{ env_var('S2_READS_LENGTH') }})\"\n          - name: b\n            data_type: char(32)\n\nmodels:\n  - name: none\n    columns:\n      - name: a\n        data_type: \"varchar({{ env_var('S2_READS_LENGTH') }})\"\n",
+        "version: 2\n\nsources:\n  - name: raw\n    config:\n      tags: [\"{{ env_var('S2_READS_TOKEN') }}\"]\n    tables:\n      - name: items\n        columns:\n          - name: a\n            data_type: \"varchar({{ env_var('S2_READS_LENGTH') }})\"\n          - name: b\n            data_type: char(32)\n\nmodels:\n  - name: none\n    columns:\n      - name: a\n        data_type: \"varchar({{ env_var('S2_READS_LENGTH') }})\"\n",
     );
 }
 
@@ -624,6 +665,48 @@ fn a_setting_that_something_reading_the_environment_set_is_not_kept() {
     assert_eq!(kept.primary_key, ["a"]);
     assert!(kept.tags.is_empty() && kept.from_environment.contains_key("tags"));
     assert!(!kept.from_environment.contains_key("sort_key"));
+    for model in [
+        "parse_only",
+        "parse_only_macro",
+        "parse_only_chain",
+        "parse_only_dispatch",
+    ] {
+        let parsed = config(&format!("model.env_reads.{model}"));
+        assert!(parsed.shard_key.is_empty(), "{model}: {parsed:?}");
+        assert!(parsed.from_environment.contains_key("shard_key"), "{model}");
+    }
+    let named = config("model.env_reads.name_in_a_string_only");
+    assert_eq!(
+        named.shard_key,
+        ["plain"],
+        "a name in a string reads nothing"
+    );
+    // A default tells the reader the variable's value when the variable sets it.
+    for model in ["storage_default", "storage_other"] {
+        let stored = config(&format!("model.env_reads.{model}"));
+        assert!(
+            stored.from_environment.contains_key("storage_type"),
+            "{model}"
+        );
+    }
+    let untouched_storage = config("model.env_reads.untouched");
+    assert!(
+        !untouched_storage
+            .from_environment
+            .contains_key("storage_type")
+    );
+    let table = config("source.env_reads.raw.items");
+    assert!(
+        table.tags.is_empty(),
+        "the parent source's config: {table:?}"
+    );
+    assert!(table.from_environment.contains_key("tags"));
+    let packaged = config("model.pkg_env.pkg_model");
+    assert!(
+        packaged.tags.is_empty(),
+        "the package's own dbt_project.yml: {packaged:?}"
+    );
+    assert!(packaged.from_environment.contains_key("tags"));
     let folder = config("model.env_reads.in_folder");
     assert!(folder.sort_key.is_empty());
     assert_eq!(

@@ -8,3 +8,11 @@
 {% macro plain_col(name) %}coalesce({{ name }}, 0){% endmacro %}
 
 {% macro get_env(name) %}{{ env_var(name) }}{% endmacro %}
+
+{% macro cfg_parse() %}{{ config(materialized='table', shard_key=[env_var('S2W_PARSE_MACRO')]) }}{% endmacro %}
+
+{% macro cfg_parse_outer() %}{{ cfg_parse() }}{% endmacro %}
+
+{% macro cfg_dispatched() %}{{ adapter.dispatch('cfg_dispatched')() }}{% endmacro %}
+
+{% macro default__cfg_dispatched() %}{{ config(materialized='table', sort_key=[env_var('S2W_PARSE_DISPATCH')]) }}{% endmacro %}

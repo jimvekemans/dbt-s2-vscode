@@ -39,12 +39,39 @@ pub(crate) fn prepare_base_snapshot(
     Ok(snapshot)
 }
 
+/// A YAML file as the engine reads it: parsed, or, when it does not parse, whether its
+/// text reads the environment.
+pub(crate) struct Yaml {
+    pub document: Option<Value>,
+    pub reads: bool,
+}
+
+pub(crate) fn read_yaml(path: &Path, variables: &BTreeSet<String>) -> Yaml {
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return Yaml {
+            document: None,
+            reads: false,
+        };
+    };
+    match dbt_yaml::from_str::<Value>(&text) {
+        Ok(document) => Yaml {
+            document: Some(document),
+            reads: false,
+        },
+        Err(_) => Yaml {
+            document: None,
+            reads: reads_environment(&text, variables),
+        },
+    }
+}
+
 /// A type that YAML writes from the environment is no declared type: no catalog, card or
-/// inference takes it. A YAML file that cannot be read leaves its types as they are.
+/// inference takes it. A file that cannot be parsed and reads the environment loses all
+/// its types; one that cannot be read leaves them.
 fn drop_environment_types(snapshot: &mut ProjectSnapshot, project_dir: &Path) {
     let variables =
         read_environment_variables(project_dir, &find_install_path(project_dir));
-    let mut documents: HashMap<PathBuf, Option<Value>> = HashMap::new();
+    let mut documents: HashMap<PathBuf, Yaml> = HashMap::new();
     for node in snapshot.nodes.values_mut() {
         let Some(yaml) = node.yaml_path.clone() else {
             continue;
@@ -56,11 +83,17 @@ fn drop_environment_types(snapshot: &mut ProjectSnapshot, project_dir: &Path) {
         {
             continue;
         }
-        let document = documents.entry(yaml.clone()).or_insert_with(|| {
-            let text = std::fs::read_to_string(project_dir.join(&yaml)).ok()?;
-            dbt_yaml::from_str(&text).ok()
-        });
-        let Some(columns) = document
+        let yaml = documents
+            .entry(yaml.clone())
+            .or_insert_with(|| read_yaml(&project_dir.join(&yaml), &variables));
+        if yaml.reads {
+            for declared in &mut node.declared_columns {
+                declared.data_type = None;
+            }
+            continue;
+        }
+        let Some(columns) = yaml
+            .document
             .as_ref()
             .and_then(|document| find_yaml_entry(document, node))
             .and_then(|entry| entry.get("columns"))
@@ -102,6 +135,19 @@ pub(crate) fn find_yaml_entry<'v>(
         NodeKind::Seed => named(document, "seeds", &node.name),
         NodeKind::Snapshot => named(document, "snapshots", &node.name),
     }
+}
+
+/// The `sources:` entry a source table belongs to.
+pub(crate) fn find_yaml_parent<'v>(
+    document: &'v Value,
+    node: &ProjectNode,
+) -> Option<&'v Value> {
+    let source = node.id.0.split('.').nth(2)?;
+    document
+        .get("sources")?
+        .as_sequence()?
+        .iter()
+        .find(|entry| is_named(entry, source))
 }
 
 fn is_named(entry: &Value, name: &str) -> bool {
@@ -194,6 +240,7 @@ impl RenderStore {
         &self,
         base: &ProjectSnapshot,
         project_dir: &Path,
+        reaching_macros: &BTreeSet<String>,
     ) -> ProjectSnapshot {
         let mut snapshot = base.clone();
         let mut problems = Vec::new();
@@ -224,7 +271,7 @@ impl RenderStore {
             }
         }
         snapshot.problems = problems;
-        drop_environment_settings(&mut snapshot, project_dir);
+        drop_environment_settings(&mut snapshot, project_dir, reaching_macros);
         snapshot
     }
 
@@ -295,4 +342,32 @@ pub(crate) fn gather_ephemeral_dependents(
         }
     }
     dependents
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_yaml_file_that_does_not_parse_says_whether_its_text_reads_the_environment() {
+        let folder = std::env::temp_dir()
+            .join(format!("dbt-s2-read-yaml-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let write = |name: &str, text: &str| {
+            let path = folder.join(name);
+            std::fs::write(&path, text).unwrap();
+            path
+        };
+        let variables = BTreeSet::new();
+        let reading =
+            read_yaml(&write("a.yml", "a: [\n{{ env_var('X') }}"), &variables);
+        let plain = read_yaml(&write("b.yml", "a: [\nplain"), &variables);
+        let parsed = read_yaml(&write("c.yml", "a: 1\n"), &variables);
+        let missing = read_yaml(&folder.join("none.yml"), &variables);
+        let _ = std::fs::remove_dir_all(&folder);
+        assert!(reading.document.is_none() && reading.reads);
+        assert!(plain.document.is_none() && !plain.reads);
+        assert!(parsed.document.is_some() && !parsed.reads);
+        assert!(missing.document.is_none() && !missing.reads);
+    }
 }

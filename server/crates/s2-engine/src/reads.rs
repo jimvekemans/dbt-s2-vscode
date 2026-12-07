@@ -19,12 +19,19 @@ const ENV_VAR: &str = "env_var";
 /// Whether the Jinja of `text` names `env_var`: in a tag, but not in a comment or a raw
 /// block, and not in a string unless it is called there (`render("{{ env_var('A') }}")`).
 pub(crate) fn mentions_env_var(text: &str) -> bool {
-    if !text.contains(ENV_VAR) {
-        return false;
-    }
+    text.contains(ENV_VAR) && any_tag_body(text, names_env_var)
+}
+
+/// Whether a tag of `text` calls one of `macros` by name, or dispatches to it
+/// (`adapter.dispatch('name')`).
+pub(crate) fn calls_macro(text: &str, macros: &BTreeSet<String>) -> bool {
+    !macros.is_empty() && any_tag_body(text, |body| body_calls_macro(body, macros))
+}
+
+/// Whether `found` holds for the body of a tag of `text`, comments and raw blocks aside.
+fn any_tag_body(text: &str, found: impl Fn(&str) -> bool) -> bool {
     let mut at = 0;
-    while let Some(found) = text[at..].find('{') {
-        let start = at + found;
+    while let Some(start) = text[at..].find('{').map(|offset| at + offset) {
         let kind = text[start..].get(..2);
         let close = match kind {
             Some("{#") => {
@@ -53,12 +60,64 @@ pub(crate) fn mentions_env_var(text: &str) -> bool {
                 .unwrap_or(text.len());
             continue;
         }
-        if names_env_var(body) {
+        if found(body) {
             return true;
         }
         at = next;
     }
     false
+}
+
+/// Whether a tag body calls a macro of `macros` outside any string.
+fn body_calls_macro(body: &str, macros: &BTreeSet<String>) -> bool {
+    let mut quote: Option<char> = None;
+    let mut escaped = false;
+    let mut word_start: Option<usize> = None;
+    let characters: Vec<(usize, char)> = body.char_indices().collect();
+    for (index, (at, character)) in characters.iter().copied().enumerate() {
+        match quote {
+            Some(_) if escaped => escaped = false,
+            Some(_) if character == '\\' => escaped = true,
+            Some(open) if character == open => quote = None,
+            Some(_) => {}
+            None if matches!(character, '\'' | '"') => quote = Some(character),
+            None if character.is_alphanumeric() || character == '_' => {
+                word_start.get_or_insert(at);
+            }
+            None => {
+                if let Some(start) = word_start.take()
+                    && is_called(&body[start..at], &body[at..], macros)
+                {
+                    return true;
+                }
+            }
+        }
+        if index + 1 == characters.len()
+            && quote.is_none()
+            && let Some(start) = word_start
+            && is_called(&body[start..], "", macros)
+        {
+            return true;
+        }
+    }
+    false
+}
+
+/// Whether `word`, followed by `rest`, is a call of one of `macros`.
+fn is_called(word: &str, rest: &str, macros: &BTreeSet<String>) -> bool {
+    let Some(arguments) = rest.trim_start().strip_prefix('(') else {
+        return false;
+    };
+    if word == "dispatch" {
+        let arguments = arguments.trim_start();
+        return arguments
+            .chars()
+            .next()
+            .filter(|quote| matches!(quote, '\'' | '"'))
+            .and_then(|quote| arguments[1..].split(quote).next())
+            .is_some_and(|name| macros.contains(name));
+    }
+    macros.contains(word)
 }
 
 fn opens_raw_block(body: &str) -> bool {
@@ -115,6 +174,9 @@ pub(crate) struct EnvironmentSources {
     pub variables: BTreeSet<String>,
     /// `package.macro` of each macro whose text mentions `env_var`.
     pub macros: BTreeSet<String>,
+    /// The names of the macros that read the environment, directly or through macros they
+    /// call; an implementation `default__x` stands for `x`.
+    pub reaching_macros: BTreeSet<String>,
     /// The file of each ephemeral model, by unique id: its SQL is injected into the
     /// models that read it.
     pub ephemerals: BTreeMap<String, PathBuf>,
@@ -349,5 +411,20 @@ mod tests {
         assert!(!mentions_env_var("select 'don''t' -- env_var"));
         assert!(!mentions_env_var("{# unclosed env_var"));
         assert!(!mentions_env_var("select 1"));
+    }
+
+    #[test]
+    fn a_tag_that_calls_a_macro_or_dispatches_to_it_calls_it() {
+        let macros: BTreeSet<String> = ["cfg".to_string()].into();
+        assert!(calls_macro("{{ cfg() }}", &macros));
+        assert!(calls_macro("{% if x %}{{ cfg ( 1) }}{% endif %}", &macros));
+        assert!(calls_macro("{{ adapter.dispatch('cfg')() }}", &macros));
+        assert!(
+            !calls_macro("{{ 'cfg()' }}", &macros),
+            "a string nothing calls"
+        );
+        assert!(!calls_macro("{{ cfg }}", &macros), "named, not called");
+        assert!(!calls_macro("cfg()", &macros), "outside a tag");
+        assert!(!calls_macro("{# cfg() #}", &macros));
     }
 }

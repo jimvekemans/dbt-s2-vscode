@@ -25,3 +25,6 @@ sources:
             meta:
               pii: "{{ env_var('S2W_SRC_COL_META') }}"
             tags: ["{{ env_var('S2W_SRC_COL_TAGS') }}"]
+          - name: through_var
+            description: "through a var {{ var('walk_var') }}"
+            data_type: "varchar({{ var('walk_len') }})"

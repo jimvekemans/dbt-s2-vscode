@@ -104,6 +104,7 @@ impl SpanRecordingFactory {
         let mut changed = EnvironmentSources {
             variables: sources.variables.clone(),
             macros: sources.macros.clone(),
+            reaching_macros: sources.reaching_macros.clone(),
             ephemerals: sources.ephemerals.clone(),
         };
         update(&mut changed);

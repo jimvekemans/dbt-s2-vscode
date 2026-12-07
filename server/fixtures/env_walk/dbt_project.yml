@@ -10,6 +10,7 @@ snapshot-paths: ["snapshots"]
 
 vars:
   walk_var: "{{ env_var('S2W_VAR') }}"
+  walk_len: "{{ env_var('S2W_VAR_DT_TYPE') }}"
 
 models:
   env_walk:

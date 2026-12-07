@@ -14,3 +14,6 @@ seeds:
         meta:
           pii: "{{ env_var('S2W_SEED_COL_META') }}"
         tags: ["{{ env_var('S2W_SEED_COL_TAGS') }}"]
+      - name: name
+        description: "through a var {{ var('walk_var') }}"
+        data_type: "varchar({{ var('walk_len') }})"

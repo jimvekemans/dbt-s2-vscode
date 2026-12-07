@@ -6,7 +6,7 @@
 //! `dbt_project.yml` for that key reads it; or when it equals a literal written for that
 //! key in the repository, which tells nothing the repository does not, or is the default.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 
 use dbt_yaml::Value;
@@ -17,7 +17,10 @@ use s2_project::{
 
 use crate::environment::{read_environment_variables, reads_environment};
 use crate::packages::find_install_path;
-use crate::snapshot::{find_template_path, find_yaml_entry};
+use crate::reads::{calls_macro, mentions_env_var};
+use crate::snapshot::{
+    Yaml, find_template_path, find_yaml_entry, find_yaml_parent, read_yaml,
+};
 
 /// A text that set a key: as written, and the value it gives when it is a literal.
 struct Origin {
@@ -29,14 +32,32 @@ struct Origin {
 pub(crate) fn drop_environment_settings(
     snapshot: &mut ProjectSnapshot,
     project_dir: &Path,
+    reaching_macros: &BTreeSet<String>,
 ) {
     let install_path = find_install_path(project_dir);
     let variables = read_environment_variables(project_dir, &install_path);
-    let project_yml: Option<Value> =
-        std::fs::read_to_string(project_dir.join("dbt_project.yml"))
-            .ok()
-            .and_then(|text| dbt_yaml::from_str(&text).ok());
-    let mut documents: HashMap<PathBuf, Option<Value>> = HashMap::new();
+    let mut documents: HashMap<PathBuf, Yaml> = HashMap::new();
+    let mut projects: HashMap<String, Option<Value>> = HashMap::new();
+    for node in snapshot.nodes.values() {
+        if let Some(yaml) = &node.yaml_path {
+            documents
+                .entry(yaml.clone())
+                .or_insert_with(|| read_yaml(&project_dir.join(yaml), &variables));
+        }
+        let package = node.id.0.split('.').nth(1).unwrap_or_default();
+        let own_project = package == snapshot.project_name;
+        projects.entry(package.to_string()).or_insert_with(|| {
+            let path = match own_project {
+                true => project_dir.join("dbt_project.yml"),
+                false => install_path.join(package).join("dbt_project.yml"),
+            };
+            let text = std::fs::read_to_string(path).ok()?;
+            dbt_yaml::from_str(&text).ok()
+        });
+    }
+    let root_project = projects
+        .get(&snapshot.project_name)
+        .and_then(Option::as_ref);
     let mut dropped: Vec<(NodeId, &str, Option<String>)> = Vec::new();
     for node in snapshot.nodes.values() {
         let Some(values) = Some(SETTING_KEYS.map(|key| node.config.read_setting(key)))
@@ -51,44 +72,48 @@ pub(crate) fn drop_environment_settings(
             }
             _ => None,
         };
-        let document = node.yaml_path.as_ref().and_then(|yaml| {
-            documents
-                .entry(yaml.clone())
-                .or_insert_with(|| {
-                    let text = std::fs::read_to_string(project_dir.join(yaml)).ok()?;
-                    dbt_yaml::from_str(&text).ok()
-                })
-                .as_ref()
+        let yaml = node.yaml_path.as_ref().and_then(|yaml| documents.get(yaml));
+        let document = yaml.and_then(|yaml| yaml.document.as_ref());
+        let own_project = projects
+            .get(node.id.0.split('.').nth(1).unwrap_or_default())
+            .and_then(Option::as_ref);
+        let project_files: Vec<&Value> =
+            [root_project, own_project].into_iter().flatten().collect();
+        // Settings are also set while dbt parses, which the record of the render does not
+        // see: a tag of the template that calls `env_var`, or a macro that reaches it,
+        // counts. So does a properties file that cannot be parsed and reads it.
+        let template_reads = template.as_deref().is_some_and(|text| {
+            mentions_env_var(text) || calls_macro(text, reaching_macros)
         });
-        let render_reads = matches!(node.kind, NodeKind::Model | NodeKind::Snapshot)
-            && (node.renders.is_empty()
-                || node.renders.iter().any(|render| {
-                    render
-                        .source_map
-                        .as_ref()
-                        .is_none_or(|source_map| source_map.reads_environment())
-                }));
+        let unparsed_reads = yaml.is_some_and(|yaml| yaml.reads);
+        let render_reads = unparsed_reads
+            || matches!(node.kind, NodeKind::Model | NodeKind::Snapshot)
+                && (template_reads
+                    || node.renders.is_empty()
+                    || node.renders.iter().any(|render| {
+                        render
+                            .source_map
+                            .as_ref()
+                            .is_none_or(|source_map| source_map.reads_environment())
+                    }));
         for (key, value) in SETTING_KEYS.iter().zip(values) {
             let Some(value) = value else {
                 continue;
             };
-            let origins = find_origins(
-                node,
-                template.as_deref(),
-                project_yml.as_ref(),
-                document,
-                key,
-            );
-            let reads = render_reads
-                || origins
-                    .iter()
-                    .any(|origin| reads_environment(&origin.written, &variables));
+            let origins =
+                find_origins(node, template.as_deref(), &project_files, document, key);
+            let key_reads = origins
+                .iter()
+                .any(|origin| reads_environment(&origin.written, &variables));
             let is_literal = origins
                 .iter()
                 .any(|origin| origin.literal.as_deref() == Some(value.as_str()));
-            let is_default =
-                NodeConfig::default().read_setting(key).as_ref() == Some(&value);
-            if !reads || is_literal || is_default {
+            // A default tells the reader the variable's value when the variable sets it.
+            let is_default = NodeConfig::default().read_setting(key).as_ref()
+                == Some(&value)
+                && !key_reads
+                && !unparsed_reads;
+            if !(render_reads || key_reads) || is_literal || is_default {
                 continue;
             }
             let mut written: Vec<&str> = Vec::new();
@@ -113,7 +138,7 @@ pub(crate) fn drop_environment_settings(
 fn find_origins(
     node: &ProjectNode,
     template: Option<&str>,
-    project_yml: Option<&Value>,
+    project_files: &[&Value],
     document: Option<&Value>,
     key: &str,
 ) -> Vec<Origin> {
@@ -136,12 +161,18 @@ fn find_origins(
         values.extend(entry.get("config").and_then(|config| config.get(key)));
         values.extend(entry.get(key));
     }
-    let mut project_values = Vec::new();
-    if let Some(section) = project_yml.and_then(|project| project.get(section_of(node)))
+    if node.kind == NodeKind::Source
+        && let Some(source) =
+            document.and_then(|document| find_yaml_parent(document, node))
     {
-        collect_project_settings(section, &find_path(node), key, &mut project_values);
+        values.extend(source.get("config").and_then(|config| config.get(key)));
     }
-    values.extend(project_values);
+    let path = find_path(node);
+    for project in project_files {
+        if let Some(section) = project.get(section_of(node)) {
+            collect_project_settings(section, &path, key, &mut values);
+        }
+    }
     for value in values {
         let written = write_yaml_value(value);
         let is_jinja = written.contains("{{") || written.contains("{%");

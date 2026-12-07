@@ -135,6 +135,14 @@ const TESTS: &[Test] = &[
         no_problem_quotes_a_setting_that_something_reading_the_environment_set,
     ),
     (
+        "a_setting_set_to_its_default_from_the_environment_reads_like_one_set_to_another_value",
+        a_setting_set_to_its_default_from_the_environment_reads_like_one_set_to_another_value,
+    ),
+    (
+        "a_setting_set_only_while_dbt_parses_is_not_shown",
+        a_setting_set_only_while_dbt_parses_is_not_shown,
+    ),
+    (
         "a_literal_setting_stays_shown_in_a_model_that_reads_the_environment",
         a_literal_setting_stays_shown_in_a_model_that_reads_the_environment,
     ),
@@ -204,6 +212,8 @@ fn main() {
         std::env::set_var("DBT_S2_HOVER_PLAIN", PLAIN_VALUE);
         std::env::set_var("DBT_S2_HOVER_SHORT", SHORT_VALUE);
         std::env::set_var("DBT_S2_HOVER_LENGTH", LENGTH_VALUE);
+        std::env::set_var("DBT_S2_HOVER_STORAGE_DEFAULT", "columnstore");
+        std::env::set_var("DBT_S2_HOVER_STORAGE_OTHER", "rowstore");
     };
     for (name, value) in walk_tokens() {
         // SAFETY: no other thread exists yet.
@@ -1960,6 +1970,60 @@ fn no_problem_quotes_a_setting_that_something_reading_the_environment_set() {
             let message = problem["message"].as_str().unwrap_or_default();
             assert_no_value(message, file);
         }
+    }
+    client.shutdown();
+}
+
+/// A variable set to the default of a key, and one set to another value: the two cards
+/// read the same, so neither tells the reader the value.
+fn a_setting_set_to_its_default_from_the_environment_reads_like_one_set_to_another_value()
+ {
+    let default = "{{ config(materialized='table', storage_type=env_var('DBT_S2_HOVER_STORAGE_DEFAULT')) }}\nselect hub_customer_hkey from {{ ref('hub_customer') }}\n";
+    let other = default.replace("STORAGE_DEFAULT", "STORAGE_OTHER");
+    let files = [
+        ("models/marts/env_storage_default.sql", default),
+        ("models/marts/env_storage_other.sql", other.as_str()),
+    ];
+    let mut client = Client::start("env-storage", &files, json!({}));
+    let mut cards = Vec::new();
+    for (file, text) in files {
+        client.open(file, text);
+        client.text_analysed(file, 1);
+        let card = client.hover_in(file, text, "storage_type=", 2).unwrap();
+        assert!(card.contains("Here, as written: "), "{card}");
+        cards.push(card.replace("STORAGE_OTHER", "STORAGE_DEFAULT"));
+    }
+    assert_eq!(cards[0], cards[1]);
+    client.shutdown();
+}
+
+/// `config()` inside `{% if not execute %}`, and through macros: set while dbt parses, so
+/// the render does not read the environment.
+fn a_setting_set_only_while_dbt_parses_is_not_shown() {
+    const READER: &str = "models/marts/env_reader.sql";
+    let macros = "{% macro cfg_parse() %}{{ config(materialized='table', shard_key=[env_var('DBT_S2_HOVER_PLAIN')]) }}{% endmacro %}\n{% macro cfg_parse_outer() %}{{ cfg_parse() }}{% endmacro %}\n";
+    let from = "select hub_customer_hkey from {{ ref('hub_customer') }}\n";
+    let direct = format!(
+        "{{% if not execute %}}{{{{ config(materialized='table', shard_key=[env_var('DBT_S2_HOVER_PLAIN')]) }}}}{{% endif %}}\n{from}"
+    );
+    let through = format!(
+        "{{% if not execute %}}{{{{ cfg_parse_outer() }}}}{{% endif %}}\n{from}"
+    );
+    let reading = "select 1 as a\nfrom {{ ref('env_parse_direct') }}\ncross join {{ ref('env_parse_macro') }}\n";
+    let files = [
+        ("macros/env_parse.sql", macros),
+        ("models/marts/env_parse_direct.sql", direct.as_str()),
+        ("models/marts/env_parse_macro.sql", through.as_str()),
+        (READER, reading),
+    ];
+    let mut client = Client::start("env-parse-only", &files, json!({}));
+    client.open(READER, reading);
+    client.text_analysed(READER, 1);
+    for model in ["env_parse_direct", "env_parse_macro"] {
+        let marker = format!("ref('{model}')");
+        let card = client.hover_in(READER, reading, &marker, 7).unwrap();
+        assert_no_value(&card, model);
+        assert!(card.contains("Shard key "), "{card}");
     }
     client.shutdown();
 }

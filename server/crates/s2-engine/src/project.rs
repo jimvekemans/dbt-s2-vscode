@@ -37,7 +37,7 @@ use crate::environment::{
     gather_package_variables,
 };
 use crate::packages::{check_packages, find_install_path};
-use crate::reads::mentions_env_var;
+use crate::reads::{calls_macro, mentions_env_var};
 use crate::reported::{
     Reparsed, ReportedProblems, gather_located_errors, take_reported_errors,
 };
@@ -350,7 +350,11 @@ impl EngineProject {
             self.update_store(&mut store, &base, RenderVariant::FullRefresh, &pass);
             full_refresh_cache = Some(pass.cache);
         }
-        let snapshot = store.assemble(&base, &self.project_dir);
+        let snapshot = store.assemble(
+            &base,
+            &self.project_dir,
+            &self.spans.find_sources().reaching_macros,
+        );
         self.loaded = Some(Loaded {
             compiled,
             normal_cache: normal.cache,
@@ -441,7 +445,11 @@ impl EngineProject {
             };
         }
         loaded.store.retain_nodes(&base);
-        loaded.snapshot = loaded.store.assemble(&base, &self.project_dir);
+        loaded.snapshot = loaded.store.assemble(
+            &base,
+            &self.project_dir,
+            &self.spans.find_sources().reaching_macros,
+        );
         loaded.base = base;
         loaded.compiled = compiled;
         let update = SnapshotUpdate {
@@ -550,7 +558,11 @@ impl EngineProject {
             self.loaded = Some(loaded);
             return Err(error);
         }
-        loaded.snapshot = loaded.store.assemble(&loaded.base, &self.project_dir);
+        loaded.snapshot = loaded.store.assemble(
+            &loaded.base,
+            &self.project_dir,
+            &self.spans.find_sources().reaching_macros,
+        );
         let update = SnapshotUpdate {
             changed_nodes: gather_changed_nodes(
                 Some(&previous_snapshot),
@@ -640,7 +652,11 @@ impl EngineProject {
         let compiled = run_on_engine("compiling", future);
         if let Ok(Ok(pass)) = &compiled {
             let macros = gather_macros_reading_environment(pass.project.as_ref());
-            self.spans.update_sources(|sources| sources.macros = macros);
+            let reaching = gather_macros_reaching_environment(pass.project.as_ref());
+            self.spans.update_sources(|sources| {
+                sources.macros = macros;
+                sources.reaching_macros = reaching;
+            });
         }
         compiled
     }
@@ -991,6 +1007,44 @@ fn gather_macros_reading_environment(
         .filter(|found| mentions_env_var(&found.macro_sql))
         .map(|found| format!("{}.{}", found.package_name, found.name))
         .collect()
+}
+
+/// The names of the macros that read the environment: their text mentions `env_var`, or
+/// calls (or dispatches to) a macro that does, through any number of macros.
+fn gather_macros_reaching_environment(
+    project: &dyn dbt_compilation::traits::CompiledProject,
+) -> BTreeSet<String> {
+    let macros: Vec<(&str, &str)> = project
+        .resolved_state()
+        .macros
+        .macros
+        .values()
+        .map(|found| (found.name.as_str(), found.macro_sql.as_str()))
+        .collect();
+    let mut reaching: BTreeSet<String> = macros
+        .iter()
+        .filter(|(_, text)| mentions_env_var(text))
+        .map(|(name, _)| name.to_string())
+        .collect();
+    loop {
+        let before = reaching.len();
+        let implemented: Vec<String> = reaching
+            .iter()
+            .filter_map(|name| name.split_once("__").map(|(_, base)| base.to_string()))
+            .collect();
+        reaching.extend(implemented);
+        let callers: Vec<String> = macros
+            .iter()
+            .filter(|(name, text)| {
+                !reaching.contains(*name) && calls_macro(text, &reaching)
+            })
+            .map(|(name, _)| name.to_string())
+            .collect();
+        reaching.extend(callers);
+        if reaching.len() == before {
+            return reaching;
+        }
+    }
 }
 
 /// What a macro file's block defines: a macro, a materialization or a test.
