@@ -1773,3 +1773,14 @@ fn a_model_whose_sql_cannot_be_read_says_why() {
         "{message}"
     );
 }
+
+#[test]
+fn a_cte_named_like_one_dbt_s2_adds_is_refused() {
+    let refused = resolve_customer_orders(
+        "with `__s2__stg_customers` as (select 1 as a) \
+         select * from `__s2__stg_customers`, dbt_s2_fixture.stg_customers",
+        &["raw_customers"],
+    )
+    .unwrap_err();
+    assert_eq!(refused.message(), golden("upstream-cte-name-taken"));
+}

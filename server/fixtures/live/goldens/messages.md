@@ -366,6 +366,15 @@ dbt run --select stg_customers stg_orders stg_payments
 
 The command lists every missing model in dependency order (three shown here).
 
+## upstream-cte-name-taken
+
+A model computed on the fly becomes the CTE `__s2__<model>`; when the statement already has a
+CTE of that name, nothing is sent.
+
+```
+Cannot preview customer_orders: it has a CTE named __s2__stg_customers, the name dbt S2 gives stg_customers when it computes it on the fly; rename that CTE.
+```
+
 ## upstream-case
 
 A missing table is the model whose table it spells exactly; without one, the only model whose

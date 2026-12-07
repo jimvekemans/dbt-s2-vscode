@@ -741,6 +741,25 @@ pub(crate) fn gather_spelled_reads(
     Some(reads)
 }
 
+/// The name of every CTE the statement defines, at any depth, lowercase.
+pub(crate) fn gather_cte_names(sql: &str) -> BTreeSet<String> {
+    struct Names(BTreeSet<String>);
+    impl Visitor for Names {
+        type Break = ();
+        fn pre_visit_query(&mut self, query: &Query) -> ControlFlow<()> {
+            for cte in query.with.iter().flat_map(|with| &with.cte_tables) {
+                self.0.insert(cte.alias.name.value.to_lowercase());
+            }
+            ControlFlow::Continue(())
+        }
+    }
+    let mut names = Names(BTreeSet::new());
+    for statement in &parse_statements(sql).statements {
+        let _ = statement.statement.visit(&mut names);
+    }
+    names.0
+}
+
 /// The relation a table name that is no CTE reads.
 pub(crate) fn resolve_key(
     name: &[String],

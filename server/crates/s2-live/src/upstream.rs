@@ -16,7 +16,8 @@ use s2_warehouse::{ReadOnlySql, prepare_read_only_statement};
 
 use crate::statement::{
     CannotResolve, CteScopes, MissingTables, StatementRequest, TableLookup, TableReads,
-    fold, gather_spelled_reads, gather_table_reads, read_model_statement, resolve_key,
+    fold, gather_cte_names, gather_spelled_reads, gather_table_reads,
+    read_model_statement, resolve_key,
 };
 
 /// Models computed on the fly at most, unless the request says otherwise.
@@ -287,6 +288,20 @@ pub(crate) fn substitute_upstream(
         }
         Ok(writer(read)?.and_then(|model| renames.get(&model.id).cloned()))
     };
+    let mut taken_names = gather_cte_names(text);
+    for known in &inlined {
+        taken_names.extend(gather_cte_names(&known.text));
+    }
+    if let Some(known) = inlined
+        .iter()
+        .find(|known| taken_names.contains(&known.cte.to_lowercase()))
+    {
+        return Err(no_anchor(&format!(
+            "it has a CTE named {}, the name dbt S2 gives {} when it computes it on the \
+             fly; rename that CTE",
+            known.cte, known.node.name
+        )));
+    }
     let inlined = order_by_reads(inlined, &replace, node)?;
     let mut definitions = Vec::new();
     for known in &inlined {
