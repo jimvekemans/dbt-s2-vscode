@@ -1,0 +1,234 @@
+-- Where the parser (SingleStoreDialect) and SingleStore read the corpus differently, checked by
+-- the s2-sql test `parser_reads_the_dialect_corpus_as_listed` in both directions.
+-- One line per difference: <id> | <kind> | <reason>
+-- Kinds: not-read (the engine reads it, the parser does not); no-round-trip (the parser reads
+-- it, but what its tree prints reads as another tree); read-but-refused (the engine refuses it
+-- as syntax or as not supported, the parser reads it); read-differently (a case of
+-- reading.txt: the parser finds other strings, names or comments than the engine).
+
+query-087 | not-read | MOD as an infix operator is not parsed (read as an alias)
+query-103 | not-read | gap 7: ARRAY(<type> NULL) after :> is not parsed, so its subscript is not reached
+query-136 | not-read | LOCK IN SHARE MODE is not parsed
+query-160 | not-read | gap 1: SELECT ... INTO @variables / OUTFILE is not parsed
+query-161 | not-read | gap 1: SELECT ... INTO @variables / OUTFILE is not parsed
+query-163 | not-read | gap 1: SELECT ... INTO @variables / OUTFILE is not parsed
+query-164 | not-read | gap 1: SELECT ... INTO @variables / OUTFILE is not parsed
+query-165 | not-read | gap 1: SELECT ... INTO @variables / OUTFILE is not parsed
+query-166 | not-read | gap 1: SELECT ... INTO FS / S3 / GCS / AZURE / KAFKA / HDFS / LINK is not parsed
+query-167 | not-read | gap 1: SELECT ... INTO FS / S3 / GCS / AZURE / KAFKA / HDFS / LINK is not parsed
+query-168 | not-read | gap 1: SELECT ... INTO FS / S3 / GCS / AZURE / KAFKA / HDFS / LINK is not parsed
+query-169 | not-read | gap 1: SELECT ... INTO FS / S3 / GCS / AZURE / KAFKA / HDFS / LINK is not parsed
+query-170 | not-read | gap 1: SELECT ... INTO FS / S3 / GCS / AZURE / KAFKA / HDFS / LINK is not parsed
+query-171 | not-read | gap 1: SELECT ... INTO FS / S3 / GCS / AZURE / KAFKA / HDFS / LINK is not parsed
+query-172 | not-read | gap 1: SELECT ... INTO FS / S3 / GCS / AZURE / KAFKA / HDFS / LINK is not parsed
+query-173 | not-read | gap 1: SELECT ... INTO <name> (a procedure variable) is not parsed
+query-232 | not-read | END as a column alias after CASE ... END is not parsed
+dml-050 | not-read | UPDATE t1, t2 SET ... (tables separated by a comma) is not parsed
+dml-094 | not-read | LOAD DATA: SKIP ... ERRORS after the INTO TABLE clause is not parsed
+dml-098 | not-read | LOAD DATA: SKIP ... ERRORS after the INTO TABLE clause is not parsed
+table-031 | not-read | the column attribute CHARSET <name> (short for CHARACTER SET) is not parsed
+table-100 | not-read | ALTER TABLE ... ADD (<column>, <column>) is not parsed
+table-105 | not-read | ALTER TABLE ... CHANGE <old> <new> without a type (SingleStore only renames) is not parsed
+table-106 | not-read | ALTER TABLE ... CHANGE <old> <new> without a type (SingleStore only renames) is not parsed
+table-113 | not-read | ALTER TABLE ... DROP KEY <name> is not parsed
+table-120 | not-read | ALTER TABLE ... RENAME <name> without TO is not parsed
+table-135 | not-read | ALTER TABLE ... ENGINE = <name> is not parsed
+table-164 | not-read | gap 3: CREATE DATABASE ... PARTITIONS is not parsed
+table-167 | not-read | CREATE DATABASE ... WITH SYNC DURABILITY is not parsed
+table-168 | not-read | CREATE DATABASE ... ON S3 is not parsed
+table-174 | not-read | DROP DATABASE ... FORCE is not parsed
+table-178 | not-read | gap 5: DROP TABLE ... FORCE is not parsed
+table-179 | not-read | gap 5: DROP TABLE ... FORCE is not parsed
+table-186 | not-read | DROP TABLES is not parsed
+routine-073 | not-read | not a parser difference: the engine checks rights before it reads a routine body, so this incomplete text is denied, not refused as syntax
+routine-101 | not-read | the routine characteristic DETERMINISTIC is not parsed
+routine-106 | not-read | CREATE EXTERNAL FUNCTION ... LINK <name> is not parsed
+routine-107 | not-read | CREATE FUNCTION ... AS WASM FROM ... is not parsed
+routine-108 | not-read | CREATE FUNCTION ... AS WASM FROM ... is not parsed
+routine-109 | not-read | CREATE FUNCTION ... AS WASM FROM ... is not parsed
+pipeline-041 | not-read | the pipeline source MONGODB is not parsed
+pipeline-061 | not-read | ALTER PIPELINE ... SET TRANSFORM is not parsed
+pipeline-062 | not-read | ALTER PIPELINE ... RELOAD TRANSFORM is not parsed
+pipeline-067 | not-read | EXTRACT PIPELINE ... INTO OUTFILE is not parsed
+session-004 | not-read | SET @v := <value> is not parsed
+session-024 | not-read | SET CHARACTER SET / SET CHARSET is not parsed
+session-025 | not-read | SET CHARACTER SET / SET CHARSET is not parsed
+session-040 | not-read | SET CLUSTER <variable> is not parsed
+session-046 | not-read | SET PASSWORD FOR <user> = PASSWORD(...) is not parsed
+session-089 | not-read | CREATE USER / DROP USER '<name>'@'<host>' is not parsed
+session-090 | not-read | CREATE USER / DROP USER '<name>'@'<host>' is not parsed
+session-096 | not-read | REBALANCE PARTITIONS is not parsed
+session-097 | not-read | SNAPSHOT DATABASE is not parsed
+session-098 | not-read | BACKUP DATABASE is not parsed
+session-099 | not-read | BACKUP DATABASE is not parsed
+session-100 | not-read | RESTORE DATABASE is not parsed
+session-101 | not-read | CREATE LINK is not parsed
+session-102 | not-read | CREATE RESOURCE POOL is not parsed
+show-014 | not-read | SHOW ... EXTENDED is not parsed
+show-029 | not-read | SHOW INDEX ... WHERE is not parsed
+show-036 | not-read | gap 6: SHOW CREATE AGGREGATE is not parsed
+show-037 | not-read | gap 6: SHOW CREATE AGGREGATE is not parsed
+show-046 | not-read | SHOW ... EXTENDED is not parsed
+show-060 | not-read | SHOW ... EXTENDED is not parsed
+show-110 | not-read | EXPLAIN EXTENDED / JSON / MPL / MBC is not parsed
+show-111 | not-read | EXPLAIN EXTENDED / JSON / MPL / MBC is not parsed
+show-112 | not-read | EXPLAIN EXTENDED / JSON / MPL / MBC is not parsed
+show-113 | not-read | EXPLAIN EXTENDED / JSON / MPL / MBC is not parsed
+show-121 | not-read | gap 2: PROFILE <statement> is not parsed
+show-122 | not-read | gap 2: PROFILE <statement> is not parsed
+show-124 | not-read | gap 2: PROFILE <statement> is not parsed
+show-125 | not-read | gap 2: PROFILE <statement> is not parsed
+show-126 | not-read | gap 2: PROFILE <statement> is not parsed
+show-133 | not-read | gap 4: ANALYZE TABLE ... COLUMNS ... ENABLE/DISABLE is not parsed
+show-134 | not-read | gap 4: ANALYZE TABLE ... COLUMNS ... ENABLE/DISABLE is not parsed
+show-135 | not-read | gap 4: ANALYZE TABLE ... COLUMNS ... ENABLE/DISABLE is not parsed
+show-136 | not-read | gap 4: ANALYZE TABLE ... COLUMNS ... ENABLE/DISABLE is not parsed
+show-137 | not-read | gap 4: ANALYZE TABLE ... DROP is not parsed
+show-152 | not-read | CHECK TABLE is not parsed
+
+query-016 | read-but-refused | LIKE ... ESCAPE: MySQL syntax that SingleStore refuses as syntax; the shared MySQL reading accepts it
+query-028 | read-but-refused | = ANY / > ALL (subquery): MySQL syntax that SingleStore refuses as syntax; the shared MySQL reading accepts it
+query-029 | read-but-refused | = ANY / > ALL (subquery): MySQL syntax that SingleStore refuses as syntax; the shared MySQL reading accepts it
+query-036 | read-but-refused | GROUP BY ... WITH ROLLUP (SingleStore writes ROLLUP (...)): MySQL syntax that SingleStore refuses as syntax; the shared MySQL reading accepts it
+query-078 | read-but-refused | LEAD/LAG with a default (third argument): MySQL syntax that SingleStore refuses as syntax; the shared MySQL reading accepts it
+query-080 | read-but-refused | CUME_DIST: the engine reads it and refuses the feature; not a question of syntax
+query-090 | read-but-refused | XOR: MySQL syntax that SingleStore refuses as syntax; the shared MySQL reading accepts it
+query-097 | read-but-refused | CONVERT(... USING ...): MySQL syntax that SingleStore refuses as syntax; the shared MySQL reading accepts it
+query-105 | read-but-refused | COLLATE after a column in a select list: MySQL syntax that SingleStore refuses as syntax; the shared MySQL reading accepts it
+query-138 | read-but-refused | SQL_CALC_FOUND_ROWS: the engine reads it and refuses the feature; not a question of syntax
+query-183 | read-but-refused | LEFT JOIN without ON: SingleStore refuses it as syntax; the parser is more permissive here
+query-187 | read-but-refused | LIMIT -1: SingleStore refuses it as syntax; the parser is more permissive here
+query-190 | read-but-refused | QUALIFY: syntax of other dialects that SingleStore refuses
+query-191 | read-but-refused | ILIKE: syntax of other dialects that SingleStore refuses
+query-193 | read-but-refused | FETCH FIRST ... ROWS ONLY: syntax of other dialects that SingleStore refuses
+query-194 | read-but-refused | SELECT TOP n: syntax of other dialects that SingleStore refuses
+query-195 | read-but-refused | :: after a name, a parenthesis or a cast is JSON access only before a key; SingleStore refuses it as syntax; the parser is more permissive here
+query-196 | read-but-refused | :: after a name, a parenthesis or a cast is JSON access only before a key; SingleStore refuses it as syntax; the parser is more permissive here
+query-197 | read-but-refused | :: after a name, a parenthesis or a cast is JSON access only before a key; SingleStore refuses it as syntax; the parser is more permissive here
+query-198 | read-but-refused | a chain of <*> without parentheses: SingleStore refuses it as syntax; the parser is more permissive here
+query-199 | read-but-refused | :> UNSIGNED of a negative literal: SingleStore refuses it as syntax; the parser is more permissive here
+query-200 | read-but-refused | <expr> NOT NULL: SingleStore refuses it as syntax; the parser is more permissive here
+query-201 | read-but-refused | :> <type> NOT IN: SingleStore refuses it as syntax; the parser is more permissive here
+query-211 | read-but-refused | VALUES ROW(...) as a statement: MySQL syntax that SingleStore refuses as syntax; the shared MySQL reading accepts it
+query-216 | read-but-refused | PARTITION (...) after a table name in a query: MySQL syntax that SingleStore refuses as syntax; the shared MySQL reading accepts it
+query-217 | read-but-refused | TABLESAMPLE: syntax of other dialects that SingleStore refuses
+query-220 | read-but-refused | OVER (<window name> <frame>): MySQL syntax that SingleStore refuses as syntax; the shared MySQL reading accepts it
+query-224 | read-but-refused | row constructor comparison (1, 2) = (1, 2): MySQL syntax that SingleStore refuses as syntax; the shared MySQL reading accepts it
+query-227 | read-but-refused | MEMBER OF: MySQL syntax that SingleStore refuses as syntax; the shared MySQL reading accepts it
+query-228 | read-but-refused | INTERVAL ... + <date> (interval first): MySQL syntax that SingleStore refuses as syntax; the shared MySQL reading accepts it
+query-230 | read-but-refused | -> and ->> JSON operators: MySQL syntax that SingleStore refuses as syntax; the shared MySQL reading accepts it
+query-231 | read-but-refused | -> and ->> JSON operators: MySQL syntax that SingleStore refuses as syntax; the shared MySQL reading accepts it
+query-239 | read-but-refused | REPEAT(...) as a function (REPEAT is reserved in SingleStore): MySQL syntax that SingleStore refuses as syntax; the shared MySQL reading accepts it
+query-240 | read-but-refused | adjacent string literals: MySQL syntax that SingleStore refuses as syntax; the shared MySQL reading accepts it
+dml-024 | read-but-refused | INSERT ... RETURNING: syntax of other dialects that SingleStore refuses
+dml-025 | read-but-refused | INSERT INTO t PARTITION (...): MySQL syntax that SingleStore refuses as syntax; the shared MySQL reading accepts it
+dml-035 | read-but-refused | INSERT DELAYED: MySQL syntax that SingleStore refuses as syntax; the shared MySQL reading accepts it
+dml-042 | read-but-refused | REPLACE ... ON DUPLICATE KEY UPDATE: the parser accepts it, SingleStore refuses it as syntax
+dml-045 | read-but-refused | UPDATE ... SET c = DEFAULT: MySQL syntax that SingleStore refuses as syntax; the shared MySQL reading accepts it
+dml-046 | read-but-refused | UPDATE ... ORDER BY: MySQL syntax that SingleStore refuses as syntax; the shared MySQL reading accepts it
+dml-047 | read-but-refused | UPDATE ... LIMIT across partitions: the engine reads it and refuses the feature; not a question of syntax
+dml-055 | read-but-refused | UPDATE IGNORE / LOW_PRIORITY: MySQL syntax that SingleStore refuses as syntax; the shared MySQL reading accepts it
+dml-056 | read-but-refused | UPDATE IGNORE / LOW_PRIORITY: MySQL syntax that SingleStore refuses as syntax; the shared MySQL reading accepts it
+dml-058 | read-but-refused | UPDATE ... FROM: syntax of other dialects that SingleStore refuses
+dml-067 | read-but-refused | DELETE ... ORDER BY: MySQL syntax that SingleStore refuses as syntax; the shared MySQL reading accepts it
+dml-071 | read-but-refused | DELETE FROM t USING ...: MySQL syntax that SingleStore refuses as syntax; the shared MySQL reading accepts it
+dml-075 | read-but-refused | DELETE IGNORE / LOW_PRIORITY: MySQL syntax that SingleStore refuses as syntax; the shared MySQL reading accepts it
+dml-077 | read-but-refused | DELETE IGNORE / LOW_PRIORITY: MySQL syntax that SingleStore refuses as syntax; the shared MySQL reading accepts it
+table-010 | read-but-refused | several unique keys: the engine reads it and refuses the feature; not a question of syntax
+table-024 | read-but-refused | columnstore global temporary table: the engine reads it and refuses the feature; not a question of syntax
+table-038 | read-but-refused | CHECK constraints: the engine reads it and refuses the feature; not a question of syntax
+table-039 | read-but-refused | foreign keys: the engine reads it and refuses the feature; not a question of syntax
+table-040 | read-but-refused | foreign keys: the engine reads it and refuses the feature; not a question of syntax
+table-046 | read-but-refused | GEOGRAPHYPOINT hash index in a columnstore table: the engine reads it and refuses the feature; not a question of syntax
+table-054 | read-but-refused | CREATE TABLE ... WITH (<options>): syntax of other dialects that SingleStore refuses
+table-061 | read-but-refused | CREATE OR REPLACE TABLE: syntax of other dialects that SingleStore refuses
+table-062 | read-but-refused | CREATE OR REPLACE TABLE: syntax of other dialects that SingleStore refuses
+table-068 | read-but-refused | CREATE TABLE with no columns: SingleStore refuses it as syntax; the parser is more permissive here
+table-071 | read-but-refused | VARCHAR without a length: SingleStore refuses it as syntax; the parser is more permissive here
+table-072 | read-but-refused | SHARD as a column name (reserved): SingleStore refuses it as syntax; the parser is more permissive here
+table-073 | read-but-refused | a table option without =: SingleStore refuses it as syntax; the parser is more permissive here
+table-074 | read-but-refused | two shard keys: the engine reads it and refuses the feature; not a question of syntax
+table-076 | read-but-refused | an unknown type name: SingleStore refuses it as syntax; the parser is more permissive here
+table-080 | read-but-refused | GENERATED ALWAYS AS (...) STORED: MySQL syntax that SingleStore refuses as syntax; the shared MySQL reading accepts it
+table-081 | read-but-refused | CREATE UNLOGGED TABLE: syntax of other dialects that SingleStore refuses
+table-088 | read-but-refused | CREATE INDEX ... USING VECTOR: SingleStore refuses it as syntax
+table-089 | read-but-refused | CREATE INDEX without a name: syntax of other dialects that SingleStore refuses
+table-095 | read-but-refused | DROP INDEX IF EXISTS: syntax of other dialects that SingleStore refuses
+table-096 | read-but-refused | DROP INDEX without ON <table>: syntax of other dialects that SingleStore refuses
+table-103 | read-but-refused | NULL to NOT NULL on a columnstore table: the engine reads it and refuses the feature; not a question of syntax
+table-104 | read-but-refused | nullability change on a columnstore table: the engine reads it and refuses the feature; not a question of syntax
+table-107 | read-but-refused | ALTER TABLE ... RENAME COLUMN: MySQL syntax that SingleStore refuses as syntax; the shared MySQL reading accepts it
+table-114 | read-but-refused | dropping a primary key of a columnstore table: the engine reads it and refuses the feature; not a question of syntax
+table-121 | read-but-refused | RENAME TABLE: MySQL syntax that SingleStore refuses as syntax; the shared MySQL reading accepts it
+table-122 | read-but-refused | RENAME TABLE: MySQL syntax that SingleStore refuses as syntax; the shared MySQL reading accepts it
+table-132 | read-but-refused | CHECK constraints: the engine reads it and refuses the feature; not a question of syntax
+table-133 | read-but-refused | ALTER TABLE ... DROP CONSTRAINT: MySQL syntax that SingleStore refuses as syntax; the shared MySQL reading accepts it
+table-136 | read-but-refused | type change on a columnstore table: the engine reads it and refuses the feature; not a question of syntax
+table-145 | read-but-refused | CREATE OR REPLACE VIEW: SingleStore refuses it as syntax
+table-146 | read-but-refused | CREATE VIEW v (<columns>): MySQL syntax that SingleStore refuses as syntax; the shared MySQL reading accepts it
+table-159 | read-but-refused | DROP VIEW of several views: MySQL syntax that SingleStore refuses as syntax; the shared MySQL reading accepts it
+table-180 | read-but-refused | dropping several tables at once: the engine reads it and refuses the feature; not a question of syntax
+table-181 | read-but-refused | DROP TABLE ... CASCADE / RESTRICT: MySQL syntax that SingleStore refuses as syntax; the shared MySQL reading accepts it
+table-182 | read-but-refused | DROP TABLE ... CASCADE / RESTRICT: MySQL syntax that SingleStore refuses as syntax; the shared MySQL reading accepts it
+table-187 | read-but-refused | ZEROFILL: the engine reads it and refuses the feature; not a question of syntax
+table-189 | read-but-refused | GEOGRAPHY in a columnstore table: the engine reads it and refuses the feature; not a question of syntax
+table-191 | read-but-refused | SPARSE columns with COMPRESSION = SPARSE: the engine reads it and refuses the feature; not a question of syntax
+table-193 | read-but-refused | CHANGE with a type: the engine reads it and refuses the feature; not a question of syntax
+routine-011 | read-but-refused | ECHO of a procedure that returns no scalar: the engine reads it and refuses the feature; not a question of syntax
+routine-013 | read-but-refused | CALL without parentheses: SingleStore refuses it as syntax; the parser is more permissive here
+routine-047 | read-but-refused | ECHO of a procedure inside a routine: refused as not supported when the body is compiled
+routine-060 | read-but-refused | a routine body assigns an undeclared variable: refused when the body is compiled
+routine-062 | read-but-refused | RAISE of a declared exception: refused when the body is compiled
+routine-063 | read-but-refused | `+ =` with a space: refused when the body is compiled, the parser reads `+=`
+routine-064 | read-but-refused | RETURN <value> in a procedure without RETURNS: refused when the body is compiled
+routine-066 | read-but-refused | a SELECT without ECHO or INTO in a routine body: refused as not supported when compiled
+routine-068 | read-but-refused | a subquery as a procedural expression: refused as not supported when compiled
+routine-070 | read-but-refused | LANGUAGE SQL before AS: SingleStore refuses it as syntax; the parser is more permissive here
+routine-094 | read-but-refused | a function without RETURNS: the engine reads it and refuses the feature; not a question of syntax
+routine-098 | read-but-refused | ECHO or DML in a function body: refused as not supported when compiled
+routine-099 | read-but-refused | ECHO or DML in a function body: refused as not supported when compiled
+routine-100 | read-but-refused | RETURNS TABLE with a block body: SingleStore refuses it as syntax; the parser is more permissive here
+routine-119 | read-but-refused | ECHO of a procedure that returns no scalar: the engine reads it and refuses the feature; not a question of syntax
+routine-120 | read-but-refused | CALL without parentheses: SingleStore refuses it as syntax; the parser is more permissive here
+routine-126 | read-but-refused | dropping several routines at once: the engine reads it and refuses the feature; not a question of syntax
+pipeline-029 | read-but-refused | MAX_ERRORS in a pipeline: SingleStore refuses it as syntax; the parser is more permissive here
+pipeline-051 | read-but-refused | STOP PIPELINE IF RUNNING ... DETACH: SingleStore refuses it as syntax; the parser is more permissive here
+session-006 | read-but-refused | SELECT @v := <value>: MySQL syntax that SingleStore refuses as syntax; the shared MySQL reading accepts it
+session-023 | read-but-refused | SET NAMES DEFAULT: MySQL syntax that SingleStore refuses as syntax; the shared MySQL reading accepts it
+session-044 | read-but-refused | SET ROLE ALL: MySQL syntax that SingleStore refuses as syntax; the shared MySQL reading accepts it
+session-058 | read-but-refused | START TRANSACTION READ ONLY: MySQL syntax that SingleStore refuses as syntax; the shared MySQL reading accepts it
+session-069 | read-but-refused | BEGIN TRANSACTION / END / ABORT: syntax of other dialects that SingleStore refuses
+session-070 | read-but-refused | BEGIN TRANSACTION / END / ABORT: syntax of other dialects that SingleStore refuses
+session-071 | read-but-refused | BEGIN TRANSACTION / END / ABORT: syntax of other dialects that SingleStore refuses
+session-078 | read-but-refused | EXECUTE / DEALLOCATE PREPARE: MySQL syntax that SingleStore refuses as syntax; the shared MySQL reading accepts it
+session-079 | read-but-refused | EXECUTE / DEALLOCATE PREPARE: MySQL syntax that SingleStore refuses as syntax; the shared MySQL reading accepts it
+session-082 | read-but-refused | EXECUTE IMMEDIATE outside a routine: SingleStore allows it only inside a routine body
+session-103 | read-but-refused | dropping several tables at once: the engine reads it and refuses the feature; not a question of syntax
+show-025 | read-but-refused | SHOW COLUMNS without FROM: SingleStore refuses it as syntax; the parser is more permissive here
+show-057 | read-but-refused | SHOW VARIABLES WHERE: MySQL syntax that SingleStore refuses as syntax; the shared MySQL reading accepts it
+show-068 | read-but-refused | SHOW GRANTS FOR CURRENT_USER: MySQL syntax that SingleStore refuses as syntax; the shared MySQL reading accepts it
+show-073 | read-but-refused | SHOW CHARACTER SET LIKE: MySQL syntax that SingleStore refuses as syntax; the shared MySQL reading accepts it
+show-090 | read-but-refused | SHOW TABLE <name> PARTITIONS: SingleStore refuses it as syntax; the parser is more permissive here
+show-093 | read-but-refused | SHOW MASTER / SLAVE STATUS: MySQL syntax that SingleStore refuses as syntax; the shared MySQL reading accepts it
+show-094 | read-but-refused | SHOW MASTER / SLAVE STATUS: MySQL syntax that SingleStore refuses as syntax; the shared MySQL reading accepts it
+show-100 | read-but-refused | SHOW without a known object: SingleStore refuses it as syntax; the parser is more permissive here
+show-101 | read-but-refused | SHOW without a known object: SingleStore refuses it as syntax; the parser is more permissive here
+show-114 | read-but-refused | EXPLAIN FORMAT=... / EXPLAIN ANALYZE: MySQL syntax that SingleStore refuses as syntax; the shared MySQL reading accepts it
+show-115 | read-but-refused | EXPLAIN FORMAT=... / EXPLAIN ANALYZE: MySQL syntax that SingleStore refuses as syntax; the shared MySQL reading accepts it
+show-116 | read-but-refused | EXPLAIN INSERT ... VALUES: SingleStore refuses it as syntax
+show-131 | read-but-refused | SHOW PROFILE PROCESS: SingleStore refuses it as syntax
+show-141 | read-but-refused | ANALYZE / OPTIMIZE without TABLE: SingleStore refuses it as syntax; the parser is more permissive here
+show-151 | read-but-refused | ANALYZE / OPTIMIZE without TABLE: SingleStore refuses it as syntax; the parser is more permissive here
+
+reading-05 | read-differently | `--` at the very end of the text: the tokenizer reads two minus signs, the engine a comment
+reading-07 | read-differently | `--` before a Unicode space: the tokenizer takes it for a comment, the engine for two minus signs and a name
+reading-08 | read-differently | `--` before a Unicode space: the tokenizer takes it for a comment, the engine for two minus signs and a name
+reading-09 | read-differently | `--` before a Unicode space: the tokenizer takes it for a comment, the engine for two minus signs and a name
+reading-12 | read-differently | a lone carriage return: the engine ends a line comment there, the tokenizer does not
+reading-13 | read-differently | a lone carriage return: the engine ends a line comment there, the tokenizer does not
+reading-17 | read-differently | /*! ... */: the tokenizer reads its content as code, the engine as a comment
+reading-29 | read-differently | b"...": the tokenizer reads a byte string with backslash escapes, the engine a name and a string
+reading-30 | read-differently | x'...' with a backslash: the engine refuses it, the tokenizer reads a hex string
+reading-31 | read-differently | n'...': the tokenizer reads a national string, the engine a name and a string
+reading-33 | read-differently | t.b'...': the engine reads a bit string after the dot and refuses it, the tokenizer reads a name
+reading-37 | read-differently | a vertical tab: the engine refuses it, the tokenizer reads it as a space

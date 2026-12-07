@@ -7965,6 +7965,7 @@ dependencies = [
 name = "s2-sql"
 version = "0.4.1"
 dependencies = [
+ "serde_json",
  "sqlparser 0.64.0",
 ]
 

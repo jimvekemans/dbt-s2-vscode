@@ -1,0 +1,129 @@
+-- How SingleStore reads the cases of fixtures/live/guard/engine_reading.json, by their number
+-- there (reading-01 is the first case), written so that the rule a case measures does not
+-- decide how the text below is read. After `--@ <id> | <what the case shows>` comes one of:
+--   the statement(s) as the engine read them, as its answer shows;
+--   `same`: the case's own text, where nothing else spells it;
+--   `error`: the engine refused to read the case.
+-- "<U+00A0>" stands for that one character.
+
+--@ reading-01 | two dashes and a space start a comment (7 if they did not)
+select 5 as x
+
+--@ reading-02 | two dashes and a tab start a comment
+select 5 as x
+
+--@ reading-03 | two dashes and a line feed start a comment
+select 5 as x
+
+--@ reading-04 | two dashes, a carriage return and a line feed start a comment
+select 5 as x
+
+--@ reading-05 | two dashes at the very end are a comment
+select 5 as x
+
+--@ reading-06 | two dashes and a digit are two minus signs
+select 1 - -1 as x
+
+--@ reading-07 | two dashes and a no-break space are two minus signs; the space belongs to the name
+select 1 - - <U+00A0>x
+ from (select 1 as <U+00A0>x) t
+
+--@ reading-08 | two dashes and an em space are not a comment
+select 1 - - <U+2003>x
+ from (select 1 as <U+2003>x) t
+
+--@ reading-09 | two dashes and an ideographic space are not a comment
+select 1 - - <U+3000>x
+ from (select 1 as <U+3000>x) t
+
+--@ reading-10 | a hash starts a comment, also right after a digit
+select 1 as x
+
+--@ reading-11 | a line feed ends a line comment
+select 1 + 1 as x
+
+--@ reading-12 | a lone carriage return ends a dash comment
+select 1 + x
+ from (select 5 as x) t
+
+--@ reading-13 | a lone carriage return ends a hash comment
+select 1 + x
+ from (select 5 as x) t
+
+--@ reading-14 | a lone carriage return outside a comment is a space
+select 1 as x
+
+--@ reading-15 | block comments do not nest
+select 1 as x
+
+--@ reading-16 | slash star slash is not a whole comment
+select 1 as x
+
+--@ reading-17 | an executable comment is a plain comment
+select 1 as x
+
+--@ reading-18 | a quote inside a block comment opens nothing
+select 1 as x
+
+--@ reading-19 | a quote and a block start inside a line comment open nothing
+select 1 as x
+
+--@ reading-20 | comment markers inside a string are text
+same
+
+--@ reading-21 | backslash escapes a single quote
+select 'a''b' as x
+
+--@ reading-22 | a doubled single quote is one quote
+select 'a\'b' as x
+
+--@ reading-23 | backslash escapes a double quote
+select "a""b" as x
+
+--@ reading-24 | a doubled double quote is one quote
+select "a\"b" as x
+
+--@ reading-25 | a doubled backtick is one backtick
+same
+
+--@ reading-26 | backslash does not escape inside backticks
+same
+
+--@ reading-27 | b'...' ends at the next quote, backslash or not
+error
+
+--@ reading-28 | B'...' likewise
+error
+
+--@ reading-29 | b"..." is the name b and an ordinary string
+select b """ , " from (select 1 as b) t
+
+--@ reading-30 | x'...' with anything but hex digits is an error
+error
+
+--@ reading-31 | n'...' is the name n and an ordinary string
+select n ''' , ' from (select 1 as n) t
+
+--@ reading-32 | a'...' is the name a and an ordinary string
+select a ''' , ' from (select 1 as a) t
+
+--@ reading-33 | a b'...' after a dot is still a bit string
+error
+
+--@ reading-34 | plain bit and hex strings
+same
+
+--@ reading-35 | two dollar signs are a name
+same
+
+--@ reading-36 | a form feed is a space
+select 1 as x
+
+--@ reading-37 | a vertical tab is an error
+error
+
+--@ reading-38 | a backslash outside a string is an error
+error
+
+--@ reading-39 | two statements are refused by the server
+same
