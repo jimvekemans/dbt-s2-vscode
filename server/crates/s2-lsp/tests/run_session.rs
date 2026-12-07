@@ -314,7 +314,6 @@ impl Client {
         let params = json!({
             "command": command,
             "model": model,
-            "commandLine": format!("dbt … {model}"),
             "targetPath": self.target_of(case),
             "started": STARTED,
             "ended": ended,

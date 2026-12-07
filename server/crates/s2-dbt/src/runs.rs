@@ -5,7 +5,7 @@ use std::path::Path;
 use chrono::{DateTime, FixedOffset};
 use serde::{Deserialize, Serialize};
 
-use crate::command::DbtCommand;
+use crate::command::{DbtCommand, quote_shown};
 use crate::outcome::{ModelOutcome, Problem};
 use crate::text::write_time_of_day;
 
@@ -49,14 +49,39 @@ pub struct RunEntry {
     pub command: DbtCommand,
     #[serde(default)]
     pub model: Option<String>,
-    /// As shown.
+    /// The command and its selection, from [`write_kept_command_line`]; the settings and
+    /// arguments it ran with are not kept.
     pub command_line: String,
     /// From [`crate::write_run_summary`].
     pub summary: String,
     pub ended: DateTime<FixedOffset>,
 }
 
+/// `dbt build --select +stg_orders`, or `dbt build` for the whole project.
+pub fn write_kept_command_line(command: DbtCommand, model: Option<&str>) -> String {
+    let verb = command.verb();
+    match model.and_then(|model| command.selection(model)) {
+        Some(selection) => format!("dbt {verb} --select {}", quote_shown(&selection)),
+        None => format!("dbt {verb}"),
+    }
+}
+
 impl RunEntry {
+    pub fn new(
+        command: DbtCommand,
+        model: Option<String>,
+        summary: String,
+        ended: DateTime<FixedOffset>,
+    ) -> RunEntry {
+        RunEntry {
+            command,
+            command_line: write_kept_command_line(command, model.as_deref()),
+            model,
+            summary,
+            ended,
+        }
+    }
+
     /// `Build Model stg_orders`.
     pub fn label(&self) -> String {
         match &self.model {
@@ -71,12 +96,20 @@ impl RunEntry {
     }
 }
 
-/// Newest first; empty when there is no list yet or it cannot be read.
+/// Newest first; empty when there is no list yet or it cannot be read. The command line
+/// of an entry is made again from its command and model: an older list kept the whole
+/// line.
 pub fn read_runs(path: &Path) -> Vec<RunEntry> {
-    std::fs::read_to_string(path)
+    let runs: Vec<RunEntry> = std::fs::read_to_string(path)
         .ok()
         .and_then(|text| serde_json::from_str(&text).ok())
-        .unwrap_or_default()
+        .unwrap_or_default();
+    runs.into_iter()
+        .map(|run| RunEntry {
+            command_line: write_kept_command_line(run.command, run.model.as_deref()),
+            ..run
+        })
+        .collect()
 }
 
 /// `runs` with `entry` first, at most [`KEPT_RUNS`].

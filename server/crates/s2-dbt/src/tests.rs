@@ -982,3 +982,43 @@ fn a_results_file_of_another_time_or_another_command_is_not_this_runs() {
         RunStop::BeforeAnyModel
     );
 }
+
+#[test]
+fn an_older_list_with_full_command_lines_is_read_and_written_reduced() {
+    let folder =
+        std::env::temp_dir().join(format!("s2-dbt-old-runs-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    let path = folder.join(RUNS_FILE);
+    let older = r#"[
+      {"command": "buildWithUpstream", "model": "my model",
+       "commandLine": "dbt build --select '+my model' --vars '{\"token\": \"s3cret\"}' --target prod",
+       "summary": "built", "ended": "2026-12-06T13:02:00+00:00"},
+      {"command": "buildProject",
+       "commandLine": "dbt build --profiles-dir /home/me/secret",
+       "summary": "built", "ended": "2026-12-06T13:01:00+00:00"}
+    ]"#;
+    std::fs::write(&path, older).unwrap();
+    let runs = read_runs(&path);
+    let lines: Vec<&str> = runs.iter().map(|run| run.command_line.as_str()).collect();
+    assert_eq!(lines, ["dbt build --select '+my model'", "dbt build"]);
+    write_runs(&path, &runs).unwrap();
+    let written = std::fs::read_to_string(&path).unwrap();
+    std::fs::remove_dir_all(&folder).unwrap();
+    for kept in ["s3cret", "--vars", "--target", "secret", "--profiles-dir"] {
+        assert!(!written.contains(kept), "{kept} in {written}");
+    }
+}
+
+#[test]
+fn the_kept_line_of_each_command_is_the_golden_line_without_settings() {
+    let golden_lines = golden("commands", 0);
+    for (command, line) in DbtCommand::ALL.into_iter().zip(golden_lines.lines()) {
+        let (_, shown) = line.split_once("  ").unwrap();
+        let model = (command != DbtCommand::BuildProject).then_some("stg_orders");
+        assert_eq!(write_kept_command_line(command, model), shown.trim());
+    }
+    assert_eq!(
+        write_kept_command_line(DbtCommand::BuildWithUpstream, Some("my model")),
+        "dbt build --select '+my model'"
+    );
+}
