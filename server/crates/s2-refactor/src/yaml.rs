@@ -187,6 +187,20 @@ impl<'a> YamlText<'a> {
         found.map(|start| start..within.end)
     }
 
+    /// The line of `key:` in an entry and what is written after the colon.
+    pub fn find_key_value(
+        &self,
+        entry: Range<usize>,
+        key: &str,
+    ) -> Option<(usize, &'a str)> {
+        let line = entry
+            .clone()
+            .find(|index| key_of(self.code(*index)) == Some(key))?;
+        let code = self.code(line);
+        let value = code.split_once(':').map_or("", |(_, value)| value.trim());
+        Some((line, value))
+    }
+
     /// The `- name: x` items of the block `columns:` of an entry.
     pub fn find_columns(&self, entry: Range<usize>) -> Vec<ColumnEntry> {
         let Some(columns) = entry

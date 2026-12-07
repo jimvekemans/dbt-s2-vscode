@@ -118,6 +118,7 @@ fn add_columns(
             .any(|column| column.data_type.is_some()),
     };
     let sql = SqlText::new(text);
+    let mut replaced = TextSpan::new(0, 0);
     let (offset, mut written) = match listed.last() {
         Some(last) => {
             let indent = yaml_indent_of(&yaml, last.lines.start);
@@ -130,19 +131,47 @@ fn add_columns(
         }
         None => {
             let key_indent = yaml.find_key_indent(&entry);
-            let end = entry.end;
-            let at = match end < yaml.line_count() {
-                true => yaml.line_start(end),
+            let line_end = |line: usize| match line < yaml.line_count() {
+                true => yaml.line_start(line),
                 false => text.len(),
+            };
+            let (from, at) = match yaml.find_key_value(entry.clone(), "columns") {
+                None => (line_end(entry.end), line_end(entry.end)),
+                Some((line, "" | "[]" | "~" | "null")) => {
+                    (yaml.line_start(line), line_end(line + 1))
+                }
+                Some(_) => {
+                    let name = path
+                        .file_name()
+                        .map(|name| name.to_string_lossy().to_string())
+                        .unwrap_or_default();
+                    return Err(nothing(&format!(
+                        "{name} lists the columns of {} in brackets: add them there by \
+                         hand.",
+                        node.name
+                    )));
+                }
             };
             let mut lines = format!("{}columns:\n", " ".repeat(key_indent));
             lines.push_str(&column_lines(&missing, &style, key_indent + 2, false));
+            if from < at && at == text.len() && !text.ends_with('\n') {
+                lines.pop();
+            }
+            replaced = TextSpan::new(from, at);
             (at, lines)
         }
     };
-    if offset == text.len() && !text.is_empty() && !text.ends_with('\n') {
+    if replaced.is_empty()
+        && offset == text.len()
+        && !text.is_empty()
+        && !text.ends_with('\n')
+    {
         written.insert(0, '\n');
     }
+    let span = match replaced.is_empty() {
+        true => TextSpan::new(offset, offset),
+        false => replaced,
+    };
     let count = missing.len();
     let noun = if count == 1 { "column" } else { "columns" };
     let file_name = path
@@ -156,7 +185,7 @@ fn add_columns(
     changes.edits.push(Edit::replace(
         path.to_path_buf(),
         &sql,
-        TextSpan::new(offset, offset),
+        span,
         &written,
         None,
     ));

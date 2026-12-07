@@ -354,3 +354,73 @@ fn the_model_entry_at_a_place_of_a_properties_file() {
     assert_eq!(found(at("all_keys")), Some("all_keys".to_string()));
     assert_eq!(found(at("version")), None);
 }
+
+#[test]
+fn a_star_over_columns_named_like_reserved_words_writes_them_quoted() {
+    let ord = "select hub_customer_hkey as `order`, customer_bk as `key`, dv_load_ts \
+               from {{ ref('hub_customer') }}\n";
+    let vault = Vault::rename_vault().with_files(&[
+        ("models/marts/ord.sql", ord),
+        (
+            "models/marts/ord_copy.sql",
+            "select * from {{ ref('ord') }}\n",
+        ),
+    ]);
+    let changes = expand(&vault, "models/marts/ord_copy.sql", 1, 8).unwrap();
+    let after = apply_change(&vault, &changes);
+    assert_eq!(
+        after.text("models/marts/ord_copy.sql"),
+        "select\n    `order`,\n    `key`,\n    dv_load_ts\nfrom {{ ref('ord') }}\n"
+    );
+}
+
+#[test]
+fn a_model_named_like_the_project_is_renamed_in_the_model_argument_of_ref_only() {
+    let vault = Vault::rename_vault().with_files(&[
+        ("models/marts/rename_vault.sql", "select 1 as one\n"),
+        (
+            "analyses/orders.sql",
+            "select * from {{ ref('rename_vault', 'sat_order') }}\n\
+             union all select * from {{ ref('rename_vault', 'rename_vault') }}\n",
+        ),
+    ]);
+    let thing = crate::Thing::Model(model_id("rename_vault"));
+    let changes = crate::plan_rename(&vault.world(), &thing, "rv").unwrap();
+    let edits: Vec<(String, u64, u64)> = changes
+        .edits
+        .iter()
+        .map(|edit| {
+            (
+                edit.file.display().to_string(),
+                edit.at.line,
+                edit.at.column,
+            )
+        })
+        .collect();
+    assert_eq!(edits, [("analyses/orders.sql".to_string(), 2, 49)]);
+}
+
+#[test]
+fn columns_written_as_an_empty_list_get_the_list_and_no_second_key() {
+    let yaml = "version: 2\n\nmodels:\n  - name: customer_keys\n    columns: []\n";
+    let vault = Vault::rename_vault().with_files(&[("models/marts/keys.yml", yaml)]);
+    let changes =
+        plan_yaml_columns(&vault.world(), &model_id("customer_keys")).unwrap();
+    let after = apply_change(&vault, &changes);
+    assert_eq!(
+        after.text("models/marts/keys.yml"),
+        "version: 2\n\nmodels:\n  - name: customer_keys\n    columns:\n      \
+         - name: hub_customer_hkey\n      - name: customer_bk\n"
+    );
+
+    let yaml = "version: 2\n\nmodels:\n  - name: customer_keys\n    columns: [{name: \
+                customer_bk}]\n";
+    let vault = Vault::rename_vault().with_files(&[("models/marts/keys.yml", yaml)]);
+    let refusal =
+        plan_yaml_columns(&vault.world(), &model_id("customer_keys")).unwrap_err();
+    assert_eq!(
+        describe_refusal(&refusal),
+        "keys.yml lists the columns of customer_keys in brackets: add them there by \
+         hand."
+    );
+}

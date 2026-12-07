@@ -271,7 +271,8 @@ fn prepare_screen_model(
         return Ok(None);
     };
     let text = &open.screen.text;
-    if index.indexed_template(&open.screen.path) == Some(text.as_str()) {
+    let indexed = index.indexed_template(&open.screen.path);
+    if indexed.is_some_and(|indexed| ports::is_saved_text(indexed, text)) {
         return Ok(None);
     }
     if let Some(buffer) = &open.analysed {

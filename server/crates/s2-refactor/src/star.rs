@@ -10,7 +10,7 @@ use s2_sql::TextSpan;
 use crate::World;
 use crate::changes::{ChangeSet, Edit, Proof};
 use crate::column::{display_node, find_error_line};
-use crate::names::is_plain_name;
+use crate::names::{COLUMN_USES, is_plain_name, is_reserved_as};
 use crate::refusal::Refusal;
 use crate::syntax::{Item, ItemShape};
 use crate::verify::{prepare_check, refuse_difference, verify_model};
@@ -200,9 +200,10 @@ fn read_block_columns(
     }
 }
 
-/// A name written the way it can stand in a select.
+/// A name written the way it can stand in a select: quoted when it is no plain name or
+/// a reserved word.
 fn write_name(name: &str) -> String {
-    match is_plain_name(name) {
+    match is_plain_name(name) && !is_reserved_as(name, &COLUMN_USES) {
         true => name.to_string(),
         false => format!("`{}`", name.replace('`', "``")),
     }

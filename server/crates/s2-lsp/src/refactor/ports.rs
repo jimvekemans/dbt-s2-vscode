@@ -108,10 +108,15 @@ impl EditorFiles {
         on_screen: Vec<ScreenText>,
         folders: Option<&ProjectFolders>,
     ) -> EditorFiles {
+        let differs = |screen: &ScreenText| {
+            std::fs::read_to_string(root.join(&screen.path))
+                .map_or(true, |saved| !is_saved_text(&saved, &screen.text))
+        };
         EditorFiles {
             root: root.to_path_buf(),
             on_screen: on_screen
                 .into_iter()
+                .filter(differs)
                 .map(|screen| (screen.path.clone(), screen))
                 .collect(),
             listed: list_project_files(root, folders),
@@ -160,6 +165,13 @@ impl EditorFiles {
             .map(|screen| screen.path.clone())
             .collect()
     }
+}
+
+/// Whether the text on screen is the saved text as the editor shows it: without a
+/// byte-order mark, every line with the same ending.
+pub(crate) fn is_saved_text(saved: &str, screen: &str) -> bool {
+    let saved = saved.strip_prefix('\u{feff}').unwrap_or(saved);
+    saved == screen || saved.replace("\r\n", "\n") == screen.replace("\r\n", "\n")
 }
 
 impl ProjectFiles for EditorFiles {
@@ -247,4 +259,36 @@ fn is_project_text(path: &Path) -> bool {
     let extension = path.extension().and_then(|ext| ext.to_str());
     matches!(extension, Some("sql" | "yml" | "yaml"))
         && path != Path::new("dbt_project.yml")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_file_saved_with_a_byte_order_mark_or_mixed_line_endings_is_not_unsaved() {
+        let root = std::env::temp_dir()
+            .join(format!("dbt-s2-saved-text-{}", std::process::id()));
+        std::fs::create_dir_all(root.join("models")).unwrap();
+        let saved = "\u{feff}version: 2\r\nmodels:\n  - name: a\r\n";
+        std::fs::write(root.join("models/a.yml"), saved).unwrap();
+        std::fs::write(root.join("models/b.yml"), "version: 2\n").unwrap();
+        let screens = vec![
+            ScreenText {
+                path: "models/a.yml".into(),
+                version: Some(3),
+                text: "version: 2\nmodels:\n  - name: a\n".to_string(),
+            },
+            ScreenText {
+                path: "models/b.yml".into(),
+                version: Some(4),
+                text: "version: 2\nmodels:\n".to_string(),
+            },
+        ];
+        let files = EditorFiles::new(&root, screens, None);
+        assert_eq!(files.gather_unsaved(), [PathBuf::from("models/b.yml")]);
+        // What the change reads is what the project was read from.
+        assert_eq!(files.read_file(Path::new("models/a.yml")).unwrap(), saved);
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }

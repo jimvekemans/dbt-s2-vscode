@@ -147,7 +147,8 @@ fn scan_refs(
                     [(package, _), (_, _)] => package.as_str() == project_name,
                     _ => false,
                 };
-                if let (true, Some((_, at))) = (ours, texts.last()) {
+                let model = texts.last().filter(|(value, _)| value.as_str() == old);
+                if let (true, Some((_, at))) = (ours, model) {
                     changes.edits.push(Edit::replace(
                         file.to_path_buf(),
                         &sql,
