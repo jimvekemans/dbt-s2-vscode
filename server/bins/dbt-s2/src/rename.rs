@@ -65,7 +65,7 @@ pub fn run_rename(cli: &Cli, args: &RenameArgs) -> miette::Result<ExitCode> {
     if !args.dry_run {
         write_changes(&files, &root, &changes)?;
     }
-    println!("{}", describe_change_set(&changes));
+    sayln!("{}", describe_change_set(&changes));
     Ok(ExitCode::SUCCESS)
 }
 
