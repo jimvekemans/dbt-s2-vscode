@@ -16,7 +16,7 @@ use s2_warehouse::{ReadOnlySql, prepare_read_only_statement};
 
 use crate::statement::{
     CannotResolve, CteScopes, MissingTables, StatementRequest, TableLookup, TableReads,
-    fold, gather_table_reads, read_model_statement, resolve_key,
+    fold, gather_spelled_reads, gather_table_reads, read_model_statement, resolve_key,
 };
 
 /// Models computed on the fly at most, unless the request says otherwise.
@@ -160,6 +160,11 @@ pub(crate) fn substitute_upstream(
 ) -> Result<Spliced, CannotResolve> {
     let session_database = session_database_of(request, node);
     let policy = &request.upstream;
+    let no_anchor = |reason: &str| CannotResolve::NoAnchor {
+        model: node.name.clone(),
+        reason: reason.to_string(),
+    };
+    let writer = |read: &RelationKey| find_model_writer(request, node, read);
     let shared_name = |model: &ProjectNode| {
         policy
             .shared
@@ -167,41 +172,44 @@ pub(crate) fn substitute_upstream(
             .and_then(|shared| shared.relations.get(&model.id))
             .cloned()
     };
-    let first_shared: Vec<RelationKey> = missing
-        .iter()
-        .filter_map(|read| match find_model_writer(request, read) {
-            Some(model) => shared_name(model),
-            None => None,
-        })
+    let missing_folded: BTreeSet<RelationKey> = missing.iter().map(fold).collect();
+    let missing: Vec<RelationKey> = gather_spelled_reads(text, &session_database)
+        .ok_or_else(|| no_anchor("the statement could not be read again"))?
+        .into_iter()
+        .filter(|read| missing_folded.contains(&fold(read)))
         .collect();
+    let mut first_shared: Vec<RelationKey> = Vec::new();
+    for read in &missing {
+        first_shared.extend(writer(read)?.and_then(shared_name));
+    }
     look_up(tables, &first_shared, existing)?;
 
-    let mut renames: BTreeMap<RelationKey, Replacement> = BTreeMap::new();
+    let mut renames: BTreeMap<NodeId, Replacement> = BTreeMap::new();
     let mut inlined: Vec<Inlined> = Vec::new();
     let mut substitutions: Vec<Substitution> = Vec::new();
     let mut level = missing;
     while !level.is_empty() {
-        let has_source = level
-            .iter()
-            .any(|read| find_model_writer(request, read).is_none());
-        if has_source {
-            return Err(crate::statement::refuse_missing(
-                request, node, lineage, &level,
-            ));
+        let mut writers: Vec<(&RelationKey, &ProjectNode)> = Vec::new();
+        for read in &level {
+            match writer(read)? {
+                Some(model) => writers.push((read, model)),
+                None => {
+                    return Err(crate::statement::refuse_missing(
+                        request, node, lineage, &level,
+                    ));
+                }
+            }
         }
         let mut cannot: Vec<RelationKey> = Vec::new();
-        let mut asked: BTreeSet<RelationKey> = BTreeSet::new();
-        for read in &level {
-            let Some(model) = find_model_writer(request, read) else {
-                continue;
-            };
-            if renames.contains_key(&fold(read)) {
+        let mut asked: Vec<RelationKey> = Vec::new();
+        for (read, model) in writers {
+            if renames.contains_key(&model.id) {
                 continue;
             }
             if let Some(shared) = shared_name(model)
                 && existing.contains(&fold(&shared))
             {
-                renames.insert(fold(read), Replacement::Shared(shared.clone()));
+                renames.insert(model.id.clone(), Replacement::Shared(shared.clone()));
                 substitutions.push(Substitution::SharedBuild {
                     model: model.id.clone(),
                     read: read.clone(),
@@ -213,22 +221,17 @@ pub(crate) fn substitute_upstream(
                 cannot.push(read.clone());
                 continue;
             }
-            if let Some(known) = inlined.iter().find(|known| known.node.id == model.id)
-            {
-                renames.insert(fold(read), Replacement::Cte(known.cte.clone()));
-                continue;
-            }
             let Some(inline_text) = read_inline_text(model) else {
                 cannot.push(read.clone());
                 continue;
             };
-            let Some(reads) = gather_table_reads(&inline_text, &session_database)
+            let Some(reads) = gather_spelled_reads(&inline_text, &session_database)
             else {
                 cannot.push(read.clone());
                 continue;
             };
-            let cte = format!("{CTE_PREFIX}{}", model.name);
-            renames.insert(fold(read), Replacement::Cte(cte.clone()));
+            let cte = name_cte(model, &inlined);
+            renames.insert(model.id.clone(), Replacement::Cte(cte.clone()));
             substitutions.push(Substitution::OnTheFly {
                 model: model.id.clone(),
                 read: read.clone(),
@@ -239,7 +242,7 @@ pub(crate) fn substitute_upstream(
                 cte,
                 text: inline_text,
             });
-            asked.extend(reads.relations);
+            asked.extend(reads);
         }
         if !cannot.is_empty() {
             return Err(crate::statement::refuse_missing(
@@ -251,16 +254,18 @@ pub(crate) fn substitute_upstream(
         {
             return Err(refuse_over_limit(node, lineage, &inlined, limit));
         }
-        let next: Vec<RelationKey> = asked
-            .into_iter()
-            .filter(|read| {
-                !existing.contains(&fold(read)) && !renames.contains_key(&fold(read))
-            })
-            .collect();
+        let mut next: Vec<RelationKey> = Vec::new();
+        for read in asked {
+            let renamed =
+                writer(&read)?.is_some_and(|model| renames.contains_key(&model.id));
+            if !existing.contains(&fold(&read)) && !renamed && !next.contains(&read) {
+                next.push(read);
+            }
+        }
         let mut names = next.clone();
-        names.extend(next.iter().filter_map(|read| {
-            find_model_writer(request, read).and_then(&shared_name)
-        }));
+        for read in &next {
+            names.extend(writer(read)?.and_then(shared_name));
+        }
         look_up(tables, &names, existing)?;
         level = next
             .into_iter()
@@ -270,18 +275,18 @@ pub(crate) fn substitute_upstream(
 
     let order: Vec<&NodeId> = lineage.nodes().map(|node| &node.summary.id).collect();
     inlined.sort_by_key(|known| order.iter().position(|id| **id == known.node.id));
-    let no_anchor = |reason: &str| CannotResolve::NoAnchor {
-        model: node.name.clone(),
-        reason: reason.to_string(),
+    let replace = |read: &RelationKey| -> Result<Option<Replacement>, CannotResolve> {
+        if existing.contains(&fold(read)) {
+            return Ok(None);
+        }
+        Ok(writer(read)?.and_then(|model| renames.get(&model.id).cloned()))
     };
     let mut definitions = Vec::new();
     for known in &inlined {
-        let body = rename_tables(&known.text, &session_database, &renames)
-            .map_err(no_anchor)?;
+        let body = rename_tables(&known.text, &session_database, &replace, &no_anchor)?;
         definitions.push(format!("{} as (\n{body}\n)", quote_name(&known.cte)));
     }
-    let renamed =
-        rename_tables(text, &session_database, &renames).map_err(no_anchor)?;
+    let renamed = rename_tables(text, &session_database, &replace, &no_anchor)?;
     let spliced = insert_ctes(&renamed, &definitions).map_err(no_anchor)?;
     let statement = prepare_read_only_statement(&spliced).map_err(|refusal| {
         CannotResolve::NotReadOnly {
@@ -307,6 +312,23 @@ pub(crate) fn substitute_upstream(
         reads,
         substitutions,
     })
+}
+
+/// `__s2__<model>`, unique without case among the CTEs added.
+fn name_cte(model: &ProjectNode, inlined: &[Inlined]) -> String {
+    let base = format!("{CTE_PREFIX}{}", model.name);
+    let taken = |name: &str| {
+        inlined
+            .iter()
+            .any(|known| known.cte.eq_ignore_ascii_case(name))
+    };
+    let mut name = base.clone();
+    let mut count = 1;
+    while taken(&name) {
+        count += 1;
+        name = format!("{base}_{count}");
+    }
+    name
 }
 
 pub(crate) fn session_database_of(
@@ -341,16 +363,42 @@ fn look_up(
     Ok(())
 }
 
-/// The model or snapshot that writes `read`; `None` for a source or an unknown table.
+/// The model or snapshot whose table `read` names: the one it spells exactly, else the
+/// only one that matches without case. `None` for a source or an unknown table.
 fn find_model_writer<'a>(
     request: &StatementRequest<'a>,
+    node: &ProjectNode,
     read: &RelationKey,
-) -> Option<&'a ProjectNode> {
-    request
-        .project
-        .enabled_nodes()
-        .find(|node| fold(&node.relation) == fold(read))
-        .filter(|node| node.kind != s2_project::NodeKind::Source)
+) -> Result<Option<&'a ProjectNode>, CannotResolve> {
+    let not_source = |found: &'a ProjectNode| {
+        (found.kind != s2_project::NodeKind::Source).then_some(found)
+    };
+    let nodes = || request.project.enabled_nodes();
+    if let Some(exact) = nodes().find(|found| found.relation == *read) {
+        return Ok(not_source(exact));
+    }
+    let alike: Vec<&ProjectNode> = nodes()
+        .filter(|found| fold(&found.relation) == fold(read))
+        .collect();
+    match alike.as_slice() {
+        [] => Ok(None),
+        [one] => Ok(not_source(one)),
+        several => {
+            let names: Vec<&str> =
+                several.iter().map(|found| found.name.as_str()).collect();
+            let (last, first) = names.split_last().unwrap_or((&"", &[]));
+            Err(CannotResolve::NoAnchor {
+                model: node.name.clone(),
+                reason: format!(
+                    "{}.{} may be the table of {} or of {last}, whose names differ only in \
+                     case; write it as one of them spells it",
+                    read.database,
+                    read.table,
+                    first.join(", ")
+                ),
+            })
+        }
+    }
 }
 
 /// The full refresh when the model has one: what its table holds after a first build.
@@ -390,11 +438,14 @@ fn refuse_over_limit(
 fn rename_tables(
     sql: &str,
     session_database: &str,
-    renames: &BTreeMap<RelationKey, Replacement>,
-) -> Result<String, &'static str> {
+    replace: &dyn Fn(&RelationKey) -> Result<Option<Replacement>, CannotResolve>,
+    cannot_rename: &dyn Fn(&str) -> CannotResolve,
+) -> Result<String, CannotResolve> {
     let parsed = parse_statements(sql);
     let [statement] = parsed.statements.as_slice() else {
-        return Err("a statement to substitute in could not be read");
+        return Err(cannot_rename(
+            "a statement to substitute in could not be read",
+        ));
     };
     let mut walk = FactorWalk::default();
     let _ = statement.statement.visit(&mut walk);
@@ -403,17 +454,16 @@ fn rename_tables(
         let Some(key) = resolve_key(&factor.parts, session_database) else {
             continue;
         };
-        let Some(replacement) = renames.get(&fold(&key)) else {
+        let Some(replacement) = replace(&key)? else {
             continue;
         };
+        let unknown = || cannot_rename("the position of a table name is unknown");
         let (Some(first), Some(last)) = (factor.spans.first(), factor.spans.last())
         else {
-            return Err("the position of a table name is unknown");
+            return Err(unknown());
         };
-        let start = locate_span(&parsed.text, *first)
-            .ok_or("the position of a table name is unknown")?;
-        let end = locate_span(&parsed.text, *last)
-            .ok_or("the position of a table name is unknown")?;
+        let start = locate_span(&parsed.text, *first).ok_or_else(unknown)?;
+        let end = locate_span(&parsed.text, *last).ok_or_else(unknown)?;
         let mut new_text = replacement.render();
         if !factor.has_alias {
             new_text.push_str(" as ");
@@ -424,7 +474,7 @@ fn rename_tables(
     edits.sort_by_key(|(span, _)| span.start);
     let overlapping = edits.windows(2).any(|pair| pair[1].0.start < pair[0].0.end);
     if overlapping {
-        return Err("two table names to substitute overlap");
+        return Err(cannot_rename("two table names to substitute overlap"));
     }
     let mut text = sql.to_string();
     for (span, new_text) in edits.iter().rev() {

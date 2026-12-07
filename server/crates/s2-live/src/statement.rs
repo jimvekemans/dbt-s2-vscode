@@ -704,6 +704,30 @@ pub fn gather_table_reads(sql: &str, session_database: &str) -> Option<TableRead
     Some(reads)
 }
 
+/// Every table the statement reads, once per spelling; `None` when it does not parse.
+pub(crate) fn gather_spelled_reads(
+    sql: &str,
+    session_database: &str,
+) -> Option<Vec<RelationKey>> {
+    let parsed = parse_statements(sql);
+    let [statement] = parsed.statements.as_slice() else {
+        return None;
+    };
+    let mut walk = TableWalk::default();
+    let _ = statement.statement.visit(&mut walk);
+    let mut reads: Vec<RelationKey> = Vec::new();
+    for key in walk
+        .names
+        .iter()
+        .filter_map(|name| resolve_key(name, session_database))
+    {
+        if !reads.contains(&key) {
+            reads.push(key);
+        }
+    }
+    Some(reads)
+}
+
 /// The relation a table name that is no CTE reads.
 pub(crate) fn resolve_key(
     name: &[String],

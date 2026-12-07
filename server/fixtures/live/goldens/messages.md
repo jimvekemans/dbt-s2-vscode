@@ -297,6 +297,15 @@ dbt run --select stg_customers stg_orders stg_payments
 
 The command lists every missing model in dependency order (three shown here).
 
+## upstream-case
+
+A missing table is the model whose table it spells exactly; without one, the only model whose
+table matches it without case. With several such, nothing is sent.
+
+```
+Cannot preview customer_orders: dbt_s2_fixture.DUP may be the table of Dup or of dup, whose names differ only in case; write it as one of them spells it.
+```
+
 ## profile-prompt
 
 Modal. Button: `Run and profile`.

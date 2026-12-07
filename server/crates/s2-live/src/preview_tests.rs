@@ -1654,3 +1654,51 @@ fn a_cte_hides_a_table_only_where_it_is_in_scope() {
         "a CTE of a subquery is not in scope outside it"
     );
 }
+
+#[test]
+fn a_read_is_the_model_whose_table_it_spells() {
+    let mut project = shop_project();
+    for (name, value) in [("Dup", 1), ("dup", 2)] {
+        let sql = format!("select {value} as a from `dbt_s2_fixture`.`raw_orders`");
+        let node = model(name, &sql, &[]);
+        project.nodes.insert(node.id.clone(), node);
+    }
+    let resolve = |project: &ProjectSnapshot, sql: &str| {
+        let mut project = project.clone();
+        let top = model("customer_orders", sql, &["Dup", "dup"]);
+        project.nodes.insert(top.id.clone(), top);
+        resolve_with(
+            &project,
+            "customer_orders",
+            UpstreamPolicy::default(),
+            &FakeTables::with(&["raw_orders"]),
+        )
+    };
+    let resolved = resolve(
+        &project,
+        "select x.a, y.a from `dbt_s2_fixture`.`Dup` x, `dbt_s2_fixture`.`dup` y",
+    )
+    .unwrap();
+    let sql = resolved.statement.as_str();
+    assert!(sql.contains("`__s2__Dup` as (\nselect 1 as a"), "{sql}");
+    assert!(sql.contains("`__s2__dup_2` as (\nselect 2 as a"), "{sql}");
+    assert!(
+        sql.ends_with("select x.a, y.a from `__s2__Dup` x, `__s2__dup_2` y"),
+        "{sql}"
+    );
+
+    let refused =
+        resolve(&project, "select a from `dbt_s2_fixture`.`DUP`").unwrap_err();
+    assert_eq!(refused.message(), golden("upstream-case"));
+
+    project.nodes.remove(&model_id("dup"));
+    let resolved = resolve(&project, "select a from `dbt_s2_fixture`.`DUP`").unwrap();
+    assert!(
+        resolved
+            .statement
+            .as_str()
+            .ends_with("select a from `__s2__Dup` as `DUP`"),
+        "the only model alike: {}",
+        resolved.statement.as_str()
+    );
+}
