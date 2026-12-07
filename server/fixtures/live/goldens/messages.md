@@ -455,10 +455,12 @@ Not run: a profile runs only a statement that was explained first. Explain it, t
 ## profile-changed
 
 When the model (or the scratch statement: `{model}` is then `the statement`) resolves to
-another statement than the one explained, nothing is sent.
+another statement than the one explained, or the connection is another one, nothing is sent.
+The token covers the statement and the connection (target, address, user, database) it was
+explained on. A model computed on the fly that changed is among what the model reads.
 
 ```
-Not run: {model} changed since it was explained. Explain it again, then profile it.
+Not run: {model}, what it reads or the connection changed since it was explained. Explain it again, then profile it.
 ```
 
 ## refusal reasons

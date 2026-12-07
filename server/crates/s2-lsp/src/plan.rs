@@ -14,9 +14,12 @@ use s2_live::{
 };
 use s2_project::NodeId;
 use s2_queryplan::{PlanFlag, PlanNode, describe_flag};
-use s2_warehouse::{ReadOnlySql, WarehouseError, prepare_read_only_statement};
+use s2_warehouse::{
+    ConnectionDetails, ReadOnlySql, WarehouseError, prepare_read_only_statement,
+};
 
 use crate::analysis::Analysis;
+use crate::check::describe_checked_connection;
 use crate::preview::{CancelToken, LiveConnection, prepare_scope};
 use crate::protocol::{
     PlanFlagName, PlanKind, PlanOutcome, PlanParams, PlanResult, PlanStep,
@@ -254,14 +257,14 @@ fn send_plan(
     mut result: PlanResult,
 ) -> Result<PlanResult, String> {
     result.sql = Some(select.as_str().to_string());
-    let token = hash_statement(select);
+    let token = hash_statement(select, &live.details);
     if job.kind == PlanKind::Profile && job.params.explained.as_deref() != Some(&token)
     {
         result.outcome = PlanOutcome::NotSent;
         result.header = render_result_header(&facts, &PreviewEnd::NotSent);
         result.problem = Some(problem(format!(
-            "Not run: {changed_name} changed since it was explained. Explain it again, \
-             then profile it."
+            "Not run: {changed_name}, what it reads or the connection changed since it \
+             was explained. Explain it again, then profile it."
         )));
         return Ok(result);
     }
@@ -305,10 +308,12 @@ fn send_plan(
     Ok(result)
 }
 
-/// What a profile request carries back from its explain.
-fn hash_statement(select: &ReadOnlySql) -> String {
+/// What a profile request carries back from its explain: the statement and the
+/// connection it was explained on.
+fn hash_statement(select: &ReadOnlySql, details: &ConnectionDetails) -> String {
     use std::hash::{Hash, Hasher};
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    describe_checked_connection(details).hash(&mut hasher);
     select.as_str().hash(&mut hasher);
     format!("{:016x}", hasher.finish())
 }

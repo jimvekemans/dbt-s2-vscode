@@ -36,7 +36,7 @@ const FRESH_PROCESS: &str = "DBT_S2_TEST_FRESH_PROCESS";
 
 type Test = (&'static str, fn());
 
-const TESTS: [Test; 42] = [
+const TESTS: [Test; 44] = [
     (
         "nothing_connects_before_an_explicit_go_live",
         nothing_connects_before_an_explicit_go_live,
@@ -165,6 +165,14 @@ const TESTS: [Test; 42] = [
     (
         "a_profile_runs_only_what_was_explained",
         a_profile_runs_only_what_was_explained,
+    ),
+    (
+        "a_profile_after_an_upstream_model_computed_on_the_fly_changed_says_so",
+        a_profile_after_an_upstream_model_computed_on_the_fly_changed_says_so,
+    ),
+    (
+        "a_profile_asked_on_another_connection_is_refused",
+        a_profile_asked_on_another_connection_is_refused,
     ),
     (
         "a_profile_past_the_time_limit_is_stopped",
@@ -2243,6 +2251,68 @@ fn a_profile_runs_only_what_was_explained() {
         .filter(|(_, sql)| sql.starts_with("profile "))
         .count();
     assert_eq!(profiled, 0);
+    let explained = plan(&mut client, "dbtS2/explainQuery", file, 60);
+    let id = profile_explained(&mut client, file, 60, &explained);
+    assert_eq!(client.wait_for_answer(&id).unwrap()["outcome"], "plan");
+    client.shutdown();
+}
+
+fn a_profile_after_an_upstream_model_computed_on_the_fly_changed_says_so() {
+    let (mut client, connector) = start_live_client("profile-upstream-changed");
+    let file = "models/marts/customer_orders.sql";
+    let explained = plan(&mut client, "dbtS2/explainQuery", file, 60);
+    assert!(explained["statementToken"].is_string(), "{explained}");
+    let upstream = "models/staging/stg_customers.sql";
+    client.save_replacing(upstream, "    region,\n", "    upper(region) as region,\n");
+    let read = client.check(upstream);
+    let _ = client.wait_for_answer(&read);
+    let id = profile_explained(&mut client, file, 60, &explained);
+    let changed = client.wait_for_answer(&id).unwrap();
+    assert_eq!(changed["outcome"], "notSent", "{changed}");
+    assert_eq!(
+        changed["problem"]["message"],
+        golden("profile-changed").replace("{model}", "customer_orders")
+    );
+    let profiled = connector
+        .warehouse
+        .sent()
+        .iter()
+        .filter(|(_, sql)| sql.starts_with("profile "))
+        .count();
+    assert_eq!(profiled, 0);
+    client.shutdown();
+}
+
+fn a_profile_asked_on_another_connection_is_refused() {
+    let (mut client, connector) = start_live_client("profile-other-connection");
+    let file = "models/marts/order_payments.sql";
+    let explained = plan(&mut client, "dbtS2/explainQuery", file, 60);
+    client.request("dbtS2/goOffline", Value::Null);
+    let profiles = client.project.join("profiles.yml");
+    let text = std::fs::read_to_string(&profiles).unwrap();
+    std::fs::write(
+        &profiles,
+        text.replace("  target: default\n", "  target: run\n"),
+    )
+    .unwrap();
+    client.request("dbtS2/reindex", Value::Null);
+    client.wait_for_status("indexing", |status| status["phase"] == "indexing");
+    client.wait_until_ready();
+    client.request("dbtS2/goLive", accepted());
+    let id = profile_explained(&mut client, file, 60, &explained);
+    let refused = client.wait_for_answer(&id).unwrap();
+    assert_eq!(refused["outcome"], "notSent", "{refused}");
+    assert_eq!(
+        refused["problem"]["message"],
+        golden("profile-changed").replace("{model}", "order_payments")
+    );
+    let profiled = connector
+        .warehouse
+        .sent()
+        .iter()
+        .filter(|(_, sql)| sql.starts_with("profile "))
+        .count();
+    assert_eq!(profiled, 0, "nothing was profiled on the other connection");
     let explained = plan(&mut client, "dbtS2/explainQuery", file, 60);
     let id = profile_explained(&mut client, file, 60, &explained);
     assert_eq!(client.wait_for_answer(&id).unwrap()["outcome"], "plan");
