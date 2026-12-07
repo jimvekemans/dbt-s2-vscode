@@ -632,18 +632,20 @@ async function editorChecks() {
     const envy = path.join(one, "models/marts/envy.sql");
     fs.writeFileSync(envy, "select '{{ env_var('E2E_NOT_SET') }}' as x\n");
     await openAbs(envy);
-    const diags = await waitFor(() => {
-      const d = vscode.languages.getDiagnostics(vscode.Uri.file(envy));
-      return d.length > 0 ? d : undefined;
-    }, 30000, "a diagnostic on the model");
+    const shown = () => vscode.languages.getDiagnostics(vscode.Uri.file(envy)).map((d) => d.message);
+    const names = (messages) => messages.some((message) => message.includes("E2E_NOT_SET"));
+    // Until the project has read the new file, it is checked as scratch SQL.
+    await waitFor(() => names(shown()), 30000, "a diagnostic that names the variable").catch(() => undefined);
     await sleep(800);
+    const messages = shown();
     const status = projectOf("one").status;
     const shotName = shot("missing env var");
     await vscode.commands.executeCommand("workbench.action.closeAllEditors");
     fs.rmSync(envy);
     await readyIn("one", 9);
-    check(diags.some((d) => d.message.includes("E2E_NOT_SET")), `diagnostic: ${diags[0].message}`);
-    return { diagnostic: diags[0].message.slice(0, 200), statusMessage: status.message, shot: shotName };
+    check(names(messages), `diagnostics: ${JSON.stringify(messages)}`);
+    check(!messages.some((message) => message.includes("scratch file")), `a scratch hint on a model: ${JSON.stringify(messages)}`);
+    return { diagnostics: messages.map((message) => message.slice(0, 200)), statusMessage: status.message, shot: shotName };
   });
 
   await step("switch git branch: 300 files appear and go, the editor stays responsive", async () => {
