@@ -631,3 +631,28 @@ fn read_counts() -> BTreeMap<String, usize> {
         })
         .collect()
 }
+
+#[test]
+fn what_the_parser_does_not_close_says_so() {
+    const NOT_CLOSED: [&str; 6] = [
+        "not-read",
+        "read-as-other",
+        "read-differently",
+        "syntax-elsewhere",
+        "unread-read",
+        "unread-not-read",
+    ];
+    let wrong: Vec<String> = read_listed_differences()
+        .into_iter()
+        .filter(|(_, (kind, reason))| {
+            NOT_CLOSED.contains(&kind.as_str())
+                && !reason.starts_with("not closed in the alpha")
+        })
+        .map(|(id, (kind, _))| format!("{id} ({kind})"))
+        .collect();
+    assert!(
+        wrong.is_empty(),
+        "not marked as not closed in the alpha: {}",
+        wrong.join(", ")
+    );
+}

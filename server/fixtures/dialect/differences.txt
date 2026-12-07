@@ -11,39 +11,42 @@
 -- documentation only; what the parser does); read-differently (a case of
 -- fixtures/live/guard/engine_reading.json: what the parser reads differs from the engine's
 -- recorded answer).
+-- The kinds not-read, read-as-other, read-differently, syntax-elsewhere, unread-read and
+-- unread-not-read are what the parser does not close: their reason starts "not closed in the
+-- alpha" (checked by the s2-sql test what_the_parser_does_not_close_says_so).
 
-table-031 | not-read | the column attribute BINARY after a character type (CHAR(1) BINARY) is not parsed
-table-167 | not-read | CREATE DATABASE ... WITH SYNC DURABILITY is not parsed
-table-197 | not-read | ALTER DATABASE ... {SET | WITH} {SYNC | ASYNC} REPLICATION is not parsed: the parser has no ALTER DATABASE
-table-198 | not-read | ALTER DATABASE ... {SET | WITH} {SYNC | ASYNC} REPLICATION is not parsed: the parser has no ALTER DATABASE
-pipeline-061 | not-read | ALTER PIPELINE ... SET TRANSFORM is not parsed
-pipeline-062 | not-read | ALTER PIPELINE ... RELOAD TRANSFORM is not parsed
-show-014 | not-read | SHOW ... EXTENDED is not parsed
-show-029 | not-read | SHOW INDEX ... WHERE is not parsed
-show-046 | not-read | SHOW ... EXTENDED is not parsed
-show-060 | not-read | SHOW ... EXTENDED is not parsed
-show-110 | not-read | EXPLAIN EXTENDED / JSON / MPL / MBC is not parsed
-show-111 | not-read | EXPLAIN EXTENDED / JSON / MPL / MBC is not parsed
-show-112 | not-read | EXPLAIN EXTENDED / JSON / MPL / MBC is not parsed
-show-113 | not-read | EXPLAIN EXTENDED / JSON / MPL / MBC is not parsed
-show-152 | not-read | CHECK TABLE is not parsed
+table-031 | not-read | not closed in the alpha: the column attribute BINARY after a character type (CHAR(1) BINARY) is not parsed
+table-167 | not-read | not closed in the alpha: CREATE DATABASE ... WITH SYNC DURABILITY is not parsed
+table-197 | not-read | not closed in the alpha: ALTER DATABASE ... {SET | WITH} {SYNC | ASYNC} REPLICATION is not parsed: the parser has no ALTER DATABASE
+table-198 | not-read | not closed in the alpha: ALTER DATABASE ... {SET | WITH} {SYNC | ASYNC} REPLICATION is not parsed: the parser has no ALTER DATABASE
+pipeline-061 | not-read | not closed in the alpha: ALTER PIPELINE ... SET TRANSFORM is not parsed
+pipeline-062 | not-read | not closed in the alpha: ALTER PIPELINE ... RELOAD TRANSFORM is not parsed
+show-014 | not-read | not closed in the alpha: SHOW ... EXTENDED is not parsed
+show-029 | not-read | not closed in the alpha: SHOW INDEX ... WHERE is not parsed
+show-046 | not-read | not closed in the alpha: SHOW ... EXTENDED is not parsed
+show-060 | not-read | not closed in the alpha: SHOW ... EXTENDED is not parsed
+show-110 | not-read | not closed in the alpha: EXPLAIN EXTENDED / JSON / MPL / MBC is not parsed
+show-111 | not-read | not closed in the alpha: EXPLAIN EXTENDED / JSON / MPL / MBC is not parsed
+show-112 | not-read | not closed in the alpha: EXPLAIN EXTENDED / JSON / MPL / MBC is not parsed
+show-113 | not-read | not closed in the alpha: EXPLAIN EXTENDED / JSON / MPL / MBC is not parsed
+show-152 | not-read | not closed in the alpha: CHECK TABLE is not parsed
 
 query-016 | read-but-refused | LIKE ... ESCAPE: MySQL syntax that SingleStore refuses as syntax; the shared MySQL reading accepts it
 query-028 | read-but-refused | = ANY / > ALL (subquery): MySQL syntax that SingleStore refuses as syntax; the shared MySQL reading accepts it
 query-029 | read-but-refused | = ANY / > ALL (subquery): MySQL syntax that SingleStore refuses as syntax; the shared MySQL reading accepts it
-query-036 | read-but-refused | GROUP BY ... WITH ROLLUP (SingleStore writes ROLLUP (...)): MySQL syntax that SingleStore refuses as syntax; the shared MySQL reading accepts it
+query-036 | read-but-refused | GROUP BY ... WITH ROLLUP (SingleStore writes ROLLUP (...)): MySQL syntax that SingleStore refuses as syntax; the shared MySQL reading accepts it; dbt S2 reports it as unsupported-syntax
 query-078 | read-but-refused | LEAD/LAG with a default (third argument): MySQL syntax that SingleStore refuses as syntax; the shared MySQL reading accepts it
 query-080 | read-but-refused | CUME_DIST: the engine reads it and refuses the feature; not a question of syntax
 query-090 | read-but-refused | XOR: MySQL syntax that SingleStore refuses as syntax; the shared MySQL reading accepts it
 query-097 | read-but-refused | CONVERT(... USING ...): MySQL syntax that SingleStore refuses as syntax; the shared MySQL reading accepts it
 query-105 | read-but-refused | COLLATE after a column in a select list: MySQL syntax that SingleStore refuses as syntax; the shared MySQL reading accepts it
 query-138 | read-but-refused | SQL_CALC_FOUND_ROWS: the engine reads it and refuses the feature; not a question of syntax
-query-183 | read-but-refused | LEFT JOIN without ON: SingleStore refuses it as syntax; the parser is more permissive here
+query-183 | read-but-refused | LEFT JOIN without ON: SingleStore refuses it as syntax; the parser is more permissive here; dbt S2 reports it as unsupported-syntax
 query-187 | read-but-refused | LIMIT -1: SingleStore refuses it as syntax; the parser is more permissive here
-query-190 | read-but-refused | QUALIFY: syntax of other dialects that SingleStore refuses
-query-191 | read-but-refused | ILIKE: syntax of other dialects that SingleStore refuses
-query-193 | read-but-refused | FETCH FIRST ... ROWS ONLY: syntax of other dialects that SingleStore refuses
-query-194 | read-but-refused | SELECT TOP n: syntax of other dialects that SingleStore refuses
+query-190 | read-but-refused | QUALIFY: syntax of other dialects that SingleStore refuses; dbt S2 reports it as unsupported-syntax
+query-191 | read-but-refused | ILIKE: syntax of other dialects that SingleStore refuses; dbt S2 reports it as unsupported-syntax
+query-193 | read-but-refused | FETCH FIRST ... ROWS ONLY: syntax of other dialects that SingleStore refuses; dbt S2 reports it as unsupported-syntax
+query-194 | read-but-refused | SELECT TOP n: syntax of other dialects that SingleStore refuses; dbt S2 reports it as unsupported-syntax
 query-195 | read-but-refused | :: after a name, a parenthesis or a cast is JSON access only before a key; SingleStore refuses it as syntax; the parser is more permissive here
 query-196 | read-but-refused | :: after a name, a parenthesis or a cast is JSON access only before a key; SingleStore refuses it as syntax; the parser is more permissive here
 query-197 | read-but-refused | :: after a name, a parenthesis or a cast is JSON access only before a key; SingleStore refuses it as syntax; the parser is more permissive here
@@ -58,8 +61,8 @@ query-220 | read-but-refused | OVER (<window name> <frame>): MySQL syntax that S
 query-224 | read-but-refused | row constructor comparison (1, 2) = (1, 2): MySQL syntax that SingleStore refuses as syntax; the shared MySQL reading accepts it
 query-227 | read-but-refused | MEMBER OF: MySQL syntax that SingleStore refuses as syntax; the shared MySQL reading accepts it
 query-228 | read-but-refused | INTERVAL ... + <date> (interval first): MySQL syntax that SingleStore refuses as syntax; the shared MySQL reading accepts it
-query-230 | read-but-refused | -> and ->> JSON operators: MySQL syntax that SingleStore refuses as syntax; the shared MySQL reading accepts it
-query-231 | read-but-refused | -> and ->> JSON operators: MySQL syntax that SingleStore refuses as syntax; the shared MySQL reading accepts it
+query-230 | read-but-refused | -> and ->> JSON operators: MySQL syntax that SingleStore refuses as syntax; the shared MySQL reading accepts it; dbt S2 reports it as unsupported-syntax
+query-231 | read-but-refused | -> and ->> JSON operators: MySQL syntax that SingleStore refuses as syntax; the shared MySQL reading accepts it; dbt S2 reports it as unsupported-syntax
 query-239 | read-but-refused | REPEAT(...) as a function (REPEAT is reserved in SingleStore): MySQL syntax that SingleStore refuses as syntax; the shared MySQL reading accepts it
 query-240 | read-but-refused | adjacent string literals: MySQL syntax that SingleStore refuses as syntax; the shared MySQL reading accepts it
 dml-024 | read-but-refused | INSERT ... RETURNING: syntax of other dialects that SingleStore refuses
@@ -83,8 +86,8 @@ table-039 | read-but-refused | foreign keys: the engine reads it and refuses the
 table-040 | read-but-refused | foreign keys: the engine reads it and refuses the feature; not a question of syntax
 table-046 | read-but-refused | GEOGRAPHYPOINT hash index in a columnstore table: the engine reads it and refuses the feature; not a question of syntax; the refusal depends on the table's storage (columnstore here), so it is never ground for a check after parsing
 table-054 | read-but-refused | CREATE TABLE ... WITH (<options>): syntax of other dialects that SingleStore refuses
-table-061 | read-but-refused | CREATE OR REPLACE TABLE: syntax of other dialects that SingleStore refuses
-table-062 | read-but-refused | CREATE OR REPLACE TABLE: syntax of other dialects that SingleStore refuses
+table-061 | read-but-refused | CREATE OR REPLACE TABLE: syntax of other dialects that SingleStore refuses; dbt S2 reports it as unsupported-syntax
+table-062 | read-but-refused | CREATE OR REPLACE TABLE: syntax of other dialects that SingleStore refuses; dbt S2 reports it as unsupported-syntax
 table-068 | read-but-refused | CREATE TABLE with no columns: SingleStore refuses it as syntax; the parser is more permissive here
 table-071 | read-but-refused | VARCHAR without a length: SingleStore refuses it as syntax; the parser is more permissive here
 table-072 | read-but-refused | SHARD as a column name (reserved): SingleStore refuses it as syntax; the parser is more permissive here
@@ -106,7 +109,7 @@ table-122 | read-but-refused | RENAME TABLE: MySQL syntax that SingleStore refus
 table-132 | read-but-refused | CHECK constraints: the engine reads it and refuses the feature; not a question of syntax
 table-133 | read-but-refused | ALTER TABLE ... DROP CONSTRAINT: MySQL syntax that SingleStore refuses as syntax; the shared MySQL reading accepts it
 table-136 | read-but-refused | type change on a columnstore table: the engine reads it and refuses the feature; not a question of syntax; the refusal depends on the table's storage (columnstore here), so it is never ground for a check after parsing
-table-145 | read-but-refused | CREATE OR REPLACE VIEW: SingleStore refuses it as syntax
+table-145 | read-but-refused | CREATE OR REPLACE VIEW: SingleStore refuses it as syntax; dbt S2 reports it as unsupported-syntax
 table-146 | read-but-refused | CREATE VIEW v (<columns>): MySQL syntax that SingleStore refuses as syntax; the shared MySQL reading accepts it
 table-159 | read-but-refused | DROP VIEW of several views: MySQL syntax that SingleStore refuses as syntax; the shared MySQL reading accepts it
 table-180 | read-but-refused | dropping several tables at once: the engine reads it and refuses the feature; not a question of syntax
@@ -160,50 +163,50 @@ show-131 | read-but-refused | SHOW PROFILE PROCESS: SingleStore refuses it as sy
 show-141 | read-but-refused | ANALYZE / OPTIMIZE without TABLE: SingleStore refuses it as syntax; the parser is more permissive here
 show-151 | read-but-refused | ANALYZE / OPTIMIZE without TABLE: SingleStore refuses it as syntax; the parser is more permissive here
 
-query-156 | read-as-other | date '...', timestamp '...', time '...': the engine reads a column named date and an alias, the parser a typed literal
-query-242 | read-as-other | _utf8mb4'...': the engine reads a column named _utf8mb4 and an alias, the parser a string with a character set introducer
-query-243 | read-as-other | _utf8mb4'...': the engine reads a column named _utf8mb4 and an alias, the parser a string with a character set introducer
-query-244 | read-as-other | n'...': the engine reads a column named n and an alias, the parser a national string
+query-156 | read-as-other | not closed in the alpha: date '...', timestamp '...', time '...': the engine reads a column named date and an alias, the parser a typed literal
+query-242 | read-as-other | not closed in the alpha: _utf8mb4'...': the engine reads a column named _utf8mb4 and an alias, the parser a string with a character set introducer
+query-243 | read-as-other | not closed in the alpha: _utf8mb4'...': the engine reads a column named _utf8mb4 and an alias, the parser a string with a character set introducer
+query-244 | read-as-other | not closed in the alpha: n'...': the engine reads a column named n and an alias, the parser a national string
 
-query-179 | syntax-elsewhere | both refuse it as syntax, at different tokens: the engine stops near "a", the parser at "order"
-query-215 | syntax-elsewhere | both refuse it as syntax, at different tokens: the engine stops near "procedure analyse()", the parser at "analyse"
-dml-059 | syntax-elsewhere | both refuse it as syntax, at different tokens: the engine stops near "where a = 1", the parser at "a"
-table-070 | syntax-elsewhere | both refuse it as syntax, at different tokens: the engine stops near ")", the parser at "not"
-table-082 | syntax-elsewhere | both refuse it as syntax, at different tokens: the engine stops near "versioning", the parser at "system"
-table-131 | syntax-elsewhere | both refuse it as syntax, at different tokens: the engine stops near "set columnstore_segment_rows = 50000", the parser at "columnstore_segment_rows"
-table-151 | syntax-elsewhere | both refuse it as syntax, at different tokens: the engine stops near "check option", the parser at "with"
-table-170 | syntax-elsewhere | both refuse it as syntax, at different tokens: the engine stops near "default charset = utf8mb4", the parser at "database"
-table-171 | syntax-elsewhere | both refuse it as syntax, at different tokens: the engine stops near "durability", the parser at "database"
-table-196 | syntax-elsewhere | both refuse it as syntax, at different tokens: the engine stops near "int)", the parser at ")"
-table-199 | syntax-elsewhere | both refuse it as syntax, at different tokens: the engine stops near "replication", the parser at "database"
-routine-096 | syntax-elsewhere | both refuse it as syntax, at different tokens: the engine stops near "begin return a; end", the parser at "function"
-routine-102 | syntax-elsewhere | both refuse it as syntax, at different tokens: the engine stops near "return 1", the parser at "function"
-routine-103 | syntax-elsewhere | both refuse it as syntax, at different tokens: the engine stops near "language plpgsql as 'begin return 1; end'", the parser at "function"
-routine-139 | syntax-elsewhere | both refuse it as syntax, at different tokens: the engine stops near "as begin end", the parser at "end"
-pipeline-032 | syntax-elsewhere | both refuse it as syntax, at different tokens: the engine stops near "as load data fs '/tmp/dbt_s2_dialect_none/*.csv' into table t", the parser at "load"
-pipeline-050 | syntax-elsewhere | both refuse it as syntax, at different tokens: the engine stops near "detach pipeline", the parser at "pipeline"
-session-011 | syntax-elsewhere | both refuse it as syntax, at different tokens: the engine stops near "= 1", the parser at "@"
-session-034 | syntax-elsewhere | both refuse it as syntax, at different tokens: the engine stops near "", the parser at "sql_select_limit"
-session-037 | syntax-elsewhere | both refuse it as syntax, at different tokens: the engine stops near "=", the parser at "max_connections"
-session-059 | syntax-elsewhere | both refuse it as syntax, at different tokens: the engine stops near "consistent snapshot", the parser at "with"
-session-074 | syntax-elsewhere | both refuse it as syntax, at different tokens: the engine stops near "table r write", the parser at "write"
-session-076 | syntax-elsewhere | both refuse it as syntax, at different tokens: the engine stops near "st from 'select a from s where a = ?'", the parser at "from"
-session-081 | syntax-elsewhere | both refuse it as syntax, at different tokens: the engine stops near "st2 from @statement_text", the parser at "from"
-session-085 | syntax-elsewhere | both refuse it as syntax, at different tokens: the engine stops near "", the parser at "@@"
-show-016 | syntax-elsewhere | both refuse it as syntax, at different tokens: the engine stops near "frum dbt_s2_dialect", the parser at "dbt_s2_dialect"
+query-179 | syntax-elsewhere | not closed in the alpha: both refuse it as syntax, at different tokens: the engine stops near "a", the parser at "order"
+query-215 | syntax-elsewhere | not closed in the alpha: both refuse it as syntax, at different tokens: the engine stops near "procedure analyse()", the parser at "analyse"
+dml-059 | syntax-elsewhere | not closed in the alpha: both refuse it as syntax, at different tokens: the engine stops near "where a = 1", the parser at "a"
+table-070 | syntax-elsewhere | not closed in the alpha: both refuse it as syntax, at different tokens: the engine stops near ")", the parser at "not"
+table-082 | syntax-elsewhere | not closed in the alpha: both refuse it as syntax, at different tokens: the engine stops near "versioning", the parser at "system"
+table-131 | syntax-elsewhere | not closed in the alpha: both refuse it as syntax, at different tokens: the engine stops near "set columnstore_segment_rows = 50000", the parser at "columnstore_segment_rows"
+table-151 | syntax-elsewhere | not closed in the alpha: both refuse it as syntax, at different tokens: the engine stops near "check option", the parser at "with"
+table-170 | syntax-elsewhere | not closed in the alpha: both refuse it as syntax, at different tokens: the engine stops near "default charset = utf8mb4", the parser at "database"
+table-171 | syntax-elsewhere | not closed in the alpha: both refuse it as syntax, at different tokens: the engine stops near "durability", the parser at "database"
+table-196 | syntax-elsewhere | not closed in the alpha: both refuse it as syntax, at different tokens: the engine stops near "int)", the parser at ")"
+table-199 | syntax-elsewhere | not closed in the alpha: both refuse it as syntax, at different tokens: the engine stops near "replication", the parser at "database"
+routine-096 | syntax-elsewhere | not closed in the alpha: both refuse it as syntax, at different tokens: the engine stops near "begin return a; end", the parser at "function"
+routine-102 | syntax-elsewhere | not closed in the alpha: both refuse it as syntax, at different tokens: the engine stops near "return 1", the parser at "function"
+routine-103 | syntax-elsewhere | not closed in the alpha: both refuse it as syntax, at different tokens: the engine stops near "language plpgsql as 'begin return 1; end'", the parser at "function"
+routine-139 | syntax-elsewhere | not closed in the alpha: both refuse it as syntax, at different tokens: the engine stops near "as begin end", the parser at "end"
+pipeline-032 | syntax-elsewhere | not closed in the alpha: both refuse it as syntax, at different tokens: the engine stops near "as load data fs '/tmp/dbt_s2_dialect_none/*.csv' into table t", the parser at "load"
+pipeline-050 | syntax-elsewhere | not closed in the alpha: both refuse it as syntax, at different tokens: the engine stops near "detach pipeline", the parser at "pipeline"
+session-011 | syntax-elsewhere | not closed in the alpha: both refuse it as syntax, at different tokens: the engine stops near "= 1", the parser at "@"
+session-034 | syntax-elsewhere | not closed in the alpha: both refuse it as syntax, at different tokens: the engine stops near "", the parser at "sql_select_limit"
+session-037 | syntax-elsewhere | not closed in the alpha: both refuse it as syntax, at different tokens: the engine stops near "=", the parser at "max_connections"
+session-059 | syntax-elsewhere | not closed in the alpha: both refuse it as syntax, at different tokens: the engine stops near "consistent snapshot", the parser at "with"
+session-074 | syntax-elsewhere | not closed in the alpha: both refuse it as syntax, at different tokens: the engine stops near "table r write", the parser at "write"
+session-076 | syntax-elsewhere | not closed in the alpha: both refuse it as syntax, at different tokens: the engine stops near "st from 'select a from s where a = ?'", the parser at "from"
+session-081 | syntax-elsewhere | not closed in the alpha: both refuse it as syntax, at different tokens: the engine stops near "st2 from @statement_text", the parser at "from"
+session-085 | syntax-elsewhere | not closed in the alpha: both refuse it as syntax, at different tokens: the engine stops near "", the parser at "@@"
+show-016 | syntax-elsewhere | not closed in the alpha: both refuse it as syntax, at different tokens: the engine stops near "frum dbt_s2_dialect", the parser at "dbt_s2_dialect"
 
-table-157 | unread-read | denied before the engine read the view's body (its twin is denied too); the parser reads it
-routine-060 | unread-read | refused while the body was compiled (undeclared variable), before the engine read the rest (its twin gives the same error); the parser reads it
-routine-064 | unread-read | refused while the body was compiled (RETURN with a value in a procedure), before the engine read the rest; the parser reads it
-routine-072 | unread-read | denied before the engine read the routine body (its twin is denied too); the parser reads it
-routine-104 | unread-read | denied before the engine read the routine body (its twin is denied too); the parser reads it
-session-036 | unread-read | SET GLOBAL / @@global: denied before the engine read the value (its twin is denied too); the parser reads it
-session-038 | unread-read | SET GLOBAL / @@global: denied before the engine read the value (its twin is denied too); the parser reads it
+table-157 | unread-read | not closed in the alpha: denied before the engine read the view's body (its twin is denied too); the parser reads it
+routine-060 | unread-read | not closed in the alpha: refused while the body was compiled (undeclared variable), before the engine read the rest (its twin gives the same error); the parser reads it
+routine-064 | unread-read | not closed in the alpha: refused while the body was compiled (RETURN with a value in a procedure), before the engine read the rest; the parser reads it
+routine-072 | unread-read | not closed in the alpha: denied before the engine read the routine body (its twin is denied too); the parser reads it
+routine-104 | unread-read | not closed in the alpha: denied before the engine read the routine body (its twin is denied too); the parser reads it
+session-036 | unread-read | not closed in the alpha: SET GLOBAL / @@global: denied before the engine read the value (its twin is denied too); the parser reads it
+session-038 | unread-read | not closed in the alpha: SET GLOBAL / @@global: denied before the engine read the value (its twin is denied too); the parser reads it
 
-routine-056 | unread-not-read | refused while the body was compiled (x is not a known variable) before the engine reached the missing ; (its twin gives the same error); the parser refuses the missing ;
-routine-069 | unread-not-read | refused while the body was compiled (x declared twice), before the engine read the rest; the parser reads x = 1 as a broken declaration and refuses it
-routine-073 | unread-not-read | denied before the engine read the routine body (its twin is denied too); the text is incomplete and the parser refuses it
-session-040 | unread-not-read | SET CLUSTER: denied before the engine read the rest (its twin is denied too); the parser does not read SET CLUSTER
+routine-056 | unread-not-read | not closed in the alpha: refused while the body was compiled (x is not a known variable) before the engine reached the missing ; (its twin gives the same error); the parser refuses the missing ;
+routine-069 | unread-not-read | not closed in the alpha: refused while the body was compiled (x declared twice), before the engine read the rest; the parser reads x = 1 as a broken declaration and refuses it
+routine-073 | unread-not-read | not closed in the alpha: denied before the engine read the routine body (its twin is denied too); the text is incomplete and the parser refuses it
+session-040 | unread-not-read | not closed in the alpha: SET CLUSTER: denied before the engine read the rest (its twin is denied too); the parser does not read SET CLUSTER
 
 query-163 | documented-read | from documentation only (names a file): the parser reads it
 query-164 | documented-read | from documentation only (names a file): the parser reads it
@@ -257,16 +260,16 @@ session-100 | documented-not-read | from documentation only (names a place outsi
 session-101 | documented-not-read | from documentation only (names a place outside the container): the parser does not read it: CREATE LINK
 session-102 | documented-not-read | from documentation only (acts on the whole cluster): the parser does not read it: CREATE RESOURCE POOL
 
-reading-05 | read-differently | `--` at the very end of the text: the tokenizer reads two minus signs, the engine a comment
-reading-07 | read-differently | `--` before a Unicode space: the tokenizer takes it for a comment, the engine for two minus signs and a name
-reading-08 | read-differently | `--` before a Unicode space: the tokenizer takes it for a comment, the engine for two minus signs and a name
-reading-09 | read-differently | `--` before a Unicode space: the tokenizer takes it for a comment, the engine for two minus signs and a name
-reading-12 | read-differently | a lone carriage return: the engine ends a line comment there, the tokenizer does not
-reading-13 | read-differently | a lone carriage return: the engine ends a line comment there, the tokenizer does not
-reading-17 | read-differently | /*! ... */: the tokenizer reads its content as code, the engine as a comment
-reading-29 | read-differently | b"...": the tokenizer reads a byte string with backslash escapes, the engine a name and a string
-reading-30 | read-differently | x'...' with a backslash: the engine refuses it, the tokenizer reads a hex string
-reading-31 | read-differently | n'...': the tokenizer reads a national string, the engine a name and a string
-reading-33 | read-differently | t.b'...': the engine reads a bit string after the dot and refuses it, the tokenizer reads a name
-reading-37 | read-differently | a vertical tab: the engine refuses it, the tokenizer reads it as a space
-reading-39 | read-differently | two statements in one text: the engine's HTTP API refuses them (1064, additional statements); the parser reads two statements
+reading-05 | read-differently | not closed in the alpha: `--` at the very end of the text: the tokenizer reads two minus signs, the engine a comment
+reading-07 | read-differently | not closed in the alpha: `--` before a Unicode space: the tokenizer takes it for a comment, the engine for two minus signs and a name
+reading-08 | read-differently | not closed in the alpha: `--` before a Unicode space: the tokenizer takes it for a comment, the engine for two minus signs and a name
+reading-09 | read-differently | not closed in the alpha: `--` before a Unicode space: the tokenizer takes it for a comment, the engine for two minus signs and a name
+reading-12 | read-differently | not closed in the alpha: a lone carriage return: the engine ends a line comment there, the tokenizer does not
+reading-13 | read-differently | not closed in the alpha: a lone carriage return: the engine ends a line comment there, the tokenizer does not
+reading-17 | read-differently | not closed in the alpha: /*! ... */: the tokenizer reads its content as code, the engine as a comment
+reading-29 | read-differently | not closed in the alpha: b"...": the tokenizer reads a byte string with backslash escapes, the engine a name and a string
+reading-30 | read-differently | not closed in the alpha: x'...' with a backslash: the engine refuses it, the tokenizer reads a hex string
+reading-31 | read-differently | not closed in the alpha: n'...': the tokenizer reads a national string, the engine a name and a string
+reading-33 | read-differently | not closed in the alpha: t.b'...': the engine reads a bit string after the dot and refuses it, the tokenizer reads a name
+reading-37 | read-differently | not closed in the alpha: a vertical tab: the engine refuses it, the tokenizer reads it as a space
+reading-39 | read-differently | not closed in the alpha: two statements in one text: the engine's HTTP API refuses them (1064, additional statements); the parser reads two statements
