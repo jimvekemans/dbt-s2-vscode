@@ -2248,50 +2248,81 @@ fn hash_text_of(path: &std::path::Path) -> Option<u64> {
     Some(hasher.finish())
 }
 
+/// What is known about a request's file when its road asks.
+#[derive(Debug, Clone, Copy, Default)]
+struct SaveFacts {
+    /// The saved text is not the text of the reading that is served.
+    unread: bool,
+    /// A save of it was announced and no reading was published for it yet.
+    on_its_way: bool,
+    /// The text on disk is one a published reading did not serve.
+    failed_text: bool,
+    /// The served reading is the older one, kept because the project does not compile.
+    stale: bool,
+    /// The project could not be read at all.
+    unreadable: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Verdict {
+    Read,
+    Goes,
+    NotCompiling,
+    NotRead,
+}
+
+fn decide_wait(facts: SaveFacts, road: Road) -> Verdict {
+    if !facts.unread {
+        return Verdict::Read;
+    }
+    if facts.on_its_way {
+        return match road {
+            Road::TimeOut => Verdict::NotRead,
+            _ => Verdict::Goes,
+        };
+    }
+    let read_just_failed = match road {
+        Road::ReadFailed => true,
+        Road::Published | Road::TimeOut => facts.stale,
+        Road::Asked => false,
+    };
+    if read_just_failed || facts.unreadable || facts.failed_text {
+        return Verdict::NotCompiling;
+    }
+    match road {
+        Road::TimeOut => Verdict::NotRead,
+        Road::Asked | Road::Published | Road::ReadFailed => Verdict::Goes,
+    }
+}
+
 fn find_wait(state: &State, uri: &str, road: Road) -> Wait {
     let Some(path) = path_from_uri(uri) else {
         return Wait::Read;
     };
-    if !is_save_unread(state, &path) {
-        return Wait::Read;
-    }
+    let facts = SaveFacts {
+        unread: is_save_unread(state, &path),
+        on_its_way: state.unread_saves.contains_key(&path),
+        failed_text: state
+            .failed_saves
+            .get(&path)
+            .is_some_and(|hash| Some(*hash) == hash_text_of(&path)),
+        stale: state.analysis.as_ref().is_some_and(Analysis::is_stale),
+        unreadable: state.phase == Some(StatusPhase::Error),
+    };
     let shown = path.strip_prefix(&state.root).unwrap_or(&path);
-    let not_compiling = || {
-        Wait::Refused(format!(
+    match decide_wait(facts, road) {
+        Verdict::Read => Wait::Read,
+        Verdict::Goes => Wait::Goes,
+        Verdict::NotCompiling => Wait::Refused(format!(
             "Not sent: {} changed since dbt S2 last read the project, and the project \
              does not compile now. Fix what Problems shows, then try again.",
             shown.display()
-        ))
-    };
-    let not_read = || {
-        Wait::Refused(format!(
+        )),
+        Verdict::NotRead => Wait::Refused(format!(
             "Not sent: {} changed since dbt S2 last read the project. Try again once it \
              is read.",
             shown.display()
-        ))
-    };
-    if state.unread_saves.contains_key(&path) {
-        return match road {
-            Road::TimeOut => not_read(),
-            _ => Wait::Goes,
-        };
-    }
-    let failed_text = state
-        .failed_saves
-        .get(&path)
-        .is_some_and(|hash| Some(*hash) == hash_text_of(&path));
-    let stale = state.analysis.as_ref().is_some_and(Analysis::is_stale);
-    let read_just_failed = match road {
-        Road::ReadFailed => true,
-        Road::Published | Road::TimeOut => stale,
-        Road::Asked => false,
-    };
-    if read_just_failed || state.phase == Some(StatusPhase::Error) || failed_text {
-        return not_compiling();
-    }
-    match road {
-        Road::TimeOut => not_read(),
-        Road::Asked | Road::Published | Road::ReadFailed => Wait::Goes,
+        )),
     }
 }
 
@@ -3891,6 +3922,48 @@ mod tests {
             Some(
                 "notes.txt is not a SQL file: Run Statement runs statements of .sql files."
             )
+        );
+    }
+
+    #[test]
+    fn a_request_is_refused_as_not_compiling_only_when_nothing_can_still_read_its_save()
+    {
+        let facts = |more: fn(&mut SaveFacts)| {
+            let mut facts = SaveFacts {
+                unread: true,
+                ..SaveFacts::default()
+            };
+            more(&mut facts);
+            facts
+        };
+        let slow_read = facts(|facts| {
+            facts.on_its_way = true;
+            facts.stale = true;
+        });
+        assert_eq!(decide_wait(slow_read, Road::Published), Verdict::Goes);
+        assert_eq!(
+            decide_wait(slow_read, Road::TimeOut),
+            Verdict::NotRead,
+            "a reading still on its way is slow, it is not a project that does not compile"
+        );
+        let unannounced = facts(|_| {});
+        assert_eq!(decide_wait(unannounced, Road::Asked), Verdict::Goes);
+        assert_eq!(decide_wait(unannounced, Road::TimeOut), Verdict::NotRead);
+        let broken_elsewhere = facts(|facts| facts.stale = true);
+        assert_eq!(decide_wait(broken_elsewhere, Road::Asked), Verdict::Goes);
+        assert_eq!(
+            decide_wait(broken_elsewhere, Road::TimeOut),
+            Verdict::NotCompiling
+        );
+        let failed = facts(|facts| {
+            facts.stale = true;
+            facts.failed_text = true;
+        });
+        assert_eq!(decide_wait(failed, Road::Asked), Verdict::NotCompiling);
+        assert_eq!(
+            decide_wait(SaveFacts::default(), Road::TimeOut),
+            Verdict::Read,
+            "a file that is read goes on"
         );
     }
 }

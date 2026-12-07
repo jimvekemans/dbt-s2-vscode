@@ -504,9 +504,10 @@ impl LiveWorker {
             (Err(reason), Asked::Now) => {
                 let message = format!(
                     "The shared build is not used: {reason}. Missing upstream models are \
-                     computed on the fly. dbt S2 asks again when profiles.yml or \
-                     dbt_project.yml is saved, when the project is read again in full \
-                     (dbt S2: Reindex Project) or when dbtS2.live.fallbackTarget changes."
+                     computed on the fly. dbt S2 asks again when dbt_project.yml or a \
+                     profiles.yml is saved in the editor, when the project is read again \
+                     in full (dbt S2: Reindex Project, which also reads a profiles.yml \
+                     outside the project) or when dbtS2.live.fallbackTarget changes."
                 );
                 let _ = self
                     .events
