@@ -3,6 +3,7 @@
 use std::any::Any;
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -14,6 +15,8 @@ use minijinja::{CodeLocation, OutputTrackerLocation, Value};
 
 use s2_sourcemap::EnvironmentRead;
 
+use crate::environment::calls_variable;
+
 const ENV_VAR: &str = "env_var";
 
 /// Whether the Jinja of `text` names `env_var`: in a tag, but not in a comment or a raw
@@ -22,10 +25,165 @@ pub(crate) fn mentions_env_var(text: &str) -> bool {
     text.contains(ENV_VAR) && any_tag_body(text, names_env_var)
 }
 
-/// Whether a tag of `text` calls one of `macros` by name, or dispatches to it
-/// (`adapter.dispatch('name')`).
-pub(crate) fn calls_macro(text: &str, macros: &BTreeSet<String>) -> bool {
-    !macros.is_empty() && any_tag_body(text, |body| body_calls_macro(body, macros))
+/// The macros that reach the environment, by `package.name`: a call is placed as dbt
+/// places it, in the root project and the calling package, or in the package it names.
+#[derive(Debug, Default, Clone)]
+pub(crate) struct ReachingMacros {
+    root: String,
+    /// Every macro, and the `x` that each `adapter__x` implements.
+    defined: BTreeSet<String>,
+    reaching: BTreeSet<String>,
+    names: BTreeSet<String>,
+}
+
+impl ReachingMacros {
+    pub fn new(root: &str, defined: BTreeSet<String>) -> ReachingMacros {
+        ReachingMacros {
+            root: root.to_string(),
+            defined,
+            reaching: BTreeSet::new(),
+            names: BTreeSet::new(),
+        }
+    }
+
+    pub fn add(&mut self, id: String) {
+        if let Some((_, name)) = id.split_once('.') {
+            self.names.insert(name.to_string());
+        }
+        self.reaching.insert(id);
+    }
+
+    pub fn contains(&self, id: &str) -> bool {
+        self.reaching.contains(id)
+    }
+
+    pub fn len(&self) -> usize {
+        self.reaching.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.reaching.is_empty()
+    }
+
+    pub fn ids(&self) -> impl Iterator<Item = &String> {
+        self.reaching.iter()
+    }
+
+    fn has_name(&self, name: &str) -> bool {
+        self.names.contains(name)
+    }
+
+    /// Whether a call of `name` that dbt looks up in `packages` reaches the environment;
+    /// when none of them has the macro, one of that name in any package does.
+    fn reaches(&self, packages: &[&str], name: &str) -> bool {
+        if !self.has_name(name) {
+            return false;
+        }
+        let found: Vec<String> = packages
+            .iter()
+            .map(|package| format!("{package}.{name}"))
+            .filter(|id| self.defined.contains(id))
+            .collect();
+        found.is_empty() || found.iter().any(|id| self.reaching.contains(id))
+    }
+}
+
+/// Whether a tag of `text`, written in `package`, can read the environment: it names
+/// `env_var` or a macro of `macros` (called or not: an alias is one `set` away),
+/// dispatches to one, or calls `var` for one of `variables`; and, when there are any, a
+/// `var` whose name is not a plain string, or a lookup of a macro by a name the tag
+/// computes.
+pub(crate) fn reaches_environment(
+    text: &str,
+    variables: &BTreeSet<String>,
+    macros: &ReachingMacros,
+    package: &str,
+) -> bool {
+    any_tag_body(text, |body| {
+        names_env_var(body)
+            || calls_variable(body, variables)
+            || find_words(body)
+                .into_iter()
+                .any(|word| reaches_by_word(body, word, variables, macros, package))
+    })
+}
+
+fn reaches_by_word(
+    body: &str,
+    word: Range<usize>,
+    variables: &BTreeSet<String>,
+    macros: &ReachingMacros,
+    package: &str,
+) -> bool {
+    let name = &body[word.clone()];
+    let rest = body[word.end..].trim_start();
+    let attribute = body[..word.start].trim_end().ends_with('.');
+    let reaches = match find_qualifier(body, word.start) {
+        Qualifier::None => macros.reaches(&[macros.root.as_str(), package], name),
+        Qualifier::Package(qualifier) => macros.reaches(&[qualifier], name),
+        Qualifier::Unknown => macros.has_name(name),
+    };
+    if reaches {
+        return true;
+    }
+    match (name, rest.strip_prefix('(')) {
+        ("var", None) if !attribute => !variables.is_empty(),
+        ("var", Some(arguments)) if !attribute => {
+            !variables.is_empty() && plain_first_argument(arguments).is_none()
+        }
+        ("dispatch", Some(arguments)) => match plain_first_argument(arguments) {
+            Some((asked, after)) => match after.strip_prefix(',') {
+                None => macros.reaches(&[macros.root.as_str(), package], asked),
+                Some(next) => match plain_first_argument(next) {
+                    Some((namespace, _)) => {
+                        macros.reaches(&[macros.root.as_str(), namespace], asked)
+                    }
+                    None => macros.has_name(asked),
+                },
+            },
+            None => !macros.is_empty(),
+        },
+        ("context", _) if !attribute => {
+            !macros.is_empty() && rest.starts_with(['[', '.'])
+        }
+        _ => false,
+    }
+}
+
+/// What the word of a call is written after: nothing, a package, or something else.
+enum Qualifier<'a> {
+    None,
+    Package(&'a str),
+    Unknown,
+}
+
+fn find_qualifier(body: &str, at: usize) -> Qualifier<'_> {
+    let Some(before) = body[..at].trim_end().strip_suffix('.') else {
+        return Qualifier::None;
+    };
+    let before = before.trim_end();
+    let start = before
+        .char_indices()
+        .rev()
+        .find(|(_, character)| !(character.is_alphanumeric() || *character == '_'))
+        .map_or(0, |(index, character)| index + character.len_utf8());
+    match &before[start..] {
+        "" => Qualifier::Unknown,
+        package => Qualifier::Package(package),
+    }
+}
+
+/// The text of the string that is the whole first argument of a call, `arguments` being
+/// what follows its `(`, and what comes after that string.
+fn plain_first_argument(arguments: &str) -> Option<(&str, &str)> {
+    let arguments = arguments.trim_start();
+    let quote = arguments
+        .chars()
+        .next()
+        .filter(|c| matches!(c, '\'' | '"'))?;
+    let (asked, after) = arguments[1..].split_once(quote)?;
+    let after = after.trim_start();
+    (!asked.contains('\\') && after.starts_with([',', ')'])).then_some((asked, after))
 }
 
 /// Whether `found` holds for the body of a tag of `text`, comments and raw blocks aside.
@@ -68,56 +226,35 @@ fn any_tag_body(text: &str, found: impl Fn(&str) -> bool) -> bool {
     false
 }
 
-/// Whether a tag body calls a macro of `macros` outside any string.
-fn body_calls_macro(body: &str, macros: &BTreeSet<String>) -> bool {
+/// Where the identifiers of a tag body are, outside any string.
+fn find_words(body: &str) -> Vec<Range<usize>> {
+    let mut words = Vec::new();
     let mut quote: Option<char> = None;
     let mut escaped = false;
-    let mut word_start: Option<usize> = None;
-    let characters: Vec<(usize, char)> = body.char_indices().collect();
-    for (index, (at, character)) in characters.iter().copied().enumerate() {
-        match quote {
-            Some(_) if escaped => escaped = false,
-            Some(_) if character == '\\' => escaped = true,
-            Some(open) if character == open => quote = None,
-            Some(_) => {}
-            None if matches!(character, '\'' | '"') => quote = Some(character),
-            None if character.is_alphanumeric() || character == '_' => {
-                word_start.get_or_insert(at);
+    let mut start: Option<usize> = None;
+    for (at, character) in body.char_indices() {
+        if let Some(open) = quote {
+            match character {
+                _ if escaped => escaped = false,
+                '\\' => escaped = true,
+                _ if character == open => quote = None,
+                _ => {}
             }
-            None => {
-                if let Some(start) = word_start.take()
-                    && is_called(&body[start..at], &body[at..], macros)
-                {
-                    return true;
-                }
-            }
+            continue;
         }
-        if index + 1 == characters.len()
-            && quote.is_none()
-            && let Some(start) = word_start
-            && is_called(&body[start..], "", macros)
-        {
-            return true;
+        if character.is_alphanumeric() || character == '_' {
+            start.get_or_insert(at);
+            continue;
+        }
+        words.extend(start.take().map(|start| start..at));
+        if matches!(character, '\'' | '"') {
+            quote = Some(character);
         }
     }
-    false
-}
-
-/// Whether `word`, followed by `rest`, is a call of one of `macros`.
-fn is_called(word: &str, rest: &str, macros: &BTreeSet<String>) -> bool {
-    let Some(arguments) = rest.trim_start().strip_prefix('(') else {
-        return false;
-    };
-    if word == "dispatch" {
-        let arguments = arguments.trim_start();
-        return arguments
-            .chars()
-            .next()
-            .filter(|quote| matches!(quote, '\'' | '"'))
-            .and_then(|quote| arguments[1..].split(quote).next())
-            .is_some_and(|name| macros.contains(name));
+    if quote.is_none() {
+        words.extend(start.map(|start| start..body.len()));
     }
-    macros.contains(word)
+    words
 }
 
 fn opens_raw_block(body: &str) -> bool {
@@ -174,9 +311,9 @@ pub(crate) struct EnvironmentSources {
     pub variables: BTreeSet<String>,
     /// `package.macro` of each macro whose text mentions `env_var`.
     pub macros: BTreeSet<String>,
-    /// The names of the macros that read the environment, directly or through macros they
-    /// call; an implementation `default__x` stands for `x`.
-    pub reaching_macros: BTreeSet<String>,
+    /// The macros that read the environment, directly or through macros they call; an
+    /// implementation `default__x` stands for `x`.
+    pub reaching_macros: ReachingMacros,
     /// The file of each ephemeral model, by unique id: its SQL is injected into the
     /// models that read it.
     pub ephemerals: BTreeMap<String, PathBuf>,
@@ -413,18 +550,133 @@ mod tests {
         assert!(!mentions_env_var("select 1"));
     }
 
+    fn names(items: &[&str]) -> BTreeSet<String> {
+        items.iter().map(|item| item.to_string()).collect()
+    }
+
+    /// The project `shop`'s macros: `defined` and, of those, the `reaching` ones.
+    fn macros(defined: &[&str], reaching: &[&str]) -> ReachingMacros {
+        let mut macros = ReachingMacros::new("shop", names(defined));
+        reaching.iter().for_each(|id| macros.add(id.to_string()));
+        macros
+    }
+
     #[test]
-    fn a_tag_that_calls_a_macro_or_dispatches_to_it_calls_it() {
-        let macros: BTreeSet<String> = ["cfg".to_string()].into();
-        assert!(calls_macro("{{ cfg() }}", &macros));
-        assert!(calls_macro("{% if x %}{{ cfg ( 1) }}{% endif %}", &macros));
-        assert!(calls_macro("{{ adapter.dispatch('cfg')() }}", &macros));
-        assert!(
-            !calls_macro("{{ 'cfg()' }}", &macros),
-            "a string nothing calls"
+    fn a_tag_that_names_a_macro_calls_dispatches_to_or_looks_it_up_reaches_it() {
+        let none = names(&[]);
+        let reaching = macros(&["shop.cfg"], &["shop.cfg"]);
+        for text in [
+            "{{ cfg() }}",
+            "{% if x %}{{ cfg ( 1) }}{% endif %}",
+            "{{ adapter.dispatch('cfg')() }}",
+            "{% set f = cfg %}",
+            "{{ run(cfg) }}",
+            "{% set d = {'k': cfg} %}",
+            "{{ pkg.cfg() }}",
+            "{{ adapter.dispatch(name)() }}",
+            "{{ context[name]() }}",
+            "{{ context.get(name)() }}",
+        ] {
+            assert!(
+                reaches_environment(text, &none, &reaching, "shop"),
+                "{text}"
+            );
+        }
+        for text in [
+            "{{ 'cfg()' }}",
+            "cfg()",
+            "{# cfg() #}",
+            "{{ adapter.dispatch('other')() }}",
+            "{{ context }}",
+            "{{ x.context }}",
+            "{{ cfg_other() }}",
+            "{% raw %}{{ cfg() }}{% endraw %}",
+        ] {
+            assert!(
+                !reaches_environment(text, &none, &reaching, "shop"),
+                "{text}"
+            );
+        }
+        let nothing = macros(&[], &[]);
+        for text in ["{{ context[name]() }}", "{{ adapter.dispatch(n)() }}"] {
+            assert!(
+                !reaches_environment(text, &none, &nothing, "shop"),
+                "no macro reaches the environment: {text}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_call_is_placed_in_the_packages_dbt_looks_in() {
+        let none = names(&[]);
+        let reaching = macros(
+            &[
+                "shop.same",
+                "pkg.same",
+                "pkg.only",
+                "shop.x",
+                "pkg.x",
+                "pkg.default__x",
+            ],
+            &["pkg.same", "pkg.only", "pkg.x", "pkg.default__x"],
         );
-        assert!(!calls_macro("{{ cfg }}", &macros), "named, not called");
-        assert!(!calls_macro("cfg()", &macros), "outside a tag");
-        assert!(!calls_macro("{# cfg() #}", &macros));
+        let reads = |text: &str, package: &str| {
+            reaches_environment(text, &none, &reaching, package)
+        };
+        assert!(
+            !reads("{{ same() }}", "shop"),
+            "the root's own macro reads nothing"
+        );
+        assert!(!reads("{{ x() }}", "shop"), "nor does the root's x");
+        assert!(!reads("{{ adapter.dispatch('x')() }}", "shop"));
+        assert!(reads("{{ pkg.same() }}", "shop"), "the package's is named");
+        assert!(
+            reads("{{ same() }}", "pkg"),
+            "a package's own macro, inside it"
+        );
+        assert!(
+            reads("{{ only() }}", "shop"),
+            "no macro of the name here: any package's"
+        );
+        assert!(reads("{{ adapter.dispatch('x', 'pkg')() }}", "shop"));
+        assert!(reads("{{ adapter.dispatch('x', ns)() }}", "shop"));
+    }
+
+    #[test]
+    fn a_tag_that_calls_var_reaches_the_environment_by_a_name_it_cannot_be_sure_of() {
+        let none = names(&[]);
+        let nothing = macros(&[], &[]);
+        let variables = names(&["from_env"]);
+        for text in [
+            "{% set t = var('from_env') %}",
+            "{{ config(tags=[var( \"from_env\", 1)]) }}",
+            "{{ var(name) }}",
+            "{{ var('a' ~ b) }}",
+            "{{ var('a' if x else 'b') }}",
+            "{% set v = var %}",
+            "{{ var() }}",
+        ] {
+            assert!(
+                reaches_environment(text, &variables, &nothing, "shop"),
+                "{text}"
+            );
+        }
+        for text in [
+            "{{ var('plain') }}",
+            "{{ var('plain', 'default') }}",
+            "{{ x.var(name) }}",
+            "{{ my_var(name) }}",
+            "{# var(name) #}",
+            "{{ 'var(name)' }}",
+        ] {
+            assert!(
+                !reaches_environment(text, &variables, &nothing, "shop"),
+                "{text}"
+            );
+        }
+        assert!(
+            !reaches_environment("{{ var(name) }}", &none, &nothing, "shop"),
+            "no variable is defined from the environment: any name is safe"
+        );
     }
 }

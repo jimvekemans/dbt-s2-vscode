@@ -17,6 +17,7 @@ use s2_sourcemap::{RenderSpans, SourceMap};
 use crate::EngineError;
 use crate::environment::{read_environment_variables, reads_environment};
 use crate::packages::find_install_path;
+use crate::reads::ReachingMacros;
 use crate::settings::drop_environment_settings;
 
 /// Nodes, configs and declared columns as the fork resolved them; no renders.
@@ -53,16 +54,21 @@ pub(crate) fn read_yaml(path: &Path, variables: &BTreeSet<String>) -> Yaml {
             reads: false,
         };
     };
-    match dbt_yaml::from_str::<Value>(&text) {
-        Ok(document) => Yaml {
+    match parse_yaml(&text) {
+        Some(document) => Yaml {
             document: Some(document),
             reads: false,
         },
-        Err(_) => Yaml {
+        None => Yaml {
             document: None,
             reads: reads_environment(&text, variables),
         },
     }
+}
+
+/// The document of YAML text, which the fork also reads past a leading byte order mark.
+pub(crate) fn parse_yaml(text: &str) -> Option<Value> {
+    dbt_yaml::from_str(text.strip_prefix('\u{feff}').unwrap_or(text)).ok()
 }
 
 /// A type that YAML writes from the environment is no declared type: no catalog, card or
@@ -240,7 +246,7 @@ impl RenderStore {
         &self,
         base: &ProjectSnapshot,
         project_dir: &Path,
-        reaching_macros: &BTreeSet<String>,
+        reaching_macros: &ReachingMacros,
     ) -> ProjectSnapshot {
         let mut snapshot = base.clone();
         let mut problems = Vec::new();

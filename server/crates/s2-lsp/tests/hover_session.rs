@@ -111,6 +111,10 @@ const TESTS: &[Test] = &[
         no_card_or_problem_of_a_project_that_reads_the_environment_everywhere_shows_a_token,
     ),
     (
+        "the_walk_reads_every_field_of_a_problem",
+        the_walk_reads_every_field_of_a_problem,
+    ),
+    (
         "a_description_in_yaml_that_reads_the_environment_is_shown_as_written",
         a_description_in_yaml_that_reads_the_environment_is_shown_as_written,
     ),
@@ -1722,6 +1726,59 @@ fn join_digits(text: &str) -> String {
     joined
 }
 
+/// What a reader of a problem can see of it: its message, source and code, the messages of
+/// its related information, and every string and number of its data.
+fn problem_text(problem: &serde_json::Value) -> String {
+    fn scalars(value: &serde_json::Value, found: &mut Vec<String>) {
+        match value {
+            serde_json::Value::String(text) => found.push(text.clone()),
+            serde_json::Value::Number(number) => found.push(number.to_string()),
+            serde_json::Value::Array(items) => {
+                items.iter().for_each(|item| scalars(item, found))
+            }
+            serde_json::Value::Object(entries) => {
+                entries.values().for_each(|entry| scalars(entry, found))
+            }
+            _ => {}
+        }
+    }
+    let mut found = Vec::new();
+    for field in ["message", "source", "code", "data"] {
+        scalars(&problem[field], &mut found);
+    }
+    for related in problem["relatedInformation"]
+        .as_array()
+        .into_iter()
+        .flatten()
+    {
+        scalars(&related["message"], &mut found);
+    }
+    found.join("\n")
+}
+
+fn the_walk_reads_every_field_of_a_problem() {
+    let problem = json!({
+        "message": "zm-message",
+        "source": "zs-source",
+        "code": "zc-code",
+        "relatedInformation": [
+            {"location": {"uri": "file:///a.sql"}, "message": "zr-related"},
+        ],
+        "data": {"nested": ["zd-data", 7]},
+    });
+    let text = problem_text(&problem);
+    for token in [
+        "zm-message",
+        "zs-source",
+        "zc-code",
+        "zr-related",
+        "zd-data",
+    ] {
+        assert!(text.contains(token), "{token} is not read: {text}");
+    }
+    assert!(problem_text(&json!({"code": 4711})).contains("4711"));
+}
+
 /// The card at the start of every token of every file of `fixtures/env_walk`, and the
 /// problems of every file, in a project where each place that reads the environment has
 /// a token of its own: none may hold one. Names (relations, schemas, `target`) and bare
@@ -1803,8 +1860,8 @@ fn no_card_or_problem_of_a_project_that_reads_the_environment_everywhere_shows_a
         }
         assert!(asked > 0, "{file}");
         for problem in client.published(file).unwrap_or_default() {
-            let message = problem["message"].as_str().unwrap_or_default();
-            let found = leaked_in(message);
+            let message = problem_text(&problem);
+            let found = leaked_in(&message);
             if !found.is_empty() {
                 leaks.push(format!("{file}: a problem holds {found:?}: {message}"));
             }
@@ -1815,8 +1872,8 @@ fn no_card_or_problem_of_a_project_that_reads_the_environment_everywhere_shows_a
     client.settle(Duration::from_secs(3));
     for file in &files {
         for problem in client.published(file).unwrap_or_default() {
-            let message = problem["message"].as_str().unwrap_or_default();
-            let found = leaked_in(message);
+            let message = problem_text(&problem);
+            let found = leaked_in(&message);
             let line = format!("{file}: a problem holds {found:?}: {message}");
             if !found.is_empty() && !leaks.contains(&line) {
                 leaks.push(format!("late {line}"));

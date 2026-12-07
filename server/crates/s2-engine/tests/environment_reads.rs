@@ -255,6 +255,46 @@ const SETTING_MODELS: &[(&str, &str)] = &[
         "{% if not execute %}{{ cfg_dispatched() }}{% endif %}\nselect 1 as a\n",
     ),
     (
+        "parse_only_alias",
+        "{% set f = cfg_reach %}{% if not execute %}{{ config(materialized='table', shard_key=[f()]) }}{% endif %}\nselect 1 as a\n",
+    ),
+    (
+        "parse_only_var",
+        "{% if not execute %}{% set t = var('token_var') %}{{ config(materialized='table', shard_key=[t]) }}{% endif %}\nselect 1 as a\n",
+    ),
+    (
+        "parse_only_var_by_name",
+        "{% set n = 'token_' ~ 'var' %}{% if not execute %}{% set t = var(n) %}{{ config(materialized='table', shard_key=[t]) }}{% endif %}\nselect 1 as a\n",
+    ),
+    (
+        "parse_only_context",
+        "{% set n = 'cfg_' ~ 'reach' %}{% if not execute %}{{ config(materialized='table', shard_key=[context[n]()]) }}{% endif %}\nselect 1 as a\n",
+    ),
+    (
+        "parse_only_dispatch_by_name",
+        "{% set n = 'cfg_' ~ 'dispatched' %}{% if not execute %}{{ adapter.dispatch(n)() }}{% endif %}\nselect 1 as a\n",
+    ),
+    (
+        "parse_only_macro_var",
+        "{% if not execute %}{{ config(materialized='table', shard_key=[cfg_var()]) }}{% endif %}\nselect 1 as a\n",
+    ),
+    (
+        "same_name_root",
+        "{% if not execute %}{{ config(materialized='table', shard_key=[same_name()]) }}{% endif %}\nselect 1 as a\n",
+    ),
+    (
+        "same_name_package",
+        "{% if not execute %}{{ config(materialized='table', shard_key=[pkg_env.same_name()]) }}{% endif %}\nselect 1 as a\n",
+    ),
+    (
+        "same_dispatch_root",
+        "{% if not execute %}{{ config(materialized='table', shard_key=[same_dispatch()]) }}{% endif %}\nselect 1 as a\n",
+    ),
+    (
+        "plain_alias",
+        "{% set f = plain_col %}{% set k = var('plain_var') %}{{ config(materialized='table', shard_key=[k]) }}\nselect 1 as a\n",
+    ),
+    (
         "name_in_a_string_only",
         "{{ config(materialized='table', shard_key=[var('plain_var')]) }}\nselect '{{ \"env_var\" }}' as s\n",
     ),
@@ -400,6 +440,11 @@ fn prepare_project(root: &Path) {
          {% macro apply(f, name) %}{{ f(name) }}{% endmacro %}\n\
          {% macro alias_read(name) %}{% set f = env_var %}{{ f(name) }}{% endmacro %}\n\
          {% macro cfg_in_macro() %}{{ config(materialized='table', shard_key=[env_var('S2_READS_TOKEN')]) }}{% endmacro %}\n\
+         {% macro cfg_reach() %}{{ env_var('S2_READS_TOKEN') }}{% endmacro %}\n\
+         {% macro cfg_var() %}{{ var('token_var') }}{% endmacro %}\n\
+         {% macro same_name() %}plain{% endmacro %}\n\
+         {% macro same_dispatch() %}{{ adapter.dispatch('same_dispatch')() }}{% endmacro %}\n\
+         {% macro default__same_dispatch() %}plain{% endmacro %}\n\
          {% macro named_only() %}{{ \"'env_var'\" }}{% endmacro %}\n\
          {% macro cfg_wrapper() %}{{ cfg_in_macro() }}{% endmacro %}\n\
          {% macro cfg_dispatched() %}{{ adapter.dispatch('cfg_dispatched')() }}{% endmacro %}\n\
@@ -426,11 +471,27 @@ fn prepare_project(root: &Path) {
         "name: pkg_env\nversion: '1.0.0'\nconfig-version: 2\nprofile: env_reads\nmodel-paths: ['models']\nmodels:\n  pkg_env:\n    +tags: [\"{{ env_var('S2_READS_TOKEN') }}\"]\n",
     );
     write(
+        "dbt_packages/pkg_env/macros/pkg_macros.sql",
+        "{% macro same_name() %}{{ env_var('S2_READS_TOKEN') }}{% endmacro %}\n{% macro default__same_dispatch() %}{{ env_var('S2_READS_TOKEN') }}{% endmacro %}\n",
+    );
+    write(
         "dbt_packages/pkg_env/models/pkg_model.sql",
         "select 1 as a\n",
     );
     write("seeds/seed_env.csv", "id\n1\n");
     write("seeds/seed_plain.csv", "id\n1\n");
+    for (name, description) in [
+        ("bom_read", "{{ env_var('S2_READS_TOKEN') }} as a seed"),
+        ("bom_plain", "a plain seed"),
+    ] {
+        write(&format!("seeds/{name}.csv"), "id\n1\n");
+        write(
+            &format!("seeds/{name}.yml"),
+            &format!(
+                "\u{feff}version: 2\r\n\r\nseeds:\r\n  - name: {name}\r\n    description: \"{description}\"\r\n    config:\r\n      tags: [kept]\r\n    columns:\r\n      - name: id\r\n        data_type: varchar(100)\r\n"
+            ),
+        );
+    }
     write(
         "seeds/seeds.yml",
         "version: 2\n\nseeds:\n  - name: seed_env\n    config:\n      tags: [\"{{ env_var('S2_READS_TOKEN') }}\"]\n  - name: seed_plain\n    config:\n      tags: [plain]\n",
@@ -628,6 +689,13 @@ fn a_data_type_that_reads_the_environment_is_not_a_declared_type() {
         declared("source.env_reads.raw.items", "b").as_deref(),
         Some("char(32)")
     );
+    for seed in ["bom_read", "bom_plain"] {
+        assert_eq!(
+            declared(&format!("seed.env_reads.{seed}"), "id").as_deref(),
+            Some("varchar(100)"),
+            "{seed}: a file with a byte order mark and CRLF line ends"
+        );
+    }
     assert_eq!(declared("source.env_reads.raw.items", "a"), None);
     assert_eq!(declared("model.env_reads.none", "a"), None);
 }
@@ -674,16 +742,45 @@ fn a_setting_that_something_reading_the_environment_set_is_not_kept() {
     assert_eq!(kept.primary_key, ["a"]);
     assert!(kept.tags.is_empty() && kept.from_environment.contains_key("tags"));
     assert!(!kept.from_environment.contains_key("sort_key"));
+    let mut kept: Vec<String> = Vec::new();
     for model in [
         "parse_only",
         "parse_only_macro",
         "parse_only_chain",
         "parse_only_dispatch",
+        "parse_only_alias",
+        "parse_only_var",
+        "parse_only_var_by_name",
+        "parse_only_context",
+        "parse_only_dispatch_by_name",
+        "parse_only_macro_var",
     ] {
         let parsed = config(&format!("model.env_reads.{model}"));
-        assert!(parsed.shard_key.is_empty(), "{model}: {parsed:?}");
-        assert!(parsed.from_environment.contains_key("shard_key"), "{model}");
+        if !parsed.shard_key.is_empty()
+            || !parsed.from_environment.contains_key("shard_key")
+        {
+            kept.push(format!("{model}: {:?}", parsed.shard_key));
+        }
     }
+    assert!(kept.is_empty(), "set while dbt parses, and kept: {kept:?}");
+    let plain = config("model.env_reads.plain_alias");
+    assert_eq!(
+        plain.shard_key,
+        ["plain"],
+        "a macro named and a variable called that read nothing"
+    );
+    // Macros of the same name in another package: the root project's own decides.
+    for model in ["same_name_root", "same_dispatch_root"] {
+        let own = config(&format!("model.env_reads.{model}"));
+        assert_eq!(
+            own.shard_key,
+            ["plain"],
+            "{model}: the root's macro reads nothing"
+        );
+    }
+    let packaged_macro = config("model.env_reads.same_name_package");
+    assert!(packaged_macro.shard_key.is_empty());
+    assert!(packaged_macro.from_environment.contains_key("shard_key"));
     let named = config("model.env_reads.name_in_a_string_only");
     assert_eq!(
         named.shard_key,
@@ -738,6 +835,11 @@ fn a_setting_that_something_reading_the_environment_set_is_not_kept() {
         written(&properties, "tags"),
         Some(Some("{{ env_var('S2_READS_TOKEN') }}".to_string()))
     );
+    for seed in ["bom_read", "bom_plain"] {
+        let kept = config(&format!("seed.env_reads.{seed}"));
+        assert_eq!(kept.tags, ["kept"], "{seed}: a file with a byte order mark");
+        assert!(kept.from_environment.is_empty(), "{seed}");
+    }
     let seed = config("seed.env_reads.seed_env");
     assert!(seed.tags.is_empty() && seed.from_environment.contains_key("tags"));
     assert_eq!(config("seed.env_reads.seed_plain").tags, ["plain"]);

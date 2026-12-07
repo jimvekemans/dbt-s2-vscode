@@ -36,5 +36,11 @@ models:
   - name: parse_direct
   - name: parse_macro
   - name: parse_dispatch
+  - name: parse_alias
+  - name: parse_var
+  - name: parse_var_by_name
+  - name: parse_context
+  - name: parse_dispatch_by_name
+  - name: parse_macro_var
   - name: reads_pkg
   - name: mat_unknown

@@ -265,7 +265,7 @@ fn fulltext_key_on_a_rowstore_table() {
 
 /// What the engine leaves of a setting that something reading the environment set.
 fn not_kept(node: &mut ProjectNode, key: &str) {
-    node.config.from_environment.insert(key.to_string(), None);
+    node.config.drop_setting(key, None);
 }
 
 #[test]
@@ -286,4 +286,61 @@ fn a_table_whose_shard_key_the_environment_set_gets_no_finding_that_needs_the_ke
     assert_eq!(rendered(&linted.report), ["table-keys setting primary_key"]);
     not_kept(&mut node, "shard_key");
     assert!(lint_with_raw(vec![node]).report.findings.is_empty());
+}
+
+#[test]
+fn a_table_whose_sort_key_the_environment_set_still_gets_the_finding_that_does_not_need_it()
+ {
+    let mut node = table("t", "select k as order_id, m as customer_id from raw.a");
+    node.config.shard_key = strings(&["order_id"]);
+    node.config.primary_key = strings(&["customer_id"]);
+    let linted = lint_with_raw(vec![node.clone()]);
+    assert_eq!(rendered(&linted.report), ["table-keys setting primary_key"]);
+    for key in [
+        "sort_key",
+        "storage_type",
+        "fulltext_key",
+        "unique_table_key",
+    ] {
+        let mut other = node.clone();
+        not_kept(&mut other, key);
+        assert_eq!(
+            rendered(&lint_with_raw(vec![other]).report),
+            ["table-keys setting primary_key"],
+            "{key}"
+        );
+    }
+    for key in ["shard_key", "primary_key", "reference"] {
+        let mut other = node.clone();
+        not_kept(&mut other, key);
+        assert!(
+            lint_with_raw(vec![other]).report.findings.is_empty(),
+            "{key}"
+        );
+    }
+}
+
+#[test]
+fn a_table_whose_storage_the_environment_set_gets_no_finding_that_needs_it() {
+    let mut node = table("t", "select k as a, m as b, v as c from raw.a");
+    node.config.primary_key = strings(&["a", "b"]);
+    node.config.unique_table_key = strings(&["a"]);
+    let linted = lint_with_raw(vec![node.clone()]);
+    assert_eq!(
+        messages(&linted.report),
+        [messages::table_keys_two_unique_keys()]
+    );
+    let mut sorted = node.clone();
+    not_kept(&mut sorted, "sort_key");
+    assert_eq!(
+        rendered(&lint_with_raw(vec![sorted]).report),
+        ["table-keys setting primary_key"]
+    );
+    not_kept(&mut node, "storage_type");
+    let found = lint_with_raw(vec![node]);
+    assert!(
+        found.report.findings.is_empty(),
+        "{:?}",
+        rendered(&found.report)
+    );
 }
