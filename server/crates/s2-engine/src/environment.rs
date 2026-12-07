@@ -151,7 +151,7 @@ fn read_text(path: &Path) -> Result<String, EngineError> {
 /// `env_var`.
 pub(crate) fn gather_environment_variables(project_yml: &str) -> BTreeSet<String> {
     let mut names = BTreeSet::new();
-    let Ok(project) = dbt_yaml::from_str::<Value>(project_yml) else {
+    let Some(project) = crate::snapshot::parse_yaml(project_yml) else {
         return names;
     };
     if let Some(vars) = project.as_mapping().and_then(|project| project.get("vars")) {
@@ -424,6 +424,8 @@ vars:
             ["from_env", "listed", "scoped", "shop", "with_default"]
         );
         assert!(gather_environment_variables("name: shop\n").is_empty());
+        let with_mark = "\u{feff}name: shop\r\n\r\nvars:\r\n  from_env: \"{{ env_var('SHOP_TOKEN') }}\"\r\n";
+        assert_eq!(gather_environment_variables(with_mark).len(), 1);
         assert!(gather_environment_variables("vars: [not a mapping").is_empty());
     }
 

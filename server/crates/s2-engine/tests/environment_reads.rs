@@ -461,6 +461,18 @@ fn prepare_project(root: &Path) {
     );
     write("seeds/seed_env.csv", "id\n1\n");
     write("seeds/seed_plain.csv", "id\n1\n");
+    for (name, description) in [
+        ("bom_read", "{{ env_var('S2_READS_TOKEN') }} as a seed"),
+        ("bom_plain", "a plain seed"),
+    ] {
+        write(&format!("seeds/{name}.csv"), "id\n1\n");
+        write(
+            &format!("seeds/{name}.yml"),
+            &format!(
+                "\u{feff}version: 2\r\n\r\nseeds:\r\n  - name: {name}\r\n    description: \"{description}\"\r\n    config:\r\n      tags: [kept]\r\n    columns:\r\n      - name: id\r\n        data_type: varchar(100)\r\n"
+            ),
+        );
+    }
     write(
         "seeds/seeds.yml",
         "version: 2\n\nseeds:\n  - name: seed_env\n    config:\n      tags: [\"{{ env_var('S2_READS_TOKEN') }}\"]\n  - name: seed_plain\n    config:\n      tags: [plain]\n",
@@ -658,6 +670,13 @@ fn a_data_type_that_reads_the_environment_is_not_a_declared_type() {
         declared("source.env_reads.raw.items", "b").as_deref(),
         Some("char(32)")
     );
+    for seed in ["bom_read", "bom_plain"] {
+        assert_eq!(
+            declared(&format!("seed.env_reads.{seed}"), "id").as_deref(),
+            Some("varchar(100)"),
+            "{seed}: a file with a byte order mark and CRLF line ends"
+        );
+    }
     assert_eq!(declared("source.env_reads.raw.items", "a"), None);
     assert_eq!(declared("model.env_reads.none", "a"), None);
 }
@@ -785,6 +804,11 @@ fn a_setting_that_something_reading_the_environment_set_is_not_kept() {
         written(&properties, "tags"),
         Some(Some("{{ env_var('S2_READS_TOKEN') }}".to_string()))
     );
+    for seed in ["bom_read", "bom_plain"] {
+        let kept = config(&format!("seed.env_reads.{seed}"));
+        assert_eq!(kept.tags, ["kept"], "{seed}: a file with a byte order mark");
+        assert!(kept.from_environment.is_empty(), "{seed}");
+    }
     let seed = config("seed.env_reads.seed_env");
     assert!(seed.tags.is_empty() && seed.from_environment.contains_key("tags"));
     assert_eq!(config("seed.env_reads.seed_plain").tags, ["plain"]);

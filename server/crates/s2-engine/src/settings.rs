@@ -19,7 +19,7 @@ use crate::environment::{read_environment_variables, reads_environment};
 use crate::packages::find_install_path;
 use crate::reads::reaches_environment;
 use crate::snapshot::{
-    Yaml, find_template_path, find_yaml_entry, find_yaml_parent, read_yaml,
+    Yaml, find_template_path, find_yaml_entry, find_yaml_parent, parse_yaml, read_yaml,
 };
 
 /// A text that set a key: as written, and the value it gives when it is a literal.
@@ -52,7 +52,7 @@ pub(crate) fn drop_environment_settings(
                 false => install_path.join(package).join("dbt_project.yml"),
             };
             let text = std::fs::read_to_string(path).ok()?;
-            dbt_yaml::from_str(&text).ok()
+            parse_yaml(&text)
         });
     }
     let root_project = projects
