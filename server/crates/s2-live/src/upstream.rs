@@ -84,6 +84,8 @@ pub enum Substitution {
         model: NodeId,
         read: RelationKey,
         cte: String,
+        /// The model's own statement, before the tables it reads were swapped.
+        sql: String,
     },
 }
 
@@ -238,6 +240,7 @@ pub(crate) fn substitute_upstream(
                 model: model.id.clone(),
                 read: read.clone(),
                 cte: cte.clone(),
+                sql: inline_text.clone(),
             });
             asked.extend(reads.iter().cloned());
             inlined.push(Inlined {

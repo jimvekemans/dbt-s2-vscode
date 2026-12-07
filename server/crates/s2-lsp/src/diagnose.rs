@@ -92,15 +92,16 @@ impl Diagnoser {
     }
 
     /// Where a check's problem stands in the model's template: a rejection as the
-    /// editor places it, a difference of columns on the first line.
+    /// editor places it, a difference of columns on the first line; and the problem's
+    /// text when the editor says more than the engine.
     pub fn locate_check_problem(
         &self,
         node: &s2_project::NodeId,
         resolved: &s2_live::ResolvedStatement,
         outcome: &s2_live::CheckOutcome,
-    ) -> Option<(PathBuf, lsp_types::Range)> {
+    ) -> Option<(PathBuf, lsp_types::Range, Option<String>)> {
         let file = self.served.file_index(node)?;
-        let range = match outcome {
+        let (range, upstream) = match outcome {
             s2_live::CheckOutcome::Rejected { code, message } => {
                 crate::check::locate_rejection(
                     &self.served,
@@ -110,9 +111,12 @@ impl Diagnoser {
                     message,
                 )
             }
-            _ => crate::check::first_line(file),
+            _ => (crate::check::first_line(file), None),
         };
-        Some((file.path.clone(), range))
+        let problem = upstream.zip(outcome.describe()).map(|(model, described)| {
+            crate::check::describe_upstream_problem(&described, &model)
+        });
+        Some((file.path.clone(), range, problem))
     }
 
     /// `root` is the project folder as the engine reports paths under it.

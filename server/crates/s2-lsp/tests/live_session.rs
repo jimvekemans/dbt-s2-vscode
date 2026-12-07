@@ -36,7 +36,7 @@ const FRESH_PROCESS: &str = "DBT_S2_TEST_FRESH_PROCESS";
 
 type Test = (&'static str, fn());
 
-const TESTS: [Test; 32] = [
+const TESTS: [Test; 33] = [
     (
         "nothing_connects_before_an_explicit_go_live",
         nothing_connects_before_an_explicit_go_live,
@@ -85,6 +85,10 @@ const TESTS: [Test; 32] = [
     (
         "an_unknown_column_is_placed_on_the_reference_the_engine_names",
         an_unknown_column_is_placed_on_the_reference_the_engine_names,
+    ),
+    (
+        "an_error_in_a_model_computed_on_the_fly_says_so",
+        an_error_in_a_model_computed_on_the_fly_says_so,
     ),
     (
         "lineage_differing_from_the_warehouse_is_said",
@@ -649,6 +653,9 @@ impl Warehouse for ShopWarehouse {
         }
         if sql.contains("linger") {
             std::thread::sleep(Duration::from_millis(1_500));
+        }
+        if sql.contains("nosuch_up") {
+            return Err(rejected(1054, "Unknown column 'nosuch_up' in 'field list'"));
         }
         if sql.contains("o.region") {
             return Err(rejected(1054, "Unknown column 'o.region' in 'field list'"));
@@ -1568,6 +1575,30 @@ fn an_unknown_column_is_placed_on_the_reference_the_engine_names() {
         problems[0]["range"],
         json!({"start": {"line": 2, "character": 4}, "end": {"line": 2, "character": 12}}),
         "{problems:?}"
+    );
+    client.shutdown();
+}
+
+fn an_error_in_a_model_computed_on_the_fly_says_so() {
+    let (mut client, _) = start_live_client("check-upstream-error");
+    let upstream = "models/staging/stg_customers.sql";
+    client.save_replacing(upstream, "    region,\n", "    region,\n    nosuch_up,\n");
+    let id = client.check(upstream);
+    assert_eq!(client.wait_for_answer(&id).unwrap()["outcome"], "rejected");
+    let file = "models/marts/customer_orders.sql";
+    let id = client.check(file);
+    let result = client.wait_for_answer(&id).unwrap();
+    assert_eq!(result["outcome"], "rejected", "{result}");
+    let problems = client.warehouse_problems(file);
+    assert_eq!(
+        problems[0]["message"],
+        golden("diagnostic-upstream-on-the-fly")
+    );
+    assert_eq!(result["message"], golden("diagnostic-upstream-on-the-fly"));
+    assert_eq!(
+        problems[0]["range"]["start"],
+        json!({"line": 4, "character": 8}),
+        "on the ref of stg_customers: {problems:?}"
     );
     client.shutdown();
 }

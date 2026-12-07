@@ -146,8 +146,13 @@ pub fn run_check(
             )]
         }
         (CheckOutcome::Rejected { code, message }, Some(file)) => {
-            let range =
+            let (range, upstream) =
                 locate_rejection(&job.analysis, file, &resolved, *code, message);
+            if let Some(model) = upstream {
+                result.message = result
+                    .message
+                    .map(|described| describe_upstream_problem(&described, &model));
+            }
             vec![prepare_diagnostic(
                 range,
                 DiagnosticSeverity::ERROR,
@@ -181,31 +186,103 @@ pub(crate) fn gather_traced_columns(analysis: &Analysis, node: &NodeId) -> Vec<S
 
 /// 1054 on the column it names, 1146 on the `ref` or `source` that wrote the table,
 /// 1064 on the template line of the text after `near`; else the model's first line.
+/// A name only an upstream model computed on the fly holds stands on the `ref` it is
+/// read through, with that model's name.
 pub(crate) fn locate_rejection(
     analysis: &Analysis,
     file: &FileIndex,
     resolved: &ResolvedStatement,
     code: i32,
     message: &str,
-) -> Range {
-    let located = match locate_warehouse_error(code, message) {
+) -> (Range, Option<String>) {
+    let (located, upstream) = match locate_warehouse_error(code, message) {
         ErrorTarget::Name { qualifier, name } => {
-            let render = find_checked_render(file, resolved);
-            render.and_then(|render| {
-                let span = find_reference(
-                    render.compiled.as_str(),
+            let place = |sql_name: &str, qualifier: Option<&str>| {
+                let render = find_checked_render(file, resolved)?;
+                let span =
+                    find_reference(render.compiled.as_str(), qualifier, sql_name)?;
+                to_range(analysis.location_in_file(file, render, span)?)
+            };
+            let own = find_checked_render(file, resolved)
+                .map(|render| render.compiled.as_str())
+                .unwrap_or_default();
+            match find_reference(own, qualifier.as_deref(), &name) {
+                Some(_) => (place(&name, qualifier.as_deref()), None),
+                None => match find_upstream_holding(
+                    resolved,
+                    own,
                     qualifier.as_deref(),
                     &name,
-                )?;
-                to_range(analysis.location_in_file(file, render, span)?)
-            })
+                ) {
+                    Some((through, holder)) => {
+                        let holder = analysis
+                            .find_project_node(holder)
+                            .map(|node| node.name.clone());
+                        (place(&through.table, None), holder)
+                    }
+                    None => (None, None),
+                },
+            }
         }
         ErrorTarget::Near { text, line } => {
-            locate_near(analysis, file, resolved, &text, line)
+            (locate_near(analysis, file, resolved, &text, line), None)
         }
-        ErrorTarget::Model => None,
+        ErrorTarget::Model => (None, None),
     };
-    located.unwrap_or_else(|| first_line(file))
+    (located.unwrap_or_else(|| first_line(file)), upstream)
+}
+
+pub(crate) fn describe_upstream_problem(described: &str, model: &str) -> String {
+    format!(
+        "{described}. It is in {model}, which dbt S2 computed on the fly because it is \
+         not built."
+    )
+}
+
+/// The model computed on the fly whose SQL holds the reference, and the table the
+/// checked model reads it through.
+fn find_upstream_holding<'a>(
+    resolved: &'a ResolvedStatement,
+    own: &str,
+    qualifier: Option<&str>,
+    name: &str,
+) -> Option<(&'a s2_catalog::RelationKey, &'a NodeId)> {
+    let computed: Vec<(&s2_catalog::RelationKey, &NodeId, &str)> = resolved
+        .substitutions
+        .iter()
+        .filter_map(|substitution| match substitution {
+            s2_live::Substitution::OnTheFly {
+                model, read, sql, ..
+            } => Some((read, model, sql.as_str())),
+            s2_live::Substitution::SharedBuild { .. } => None,
+        })
+        .collect();
+    let (_, holder, _) = computed
+        .iter()
+        .find(|(_, _, sql)| find_reference(sql, qualifier, name).is_some())?;
+    let reads = |sql: &str, read: &s2_catalog::RelationKey| {
+        find_reference(sql, None, &read.table).is_some()
+    };
+    let reaches = |start: usize| {
+        let mut seen = vec![start];
+        let mut at = 0;
+        while let Some(&index) = seen.get(at) {
+            if computed[index].1 == *holder {
+                return true;
+            }
+            for (next, (read, _, _)) in computed.iter().enumerate() {
+                if !seen.contains(&next) && reads(computed[index].2, read) {
+                    seen.push(next);
+                }
+            }
+            at += 1;
+        }
+        false
+    };
+    let through = (0..computed.len())
+        .filter(|index| reads(own, computed[*index].0))
+        .find(|index| reaches(*index))?;
+    Some((computed[through].0, holder))
 }
 
 fn find_checked_render<'a>(

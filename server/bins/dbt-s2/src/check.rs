@@ -183,11 +183,12 @@ pub fn run_check(cli: &Cli, args: &CheckArgs) -> miette::Result<ExitCode> {
         };
         sayln!("{name} · {verdict}");
         match diagnoser.locate_check_problem(node, &resolved, &outcome) {
-            Some((path, range)) => sayln!(
-                "  {}:{}:{}: {problem}",
+            Some((path, range, more)) => sayln!(
+                "  {}:{}:{}: {}",
                 path.display(),
                 range.start.line + 1,
-                range.start.character + 1
+                range.start.character + 1,
+                more.unwrap_or(problem)
             ),
             None => sayln!("  {problem}"),
         }

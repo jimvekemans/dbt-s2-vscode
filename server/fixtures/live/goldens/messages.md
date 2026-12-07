@@ -297,6 +297,16 @@ MySQL server version".
 Syntax error near 'form stg_orders o' (SingleStore 1064)
 ```
 
+## diagnostic-upstream-on-the-fly
+
+When the name SingleStore refuses is not in the checked model's SQL but in the SQL of an
+upstream model computed on the fly: on the `ref(...)` through which that model is read (the
+first line when there is none), the engine's text followed by this.
+
+```
+Unknown column 'nosuch_up' in 'field list' (SingleStore 1054). It is in stg_customers, which dbt S2 computed on the fly because it is not built.
+```
+
 ## diagnostic-lineage-differs
 
 On the model's first line. Severity warning.
