@@ -146,6 +146,7 @@ fn locate_tokens_gives_byte_spans_across_lines_and_multibyte_text() {
 
 mod cursor;
 mod dialect;
+mod routines;
 mod statements;
 
 fn chain_of(operator: &str, links: usize) -> String {

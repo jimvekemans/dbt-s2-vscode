@@ -98,7 +98,8 @@ use crate::protocol::{
 use crate::reading::{
     ModelView, OnScreen, gather_colours, gather_document_links, gather_folding_ranges,
     gather_highlights, gather_macro_symbols, gather_readers, gather_reads,
-    gather_selection_ranges, gather_star_hints, node_of_item, prepare_model_item,
+    gather_routine_symbols, gather_selection_ranges, gather_star_hints, node_of_item,
+    prepare_model_item,
 };
 use crate::refactor::{OpenText, RefactorAsk, RefactorJob, RefactorKind, ScreenText};
 use crate::reports::{
@@ -2551,9 +2552,13 @@ fn answer_reading(state: &State, request: &Request) -> Option<Answer> {
         if is_model {
             return None;
         }
-        return Some(reply(gather_macro_symbols(&read_text_on_screen(
-            state, uri,
-        ))));
+        let text = read_text_on_screen(state, uri);
+        let mut symbols = gather_macro_symbols(&text);
+        symbols.extend(gather_routine_symbols(&text));
+        symbols.sort_by_key(|symbol| {
+            (symbol.range.start.line, symbol.range.start.character)
+        });
+        return Some(reply(symbols));
     }
     Some(answer_reading_request(state, request))
 }

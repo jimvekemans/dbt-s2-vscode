@@ -8,6 +8,7 @@ use super::*;
 mod colours;
 mod folding;
 mod links;
+mod routines;
 mod selection;
 mod signs;
 mod symbols;

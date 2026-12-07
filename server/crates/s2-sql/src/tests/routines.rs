@@ -1,0 +1,323 @@
+use super::*;
+
+/// The file `path` of `procedures.md`: the block after its heading.
+pub(crate) fn golden_file(path: &str) -> String {
+    let golden = std::fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/edit/goldens/procedures.md"),
+    )
+    .unwrap();
+    let after = golden
+        .split(&format!("### `{path}`\n"))
+        .nth(1)
+        .unwrap_or_else(|| panic!("no file {path}"));
+    let block = after.split("```sql\n").nth(1).unwrap();
+    block.split("\n```\n").next().unwrap().to_string() + "\n"
+}
+
+fn slice(text: &str, span: TextSpan) -> &str {
+    &text[span.start..span.end]
+}
+
+fn routines(text: &str) -> Vec<Routine> {
+    read_routine_file(text).routines().cloned().collect()
+}
+
+#[test]
+fn a_procedure_and_a_function_of_a_file_cut_at_the_delimiter_are_read_whole() {
+    let text = golden_file("procedures/load_orders.sql");
+    let found = routines(&text);
+    let names: Vec<(&str, RoutineKind)> = found
+        .iter()
+        .map(|routine| (routine.name.as_str(), routine.kind))
+        .collect();
+    assert_eq!(
+        names,
+        [
+            ("load_orders", RoutineKind::Procedure),
+            ("fee", RoutineKind::Function)
+        ]
+    );
+    let procedure = &found[0];
+    assert!(slice(&text, procedure.span).starts_with("CREATE OR REPLACE PROCEDURE"));
+    assert!(slice(&text, procedure.span).ends_with("\nEND"));
+    let parameters: Vec<(&str, &str)> = procedure
+        .parameters
+        .iter()
+        .map(|parameter| {
+            (
+                parameter.name.as_str(),
+                parameter.data_type.as_deref().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(parameters, [("batch_id", "bigint")]);
+    assert_eq!(found[1].returns.as_deref(), Some("decimal(18,2)"));
+}
+
+#[test]
+fn the_body_of_a_procedure_is_its_variables_and_steps() {
+    let text = golden_file("procedures/load_orders.sql");
+    let found = routines(&text);
+    let body = found[0].body.as_ref().unwrap();
+    let variables: Vec<(&str, &str, Option<&str>)> = body
+        .declared
+        .iter()
+        .map(|variable| {
+            (
+                variable.name.as_str(),
+                variable.data_type.as_deref().unwrap(),
+                variable.value.as_deref(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        variables,
+        [
+            ("total", "decimal(18,2)", Some("0")),
+            ("n", "int", Some("0")),
+            (
+                "q",
+                "query(amount decimal(18,2))",
+                Some("SELECT amount FROM analytics.sat_order")
+            ),
+        ]
+    );
+    let kinds: Vec<&StepKind> = body.children.iter().map(|step| &step.kind).collect();
+    assert_eq!(
+        kinds,
+        [
+            &StepKind::ForEach {
+                variable: "r".to_string()
+            },
+            &StepKind::If {
+                condition: "n > 0".to_string()
+            },
+            &StepKind::SendRows,
+        ]
+    );
+    let looped = &body.children[0];
+    assert_eq!(looped.declared[0].role, DeclaredRole::LoopVariable);
+    assert_eq!(looped.declared[0].value.as_deref(), Some("COLLECT(q)"));
+    let inside: Vec<&StepKind> =
+        looped.children.iter().map(|step| &step.kind).collect();
+    assert_eq!(
+        inside,
+        [
+            &StepKind::Set {
+                target: "total".to_string()
+            },
+            &StepKind::Set {
+                target: "n".to_string()
+            }
+        ]
+    );
+    assert_eq!(
+        body.children[1].children[0].kind,
+        StepKind::Insert {
+            table: "audit".to_string()
+        }
+    );
+}
+
+#[test]
+fn a_broken_body_hides_no_other_procedure() {
+    let text = golden_file("procedures/reload_orders.sql");
+    let found = routines(&text);
+    let names: Vec<&str> = found.iter().map(|routine| routine.name.as_str()).collect();
+    assert_eq!(names, ["reload_orders", "clean_orders"]);
+    let body = found[0].body.as_ref().unwrap();
+    let kinds: Vec<&StepKind> = body.children.iter().map(|step| &step.kind).collect();
+    assert_eq!(
+        kinds,
+        [
+            &StepKind::ForEach {
+                variable: "r".to_string()
+            },
+            &StepKind::SendRows
+        ]
+    );
+    let second = found[1].body.as_ref().unwrap();
+    assert_eq!(
+        second.children[0].kind,
+        StepKind::Delete {
+            table: "audit".to_string()
+        }
+    );
+}
+
+#[test]
+fn the_semicolons_of_a_body_cut_nothing_without_a_delimiter_line() {
+    let text = "create procedure a() as begin insert into t values (1); if x then y = 1; else y = 2; end if; end;\ncreate procedure b() as begin end;";
+    let found = routines(text);
+    let names: Vec<&str> = found.iter().map(|routine| routine.name.as_str()).collect();
+    assert_eq!(names, ["a", "b"]);
+    let kinds: Vec<&StepKind> = found[0]
+        .body
+        .as_ref()
+        .unwrap()
+        .children
+        .iter()
+        .map(|step| &step.kind)
+        .collect();
+    assert_eq!(kinds.len(), 2, "{kinds:?}");
+}
+
+#[test]
+fn nested_constructs_read_to_their_own_ends() {
+    let text = "create procedure p(x int) as
+declare
+    a int = case when x > 1 then 1 else 0 end;
+begin
+    <<outer>> loop
+        exit when a > 1;
+        case a
+            when 1 then a += 1;
+            else a = 0;
+        end case;
+        begin
+            raise 'x';
+        exception
+            when ER_DUP_ENTRY or OTHERS then
+                a = 2;
+        end;
+    end loop;
+    call q(1);
+    update t set c = 1;
+    commit;
+end";
+    let found = routines(text);
+    let body = found[0].body.as_ref().unwrap();
+    assert_eq!(
+        body.declared[0].value.as_deref(),
+        Some("case when x > 1 then 1 else 0 end")
+    );
+    let kinds: Vec<&StepKind> = body.children.iter().map(|step| &step.kind).collect();
+    assert_eq!(
+        kinds,
+        [
+            &StepKind::Repeat,
+            &StepKind::Call {
+                name: "q".to_string()
+            },
+            &StepKind::Update {
+                table: "t".to_string()
+            },
+            &StepKind::Other {
+                word: "commit".to_string()
+            },
+        ]
+    );
+    let inside: Vec<&StepKind> = body.children[0]
+        .children
+        .iter()
+        .map(|step| &step.kind)
+        .collect();
+    assert!(matches!(inside[0], StepKind::Leave), "{inside:?}");
+    assert!(matches!(inside[1], StepKind::Case { .. }), "{inside:?}");
+    assert!(matches!(inside[2], StepKind::Block { .. }), "{inside:?}");
+    let block = &body.children[0].children[2];
+    let handler = block.children.last().unwrap();
+    assert_eq!(
+        handler.kind,
+        StepKind::OnError {
+            conditions: "ER_DUP_ENTRY or OTHERS".to_string()
+        }
+    );
+}
+
+#[test]
+fn a_function_that_returns_a_query_has_its_return_as_a_step() {
+    let text = "create function top_orders(n int) returns table(id bigint) as return select id from orders limit n";
+    let found = routines(text);
+    assert_eq!(found[0].returns.as_deref(), Some("table(id bigint)"));
+    let body = found[0].body.as_ref().unwrap();
+    assert_eq!(body.children.len(), 1);
+    assert!(matches!(body.children[0].kind, StepKind::Return { .. }));
+}
+
+#[test]
+fn statements_that_create_nothing_of_the_kind_are_left_out() {
+    let text = "select 1; create table t (a int); create aggregate g(int) returns int with state int initialize with i iterate with it merge with m;";
+    assert!(read_routine_file(text).is_empty());
+}
+
+#[test]
+fn a_pipeline_has_its_source_target_and_options_and_no_secret() {
+    let text = "create or replace pipeline feed as
+load data kafka '127.0.0.1:9/orders'
+config '{\"sasl.username\": \"x\"}'
+credentials '{\"sasl.password\": \"hunter2\"}'
+batch_interval 2500
+max_partitions_per_batch 4
+resource pool fast
+enable out_of_order optimization
+with transform ('http://h/x.tar.gz', 'step.py', '')
+into table analytics.sat_order
+format json
+(a <- a, b <- b);";
+    let file = read_routine_file(text);
+    let pipeline = file.pipelines().next().unwrap();
+    assert_eq!(pipeline.name, "feed");
+    let source = pipeline.source.as_ref().unwrap();
+    assert_eq!(
+        (source.kind.as_str(), source.location.as_str()),
+        ("kafka", "127.0.0.1:9/orders")
+    );
+    assert_eq!(slice(text, source.span), "kafka '127.0.0.1:9/orders'");
+    let options: Vec<(PipelineOptionKind, &str)> = pipeline
+        .options
+        .iter()
+        .map(|option| (option.kind, option.value.as_str()))
+        .collect();
+    assert_eq!(
+        options,
+        [
+            (PipelineOptionKind::BatchInterval, "2500"),
+            (PipelineOptionKind::MaxPartitionsPerBatch, "4"),
+            (PipelineOptionKind::ResourcePool, "fast"),
+            (PipelineOptionKind::OutOfOrderOptimization, "on"),
+            (PipelineOptionKind::Transform, "step.py"),
+        ]
+    );
+    let target = pipeline.target.as_ref().unwrap();
+    assert_eq!(target.kind, TargetKind::Table);
+    assert_eq!(target.name, "analytics.sat_order");
+    assert_eq!(slice(text, target.span), "into table analytics.sat_order");
+    let shown = format!("{pipeline:?}");
+    assert!(
+        !shown.contains("hunter2") && !shown.contains("sasl"),
+        "{shown}"
+    );
+}
+
+#[test]
+fn the_parser_reads_a_procedure_file_whole_and_blames_only_the_broken_body() {
+    let whole = golden_file("procedures/load_orders.sql");
+    let outcomes = parse_statements_tolerantly(&whole);
+    assert_eq!(outcomes.len(), 2);
+    assert!(
+        outcomes
+            .iter()
+            .all(|outcome| matches!(outcome, StatementOutcome::Parsed { .. })),
+        "{outcomes:?}"
+    );
+    let broken = golden_file("procedures/reload_orders.sql");
+    let outcomes = parse_statements_tolerantly(&broken);
+    let found: Vec<(bool, &str)> = outcomes
+        .iter()
+        .map(|outcome| {
+            (
+                matches!(outcome, StatementOutcome::Broken { .. }),
+                slice(&broken, outcome.span())
+                    .split_whitespace()
+                    .nth(4)
+                    .unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        found,
+        [(true, "reload_orders(batch_id"), (false, "clean_orders()")]
+    );
+}

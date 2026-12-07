@@ -14,8 +14,9 @@ use lsp_types::{
 };
 use s2_draft::{BlockRole, TagKind, scan_jinja};
 use s2_outline::{
-    Colour, FoldKind, LinkTarget, NameRole, blank_jinja, colour_of_name, describe_link,
-    describe_star, encode_colours, gather_call_colours, gather_enclosing_spans,
+    Colour, FoldKind, LinkTarget, NameRole, OutlineItem, OutlineKind, blank_jinja,
+    colour_of_name, describe_link, describe_routine_outline, describe_star,
+    encode_colours, gather_call_colours, gather_enclosing_spans,
     gather_enclosing_spans_by_brackets, gather_folds, gather_jinja_colours,
     gather_link_candidates,
 };
@@ -544,6 +545,43 @@ pub fn gather_macro_symbols(text: &str) -> Vec<DocumentSymbol> {
         }
     }
     symbols
+}
+
+/// The procedures and functions of a file with what is in them.
+#[allow(deprecated)]
+pub fn gather_routine_symbols(text: &str) -> Vec<DocumentSymbol> {
+    let sql = SqlText::new(text);
+    let blank = blank_jinja(text);
+    let file = s2_sql::read_routine_file(&blank);
+    let symbols = describe_routine_outline(&blank, &file);
+    symbols
+        .iter()
+        .map(|item| convert_outline_item(&sql, item))
+        .collect()
+}
+
+#[allow(deprecated)]
+fn convert_outline_item(sql: &SqlText, item: &OutlineItem) -> DocumentSymbol {
+    DocumentSymbol {
+        name: item.name.clone(),
+        detail: item.detail.clone(),
+        kind: match item.kind {
+            OutlineKind::Routine => SymbolKind::FUNCTION,
+            OutlineKind::Parameter | OutlineKind::Variable => SymbolKind::VARIABLE,
+            OutlineKind::Structure => SymbolKind::STRUCT,
+            OutlineKind::Statement => SymbolKind::EVENT,
+        },
+        tags: None,
+        deprecated: None,
+        range: range_on(sql, item.range),
+        selection_range: range_on(sql, item.selection),
+        children: (!item.children.is_empty()).then(|| {
+            item.children
+                .iter()
+                .map(|child| convert_outline_item(sql, child))
+                .collect()
+        }),
+    }
 }
 
 /// The model of a file, or of the `ref` under the cursor.

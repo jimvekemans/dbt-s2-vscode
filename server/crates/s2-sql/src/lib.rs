@@ -4,6 +4,7 @@ mod chain;
 mod cursor;
 mod keywords;
 mod names;
+mod routines;
 mod skeleton;
 mod stack;
 mod statements;
@@ -25,6 +26,11 @@ pub use keywords::{
     gather_following_keywords_unreduced,
 };
 pub use names::{edit_distance, find_nearest};
+pub use routines::{
+    Created, Declared, DeclaredRole, Pipeline, PipelineOption, PipelineOptionKind,
+    PipelineSource, PipelineTarget, Routine, RoutineFile, RoutineKind, Step, StepKind,
+    TargetKind, read_routine_file,
+};
 pub use sqlparser;
 pub use sqlparser::ast::{Query, Statement};
 pub use stack::{WORK_STACK_BYTES, run_with_large_stack};

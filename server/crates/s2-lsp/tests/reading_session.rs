@@ -1690,13 +1690,24 @@ fn ask_everything(client: &mut Client, files: &[&str]) {
     }
 }
 
+/// A file of `procedures.md`: the SQL block after its heading.
+fn procedures_golden_file(path: &str) -> String {
+    let text =
+        std::fs::read_to_string(fixtures().join("edit/goldens/procedures.md")).unwrap();
+    let after = text.split(&format!("### `{path}`\n")).nth(1).unwrap();
+    let block = after.split("```sql\n").nth(1).unwrap();
+    block.split("\n```\n").next().unwrap().to_string() + "\n"
+}
+
 fn every_advertised_capability_answers_on_every_file_kind() {
+    let procedures = procedures_golden_file("procedures/load_orders.sql");
     let extra = [
         ("models/marts/turned_off.sql", DISABLED_MODEL),
         ("tests/no_empty_keys.sql", SINGULAR_TEST),
         ("snapshots/customer_snapshot.sql", SNAPSHOT),
         ("analyses/customer_count.sql", ANALYSIS),
         ("scratch.sql", "select 1 as one\n"),
+        ("procedures/load_orders.sql", procedures.as_str()),
         ("models/notes.txt", "Notes on the models.\n"),
         (
             "notes/broken.yml",
@@ -1711,6 +1722,7 @@ fn every_advertised_capability_answers_on_every_file_kind() {
         "snapshots/customer_snapshot.sql",
         "analyses/customer_count.sql",
         "scratch.sql",
+        "procedures/load_orders.sql",
         "models/notes.txt",
         "models/sources.yml",
         "models/marts/_marts.yml",
