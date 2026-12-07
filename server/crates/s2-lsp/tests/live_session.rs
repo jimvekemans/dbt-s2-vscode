@@ -36,7 +36,7 @@ const FRESH_PROCESS: &str = "DBT_S2_TEST_FRESH_PROCESS";
 
 type Test = (&'static str, fn());
 
-const TESTS: [Test; 27] = [
+const TESTS: [Test; 29] = [
     (
         "nothing_connects_before_an_explicit_go_live",
         nothing_connects_before_an_explicit_go_live,
@@ -85,6 +85,14 @@ const TESTS: [Test; 27] = [
     (
         "lineage_differing_from_the_warehouse_is_said",
         lineage_differing_from_the_warehouse_is_said,
+    ),
+    (
+        "a_check_or_plan_whose_save_is_not_read_sends_nothing",
+        a_check_or_plan_whose_save_is_not_read_sends_nothing,
+    ),
+    (
+        "a_check_publishes_its_problems_for_the_sql_it_checked",
+        a_check_publishes_its_problems_for_the_sql_it_checked,
     ),
     (
         "a_newer_save_cancels_the_older_check",
@@ -613,6 +621,9 @@ impl Warehouse for ShopWarehouse {
         }
         if sql.contains("sleep(") {
             return Err(self.run_until_cancelled(sql, &QueryLimits::preview()));
+        }
+        if sql.contains("linger") {
+            std::thread::sleep(Duration::from_millis(1_500));
         }
         if sql.contains("statuss") {
             return Err(rejected(1054, "Unknown column 'statuss' in 'field list'"));
@@ -1534,6 +1545,63 @@ fn a_check_asked_before_the_save_notification_waits_for_it() {
     assert_eq!(
         result["outcome"], "rejected",
         "the saved text was checked: {result}"
+    );
+    client.shutdown();
+}
+
+fn a_check_or_plan_whose_save_is_not_read_sends_nothing() {
+    let (mut client, connector) = start_live_client("check-save-unread");
+    let file = "models/staging/stg_orders.sql";
+    let path = client.project.join(file);
+    let text = std::fs::read_to_string(&path).unwrap();
+    std::fs::write(&path, text.replace("    status,\n", "    statuss,\n")).unwrap();
+    let described = connector.warehouse.described.lock().unwrap().len();
+    let sent = connector.warehouse.sent().len();
+    let started = Instant::now();
+    let id = client.check(file);
+    let refused = client.wait_for_answer(&id).unwrap_err();
+    assert!(started.elapsed() >= Duration::from_secs(5));
+    let sentence = golden("save-not-read").replace("{file}", file);
+    assert_eq!(refused, sentence);
+    let params = json!({"textDocument": {"uri": client.uri(file)},
+                        "scope": {"kind": "model"}, "timeoutSeconds": 60});
+    let id = client.send_request("dbtS2/explainQuery", params);
+    assert_eq!(client.wait_for_answer(&id).unwrap_err(), sentence);
+    assert_eq!(
+        connector.warehouse.described.lock().unwrap().len(),
+        described
+    );
+    assert_eq!(connector.warehouse.sent().len(), sent, "nothing was sent");
+    client.shutdown();
+}
+
+fn a_check_publishes_its_problems_for_the_sql_it_checked() {
+    let (mut client, connector) = start_live_client("check-moved-on");
+    let file = "models/staging/stg_orders.sql";
+    client.save_replacing(file, "    status,\n", "    statuss, 'linger' as l,\n");
+    let id = client.check(file);
+    let started = Instant::now();
+    while !connector
+        .warehouse
+        .described
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|sql| sql.contains("linger"))
+    {
+        assert!(started.elapsed() < Duration::from_secs(20), "never checked");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    client.save_replacing(file, "    statuss, 'linger' as l,\n", "    status,\n");
+    let result = client.wait_for_answer(&id).unwrap();
+    assert_eq!(result["outcome"], "rejected", "{result}");
+    let ask = json!({"textDocument": {"uri": client.uri(file)},
+                     "position": {"line": 0, "character": 0}});
+    client.request("textDocument/hover", ask);
+    assert!(
+        client.warehouse_problems(file).is_empty(),
+        "{:?}",
+        client.warehouse_problems(file)
     );
     client.shutdown();
 }

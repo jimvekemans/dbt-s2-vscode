@@ -44,6 +44,8 @@ pub struct CheckDone {
     /// On the model's template; `None` when nothing was asked, so the last ones stay.
     pub diagnostics: Option<Vec<Diagnostic>>,
     pub engine: Option<CheckedColumns>,
+    /// Of the compiled SQL checked: its problems are shown while it is the model's.
+    pub sql_hash: u64,
 }
 
 pub fn run_check(
@@ -51,6 +53,8 @@ pub fn run_check(
     live: &LiveConnection,
     upstream: UpstreamPolicy,
 ) -> CheckDone {
+    let node = job.analysis.find_project_node(&job.node);
+    let sql_hash = node.map(hash_compiled_sql).unwrap_or_default();
     let done = |answer, diagnostics, engine| CheckDone {
         id: job.id.clone(),
         uri: job.uri.clone(),
@@ -58,12 +62,12 @@ pub fn run_check(
         answer,
         diagnostics,
         engine,
+        sql_hash,
     };
-    let Some(node) = job.analysis.find_project_node(&job.node) else {
+    let Some(node) = node else {
         let message = "This file is no model of the project any more.".to_string();
         return done(Err(message), None, None);
     };
-    let sql_hash = hash_compiled_sql(node);
     let mut result = CheckResult {
         outcome: CheckOutcomeName::Cancelled,
         model: node.name.clone(),

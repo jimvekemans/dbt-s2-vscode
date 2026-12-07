@@ -391,6 +391,7 @@ impl LiveWorker {
                 answer: Err(PREVIEW_OFFLINE.to_string()),
                 diagnostics: None,
                 engine: None,
+                sql_hash: 0,
             },
         };
         let _ = self.events.send(WorkerEvent::Checked(Box::new(done)));

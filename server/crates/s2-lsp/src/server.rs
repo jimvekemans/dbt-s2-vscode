@@ -435,7 +435,7 @@ pub fn run(
             },
             recv(timer) -> _ => {
                 start_expired_previews(connection, &mut state);
-                start_expired_checks_and_plans(&mut state);
+                start_expired_checks_and_plans(connection, &mut state);
                 publish_settled_diagnostics(connection, &mut state);
             }
         }
@@ -2072,8 +2072,8 @@ fn is_save_unread(state: &State, path: &std::path::Path) -> bool {
     }
 }
 
-/// Those whose save was not read in time run on what was read.
-fn start_expired_checks_and_plans(state: &mut State) {
+/// Those whose save was still not read in time send nothing.
+fn start_expired_checks_and_plans(connection: &Connection, state: &mut State) {
     let now = Instant::now();
     let (expired, waiting): (Vec<_>, Vec<_>) =
         std::mem::take(&mut state.checks.waiting)
@@ -2081,15 +2081,42 @@ fn start_expired_checks_and_plans(state: &mut State) {
             .partition(|(deadline, _)| *deadline <= now);
     state.checks.waiting = waiting;
     for (_, job) in expired {
-        hand_check_to_live_worker(state, job);
+        match find_unread_save(state, &job.uri) {
+            Some(refusal) => send(connection, refuse_unread_save(job.id, refusal)),
+            None => hand_check_to_live_worker(state, job),
+        }
     }
     let (expired, waiting): (Vec<_>, Vec<_>) = std::mem::take(&mut state.waiting_plans)
         .into_iter()
         .partition(|(deadline, _)| *deadline <= now);
     state.waiting_plans = waiting;
     for (_, job) in expired {
-        send_plan_job(state, job);
+        match find_unread_save(state, &job.params.text_document.uri) {
+            Some(refusal) => {
+                state.running.remove(&job.id);
+                send(connection, refuse_unread_save(job.id, refusal));
+            }
+            None => send_plan_job(state, job),
+        }
     }
+}
+
+/// Why nothing is sent, when the file's save is still not read.
+fn find_unread_save(state: &State, uri: &str) -> Option<String> {
+    let path = path_from_uri(uri)?;
+    if !is_save_unread(state, &path) {
+        return None;
+    }
+    let shown = path.strip_prefix(&state.root).unwrap_or(&path);
+    Some(format!(
+        "Not sent: {} changed since dbt S2 last read the project. Try again once it is \
+         read.",
+        shown.display()
+    ))
+}
+
+fn refuse_unread_save(id: RequestId, refusal: String) -> Response {
+    Response::new_err(id, ErrorCode::RequestFailed as i32, refusal)
 }
 
 fn hand_check_to_live_worker(state: &mut State, job: CheckJob) {
@@ -2166,16 +2193,10 @@ fn finish_check(connection: &Connection, state: &mut State, done: CheckDone) {
             .map(|analysis| analysis.with_engine_types(state.checks.engine.clone()));
     }
     if let Some(diagnostics) = done.diagnostics {
-        let sql_hash = state
-            .analysis
-            .as_ref()
-            .and_then(|analysis| analysis.project_index().find_project_node(&done.node))
-            .map(hash_compiled_sql)
-            .unwrap_or_default();
-        state
-            .checks
-            .problems
-            .insert(done.uri.clone(), (done.node.clone(), sql_hash, diagnostics));
+        state.checks.problems.insert(
+            done.uri.clone(),
+            (done.node.clone(), done.sql_hash, diagnostics),
+        );
         republish_diagnostics(connection, state, &done.uri);
     }
     let response = match done.answer {

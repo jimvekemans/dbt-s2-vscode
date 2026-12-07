@@ -243,6 +243,16 @@ one since.
 The connection changed since you were asked: it is now 127.0.0.1:3307 as dbt_s2_dev. Go live again to confirm it.
 ```
 
+## save-not-read
+
+A check, explain or profile asked before its file's save was read waits for it, at most 5 s.
+When the save is still not read then, nothing is sent and the request is answered with this.
+`{file}` is the file's path in the project.
+
+```
+Not sent: {file} changed since dbt S2 last read the project. Try again once it is read.
+```
+
 ## refused-statement
 
 Shown in the Results panel in place of rows, with the reason from the guard.
