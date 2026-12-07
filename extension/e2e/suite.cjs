@@ -831,8 +831,14 @@ async function liveChecks() {
     const rows = await inResults("(d) => d.querySelectorAll('[role=row][aria-rowindex]').length");
     check(rows > 1, `${rows} rows in the grid`);
     const panelWidth = await headerWhole(header);
-    const tabs = await cdp.workbench("[...document.querySelectorAll('.part.panel .composite-bar .action-item .action-label')].map(e => (e.getAttribute('aria-label') || e.innerText || '').trim())");
-    check(tabs.some((t) => t.startsWith("Lineage")) && tabs.some((t) => t.startsWith("Results")), `panel tabs: ${JSON.stringify(tabs)}`);
+    const readTabs = () => cdp.workbench("[...document.querySelectorAll('.part.panel .composite-bar .action-item .action-label')].map(e => (e.getAttribute('aria-label') || e.innerText || '').trim())");
+    const tabs = await readTabs();
+    if (!(tabs.some((t) => t.startsWith("Lineage")) && tabs.some((t) => t.startsWith("Results")))) {
+      const commands = await vscode.commands.getCommands(true);
+      const known = ["dbtS2.lineage.focus", "dbtS2.results.focus", "workbench.view.extension.dbtS2Panel", "workbench.view.extension.dbtS2Results"].filter((c) => commands.includes(c));
+      await sleep(3000);
+      check(false, `panel tabs: ${JSON.stringify(tabs)}; 3 s later: ${JSON.stringify(await readTabs())}; commands known: ${JSON.stringify(known)}`);
+    }
     await settled();
     return { lenses, header, panelWidth, tabs, shot: shot("4 order_payments rows") };
   });
@@ -3042,7 +3048,8 @@ async function runningChecks() {
       new RegExp(`^1 failed, 1 skipped · ${CLOCK}$`),
     ];
     rows.forEach((row, i) => check(shapes[i].test(row.description), `row ${i + 1}: "${row.description}"`));
-    check(rows[2].detail === "dbt build --select +after_broken --exclude-resource-type test", `detail "${rows[2].detail}"`);
+    // The kept line is the command and its selection, without settings or build arguments.
+    check(rows[2].detail === "dbt build --select +after_broken", `detail "${rows[2].detail}"`);
     void vscode.commands.executeCommand("dbtS2.showRuns");
     const pick = await waitFor(async () => {
       const q = await quickPickShown();
