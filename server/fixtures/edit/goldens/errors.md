@@ -334,9 +334,10 @@ SingleStore does not accept `fetch`. Write `limit` and the number of rows at the
 SingleStore does not accept `left join` without `on`. Write `on` and the condition that matches the rows, or `using` and the shared column.
 ```
 
-No fix is offered. Nothing is said about text that Jinja wrote, or about a form that was not
-refused when measured: `right join` and `full join` without `on`, `top (10)`, and
-`create or replace` of a temporary or external table.
+No fix is offered. Nothing is said about text that Jinja wrote, or about a variant nobody
+measured: `left outer join`, `right join` and `full join` without `on`, a join of a subquery or
+a table function without `on`, `top (10)`, and `create or replace` of a reference, temporary or
+external table.
 
 ## also said
 

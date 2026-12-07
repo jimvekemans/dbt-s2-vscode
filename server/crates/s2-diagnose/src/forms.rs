@@ -193,7 +193,8 @@ impl Forms<'_> {
                 if create.or_replace
                     && !create.temporary
                     && create.global.is_none()
-                    && !create.external =>
+                    && !create.external
+                    && !create.reference =>
             {
                 Form::CreateOrReplaceTable
             }
@@ -301,7 +302,6 @@ fn is_left_join_without_on(join: &Join) -> bool {
     let no_condition = matches!(
         &join.join_operator,
         JoinOperator::Left(JoinConstraint::None)
-            | JoinOperator::LeftOuter(JoinConstraint::None)
     );
     measured_relation && no_condition
 }

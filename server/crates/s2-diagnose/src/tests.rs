@@ -1073,3 +1073,26 @@ fn each_form_is_found_in_the_entry_singlestore_refused_for_it() {
         assert_eq!(found[0].message, blocks[block], "{id}");
     }
 }
+
+#[test]
+fn a_variant_nobody_measured_is_left_alone() {
+    for template in [
+        "select h.customer_bk from analytics.hub_customer h left outer join analytics.sat_order o",
+        "select h.customer_bk from analytics.hub_customer h right join analytics.sat_order o",
+        "select h.customer_bk from analytics.hub_customer h full join analytics.sat_order o",
+        "select h.customer_bk from analytics.hub_customer h left join (select 1 as x) o",
+        "select h.customer_bk from analytics.hub_customer h left join table(json_to_array(h.customer_bk)) o",
+        "select top (10) amount from analytics.sat_order",
+        "create or replace reference table archive_orders (amount int)",
+        "create or replace temporary table archive_orders (amount int)",
+    ] {
+        let all = analyse(template, TextKind::Scratch).problems;
+        assert!(
+            all.iter()
+                .all(|problem| problem.code != ProblemCode::SqlSyntax),
+            "{template} is read: {all:#?}"
+        );
+        let found = form_problems(template);
+        assert!(found.is_empty(), "{template}: {found:#?}");
+    }
+}
