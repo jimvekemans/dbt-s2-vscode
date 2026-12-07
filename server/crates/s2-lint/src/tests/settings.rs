@@ -262,3 +262,28 @@ fn fulltext_key_on_a_rowstore_table() {
         [messages::table_keys_fulltext("dim_order")]
     );
 }
+
+/// What the engine leaves of a setting that something reading the environment set.
+fn not_kept(node: &mut ProjectNode, key: &str) {
+    node.config.from_environment.insert(key.to_string(), None);
+}
+
+#[test]
+fn a_chunked_model_whose_unique_key_the_environment_set_gets_no_chunk_no_key() {
+    let mut node = incremental("facts", "select k, m from raw.a");
+    let linted = lint_with_raw(vec![node.clone()]);
+    assert_eq!(rendered(&linted.report), ["chunk-no-key setting chunks"]);
+    not_kept(&mut node, "unique_key");
+    assert!(lint_with_raw(vec![node]).report.findings.is_empty());
+}
+
+#[test]
+fn a_table_whose_shard_key_the_environment_set_gets_no_finding_that_needs_the_key() {
+    let mut node = table("t", "select k as order_id, m as customer_id from raw.a");
+    node.config.primary_key = strings(&["order_id"]);
+    node.config.unique_table_key = strings(&["customer_id"]);
+    let linted = lint_with_raw(vec![node.clone()]);
+    assert_eq!(rendered(&linted.report), ["table-keys setting primary_key"]);
+    not_kept(&mut node, "shard_key");
+    assert!(lint_with_raw(vec![node]).report.findings.is_empty());
+}

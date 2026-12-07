@@ -12,6 +12,10 @@ use crate::analysis::Analysis;
 use crate::hover::link::{link_declaration, link_definition, link_node};
 use crate::symbols::source_name_of;
 
+/// What a table card says of a key whose value and text are not at hand.
+const NOT_SHOWN_KEY: &str =
+    "not shown: this file reads the environment, and the value may come from it";
+
 pub fn describe_table(analysis: &Analysis, node: &NodeId) -> Option<TableFacts> {
     let found = analysis.find_project_node(node)?;
     let readers: BTreeSet<&NodeId> = analysis.children_of(node).iter().collect();
@@ -37,6 +41,7 @@ fn find_built(found: &ProjectNode) -> Built {
             Materialization::Ephemeral => Built::Ephemeral,
             Materialization::View => Built::View,
             Materialization::Incremental => Built::Incremental,
+            Materialization::Other => Built::Model,
             _ if found.config.table_kind == TableKind::Reference => Built::Reference,
             _ => Built::Table,
         },
@@ -67,8 +72,15 @@ fn describe_columns(analysis: &Analysis, found: &ProjectNode) -> TableColumns {
     }
 }
 
+/// The keys of the table. A key whose value the engine did not keep is the text that set
+/// it, or says so; the rebuild is left out when its settings were not kept.
 fn describe_keys(found: &ProjectNode) -> TableKeys {
     let config = &found.config;
+    let key = |name: &str, columns: &[String]| match config.from_environment.get(name) {
+        Some(Some(text)) => vec![text.clone()],
+        Some(None) => vec![NOT_SHOWN_KEY.to_string()],
+        None => columns.to_vec(),
+    };
     let rebuilt = found.kind == NodeKind::Model
         && matches!(
             config.materialization,
@@ -85,25 +97,37 @@ fn describe_keys(found: &ProjectNode) -> TableKeys {
         chunks: config.chunks.unwrap_or(0).max(0) as u64,
     });
     TableKeys {
-        shard_key: config.shard_key.clone(),
-        sort_key: config.sort_key.clone(),
-        primary_key: config.primary_key.clone(),
+        shard_key: key("shard_key", &config.shard_key),
+        sort_key: key("sort_key", &config.sort_key),
+        primary_key: key("primary_key", &config.primary_key),
         rebuild,
     }
 }
 
 /// What the node's YAML entry says about it.
 fn find_description(analysis: &Analysis, found: &ProjectNode) -> Option<String> {
+    let document = read_yaml_of(analysis, found)?;
+    read_description(find_node_entry(&document, found)?)
+}
+
+/// The YAML file that declares the node, parsed.
+pub(crate) fn read_yaml_of(analysis: &Analysis, found: &ProjectNode) -> Option<Value> {
     let yaml = found.yaml_path.as_ref()?;
     let text = std::fs::read_to_string(analysis.root.join(yaml)).ok()?;
-    let document: Value = dbt_yaml::from_str(&text).ok()?;
-    let entry = match found.kind {
-        NodeKind::Source => find_source_table(&document, found)?,
-        NodeKind::Model => find_entry(&document, "models", &found.name)?,
-        NodeKind::Seed => find_entry(&document, "seeds", &found.name)?,
-        NodeKind::Snapshot => find_entry(&document, "snapshots", &found.name)?,
-    };
-    read_description(entry)
+    dbt_yaml::from_str(&text).ok()
+}
+
+/// The entry of the node in its YAML file.
+pub(crate) fn find_node_entry<'v>(
+    document: &'v Value,
+    found: &ProjectNode,
+) -> Option<&'v Value> {
+    match found.kind {
+        NodeKind::Source => find_source_table(document, found),
+        NodeKind::Model => find_entry(document, "models", &found.name),
+        NodeKind::Seed => find_entry(document, "seeds", &found.name),
+        NodeKind::Snapshot => find_entry(document, "snapshots", &found.name),
+    }
 }
 
 pub(crate) fn find_entry<'v>(

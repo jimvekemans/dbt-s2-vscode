@@ -47,7 +47,7 @@ use lsp_types::{
     CompletionTriggerKind, Documentation, ParameterInformation, ParameterLabel,
     SignatureHelpParams, SignatureInformation,
 };
-use s2_cards::{Stale, add_stale_line};
+use s2_cards::{Stale, add_stale_line, render_card};
 use s2_lint::Rule;
 use s2_sql::{SqlText, Utf16Position};
 use serde::Serialize;
@@ -70,7 +70,6 @@ use crate::format::{
     Occasion, format_file_text, is_sql_file, prepare_format_result,
     prepare_sqlfmt_command,
 };
-use crate::hidden::render_card_without_values;
 use crate::hover::{HoverInput, Problems, find_card};
 use crate::lint::{prepare_chunk_lens, prepare_explain_actions};
 use crate::live::{
@@ -2408,11 +2407,7 @@ fn answer_resolve(state: &State, request: &Request) -> Answer {
             vars: state.vars.as_deref(),
         };
         // The card is about the item, not about the text being typed: no stale line.
-        let markdown = render_card_without_values(
-            &describe_card(&thing, &context)?,
-            on_screen.project,
-            on_screen.text,
-        );
+        let markdown = render_card(&describe_card(&thing, &context)?);
         Some(match view {
             Some(view) => view.links_forward(markdown),
             None => markdown,
@@ -2503,8 +2498,7 @@ fn answer_hover(state: &State, request: &Request) -> Answer {
             },
         };
         let found = find_card(&input)?;
-        let markdown =
-            render_card_without_values(&found.card, on_screen.project, on_screen.text);
+        let markdown = render_card(&found.card);
         Some(match (found.from_analysis, view) {
             (true, Some(view)) => view.add_note(view.links_forward(markdown)),
             _ => markdown,

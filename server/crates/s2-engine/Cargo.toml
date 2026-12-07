@@ -9,6 +9,7 @@ workspace = true
 
 [dependencies]
 s2-catalog.workspace = true
+s2-draft.workspace = true
 s2-project.workspace = true
 s2-sourcemap.workspace = true
 s2-warehouse.workspace = true
@@ -79,6 +80,10 @@ harness = false
 
 [[test]]
 name = "first_open"
+harness = false
+
+[[test]]
+name = "environment_reads"
 harness = false
 
 [dev-dependencies]

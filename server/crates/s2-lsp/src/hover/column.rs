@@ -8,14 +8,15 @@ use s2_graph::{ColumnCoverage, ColumnId};
 use s2_lineage::{
     Block, BlockOutput, Confidence, InputRole, InputSource, OutputSource, Transform,
 };
-use s2_project::NodeKind;
-use s2_sourcemap::TextSpan;
+use s2_project::{NodeKind, ProjectNode};
+use s2_sourcemap::{TextSpan, UNKNOWN_TAG};
 use s2_sql::locate_span;
 
 use crate::analysis::{Analysis, FileIndex, LocatedSymbol, LocatedTarget, RenderIndex};
 use crate::describe::explain_untraced;
 use crate::hover::link::{link_column, link_node, write_place};
 use crate::hover::typing::ItemTypes;
+use crate::hover::written::{find_written_column_description, show_yaml_text};
 use crate::navigate::{gather_item_sources, name_of_item, split_alias};
 
 /// One render of a model's file, with the project around it.
@@ -78,7 +79,7 @@ pub fn describe_item(
             let column = ColumnId::new(&view.file.node, &output.name);
             let mut facts = describe_lineage_column(analysis, &column);
             facts.expression = (!expression.ends_with('*'))
-                .then(|| expression.to_string())
+                .then(|| show_expression(view, item, expression.len()))
                 .or(facts.expression);
             facts
         }
@@ -97,6 +98,17 @@ pub fn describe_item(
         .extend(read.and_then(describe_ambiguity(analysis)));
     drop_repeated_read(&mut facts);
     facts
+}
+
+/// The first `length` bytes of the select item without the white space before it, as
+/// a card quotes them.
+fn show_expression(view: &ItemView, item: TextSpan, length: usize) -> String {
+    let written = view.render.compiled.slice(item);
+    let start = item.start + (written.len() - written.trim_start().len());
+    view.render
+        .show_compiled(&view.file.template, TextSpan::new(start, start + length))
+        .trim()
+        .to_string()
 }
 
 /// The column a name leads to, with the ambiguity of the name told.
@@ -148,7 +160,9 @@ fn find_description(analysis: &Analysis, column: &ColumnId) -> Option<String> {
             .find(|declared| declared.name.eq_ignore_ascii_case(&current.column));
         let text = declared.map(|declared| declared.description.trim());
         if let Some(text) = text.filter(|text| !text.is_empty()) {
-            return Some(text.to_string());
+            let written =
+                find_written_column_description(analysis, node, &current.column);
+            return Some(show_yaml_text(analysis, written, text.to_string()));
         }
         let copies =
             analysis
@@ -221,13 +235,31 @@ fn describe_lineage_column(analysis: &Analysis, column: &ColumnId) -> ColumnFact
         description,
         expression: output
             .map(|output| output.expression.clone())
-            .filter(|expression| !expression.is_empty()),
+            .filter(|expression| !expression.is_empty())
+            .map(|expression| show_lineage_expression(node, expression)),
         read_from: None,
         comes_from: gather_origins(analysis, &parents),
         feeds: Some(count_feeds(analysis, column)),
         caveats: node_column
             .map(|found| describe_coverage(found.coverage, found.detail.as_deref()))
             .unwrap_or_default(),
+    }
+}
+
+/// The lineage keeps an expression's text without its place in the compiled SQL: a
+/// model that read the environment shows none of it.
+fn show_lineage_expression(node: Option<&ProjectNode>, expression: String) -> String {
+    let reads = node.is_some_and(|node| {
+        node.renders.iter().any(|render| {
+            render
+                .source_map
+                .as_ref()
+                .is_none_or(|source_map| source_map.reads_environment())
+        })
+    });
+    match reads {
+        true => UNKNOWN_TAG.to_string(),
+        false => expression,
     }
 }
 
@@ -263,7 +295,7 @@ fn describe_step(view: &ItemView, item: TextSpan, expression: &str) -> ColumnFac
             .find_item_type(item)
             .map(|found| found.to_string()),
         description,
-        expression: Some(expression.to_string()),
+        expression: Some(show_expression(view, item, expression.len())),
         made: Some(made),
         comes_from: gather_origins(analysis, &sources),
         name,

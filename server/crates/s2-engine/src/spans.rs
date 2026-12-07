@@ -23,13 +23,14 @@ use dbt_tasks_core::context::{ExtendedCtx, TaskRunnerCtx};
 use dbt_tasks_core::context_factory::TaskRunnerCtxFactory;
 use dbt_tasks_core::sql_rewriter::SqlRewriter;
 use dbt_tasks_core::{PreTaskRunData, RunTasksArgs};
+use minijinja::MacroSpans;
 use minijinja::listener::RenderingEventListener;
-use minijinja::{MacroSpans, OutputTrackerLocation};
 
 use s2_project::RenderVariant;
-use s2_sourcemap::{RenderSpans, SpanPair, TextSpan};
+use s2_sourcemap::{EnvironmentRead, RenderSpans, SpanPair, TextSpan};
 
 use crate::client::CatalogClient;
+use crate::reads::{EnvironmentSources, find_environment_read, prepare_listeners};
 
 type SpanKey = (RenderVariant, PathBuf);
 
@@ -80,6 +81,7 @@ pub(crate) struct SpanRecordingFactory {
     selection: Mutex<Selection>,
     /// `selected_resources` of the last full load, per variant.
     full_selection: Mutex<HashMap<RenderVariant, BTreeSet<String>>>,
+    sources: Mutex<Arc<EnvironmentSources>>,
 }
 
 impl SpanRecordingFactory {
@@ -93,7 +95,59 @@ impl SpanRecordingFactory {
             contexts: Mutex::new(HashMap::new()),
             selection: Mutex::new(Selection::KeepRecorded),
             full_selection: Mutex::new(HashMap::new()),
+            sources: Mutex::new(Arc::default()),
         }
+    }
+
+    pub fn update_sources(&self, update: impl FnOnce(&mut EnvironmentSources)) {
+        let mut sources = self.sources.lock().unwrap();
+        let mut changed = EnvironmentSources {
+            variables: sources.variables.clone(),
+            macros: sources.macros.clone(),
+            reaching_macros: sources.reaching_macros.clone(),
+            ephemerals: sources.ephemerals.clone(),
+        };
+        update(&mut changed);
+        *sources = Arc::new(changed);
+    }
+
+    /// Whether the last render of an ephemeral model read the environment, or is not
+    /// known. Ephemeral models render in the normal variant only.
+    fn reads_environment(&self, file: &Path) -> bool {
+        let key = (RenderVariant::Normal, file.to_path_buf());
+        let spans = self.spans.lock().unwrap();
+        spans
+            .get(&key)
+            .is_none_or(|spans| spans.environment != EnvironmentRead::Never)
+    }
+
+    /// The files of the ephemeral models whose renders read the environment, or are
+    /// not known.
+    pub fn gather_ephemerals_reading_environment(&self) -> BTreeSet<PathBuf> {
+        let sources = self.find_sources();
+        sources
+            .ephemerals
+            .values()
+            .filter(|file| self.reads_environment(file))
+            .cloned()
+            .collect()
+    }
+
+    pub fn find_sources(&self) -> Arc<EnvironmentSources> {
+        self.sources.lock().unwrap().clone()
+    }
+
+    fn prepare_listeners_of(
+        &self,
+        filename: &Path,
+        source: &str,
+    ) -> Vec<Rc<dyn RenderingEventListener>> {
+        self.client.begin_render(filename);
+        let variant = *self.variant.lock().unwrap();
+        let rendered = (variant, filename.to_path_buf());
+        self.rendered.lock().unwrap().push(rendered);
+        // The default factory minus `.without_raw_source_spans()` (listener.rs:138).
+        prepare_listeners(self.inner.quiet, self.find_sources(), source)
     }
 
     pub fn find_context(&self, variant: RenderVariant) -> Option<KeptContext> {
@@ -182,15 +236,16 @@ impl RenderingEventListenerFactory for SpanRecordingFactory {
         filename: &Path,
         _offset: &dbt_frontend_common::error::CodeLocation,
     ) -> Vec<Rc<dyn RenderingEventListener>> {
-        self.client.begin_render(filename);
-        let variant = *self.variant.lock().unwrap();
-        let rendered = (variant, filename.to_path_buf());
-        self.rendered.lock().unwrap().push(rendered);
-        // The default factory minus `.without_raw_source_spans()` (listener.rs:138).
-        vec![Rc::new(DefaultRenderingEventListener::with_tracker(
-            self.inner.quiet,
-            Rc::new(OutputTrackerLocation::default()),
-        ))]
+        self.prepare_listeners_of(filename, "")
+    }
+
+    fn create_listener_bundle(
+        &self,
+        filename: &Path,
+        _offset: &dbt_frontend_common::error::CodeLocation,
+        source_sql: &str,
+    ) -> Vec<Rc<dyn RenderingEventListener>> {
+        self.prepare_listeners_of(filename, source_sql)
     }
 
     fn destroy_listener(
@@ -199,6 +254,11 @@ impl RenderingEventListenerFactory for SpanRecordingFactory {
         listener: Rc<dyn RenderingEventListener>,
     ) {
         self.client.end_render(filename);
+        if let Some(reads) = find_environment_read(&listener) {
+            let environment =
+                reads.include_ephemerals(|file| self.reads_environment(file));
+            self.update_spans(filename, |spans| spans.environment = environment);
+        }
         if let Some(default_listener) = listener
             .as_any()
             .downcast_ref::<DefaultRenderingEventListener>()

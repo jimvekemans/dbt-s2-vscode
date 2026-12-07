@@ -7806,6 +7806,7 @@ dependencies = [
  "minijinja",
  "petgraph",
  "s2-catalog",
+ "s2-draft",
  "s2-graph",
  "s2-project",
  "s2-sourcemap",

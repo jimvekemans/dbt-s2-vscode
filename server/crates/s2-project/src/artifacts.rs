@@ -136,6 +136,7 @@ impl ArtifactProject {
             Some(macro_calls) => RenderSpans {
                 literal_runs: prepare_literal_runs(&macro_calls, template.len()),
                 macro_calls,
+                ..RenderSpans::default()
             },
             None => RenderSpans::default(),
         };
@@ -349,6 +350,7 @@ fn prepare_config(entry: &ManifestNode, kind: NodeKind) -> NodeConfig {
         chunk_output_by: standardize_text(&config.chunk_output_by),
         contract,
         allowed_rules,
+        from_environment: Default::default(),
     }
 }
 

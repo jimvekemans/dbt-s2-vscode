@@ -1,6 +1,9 @@
 //! Environment variables the fork reads that an offline run may not have.
 
+use std::collections::BTreeSet;
 use std::path::Path;
+
+use dbt_yaml::Value;
 
 use crate::{EngineError, EngineOptions};
 
@@ -142,6 +145,104 @@ fn read_text(path: &Path) -> Result<String, EngineError> {
         path: path.to_path_buf(),
         reason: error.to_string(),
     })
+}
+
+/// The names under `vars:` in dbt_project.yml, at any depth, whose definition mentions
+/// `env_var`.
+pub(crate) fn gather_environment_variables(project_yml: &str) -> BTreeSet<String> {
+    let mut names = BTreeSet::new();
+    let Ok(project) = dbt_yaml::from_str::<Value>(project_yml) else {
+        return names;
+    };
+    if let Some(vars) = project.as_mapping().and_then(|project| project.get("vars")) {
+        collect_defined_from_environment(vars, &mut names);
+    }
+    names
+}
+
+/// The `vars:` of the project's and its installed packages' dbt_project.yml that are
+/// defined from `env_var`.
+pub fn read_environment_variables(
+    project_dir: &Path,
+    install_path: &Path,
+) -> BTreeSet<String> {
+    let mut variables = std::fs::read_to_string(project_dir.join("dbt_project.yml"))
+        .map(|project_yml| gather_environment_variables(&project_yml))
+        .unwrap_or_default();
+    variables.extend(gather_package_variables(install_path));
+    variables
+}
+
+/// Whether `text` reads the environment: it mentions `env_var` outside a Jinja comment,
+/// or calls `var` for one of `variables`.
+pub fn reads_environment(text: &str, variables: &BTreeSet<String>) -> bool {
+    let is_jinja = ["{{", "{%", "{#"]
+        .iter()
+        .any(|opening| text.contains(opening));
+    let names = match is_jinja {
+        true => crate::reads::mentions_env_var(text),
+        false => crate::reads::names_env_var(text),
+    };
+    names || calls_variable(text, variables)
+}
+
+fn calls_variable(text: &str, variables: &BTreeSet<String>) -> bool {
+    text.match_indices("var").any(|(at, _)| {
+        let before = text[..at].chars().next_back();
+        if before.is_some_and(|c| c.is_alphanumeric() || c == '_' || c == '.') {
+            return false;
+        }
+        let Some(rest) = text[at + 3..].trim_start().strip_prefix('(') else {
+            return false;
+        };
+        let rest = rest.trim_start();
+        let Some(quote) = rest.chars().next().filter(|c| matches!(c, '\'' | '"'))
+        else {
+            return false;
+        };
+        let name = rest[1..].split(quote).next().unwrap_or_default();
+        variables.contains(name)
+    })
+}
+
+/// As `gather_environment_variables`, over the dbt_project.yml of each installed package.
+pub(crate) fn gather_package_variables(install_path: &Path) -> BTreeSet<String> {
+    let Ok(packages) = std::fs::read_dir(install_path) else {
+        return BTreeSet::new();
+    };
+    packages
+        .flatten()
+        .filter_map(|package| {
+            std::fs::read_to_string(package.path().join("dbt_project.yml")).ok()
+        })
+        .flat_map(|project_yml| gather_environment_variables(&project_yml))
+        .collect()
+}
+
+fn collect_defined_from_environment(vars: &Value, names: &mut BTreeSet<String>) {
+    let Some(vars) = vars.as_mapping() else {
+        return;
+    };
+    for (name, definition) in vars {
+        if let Some(name) = name.as_str()
+            && mentions_env_var(definition)
+        {
+            names.insert(name.to_string());
+        }
+        collect_defined_from_environment(definition, names);
+    }
+}
+
+fn mentions_env_var(value: &Value) -> bool {
+    match value {
+        Value::String(text, _) => crate::reads::mentions_env_var(text),
+        Value::Sequence(items, _) => items.iter().any(mentions_env_var),
+        Value::Mapping(mapping, _) => mapping
+            .iter()
+            .any(|(key, value)| mentions_env_var(key) || mentions_env_var(value)),
+        Value::Tagged(tagged, _) => mentions_env_var(&tagged.value),
+        _ => false,
+    }
 }
 
 /// `profile: "name"  # comment` in dbt_project.yml.
@@ -301,5 +402,77 @@ shop:
     fn profile_name_loses_quotes_and_comments() {
         let project = "name: shop\nprofile: \"shop\" # must match profiles.yml\n";
         assert_eq!(find_profile_name(project), Some("shop".to_string()));
+    }
+
+    #[test]
+    fn the_variables_defined_from_the_environment_are_found_at_any_depth() {
+        let project = r#"
+name: shop
+vars:
+  plain: one
+  from_env: "{{ env_var('SHOP_TOKEN') }}"
+  with_default: "{{ env_var('SHOP_DAY', '2020-01-01') }}"
+  listed: ["a", "{{ env_var('SHOP_ITEM') }}"]
+  shop:
+    scoped: "{{ env_var('SHOP_SCOPED') }}"
+    scoped_plain: two
+"#;
+        let found: Vec<String> =
+            gather_environment_variables(project).into_iter().collect();
+        assert_eq!(
+            found,
+            ["from_env", "listed", "scoped", "shop", "with_default"]
+        );
+        assert!(gather_environment_variables("name: shop\n").is_empty());
+        assert!(gather_environment_variables("vars: [not a mapping").is_empty());
+    }
+
+    #[test]
+    fn the_variables_of_installed_packages_are_read_too() {
+        let root = std::env::temp_dir()
+            .join(format!("dbt-s2-package-variables-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        for (package, project_yml) in [
+            (
+                "alpha",
+                "name: alpha\nvars:\n  alpha_token: \"{{ env_var('ALPHA_TOKEN') }}\"\n  alpha_plain: 1\n",
+            ),
+            ("beta", "name: beta\nvars:\n  beta_plain: two\n"),
+        ] {
+            std::fs::create_dir_all(root.join(package)).unwrap();
+            std::fs::write(root.join(package).join("dbt_project.yml"), project_yml)
+                .unwrap();
+        }
+        std::fs::create_dir_all(root.join("no_project_file")).unwrap();
+        let found: Vec<String> = gather_package_variables(&root).into_iter().collect();
+        let _ = std::fs::remove_dir_all(&root);
+        assert_eq!(found, ["alpha_token"]);
+        assert!(
+            gather_package_variables(&root).is_empty(),
+            "no folder, no variables"
+        );
+    }
+
+    #[test]
+    fn a_text_reads_the_environment_by_env_var_or_by_a_variable_defined_from_it() {
+        let variables: BTreeSet<String> = ["from_env".to_string()].into();
+        for text in [
+            "{{ env_var('A') }}",
+            "{{ var('from_env') }}",
+            "{{ var( \"from_env\", 1) }}",
+            "tags: {{var('from_env')}}",
+        ] {
+            assert!(reads_environment(text, &variables), "{text}");
+        }
+        for text in [
+            "{{ var('plain') }}",
+            "{{ my_var('from_env') }}",
+            "{{ x.var('from_env') }}",
+            "{# env_var #}one",
+            "a variable from_env",
+            "",
+        ] {
+            assert!(!reads_environment(text, &variables), "{text}");
+        }
     }
 }

@@ -2019,7 +2019,10 @@ fn the_card_of_an_item_shows_no_value_of_the_environment() {
         .expect("the column");
     let card = client.resolve_card(column).expect("a card for the column");
     assert!(!card.contains(ITEM_TOKEN), "{card}");
-    assert!(card.contains("env_var('DBT_S2_ITEM_TOKEN')"), "{card}");
+    assert!(
+        card.contains("'{{ env_var(\"DBT_S2_ITEM_TOKEN\") }}'"),
+        "{card}"
+    );
     client.shutdown();
 }
 
