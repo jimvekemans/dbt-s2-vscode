@@ -60,7 +60,7 @@ use crate::buffer::{
     move_range,
 };
 use crate::completion::{
-    CardContext, CompletionRequest, Trigger, describe_card, gather_completion,
+    CardContext, CardOf, CompletionRequest, Trigger, describe_card, gather_completion,
     prepare_help, prepare_item, read_subject,
 };
 use crate::dbt_runs::DbtRunState;
@@ -71,7 +71,7 @@ use crate::format::{
     prepare_sqlfmt_command,
 };
 use crate::hidden::render_card_without_values;
-use crate::hover::{HoverInput, Problems, find_card};
+use crate::hover::{HoverInput, Problems, describe_declared_name, find_card};
 use crate::lint::{prepare_chunk_lens, prepare_explain_actions};
 use crate::live::{
     LiveState, MetaCommand, describe_connection_target, find_target, spawn_meta_worker,
@@ -2411,6 +2411,15 @@ fn answer_resolve(state: &State, request: &Request) -> Answer {
         return reply(item);
     };
     let markdown = with_view(state, &uri, |on_screen, view| {
+        if let CardOf::Declared { name, at } = &thing {
+            let path = path_from_uri(&uri).unwrap_or_default();
+            let card = describe_declared_name(on_screen.text, &path, name, *at)?;
+            return Some(render_card_without_values(
+                &card,
+                on_screen.project,
+                on_screen.text,
+            ));
+        }
         let context = CardContext {
             project: on_screen.project,
             model: on_screen.model.as_ref(),

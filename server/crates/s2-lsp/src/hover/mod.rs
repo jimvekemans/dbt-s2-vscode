@@ -30,6 +30,7 @@ use words::{describe_env_var, describe_sign, describe_written_type};
 pub(crate) use column::{
     ItemView, describe_column, describe_item, describe_star_column,
 };
+pub(crate) use routine::describe_declared_name;
 pub(crate) use steps::describe_cte;
 pub(crate) use table::describe_table;
 pub(crate) use words::{

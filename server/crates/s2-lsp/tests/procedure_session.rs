@@ -50,6 +50,26 @@ const TESTS: &[Test] = &[
         "a_routine_of_a_file_being_typed_is_read_as_typed",
         a_routine_of_a_file_being_typed_is_read_as_typed,
     ),
+    (
+        "completion_in_a_body_offers_the_names_in_scope",
+        completion_in_a_body_offers_the_names_in_scope,
+    ),
+    (
+        "inside_a_query_a_body_gets_the_list_a_model_query_gets",
+        inside_a_query_a_body_gets_the_list_a_model_query_gets,
+    ),
+    (
+        "completion_in_a_body_offers_nothing_where_no_name_can_be_written",
+        completion_in_a_body_offers_nothing_where_no_name_can_be_written,
+    ),
+    (
+        "the_card_beside_a_name_of_the_routine_is_its_hover",
+        the_card_beside_a_name_of_the_routine_is_its_hover,
+    ),
+    (
+        "signature_help_works_in_a_query_of_a_body",
+        signature_help_works_in_a_query_of_a_body,
+    ),
 ];
 
 fn main() {
@@ -216,6 +236,8 @@ struct Client {
     next_id: i32,
     notifications: Vec<Notification>,
     responses: Vec<Response>,
+    /// The version of each open file's text.
+    versions: std::collections::BTreeMap<String, i32>,
     server: Option<JoinHandle<()>>,
 }
 
@@ -251,6 +273,7 @@ impl Client {
             next_id: 0,
             notifications: Vec::new(),
             responses: Vec::new(),
+            versions: std::collections::BTreeMap::new(),
             server: Some(server),
         };
         let options = json!({
@@ -328,13 +351,31 @@ impl Client {
         }
     }
 
-    fn open(&mut self, relative: &str, text: &str) {
+    /// Puts `text` on screen: the file is opened, or its text changed.
+    fn show(&mut self, relative: &str, text: &str) {
         let uri = self.uri(relative);
-        self.notify(
-            "textDocument/didOpen",
-            json!({"textDocument": {"uri": uri, "languageId": "jinja-sql",
-                                    "version": 1, "text": text}}),
-        );
+        match self.versions.get(relative).copied() {
+            None => {
+                self.versions.insert(relative.to_string(), 1);
+                self.notify(
+                    "textDocument/didOpen",
+                    json!({"textDocument": {"uri": uri, "languageId": "jinja-sql",
+                                            "version": 1, "text": text}}),
+                );
+            }
+            Some(version) => {
+                self.versions.insert(relative.to_string(), version + 1);
+                self.notify(
+                    "textDocument/didChange",
+                    json!({"textDocument": {"uri": uri, "version": version + 1},
+                           "contentChanges": [{"text": text}]}),
+                );
+            }
+        }
+    }
+
+    fn open(&mut self, relative: &str, text: &str) {
+        self.show(relative, text);
     }
 
     /// The problems last published for the file, waiting for the first.
@@ -369,6 +410,25 @@ impl Client {
         let mut lines = Vec::new();
         describe_symbols(found.as_array().unwrap(), 0, &mut lines);
         lines
+    }
+
+    /// The items of `textDocument/completion` at `▮` in `text_with_cursor`, as the
+    /// golden prints them, in the order the editor keeps (`sortText`).
+    fn complete(&mut self, relative: &str, text_with_cursor: &str) -> Vec<String> {
+        describe_items(&self.ask_completion(relative, text_with_cursor))
+    }
+
+    fn ask_completion(&mut self, relative: &str, text_with_cursor: &str) -> Value {
+        let offset = text_with_cursor.find('▮').expect("a cursor");
+        let text = text_with_cursor.replacen('▮', "", 1);
+        let (line, character) = position_of(&text, offset);
+        self.show(relative, &text);
+        self.request(
+            "textDocument/completion",
+            json!({"textDocument": {"uri": self.uri(relative)},
+                   "position": {"line": line, "character": character},
+                   "context": {"triggerKind": 1}}),
+        )
     }
 
     /// The card at the first character of `marker` (plus `shift`) in `text`, the text
@@ -636,5 +696,178 @@ fn a_routine_of_a_file_being_typed_is_read_as_typed() {
         found.starts_with("**note** · parameter of load_orders · text"),
         "{found}"
     );
+    client.shutdown();
+}
+
+fn describe_items(answer: &Value) -> Vec<String> {
+    let mut items: Vec<&Value> = answer["items"]
+        .as_array()
+        .unwrap_or_else(|| panic!("no items in {answer}"))
+        .iter()
+        .collect();
+    items.sort_by_key(|item| item["sortText"].as_str().unwrap_or_default().to_string());
+    items
+        .iter()
+        .map(|item| {
+            let label = item["label"].as_str().unwrap();
+            let mut parts = vec![label];
+            if let Some(grey) = item["labelDetails"]["description"].as_str() {
+                parts.push(grey);
+            }
+            let inserted = item["textEdit"]["newText"].as_str().unwrap_or(label);
+            if inserted != label {
+                parts.push(inserted);
+            }
+            parts.join(" | ")
+        })
+        .collect()
+}
+
+/// `text` with the lines after `line` (counted from 1) put in, or line `line` replaced.
+fn insert_after(text: &str, line: usize, new: &[&str]) -> String {
+    let mut lines: Vec<String> = text.lines().map(str::to_string).collect();
+    for (offset, typed) in new.iter().enumerate() {
+        lines.insert(line + offset, typed.to_string());
+    }
+    lines.join("\n") + "\n"
+}
+
+fn replace_line(text: &str, line: usize, new: &str) -> String {
+    let mut lines: Vec<String> = text.lines().map(str::to_string).collect();
+    lines[line - 1] = new.to_string();
+    lines.join("\n") + "\n"
+}
+
+/// The lines of the block after the text that holds `sentence`, in the completion section.
+fn list_after(sentence: &str) -> Vec<String> {
+    lines_of(&golden_block("completion", sentence))
+}
+
+fn completion_in_a_body_offers_the_names_in_scope() {
+    let mut client = start_with_files("complete-names");
+    let text = golden_file(LOAD_ORDERS);
+    let in_loop = insert_after(&text, 11, &["        ▮"]);
+    assert_eq!(
+        client.complete(LOAD_ORDERS, &in_loop),
+        list_after("after line 11, inside the loop")
+    );
+    let outside = insert_after(&text, 16, &["    ▮"]);
+    let names = list_after("after line 16, outside the loop");
+    assert_eq!(client.complete(LOAD_ORDERS, &outside), names);
+    let in_condition = replace_line(&text, 13, "    IF n > ▮ THEN");
+    assert_eq!(client.complete(LOAD_ORDERS, &in_condition), names);
+    let in_declaration = replace_line(
+        &text,
+        7,
+        "    q QUERY(amount DECIMAL(18,2)) = SELECT amount FROM analytics.sat_order WHERE amount > ▮;",
+    );
+    let found = client.complete(LOAD_ORDERS, &in_declaration);
+    assert_eq!(found[..3], list_after("only what is declared above it")[..]);
+    let function = insert_after(&text, 20, &["    RETURN ▮;"]);
+    assert_eq!(
+        client.complete(LOAD_ORDERS, &function),
+        list_after("a new line after line 20")
+    );
+    client.open(LOAD_ORDERS, &text);
+    let again = client.complete(LOAD_ORDERS, &outside);
+    assert_eq!(again, names, "the file is open");
+    client.shutdown();
+}
+
+fn inside_a_query_a_body_gets_the_list_a_model_query_gets() {
+    let mut client = start_with_files("complete-query");
+    let text = golden_file(LOAD_ORDERS);
+    let names = list_after("after line 16, outside the loop");
+    let in_where = replace_line(
+        &text,
+        16,
+        "    ECHO SELECT amount FROM analytics.sat_order WHERE amount > ▮;",
+    );
+    let found = client.complete(LOAD_ORDERS, &in_where);
+    let scratch = client.complete(
+        "scratch.sql",
+        "select amount from analytics.sat_order where amount > ▮",
+    );
+    assert!(scratch.len() > 4, "{scratch:?}");
+    assert_eq!(found[..4], names[..]);
+    assert_eq!(
+        found[4..],
+        scratch[..],
+        "the list the query gets on its own"
+    );
+    let in_from = replace_line(&text, 16, "    ECHO SELECT amount FROM ▮;");
+    let found = client.complete(LOAD_ORDERS, &in_from);
+    let scratch = client.complete("scratch.sql", "select amount from ▮");
+    assert_eq!(
+        found, scratch,
+        "no name of the routine where a table is written"
+    );
+    client.shutdown();
+}
+
+fn completion_in_a_body_offers_nothing_where_no_name_can_be_written() {
+    let mut client = start_with_files("complete-nothing");
+    let text = golden_file(LOAD_ORDERS);
+    let after_dot = replace_line(&text, 10, "        total = r.▮;");
+    assert_eq!(
+        client.complete(LOAD_ORDERS, &after_dot),
+        Vec::<String>::new()
+    );
+    let in_text = text.replace("CONCAT('batch '", "CONCAT('batch ▮'");
+    assert_eq!(client.complete(LOAD_ORDERS, &in_text), Vec::<String>::new());
+    let after_value = replace_line(&text, 10, "        total = total ▮;");
+    assert_eq!(
+        client.complete(LOAD_ORDERS, &after_value),
+        Vec::<String>::new()
+    );
+    let in_type = insert_after(&text, 6, &["    z ▮"]);
+    assert_eq!(client.complete(LOAD_ORDERS, &in_type), Vec::<String>::new());
+    client.shutdown();
+}
+
+fn the_card_beside_a_name_of_the_routine_is_its_hover() {
+    let mut client = start_with_files("complete-card");
+    let text = golden_file(LOAD_ORDERS);
+    let outside = insert_after(&text, 16, &["    ▮"]);
+    let answer = client.ask_completion(LOAD_ORDERS, &outside);
+    let items = answer["items"].as_array().unwrap().clone();
+    let mut cards = Vec::new();
+    for label in ["total", "q", "batch_id"] {
+        let item = items.iter().find(|item| item["label"] == label).unwrap();
+        let resolved = client.request("completionItem/resolve", item.clone());
+        cards.push(
+            resolved["documentation"]["value"]
+                .as_str()
+                .unwrap()
+                .to_string(),
+        );
+    }
+    let hovered: Vec<String> = [("total", "total = total", 1), ("q", "COLLECT(q)", 8)]
+        .iter()
+        .map(|(_, marker, shift)| {
+            client.hover_in(LOAD_ORDERS, &text, marker, *shift).unwrap()
+        })
+        .collect();
+    assert_eq!(plain(&cards[0]), plain(&hovered[0]));
+    assert_eq!(plain(&cards[1]), plain(&hovered[1]));
+    assert_eq!(plain(&cards[2]), card_after("`batch_id` in line 14"));
+    client.shutdown();
+}
+
+fn signature_help_works_in_a_query_of_a_body() {
+    let mut client = start_with_files("complete-signature");
+    let text = golden_file(LOAD_ORDERS);
+    let typed = replace_line(&text, 16, "    ECHO SELECT upper(▮;");
+    let offset = typed.find('▮').unwrap();
+    let shown = typed.replacen('▮', "", 1);
+    client.show(LOAD_ORDERS, &shown);
+    let (line, character) = position_of(&shown, offset);
+    let help = client.request(
+        "textDocument/signatureHelp",
+        json!({"textDocument": {"uri": client.uri(LOAD_ORDERS)},
+               "position": {"line": line, "character": character}}),
+    );
+    let label = help["signatures"][0]["label"].as_str().unwrap_or_default();
+    assert!(label.starts_with("upper("), "{help}");
     client.shutdown();
 }

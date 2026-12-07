@@ -111,6 +111,7 @@ pub fn describe_card(of: &CardOf, context: &CardContext) -> Option<Card> {
             };
             Some(Card::Variable(describe_variable(&vars, name, None)))
         }
+        CardOf::Declared { .. } => None,
     }
 }
 

@@ -33,6 +33,8 @@ pub struct Declared {
     pub data_type: Option<String>,
     /// What it starts as; for a loop variable what it takes each value of.
     pub value: Option<String>,
+    /// Where the value starts, after its `=`, `:=` or `DEFAULT`.
+    pub value_from: Option<usize>,
     /// Where the first `SELECT` or `WITH` of the value is.
     pub query_from: Option<usize>,
     /// Where a place that still belongs to the declaration ends.
@@ -112,6 +114,8 @@ pub struct Step {
     pub declared: Vec<Declared>,
     /// From here the declared names are all in scope.
     pub body_from: usize,
+    /// Where the words after the first keyword of the head start.
+    pub inner_from: usize,
     pub children: Vec<Step>,
 }
 
@@ -235,6 +239,12 @@ pub struct BodyPlace<'a> {
     /// The query the place is in: from its `SELECT` or `WITH` to the end of its
     /// statement; none outside a query.
     pub query: Option<TextSpan>,
+    /// The statement, the value of a declaration or the head of a compound statement
+    /// the place is in, up to where it reaches; none between statements.
+    pub statement: Option<TextSpan>,
+    /// Whether a name can be written here at all: not where a declaration is named or
+    /// typed.
+    pub names_allowed: bool,
 }
 
 impl Routine {
@@ -245,10 +255,12 @@ impl Routine {
             return None;
         }
         let mut levels: Vec<Vec<&Declared>> = vec![self.parameters.iter().collect()];
-        let query = enter_step(body, offset, &mut levels);
+        let inside = enter_step(body, offset, &mut levels);
         Some(BodyPlace {
             scope: levels.into_iter().rev().flatten().collect(),
-            query,
+            query: inside.query,
+            statement: inside.statement,
+            names_allowed: inside.names_allowed,
         })
     }
 
@@ -293,44 +305,86 @@ fn is_compound(kind: &StepKind) -> bool {
     )
 }
 
-/// The query at `offset` in a step that holds it; the names in scope there go to `levels`.
+struct Inside {
+    query: Option<TextSpan>,
+    statement: Option<TextSpan>,
+    names_allowed: bool,
+}
+
+const BETWEEN_STATEMENTS: Inside = Inside {
+    query: None,
+    statement: None,
+    names_allowed: true,
+};
+
+/// What `offset` is in, in a step that holds it; the names in scope there go to `levels`.
 fn enter_step<'a>(
     step: &'a Step,
     offset: usize,
     levels: &mut Vec<Vec<&'a Declared>>,
-) -> Option<TextSpan> {
+) -> Inside {
     let in_body = offset >= step.body_from;
+    let held = match in_body {
+        true => None,
+        false => step.declared.iter().find(|declared| {
+            declared.span.start <= offset && offset <= declared.reach_end
+        }),
+    };
     let visible: Vec<&Declared> = step
         .declared
         .iter()
-        .filter(|declared| in_body || declared.span.end < offset)
+        .filter(|declared| {
+            in_body || (declared.span.end < offset && Some(*declared) != held)
+        })
         .collect();
     if !visible.is_empty() {
         levels.push(visible);
     }
     if !in_body {
-        let held = step.declared.iter().find(|declared| {
-            declared.span.start <= offset && offset <= declared.reach_end
-        })?;
-        return held
-            .query_from
-            .filter(|from| *from <= offset)
-            .map(|from| TextSpan::new(from, held.reach_end));
+        return match held {
+            Some(held) => {
+                let value_from = held.value_from.filter(|from| *from <= offset);
+                Inside {
+                    query: held
+                        .query_from
+                        .filter(|from| *from <= offset)
+                        .map(|from| TextSpan::new(from, held.reach_end)),
+                    statement: value_from
+                        .map(|from| TextSpan::new(from, held.reach_end)),
+                    names_allowed: value_from.is_some(),
+                }
+            }
+            None => Inside {
+                names_allowed: false,
+                ..BETWEEN_STATEMENTS
+            },
+        };
     }
-    let child = step
+    let Some(child) = step
         .children
         .iter()
-        .find(|child| child.span.start <= offset && offset <= child.reach_end)?;
-    if is_compound(&child.kind) {
-        match offset > child.head.end {
-            true => enter_step(child, offset, levels),
-            false => None,
-        }
-    } else {
-        child
-            .query_from
-            .filter(|from| *from <= offset)
-            .map(|from| TextSpan::new(from, child.reach_end))
+        .find(|child| child.span.start <= offset && offset <= child.reach_end)
+    else {
+        return BETWEEN_STATEMENTS;
+    };
+    match is_compound(&child.kind) {
+        true if offset < child.body_from => Inside {
+            query: None,
+            statement: Some(TextSpan::new(
+                child.inner_from.min(offset),
+                child.head.end.max(offset),
+            )),
+            names_allowed: true,
+        },
+        true => enter_step(child, offset, levels),
+        false => Inside {
+            query: child
+                .query_from
+                .filter(|from| *from <= offset)
+                .map(|from| TextSpan::new(from, child.reach_end)),
+            statement: Some(TextSpan::new(child.span.start, child.reach_end)),
+            names_allowed: true,
+        },
     }
 }
 
@@ -661,6 +715,7 @@ impl Reader<'_> {
             role,
             data_type: (!data_type.is_empty()).then(|| write_type(&data_type)),
             value: (!value.is_empty()).then_some(value),
+            value_from: (split < to).then(|| self.tokens[split].span.end),
             query_from: self.find_query_from(split + 1, to),
             reach_end: self
                 .tokens
@@ -688,6 +743,7 @@ impl Reader<'_> {
             query_from: None,
             declared: Vec::new(),
             body_from: start,
+            inner_from: start,
             children,
         })
     }
@@ -810,6 +866,7 @@ impl Reader<'_> {
             query_from: None,
             declared,
             body_from,
+            inner_from: start,
             children,
         }
     }
@@ -826,7 +883,7 @@ impl Reader<'_> {
             if self.is("THEN") {
                 self.at += 1;
             }
-            let body_from = self.start();
+            let body_from = self.last_end();
             let children = self.read_steps();
             handlers.push(Step {
                 kind: StepKind::OnError { conditions },
@@ -836,6 +893,7 @@ impl Reader<'_> {
                 query_from: None,
                 declared: Vec::new(),
                 body_from,
+                inner_from: start,
                 children,
             });
         }
@@ -861,6 +919,7 @@ impl Reader<'_> {
     fn read_if(&mut self) -> Step {
         let start = self.start();
         self.at += 1;
+        let inner_from = self.start();
         let from = self.at;
         let head_end = self.skip_until("THEN");
         let condition = self.tokens_written(from, self.at);
@@ -868,7 +927,7 @@ impl Reader<'_> {
         if self.is("THEN") {
             self.at += 1;
         }
-        let body_from = self.start();
+        let body_from = self.last_end();
         let mut children = self.read_steps();
         loop {
             let marker_start = self.start();
@@ -911,6 +970,7 @@ impl Reader<'_> {
             query_from: None,
             declared: Vec::new(),
             body_from,
+            inner_from,
             children,
         }
     }
@@ -931,6 +991,10 @@ impl Reader<'_> {
             }
         };
         let head = TextSpan::new(start, head_end.max(start));
+        let inner_from = self
+            .tokens
+            .get(from)
+            .map_or(head.end, |token| token.span.start);
         let header = self.tokens_written(from, self.at);
         let kind = match kind_word.as_str() {
             "WHILE" => StepKind::RepeatWhile { condition: header },
@@ -952,6 +1016,7 @@ impl Reader<'_> {
                         role: DeclaredRole::LoopVariable,
                         data_type: None,
                         value: (!looped.is_empty()).then_some(looped),
+                        value_from: None,
                         query_from: None,
                         reach_end: token.span.end,
                     });
@@ -986,6 +1051,7 @@ impl Reader<'_> {
             query_from: None,
             declared: variable.into_iter().collect(),
             body_from,
+            inner_from,
             children,
         }
     }
@@ -993,6 +1059,7 @@ impl Reader<'_> {
     fn read_case(&mut self) -> Step {
         let start = self.start();
         self.at += 1;
+        let inner_from = self.start();
         let from = self.at;
         let head_end = self.skip_until("WHEN");
         let operand = self.tokens_written(from, self.at);
@@ -1040,6 +1107,7 @@ impl Reader<'_> {
             query_from: None,
             declared: Vec::new(),
             body_from,
+            inner_from,
             children,
         }
     }
@@ -1080,6 +1148,7 @@ impl Reader<'_> {
             query_from: self.find_query_from(from, to),
             declared: Vec::new(),
             body_from: span.start,
+            inner_from: span.start,
             children: Vec::new(),
         }
     }
@@ -1385,6 +1454,7 @@ fn marker(kind: StepKind, head: TextSpan, reach_end: usize) -> Step {
         query_from: None,
         declared: Vec::new(),
         body_from: head.start,
+        inner_from: head.start,
         children: Vec::new(),
     }
 }

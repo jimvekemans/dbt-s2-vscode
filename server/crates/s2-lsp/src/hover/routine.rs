@@ -9,6 +9,8 @@ use s2_sql::{
     locate_tokens, read_routine_file,
 };
 
+use std::path::Path;
+
 use super::HoverInput;
 use crate::paths::uri_from_path;
 use crate::routines::RoutineHome;
@@ -85,7 +87,12 @@ fn describe_in_routine(
         return describe_routine(input, &routine.name, Some(routine));
     }
     if let Some(declared) = routine.find_declared_at(offset) {
-        return Some(describe_declared(input, routine, declared));
+        return Some(describe_declared(
+            input.on_screen.text,
+            input.file,
+            routine,
+            declared,
+        ));
     }
     if is_call {
         return None;
@@ -95,21 +102,27 @@ fn describe_in_routine(
         .scope
         .iter()
         .find(|declared| declared.name.eq_ignore_ascii_case(name))?;
-    Some(describe_declared(input, routine, declared))
+    Some(describe_declared(
+        input.on_screen.text,
+        input.file,
+        routine,
+        declared,
+    ))
 }
 
 fn describe_declared(
-    input: &HoverInput,
+    text: &str,
+    file: &Path,
     routine: &Routine,
     declared: &Declared,
 ) -> Card {
-    let sql = SqlText::new(input.on_screen.text);
+    let sql = SqlText::new(text);
     let at = sql.utf16_position(declared.at.start);
     let place = match at.character {
         0 => format!("L{}", at.line + 1),
         character => format!("L{},{}", at.line + 1, character + 1),
     };
-    let uri = uri_from_path(input.file);
+    let uri = uri_from_path(file);
     Card::Declared(DeclaredFacts {
         name: declared.name.clone(),
         kind: match declared.role {
@@ -194,4 +207,25 @@ fn find_word_at(text: &str, offset: usize) -> Option<TextSpan> {
             .find(|(_, c)| !is_word(*c))
             .map_or(text.len() - offset, |(at, _)| at);
     (start < end).then(|| TextSpan::new(start, end))
+}
+
+/// The card of the name `name` as the file at `file` has it in scope at `offset`: the
+/// card beside an item of the list.
+pub(crate) fn describe_declared_name(
+    text: &str,
+    file: &Path,
+    name: &str,
+    offset: usize,
+) -> Option<Card> {
+    let blank = blank_jinja(text);
+    let found = read_routine_file(&blank);
+    let routine = found
+        .routines()
+        .find(|routine| routine.reach.start <= offset && offset <= routine.reach.end)?;
+    let place = routine.find_place(offset)?;
+    let declared = place
+        .scope
+        .iter()
+        .find(|declared| declared.name.eq_ignore_ascii_case(name))?;
+    Some(describe_declared(text, file, routine, declared))
 }

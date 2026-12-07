@@ -239,3 +239,74 @@ Returns decimal(18,2).
 The same cards on the names where the file creates them: `load_orders` in line 3 and `fee` in
 line 19 of `procedures/load_orders.sql`. A call of a name that no file creates, and that
 SingleStore does not have, has no card.
+
+## completion
+
+Lists for completion in the body of a procedure or function (`completions.md` has the rules and
+the form: `label | grey text | what is inserted`, the last left out when the label is inserted).
+The file is `procedures/load_orders.sql`, changed in the editor and **not saved**; `▮` is the cursor.
+The line numbers are those of the saved file; a line typed new comes after the line named.
+
+Rules that hold for every list in a body:
+
+1. **The names of the routine come first, the nearest first:** the variable of a loop the cursor
+   is in, then the variables of the innermost block, then those of the blocks around it, then the
+   parameters. A variable is in scope from the end of its declaration, and a loop variable only
+   inside its loop.
+2. **A name of the routine is offered where a value can be written:** at the start of a
+   statement, after an operator, in the condition of an `IF`, after `=` in a declaration. Not
+   after a finished value, not after a dot, not where a table or a new name is written, not inside
+   a text, a comment or a number. A word of the procedural language (`if`, `loop`, `declare`) is
+   not offered.
+3. **Inside a query the rest is what a model's query gets at that place:** after the names of the
+   routine comes exactly the list the same query gets in a scratch file, with the same order and
+   the same words. Where no name of the routine can be written, the list is that list alone.
+
+A new line after line 11, inside the loop, `        ▮`:
+
+```
+r | loop variable
+total | variable · decimal(18,2)
+n | variable · int
+q | variable · query(amount decimal(18,2))
+batch_id | parameter · bigint
+```
+
+A new line after line 16, outside the loop, `    ▮`:
+
+```
+total | variable · decimal(18,2)
+n | variable · int
+q | variable · query(amount decimal(18,2))
+batch_id | parameter · bigint
+```
+
+Line 13 retyped as `    IF n > ▮ THEN`: the same four names.
+
+Line 16 retyped as `    ECHO SELECT amount FROM analytics.sat_order WHERE amount > ▮;`: the four names of the
+list above, then the list of `select amount from analytics.sat_order where amount > ▮` in a
+scratch file, which begins with the columns of the table.
+
+Line 16 retyped as `    ECHO SELECT amount FROM ▮;`: no name of the routine, only the list of
+`select amount from ▮` in a scratch file.
+
+Nothing is offered after a dot, `    total = r.▮;`, nor in a text, `CONCAT('batch ▮'` in line 14, nor
+after a finished value, `    total = total ▮;`.
+
+Line 7 retyped as `    q QUERY(amount DECIMAL(18,2)) = SELECT amount FROM analytics.sat_order WHERE amount > ▮;`:
+only what is declared above it, then the list of the query.
+
+```
+total | variable · decimal(18,2)
+n | variable · int
+batch_id | parameter · bigint
+```
+
+In the function, a new line after line 20, `    RETURN ▮;`:
+
+```
+amount | parameter · decimal(18,2)
+```
+
+The card beside a name of the routine in the list is the card of its hover (section `hover`),
+word for word.
