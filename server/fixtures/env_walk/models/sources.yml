@@ -1,0 +1,30 @@
+version: 2
+
+sources:
+  - name: raw
+    description: "source {{ env_var('S2W_SRC_DESC') }}"
+    database: raw_vault
+    schema: raw_vault
+    config:
+      tags: ["{{ env_var('S2W_SRC_TAGS') }}"]
+    meta:
+      owner: "{{ env_var('S2W_SRC_META') }}"
+    tables:
+      - name: hub_customer
+        description: "table {{ env_var('S2W_SRC_TABLE_DESC') }} {{ var('walk_var') }}"
+        config:
+          tags: ["{{ env_var('S2W_SRC_TABLE_TAGS') }}"]
+        meta:
+          owner: "{{ env_var('S2W_SRC_TABLE_META') }}"
+        columns:
+          - name: hub_customer_hkey
+            data_type: char(32)
+          - name: customer_bk
+            description: "column {{ env_var('S2W_SRC_COL_DESC') }}"
+            data_type: "varchar({{ env_var('S2W_SRC_COL_TYPE') }})"
+            meta:
+              pii: "{{ env_var('S2W_SRC_COL_META') }}"
+            tags: ["{{ env_var('S2W_SRC_COL_TAGS') }}"]
+          - name: through_var
+            description: "through a var {{ var('walk_var') }}"
+            data_type: "varchar({{ var('walk_len') }})"

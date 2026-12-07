@@ -1,0 +1,11 @@
+name: walk_pkg
+version: "1.0.0"
+config-version: 2
+profile: env_walk
+
+model-paths: ["models"]
+
+models:
+  walk_pkg:
+    +tags: ["{{ env_var('S2W_PKG_TAGS') }}"]
+    +shard_key: ["{{ env_var('S2W_PKG_SHARD') }}"]

@@ -18,7 +18,6 @@ pub use hover::describe_function_card;
 mod diagnostics;
 mod documents;
 pub mod format;
-mod hidden;
 mod hover;
 mod jinja;
 mod lint;

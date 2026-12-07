@@ -1,6 +1,6 @@
 //! `EngineProject`: the `ProjectSource` adapter over the in-process fork.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -26,14 +26,19 @@ use crate::buffer::{
 };
 use crate::client::{CatalogAdapterFactory, CatalogClient};
 use crate::connection::{
-    ConnectionStatus, ProfileCapture, ResolvedProfile, prepare_connection_status,
+    ConnectionStatus, ProfileCapture, ResolvedProfile, gather_target_names,
+    prepare_connection_status,
 };
 use crate::driver::{
     CompiledPass, Driver, PassArgs, RenderedPass, Schedule, evict_renders,
     is_cache_error, is_no_files_changed,
 };
-use crate::environment::{check_environment, check_gitignore};
+use crate::environment::{
+    check_environment, check_gitignore, gather_environment_variables,
+    gather_package_variables,
+};
 use crate::packages::{check_packages, find_install_path};
+use crate::reads::{ReachingMacros, mentions_env_var, reaches_environment};
 use crate::reported::{
     Reparsed, ReportedProblems, gather_located_errors, take_reported_errors,
 };
@@ -346,6 +351,7 @@ impl EngineProject {
         };
         let mut base =
             prepare_base_snapshot(compiled.project.as_ref(), &self.project_dir)?;
+        self.note_ephemerals(&base);
         base.load_problems = self.update_load_problems(None, Reparsed::Everything);
         self.client.update_relations(&base);
         self.client
@@ -371,7 +377,13 @@ impl EngineProject {
             self.update_store(&mut store, &base, RenderVariant::FullRefresh, &pass);
             full_refresh_cache = Some(pass.cache);
         }
-        let snapshot = store.assemble(&base);
+        let sources = self.spans.find_sources();
+        let snapshot = store.assemble(
+            &base,
+            &self.project_dir,
+            &sources.reaching_macros,
+            &sources.target_names,
+        );
         self.loaded = Some(Loaded {
             compiled,
             normal_cache: normal.cache,
@@ -384,6 +396,18 @@ impl EngineProject {
         self.stats.last_compile_time = started.elapsed();
         self.last_rendered = self.spans.take_rendered_files();
         Ok(snapshot)
+    }
+
+    /// Where the SQL of the ephemeral models comes from, for the renders that read them.
+    fn note_ephemerals(&self, base: &ProjectSnapshot) {
+        let ephemerals: BTreeMap<String, PathBuf> = base
+            .nodes
+            .values()
+            .filter(|node| node.is_ephemeral())
+            .filter_map(|node| Some((node.id.0.clone(), node.file_path.clone()?)))
+            .collect();
+        self.spans
+            .update_sources(|sources| sources.ephemerals = ephemerals);
     }
 
     /// YAML-declared sources and seeds, under the warehouse columns the client already
@@ -424,6 +448,7 @@ impl EngineProject {
         let mut loaded = self.loaded.take().expect("checked above");
         let mut base =
             prepare_base_snapshot(compiled.project.as_ref(), &self.project_dir)?;
+        self.note_ephemerals(&base);
         base.load_problems = self
             .update_load_problems(None, Reparsed::ChangedFiles { now_loaded: &base });
         self.client.update_relations(&base);
@@ -449,7 +474,13 @@ impl EngineProject {
             };
         }
         loaded.store.retain_nodes(&base);
-        loaded.snapshot = loaded.store.assemble(&base);
+        let sources = self.spans.find_sources();
+        loaded.snapshot = loaded.store.assemble(
+            &base,
+            &self.project_dir,
+            &sources.reaching_macros,
+            &sources.target_names,
+        );
         loaded.base = base;
         loaded.compiled = compiled;
         let update = SnapshotUpdate {
@@ -558,7 +589,13 @@ impl EngineProject {
             self.loaded = Some(loaded);
             return Err(error);
         }
-        loaded.snapshot = loaded.store.assemble(&loaded.base);
+        let sources = self.spans.find_sources();
+        loaded.snapshot = loaded.store.assemble(
+            &loaded.base,
+            &self.project_dir,
+            &sources.reaching_macros,
+            &sources.target_names,
+        );
         let update = SnapshotUpdate {
             changed_nodes: gather_changed_nodes(
                 Some(&previous_snapshot),
@@ -633,11 +670,35 @@ impl EngineProject {
     ) -> Result<Result<CompiledPass, Box<FsError>>, EngineError> {
         // Whatever an earlier pass reported and nobody took is out of date now.
         let _ = take_reported_errors(self.normal_args.arg.io.invocation_id.as_u128());
+        if let Ok(project_yml) =
+            std::fs::read_to_string(self.project_dir.join("dbt_project.yml"))
+        {
+            let mut variables = gather_environment_variables(&project_yml);
+            variables.extend(gather_package_variables(&self.install_path));
+            self.spans
+                .update_sources(|sources| sources.variables = variables);
+        }
         let future = self
             .driver
             .clone()
             .compile(self.normal_args.clone(), previous);
-        run_on_engine("compiling", future)
+        let compiled = run_on_engine("compiling", future);
+        if let Ok(Ok(pass)) = &compiled {
+            let macros = gather_macros_reading_environment(pass.project.as_ref());
+            let variables = self.spans.find_sources().variables.clone();
+            let reaching = gather_macros_reaching_environment(
+                pass.project.as_ref(),
+                &variables,
+                &pass.project.root_project().name,
+            );
+            let target_names = gather_target_names(pass.project.as_ref());
+            self.spans.update_sources(|sources| {
+                sources.macros = macros;
+                sources.reaching_macros = reaching;
+                sources.target_names = target_names;
+            });
+        }
+        compiled
     }
 
     fn render(
@@ -750,7 +811,11 @@ impl EngineProject {
         let Some(kept) = self.spans.find_context(variant) else {
             return Err(CannotRender::NotInProject);
         };
-        let listeners = Arc::new(BufferSpanFactory::new(self.client.clone()));
+        let listeners = Arc::new(BufferSpanFactory::new(
+            self.client.clone(),
+            self.spans.find_sources(),
+            self.spans.gather_ephemerals_reading_environment(),
+        ));
         let span = dbt_common::tracing::create_root_info_span(
             dbt_common::tracing::invocation::create_invocation_attributes(
                 "dbt",
@@ -968,6 +1033,74 @@ fn prepare_feature_stack(
         send_anonymous_usage_stats: false,
     };
     stack.configure(&config).into()
+}
+
+/// `package.macro` of each macro whose text mentions `env_var`.
+fn gather_macros_reading_environment(
+    project: &dyn dbt_compilation::traits::CompiledProject,
+) -> BTreeSet<String> {
+    project
+        .resolved_state()
+        .macros
+        .macros
+        .values()
+        .filter(|found| mentions_env_var(&found.macro_sql))
+        .map(|found| format!("{}.{}", found.package_name, found.name))
+        .collect()
+}
+
+/// The macros that read the environment: a tag of their text can reach it (see
+/// `reaches_environment`), directly or through macros that do.
+fn gather_macros_reaching_environment(
+    project: &dyn dbt_compilation::traits::CompiledProject,
+    variables: &BTreeSet<String>,
+    root: &str,
+) -> ReachingMacros {
+    let macros: Vec<(&str, &str, &str)> = project
+        .resolved_state()
+        .macros
+        .macros
+        .values()
+        .map(|found| {
+            (
+                found.package_name.as_str(),
+                found.name.as_str(),
+                found.macro_sql.as_str(),
+            )
+        })
+        .collect();
+    let mut defined: BTreeSet<String> = BTreeSet::new();
+    for (package, name, _) in &macros {
+        defined.insert(format!("{package}.{name}"));
+        if let Some((_, base)) = name.split_once("__") {
+            defined.insert(format!("{package}.{base}"));
+        }
+    }
+    let mut reaching = ReachingMacros::new(root, defined);
+    loop {
+        let before = reaching.len();
+        let implemented: Vec<String> = reaching
+            .ids()
+            .filter_map(|id| {
+                let (package, name) = id.split_once('.')?;
+                let (_, base) = name.split_once("__")?;
+                Some(format!("{package}.{base}"))
+            })
+            .collect();
+        implemented.into_iter().for_each(|id| reaching.add(id));
+        let callers: Vec<String> = macros
+            .iter()
+            .filter(|(package, name, text)| {
+                !reaching.contains(&format!("{package}.{name}"))
+                    && reaches_environment(text, variables, &reaching, package)
+            })
+            .map(|(package, name, _)| format!("{package}.{name}"))
+            .collect();
+        callers.into_iter().for_each(|id| reaching.add(id));
+        if reaching.len() == before {
+            return reaching;
+        }
+    }
 }
 
 /// What a macro file's block defines: a macro, a materialization or a test.

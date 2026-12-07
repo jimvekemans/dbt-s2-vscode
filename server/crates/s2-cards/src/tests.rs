@@ -402,7 +402,7 @@ fn golden_cards() -> Vec<(&'static str, Expected)> {
         (
             "macro",
             Whole(Card::Macro(MacroFacts::Defined(DefinedMacro {
-                rendered: Some("{rendered}".to_string()),
+                rendered: Some(Rendered::Text("{rendered}".to_string())),
                 ..defined_macro("chunk_where", &["column"], MacroOrigin::Adapter)
             }))),
         ),
@@ -413,15 +413,43 @@ fn golden_cards() -> Vec<(&'static str, Expected)> {
                     "An import CTE with a chunk filter, the way a project wraps the chunk macros."
                         .to_string(),
                 ),
-                rendered: Some(
+                rendered: Some(Rendered::Text(
                     "sat_order as (\n    select * from `analytics`.`sat_order`\n    {rendered}\n)"
                         .to_string(),
-                ),
+                )),
                 ..defined_macro(
                     "import_chunked",
                     &["model_name", "chunk_key"],
                     MacroOrigin::Project {
                         file: link("macros/import_chunked.sql"),
+                    },
+                )
+            }))),
+        ),
+        (
+            "macro",
+            Whole(Card::Macro(MacroFacts::Defined(DefinedMacro {
+                rendered: Some(Rendered::NotShown { variable: None }),
+                ..defined_macro(
+                    "pick_column",
+                    &["name"],
+                    MacroOrigin::Project {
+                        file: link("macros/pick_column.sql"),
+                    },
+                )
+            }))),
+        ),
+        (
+            "macro",
+            Whole(Card::Macro(MacroFacts::Defined(DefinedMacro {
+                rendered: Some(Rendered::NotShown {
+                    variable: Some("S2_TOKEN".to_string()),
+                }),
+                ..defined_macro(
+                    "get_env",
+                    &["name"],
+                    MacroOrigin::Project {
+                        file: link("macros/get_env.sql"),
                     },
                 )
             }))),
@@ -457,7 +485,7 @@ fn golden_cards() -> Vec<(&'static str, Expected)> {
             "setting",
             Whole(Card::Setting(SettingFacts {
                 setting: setting("shard_key"),
-                value: Some("hub_customer_hkey".to_string()),
+                value: Some(Here::Value("hub_customer_hkey".to_string())),
                 link: None,
             })),
         ),
@@ -465,7 +493,7 @@ fn golden_cards() -> Vec<(&'static str, Expected)> {
             "setting",
             Whole(Card::Setting(SettingFacts {
                 setting: setting("chunks"),
-                value: Some("4".to_string()),
+                value: Some(Here::Value("4".to_string())),
                 link: Some(link("Show Chunk Plan")),
             })),
         ),
@@ -473,7 +501,23 @@ fn golden_cards() -> Vec<(&'static str, Expected)> {
             "setting",
             Whole(Card::Setting(SettingFacts {
                 setting: setting("full_refresh_strategy"),
-                value: Some("swap".to_string()),
+                value: Some(Here::Value("swap".to_string())),
+                link: None,
+            })),
+        ),
+        (
+            "setting",
+            Whole(Card::Setting(SettingFacts {
+                setting: setting("tags"),
+                value: Some(Here::Written("{{ env_var('S2_TAG') }}".to_string())),
+                link: None,
+            })),
+        ),
+        (
+            "setting",
+            Whole(Card::Setting(SettingFacts {
+                setting: setting("tags"),
+                value: Some(Here::Withheld),
                 link: None,
             })),
         ),
@@ -582,7 +626,7 @@ fn wide_table(columns: usize) -> TableFacts {
 fn every_card_of_the_golden_is_rendered_word_for_word() {
     let blocks = golden_blocks();
     let cards = golden_cards();
-    assert_eq!(blocks.len(), 40, "blocks in hovers.md");
+    assert_eq!(blocks.len(), 44, "blocks in hovers.md");
     assert_eq!(cards.len(), blocks.len(), "a card for every block");
     for ((section, block), (card_section, expected)) in blocks.iter().zip(&cards) {
         assert_eq!(section, card_section, "{block}");
@@ -871,7 +915,7 @@ fn code_stops_at_three_lines() {
     assert!(three.contains("```sql\na\n+ b\n+ c\n```"), "{three}");
 
     let rendered = plain(&Card::Macro(MacroFacts::Defined(DefinedMacro {
-        rendered: Some("one\ntwo\nthree\nfour\nfive".to_string()),
+        rendered: Some(Rendered::Text("one\ntwo\nthree\nfour\nfive".to_string())),
         ..defined_macro("m", &[], MacroOrigin::Dbt)
     })));
     assert!(rendered.contains("one\ntwo\nthree …\n```"), "{rendered}");
@@ -966,7 +1010,7 @@ fn fullest_cards() -> Vec<Card> {
         }),
         Card::Macro(MacroFacts::Defined(DefinedMacro {
             description: Some(long.clone()),
-            rendered: Some(expression.to_string()),
+            rendered: Some(Rendered::Text(expression.to_string())),
             ..defined_macro(
                 "m",
                 &["a", "b"],
@@ -977,7 +1021,7 @@ fn fullest_cards() -> Vec<Card> {
         })),
         Card::Setting(SettingFacts {
             setting: setting("chunks"),
-            value: Some("8".to_string()),
+            value: Some(Here::Value("8".to_string())),
             link: Some(link("Show Chunk Plan")),
         }),
     ]
@@ -1000,7 +1044,7 @@ fn no_card_is_longer_than_twelve_lines() {
     cards.extend(SETTINGS.iter().map(|setting| {
         Card::Setting(SettingFacts {
             setting,
-            value: Some("x".to_string()),
+            value: Some(Here::Value("x".to_string())),
             link: None,
         })
     }));
@@ -1493,7 +1537,7 @@ fn markdown_in_a_name_is_escaped() {
 fn a_macro_whose_parameters_are_not_known_has_no_parentheses() {
     let card = plain(&Card::Macro(MacroFacts::Defined(DefinedMacro {
         parameters: None,
-        rendered: Some("where 1 = 1".to_string()),
+        rendered: Some(Rendered::Text("where 1 = 1".to_string())),
         ..defined_macro("chunk_where", &[], MacroOrigin::Adapter)
     })));
     assert_eq!(
@@ -1509,54 +1553,6 @@ fn a_macro_whose_parameters_are_not_known_has_no_parentheses() {
         none.starts_with("**is_incremental**() · macro · dbt"),
         "{none}"
     );
-}
-
-fn hidden(value: &str, name: &str) -> HiddenValue {
-    HiddenValue {
-        value: value.to_string(),
-        shown_as: format!("env_var('{name}')"),
-    }
-}
-
-#[test]
-fn a_value_of_the_environment_is_replaced_by_its_call() {
-    let hide = |text: &str| {
-        hide_values(
-            text,
-            &[
-                hidden("s3cr3t-token", "DBT_ENV_SECRET_TOKEN"),
-                hidden("s3cr3t-token-2", "DBT_ENV_SECRET_OTHER"),
-                hidden("two  words", "SPACED"),
-                hidden("a_b*c", "MARKED"),
-                hidden("dev", "SHORT"),
-            ],
-        )
-    };
-    assert_eq!(
-        hide("```sql\n's3cr3t-token' as t, 's3cr3t-token-2' as u\n```\n"),
-        "```sql\n'env_var('DBT_ENV_SECRET_TOKEN')' as t, 'env_var('DBT_ENV_SECRET_OTHER')' as u\n```\n"
-    );
-    assert_eq!(hide("owner two words here"), "owner env_var('SPACED') here");
-    assert_eq!(hide("a_b\\*c"), "env_var('MARKED')");
-    assert_eq!(hide("a_b*c"), "env_var('MARKED')");
-    assert_eq!(hide("select 'dev'"), "select 'dev'");
-    assert_eq!(hide("né 日本"), "né 日本");
-}
-
-#[test]
-fn a_card_that_holds_a_value_of_the_environment_shows_the_call() {
-    let card = Card::Column(ColumnFacts {
-        name: "token".to_string(),
-        made: Some(Made::Constant),
-        expression: Some("'s3cr3t-token'".to_string()),
-        ..ColumnFacts::default()
-    });
-    let shown = hide_values(
-        &render_card(&card),
-        &[hidden("s3cr3t-token", "DBT_ENV_SECRET_TOKEN")],
-    );
-    assert!(!shown.contains("s3cr3t"), "{shown}");
-    assert!(shown.contains("env_var('DBT_ENV_SECRET_TOKEN')"), "{shown}");
 }
 
 #[test]
@@ -1621,28 +1617,44 @@ fn the_engines_words_of_a_caveat_stay_in_one_paragraph_without_markup() {
 }
 
 #[test]
-fn a_value_is_hidden_only_where_it_stands_as_a_whole_token() {
-    let hide = |text: &str| {
-        hide_values(
-            text,
-            &[hidden("prod", "ENVIRONMENT"), hidden("tok-9f8e", "TOKEN")],
-        )
+fn a_macro_call_after_a_read_of_the_environment_says_why_it_shows_no_output() {
+    let card = |variable: Option<&str>| {
+        plain(&Card::Macro(MacroFacts::Defined(DefinedMacro {
+            rendered: Some(Rendered::NotShown {
+                variable: variable.map(str::to_string),
+            }),
+            ..defined_macro("get_token", &["name"], MacroOrigin::Dbt)
+        })))
     };
-    let call = "env_var('ENVIRONMENT')";
     assert_eq!(
-        hide(
-            "select product, prod_orders, producer, 'prod', x_prod, prod2, 'a prod b', prod.orders, `prod`"
-        ),
-        format!(
-            "select product, prod_orders, producer, '{call}', x_prod, prod2, 'a {call} b', {call}.orders, `{call}`"
-        )
+        card(None),
+        "**get_token**(name) · macro · dbt\n\nWhat it renders to is not shown: the environment is read here or earlier in this file."
     );
-    assert_eq!(hide("'prod'"), format!("'{call}'"));
-    assert_eq!(hide("prod"), call);
-    assert_eq!(hide("reproduce prodigy"), "reproduce prodigy");
-    let token = "env_var('TOKEN')";
     assert_eq!(
-        hide("'tok-9f8e' xtok-9f8e tok-9f8ex a-tok-9f8e"),
-        format!("'{token}' xtok-9f8e tok-9f8ex a-{token}")
+        card(Some("S2_TOKEN")),
+        "**get_token**(name) · macro · dbt\n\nWhat it renders to is not shown: the environment variable `S2_TOKEN` is read here or earlier in this file."
+    );
+}
+
+#[test]
+fn a_setting_set_from_the_environment_shows_the_text_that_set_it_or_says_so() {
+    let card = |value: Here| {
+        plain(&Card::Setting(SettingFacts {
+            setting: find_setting("tags").unwrap(),
+            value: Some(value),
+            link: None,
+        }))
+    };
+    let written = card(Here::Written("[env_var('S2_TAG'), 'a']".to_string()));
+    assert!(
+        written.ends_with("\nHere, as written: \\[env_var('S2_TAG'), 'a'\\]"),
+        "{written}"
+    );
+    let unknown = card(Here::Withheld);
+    assert!(
+        unknown.ends_with(
+            "\nHere: not shown. This file reads the environment, and the value may come from it."
+        ),
+        "{unknown}"
     );
 }

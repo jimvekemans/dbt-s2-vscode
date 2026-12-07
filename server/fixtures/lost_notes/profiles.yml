@@ -1,0 +1,12 @@
+lost_notes:
+  target: default
+  outputs:
+    default:
+      type: singlestore
+      host: "{{ env_var('LOST_HOST') }}"
+      port: 3306
+      user: "{{ env_var('LOST_USER') }}"
+      password: "{{ env_var('LOST_PASS') }}"
+      database: analytics
+      schema: "{{ env_var('LOST_USER') }}"
+      threads: 2

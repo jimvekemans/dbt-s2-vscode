@@ -1,0 +1,11 @@
+name: lost_notes
+version: "1.0.0"
+config-version: 2
+profile: lost_notes
+
+model-paths: ["models"]
+macro-paths: ["macros"]
+
+models:
+  lost_notes:
+    +materialized: view

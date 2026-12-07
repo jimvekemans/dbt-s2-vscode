@@ -8,16 +8,17 @@ mod steps;
 mod table;
 mod typing;
 mod words;
+mod written;
 mod yaml;
 
 use std::collections::BTreeSet;
 use std::path::Path;
 
 use lsp_types::{Diagnostic, NumberOrString, Position};
-use s2_cards::{Card, UnknownNameFacts};
-use s2_sourcemap::TextSpan;
+use s2_cards::{Card, Rendered, UnknownNameFacts};
+use s2_sourcemap::{TemplateLocation, TextSpan};
 
-use crate::analysis::Analysis;
+use crate::analysis::{Analysis, RenderIndex};
 use crate::reading::{ModelView, OnScreen};
 use find::{SqlSubject, TextSubject, find_sql_subject, find_text_subject};
 use steps::{describe_alias, describe_star};
@@ -213,7 +214,7 @@ fn find_closing(text: &str, open: usize) -> Option<usize> {
 }
 
 /// What the macro call under `offset` rendered to, in the analysed text.
-fn find_rendered_text(view: &ModelView, offset: usize) -> Option<String> {
+fn find_rendered_text(view: &ModelView, offset: usize) -> Option<Rendered> {
     let render = view.render()?;
     let analysed = view.change.back(offset)?;
     render
@@ -221,11 +222,38 @@ fn find_rendered_text(view: &ModelView, offset: usize) -> Option<String> {
         .into_iter()
         .find_map(|hit| match hit {
             crate::analysis::CompiledHit::MacroOutput(output) => {
-                let text = render.compiled.slice(output).trim();
-                (!text.is_empty()).then(|| text.to_string())
+                let written = render.compiled.slice(output);
+                (!written.trim().is_empty())
+                    .then(|| describe_rendered(view, render, output))
             }
             crate::analysis::CompiledHit::Exact(_) => None,
         })
+}
+
+fn describe_rendered(
+    view: &ModelView,
+    render: &RenderIndex,
+    output: TextSpan,
+) -> Rendered {
+    if !render.is_read_before(output) {
+        let text = render.show_compiled(&view.file.template, output);
+        return Rendered::Text(text.trim().to_string());
+    }
+    let call = match render.template_location(output) {
+        TemplateLocation::InsideMacroCall { call } => view.file.template.slice(call),
+        _ => "",
+    };
+    let variable = render
+        .find_environment_variable()
+        .filter(|name| name.chars().all(|c| c.is_alphanumeric() || c == '_'))
+        .filter(|name| {
+            [format!("'{name}'"), format!("\"{name}\"")]
+                .iter()
+                .any(|literal| call.contains(literal.as_str()))
+        });
+    Rendered::NotShown {
+        variable: variable.map(str::to_string),
+    }
 }
 
 fn describe_sql_subject(view: &ModelView, subject: SqlSubject) -> Option<Card> {

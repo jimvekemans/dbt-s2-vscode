@@ -490,6 +490,7 @@ fn macro_project() -> (ProjectSnapshot, String) {
                 rendered: TextSpan::new(5 + output.len(), compiled.len()),
             },
         ],
+        ..RenderSpans::default()
     };
     let mut project = shop_project();
     let node = project.nodes.get_mut(&model_id("stg_customers")).unwrap();

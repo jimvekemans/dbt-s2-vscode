@@ -82,6 +82,182 @@ pub struct NodeConfig {
     pub contract: Contract,
     /// `meta.dbt_s2.allow`: lint rules this model opts out of.
     pub allowed_rules: Vec<String>,
+    /// The settings something that reads the environment set, whose values this config
+    /// does not keep, with the text that set each when it is known.
+    pub from_environment: BTreeMap<String, Option<String>>,
+}
+
+/// A setting that holds text from a render: its key, the key of `config()` or of a
+/// properties file that sets it, and the texts it holds, none when it is not set.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Setting {
+    pub key: &'static str,
+    pub config_key: &'static str,
+    pub texts: Vec<String>,
+}
+
+impl NodeConfig {
+    /// Every field of the config but the few that nothing decides. Naming each field here
+    /// is what makes a new one a decision: it is a setting, or it is listed as not.
+    pub fn settings(&self) -> Vec<Setting> {
+        let NodeConfig {
+            // A truth value, a kind from a closed list, and the record of what was dropped.
+            enabled: _,
+            materialization: _,
+            contract: _,
+            from_environment: _,
+            shard_key,
+            sort_key,
+            chunks,
+            full_refresh_strategy,
+            tags,
+            node_color,
+            primary_key,
+            unique_table_key,
+            fulltext_key,
+            unique_key,
+            indexes,
+            table_kind,
+            storage,
+            incremental_strategy,
+            chunk_output_by,
+            allowed_rules,
+        } = self;
+        let setting =
+            |key: &'static str, config_key: &'static str, texts: Vec<String>| Setting {
+                key,
+                config_key,
+                texts,
+            };
+        let one = |text: &Option<String>| text.iter().cloned().collect::<Vec<String>>();
+        vec![
+            setting("shard_key", "shard_key", shard_key.clone()),
+            setting("sort_key", "sort_key", sort_key.clone()),
+            setting("primary_key", "primary_key", primary_key.clone()),
+            setting(
+                "unique_table_key",
+                "unique_table_key",
+                unique_table_key.clone(),
+            ),
+            setting("fulltext_key", "fulltext_key", fulltext_key.clone()),
+            setting("unique_key", "unique_key", unique_key.clone()),
+            setting("tags", "tags", tags.clone()),
+            setting(
+                "full_refresh_strategy",
+                "full_refresh_strategy",
+                one(full_refresh_strategy),
+            ),
+            setting(
+                "chunks",
+                "chunks",
+                chunks.iter().map(|chunks| chunks.to_string()).collect(),
+            ),
+            setting("chunk_output_by", "chunk_output_by", one(chunk_output_by)),
+            setting(
+                "incremental_strategy",
+                "incremental_strategy",
+                one(incremental_strategy),
+            ),
+            setting(
+                "reference",
+                "reference",
+                (*table_kind == TableKind::Reference)
+                    .then(|| "true".to_string())
+                    .into_iter()
+                    .collect(),
+            ),
+            setting(
+                "storage_type",
+                "storage_type",
+                vec![
+                    match storage {
+                        Storage::Columnstore => "columnstore",
+                        Storage::Rowstore => "rowstore",
+                    }
+                    .to_string(),
+                ],
+            ),
+            setting(
+                "indexes",
+                "indexes",
+                indexes
+                    .iter()
+                    .flat_map(|index| index.columns.iter().cloned())
+                    .collect(),
+            ),
+            setting("node_color", "docs", one(node_color)),
+            setting("allowed_rules", "meta", allowed_rules.clone()),
+        ]
+    }
+
+    /// The value of a setting as a card words it; `None` when it has none.
+    pub fn read_setting(&self, key: &str) -> Option<String> {
+        let list = |names: &[String]| (!names.is_empty()).then(|| names.join(", "));
+        match key {
+            "materialized" => match self.materialization {
+                Materialization::Table => Some("table".to_string()),
+                Materialization::View => Some("view".to_string()),
+                Materialization::Incremental => Some("incremental".to_string()),
+                Materialization::Ephemeral => Some("ephemeral".to_string()),
+                Materialization::Seed | Materialization::Other => None,
+            },
+            "shard_key" => list(&self.shard_key),
+            "sort_key" => list(&self.sort_key),
+            "primary_key" => list(&self.primary_key),
+            "unique_table_key" => list(&self.unique_table_key),
+            "fulltext_key" => list(&self.fulltext_key),
+            "unique_key" => list(&self.unique_key),
+            "tags" => list(&self.tags),
+            "full_refresh_strategy" => self.full_refresh_strategy.clone(),
+            "chunks" => self.chunks.map(|chunks| chunks.to_string()),
+            "chunk_output_by" => self.chunk_output_by.clone(),
+            "incremental_strategy" => self.incremental_strategy.clone(),
+            "reference" => {
+                (self.table_kind == TableKind::Reference).then(|| "true".to_string())
+            }
+            "storage_type" => Some(
+                match self.storage {
+                    Storage::Columnstore => "columnstore",
+                    Storage::Rowstore => "rowstore",
+                }
+                .to_string(),
+            ),
+            _ => None,
+        }
+    }
+
+    /// Whether the config does not keep the value of one of `keys`: something that reads
+    /// the environment set it.
+    pub fn has_dropped(&self, keys: &[&str]) -> bool {
+        keys.iter()
+            .any(|key| self.from_environment.contains_key(*key))
+    }
+
+    /// Forgets the value of a setting that read the environment, and notes `written`, the
+    /// text that set it, when it is known.
+    pub fn drop_setting(&mut self, key: &str, written: Option<String>) {
+        match key {
+            "materialized" => self.materialization = Materialization::Other,
+            "shard_key" => self.shard_key.clear(),
+            "sort_key" => self.sort_key.clear(),
+            "primary_key" => self.primary_key.clear(),
+            "unique_table_key" => self.unique_table_key.clear(),
+            "fulltext_key" => self.fulltext_key.clear(),
+            "unique_key" => self.unique_key.clear(),
+            "tags" => self.tags.clear(),
+            "full_refresh_strategy" => self.full_refresh_strategy = None,
+            "chunks" => self.chunks = None,
+            "chunk_output_by" => self.chunk_output_by = None,
+            "incremental_strategy" => self.incremental_strategy = None,
+            "reference" => self.table_kind = TableKind::Sharded,
+            "storage_type" => self.storage = Storage::Columnstore,
+            "indexes" => self.indexes.clear(),
+            "node_color" => self.node_color = None,
+            "allowed_rules" => self.allowed_rules.clear(),
+            _ => return,
+        }
+        self.from_environment.insert(key.to_string(), written);
+    }
 }
 
 impl Default for NodeConfig {
@@ -106,6 +282,7 @@ impl Default for NodeConfig {
             chunk_output_by: None,
             contract: Contract::NotEnforced,
             allowed_rules: Vec::new(),
+            from_environment: BTreeMap::new(),
         }
     }
 }

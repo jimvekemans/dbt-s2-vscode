@@ -4,7 +4,7 @@ members = ["crates/*", "bins/*", "spikes/engine-spike", "spikes/live-spike", "sp
 
 [workspace.package]
 edition = "2024"
-version = "0.4.1"
+version = "0.5.0"
 publish = false
 
 [workspace.dependencies]

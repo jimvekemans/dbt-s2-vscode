@@ -14,7 +14,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 
 use s2_project::{CompiledRender, NodeId, RenderVariant};
-use s2_sourcemap::{RenderSpans, SourceMap, SpanPair, TextSpan};
+use s2_sourcemap::{EnvironmentRead, RenderSpans, SourceMap, SpanPair, TextSpan};
 
 use crate::{RenderFailure, RenderModel};
 
@@ -147,6 +147,7 @@ impl VaultRenderer {
         let spans = RenderSpans {
             macro_calls: out.calls,
             literal_runs: out.runs,
+            environment: EnvironmentRead::Never,
         };
         Ok((out.text, spans))
     }
