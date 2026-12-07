@@ -36,7 +36,7 @@ const FRESH_PROCESS: &str = "DBT_S2_TEST_FRESH_PROCESS";
 
 type Test = (&'static str, fn());
 
-const TESTS: [Test; 47] = [
+const TESTS: [Test; 48] = [
     (
         "nothing_connects_before_an_explicit_go_live",
         nothing_connects_before_an_explicit_go_live,
@@ -157,6 +157,10 @@ const TESTS: [Test; 47] = [
     (
         "live_requests_after_shutdown_are_refused",
         live_requests_after_shutdown_are_refused,
+    ),
+    (
+        "a_scratch_run_quotes_the_names_the_project_gives",
+        a_scratch_run_quotes_the_names_the_project_gives,
     ),
     (
         "a_scratch_write_is_refused_with_its_reason",
@@ -1777,6 +1781,14 @@ fn engine_types_go_when_the_target_changes() {
     let id = client.check(file);
     client.wait_for_answer(&id).unwrap();
     assert!(hover_on_amount(&mut client).contains("decimal(20,4)"));
+    client.save_replacing("models/staging/stg_payments.sql", "select *", "select  *");
+    client.request("dbtS2/reindex", Value::Null);
+    client.wait_for_status("indexing", |status| status["phase"] == "indexing");
+    client.wait_until_ready();
+    assert!(
+        hover_on_amount(&mut client).contains("decimal(20,4)"),
+        "an unrelated save and a reindex keep the types"
+    );
     let profiles = client.project.join("profiles.yml");
     let text = std::fs::read_to_string(&profiles).unwrap();
     std::fs::write(
@@ -2350,6 +2362,37 @@ fn live_requests_after_shutdown_are_refused() {
     assert_eq!(connector.warehouse.sent().len(), sent, "nothing was sent");
     client.notify("exit", Value::Null);
     client.server.take().unwrap().join().unwrap();
+}
+
+fn a_scratch_run_quotes_the_names_the_project_gives() {
+    let (mut client, _) = start_live_client("scratch-quoting");
+    client.save_replacing(
+        "models/sources.yml",
+        "      - name: raw_payments\n",
+        "      - name: raw_payments\n      - name: odd_table\n        identifier: \"odd-name\"\n",
+    );
+    let uri = open_scratch(
+        &mut client,
+        "select * from {{ source('shop', 'odd_table') }}\n",
+    );
+    let started = Instant::now();
+    let result = loop {
+        let result = run_scratch(&mut client, &uri, 0);
+        if result["sql"]
+            .as_str()
+            .is_some_and(|sql| sql.contains("dbt_s2_fixture"))
+        {
+            break result;
+        }
+        assert!(started.elapsed() < Duration::from_secs(20), "{result}");
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    let sent = result["sql"].as_str().unwrap();
+    assert!(
+        sent.starts_with("select * from `dbt_s2_fixture`.`odd-name`"),
+        "{sent}"
+    );
+    client.shutdown();
 }
 
 fn a_scratch_write_is_refused_with_its_reason() {
