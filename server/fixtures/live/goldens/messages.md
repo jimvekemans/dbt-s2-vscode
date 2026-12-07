@@ -268,9 +268,11 @@ Not sent: {file} changed since dbt S2 last read the project. Try again once it i
 
 ## save-not-compiling
 
-The same, for a request (a preview too) whose file's save is not read because the project does
-not compile: asked, it is answered as soon as that is known, without waiting out the 5 s.
-Nothing is ever sent or answered from the reading older than the save.
+The same, for a request (a preview too) whose file's save was read and not served because the
+project does not compile, or because the project cannot be read at all: it is answered when it
+is asked, or as soon as that is known, without waiting out the 5 s. A request whose save is
+still to be read waits for that reading. Nothing is ever sent or answered from a reading
+older than the save.
 
 ```
 Not sent: {file} changed since dbt S2 last read the project, and the project does not compile now. Fix what Problems shows, then try again.

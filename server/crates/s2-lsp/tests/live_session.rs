@@ -36,7 +36,7 @@ const FRESH_PROCESS: &str = "DBT_S2_TEST_FRESH_PROCESS";
 
 type Test = (&'static str, fn());
 
-const TESTS: [Test; 48] = [
+const TESTS: [Test; 49] = [
     (
         "nothing_connects_before_an_explicit_go_live",
         nothing_connects_before_an_explicit_go_live,
@@ -129,6 +129,10 @@ const TESTS: [Test; 48] = [
     (
         "a_request_waiting_for_a_save_that_does_not_compile_is_refused",
         a_request_waiting_for_a_save_that_does_not_compile_is_refused,
+    ),
+    (
+        "a_request_asked_after_the_read_failed_is_refused_at_once",
+        a_request_asked_after_the_read_failed_is_refused_at_once,
     ),
     (
         "a_request_waiting_when_the_project_cannot_be_read_is_refused_at_once",
@@ -2091,13 +2095,6 @@ fn a_request_waiting_for_a_save_that_does_not_compile_is_refused() {
             .contains("did not compile")
     );
 
-    let later = client.check(file);
-    let started = Instant::now();
-    assert_eq!(client.wait_for_answer(&later).unwrap_err(), sentence);
-    assert!(
-        started.elapsed() >= Duration::from_secs(5),
-        "the wait ran out"
-    );
     assert_eq!(
         connector.warehouse.described.lock().unwrap().len(),
         described,
@@ -2121,6 +2118,47 @@ fn a_request_waiting_for_a_save_that_does_not_compile_is_refused() {
         planned["sql"].as_str().unwrap().contains("order_status"),
         "the new SQL was explained: {planned}"
     );
+    client.shutdown();
+}
+
+fn a_request_asked_after_the_read_failed_is_refused_at_once() {
+    let (mut client, connector) = start_live_client("asked-after-failed-read");
+    let file = "models/staging/stg_orders.sql";
+    let sentence = golden("save-not-compiling").replace("{file}", file);
+    client.save_replacing(file, "    status,\n", "    status as v5_old_marker,\n");
+    let read = client.check(file);
+    client.wait_for_answer(&read).unwrap();
+    let explained = plan(&mut client, "dbtS2/explainQuery", file, 60);
+    client.save_replacing(
+        file,
+        "{{ source('shop', 'raw_orders') }}",
+        "{{ source('shop', 'raw_orders') }} {{ ref('no_such_model_f') }} -- v5_new_marker",
+    );
+    client.wait_for_status("stale", |status| status["phase"] == "stale");
+    let described = connector.warehouse.described.lock().unwrap().len();
+    let sent = connector.warehouse.sent().len();
+
+    for kind in ["preview", "check", "explain", "profile"] {
+        let started = Instant::now();
+        let id = match kind {
+            "preview" => client.preview(file, json!({"kind": "model"})),
+            "check" => client.check(file),
+            "explain" => explain_model(&mut client, file),
+            _ => profile_explained(&mut client, file, 60, &explained),
+        };
+        assert_eq!(client.wait_for_answer(&id).unwrap_err(), sentence, "{kind}");
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "{kind} is refused when asked, not when the 5 s run out: {:?}",
+            started.elapsed()
+        );
+    }
+    assert_eq!(
+        connector.warehouse.described.lock().unwrap().len(),
+        described,
+        "nothing was checked"
+    );
+    assert_eq!(connector.warehouse.sent().len(), sent, "nothing was sent");
     client.shutdown();
 }
 

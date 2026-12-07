@@ -150,6 +150,9 @@ struct State {
     events: Sender<WorkerEvent>,
     /// Saved files the index worker has not read yet.
     unread_saves: BTreeSet<PathBuf>,
+    /// Saves a reading was published for without serving them (the project did not
+    /// compile), by a hash of the text on disk then.
+    failed_saves: BTreeMap<PathBuf, u64>,
     /// Previews waiting for a save of their model to be read.
     waiting: Vec<WaitingPreview>,
     /// Previews handed to the live worker and not answered yet.
@@ -388,6 +391,7 @@ pub fn run(
         next_format_run: 0,
         events: format_events,
         unread_saves: BTreeSet::new(),
+        failed_saves: BTreeMap::new(),
         waiting: Vec::new(),
         running: HashMap::new(),
         next_result_id: 0,
@@ -1266,7 +1270,24 @@ fn apply_event(connection: &Connection, state: &mut State, event: WorkerEvent) {
             for uri in state.dbt.take_restored() {
                 republish_diagnostics(connection, state, &uri);
             }
-            state.unread_saves.clear();
+            let stale = state.analysis.as_ref().is_some_and(Analysis::is_stale);
+            state.phase = Some(match stale {
+                true => StatusPhase::Stale,
+                false => StatusPhase::Ready,
+            });
+            match stale {
+                true => {
+                    for path in std::mem::take(&mut state.unread_saves) {
+                        if let Some(hash) = hash_text_of(&path) {
+                            state.failed_saves.insert(path, hash);
+                        }
+                    }
+                }
+                false => {
+                    state.unread_saves.clear();
+                    state.failed_saves.clear();
+                }
+            }
             release_waiting(connection, state, Road::Published);
             refresh_code_lenses(connection, state);
             refresh_reading_aids(connection, state);
@@ -1831,6 +1852,10 @@ fn start_preview(
     if let Some(no_lineage) = find_no_lineage(analysis, &path) {
         return Some(refuse_no_lineage(id, no_lineage));
     }
+    let wait = find_wait(state, &uri, Road::Asked);
+    if let Wait::Refused(sentence) = wait {
+        return Some(refuse_unread_save(id, sentence));
+    }
     for (_, token) in state.running.iter() {
         token.cancel();
     }
@@ -1847,9 +1872,9 @@ fn start_preview(
         token: Arc::new(CancelToken::default()),
         deadline: Instant::now() + SAVE_WAIT,
     };
-    match state.unread_saves.contains(&path) {
-        true => state.waiting.push(waiting),
-        false => hand_to_live_worker(connection, state, waiting),
+    match wait {
+        Wait::Read => hand_to_live_worker(connection, state, waiting),
+        Wait::Goes | Wait::Refused(_) => state.waiting.push(waiting),
     }
     None
 }
@@ -1949,6 +1974,10 @@ fn start_plan(
         let not_ready = describe_project_not_ready(state.phase, &state.status_message);
         return Some(refuse_no_lineage(id, not_ready));
     };
+    let wait = find_wait(state, &uri, Road::Asked);
+    if let Wait::Refused(sentence) = wait {
+        return Some(refuse_unread_save(id, sentence));
+    }
     let job = PlanJob {
         id: id.clone(),
         kind,
@@ -1960,10 +1989,11 @@ fn start_plan(
     };
     cancel_previews(connection, state);
     state.running.insert(id, job.token.clone());
-    let unread = path_from_uri(&uri).is_some_and(|path| is_save_unread(state, &path));
-    match unread {
-        true => state.waiting_plans.push((Instant::now() + SAVE_WAIT, job)),
-        false => send_plan_job(state, job),
+    match wait {
+        Wait::Read => send_plan_job(state, job),
+        Wait::Goes | Wait::Refused(_) => {
+            state.waiting_plans.push((Instant::now() + SAVE_WAIT, job));
+        }
     }
     None
 }
@@ -2135,6 +2165,10 @@ fn start_check(
         );
     };
     let analysis = analysis.clone();
+    let wait = find_wait(state, &uri, Road::Asked);
+    if let Wait::Refused(sentence) = wait {
+        return Some(refuse_unread_save(id, sentence));
+    }
     cancel_checks(connection, state, Some(&uri));
     let job = CheckJob {
         id,
@@ -2145,9 +2179,11 @@ fn start_check(
         token: Arc::new(CancelToken::default()),
         full_reads: state.full_reads,
     };
-    match is_save_unread(state, &path) {
-        true => state.checks.waiting.push((Instant::now() + SAVE_WAIT, job)),
-        false => hand_check_to_live_worker(state, job),
+    match wait {
+        Wait::Read => hand_check_to_live_worker(state, job),
+        Wait::Goes | Wait::Refused(_) => {
+            state.checks.waiting.push((Instant::now() + SAVE_WAIT, job));
+        }
     }
     None
 }
@@ -2170,9 +2206,11 @@ fn is_save_unread(state: &State, path: &std::path::Path) -> bool {
     }
 }
 
-/// What ended the wait of the requests that wait for a save to be read.
+/// What asks whether a request goes on: it was just made, or what ended its wait.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Road {
+    /// The request was just made.
+    Asked,
     /// A reading was published.
     Published,
     /// The project could not be read at all.
@@ -2181,14 +2219,23 @@ enum Road {
     TimeOut,
 }
 
-/// What a waiting request does when its road comes.
+/// What a request does on its road.
 enum Wait {
     /// The reading holds its save: it goes on, with the newest analysis.
     Read,
-    /// Another reading is on its way: it waits on.
+    /// A reading that may bring its text is on its way, or the editor's save notification
+    /// may still come: it waits on.
     Goes,
     /// Nothing is sent: this is why.
     Refused(String),
+}
+
+fn hash_text_of(path: &std::path::Path) -> Option<u64> {
+    use std::hash::{Hash, Hasher};
+    let text = std::fs::read_to_string(path).ok()?;
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    text.hash(&mut hasher);
+    Some(hasher.finish())
 }
 
 fn find_wait(state: &State, uri: &str, road: Road) -> Wait {
@@ -2198,25 +2245,43 @@ fn find_wait(state: &State, uri: &str, road: Road) -> Wait {
     if !is_save_unread(state, &path) {
         return Wait::Read;
     }
-    let stale = state.analysis.as_ref().is_some_and(Analysis::is_stale);
-    let not_compiling = match road {
-        Road::ReadFailed => true,
-        Road::Published => stale,
-        Road::TimeOut => stale || state.phase == Some(StatusPhase::Error),
-    };
     let shown = path.strip_prefix(&state.root).unwrap_or(&path);
-    match (not_compiling, road) {
-        (true, _) => Wait::Refused(format!(
+    let not_compiling = || {
+        Wait::Refused(format!(
             "Not sent: {} changed since dbt S2 last read the project, and the project \
              does not compile now. Fix what Problems shows, then try again.",
             shown.display()
-        )),
-        (false, Road::TimeOut) => Wait::Refused(format!(
+        ))
+    };
+    let not_read = || {
+        Wait::Refused(format!(
             "Not sent: {} changed since dbt S2 last read the project. Try again once it \
              is read.",
             shown.display()
-        )),
-        (false, _) => Wait::Goes,
+        ))
+    };
+    if state.unread_saves.contains(&path) {
+        return match road {
+            Road::TimeOut => not_read(),
+            _ => Wait::Goes,
+        };
+    }
+    let failed_text = state
+        .failed_saves
+        .get(&path)
+        .is_some_and(|hash| Some(*hash) == hash_text_of(&path));
+    let stale = state.analysis.as_ref().is_some_and(Analysis::is_stale);
+    let read_just_failed = match road {
+        Road::ReadFailed => true,
+        Road::Published | Road::TimeOut => stale,
+        Road::Asked => false,
+    };
+    if read_just_failed || state.phase == Some(StatusPhase::Error) || failed_text {
+        return not_compiling();
+    }
+    match road {
+        Road::TimeOut => not_read(),
+        Road::Asked | Road::Published | Road::ReadFailed => Wait::Goes,
     }
 }
 
