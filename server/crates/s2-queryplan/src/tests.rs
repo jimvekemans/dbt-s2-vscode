@@ -139,3 +139,43 @@ fn the_estimate_never_overflows() {
     let tree = read_explain_json(json).unwrap();
     assert_eq!(estimate_rows_read(&tree), u64::MAX);
 }
+
+/// A chain of `steps` steps, each the only input of the one above it.
+fn nested_plan(steps: usize) -> String {
+    let mut json = String::from(r#"{"explain":["#);
+    for _ in 1..steps {
+        json.push_str(r#"{"executor":"Project","inputs":["#);
+    }
+    json.push_str(r#"{"executor":"ColumnStoreScan","table":"t","db":"d","est_table_rows":"1,000"}"#);
+    for _ in 1..steps {
+        json.push_str("]}");
+    }
+    json.push_str("]}");
+    json
+}
+
+fn depth_of(node: &PlanNode) -> usize {
+    1 + node.children.iter().map(depth_of).max().unwrap_or(0)
+}
+
+#[test]
+fn a_plan_is_read_up_to_a_thousand_steps_deep() {
+    let read = std::thread::Builder::new()
+        .stack_size(128 * 1024 * 1024)
+        .spawn(|| {
+            let tree = read_explain_json(&nested_plan(500)).unwrap();
+            let deep = depth_of(&tree.roots[0]);
+            let thousand = read_explain_json(&nested_plan(1_000)).map(|_| ());
+            let refused = read_explain_json(&nested_plan(1_001)).unwrap_err();
+            (deep, thousand, refused.to_string())
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+    assert_eq!(read.0, 500);
+    assert_eq!(read.1, Ok(()));
+    assert_eq!(
+        read.2,
+        "the plan is more than 1,000 steps deep, the most dbt S2 reads"
+    );
+}

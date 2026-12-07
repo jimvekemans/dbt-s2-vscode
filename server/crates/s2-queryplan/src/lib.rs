@@ -2,7 +2,12 @@
 //! rows and time each step took. Steps that move rows between leaves are flagged with
 //! one plain sentence. Pure: nothing here connects.
 
+use serde::Deserialize;
 use serde_json::{Map, Value};
+
+/// The deepest plan read, in steps. Reading it takes a deep stack: callers run on
+/// `s2_sql::WORK_STACK_BYTES`.
+pub const MAX_PLAN_DEPTH: usize = 1_000;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PlanTree {
@@ -55,6 +60,8 @@ pub enum PlanError {
     NotJson(String),
     #[error("the plan has no `{0}` list of steps")]
     NoSteps(&'static str),
+    #[error("the plan is more than 1,000 steps deep, the most dbt S2 reads")]
+    TooDeep,
 }
 
 pub fn read_explain_json(json: &str) -> Result<PlanTree, PlanError> {
@@ -67,19 +74,54 @@ pub fn read_profile_json(json: &str) -> Result<PlanTree, PlanError> {
 }
 
 fn read_steps(json: &str, key: &'static str) -> Result<PlanTree, PlanError> {
-    let value: Value = serde_json::from_str(json)
-        .map_err(|error| PlanError::NotJson(error.to_string()))?;
+    // Two levels of JSON per step, and a few more for the list and a step's own values.
+    if measure_nesting(json) > 2 * MAX_PLAN_DEPTH + 8 {
+        return Err(PlanError::TooDeep);
+    }
+    let not_json = |error: serde_json::Error| PlanError::NotJson(error.to_string());
+    let mut deserializer = serde_json::Deserializer::from_str(json);
+    deserializer.disable_recursion_limit();
+    let value = Value::deserialize(&mut deserializer).map_err(not_json)?;
+    deserializer.end().map_err(not_json)?;
     let steps = value
         .get(key)
         .and_then(Value::as_array)
         .ok_or(PlanError::NoSteps(key))?;
-    Ok(PlanTree {
+    let tree = PlanTree {
         roots: steps
             .iter()
             .filter_map(Value::as_object)
             .map(read_node)
             .collect(),
-    })
+    };
+    match tree.roots.iter().map(measure_depth).max().unwrap_or(0) > MAX_PLAN_DEPTH {
+        true => Err(PlanError::TooDeep),
+        false => Ok(tree),
+    }
+}
+
+/// The deepest nesting of brackets outside strings.
+fn measure_nesting(json: &str) -> usize {
+    let (mut depth, mut deepest, mut in_string, mut escaped) =
+        (0usize, 0, false, false);
+    for byte in json.bytes() {
+        match (in_string, byte) {
+            (true, _) if escaped => escaped = false,
+            (true, b'\\') => escaped = true,
+            (true, b'"') | (false, b'"') => in_string = !in_string,
+            (false, b'{' | b'[') => {
+                depth += 1;
+                deepest = deepest.max(depth);
+            }
+            (false, b'}' | b']') => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+    }
+    deepest
+}
+
+fn measure_depth(node: &PlanNode) -> usize {
+    1 + node.children.iter().map(measure_depth).max().unwrap_or(0)
 }
 
 fn read_node(step: &Map<String, Value>) -> PlanNode {

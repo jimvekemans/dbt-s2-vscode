@@ -344,6 +344,14 @@ Profile customer_orders?
 This runs the whole query: about 400,000 rows are read and then discarded. It stops after 120 s.
 ```
 
+## plan-too-deep
+
+In the Query Plan view, when SingleStore's plan nests more steps than dbt S2 reads.
+
+```
+SingleStore's plan could not be read: the plan is more than 1,000 steps deep, the most dbt S2 reads.
+```
+
 ## refusal reasons
 
 What the guard says for each reason, after `Not sent: `. `<…>` is filled in.

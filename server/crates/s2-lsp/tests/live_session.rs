@@ -36,7 +36,7 @@ const FRESH_PROCESS: &str = "DBT_S2_TEST_FRESH_PROCESS";
 
 type Test = (&'static str, fn());
 
-const TESTS: [Test; 30] = [
+const TESTS: [Test; 31] = [
     (
         "nothing_connects_before_an_explicit_go_live",
         nothing_connects_before_an_explicit_go_live,
@@ -117,6 +117,10 @@ const TESTS: [Test; 30] = [
     (
         "profile_asks_first_with_the_estimate",
         profile_asks_first_with_the_estimate,
+    ),
+    (
+        "a_plan_is_read_up_to_a_thousand_steps_deep",
+        a_plan_is_read_up_to_a_thousand_steps_deep,
     ),
     (
         "a_profile_past_the_time_limit_is_stopped",
@@ -586,6 +590,15 @@ impl Warehouse for ShopWarehouse {
         );
         let batch = match sql {
             _ if sql.contains("information_schema.tables") => Self::table_rows(sql),
+            _ if sql.starts_with("explain json ") && sql.contains("deep_plan_") => {
+                let steps = sql
+                    .split("deep_plan_")
+                    .nth(1)
+                    .and_then(|rest| rest.split('\'').next())
+                    .and_then(|steps| steps.parse().ok())
+                    .unwrap_or(1);
+                Self::one_text(&nested_plan(steps))
+            }
             _ if sql.starts_with("explain json ") => {
                 Self::one_text(&plan_fixture("explain"))
             }
@@ -787,10 +800,29 @@ impl Client {
         self.send(Notification::new(method.to_string(), params).into());
     }
 
+    /// As `Message::read`, without serde_json's limit on nesting: a plan may be 1,000
+    /// steps deep.
     fn receive(&mut self) -> Message {
-        Message::read(&mut self.reader)
-            .unwrap()
-            .expect("the server hung up")
+        use serde::Deserialize;
+        use std::io::{BufRead, Read};
+        let mut length = None;
+        loop {
+            let mut line = String::new();
+            let read = self.reader.read_line(&mut line).unwrap();
+            assert!(read > 0, "the server hung up");
+            let line = line.trim_end();
+            if line.is_empty() {
+                break;
+            }
+            if let Some(value) = line.strip_prefix("Content-Length: ") {
+                length = Some(value.parse::<usize>().unwrap());
+            }
+        }
+        let mut body = vec![0; length.expect("a Content-Length header")];
+        self.reader.read_exact(&mut body).unwrap();
+        let mut deserializer = serde_json::Deserializer::from_slice(&body);
+        deserializer.disable_recursion_limit();
+        Message::deserialize(&mut deserializer).unwrap()
     }
 
     /// The result, or the error message.
@@ -1876,6 +1908,57 @@ fn profile_asks_first_with_the_estimate() {
         "{sent:?}"
     );
     assert_eq!(sent[1], "show profile json");
+    client.shutdown();
+}
+
+/// A chain of `steps` steps, each the only input of the one above it.
+fn nested_plan(steps: usize) -> String {
+    let mut json = String::from(r#"{"explain":["#);
+    for _ in 1..steps {
+        json.push_str(r#"{"executor":"Project","inputs":["#);
+    }
+    json.push_str(r#"{"executor":"ColumnStoreScan","table":"t","db":"d"}"#);
+    for _ in 1..steps {
+        json.push_str("]}");
+    }
+    json.push_str("]}");
+    json
+}
+
+fn a_plan_is_read_up_to_a_thousand_steps_deep() {
+    let (mut client, _) = start_live_client("deep-plan");
+    let uri = open_scratch(
+        &mut client,
+        "select 'deep_plan_1000' as d;\nselect 'deep_plan_1001' as d;\n",
+    );
+    let started = Instant::now();
+    while client
+        .request(
+            "textDocument/codeLens",
+            json!({"textDocument": {"uri": uri}}),
+        )
+        .as_array()
+        .is_none_or(Vec::is_empty)
+    {
+        assert!(started.elapsed() < Duration::from_secs(20), "never scratch");
+    }
+    let explain = |client: &mut Client, line: u32| {
+        let params = json!({"textDocument": {"uri": uri}, "line": line,
+                            "scope": {"kind": "model"}, "timeoutSeconds": 60});
+        let id = client.send_request("dbtS2/explainQuery", params);
+        client.wait_for_answer(&id).unwrap()
+    };
+    let result = explain(&mut client, 0);
+    assert_eq!(result["outcome"], "plan", "{}", result["problem"]);
+    let mut depth = 0;
+    let mut step = &result["steps"][0];
+    while step.is_object() {
+        depth += 1;
+        step = &step["children"][0];
+    }
+    assert_eq!(depth, 1_000);
+    let result = explain(&mut client, 1);
+    assert_eq!(result["problem"]["message"], golden("plan-too-deep"));
     client.shutdown();
 }
 
