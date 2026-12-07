@@ -3,6 +3,7 @@
 //! block style, lists in blocks or in brackets, names plain or quoted.
 
 use std::ops::Range;
+use std::path::Path;
 
 use s2_sql::TextSpan;
 
@@ -186,6 +187,20 @@ impl<'a> YamlText<'a> {
         found.map(|start| start..within.end)
     }
 
+    /// The line of `key:` in an entry and what is written after the colon.
+    pub fn find_key_value(
+        &self,
+        entry: Range<usize>,
+        key: &str,
+    ) -> Option<(usize, &'a str)> {
+        let line = entry
+            .clone()
+            .find(|index| key_of(self.code(*index)) == Some(key))?;
+        let code = self.code(line);
+        let value = code.split_once(':').map_or("", |(_, value)| value.trim());
+        Some((line, value))
+    }
+
     /// The `- name: x` items of the block `columns:` of an entry.
     pub fn find_columns(&self, entry: Range<usize>) -> Vec<ColumnEntry> {
         let Some(columns) = entry
@@ -293,21 +308,32 @@ impl<'a> YamlText<'a> {
         read_list_items(value, at, label, items);
     }
 
-    /// Every test `relationships` in the file.
+    /// Every test in the file whose name says it is a `relationships` test
+    /// (`relationships`, `dbt_utils.relationships_where`), in block or flow style.
     pub fn find_relationships(&self) -> Vec<Relationship> {
         let mut found = Vec::new();
         for index in 0..self.lines.len() {
             let code = self.code(index);
-            let is_test = code
-                .strip_prefix("- ")
-                .is_some_and(|rest| rest.trim_start().starts_with("relationships:"));
-            if !is_test {
+            let Some(item) = code.strip_prefix("- ") else {
+                continue;
+            };
+            let test = item.trim_start();
+            let Some(name) = key_of(test) else {
+                continue;
+            };
+            if !is_relationships_test(name) {
                 continue;
             }
-            let block = self.find_block_under(index, self.lines.len());
             let mut to = None;
             let mut field = None;
-            for inner in std::iter::once(index).chain(block) {
+            let value = &test[name.len() + 1..];
+            if value.trim_start().starts_with('{') {
+                let value_at =
+                    self.lines[index].start + self.indent(index) + code.len()
+                        - value.len();
+                read_flow_test(value, value_at, &mut to, &mut field);
+            }
+            for inner in self.find_deeper(index) {
                 let Some(key) = key_of_after_dash(self.code(inner)) else {
                     continue;
                 };
@@ -333,36 +359,22 @@ impl<'a> YamlText<'a> {
         found
     }
 
+    /// The lines deeper than the line `key`, up to the first that is not.
+    fn find_deeper(&self, key: usize) -> Range<usize> {
+        let indent = self.indent(key);
+        let end = (key + 1..self.lines.len())
+            .find(|index| !self.is_blank(*index) && self.indent(*index) <= indent)
+            .unwrap_or(self.lines.len());
+        key + 1..end
+    }
+
     /// `ref('name')`, `ref('package', 'name')` or `source('source', 'table')` after
     /// `to:`; the span is the model's name.
     fn read_target(&self, line: usize) -> Option<(TestTarget, TextSpan)> {
         let code = self.code(line);
         let colon = code.find(':')?;
-        let value = code[colon + 1..].trim();
-        let value = unquote(value).unwrap_or(value);
-        let open = value.find('(')?;
-        let function = value[..open].trim();
-        let arguments = value[open + 1..].trim_end().strip_suffix(')')?;
-        let base =
-            self.lines[line].start + self.indent(line) + code.find(value)? + open + 1;
-        let mut names = Vec::new();
-        let mut at = 0;
-        for part in arguments.split(',') {
-            let lead = part.len() - part.trim_start().len();
-            let name = unquote(part.trim())?;
-            let start = base + at + lead + 1;
-            names.push((name.to_string(), TextSpan::new(start, start + name.len())));
-            at += part.len() + 1;
-        }
-        match (function, names.as_slice()) {
-            ("ref", [(name, span)]) | ("ref", [_, (name, span)]) => {
-                Some((TestTarget::Model(name.clone()), *span))
-            }
-            ("source", [(source, _), (table, span)]) => {
-                Some((TestTarget::Source(source.clone(), table.clone()), *span))
-            }
-            _ => None,
-        }
+        let at = self.lines[line].start + self.indent(line) + colon + 1;
+        read_target_value(&code[colon + 1..], at)
     }
 
     /// Whole-word places of `word` on the lines of `lines`.
@@ -505,6 +517,107 @@ impl<'a> YamlText<'a> {
     }
 }
 
+/// A properties file: `.yml` or `.yaml`.
+pub(crate) fn is_yaml_file(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|ext| ext == "yml" || ext == "yaml")
+}
+
+fn is_relationships_test(name: &str) -> bool {
+    name.rsplit('.')
+        .next()
+        .is_some_and(|last| last.starts_with("relationships"))
+}
+
+/// The target of `to:`, its value written at `at`.
+fn read_target_value(value: &str, at: usize) -> Option<(TestTarget, TextSpan)> {
+    let lead = value.len() - value.trim_start().len();
+    let trimmed = value.trim();
+    let (value, value_at) = match unquote(trimmed) {
+        Some(inner) => (inner, at + lead + 1),
+        None => (trimmed, at + lead),
+    };
+    let open = value.find('(')?;
+    let function = value[..open].trim();
+    let arguments = value[open + 1..].trim_end().strip_suffix(')')?;
+    let base = value_at + open + 1;
+    let mut names = Vec::new();
+    let mut offset = 0;
+    for part in arguments.split(',') {
+        let lead = part.len() - part.trim_start().len();
+        let name = unquote(part.trim())?;
+        let start = base + offset + lead + 1;
+        names.push((name.to_string(), TextSpan::new(start, start + name.len())));
+        offset += part.len() + 1;
+    }
+    match (function, names.as_slice()) {
+        ("ref", [(name, span)]) | ("ref", [_, (name, span)]) => {
+            Some((TestTarget::Model(name.clone()), *span))
+        }
+        ("source", [(source, _), (table, span)]) => {
+            Some((TestTarget::Source(source.clone(), table.clone()), *span))
+        }
+        _ => None,
+    }
+}
+
+/// `{to: ref('x'), field: y}`, written at `at`.
+fn read_flow_test(
+    value: &str,
+    at: usize,
+    to: &mut Option<(TestTarget, TextSpan)>,
+    field: &mut Option<KeyItem>,
+) {
+    let Some(open) = value.find('{') else {
+        return;
+    };
+    let inner_at = open + 1;
+    let inner = &value[inner_at..];
+    let mut parts = Vec::new();
+    let mut depth = 0usize;
+    let mut quote: Option<char> = None;
+    let mut start = 0;
+    for (offset, character) in inner.char_indices() {
+        match (quote, character) {
+            (Some(open), _) if character == open => quote = None,
+            (Some(_), _) => {}
+            (None, '\'' | '"') => quote = Some(character),
+            (None, '(' | '[' | '{') => depth += 1,
+            (None, ')' | ']') if depth > 0 => depth -= 1,
+            (None, '}') if depth > 0 => depth -= 1,
+            (None, ',') if depth == 0 => {
+                parts.push((start, offset));
+                start = offset + 1;
+            }
+            (None, '}') => {
+                parts.push((start, offset));
+                start = inner.len();
+                break;
+            }
+            _ => {}
+        }
+    }
+    if start < inner.len() {
+        parts.push((start, inner.len()));
+    }
+    for (start, end) in parts {
+        let part = &inner[start..end];
+        let Some((key, rest)) = part.split_once(':') else {
+            continue;
+        };
+        let rest_at = at + inner_at + start + key.len() + 1;
+        match key.trim() {
+            "to" => *to = read_target_value(rest, rest_at),
+            "field" => {
+                let mut items = Vec::new();
+                read_list_items(rest, rest_at, "field", &mut items);
+                *field = items.into_iter().next();
+            }
+            _ => {}
+        }
+    }
+}
+
 /// One scalar or a list in brackets; `at` is where `value` starts in the text.
 pub(crate) fn read_list_items(
     value: &str,
@@ -635,9 +748,31 @@ pub(crate) fn find_config_items(template: &str) -> Vec<KeyItem> {
                 let value = read_config_value(&call[value_at..]);
                 read_list_items(value, called.at.start + value_at, key, &mut items);
             }
+            if let Some(value_at) = find_config_value(call, "indexes") {
+                let value = read_config_value(&call[value_at..]);
+                read_index_columns(value, called.at.start + value_at, &mut items);
+            }
         }
     }
     items
+}
+
+/// The names of `'columns': [...]` in the value of `indexes=`, written at `at`.
+fn read_index_columns(value: &str, at: usize, items: &mut Vec<KeyItem>) {
+    for found in crate::names::find_words(value, "columns") {
+        let rest = &value[found + "columns".len()..];
+        let rest = rest.strip_prefix(['\'', '"']).unwrap_or(rest);
+        let Some(after) = rest.trim_start().strip_prefix(':') else {
+            continue;
+        };
+        let list = after.trim_start();
+        let list_at = value.len() - list.len();
+        let Some(close) = list.starts_with('[').then(|| list.find(']')).flatten()
+        else {
+            continue;
+        };
+        read_list_items(&list[..=close], at + list_at, "indexes", items);
+    }
 }
 
 /// Where the value of `key=` starts in the text of a call.

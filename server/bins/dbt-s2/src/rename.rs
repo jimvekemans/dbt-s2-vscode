@@ -1,7 +1,7 @@
 //! `dbt-s2 rename`: the report of a rename, proven as in the editor, and the files it
 //! writes.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use miette::{IntoDiagnostic, miette};
@@ -100,12 +100,14 @@ fn find_target(
 }
 
 /// The edits into the files as they were read, then the new files, then the renamed
-/// ones.
+/// ones. Every file is checked before the first is written; when a write fails, what
+/// was written is put back.
 fn write_changes(
     files: &EditorFiles,
     root: &Path,
     changes: &ChangeSet,
 ) -> miette::Result<()> {
+    let mut texts: Vec<(PathBuf, String, String)> = Vec::new();
     for file in changes.gather_edited_files() {
         let text = files
             .read_file(file)
@@ -116,28 +118,161 @@ fn write_changes(
             .filter(|edit| &edit.file == file)
             .cloned()
             .collect();
-        std::fs::write(root.join(file), apply_edits(&text, &edits))
-            .map_err(|error| miette!("cannot write {}: {error}", file.display()))?;
+        let written = apply_edits(&text, &edits);
+        texts.push((file.clone(), text, written));
+    }
+    check_targets(root, changes, &texts)?;
+    let mut done = Written::default();
+    for (file, text, written) in &texts {
+        if let Err(error) = std::fs::write(root.join(file), written) {
+            let cause = format!("cannot write {}: {error}", file.display());
+            return Err(done.put_back(root, cause));
+        }
+        done.edited.push((file.clone(), text.clone()));
     }
     for new_file in &changes.new_files {
-        let path = root.join(&new_file.path);
-        if path.exists() {
-            return Err(miette!("{} exists already", new_file.path.display()));
+        if let Err(error) = std::fs::write(root.join(&new_file.path), &new_file.text) {
+            let cause = format!("cannot write {}: {error}", new_file.path.display());
+            return Err(done.put_back(root, cause));
         }
-        std::fs::write(&path, &new_file.text).map_err(|error| {
-            miette!("cannot write {}: {error}", new_file.path.display())
-        })?;
+        done.created.push(new_file.path.clone());
     }
     for rename in &changes.renamed_files {
-        std::fs::rename(root.join(&rename.from), root.join(&rename.to)).map_err(
-            |error| {
-                miette!(
-                    "cannot rename {} to {}: {error}",
-                    rename.from.display(),
-                    rename.to.display()
-                )
-            },
-        )?;
+        if let Err(error) =
+            std::fs::rename(root.join(&rename.from), root.join(&rename.to))
+        {
+            let cause = format!(
+                "cannot rename {} to {}: {error}",
+                rename.from.display(),
+                rename.to.display()
+            );
+            return Err(done.put_back(root, cause));
+        }
+        done.renamed.push((rename.from.clone(), rename.to.clone()));
     }
     Ok(())
+}
+
+/// Every file the change writes can be written, and nothing stands where a file is
+/// created or renamed to.
+fn check_targets(
+    root: &Path,
+    changes: &ChangeSet,
+    texts: &[(PathBuf, String, String)],
+) -> miette::Result<()> {
+    let nothing = "Nothing was written.";
+    for (file, _, _) in texts {
+        let opened = std::fs::OpenOptions::new()
+            .append(true)
+            .open(root.join(file));
+        if let Err(error) = opened {
+            return Err(miette!(
+                "cannot write {}: {error}. {nothing}",
+                file.display()
+            ));
+        }
+    }
+    let created = changes.new_files.iter().map(|new_file| &new_file.path);
+    let renamed = changes.renamed_files.iter().map(|rename| &rename.to);
+    for target in created.chain(renamed) {
+        if std::fs::symlink_metadata(root.join(target)).is_ok() {
+            return Err(miette!("{} exists already. {nothing}", target.display()));
+        }
+    }
+    Ok(())
+}
+
+/// What a change wrote so far: edited files with the text they held, new files,
+/// renames.
+#[derive(Default)]
+struct Written {
+    edited: Vec<(PathBuf, String)>,
+    created: Vec<PathBuf>,
+    renamed: Vec<(PathBuf, PathBuf)>,
+}
+
+impl Written {
+    /// Undoes what was written, last first, and says what could not be undone.
+    fn put_back(self, root: &Path, cause: String) -> miette::Report {
+        let mut kept: Vec<PathBuf> = Vec::new();
+        for (from, to) in self.renamed.into_iter().rev() {
+            if std::fs::rename(root.join(&to), root.join(&from)).is_err() {
+                kept.push(to);
+            }
+        }
+        for path in self.created.into_iter().rev() {
+            if std::fs::remove_file(root.join(&path)).is_err() {
+                kept.push(path);
+            }
+        }
+        for (file, text) in self.edited.into_iter().rev() {
+            if std::fs::write(root.join(&file), text).is_err() {
+                kept.push(file);
+            }
+        }
+        match kept.is_empty() {
+            true => miette!(
+                "{cause}. What was written before was put back: nothing is changed."
+            ),
+            false => {
+                let files: Vec<String> =
+                    kept.iter().map(|file| file.display().to_string()).collect();
+                miette!(
+                    "{cause}. These files could not be put back and hold the new text: {}",
+                    files.join(", ")
+                )
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_failed_write_puts_back_what_was_written_or_names_what_holds_the_new_text() {
+        let root = std::env::temp_dir()
+            .join(format!("dbt-s2-put-back-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("models")).unwrap();
+        std::fs::write(root.join("models/a.sql"), "new a").unwrap();
+        std::fs::write(root.join("models/b.yml"), "new b").unwrap();
+        let written = Written {
+            edited: vec![
+                ("models/a.sql".into(), "old a".to_string()),
+                ("models/b.yml".into(), "old b".to_string()),
+            ],
+            ..Written::default()
+        };
+        let said = written.put_back(&root, "cannot write models/c.sql: no".to_string());
+        assert_eq!(
+            said.to_string(),
+            "cannot write models/c.sql: no. What was written before was put back: nothing \
+             is changed."
+        );
+        let read = |file: &str| std::fs::read_to_string(root.join(file)).unwrap();
+        assert_eq!(
+            (read("models/a.sql"), read("models/b.yml")),
+            ("old a".into(), "old b".into())
+        );
+
+        // A file that is a folder now cannot be put back.
+        std::fs::create_dir_all(root.join("models/gone.sql")).unwrap();
+        let written = Written {
+            edited: vec![
+                ("models/a.sql".into(), "older a".to_string()),
+                ("models/gone.sql".into(), "old gone".to_string()),
+            ],
+            ..Written::default()
+        };
+        let said = written.put_back(&root, "cannot write models/c.sql: no".to_string());
+        assert_eq!(
+            said.to_string(),
+            "cannot write models/c.sql: no. These files could not be put back and hold the \
+             new text: models/gone.sql"
+        );
+        assert_eq!(read("models/a.sql"), "older a");
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }

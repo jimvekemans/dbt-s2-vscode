@@ -56,8 +56,24 @@ const TESTS: &[Test] = &[
         a_newer_rename_request_cancels_the_older_one,
     ),
     (
+        "a_file_rename_after_a_discarded_preview_updates_the_refs",
+        a_file_rename_after_a_discarded_preview_updates_the_refs,
+    ),
+    (
+        "a_model_file_renamed_without_its_refs_says_so",
+        a_model_file_renamed_without_its_refs_says_so,
+    ),
+    (
         "the_main_loop_answers_hover_while_a_rename_is_proved",
         the_main_loop_answers_hover_while_a_rename_is_proved,
+    ),
+    (
+        "a_rename_right_after_a_save_is_refused_until_the_save_is_read",
+        a_rename_right_after_a_save_is_refused_until_the_save_is_read,
+    ),
+    (
+        "a_prepare_rename_does_not_cancel_a_running_rename",
+        a_prepare_rename_does_not_cancel_a_running_rename,
     ),
 ];
 
@@ -950,5 +966,104 @@ fn the_main_loop_answers_hover_while_a_rename_is_proved() {
     let hover_at = client.arrivals.iter().position(|id| *id == hover).unwrap();
     let rename_at = client.arrivals.iter().position(|id| *id == rename).unwrap();
     assert!(hover_at < rename_at, "the hover waited for the rename");
+    client.shutdown();
+}
+
+const ALL_KEYS: &str = "models/marts/all_keys.sql";
+
+fn a_file_rename_after_a_discarded_preview_updates_the_refs() {
+    let mut client = Client::start("discarded", &[]);
+    let report = golden("a model's name", 0);
+    let keys = client.text(ALL_KEYS);
+    client.open(ALL_KEYS, &keys);
+    let orders = client.text(ORDERS);
+    let in_ref = Client::place(&orders, "ref('sat_order')", 6);
+    let announced = json!({"files": [{
+        "oldUri": client.uri(SAT_ORDER),
+        "newUri": client.uri("models/raw_vault/sat_order_v2.sql"),
+    }]});
+
+    // The preview is discarded: the file renamed later is the person's own rename.
+    client.rename(ORDERS, in_ref, "sat_order_v2").unwrap();
+    let edit = client.request("workspace/willRenameFiles", announced.clone());
+    assert_eq!(client.describe_edits(&edit, &[]), golden_edits(&report));
+
+    // The preview is applied: its edits stand in the documents before the rename.
+    client.rename(ORDERS, in_ref, "sat_order_v2").unwrap();
+    let applied = keys.replacen("ref('sat_order')", "ref('sat_order_v2')", 1);
+    client.notify(
+        "textDocument/didChange",
+        json!({"textDocument": {"uri": client.uri(ALL_KEYS), "version": 2},
+               "contentChanges": [{"text": applied}]}),
+    );
+    let again = client.request("workspace/willRenameFiles", announced);
+    assert!(again.is_null(), "the refs are changed already: {again}");
+    client.shutdown();
+}
+
+fn a_model_file_renamed_without_its_refs_says_so() {
+    let mut client = Client::start("refused-file", &[]);
+    let announced = json!({"files": [{
+        "oldUri": client.uri(SAT_ORDER),
+        "newUri": client.uri("models/raw_vault/9sat.sql"),
+    }]});
+    let edit = client.request("workspace/willRenameFiles", announced);
+    assert!(edit.is_null(), "{edit}");
+    let said = client
+        .notifications
+        .iter()
+        .rev()
+        .find(|note| note.method == "window/showMessage")
+        .map(|note| note.params["message"].clone());
+    assert_eq!(
+        said,
+        Some(json!(
+            "models/raw_vault/9sat.sql is renamed, and no ref('sat_order') was changed: \
+             `9sat` is not a name dbt S2 writes: use letters, digits and _, and do not \
+             start with a digit."
+        ))
+    );
+    client.shutdown();
+}
+
+fn a_rename_right_after_a_save_is_refused_until_the_save_is_read() {
+    let mut client = Client::start("save-then-rename", &[]);
+    let saved = format!("{}-- one more line\n", client.text(DIM));
+    std::fs::write(client.root.join(DIM), &saved).unwrap();
+    client.notify(
+        "textDocument/didSave",
+        json!({"textDocument": {"uri": client.uri(DIM)}}),
+    );
+    let refusal = refusal_of(client.rename(HUB, HUB_KEY, "customer_hkey"));
+    assert_eq!(
+        refusal,
+        "models/marts/dim_customer.sql changed since dbt S2 last read the project. Try \
+         again once it is read."
+    );
+    // Once the save is read, the same rename is answered.
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        let read = client.notifications.iter().any(|note| {
+            note.method == "dbtS2/status" && note.params["phase"] == "ready"
+        });
+        if read {
+            break;
+        }
+        assert!(Instant::now() < deadline, "the save was not read in 30 s");
+        client.receive();
+    }
+    let edit = client.rename(HUB, HUB_KEY, "customer_hkey").unwrap();
+    assert!(edit["documentChanges"].as_array().unwrap().len() > 5);
+    client.shutdown();
+}
+
+fn a_prepare_rename_does_not_cancel_a_running_rename() {
+    let mut client = Client::start("prepare-meanwhile", &[]);
+    let rename = client.send_rename(HUB, HUB_KEY, "customer_hkey");
+    let prepare =
+        client.send_request("textDocument/prepareRename", client.at(HUB, HUB_KEY));
+    client.response(&prepare).unwrap();
+    let answer = client.response(&rename).unwrap();
+    assert!(answer["documentChanges"].as_array().unwrap().len() > 5);
     client.shutdown();
 }

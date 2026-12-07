@@ -28,7 +28,7 @@ use serde::Serialize;
 
 use crate::analysis::{Analysis, BufferIndex, ProjectIndex, range_of};
 use crate::paths::path_from_uri;
-use crate::protocol::ChangePlacesParams;
+use crate::protocol::{ChangePlacesParams, PlannedEdit};
 
 pub(crate) use edits::{Confirmation, prepare_change_places, prepare_workspace_edit};
 pub use ports::{EditorFiles, EngineRenderer, ScreenText, list_project_files};
@@ -105,8 +105,8 @@ impl RefactorAsk {
 pub(crate) struct RefactorOutcome {
     pub response: Response,
     pub places: Option<ChangePlacesParams>,
-    /// `(old, new)` URIs the edit renames: the editor announces them as file renames.
-    pub renamed_files: Vec<(String, String)>,
+    /// The files the edit renames: the editor announces them as file renames.
+    pub renamed_files: Vec<PlannedFileRename>,
     /// Sentences the user reads as they are.
     pub messages: Vec<String>,
 }
@@ -157,6 +157,16 @@ impl RefactorOutcome {
     }
 }
 
+/// A file a change renames, and a text edit of the same change that shows, once it
+/// stands in its document, that the editor made the change.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct PlannedFileRename {
+    pub old_uri: String,
+    pub new_uri: String,
+    /// The first edit of the first file edited: no other edit moves it.
+    pub sign: Option<PlannedEdit>,
+}
+
 /// The model of the request's file as the text on screen has it.
 struct ScreenModel {
     node: ProjectNode,
@@ -180,6 +190,25 @@ pub(crate) fn answer_refactor(
         .collect();
     let files = EditorFiles::new(&index.root, screens, index.project_folders());
     let unsaved = files.gather_unsaved();
+    let reads_project = matches!(
+        job.ask,
+        RefactorAsk::Rename { .. } | RefactorAsk::RenameFiles(_)
+    );
+    if reads_project && let Some(file) = find_unread_save(index, &files, &unsaved) {
+        let sentence = format!(
+            "{} changed since dbt S2 last read the project. Try again once it is read.",
+            file.display()
+        );
+        return match job.ask {
+            RefactorAsk::RenameFiles(_) => RefactorOutcome {
+                messages: vec![format!(
+                    "No ref was changed for this rename: {sentence}"
+                )],
+                ..RefactorOutcome::answer(job.id.clone(), serde_json::Value::Null)
+            },
+            _ => RefactorOutcome::refuse_with(job.id.clone(), sentence),
+        };
+    }
     let request_file = match &job.ask {
         RefactorAsk::PrepareRename { uri, .. } | RefactorAsk::Rename { uri, .. } => {
             Some(uri.as_str())
@@ -236,6 +265,24 @@ pub(crate) fn answer_refactor(
     }
 }
 
+/// A saved model whose text is not the text the analysis read: a save the worker read
+/// after the request took its analysis.
+fn find_unread_save(
+    index: &ProjectIndex,
+    files: &EditorFiles,
+    unsaved: &[PathBuf],
+) -> Option<PathBuf> {
+    index
+        .indexed_templates()
+        .filter(|(path, _)| !unsaved.contains(path))
+        .find(|(path, indexed)| {
+            files
+                .read_file(path)
+                .is_some_and(|text| !ports::is_saved_text(&text, indexed))
+        })
+        .map(|(path, _)| path.clone())
+}
+
 /// A request on a file whose text on screen does not render: code actions answer the
 /// quick fixes alone.
 fn answer_unreadable(job: &RefactorJob, refusal: &Refusal) -> RefactorOutcome {
@@ -271,7 +318,8 @@ fn prepare_screen_model(
         return Ok(None);
     };
     let text = &open.screen.text;
-    if index.indexed_template(&open.screen.path) == Some(text.as_str()) {
+    let indexed = index.indexed_template(&open.screen.path);
+    if indexed.is_some_and(|indexed| ports::is_saved_text(indexed, text)) {
         return Ok(None);
     }
     if let Some(buffer) = &open.analysed {
@@ -379,11 +427,28 @@ fn stays_in_file(changes: &ChangeSet, relative: &Path) -> bool {
 fn gather_renamed_uris(
     changes: &ChangeSet,
     files: &EditorFiles,
-) -> Vec<(String, String)> {
+) -> Vec<PlannedFileRename> {
+    let sign = changes.gather_edited_files().first().and_then(|file| {
+        let edit = changes
+            .edits
+            .iter()
+            .filter(|edit| &edit.file == *file)
+            .min_by_key(|edit| edit.span.start)?;
+        let text = SqlText::new(&files.read_file(file)?);
+        Some(PlannedEdit {
+            uri: files.uri_of(file),
+            range: range_of(&text, edit.span),
+            new_text: edit.text.clone(),
+        })
+    });
     changes
         .renamed_files
         .iter()
-        .map(|rename| (files.uri_of(&rename.from), files.uri_of(&rename.to)))
+        .map(|rename| PlannedFileRename {
+            old_uri: files.uri_of(&rename.from),
+            new_uri: files.uri_of(&rename.to),
+            sign: sign.clone(),
+        })
         .collect()
 }
 
@@ -416,7 +481,12 @@ fn answer_file_renames(
                     None => changes,
                 });
             }
-            Err(refusal) => messages.push(describe_refusal(&refusal)),
+            Err(refusal) => messages.push(format!(
+                "{} is renamed, and no ref('{}') was changed: {}",
+                to.display(),
+                from.file_stem().unwrap_or_default().to_string_lossy(),
+                describe_refusal(&refusal)
+            )),
         }
     }
     let Some(changes) = merged else {

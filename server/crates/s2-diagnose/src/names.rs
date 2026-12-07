@@ -24,14 +24,18 @@ pub(crate) fn check_names(
         let Some(at) = locate_span(text, lookup.at) else {
             continue;
         };
-        if world.is_produced(at) || is_downstream_of_unknown(lookup, &unknown_names) {
+        if is_downstream_of_unknown(lookup, &unknown_names) {
             continue;
         }
         let problem = match lookup.outcome {
             LookupOutcome::Unknown => describe_unknown_column(lookup, at),
             LookupOutcome::Ambiguous => describe_ambiguous_column(lookup, at),
         };
-        if let Some(problem) = problem {
+        if let Some(mut problem) = problem {
+            // Jinja wrote the name: a fix would change text that is not the person's.
+            if world.is_produced(at) {
+                problem.fixes.clear();
+            }
             if problem.code == ProblemCode::UnknownColumn {
                 unknown_names.push(lookup.name.to_lowercase());
             }

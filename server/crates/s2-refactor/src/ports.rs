@@ -31,6 +31,21 @@ pub trait ProjectFiles {
     /// Every `.sql` and `.yml` file of the project: models, macros, tests, snapshots,
     /// analyses and properties.
     fn list_files(&self) -> Vec<PathBuf>;
+
+    /// Whether anything stands at the path, a file of any kind or a folder.
+    fn has_file(&self, path: &Path) -> bool {
+        self.read_file(path).is_some()
+    }
+
+    /// Whether the file is a link to a file outside the project.
+    fn links_outside(&self, _path: &Path) -> bool {
+        false
+    }
+
+    /// Where packages are installed, project-relative.
+    fn package_folder(&self) -> PathBuf {
+        PathBuf::from("dbt_packages")
+    }
 }
 
 /// The model of the file on screen, as the text on screen has it.

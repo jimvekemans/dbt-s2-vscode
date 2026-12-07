@@ -7,7 +7,7 @@ use s2_sql::TextSpan;
 
 use crate::World;
 use crate::changes::{ChangeSet, Edit, HandPlace, Proof};
-use crate::column::{check_new_name, find_error_line};
+use crate::column::{Ambiguity, check_new_name, find_error_line};
 use crate::names::TABLE_USES;
 use crate::refusal::Refusal;
 use crate::syntax::DefinitionKind;
@@ -24,7 +24,7 @@ pub(crate) fn plan_name_rename(
     new: &str,
 ) -> Result<ChangeSet, Refusal> {
     let view = world.find_view_of_file(file).ok_or(Refusal::NoName)?;
-    if let Some(line) = find_error_line(&view) {
+    if let Some(line) = find_error_line(&view, Ambiguity::Error) {
         return Err(Refusal::FileError {
             file: view.path.clone(),
             line,
