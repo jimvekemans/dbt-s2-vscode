@@ -6,14 +6,18 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use lsp_types::Position;
 use s2_engine::{CannotRender, EngineProject, ProjectFolders};
 use s2_graph::IndexedProject;
 use s2_project::{CompiledRender, NodeId, ProjectNode};
 use s2_refactor::{ProjectFiles, RenderFailure, RenderModel};
 use s2_sourcemap::SourceMap;
+use s2_sql::{SqlText, TextSpan, Utf16Position};
 
+use crate::analysis::range_of;
 use crate::buffer::gather_variants;
 use crate::paths::uri_from_path;
+use crate::protocol::TextRange;
 
 /// Renders text as a model's template with the engine, every variant the model has;
 /// stops at the next render once `cancel` is set.
@@ -167,11 +171,41 @@ impl EditorFiles {
     }
 }
 
+/// The editor shows a file without its byte-order mark, and counts its characters
+/// without it.
+const BYTE_ORDER_MARK: char = '\u{feff}';
+
 /// Whether the text on screen is the saved text as the editor shows it: without a
 /// byte-order mark, every line with the same ending.
 pub(crate) fn is_saved_text(saved: &str, screen: &str) -> bool {
-    let saved = saved.strip_prefix('\u{feff}').unwrap_or(saved);
+    let saved = saved.strip_prefix(BYTE_ORDER_MARK).unwrap_or(saved);
     saved == screen || saved.replace("\r\n", "\n") == screen.replace("\r\n", "\n")
+}
+
+/// The editor's range of `span` in a file's text as it was read: on the first line of a
+/// text that starts with a byte-order mark, one character less.
+pub(crate) fn editor_range_of(text: &SqlText, span: TextSpan) -> TextRange {
+    let mut range = range_of(text, span);
+    if text.as_str().starts_with(BYTE_ORDER_MARK) {
+        for position in [&mut range.start, &mut range.end] {
+            if position.line == 0 {
+                position.character = position.character.saturating_sub(1);
+            }
+        }
+    }
+    range
+}
+
+/// The byte offset of the editor's `position` in a file's text as it was read.
+pub(crate) fn offset_of_editor_position(
+    text: &str,
+    position: Position,
+) -> Option<usize> {
+    let marked = position.line == 0 && text.starts_with(BYTE_ORDER_MARK);
+    SqlText::new(text).byte_offset_of_utf16(Utf16Position {
+        line: position.line,
+        character: position.character.saturating_add(u32::from(marked)),
+    })
 }
 
 impl ProjectFiles for EditorFiles {

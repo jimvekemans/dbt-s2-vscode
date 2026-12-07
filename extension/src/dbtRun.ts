@@ -23,11 +23,17 @@ import {
   exitCodeOf,
   readBuildArgs,
   runPickItems,
+  targetQuestion,
+  targetToConfirm,
+  withTargetAnswer,
 } from "./dbtText";
 import type { ProjectServer, Projects } from "./projects";
 import { errorText } from "./reportDocuments";
 
 const TASK_TYPE = "dbtS2";
+
+/** Workspace state only: a repository cannot carry an answer. */
+const ACCEPTED_TARGETS = "dbtS2.dbt.acceptedTargets";
 
 /** What a run needs once its task ends. */
 interface StartedRun {
@@ -48,7 +54,10 @@ export class DbtRuns implements vscode.Disposable {
   /** After the server read a run's end, for the end-to-end tests. */
   readonly onDidEndRun = this.ended.event;
 
-  constructor(private readonly projects: Projects) {
+  constructor(
+    private readonly projects: Projects,
+    private readonly workspaceState: vscode.Memento,
+  ) {
     for (const entry of DBT_COMMANDS) {
       this.disposables.push(
         vscode.commands.registerCommand(entry.id, (arg: unknown) => this.guard(() => this.runFor(entry.kind, arg))),
@@ -84,9 +93,23 @@ export class DbtRuns implements vscode.Disposable {
     await this.start(server, kind, { uri });
   }
 
-  /** Composes the command line on the server, asks before Build Project, runs the task. */
+  /** A target that the workspace's settings add to every run is asked about once, before anything runs. */
+  private async confirmTarget(server: ProjectServer, config: vscode.WorkspaceConfiguration): Promise<boolean> {
+    const accepted = this.workspaceState.get<string[]>(ACCEPTED_TARGETS, []);
+    const folder = server.folder.uri.toString();
+    const target = targetToConfirm(config.inspect("dbt.buildArgs"), accepted, folder);
+    if (target === undefined) return true;
+    const question = targetQuestion(target);
+    const answer = await vscode.window.showWarningMessage(question.message, { modal: true }, question.button);
+    if (answer !== question.button) return false;
+    await this.workspaceState.update(ACCEPTED_TARGETS, withTargetAnswer(accepted, folder, target));
+    return true;
+  }
+
+  /** Asks about a workspace's target, composes the command line on the server, asks before Build Project, runs the task. */
   async start(server: ProjectServer, kind: DbtCommandKind, subject: Subject): Promise<vscode.TaskExecution | undefined> {
     const config = vscode.workspace.getConfiguration("dbtS2", server.folder.uri);
+    if (!(await this.confirmTarget(server, config))) return undefined;
     const params: DbtCommandParams = { command: kind, buildArgs: readBuildArgs(config.get("dbt.buildArgs")) };
     if ("uri" in subject) params.uri = subject.uri.toString();
     if ("model" in subject) params.model = subject.model;

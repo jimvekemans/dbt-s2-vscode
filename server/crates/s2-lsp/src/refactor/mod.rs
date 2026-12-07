@@ -23,10 +23,10 @@ use s2_refactor::{
     ChangeSet, OpenModel, ProjectFiles, Refusal, World, describe_refusal, find_thing,
     plan_rename, plan_rename_file,
 };
-use s2_sql::{SqlText, Utf16Position};
+use s2_sql::SqlText;
 use serde::Serialize;
 
-use crate::analysis::{Analysis, BufferIndex, ProjectIndex, range_of};
+use crate::analysis::{Analysis, BufferIndex, ProjectIndex};
 use crate::paths::path_from_uri;
 use crate::protocol::{ChangePlacesParams, PlannedEdit};
 
@@ -350,10 +350,7 @@ fn find_offset(
     position: Position,
 ) -> Option<usize> {
     let text = files.read_file(relative)?;
-    SqlText::new(&text).byte_offset_of_utf16(Utf16Position {
-        line: position.line,
-        character: position.character,
-    })
+    ports::offset_of_editor_position(&text, position)
 }
 
 fn answer_prepare(
@@ -373,7 +370,7 @@ fn answer_prepare(
         Err(refusal) => return RefactorOutcome::refuse(job.id.clone(), &refusal),
     };
     let text = files.read_file(&found.file).unwrap_or_default();
-    let range = to_lsp_range(range_of(&SqlText::new(&text), found.at));
+    let range = to_lsp_range(ports::editor_range_of(&SqlText::new(&text), found.at));
     RefactorOutcome::answer(
         job.id.clone(),
         PrepareRenameResponse::RangeWithPlaceholder {
@@ -435,7 +432,7 @@ fn gather_renamed_uris(
         let text = SqlText::new(&files.read_file(file)?);
         Some(PlannedEdit {
             uri: files.uri_of(file),
-            range: range_of(&text, edit.span),
+            range: ports::editor_range_of(&text, edit.span),
             new_text: edit.text.clone(),
         })
     });

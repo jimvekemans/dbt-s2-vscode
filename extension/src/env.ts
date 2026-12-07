@@ -54,8 +54,47 @@ function findClose(body: string, quote: string): number {
 
 function expand(value: string, local: Env, base: Env): string {
   return value.replace(/\$\{([A-Za-z_][A-Za-z0-9_]*)(?::-([^}]*))?\}/g, (_, name: string, fallback?: string) => {
-    const found = local[name] ?? base[name];
+    const found = (isShellOnly(name) ? undefined : local[name]) ?? base[name];
     return found !== undefined && found !== "" ? found : (fallback ?? "");
+  });
+}
+
+/** `PATH` and `LD_*` choose which program runs and what it loads: only the shell sets them. */
+export function isShellOnly(name: string): boolean {
+  return name === "PATH" || name.startsWith("LD_");
+}
+
+/** The variables a file or the settings may set, and the names left out. */
+export function withoutShellOnly(vars: Env): { kept: Env; ignored: string[] } {
+  const kept: Env = {};
+  const ignored: string[] = [];
+  for (const [name, value] of Object.entries(vars)) {
+    if (isShellOnly(name)) ignored.push(name);
+    else kept[name] = value;
+  }
+  return { kept, ignored };
+}
+
+/** What the output channel says of names left out of `source` (a file, or a setting). */
+export function ignoredNote(names: string[], source: string): string {
+  return `ignored ${names.join(", ")} in ${source}: only your shell sets PATH and names that start with LD_`;
+}
+
+export interface EnvFileRead {
+  file: string;
+  /** What the file sets, without the names only the shell sets. */
+  vars: Env;
+  /** The names it set and that were left out. */
+  ignored: string[];
+}
+
+/** The files in reading order; a file's `${NAME}` sees the shell and the files before it. */
+export function readEnvFiles(files: { file: string; text: string }[], shell: Env): EnvFileRead[] {
+  let soFar: Env = { ...shell };
+  return files.map(({ file, text }) => {
+    const { kept, ignored } = withoutShellOnly(parseDotEnv(text, soFar));
+    soFar = { ...soFar, ...kept };
+    return { file, vars: kept, ignored };
   });
 }
 
@@ -67,15 +106,15 @@ export interface EnvLayers {
   settings: Env;
 }
 
-/** Shell, then env files, then settings; the experimental-adapter switch always last. */
+/** Shell, then env files, then settings, neither of which sets what only the shell sets; the experimental-adapter switch always last. */
 export function assembleEnv(layers: EnvLayers): Env {
   const env: Env = {};
   for (const [key, value] of Object.entries(layers.process)) {
     if (typeof value === "string") env[key] = value;
   }
-  for (const file of layers.files) Object.assign(env, file);
+  for (const file of layers.files) Object.assign(env, withoutShellOnly(file).kept);
   for (const [key, value] of Object.entries(layers.settings)) {
-    if (typeof value === "string") env[key] = value;
+    if (typeof value === "string" && !isShellOnly(key)) env[key] = value;
   }
   env.DBT_ALLOW_EXPERIMENTAL_ADAPTERS = "true";
   return env;

@@ -514,3 +514,55 @@ fn ping_connects_with_the_variables_of_a_workspace_env_file() {
     assert!(!run.stdout.contains(&password) && !run.stderr.contains(&password));
     let _ = std::fs::remove_dir_all(&workspace);
 }
+
+#[test]
+fn ping_leaves_path_and_ld_names_of_env_files_to_the_shell_and_names_them() {
+    let workspace = prepare_workspace("env-files-shell-only");
+    std::fs::write(
+        workspace.join(".env"),
+        "SINGLESTORE_HOST=127.0.0.1\nSINGLESTORE_USER=dbt_s2_dev\n\
+         SINGLESTORE_DB=dbt_s2_fixture\nPATH=/not-used-bin-e4b1\n\
+         LD_PRELOAD=/not-used-lib-e4b1.so\n",
+    )
+    .unwrap();
+    std::fs::write(
+        workspace.join("local.env"),
+        "SINGLESTORE_PASS=not-used\nLD_LIBRARY_PATH=/not-used-lib-e4b1\n",
+    )
+    .unwrap();
+    let run = ping_from(
+        &workspace,
+        &[
+            "--verbose",
+            "ping",
+            "--project",
+            "project",
+            "--cache-dir",
+            "cache",
+            "--env-file",
+            "local.env",
+            "--print-sql",
+        ],
+        &[],
+    );
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    let reason = "env file variables ignored: only your shell sets PATH and names that start with LD_";
+    for expected in [
+        format!("[warn] {reason}  file=.env variables=LD_PRELOAD,PATH\n"),
+        format!("[warn] {reason}  file=local.env variables=LD_LIBRARY_PATH\n"),
+    ] {
+        assert!(run.stderr.contains(&expected), "{expected}: {}", run.stderr);
+    }
+    assert!(
+        run.stdout
+            .contains("-- variable    SINGLESTORE_HOST from .env"),
+        "the other variables are still read: {}",
+        run.stdout
+    );
+    assert!(
+        !run.stdout.contains("e4b1") && !run.stderr.contains("e4b1"),
+        "no value is shown: {}{}",
+        run.stdout,
+        run.stderr
+    );
+}

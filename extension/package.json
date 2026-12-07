@@ -511,13 +511,13 @@
           "additionalProperties": {
             "type": "string"
           },
-          "markdownDescription": "Environment variables for `env_var()`. These win over `.env` files and your shell.",
+          "markdownDescription": "Environment variables for `env_var()`. These win over `.env` files and your shell, except `PATH` and names that start with `LD_`: only your shell sets those, and they are left out here.",
           "scope": "resource"
         },
         "dbtS2.envFile": {
           "type": "string",
           "default": "",
-          "markdownDescription": "An extra `.env` file to read, after `.env` and `.devcontainer/.env`. Relative paths start at the workspace folder.",
+          "markdownDescription": "An extra `.env` file to read, after `.env` and `.devcontainer/.env`. Relative paths start at the workspace folder. `PATH` and names that start with `LD_` in it are left out: only your shell sets those.",
           "scope": "resource"
         },
         "dbtS2.language.auto": {
@@ -625,7 +625,7 @@
             "type": "string"
           },
           "default": [],
-          "markdownDescription": "Extra arguments for every run of dbt, after the ones dbt S2 gives (`--target`, `--profiles-dir`, `--vars`). A flag here wins over the same flag of dbt S2's; `--select` is the command's own and is left out.",
+          "markdownDescription": "Extra arguments for every run of dbt, after the ones dbt S2 gives (`--target`, `--profiles-dir`, `--vars`). A flag here wins over the same flag of dbt S2's; `--select` is the command's own and is left out. When a workspace sets a target here (`--target` or `-t`), dbt S2 asks before the first dbt command in that folder, and again for another target.",
           "scope": "resource"
         },
         "dbtS2.live.driverPath": {

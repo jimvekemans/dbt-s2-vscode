@@ -24,7 +24,9 @@ Where the project comes from:
                      engine; no database connection, hooks never run. Variables come
                      from your shell, then .env and .devcontainer/.env of the current
                      folder and of the project, then --env-file; a file's value wins
-                     over the shell's, as in the editor. A variable profiles.yml needs
+                     over the shell's, as in the editor, except for PATH and names
+                     that start with LD_: only your shell sets those, and a file that
+                     sets one is logged as a warning. A variable profiles.yml needs
                      without a default that is still unset gets an offline placeholder
                      (logged as a warning).
   --artifacts <dir>  read the output of `dbt compile` (manifest.json, compiled/).
@@ -384,7 +386,8 @@ Environment:
   DBT_S2_FALLBACK_TARGET, DBT_S2_INLINE_LIMIT, DBT_S2_ENV_FILE, and the variables profiles.yml reads (for example
   SINGLESTORE_HOST, SINGLESTORE_PASS), from your shell, then .env and
   .devcontainer/.env of the current folder and of the project, then --env-file; a
-  file's value wins over the shell's.
+  file's value wins over the shell's, except for PATH and names that start with
+  LD_: only your shell sets those, and a file that sets one is logged as a warning.
 
 Exit codes:
   0  the rows were read (or, with --print-sql, the statements were printed)
@@ -423,7 +426,9 @@ Environment:
   variables profiles.yml reads (for example SINGLESTORE_HOST, SINGLESTORE_PASS).
   Those are read from your shell, then from .env and .devcontainer/.env of the
   current folder and of the project, then from --env-file, as the editor reads
-  them; a file's value wins over the shell's. --verbose says where each came from.
+  them; a file's value wins over the shell's, except for PATH and names that start
+  with LD_: only your shell sets those, and a file that sets one is logged as a
+  warning. --verbose says where each came from.
 
 Exit codes:
   0  connected (or, with --print-sql, the statements were printed)
@@ -458,7 +463,9 @@ Environment:
   DBT_S2_DRIVER, DBT_S2_PRINT_SQL, DBT_S2_REPORT, DBT_S2_ENV_FILE, and the variables
   profiles.yml reads (for example SINGLESTORE_HOST, SINGLESTORE_PASS), from your
   shell, then .env and .devcontainer/.env of the current folder and of the project,
-  then --env-file; a file's value wins over the shell's.
+  then --env-file; a file's value wins over the shell's, except for PATH and names
+  that start with LD_: only your shell sets those, and a file that sets one is
+  logged as a warning.
 
 Exit codes:
   0  the columns were read (or, with --print-sql, the statements were printed)
@@ -1690,6 +1697,24 @@ mod tests {
                 "{argv:?}"
             );
             assert!(error.to_string().contains("Examples:"), "{argv:?}");
+        }
+    }
+
+    #[test]
+    fn help_that_names_the_env_files_says_only_the_shell_sets_path_and_ld_names() {
+        let mut helps = vec![Cli::command().render_long_help().to_string()];
+        for name in ["preview", "ping", "sync"] {
+            let mut sub = Cli::command().find_subcommand(name).unwrap().clone();
+            helps.push(sub.render_long_help().to_string());
+        }
+        for help in helps {
+            let text = help.split_whitespace().collect::<Vec<_>>().join(" ");
+            assert!(
+                text.contains(
+                    "except for PATH and names that start with LD_: only your shell sets those"
+                ),
+                "{help}"
+            );
         }
     }
 }
