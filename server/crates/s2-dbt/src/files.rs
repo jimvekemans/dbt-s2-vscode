@@ -26,6 +26,8 @@ pub struct ResultsMetadata {
 pub struct ResultsArgs {
     #[serde(default)]
     pub command: Option<String>,
+    #[serde(default)]
+    pub which: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]

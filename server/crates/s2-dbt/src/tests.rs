@@ -505,7 +505,7 @@ fn show_runs_rows_are_the_golden() {
         ended: time(&format!("2026-12-06T{clock}:00+01:00")),
         ..finished(1)
     };
-    let refused = read_case("refused", &at("14:05"), "build");
+    let refused = read_case("refused", &at("14:05"), "run");
     let warned = read_case("test_warned", &at("14:04"), "test");
     let cancelled_end = RunEnd {
         started: time("2026-12-06T14:02:55.9+01:00"),
@@ -559,8 +559,12 @@ fn the_list_keeps_the_last_twenty_runs_and_survives_a_rewrite() {
 
 #[test]
 fn a_run_that_selected_nothing_is_no_failure() {
-    let tested = read_case("nothing_to_test", &finished(0), "test");
-    let built = read_case("nothing_selected", &finished(0), "build");
+    let end = |exit_code| RunEnd {
+        ended: time("2026-12-06T22:00:00Z"),
+        ..finished(exit_code)
+    };
+    let tested = read_case("nothing_to_test", &end(0), "test");
+    let built = read_case("nothing_selected", &end(0), "build");
     for run in [&tested, &built] {
         assert_eq!(run.stop, RunStop::NothingToDo);
         assert!(run.models.is_empty() && run.problems.is_empty());
@@ -577,7 +581,7 @@ fn a_run_that_selected_nothing_is_no_failure() {
         write_end_message(&built).unwrap().text,
         "dbt build: nothing to do. No model was selected."
     );
-    let failed = read_case("nothing_selected", &finished(1), "build");
+    let failed = read_case("nothing_selected", &end(1), "build");
     assert_eq!(failed.stop, RunStop::BeforeAnyModel);
 }
 
@@ -590,13 +594,25 @@ impl RunFolder {
         manifest: &serde_json::Value,
         results: &[serde_json::Value],
     ) -> Self {
+        let args = serde_json::json!({"command": "build"});
+        RunFolder::write_as(name, manifest, results, "2026-12-06T12:00:00Z", &args)
+    }
+
+    /// With the time the results file says it was written, and its `args`.
+    fn write_as(
+        name: &str,
+        manifest: &serde_json::Value,
+        results: &[serde_json::Value],
+        generated_at: &str,
+        args: &serde_json::Value,
+    ) -> Self {
         let folder =
             std::env::temp_dir().join(format!("s2-dbt-{name}-{}", std::process::id()));
         std::fs::create_dir_all(&folder).unwrap();
         let results = serde_json::json!({
-            "metadata": {"generated_at": "2026-12-06T12:00:00Z"},
+            "metadata": {"generated_at": generated_at},
             "results": results,
-            "args": {"command": "build"},
+            "args": args,
         });
         std::fs::write(folder.join("run_results.json"), results.to_string()).unwrap();
         std::fs::write(folder.join("manifest.json"), manifest.to_string()).unwrap();
@@ -897,5 +913,72 @@ fn a_failed_unit_test_is_counted_and_placed_like_a_failed_test() {
         run.problems
             .iter()
             .all(|problem| problem.model == "model.p.stg")
+    );
+}
+
+#[test]
+fn a_results_file_of_another_time_or_another_command_is_not_this_runs() {
+    let manifest =
+        serde_json::json!({"nodes": {"model.p.a": model_node("model.p.a", &[])}});
+    let ran = [result_of("model.p.a", "success")];
+    // The run started at 11:00:00 and ended at 13:02:00.
+    let read =
+        |results: &[serde_json::Value], generated_at: &str, args: serde_json::Value| {
+            let folder =
+                RunFolder::write_as("another", &manifest, results, generated_at, &args);
+            read_run(
+                &folder.0,
+                &folder.0,
+                &finished(0),
+                Some("build"),
+                &NoLocator,
+            )
+        };
+    let build = serde_json::json!({"which": "build", "command": "build"});
+    let stops = |generated_at: &str, args: &serde_json::Value| {
+        read(&ran, generated_at, args.clone()).stop
+    };
+    assert_eq!(stops("2026-12-06T12:00:00Z", &build), RunStop::Finished);
+    assert_eq!(stops("2026-12-06T13:02:01Z", &build), RunStop::Finished);
+    assert_eq!(
+        stops("2026-12-06T10:59:59Z", &build),
+        RunStop::BeforeAnyModel
+    );
+    assert_eq!(
+        stops("2026-12-06T13:02:03Z", &build),
+        RunStop::BeforeAnyModel
+    );
+    let test = serde_json::json!({"which": "test", "command": "test"});
+    assert_eq!(
+        stops("2026-12-06T12:00:00Z", &test),
+        RunStop::BeforeAnyModel
+    );
+    let both = serde_json::json!({"which": "test", "command": "build"});
+    assert_eq!(
+        stops("2026-12-06T12:00:00Z", &both),
+        RunStop::BeforeAnyModel
+    );
+    let only_command = serde_json::json!({"command": "build"});
+    assert_eq!(
+        stops("2026-12-06T12:00:00Z", &only_command),
+        RunStop::Finished
+    );
+    let mismatch = read(&ran, "2026-12-06T12:00:00Z", test.clone());
+    assert!(mismatch.models.is_empty() && mismatch.problems.is_empty());
+    // Nothing selected is told only of a file that is this run's.
+    let nothing = |generated_at: &str, args: &serde_json::Value| {
+        read(&[], generated_at, args.clone()).stop
+    };
+    assert_eq!(
+        nothing("2026-12-06T12:00:00Z", &build),
+        RunStop::NothingToDo
+    );
+    assert_eq!(
+        nothing("2026-12-06T12:00:00Z", &test),
+        RunStop::BeforeAnyModel
+    );
+    assert_eq!(
+        nothing("2026-12-06T14:00:00Z", &build),
+        RunStop::BeforeAnyModel
     );
 }
