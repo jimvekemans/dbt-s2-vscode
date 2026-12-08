@@ -457,3 +457,24 @@ fn a_macro_that_writes_the_name_itself_is_listed_to_change_by_hand() {
         changes.by_hand[0].reason
     );
 }
+
+#[test]
+fn a_union_of_two_models_that_name_a_column_alike_follows_the_rename_of_one() {
+    let vault = Vault::rename_vault().with_files(&[
+        (
+            "models/star/both.sql",
+            "with a as (select hub_customer_hkey from {{ ref('hub_customer') }}),\nb as (select hub_customer_hkey from {{ ref('link_customer_order') }}),\nfinal as (select * from a union all select * from b)\nselect * from final\n",
+        ),
+        (
+            "models/star/reads.sql",
+            "select hub_customer_hkey from {{ ref('both') }}\n",
+        ),
+    ]);
+    let changes = hand_over(rename_column(
+        &vault,
+        "hub_customer",
+        "hub_customer_hkey",
+        "customer_hkey",
+    ));
+    check_same_after(&vault, &changes).unwrap();
+}

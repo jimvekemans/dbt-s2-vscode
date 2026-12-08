@@ -593,7 +593,23 @@ impl Sides<'_> {
                         .collect()
                 };
             let expected_transform = self.map_transform(before, &expected);
-            if expected_transform != after.transform {
+            // A column read from several columns is a copy of each; whether it is
+            // `Copied` or `Renamed` follows the branch the transform is taken from.
+            let copies = |transform: s2_lineage::Transform| {
+                matches!(
+                    transform,
+                    s2_lineage::Transform::Copied | s2_lineage::Transform::Renamed
+                )
+            };
+            let several_inputs = before
+                .inputs
+                .iter()
+                .filter(|input| input.role == s2_lineage::InputRole::Value)
+                .count()
+                > 1;
+            let same_kind =
+                several_inputs && copies(expected_transform) && copies(after.transform);
+            if expected_transform != after.transform && !same_kind {
                 problems.push(format!(
                     "the column {} is now {:?}",
                     after.name, after.transform
