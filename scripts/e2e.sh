@@ -22,7 +22,8 @@
 #   server/scripts/fixture-warehouse.sh run --as ro -- scripts/e2e.sh live
 #                                  # live mode on the fixture warehouse: consent, sync, preview,
 #                                  # cancel, upstream computed on the fly, check on save, scratch run,
-#                                  # explain (also on unsaved changes), offline: 18 scenes.
+#                                  # explain as an outline and a diagram of cards (also on unsaved
+#                                  # changes), offline: 19 steps.
 #   server/scripts/fixture-warehouse.sh run --as dev -- scripts/e2e.sh running
 #                                  # running dbt from the editor on a copy of fixtures/edit/running/shop:
 #                                  # a failing build, test problems, Ctrl+C, Show Runs, the question
