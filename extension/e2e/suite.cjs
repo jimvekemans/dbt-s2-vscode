@@ -2891,7 +2891,7 @@ async function describeEdits(edit) {
     const file = path.relative(root(), uri.fsPath);
     for (const e of edits) {
       if (!e.range) continue;
-      lines.push(`${file} ${e.range.start.line + 1}:${e.range.start.character + 1} ${doc.getText(e.range)} → ${oneLine(e.newText)}`);
+      lines.push(`${file} ${e.range.start.line + 1}:${e.range.start.character + 1} ${oneLine(doc.getText(e.range))} → ${oneLine(e.newText)}`);
     }
   }
   return lines;
@@ -2988,7 +2988,7 @@ async function renameChecks() {
     const shotName = shot("rename 1 preview of the hub key");
     check(api.changes.lastMessage === undefined, "the message came before the change was made");
     check(await clickButton("Apply"), "no Apply button");
-    const changed = await waitFor(() => (differingFromFixture().length === 11 ? differingFromFixture() : undefined), 10000, "11 files changed");
+    const changed = await waitFor(() => (differingFromFixture().length === 12 ? differingFromFixture() : undefined), 10000, "12 files changed");
     const hub = vscode.workspace.textDocuments.find((d) => d.uri.fsPath === path.join(root(), HUB));
     check(hub.lineAt(0).text.startsWith("select hub_customer_hkey as customer_hkey,"), `line 1: ${hub.lineAt(0).text}`);
     const message = await waitFor(() => api.changes.lastMessage, 10000, "the message after the change");
@@ -3101,21 +3101,23 @@ async function renameChecks() {
     return { differ };
   });
 
-  await step("rename 7: models that end with select * from final: the column, the YAML and the name the last select reads follow", async () => {
+  await step("rename 7: a model that ends with select * from final writes its star out, the YAML and the readers follow; the name that as writes in a CTE begins there", async () => {
     // country_names is `with final as (select * from ref_country) select * from final`, with a
     // contract and a constraint in marts.yml; country_ranked reads `label` in its order by.
     const report = changesGolden(STAR_SECTION, 0);
-    await open(REF_COUNTRY);
-    const pos = cursor(1, "country_name", "country_name");
+    await open(STAR_YML);
+    const pos = cursor(37, "country_name");
     const [edit] = await timed(() => vscode.commands.executeCommand("vscode.executeDocumentRenameProvider", editor().document.uri, pos, "title"));
     const found = (await describeEdits(edit)).filter((line) => !/ 0?\d+:\d+  → $/.test(line));
     const expected = goldenEdits(report);
     check(JSON.stringify([...found].sort()) === JSON.stringify([...expected].sort()), `edits ${JSON.stringify(found)} against ${JSON.stringify(expected)}`);
     check(found.some((line) => line.startsWith(`${STAR_YML} 37:15 country_name → title`)), `the entry of country_names in YAML: ${JSON.stringify(found)}`);
-    check(!found.some((line) => line.startsWith(COUNTRY_NAMES)), "country_names gets no edit in its file: its star passes the name on");
+    check(found.some((line) => line.startsWith(`${COUNTRY_NAMES} 4:7 * → country_code, country_name as title`)), `the star of country_names is written out: ${JSON.stringify(found)}`);
+    check(!found.some((line) => line.startsWith(REF_COUNTRY)), "ref_country, which country_names reads, gets no edit");
 
-    // F2 on the name that `as` writes in the CTE: the model's column, and its order by.
-    const ranked = changesGolden(STAR_SECTION, 1);
+    // F2 on the name that `as` writes in the CTE: the new name begins there, and the order by that
+    // reads it follows.
+    const ranked = changesGolden(STAR_SECTION, 2);
     const ed = await open(COUNTRY_RANKED);
     const labelAt = cursor(2, "label");
     const [rankedEdit] = await timed(() => vscode.commands.executeCommand("vscode.executeDocumentRenameProvider", ed.document.uri, labelAt, "caption"));
@@ -3126,8 +3128,7 @@ async function renameChecks() {
     check(ed.document.lineAt(1).text.endsWith("as caption"), `line 2: ${ed.document.lineAt(1).text}`);
     check(!(await bodyText()).includes("Refactor Preview"), "no preview for a change inside one file");
     const shotName = shot("rename 7 star model column and order by");
-    // The model's column is a change that leaves the file when it is planned: it reads the
-    // saved project, so the file is saved and read again before the name goes back.
+    // The file is saved and read again before the name goes back.
     await ed.document.save();
     await sleep(800);
     await allRead();
