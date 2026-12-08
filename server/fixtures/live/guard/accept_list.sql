@@ -102,3 +102,12 @@ select 'it''s', 'it\'s', "say ""hi""", "say \"hi\"", `a``b` from dual
 --@ accept | letters outside ASCII in a string, a name and a comment
 select 'café' as naam, één -- geïmporteerd
 from dual
+
+--@ accept | a subscript after a cast to an array whose elements may be null
+select (split(region, '-') :> array(text null))[0] as first_part from customers
+
+--@ accept | MOD as an operator
+select order_id mod 7 as bucket from orders
+
+--@ accept | END as a column alias after CASE ... END
+select case when amount > 0 then 'paid' end end from orders

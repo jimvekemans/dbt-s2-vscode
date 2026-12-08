@@ -4,7 +4,10 @@
 
 use std::borrow::Cow;
 
-use s2_complete::{Cursor, World, locate_jinja_cursor, locate_sql_cursor};
+use s2_complete::{
+    Cursor, World, locate_jinja_cursor, locate_pipeline_cursor, locate_routine_cursor,
+    locate_sql_cursor,
+};
 use s2_draft::{
     Closing, ProjectNames, ScratchText, TagKind, prepare_scratch_text, scan_jinja,
 };
@@ -63,6 +66,16 @@ pub fn locate_cursor(
             screen_at: offset,
         };
     }
+    if model.is_none()
+        && let Some(cursor) = locate_in_a_created_thing(text, offset, world)
+    {
+        return LocatedCursor {
+            cursor,
+            sql_from: None,
+            sql_at: offset,
+            screen_at: offset,
+        };
+    }
     let found = model
         .and_then(|view| {
             let render = view.render()?;
@@ -76,6 +89,29 @@ pub fn locate_cursor(
         sql_at: found.at,
         screen_at: offset,
     }
+}
+
+/// The cursor in the body of a procedure or function, or in a pipeline, that the text
+/// creates.
+fn locate_in_a_created_thing(
+    text: &str,
+    offset: usize,
+    world: &World,
+) -> Option<Cursor> {
+    let lower = text.to_ascii_lowercase();
+    if !(lower.contains("procedure")
+        || lower.contains("function")
+        || lower.contains("pipeline"))
+    {
+        return None;
+    }
+    let blank = s2_outline::blank_jinja(text);
+    locate_routine_cursor(&blank, offset, world)
+        .map(|cursor| Cursor::Routine(Box::new(cursor)))
+        .or_else(|| {
+            locate_pipeline_cursor(&blank, offset)
+                .map(|cursor| Cursor::Pipeline(Box::new(cursor)))
+        })
 }
 
 struct SqlAt {

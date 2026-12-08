@@ -468,6 +468,7 @@ fn assert_subject_fits(item: &Candidate) {
         CandidateKind::Setting => matches!(item.subject, Subject::Setting { .. }),
         CandidateKind::Value => matches!(item.subject, Subject::SettingValue { .. }),
         CandidateKind::Variable => matches!(item.subject, Subject::Variable { .. }),
+        CandidateKind::Declared => matches!(item.subject, Subject::Declared { .. }),
         CandidateKind::JinjaTag => matches!(item.subject, Subject::JinjaTag { .. }),
     };
     assert!(
@@ -1064,4 +1065,112 @@ fn a_cursor_between_a_tag_opening_and_its_whitespace_sign_is_not_a_panic() {
             ..
         })
     ));
+}
+
+fn routine_list(text_with_cursor: &str) -> CompletionList {
+    let fixture = prepare_fixture();
+    let world = fixture.world(FileKind::Scratch);
+    let offset = text_with_cursor.find('▮').unwrap();
+    let text = text_with_cursor.replacen('▮', "", 1);
+    let cursor = locate_routine_cursor(&text, offset, &world)
+        .unwrap_or_else(|| panic!("no routine at {offset}"));
+    gather_candidates(&Cursor::Routine(Box::new(cursor)), &world)
+}
+
+const ROUTINE: &str = "create procedure p(batch bigint) as
+declare
+    total int = 0;
+begin
+    for r in collect(q) loop
+        ▮
+    end loop;
+end";
+
+#[test]
+fn the_names_of_a_routine_come_nearest_first_with_what_they_are() {
+    let list = routine_list(ROUTINE);
+    let found: Vec<(&str, &str)> = list
+        .items
+        .iter()
+        .map(|item| (item.label.as_str(), item.grey.as_str()))
+        .collect();
+    assert_eq!(
+        found,
+        [
+            ("r", "loop variable"),
+            ("total", "variable · int"),
+            ("batch", "parameter · bigint")
+        ]
+    );
+    for item in &list.items {
+        assert_subject_fits(item);
+    }
+}
+
+#[test]
+fn no_name_of_a_routine_is_offered_where_it_cannot_be_written() {
+    for text in [
+        "create procedure p(a int) as begin x = r.▮; end",
+        "create procedure p(a int) as begin x = a ▮; end",
+        "create procedure p(a int) as begin x = 'a ▮'; end",
+        "create procedure p(a int) as declare b ▮; begin end",
+        "create procedure p(a int) as begin delete from ▮; end",
+    ] {
+        assert_eq!(labels(&routine_list(text)), Vec::<&str>::new(), "{text}");
+    }
+}
+
+#[test]
+fn in_a_query_the_names_of_the_routine_come_before_the_list_of_the_query() {
+    let list = routine_list(
+        "create procedure p(wanted bigint) as begin echo select amount from sat_order where amount > ▮; end",
+    );
+    let found = labels(&list);
+    assert_eq!(found[0], "wanted");
+    assert!(found.contains(&"amount"), "{found:?}");
+    assert!(
+        found.iter().position(|label| *label == "amount") > Some(0),
+        "{found:?}"
+    );
+}
+
+#[test]
+fn every_prefix_of_a_routine_completes_without_a_panic() {
+    let fixture = prepare_fixture();
+    let world = fixture.world(FileKind::Scratch);
+    let text = "create or replace procedure p(batch bigint) as
+declare
+    total int = 0;
+    q query(a int) = select a from sat_order where a > batch;
+begin
+    for r in collect(q) loop
+        total += r.a; if total > 1 then exit; end if;
+        echo select 'é', amount from sat_order where amount > total;
+    end loop;
+exception when others then raise 'x';
+end";
+    for (end, _) in text.char_indices().chain([(text.len(), ' ')]) {
+        let typed = &text[..end];
+        if let Some(cursor) = locate_routine_cursor(typed, end, &world) {
+            let _ = gather_candidates(&Cursor::Routine(Box::new(cursor)), &world);
+        }
+    }
+}
+
+#[test]
+fn every_prefix_of_a_pipeline_completes_without_a_panic() {
+    let fixture = prepare_fixture();
+    let world = fixture.world(FileKind::Scratch);
+    let text = "create or replace pipeline p as
+load data kafka 'h:9/é' config '{}' credentials '{\"k\": \"v\"}'
+batch_interval 2500 with transform ('a', 'b', '')
+into table analytics.sat_order
+format json (hub_order_hkey <- hub_order_hkey, amount <- amount)
+set amount = 1;";
+    for (end, _) in text.char_indices().chain([(text.len(), ' ')]) {
+        let typed = &text[..end];
+        if let Some(cursor) = locate_pipeline_cursor(typed, end) {
+            let _ = gather_candidates(&Cursor::Pipeline(Box::new(cursor)), &world);
+        }
+    }
 }

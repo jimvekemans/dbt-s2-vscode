@@ -62,7 +62,7 @@ use crate::buffer::{
 };
 use crate::check::{CheckDone, CheckJob, describe_checked_connection};
 use crate::completion::{
-    CardContext, CompletionRequest, Trigger, describe_card, gather_completion,
+    CardContext, CardOf, CompletionRequest, Trigger, describe_card, gather_completion,
     prepare_help, prepare_item, read_subject,
 };
 use crate::dbt_runs::DbtRunState;
@@ -72,7 +72,7 @@ use crate::format::{
     Occasion, format_file_text, is_sql_file, prepare_format_result,
     prepare_sqlfmt_command,
 };
-use crate::hover::{HoverInput, Problems, find_card};
+use crate::hover::{HoverInput, Problems, describe_declared_name, find_card};
 use crate::lint::{prepare_chunk_lens, prepare_explain_actions};
 use crate::live::{
     LiveState, MetaCommand, describe_connection_target, find_target, spawn_meta_worker,
@@ -102,13 +102,15 @@ use crate::protocol::{PlanKind, PlanParams, ScratchRunParams};
 use crate::reading::{
     ModelView, OnScreen, gather_colours, gather_document_links, gather_folding_ranges,
     gather_highlights, gather_macro_symbols, gather_readers, gather_reads,
-    gather_selection_ranges, gather_star_hints, node_of_item, prepare_model_item,
+    gather_routine_symbols, gather_selection_ranges, gather_star_hints, node_of_item,
+    prepare_model_item,
 };
 use crate::refactor::{OpenText, RefactorAsk, RefactorJob, RefactorKind, ScreenText};
 use crate::reports::{
     map_range, prepare_compiled_sql, prepare_coverage, prepare_impact_report,
     prepare_neighbourhood, prepare_trace_level, reach_of, variant_of,
 };
+use crate::routines::RoutineCache;
 use crate::scratch::{FileRole, check_scratch_text, find_file_role};
 use crate::scratch_run::{find_scratch_statement, gather_scratch_statements};
 use crate::symbols::answer_workspace_symbols;
@@ -178,6 +180,8 @@ struct State {
     published_versions: BTreeMap<String, Option<i32>>,
     /// Read once, for requests made before the project is.
     macros_before_project: OnceLock<BTreeSet<String>>,
+    /// The routines the saved files create.
+    routines: RoutineCache,
     /// How many analyses of the project were served.
     analysis_epoch: u64,
     colours: ColourCache,
@@ -410,6 +414,7 @@ pub fn run(
         waiting_plans: Vec::new(),
         published_versions: BTreeMap::new(),
         macros_before_project: OnceLock::new(),
+        routines: RoutineCache::default(),
         analysis_epoch: 0,
         colours: ColourCache::default(),
         placeholder_names,
@@ -583,6 +588,11 @@ fn handle_message(
             update_document(connection, state, commands, note);
         }
         Message::Notification(note) => {
+            if note.method == DidSaveTextDocument::METHOD
+                || note.method == DidChangeWatchedFiles::METHOD
+            {
+                state.routines.forget();
+            }
             if note.method == DidSaveTextDocument::METHOD
                 && let Some(uri) = note.params["textDocument"]["uri"].as_str()
             {
@@ -3188,6 +3198,11 @@ fn answer_resolve(state: &State, request: &Request) -> Answer {
         return reply(item);
     };
     let markdown = with_view(state, &uri, |on_screen, view| {
+        if let CardOf::Declared { name, at } = &thing {
+            let path = path_from_uri(&uri).unwrap_or_default();
+            let card = describe_declared_name(on_screen.text, &path, name, *at)?;
+            return Some(render_card(&card));
+        }
         let context = CardContext {
             project: on_screen.project,
             model: on_screen.model.as_ref(),
@@ -3272,6 +3287,7 @@ fn answer_hover(state: &State, request: &Request) -> Answer {
     let (found, shown) = find_problems(state, uri);
     let placeholders = &state.placeholder_names;
     let path = path_from_uri(uri).unwrap_or_default();
+    let routines = state.routines.gather(&state.root, &state.documents);
     let shown_card = with_view(state, uri, |on_screen, view| {
         let input = HoverInput {
             on_screen,
@@ -3284,6 +3300,7 @@ fn answer_hover(state: &State, request: &Request) -> Answer {
                 found: &found,
                 shown: &shown,
             },
+            routines: &routines,
         };
         let found = find_card(&input)?;
         let markdown = render_card(&found.card);
@@ -3333,9 +3350,13 @@ fn answer_reading(state: &State, request: &Request) -> Option<Answer> {
         if is_model {
             return None;
         }
-        return Some(reply(gather_macro_symbols(&read_text_on_screen(
-            state, uri,
-        ))));
+        let text = read_text_on_screen(state, uri);
+        let mut symbols = gather_macro_symbols(&text);
+        symbols.extend(gather_routine_symbols(&text));
+        symbols.sort_by_key(|symbol| {
+            (symbol.range.start.line, symbol.range.start.character)
+        });
+        return Some(reply(symbols));
     }
     Some(answer_reading_request(state, request))
 }

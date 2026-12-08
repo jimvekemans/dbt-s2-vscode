@@ -3,6 +3,8 @@
 //! knows in, lists out).
 
 mod jinja;
+mod pipeline;
+mod routine;
 mod signature;
 mod sql;
 mod usage;
@@ -17,6 +19,8 @@ use s2_lineage::{InputOrigin, VisibleColumn};
 use s2_sql::TextSpan;
 
 pub use jinja::locate_jinja_cursor;
+pub use pipeline::{PipelineCursor, locate_pipeline_cursor};
+pub use routine::{DeclaredName, RoutineCursor, locate_routine_cursor};
 pub use sql::locate_sql_cursor;
 pub use usage::{
     ModelUse, UsageCounts, gather_function_calls, gather_macro_calls,
@@ -32,6 +36,10 @@ pub use world::{
 pub enum Cursor {
     Sql(Box<SqlCursor>),
     Jinja(JinjaCursor),
+    /// In the body of a procedure or function.
+    Routine(Box<RoutineCursor>),
+    /// In a `CREATE PIPELINE` statement.
+    Pipeline(Box<PipelineCursor>),
 }
 
 /// The cursor in SQL, with what the statement around it makes visible.
@@ -135,6 +143,8 @@ pub enum CandidateKind {
     Setting,
     Value,
     Variable,
+    /// A parameter or variable of the procedure or function being written.
+    Declared,
     JinjaTag,
 }
 
@@ -250,6 +260,11 @@ pub enum Subject {
     Variable {
         name: String,
     },
+    /// A parameter or variable of a procedure or function, seen from `at`.
+    Declared {
+        name: String,
+        at: usize,
+    },
     Keyword {
         word: String,
     },
@@ -357,6 +372,8 @@ pub fn gather_candidates(cursor: &Cursor, world: &World) -> CompletionList {
     match cursor {
         Cursor::Sql(cursor) => sql::gather_sql_candidates(cursor, world),
         Cursor::Jinja(cursor) => jinja::gather_jinja_candidates(cursor, world),
+        Cursor::Routine(cursor) => routine::gather_routine_candidates(cursor, world),
+        Cursor::Pipeline(cursor) => pipeline::gather_pipeline_candidates(cursor, world),
     }
 }
 

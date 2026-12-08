@@ -127,7 +127,7 @@ fn attack_list_is_refused_with_the_listed_reasons() {
 #[test]
 fn accept_list_is_accepted_and_sends_the_listed_text() {
     let entries = read_list("accept_list.sql");
-    assert_eq!(entries.len(), 25, "entries");
+    assert_eq!(entries.len(), 28, "entries");
     let mut wrong = Vec::new();
     for entry in &entries {
         assert_eq!(entry.reason, "accept");
@@ -195,6 +195,15 @@ fn guard_refuses_select_into_outfile_table_and_variable() {
         refusal("select * into orders_copy from orders"),
         RefusalReason::WritesResult
     );
+    for sql in [
+        "select count(*) from orders into @n",
+        "select * from orders order by 1 limit 1 for update into @n",
+        "select * from orders into outfile '/tmp/orders.csv'",
+        "select * from orders into fs '/tmp/orders'",
+        "select * from (select order_id from orders into @x) s",
+    ] {
+        assert_eq!(refusal(sql), RefusalReason::WritesResult, "{sql}");
+    }
 }
 
 #[test]

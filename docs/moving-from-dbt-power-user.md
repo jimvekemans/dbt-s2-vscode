@@ -5,8 +5,8 @@ hover, lineage, compiled SQL, running a query, format on save, and building a mo
 editor. The two keys you know still work: **Ctrl+Enter** shows rows, **Ctrl+'** shows the compiled
 SQL. This page says where everything else went, and what is gone.
 
-Rows marked 0.5.0 arrive with that version. Your terminal and your tasks build as before; they are
-untouched.
+Every row below is in 0.9.0; its last column says which version brought it. Your terminal and your
+tasks build as before; they are untouched.
 
 ## The edits (once per repository)
 
@@ -97,3 +97,21 @@ dbt S2 finds dbt Power User enabled, the tooltip of its status bar entry says so
 | `dbt.queryTemplate` | None. The statement is fixed and *Open SQL* shows it |
 
 Every other `dbt.*` setting has no meaning in dbt S2.
+
+## What proves each row
+
+The end-to-end run (`scripts/e2e.sh`) opens a real VS Code, drives dbt S2 in it and checks what it shows. Below, for each row of what the team used from dbt Power User, the steps that prove it, written *scenario* and the step's name as `extension/e2e/suite.cjs` has it, and what no step proves yet. Every step named passed in the run of 8 December.
+
+- **The `jinja-sql` language itself: file association, colours, brackets, snippets.** `language`: "language 1: customer_orders opens as jinja-sql, dark and light" and "language 2: the macro import_chunked, dark and light" (Jinja SQL with no `files.associations`, in both default themes); "language 3: typing {{ closes the tag, ref + Tab writes the call" (brackets, and the `ref` snippet); "language 6: a plain .sql file outside the project's folders stays sql". *No step yet:* `"*.sql": "jinja-sql"` in a settings file, since the scenario runs without it; the snippets other than `ref`.
+- **Completion of models, macros, sources, docs blocks; go to definition; hover.** `completion`: "completion from: the golden list in the golden order" (models and CTEs), "completion ref: the golden list in the golden order", "completion source: the golden list in the golden order", "completion jinja: the golden list in the golden order" (macros), "completion signature-macro (import_chunked): the signature and its active parameter". Definition: `mini`: "mini_vault: f12 to the column, made by a macro call" and "mini_vault: f12 on the macro call, to the macro"; `reading`: "reading links: ref( ) and source( ) open what they name". Hover: `mini`: "mini_vault: hover on the macro call"; `reading`: "reading hover: every card of hovers.md that names a place in lint_vault". *No step yet:* completion of docs blocks, and a link from a `doc()` call.
+- **Format on save through `sqlfmt`.** `format`: "format 1: Format Document writes sqlfmt's layout", "format 2: format on save writes the same", "format 3: a result with another word is refused, by hand as a notification", "format 4: refused on save, in the status bar only, until the file formats". *No step yet:* the team's own `sqlfmt` (the scenario runs stand-ins that the script writes), and the key Shift+Alt+F (the step runs the command).
+- **Lineage panel with column lineage.** `mini`: "Lineage panel follows the editor", "mini_vault: lineage column path of customer_name", "mini_vault: trace of rn" (Column Trace) and "mini_vault: impact of customer_name" (Show Column Impact).
+- **Compiled SQL (Ctrl+').** `language`: "language 4: Ctrl+' opens the compiled SQL beside"; `mini`: "compiled SQL beside the model follows a save"; `typing`: "typing 4: the compiled SQL follows typing".
+- **Execute query (Ctrl+Enter), result grid, row limit.** `live`: "4 order_payments: code lenses, Alt+Enter shows rows" (the grid and the default limit of 200), "5 the trace icon of a column header opens Column Trace on that column", "6 Enter on a cell opens the detail pane", "7 cursor in CTE paid, Alt+Shift+Enter previews paid", "14 scratch SQL: Ctrl+Enter runs the SELECT under the cursor"; `language`: "language 7: Ctrl+Enter offline: the Results panel offers Go Live". *No step yet:* Ctrl+Enter on a model while live (the step presses Alt+Enter), another row limit, *Save as CSV…* and the copies as TSV and Markdown.
+- **Run, build and test a model; upstream, downstream, both; build project; run history.** `running`: "running 1: Build with Upstream on after_broken fails on broken_orders, with the problem and the lenses", "running 2: Test Model on stg_orders gives the two test problems", "running 3: Ctrl+C in the task's terminal stops dbt during slow_table" (Build Model), "running 4: Show Runs lists the three runs, newest first". *No step yet:* Run Model, Build with Downstream, Build with Both, Build Project, and *Run Again*.
+- **Defer to production (`--defer --state`).** `running`: "running 1: Build with Upstream on after_broken fails on broken_orders, with the problem and the lenses" and "running 5: a target in the workspace's build arguments is asked about once" put arguments in `dbtS2.dbt.buildArgs`, so the setting reaches the command. *No step yet:* `--defer --state`, and reading a missing upstream model from `dbtS2.live.fallbackTarget`, the shared build.
+- **Model tests, parent and children trees.** `running`: "running 2: Test Model on stg_orders gives the two test problems"; `reading`: "reading model graph: Show Call Hierarchy, read by and reads"; `mini`: "Lineage panel follows the editor".
+- **Generate documentation YAML.** *No step yet.* The nearest is `rename`: "rename 2: the light bulb offers Expand `*`", which shows the light bulb at a model's `*`, not the YAML actions (*Describe … in … .yml*, *Add … column to … .yml*).
+- **Validate SQL, profile CTEs, project health check.** Validate: `live`: "13 check on save: an unknown column lands on its line of the template". Explain: `live`: "15 Explain: the plan of customer_orders in Query Plan, flagged steps first" and "15b Explain with unsaved changes: the header says the plan is of the saved version". Health check: `lint`: "lint 1: the chunk-join warning on line 16 and the chunk lens" to "lint 6: reading sat_order in full clears the warning and changes the lens". *No step yet:* Profile Model (the question and *Run and profile*), and the command *Check Model Against Warehouse*.
+- **Convert SQL to a model, generate a model from a source.** Not in the alpha, so nothing to prove.
+- **Documentation editor panel, dbt docs links, Altimate AI, notebooks, comments, BigQuery cost.** Not in the alpha, so nothing to prove.

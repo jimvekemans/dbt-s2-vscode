@@ -32,6 +32,8 @@ pub enum Card {
     Variable(VariableFacts),
     EnvVar(EnvVarFacts),
     Setting(SettingFacts),
+    Declared(DeclaredFacts),
+    Routine(RoutineFacts),
 }
 
 /// Why a card was answered from before the last change.
@@ -58,6 +60,8 @@ pub fn render_card(card: &Card) -> String {
         Card::Variable(facts) => cards::render_variable(facts),
         Card::EnvVar(facts) => cards::render_env_var(facts),
         Card::Setting(facts) => cards::render_setting(facts),
+        Card::Declared(facts) => cards::render_declared(facts),
+        Card::Routine(facts) => cards::render_routine(facts),
     }
 }
 

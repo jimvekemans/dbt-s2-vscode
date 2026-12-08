@@ -18,6 +18,8 @@ const NAME_CODES: [&str; 4] = [
 /// Problems that sit on the name of a call while its arguments are being typed: `sum(a`
 /// is not yet `sum(a, b)`.
 const CALL_CODES: [&str; 2] = ["unsupported-function", "argument-count"];
+/// A form that is complete only once the next word is typed: `left join t` before `on`.
+const FORM_CODES: [&str; 1] = ["unsupported-syntax"];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Moment {
@@ -60,7 +62,9 @@ pub fn select_published(
     let waits = |diagnostic: &&Diagnostic| {
         let code = code_of(diagnostic);
         let typing = TYPING_CODES.contains(&code) && is_new(diagnostic);
-        let under_change = (NAME_CODES.contains(&code) || CALL_CODES.contains(&code))
+        let under_change = (NAME_CODES.contains(&code)
+            || CALL_CODES.contains(&code)
+            || FORM_CODES.contains(&code))
             && changed
                 .is_some_and(|changed| touches(reach_of(diagnostic, code), changed));
         typing || under_change
@@ -251,5 +255,41 @@ mod tests {
             );
             assert_eq!(settled.now, [call]);
         }
+    }
+
+    #[test]
+    fn a_form_singlestore_refuses_waits_under_the_change() {
+        let form = found(
+            "unsupported-syntax",
+            35,
+            14,
+            23,
+            "SingleStore does not accept `left join` without `on`. Write `on` and the condition that matches the rows, or `using` and the shared column.",
+        );
+        let under = select_published(
+            &[],
+            std::slice::from_ref(&form),
+            on_line(35, 23, 24),
+            SOON,
+        );
+        assert!(under.now.is_empty(), "the `on` is still being typed");
+        assert_eq!(under.look_again_in, Some(Duration::from_millis(800)));
+        let beyond = select_published(
+            &[],
+            std::slice::from_ref(&form),
+            on_line(35, 30, 31),
+            SOON,
+        );
+        assert_eq!(beyond.now, std::slice::from_ref(&form));
+        let elsewhere =
+            select_published(&[], std::slice::from_ref(&form), on_line(10, 0, 3), SOON);
+        assert_eq!(elsewhere.now, std::slice::from_ref(&form));
+        let settled = select_published(
+            &[],
+            std::slice::from_ref(&form),
+            on_line(35, 23, 24),
+            Moment::Typing(SETTLE_TIME),
+        );
+        assert_eq!(settled.now, [form]);
     }
 }

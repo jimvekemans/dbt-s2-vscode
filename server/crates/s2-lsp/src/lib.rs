@@ -33,6 +33,7 @@ pub mod protocol;
 mod reading;
 pub mod refactor;
 mod reports;
+mod routines;
 mod scratch;
 mod scratch_run;
 mod server;

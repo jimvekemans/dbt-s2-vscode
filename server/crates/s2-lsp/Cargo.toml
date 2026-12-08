@@ -71,5 +71,9 @@ harness = false
 name = "run_session"
 harness = false
 
+[[test]]
+name = "procedure_session"
+harness = false
+
 [dev-dependencies]
 arrow.workspace = true

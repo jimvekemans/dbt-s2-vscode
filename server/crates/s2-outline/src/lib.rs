@@ -6,6 +6,7 @@ mod colours;
 mod folding;
 mod lexer;
 mod links;
+mod routines;
 mod selection;
 mod signs;
 mod symbols;
@@ -22,6 +23,7 @@ pub use colours::{
 pub use folding::gather_folds;
 pub use lexer::blank_jinja;
 pub use links::{describe_link, describe_star, gather_link_candidates};
+pub use routines::{OutlineItem, OutlineKind, describe_routine_outline};
 pub use selection::{gather_enclosing_spans, gather_enclosing_spans_by_brackets};
 pub use signs::find_sign_at;
 pub use symbols::{SymbolTable, describe_kind, search_symbols};
