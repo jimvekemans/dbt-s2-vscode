@@ -23,6 +23,7 @@ use crate::names::{
     COLUMN_USES, find_words, is_plain_name, is_reserved_as, same_column,
 };
 use crate::origin::{Origin, find_symbol_origin};
+use crate::reach::Reach;
 use crate::refusal::{FileLine, Refusal};
 use crate::star::{StarAt, StarRename, find_star_columns};
 use crate::syntax::{Item, ItemShape, Reader};
@@ -1578,6 +1579,7 @@ fn count_other_places(ctx: &Context, changes: &mut ChangeSet) {
     for (file, span) in changes_named_elsewhere(ctx, changes) {
         named.push((file, span));
     }
+    let reach = Reach::gather(ctx.world, ctx.start.node(), &ctx.cascade.relations);
     let mut count = 0;
     let mut looks = Vec::new();
     for file in ctx.world.files.list_files() {
@@ -1606,7 +1608,8 @@ fn count_other_places(ctx: &Context, changes: &mut ChangeSet) {
         };
         let sql = SqlText::new(&text);
         for span in open {
-            match known.iter().any(|known| known.contains(span)) {
+            let is_known = known.iter().any(|known| known.contains(span));
+            match is_known || !reach.contains_place(&file, &text, span) {
                 true => count += 1,
                 false => looks.push(crate::model::look_place(
                     &file,

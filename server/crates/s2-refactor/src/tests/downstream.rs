@@ -2,7 +2,7 @@
 
 use std::path::Path;
 
-use super::column::{NEW, OLD, Written, rename_column};
+use super::column::{NEW, OLD, Written, hostile_vault, rename_column};
 use super::find::find_at;
 use super::golden::{apply_change, golden};
 use super::renderer::Read;
@@ -357,6 +357,45 @@ fn an_ephemeral_model_is_listed_as_itself_and_its_reader_by_its_own_name() {
         [
             ("eph.hub_customer_hkey", Some("reads it with select *")),
             ("reads_eph.hub_customer_hkey", Some("copies it")),
+        ]
+    );
+}
+
+#[test]
+fn a_place_upstream_of_where_the_new_name_begins_is_another_column_and_not_one_to_look_at()
+ {
+    let vault = Vault::rename_vault();
+    let changes = hand_over(rename_column(&vault, "customers_current", OLD, NEW));
+    // The hub's description and the macro of `customers_with_orders` are not reached.
+    assert!(changes.look_at.is_empty(), "{:?}", changes.look_at);
+    assert_eq!(changes.other_places.as_ref().unwrap().count, 47);
+
+    // In a project that spells the name in every kind of place: the places that belong to
+    // the hub, its tests and analyses, and its macros are left alone; the comment in the
+    // model that reads `customers_current` and its YAML entry stay places to look at.
+    let vault = hostile_vault();
+    let changes = hand_over(rename_column(&vault, "customers_current", OLD, NEW));
+    let looks: Vec<String> = changes
+        .look_at
+        .iter()
+        .map(|look| {
+            format!(
+                "{}:{}:{}",
+                look.file.display(),
+                look.at.line,
+                look.at.column
+            )
+        })
+        .collect();
+    assert_eq!(
+        looks,
+        [
+            "models/marts/customer_keys.sql:1:16",
+            "models/marts/rel.yml:15:24",
+            "models/marts/rel.yml:16:61",
+            "models/marts/rel.yml:19:22",
+            "models/marts/rel.yml:20:32",
+            "models/marts/rel.yml:23:22"
         ]
     );
 }

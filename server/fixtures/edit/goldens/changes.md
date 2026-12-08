@@ -52,7 +52,9 @@ The rules, in the order they decide a doubtful case:
 6. **What cannot be changed is listed with its reason, never skipped in silence.** *Change by
    hand*: the place reads the column and no edit of this file can follow it; the model has an
    error there until it is changed. *Look at*: the old name stands as text and nothing says
-   what it means there (a description, an argument of a test of your own).
+   what it means there (a description, an argument of a test of your own), in X's model or in
+   a model the rename reaches. Upstream of X, and in what the rename does not reach, the name
+   is another column and is counted with the others that stay.
 7. **In YAML a name is changed where the key says it is a column of that model**: the `name` of
    a column entry; an item of `unique_key`, `shard_key`, `sort_key`, `primary_key`,
    `unique_table_key`, `fulltext_key` or of the `columns` of an index or of a constraint of the
@@ -217,8 +219,7 @@ line 1 of `customer_keys.sql`, renames the column of `customer_keys` and nothing
 Rename customer_keys.hub_customer_hkey to customer_hkey
 
    1 edit in 1 file
-   2 places to look at
-  47 other places spell hub_customer_hkey and stay: there it is another column
+  49 other places spell hub_customer_hkey and stay: there it is another column
 
 Proven: 1 model was read again with the edits. It returns the columns it returned before, read
 from where it read them before.
@@ -228,13 +229,6 @@ Gets the new name
 
 models/marts/customer_keys.sql
    1:8   hub_customer_hkey → hub_customer_hkey as customer_hkey   the column is named here
-
-Look at
-  macros/without_ghost_customer.sql:3:7
-      where hub_customer_hkey <> '00000000000000000000000000000000'
-      This file defines a macro. What the name means here depends on where the macro is called.
-  models/raw_vault/hub_customer.yml:5:40
-      description: One row per customer. hub_customer_hkey is the MD5 of customer_bk.
 ```
 
 ## a name inside one file
@@ -399,8 +393,7 @@ files are the fixture's, except that the `*` of `customers_current.sql` stays wr
 Rename customers_current.hub_customer_hkey to customer_hkey
 
    4 edits in 3 files
-   2 places to look at
-  45 other places spell hub_customer_hkey and stay: there it is another column
+  47 other places spell hub_customer_hkey and stay: there it is another column
 
 Proven: 2 models were read again with the edits. Each returns the columns it returned before,
 read from where it read them before.
@@ -418,13 +411,6 @@ models/marts/customers_current.yml
 
 models/marts/customer_keys.sql
    1:8    hub_customer_hkey → customer_hkey
-
-Look at
-  macros/without_ghost_customer.sql:3:7
-      where hub_customer_hkey <> '00000000000000000000000000000000'
-      This file defines a macro. What the name means here depends on where the macro is called.
-  models/raw_vault/hub_customer.yml:5:40
-      description: One row per customer. hub_customer_hkey is the MD5 of customer_bk.
 ```
 
 A `final` that a macro writes (`with final as ({{ build_hash_cte(source_relation="prep_final",
@@ -460,8 +446,7 @@ select copies it from `joined`, and so the column of `customer_orders` is rename
 Rename the column hub_customer_hkey to customer_hkey in models/marts/customer_orders.sql
 
    8 edits in 2 files
-   2 places to look at
-  41 other places spell hub_customer_hkey and stay: there it is another column
+  43 other places spell hub_customer_hkey and stay: there it is another column
 
 Proven: 1 model was read again with the edits. It returns the columns it returned before, read
 from where it read them before.
@@ -482,13 +467,6 @@ models/marts/customer_orders.sql
 
 models/marts/marts.yml
    9:19   hub_customer_hkey → customer_hkey                                 shard_key
-
-Look at
-  macros/without_ghost_customer.sql:3:7
-      where hub_customer_hkey <> '00000000000000000000000000000000'
-      This file defines a macro. What the name means here depends on where the macro is called.
-  models/raw_vault/hub_customer.yml:5:40
-      description: One row per customer. hub_customer_hkey is the MD5 of customer_bk.
 ```
 
 ## refused

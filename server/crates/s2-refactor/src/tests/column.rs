@@ -817,7 +817,7 @@ fn a_key_setting_in_a_config_call_follows_the_rename() {
 }
 
 /// `rename_vault` with every kind of place a rename of the hub key could miss.
-fn hostile_vault() -> Vault {
+pub(crate) fn hostile_vault() -> Vault {
     let vault = Vault::rename_vault();
     let mut files = vault.files.clone();
     for name in ["link_customer_order", "sat_customer"] {
