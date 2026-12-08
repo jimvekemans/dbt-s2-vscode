@@ -31,9 +31,10 @@ use crate::paths::path_from_uri;
 use crate::protocol::{ChangePlacesParams, PlannedEdit};
 
 pub(crate) use edits::{Confirmation, prepare_change_places, prepare_workspace_edit};
+pub(crate) use ports::editor_range_of;
 pub use ports::{EditorFiles, EngineRenderer, ScreenText, list_project_files};
 
-use edits::to_lsp_range;
+pub(crate) use edits::to_lsp_range;
 
 /// A request the worker answers with the crate.
 pub(crate) struct RefactorJob {

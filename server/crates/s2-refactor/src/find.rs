@@ -44,6 +44,9 @@ fn find_in_sql(
     if let Some(tag) = tag {
         return find_in_tag(world, file, offset, tag);
     }
+    if let Some(found) = crate::routines::find_routine_name(world, file, text, offset) {
+        return found;
+    }
     if let Some(found) = find_macro_definition_at(world, file, offset) {
         return found;
     }

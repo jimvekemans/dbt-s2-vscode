@@ -14,6 +14,7 @@ use crate::inline::plan_name_rename;
 use crate::model::{plan_macro_rename, plan_model_rename};
 use crate::origin::Origin;
 use crate::refusal::Refusal;
+use crate::routines::{plan_declared_rename, plan_routine_rename};
 use crate::syntax::DefinitionKind;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -40,6 +41,15 @@ pub enum Thing {
     Column(ColumnId),
     Model(NodeId),
     Macro(String),
+    /// A parameter, a variable or the variable of a loop of a routine, by the place of
+    /// its name where it is declared.
+    Declared {
+        file: PathBuf,
+        name: String,
+        defined: TextSpan,
+    },
+    /// A procedure or function that a file of the workspace creates, by its name.
+    Routine(String),
 }
 
 /// What is under the cursor: the thing, and where its name stands.
@@ -157,6 +167,12 @@ pub fn plan_rename(
         Thing::Macro(name) => {
             refuse_unsaved(world, plan_macro_rename(&saved, name, new)?)
         }
+        Thing::Declared {
+            file,
+            name,
+            defined,
+        } => plan_declared_rename(world, file, name, *defined, new),
+        Thing::Routine(name) => plan_routine_rename(world, name, new),
     };
     planned.map(|changes| hand_over_linked_files(world, changes))
 }

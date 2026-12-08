@@ -36,10 +36,23 @@ impl ProjectFiles for Vault {
     fn list_files(&self) -> Vec<PathBuf> {
         self.files
             .keys()
-            .filter(|path| !path.starts_with(PACKAGES))
+            .filter(|path| !path.starts_with(PACKAGES) && !is_script(path))
             .cloned()
             .collect()
     }
+
+    fn list_script_files(&self) -> Vec<PathBuf> {
+        self.files
+            .keys()
+            .filter(|path| is_script(path))
+            .cloned()
+            .collect()
+    }
+}
+
+/// A file of the workspace that no folder of the project holds.
+fn is_script(path: &Path) -> bool {
+    path.starts_with("procedures") || path.starts_with("pipelines")
 }
 
 /// Where the files of a package stand: `dbt_packages/<package>/models/...`, read but not

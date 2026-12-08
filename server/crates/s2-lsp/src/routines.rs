@@ -9,6 +9,8 @@ use s2_sql::{Routine, SqlText, read_routine_file};
 
 use crate::documents::DocumentStore;
 use crate::paths::path_from_uri;
+use crate::protocol::TextRange;
+use crate::refactor::editor_range_of;
 
 /// A routine and the file that creates it.
 #[derive(Debug, Clone)]
@@ -16,6 +18,8 @@ pub struct RoutineHome {
     pub path: PathBuf,
     /// The line of its name, from 0.
     pub line: u32,
+    /// Its name, without the database, as the editor counts.
+    pub name_at: TextRange,
     pub routine: Routine,
 }
 
@@ -122,6 +126,7 @@ fn read_homes(path: &Path, text: &str) -> Vec<RoutineHome> {
         .map(|routine| RoutineHome {
             path: path.to_path_buf(),
             line: sql.utf16_position(routine.name_at.start).line,
+            name_at: editor_range_of(&sql, routine.find_own_name(&blank)),
             routine: routine.clone(),
         })
         .collect()
@@ -129,6 +134,17 @@ fn read_homes(path: &Path, text: &str) -> Vec<RoutineHome> {
 
 fn scan_folder(root: &Path) -> Vec<RoutineHome> {
     let mut homes = Vec::new();
+    for path in list_sql_files(root) {
+        if let Ok(text) = std::fs::read_to_string(&path) {
+            homes.extend(read_homes(&path, &text));
+        }
+    }
+    homes
+}
+
+/// Every `.sql` file under `root` that can hold routines, absolute and sorted.
+pub fn list_sql_files(root: &Path) -> Vec<PathBuf> {
+    let mut files = Vec::new();
     let mut folders = vec![(root.to_path_buf(), 0usize)];
     while let Some((folder, depth)) = folders.pop() {
         let Ok(entries) = std::fs::read_dir(&folder) else {
@@ -150,11 +166,11 @@ fn scan_folder(root: &Path) -> Vec<RoutineHome> {
                 && entry
                     .metadata()
                     .is_ok_and(|meta| meta.len() <= LARGEST_FILE)
-                && let Ok(text) = std::fs::read_to_string(&path)
             {
-                homes.extend(read_homes(&path, &text));
+                files.push(path);
             }
         }
     }
-    homes
+    files.sort();
+    files
 }

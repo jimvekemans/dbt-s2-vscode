@@ -4,6 +4,7 @@ mod chain;
 mod cursor;
 mod keywords;
 mod names;
+mod routine_names;
 mod routines;
 mod skeleton;
 mod stack;
@@ -26,6 +27,11 @@ pub use keywords::{
     gather_following_keywords_unreduced,
 };
 pub use names::{edit_distance, find_nearest};
+pub use routine_names::{
+    NameAt, NameUse, NameUses, RoutineReference, RoutineReferenceKind,
+    RoutineReferences, UseContext, find_called_texts, find_declared_uses, find_name_at,
+    find_object_names, find_routine_references, is_object_name_at,
+};
 pub use routines::{
     BodyPlace, Created, Declared, DeclaredRole, Pipeline, PipelineOption,
     PipelineOptionKind, PipelinePlace, PipelineSource, PipelineTarget, Routine,
@@ -36,8 +42,8 @@ pub use sqlparser;
 pub use sqlparser::ast::{Query, Statement};
 pub use stack::{WORK_STACK_BYTES, run_with_large_stack};
 pub use statements::{
-    StatementOutcome, StatementText, parse_statements_tolerantly, split_statements,
-    starts_dash_comment,
+    StatementOutcome, StatementText, find_unclosed_delimiter,
+    parse_statements_tolerantly, split_statements, starts_dash_comment,
 };
 pub use syntax::{
     MAX_REPAIR_PARSES, SyntaxProblem, SyntaxProblemKind, TextFix,

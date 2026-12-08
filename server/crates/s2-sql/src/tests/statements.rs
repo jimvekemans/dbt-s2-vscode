@@ -412,7 +412,13 @@ fn apply_claimed_repair(sql: &str, problem: &SyntaxProblem) -> Option<String> {
         SyntaxProblemKind::SomethingMissing => {
             (TextSpan::new(at.end, at.end), " s2_missing_value".into())
         }
-        SyntaxProblemKind::Other => return None,
+        SyntaxProblemKind::MissingSemicolon => {
+            (TextSpan::new(at.end, at.end), ";".into())
+        }
+        SyntaxProblemKind::BlockNotClosed
+        | SyntaxProblemKind::TextNotClosed
+        | SyntaxProblemKind::DelimiterMissing
+        | SyntaxProblemKind::Other => return None,
     };
     Some(format!(
         "{}{}{}",
