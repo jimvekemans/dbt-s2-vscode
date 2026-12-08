@@ -36,7 +36,7 @@ const FRESH_PROCESS: &str = "DBT_S2_TEST_FRESH_PROCESS";
 
 type Test = (&'static str, fn());
 
-const TESTS: [Test; 52] = [
+const TESTS: [Test; 53] = [
     (
         "nothing_connects_before_an_explicit_go_live",
         nothing_connects_before_an_explicit_go_live,
@@ -169,6 +169,10 @@ const TESTS: [Test; 52] = [
     (
         "a_scratch_run_quotes_the_names_the_project_gives",
         a_scratch_run_quotes_the_names_the_project_gives,
+    ),
+    (
+        "two_dashes_before_a_digit_are_no_comment_in_a_scratch_file",
+        two_dashes_before_a_digit_are_no_comment_in_a_scratch_file,
     ),
     (
         "a_scratch_table_that_is_not_there_says_which_model_or_source_it_is",
@@ -2518,6 +2522,31 @@ fn a_scratch_table_that_is_not_there_says_which_model_or_source_it_is() {
         by_source["problem"]["message"],
         golden("scratch-source-not-found")
     );
+    client.shutdown();
+}
+
+fn two_dashes_before_a_digit_are_no_comment_in_a_scratch_file() {
+    let (mut client, connector) = start_live_client("scratch-dashes");
+    let text = "select 2 --1; select 78 as marker\n";
+    let uri = open_scratch(&mut client, text);
+    let run_at = |client: &mut Client, character: u32| {
+        let params = json!({"textDocument": {"uri": uri}, "character": character,
+                            "line": 0, "rowLimit": 2, "timeoutSeconds": 60});
+        let id = client.send_request("dbtS2/runScratch", params);
+        client.wait_for_answer(&id).unwrap()
+    };
+    let first = run_at(&mut client, 0);
+    assert_eq!(first["sql"], "select 2 --1 limit 3", "{first}");
+    let second = run_at(&mut client, 20);
+    assert_eq!(second["sql"], "select 78 as marker limit 3", "{second}");
+    let sent: Vec<String> = connector
+        .warehouse
+        .sent()
+        .into_iter()
+        .filter(|(channel, _)| *channel == Channel::Interactive)
+        .map(|(_, sql)| sql)
+        .collect();
+    assert_eq!(sent.len(), 2, "{sent:?}");
     client.shutdown();
 }
 

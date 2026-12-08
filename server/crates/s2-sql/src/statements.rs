@@ -293,7 +293,7 @@ impl<'s> Cutter<'s> {
                 return;
             }
             '#' => measure_line_comment(rest),
-            '-' if is_dash_comment(rest) => measure_line_comment(rest),
+            '-' if starts_dash_comment(rest) => measure_line_comment(rest),
             '/' if rest.starts_with("/*") => {
                 rest.find("*/").map_or(rest.len(), |found| found + 2)
             }
@@ -316,7 +316,7 @@ impl<'s> Cutter<'s> {
             _ => character.len_utf8(),
         };
         let is_comment = matches!(character, '#')
-            || (character == '-' && is_dash_comment(rest))
+            || (character == '-' && starts_dash_comment(rest))
             || (character == '/' && rest.starts_with("/*"));
         self.at += length;
         if !is_comment {
@@ -367,9 +367,15 @@ fn is_word_character(character: char) -> bool {
     character.is_alphanumeric() || character == '_' || character == '$'
 }
 
-/// MySQL reads `--` as a comment only before whitespace or the end.
-fn is_dash_comment(rest: &str) -> bool {
-    rest.starts_with("--") && rest[2..].chars().next().is_none_or(char::is_whitespace)
+/// SingleStore reads `--` as a comment only before a space, a control character or the
+/// end; a wide or non-breaking space is no space to it.
+pub fn starts_dash_comment(rest: &str) -> bool {
+    rest.strip_prefix("--").is_some_and(|after| {
+        after
+            .chars()
+            .next()
+            .is_none_or(|next| next == ' ' || next.is_ascii_control())
+    })
 }
 
 fn measure_line_comment(rest: &str) -> usize {
@@ -401,7 +407,7 @@ fn peek_word(rest: &str) -> &str {
     let mut rest = rest;
     loop {
         let trimmed = rest.trim_start();
-        if trimmed.starts_with('#') || is_dash_comment(trimmed) {
+        if trimmed.starts_with('#') || starts_dash_comment(trimmed) {
             rest = &trimmed[measure_line_comment(trimmed)..];
         } else if trimmed.starts_with("/*") {
             rest = trimmed.find("*/").map_or("", |found| &trimmed[found + 2..]);

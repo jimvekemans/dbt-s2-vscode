@@ -120,7 +120,7 @@ impl<'t> Lexer<'t> {
                     self.at += character.len_utf8();
                     continue;
                 }
-                '-' if rest.starts_with("--") => self.read_line_comment(),
+                '-' if s2_sql::starts_dash_comment(rest) => self.read_line_comment(),
                 '#' => self.read_line_comment(),
                 '/' if rest.starts_with("/*") => self.read_block_comment(),
                 '\'' | '"' => self.read_quoted(character, LexemeKind::Text),

@@ -155,6 +155,40 @@ fn a_delimiter_line_changes_the_terminator() {
 }
 
 #[test]
+fn two_dashes_start_a_comment_only_before_a_space_or_a_control_character() {
+    assert_eq!(
+        texts("select 2 --1; select 78 as marker"),
+        vec!["select 2 --1", "select 78 as marker"]
+    );
+    for after in ["x", "\u{a0}x", "\u{2003}x", "\u{3000}x", "-x", "+"] {
+        let sql = format!("select 1 --{after}; select 2");
+        assert_eq!(
+            texts(&sql),
+            vec![format!("select 1 --{after}"), "select 2".to_string()],
+            "{sql:?}"
+        );
+    }
+    assert_eq!(
+        texts("select 1 --"),
+        vec!["select 1"],
+        "the end of the text"
+    );
+    assert_eq!(
+        texts("select 1 --; select 2"),
+        vec!["select 1 --", "select 2"]
+    );
+    for after in [" x", "\tx", "\u{1}x", "\u{b}x", "\u{7f}x"] {
+        let sql = format!("select 1 --{after}; select 2");
+        assert_eq!(texts(&sql), vec!["select 1"], "{sql:?}");
+    }
+    assert_eq!(
+        texts("select 1 --\nx; select 2"),
+        vec!["select 1 --\nx", "select 2"],
+        "the line ends the comment"
+    );
+}
+
+#[test]
 fn a_byte_order_mark_is_no_part_of_the_first_statement() {
     let plain = "DELIMITER //\ncreate procedure p() as begin select 1; select 2; end //\nDELIMITER ;\nselect 5; select 6";
     let marked = format!("\u{feff}{plain}");

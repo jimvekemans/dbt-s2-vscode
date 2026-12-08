@@ -37,6 +37,7 @@ pub use sqlparser::ast::{Query, Statement};
 pub use stack::{WORK_STACK_BYTES, run_with_large_stack};
 pub use statements::{
     StatementOutcome, StatementText, parse_statements_tolerantly, split_statements,
+    starts_dash_comment,
 };
 pub use syntax::{
     MAX_REPAIR_PARSES, SyntaxProblem, SyntaxProblemKind, TextFix,
