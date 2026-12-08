@@ -115,6 +115,10 @@ const TESTS: &[Test] = &[
         the_walk_reads_every_field_of_a_problem,
     ),
     (
+        "a_problem_that_arrives_late_is_found_by_the_walk",
+        a_problem_that_arrives_late_is_found_by_the_walk,
+    ),
+    (
         "a_description_in_yaml_that_reads_the_environment_is_shown_as_written",
         a_description_in_yaml_that_reads_the_environment_is_shown_as_written,
     ),
@@ -545,32 +549,18 @@ impl Client {
         }
     }
 
-    /// Reads what the server sends until it has sent nothing for `quiet`.
-    fn settle(&mut self, quiet: Duration) {
-        self.writer.set_read_timeout(Some(quiet)).unwrap();
-        loop {
-            match Message::read(&mut self.reader) {
-                Ok(Some(Message::Notification(note))) => self.notifications.push(note),
-                Ok(Some(Message::Request(request))) => {
-                    let response = Response::new_ok(request.id.clone(), Value::Null);
-                    self.send(response.into());
-                }
-                Ok(Some(Message::Response(response))) => self.responses.push(response),
-                Ok(None) => break,
-                Err(error)
-                    if matches!(
-                        error.kind(),
-                        std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
-                    ) =>
-                {
-                    break;
-                }
-                Err(error) => panic!("{error}"),
-            }
+    /// Reads the project again and waits for what the server says at the end of it: the
+    /// status `ready`, which follows the problems of the read, and a new outcome for each
+    /// of `analysed`, the open files it reads against the project again.
+    fn wait_until_done(&mut self, analysed: &[&str]) {
+        self.notifications.retain(|note| {
+            note.method != "dbtS2/status" && note.method != "dbtS2/textAnalysed"
+        });
+        self.request("dbtS2/reindex", Value::Null);
+        self.wait_for_status("ready");
+        for file in analysed {
+            self.text_analysed(file, 1);
         }
-        self.writer
-            .set_read_timeout(Some(Duration::from_secs(120)))
-            .unwrap();
     }
 
     fn wait_for_status(&mut self, phase: &str) {
@@ -1779,35 +1769,40 @@ fn the_walk_reads_every_field_of_a_problem() {
     assert!(problem_text(&json!({"code": 4711})).contains("4711"));
 }
 
-/// The card at the start of every token of every file of `fixtures/env_walk`, and the
-/// problems of every file, in a project where each place that reads the environment has
-/// a token of its own: none may hold one. Names (relations, schemas, `target`) and bare
-/// SQL made from a value are not in the project.
-fn no_card_or_problem_of_a_project_that_reads_the_environment_everywhere_shows_a_token()
-{
-    fn gather_files(folder: &Path, root: &Path, files: &mut Vec<String>) {
+/// The files of the project at `root` that the walk opens: `.sql` and `.yml`, without what
+/// dbt writes.
+fn gather_walk_files(root: &Path) -> Vec<String> {
+    fn gather(folder: &Path, root: &Path, files: &mut Vec<String>) {
         for entry in std::fs::read_dir(folder).unwrap().flatten() {
             let path = entry.path();
             let name = entry.file_name().to_string_lossy().to_string();
             if path.is_dir() {
                 if !["target", "logs", "dbt_internal_packages"].contains(&name.as_str())
                 {
-                    gather_files(&path, root, files);
+                    gather(&path, root, files);
                 }
             } else if name.ends_with(".sql") || name.ends_with(".yml") {
                 files.push(path.strip_prefix(root).unwrap().display().to_string());
             }
         }
     }
-    let tokens = walk_tokens();
-    let mut client = Client::start_fixture("env_walk", "env-walk", &[], json!({}));
     let mut files = Vec::new();
-    gather_files(&client.root.clone(), &client.root.clone(), &mut files);
+    gather(root, root, &mut files);
     files.sort();
-    assert!(files.len() > 15, "{files:?}");
-    // The card as plain text, and the same with its numbers joined: a token that a card
-    // escapes, re-quotes or prints with separators, or whose first eight characters are
-    // left, is found as well.
+    files
+}
+
+/// Where in `files`, opened one after another in the client's session, a card or a problem
+/// holds one of `tokens`: the card at the start of every token of every file, and the
+/// problems of every file, also those that arrive after the hovers. A token that a card
+/// escapes, re-quotes or prints with separators, or whose first eight characters are left,
+/// is found as well.
+fn walk_for_tokens(
+    client: &mut Client,
+    files: &[String],
+    tokens: &[(String, String)],
+) -> Vec<String> {
+    // The text as plain text, and the same with its numbers joined.
     let leaked_in = |text: &str| -> Vec<String> {
         let plain = unescape_markdown(text).to_lowercase();
         let joined = join_digits(&plain);
@@ -1826,7 +1821,7 @@ fn no_card_or_problem_of_a_project_that_reads_the_environment_everywhere_shows_a
             .collect()
     };
     let mut leaks: Vec<String> = Vec::new();
-    for file in &files {
+    for file in files {
         let text = client.text(file);
         client.open(file, &text);
         if file.ends_with(".sql") {
@@ -1867,10 +1862,15 @@ fn no_card_or_problem_of_a_project_that_reads_the_environment_everywhere_shows_a
             }
         }
     }
-    // A problem can arrive after the file's hovers: read them all once more when nothing
-    // has come for a while.
-    client.settle(Duration::from_secs(3));
-    for file in &files {
+    // A problem can arrive after the file's hovers: read them all once more when the server
+    // says it is done.
+    let analysed: Vec<&str> = files
+        .iter()
+        .map(String::as_str)
+        .filter(|file| file.ends_with(".sql"))
+        .collect();
+    client.wait_until_done(&analysed);
+    for file in files {
         for problem in client.published(file).unwrap_or_default() {
             let message = problem_text(&problem);
             let found = leaked_in(&message);
@@ -1880,6 +1880,20 @@ fn no_card_or_problem_of_a_project_that_reads_the_environment_everywhere_shows_a
             }
         }
     }
+    leaks
+}
+
+/// The card at the start of every token of every file of `fixtures/env_walk`, and the
+/// problems of every file, in a project where each place that reads the environment has
+/// a token of its own: none may hold one. Names (relations, schemas, `target`) and bare
+/// SQL made from a value are not in the project.
+fn no_card_or_problem_of_a_project_that_reads_the_environment_everywhere_shows_a_token()
+{
+    let tokens = walk_tokens();
+    let mut client = Client::start_fixture("env_walk", "env-walk", &[], json!({}));
+    let files = gather_walk_files(&client.root.clone());
+    assert!(files.len() > 15, "{files:?}");
+    let leaks = walk_for_tokens(&mut client, &files, &tokens);
     client.shutdown();
     assert!(
         leaks.is_empty(),
@@ -1887,6 +1901,119 @@ fn no_card_or_problem_of_a_project_that_reads_the_environment_everywhere_shows_a
         leaks.len(),
         leaks.join("\n")
     );
+}
+
+/// A client connected to a stand-in server that answers every request with `null` and
+/// publishes one problem holding `token`, `delay` after the first file was opened. Its
+/// `dbtS2/reindex` ends with status `ready` once that problem is out, as a read of the real
+/// server ends after the problems it publishes.
+fn connect_to_a_server_with_a_late_problem(
+    root: &Path,
+    token: &str,
+    delay: Duration,
+) -> Client {
+    use std::sync::{Arc, Mutex};
+    let (ours, theirs) = UnixStream::pair().unwrap();
+    ours.set_read_timeout(Some(Duration::from_secs(120)))
+        .unwrap();
+    let token = token.to_string();
+    let server = std::thread::spawn(move || {
+        fn send(writer: &Mutex<UnixStream>, message: Message) {
+            message.write(&mut *writer.lock().unwrap()).unwrap();
+        }
+        fn tell(writer: &Mutex<UnixStream>, method: &str, params: Value) {
+            send(writer, Notification::new(method.to_string(), params).into());
+        }
+        let mut reader = BufReader::new(theirs.try_clone().unwrap());
+        let writer = Arc::new(Mutex::new(theirs));
+        let mut opened: Vec<(String, i64)> = Vec::new();
+        let mut late: Option<JoinHandle<()>> = None;
+        while let Ok(Some(message)) = Message::read(&mut reader) {
+            match message {
+                Message::Notification(note) if note.method == "exit" => break,
+                Message::Notification(note)
+                    if note.method == "textDocument/didOpen" =>
+                {
+                    let document = &note.params["textDocument"];
+                    let uri = document["uri"].as_str().unwrap().to_string();
+                    let version = document["version"].as_i64().unwrap();
+                    tell(
+                        &writer,
+                        "dbtS2/textAnalysed",
+                        json!({"uri": uri, "version": version, "outcome": "current"}),
+                    );
+                    if late.is_none() {
+                        let (writer, uri, token) =
+                            (writer.clone(), uri.clone(), token.clone());
+                        late = Some(std::thread::spawn(move || {
+                            std::thread::sleep(delay);
+                            tell(
+                                &writer,
+                                "textDocument/publishDiagnostics",
+                                json!({"uri": uri, "diagnostics": [
+                                    {"message": format!("late {token}")},
+                                ]}),
+                            );
+                        }));
+                    }
+                    opened.push((uri, version));
+                }
+                Message::Request(request) => {
+                    send(
+                        &writer,
+                        Response::new_ok(request.id.clone(), Value::Null).into(),
+                    );
+                    if request.method == "dbtS2/reindex" {
+                        tell(&writer, "dbtS2/status", json!({"phase": "indexing"}));
+                        if let Some(late) = late.take() {
+                            late.join().unwrap();
+                        }
+                        tell(&writer, "dbtS2/status", json!({"phase": "ready"}));
+                        for (uri, version) in &opened {
+                            tell(
+                                &writer,
+                                "dbtS2/textAnalysed",
+                                json!({"uri": uri, "version": version,
+                                       "outcome": "current"}),
+                            );
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        if let Some(late) = late.take() {
+            late.join().unwrap();
+        }
+    });
+    Client {
+        root: root.canonicalize().unwrap(),
+        reader: BufReader::new(ours.try_clone().unwrap()),
+        writer: ours,
+        next_id: 0,
+        notifications: Vec::new(),
+        responses: Vec::new(),
+        server: Some(server),
+    }
+}
+
+/// The server's problems for a file can come long after its hovers: the walk reads them
+/// when the server says it is done, not after a quiet time that a slow read outlasts.
+fn a_problem_that_arrives_late_is_found_by_the_walk() {
+    let root = scratch_root().join("late-problem");
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(root.join("models")).unwrap();
+    std::fs::write(root.join("models/late.sql"), "select 1 as a\n").unwrap();
+    let tokens = vec![("S2W_LATE".to_string(), "zw99-s2w_late".to_string())];
+    let mut client = connect_to_a_server_with_a_late_problem(
+        &root,
+        "zw99-s2w_late",
+        Duration::from_secs(4),
+    );
+    let leaks = walk_for_tokens(&mut client, &["models/late.sql".to_string()], &tokens);
+    client.shutdown();
+    assert_eq!(leaks.len(), 1, "{leaks:?}");
+    assert!(leaks[0].contains("a problem holds"), "{leaks:?}");
 }
 
 /// What a card of the project must not hold: a value any of these variables has.
