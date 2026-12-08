@@ -682,7 +682,9 @@ for every column only when the model's contract is enforced.
 
 - F2, a name, Enter. A change inside one file is applied at once. A change that leaves the
   file opens the editor's preview of the edits first, under the first line of the report
-  (`Rename hub_customer.hub_customer_hkey to customer_hkey`) and its counts.
+  (`Rename hub_customer.hub_customer_hkey to customer_hkey`) and its counts. A `*` that the
+  rename writes out stands in the preview in a group of its own, `The * is written out`, so
+  that the reason is on its edit as it is in the third column of the report.
 - After a change with places under *change by hand* or *look at*, one message:
   `Renamed. 1 place to change by hand, 1 to look at.` with *Show*, which lists the places with
   their reasons and jumps to each.
