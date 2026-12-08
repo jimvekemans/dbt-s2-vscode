@@ -1,0 +1,614 @@
+/* Colours and fonts come from the VS Code theme; nothing here is a fixed colour.
+   Declared on body: VS Code sets its variables on html, the harness on body. */
+body {
+  --bg: var(--vscode-editor-background);
+  --fg: var(--vscode-foreground);
+  --muted: var(--vscode-descriptionForeground);
+  --card: var(--vscode-editorWidget-background, var(--vscode-editor-background));
+  --card-border: var(--vscode-contrastBorder, var(--vscode-widget-border, var(--vscode-editorWidget-border, rgba(128, 128, 128, 0.4))));
+  --shadow: var(--vscode-widget-shadow, rgba(0, 0, 0, 0.16));
+  --focus: var(--vscode-focusBorder);
+  --accent: var(--vscode-textLink-foreground);
+  --edge: var(--vscode-editorLineNumber-foreground, var(--muted));
+  --edge-on: var(--vscode-textLink-foreground);
+  --warn: var(--vscode-editorWarning-foreground, var(--vscode-problemsWarningIcon-foreground, #cca700));
+  --move: var(--vscode-charts-orange);
+  --read: var(--vscode-charts-blue);
+  --join: var(--vscode-charts-purple);
+  --group: var(--vscode-charts-green);
+  --shape: var(--vscode-descriptionForeground);
+  --other: var(--vscode-descriptionForeground);
+  --bar: var(--vscode-progressBar-background, var(--accent));
+  --track: var(--vscode-editorWidget-border, rgba(128, 128, 128, 0.35));
+  --hover: var(--vscode-toolbar-hoverBackground, var(--vscode-list-hoverBackground));
+  --mono: var(--vscode-editor-font-family, ui-monospace, monospace);
+  --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+}
+
+body {
+  background: var(--bg);
+  color: var(--fg);
+  font-family: var(--vscode-font-family);
+  font-size: var(--vscode-font-size, 13px);
+  -webkit-font-smoothing: antialiased;
+}
+
+button {
+  font: inherit;
+  color: inherit;
+}
+
+:focus-visible {
+  outline: 1px solid var(--focus);
+  outline-offset: 1px;
+}
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}
+
+.plan-app {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+}
+
+.plan-notice {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  height: 100%;
+  padding: 24px;
+  color: var(--muted);
+  text-align: center;
+}
+
+.plan-notice p {
+  margin: 0;
+  max-width: 52ch;
+}
+
+.spinner {
+  width: 14px;
+  height: 14px;
+  border: 2px solid var(--track);
+  border-top-color: var(--accent);
+  border-radius: 50%;
+  animation: spin 800ms linear infinite;
+}
+
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .spinner {
+    animation-duration: 2.4s;
+  }
+}
+
+/* Toolbar */
+.plan-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  min-height: 36px;
+  padding: 4px 12px;
+  border-bottom: 1px solid var(--vscode-panel-border, var(--card-border));
+  flex: none;
+}
+
+.plan-header {
+  flex: 1 1 280px;
+  min-width: 0;
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.plan-moves {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 8px;
+  border-radius: 10px;
+  border: 1px solid var(--warn);
+  font-size: 12px;
+}
+
+.text-button {
+  height: 24px;
+  padding: 0 10px;
+  border: 1px solid var(--card-border);
+  border-radius: 4px;
+  background: transparent;
+  cursor: pointer;
+}
+
+.text-button:hover {
+  background: var(--hover);
+}
+
+.icon-button {
+  display: inline-grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  cursor: pointer;
+}
+
+.icon-button:hover {
+  background: var(--hover);
+}
+
+.icon-button svg {
+  width: 14px;
+  height: 14px;
+  stroke: currentColor;
+}
+
+/* Surface and details */
+.plan-body {
+  display: flex;
+  flex: 1 1 auto;
+  min-height: 0;
+}
+
+.plan-canvas {
+  flex: 1 1 auto;
+  min-width: 0;
+  position: relative;
+}
+
+.react-flow {
+  --xy-background-color: transparent;
+  background: transparent;
+}
+
+.react-flow__node {
+  cursor: default;
+}
+
+/* React Flow leaves a node that cannot be selected or dragged out of reach of the pointer. */
+.pc {
+  pointer-events: all;
+}
+
+.pport {
+  opacity: 0;
+  width: 1px;
+  height: 1px;
+  min-width: 0;
+  min-height: 0;
+  border: 0;
+  pointer-events: none;
+}
+
+/* A card: its lines add up to the height that planLayout.sizeCard gives it. */
+.pc {
+  --tone: var(--other);
+  position: relative;
+  background: var(--card);
+  border: 1px solid var(--card-border);
+  border-radius: 6px;
+  box-shadow: 0 1px 2px var(--shadow), 0 2px 8px -2px var(--shadow);
+  overflow: hidden;
+  transition: box-shadow 120ms var(--ease-out), border-color 120ms var(--ease-out);
+}
+
+.pc::before {
+  content: "";
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 4px;
+  background: var(--tone);
+}
+
+.pc-read {
+  --tone: var(--read);
+}
+.pc-join {
+  --tone: var(--join);
+}
+.pc-group {
+  --tone: var(--group);
+}
+.pc-shape {
+  --tone: var(--shape);
+}
+.pc-move {
+  --tone: var(--move);
+}
+
+/* Rows between leaves: a dashed edge and a tint of its own, so it reads before its words do. */
+.pc-moves {
+  border-style: dashed;
+  border-color: var(--move);
+  border-width: 1.5px;
+  background: var(--card);
+  background: color-mix(in srgb, var(--move) 11%, var(--card));
+}
+
+.pc-flagged {
+  box-shadow: 0 0 0 1px var(--warn), 0 2px 8px -2px var(--shadow);
+}
+
+.pc-selected {
+  border-color: var(--focus);
+  border-style: solid;
+  box-shadow: 0 0 0 2px var(--focus), 0 2px 12px -2px var(--shadow);
+}
+
+.pc-button {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  width: 100%;
+  height: 100%;
+  padding: 0 12px 10px 16px;
+  border: 0;
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
+}
+
+.pc-button:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: -2px;
+}
+
+.pc-button > span {
+  display: block;
+  min-width: 0;
+}
+
+.pc-head {
+  display: flex !important;
+  align-items: center;
+  gap: 6px;
+  height: 20px;
+  margin-top: 10px;
+  flex: none;
+}
+
+.pc-icon {
+  width: 16px;
+  height: 16px;
+  flex: none;
+  stroke: var(--tone);
+}
+
+.pc-title {
+  font-weight: 600;
+  line-height: 20px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pc-engine {
+  height: 16px;
+  margin-bottom: 6px;
+  color: var(--muted);
+  font: 11px/16px var(--mono);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pc-table,
+.pc-detail {
+  display: -webkit-box !important;
+  -webkit-box-orient: vertical;
+  margin-bottom: 2px;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  font-family: var(--mono);
+}
+
+.pc-table {
+  font-size: 12px;
+  line-height: 16px;
+}
+
+.pc-detail {
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 15px;
+}
+
+.pc-join,
+.pc-estimate,
+.pc-sent {
+  height: 16px;
+  color: var(--muted);
+  font-size: 11.5px;
+  line-height: 16px;
+}
+
+.pc-rows {
+  height: 18px;
+  font-size: 12.5px;
+  font-weight: 600;
+  line-height: 18px;
+}
+
+.pc-time {
+  height: 28px;
+  font-size: 11.5px;
+}
+
+.pc-time-text {
+  display: block;
+  height: 16px;
+  line-height: 16px;
+}
+
+.pc-bar {
+  display: block;
+  height: 8px;
+  margin-top: 0;
+  border-radius: 4px;
+  background: var(--track);
+  overflow: hidden;
+}
+
+.pc-bar-fill {
+  display: block;
+  height: 100%;
+  border-radius: 4px;
+  background: var(--bar);
+}
+
+.pc-banner {
+  display: flex !important;
+  align-items: center;
+  gap: 6px;
+  height: 24px;
+  margin-top: 4px;
+  padding: 0 8px;
+  border-radius: 4px;
+  border: 1px solid var(--warn);
+  font-size: 11.5px;
+  line-height: 22px;
+  white-space: nowrap;
+}
+
+.pc-warning {
+  width: 14px;
+  height: 14px;
+  flex: none;
+  stroke: var(--warn);
+}
+
+/* Links: rows travel up, and the heavier the link the more rows */
+.react-flow__edge-path.link {
+  stroke: var(--edge);
+  transition: stroke 120ms var(--ease-out);
+}
+
+.react-flow__edge-path.link-moves {
+  stroke: var(--move);
+  stroke-dasharray: 6 4;
+}
+
+.react-flow__edge-path.link-lit {
+  stroke: var(--edge-on);
+}
+
+/* Zoom controls */
+.react-flow__attribution {
+  background: transparent;
+  color: var(--muted);
+  opacity: 0.7;
+}
+
+.react-flow__controls {
+  box-shadow: 0 1px 4px var(--shadow);
+  border: 1px solid var(--card-border);
+  border-radius: 4px;
+  overflow: hidden;
+}
+
+.react-flow__controls-button {
+  width: 26px;
+  height: 26px;
+  background: var(--card);
+  border: 0;
+  border-bottom: 1px solid var(--track);
+  color: var(--vscode-icon-foreground, var(--fg));
+  fill: currentColor;
+}
+
+.react-flow__controls-button:last-child {
+  border-bottom: 0;
+}
+
+.react-flow__controls-button:hover {
+  background: var(--hover);
+}
+
+.react-flow__controls-button svg {
+  fill: currentColor;
+  max-width: 12px;
+  max-height: 12px;
+}
+
+/* The details of a step, beside the diagram */
+.details {
+  flex: none;
+  width: clamp(260px, 32%, 400px);
+  padding: 12px 14px 16px;
+  overflow-y: auto;
+  border-left: 1px solid var(--vscode-panel-border, var(--card-border));
+  background: var(--vscode-sideBar-background, var(--bg));
+}
+
+.details-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+.details-head .pc-icon {
+  margin-top: 3px;
+  stroke: var(--fg);
+}
+
+.details-names {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.details-title {
+  margin: 0;
+  font-size: 14px;
+  line-height: 20px;
+}
+
+.details-engine {
+  margin: 0;
+  color: var(--muted);
+  font: 11px/16px var(--mono);
+}
+
+.details-finding {
+  display: flex;
+  gap: 8px;
+  margin: 12px 0 0;
+  padding: 8px 10px;
+  border: 1px solid var(--warn);
+  border-radius: 4px;
+  line-height: 1.4;
+}
+
+.details-finding .pc-warning {
+  margin-top: 2px;
+}
+
+.facts {
+  margin: 12px 0;
+}
+
+.fact {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 3px 0;
+  border-bottom: 1px solid var(--track);
+}
+
+.fact dt {
+  color: var(--muted);
+}
+
+.fact dd {
+  margin: 0;
+  font-weight: 600;
+  text-align: right;
+  overflow-wrap: anywhere;
+}
+
+.details-fields-title {
+  margin: 16px 0 6px;
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.fields {
+  margin: 0;
+}
+
+.field {
+  padding: 4px 0;
+  border-bottom: 1px solid var(--track);
+}
+
+.field dt {
+  color: var(--muted);
+  font: 11px/16px var(--mono);
+}
+
+.field dd {
+  margin: 0;
+  font: 12px/17px var(--mono);
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+/* Legend: a strip under the diagram, so it never covers a card */
+.legend {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 20px;
+  min-height: 26px;
+  padding: 4px 12px;
+  border-top: 1px solid var(--vscode-panel-border, var(--card-border));
+  color: var(--muted);
+  font-size: 11px;
+  flex: none;
+}
+
+.legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.swatch {
+  width: 10px;
+  height: 10px;
+  border-radius: 2px;
+  background: var(--other);
+}
+
+.swatch-read {
+  background: var(--read);
+}
+.swatch-join {
+  background: var(--join);
+}
+.swatch-group {
+  background: var(--group);
+}
+.swatch-shape {
+  background: var(--shape);
+}
+.swatch-move {
+  background: var(--move);
+  outline: 1px dashed var(--move);
+  outline-offset: 1px;
+}
