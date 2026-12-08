@@ -16,6 +16,22 @@ use crate::refactor::editor_range_of;
 use crate::refactor::to_lsp_range;
 use crate::routines::{RoutineIndex, list_sql_files};
 
+/// Whether references hold the place that declares or creates the name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Declaration {
+    Included,
+    Left,
+}
+
+impl From<bool> for Declaration {
+    fn from(included: bool) -> Declaration {
+        match included {
+            true => Declaration::Included,
+            false => Declaration::Left,
+        }
+    }
+}
+
 /// What the editor asks, and what the server knows.
 pub(crate) struct PlacesAsk<'a> {
     /// The text of the file as the editor shows it.
@@ -26,9 +42,8 @@ pub(crate) struct PlacesAsk<'a> {
     pub root: &'a Path,
     pub documents: &'a DocumentStore,
     pub routines: &'a RoutineIndex,
-    /// Whether the places that declare or create the name are listed; `None` for a
-    /// definition.
-    pub with_declaration: Option<bool>,
+    /// `None` for a definition.
+    pub with_declaration: Option<Declaration>,
 }
 
 /// The places the request asks for; `None` when the name at the cursor is no name of a
@@ -47,14 +62,16 @@ pub(crate) fn find_places(ask: &PlacesAsk) -> Option<Vec<Location>> {
                 uri: uri.clone(),
                 range: to_lsp_range(editor_range_of(&sql, span)),
             };
-            let Some(include) = ask.with_declaration else {
+            let Some(declaration) = ask.with_declaration else {
                 return Some(vec![place(declared.at)]);
             };
             let uses = find_declared_uses(&blank, routine, declared);
             Some(
                 uses.uses
                     .iter()
-                    .filter(|used| include || used.at != declared.at)
+                    .filter(|used| {
+                        declaration == Declaration::Included || used.at != declared.at
+                    })
                     .map(|used| place(used.at))
                     .collect(),
             )
@@ -76,7 +93,7 @@ pub(crate) fn find_places(ask: &PlacesAsk) -> Option<Vec<Location>> {
                         })
                         .collect(),
                 ),
-                Some(include) => Some(find_references(ask, &name, include)),
+                Some(declaration) => Some(find_references(ask, &name, declaration)),
             }
         }
     }
@@ -104,7 +121,11 @@ fn read_workspace_files(ask: &PlacesAsk) -> Vec<(PathBuf, String)> {
     files
 }
 
-fn find_references(ask: &PlacesAsk, name: &str, include: bool) -> Vec<Location> {
+fn find_references(
+    ask: &PlacesAsk,
+    name: &str,
+    declaration: Declaration,
+) -> Vec<Location> {
     let mut found = Vec::new();
     for (path, text) in read_workspace_files(ask) {
         let blank = blank_jinja(&text);
@@ -114,7 +135,9 @@ fn find_references(ask: &PlacesAsk, name: &str, include: bool) -> Vec<Location> 
             continue;
         };
         for reference in references.places {
-            if !include && reference.kind == RoutineReferenceKind::Definition {
+            if declaration == Declaration::Left
+                && reference.kind == RoutineReferenceKind::Definition
+            {
                 continue;
             }
             found.push(Location {
@@ -124,4 +147,53 @@ fn find_references(ask: &PlacesAsk, name: &str, include: bool) -> Vec<Location> 
         }
     }
     found
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::routines::RoutineCache;
+
+    const CREATES: &str =
+        "CREATE PROCEDURE load_orders() AS\nBEGIN\n  SELECT 1;\nEND;\n";
+    const CALLS: &str = "CALL load_orders();\n";
+
+    fn places_of_the_call(with_declaration: Option<Declaration>) -> Vec<String> {
+        let mut documents = DocumentStore::default();
+        documents.open("file:///nowhere/a_calls.sql", 1, CALLS.to_string());
+        documents.open("file:///nowhere/b_creates.sql", 1, CREATES.to_string());
+        let root = Path::new("/nowhere");
+        let routines = RoutineCache::default().gather(root, &documents);
+        let ask = PlacesAsk {
+            text: CALLS,
+            uri: "file:///nowhere/a_calls.sql",
+            offset: CALLS.find("load_orders").unwrap(),
+            root,
+            documents: &documents,
+            routines: &routines,
+            with_declaration,
+        };
+        let found = find_places(&ask).expect("the call names a routine");
+        found
+            .iter()
+            .map(|place| {
+                let start = place.range.start;
+                let file = place.uri.as_str().rsplit('/').next().unwrap();
+                format!("{file} {}:{}", start.line, start.character)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn references_hold_the_definition_only_when_the_declaration_is_asked_for() {
+        assert_eq!(
+            places_of_the_call(Some(Declaration::Included)),
+            ["a_calls.sql 0:5", "b_creates.sql 0:17"]
+        );
+        assert_eq!(
+            places_of_the_call(Some(Declaration::Left)),
+            ["a_calls.sql 0:5"]
+        );
+        assert_eq!(places_of_the_call(None), ["b_creates.sql 0:17"]);
+    }
 }

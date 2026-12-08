@@ -289,7 +289,7 @@ fn render_csv(result: &QueryResult, page: &ResultPage) -> String {
     let names: Vec<String> = page
         .columns
         .iter()
-        .map(|column| quote_csv(&column.name, false))
+        .map(|column| quote_csv(&column.name, EmptyField::Bare))
         .collect();
     text.push_str(&names.join(","));
     text.push('\n');
@@ -297,7 +297,7 @@ fn render_csv(result: &QueryResult, page: &ResultPage) -> String {
         let cells: Vec<String> = (0..page.columns.len())
             .map(
                 |column| match read_cell_text(result, row, column).flatten() {
-                    Some(value) => quote_csv(&value, true),
+                    Some(value) => quote_csv(&value, EmptyField::Quoted),
                     None => String::new(),
                 },
             )
@@ -308,9 +308,15 @@ fn render_csv(result: &QueryResult, page: &ResultPage) -> String {
     text
 }
 
-fn quote_csv(value: &str, quote_empty: bool) -> String {
-    let needs_quotes =
-        value.contains([',', '"', '\n', '\r']) || (quote_empty && value.is_empty());
+/// How a field of no characters is written.
+enum EmptyField {
+    Quoted,
+    Bare,
+}
+
+fn quote_csv(value: &str, empty: EmptyField) -> String {
+    let needs_quotes = value.contains([',', '"', '\n', '\r'])
+        || (matches!(empty, EmptyField::Quoted) && value.is_empty());
     match needs_quotes {
         true => format!("\"{}\"", value.replace('"', "\"\"")),
         false => value.to_string(),
@@ -543,9 +549,18 @@ mod tests {
 
     #[test]
     fn csv_quotes_what_needs_it() {
-        assert_eq!(quote_csv("a,b", true), "\"a,b\"");
-        assert_eq!(quote_csv("say \"hi\"", true), "\"say \"\"hi\"\"\"");
-        assert_eq!(quote_csv("", true), "\"\"");
-        assert_eq!(quote_csv("plain", true), "plain");
+        assert_eq!(quote_csv("a,b", EmptyField::Quoted), "\"a,b\"");
+        assert_eq!(
+            quote_csv("say \"hi\"", EmptyField::Quoted),
+            "\"say \"\"hi\"\"\""
+        );
+        assert_eq!(quote_csv("plain", EmptyField::Quoted), "plain");
+    }
+
+    #[test]
+    fn csv_quotes_an_empty_value_but_not_an_empty_header_name() {
+        assert_eq!(quote_csv("", EmptyField::Quoted), "\"\"");
+        assert_eq!(quote_csv("", EmptyField::Bare), "");
+        assert_eq!(quote_csv("a,b", EmptyField::Bare), "\"a,b\"");
     }
 }

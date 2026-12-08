@@ -3296,8 +3296,12 @@ fn answer_routine_places(state: &State, request: &Request) -> Option<Answer> {
             let params: ReferenceParams =
                 serde_json::from_value(request.params.clone()).ok()?;
             let at = params.text_document_position;
-            let include = params.context.include_declaration;
-            (at.text_document.uri.to_string(), at.position, Some(include))
+            let declaration = params.context.include_declaration.into();
+            (
+                at.text_document.uri.to_string(),
+                at.position,
+                Some(declaration),
+            )
         }
         _ => return None,
     };
