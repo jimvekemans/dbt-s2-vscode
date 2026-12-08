@@ -193,9 +193,10 @@ fn every_refusal_has_its_golden_sentence() {
         },
         Refusal::StarToWrite {
             name: "{name}".into(),
-            at,
+            at: at.clone(),
             why: "{reason}".into(),
         },
+        Refusal::ItemWithoutAs { at },
     ];
     let written: Vec<String> = refusals
         .iter()

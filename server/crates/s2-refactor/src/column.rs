@@ -520,7 +520,7 @@ fn scan_model<'w>(
                 Place::Written(at) => {
                     let specs = match meaning {
                         Meaning::Renamed => {
-                            plan_symbol_edit(ctx, &view, render, symbol.at, at)
+                            plan_symbol_edit(ctx, &view, render, symbol.at, at)?
                         }
                         Meaning::Other => None,
                     };
@@ -573,8 +573,16 @@ fn scan_model<'w>(
             }),
         }
     }
-    scan.edits
-        .dedup_by(|left, right| left.span == right.span && left.text == right.text);
+    let mut seen: Vec<(TextSpan, String)> = Vec::new();
+    scan.edits.retain(|edit| {
+        let known = seen
+            .iter()
+            .any(|(span, text)| *span == edit.span && *text == edit.text);
+        if !known {
+            seen.push((edit.span, edit.text.clone()));
+        }
+        !known
+    });
     scan_calls(ctx, &mut scan, &call_reads);
     Ok(scan)
 }
@@ -686,14 +694,14 @@ fn plan_symbol_edit(
     render: &RenderView,
     compiled: TextSpan,
     ident: TextSpan,
-) -> Option<Vec<Spec>> {
+) -> Result<Option<Vec<Spec>>, Refusal> {
     let plain = Spec {
         span: ident,
         text: ctx.new.clone(),
         reason: None,
     };
     let Some(item) = render.syntax.find_item_at(compiled) else {
-        return Some(vec![plain]);
+        return Ok(Some(vec![plain]));
     };
     let keeps = match &item.reader {
         Reader::Model => Some(view.node.name.clone()),
@@ -711,34 +719,58 @@ fn plan_symbol_edit(
         ) if *bare == compiled => {
             let repeats = same_column(render.compiled.slice(*alias), &ctx.new);
             if !repeats {
-                return Some(vec![plain]);
+                return Ok(Some(vec![plain]));
             }
             let whole = TextSpan::new(compiled.start, alias.end);
-            match render.find_template_location(whole) {
+            Ok(match render.find_template_location(whole) {
                 TemplateLocation::Exact(span) => Some(vec![Spec {
                     span,
                     text: ctx.new.clone(),
                     reason: None,
                 }]),
                 _ => None,
-            }
+            })
         }
         (ItemShape::Computed, Some(keeps)) => {
-            let item_end = match render.find_template_location(item.span) {
-                TemplateLocation::Exact(span) => span.end,
-                _ => return None,
+            let written = item.find_extent(render.compiled.as_str());
+            let TemplateLocation::Exact(place) = render.find_template_location(written)
+            else {
+                return Err(refuse_item_without_as(view, render, written, ident));
             };
-            let name = render.compiled.slice(item.span).trim().to_string();
-            Some(vec![
+            let name = render.compiled.slice(written).trim().replace('`', "``");
+            Ok(Some(vec![
                 plain,
                 Spec {
-                    span: TextSpan::new(item_end, item_end),
+                    span: TextSpan::new(place.end, place.end),
                     text: format!(" as `{name}`"),
                     reason: Some(format!("{keeps} keeps its column")),
                 },
-            ])
+            ]))
         }
-        _ => Some(vec![plain]),
+        _ => Ok(Some(vec![plain])),
+    }
+}
+
+/// An item without an `as` that no `as` can be appended to, where the template writes it
+/// across a macro's output: its place, and what to write.
+fn refuse_item_without_as(
+    view: &ModelView,
+    render: &RenderView,
+    item: TextSpan,
+    read: TextSpan,
+) -> Refusal {
+    let begins = TextSpan::new(item.start, item.start + 1);
+    let at = match render.find_template_location(begins) {
+        TemplateLocation::Exact(place) => place,
+        _ => read,
+    };
+    let place = view.template.line_column(at.start);
+    Refusal::ItemWithoutAs {
+        at: FileLine {
+            file: view.path.clone(),
+            line: place.line,
+            column: place.column,
+        },
     }
 }
 
@@ -791,7 +823,8 @@ fn scan_named_here(
                     )
                 }
                 ItemShape::Computed => {
-                    let Some(span) = find_written(ctx, view, render, scan, item.span)
+                    let written = item.find_extent(render.compiled.as_str());
+                    let Some(span) = find_written(ctx, view, render, scan, written)
                     else {
                         continue;
                     };

@@ -129,6 +129,11 @@ pub enum Refusal {
         /// The sentence that says why its columns are not all known.
         why: String,
     },
+    /// An item with no `as` that reads the renamed column, and no `as` can be appended
+    /// to: its column is named by its own text, which the rename changes.
+    ItemWithoutAs {
+        at: FileLine,
+    },
     /// A `*` over relations whose columns are not all known.
     StarGuess {
         relation: String,
@@ -303,6 +308,13 @@ pub fn describe_refusal(refusal: &Refusal) -> String {
         ),
         Refusal::StarToWrite { name, at, why } => format!(
             "The * at {}:{}:{} has to be written out to rename {name}. {why}",
+            at.file.display(),
+            at.line,
+            at.column
+        ),
+        Refusal::ItemWithoutAs { at } => format!(
+            "The item at {}:{}:{} returns a column named by its own text, which the rename \
+             changes, and no AS can be added there: write AS on it first.",
             at.file.display(),
             at.line,
             at.column

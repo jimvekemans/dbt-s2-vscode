@@ -5,7 +5,7 @@ use std::path::Path;
 use super::column::{NEW, OLD, rename_column};
 use super::find::find_at;
 use super::golden::{apply_change, golden};
-use super::star::{check_same_after, hand_over, reasons};
+use super::star::{check_same_after, hand_over, reasons, sentence};
 use super::vault::Vault;
 use crate::{ChangeSet, describe_change_set, plan_rename};
 
@@ -178,4 +178,77 @@ fn renaming_back_leaves_the_star_written_out() {
             false => assert_eq!(&end.files[path], text, "{}", path.display()),
         }
     }
+}
+
+/// What each item of an unaliased shape returns, as its text names it.
+const UNNAMED_ITEMS: [(&str, &str); 6] = [
+    (
+        "upper(hub_customer_hkey), customer_bk",
+        "upper(hub_customer_hkey)",
+    ),
+    (
+        "hub_customer_hkey is null, customer_bk",
+        "hub_customer_hkey is null",
+    ),
+    (
+        "cast(hub_customer_hkey as char), customer_bk",
+        "cast(hub_customer_hkey as char)",
+    ),
+    (
+        "customer_bk, hub_customer_hkey || 'x'",
+        "hub_customer_hkey || 'x'",
+    ),
+    (
+        "customer_bk, hub_customer_hkey || hub_customer_hkey",
+        "hub_customer_hkey || hub_customer_hkey",
+    ),
+    (
+        "customer_bk, upper(hub_customer_hkey)",
+        "upper(hub_customer_hkey)",
+    ),
+];
+
+#[test]
+fn an_item_with_no_as_that_reads_the_column_keeps_the_name_its_text_gave_it() {
+    for (items, name) in UNNAMED_ITEMS {
+        let sql = format!("select {items} from {{{{ ref('hub_customer') }}}}\n");
+        let vault =
+            Vault::rename_vault().with_files(&[("models/star/unnamed.sql", &sql)]);
+        let changes = hand_over(rename_column(&vault, "hub_customer", OLD, NEW));
+        let keeps: Vec<&str> = changes
+            .edits
+            .iter()
+            .filter(|edit| edit.file == Path::new("models/star/unnamed.sql"))
+            .filter(|edit| edit.reason.as_deref() == Some("unnamed keeps its column"))
+            .map(|edit| edit.text.as_str())
+            .collect();
+        assert_eq!(keeps, [format!(" as `{name}`")], "{items}");
+        check_same_after(&vault, &changes).unwrap();
+        // Its column is not one that gets the new name.
+        assert!(
+            changes
+                .renamed_columns
+                .iter()
+                .all(|renamed| !renamed.shown.starts_with("unnamed.")),
+            "{items}"
+        );
+        let after = apply_change(&vault, &changes);
+        let written = after.text("models/star/unnamed.sql");
+        assert!(written.contains(&format!(" as `{name}`")), "{written}");
+        assert!(!written.contains("hub_customer_hkey) as"), "{written}");
+    }
+}
+
+#[test]
+fn an_item_that_cannot_be_given_an_as_is_refused_with_its_place() {
+    let suffix = "{% macro suffix() -%}'x'{%- endmacro %}\n";
+    let sql = "select customer_bk, hub_customer_hkey || {{ suffix() }}\nfrom {{ ref('hub_customer') }}\n";
+    let vault = Vault::rename_vault().with_files(&[
+        ("macros/suffix.sql", suffix),
+        ("models/star/unnamed.sql", sql),
+    ]);
+    assert_eq!(
+        sentence(rename_column(&vault, "hub_customer", OLD, NEW)),
+        "The item at models/star/unnamed.sql:1:21 returns a column named by its own text, which the rename changes, and no AS can be added there: write AS on it first."
+    );
 }
