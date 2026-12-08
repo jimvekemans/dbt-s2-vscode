@@ -13,7 +13,7 @@ use crate::changes::{ColumnHolder, RenamedColumn};
 use crate::column::{display_node, find_written_name};
 use crate::names::same_column;
 use crate::origin::{Origin, find_star_origin, find_symbol_origin};
-use crate::syntax::{Item, ItemShape, Reader};
+use crate::syntax::{Item, ItemShape, Reader, UNNAMED_SUBQUERY};
 use crate::view::{ModelView, RenderView, Symbol, find_package};
 
 /// What the report says of a column that a `*` is written out for.
@@ -38,6 +38,15 @@ impl Start {
     }
 }
 
+/// What is renamed, and where the new name begins.
+#[derive(Clone, Copy)]
+pub(crate) struct Renaming<'a> {
+    pub world: &'a World<'a>,
+    pub start: &'a Start,
+    pub old: &'a str,
+    pub new: &'a str,
+}
+
 /// Every column that gets the new name, and the items of the queries that carry it.
 #[derive(Debug, Default)]
 pub(crate) struct Cascade {
@@ -58,89 +67,61 @@ impl Cascade {
     }
 }
 
-pub(crate) fn gather_cascade(
-    world: &World,
-    start: &Start,
-    old: &str,
-    new: &str,
-) -> Cascade {
-    let mut cascade = Cascade::default();
-    let mut visited = vec![start.node().clone()];
-    let mut next: BTreeSet<NodeId> = BTreeSet::new();
-    if let Start::Relation(column) = start {
-        cascade.relations.insert(column.clone());
-        next.extend(
-            world
-                .project
-                .lineage
-                .children_of(&column.node)
-                .iter()
-                .cloned(),
-        );
-    }
-    for column in cascade.gather_node(world, start, old, start.node()) {
-        if cascade.relations.insert(column.clone()) {
-            next.extend(
-                world
-                    .project
-                    .lineage
-                    .children_of(&column.node)
-                    .iter()
-                    .cloned(),
-            );
+impl Renaming<'_> {
+    pub fn gather_cascade(&self) -> Cascade {
+        let mut cascade = Cascade::default();
+        let mut visited = vec![self.start.node().clone()];
+        let mut next: BTreeSet<NodeId> = BTreeSet::new();
+        if let Start::Relation(column) = self.start {
+            cascade.relations.insert(column.clone());
+            next.extend(self.find_readers(column));
         }
-    }
-    while !next.is_empty() {
-        let level = std::mem::take(&mut next);
-        for node in level {
-            if !visited.contains(&node) {
-                visited.push(node.clone());
+        for column in self.gather_node(&mut cascade, self.start.node()) {
+            if cascade.relations.insert(column.clone()) {
+                next.extend(self.find_readers(&column));
             }
-            for column in cascade.gather_node(world, start, old, &node) {
-                if cascade.relations.insert(column.clone()) {
-                    next.extend(
-                        world
-                            .project
-                            .lineage
-                            .children_of(&column.node)
-                            .iter()
-                            .cloned(),
-                    );
+        }
+        while !next.is_empty() {
+            for node in std::mem::take(&mut next) {
+                if !visited.contains(&node) {
+                    visited.push(node.clone());
+                }
+                for column in self.gather_node(&mut cascade, &node) {
+                    if cascade.relations.insert(column.clone()) {
+                        next.extend(self.find_readers(&column));
+                    }
                 }
             }
         }
+        cascade.columns = self.describe_columns(&cascade, &visited);
+        cascade
     }
-    cascade.columns = describe_columns(world, &cascade, start, old, new, &visited);
-    cascade
-}
 
-impl Cascade {
+    fn find_readers(&self, column: &ColumnId) -> Vec<NodeId> {
+        let lineage = &self.world.project.lineage;
+        lineage.children_of(&column.node).to_vec()
+    }
+
     /// The items of every rendering of the model that carry the new name, and the columns
     /// of the model that they make renamed.
-    fn gather_node(
-        &mut self,
-        world: &World,
-        start: &Start,
-        old: &str,
-        node: &NodeId,
-    ) -> Vec<ColumnId> {
-        let Some(view) = world.find_view(node) else {
+    fn gather_node(&self, cascade: &mut Cascade, node: &NodeId) -> Vec<ColumnId> {
+        let Some(view) = self.world.find_view(node) else {
             return Vec::new();
         };
         // A package is not changed: its models read the old name until it is.
-        let in_package = world
+        let in_package = self
+            .world
             .project
             .snapshot
             .nodes
             .get(node)
-            .is_some_and(|node| find_package(world, node).is_some());
+            .is_some_and(|node| find_package(self.world, node).is_some());
         if in_package {
             return Vec::new();
         }
         let mut columns = Vec::new();
         for render in &view.renders {
-            let items =
-                gather_renamed_items(world, start, old, &view, render, &self.relations);
+            let items = self.gather_renamed_items(&view, render, &cascade.relations);
             for output in &render.lineage.outputs {
                 let defined = s2_sql::locate_span(&render.compiled, output.defined_at);
                 let item = defined.and_then(|defined| {
@@ -150,239 +131,238 @@ impl Cascade {
                     continue;
                 };
                 let named = match item.shape {
-                    ItemShape::Wildcard => same_column(&output.name, old),
+                    ItemShape::Wildcard => same_column(&output.name, self.old),
                     _ => true,
                 };
                 if named && items.contains(&item.span) {
                     columns.push(ColumnId::new(node, &output.name));
                 }
             }
-            self.items.insert((node.clone(), render.variant), items);
+            cascade.items.insert((node.clone(), render.variant), items);
         }
         columns
     }
-}
 
-/// The items of one rendering that carry the new name: those that name the column where
-/// it begins, and, again and again, those that copy a column that has it or pass it on
-/// with a `*`.
-fn gather_renamed_items(
-    world: &World,
-    start: &Start,
-    old: &str,
-    view: &ModelView,
-    render: &RenderView,
-    renamed: &BTreeSet<ColumnId>,
-) -> Vec<TextSpan> {
-    let mut items: Vec<TextSpan> = find_named_items(start, old, view, render)
-        .iter()
-        .map(|item| item.span)
-        .collect();
-    let symbols: HashMap<TextSpan, &Symbol> = render
-        .symbols
-        .iter()
-        .filter(|symbol| symbol.kind == SymbolKind::Column)
-        .filter(|symbol| same_column(&symbol.name, old))
-        .map(|symbol| (symbol.at, symbol))
-        .collect();
-    loop {
-        let found = items.len();
-        for item in &render.syntax.items {
-            if items.contains(&item.span) {
-                continue;
-            }
-            let origin = match &item.shape {
-                ItemShape::Bare { name } => symbols
-                    .get(name)
-                    .map(|symbol| find_symbol_origin(world, render, symbol, &items)),
-                ItemShape::Wildcard => {
-                    Some(find_star_origin(world, render, item.span, old, &items))
-                }
-                _ => None,
-            };
-            let carries = match origin {
-                Some(Origin::Project(column)) => renamed.contains(&column),
-                Some(Origin::Item(span)) => items.contains(&span),
-                _ => false,
-            };
-            if carries {
-                items.push(item.span);
-            }
-        }
-        if items.len() == found {
-            return items;
-        }
-    }
-}
-
-/// The items of the rendering that name the column where the new name begins.
-pub(crate) fn find_named_items<'r>(
-    start: &Start,
-    old: &str,
-    view: &ModelView,
-    render: &'r RenderView,
-) -> Vec<&'r Item> {
-    if *start.node() != view.node.id {
-        return Vec::new();
-    }
-    let mut found = Vec::new();
-    match start {
-        Start::Relation(_) => {
-            for output in &render.lineage.outputs {
-                if !same_column(&output.name, old) {
-                    continue;
-                }
-                let Some(defined) =
-                    s2_sql::locate_span(&render.compiled, output.defined_at)
-                else {
-                    continue;
-                };
-                let item = render.syntax.items.iter().find(|item| item.span == defined);
-                found.extend(item);
-            }
-        }
-        Start::Query { defined, .. } => {
-            let copies = render.gather_compiled_copies(*defined);
-            found.extend(render.syntax.items.iter().filter(|item| match &item.shape {
-                ItemShape::Aliased { alias, .. } => copies.contains(alias),
-                ItemShape::Bare { name } => copies.contains(name),
-                ItemShape::Wildcard => copies.contains(&item.span),
-                ItemShape::Computed => false,
-            }));
-        }
-    }
-    found
-}
-
-/// How the report lists the columns: where the new name begins, then each model, with
-/// the CTEs and subqueries of its query that carry the new name before its own column.
-fn describe_columns(
-    world: &World,
-    cascade: &Cascade,
-    start: &Start,
-    old: &str,
-    new: &str,
-    visited: &[NodeId],
-) -> Vec<RenamedColumn> {
-    let mut columns: Vec<RenamedColumn> = Vec::new();
-    let mut add = |column: RenamedColumn| {
-        let known = columns.iter().any(|known| {
-            known.holder == column.holder
-                && known.shown.to_lowercase() == column.shown.to_lowercase()
-        });
-        if !known {
-            columns.push(column);
-        }
-    };
-    if let Start::Relation(column) = start {
-        let begins_with_star = world.find_view(&column.node).is_some_and(|view| {
-            view.renders.iter().any(|render| {
-                find_named_items(start, old, &view, render)
-                    .iter()
-                    .any(|item| item.shape == ItemShape::Wildcard)
-            })
-        });
-        add(RenamedColumn {
-            column: column.clone(),
-            holder: ColumnHolder::Relation,
-            shown: show_relation_column(world, column),
-            new_name: new.to_string(),
-            why: Some(match begins_with_star {
-                true => WRITTEN_OUT.to_string(),
-                false => "named here".to_string(),
-            }),
-        });
-    }
-    for node in visited {
-        let Some(view) = world.find_view(node) else {
-            continue;
-        };
-        for render in &view.renders {
-            let seeds: Vec<TextSpan> = find_named_items(start, old, &view, render)
-                .iter()
-                .map(|item| item.span)
-                .collect();
-            for span in cascade.find_items(node, render.variant) {
-                let Some(item) =
-                    render.syntax.items.iter().find(|item| item.span == *span)
-                else {
-                    continue;
-                };
-                let why = match (&item.shape, seeds.contains(span)) {
-                    (ItemShape::Wildcard, true) => WRITTEN_OUT,
-                    (_, true) => "named here",
-                    (ItemShape::Wildcard, false) => "reads it with select *",
-                    (_, false) => "copies it",
-                };
-                for column in describe_item(world, &view, render, item, old, new, why) {
-                    add(column);
-                }
-            }
-        }
-    }
-    columns
-}
-
-/// The column that an item gives: of the model, or of the CTE or subquery it is in.
-fn describe_item(
-    world: &World,
-    view: &ModelView,
-    render: &RenderView,
-    item: &Item,
-    old: &str,
-    new: &str,
-    why: &str,
-) -> Vec<RenamedColumn> {
-    let renamed =
-        |column: ColumnId, holder: ColumnHolder, shown: String| RenamedColumn {
-            column,
-            holder,
-            shown,
-            new_name: new.to_string(),
-            why: Some(why.to_string()),
-        };
-    match &item.reader {
-        Reader::Model => render
-            .lineage
-            .outputs
+    /// The items of one rendering that carry the new name: those that name the column
+    /// where it begins, and, again and again, those that copy a column that has it or
+    /// pass it on with a `*`.
+    fn gather_renamed_items(
+        &self,
+        view: &ModelView,
+        render: &RenderView,
+        renamed: &BTreeSet<ColumnId>,
+    ) -> Vec<TextSpan> {
+        let mut items: Vec<TextSpan> = self
+            .find_named_items(view, render)
             .iter()
-            .filter(|output| {
-                s2_sql::locate_span(&render.compiled, output.defined_at)
-                    == Some(item.span)
-                    && (item.shape != ItemShape::Wildcard
-                        || same_column(&output.name, old))
-            })
-            .map(|output| {
-                let column = ColumnId::new(&view.node.id, &output.name);
-                let shown = show_relation_column(world, &column);
-                renamed(column, ColumnHolder::Relation, shown)
-            })
-            .collect(),
-        Reader::Named(holder) => {
-            let written = match &item.shape {
-                ItemShape::Bare { name } => render.compiled.slice(*name).to_string(),
-                ItemShape::Aliased { alias, .. } => {
-                    render.compiled.slice(*alias).to_string()
+            .map(|item| item.span)
+            .collect();
+        let symbols: HashMap<TextSpan, &Symbol> = render
+            .symbols
+            .iter()
+            .filter(|symbol| symbol.kind == SymbolKind::Column)
+            .filter(|symbol| same_column(&symbol.name, self.old))
+            .map(|symbol| (symbol.at, symbol))
+            .collect();
+        loop {
+            let found = items.len();
+            for item in &render.syntax.items {
+                if items.contains(&item.span) {
+                    continue;
                 }
-                _ => old.to_string(),
-            };
-            let holder = match holder.as_str() {
-                crate::syntax::UNNAMED_SUBQUERY => "(subquery)",
-                named => named,
-            };
-            let shown = format!("{}.{holder}.{written}", view.node.name);
-            let column = ColumnId::new(&view.node.id, &written);
-            vec![renamed(column, ColumnHolder::Query, shown)]
+                let origin = match &item.shape {
+                    ItemShape::Bare { name } => symbols.get(name).map(|symbol| {
+                        find_symbol_origin(self.world, render, symbol, &items)
+                    }),
+                    ItemShape::Wildcard => Some(find_star_origin(
+                        self.world, render, item.span, self.old, &items,
+                    )),
+                    _ => None,
+                };
+                let carries = match origin {
+                    Some(Origin::Project(column)) => renamed.contains(&column),
+                    Some(Origin::Item(span)) => items.contains(&span),
+                    _ => false,
+                };
+                if carries {
+                    items.push(item.span);
+                }
+            }
+            if items.len() == found {
+                return items;
+            }
         }
-        Reader::Position | Reader::Compared | Reader::Nobody => Vec::new(),
     }
-}
 
-/// `model.column` or `source.table.column`.
-fn show_relation_column(world: &World, column: &ColumnId) -> String {
-    let written = find_written_name(world, column).unwrap_or(column.column.clone());
-    match world.project.snapshot.nodes.get(&column.node) {
-        Some(node) => format!("{}.{written}", display_node(node)),
-        None => written,
+    /// The items of the rendering that name the column where the new name begins.
+    pub fn find_named_items<'r>(
+        &self,
+        view: &ModelView,
+        render: &'r RenderView,
+    ) -> Vec<&'r Item> {
+        if self.start.node() != &view.node.id {
+            return Vec::new();
+        }
+        let mut found = Vec::new();
+        match self.start {
+            Start::Relation(_) => {
+                for output in &render.lineage.outputs {
+                    if !same_column(&output.name, self.old) {
+                        continue;
+                    }
+                    let defined =
+                        s2_sql::locate_span(&render.compiled, output.defined_at);
+                    let item = defined.and_then(|defined| {
+                        render.syntax.items.iter().find(|item| item.span == defined)
+                    });
+                    found.extend(item);
+                }
+            }
+            Start::Query { defined, .. } => {
+                let copies = render.gather_compiled_copies(*defined);
+                found.extend(render.syntax.items.iter().filter(
+                    |item| match &item.shape {
+                        ItemShape::Aliased { alias, .. } => copies.contains(alias),
+                        ItemShape::Bare { name } => copies.contains(name),
+                        ItemShape::Wildcard => copies.contains(&item.span),
+                        ItemShape::Computed => false,
+                    },
+                ));
+            }
+        }
+        found
+    }
+
+    /// How the report lists the columns: where the new name begins, then each model, with
+    /// the CTEs and subqueries of its query that carry the new name before its own column.
+    fn describe_columns(
+        &self,
+        cascade: &Cascade,
+        visited: &[NodeId],
+    ) -> Vec<RenamedColumn> {
+        let mut columns: Vec<RenamedColumn> = Vec::new();
+        let mut add = |column: RenamedColumn| {
+            let known = columns.iter().any(|known| {
+                known.holder == column.holder
+                    && known.shown.to_lowercase() == column.shown.to_lowercase()
+            });
+            if !known {
+                columns.push(column);
+            }
+        };
+        if let Start::Relation(column) = self.start {
+            let begins_with_star =
+                self.world.find_view(&column.node).is_some_and(|view| {
+                    view.renders.iter().any(|render| {
+                        self.find_named_items(&view, render)
+                            .iter()
+                            .any(|item| item.shape == ItemShape::Wildcard)
+                    })
+                });
+            add(RenamedColumn {
+                column: column.clone(),
+                holder: ColumnHolder::Relation,
+                shown: self.show_relation_column(column),
+                new_name: self.new.to_string(),
+                why: Some(match begins_with_star {
+                    true => WRITTEN_OUT.to_string(),
+                    false => "named here".to_string(),
+                }),
+            });
+        }
+        for node in visited {
+            let Some(view) = self.world.find_view(node) else {
+                continue;
+            };
+            for render in &view.renders {
+                let seeds: Vec<TextSpan> = self
+                    .find_named_items(&view, render)
+                    .iter()
+                    .map(|item| item.span)
+                    .collect();
+                for span in cascade.find_items(node, render.variant) {
+                    let Some(item) =
+                        render.syntax.items.iter().find(|item| item.span == *span)
+                    else {
+                        continue;
+                    };
+                    let why = match (&item.shape, seeds.contains(span)) {
+                        (ItemShape::Wildcard, true) => WRITTEN_OUT,
+                        (_, true) => "named here",
+                        (ItemShape::Wildcard, false) => "reads it with select *",
+                        (_, false) => "copies it",
+                    };
+                    for column in self.describe_item(&view, render, item, why) {
+                        add(column);
+                    }
+                }
+            }
+        }
+        columns
+    }
+
+    /// The column that an item gives: of the model, or of the CTE or subquery it is in.
+    fn describe_item(
+        &self,
+        view: &ModelView,
+        render: &RenderView,
+        item: &Item,
+        why: &str,
+    ) -> Vec<RenamedColumn> {
+        let renamed =
+            |column: ColumnId, holder: ColumnHolder, shown: String| RenamedColumn {
+                column,
+                holder,
+                shown,
+                new_name: self.new.to_string(),
+                why: Some(why.to_string()),
+            };
+        match &item.reader {
+            Reader::Model => render
+                .lineage
+                .outputs
+                .iter()
+                .filter(|output| {
+                    s2_sql::locate_span(&render.compiled, output.defined_at)
+                        == Some(item.span)
+                        && (item.shape != ItemShape::Wildcard
+                            || same_column(&output.name, self.old))
+                })
+                .map(|output| {
+                    let column = ColumnId::new(&view.node.id, &output.name);
+                    let shown = self.show_relation_column(&column);
+                    renamed(column, ColumnHolder::Relation, shown)
+                })
+                .collect(),
+            Reader::Named(holder) => {
+                let written = match &item.shape {
+                    ItemShape::Bare { name } => {
+                        render.compiled.slice(*name).to_string()
+                    }
+                    ItemShape::Aliased { alias, .. } => {
+                        render.compiled.slice(*alias).to_string()
+                    }
+                    _ => self.old.to_string(),
+                };
+                let holder = match holder.as_str() {
+                    UNNAMED_SUBQUERY => "(subquery)",
+                    named => named,
+                };
+                let shown = format!("{}.{holder}.{written}", view.node.name);
+                let column = ColumnId::new(&view.node.id, &written);
+                vec![renamed(column, ColumnHolder::Query, shown)]
+            }
+            Reader::Position | Reader::Compared | Reader::Nobody => Vec::new(),
+        }
+    }
+
+    /// `model.column` or `source.table.column`.
+    fn show_relation_column(&self, column: &ColumnId) -> String {
+        let written =
+            find_written_name(self.world, column).unwrap_or(column.column.clone());
+        match self.world.project.snapshot.nodes.get(&column.node) {
+            Some(node) => format!("{}.{written}", display_node(node)),
+            None => written,
+        }
     }
 }

@@ -52,7 +52,13 @@ pub fn plan_expand_star(
         return Err(nothing(STAR_BY_MACRO));
     };
     let columns = find_star_columns(world, render, item.span)?;
-    let (span, written) = write_columns(&view, render, item, star, &columns, None);
+    let at = StarAt {
+        view: &view,
+        render,
+        item,
+        star,
+    };
+    let (span, written) = at.write_columns(&columns, None);
     let title = format!("Expand `*` to {} columns", columns.len());
     let mut changes = ChangeSet::new(title, Proof::SameResult);
     changes.edits = vec![Edit::replace(
@@ -237,83 +243,97 @@ fn write_name(name: &str) -> String {
     }
 }
 
-/// Where the `*` stands in the template and what is written in its place: the columns,
-/// one of them under a new name when `renaming` says so.
-pub(crate) fn write_columns(
-    view: &ModelView,
-    render: &RenderView,
-    item: &Item,
-    star: TextSpan,
-    columns: &[StarColumn],
-    renaming: Option<StarRename>,
-) -> (TextSpan, String) {
-    let item_text = render.compiled.slice(item.span).to_string();
-    let qualified = item_text
-        .trim_end()
-        .strip_suffix('*')
-        .filter(|rest| !rest.is_empty())
-        .map(str::to_string);
-    let several_tables = columns
-        .windows(2)
-        .any(|pair| pair[0].table != pair[1].table);
-    let written: Vec<String> = columns
-        .iter()
-        .map(|column| {
-            let text = match (&qualified, several_tables) {
-                (Some(prefix), _) => format!("{prefix}{}", write_name(&column.name)),
-                (None, true) => {
-                    format!(
+/// A `*` of a query and the template it stands in.
+pub(crate) struct StarAt<'a, 'w> {
+    pub view: &'a ModelView<'w>,
+    pub render: &'a RenderView<'w>,
+    pub item: &'a Item,
+    /// Where the `*` is written in the template.
+    pub star: TextSpan,
+}
+
+impl StarAt<'_, '_> {
+    /// Where the `*` stands in the template and what is written in its place: the
+    /// columns, one of them under a new name when `renaming` says so.
+    pub fn write_columns(
+        &self,
+        columns: &[StarColumn],
+        renaming: Option<StarRename>,
+    ) -> (TextSpan, String) {
+        let StarAt {
+            view,
+            render,
+            item,
+            star,
+        } = *self;
+        let item_text = render.compiled.slice(item.span).to_string();
+        let qualified = item_text
+            .trim_end()
+            .strip_suffix('*')
+            .filter(|rest| !rest.is_empty())
+            .map(str::to_string);
+        let several_tables = columns
+            .windows(2)
+            .any(|pair| pair[0].table != pair[1].table);
+        let written: Vec<String> = columns
+            .iter()
+            .map(|column| {
+                let text = match (&qualified, several_tables) {
+                    (Some(prefix), _) => {
+                        format!("{prefix}{}", write_name(&column.name))
+                    }
+                    (None, true) => format!(
                         "{}.{}",
                         write_name(&column.table),
                         write_name(&column.name)
-                    )
+                    ),
+                    (None, false) => write_name(&column.name),
+                };
+                match &renaming {
+                    Some(rename) if same_column(&column.name, rename.column) => {
+                        format!("{text} as {}", write_name(rename.new))
+                    }
+                    _ => text,
                 }
-                (None, false) => write_name(&column.name),
-            };
-            match &renaming {
-                Some(rename) if same_column(&column.name, rename.column) => {
-                    format!("{text} as {}", write_name(rename.new))
-                }
-                _ => text,
+            })
+            .collect();
+        let select_span = find_select_keyword(view, render, item.span);
+        let alone = render
+            .syntax
+            .items
+            .iter()
+            .filter(|other| {
+                select_of_item(render, other.span) == select_of_item(render, item.span)
+            })
+            .count()
+            == 1;
+        let text = view.template.as_str();
+        match (alone, select_span) {
+            (true, Some(keyword)) => {
+                let indent = line_indent(text, keyword.start);
+                let inner = format!("{indent}    ");
+                let after = star.end + text[star.end..].len()
+                    - text[star.end..].trim_start().len();
+                let more = after < text.len() && !text[after..].starts_with([')', ';']);
+                let list = written.join(&format!(",\n{inner}"));
+                let tail = match more {
+                    true => format!("\n{indent}"),
+                    false => String::new(),
+                };
+                let end = match more {
+                    true => after,
+                    false => star.end,
+                };
+                let kept = text
+                    .get(keyword.end..star.start)
+                    .map_or(0, |between| between.trim_end().len());
+                (
+                    TextSpan::new(keyword.end + kept, end),
+                    format!("\n{inner}{list}{tail}"),
+                )
             }
-        })
-        .collect();
-    let select_span = find_select_keyword(view, render, item.span);
-    let alone = render
-        .syntax
-        .items
-        .iter()
-        .filter(|other| {
-            select_of_item(render, other.span) == select_of_item(render, item.span)
-        })
-        .count()
-        == 1;
-    let text = view.template.as_str();
-    match (alone, select_span) {
-        (true, Some(keyword)) => {
-            let indent = line_indent(text, keyword.start);
-            let inner = format!("{indent}    ");
-            let after =
-                star.end + text[star.end..].len() - text[star.end..].trim_start().len();
-            let more = after < text.len() && !text[after..].starts_with([')', ';']);
-            let list = written.join(&format!(",\n{inner}"));
-            let tail = match more {
-                true => format!("\n{indent}"),
-                false => String::new(),
-            };
-            let end = match more {
-                true => after,
-                false => star.end,
-            };
-            let kept = text
-                .get(keyword.end..star.start)
-                .map_or(0, |between| between.trim_end().len());
-            (
-                TextSpan::new(keyword.end + kept, end),
-                format!("\n{inner}{list}{tail}"),
-            )
+            _ => (star, written.join(", ")),
         }
-        _ => (star, written.join(", ")),
     }
 }
 

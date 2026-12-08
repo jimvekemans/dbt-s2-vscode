@@ -13,7 +13,7 @@ use s2_sourcemap::TemplateLocation;
 use s2_sql::{SqlText, TextSpan};
 
 use crate::World;
-use crate::cascade::{Cascade, Start, WRITTEN_OUT, find_named_items, gather_cascade};
+use crate::cascade::{Cascade, Renaming, Start, WRITTEN_OUT};
 use crate::changes::{
     ChangeSet, ColumnHolder, Edit, HandPlace, LookPlace, OtherPlaces, Proof,
 };
@@ -23,7 +23,7 @@ use crate::names::{
 };
 use crate::origin::{Origin, find_symbol_origin};
 use crate::refusal::{FileLine, Refusal};
-use crate::star::{StarRename, find_star_columns, write_columns};
+use crate::star::{StarAt, StarRename, find_star_columns};
 use crate::syntax::{Item, ItemShape, Reader};
 use crate::verify::{
     Check, Difference, DifferenceKind, RenamedName, prepare_check, refuse_difference,
@@ -89,6 +89,17 @@ struct Context<'a> {
     cascade: Cascade,
 }
 
+impl Context<'_> {
+    fn renaming(&self) -> Renaming<'_> {
+        Renaming {
+            world: self.world,
+            start: &self.start,
+            old: &self.old,
+            new: &self.new,
+        }
+    }
+}
+
 pub(crate) fn plan_column_rename(
     world: &World,
     column: &ColumnId,
@@ -122,7 +133,13 @@ fn plan_from(
     new: &str,
     title: String,
 ) -> Result<ChangeSet, Refusal> {
-    let cascade = gather_cascade(world, &start, old, new);
+    let cascade = Renaming {
+        world,
+        start: &start,
+        old,
+        new,
+    }
+    .gather_cascade();
     let mut ctx = Context {
         world,
         old: old.to_string(),
@@ -733,7 +750,7 @@ fn scan_named_here(
     places: &mut BTreeMap<TextSpan, Vec<Reading>>,
 ) -> Result<(), Refusal> {
     for render in &view.renders {
-        for item in find_named_items(&ctx.start, &ctx.old, view, render) {
+        for item in ctx.renaming().find_named_items(view, render) {
             let here = Some("the column is named here".to_string());
             let (at, specs) = match &item.shape {
                 ItemShape::Bare { name } => {
@@ -868,14 +885,13 @@ fn plan_written_out(
         column: &ctx.old,
         new: &ctx.new,
     };
-    Ok(write_columns(
+    let at = StarAt {
         view,
         render,
         item,
         star,
-        &columns,
-        Some(renaming),
-    ))
+    };
+    Ok(at.write_columns(&columns, Some(renaming)))
 }
 
 /// The calls that render a read of the column: their string arguments that spell it
@@ -1837,8 +1853,14 @@ pub(crate) fn plan_file_column_rename(
         model: view.node.id.clone(),
         defined,
     };
+    let renaming = Renaming {
+        world,
+        start: &start,
+        old,
+        new,
+    };
     if let Some(render) = view.renders.first()
-        && let Some(item) = find_named_items(&start, old, &view, render).first()
+        && let Some(item) = renaming.find_named_items(&view, render).first()
         && let Some(select) = find_select_of(render, item.span)
     {
         let taken = render.syntax.items.iter().any(|other| {
