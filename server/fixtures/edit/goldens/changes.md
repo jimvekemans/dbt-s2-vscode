@@ -33,9 +33,9 @@ The rules, in the order they decide a doubtful case:
    what it means there (a description, an argument of a test of your own).
 7. **In YAML a name is changed where the key says it is a column of that model**: the `name` of
    a column entry; an item of `unique_key`, `shard_key`, `sort_key`, `primary_key`,
-   `unique_table_key`, `fulltext_key` or of an index's `columns`; an item of
-   `combination_of_columns`; and, in any YAML file of the project, the `field` of a
-   `relationships` test whose `to` is that model. The same keys in a `config( )` call.
+   `unique_table_key`, `fulltext_key` or of the `columns` of an index or of a constraint of the
+   model; an item of `combination_of_columns`; and, in any YAML file of the project, the `field`
+   of a `relationships` test whose `to` is that model. The same keys in a `config( )` call.
 8. **`x as x` is never written.** Where an edit would leave an alias that repeats the name
    before it, the alias goes. Renaming a column and renaming it back gives the files they
    started from.
@@ -222,6 +222,54 @@ models/raw_vault/sat_customer.yml
   12:57   dv_load_ts → loaded_at                                   combination_of_columns
   20:15   dv_load_ts → loaded_at                                   column
 ```
+
+## a column that a model passes on with `*`
+
+Most models of a dbt project end with `select * from final`. In `models/marts`,
+`country_names` is `with final as (select * from {{ ref('ref_country') }}) select * from
+final`, with an entry in `marts.yml` that holds a contract, a primary key constraint and tests;
+`country_codes` reads it by name.
+
+`dbt-s2 rename ref_country.country_name title --dry-run`: `country_names` has no edit in its
+file, and its column and its entry in YAML follow.
+
+```
+Rename ref_country.country_name to title
+
+  5 edits in 5 files
+  1 place to look at
+  3 other places spell country_name and stay: there it is another column
+
+Proven: 5 models were read again with the edits. Each returns the columns it returned before,
+read from where it read them before.
+
+Gets the new name
+  ref_country.country_name
+  country_names.country_name        reads it with select *
+
+models/raw_vault/ref_country.sql
+   1:22   country_name → country_name as title                     the column is named here
+
+models/marts/country_codes.sql
+   1:22   country_name → title as country_name                     country_codes keeps its column
+
+models/marts/customer_countries.sql
+   1:23   country_name → title as country_name                     customer_countries keeps its column
+
+models/marts/customer_orders.sql
+  25:19   country_name → title as country_name                     joined keeps its column
+
+models/marts/marts.yml
+  37:15   country_name → title                                     column
+
+Look at
+  models/marts/marts.yml:23:33
+      description: The countries. country_name is the English name.
+```
+
+`dbt-s2 rename ref_country.country_code iso_code --dry-run` changes the same entry in two
+places: the column, and the `columns` of the constraint (`constraint columns`), which stands
+before the entry's own `columns:` and must not be taken for them.
 
 ## refused
 

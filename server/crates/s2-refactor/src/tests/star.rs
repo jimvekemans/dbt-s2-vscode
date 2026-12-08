@@ -1,0 +1,253 @@
+//! A model that ends with `select * from final`, or with another `*`: what a rename of
+//! a column it passes on changes, and what it refuses.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use super::column::rename_column;
+use super::golden::{apply_change, golden};
+use super::vault::Vault;
+use crate::{ChangeSet, Refusal, describe_change_set, describe_refusal, plan_rename};
+
+const GOLDEN: &str = "a column that a model passes on with `*`";
+const MARTS_YML: &str = "models/marts/marts.yml";
+
+/// What each model returns: every output column with the columns it reads.
+type Shape = BTreeMap<String, Vec<(String, BTreeSet<(String, String)>)>>;
+
+fn read_shape(vault: &Vault) -> Shape {
+    let mut shape = Shape::new();
+    for node in vault.project.snapshot.enabled_nodes() {
+        let Some(lineage) = vault.project.lineage.find_node(&node.id) else {
+            continue;
+        };
+        let Some(variant) = lineage.variants.first() else {
+            continue;
+        };
+        let outputs = variant
+            .lineage
+            .outputs
+            .iter()
+            .map(|output| {
+                let reads = output
+                    .inputs
+                    .iter()
+                    .map(|input| {
+                        (
+                            format!(
+                                "{}.{}",
+                                input.column.relation.database,
+                                input.column.relation.table
+                            ),
+                            input.column.column.to_lowercase(),
+                        )
+                    })
+                    .collect();
+                (output.name.to_lowercase(), reads)
+            })
+            .collect();
+        shape.insert(node.name.clone(), outputs);
+    }
+    shape
+}
+
+/// The project after the change reads what it read before: each model returns its columns
+/// from the columns it read, the renamed ones under the new name, and no YAML entry lists
+/// a column its model does not return.
+fn check_same_after(vault: &Vault, changes: &ChangeSet) -> Result<(), String> {
+    let nodes = &vault.project.snapshot.nodes;
+    let mut read_as: BTreeMap<(String, String), String> = BTreeMap::new();
+    let mut returned_as: BTreeMap<(String, String), String> = BTreeMap::new();
+    for renamed in &changes.renamed_columns {
+        let Some(node) = nodes.get(&renamed.column.node) else {
+            continue;
+        };
+        let column = renamed.column.column.to_lowercase();
+        let new = renamed.new_name.to_lowercase();
+        let relation = format!("{}.{}", node.relation.database, node.relation.table);
+        read_as.insert((relation, column.clone()), new.clone());
+        returned_as.insert((node.name.clone(), column), new);
+    }
+    let after = apply_change(vault, changes);
+    let now = read_shape(&after);
+    for (model, outputs) in &read_shape(vault) {
+        let expected: Vec<(String, BTreeSet<(String, String)>)> = outputs
+            .iter()
+            .map(|(name, reads)| {
+                let name = returned_as
+                    .get(&(model.clone(), name.clone()))
+                    .unwrap_or(name)
+                    .clone();
+                let reads = reads
+                    .iter()
+                    .map(|read| {
+                        let new = read_as.get(read).unwrap_or(&read.1).clone();
+                        (read.0.clone(), new)
+                    })
+                    .collect();
+                (name, reads)
+            })
+            .collect();
+        if now.get(model) != Some(&expected) {
+            return Err(format!(
+                "{model}: expected {expected:?}, read {:?}",
+                now.get(model)
+            ));
+        }
+    }
+    for node in after.project.snapshot.enabled_nodes() {
+        let Some(lineage) = after.project.lineage.find_node(&node.id) else {
+            continue;
+        };
+        for declared in &node.declared_columns {
+            let is_model = node.kind == s2_project::NodeKind::Model;
+            if is_model && lineage.find_column(&declared.name).is_none() {
+                return Err(format!(
+                    "{}: the YAML lists {}, which it does not return",
+                    node.name, declared.name
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn hand_over(changes: Result<ChangeSet, Refusal>) -> ChangeSet {
+    match changes {
+        Ok(changes) => changes,
+        Err(refusal) => panic!("{}", describe_refusal(&refusal)),
+    }
+}
+
+/// What the edits of a file replace and why they are not the plain edit.
+fn reasons<'c>(changes: &'c ChangeSet, file: &str) -> Vec<(&'c str, Option<&'c str>)> {
+    changes
+        .edits
+        .iter()
+        .filter(|edit| edit.file == std::path::Path::new(file))
+        .map(|edit| (edit.old.as_str(), edit.reason.as_deref()))
+        .collect()
+}
+
+#[test]
+fn the_report_of_a_star_model_with_a_contract_is_the_golden() {
+    let vault = Vault::rename_vault();
+    let changes = hand_over(rename_column(
+        &vault,
+        "ref_country",
+        "country_name",
+        "title",
+    ));
+    assert_eq!(describe_change_set(&changes), golden(GOLDEN, 0));
+    check_same_after(&vault, &changes).unwrap();
+}
+
+#[test]
+fn the_constraint_of_a_model_lists_columns_that_follow() {
+    let vault = Vault::rename_vault();
+    let changes = hand_over(rename_column(
+        &vault,
+        "ref_country",
+        "country_code",
+        "iso_code",
+    ));
+    assert_eq!(
+        reasons(&changes, MARTS_YML),
+        [
+            ("country_code", Some("constraint columns")),
+            ("country_code", Some("column")),
+        ]
+    );
+    check_same_after(&vault, &changes).unwrap();
+}
+
+const STAR_SHAPES: &[(&str, &str)] = &[
+    (
+        "a CTE that names the columns, then a star",
+        "with final as (\n    select hub_customer_hkey, customer_bk from {{ ref('hub_customer') }}\n)\nselect * from final\n",
+    ),
+    (
+        "a CTE that is a star, then a star",
+        "with final as (\n    select * from {{ ref('hub_customer') }}\n)\nselect * from final\n",
+    ),
+    (
+        "a star over a model",
+        "select * from {{ ref('hub_customer') }}\n",
+    ),
+    (
+        "a star with a model's alias, and more items",
+        "select h.*, s.customer_name\nfrom {{ ref('hub_customer') }} as h\njoin {{ ref('sat_customer') }} as s on s.hub_customer_hkey = h.hub_customer_hkey\n",
+    ),
+    (
+        "a chain of CTEs that are stars, read in the last select",
+        "with a as (select * from {{ ref('hub_customer') }}),\nb as (select a.*, 1 as one from a)\nselect * from b where hub_customer_hkey <> '' order by customer_bk\n",
+    ),
+    (
+        "a window over the column and a star",
+        "select *, row_number() over (partition by customer_bk order by hub_customer_hkey) as rn\nfrom {{ ref('hub_customer') }}\n",
+    ),
+    (
+        "a subquery that is a star",
+        "select * from (select * from {{ ref('hub_customer') }}) as t where t.hub_customer_hkey <> ''\n",
+    ),
+    (
+        "a union of stars",
+        "select * from {{ ref('hub_customer') }}\nunion all\nselect * from {{ ref('customers_current') }}\n",
+    ),
+];
+
+#[test]
+fn every_shape_that_ends_with_a_star_reads_the_same_after_a_rename() {
+    for (what, sql) in STAR_SHAPES {
+        let vault = Vault::rename_vault().with_files(&[
+            ("models/star/passes.sql", sql),
+            (
+                "models/star/reads.sql",
+                "select hub_customer_hkey, customer_bk from {{ ref('passes') }}\n",
+            ),
+        ]);
+        for (column, new) in [
+            ("hub_customer_hkey", "customer_hkey"),
+            ("customer_bk", "customer_number"),
+        ] {
+            let changes = match rename_column(&vault, "hub_customer", column, new) {
+                Ok(changes) => changes,
+                Err(refusal) => panic!("{what}: {}", describe_refusal(&refusal)),
+            };
+            if let Err(why) = check_same_after(&vault, &changes) {
+                panic!("{what}, {column}: {why}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_column_a_star_passes_on_over_a_source_follows_into_the_yaml_of_the_model() {
+    let vault = Vault::rename_vault().with_files(&[
+        (
+            "models/star/from_source.sql",
+            "select * from {{ source('raw', 'countries') }}\n",
+        ),
+        (
+            "models/star/from_source.yml",
+            "version: 2\n\nmodels:\n  - name: from_source\n    constraints:\n      - type: primary_key\n        columns: [country_code]\n    columns:\n      - name: country_code\n        data_tests:\n          - unique\n      - name: country_name\n",
+        ),
+    ]);
+    let world = vault.world();
+    let thing = crate::find_column(&world, "raw.countries", "country_name").unwrap();
+    let changes = hand_over(plan_rename(&world, &thing, "title"));
+    assert_eq!(
+        reasons(&changes, "models/star/from_source.yml"),
+        [("country_name", Some("column"))]
+    );
+    check_same_after(&vault, &changes).unwrap();
+    let thing = crate::find_column(&world, "raw.countries", "country_code").unwrap();
+    let changes = hand_over(plan_rename(&world, &thing, "iso_code"));
+    assert_eq!(
+        reasons(&changes, "models/star/from_source.yml"),
+        [
+            ("country_code", Some("constraint columns")),
+            ("country_code", Some("column")),
+        ]
+    );
+    check_same_after(&vault, &changes).unwrap();
+}

@@ -1385,6 +1385,7 @@ fn scan_yaml_entry(
         if same_column(&item.name, old) {
             let reason = match item.key.as_str() {
                 "indexes" => "index columns",
+                "constraints" => "constraint columns",
                 other => other,
             };
             edits.push(Edit::replace(
