@@ -3,9 +3,24 @@
   "displayName": "dbt S2",
   "description": "Column-level lineage for dbt projects on SingleStore, offline, and rows from the warehouse when you go live.",
   "version": "0.9.0",
-  "publisher": "dbt-s2",
-  "private": true,
-  "license": "UNLICENSED",
+  "publisher": "jimvekemans",
+  "license": "SEE LICENSE IN LICENSE.txt",
+  "icon": "media/icon.png",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/jimvekemans/dbt-s2.git"
+  },
+  "homepage": "https://github.com/jimvekemans/dbt-s2",
+  "bugs": {
+    "url": "https://github.com/jimvekemans/dbt-s2/issues"
+  },
+  "keywords": [
+    "dbt",
+    "singlestore",
+    "sql",
+    "lineage",
+    "jinja"
+  ],
   "engines": {
     "vscode": "^1.82.0"
   },
@@ -17,7 +32,13 @@
   },
   "categories": [
     "Programming Languages",
-    "Visualization"
+    "Linters",
+    "Formatters",
+    "Visualization",
+    "Snippets"
+  ],
+  "extensionKind": [
+    "workspace"
   ],
   "activationEvents": [
     "workspaceContains:**/dbt_project.yml"
@@ -106,6 +127,11 @@
       {
         "command": "dbtS2.restartServer",
         "title": "Restart Server",
+        "category": "dbt S2"
+      },
+      {
+        "command": "dbtS2.downloadBinaries",
+        "title": "Download Server and SingleStore Driver",
         "category": "dbt S2"
       },
       {
@@ -610,7 +636,19 @@
         "dbtS2.server.path": {
           "type": "string",
           "default": "",
-          "markdownDescription": "Path to the `dbt-s2` binary. Empty: the one bundled with the extension, else `dbt-s2` on `PATH`. Only your user settings can set this, not a workspace.",
+          "markdownDescription": "Path to the `dbt-s2` binary. Empty: the one bundled with the extension, else the one dbt S2 downloaded, else `dbt-s2` on `PATH`. Only your user settings can set this, not a workspace.",
+          "scope": "machine"
+        },
+        "dbtS2.server.autoDownload": {
+          "type": "boolean",
+          "default": true,
+          "markdownDescription": "Download the dbt S2 server when it first starts, and the SingleStore driver when you first go live. Off: only *dbt S2: Download Server and SingleStore Driver* downloads them. Only your user settings can set this, not a workspace.",
+          "scope": "machine"
+        },
+        "dbtS2.server.downloadBaseUrl": {
+          "type": "string",
+          "default": "",
+          "markdownDescription": "Where the downloads come from, for a mirror: an https address of the folder that holds the `v<version>` folders of the release files. Empty: dbt S2's releases on GitHub. Only your user settings can set this, not a workspace.",
           "scope": "machine"
         },
         "dbtS2.dbt.path": {
@@ -631,7 +669,7 @@
         "dbtS2.live.driverPath": {
           "type": "string",
           "default": "",
-          "markdownDescription": "The SingleStore driver file on this computer, used when going live. Empty: the one bundled with the extension, else the one in `/usr/local/lib/dbt`. Only your user settings can set this, not a workspace.",
+          "markdownDescription": "The SingleStore driver file on this computer, used when going live. Empty: the one bundled with the extension, else the one in `/usr/local/lib/dbt`, else the one dbt S2 downloaded. Only your user settings can set this, not a workspace.",
           "scope": "machine"
         },
         "dbtS2.live.rowLimit": {
@@ -670,7 +708,7 @@
     },
     "configurationDefaults": {
       "[jinja-sql]": {
-        "editor.defaultFormatter": "dbt-s2.dbt-s2",
+        "editor.defaultFormatter": "jimvekemans.dbt-s2",
         "editor.semanticHighlighting.enabled": true,
         "editor.quickSuggestions": {
           "other": "on",

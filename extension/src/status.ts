@@ -4,6 +4,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import * as vscode from "vscode";
+import { DOWNLOADING_TOOLTIP, downloadingStatus } from "./binaryText";
 import { COVERAGE, REINDEX } from "./generated/methods";
 import type { CoverageSummary } from "./generated/CoverageSummary";
 import { powerUserNote } from "./jinjaSql";
@@ -64,6 +65,9 @@ export class StatusBar implements vscode.Disposable {
     if (!this.projects.isStarted(server)) {
       this.item.text = "$(circle-outline) dbt S2";
       tooltip.appendMarkdown("Starts when you open a file of this project.");
+    } else if (state.kind === "downloading") {
+      this.item.text = downloadingStatus(state.percent);
+      tooltip.appendText(DOWNLOADING_TOOLTIP);
     } else if (state.kind === "missing") {
       this.item.text = "$(error) dbt S2 · server not found";
       this.item.backgroundColor = new vscode.ThemeColor("statusBarItem.errorBackground");
@@ -151,6 +155,13 @@ export class StatusBar implements vscode.Disposable {
     }
     if (server.status?.connection.phase === "live" || server.status?.connection.columnsReadAt) {
       items.push({ label: "$(list-flat) Show statement log", run: () => vscode.commands.executeCommand("dbtS2.showStatementLog") });
+    }
+    if (server.state.kind === "missing") {
+      items.push({
+        label: "$(cloud-download) Download server and driver",
+        detail: "Downloads the dbt S2 server and the SingleStore driver.",
+        run: () => vscode.commands.executeCommand("dbtS2.downloadBinaries"),
+      });
     }
     items.push(
       { label: "$(target) Choose target", description: target, run: () => this.selectTarget(server) },

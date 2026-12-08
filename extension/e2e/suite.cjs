@@ -3237,7 +3237,7 @@ async function run() {
   facts.vscode = vscode.version;
 
   await step("activation and the status bar reaching ready", async () => {
-    const ext = vscode.extensions.getExtension("dbt-s2.dbt-s2");
+    const ext = vscode.extensions.getExtension("jimvekemans.dbt-s2");
     check(ext, "the extension is not installed");
     api = ext.isActive ? ext.exports : await ext.activate();
     check(api?.projects, "the extension exports no API");

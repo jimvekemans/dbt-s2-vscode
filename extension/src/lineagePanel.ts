@@ -139,6 +139,7 @@ export class LineagePanel implements vscode.WebviewViewProvider, vscode.Disposab
     const seq = ++this.sequence;
     this.last = pending;
     const { server, params } = pending;
+    if (server.state.kind === "downloading") return this.fail({ cause: "downloading" });
     if (server.state.kind === "missing") return this.fail({ cause: "noServer", problem: server.state.problem });
     if (server.state.kind === "failed") return this.fail({ cause: "serverError", message: server.state.message });
     if (server.status?.phase === "packagesMissing") return this.fail({ cause: "packages" });
@@ -183,6 +184,8 @@ export class LineagePanel implements vscode.WebviewViewProvider, vscode.Disposab
       this.fail({ cause: "indexing", models: server.status?.models ?? 0 });
     } else if (showingNotice && phase === "packagesMissing") {
       this.fail({ cause: "packages" });
+    } else if (server.state.kind === "downloading") {
+      if (!(this.state.kind === "notice" && this.state.notice.title === noticeFor({ cause: "downloading" }).title)) this.fail({ cause: "downloading" });
     } else if (server.state.kind === "missing" || server.state.kind === "failed") {
       void this.load(this.last);
     }

@@ -21,6 +21,8 @@ import {
   TransportKind,
 } from "vscode-languageclient/node";
 import { AnalysedTexts } from "./analysed";
+import { downloadError, type Binaries } from "./binaries";
+import { downloadPercent, serverDownloadProblem } from "./binaryText";
 import type { TextAnalysedParams } from "./generated/TextAnalysedParams";
 import { CARD_COMMANDS } from "./cardCommands";
 import { assembleEnv, envFileCandidates, ignoredNote, readEnvFiles, withoutShellOnly, type Env } from "./env";
@@ -42,6 +44,8 @@ import { isProjectFolderEvent } from "./watch";
 
 export type ServerState =
   | { kind: "starting" }
+  /** Fetching the server for the first time; `percent` is unknown until the length is. */
+  | { kind: "downloading"; percent: number | undefined }
   | { kind: "running" }
   | { kind: "missing"; problem: string }
   | { kind: "failed"; message: string };
@@ -92,12 +96,17 @@ export class ProjectServer implements vscode.Disposable {
   private generation = 0;
   /** Live across the client's own restarts after a crash; disposed by `stop`. */
   private watchers: vscode.Disposable[] = [];
+  /** Stops a download of the server that this one waits for. */
+  private downloading: AbortController | undefined;
+  /** The server that was started; going live looks for the driver beside it. */
+  serverPath: string | undefined;
 
   constructor(
     readonly projectDir: string,
     readonly folder: vscode.WorkspaceFolder,
     private readonly output: vscode.OutputChannel,
     private readonly extensionDir: string,
+    private readonly binaries: Binaries,
     private readonly filters: () => SyncFilter[],
     private readonly formatting: FormatHooks,
   ) {
@@ -212,12 +221,27 @@ export class ProjectServer implements vscode.Disposable {
       home: os.homedir(),
       pathVar: env.PATH,
       isExecutable,
+      managed: this.binaries.managedServer(),
     });
     if (!choice.ok) {
-      this.state = { kind: "missing", problem: choice.problem };
-      this.output.appendLine(`[dbt S2] ${choice.problem}`);
+      const problem = this.binaries.damaged ? serverDownloadProblem(this.binaries.damaged) : choice.problem;
+      this.state = { kind: "missing", problem };
+      this.output.appendLine(`[dbt S2] ${problem}`);
       this.changed.fire(this);
       return;
+    }
+    this.serverPath = choice.path;
+    if (choice.from === "managed" && choice.download) {
+      const problem = await this.download(generation);
+      if (generation !== this.generation) return;
+      if (problem !== undefined) {
+        this.state = { kind: "missing", problem };
+        this.output.appendLine(`[dbt S2] ${this.name}: ${problem}`);
+        this.changed.fire(this);
+        return;
+      }
+      this.state = { kind: "starting" };
+      this.changed.fire(this);
     }
 
     const options = initializationOptions(
@@ -328,6 +352,30 @@ export class ProjectServer implements vscode.Disposable {
     }
   }
 
+  /** Fetches the server; the problem to show when it could not be, else undefined. */
+  private async download(generation: number): Promise<string | undefined> {
+    const controller = new AbortController();
+    this.downloading = controller;
+    this.state = { kind: "downloading", percent: undefined };
+    this.changed.fire(this);
+    this.output.appendLine(`[dbt S2] ${this.name}: downloading the server`);
+    try {
+      await this.binaries.ensureServer(controller.signal, (progress) => {
+        const percent = downloadPercent(progress.received, progress.total);
+        if (generation !== this.generation || this.state.kind !== "downloading" || this.state.percent === percent) return;
+        this.state = { kind: "downloading", percent };
+        this.changed.fire(this);
+      });
+      return undefined;
+    } catch (error) {
+      const failure = downloadError(error);
+      this.output.appendLine(`[dbt S2] ${this.name}: ${failure.message}`);
+      return serverDownloadProblem(failure);
+    } finally {
+      if (this.downloading === controller) this.downloading = undefined;
+    }
+  }
+
   /** The server's rename, previewed as VS Code shows it; a refusal is shown in place. */
   private async rename(
     document: vscode.TextDocument,
@@ -390,6 +438,7 @@ export class ProjectServer implements vscode.Disposable {
 
   async stop(): Promise<void> {
     this.generation++;
+    this.downloading?.abort();
     this.disposeWatchers();
     const client = this.client;
     this.client = undefined;
@@ -416,6 +465,9 @@ export class ProjectServer implements vscode.Disposable {
 
 /** The settings a server is started with; live and panel settings are read when used. */
 const SERVER_SETTINGS = ["target", "profilesDir", "vars", "env", "envFile", "server.path", "diagnostics.asYouType"];
+
+/** A server that is missing starts again when one of these changes. */
+const DOWNLOAD_SETTINGS = ["server.autoDownload", "server.downloadBaseUrl"];
 
 function affectsServer(event: vscode.ConfigurationChangeEvent, scope: vscode.Uri): boolean {
   return SERVER_SETTINGS.some((key) => event.affectsConfiguration(`dbtS2.${key}`, scope));
@@ -450,10 +502,14 @@ export class Projects implements vscode.Disposable {
   constructor(
     readonly output: vscode.OutputChannel,
     private readonly extensionDir: string,
+    private readonly binaries: Binaries,
   ) {
     this.disposables.push(
       vscode.workspace.onDidChangeConfiguration((event) => {
         for (const server of this.servers.values()) {
+          if (server.state.kind === "missing" && DOWNLOAD_SETTINGS.some((key) => event.affectsConfiguration(`dbtS2.${key}`))) {
+            this.scheduleRestart(server, "the download settings changed");
+          }
           if (affectsServer(event, server.folder.uri)) this.scheduleRestart(server, "settings changed");
           else if (event.affectsConfiguration(DISABLED_RULES_SETTING, server.folder.uri)) void server.sendLintOptions();
           if (EDITOR_SETTINGS.some((key) => event.affectsConfiguration(`dbtS2.${key}`, server.folder.uri))) void server.sendEditorOptions();
@@ -548,7 +604,7 @@ export class Projects implements vscode.Disposable {
       if (this.servers.has(dir)) continue;
       const folder = vscode.workspace.getWorkspaceFolder(vscode.Uri.file(dir));
       if (!folder) continue;
-      const server: ProjectServer = new ProjectServer(dir, folder, this.output, this.extensionDir, () => this.filtersOf(server), {
+      const server: ProjectServer = new ProjectServer(dir, folder, this.output, this.extensionDir, this.binaries, () => this.filtersOf(server), {
         isSaving: (uri) => this.saves.isSaving(uri, Date.now()),
         setNote: (uri, note) => this.setFormatNote(uri, note),
       });
@@ -581,7 +637,13 @@ export class Projects implements vscode.Disposable {
   private async ensureStarted(server: ProjectServer): Promise<void> {
     if (this.started.has(server)) return;
     this.started.add(server);
-    await server.start();
+    const starting = server.start();
+    // A first download of the server can take a while: activation does not wait for it.
+    if (server.state.kind === "downloading") {
+      starting.catch((error) => this.output.appendLine(`[dbt S2] ${server.name}: the server could not start: ${(error as Error)?.message ?? String(error)}`));
+      return;
+    }
+    await starting;
   }
 
   async ensureFor(doc: vscode.TextDocument): Promise<void> {
