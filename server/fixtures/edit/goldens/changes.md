@@ -22,7 +22,9 @@ The rules, in the order they decide a doubtful case:
 4. **Through `select *` there is nothing to write.** What reads the star's result reads the new
    name. A model whose last select is a `*` cannot keep the old name: its column is renamed too,
    and the rename goes on into the models that read it. The preview lists every column that
-   gets the new name.
+   gets the new name. That holds whether the `*` reads the model, or a CTE that names the column
+   with `as`: a name that the last select reads from that CTE, in `where`, `order by` or a join,
+   is renamed with it.
 5. **A name inside a Jinja call is changed when rendering proves it.** A string argument that
    spells the name (`{{ chunk_where('hub_customer_hkey') }}`) is changed, the file is rendered,
    and the edit is kept when the call then reads the renamed column wherever it read it before
@@ -33,9 +35,9 @@ The rules, in the order they decide a doubtful case:
    what it means there (a description, an argument of a test of your own).
 7. **In YAML a name is changed where the key says it is a column of that model**: the `name` of
    a column entry; an item of `unique_key`, `shard_key`, `sort_key`, `primary_key`,
-   `unique_table_key`, `fulltext_key` or of an index's `columns`; an item of
-   `combination_of_columns`; and, in any YAML file of the project, the `field` of a
-   `relationships` test whose `to` is that model. The same keys in a `config( )` call.
+   `unique_table_key`, `fulltext_key` or of the `columns` of an index or of a constraint of the
+   model; an item of `combination_of_columns`; and, in any YAML file of the project, the `field`
+   of a `relationships` test whose `to` is that model. The same keys in a `config( )` call.
 8. **`x as x` is never written.** Where an edit would leave an alias that repeats the name
    before it, the alias goes. Renaming a column and renaming it back gives the files they
    started from.
@@ -223,6 +225,98 @@ models/raw_vault/sat_customer.yml
   20:15   dv_load_ts → loaded_at                                   column
 ```
 
+## a column that a model passes on with `*`
+
+Most models of a dbt project end with `select * from final`. In `models/marts`,
+`country_names` is `with final as (select * from {{ ref('ref_country') }}) select * from
+final`, with an entry in `marts.yml` that holds a contract, a primary key constraint and tests;
+`country_codes` reads it by name; `country_ranked` ends with `select * from final order by
+label`, and `label` is written by `as` inside the CTE.
+
+`dbt-s2 rename ref_country.country_name title --dry-run`: `country_names` has no edit in its
+file, and its column and its entry in YAML follow.
+
+```
+Rename ref_country.country_name to title
+
+  6 edits in 6 files
+  1 place to look at
+  3 other places spell country_name and stay: there it is another column
+
+Proven: 6 models were read again with the edits. Each returns the columns it returned before,
+read from where it read them before.
+
+Gets the new name
+  ref_country.country_name
+  country_names.country_name        reads it with select *
+
+models/raw_vault/ref_country.sql
+   1:22   country_name → country_name as title                     the column is named here
+
+models/marts/country_codes.sql
+   1:22   country_name → title as country_name                     country_codes keeps its column
+
+models/marts/country_ranked.sql
+   2:26   country_name → title
+
+models/marts/customer_countries.sql
+   1:23   country_name → title as country_name                     customer_countries keeps its column
+
+models/marts/customer_orders.sql
+  25:19   country_name → title as country_name                     joined keeps its column
+
+models/marts/marts.yml
+  37:15   country_name → title                                     column
+
+Look at
+  models/marts/marts.yml:23:33
+      description: The countries. country_name is the English name.
+```
+
+`dbt-s2 rename ref_country.country_code iso_code --dry-run` changes the same entry in two
+places: the column, and the `columns` of the constraint (`constraint columns`), which stands
+before the entry's own `columns:` and must not be taken for them.
+
+`dbt-s2 rename country_ranked.label caption --dry-run`, or F2 on `label` where `as` writes it:
+the model returns what the CTE returns, so the name is the model's column; the `order by` of
+the last select reads it and is written again.
+
+```
+Rename country_ranked.label to caption
+
+  2 edits in 1 file
+
+Proven: 1 model was read again with the edits. It returns the columns it returned before, read
+from where it read them before.
+
+Gets the new name
+  country_ranked.label
+
+models/marts/country_ranked.sql
+   2:42   label → caption
+   6:10   label → caption
+```
+
+A `final` that a macro writes (`with final as ({{ build_hash_cte(source_relation="prep_final",
+…) }}) select * from final`) names the column where its arguments name it. The column is
+renamed where this file writes it with `as`; an argument that is the name and nothing else is
+changed when rendering proves it (rule 5), and a call that writes the name in any other way is
+listed under *change by hand* with its reason. The model is proven except at that place, as
+`customers_with_orders` is for `without_ghost_customer()`.
+
+Two things are refused here, because the result would really differ (the last two sentences of
+"refused"). The first: the `*` hands a column the name of one that the select writes (`select
+h.*, s.customer_name as customer_number from … h join … s on …`, with `hub_customer.customer_bk`
+renamed to `customer_number`). The second: `select * from {{ ref('customers_current') }} a join
+{{ ref('sat_customer') }} s using (hub_customer_hkey)` returns the joined column once; written
+with `on` it would be returned twice, so the place under *change by hand* would not give the
+model back what it returned.
+
+A subquery in `from` that has no name is read by the select around it, by `*` or by name, as a
+CTE is: its items keep their names (`customer_hkey as hub_customer_hkey`, *the subquery keeps
+its column*), as `select * from (select …, row_number() over (…) as rn from …) where rn = 1`
+needs.
+
 ## refused
 
 Nothing is changed and the sentence is the whole answer: on standard error with exit code 1, in
@@ -266,6 +360,8 @@ There is no name here to rename.
 {model} reads {relation}, whose columns are not declared: which names are this column cannot be told.
 {file} has changes that are not saved. A rename that leaves the file reads the saved project.
 After the rename, {name} at {file}:{line}:{column} would read {other} instead.
+After the rename, {model} would return two columns named {name}, the second at {file}:{line}:{column}.
+{model} returns {name} once through a * over the join using ({name}) at {file}:{line}:{column}: after the rename the join needs on, and {model} would return two columns.
 ```
 
 A reader that joins with `using (country_code)` cannot follow a rename of one side: the place

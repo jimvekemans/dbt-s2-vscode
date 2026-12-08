@@ -19,3 +19,21 @@ models:
     config:
       materialized: table
       chunks: 4
+  - name: country_names
+    description: The countries. country_name is the English name.
+    config:
+      materialized: table
+      contract:
+        enforced: true
+    constraints:
+      - type: primary_key
+        columns: [country_code]
+    columns:
+      - name: country_code
+        data_type: char(2)
+        data_tests:
+          - unique
+          - not_null
+      - name: country_name
+        description: The name of the country.
+        data_type: varchar(80)

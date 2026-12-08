@@ -26,6 +26,15 @@ Values from the environment, a second look:
 - **Printed settings that come from the environment are hidden**: a model or macro that prints `model.config…`, `config.get(…)`, `model.tags` or `graph` values says "as written" when some YAML of the project reads the environment.
 - **The extension tells the server which variables it set** (from `.env` files and `dbtS2.env`, names only, never values). When a project names a variable by a computed name, the server looks for those, the ones the project names by a literal, and the variables of your shell whose name holds PASS, PWD, TOKEN, SECRET, KEY, CREDENTIAL, AUTH or CERT, instead of the whole environment.
 
+Rename of a column that models read through `select *`, checked on a real project:
+
+- **The YAML entry of a model that passes a column on with `select *` follows the rename** when its contract lists `constraints:` with `columns:` before its own `columns:`. The entry kept the old name and the column went undocumented. The `columns` of a constraint are renamed too, as those of an index are.
+- **A column that `as` names inside a CTE is renamed in the last select that reads it by name** (`select * from final where k <> ''`, `order by k`, a join, a macro that writes the read), with the model's column. The rename was refused with ``After the rename, k at … would not be a column of anything the select reads.``
+- **A subquery without a name** (`select * from (select …, row_number() over (…) as rn from x) where rn = 1`) keeps its names when a column it reads is renamed: the item gains `as <old name>`, and the select around it reads what it read. The rename was refused.
+- **A `final` that a macro writes** (`with final as ({{ build_lagged_hash_diff_cte(…) }}) select * from final`): the column is renamed where the file names it with `as`, and the call whose arguments name it is listed under *change by hand*. It was refused with ``… would not return what it returned before``.
+- **A column that a union reads from two models** is proven when only one of them is renamed.
+- **The refusals that stay say why**: ``After the rename, {model} would return two columns named {name}, the second at {file}:{line}:{column}.`` and, for a `*` over a join with `using`, ``{model} returns {name} once through a * over the join using ({name}) at {file}:{line}:{column}: after the rename the join needs on, and {model} would return two columns.``
+
 ## 0.9.1
 
 dbt S2 is on the Visual Studio Code Marketplace, and its package no longer carries the server:

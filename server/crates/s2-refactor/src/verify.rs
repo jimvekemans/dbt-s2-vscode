@@ -82,6 +82,10 @@ pub enum DifferenceKind {
     NotAColumn {
         name: String,
     },
+    /// The model would return two columns of one name.
+    DuplicateName {
+        name: String,
+    },
 }
 
 impl DifferenceKind {
@@ -380,6 +384,7 @@ pub(crate) fn sort_differences(found: &mut [Difference]) {
                 (0, 2)
             }
             DifferenceKind::Issues { .. } => (0, 3),
+            DifferenceKind::DuplicateName { .. } => (0, 3),
             DifferenceKind::Symbols { .. } => (0, 4),
             DifferenceKind::NotRendered { .. }
             | DifferenceKind::NotTraced
@@ -559,6 +564,8 @@ impl Sides<'_> {
         for (before, after) in old.iter().zip(new) {
             if self.excused_old_at(before.defined_at)
                 || self.excused_new_at(after.defined_at)
+                || self.excused_old_at(before.computed_at)
+                || self.excused_new_at(after.computed_at)
             {
                 continue;
             }
@@ -586,7 +593,8 @@ impl Sides<'_> {
                         .collect()
                 };
             let expected_transform = self.map_transform(before, &expected);
-            if expected_transform != after.transform {
+            let same_kind = is_copy_of_several_columns(before, after);
+            if expected_transform != after.transform && !same_kind {
                 problems.push(format!(
                     "the column {} is now {:?}",
                     after.name, after.transform
@@ -765,6 +773,12 @@ impl Sides<'_> {
                 );
                 continue;
             }
+            if *kind == IssueKind::DuplicateOutputName
+                && let Some(name) = self.find_duplicate_name()
+            {
+                found.push(self.report(span, DifferenceKind::DuplicateName { name }));
+                continue;
+            }
             let what = format!("{kind:?}: {message}");
             found.push(self.report(span, DifferenceKind::Issues { what }));
         }
@@ -772,6 +786,19 @@ impl Sides<'_> {
             let what = "it has other problems".to_string();
             found.push(self.report(None, DifferenceKind::Issues { what }));
         }
+    }
+
+    /// The first name that the model returns twice after the edits.
+    fn find_duplicate_name(&self) -> Option<String> {
+        let mut seen: Vec<String> = Vec::new();
+        for output in &self.new.lineage.outputs {
+            let folded = output.name.to_lowercase();
+            if seen.contains(&folded) {
+                return Some(output.name.clone());
+            }
+            seen.push(folded);
+        }
+        None
     }
 
     fn find_holders(
@@ -840,8 +867,14 @@ impl Sides<'_> {
                 .map(|target| self.identify(target, &new_identity, false))
                 .collect();
             if expected == actual {
+                // A name that reads a definition of the query is spelled as that
+                // definition is: it resolves to it, or the identities differ.
+                let reads_definitions = after
+                    .targets
+                    .iter()
+                    .all(|target| matches!(target, Target::Definition(_)));
                 let spelled = self.expect_spelling(before);
-                if !same_column(&spelled, &after.name) {
+                if !reads_definitions && !same_column(&spelled, &after.name) {
                     let what = format!("{} is now spelled {}", spelled, after.name);
                     found.push(
                         self.report(Some(after.at), DifferenceKind::Symbols { what }),
@@ -926,6 +959,25 @@ impl Sides<'_> {
             }
         }
     }
+}
+
+/// A column read from several columns is a copy of each; whether its transform is
+/// `Copied` or `Renamed` follows the branch it is taken from, so a rename may move it
+/// from the one to the other.
+fn is_copy_of_several_columns(
+    before: &s2_lineage::OutputColumn,
+    after: &s2_lineage::OutputColumn,
+) -> bool {
+    use s2_lineage::InputRole;
+    use s2_lineage::Transform::{Copied, Renamed};
+    let values = before
+        .inputs
+        .iter()
+        .filter(|input| input.role == InputRole::Value)
+        .count();
+    values > 1
+        && matches!(before.transform, Copied | Renamed)
+        && matches!(after.transform, Copied | Renamed)
 }
 
 fn usage_role(role: UsageRole) -> u8 {
@@ -1015,6 +1067,11 @@ pub(crate) fn refuse_difference(difference: &Difference) -> Refusal {
         DifferenceKind::NotAColumn { name } => Refusal::NamesNoColumn {
             name: name.clone(),
             model,
+            at,
+        },
+        DifferenceKind::DuplicateName { name } => Refusal::TwoColumnsNamed {
+            model,
+            name: name.clone(),
             at,
         },
         DifferenceKind::NotTraced

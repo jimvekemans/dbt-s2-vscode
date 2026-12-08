@@ -201,12 +201,19 @@ impl<'a> YamlText<'a> {
         Some((line, value))
     }
 
+    /// The line of the `columns:` of the entry itself, not of a constraint or an index
+    /// inside it.
+    fn find_columns_key(&self, entry: &Range<usize>) -> Option<usize> {
+        let indent = self.find_key_indent(entry);
+        entry.clone().find(|index| {
+            self.indent(*index) == indent
+                && key_of(self.code(*index)) == Some("columns")
+        })
+    }
+
     /// The `- name: x` items of the block `columns:` of an entry.
     pub fn find_columns(&self, entry: Range<usize>) -> Vec<ColumnEntry> {
-        let Some(columns) = entry
-            .clone()
-            .find(|index| key_of(self.code(*index)) == Some("columns"))
-        else {
+        let Some(columns) = self.find_columns_key(&entry) else {
             return Vec::new();
         };
         let under = self.find_block_under(columns, entry.end);
@@ -246,11 +253,10 @@ impl<'a> YamlText<'a> {
     }
 
     /// The names a key setting lists, in the entry outside its `columns:` block, and
-    /// the `columns:` of its `indexes:`.
+    /// the `columns:` of its `indexes:` and `constraints:`.
     pub fn find_key_items(&self, entry: Range<usize>) -> Vec<KeyItem> {
-        let skipped = entry
-            .clone()
-            .find(|index| key_of(self.code(*index)) == Some("columns"))
+        let skipped = self
+            .find_columns_key(&entry)
             .map(|index| self.find_block_under(index, entry.end));
         let outside = |index: usize| {
             !skipped.as_ref().is_some_and(|under| under.contains(&index))
@@ -263,10 +269,10 @@ impl<'a> YamlText<'a> {
             if KEY_SETTINGS.contains(&key) || TEST_COLUMNS.contains(&key) {
                 found.extend(self.read_key_items(index, entry.end, key));
             }
-            if key == "indexes" {
+            if key == "indexes" || key == "constraints" {
                 for inner in self.find_block_under(index, entry.end) {
                     if key_of_after_dash(self.code(inner)) == Some("columns") {
-                        found.extend(self.read_key_items(inner, entry.end, "indexes"));
+                        found.extend(self.read_key_items(inner, entry.end, key));
                     }
                 }
             }

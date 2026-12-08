@@ -152,16 +152,3 @@ pub(crate) fn find_symbol_origin(
         _ => Origin::Unknown,
     }
 }
-
-/// The project column whose name the symbol spells: what a rename of that column
-/// changes in this place.
-pub(crate) fn find_spelled_column(
-    world: &World,
-    view: &RenderView,
-    symbol: &Symbol,
-) -> Option<ColumnId> {
-    match find_symbol_origin(world, view, symbol) {
-        Origin::Project(column) => Some(column),
-        _ => None,
-    }
-}

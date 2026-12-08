@@ -10,6 +10,7 @@ mod prove;
 mod refuse;
 mod renderer;
 mod routines;
+mod star;
 mod vault;
 
 use vault::{Vault, fixtures};
