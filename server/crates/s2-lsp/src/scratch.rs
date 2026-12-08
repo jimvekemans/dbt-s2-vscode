@@ -6,8 +6,8 @@ use std::path::{Path, PathBuf};
 
 use lsp_types::Diagnostic;
 use s2_diagnose::{
-    KnownModel, KnownSource, Problem, TextKind, World, convert_jinja_problems,
-    convert_syntax_problem, gather_problems,
+    KnownModel, KnownSource, Problem, Severity, TextKind, World,
+    convert_jinja_problems, convert_syntax_problem, gather_problems,
 };
 use s2_draft::{
     BlockRole, ProjectNames, ScratchModel, ScratchSource, SqlReadiness, TextSpan,
@@ -15,7 +15,7 @@ use s2_draft::{
 };
 use s2_sql::{
     SecretClause, SqlText, StatementOutcome, find_pipeline_secrets,
-    parse_statements_tolerantly,
+    find_unclosed_delimiter, parse_statements_tolerantly,
 };
 
 use crate::analysis::Analysis;
@@ -195,6 +195,13 @@ pub fn check_scratch_text(
         }
         None => gather_syntax_problems(&statements),
     };
+    let mut problems = problems;
+    if let Some(unclosed) = find_unclosed_delimiter(&scratch.sql) {
+        problems.push(Problem {
+            severity: Severity::Warning,
+            ..convert_syntax_problem(&unclosed)
+        });
+    }
     let secrets = find_pipeline_secrets(&scratch.sql);
     for mut problem in problems {
         hide_secret_text(&mut problem, &secrets);

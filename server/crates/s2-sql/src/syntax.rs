@@ -7,7 +7,9 @@ use sqlparser::tokenizer::Token;
 
 use crate::chain::is_overlong_chain_message;
 use crate::names::edit_distance;
-use crate::statements::parse_statement_alone;
+use crate::statements::{
+    describe_missing_delimiter, find_delimiter_at, parse_statement_alone,
+};
 use crate::{LocatedToken, SqlText, TextSpan, extract_error_location, locate_tokens};
 
 /// One span of the text replaced by a new text.
@@ -26,6 +28,14 @@ pub enum SyntaxProblemKind {
     UnclosedParenthesis,
     ParenthesisTooMany,
     MisspeltKeyword,
+    /// A statement of a body that no `;` ends.
+    MissingSemicolon,
+    /// The text of a procedure, function or pipeline ends inside a body.
+    BlockNotClosed,
+    /// A text or a quoted name that never ends.
+    TextNotClosed,
+    /// A statement that should end at the delimiter and does not.
+    DelimiterMissing,
     /// The parser's own words.
     Other,
 }
@@ -252,6 +262,13 @@ pub(crate) fn describe_syntax_problem(
         .into_iter()
         .filter(|located| !matches!(located.token, Token::Whitespace(_) | Token::EOF))
         .collect();
+    let routine = creates_routine(source);
+    if routine
+        && let Some(problem) =
+            describe_routine_break(text, statement, &tokens, message, stop_offset)
+    {
+        return problem;
+    }
     let fallback = || {
         let at = match stop_offset.and_then(|offset| find_token_at(&tokens, offset)) {
             Some(index) => tokens[index].span,
@@ -294,6 +311,7 @@ pub(crate) fn describe_syntax_problem(
         source,
         tokens: &tokens,
         stop,
+        wants_semicolon: routine && message.contains("Expected: ;,"),
     };
     let candidates = reader.prepare_candidates();
     let original_stop = match stop {
@@ -405,6 +423,8 @@ struct StatementReader<'r> {
     tokens: &'r [LocatedToken],
     /// Where the parser stopped; `tokens.len()` at the end.
     stop: usize,
+    /// The parser wanted a `;` of a body.
+    wants_semicolon: bool,
 }
 
 impl StatementReader<'_> {
@@ -426,6 +446,7 @@ impl StatementReader<'_> {
 
     fn prepare_candidates(&self) -> Vec<Candidate> {
         let mut candidates = Vec::new();
+        candidates.extend(self.propose_semicolons());
         candidates.extend(self.propose_dropped_parenthesis());
         candidates.extend(self.propose_keywords());
         candidates.extend(self.propose_dropped_comma());
@@ -433,6 +454,44 @@ impl StatementReader<'_> {
         candidates.extend(self.propose_closing_parenthesis());
         candidates.extend(self.propose_placeholder());
         candidates
+    }
+
+    /// A `;` after the word before the stop, where the parser wanted one; before the
+    /// word that starts a statement when that is the word before the stop, which the
+    /// parser took for the end of the statement before it.
+    fn propose_semicolons(&self) -> Vec<Candidate> {
+        let Some(previous) = self.previous().filter(|_| self.wants_semicolon) else {
+            return Vec::new();
+        };
+        let starts_statement = matches!(
+            &self.tokens[previous].token,
+            Token::Word(word) if word.quote_style.is_none()
+                && BODY_STATEMENT_STARTS.contains(&word.value.to_ascii_uppercase().as_str())
+        );
+        let mut places = vec![previous];
+        if starts_statement && previous > 0 {
+            places.insert(0, previous - 1);
+        }
+        places
+            .into_iter()
+            .map(|index| {
+                let after = self.tokens[index].span;
+                Candidate {
+                    replace: TextSpan::new(after.end, after.end),
+                    with: ";".to_string(),
+                    problem: SyntaxProblem {
+                        kind: SyntaxProblemKind::MissingSemicolon,
+                        message: format!(
+                            "A `;` is missing after `{}`.",
+                            self.written(index)
+                        ),
+                        at: after,
+                        related: Vec::new(),
+                        fix: None,
+                    },
+                }
+            })
+            .collect()
     }
 
     /// The first `)` a bracket count shows as extra, up to the stop.
@@ -651,6 +710,243 @@ impl StatementReader<'_> {
                 fix: None,
             },
         })
+    }
+}
+
+/// Whether the statement creates a procedure, a function or a pipeline, or alters a
+/// pipeline: read from its first words, since a statement that does not tokenize has
+/// no tokens.
+fn creates_routine(source: &str) -> bool {
+    let mut words = source
+        .split(|character: char| !(character.is_alphanumeric() || character == '_'))
+        .filter(|word| !word.is_empty())
+        .map(str::to_ascii_uppercase);
+    match words.next().as_deref() {
+        Some("CREATE") => words
+            .find(|word| {
+                !matches!(
+                    word.as_str(),
+                    "OR" | "REPLACE" | "TEMPORARY" | "EXTERNAL" | "AGGREGATOR"
+                )
+            })
+            .is_some_and(|word| {
+                matches!(word.as_str(), "PROCEDURE" | "FUNCTION" | "PIPELINE")
+            }),
+        Some("ALTER") => words.next().as_deref() == Some("PIPELINE"),
+        _ => false,
+    }
+}
+
+/// Words that start a statement.
+const STATEMENT_STARTS: [&str; 12] = [
+    "CREATE",
+    "DROP",
+    "ALTER",
+    "DELIMITER",
+    "SELECT",
+    "INSERT",
+    "UPDATE",
+    "DELETE",
+    "CALL",
+    "SET",
+    "USE",
+    "GRANT",
+];
+
+/// Words that start a statement of a body.
+const BODY_STATEMENT_STARTS: [&str; 17] = [
+    "ECHO", "CALL", "INSERT", "UPDATE", "DELETE", "SELECT", "SET", "RETURN", "IF",
+    "FOR", "WHILE", "LOOP", "CASE", "RAISE", "LEAVE", "EXIT", "CONTINUE",
+];
+
+/// A break of a procedure, function or pipeline that has a sentence of its own.
+fn describe_routine_break(
+    text: &SqlText,
+    statement: TextSpan,
+    tokens: &[LocatedToken],
+    message: &str,
+    stop_offset: Option<usize>,
+) -> Option<SyntaxProblem> {
+    let source = text.slice(statement);
+    if message.contains("Unterminated string literal") {
+        let offset = stop_offset?;
+        let quote = source[offset..].chars().next()?;
+        let message = match quote {
+            '\'' | '"' => format!(
+                "This `{quote}` starts a text that never ends. Write a closing `{quote}` \
+                 where it ends."
+            ),
+            '`' => {
+                "This backtick starts a name that never ends. Write a closing backtick \
+                    where it ends."
+                    .to_string()
+            }
+            _ => return None,
+        };
+        return Some(SyntaxProblem {
+            kind: SyntaxProblemKind::TextNotClosed,
+            message,
+            at: shift_span(
+                TextSpan::new(offset, offset + quote.len_utf8()),
+                statement.start,
+            ),
+            related: Vec::new(),
+            fix: None,
+        });
+    }
+    if message.contains("found: EOF") {
+        return describe_open_block(text, statement, tokens);
+    }
+    describe_missing_end_delimiter(text, statement, tokens, stop_offset)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Block {
+    Begin,
+    If,
+    Loop,
+    Case,
+}
+
+/// The nearest block that the tokens open and do not close.
+fn find_open_block(tokens: &[LocatedToken]) -> Option<(Block, TextSpan)> {
+    let word_at = |at: usize| match tokens.get(at).map(|located| &located.token) {
+        Some(Token::Word(word)) if word.quote_style.is_none() => {
+            Some(word.value.to_ascii_uppercase())
+        }
+        _ => None,
+    };
+    let mut open: Vec<(Block, TextSpan)> = Vec::new();
+    let mut at = 0;
+    while at < tokens.len() {
+        let span = tokens[at].span;
+        match word_at(at).as_deref() {
+            Some("BEGIN") => open.push((Block::Begin, span)),
+            Some("CASE") => open.push((Block::Case, span)),
+            Some("LOOP") if at == 0 || word_at(at - 1).as_deref() != Some("END") => {
+                open.push((Block::Loop, span));
+            }
+            Some("IF") if at == 0 || word_at(at - 1).as_deref() != Some("END") => {
+                let negated =
+                    matches!(word_at(at + 1).as_deref(), Some("EXISTS" | "NOT"));
+                let has_then = tokens[at + 1..]
+                    .iter()
+                    .take_while(|located| located.token != Token::SemiColon)
+                    .any(|located| {
+                        matches!(&located.token, Token::Word(word)
+                            if word.value.eq_ignore_ascii_case("THEN"))
+                    });
+                if has_then && !negated {
+                    open.push((Block::If, span));
+                }
+            }
+            Some("END") => {
+                let closes = match word_at(at + 1).as_deref() {
+                    Some("IF") => Some(Block::If),
+                    Some("LOOP") => Some(Block::Loop),
+                    _ => None,
+                };
+                match closes {
+                    Some(block) => {
+                        if open.last().is_some_and(|(top, _)| *top == block) {
+                            open.pop();
+                        }
+                        at += 1;
+                    }
+                    None => {
+                        if open.last().is_some_and(|(top, _)| {
+                            matches!(top, Block::Begin | Block::Case)
+                        }) {
+                            open.pop();
+                        }
+                        if word_at(at + 1).as_deref() == Some("CASE") {
+                            at += 1;
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+        at += 1;
+    }
+    open.pop()
+}
+
+/// The text ends inside a body: the nearest block that is not closed.
+fn describe_open_block(
+    text: &SqlText,
+    statement: TextSpan,
+    tokens: &[LocatedToken],
+) -> Option<SyntaxProblem> {
+    let (block, opener) = find_open_block(tokens)?;
+    let written = text.slice(shift_span(opener, statement.start)).to_string();
+    let closing = match block {
+        Block::Begin | Block::Case => "END",
+        Block::If => "END IF",
+        Block::Loop => "END LOOP",
+    };
+    let closing = match written.chars().any(char::is_lowercase) {
+        true => closing.to_lowercase(),
+        false => closing.to_string(),
+    };
+    let line = text.line_column(statement.start + opener.start).line;
+    Some(SyntaxProblem {
+        kind: SyntaxProblemKind::BlockNotClosed,
+        message: format!(
+            "Expected `{closing}` at the end: the `{written}` on line {line} is not closed."
+        ),
+        at: shift_span(tokens.last()?.span, statement.start),
+        related: vec![(
+            shift_span(opener, statement.start),
+            format!("This `{written}` is not closed."),
+        )],
+        fix: None,
+    })
+}
+
+/// A body that ends in `END` and goes on with another statement: where the delimiter
+/// of the text, or a `;`, was left out.
+fn describe_missing_end_delimiter(
+    text: &SqlText,
+    statement: TextSpan,
+    tokens: &[LocatedToken],
+    stop_offset: Option<usize>,
+) -> Option<SyntaxProblem> {
+    let stop = find_token_at(tokens, stop_offset?)?;
+    let previous = stop.checked_sub(1)?;
+    let word = |at: usize| match &tokens[at].token {
+        Token::Word(word) if word.quote_style.is_none() => Some(word.value.clone()),
+        _ => None,
+    };
+    let starts_statement = word(stop).is_some_and(|found| {
+        STATEMENT_STARTS.contains(&found.to_ascii_uppercase().as_str())
+    });
+    if !starts_statement || !word(previous)?.eq_ignore_ascii_case("END") {
+        return None;
+    }
+    let found = text.slice(shift_span(tokens[stop].span, statement.start));
+    match find_delimiter_at(text.as_str(), statement.start) {
+        Some((delimiter, at)) => {
+            let (message, related) =
+                describe_missing_delimiter(text, &delimiter, at, Some(found));
+            Some(SyntaxProblem {
+                kind: SyntaxProblemKind::DelimiterMissing,
+                message,
+                at: shift_span(tokens[stop].span, statement.start),
+                related: vec![related],
+                fix: None,
+            })
+        }
+        None => Some(SyntaxProblem {
+            kind: SyntaxProblemKind::MissingSemicolon,
+            message: format!(
+                "A `;` is missing after `{}`.",
+                text.slice(shift_span(tokens[previous].span, statement.start))
+            ),
+            at: shift_span(tokens[previous].span, statement.start),
+            related: Vec::new(),
+            fix: None,
+        }),
     }
 }
 

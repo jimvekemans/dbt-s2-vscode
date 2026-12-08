@@ -808,3 +808,158 @@ fn the_name_at_a_place_is_what_it_reads() {
     let alias = find_name_at(&month, &file, month.find("AS fee").unwrap() + 4);
     assert_eq!(alias, None);
 }
+
+/// A problem of the golden's section `problems`: `severity place message`, then the
+/// related places.
+#[derive(Debug, PartialEq, Eq)]
+struct GoldenProblem {
+    file: String,
+    severity: String,
+    place: String,
+    message: String,
+    related: Vec<(String, String)>,
+}
+
+fn golden_problems() -> Vec<GoldenProblem> {
+    let text = std::fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/edit/goldens/procedures.md"),
+    )
+    .unwrap();
+    let section = text.split("\n## problems\n").nth(1).unwrap();
+    section
+        .split("```\n")
+        .skip(1)
+        .step_by(2)
+        .filter(|block| {
+            block.starts_with("procedures/") || block.starts_with("pipelines/")
+        })
+        .map(|block| {
+            let mut lines = block.lines();
+            let file = lines.next().unwrap().to_string();
+            let problem = lines.next().unwrap();
+            let (severity, rest) = problem.split_once(' ').unwrap();
+            let (place, message) = rest.split_once(' ').unwrap();
+            let related = lines
+                .filter_map(|line| line.trim().strip_prefix("related "))
+                .map(|rest| {
+                    let (place, message) = rest.split_once(' ').unwrap();
+                    (place.to_string(), message.to_string())
+                })
+                .collect();
+            GoldenProblem {
+                file,
+                severity: severity.to_string(),
+                place: place.to_string(),
+                message: message.to_string(),
+                related,
+            }
+        })
+        .collect()
+}
+
+/// What the reader says of a file: the broken statements of `parse_statements_tolerantly`
+/// as errors, and an unclosed `DELIMITER` as a warning.
+fn read_problems(file: &str, text: &str) -> Vec<GoldenProblem> {
+    let describe = |severity: &str, problem: &SyntaxProblem| GoldenProblem {
+        file: file.to_string(),
+        severity: severity.to_string(),
+        place: place_of(text, problem.at),
+        message: problem.message.clone(),
+        related: problem
+            .related
+            .iter()
+            .map(|(span, message)| (place_of(text, *span), message.clone()))
+            .collect(),
+    };
+    let mut found: Vec<GoldenProblem> = parse_statements_tolerantly(text)
+        .iter()
+        .filter_map(|outcome| match outcome {
+            StatementOutcome::Broken { problem, .. } => {
+                Some(describe("error", problem))
+            }
+            StatementOutcome::Parsed { .. } => None,
+        })
+        .collect();
+    found.extend(
+        find_unclosed_delimiter(text).map(|problem| describe("warning", &problem)),
+    );
+    found
+}
+
+#[test]
+fn a_broken_file_is_told_in_the_words_of_the_golden() {
+    let golden = golden_problems();
+    assert_eq!(golden.len(), 8);
+    for expected in golden {
+        let text = golden_file(&expected.file);
+        assert_eq!(read_problems(&expected.file, &text), [expected]);
+    }
+}
+
+#[test]
+fn the_other_files_of_the_golden_have_no_problem() {
+    for file in [
+        "procedures/load_orders.sql",
+        "procedures/month_end.sql",
+        "pipelines/orders_feed.sql",
+        "pipelines/orders_proc.sql",
+        "procedures/lot_report.sql",
+        "procedures/big_orders.sql",
+    ] {
+        let text = golden_file(file);
+        assert_eq!(read_problems(file, &text), [], "{file}");
+    }
+}
+
+#[test]
+fn a_break_in_a_statement_that_is_no_routine_keeps_the_parsers_words() {
+    for (text, words) in [
+        (
+            "select 'abc",
+            "SQL syntax error: Unterminated string literal",
+        ),
+        (
+            "select 1 select 2",
+            "SQL syntax error: expected end of statement, found `select`",
+        ),
+    ] {
+        let found = read_problems("scratch.sql", text);
+        assert_eq!(found.len(), 1, "{text}");
+        assert_eq!(found[0].message, words, "{text}");
+    }
+}
+
+#[test]
+fn a_delimiter_that_is_set_back_or_never_set_is_no_problem() {
+    for text in [
+        "CREATE PROCEDURE p() AS BEGIN ECHO SELECT 1; END",
+        "DELIMITER //\nCREATE PROCEDURE p() AS BEGIN ECHO SELECT 1; END //\nDELIMITER ;\nSELECT 1",
+        "DELIMITER //\nCREATE PROCEDURE p() AS BEGIN ECHO SELECT 1; END //\n",
+        "DELIMITER //\n",
+    ] {
+        assert_eq!(read_problems("a.sql", text), [], "{text}");
+    }
+}
+
+#[test]
+fn the_closing_a_body_wants_is_written_in_the_case_of_its_opener() {
+    for (text, message) in [
+        (
+            "create procedure p() as begin echo select 1;",
+            "Expected `end` at the end: the `begin` on line 1 is not closed.",
+        ),
+        (
+            "CREATE PROCEDURE p() AS BEGIN WHILE 1 = 1 LOOP ECHO SELECT 1; END;",
+            "Expected `END LOOP` at the end: the `LOOP` on line 1 is not closed.",
+        ),
+        (
+            "CREATE PROCEDURE p(x INT) AS BEGIN CASE x WHEN 1 THEN ECHO SELECT 1;",
+            "Expected `END` at the end: the `CASE` on line 1 is not closed.",
+        ),
+    ] {
+        let found = read_problems("a.sql", text);
+        assert_eq!(found.len(), 1, "{text}");
+        assert_eq!(found[0].message, message, "{text}");
+    }
+}

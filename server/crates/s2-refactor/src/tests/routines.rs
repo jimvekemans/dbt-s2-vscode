@@ -188,6 +188,18 @@ fn a_select_item_that_is_the_name_alone_keeps_its_column() {
     );
 }
 
+#[test]
+fn the_alias_is_written_in_the_case_of_the_echo() {
+    let mut files = read_fixture_files(PROJECT);
+    files.insert(
+        PathBuf::from(LOT_REPORT),
+        golden_file(LOT_REPORT).to_lowercase(),
+    );
+    let vault = Vault::from_files(files);
+    let changes = plan(&vault, LOT_REPORT, "n int", 0, "row_count").unwrap();
+    assert_eq!(changes.edits[1].text, "row_count as n");
+}
+
 /// The compact reports of a block of the golden that starts with `first`: a title, and
 /// its edits as `line:column old → new`.
 fn golden_compact(first: &str) -> Vec<(String, Vec<String>)> {

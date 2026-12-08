@@ -142,6 +142,14 @@ const TESTS: &[Test] = &[
         "a_rename_that_cannot_be_proven_says_why_in_the_editor",
         a_rename_that_cannot_be_proven_says_why_in_the_editor,
     ),
+    (
+        "a_broken_file_shows_the_sentence_of_the_golden",
+        a_broken_file_shows_the_sentence_of_the_golden,
+    ),
+    (
+        "a_file_without_the_break_shows_no_such_sentence",
+        a_file_without_the_break_shows_no_such_sentence,
+    ),
 ];
 
 fn main() {
@@ -1937,6 +1945,102 @@ fn a_rename_that_cannot_be_proven_says_why_in_the_editor() {
         Err(golden_rename_sentence(
             "concat is a function of SingleStore."
         ))
+    );
+    client.shutdown();
+}
+
+/// The problems of the golden's section `problems` that name a file: the file, then
+/// `severity place message`, then the related places.
+type GoldenProblem = (String, String, String, String, Vec<(String, String)>);
+
+fn golden_problems() -> Vec<GoldenProblem> {
+    golden_fences("problems")
+        .into_iter()
+        .filter(|block| {
+            block.starts_with("procedures/") || block.starts_with("pipelines/")
+        })
+        .map(|block| {
+            let mut lines = block.lines();
+            let file = lines.next().unwrap().to_string();
+            let (severity, rest) = lines.next().unwrap().split_once(' ').unwrap();
+            let (place, message) = rest.split_once(' ').unwrap();
+            let related = lines
+                .filter_map(|line| line.trim().strip_prefix("related "))
+                .map(|rest| {
+                    let (place, message) = rest.split_once(' ').unwrap();
+                    (place.to_string(), message.to_string())
+                })
+                .collect();
+            (
+                file,
+                severity.to_string(),
+                place.to_string(),
+                message.to_string(),
+                related,
+            )
+        })
+        .collect()
+}
+
+/// `line:column-line:column` of an LSP range, 1-based.
+fn describe_range(range: &Value) -> String {
+    let at = |point: &Value| {
+        format!(
+            "{}:{}",
+            point["line"].as_u64().unwrap() + 1,
+            point["character"].as_u64().unwrap() + 1
+        )
+    };
+    format!("{}-{}", at(&range["start"]), at(&range["end"]))
+}
+
+fn a_broken_file_shows_the_sentence_of_the_golden() {
+    let golden = golden_problems();
+    assert_eq!(golden.len(), 8);
+    let mut client = start_with_files("problems");
+    for (file, severity, place, message, related) in golden {
+        let text = golden_file(&file);
+        client.problems_of_new_file(&file, &text);
+        let shown = client.published(&file);
+        assert_eq!(shown.len(), 1, "{file}: {shown:?}");
+        let problem = &shown[0];
+        let level = match problem["severity"].as_u64() {
+            Some(1) => "error",
+            Some(2) => "warning",
+            other => panic!("{file}: severity {other:?}"),
+        };
+        assert_eq!(level, severity, "{file}");
+        assert_eq!(describe_range(&problem["range"]), place, "{file}");
+        assert_eq!(problem["message"], message, "{file}");
+        let shown_related: Vec<(String, String)> = problem["relatedInformation"]
+            .as_array()
+            .map(Vec::as_slice)
+            .unwrap_or_default()
+            .iter()
+            .map(|info| {
+                (
+                    describe_range(&info["location"]["range"]),
+                    info["message"].as_str().unwrap().to_string(),
+                )
+            })
+            .collect();
+        assert_eq!(shown_related, related, "{file}");
+    }
+    client.shutdown();
+}
+
+fn a_file_without_the_break_shows_no_such_sentence() {
+    let mut client = start_with_files("no-problems");
+    let load = golden_file(LOAD_ORDERS);
+    client.open(LOAD_ORDERS, &load);
+    assert_eq!(client.published(LOAD_ORDERS), Vec::<Value>::new());
+    let scratch = "select 'abc";
+    let shown = client.problems_of_new_file("scratch.sql", scratch);
+    assert!(
+        shown
+            .iter()
+            .any(|text| text.contains("SQL syntax error: Unterminated string literal")),
+        "{shown:?}"
     );
     client.shutdown();
 }

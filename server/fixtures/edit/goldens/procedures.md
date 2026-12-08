@@ -192,6 +192,94 @@ BEGIN
 END;
 ```
 
+### `procedures/no_semicolon.sql`
+
+A statement of the body that is not ended.
+
+```sql
+CREATE OR REPLACE PROCEDURE no_semicolon() AS
+BEGIN
+    ECHO SELECT 1
+    ECHO SELECT 2;
+END;
+```
+
+### `procedures/open_begin.sql`
+
+The text ends inside the body.
+
+```sql
+CREATE OR REPLACE PROCEDURE open_begin() AS
+BEGIN
+    IF 1 = 1 THEN
+        ECHO SELECT 1;
+    END IF;
+```
+
+### `procedures/open_if.sql`
+
+An `IF` that no `END IF` closes.
+
+```sql
+CREATE OR REPLACE PROCEDURE open_if() AS
+BEGIN
+    IF 1 = 1 THEN
+        ECHO SELECT 1;
+END;
+```
+
+### `procedures/open_text.sql`
+
+A text that never ends.
+
+```sql
+CREATE OR REPLACE PROCEDURE open_text() AS
+BEGIN
+    ECHO SELECT 'abc;
+END;
+```
+
+### `pipelines/open_source.sql`
+
+```sql
+CREATE OR REPLACE PIPELINE open_source AS
+LOAD DATA KAFKA '127.0.0.1:9/orders
+INTO TABLE analytics.sat_order;
+```
+
+### `procedures/two_procedures.sql`
+
+The first procedure does not end at `//`.
+
+```sql
+DELIMITER //
+
+CREATE OR REPLACE PROCEDURE first_one() AS
+BEGIN
+    ECHO SELECT 1;
+END
+
+CREATE OR REPLACE PROCEDURE second_one() AS
+BEGIN
+    ECHO SELECT 2;
+END //
+
+DELIMITER ;
+```
+
+### `procedures/open_delimiter.sql`
+
+The last statement does not end at `//`.
+
+```sql
+DELIMITER //
+
+CREATE OR REPLACE PROCEDURE only_one() AS
+BEGIN
+    ECHO SELECT 1;
+END
+```
+
 ### `models/marts/fee_report.sql`
 
 A model of the project that calls the function `fee`; it is no procedure file.
@@ -681,6 +769,8 @@ procedures/lot_report.sql
    5:17   n → row_count AS n                                       the caller reads the column as n
 ```
 
+The `AS` is written as the `ECHO` is: in a file in lower case, `echo select row_count as n, ...`.
+
 In a query that reads tables of dbt S2, `floor_amount` of `procedures/big_orders.sql` to
 `min_amount` (`sat_order` has no column of either name):
 
@@ -778,13 +868,89 @@ writes, `{new}` is a reserved word of SingleStore, `{name}` is its name already.
 
 ## problems
 
+The problems a procedure, function or pipeline file shows, as the editor shows them. A problem is
+`severity place message`, then its related places, `related place message`; the place is
+`line:column-line:column` as everywhere above. Each block starts with the file.
+
 A problem that starts inside a `CONFIG` or `CREDENTIALS` clause of a `CREATE PIPELINE` or
 `ALTER PIPELINE` statement says which clause it is and nothing of what the clause holds: no part
 of the text in the message, in a related place or in a fix. The clause runs from its word to the
 next clause (`INTO`, an option, the next `CONFIG` or `CREDENTIALS`) or the end of the statement.
-Any other problem of the file says what it says, and so does a string that never ends.
 
 ```
 `CONFIG` does not read as written. Its text is not shown here, because it may hold a secret.
 `CREDENTIALS` does not read as written. Its text is not shown here, because it may hold a secret.
 ```
+
+Where a body or a statement of these files is broken in one of the ways below, the sentence says
+what is wrong, where it started and what to write, in the words of `errors.md`. Any other break
+keeps what the parser says, and so does the same break in a model or a scratch statement that is
+no procedure, function or pipeline: `select 'abc` there is `SQL syntax error: Unterminated string
+literal`. One problem per broken statement, at the place a person would look.
+
+A `;` is missing between two statements of a body: the place is the last word before the gap, as
+for a comma.
+
+```
+procedures/no_semicolon.sql
+error 3:17-3:18 A `;` is missing after `1`.
+```
+
+The text ends inside a body. The place is the last word, the related place the word that opened
+what is not closed; the nearest opener is told, as it is written, and the closing is `END` for a
+`BEGIN` or a `CASE`, `END IF` for an `IF` and `END LOOP` for a loop, in the case of the opener
+(`begin` wants `end`).
+
+```
+procedures/open_begin.sql
+error 5:11-5:12 Expected `END` at the end: the `BEGIN` on line 2 is not closed.
+  related 2:1-2:6 This `BEGIN` is not closed.
+```
+
+```
+procedures/open_if.sql
+error 5:1-5:4 Expected `END IF` at the end: the `IF` on line 3 is not closed.
+  related 3:5-3:7 This `IF` is not closed.
+```
+
+A parenthesis of a body that is not closed has the sentence of any other statement:
+
+```
+procedures/reload_orders.sql
+error 11:1-11:4 Expected `)` at the end: the `(` on line 7 is not closed.
+  related 7:21-7:22 This `(` is not closed.
+```
+
+A text that never ends. The place is the quote that opens it; the sentence names the quote, which
+is `'` or `"` for a text and a backtick for a name.
+
+```
+procedures/open_text.sql
+error 3:17-3:18 This `'` starts a text that never ends. Write a closing `'` where it ends.
+```
+
+```
+pipelines/open_source.sql
+error 2:17-2:18 This `'` starts a text that never ends. Write a closing `'` where it ends.
+```
+
+With `DELIMITER //` a statement ends at `//` and nowhere else. When the next statement starts
+before that, the place is the word that starts it, and the related place is the `//` of the
+`DELIMITER` line:
+
+```
+procedures/two_procedures.sql
+error 8:1-8:7 Expected `//` before `CREATE`: after `DELIMITER //` on line 1, a statement ends at `//`.
+  related 1:11-1:13 A statement ends at this `//`.
+```
+
+When the text ends before the last statement reaches `//`, and the statement reads as it is, the
+problem is a warning: the statement may never be sent. The place is its last word.
+
+```
+procedures/open_delimiter.sql
+warning 6:1-6:4 Expected `//` at the end: after `DELIMITER //` on line 1, a statement ends at `//`.
+  related 1:11-1:13 A statement ends at this `//`.
+```
+
+A file that sets no `DELIMITER`, or sets it back to `;`, has no such problem.
