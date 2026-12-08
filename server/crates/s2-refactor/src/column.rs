@@ -124,30 +124,30 @@ pub(crate) fn plan_column_rename(
         });
     }
     let title = format!("Rename {}.{old} to {new}", display_node(node));
-    plan_from(world, Start::Relation(column.clone()), &old, new, title)
+    let start = Start::Relation(column.clone());
+    let renaming = Renaming {
+        world,
+        start: &start,
+        old: &old,
+        new,
+    };
+    plan_from(&renaming, title)
 }
 
 /// The change from the place where the new name begins, proven.
-fn plan_from(
-    world: &World,
-    start: Start,
-    old: &str,
-    new: &str,
-    title: String,
-) -> Result<ChangeSet, Refusal> {
-    let cascade = Renaming {
+fn plan_from(renaming: &Renaming, title: String) -> Result<ChangeSet, Refusal> {
+    let Renaming {
         world,
-        start: &start,
         old,
         new,
-    }
-    .gather_cascade();
+        start,
+    } = *renaming;
     let mut ctx = Context {
         world,
         old: old.to_string(),
         new: new.to_string(),
-        start,
-        cascade,
+        start: start.clone(),
+        cascade: renaming.gather_cascade(),
     };
     let touched = gather_touched(&ctx);
     refuse_unsaved_files(&ctx, &touched)?;
@@ -411,8 +411,14 @@ struct ModelScan<'w> {
     named_elsewhere: Vec<(PathBuf, TextSpan)>,
     /// The names in `using ( )` that the model has to have written with `on`.
     usings: Vec<UsingPlace>,
-    /// A `*` of the file is written out, which moves what the names of the query read.
-    written_out: bool,
+    stars: Stars,
+}
+
+/// Whether a `*` of the file is written out, which moves what the names of the query read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Stars {
+    Kept,
+    WrittenOut,
 }
 
 struct UsingPlace {
@@ -473,7 +479,7 @@ fn scan_model<'w>(
         by_hand: Vec::new(),
         named_elsewhere: Vec::new(),
         usings: Vec::new(),
-        written_out: false,
+        stars: Stars::Kept,
     };
     let Some(view) = view else {
         return Ok(scan);
@@ -777,19 +783,19 @@ fn refuse_item_without_as(
 
 /// The items that name the column where the new name begins: each gains it. A `*` is
 /// written out as its columns, this one under the new name.
-fn scan_named_here(
-    ctx: &Context,
-    view: &ModelView,
+fn scan_named_here<'w>(
+    ctx: &Context<'w>,
+    view: &ModelView<'w>,
     scan: &mut ModelScan,
     places: &mut BTreeMap<TextSpan, Vec<Reading>>,
 ) -> Result<(), Refusal> {
     for render in &view.renders {
+        let scanning = Scanning { ctx, view, render };
         for item in ctx.renaming().find_named_items(view, render) {
             let here = Some("the column is named here".to_string());
             let (at, specs) = match &item.shape {
                 ItemShape::Bare { name } => {
-                    let Some(span) = find_written(ctx, view, render, scan, *name)
-                    else {
+                    let Some(span) = scanning.find_written(scan, *name) else {
                         continue;
                     };
                     let written = render.compiled.slice(*name);
@@ -810,8 +816,7 @@ fn scan_named_here(
                         }
                         _ => (*alias, ctx.new.clone()),
                     };
-                    let Some(span) = find_written(ctx, view, render, scan, target)
-                    else {
+                    let Some(span) = scanning.find_written(scan, target) else {
                         continue;
                     };
                     (
@@ -825,8 +830,7 @@ fn scan_named_here(
                 }
                 ItemShape::Computed => {
                     let written = item.find_extent(render.compiled.as_str());
-                    let Some(span) = find_written(ctx, view, render, scan, written)
-                    else {
+                    let Some(span) = scanning.find_written(scan, written) else {
                         continue;
                     };
                     let end = TextSpan::new(span.end, span.end);
@@ -841,8 +845,8 @@ fn scan_named_here(
                     )
                 }
                 ItemShape::Wildcard => {
-                    let (span, text) = plan_written_out(ctx, view, render, scan, item)?;
-                    scan.written_out = true;
+                    let (span, text) = scanning.plan_written_out(scan, item)?;
+                    scan.stars = Stars::WrittenOut;
                     let spec = Spec {
                         span,
                         text,
@@ -863,70 +867,74 @@ fn scan_named_here(
     Ok(())
 }
 
-/// Where a name of the rendering is written in the template. A name that a macro writes
-/// is left to change by hand: the macro's text is not the file's to change.
-fn find_written(
-    ctx: &Context,
-    view: &ModelView,
-    render: &RenderView,
-    scan: &mut ModelScan,
-    name: TextSpan,
-) -> Option<TextSpan> {
-    match view.find_place(render, name) {
-        Place::Written(span) => Some(span),
-        Place::Jinja(call) => {
-            if !scan.by_hand.iter().any(|place| place.span == call) {
-                let reason = describe_call_by_hand(ctx, scan, call, false);
-                scan.by_hand.push(by_hand_place(scan, call, reason.0));
-                scan.named_elsewhere.extend(reason.1);
-            }
-            None
-        }
-        Place::Nowhere => None,
-    }
+/// One rendering of a model that is scanned for the places of the new name.
+struct Scanning<'a, 'w> {
+    ctx: &'a Context<'w>,
+    view: &'a ModelView<'w>,
+    render: &'a RenderView<'w>,
 }
 
-/// What to write in place of a `*` that returns the column where the new name begins:
-/// the columns it stands for, this one under the new name.
-fn plan_written_out(
-    ctx: &Context,
-    view: &ModelView,
-    render: &RenderView,
-    scan: &ModelScan,
-    item: &Item,
-) -> Result<(TextSpan, String), Refusal> {
-    let refuse = |at: usize, why: String| {
-        let place = scan.template.line_column(at);
-        Refusal::StarToWrite {
-            name: ctx.old.clone(),
-            at: FileLine {
-                file: scan.path.clone(),
-                line: place.line,
-                column: place.column,
-            },
-            why,
+impl Scanning<'_, '_> {
+    /// Where a name of the rendering is written in the template. A name that a macro
+    /// writes is left to change by hand: the macro's text is not the file's to change.
+    fn find_written(&self, scan: &mut ModelScan, name: TextSpan) -> Option<TextSpan> {
+        match self.view.find_place(self.render, name) {
+            Place::Written(span) => Some(span),
+            Place::Jinja(call) => {
+                if !scan.by_hand.iter().any(|place| place.span == call) {
+                    let reason = describe_call_by_hand(self.ctx, scan, call, false);
+                    scan.by_hand.push(by_hand_place(scan, call, reason.0));
+                    scan.named_elsewhere.extend(reason.1);
+                }
+                None
+            }
+            Place::Nowhere => None,
         }
-    };
-    let star = match view.find_place(render, item.span) {
-        Place::Written(star) => star,
-        Place::Jinja(call) => {
-            return Err(refuse(call.start, crate::star::STAR_BY_MACRO.to_string()));
-        }
-        Place::Nowhere => return Err(Refusal::NoName),
-    };
-    let columns = find_star_columns(ctx.world, render, item.span)
-        .map_err(|why| refuse(star.start, crate::refusal::describe_refusal(&why)))?;
-    let renaming = StarRename {
-        column: &ctx.old,
-        new: &ctx.new,
-    };
-    let at = StarAt {
-        view,
-        render,
-        item,
-        star,
-    };
-    Ok(at.write_columns(&columns, Some(renaming)))
+    }
+
+    /// What to write in place of a `*` that returns the column where the new name
+    /// begins: the columns it stands for, this one under the new name.
+    fn plan_written_out(
+        &self,
+        scan: &ModelScan,
+        item: &Item,
+    ) -> Result<(TextSpan, String), Refusal> {
+        let Scanning { ctx, view, render } = *self;
+        let refuse = |at: usize, why: String| {
+            let place = scan.template.line_column(at);
+            Refusal::StarToWrite {
+                name: ctx.old.clone(),
+                at: FileLine {
+                    file: scan.path.clone(),
+                    line: place.line,
+                    column: place.column,
+                },
+                why,
+            }
+        };
+        let star = match view.find_place(render, item.span) {
+            Place::Written(star) => star,
+            Place::Jinja(call) => {
+                return Err(refuse(call.start, crate::star::STAR_BY_MACRO.to_string()));
+            }
+            Place::Nowhere => return Err(Refusal::NoName),
+        };
+        let columns =
+            find_star_columns(ctx.world, render, item.span).map_err(|why| {
+                refuse(star.start, crate::refusal::describe_refusal(&why))
+            })?;
+        let renaming = StarRename {
+            column: &ctx.old,
+            new: &ctx.new,
+        };
+        let at = StarAt {
+            view,
+            render,
+            item,
+            star,
+        };
+        Ok(at.write_columns(&columns, Some(renaming)))
+    }
 }
 
 /// The calls that render a read of the column: their string arguments that spell it
@@ -1154,7 +1162,7 @@ fn prove_models(
     for scan in scans.iter() {
         let hand: Vec<TextSpan> = scan.by_hand.iter().map(|place| place.span).collect();
         check.by_hand.insert(scan.path.clone(), hand);
-        if scan.written_out {
+        if scan.stars == Stars::WrittenOut {
             check.written_out.insert(scan.path.clone());
         }
     }
@@ -1920,5 +1928,5 @@ pub(crate) fn plan_file_column_rename(
         "Rename the column {old} to {new} in {}",
         view.path.display()
     );
-    plan_from(world, start, old, new, title)
+    plan_from(&renaming, title)
 }
