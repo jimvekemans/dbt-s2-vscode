@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.9.2
 
 Procedure, function and pipeline files, second round:
 
@@ -11,6 +11,20 @@ Procedure, function and pipeline files, second round:
 A word before a string is read as SingleStore reads it:
 
 - **`date '2026-01-01'`, `timestamp '…'`, `n'…'` and `_utf8mb4'…'` are a column and its alias**, as on SingleStore (`Unknown column 'date'`), so lineage and hover follow the column, and the output column is named by the string. In a `where` or before `as` they are a syntax error, as they are on SingleStore. `_binary 'x'` stays a character set introducer. A formatter that writes `N'x'` as `n'x'` is no longer refused, as the case of a name does not count.
+
+Fixes after the break-it of 8 December:
+
+- **Running dbt on a model whose name dbt reads as a selection** (`stg_*`, `tag:x`, `@x`, `a[b]`, `x.sql`) selects the model by the spelling dbt reads as exactly that name (`stg_[*]`, `fqn:tag:x`, `fqn:@x`, `a[[]b]`, `fqn:x.sql`), and the command line shows it. A name with a space, a comma or a `+` is refused with a sentence that says why: dbt has no selector for it.
+- **A scratch statement that reads a model or source that is not built** says which it is, after the engine's text: `` Table 'dbt_s2_fixture.stg_customers' doesn't exist (SingleStore 1146). It is the table of model stg_customers, which is not built on target default. ``
+- **A procedure file with a byte order mark** reads as the file without it: no false `expected an SQL statement, found DELIMITER`.
+- **sqlfmt's `RecursionError` and `Could not parse SQL at position …`** come after a plain reason of dbt S2's, then `sqlfmt said:` and its first line.
+- **`--` starts a comment only before a space, a control character or the end**, as in SingleStore: `select 2 --1; select 78` is two statements for the outline, folds and colours, and a non-breaking or wide space after `--` is no comment.
+
+Values from the environment, a second look:
+
+- **A problem never quotes what Jinja wrote from the environment.** On broken SQL it says the value that the tag renders to, such as ``A comma is missing after the value that `env_var('…')` renders to.``; SQL you wrote keeps its words.
+- **Printed settings that come from the environment are hidden**: a model or macro that prints `model.config…`, `config.get(…)`, `model.tags` or `graph` values says "as written" when some YAML of the project reads the environment.
+- **The extension tells the server which variables it set** (from `.env` files and `dbtS2.env`, names only, never values). When a project names a variable by a computed name, the server looks for those, the ones the project names by a literal, and the variables of your shell whose name holds PASS, PWD, TOKEN, SECRET, KEY, CREDENTIAL, AUTH or CERT, instead of the whole environment.
 
 ## 0.9.1
 
@@ -30,14 +44,6 @@ The SingleStore dialect, after the SQL is read:
 - **Outline, hover and completion for a file that creates a procedure, a function or a pipeline.** The outline lists parameters, variables and the blocks and statements of the body, or a pipeline's source, options and target table; a broken body hides nothing else in the file. Hover has a card for a parameter, a variable and a loop variable, for a call of a procedure or function that another file of the project creates (its signature, and the file), and for a pipeline's target table. Completion in a body offers the names in scope, nearest first, and inside a query what a model's query gets there; in a pipeline it offers the words that fit and the columns of the target table.
 - **A pipeline's `CONFIG` and `CREDENTIALS` are never shown**, not in the outline, a card or a list. A problem inside one says which clause it is and nothing of its text: `` `CONFIG` does not read as written. Its text is not shown here, because it may hold a secret. ``
 - The SQL parser is checked against 1,031 statements and SingleStore's own verdicts on them (those that name a file, a user or the cluster are read from its documentation instead). What it still reads differently is listed as "not closed in the alpha" in `server/fixtures/dialect/differences.txt`, and summarised under *Known limits* in the README.
-
-Fixes after the break-it of 8 December:
-
-- **Running dbt on a model whose name dbt reads as a selection** (`stg_*`, `tag:x`, `@x`, `a[b]`, `x.sql`) selects the model by the spelling dbt reads as exactly that name (`stg_[*]`, `fqn:tag:x`, `fqn:@x`, `a[[]b]`, `fqn:x.sql`), and the command line shows it. A name with a space, a comma or a `+` is refused with a sentence that says why: dbt has no selector for it.
-- **A scratch statement that reads a model or source that is not built** says which it is, after the engine's text: `` Table 'dbt_s2_fixture.stg_customers' doesn't exist (SingleStore 1146). It is the table of model stg_customers, which is not built on target default. ``
-- **A procedure file with a byte order mark** reads as the file without it: no false `expected an SQL statement, found DELIMITER`.
-- **sqlfmt's `RecursionError` and `Could not parse SQL at position …`** come after a plain reason of dbt S2's, then `sqlfmt said:` and its first line.
-- **`--` starts a comment only before a space, a control character or the end**, as in SingleStore: `select 2 --1; select 78` is two statements for the outline, folds and colours, and a non-breaking or wide space after `--` is no comment.
 
 Documentation: the README has a tour of eight screenshots and more known limits, and *Moving from dbt Power User* names, for each row of what the team used, the end-to-end step that proves it, or says that none does yet.
 

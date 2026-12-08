@@ -81,7 +81,7 @@ Before 0.9.1 the extension was installed from a `.vsix` as `dbt-s2.dbt-s2`; unin
 **For a computer that cannot reach GitHub,** build the package that carries the server and the driver (`scripts/package.sh --mode bundled`, see [Build, test and package](#build-test-and-package)) and install the `.vsix` from the command line or from the Extensions view (`...` menu, *Install from VSIX...*):
 
 ```sh
-code --install-extension dbt-s2-linux-x64-0.9.1.vsix
+code --install-extension dbt-s2-linux-x64-0.9.2.vsix
 ```
 
 It needs no download. Another way: `dbtS2.server.autoDownload: false` with `dbtS2.server.path` and `dbtS2.live.driverPath` naming copies you have.
