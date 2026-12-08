@@ -29,7 +29,8 @@ pub use names::{edit_distance, find_nearest};
 pub use routines::{
     BodyPlace, Created, Declared, DeclaredRole, Pipeline, PipelineOption,
     PipelineOptionKind, PipelinePlace, PipelineSource, PipelineTarget, Routine,
-    RoutineFile, RoutineKind, Step, StepKind, TargetKind, read_routine_file,
+    RoutineFile, RoutineKind, SecretClause, Step, StepKind, TargetKind,
+    find_pipeline_secrets, read_routine_file,
 };
 pub use sqlparser;
 pub use sqlparser::ast::{Query, Statement};

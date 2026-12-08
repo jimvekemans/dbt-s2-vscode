@@ -90,6 +90,10 @@ const TESTS: &[Test] = &[
         "no_answer_about_a_pipeline_shows_a_secret",
         no_answer_about_a_pipeline_shows_a_secret,
     ),
+    (
+        "no_answer_about_a_broken_pipeline_shows_a_secret",
+        no_answer_about_a_broken_pipeline_shows_a_secret,
+    ),
 ];
 
 fn main() {
@@ -418,6 +422,32 @@ impl Client {
                 Instant::now() < deadline,
                 "nothing published for {relative}"
             );
+            self.receive();
+        }
+    }
+
+    /// Everything published for a file opened with `text`, once a problem has been.
+    fn problems_of_new_file(&mut self, relative: &str, text: &str) -> Vec<String> {
+        self.open(relative, text);
+        let uri = self.uri(relative);
+        let deadline = Instant::now() + Duration::from_secs(60);
+        loop {
+            let published: Vec<&Value> = self
+                .notifications
+                .iter()
+                .filter(|note| {
+                    note.method == "textDocument/publishDiagnostics"
+                        && note.params["uri"] == uri.as_str()
+                })
+                .map(|note| &note.params)
+                .collect();
+            if published
+                .iter()
+                .any(|params| !params["diagnostics"].as_array().unwrap().is_empty())
+            {
+                return published.iter().map(|params| params.to_string()).collect();
+            }
+            assert!(Instant::now() < deadline, "no problem for {relative}");
             self.receive();
         }
     }
@@ -1084,6 +1114,85 @@ FORMAT JSON
     for found in &everything {
         assert!(!found.contains("S3CR3T"), "{found}");
         assert!(!found.contains("eu-west-1"), "{found}");
+    }
+    client.shutdown();
+}
+
+fn no_answer_about_a_broken_pipeline_shows_a_secret() {
+    let mut client = start_with_files("pipeline-problems");
+    let secret = "S3CR3T-never-shown";
+    let json = format!(r#"'{{"key": "{secret}"}}'"#);
+    let pipeline = |clause: &str| {
+        format!(
+            "CREATE PIPELINE from_s3 AS
+LOAD DATA S3 'bucket/orders'
+{clause}
+BATCH_INTERVAL 1000
+INTO TABLE analytics.sat_order
+FORMAT JSON
+(amount <- amount);
+"
+        )
+    };
+    let hidden = lines_of(&golden_block("problems", "says which clause it is"));
+    let broken = [
+        (pipeline(&format!("CREDENTIALS {secret}")), true),
+        (pipeline(&format!("CREDENTIALS {json} '{secret}'")), true),
+        (
+            pipeline(&format!("CREDENTIALS {}", json.trim_matches('\''))),
+            true,
+        ),
+        (pipeline(&format!("CONFIG {secret} CREDENTIALS 'x'")), true),
+        (pipeline(&format!("CONFIG {json} CONFIG {json}")), true),
+        (
+            pipeline(&format!("CREDENTIALS {json} CREDENTIALS {json}")),
+            true,
+        ),
+        (pipeline(&format!("CREDENTIALS = {json}")), true),
+        (pipeline(&format!("CREDENTIALS ({json}")), true),
+        (pipeline(&format!("CREDENTIALS 1 {json}")), true),
+        (pipeline(&format!("CREDENTIALS {json} {secret}")), true),
+        (
+            format!("ALTER PIPELINE from_s3 SET CREDENTIALS {secret};\n"),
+            true,
+        ),
+        (
+            format!("ALTER PIPELINE from_s3 SET CONFIG {json} {json};\n"),
+            true,
+        ),
+        // A string that never ends says nothing of what is in it.
+        (
+            pipeline(&format!("CREDENTIALS {}", json.trim_end_matches('\''))),
+            false,
+        ),
+        // A problem that is no problem of the clause says what it says.
+        (
+            pipeline(&format!("CREDENTIALS {json}"))
+                .replace("(amount <- amount)", "(amount <- "),
+            false,
+        ),
+    ];
+    for (number, (text, is_hidden)) in broken.iter().enumerate() {
+        let file = format!("pipelines/broken_{number}.sql");
+        let published = client.problems_of_new_file(&file, text);
+        for shown in &published {
+            assert!(!shown.contains(secret), "{text}: {shown}");
+            assert!(!shown.contains(r#"{\"key\""#), "{text}: {shown}");
+        }
+        let outline = client.request(
+            "textDocument/documentSymbol",
+            json!({"textDocument": {"uri": client.uri(&file)}}),
+        );
+        let hover = client.hover_in(&file, text, secret, 2);
+        let typed = text.replacen(secret, "▮", 1);
+        let items = client.complete(&file, &typed).join("\n");
+        for shown in [outline.to_string(), format!("{hover:?}"), items] {
+            assert!(!shown.contains(secret), "{text}: {shown}");
+        }
+        let said_hidden = published
+            .iter()
+            .any(|shown| hidden.iter().any(|line| shown.contains(line.as_str())));
+        assert_eq!(said_hidden, *is_hidden, "{text}: {published:?}");
     }
     client.shutdown();
 }

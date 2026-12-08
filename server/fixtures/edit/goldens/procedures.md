@@ -405,3 +405,16 @@ offered again, as above.
 Nothing is offered after `<-` (`(amount <- ▮`), inside the text of the source
 (`'127.0.0.1:9/orders▮'`), after `LOAD DATA`, or after `INTO TABLE`; and no column is offered for
 a target that dbt S2 does not know.
+
+## problems
+
+A problem that starts inside a `CONFIG` or `CREDENTIALS` clause of a `CREATE PIPELINE` or
+`ALTER PIPELINE` statement says which clause it is and nothing of what the clause holds: no part
+of the text in the message, in a related place or in a fix. The clause runs from its word to the
+next clause (`INTO`, an option, the next `CONFIG` or `CREDENTIALS`) or the end of the statement.
+Any other problem of the file says what it says, and so does a string that never ends.
+
+```
+`CONFIG` does not read as written. Its text is not shown here, because it may hold a secret.
+`CREDENTIALS` does not read as written. Its text is not shown here, because it may hold a secret.
+```

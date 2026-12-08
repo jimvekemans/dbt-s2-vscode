@@ -565,39 +565,119 @@ struct Tok {
     span: TextSpan,
 }
 
-fn read_statement(text: &str, span: TextSpan, reach_end: usize) -> Option<Created> {
+/// The significant tokens of the statement at `span`, placed in `text`.
+fn read_tokens(text: &str, span: TextSpan) -> Option<Vec<Tok>> {
     let located = locate_tokens(&text[span.start..span.end])?;
-    let tokens = located
-        .into_iter()
-        .filter(|located| !matches!(located.token, Token::Whitespace(_) | Token::EOF))
-        .map(|located| {
-            let (word, ident) = match &located.token {
-                Token::Word(word) => (
-                    word.quote_style
-                        .is_none()
-                        .then(|| word.value.to_ascii_uppercase()),
-                    Some(word.value.clone()),
-                ),
-                _ => (None, None),
-            };
-            Tok {
-                word,
-                ident,
-                token: located.token,
-                span: TextSpan::new(
-                    located.span.start + span.start,
-                    located.span.end + span.start,
-                ),
-            }
-        })
-        .collect();
+    Some(
+        located
+            .into_iter()
+            .filter(|located| {
+                !matches!(located.token, Token::Whitespace(_) | Token::EOF)
+            })
+            .map(|located| {
+                let (word, ident) = match &located.token {
+                    Token::Word(word) => (
+                        word.quote_style
+                            .is_none()
+                            .then(|| word.value.to_ascii_uppercase()),
+                        Some(word.value.clone()),
+                    ),
+                    _ => (None, None),
+                };
+                Tok {
+                    word,
+                    ident,
+                    token: located.token,
+                    span: TextSpan::new(
+                        located.span.start + span.start,
+                        located.span.end + span.start,
+                    ),
+                }
+            })
+            .collect(),
+    )
+}
+
+fn read_statement(text: &str, span: TextSpan, reach_end: usize) -> Option<Created> {
     let mut reader = Reader {
         text,
-        tokens,
+        tokens: read_tokens(text, span)?,
         at: 0,
         reach_end,
     };
     reader.read_created(span)
+}
+
+/// The words that start a clause of a pipeline, after the source.
+const PIPELINE_CLAUSES: [&str; 12] = [
+    "INTO",
+    "CONFIG",
+    "CREDENTIALS",
+    "BATCH_INTERVAL",
+    "MAX_PARTITIONS_PER_BATCH",
+    "MAX_RETRIES_PER_BATCH_PARTITION",
+    "MAX_OFFSETS_PER_BATCH_PARTITION",
+    "RESOURCE",
+    "ENABLE",
+    "DISABLE",
+    "WITH",
+    "FORMAT",
+];
+
+/// A `CONFIG` or `CREDENTIALS` clause of a pipeline: what it holds is never shown.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SecretClause {
+    /// `CONFIG` or `CREDENTIALS`.
+    pub word: &'static str,
+    /// From the word to the end of what follows it, written as it should be or not.
+    pub span: TextSpan,
+}
+
+/// The `CONFIG` and `CREDENTIALS` clauses of the statements of `text` that create or
+/// alter a pipeline.
+pub fn find_pipeline_secrets(text: &str) -> Vec<SecretClause> {
+    let mut found = Vec::new();
+    for statement in split_statements(text) {
+        let Some(tokens) = read_tokens(text, statement.span) else {
+            continue;
+        };
+        let mut words = tokens.iter().filter_map(|token| token.word.as_deref());
+        let is_pipeline = matches!(words.next(), Some("CREATE" | "ALTER"))
+            && words.find(|word| !matches!(*word, "OR" | "REPLACE" | "AGGREGATOR"))
+                == Some("PIPELINE");
+        if !is_pipeline {
+            continue;
+        }
+        let mut at = 0;
+        while let Some(token) = tokens.get(at) {
+            let word = match token.word.as_deref() {
+                Some("INTO") => break,
+                Some("CONFIG") => "CONFIG",
+                Some("CREDENTIALS") => "CREDENTIALS",
+                _ => {
+                    at += 1;
+                    continue;
+                }
+            };
+            let mut end = token.span.end;
+            at += 1;
+            while let Some(next) = tokens.get(at).filter(|next| {
+                next.token != Token::SemiColon
+                    && !next
+                        .word
+                        .as_deref()
+                        .is_some_and(|word| PIPELINE_CLAUSES.contains(&word))
+            }) {
+                end = next.span.end;
+                at += 1;
+            }
+            found.push(SecretClause {
+                word,
+                span: TextSpan::new(token.span.start, end),
+            });
+        }
+    }
+    found
 }
 
 struct Reader<'t> {

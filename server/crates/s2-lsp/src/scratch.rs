@@ -13,7 +13,10 @@ use s2_draft::{
     BlockRole, ProjectNames, ScratchModel, ScratchSource, SqlReadiness, TextSpan,
     check_jinja, prepare_scratch_text, scan_jinja,
 };
-use s2_sql::{SqlText, StatementOutcome, parse_statements_tolerantly};
+use s2_sql::{
+    SecretClause, SqlText, StatementOutcome, find_pipeline_secrets,
+    parse_statements_tolerantly,
+};
 
 use crate::analysis::Analysis;
 use crate::diagnostics::{
@@ -192,7 +195,9 @@ pub fn check_scratch_text(
         }
         None => gather_syntax_problems(&statements),
     };
+    let secrets = find_pipeline_secrets(&scratch.sql);
     for mut problem in problems {
+        hide_secret_text(&mut problem, &secrets);
         let inside_tag = |at: TextSpan| {
             produced
                 .iter()
@@ -209,6 +214,21 @@ pub fn check_scratch_text(
         diagnostics.push(prepare_text_diagnostic(&template, uri, &problem));
     }
     diagnostics
+}
+
+/// A problem that starts in a `CONFIG` or `CREDENTIALS` clause shows none of its text.
+fn hide_secret_text(problem: &mut Problem, secrets: &[SecretClause]) {
+    let Some(clause) = secrets.iter().find(|clause| {
+        (clause.span.start..clause.span.end).contains(&problem.at.start)
+    }) else {
+        return;
+    };
+    problem.message = format!(
+        "`{}` does not read as written. Its text is not shown here, because it may hold a secret.",
+        clause.word
+    );
+    problem.related.clear();
+    problem.fixes.clear();
 }
 
 /// Nobody can know what a placeholder renders to: a statement whose problem sits at

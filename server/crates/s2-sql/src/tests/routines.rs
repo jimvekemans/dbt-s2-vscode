@@ -427,6 +427,29 @@ fn a_name_is_found_where_it_is_declared() {
     assert_eq!(found[0].find_declared_at(at("amount FROM", 1)), None);
 }
 
+#[test]
+fn the_secret_clauses_of_a_pipeline_run_to_the_next_clause() {
+    let text = "create pipeline p as load data s3 'b/o' config '{\"r\": 1}'
+    credentials '{\"k\": \"S3CR3T\"}' 'more' batch_interval 5
+    into table credentials (a <- b);
+alter pipeline p set credentials S3CR3T-never;
+create function credentials() returns int as begin return 1; end;
+select credentials from t;";
+    let found: Vec<(&str, &str)> = find_pipeline_secrets(text)
+        .iter()
+        .map(|clause| (clause.word, slice(text, clause.span)))
+        .collect();
+    assert_eq!(
+        found,
+        [
+            ("CONFIG", "config '{\"r\": 1}'"),
+            ("CREDENTIALS", "credentials '{\"k\": \"S3CR3T\"}' 'more'"),
+            ("CREDENTIALS", "credentials S3CR3T-never"),
+        ],
+        "not the table that is called so, not a function, not a query"
+    );
+}
+
 fn pipeline_place(text_with_cursor: &str) -> Option<PipelinePlace> {
     let offset = text_with_cursor.find('▮').unwrap();
     let text = text_with_cursor.replacen('▮', "", 1);
