@@ -1,4 +1,5 @@
 import * as vscode from "vscode";
+import { Binaries } from "./binaries";
 import { ChangePlaces } from "./changes";
 import { CompiledSqlViews } from "./compiled";
 import { DbtRuns } from "./dbtRun";
@@ -26,13 +27,16 @@ export interface DbtS2Api {
 
 export async function activate(context: vscode.ExtensionContext): Promise<DbtS2Api> {
   const output = vscode.window.createOutputChannel("dbt S2");
-  projects = new Projects(output, context.extensionUri.fsPath);
+  const binaries = new Binaries(context.extensionUri.fsPath, context.globalStorageUri.fsPath, output);
+  projects = new Projects(output, context.extensionUri.fsPath, binaries);
+  binaries.register(projects);
   const reports = new ReportDocuments(context.globalStorageUri.fsPath);
-  const live = new LiveMode(projects, reports, context.globalState);
+  const live = new LiveMode(projects, reports, context.globalState, binaries);
   const trace = new ColumnTrace(projects);
   const changes = new ChangePlaces(projects);
   const runs = new DbtRuns(projects, context.workspaceState);
   context.subscriptions.push(
+    binaries,
     changes,
     runs,
     output,

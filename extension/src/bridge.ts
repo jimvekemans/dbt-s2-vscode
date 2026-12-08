@@ -75,6 +75,7 @@ export type Failure =
   | { cause: "noLineage"; noLineage: NoLineage }
   | { cause: "indexing"; models: number }
   | { cause: "packages" }
+  | { cause: "downloading" }
   | { cause: "noServer"; problem: string }
   | { cause: "serverError"; message: string };
 
@@ -109,6 +110,13 @@ export function noticeFor(failure: Failure): Notice {
           { id: "installPackages", label: "Install packages", primary: true },
           { id: "showLog", label: "Show log" },
         ],
+      };
+    case "downloading":
+      return {
+        tone: "progress",
+        title: "Downloading the dbt S2 server…",
+        body: "This happens once after an install or an update. The lineage appears here as soon as it is ready.",
+        actions: [],
       };
     case "noServer":
       return {

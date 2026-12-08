@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
+import * as fs from "node:fs";
 import { test } from "node:test";
+import { fileURLToPath } from "node:url";
 import { DownloadError, type FailureKind } from "../src/binaryManager";
 import { DOWNLOAD_COMMAND, downloadPercent, downloadingStatus, driverDownloadProblem, serverDownloadProblem } from "../src/binaryText";
 
@@ -52,4 +54,19 @@ test("what a user reads about a download never uses the internal words", () => {
     const text = `${serverDownloadProblem(error(kind))} ${driverDownloadProblem(error(kind))} ${downloadingStatus(10)}`;
     assert.doesNotMatch(text, /\b(ADBC|Arrow|sidecar|snapshot|gzip|sha-?256|manifest|binaries\.json)\b/i, kind);
   }
+});
+
+test("the extension declares the command and the two settings", () => {
+  // Runs as out/test/binaryText.test.mjs.
+  const manifest = JSON.parse(fs.readFileSync(fileURLToPath(new URL("../../package.json", import.meta.url)), "utf8"));
+  const command = manifest.contributes.commands.find((c: { command: string }) => c.command === "dbtS2.downloadBinaries");
+  assert.equal(`${command.category}: ${command.title}`, DOWNLOAD_COMMAND);
+  const properties = manifest.contributes.configuration.properties;
+  assert.equal(properties["dbtS2.server.autoDownload"].default, true);
+  assert.equal(properties["dbtS2.server.downloadBaseUrl"].default, "");
+  for (const key of ["dbtS2.server.autoDownload", "dbtS2.server.downloadBaseUrl"]) {
+    assert.equal(properties[key].scope, "machine", `${key}: a workspace must not choose where code is fetched from`);
+  }
+  assert.match(properties["dbtS2.server.path"].markdownDescription, /downloaded/);
+  assert.match(properties["dbtS2.live.driverPath"].markdownDescription, /downloaded/);
 });

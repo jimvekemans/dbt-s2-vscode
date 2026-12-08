@@ -60,6 +60,7 @@ test("every notice says what to do next, in plain words", () => {
     { cause: "indexing", models: 1921 },
     { cause: "indexing", models: 0 },
     { cause: "packages" },
+    { cause: "downloading" },
     { cause: "noServer", problem: "not found" },
     { cause: "serverError", message: "boom" },
   ];
@@ -69,6 +70,12 @@ test("every notice says what to do next, in plain words", () => {
     assert.doesNotMatch(`${notice.title} ${notice.body}`, /\b(scope|binding|open star|snapshot id|AST|LSP)\b/i);
   }
   assert.match(noticeFor({ cause: "indexing", models: 1921 }).body, /1,921 models/);
+  assert.deepEqual(noticeFor({ cause: "downloading" }), {
+    tone: "progress",
+    title: "Downloading the dbt S2 server…",
+    body: "This happens once after an install or an update. The lineage appears here as soon as it is ready.",
+    actions: [],
+  });
   assert.equal(noticeFor({ cause: "packages" }).actions[0].id, "installPackages");
   assert.equal(noticeFor({ cause: "noLineage", noLineage: noLineage("loadFailed") }).actions[0].id, "showProblems");
   assert.equal(noticeFor({ cause: "noLineage", noLineage: noLineage("projectNotRead") }).actions[0].id, "reindex");
