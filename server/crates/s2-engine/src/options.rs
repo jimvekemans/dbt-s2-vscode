@@ -80,8 +80,9 @@ impl EngineOptions {
 
     /// The variables the caller set from files and settings, as the project's values are
     /// told apart from the rest of the environment's. When a project names a variable by a
-    /// computed name, its values are those of these variables and of the ones it names by
-    /// a literal. Without this, every variable counts.
+    /// computed name, its values are those of these variables, of the ones it names by a
+    /// literal and of those whose name says they hold a secret. Without this, every
+    /// variable counts.
     pub fn environment_names(
         mut self,
         names: impl IntoIterator<Item = String>,

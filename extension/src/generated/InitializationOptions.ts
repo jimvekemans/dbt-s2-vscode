@@ -30,8 +30,8 @@ cacheDir?: string, sourceColumns?: SourceColumnPolicy,
 debounceMs?: number, 
 /**
  * Names of the variables the client set from its env files and settings, never their
- * values. When a project names a variable by a computed name, these and the names it
- * writes are the variables whose values no card or problem shows; without this, all of
- * the environment's.
+ * values. When a project names a variable by a computed name, these, the names it
+ * writes and the names that hold a secret (PASS, TOKEN, KEY, …) are the variables whose
+ * values no card or problem shows; without this, all of the environment's.
  */
 environmentNames?: Array<string>, lint?: LintOptions, diagnostics?: DiagnosticsOptions, editor?: EditorOptions, };

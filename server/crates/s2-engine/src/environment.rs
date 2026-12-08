@@ -163,7 +163,8 @@ impl NamedValues {
     /// `.yaml` files under `project_dir` (templates, macros, properties files,
     /// dbt_project.yml, installed packages); when some call names one otherwise, every
     /// variable of the environment that dbt S2 did not set itself, or only the ones named
-    /// by a literal and by `given` when the caller says which it set. A value that is one of
+    /// by a literal, by `given` (when the caller says which it set) and by a name that says
+    /// it holds a secret. A value that is one of
     /// the `shown` names is left out: dbt S2 shows it whatever variable has it.
     pub fn gather(
         project_dir: &Path,
@@ -180,9 +181,11 @@ impl NamedValues {
                 })
                 .map(|(_, value)| value)
                 .collect(),
-            (true, Some(given)) => names
-                .union(given)
-                .filter_map(|name| std::env::var(name).ok())
+            (true, Some(given)) => std::env::vars()
+                .filter(|(name, _)| {
+                    names.contains(name) || given.contains(name) || names_a_secret(name)
+                })
+                .map(|(_, value)| value)
                 .collect(),
             (false, _) => names
                 .iter()
@@ -205,6 +208,23 @@ impl NamedValues {
                 false => text == value,
             })
     }
+}
+
+/// Words in the name of a variable that holds a secret.
+const SECRET_WORDS: [&str; 8] = [
+    "PASS",
+    "PWD",
+    "TOKEN",
+    "SECRET",
+    "KEY",
+    "CREDENTIAL",
+    "AUTH",
+    "CERT",
+];
+
+fn names_a_secret(name: &str) -> bool {
+    let name = name.to_uppercase();
+    SECRET_WORDS.iter().any(|word| name.contains(word))
 }
 
 /// The names dbt S2 shows by decision: those of every relation (its database or schema,

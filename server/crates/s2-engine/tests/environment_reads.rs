@@ -333,6 +333,8 @@ const SETTING_MODELS: &[(&str, &str)] = &[
     ),
     ("given_chain", "select 1 as a\n"),
     ("alone_chain", "select 1 as a\n"),
+    ("secret_chain", "select 1 as a\n"),
+    ("home_chain", "select 1 as a\n"),
     ("color_env", "select 1 as a\n"),
     ("color_plain", "select 1 as a\n"),
     ("chained", "select 1 as a\n"),
@@ -407,6 +409,10 @@ const TESTS: &[Test] = &[
         "a_type_that_holds_a_value_is_netted_by_the_variables_the_client_named",
         a_type_that_holds_a_value_is_netted_by_the_variables_the_client_named,
     ),
+    (
+        "a_secret_set_only_in_the_shell_is_netted_when_the_client_named_variables",
+        a_secret_set_only_in_the_shell_is_netted_when_the_client_named_variables,
+    ),
     ("target_holds_no_password", target_holds_no_password),
     (
         "a_render_keeps_its_read_and_its_literal_runs_together",
@@ -422,6 +428,7 @@ fn main() {
         ("S2_READS_LENGTH", LENGTH),
         ("S2_READS_GIVEN", "48621"),
         ("S2_READS_ALONE", "48622"),
+        ("S2_READS_SHELL_PASSWORD", "48633"),
         ("S2_READS_MATERIALIZED", "table"),
         ("S2_READS_STORAGE_DEFAULT", "columnstore"),
         ("S2_READS_STORAGE_OTHER", "rowstore"),
@@ -431,6 +438,13 @@ fn main() {
         #[allow(unsafe_code)]
         unsafe {
             std::env::set_var(name, value)
+        };
+    }
+    if std::env::var_os("HOME").is_none() {
+        // SAFETY: no other thread exists yet.
+        #[allow(unsafe_code)]
+        unsafe {
+            std::env::set_var("HOME", "/home/made-up")
         };
     }
     let filter = std::env::args()
@@ -487,7 +501,9 @@ fn prepare_project(root: &Path) {
          token_var: \"{{ env_var('S2_READS_TOKEN') }}\"\n  plain_var: plain\n  \
          token_len: \"{{ env_var('S2_READS_LENGTH') }}\"\n  via_var: \"{{ var('token_len') }}\"\n  \
          given_len: \"{{ env_var('S2_READS_' ~ 'GIVEN') }}\"\n  given_via: \"{{ var('given_len') }}\"\n  \
-         alone_len: \"{{ env_var('S2_READS_' ~ 'ALONE') }}\"\n  alone_via: \"{{ var('alone_len') }}\"\n\
+         alone_len: \"{{ env_var('S2_READS_' ~ 'ALONE') }}\"\n  alone_via: \"{{ var('alone_len') }}\"\n  \
+         secret_len: \"{{ env_var('S2_READS_' ~ 'SHELL_PASSWORD') }}\"\n  secret_via: \"{{ var('secret_len') }}\"\n  \
+         home_len: \"{{ env_var('HO' ~ 'ME') }}\"\n  home_via: \"{{ var('home_len') }}\"\n\
          models:\n  env_reads:\n    folder_proj:\n      +sort_key: [\"{{ env_var('S2_READS_TOKEN') }}\"]\n",
     );
     write(
@@ -570,7 +586,7 @@ fn prepare_project(root: &Path) {
     );
     write(
         "models/typed.yml",
-        "version: 2\n\nsources:\n  - name: raw\n    config:\n      tags: [\"{{ env_var('S2_READS_TOKEN') }}\"]\n    tables:\n      - name: items\n        columns:\n          - name: a\n            data_type: \"varchar({{ env_var('S2_READS_LENGTH') }})\"\n          - name: b\n            data_type: char(32)\n\nmodels:\n  - name: none\n    columns:\n      - name: a\n        data_type: \"varchar({{ env_var('S2_READS_LENGTH') }})\"\n  - name: chained\n    columns:\n      - name: a\n        data_type: \"varchar({{ var('via_var') }})\"\n  - name: given_chain\n    columns:\n      - name: a\n        data_type: \"varchar({{ var('given_via') }})\"\n  - name: alone_chain\n    columns:\n      - name: a\n        data_type: \"varchar({{ var('alone_via') }})\"\n",
+        "version: 2\n\nsources:\n  - name: raw\n    config:\n      tags: [\"{{ env_var('S2_READS_TOKEN') }}\"]\n    tables:\n      - name: items\n        columns:\n          - name: a\n            data_type: \"varchar({{ env_var('S2_READS_LENGTH') }})\"\n          - name: b\n            data_type: char(32)\n\nmodels:\n  - name: none\n    columns:\n      - name: a\n        data_type: \"varchar({{ env_var('S2_READS_LENGTH') }})\"\n  - name: chained\n    columns:\n      - name: a\n        data_type: \"varchar({{ var('via_var') }})\"\n  - name: given_chain\n    columns:\n      - name: a\n        data_type: \"varchar({{ var('given_via') }})\"\n  - name: alone_chain\n    columns:\n      - name: a\n        data_type: \"varchar({{ var('alone_via') }})\"\n  - name: secret_chain\n    columns:\n      - name: a\n        data_type: \"varchar({{ var('secret_via') }})\"\n  - name: home_chain\n    columns:\n      - name: a\n        data_type: \"varchar({{ var('home_via') }})\"\n",
     );
 }
 
@@ -827,6 +843,46 @@ fn a_type_that_holds_a_value_is_netted_by_the_variables_the_client_named() {
         declared(&none_given, "chained"),
         None,
         "a name the project wrote"
+    );
+}
+
+/// Whatever the client named, a variable of the shell whose name says it holds a secret is
+/// netted too when the project names a variable by a computed name; an ordinary one is not.
+fn a_secret_set_only_in_the_shell_is_netted_when_the_client_named_variables() {
+    let declared = |snapshot: &ProjectSnapshot, model: &str| {
+        snapshot.nodes[&model_id(model)]
+            .declared_columns
+            .iter()
+            .find(|declared| declared.name == "a")
+            .unwrap_or_else(|| panic!("{model} declares a"))
+            .data_type
+            .clone()
+    };
+    let home = std::env::var("HOME").unwrap();
+    let (_, named, _) = load_naming("secret-named", Some(&["S2_READS_GIVEN"]));
+    assert_eq!(
+        declared(&named, "secret_chain"),
+        None,
+        "a name with PASS in it"
+    );
+    assert_eq!(
+        declared(&named, "home_chain"),
+        Some(format!("varchar({home})")),
+        "HOME is no secret"
+    );
+    assert_eq!(
+        declared(&named, "alone_chain").as_deref(),
+        Some("varchar(48622)"),
+        "nor is a variable nobody named"
+    );
+    let (_, none_given, _) = load_naming("secret-none", Some(&[]));
+    assert_eq!(declared(&none_given, "secret_chain"), None);
+    let (_, everything, _) = load("secret-all");
+    assert_eq!(declared(&everything, "secret_chain"), None);
+    assert_eq!(
+        declared(&everything, "home_chain"),
+        None,
+        "without names every variable of the environment counts"
     );
 }
 
