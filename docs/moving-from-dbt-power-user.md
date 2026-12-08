@@ -5,7 +5,7 @@ hover, lineage, compiled SQL, running a query, format on save, and building a mo
 editor. The two keys you know still work: **Ctrl+Enter** shows rows, **Ctrl+'** shows the compiled
 SQL. This page says where everything else went, and what is gone.
 
-Every row below is in 0.9.0; its last column says which version brought it. Your terminal and your
+Every row below is in 0.9.1; its last column says which version brought it. Your terminal and your
 tasks build as before; they are untouched.
 
 ## The edits (once per repository)

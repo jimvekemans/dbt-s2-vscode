@@ -69,7 +69,7 @@ Screenshots of the editor on the fixture projects that the end-to-end run opens.
 The package is built for Linux on x86-64 (glibc 2.34 or newer: Debian 12, Ubuntu 22.04, RHEL/UBI 9 and 10, and the team's devcontainer).
 
 ```sh
-code --install-extension dbt-s2-linux-x64-0.9.0.vsix
+code --install-extension dbt-s2-linux-x64-0.9.1.vsix
 ```
 
 or, in VS Code: Extensions view, `...` menu, *Install from VSIX...*. Inside a devcontainer, install it in the container (the Extensions view offers *Install in Dev Container*).
