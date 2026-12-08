@@ -4,9 +4,13 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::column::rename_column;
+use super::find::find_at;
 use super::golden::{apply_change, golden};
+use super::refuse::find_place;
 use super::vault::Vault;
-use crate::{ChangeSet, Refusal, describe_change_set, describe_refusal, plan_rename};
+use crate::{
+    ChangeSet, Refusal, Thing, describe_change_set, describe_refusal, plan_rename,
+};
 
 const GOLDEN: &str = "a column that a model passes on with `*`";
 const MARTS_YML: &str = "models/marts/marts.yml";
@@ -160,6 +164,25 @@ fn the_constraint_of_a_model_lists_columns_that_follow() {
     check_same_after(&vault, &changes).unwrap();
 }
 
+#[test]
+fn a_name_the_star_select_reads_from_its_cte_follows_the_column() {
+    let vault = Vault::rename_vault();
+    let changes =
+        hand_over(rename_column(&vault, "country_ranked", "label", "caption"));
+    assert_eq!(describe_change_set(&changes), golden(GOLDEN, 1));
+    check_same_after(&vault, &changes).unwrap();
+
+    // F2 on the `as` that writes the name finds the same column.
+    let file = "models/marts/country_ranked.sql";
+    let (line, column) = find_place(&vault, file, "as label", 0);
+    let found = find_at(&vault, file, line, column + 3).unwrap();
+    assert!(matches!(found.thing, Thing::Column(_)), "{:?}", found.thing);
+    assert_eq!(
+        plan_rename(&vault.world(), &found.thing, "caption").unwrap(),
+        changes
+    );
+}
+
 const STAR_SHAPES: &[(&str, &str)] = &[
     (
         "a CTE that names the columns, then a star",
@@ -216,6 +239,61 @@ fn every_shape_that_ends_with_a_star_reads_the_same_after_a_rename() {
             if let Err(why) = check_same_after(&vault, &changes) {
                 panic!("{what}, {column}: {why}");
             }
+        }
+    }
+}
+
+const NAMED_BY_AS: &[(&str, &str)] = &[
+    (
+        "order by",
+        "with final as (select hub_customer_hkey as k, customer_bk from {{ ref('hub_customer') }})\nselect * from final order by k\n",
+    ),
+    (
+        "where",
+        "with a as (select hub_customer_hkey as k, customer_bk from {{ ref('hub_customer') }})\nselect * from a where k <> ''\n",
+    ),
+    (
+        "a CTE between that is a star",
+        "with a as (select hub_customer_hkey as k, customer_bk from {{ ref('hub_customer') }}),\nb as (select * from a where k <> '')\nselect * from b\n",
+    ),
+    (
+        "a qualified name and a window",
+        "with final as (select hub_customer_hkey as k, customer_bk from {{ ref('hub_customer') }})\nselect final.*, row_number() over (partition by final.k order by customer_bk) as rn from final\n",
+    ),
+    (
+        "a join on the name",
+        "with final as (select hub_customer_hkey as k, customer_bk from {{ ref('hub_customer') }})\nselect * from final as f join {{ ref('sat_customer') }} as s on s.hub_customer_hkey = f.k\n",
+    ),
+    (
+        "group by and having",
+        "with final as (select hub_customer_hkey as k, customer_bk from {{ ref('hub_customer') }})\nselect * from final group by k, customer_bk having count(*) > 0\n",
+    ),
+    (
+        "a subquery that is a star",
+        "select * from (select hub_customer_hkey as k, customer_bk from {{ ref('hub_customer') }}) as t where t.k <> ''\n",
+    ),
+    (
+        "the alias of the last select itself",
+        "select hub_customer_hkey as k, customer_bk from {{ ref('hub_customer') }} order by k\n",
+    ),
+];
+
+#[test]
+fn a_column_named_by_as_and_read_by_name_in_the_last_select_is_renamed_there_too() {
+    for (what, sql) in NAMED_BY_AS {
+        let vault = Vault::rename_vault().with_files(&[
+            ("models/star/named.sql", sql),
+            (
+                "models/star/reads.sql",
+                "select k, customer_bk from {{ ref('named') }}\n",
+            ),
+        ]);
+        let changes = match rename_column(&vault, "named", "k", "key_id") {
+            Ok(changes) => changes,
+            Err(refusal) => panic!("{what}: {}", describe_refusal(&refusal)),
+        };
+        if let Err(why) = check_same_after(&vault, &changes) {
+            panic!("{what}: {why}");
         }
     }
 }

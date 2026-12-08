@@ -20,9 +20,7 @@ use crate::macros::find_macro_definitions;
 use crate::names::{
     COLUMN_USES, find_words, is_plain_name, is_reserved_as, same_column,
 };
-use crate::origin::{
-    Origin, find_input_origin, find_spelled_column, find_symbol_origin,
-};
+use crate::origin::{Origin, find_input_origin, find_symbol_origin};
 use crate::refusal::Refusal;
 use crate::syntax::{Item, ItemShape, Reader};
 use crate::verify::{
@@ -336,7 +334,10 @@ fn list_package_readers(ctx: &Context) -> Vec<HandPlace> {
                 let spells = symbol.kind == s2_lineage::SymbolKind::Column
                     && same_column(&symbol.name, &ctx.old);
                 if !spells
-                    || matches!(read_targets(ctx, render, symbol), TargetReads::None)
+                    || matches!(
+                        read_targets(ctx, render, &[], symbol),
+                        TargetReads::None
+                    )
                 {
                     continue;
                 }
@@ -538,13 +539,18 @@ fn scan_model<'w>(ctx: &Context<'w>, node: &'w ProjectNode) -> ModelScan<'w> {
     let mut places: BTreeMap<TextSpan, Vec<Reading>> = BTreeMap::new();
     let mut call_reads: BTreeSet<TextSpan> = BTreeSet::new();
     for render in &view.renders {
+        let named: Vec<TextSpan> = find_named_items(ctx, &view, render)
+            .iter()
+            .map(|item| item.span)
+            .collect();
         for symbol in &render.symbols {
-            let spells = symbol.kind == s2_lineage::SymbolKind::Column
+            use s2_lineage::SymbolKind::{Column, ColumnAlias};
+            let spells = matches!(symbol.kind, Column | ColumnAlias)
                 && same_column(&symbol.name, &ctx.old);
             if !spells {
                 continue;
             }
-            let meaning = match read_targets(ctx, render, symbol) {
+            let meaning = match read_targets(ctx, render, &named, symbol) {
                 TargetReads::All => Meaning::Renamed,
                 TargetReads::None => Meaning::Other,
                 TargetReads::Some => {
@@ -626,15 +632,17 @@ enum TargetReads {
     Some,
 }
 
-fn read_targets(ctx: &Context, render: &RenderView, symbol: &Symbol) -> TargetReads {
-    if let Some(alias) = ctx.file_alias {
-        let items: Vec<TextSpan> = find_alias_items(render, alias)
-            .iter()
-            .map(|item| item.span)
-            .collect();
-        let origin = find_symbol_origin(ctx.world, render, symbol);
-        return match origin {
-            Origin::Item(span) if items.contains(&span) => TargetReads::All,
+/// `named` are the items of the file that write the renamed column: a name that reads
+/// one of them reads the column too.
+fn read_targets(
+    ctx: &Context,
+    render: &RenderView,
+    named: &[TextSpan],
+    symbol: &Symbol,
+) -> TargetReads {
+    if ctx.file_alias.is_some() {
+        return match find_symbol_origin(ctx.world, render, symbol) {
+            Origin::Item(span) if named.contains(&span) => TargetReads::All,
             _ => TargetReads::None,
         };
     }
@@ -646,8 +654,11 @@ fn read_targets(ctx: &Context, render: &RenderView, symbol: &Symbol) -> TargetRe
                 targets: vec![target.clone()],
                 ..symbol.clone()
             };
-            find_spelled_column(ctx.world, render, &single)
-                .is_some_and(|column| ctx.renamed.contains(&column))
+            match find_symbol_origin(ctx.world, render, &single) {
+                Origin::Project(column) => ctx.renamed.contains(&column),
+                Origin::Item(span) => named.contains(&span),
+                Origin::Unknown => false,
+            }
         })
         .collect();
     match (
@@ -1677,6 +1688,10 @@ fn find_model_other_columns(ctx: &Context, view: &ModelView) -> Vec<TextSpan> {
     let mut other_calls: BTreeSet<TextSpan> = BTreeSet::new();
     let mut renamed_calls: BTreeSet<TextSpan> = BTreeSet::new();
     for render in &view.renders {
+        let named: Vec<TextSpan> = find_named_items(ctx, view, render)
+            .iter()
+            .map(|item| item.span)
+            .collect();
         for symbol in &render.symbols {
             let spells = symbol.kind == s2_lineage::SymbolKind::Column
                 && same_column(&symbol.name, &ctx.old)
@@ -1684,7 +1699,8 @@ fn find_model_other_columns(ctx: &Context, view: &ModelView) -> Vec<TextSpan> {
             if !spells {
                 continue;
             }
-            let other = matches!(read_targets(ctx, render, symbol), TargetReads::None);
+            let other =
+                matches!(read_targets(ctx, render, &named, symbol), TargetReads::None);
             match (view.find_place(render, symbol.at), other) {
                 (Place::Written(at), true) => known.push(at),
                 (Place::Jinja(call), true) => {

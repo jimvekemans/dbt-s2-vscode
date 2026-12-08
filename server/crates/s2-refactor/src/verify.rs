@@ -840,8 +840,14 @@ impl Sides<'_> {
                 .map(|target| self.identify(target, &new_identity, false))
                 .collect();
             if expected == actual {
+                // A name that reads a definition of the query is spelled as that
+                // definition is: it resolves to it, or the identities differ.
+                let reads_definitions = after
+                    .targets
+                    .iter()
+                    .all(|target| matches!(target, Target::Definition(_)));
                 let spelled = self.expect_spelling(before);
-                if !same_column(&spelled, &after.name) {
+                if !reads_definitions && !same_column(&spelled, &after.name) {
                     let what = format!("{} is now spelled {}", spelled, after.name);
                     found.push(
                         self.report(Some(after.at), DifferenceKind::Symbols { what }),

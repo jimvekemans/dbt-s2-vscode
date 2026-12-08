@@ -22,7 +22,9 @@ The rules, in the order they decide a doubtful case:
 4. **Through `select *` there is nothing to write.** What reads the star's result reads the new
    name. A model whose last select is a `*` cannot keep the old name: its column is renamed too,
    and the rename goes on into the models that read it. The preview lists every column that
-   gets the new name.
+   gets the new name. That holds whether the `*` reads the model, or a CTE that names the column
+   with `as`: a name that the last select reads from that CTE, in `where`, `order by` or a join,
+   is renamed with it.
 5. **A name inside a Jinja call is changed when rendering proves it.** A string argument that
    spells the name (`{{ chunk_where('hub_customer_hkey') }}`) is changed, the file is rendered,
    and the edit is kept when the call then reads the renamed column wherever it read it before
@@ -228,7 +230,8 @@ models/raw_vault/sat_customer.yml
 Most models of a dbt project end with `select * from final`. In `models/marts`,
 `country_names` is `with final as (select * from {{ ref('ref_country') }}) select * from
 final`, with an entry in `marts.yml` that holds a contract, a primary key constraint and tests;
-`country_codes` reads it by name.
+`country_codes` reads it by name; `country_ranked` ends with `select * from final order by
+label`, and `label` is written by `as` inside the CTE.
 
 `dbt-s2 rename ref_country.country_name title --dry-run`: `country_names` has no edit in its
 file, and its column and its entry in YAML follow.
@@ -236,11 +239,11 @@ file, and its column and its entry in YAML follow.
 ```
 Rename ref_country.country_name to title
 
-  5 edits in 5 files
+  6 edits in 6 files
   1 place to look at
   3 other places spell country_name and stay: there it is another column
 
-Proven: 5 models were read again with the edits. Each returns the columns it returned before,
+Proven: 6 models were read again with the edits. Each returns the columns it returned before,
 read from where it read them before.
 
 Gets the new name
@@ -252,6 +255,9 @@ models/raw_vault/ref_country.sql
 
 models/marts/country_codes.sql
    1:22   country_name → title as country_name                     country_codes keeps its column
+
+models/marts/country_ranked.sql
+   2:26   country_name → title
 
 models/marts/customer_countries.sql
    1:23   country_name → title as country_name                     customer_countries keeps its column
@@ -270,6 +276,26 @@ Look at
 `dbt-s2 rename ref_country.country_code iso_code --dry-run` changes the same entry in two
 places: the column, and the `columns` of the constraint (`constraint columns`), which stands
 before the entry's own `columns:` and must not be taken for them.
+
+`dbt-s2 rename country_ranked.label caption --dry-run`, or F2 on `label` where `as` writes it:
+the model returns what the CTE returns, so the name is the model's column; the `order by` of
+the last select reads it and is written again.
+
+```
+Rename country_ranked.label to caption
+
+  2 edits in 1 file
+
+Proven: 1 model was read again with the edits. It returns the columns it returned before, read
+from where it read them before.
+
+Gets the new name
+  country_ranked.label
+
+models/marts/country_ranked.sql
+   2:42   label → caption
+   6:10   label → caption
+```
 
 ## refused
 
