@@ -2,6 +2,9 @@ import { MarkerType } from "@xyflow/react";
 import type { PlanModel } from "../../planModel";
 import type { PlanLinkEdge } from "./PlanLink";
 
+/** In screen units: an arrowhead sized by the stroke would grow and shrink with the link it ends. */
+const ARROWHEAD = { type: MarkerType.ArrowClosed, width: 24, height: 24, markerUnits: "userSpaceOnUse" } as const;
+
 /** One link for each step, from it to the step it feeds; those of the selected step light up. */
 export function drawLinks(model: PlanModel, selected: string | null): PlanLinkEdge[] {
   return model.layout.links.map((link) => {
@@ -17,8 +20,8 @@ export function drawLinks(model: PlanModel, selected: string | null): PlanLinkEd
       targetHandle: "in",
       focusable: false,
       selectable: false,
-      markerEnd: { type: MarkerType.ArrowClosed, width: 12, height: 12, color: colour },
-      data: { points: link.points, moves, weight: model.weights.get(link.from) ?? 0, lit },
+      markerEnd: { ...ARROWHEAD, color: colour },
+      data: { points: link.points, moves, lit },
     };
   });
 }

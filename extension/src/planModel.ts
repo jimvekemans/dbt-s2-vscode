@@ -1,7 +1,7 @@
 // Everything the diagram draws from a plan, worked out once: no `vscode`, no React.
 
 import type { PlanStep } from "./generated/PlanStep";
-import { describeCard, gatherSteps, rowWeights, timeShares, type Card, type StepAt } from "./planCards";
+import { describeCard, gatherSteps, timeShares, type Card, type StepAt } from "./planCards";
 import { layoutPlan, sizeCard, type PlacedBox, type PlanLayout } from "./planLayout";
 
 export interface PlanModel {
@@ -10,7 +10,6 @@ export interface PlanModel {
   /** What a screen reader says of each card, by step key. */
   labels: Map<string, string>;
   shares: Map<string, number>;
-  weights: Map<string, number>;
   layout: PlanLayout;
   /** Steps flagged as moving rows between leaves. */
   moves: number;
@@ -33,7 +32,6 @@ export function buildModel(plan: readonly PlanStep[]): PlanModel {
     cards,
     labels: new Map([...cards].map(([key, card]) => [key, describeLabel(card)])),
     shares,
-    weights: rowWeights(plan),
     layout: layoutPlan(plan, (step) => sizes.get(step)!),
     moves: steps.filter((at) => at.step.flag !== null).length,
   };
