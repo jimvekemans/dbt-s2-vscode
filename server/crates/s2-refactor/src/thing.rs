@@ -30,7 +30,8 @@ pub enum Thing {
         name: String,
         defined: TextSpan,
     },
-    /// A column that an `as` inside a CTE or a subquery names.
+    /// A column of a CTE or a subquery of one file, by the place of the name that an
+    /// item gives it, or of the `*` that passes it on.
     FileColumn {
         file: PathBuf,
         name: String,
