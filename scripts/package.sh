@@ -4,7 +4,7 @@
 #                                        (run scripts/build-server.sh and scripts/build-driver.sh first)
 #   scripts/package.sh --mode thin       carries neither: extension/binaries.json says what to download
 #                                        (run scripts/release-assets.sh first); this is the Marketplace package
-# Output: extension/dbt-s2-linux-x64-<version>.vsix
+# Output: extension/dbt-s2-linux-x64-<version>.vsix, or the file named in PACKAGE_OUT
 set -euo pipefail
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -33,7 +33,7 @@ fi
 [ -d node_modules ] || npm ci --no-audit --no-fund
 
 VERSION="$(node -p 'require("./package.json").version')"
-VSIX="$EXT/dbt-s2-linux-x64-$VERSION.vsix"
+VSIX="${PACKAGE_OUT:-$EXT/dbt-s2-linux-x64-$VERSION.vsix}"
 if [ "$MODE" = thin ]; then
   listed="$(node -p 'require("./binaries.json").version')"
   [ "$listed" = "$VERSION" ] || { echo "binaries.json is for $listed, package.json says $VERSION" >&2; exit 1; }
