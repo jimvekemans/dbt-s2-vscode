@@ -31,7 +31,7 @@ s2-dbt = { path = "crates/s2-dbt" }
 s2-queryplan = { path = "crates/s2-queryplan" }
 
 # The SingleStore dialect: branch singlestore-dialect of the fork.
-sqlparser = { git = "https://github.com/jimvekemans/sqlparser-rs", rev = "813a7a12fa9b029cdc07db6a83c74b6be1a7df8f", features = ["visitor"] }
+sqlparser = { git = "https://github.com/jimvekemans/sqlparser-rs", rev = "831afaa6044090a06c34ada688616abde60cbb5c", features = ["visitor"] }
 clap = { version = "4.6", features = ["derive", "env"] }
 miette = { version = "7", features = ["fancy"] }
 serde = { version = "1", features = ["derive"] }
