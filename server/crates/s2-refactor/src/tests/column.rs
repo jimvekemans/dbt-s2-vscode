@@ -957,15 +957,11 @@ fn every_place_that_spells_the_old_name_is_an_edit_a_listed_place_or_another_col
         "models/marts/customer_orders.sql:12:19",
         "models/marts/customer_orders.sql:33:29",
         "models/marts/customer_orders.sql:34:25",
-        "models/marts/customer_orders.sql:39:5",
-        "models/marts/customer_orders.sql:47:10",
         "models/marts/customer_orders_lost.sql:7:21",
         "models/marts/customer_orders_lost.sql:15:21",
         "models/marts/customers_with_orders.sql:7:21",
         "models/marts/customers_with_orders.sql:14:26",
         "models/marts/dim_customer.sql:7:54",
-        "models/marts/marts.yml:9:19",
-        "models/marts/rel.yml:6:15",
         "models/raw_vault/hub_customer.sql:9:7",
         "models/raw_vault/link_customer_order.sql:1:34",
         "models/raw_vault/link_customer_order.yaml:9:15",
@@ -1010,6 +1006,7 @@ fn every_place_that_spells_the_old_name_is_an_edit_a_listed_place_or_another_col
     assert_eq!(
         fields,
         [
+            "models/marts/rel.yml:6:15",
             "models/marts/rel.yml:15:24",
             "models/marts/rel.yml:16:61",
             "models/marts/rel.yml:19:22"
@@ -1067,10 +1064,11 @@ fn every_place_that_spells_the_old_name_is_an_edit_a_listed_place_or_another_col
          changed."
     );
     // The project's dim_customer is edited as before, not taken for the package's.
-    assert!(edited(
-        "models/marts/dim_customer.sql",
-        "dim_customer keeps its column"
-    ));
+    assert!(changes.edits.iter().any(|edit| {
+        edit.file == Path::new("models/marts/dim_customer.sql")
+            && edit.at.line == 2
+            && edit.text == NEW
+    }));
     assert_eq!(changes.proof, crate::Proof::ReadAgain { models: 8 });
 }
 

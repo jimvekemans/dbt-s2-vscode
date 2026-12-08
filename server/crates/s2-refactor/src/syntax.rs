@@ -15,7 +15,7 @@ use s2_sql::{
 };
 
 /// How a report names a subquery in `from` that has no alias.
-const UNNAMED_SUBQUERY: &str = "the subquery";
+pub(crate) const UNNAMED_SUBQUERY: &str = "the subquery";
 
 /// Where a select stands among the branches of a set operation.
 #[derive(Debug, Clone, Copy)]

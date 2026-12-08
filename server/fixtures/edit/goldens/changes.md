@@ -456,8 +456,8 @@ select copies it from `joined`, and so the column of `customer_orders` is rename
 ```
 Rename the column hub_customer_hkey to customer_hkey in models/marts/customer_orders.sql
 
-  8 edits in 2 files
-  2 places to look at
+   8 edits in 2 files
+   2 places to look at
   41 other places spell hub_customer_hkey and stay: there it is another column
 
 Proven: 1 model was read again with the edits. It returns the columns it returned before, read

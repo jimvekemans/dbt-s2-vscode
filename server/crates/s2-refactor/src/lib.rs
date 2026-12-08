@@ -8,6 +8,7 @@
 //! [`verify_change_set`] proves any change set on its own, and
 //! [`describe_change_set`] and [`describe_refusal`] write them as text.
 
+mod cascade;
 mod changes;
 mod column;
 mod find;
@@ -34,8 +35,8 @@ mod yaml_columns;
 mod tests;
 
 pub use changes::{
-    ChangeSet, Edit, FileRename, HandPlace, LookPlace, NewFile, OtherPlaces, Proof,
-    RenamedColumn, apply_edits,
+    ChangeSet, ColumnHolder, Edit, FileRename, HandPlace, LookPlace, NewFile,
+    OtherPlaces, Proof, RenamedColumn, apply_edits,
 };
 pub use find::find_thing;
 pub use ports::{OpenModel, ProjectFiles, RenderFailure, RenderModel, World};

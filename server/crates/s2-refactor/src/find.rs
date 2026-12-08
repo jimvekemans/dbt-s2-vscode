@@ -8,13 +8,12 @@ use s2_project::{NodeKind, ProjectNode};
 use s2_sql::TextSpan;
 
 use crate::World;
-use crate::column::{Ambiguity, display_node, find_error_line, find_star_outputs};
+use crate::column::{Ambiguity, display_node, find_error_line};
 use crate::macros::find_macro_definitions;
-use crate::origin::{Origin, find_symbol_origin};
 use crate::refusal::Refusal;
 use crate::syntax::{Definition, DefinitionKind, Item, ItemShape, Reader};
-use crate::thing::{Found, Thing, find_passed_from, refuse_seed};
-use crate::view::{ModelView, Place, RenderView, Symbol, has_template};
+use crate::thing::{Found, Thing, refuse_seed};
+use crate::view::{ModelView, Place, RenderView, Symbol, Target, has_template};
 use crate::yaml::YamlText;
 
 /// The thing whose name stands at `offset` of `file`, or why there is none.
@@ -223,7 +222,7 @@ fn find_name_at(
         _ => false,
     });
     if let Some(item) = alias_item {
-        return find_alias_thing(world, view, render, item).map(Some);
+        return find_alias_thing(view, render, item).map(Some);
     }
     let function = render
         .syntax
@@ -256,7 +255,6 @@ fn find_symbol_thing(
     render: &RenderView,
     symbol: &Symbol,
 ) -> Result<Found, Refusal> {
-    use crate::view::Target;
     use s2_lineage::SymbolKind;
     let at = locate_name(view, render, symbol.at).ok_or(Refusal::NoName)?;
     let written = |thing: Thing| Found {
@@ -328,9 +326,8 @@ fn find_definition_thing(
     })
 }
 
-/// The `as` name of an item: the model's column, or a column of the file.
+/// The `as` name of an item: the column of its select.
 fn find_alias_thing(
-    world: &World,
     view: &ModelView,
     render: &RenderView,
     item: &Item,
@@ -340,7 +337,7 @@ fn find_alias_thing(
     };
     let at = locate_name(view, render, *alias).ok_or(Refusal::NoName)?;
     let name = render.compiled.slice(*alias).to_string();
-    let thing = find_item_thing(world, view, render, item, &name, at)?;
+    let thing = find_item_thing(view, item, &name, at)?;
     Ok(Found {
         thing,
         name,
@@ -349,93 +346,94 @@ fn find_alias_thing(
     })
 }
 
-/// The column an item names: the model's, when the item is in the last select.
+/// The column an item names, where the new name begins: the model's, when the item is in
+/// the last select, else that of the CTE or subquery it is in.
 fn find_item_thing(
-    world: &World,
     view: &ModelView,
-    render: &RenderView,
     item: &Item,
     name: &str,
     at: TextSpan,
 ) -> Result<Thing, Refusal> {
     match item.reader {
         Reader::Model => Ok(Thing::Column(ColumnId::new(&view.node.id, name))),
-        Reader::Named(_) | Reader::Compared | Reader::Nobody => {
-            let through = find_star_outputs(world, render)
-                .into_iter()
-                .find(|(_, origin)| *origin == Origin::Item(item.span));
-            match through {
-                Some((model_column, _)) => {
-                    Ok(Thing::Column(ColumnId::new(&view.node.id, &model_column)))
-                }
-                None => Ok(Thing::FileColumn {
-                    file: view.path.clone(),
-                    name: name.to_string(),
-                    defined: at,
-                }),
-            }
-        }
+        Reader::Named(_) | Reader::Compared | Reader::Nobody => Ok(Thing::FileColumn {
+            file: view.path.clone(),
+            name: name.to_string(),
+            defined: at,
+        }),
         Reader::Position => Err(Refusal::NoName),
     }
 }
 
+/// The place in the template of the name that an item gives its column, or of its `*`.
+fn locate_item_name(
+    view: &ModelView,
+    render: &RenderView,
+    item: &Item,
+) -> Result<TextSpan, Refusal> {
+    let name = match &item.shape {
+        ItemShape::Bare { name } => *name,
+        ItemShape::Aliased { alias, .. } => *alias,
+        ItemShape::Wildcard => item.span,
+        ItemShape::Computed => return Err(Refusal::NoName),
+    };
+    locate_name(view, render, name).ok_or(Refusal::NoName)
+}
+
+/// A name read, or named by an item that is only a column name: the column of the
+/// nearest model or CTE that returns it, not followed through `*`.
 fn find_column_thing(
     world: &World,
     view: &ModelView,
     render: &RenderView,
     symbol: &Symbol,
 ) -> Result<Thing, Refusal> {
-    let mut current = symbol.clone();
-    for _ in 0..32 {
-        let item = render.syntax.find_item_at(current.at);
-        let names_bare = item.is_some_and(|item| {
-            item.reader == Reader::Model
-                && matches!(&item.shape, ItemShape::Bare { name } if *name == current.at)
-        });
-        if names_bare && current.at == symbol.at {
-            return Ok(Thing::Column(ColumnId::new(&view.node.id, &symbol.name)));
-        }
-        match find_symbol_origin(world, render, &current) {
-            Origin::Project(column) => return find_project_column(world, column),
-            Origin::Item(span) => {
-                let item = render
-                    .syntax
-                    .items
-                    .iter()
-                    .find(|item| item.span == span)
-                    .ok_or(Refusal::NoName)?;
-                match &item.shape {
-                    ItemShape::Bare { name } => {
-                        let next = render.symbols.iter().find(|next| next.at == *name);
-                        match next {
-                            Some(next) => current = next.clone(),
-                            None => return Err(Refusal::NoName),
-                        }
-                    }
-                    ItemShape::Aliased { alias, .. } => {
-                        let at =
-                            locate_name(view, render, *alias).ok_or(Refusal::NoName)?;
-                        let name = render.compiled.slice(*alias).to_string();
-                        return find_item_thing(world, view, render, item, &name, at);
-                    }
-                    _ => return Err(Refusal::NoName),
-                }
-            }
-            Origin::Unknown => return Err(Refusal::NoName),
-        }
+    let written = render.compiled.slice(symbol.at);
+    let names_bare = render.syntax.find_item_at(symbol.at).filter(|item| {
+        let named_by_select = matches!(item.reader, Reader::Model | Reader::Named(_));
+        named_by_select
+            && matches!(&item.shape, ItemShape::Bare { name } if *name == symbol.at)
+    });
+    if let Some(item) = names_bare {
+        let at = locate_name(view, render, symbol.at).ok_or(Refusal::NoName)?;
+        return find_item_thing(view, item, written, at);
     }
-    Err(Refusal::NoName)
+    match symbol.targets.as_slice() {
+        [Target::Column(base)] => {
+            let column = world.resolve_column(base).ok_or(Refusal::NoName)?;
+            find_project_column(world, ColumnId::new(&column.node, &base.column))
+        }
+        [Target::Definition(defined)] => {
+            let item = render
+                .syntax
+                .items
+                .iter()
+                .find(|item| item.span == *defined)
+                .ok_or(Refusal::NoName)?;
+            let name = match &item.shape {
+                ItemShape::Wildcard => written.to_string(),
+                _ => find_item_name_text(render, item).ok_or(Refusal::NoName)?,
+            };
+            let at = locate_item_name(view, render, item)?;
+            find_item_thing(view, item, &name, at)
+        }
+        _ => Err(Refusal::NoName),
+    }
 }
 
-/// The column, followed through the `*` of the models that pass it on.
-fn find_project_column(world: &World, column: ColumnId) -> Result<Thing, Refusal> {
-    let mut column = column;
-    for _ in 0..64 {
-        match find_passed_from(world, &column) {
-            Some(origin) => column = origin,
-            None => break,
+/// The name an item gives its column, as written.
+fn find_item_name_text(render: &RenderView, item: &Item) -> Option<String> {
+    match &item.shape {
+        ItemShape::Bare { name } => Some(render.compiled.slice(*name).to_string()),
+        ItemShape::Aliased { alias, .. } => {
+            Some(render.compiled.slice(*alias).to_string())
         }
+        ItemShape::Computed | ItemShape::Wildcard => None,
     }
+}
+
+/// The column of a model or source of the project, where the new name begins.
+fn find_project_column(world: &World, column: ColumnId) -> Result<Thing, Refusal> {
     let node = world
         .project
         .snapshot

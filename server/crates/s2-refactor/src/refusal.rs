@@ -122,6 +122,13 @@ pub enum Refusal {
         model: String,
         at: FileLine,
     },
+    /// The `*` that returns the column to rename cannot be written out.
+    StarToWrite {
+        name: String,
+        at: FileLine,
+        /// The sentence that says why its columns are not all known.
+        why: String,
+    },
     /// A `*` over relations whose columns are not all known.
     StarGuess {
         relation: String,
@@ -290,6 +297,12 @@ pub fn describe_refusal(refusal: &Refusal) -> String {
         Refusal::NamesNoColumn { name, model, at } => format!(
             "After the rename, {name} at {}:{}:{} would name a column that {model} does \
              not return.",
+            at.file.display(),
+            at.line,
+            at.column
+        ),
+        Refusal::StarToWrite { name, at, why } => format!(
+            "The * at {}:{}:{} has to be written out to rename {name}. {why}",
             at.file.display(),
             at.line,
             at.column

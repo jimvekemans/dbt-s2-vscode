@@ -8,7 +8,8 @@ use s2_sql::{SqlText, TextSpan};
 use super::column::{NEW, OLD, hub_key, other_places};
 use super::vault::{Vault, model_id};
 use crate::{
-    ChangeSet, Edit, Proof, RenamedColumn, Standing, Verdict, verify_change_set,
+    ChangeSet, ColumnHolder, Edit, Proof, RenamedColumn, Standing, Verdict,
+    verify_change_set,
 };
 
 fn verify(vault: &Vault, changes: &ChangeSet) -> Verdict {
@@ -96,6 +97,7 @@ fn by_hand(vault: &Vault) -> ChangeSet {
     let mut changes = ChangeSet::new("by hand".into(), Proof::ReadAgain { models: 0 });
     changes.renamed_columns.push(RenamedColumn {
         column: ColumnId::new(&model_id("sat_order"), "amount"),
+        holder: ColumnHolder::Relation,
         shown: "sat_order.amount".into(),
         new_name: "total".into(),
         why: None,

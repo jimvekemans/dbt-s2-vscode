@@ -73,6 +73,9 @@ fn gather_new_names(vault: &Vault, changes: &ChangeSet) -> NewNames {
         returned: BTreeMap::new(),
     };
     for renamed in &changes.renamed_columns {
+        if renamed.holder != crate::ColumnHolder::Relation {
+            continue;
+        }
         let Some(node) = nodes.get(&renamed.column.node) else {
             continue;
         };
@@ -436,11 +439,18 @@ fn a_column_a_star_passes_on_over_a_source_follows_into_the_yaml_of_the_model() 
 
 #[test]
 fn a_subquery_without_a_name_passes_the_new_name_on_to_the_select_around_it() {
+    // Each item that copies the column, and each read of it by name, gets the new name.
     let shapes = [
-        "select * from (\n    select hub_customer_hkey, customer_bk, row_number() over (partition by customer_bk order by dv_load_ts desc) as rn\n    from {{ ref('hub_customer') }}\n) where rn = 1\n",
-        "with final as (\n    select * from (select hub_customer_hkey, customer_bk from {{ ref('hub_customer') }}) where hub_customer_hkey <> ''\n)\nselect * from final\n",
+        (
+            "select * from (\n    select hub_customer_hkey, customer_bk, row_number() over (partition by customer_bk order by dv_load_ts desc) as rn\n    from {{ ref('hub_customer') }}\n) where rn = 1\n",
+            1,
+        ),
+        (
+            "with final as (\n    select * from (select hub_customer_hkey, customer_bk from {{ ref('hub_customer') }}) where hub_customer_hkey <> ''\n)\nselect * from final\n",
+            2,
+        ),
     ];
-    for sql in shapes {
+    for (sql, edits) in shapes {
         let vault = Vault::rename_vault().with_files(&[
             ("models/star/deduped.sql", sql),
             (
@@ -457,7 +467,7 @@ fn a_subquery_without_a_name_passes_the_new_name_on_to_the_select_around_it() {
         check_same_after(&vault, &changes).unwrap();
         assert_eq!(
             reasons(&changes, "models/star/deduped.sql"),
-            [("hub_customer_hkey", None)],
+            vec![("hub_customer_hkey", None); edits],
             "{sql}"
         );
     }
@@ -514,7 +524,7 @@ fn a_cte_a_macro_writes_is_upstream_of_the_star_and_is_not_changed() {
     // The star of the last select is written out; `prep` and the call stay.
     assert_eq!(
         reasons(&changes, "models/star/macro_final.sql"),
-        [("*", Some("the * is written out"))]
+        [(" * ", Some("the * is written out"))]
     );
     assert_eq!(reasons(&changes, "models/star/reads.sql"), [("k", None)]);
     assert!(changes.by_hand.is_empty());

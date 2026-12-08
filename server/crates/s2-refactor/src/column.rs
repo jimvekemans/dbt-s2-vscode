@@ -13,15 +13,17 @@ use s2_sourcemap::TemplateLocation;
 use s2_sql::{SqlText, TextSpan};
 
 use crate::World;
+use crate::cascade::{Cascade, Start, WRITTEN_OUT, find_named_items, gather_cascade};
 use crate::changes::{
-    ChangeSet, Edit, HandPlace, LookPlace, OtherPlaces, Proof, RenamedColumn,
+    ChangeSet, ColumnHolder, Edit, HandPlace, LookPlace, OtherPlaces, Proof,
 };
 use crate::macros::find_macro_definitions;
 use crate::names::{
     COLUMN_USES, find_words, is_plain_name, is_reserved_as, same_column,
 };
-use crate::origin::{Origin, find_input_origin, find_symbol_origin};
+use crate::origin::{Origin, find_symbol_origin};
 use crate::refusal::{FileLine, Refusal};
+use crate::star::{StarRename, find_star_columns, write_columns};
 use crate::syntax::{Item, ItemShape, Reader};
 use crate::verify::{
     Check, Difference, DifferenceKind, RenamedName, prepare_check, refuse_difference,
@@ -71,16 +73,8 @@ pub(crate) fn display_node(node: &ProjectNode) -> String {
     }
 }
 
-fn show_column(world: &World, column: &ColumnId) -> String {
-    let written = find_written_name(world, column).unwrap_or(column.column.clone());
-    match world.project.snapshot.nodes.get(&column.node) {
-        Some(node) => format!("{}.{written}", display_node(node)),
-        None => written,
-    }
-}
-
 /// The column as the model or source spells it.
-fn find_written_name(world: &World, column: &ColumnId) -> Option<String> {
+pub(crate) fn find_written_name(world: &World, column: &ColumnId) -> Option<String> {
     let node = world.project.snapshot.nodes.get(&column.node)?;
     let (_, schema) = world.project.catalog.find_relation(&node.relation)?;
     let found = schema.find_column(&column.column)?;
@@ -91,10 +85,8 @@ struct Context<'a> {
     world: &'a World<'a>,
     old: String,
     new: String,
-    start: ColumnId,
-    renamed: BTreeSet<ColumnId>,
-    /// A column of one file: the `as` name that writes it, in the template.
-    file_alias: Option<TextSpan>,
+    start: Start,
+    cascade: Cascade,
 }
 
 pub(crate) fn plan_column_rename(
@@ -118,17 +110,25 @@ pub(crate) fn plan_column_rename(
             column: new.to_string(),
         });
     }
-    let renamed = gather_renamed_columns(world, column, new);
+    let title = format!("Rename {}.{old} to {new}", display_node(node));
+    plan_from(world, Start::Relation(column.clone()), &old, new, title)
+}
+
+/// The change from the place where the new name begins, proven.
+fn plan_from(
+    world: &World,
+    start: Start,
+    old: &str,
+    new: &str,
+    title: String,
+) -> Result<ChangeSet, Refusal> {
+    let cascade = gather_cascade(world, &start, old, new);
     let mut ctx = Context {
         world,
-        old: old.clone(),
+        old: old.to_string(),
         new: new.to_string(),
-        start: column.clone(),
-        renamed: renamed
-            .iter()
-            .map(|renamed| renamed.column.clone())
-            .collect(),
-        file_alias: None,
+        start,
+        cascade,
     };
     let touched = gather_touched(&ctx);
     refuse_unsaved_files(&ctx, &touched)?;
@@ -137,14 +137,23 @@ pub(crate) fn plan_column_rename(
 
     let mut scans = Vec::new();
     for node in &touched {
-        scans.push(scan_model(&ctx, node));
+        scans.push(scan_model(&ctx, node)?);
     }
-    let mut changes = ChangeSet::new(
-        format!("Rename {}.{old} to {new}", display_node(node)),
-        Proof::ReadAgain { models: 0 },
-    );
-    changes.renamed_columns = renamed;
+    let mut changes = ChangeSet::new(title, Proof::ReadAgain { models: 0 });
+    changes.renamed_columns = ctx.cascade.columns.clone();
+    if let Start::Query { model, .. } = &ctx.start
+        && let Some(view) = world.find_view(model)
+    {
+        changes.renamed_names.push(RenamedName {
+            file: view.path.clone(),
+            old: old.to_string(),
+            new: new.to_string(),
+        });
+    }
     prove_models(&mut ctx, &mut scans, &mut changes)?;
+    if ctx.cascade.relations.is_empty() {
+        changes.proof = Proof::FileReadAgain;
+    }
     changes.by_hand.extend(list_package_readers(&ctx));
     scan_yaml(&ctx, &mut changes);
     check_stale(&ctx, &changes)?;
@@ -154,121 +163,12 @@ pub(crate) fn plan_column_rename(
     Ok(changes)
 }
 
-/// The column, and the columns of the models that copy it through a `*` in their
-/// last select, again and again.
-fn gather_renamed_columns(
-    world: &World,
-    start: &ColumnId,
-    new: &str,
-) -> Vec<RenamedColumn> {
-    let mut renamed = vec![RenamedColumn {
-        column: start.clone(),
-        shown: show_column(world, start),
-        new_name: new.to_string(),
-        why: None,
-    }];
-    let mut known: BTreeSet<ColumnId> = BTreeSet::from([start.clone()]);
-    let mut changed = true;
-    while changed {
-        changed = false;
-        let mut readers: BTreeSet<NodeId> = BTreeSet::new();
-        for column in &known {
-            readers.extend(
-                world
-                    .project
-                    .lineage
-                    .children_of(&column.node)
-                    .iter()
-                    .cloned(),
-            );
-        }
-        for reader in readers {
-            let Some(view) = world.find_view(&reader) else {
-                continue;
-            };
-            for render in &view.renders {
-                for (name, origin) in find_star_outputs(world, render) {
-                    let Origin::Project(from) = origin else {
-                        continue;
-                    };
-                    let column = ColumnId::new(&reader, &name);
-                    if known.contains(&from) && !known.contains(&column) {
-                        known.insert(column.clone());
-                        renamed.push(RenamedColumn {
-                            shown: show_column(world, &column),
-                            column,
-                            new_name: new.to_string(),
-                            why: Some("reads it with select *".to_string()),
-                        });
-                        changed = true;
-                    }
-                }
-            }
-        }
-    }
-    renamed
-}
-
-/// The model's columns that a `*` of its last select writes, and where each comes from.
-pub(crate) fn find_star_outputs(
-    world: &World,
-    render: &RenderView,
-) -> Vec<(String, Origin)> {
-    let shape = &render.lineage.shape;
-    let mut found = Vec::new();
-    for output in &render.lineage.outputs {
-        let Some(defined) = s2_sql::locate_span(&render.compiled, output.defined_at)
-        else {
-            continue;
-        };
-        if !render.is_star(defined) {
-            continue;
-        }
-        let Some(source) = find_root_star_input(shape, render, defined) else {
-            continue;
-        };
-        found.push((
-            output.name.clone(),
-            find_input_origin(world, render, &source, &output.name),
-        ));
-    }
-    found
-}
-
-fn find_root_star_input(
-    shape: &s2_lineage::QueryShape,
-    render: &RenderView,
-    star: TextSpan,
-) -> Option<s2_lineage::InputSource> {
-    let mut blocks = vec![shape.root];
-    while let Some(id) = blocks.pop() {
-        match shape.block(id)? {
-            s2_lineage::Block::Select(select) => {
-                for output in &select.outputs {
-                    if let s2_lineage::BlockOutput::Star { input, at } = output
-                        && s2_sql::locate_span(&render.compiled, *at) == Some(star)
-                    {
-                        return select
-                            .inputs
-                            .get(*input)
-                            .map(|input| input.source.clone());
-                    }
-                }
-            }
-            s2_lineage::Block::SetOperation(operation) => {
-                blocks.extend(operation.branches.iter().copied());
-            }
-            s2_lineage::Block::Opaque { .. } => {}
-        }
-    }
-    None
-}
-
-/// The models that write a renamed column and the models that read their relations.
+/// The model where the new name begins, the models that write a renamed column and the
+/// models that read their relations.
 fn gather_touched<'w>(ctx: &Context<'w>) -> Vec<&'w ProjectNode> {
     let snapshot = &ctx.world.project.snapshot;
-    let mut touched: BTreeSet<NodeId> = BTreeSet::new();
-    for column in &ctx.renamed {
+    let mut touched: BTreeSet<NodeId> = BTreeSet::from([ctx.start.node().clone()]);
+    for column in &ctx.cascade.relations {
         touched.insert(column.node.clone());
         touched.extend(
             ctx.world
@@ -291,7 +191,7 @@ fn gather_touched<'w>(ctx: &Context<'w>) -> Vec<&'w ProjectNode> {
 fn list_package_readers(ctx: &Context) -> Vec<HandPlace> {
     let world = ctx.world;
     let mut readers: BTreeSet<NodeId> = BTreeSet::new();
-    for column in &ctx.renamed {
+    for column in &ctx.cascade.relations {
         readers.insert(column.node.clone());
         readers.extend(
             world
@@ -376,7 +276,8 @@ fn refuse_unsaved_files(
 ) -> Result<(), Refusal> {
     let files = touched.iter().filter_map(|node| node.file_path.as_ref());
     let yaml = ctx
-        .renamed
+        .cascade
+        .relations
         .iter()
         .filter_map(|column| ctx.world.project.snapshot.nodes.get(&column.node))
         .filter(|node| find_package(ctx.world, node).is_none())
@@ -491,6 +392,8 @@ struct ModelScan<'w> {
     named_elsewhere: Vec<(PathBuf, TextSpan)>,
     /// The names in `using ( )` that the model has to have written with `on`.
     usings: Vec<UsingPlace>,
+    /// A `*` of the file is written out, which moves what the names of the query read.
+    written_out: bool,
 }
 
 struct UsingPlace {
@@ -533,7 +436,10 @@ struct Reading {
     specs: Option<Vec<Spec>>,
 }
 
-fn scan_model<'w>(ctx: &Context<'w>, node: &'w ProjectNode) -> ModelScan<'w> {
+fn scan_model<'w>(
+    ctx: &Context<'w>,
+    node: &'w ProjectNode,
+) -> Result<ModelScan<'w>, Refusal> {
     let view = ctx.world.find_view(&node.id);
     let (path, template) = match &view {
         Some(view) => (view.path.clone(), view.template.clone()),
@@ -548,9 +454,10 @@ fn scan_model<'w>(ctx: &Context<'w>, node: &'w ProjectNode) -> ModelScan<'w> {
         by_hand: Vec::new(),
         named_elsewhere: Vec::new(),
         usings: Vec::new(),
+        written_out: false,
     };
     let Some(view) = view else {
-        return scan;
+        return Ok(scan);
     };
     let mut places: BTreeMap<TextSpan, Vec<Reading>> = BTreeMap::new();
     let mut call_reads: BTreeSet<TextSpan> = BTreeSet::new();
@@ -611,7 +518,7 @@ fn scan_model<'w>(ctx: &Context<'w>, node: &'w ProjectNode) -> ModelScan<'w> {
             }
         }
     }
-    scan_named_here(ctx, &view, &mut places);
+    scan_named_here(ctx, &view, &mut scan, &mut places)?;
     for (at, readings) in places {
         let all_read = readings
             .iter()
@@ -651,7 +558,7 @@ fn scan_model<'w>(ctx: &Context<'w>, node: &'w ProjectNode) -> ModelScan<'w> {
     scan.edits
         .dedup_by(|left, right| left.span == right.span && left.text == right.text);
     scan_calls(ctx, &mut scan, &call_reads);
-    scan
+    Ok(scan)
 }
 
 enum TargetReads {
@@ -662,13 +569,13 @@ enum TargetReads {
     Some,
 }
 
-/// The items of one rendering that write the renamed column.
+/// The items of one rendering that carry the new name.
 struct RenamedItems(Vec<TextSpan>);
 
 impl RenamedItems {
     fn gather(ctx: &Context, view: &ModelView, render: &RenderView) -> RenamedItems {
-        let items = find_named_items(ctx, view, render);
-        RenamedItems(items.iter().map(|item| item.span).collect())
+        let items = ctx.cascade.find_items(&view.node.id, render.variant);
+        RenamedItems(items.to_vec())
     }
 
     fn none() -> RenamedItems {
@@ -689,12 +596,6 @@ struct SymbolRead<'a> {
 }
 
 fn read_targets(ctx: &Context, read: &SymbolRead) -> TargetReads {
-    if ctx.file_alias.is_some() {
-        return match find_symbol_origin(ctx.world, read.render, read.symbol) {
-            Origin::Item(span) if read.renamed_items.contains(span) => TargetReads::All,
-            _ => TargetReads::None,
-        };
-    }
     let reads: Vec<bool> = read
         .symbol
         .targets
@@ -704,8 +605,13 @@ fn read_targets(ctx: &Context, read: &SymbolRead) -> TargetReads {
                 targets: vec![target.clone()],
                 ..read.symbol.clone()
             };
-            match find_symbol_origin(ctx.world, read.render, &single) {
-                Origin::Project(column) => ctx.renamed.contains(&column),
+            match find_symbol_origin(
+                ctx.world,
+                read.render,
+                &single,
+                &read.renamed_items.0,
+            ) {
+                Origin::Project(column) => ctx.cascade.relations.contains(&column),
                 Origin::Item(span) => read.renamed_items.contains(span),
                 Origin::Unknown => false,
             }
@@ -763,7 +669,6 @@ fn plan_symbol_edit(
     compiled: TextSpan,
     ident: TextSpan,
 ) -> Option<Vec<Spec>> {
-    let written = render.compiled.slice(compiled).to_string();
     let plain = Spec {
         span: ident,
         text: ctx.new.clone(),
@@ -778,13 +683,6 @@ fn plan_symbol_edit(
         _ => None,
     };
     match (&item.shape, keeps) {
-        (ItemShape::Bare { name }, Some(keeps)) if *name == compiled => {
-            Some(vec![Spec {
-                span: ident,
-                text: format!("{} as {written}", ctx.new),
-                reason: Some(format!("{keeps} keeps its column")),
-            }])
-        }
         (
             ItemShape::Aliased {
                 alias,
@@ -826,142 +724,21 @@ fn plan_symbol_edit(
     }
 }
 
-/// The items that name the column: in the model that writes it, or of the file.
-fn find_named_items<'r>(
-    ctx: &Context,
-    view: &ModelView,
-    render: &'r RenderView,
-) -> Vec<&'r Item> {
-    if let Some(alias) = ctx.file_alias {
-        return find_alias_items(render, alias);
-    }
-    if view.node.id != ctx.start.node {
-        return Vec::new();
-    }
-    let mut found = Vec::new();
-    for output in &render.lineage.outputs {
-        if !same_column(&output.name, &ctx.old) {
-            continue;
-        }
-        let Some(defined) = s2_sql::locate_span(&render.compiled, output.defined_at)
-        else {
-            continue;
-        };
-        let Some(item) = render.syntax.items.iter().find(|item| item.span == defined)
-        else {
-            continue;
-        };
-        if item.shape != ItemShape::Wildcard {
-            found.push(item);
-            continue;
-        }
-        let through = find_star_outputs(ctx.world, render)
-            .into_iter()
-            .find(|(name, _)| same_column(name, &ctx.old));
-        if let Some((_, Origin::Item(span))) = through
-            && let Some(item) =
-                render.syntax.items.iter().find(|item| item.span == span)
-        {
-            found.push(item);
-        }
-    }
-    let rendering = Rendering {
-        world: ctx.world,
-        view,
-        render,
-    };
-    let sources = rendering.gather_macro_sources(&found);
-    found.extend(sources);
-    found
-}
-
-/// How many items a column is followed through, from one that a macro writes to the
-/// item it reads.
-const MAX_MACRO_HOPS: usize = 8;
-
-/// One rendering of a model, with the places of its names in the template.
-struct Rendering<'a, 'r> {
-    world: &'a World<'a>,
-    view: &'a ModelView<'a>,
-    render: &'r RenderView<'r>,
-}
-
-impl<'r> Rendering<'_, 'r> {
-    /// The item that a macro-written item reads its column from: the macro's text is
-    /// not the file's to change, so the column is named where that item writes it.
-    fn find_macro_source(&self, item: &Item) -> Option<&'r Item> {
-        let ItemShape::Bare { name } = &item.shape else {
-            return None;
-        };
-        if matches!(self.view.find_place(self.render, *name), Place::Written(_)) {
-            return None;
-        }
-        let symbol = self
-            .render
-            .symbols
-            .iter()
-            .find(|symbol| symbol.at == *name)?;
-        let Origin::Item(span) = find_symbol_origin(self.world, self.render, symbol)
-        else {
-            return None;
-        };
-        self.render
-            .syntax
-            .items
-            .iter()
-            .find(|item| item.span == span)
-    }
-
-    /// The items that the macro-written items among `named` read from, hop after hop.
-    fn gather_macro_sources(&self, named: &[&'r Item]) -> Vec<&'r Item> {
-        let mut sources: Vec<&'r Item> = Vec::new();
-        let mut frontier: Vec<&'r Item> = named.to_vec();
-        for _ in 0..MAX_MACRO_HOPS {
-            frontier = frontier
-                .iter()
-                .filter_map(|item| self.find_macro_source(item))
-                .filter(|source| {
-                    !named
-                        .iter()
-                        .chain(&sources)
-                        .any(|known| known.span == source.span)
-                })
-                .collect();
-            if frontier.is_empty() {
-                break;
-            }
-            sources.extend(frontier.iter().copied());
-        }
-        sources
-    }
-}
-
-/// The items whose `as` name is the one at `alias` in the template.
-fn find_alias_items<'r>(render: &'r RenderView, alias: TextSpan) -> Vec<&'r Item> {
-    let copies = render.gather_compiled_copies(alias);
-    render
-        .syntax
-        .items
-        .iter()
-        .filter(|item| match &item.shape {
-            ItemShape::Aliased { alias, .. } => copies.contains(alias),
-            _ => false,
-        })
-        .collect()
-}
-
-/// The item that names the column: it gains the new name.
+/// The items that name the column where the new name begins: each gains it. A `*` is
+/// written out as its columns, this one under the new name.
 fn scan_named_here(
     ctx: &Context,
     view: &ModelView,
+    scan: &mut ModelScan,
     places: &mut BTreeMap<TextSpan, Vec<Reading>>,
-) {
+) -> Result<(), Refusal> {
     for render in &view.renders {
-        for item in find_named_items(ctx, view, render) {
+        for item in find_named_items(&ctx.start, &ctx.old, view, render) {
             let here = Some("the column is named here".to_string());
             let (at, specs) = match &item.shape {
                 ItemShape::Bare { name } => {
-                    let Place::Written(span) = view.find_place(render, *name) else {
+                    let Some(span) = find_written(ctx, view, render, scan, *name)
+                    else {
                         continue;
                     };
                     let written = render.compiled.slice(*name);
@@ -982,7 +759,8 @@ fn scan_named_here(
                         }
                         _ => (*alias, ctx.new.clone()),
                     };
-                    let Place::Written(span) = view.find_place(render, target) else {
+                    let Some(span) = find_written(ctx, view, render, scan, target)
+                    else {
                         continue;
                     };
                     (
@@ -995,7 +773,7 @@ fn scan_named_here(
                     )
                 }
                 ItemShape::Computed => {
-                    let Place::Written(span) = view.find_place(render, item.span)
+                    let Some(span) = find_written(ctx, view, render, scan, item.span)
                     else {
                         continue;
                     };
@@ -1010,7 +788,16 @@ fn scan_named_here(
                         }],
                     )
                 }
-                ItemShape::Wildcard => continue,
+                ItemShape::Wildcard => {
+                    let (span, text) = plan_written_out(ctx, view, render, scan, item)?;
+                    scan.written_out = true;
+                    let spec = Spec {
+                        span,
+                        text,
+                        reason: Some(WRITTEN_OUT.to_string()),
+                    };
+                    (span, vec![spec])
+                }
             };
             places.insert(
                 at,
@@ -1021,6 +808,74 @@ fn scan_named_here(
             );
         }
     }
+    Ok(())
+}
+
+/// Where a name of the rendering is written in the template. A name that a macro writes
+/// is left to change by hand: the macro's text is not the file's to change.
+fn find_written(
+    ctx: &Context,
+    view: &ModelView,
+    render: &RenderView,
+    scan: &mut ModelScan,
+    name: TextSpan,
+) -> Option<TextSpan> {
+    match view.find_place(render, name) {
+        Place::Written(span) => Some(span),
+        Place::Jinja(call) => {
+            if !scan.by_hand.iter().any(|place| place.span == call) {
+                let reason = describe_call_by_hand(ctx, scan, call, false);
+                scan.by_hand.push(by_hand_place(scan, call, reason.0));
+                scan.named_elsewhere.extend(reason.1);
+            }
+            None
+        }
+        Place::Nowhere => None,
+    }
+}
+
+/// What to write in place of a `*` that returns the column where the new name begins:
+/// the columns it stands for, this one under the new name.
+fn plan_written_out(
+    ctx: &Context,
+    view: &ModelView,
+    render: &RenderView,
+    scan: &ModelScan,
+    item: &Item,
+) -> Result<(TextSpan, String), Refusal> {
+    let refuse = |at: usize, why: String| {
+        let place = scan.template.line_column(at);
+        Refusal::StarToWrite {
+            name: ctx.old.clone(),
+            at: FileLine {
+                file: scan.path.clone(),
+                line: place.line,
+                column: place.column,
+            },
+            why,
+        }
+    };
+    let star = match view.find_place(render, item.span) {
+        Place::Written(star) => star,
+        Place::Jinja(call) => {
+            return Err(refuse(call.start, crate::star::STAR_BY_MACRO.to_string()));
+        }
+        Place::Nowhere => return Err(Refusal::NoName),
+    };
+    let columns = find_star_columns(ctx.world, render, item.span)
+        .map_err(|why| refuse(star.start, crate::refusal::describe_refusal(&why)))?;
+    let renaming = StarRename {
+        column: &ctx.old,
+        new: &ctx.new,
+    };
+    Ok(write_columns(
+        view,
+        render,
+        item,
+        star,
+        &columns,
+        Some(renaming),
+    ))
 }
 
 /// The calls that render a read of the column: their string arguments that spell it
@@ -1248,6 +1103,9 @@ fn prove_models(
     for scan in scans.iter() {
         let hand: Vec<TextSpan> = scan.by_hand.iter().map(|place| place.span).collect();
         check.by_hand.insert(scan.path.clone(), hand);
+        if scan.written_out {
+            check.written_out.insert(scan.path.clone());
+        }
     }
     let mut proven = 0;
     for scan in scans.iter_mut() {
@@ -1394,12 +1252,8 @@ fn scan_yaml(ctx: &Context, changes: &mut ChangeSet) {
     let world = ctx.world;
     let mut looked_at: Vec<(PathBuf, TextSpan)> = Vec::new();
     let mut edits: Vec<Edit> = Vec::new();
-    let renamed: Vec<ColumnId> = changes
-        .renamed_columns
-        .iter()
-        .map(|r| r.column.clone())
-        .collect();
-    for column in &renamed {
+    let renamed = &ctx.cascade.relations;
+    for column in renamed {
         let Some(node) = world.project.snapshot.nodes.get(&column.node) else {
             continue;
         };
@@ -1438,7 +1292,7 @@ fn scan_yaml(ctx: &Context, changes: &mut ChangeSet) {
         let sql = SqlText::new(&text);
         for test in yaml.find_relationships() {
             let Some(field) = &test.field else { continue };
-            for column in &renamed {
+            for column in renamed {
                 let Some(node) = world.project.snapshot.nodes.get(&column.node) else {
                     continue;
                 };
@@ -1600,7 +1454,7 @@ fn check_stale(ctx: &Context, changes: &ChangeSet) -> Result<(), Refusal> {
 /// The model that names the column, its YAML file, then the other files by path.
 fn sort_edits(ctx: &Context, changes: &mut ChangeSet) {
     let world = ctx.world;
-    let node = world.project.snapshot.nodes.get(&ctx.start.node);
+    let node = world.project.snapshot.nodes.get(ctx.start.node());
     let model_file = node.and_then(|node| node.file_path.clone());
     let yaml_file = node.and_then(|node| node.yaml_path.clone());
     let rank = |file: &PathBuf| -> u8 {
@@ -1627,6 +1481,9 @@ fn sort_edits(ctx: &Context, changes: &mut ChangeSet) {
 fn gather_notes(ctx: &Context, changes: &mut ChangeSet) {
     let mut notes = Vec::new();
     for renamed in &changes.renamed_columns {
+        if renamed.holder != ColumnHolder::Relation {
+            continue;
+        }
         let Some(node) = ctx.world.project.snapshot.nodes.get(&renamed.column.node)
         else {
             continue;
@@ -1721,7 +1578,9 @@ fn count_other_places(ctx: &Context, changes: &mut ChangeSet) {
 }
 
 fn keeps_old_name(ctx: &Context, node: &ProjectNode) -> bool {
-    !ctx.renamed.contains(&ColumnId::new(&node.id, &ctx.old))
+    !ctx.cascade
+        .relations
+        .contains(&ColumnId::new(&node.id, &ctx.old))
 }
 
 /// The places of a YAML file where a key says the name is a column of a model or
@@ -1853,20 +1712,22 @@ fn find_model_other_columns(ctx: &Context, view: &ModelView) -> Vec<TextSpan> {
         }
     }
     known.extend(other_calls.difference(&renamed_calls));
-    if !keeps_old_name(ctx, view.node) {
-        return known;
-    }
     for render in &view.renders {
+        let renamed_items = RenamedItems::gather(ctx, view, render);
         for item in &render.syntax.items {
             let ItemShape::Aliased { alias, .. } = &item.shape else {
                 continue;
             };
             if same_column(render.compiled.slice(*alias), &ctx.old)
+                && !renamed_items.contains(item.span)
                 && let Place::Written(at) = view.find_place(render, *alias)
             {
                 known.push(at);
             }
         }
+    }
+    if !keeps_old_name(ctx, view.node) {
+        return known;
     }
     for item in crate::yaml::find_config_items(view.template.as_str()) {
         if same_column(&item.name, &ctx.old) {
@@ -1950,7 +1811,8 @@ fn find_select_of(render: &RenderView, span: TextSpan) -> Option<TextSpan> {
         .map(|select| select.span)
 }
 
-/// Rename a column that an `as` inside a CTE or a subquery names: the file only.
+/// Rename a column that an item of a CTE or a subquery names, or that a `*` of one passes
+/// on: the new name begins there and goes on downstream.
 pub(crate) fn plan_file_column_rename(
     world: &World,
     file: &Path,
@@ -1971,8 +1833,12 @@ pub(crate) fn plan_file_column_rename(
             name: old.to_string(),
         });
     }
+    let start = Start::Query {
+        model: view.node.id.clone(),
+        defined,
+    };
     if let Some(render) = view.renders.first()
-        && let Some(item) = find_alias_items(render, defined).first()
+        && let Some(item) = find_named_items(&start, old, &view, render).first()
         && let Some(select) = find_select_of(render, item.span)
     {
         let taken = render.syntax.items.iter().any(|other| {
@@ -1991,33 +1857,9 @@ pub(crate) fn plan_file_column_rename(
             });
         }
     }
-    let node = world
-        .project
-        .snapshot
-        .nodes
-        .get(&view.node.id)
-        .ok_or(Refusal::NoName)?;
-    let mut ctx = Context {
-        world,
-        old: old.to_string(),
-        new: new.to_string(),
-        start: ColumnId::new(&node.id, old),
-        renamed: BTreeSet::new(),
-        file_alias: Some(defined),
-    };
-    let mut scans = vec![scan_model(&ctx, node)];
     let title = format!(
         "Rename the column {old} to {new} in {}",
         view.path.display()
     );
-    let mut changes = ChangeSet::new(title, Proof::FileReadAgain);
-    changes.renamed_names.push(RenamedName {
-        file: view.path.clone(),
-        old: old.to_string(),
-        new: new.to_string(),
-    });
-    prove_models(&mut ctx, &mut scans, &mut changes)?;
-    changes.proof = Proof::FileReadAgain;
-    sort_edits(&ctx, &mut changes);
-    Ok(changes)
+    plan_from(world, start, old, new, title)
 }

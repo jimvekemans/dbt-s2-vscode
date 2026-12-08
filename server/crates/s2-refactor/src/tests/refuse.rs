@@ -189,7 +189,12 @@ fn every_refusal_has_its_golden_sentence() {
         Refusal::UsingUnderStar {
             model: "{model}".into(),
             name: "{name}".into(),
+            at: at.clone(),
+        },
+        Refusal::StarToWrite {
+            name: "{name}".into(),
             at,
+            why: "{reason}".into(),
         },
     ];
     let written: Vec<String> = refusals

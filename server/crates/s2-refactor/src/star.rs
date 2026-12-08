@@ -10,17 +10,27 @@ use s2_sql::TextSpan;
 use crate::World;
 use crate::changes::{ChangeSet, Edit, Proof};
 use crate::column::{Ambiguity, display_node, find_error_line};
-use crate::names::{COLUMN_USES, is_plain_name, is_reserved_as};
+use crate::names::{COLUMN_USES, is_plain_name, is_reserved_as, same_column};
 use crate::refusal::{FileLine, Refusal};
 use crate::syntax::{Item, ItemShape};
 use crate::verify::{prepare_check, verify_model};
 use crate::view::{ModelView, Place, RenderView};
 
+/// Why a `*` is not written out where a macro writes it.
+pub(crate) const STAR_BY_MACRO: &str =
+    "This `*` is written by a macro: its columns are not written out here.";
+
 /// A column a `*` stands for, and the table that has it.
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct StarColumn {
+pub(crate) struct StarColumn {
     table: String,
-    name: String,
+    pub name: String,
+}
+
+/// The column of a `*` that is written out under a new name.
+pub(crate) struct StarRename<'a> {
+    pub column: &'a str,
+    pub new: &'a str,
 }
 
 /// The `*` at `offset`, written out; or why it cannot be.
@@ -39,15 +49,19 @@ pub fn plan_expand_star(
     let (render, item) = find_star_item(&view, offset)
         .ok_or_else(|| nothing("There is no `*` here to expand."))?;
     let Place::Written(star) = view.find_place(render, item.span) else {
-        return Err(nothing(
-            "This `*` is written by a macro: its columns are not written out here.",
-        ));
+        return Err(nothing(STAR_BY_MACRO));
     };
     let columns = find_star_columns(world, render, item.span)?;
-    let edits = write_columns(&view, render, item, star, &columns)?;
+    let (span, written) = write_columns(&view, render, item, star, &columns, None);
     let title = format!("Expand `*` to {} columns", columns.len());
     let mut changes = ChangeSet::new(title, Proof::SameResult);
-    changes.edits = edits;
+    changes.edits = vec![Edit::replace(
+        view.path.clone(),
+        &view.template,
+        span,
+        &written,
+        None,
+    )];
     prove(world, &view, &changes)?;
     Ok(changes)
 }
@@ -110,7 +124,7 @@ fn find_star_item<'v, 'w>(
 }
 
 /// The columns, in order, of every input the star at `star` reads.
-fn find_star_columns(
+pub(crate) fn find_star_columns(
     world: &World,
     render: &RenderView,
     star: TextSpan,
@@ -223,13 +237,16 @@ fn write_name(name: &str) -> String {
     }
 }
 
-fn write_columns(
+/// Where the `*` stands in the template and what is written in its place: the columns,
+/// one of them under a new name when `renaming` says so.
+pub(crate) fn write_columns(
     view: &ModelView,
     render: &RenderView,
     item: &Item,
     star: TextSpan,
     columns: &[StarColumn],
-) -> Result<Vec<Edit>, Refusal> {
+    renaming: Option<StarRename>,
+) -> (TextSpan, String) {
     let item_text = render.compiled.slice(item.span).to_string();
     let qualified = item_text
         .trim_end()
@@ -241,12 +258,24 @@ fn write_columns(
         .any(|pair| pair[0].table != pair[1].table);
     let written: Vec<String> = columns
         .iter()
-        .map(|column| match (&qualified, several_tables) {
-            (Some(prefix), _) => format!("{prefix}{}", write_name(&column.name)),
-            (None, true) => {
-                format!("{}.{}", write_name(&column.table), write_name(&column.name))
+        .map(|column| {
+            let text = match (&qualified, several_tables) {
+                (Some(prefix), _) => format!("{prefix}{}", write_name(&column.name)),
+                (None, true) => {
+                    format!(
+                        "{}.{}",
+                        write_name(&column.table),
+                        write_name(&column.name)
+                    )
+                }
+                (None, false) => write_name(&column.name),
+            };
+            match &renaming {
+                Some(rename) if same_column(&column.name, rename.column) => {
+                    format!("{text} as {}", write_name(rename.new))
+                }
+                _ => text,
             }
-            (None, false) => write_name(&column.name),
         })
         .collect();
     let select_span = find_select_keyword(view, render, item.span);
@@ -260,7 +289,7 @@ fn write_columns(
         .count()
         == 1;
     let text = view.template.as_str();
-    let (span, replacement) = match (alone, select_span) {
+    match (alone, select_span) {
         (true, Some(keyword)) => {
             let indent = line_indent(text, keyword.start);
             let inner = format!("{indent}    ");
@@ -285,14 +314,7 @@ fn write_columns(
             )
         }
         _ => (star, written.join(", ")),
-    };
-    Ok(vec![Edit::replace(
-        view.path.clone(),
-        &view.template,
-        span,
-        &replacement,
-        None,
-    )])
+    }
 }
 
 fn select_of_item(render: &RenderView, span: TextSpan) -> Option<TextSpan> {
