@@ -31,6 +31,10 @@ const TESTS: &[Test] = &[
         renaming_the_hub_key_is_the_golden_edit_set,
     ),
     (
+        "a_model_that_ends_with_a_star_follows_a_rename_through_the_server",
+        a_model_that_ends_with_a_star_follows_a_rename_through_the_server,
+    ),
+    (
         "a_rename_inside_one_file_reads_the_text_on_screen",
         a_rename_inside_one_file_reads_the_text_on_screen,
     ),
@@ -667,6 +671,34 @@ fn renaming_the_hub_key_is_the_golden_edit_set() {
     assert_eq!(
         client.describe_edits(&from_reader, &[]),
         golden_edits(&report)
+    );
+    client.shutdown();
+}
+
+const REF_COUNTRY: &str = "models/raw_vault/ref_country.sql";
+const RANKED: &str = "models/marts/country_ranked.sql";
+const STAR_SECTION: &str = "a column that a model passes on with `*`";
+
+fn a_model_that_ends_with_a_star_follows_a_rename_through_the_server() {
+    let mut client = Client::start("star", &[]);
+    // `country_names` is `with final as (select * from ref_country) select * from final`:
+    // no edit in its file, its entry in YAML and the readers follow.
+    let country = client.text(REF_COUNTRY);
+    let at = Client::place(&country, "country_name from", 3);
+    let edit = client.rename(REF_COUNTRY, at, "title").unwrap();
+    assert_eq!(
+        client.describe_edits(&edit, &[]),
+        golden_edits(&golden(STAR_SECTION, 0))
+    );
+
+    // F2 on the name that `as` writes in the CTE: the model's column, and the order by
+    // of the last select that reads it.
+    let ranked = client.text(RANKED);
+    let at = Client::place(&ranked, "as label", 4);
+    let edit = client.rename(RANKED, at, "caption").unwrap();
+    assert_eq!(
+        client.describe_edits(&edit, &[]),
+        golden_edits(&golden(STAR_SECTION, 1))
     );
     client.shutdown();
 }

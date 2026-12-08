@@ -14,6 +14,9 @@ use s2_sql::{
     ParsedSql, SqlText, TextSpan, find_model_query, locate_span, parse_statements,
 };
 
+/// How a report names a subquery in `from` that has no alias.
+const UNNAMED_SUBQUERY: &str = "the subquery";
+
 /// Who reads the names of the items of a select.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Reader {
@@ -337,7 +340,7 @@ impl Visitor for Collector<'_> {
         {
             let reader = match alias {
                 Some(alias) => Reader::Named(alias.name.value.clone()),
-                None => Reader::Named("the subquery".to_string()),
+                None => Reader::Named(UNNAMED_SUBQUERY.to_string()),
             };
             self.query_readers
                 .insert(address(subquery.as_ref()), reader);

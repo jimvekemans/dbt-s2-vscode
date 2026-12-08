@@ -377,20 +377,20 @@ fn compare_model(
 pub(crate) fn sort_differences(found: &mut [Difference]) {
     found.sort_by_key(|difference| {
         let follows = u8::from(difference.kind.follows());
-        let (_, cause) =
-            match difference.kind {
-                DifferenceKind::Ambiguous { .. } => (0, 0),
-                DifferenceKind::ReadsOther { .. } => (0, 1),
-                DifferenceKind::Unresolved { .. }
-                | DifferenceKind::NotAColumn { .. } => (0, 2),
-                DifferenceKind::Issues { .. }
-                | DifferenceKind::DuplicateName { .. } => (0, 3),
-                DifferenceKind::Symbols { .. } => (0, 4),
-                DifferenceKind::NotRendered { .. }
-                | DifferenceKind::NotTraced
-                | DifferenceKind::Variants => (0, 5),
-                _ => (1, 5),
-            };
+        let (_, cause) = match difference.kind {
+            DifferenceKind::Ambiguous { .. } => (0, 0),
+            DifferenceKind::ReadsOther { .. } => (0, 1),
+            DifferenceKind::Unresolved { .. } | DifferenceKind::NotAColumn { .. } => {
+                (0, 2)
+            }
+            DifferenceKind::Issues { .. } => (0, 3),
+            DifferenceKind::DuplicateName { .. } => (0, 3),
+            DifferenceKind::Symbols { .. } => (0, 4),
+            DifferenceKind::NotRendered { .. }
+            | DifferenceKind::NotTraced
+            | DifferenceKind::Variants => (0, 5),
+            _ => (1, 5),
+        };
         (
             follows,
             difference.stands == Standing::WholeModel,
@@ -593,22 +593,7 @@ impl Sides<'_> {
                         .collect()
                 };
             let expected_transform = self.map_transform(before, &expected);
-            // A column read from several columns is a copy of each; whether it is
-            // `Copied` or `Renamed` follows the branch the transform is taken from.
-            let copies = |transform: s2_lineage::Transform| {
-                matches!(
-                    transform,
-                    s2_lineage::Transform::Copied | s2_lineage::Transform::Renamed
-                )
-            };
-            let several_inputs = before
-                .inputs
-                .iter()
-                .filter(|input| input.role == s2_lineage::InputRole::Value)
-                .count()
-                > 1;
-            let same_kind =
-                several_inputs && copies(expected_transform) && copies(after.transform);
+            let same_kind = is_copy_of_several_columns(before, after);
             if expected_transform != after.transform && !same_kind {
                 problems.push(format!(
                     "the column {} is now {:?}",
@@ -974,6 +959,25 @@ impl Sides<'_> {
             }
         }
     }
+}
+
+/// A column read from several columns is a copy of each; whether its transform is
+/// `Copied` or `Renamed` follows the branch it is taken from, so a rename may move it
+/// from the one to the other.
+fn is_copy_of_several_columns(
+    before: &s2_lineage::OutputColumn,
+    after: &s2_lineage::OutputColumn,
+) -> bool {
+    use s2_lineage::InputRole;
+    use s2_lineage::Transform::{Copied, Renamed};
+    let values = before
+        .inputs
+        .iter()
+        .filter(|input| input.role == InputRole::Value)
+        .count();
+    values > 1
+        && matches!(before.transform, Copied | Renamed)
+        && matches!(after.transform, Copied | Renamed)
 }
 
 fn usage_role(role: UsageRole) -> u8 {

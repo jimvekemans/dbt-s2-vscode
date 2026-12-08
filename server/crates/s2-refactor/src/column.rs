@@ -336,7 +336,14 @@ fn list_package_readers(ctx: &Context) -> Vec<HandPlace> {
                     && same_column(&symbol.name, &ctx.old);
                 if !spells
                     || matches!(
-                        read_targets(ctx, render, &[], symbol),
+                        read_targets(
+                            ctx,
+                            &SymbolRead {
+                                render,
+                                symbol,
+                                renamed_items: &RenamedItems::none(),
+                            }
+                        ),
                         TargetReads::None
                     )
                 {
@@ -483,7 +490,12 @@ struct ModelScan<'w> {
     /// The places of the old name that the by-hand places stand for, in other files.
     named_elsewhere: Vec<(PathBuf, TextSpan)>,
     /// The names in `using ( )` that the model has to have written with `on`.
-    usings: Vec<(String, TextSpan)>,
+    usings: Vec<UsingPlace>,
+}
+
+struct UsingPlace {
+    name: String,
+    at: TextSpan,
 }
 
 struct CallScan {
@@ -543,18 +555,21 @@ fn scan_model<'w>(ctx: &Context<'w>, node: &'w ProjectNode) -> ModelScan<'w> {
     let mut places: BTreeMap<TextSpan, Vec<Reading>> = BTreeMap::new();
     let mut call_reads: BTreeSet<TextSpan> = BTreeSet::new();
     for render in &view.renders {
-        let named: Vec<TextSpan> = find_named_items(ctx, &view, render)
-            .iter()
-            .map(|item| item.span)
-            .collect();
+        let renamed_items = RenamedItems::gather(ctx, &view, render);
         for symbol in &render.symbols {
-            use s2_lineage::SymbolKind::{Column, ColumnAlias};
-            let spells = matches!(symbol.kind, Column | ColumnAlias)
-                && same_column(&symbol.name, &ctx.old);
+            let spells = matches!(
+                symbol.kind,
+                s2_lineage::SymbolKind::Column | s2_lineage::SymbolKind::ColumnAlias
+            ) && same_column(&symbol.name, &ctx.old);
             if !spells {
                 continue;
             }
-            let meaning = match read_targets(ctx, render, &named, symbol) {
+            let read = SymbolRead {
+                render,
+                symbol,
+                renamed_items: &renamed_items,
+            };
+            let meaning = match read_targets(ctx, &read) {
                 TargetReads::All => Meaning::Renamed,
                 TargetReads::None => Meaning::Other,
                 TargetReads::Some => {
@@ -567,7 +582,10 @@ fn scan_model<'w>(ctx: &Context<'w>, node: &'w ProjectNode) -> ModelScan<'w> {
                             .iter()
                             .any(|using| using.at == symbol.at)
                         {
-                            scan.usings.push((symbol.name.clone(), at));
+                            scan.usings.push(UsingPlace {
+                                name: symbol.name.clone(),
+                                at,
+                            });
                         }
                     }
                     Meaning::Other
@@ -644,31 +662,51 @@ enum TargetReads {
     Some,
 }
 
-/// `named` are the items of the file that write the renamed column: a name that reads
-/// one of them reads the column too.
-fn read_targets(
-    ctx: &Context,
-    render: &RenderView,
-    named: &[TextSpan],
-    symbol: &Symbol,
-) -> TargetReads {
+/// The items of one rendering that write the renamed column.
+struct RenamedItems(Vec<TextSpan>);
+
+impl RenamedItems {
+    fn gather(ctx: &Context, view: &ModelView, render: &RenderView) -> RenamedItems {
+        let items = find_named_items(ctx, view, render);
+        RenamedItems(items.iter().map(|item| item.span).collect())
+    }
+
+    fn none() -> RenamedItems {
+        RenamedItems(Vec::new())
+    }
+
+    fn contains(&self, item: TextSpan) -> bool {
+        self.0.contains(&item)
+    }
+}
+
+/// A name of one rendering: what it reads is the renamed column when it is a project
+/// column that is renamed, or an item of the file that writes it.
+struct SymbolRead<'a> {
+    render: &'a RenderView<'a>,
+    symbol: &'a Symbol,
+    renamed_items: &'a RenamedItems,
+}
+
+fn read_targets(ctx: &Context, read: &SymbolRead) -> TargetReads {
     if ctx.file_alias.is_some() {
-        return match find_symbol_origin(ctx.world, render, symbol) {
-            Origin::Item(span) if named.contains(&span) => TargetReads::All,
+        return match find_symbol_origin(ctx.world, read.render, read.symbol) {
+            Origin::Item(span) if read.renamed_items.contains(span) => TargetReads::All,
             _ => TargetReads::None,
         };
     }
-    let reads: Vec<bool> = symbol
+    let reads: Vec<bool> = read
+        .symbol
         .targets
         .iter()
         .map(|target| {
             let single = Symbol {
                 targets: vec![target.clone()],
-                ..symbol.clone()
+                ..read.symbol.clone()
             };
-            match find_symbol_origin(ctx.world, render, &single) {
+            match find_symbol_origin(ctx.world, read.render, &single) {
                 Origin::Project(column) => ctx.renamed.contains(&column),
-                Origin::Item(span) => named.contains(&span),
+                Origin::Item(span) => read.renamed_items.contains(span),
                 Origin::Unknown => false,
             }
         })
@@ -827,44 +865,74 @@ fn find_named_items<'r>(
             found.push(item);
         }
     }
-    follow_written_by_macro(ctx, view, render, &mut found);
+    let rendering = Rendering {
+        world: ctx.world,
+        view,
+        render,
+    };
+    let sources = rendering.gather_macro_sources(&found);
+    found.extend(sources);
     found
 }
 
-/// An item that a macro writes names the column where the file cannot change it: the
-/// column is named where the item reads it from, and the call that writes the item is
-/// left to its arguments.
-fn follow_written_by_macro<'r>(
-    ctx: &Context,
-    view: &ModelView,
-    render: &'r RenderView,
-    found: &mut Vec<&'r Item>,
-) {
-    for _ in 0..8 {
-        let mut more: Vec<&'r Item> = Vec::new();
-        for item in found.iter() {
-            let ItemShape::Bare { name } = &item.shape else {
-                continue;
-            };
-            if matches!(view.find_place(render, *name), Place::Written(_)) {
-                continue;
-            }
-            let Some(symbol) = render.symbols.iter().find(|symbol| symbol.at == *name)
-            else {
-                continue;
-            };
-            if let Origin::Item(span) = find_symbol_origin(ctx.world, render, symbol)
-                && let Some(read) =
-                    render.syntax.items.iter().find(|item| item.span == span)
-                && !found.iter().chain(&more).any(|known| known.span == span)
-            {
-                more.push(read);
-            }
+/// How many items a column is followed through, from one that a macro writes to the
+/// item it reads.
+const MAX_MACRO_HOPS: usize = 8;
+
+/// One rendering of a model, with the places of its names in the template.
+struct Rendering<'a, 'r> {
+    world: &'a World<'a>,
+    view: &'a ModelView<'a>,
+    render: &'r RenderView<'r>,
+}
+
+impl<'r> Rendering<'_, 'r> {
+    /// The item that a macro-written item reads its column from: the macro's text is
+    /// not the file's to change, so the column is named where that item writes it.
+    fn find_macro_source(&self, item: &Item) -> Option<&'r Item> {
+        let ItemShape::Bare { name } = &item.shape else {
+            return None;
+        };
+        if matches!(self.view.find_place(self.render, *name), Place::Written(_)) {
+            return None;
         }
-        if more.is_empty() {
-            return;
+        let symbol = self
+            .render
+            .symbols
+            .iter()
+            .find(|symbol| symbol.at == *name)?;
+        let Origin::Item(span) = find_symbol_origin(self.world, self.render, symbol)
+        else {
+            return None;
+        };
+        self.render
+            .syntax
+            .items
+            .iter()
+            .find(|item| item.span == span)
+    }
+
+    /// The items that the macro-written items among `named` read from, hop after hop.
+    fn gather_macro_sources(&self, named: &[&'r Item]) -> Vec<&'r Item> {
+        let mut sources: Vec<&'r Item> = Vec::new();
+        let mut frontier: Vec<&'r Item> = named.to_vec();
+        for _ in 0..MAX_MACRO_HOPS {
+            frontier = frontier
+                .iter()
+                .filter_map(|item| self.find_macro_source(item))
+                .filter(|source| {
+                    !named
+                        .iter()
+                        .chain(&sources)
+                        .any(|known| known.span == source.span)
+                })
+                .collect();
+            if frontier.is_empty() {
+                break;
+            }
+            sources.extend(frontier.iter().copied());
         }
-        found.extend(more);
+        sources
     }
 }
 
@@ -1218,13 +1286,13 @@ fn prove_models(
 /// A model whose join is left to change by hand with `using ( )` and whose columns change
 /// with it says so, where the difference only says that they changed.
 fn refuse_scan(scan: &ModelScan, difference: &Difference) -> Refusal {
-    if let (DifferenceKind::Outputs { .. }, Some((name, span))) =
-        (&difference.kind, scan.usings.first())
+    if let DifferenceKind::Outputs { .. } = difference.kind
+        && let Some(using) = scan.usings.first()
     {
-        let at = scan.template.line_column(span.start);
+        let at = scan.template.line_column(using.at.start);
         return Refusal::UsingUnderStar {
             model: scan.node.name.clone(),
-            name: name.clone(),
+            name: using.name.clone(),
             at: FileLine {
                 file: scan.path.clone(),
                 line: at.line,
@@ -1758,10 +1826,7 @@ fn find_model_other_columns(ctx: &Context, view: &ModelView) -> Vec<TextSpan> {
     let mut other_calls: BTreeSet<TextSpan> = BTreeSet::new();
     let mut renamed_calls: BTreeSet<TextSpan> = BTreeSet::new();
     for render in &view.renders {
-        let named: Vec<TextSpan> = find_named_items(ctx, view, render)
-            .iter()
-            .map(|item| item.span)
-            .collect();
+        let renamed_items = RenamedItems::gather(ctx, view, render);
         for symbol in &render.symbols {
             let spells = symbol.kind == s2_lineage::SymbolKind::Column
                 && same_column(&symbol.name, &ctx.old)
@@ -1769,8 +1834,12 @@ fn find_model_other_columns(ctx: &Context, view: &ModelView) -> Vec<TextSpan> {
             if !spells {
                 continue;
             }
-            let other =
-                matches!(read_targets(ctx, render, &named, symbol), TargetReads::None);
+            let read = SymbolRead {
+                render,
+                symbol,
+                renamed_items: &renamed_items,
+            };
+            let other = matches!(read_targets(ctx, &read), TargetReads::None);
             match (view.find_place(render, symbol.at), other) {
                 (Place::Written(at), true) => known.push(at),
                 (Place::Jinja(call), true) => {

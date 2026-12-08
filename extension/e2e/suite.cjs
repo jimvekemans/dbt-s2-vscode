@@ -2797,6 +2797,11 @@ const HUB = "models/raw_vault/hub_customer.sql";
 const ORDERS_RV = "models/marts/customer_orders.sql";
 const LOST_RV = "models/marts/customer_orders_lost.sql";
 const SAT_ORDER = "models/raw_vault/sat_order.sql";
+const REF_COUNTRY = "models/raw_vault/ref_country.sql";
+const COUNTRY_RANKED = "models/marts/country_ranked.sql";
+const COUNTRY_NAMES = "models/marts/country_names.sql";
+const STAR_YML = "models/marts/marts.yml";
+const STAR_SECTION = "a column that a model passes on with `*`";
 
 /** The fenced blocks of a section of changes.md. */
 function changesGolden(section, index) {
@@ -3038,6 +3043,44 @@ async function renameChecks() {
     const differ = differingFromFixture();
     check(differ.length === 0, `differ from the fixture: ${differ}`);
     return { differ };
+  });
+
+  await step("rename 7: models that end with select * from final: the column, the YAML and the name the last select reads follow", async () => {
+    // country_names is `with final as (select * from ref_country) select * from final`, with a
+    // contract and a constraint in marts.yml; country_ranked reads `label` in its order by.
+    const report = changesGolden(STAR_SECTION, 0);
+    await open(REF_COUNTRY);
+    const pos = cursor(1, "country_name", "country_name");
+    const [edit] = await timed(() => vscode.commands.executeCommand("vscode.executeDocumentRenameProvider", editor().document.uri, pos, "title"));
+    const found = (await describeEdits(edit)).filter((line) => !/ 0?\d+:\d+  → $/.test(line));
+    const expected = goldenEdits(report);
+    check(JSON.stringify([...found].sort()) === JSON.stringify([...expected].sort()), `edits ${JSON.stringify(found)} against ${JSON.stringify(expected)}`);
+    check(found.some((line) => line.startsWith(`${STAR_YML} 37:15 country_name → title`)), `the entry of country_names in YAML: ${JSON.stringify(found)}`);
+    check(!found.some((line) => line.startsWith(COUNTRY_NAMES)), "country_names gets no edit in its file: its star passes the name on");
+
+    // F2 on the name that `as` writes in the CTE: the model's column, and its order by.
+    const ranked = changesGolden(STAR_SECTION, 1);
+    const ed = await open(COUNTRY_RANKED);
+    const labelAt = cursor(2, "label");
+    const [rankedEdit] = await timed(() => vscode.commands.executeCommand("vscode.executeDocumentRenameProvider", ed.document.uri, labelAt, "caption"));
+    const rankedFound = await describeEdits(rankedEdit);
+    check(JSON.stringify(rankedFound) === JSON.stringify(goldenEdits(ranked)), `edits ${JSON.stringify(rankedFound)}`);
+    await renameByKeys("caption");
+    await waitFor(() => ed.document.lineAt(5).text === "order by caption", 15000, "the order by renamed with the CTE's column");
+    check(ed.document.lineAt(1).text.endsWith("as caption"), `line 2: ${ed.document.lineAt(1).text}`);
+    check(!(await bodyText()).includes("Refactor Preview"), "no preview for a change inside one file");
+    const shotName = shot("rename 7 star model column and order by");
+    // The model's column is a change that leaves the file when it is planned: it reads the
+    // saved project, so the file is saved and read again before the name goes back.
+    await ed.document.save();
+    await sleep(800);
+    await allRead();
+    cursor(2, "caption");
+    await renameByKeys("label");
+    await waitFor(() => ed.document.lineAt(5).text === "order by label", 15000, "the order by renamed back");
+    await ed.document.save();
+    check(differingFromFixture().length === 0, `differ: ${differingFromFixture()}`);
+    return { edits: found.length, rankedEdits: rankedFound.length, shot: shotName };
   });
 }
 

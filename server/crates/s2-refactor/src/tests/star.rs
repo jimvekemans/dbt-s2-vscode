@@ -15,52 +15,63 @@ use crate::{
 const GOLDEN: &str = "a column that a model passes on with `*`";
 const MARTS_YML: &str = "models/marts/marts.yml";
 
-/// What each model returns: every output column with the columns it reads.
-type Shape = BTreeMap<String, Vec<(String, BTreeSet<(String, String)>)>>;
+/// A column of a relation, as a model reads it.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+struct ReadColumn {
+    relation: String,
+    column: String,
+}
+
+/// A column a model returns, and the columns it is read from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ReturnedColumn {
+    name: String,
+    read_from: BTreeSet<ReadColumn>,
+}
+
+/// What each model returns, by the name of the model.
+type Shape = BTreeMap<String, Vec<ReturnedColumn>>;
+
+/// The new names of the columns a change renames: where models read them, and where
+/// the models that own them return them.
+struct NewNames {
+    read: BTreeMap<ReadColumn, String>,
+    returned: BTreeMap<ReadColumn, String>,
+}
 
 fn read_shape(vault: &Vault) -> Shape {
     let mut shape = Shape::new();
     for node in vault.project.snapshot.enabled_nodes() {
-        let Some(lineage) = vault.project.lineage.find_node(&node.id) else {
+        let lineage = vault.project.lineage.find_node(&node.id);
+        let Some(variant) = lineage.and_then(|lineage| lineage.variants.first()) else {
             continue;
         };
-        let Some(variant) = lineage.variants.first() else {
-            continue;
-        };
-        let outputs = variant
-            .lineage
-            .outputs
-            .iter()
-            .map(|output| {
-                let reads = output
-                    .inputs
-                    .iter()
-                    .map(|input| {
-                        (
-                            format!(
-                                "{}.{}",
-                                input.column.relation.database,
-                                input.column.relation.table
-                            ),
-                            input.column.column.to_lowercase(),
-                        )
-                    })
-                    .collect();
-                (output.name.to_lowercase(), reads)
-            })
-            .collect();
-        shape.insert(node.name.clone(), outputs);
+        let columns = variant.lineage.outputs.iter().map(describe_returned_column);
+        shape.insert(node.name.clone(), columns.collect());
     }
     shape
 }
 
-/// The project after the change reads what it read before: each model returns its columns
-/// from the columns it read, the renamed ones under the new name, and no YAML entry lists
-/// a column its model does not return.
-fn check_same_after(vault: &Vault, changes: &ChangeSet) -> Result<(), String> {
+fn describe_returned_column(output: &s2_lineage::OutputColumn) -> ReturnedColumn {
+    let read_from = output.inputs.iter().map(|input| {
+        let relation = &input.column.relation;
+        ReadColumn {
+            relation: format!("{}.{}", relation.database, relation.table),
+            column: input.column.column.to_lowercase(),
+        }
+    });
+    ReturnedColumn {
+        name: output.name.to_lowercase(),
+        read_from: read_from.collect(),
+    }
+}
+
+fn gather_new_names(vault: &Vault, changes: &ChangeSet) -> NewNames {
     let nodes = &vault.project.snapshot.nodes;
-    let mut read_as: BTreeMap<(String, String), String> = BTreeMap::new();
-    let mut returned_as: BTreeMap<(String, String), String> = BTreeMap::new();
+    let mut names = NewNames {
+        read: BTreeMap::new(),
+        returned: BTreeMap::new(),
+    };
     for renamed in &changes.renamed_columns {
         let Some(node) = nodes.get(&renamed.column.node) else {
             continue;
@@ -68,43 +79,57 @@ fn check_same_after(vault: &Vault, changes: &ChangeSet) -> Result<(), String> {
         let column = renamed.column.column.to_lowercase();
         let new = renamed.new_name.to_lowercase();
         let relation = format!("{}.{}", node.relation.database, node.relation.table);
-        read_as.insert((relation, column.clone()), new.clone());
-        returned_as.insert((node.name.clone(), column), new);
-    }
-    let after = apply_change(vault, changes);
-    let now = read_shape(&after);
-    for (model, outputs) in &read_shape(vault) {
-        let expected: Vec<(String, BTreeSet<(String, String)>)> = outputs
-            .iter()
-            .map(|(name, reads)| {
-                let name = returned_as
-                    .get(&(model.clone(), name.clone()))
-                    .unwrap_or(name)
-                    .clone();
-                let reads = reads
-                    .iter()
-                    .map(|read| {
-                        let new = read_as.get(read).unwrap_or(&read.1).clone();
-                        (read.0.clone(), new)
-                    })
-                    .collect();
-                (name, reads)
-            })
-            .collect();
-        if now.get(model) != Some(&expected) {
-            return Err(format!(
-                "{model}: expected {expected:?}, read {:?}",
-                now.get(model)
-            ));
-        }
-    }
-    for node in after.project.snapshot.enabled_nodes() {
-        let Some(lineage) = after.project.lineage.find_node(&node.id) else {
-            continue;
+        let read = ReadColumn {
+            relation,
+            column: column.clone(),
         };
+        let returned = ReadColumn {
+            relation: node.name.clone(),
+            column,
+        };
+        names.read.insert(read, new.clone());
+        names.returned.insert(returned, new);
+    }
+    names
+}
+
+/// What a model returns before the change, with the renamed columns under their new names.
+fn prepare_expected(
+    model: &str,
+    before: &[ReturnedColumn],
+    names: &NewNames,
+) -> Vec<ReturnedColumn> {
+    let rename_read = |read: &ReadColumn| ReadColumn {
+        relation: read.relation.clone(),
+        column: names.read.get(read).unwrap_or(&read.column).clone(),
+    };
+    before
+        .iter()
+        .map(|column| {
+            let returned = ReadColumn {
+                relation: model.to_string(),
+                column: column.name.clone(),
+            };
+            ReturnedColumn {
+                name: names
+                    .returned
+                    .get(&returned)
+                    .unwrap_or(&column.name)
+                    .clone(),
+                read_from: column.read_from.iter().map(rename_read).collect(),
+            }
+        })
+        .collect()
+}
+
+fn check_yaml_lists_returned_columns(vault: &Vault) -> Result<(), String> {
+    for node in vault.project.snapshot.enabled_nodes() {
+        let lineage = vault.project.lineage.find_node(&node.id);
+        let is_model = node.kind == s2_project::NodeKind::Model;
         for declared in &node.declared_columns {
-            let is_model = node.kind == s2_project::NodeKind::Model;
-            if is_model && lineage.find_column(&declared.name).is_none() {
+            let returned = lineage
+                .is_some_and(|lineage| lineage.find_column(&declared.name).is_some());
+            if is_model && lineage.is_some() && !returned {
                 return Err(format!(
                     "{}: the YAML lists {}, which it does not return",
                     node.name, declared.name
@@ -113,6 +138,25 @@ fn check_same_after(vault: &Vault, changes: &ChangeSet) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+/// The project after the change reads what it read before: each model returns its columns
+/// from the columns it read, the renamed ones under the new name, and no YAML entry lists
+/// a column its model does not return.
+fn check_same_after(vault: &Vault, changes: &ChangeSet) -> Result<(), String> {
+    let names = gather_new_names(vault, changes);
+    let after = apply_change(vault, changes);
+    let now = read_shape(&after);
+    for (model, before) in &read_shape(vault) {
+        let expected = prepare_expected(model, before, &names);
+        if now.get(model) != Some(&expected) {
+            return Err(format!(
+                "{model}: expected {expected:?}, read {:?}",
+                now.get(model)
+            ));
+        }
+    }
+    check_yaml_lists_returned_columns(&after)
 }
 
 fn sentence(refusal: Result<ChangeSet, Refusal>) -> String {
@@ -190,44 +234,50 @@ fn a_name_the_star_select_reads_from_its_cte_follows_the_column() {
     );
 }
 
-const STAR_SHAPES: &[(&str, &str)] = &[
-    (
-        "a CTE that names the columns, then a star",
-        "with final as (\n    select hub_customer_hkey, customer_bk from {{ ref('hub_customer') }}\n)\nselect * from final\n",
-    ),
-    (
-        "a CTE that is a star, then a star",
-        "with final as (\n    select * from {{ ref('hub_customer') }}\n)\nselect * from final\n",
-    ),
-    (
-        "a star over a model",
-        "select * from {{ ref('hub_customer') }}\n",
-    ),
-    (
-        "a star with a model's alias, and more items",
-        "select h.*, s.customer_name\nfrom {{ ref('hub_customer') }} as h\njoin {{ ref('sat_customer') }} as s on s.hub_customer_hkey = h.hub_customer_hkey\n",
-    ),
-    (
-        "a chain of CTEs that are stars, read in the last select",
-        "with a as (select * from {{ ref('hub_customer') }}),\nb as (select a.*, 1 as one from a)\nselect * from b where hub_customer_hkey <> '' order by customer_bk\n",
-    ),
-    (
-        "a window over the column and a star",
-        "select *, row_number() over (partition by customer_bk order by hub_customer_hkey) as rn\nfrom {{ ref('hub_customer') }}\n",
-    ),
-    (
-        "a subquery that is a star",
-        "select * from (select * from {{ ref('hub_customer') }}) as t where t.hub_customer_hkey <> ''\n",
-    ),
-    (
-        "a union of stars",
-        "select * from {{ ref('hub_customer') }}\nunion all\nselect * from {{ ref('customers_current') }}\n",
-    ),
+/// A model's SQL, and what it is a case of.
+struct SqlCase {
+    what: &'static str,
+    sql: &'static str,
+}
+
+const STAR_SHAPES: &[SqlCase] = &[
+    SqlCase {
+        what: "a CTE that names the columns, then a star",
+        sql: "with final as (\n    select hub_customer_hkey, customer_bk from {{ ref('hub_customer') }}\n)\nselect * from final\n",
+    },
+    SqlCase {
+        what: "a CTE that is a star, then a star",
+        sql: "with final as (\n    select * from {{ ref('hub_customer') }}\n)\nselect * from final\n",
+    },
+    SqlCase {
+        what: "a star over a model",
+        sql: "select * from {{ ref('hub_customer') }}\n",
+    },
+    SqlCase {
+        what: "a star with a model's alias, and more items",
+        sql: "select h.*, s.customer_name\nfrom {{ ref('hub_customer') }} as h\njoin {{ ref('sat_customer') }} as s on s.hub_customer_hkey = h.hub_customer_hkey\n",
+    },
+    SqlCase {
+        what: "a chain of CTEs that are stars, read in the last select",
+        sql: "with a as (select * from {{ ref('hub_customer') }}),\nb as (select a.*, 1 as one from a)\nselect * from b where hub_customer_hkey <> '' order by customer_bk\n",
+    },
+    SqlCase {
+        what: "a window over the column and a star",
+        sql: "select *, row_number() over (partition by customer_bk order by hub_customer_hkey) as rn\nfrom {{ ref('hub_customer') }}\n",
+    },
+    SqlCase {
+        what: "a subquery that is a star",
+        sql: "select * from (select * from {{ ref('hub_customer') }}) as t where t.hub_customer_hkey <> ''\n",
+    },
+    SqlCase {
+        what: "a union of stars",
+        sql: "select * from {{ ref('hub_customer') }}\nunion all\nselect * from {{ ref('customers_current') }}\n",
+    },
 ];
 
 #[test]
 fn every_shape_that_ends_with_a_star_reads_the_same_after_a_rename() {
-    for (what, sql) in STAR_SHAPES {
+    for SqlCase { what, sql } in STAR_SHAPES {
         let vault = Vault::rename_vault().with_files(&[
             ("models/star/passes.sql", sql),
             (
@@ -250,44 +300,44 @@ fn every_shape_that_ends_with_a_star_reads_the_same_after_a_rename() {
     }
 }
 
-const NAMED_BY_AS: &[(&str, &str)] = &[
-    (
-        "order by",
-        "with final as (select hub_customer_hkey as k, customer_bk from {{ ref('hub_customer') }})\nselect * from final order by k\n",
-    ),
-    (
-        "where",
-        "with a as (select hub_customer_hkey as k, customer_bk from {{ ref('hub_customer') }})\nselect * from a where k <> ''\n",
-    ),
-    (
-        "a CTE between that is a star",
-        "with a as (select hub_customer_hkey as k, customer_bk from {{ ref('hub_customer') }}),\nb as (select * from a where k <> '')\nselect * from b\n",
-    ),
-    (
-        "a qualified name and a window",
-        "with final as (select hub_customer_hkey as k, customer_bk from {{ ref('hub_customer') }})\nselect final.*, row_number() over (partition by final.k order by customer_bk) as rn from final\n",
-    ),
-    (
-        "a join on the name",
-        "with final as (select hub_customer_hkey as k, customer_bk from {{ ref('hub_customer') }})\nselect * from final as f join {{ ref('sat_customer') }} as s on s.hub_customer_hkey = f.k\n",
-    ),
-    (
-        "group by and having",
-        "with final as (select hub_customer_hkey as k, customer_bk from {{ ref('hub_customer') }})\nselect * from final group by k, customer_bk having count(*) > 0\n",
-    ),
-    (
-        "a subquery that is a star",
-        "select * from (select hub_customer_hkey as k, customer_bk from {{ ref('hub_customer') }}) as t where t.k <> ''\n",
-    ),
-    (
-        "the alias of the last select itself",
-        "select hub_customer_hkey as k, customer_bk from {{ ref('hub_customer') }} order by k\n",
-    ),
+const NAMED_BY_AS: &[SqlCase] = &[
+    SqlCase {
+        what: "order by",
+        sql: "with final as (select hub_customer_hkey as k, customer_bk from {{ ref('hub_customer') }})\nselect * from final order by k\n",
+    },
+    SqlCase {
+        what: "where",
+        sql: "with a as (select hub_customer_hkey as k, customer_bk from {{ ref('hub_customer') }})\nselect * from a where k <> ''\n",
+    },
+    SqlCase {
+        what: "a CTE between that is a star",
+        sql: "with a as (select hub_customer_hkey as k, customer_bk from {{ ref('hub_customer') }}),\nb as (select * from a where k <> '')\nselect * from b\n",
+    },
+    SqlCase {
+        what: "a qualified name and a window",
+        sql: "with final as (select hub_customer_hkey as k, customer_bk from {{ ref('hub_customer') }})\nselect final.*, row_number() over (partition by final.k order by customer_bk) as rn from final\n",
+    },
+    SqlCase {
+        what: "a join on the name",
+        sql: "with final as (select hub_customer_hkey as k, customer_bk from {{ ref('hub_customer') }})\nselect * from final as f join {{ ref('sat_customer') }} as s on s.hub_customer_hkey = f.k\n",
+    },
+    SqlCase {
+        what: "group by and having",
+        sql: "with final as (select hub_customer_hkey as k, customer_bk from {{ ref('hub_customer') }})\nselect * from final group by k, customer_bk having count(*) > 0\n",
+    },
+    SqlCase {
+        what: "a subquery that is a star",
+        sql: "select * from (select hub_customer_hkey as k, customer_bk from {{ ref('hub_customer') }}) as t where t.k <> ''\n",
+    },
+    SqlCase {
+        what: "the alias of the last select itself",
+        sql: "select hub_customer_hkey as k, customer_bk from {{ ref('hub_customer') }} order by k\n",
+    },
 ];
 
 #[test]
 fn a_column_named_by_as_and_read_by_name_in_the_last_select_is_renamed_there_too() {
-    for (what, sql) in NAMED_BY_AS {
+    for SqlCase { what, sql } in NAMED_BY_AS {
         let vault = Vault::rename_vault().with_files(&[
             ("models/star/named.sql", sql),
             (
