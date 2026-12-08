@@ -303,7 +303,7 @@ fn a_model_that_links_outside_the_project_is_left_to_change_by_hand() {
         one_line(&ran.stdout).contains(
             "models/marts/dim_customer.sql:2:15 models/marts/dim_customer.sql is a link to \
              a file outside the project, and a rename does not write there: change \
-             hub_customer_hkey to customer_hkey as hub_customer_hkey here."
+             hub_customer_hkey to customer_hkey here."
         ),
         "{}",
         ran.stdout
@@ -364,7 +364,7 @@ fn a_snapshot_a_set_list_and_a_macro_list_argument_are_places_to_change_by_hand(
         "models/marts/m_set.sql:2:8 {{ keys | join(', ') }} writes hub_customer_hkey \
          here, and the name stands in the {% set %} at models/marts/m_set.sql:1:17. The \
          model has an error at this place until it is changed.",
-        "23 other places spell hub_customer_hkey",
+        "20 other places spell hub_customer_hkey",
     ] {
         assert!(report.contains(expected), "{expected}\n{}", ran.stdout);
     }

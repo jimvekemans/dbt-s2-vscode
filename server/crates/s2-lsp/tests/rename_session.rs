@@ -31,8 +31,8 @@ const TESTS: &[Test] = &[
         renaming_the_hub_key_is_the_golden_edit_set,
     ),
     (
-        "a_model_that_ends_with_a_star_follows_a_rename_through_the_server",
-        a_model_that_ends_with_a_star_follows_a_rename_through_the_server,
+        "a_model_that_ends_with_a_star_writes_it_out_and_the_rename_follows_through_the_server",
+        a_model_that_ends_with_a_star_writes_it_out_and_the_rename_follows_through_the_server,
     ),
     (
         "a_rename_inside_one_file_reads_the_text_on_screen",
@@ -503,7 +503,7 @@ impl Client {
                 lines.push(format!(
                     "{file} {}:{column} {} → {}",
                     line + 1,
-                    &text[from..to],
+                    one_line(&text[from..to]),
                     one_line(text_edit["newText"].as_str().unwrap())
                 ));
             }
@@ -628,7 +628,7 @@ fn renaming_the_hub_key_is_the_golden_edit_set() {
     let description = annotation["description"].as_str().unwrap();
     assert!(
         description.starts_with(
-            "25 edits in 11 files · 1 place to change by hand · 1 place to look at · 23 other places"
+            "28 edits in 12 files · 1 place to change by hand · 1 place to look at · 20 other places"
         ),
         "{description}"
     );
@@ -657,7 +657,7 @@ fn renaming_the_hub_key_is_the_golden_edit_set() {
         look_at[0]["place"],
         "models/raw_vault/hub_customer.yml:5:40"
     );
-    assert_eq!(places["edits"].as_array().unwrap().len(), 25);
+    assert_eq!(places["edits"].as_array().unwrap().len(), 28);
     assert_eq!(places["notes"].as_array().unwrap().len(), 1);
 
     let dim = client.text(DIM);
@@ -675,30 +675,30 @@ fn renaming_the_hub_key_is_the_golden_edit_set() {
     client.shutdown();
 }
 
-const REF_COUNTRY: &str = "models/raw_vault/ref_country.sql";
+const MARTS_YML: &str = "models/marts/marts.yml";
 const RANKED: &str = "models/marts/country_ranked.sql";
 const STAR_SECTION: &str = "a column that a model passes on with `*`";
 
-fn a_model_that_ends_with_a_star_follows_a_rename_through_the_server() {
+fn a_model_that_ends_with_a_star_writes_it_out_and_the_rename_follows_through_the_server() {
     let mut client = Client::start("star", &[]);
     // `country_names` is `with final as (select * from ref_country) select * from final`:
-    // no edit in its file, its entry in YAML and the readers follow.
-    let country = client.text(REF_COUNTRY);
-    let at = Client::place(&country, "country_name from", 3);
-    let edit = client.rename(REF_COUNTRY, at, "title").unwrap();
+    // the new name begins in the model, whose star is written out; the readers follow.
+    let marts = client.text(MARTS_YML);
+    let at = Client::place(&marts, "- name: country_name\n        description", 10);
+    let edit = client.rename(MARTS_YML, at, "title").unwrap();
     assert_eq!(
         client.describe_edits(&edit, &[]),
         golden_edits(&golden(STAR_SECTION, 0))
     );
 
-    // F2 on the name that `as` writes in the CTE: the model's column, and the order by
-    // of the last select that reads it.
+    // F2 on the name that `as` writes in the CTE: the new name begins there, and the
+    // order by of the last select that reads it follows.
     let ranked = client.text(RANKED);
     let at = Client::place(&ranked, "as label", 4);
     let edit = client.rename(RANKED, at, "caption").unwrap();
     assert_eq!(
         client.describe_edits(&edit, &[]),
-        golden_edits(&golden(STAR_SECTION, 1))
+        golden_edits(&golden(STAR_SECTION, 2))
     );
     client.shutdown();
 }
@@ -1113,7 +1113,7 @@ fn a_model_saved_with_a_byte_order_mark_is_renamed_where_the_editor_shows_it() {
     let edit = client.rename(HUB, HUB_KEY, "customer_hkey").unwrap();
     let edits = client.describe_edits(&edit, &[(MARKED, shown)]);
     let expected =
-        format!("{MARKED} 1:8 hub_customer_hkey → customer_hkey as hub_customer_hkey");
+        format!("{MARKED} 1:8 hub_customer_hkey → customer_hkey");
     assert!(edits.contains(&expected), "{edits:#?}");
 
     client.open(MARKED, shown);

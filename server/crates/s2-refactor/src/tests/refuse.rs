@@ -320,3 +320,31 @@ fn a_rename_that_leaves_the_file_needs_the_files_it_changes_saved() {
     );
     let _ = Thing::Macro(String::new());
 }
+
+#[test]
+fn a_cte_column_that_reaches_the_yaml_leaves_the_file_and_needs_it_saved() {
+    let vault = Vault::rename_vault();
+    let file = "models/marts/customer_orders.sql";
+    let text = vault
+        .text(file)
+        .replacen("details as (", "-- note\ndetails as (", 1);
+    let screen = Screen::open(&vault, file, &text);
+    let world = screen.world();
+    let offset = text
+        .match_indices("customers.hub_customer_hkey")
+        .nth(3)
+        .unwrap()
+        .0
+        + 10;
+    let found = crate::find_thing(&world, Path::new(file), offset).unwrap();
+    assert!(
+        matches!(found.thing, Thing::FileColumn { .. }),
+        "{:?}",
+        found.thing
+    );
+    let refused = plan_rename(&world, &found.thing, NEW).unwrap_err();
+    assert_eq!(
+        describe_refusal(&refused),
+        "models/marts/customer_orders.sql has changes that are not saved. A rename that leaves the file reads the saved project."
+    );
+}
