@@ -2,9 +2,10 @@
 
 use std::path::Path;
 
-use super::column::{NEW, OLD, rename_column};
+use super::column::{NEW, OLD, Written, rename_column};
 use super::find::find_at;
 use super::golden::{apply_change, golden};
+use super::renderer::Read;
 use super::star::{check_same_after, hand_over, reasons, sentence};
 use super::vault::Vault;
 use crate::{ChangeSet, describe_change_set, plan_rename};
@@ -285,4 +286,77 @@ fn a_join_using_the_column_where_both_sides_are_renamed_is_written_with_the_new_
             "{relation}"
         );
     }
+}
+
+/// What the engine renders for a model that reads the ephemeral model `eph`: its select
+/// is wrapped, and the ephemeral model stands in front of it as a CTE.
+fn render_reading_ephemeral(text: &str) -> Vec<s2_project::CompiledRender> {
+    let tag = "{{ ref('eph') }}";
+    let (before, after) = text.split_once(tag).unwrap();
+    let mut written = Written::new();
+    written.compiled.push_str(
+        "with __dbt__cte__eph as (\n\nselect * from `analytics`.`hub_customer`\n)\n-- EPHEMERAL-SELECT-WRAPPER-START\nselect * from (\n",
+    );
+    written.literal(before);
+    written.call(tag, "__dbt__cte__eph");
+    written.literal(after);
+    written
+        .compiled
+        .push_str("-- EPHEMERAL-SELECT-WRAPPER-END\n) as reads_eph");
+    let source_map = s2_sourcemap::SourceMap::from_render_spans(
+        &written.spans,
+        &written.template,
+        &written.compiled,
+    );
+    vec![s2_project::CompiledRender {
+        variant: s2_project::RenderVariant::Normal,
+        sql: written.compiled,
+        compiled_path: None,
+        source_map: Some(source_map),
+    }]
+}
+
+#[test]
+fn an_ephemeral_model_is_listed_as_itself_and_its_reader_by_its_own_name() {
+    let mut files = super::vault::read_fixture_files("rename_vault");
+    for (path, text) in [
+        (
+            "models/star/eph.sql",
+            "select * from {{ ref('hub_customer') }}\n",
+        ),
+        (
+            "models/star/eph.yml",
+            "version: 2\n\nmodels:\n  - name: eph\n    config:\n      materialized: ephemeral\n",
+        ),
+        (
+            "models/star/reads_eph.sql",
+            "select f.hub_customer_hkey, f.customer_bk from {{ ref('eph') }} f\n",
+        ),
+    ] {
+        files.insert(path.into(), text.to_string());
+    }
+    let mut overrides = std::collections::BTreeMap::new();
+    let render: super::renderer::Override =
+        std::rc::Rc::new(|text: &str| render_reading_ephemeral(text));
+    overrides.insert(
+        "reads_eph".to_string(),
+        (render, vec![Read::Model("eph".into())]),
+    );
+    let vault = Vault::from_files_with(files, overrides);
+    let changes = hand_over(rename_column(&vault, "hub_customer", OLD, NEW));
+    let listed: Vec<(&str, Option<&str>)> = changes
+        .renamed_columns
+        .iter()
+        .filter(|renamed| {
+            renamed.shown.starts_with("eph.") || renamed.shown.starts_with("reads_eph.")
+        })
+        .map(|renamed| (renamed.shown.as_str(), renamed.why.as_deref()))
+        .collect();
+    assert_eq!(
+        listed,
+        [
+            ("eph.hub_customer_hkey", Some("reads it with select *")),
+            ("reads_eph.hub_customer_hkey", Some("copies it")),
+        ]
+    );
 }

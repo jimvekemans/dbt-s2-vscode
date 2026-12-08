@@ -306,50 +306,89 @@ impl Renaming<'_> {
         item: &Item,
         why: &str,
     ) -> Vec<RenamedColumn> {
-        let renamed =
-            |column: ColumnId, holder: ColumnHolder, shown: String| RenamedColumn {
-                column,
-                holder,
-                shown,
-                new_name: self.new.to_string(),
-                why: Some(why.to_string()),
-            };
-        match &item.reader {
-            Reader::Model => render
-                .lineage
-                .outputs
-                .iter()
-                .filter(|output| {
-                    s2_sql::locate_span(&render.compiled, output.defined_at)
-                        == Some(item.span)
-                        && (item.shape != ItemShape::Wildcard
-                            || same_column(&output.name, self.old))
-                })
-                .map(|output| {
-                    let column = ColumnId::new(&view.node.id, &output.name);
-                    let shown = self.show_relation_column(&column);
-                    renamed(column, ColumnHolder::Relation, shown)
-                })
+        let written = self.find_item_name(render, item);
+        let columns = match &item.reader {
+            Reader::Model => self
+                .find_returned_columns(view, render, item)
+                .into_iter()
+                .map(|column| self.describe_relation_column(column))
                 .collect(),
-            Reader::Named(holder) => {
-                let written = match &item.shape {
-                    ItemShape::Bare { name } => {
-                        render.compiled.slice(*name).to_string()
-                    }
-                    ItemShape::Aliased { alias, .. } => {
-                        render.compiled.slice(*alias).to_string()
-                    }
-                    _ => self.old.to_string(),
-                };
-                let holder = match holder.as_str() {
-                    UNNAMED_SUBQUERY => "(subquery)",
-                    named => named,
-                };
-                let shown = format!("{}.{holder}.{written}", view.node.name);
+            Reader::Named(holder) if render.wraps_model(holder, &view.node.name) => {
                 let column = ColumnId::new(&view.node.id, &written);
-                vec![renamed(column, ColumnHolder::Query, shown)]
+                vec![self.describe_relation_column(column)]
+            }
+            Reader::Named(holder) => {
+                vec![self.describe_query_column(view, holder, &written)]
             }
             Reader::Position | Reader::Compared | Reader::Nobody => Vec::new(),
+        };
+        columns
+            .into_iter()
+            .map(|column| RenamedColumn {
+                why: Some(why.to_string()),
+                ..column
+            })
+            .collect()
+    }
+
+    /// The columns of the model that the item gives, by the outputs the lineage places at it.
+    fn find_returned_columns(
+        &self,
+        view: &ModelView,
+        render: &RenderView,
+        item: &Item,
+    ) -> Vec<ColumnId> {
+        render
+            .lineage
+            .outputs
+            .iter()
+            .filter(|output| {
+                s2_sql::locate_span(&render.compiled, output.defined_at)
+                    == Some(item.span)
+                    && (item.shape != ItemShape::Wildcard
+                        || same_column(&output.name, self.old))
+            })
+            .map(|output| ColumnId::new(&view.node.id, &output.name))
+            .collect()
+    }
+
+    /// The name an item gives its column, as written; a `*` passes on the old name.
+    fn find_item_name(&self, render: &RenderView, item: &Item) -> String {
+        match &item.shape {
+            ItemShape::Bare { name } => render.compiled.slice(*name).to_string(),
+            ItemShape::Aliased { alias, .. } => {
+                render.compiled.slice(*alias).to_string()
+            }
+            ItemShape::Computed | ItemShape::Wildcard => self.old.to_string(),
+        }
+    }
+
+    fn describe_relation_column(&self, column: ColumnId) -> RenamedColumn {
+        RenamedColumn {
+            shown: self.show_relation_column(&column),
+            column,
+            holder: ColumnHolder::Relation,
+            new_name: self.new.to_string(),
+            why: None,
+        }
+    }
+
+    fn describe_query_column(
+        &self,
+        view: &ModelView,
+        holder: &str,
+        written: &str,
+    ) -> RenamedColumn {
+        let holder = match holder {
+            UNNAMED_SUBQUERY => "(subquery)",
+            named => named,
+        };
+        RenamedColumn {
+            shown: format!("{}.{holder}.{written}", view.node.name),
+            column: ColumnId::new(&view.node.id, written),
+            holder: ColumnHolder::Query,
+            new_name: self.new.to_string(),
+            why: None,
         }
     }
 

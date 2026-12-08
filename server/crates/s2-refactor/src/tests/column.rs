@@ -573,14 +573,14 @@ fn other_text_in_the_yaml_entry_is_listed_to_look_at() {
 }
 
 /// A template and its render written by hand, with the spans a renderer records.
-struct Written {
-    template: String,
-    compiled: String,
-    spans: s2_sourcemap::RenderSpans,
+pub(crate) struct Written {
+    pub template: String,
+    pub compiled: String,
+    pub spans: s2_sourcemap::RenderSpans,
 }
 
 impl Written {
-    fn new() -> Written {
+    pub fn new() -> Written {
         Written {
             template: String::new(),
             compiled: String::new(),
@@ -588,13 +588,13 @@ impl Written {
         }
     }
 
-    fn tag(&mut self, text: &str) -> TextSpan {
+    pub fn tag(&mut self, text: &str) -> TextSpan {
         let start = self.template.len();
         self.template.push_str(text);
         TextSpan::new(start, self.template.len())
     }
 
-    fn literal(&mut self, text: &str) -> TextSpan {
+    pub fn literal(&mut self, text: &str) -> TextSpan {
         let span = self.tag(text);
         self.repeat_literal(span);
         span
@@ -614,7 +614,7 @@ impl Written {
         }
     }
 
-    fn call(&mut self, call: &str, output: &str) -> TextSpan {
+    pub fn call(&mut self, call: &str, output: &str) -> TextSpan {
         let template = self.tag(call);
         self.repeat_call(template, output);
         template
