@@ -59,7 +59,7 @@ export const PLAN_TEXT = {
   "legend-shape": "Shapes rows",
   "legend-move": "Moves rows between leaves",
   diagram: "Query plan",
-  help: "Arrow keys move between steps: up to the step it feeds, down to a step that feeds it, left and right along a row. Enter shows the step's details.",
+  help: "The up, down, left and right keys move between steps: up to the step it feeds, down to a step that feeds it, left and right along a row. Enter shows the step's details.",
 } as const;
 
 export const MOVES_BANNER = "Moves rows between leaves";
