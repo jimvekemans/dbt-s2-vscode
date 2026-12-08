@@ -597,14 +597,20 @@ async function editorChecks() {
     const renamed = path.join(one, "models/marts/order_totals_renamed.sql");
     await vscode.commands.executeCommand("workbench.action.closeAllEditors");
     await vscode.workspace.fs.rename(vscode.Uri.file(totals), vscode.Uri.file(renamed));
-    await sleep(500);
-    await readyIn("one", 9);
-    const hover = await hoverAt(renamed, 1, "total_amount");
-    check(hover.text.startsWith("**total_amount**"), `hover in the renamed file: ${hover.text.slice(0, 120)}`);
-    await vscode.commands.executeCommand("workbench.action.closeAllEditors");
-    await vscode.workspace.fs.rename(vscode.Uri.file(renamed), vscode.Uri.file(totals));
-    await readyIn("one", 9);
-    return { hover: hover.text.split("\n")[0] };
+    try {
+      // The status does not say that a rename is unread: ask until the server answers for the new file.
+      const hover = await waitFor(async () => {
+        const found = await hoverAt(renamed, 1, "total_amount");
+        return found.text.startsWith("**total_amount**") ? found : undefined;
+      }, 30000, "a hover in the renamed file");
+      await readyIn("one", 9);
+      return { hover: hover.text.split("\n")[0] };
+    } finally {
+      // Later steps need the file where it was, whatever happened here.
+      await vscode.commands.executeCommand("workbench.action.closeAllEditors");
+      await vscode.workspace.fs.rename(vscode.Uri.file(renamed), vscode.Uri.file(totals));
+      await readyIn("one", 9);
+    }
   });
 
   await step("delete a model file: it leaves the index, and comes back", async () => {

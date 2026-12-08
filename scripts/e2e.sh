@@ -224,10 +224,12 @@ running() {
   rm -rf "$bin" && mkdir -p "$bin"
   printf '#!/bin/sh\nexec /opt/hostlib/ld-linux-x86-64.so.2 --library-path /opt/hostlib %s "$@"\n' "$dbt" > "$bin/dbt"
   chmod +x "$bin/dbt"
+  # The libraries are those that ldd names for dbt and its drivers, so that a dbt built to link
+  # one more does not end every step in exit 127, "dbt not found".
   local libs=() lib
-  for lib in /usr/lib64/ld-linux-x86-64.so.2 /usr/lib/libc.so.6 /usr/lib/libm.so.6 /usr/lib/libgcc_s.so.1 /usr/lib/libresolv.so.2; do
+  while read -r lib; do
     libs+=(-v "$lib:/opt/hostlib/$(basename "$lib"):ro")
-  done
+  done < <({ echo /usr/lib64/ld-linux-x86-64.so.2; ldd "$dbt" "$drivers"/*.so 2>/dev/null | sed -n 's|^.*=> \(/[^ ]*\) (0x.*$|\1|p'; } | sort -u)
   # No VS Code download through the warehouse's network: the newest one already cached.
   local version="${E2E_VSCODE_VERSION:-$(ls -d "$CACHE"/vscode/vscode-linux-x64-* 2>/dev/null | sed 's/.*-//' | sort -V | tail -n 1)}"
   rm -rf "$CACHE/xdg-running"
