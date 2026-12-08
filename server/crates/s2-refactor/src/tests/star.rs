@@ -115,6 +115,13 @@ fn check_same_after(vault: &Vault, changes: &ChangeSet) -> Result<(), String> {
     Ok(())
 }
 
+fn sentence(refusal: Result<ChangeSet, Refusal>) -> String {
+    match refusal {
+        Ok(changes) => panic!("not refused: {}", changes.title),
+        Err(refusal) => describe_refusal(&refusal),
+    }
+}
+
 fn hand_over(changes: Result<ChangeSet, Refusal>) -> ChangeSet {
     match changes {
         Ok(changes) => changes,
@@ -328,4 +335,65 @@ fn a_column_a_star_passes_on_over_a_source_follows_into_the_yaml_of_the_model() 
         ]
     );
     check_same_after(&vault, &changes).unwrap();
+}
+
+#[test]
+fn a_subquery_without_a_name_keeps_the_names_the_select_around_it_reads() {
+    let shapes = [
+        "select * from (\n    select hub_customer_hkey, customer_bk, row_number() over (partition by customer_bk order by dv_load_ts desc) as rn\n    from {{ ref('hub_customer') }}\n) where rn = 1\n",
+        "with final as (\n    select * from (select hub_customer_hkey, customer_bk from {{ ref('hub_customer') }}) where hub_customer_hkey <> ''\n)\nselect * from final\n",
+    ];
+    for sql in shapes {
+        let vault = Vault::rename_vault().with_files(&[
+            ("models/star/deduped.sql", sql),
+            (
+                "models/star/reads.sql",
+                "select hub_customer_hkey, customer_bk from {{ ref('deduped') }}\n",
+            ),
+        ]);
+        let changes = hand_over(rename_column(
+            &vault,
+            "hub_customer",
+            "hub_customer_hkey",
+            "customer_hkey",
+        ));
+        check_same_after(&vault, &changes).unwrap();
+        assert_eq!(
+            reasons(&changes, "models/star/deduped.sql"),
+            [("hub_customer_hkey", Some("the subquery keeps its column"))],
+            "{sql}"
+        );
+    }
+}
+
+#[test]
+fn two_columns_with_one_name_are_refused_with_the_place_of_the_second() {
+    let vault = Vault::rename_vault().with_files(&[(
+        "models/star/two.sql",
+        "select h.*, s.customer_name as customer_number\nfrom {{ ref('hub_customer') }} as h\njoin {{ ref('sat_customer') }} as s on s.hub_customer_hkey = h.hub_customer_hkey\n",
+    )]);
+    let refused =
+        rename_column(&vault, "hub_customer", "customer_bk", "customer_number");
+    assert_eq!(
+        sentence(refused),
+        "After the rename, two would return two columns named customer_number, the second at models/star/two.sql:1:13."
+    );
+}
+
+#[test]
+fn a_star_over_a_using_join_is_refused_with_the_join_and_why() {
+    let vault = Vault::rename_vault().with_files(&[(
+        "models/star/joined.sql",
+        "select * from {{ ref('customers_current') }} as a join {{ ref('sat_customer') }} as s using (hub_customer_hkey)\n",
+    )]);
+    let (line, column) =
+        find_place(&vault, "models/star/joined.sql", "hub_customer_hkey)", 0);
+    let refused =
+        rename_column(&vault, "hub_customer", "hub_customer_hkey", "customer_hkey");
+    assert_eq!(
+        sentence(refused),
+        format!(
+            "joined returns hub_customer_hkey once through a * over the join using (hub_customer_hkey) at models/star/joined.sql:{line}:{column}: after the rename the join needs on, and joined would return two columns."
+        )
+    );
 }

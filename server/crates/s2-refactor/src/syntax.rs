@@ -25,7 +25,7 @@ pub(crate) enum Reader {
     Position,
     /// A subquery that is only compared: `in ( )`, `exists ( )`, one value.
     Compared,
-    /// A derived table without a name.
+    /// A select that nothing is known to read.
     Nobody,
 }
 
@@ -337,7 +337,7 @@ impl Visitor for Collector<'_> {
         {
             let reader = match alias {
                 Some(alias) => Reader::Named(alias.name.value.clone()),
-                None => Reader::Nobody,
+                None => Reader::Named("the subquery".to_string()),
             };
             self.query_readers
                 .insert(address(subquery.as_ref()), reader);

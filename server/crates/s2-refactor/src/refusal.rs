@@ -70,6 +70,18 @@ pub enum Refusal {
         at: FileLine,
         holders: Vec<String>,
     },
+    /// A rename that gives a column the name of another that the model returns.
+    TwoColumnsNamed {
+        model: String,
+        name: String,
+        at: FileLine,
+    },
+    /// A `*` over a join with `using`, which returns the column once.
+    UsingUnderStar {
+        model: String,
+        name: String,
+        at: FileLine,
+    },
     /// A CTE that a macro writes, not the file.
     CteWrittenByMacro {
         cte: String,
@@ -234,6 +246,21 @@ pub fn describe_refusal(refusal: &Refusal) -> String {
             at.line,
             at.column,
             holders.join(" or of ")
+        ),
+        Refusal::TwoColumnsNamed { model, name, at } => format!(
+            "After the rename, {model} would return two columns named {name}, the second at \
+             {}:{}:{}.",
+            at.file.display(),
+            at.line,
+            at.column
+        ),
+        Refusal::UsingUnderStar { model, name, at } => format!(
+            "{model} returns {name} once through a * over the join using ({name}) at \
+             {}:{}:{}: after the rename the join needs on, and {model} would return two \
+             columns.",
+            at.file.display(),
+            at.line,
+            at.column
         ),
         Refusal::CteWrittenByMacro { cte, call, line } => format!(
             "The CTE {cte} is written by {call} on line {line}, not in this file."

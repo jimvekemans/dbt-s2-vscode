@@ -178,8 +178,18 @@ fn every_refusal_has_its_golden_sentence() {
         },
         Refusal::Captured {
             name: "{name}".into(),
-            at,
+            at: at.clone(),
             other: "{other}".into(),
+        },
+        Refusal::TwoColumnsNamed {
+            model: "{model}".into(),
+            name: "{name}".into(),
+            at: at.clone(),
+        },
+        Refusal::UsingUnderStar {
+            model: "{model}".into(),
+            name: "{name}".into(),
+            at,
         },
     ];
     let written: Vec<String> = refusals

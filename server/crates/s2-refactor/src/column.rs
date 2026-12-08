@@ -21,10 +21,11 @@ use crate::names::{
     COLUMN_USES, find_words, is_plain_name, is_reserved_as, same_column,
 };
 use crate::origin::{Origin, find_input_origin, find_symbol_origin};
-use crate::refusal::Refusal;
+use crate::refusal::{FileLine, Refusal};
 use crate::syntax::{Item, ItemShape, Reader};
 use crate::verify::{
-    Check, Difference, RenamedName, prepare_check, refuse_difference, verify_model,
+    Check, Difference, DifferenceKind, RenamedName, prepare_check, refuse_difference,
+    verify_model,
 };
 use crate::view::{ModelView, Place, RenderView, Symbol, find_package, has_template};
 use crate::yaml::{TestTarget, YamlText, find_column_entry, is_yaml_file};
@@ -481,6 +482,8 @@ struct ModelScan<'w> {
     by_hand: Vec<HandPlace>,
     /// The places of the old name that the by-hand places stand for, in other files.
     named_elsewhere: Vec<(PathBuf, TextSpan)>,
+    /// The names in `using ( )` that the model has to have written with `on`.
+    usings: Vec<(String, TextSpan)>,
 }
 
 struct CallScan {
@@ -532,6 +535,7 @@ fn scan_model<'w>(ctx: &Context<'w>, node: &'w ProjectNode) -> ModelScan<'w> {
         calls: BTreeMap::new(),
         by_hand: Vec::new(),
         named_elsewhere: Vec::new(),
+        usings: Vec::new(),
     };
     let Some(view) = view else {
         return scan;
@@ -557,6 +561,14 @@ fn scan_model<'w>(ctx: &Context<'w>, node: &'w ProjectNode) -> ModelScan<'w> {
                     if let Place::Written(at) = view.find_place(render, symbol.at) {
                         scan.by_hand
                             .push(describe_mixed_read(ctx, render, &scan, symbol, at));
+                        if render
+                            .syntax
+                            .usings
+                            .iter()
+                            .any(|using| using.at == symbol.at)
+                        {
+                            scan.usings.push((symbol.name.clone(), at));
+                        }
                     }
                     Meaning::Other
                 }
@@ -1149,7 +1161,7 @@ fn prove_models(
         }
         proven += 1;
         if let Some(first) = found.first() {
-            return Err(refuse_difference(first));
+            return Err(refuse_scan(scan, first));
         }
         changes.edits.extend(scan.edits.iter().cloned());
         for call in scan
@@ -1163,6 +1175,26 @@ fn prove_models(
     }
     changes.proof = Proof::ReadAgain { models: proven };
     Ok(())
+}
+
+/// A model whose join is left to change by hand with `using ( )` and whose columns change
+/// with it says so, where the difference only says that they changed.
+fn refuse_scan(scan: &ModelScan, difference: &Difference) -> Refusal {
+    if let (DifferenceKind::Outputs { .. }, Some((name, span))) =
+        (&difference.kind, scan.usings.first())
+    {
+        let at = scan.template.line_column(span.start);
+        return Refusal::UsingUnderStar {
+            model: scan.node.name.clone(),
+            name: name.clone(),
+            at: FileLine {
+                file: scan.path.clone(),
+                line: at.line,
+                column: at.column,
+            },
+        };
+    }
+    refuse_difference(difference)
 }
 
 fn verify_scan(check: &mut Check, scan: &ModelScan) -> Vec<Difference> {

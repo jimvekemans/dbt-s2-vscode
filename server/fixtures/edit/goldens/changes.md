@@ -297,6 +297,19 @@ models/marts/country_ranked.sql
    6:10   label → caption
 ```
 
+Two things are refused here, because the result would really differ (the last two sentences of
+"refused"). The first: the `*` hands a column the name of one that the select writes (`select
+h.*, s.customer_name as customer_number from … h join … s on …`, with `hub_customer.customer_bk`
+renamed to `customer_number`). The second: `select * from {{ ref('customers_current') }} a join
+{{ ref('sat_customer') }} s using (hub_customer_hkey)` returns the joined column once; written
+with `on` it would be returned twice, so the place under *change by hand* would not give the
+model back what it returned.
+
+A subquery in `from` that has no name is read by the select around it, by `*` or by name, as a
+CTE is: its items keep their names (`customer_hkey as hub_customer_hkey`, *the subquery keeps
+its column*), as `select * from (select …, row_number() over (…) as rn from …) where rn = 1`
+needs.
+
 ## refused
 
 Nothing is changed and the sentence is the whole answer: on standard error with exit code 1, in
@@ -340,6 +353,8 @@ There is no name here to rename.
 {model} reads {relation}, whose columns are not declared: which names are this column cannot be told.
 {file} has changes that are not saved. A rename that leaves the file reads the saved project.
 After the rename, {name} at {file}:{line}:{column} would read {other} instead.
+After the rename, {model} would return two columns named {name}, the second at {file}:{line}:{column}.
+{model} returns {name} once through a * over the join using ({name}) at {file}:{line}:{column}: after the rename the join needs on, and {model} would return two columns.
 ```
 
 A reader that joins with `using (country_code)` cannot follow a rename of one side: the place

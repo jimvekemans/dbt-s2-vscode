@@ -82,6 +82,10 @@ pub enum DifferenceKind {
     NotAColumn {
         name: String,
     },
+    /// The model would return two columns of one name.
+    DuplicateName {
+        name: String,
+    },
 }
 
 impl DifferenceKind {
@@ -373,19 +377,20 @@ fn compare_model(
 pub(crate) fn sort_differences(found: &mut [Difference]) {
     found.sort_by_key(|difference| {
         let follows = u8::from(difference.kind.follows());
-        let (_, cause) = match difference.kind {
-            DifferenceKind::Ambiguous { .. } => (0, 0),
-            DifferenceKind::ReadsOther { .. } => (0, 1),
-            DifferenceKind::Unresolved { .. } | DifferenceKind::NotAColumn { .. } => {
-                (0, 2)
-            }
-            DifferenceKind::Issues { .. } => (0, 3),
-            DifferenceKind::Symbols { .. } => (0, 4),
-            DifferenceKind::NotRendered { .. }
-            | DifferenceKind::NotTraced
-            | DifferenceKind::Variants => (0, 5),
-            _ => (1, 5),
-        };
+        let (_, cause) =
+            match difference.kind {
+                DifferenceKind::Ambiguous { .. } => (0, 0),
+                DifferenceKind::ReadsOther { .. } => (0, 1),
+                DifferenceKind::Unresolved { .. }
+                | DifferenceKind::NotAColumn { .. } => (0, 2),
+                DifferenceKind::Issues { .. }
+                | DifferenceKind::DuplicateName { .. } => (0, 3),
+                DifferenceKind::Symbols { .. } => (0, 4),
+                DifferenceKind::NotRendered { .. }
+                | DifferenceKind::NotTraced
+                | DifferenceKind::Variants => (0, 5),
+                _ => (1, 5),
+            };
         (
             follows,
             difference.stands == Standing::WholeModel,
@@ -765,6 +770,12 @@ impl Sides<'_> {
                 );
                 continue;
             }
+            if *kind == IssueKind::DuplicateOutputName
+                && let Some(name) = self.find_duplicate_name()
+            {
+                found.push(self.report(span, DifferenceKind::DuplicateName { name }));
+                continue;
+            }
             let what = format!("{kind:?}: {message}");
             found.push(self.report(span, DifferenceKind::Issues { what }));
         }
@@ -772,6 +783,19 @@ impl Sides<'_> {
             let what = "it has other problems".to_string();
             found.push(self.report(None, DifferenceKind::Issues { what }));
         }
+    }
+
+    /// The first name that the model returns twice after the edits.
+    fn find_duplicate_name(&self) -> Option<String> {
+        let mut seen: Vec<String> = Vec::new();
+        for output in &self.new.lineage.outputs {
+            let folded = output.name.to_lowercase();
+            if seen.contains(&folded) {
+                return Some(output.name.clone());
+            }
+            seen.push(folded);
+        }
+        None
     }
 
     fn find_holders(
@@ -1021,6 +1045,11 @@ pub(crate) fn refuse_difference(difference: &Difference) -> Refusal {
         DifferenceKind::NotAColumn { name } => Refusal::NamesNoColumn {
             name: name.clone(),
             model,
+            at,
+        },
+        DifferenceKind::DuplicateName { name } => Refusal::TwoColumnsNamed {
+            model,
+            name: name.clone(),
             at,
         },
         DifferenceKind::NotTraced
