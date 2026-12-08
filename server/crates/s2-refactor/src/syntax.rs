@@ -15,7 +15,7 @@ use s2_sql::{
 };
 
 /// How a report names a subquery in `from` that has no alias.
-const UNNAMED_SUBQUERY: &str = "the subquery";
+pub(crate) const UNNAMED_SUBQUERY: &str = "the subquery";
 
 /// Where a select stands among the branches of a set operation.
 #[derive(Debug, Clone, Copy)]
@@ -101,6 +101,155 @@ pub(crate) struct SelectInfo {
     /// What stands after `select` and changes the rows or the plan, as written back:
     /// ` DISTINCT STRAIGHT_JOIN`.
     pub modifiers: String,
+}
+
+impl Item {
+    /// The item as written. The parser's span of an expression stops short of a closing
+    /// parenthesis (`upper(c)`), of what follows its last operand (`c is null`), and
+    /// starts after the opening one of a cast (`cast(c as char)`).
+    pub fn find_extent(&self, sql: &str) -> TextSpan {
+        let start = find_item_start(sql, self.span.start);
+        TextSpan::new(start, find_item_end(sql, start, self.span.end))
+    }
+}
+
+/// Words that stand before a parenthesis without being the name of a function.
+const NOT_FUNCTIONS: [&str; 14] = [
+    "select", "distinct", "all", "where", "and", "or", "in", "on", "then", "else",
+    "when", "case", "by", "as",
+];
+
+/// Where the item starts: before the name and the parenthesis that the parser's span
+/// starts after.
+fn find_item_start(sql: &str, parsed: usize) -> usize {
+    let mut start = parsed;
+    loop {
+        let Some(open) = sql[..start].trim_end().strip_suffix('(') else {
+            return start;
+        };
+        let before = open.trim_end();
+        let length = before
+            .bytes()
+            .rev()
+            .take_while(|byte| byte.is_ascii_alphanumeric() || *byte == b'_')
+            .count();
+        let name = &before[before.len() - length..];
+        let is_function = length > 0
+            && !NOT_FUNCTIONS
+                .iter()
+                .any(|word| name.eq_ignore_ascii_case(word));
+        if !is_function {
+            return start;
+        }
+        start = before.len() - length;
+    }
+}
+
+/// Words that start what follows a select list.
+const LIST_ENDERS: [&str; 12] = [
+    "from",
+    "into",
+    "where",
+    "group",
+    "having",
+    "order",
+    "limit",
+    "union",
+    "intersect",
+    "except",
+    "window",
+    "qualify",
+];
+
+/// Where the select item that starts at `start` ends, `parsed` being where the parser
+/// thinks it does: after the `)`, the operand or the operator the span stops short of,
+/// before the `,`, the keyword or the bracket that ends the item.
+fn find_item_end(sql: &str, start: usize, parsed: usize) -> usize {
+    let bytes = sql.as_bytes();
+    let mut end = parsed;
+    let mut depth = 0usize;
+    let mut at = start;
+    while at < bytes.len() {
+        let byte = bytes[at];
+        let past_span = at >= parsed;
+        match byte {
+            b'\'' | b'"' | b'`' => {
+                at = find_quote_end(bytes, at);
+                end = end.max(at);
+                continue;
+            }
+            b'-' if bytes.get(at + 1) == Some(&b'-') => {
+                at = find_line_end(bytes, at);
+                continue;
+            }
+            b'#' => {
+                at = find_line_end(bytes, at);
+                continue;
+            }
+            b'/' if bytes.get(at + 1) == Some(&b'*') => {
+                at = sql[at + 2..]
+                    .find("*/")
+                    .map_or(bytes.len(), |close| at + 4 + close);
+                continue;
+            }
+            b'(' => depth += 1,
+            b')' if depth == 0 => break,
+            b')' => depth -= 1,
+            b',' | b';' if depth == 0 && past_span => break,
+            _ if past_span && depth == 0 && starts_word(bytes, at) => {
+                let word = find_word_at(sql, at);
+                if LIST_ENDERS
+                    .iter()
+                    .any(|ender| word.eq_ignore_ascii_case(ender))
+                {
+                    break;
+                }
+            }
+            _ => {}
+        }
+        if !byte.is_ascii_whitespace() {
+            end = end.max(at + 1);
+        }
+        at += 1;
+    }
+    end
+}
+
+fn starts_word(bytes: &[u8], at: usize) -> bool {
+    let word = |byte: u8| byte.is_ascii_alphanumeric() || byte == b'_';
+    word(bytes[at]) && (at == 0 || !word(bytes[at - 1]))
+}
+
+fn find_word_at(sql: &str, at: usize) -> &str {
+    let rest = &sql[at..];
+    let length = rest
+        .bytes()
+        .take_while(|byte| byte.is_ascii_alphanumeric() || *byte == b'_')
+        .count();
+    &rest[..length]
+}
+
+/// The end of the quoted text that starts at `at`: a doubled quote or a backslash does
+/// not end it.
+fn find_quote_end(bytes: &[u8], at: usize) -> usize {
+    let quote = bytes[at];
+    let mut next = at + 1;
+    while next < bytes.len() {
+        match bytes[next] {
+            b'\\' if quote != b'`' => next += 2,
+            byte if byte == quote && bytes.get(next + 1) == Some(&quote) => next += 2,
+            byte if byte == quote => return next + 1,
+            _ => next += 1,
+        }
+    }
+    bytes.len()
+}
+
+fn find_line_end(bytes: &[u8], at: usize) -> usize {
+    bytes[at..]
+        .iter()
+        .position(|byte| *byte == b'\n')
+        .map_or(bytes.len(), |line| at + line)
 }
 
 impl Syntax {

@@ -8,11 +8,10 @@ use s2_project::{NodeId, NodeKind, ProjectNode};
 use s2_sql::TextSpan;
 
 use crate::World;
-use crate::changes::{ChangeSet, Edit, HandPlace};
+use crate::changes::{ChangeSet, ColumnHolder, Edit, HandPlace, RenamedColumn};
 use crate::column::{display_node, plan_column_rename, plan_file_column_rename};
 use crate::inline::plan_name_rename;
 use crate::model::{plan_macro_rename, plan_model_rename};
-use crate::origin::Origin;
 use crate::refusal::Refusal;
 use crate::routines::{plan_declared_rename, plan_routine_rename};
 use crate::syntax::DefinitionKind;
@@ -31,7 +30,8 @@ pub enum Thing {
         name: String,
         defined: TextSpan,
     },
-    /// A column that an `as` inside a CTE or a subquery names.
+    /// A column of a CTE or a subquery of one file, by the place of the name that an
+    /// item gives it, or of the `*` that passes it on.
     FileColumn {
         file: PathBuf,
         name: String,
@@ -72,29 +72,16 @@ pub fn find_named_node<'w>(world: &World<'w>, name: &str) -> Option<&'w ProjectN
     found.first().copied()
 }
 
-/// The column `column` of the model or source `node`: where it was named, which is a
-/// model or a source other than `node` when the model passes it on with a `*`.
+/// The column `column` of the model or source `node`: where the new name begins.
 pub fn find_column(world: &World, node: &str, column: &str) -> Result<Thing, Refusal> {
     let found = find_named_node(world, node).ok_or(Refusal::NoName)?;
-    let mut column = ColumnId::new(&found.id, column);
+    let column = ColumnId::new(&found.id, column);
     let schema = world.project.catalog.find_relation(&found.relation);
     if schema.is_none_or(|(_, schema)| schema.find_column(&column.column).is_none()) {
         return Err(Refusal::NoName);
     }
-    for _ in 0..64 {
-        match find_passed_from(world, &column) {
-            Some(origin) => column = origin,
-            None => break,
-        }
-    }
-    match world
-        .project
-        .snapshot
-        .nodes
-        .get(&column.node)
-        .map(|node| node.kind)
-    {
-        Some(NodeKind::Seed) => Err(refuse_seed(world, &column)),
+    match found.kind {
+        NodeKind::Seed => Err(refuse_seed(world, &column)),
         _ => Ok(Thing::Column(column)),
     }
 }
@@ -108,21 +95,6 @@ pub(crate) fn refuse_seed(world: &World, column: &ColumnId) -> Refusal {
             .and_then(|node| node.file_path.clone())
             .unwrap_or_default(),
     }
-}
-
-/// The column a model's column is a copy of through a `*` of its last select.
-pub(crate) fn find_passed_from(world: &World, column: &ColumnId) -> Option<ColumnId> {
-    let view = world.find_view(&column.node)?;
-    for render in &view.renders {
-        for (name, origin) in crate::column::find_star_outputs(world, render) {
-            if let Origin::Project(from) = origin
-                && name.to_lowercase() == column.column
-            {
-                return Some(from);
-            }
-        }
-    }
-    None
 }
 
 /// The change that renames `thing` to `new`, proven, or why it cannot be.
@@ -160,7 +132,7 @@ pub fn plan_rename(
             file,
             name,
             defined,
-        } => plan_file_column_rename(world, file, name, *defined, new),
+        } => plan_query_column_rename(world, file, name, *defined, new),
         Thing::Model(model) => {
             refuse_unsaved(world, plan_model_rename(&saved, model, new, None)?)
         }
@@ -175,6 +147,48 @@ pub fn plan_rename(
         Thing::Routine(name) => plan_routine_rename(world, name, new),
     };
     planned.map(|changes| hand_over_linked_files(world, changes))
+}
+
+/// A column of a CTE or a subquery: planned on the text on screen, and again on the saved
+/// project when the new name leaves the file, in a column that something else reads.
+fn plan_query_column_rename(
+    world: &World,
+    file: &std::path::Path,
+    name: &str,
+    defined: TextSpan,
+    new: &str,
+) -> Result<ChangeSet, Refusal> {
+    let on_screen = World {
+        unsaved: &[],
+        ..*world
+    };
+    let planned = plan_file_column_rename(&on_screen, file, name, defined, new)?;
+    if !leaves_the_file(world, &planned, file) {
+        return Ok(planned);
+    }
+    let saved = World {
+        open: None,
+        ..*world
+    };
+    refuse_unsaved(
+        world,
+        plan_file_column_rename(&saved, file, name, defined, new)?,
+    )
+}
+
+/// Whether the change writes in another file, or renames a column that another model
+/// reads.
+fn leaves_the_file(world: &World, changes: &ChangeSet, file: &std::path::Path) -> bool {
+    let reads = |renamed: &RenamedColumn| {
+        renamed.holder == ColumnHolder::Relation
+            && !world
+                .project
+                .lineage
+                .children_of(&renamed.column.node)
+                .is_empty()
+    };
+    changes.edits.iter().any(|edit| edit.file != file)
+        || changes.renamed_columns.iter().any(reads)
 }
 
 /// A file that links to a file outside the project is not written through: its edits

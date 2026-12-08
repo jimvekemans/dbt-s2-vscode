@@ -9,22 +9,42 @@ times in this project: it is a column of the hub, of the satellite, of the link,
 tables behind them and of three marts. Search and replace cannot rename the hub's column. dbt S2
 can, because it knows for every one of the 50 places which column is meant there.
 
+A rename starts where you rename. The new name begins at one place, X: the model, or the CTE
+or subquery, whose column you name. Nothing upstream of X changes, no file of anything X reads
+is edited, and the column's name there stays what it was. From X on, the rename follows the
+column downstream, all the way: every read of it reads the new name, and every column that
+only copies it, or passes it on with `select *`, gets the new name too.
+
 The rules, in the order they decide a doubtful case:
 
 1. **A rename changes one thing and proves it.** Before anything is offered, every model that
    is touched is rendered and traced again in memory with the edits. Each must return the
-   columns it returned before, read from where it read them before; only the one name differs.
-   When that does not hold, nothing is offered and the place that differs is named.
-2. **What the name is decides how far the rename goes** (table under "what F2 renames").
-3. **A rename stops where another name begins.** A select item that only passed the column on
-   gave its own column that name; it keeps it by gaining `as <old name>`, so nothing after that
-   item changes. A model that reads the column keeps every one of its own column names.
-4. **Through `select *` there is nothing to write.** What reads the star's result reads the new
-   name. A model whose last select is a `*` cannot keep the old name: its column is renamed too,
-   and the rename goes on into the models that read it. The preview lists every column that
-   gets the new name. That holds whether the `*` reads the model, or a CTE that names the column
-   with `as`: a name that the last select reads from that CTE, in `where`, `order by` or a join,
-   is renamed with it.
+   columns it returned before, read from where it read them before; only the columns under
+   *Gets the new name* have another name. When that does not hold, nothing is offered and the
+   place that differs is named.
+2. **What the name is decides where the new name begins, X** (table under "what F2 renames").
+   The model, or the CTE or subquery, whose column you name: F2 on an item of a select (its `as`
+   name, or an item that is only a column name) is that select's; F2 on a read anywhere else
+   (`where`, `on`, inside an expression, a YAML entry of a model) is the nearest model or CTE
+   that returns what is read, not followed through `*` to where the column was first written;
+   `dbt-s2 rename <model>.<column>` is that model's. A source's column is the start of its chain.
+3. **At X the column is named with the new name.** An item that is a column name becomes
+   `c as new`; `expr as c` becomes `expr as new`. When the column reaches X's select through a
+   `*`, the `*` is written out as its columns, and this one is `c as new`; the report says why
+   on that edit. Where the columns of the `*` are not all known, nothing is offered and the
+   sentence names the line.
+4. **Downstream follows, all the way.** Every read of X's column reads the new name. A select
+   item that copies it without its own `as`, and a `*`, pass the new name on: that model's or
+   CTE's column is renamed too, and the rename goes on into what reads it: YAML entries, keys,
+   constraints, `relationships` fields, arguments of Jinja calls (rule 5), descriptions to look
+   at, in every model it reaches. An item with its own `as` keeps its name; only its read
+   changes, and so does an item that has none and is no column name (`upper(c)`, `c is null`):
+   it gains an `as` with the text that named it. A rename never writes `new as old`. A
+   `using ( )` over tables that all get the new name is written with it. Where this would give
+   a model two columns of one name, or break a `using ( )` that joins a table that gets the new
+   name and one that does not, nothing is offered and the sentence names the place.
+   The report lists every column that gets the new name, and how: `named here`, `the * is
+   written out`, `reads it with select *`, `copies it`.
 5. **A name inside a Jinja call is changed when rendering proves it.** A string argument that
    spells the name (`{{ chunk_where('hub_customer_hkey') }}`) is changed, the file is rendered,
    and the edit is kept when the call then reads the renamed column wherever it read it before
@@ -32,7 +52,9 @@ The rules, in the order they decide a doubtful case:
 6. **What cannot be changed is listed with its reason, never skipped in silence.** *Change by
    hand*: the place reads the column and no edit of this file can follow it; the model has an
    error there until it is changed. *Look at*: the old name stands as text and nothing says
-   what it means there (a description, an argument of a test of your own).
+   what it means there (a description, an argument of a test of your own), in X's model or in
+   a model the rename reaches. Upstream of X, and in what the rename does not reach, the name
+   is another column and is counted with the others that stay.
 7. **In YAML a name is changed where the key says it is a column of that model**: the `name` of
    a column entry; an item of `unique_key`, `shard_key`, `sort_key`, `primary_key`,
    `unique_table_key`, `fulltext_key` or of the `columns` of an index or of a constraint of the
@@ -40,20 +62,19 @@ The rules, in the order they decide a doubtful case:
    of a `relationships` test whose `to` is that model. The same keys in a `config( )` call.
 8. **`x as x` is never written.** Where an edit would leave an alias that repeats the name
    before it, the alias goes. Renaming a column and renaming it back gives the files they
-   started from.
+   started from, except that a `*` that was written out stays written out.
 9. **Names are compared the way SingleStore compares them** (measured): column names without
    regard to case; CTE, alias and table names exactly.
 
 ## what F2 renames
 
-| The cursor is on | What is renamed | How far |
+| The cursor is on | Where the new name begins (X) | How far |
 |---|---|---|
 | a CTE's name, where it is defined or read | the CTE | the statement |
 | a table alias | the alias | the select it belongs to |
-| a column that an `as` inside a CTE or a subquery names | that column | the file |
-| the `as` name of an item of the model's last select, or such an item that is a column name and nothing else | the column of the model | the project |
-| a column name anywhere else | the column it reads: followed through `select *` back to where it was named, in this file or in the model or source it comes from | the file, or the project |
-| a column's `name` in a YAML file | that column of the model or source | the project |
+| the `as` name of an item of a select, or an item that is a column name and nothing else | the column of that select: the model's, or the CTE's or subquery's | downstream: the file, and the project where the model's column is renamed |
+| a column name anywhere else (`where`, `on`, inside an expression) | the column of the nearest model or CTE that returns what is read, not followed through `select *` | downstream, the same |
+| a column's `name` in a YAML file | that column of the model or source | downstream: the project |
 | a model's name inside `ref( )`, or its file is renamed | the model | the project, by name |
 | a macro's name, where it is defined or called | the macro | the project, by name |
 
@@ -64,24 +85,34 @@ of a package, a seed's column, anything in a file with an error.
 
 `dbt-s2 rename hub_customer.hub_customer_hkey customer_hkey --dry-run`. F2 on line 1 of
 `models/raw_vault/hub_customer.sql` gives the same change, and so does F2 where another model
-reads the column, such as `customers.hub_customer_hkey` in the join on line 7 of
-`dim_customer.sql`: the first line says what is renamed, whatever file the cursor was in.
+reads the column from the hub itself, such as `customers.hub_customer_hkey` in the join on line 7
+of `dim_customer.sql`: the first line says what is renamed, whatever file the cursor was in.
 Without `--dry-run` the files are written and the same report is printed.
 
 ```
 Rename hub_customer.hub_customer_hkey to customer_hkey
 
-  25 edits in 11 files
+  28 edits in 12 files
    1 place to change by hand
    1 place to look at
-  23 other places spell hub_customer_hkey and stay: there it is another column
+  20 other places spell hub_customer_hkey and stay: there it is another column
 
 Proven: 8 models were read again with the edits. Each returns the columns it returned before,
 read from where it read them before, except at the place to change by hand.
 
 Gets the new name
-  hub_customer.hub_customer_hkey
-  customers_current.hub_customer_hkey        reads it with select *
+  hub_customer.hub_customer_hkey                           named here
+  all_keys.customers.hub_customer_hkey                     reads it with select *
+  customer_orders.customers.hub_customer_hkey              reads it with select *
+  customer_orders.joined.hub_customer_hkey                 copies it
+  customer_orders.hub_customer_hkey                        copies it
+  customer_orders_lost.customers.hub_customer_hkey         reads it with select *
+  customer_orders_lost.hub_customer_hkey                   copies it
+  customers_current.hub_customer_hkey                      reads it with select *
+  customers_with_orders.customers.hub_customer_hkey        reads it with select *
+  customers_with_orders.hub_customer_hkey                  copies it
+  dim_customer.hub_customer_hkey                           copies it
+  customer_keys.hub_customer_hkey                          copies it
 
 models/raw_vault/hub_customer.sql
    1:8    hub_customer_hkey → hub_customer_hkey as customer_hkey   the column is named here
@@ -98,18 +129,20 @@ models/marts/all_keys.sql
    5:8    hub_customer_hkey → customer_hkey
 
 models/marts/customer_keys.sql
-   1:8    hub_customer_hkey → customer_hkey as hub_customer_hkey   customer_keys keeps its column
+   1:8    hub_customer_hkey → customer_hkey
 
 models/marts/customer_orders.sql
    3:21   hub_customer_hkey → customer_hkey                        argument of chunk_where
-  22:19   hub_customer_hkey → customer_hkey as hub_customer_hkey   joined keeps its column
+  22:19   hub_customer_hkey → customer_hkey
   29:36   hub_customer_hkey → customer_hkey
   33:59   hub_customer_hkey → customer_hkey
   34:55   hub_customer_hkey → customer_hkey
+  39:5    hub_customer_hkey → customer_hkey
+  47:10   hub_customer_hkey → customer_hkey
 
 models/marts/customer_orders_lost.sql
    3:21   hub_customer_hkey → customer_hkey                        argument of chunk_where
-  11:15   hub_customer_hkey → customer_hkey as hub_customer_hkey   customer_orders_lost keeps its column
+  11:15   hub_customer_hkey → customer_hkey
   15:51   hub_customer_hkey → customer_hkey
 
 models/marts/customers_current.yml
@@ -117,12 +150,15 @@ models/marts/customers_current.yml
    9:15   hub_customer_hkey → customer_hkey                        column
 
 models/marts/customers_with_orders.sql
-  10:15   hub_customer_hkey → customer_hkey as hub_customer_hkey   customers_with_orders keeps its column
+  10:15   hub_customer_hkey → customer_hkey
   14:56   hub_customer_hkey → customer_hkey
 
 models/marts/dim_customer.sql
-   2:15   hub_customer_hkey → customer_hkey as hub_customer_hkey   dim_customer keeps its column
+   2:15   hub_customer_hkey → customer_hkey
    7:84   hub_customer_hkey → customer_hkey
+
+models/marts/marts.yml
+   9:19   hub_customer_hkey → customer_hkey                        shard_key
 
 models/raw_vault/link_customer_order.yml
   14:24   hub_customer_hkey → customer_hkey                        relationships test, field
@@ -151,6 +187,9 @@ has none.
 
 What the example shows, and what a test must hold on to:
 
+- The new name begins in `hub_customer`, and nothing upstream of it changes: the source table
+  behind it keeps `hub_customer_hkey`. Line 1 of `hub_customer.sql` is the item that names the
+  column: it becomes `hub_customer_hkey as customer_hkey`.
 - `hub_customer.sql` line 4 is `where hub_customer_hkey not in (select hub_customer_hkey from
   {{ this }})`. The first name reads the source table and stays. The second reads the model's
   own table and changes. It gets no `as`: nothing reads the name of a subquery that is only
@@ -159,14 +198,38 @@ What the example shows, and what a test must hold on to:
   line 3 filters the hub. Lines 7 and 12 filter the satellite and the link, whose own columns
   have the same name; they stay, and so do `details.hub_customer_hkey` on line 33 and
   `links.hub_customer_hkey` on line 34.
-- Line 22 gains `as hub_customer_hkey`, so the CTE `joined` keeps its column and lines 39 and 47,
-  which read it from `joined`, do not change. `shard_key: [hub_customer_hkey]` of
-  `customer_orders` in `marts.yml` stays for the same reason.
+- Line 22 copies the column into the CTE `joined` without an `as` of its own: it reads the new
+  name and passes it on, so `joined` has the new column and so do the places that read it from
+  `joined`, lines 39 and 47. The last select copies it too, so the column of `customer_orders`
+  is renamed, and `shard_key: [hub_customer_hkey]` of `customer_orders` in `marts.yml` follows.
+  `customers`, a CTE that is `select *` over the hub, passes it on as well.
+- `all_keys.sql` line 5 reads the column under an `as` of its own, `hkey`: the item keeps its
+  name and only its read changes.
 - `customers_current` is `select * from {{ ref('hub_customer') }}`: its file has no edit, its
-  column is renamed, its YAML follows, and `customer_keys`, which reads it, gets the edit a
-  reader of the hub gets.
+  column is renamed, its YAML follows, and `customer_keys`, which reads it, copies the column.
 - `sat_customer.yml` spells the name five times. One is the hub's column: the `field` of the
   test that points at the hub.
+
+Where the cursor is on a column that a model returns by name, the new name begins in that model:
+`dbt-s2 rename customer_keys.hub_customer_hkey customer_hkey --dry-run`, or F2 on the item in
+line 1 of `customer_keys.sql`, renames the column of `customer_keys` and nothing upstream of it:
+`customers_current` and the hub keep their names.
+
+```
+Rename customer_keys.hub_customer_hkey to customer_hkey
+
+   1 edit in 1 file
+  49 other places spell hub_customer_hkey and stay: there it is another column
+
+Proven: 1 model was read again with the edits. It returns the columns it returned before, read
+from where it read them before.
+
+Gets the new name
+  customer_keys.hub_customer_hkey        named here
+
+models/marts/customer_keys.sql
+   1:8   hub_customer_hkey → hub_customer_hkey as customer_hkey   the column is named here
+```
 
 ## a name inside one file
 
@@ -191,18 +254,23 @@ models/marts/customer_orders.sql
 ```
 
 A column a CTE names: F2 on `order_rank`, line 45, to `nth_order`. Two edits, `31:14` where the
-`as` names it and `45:19` where it is read. Had the last select returned it as it is
-(`select order_rank from joined`), that item would have become `nth_order as order_rank`: the
-model keeps its column (rule 3).
+`as` names it and `45:19` where it is read. The new name begins in the CTE `joined`; the last
+select reads it only inside `max(case when order_rank = 1 …) as last_order_ts`, so the model's
+columns keep their names and nothing leaves the file. Had the last select returned it as it is
+(`select order_rank from joined`), that item would have become `nth_order` too, and so would
+the column of `customer_orders`, in its YAML and in every model that reads it (rule 4).
 
 A rename inside one file reads the text on screen, saved or not. A rename that leaves the file
-reads the saved project; every file it would change must be saved.
+reads the saved project; every file it would change must be saved. A column of a CTE leaves the
+file when its new name reaches a column of the model that a YAML file lists or another model
+reads.
 
 ## a column in YAML only
 
 `dbt-s2 rename sat_customer.dv_load_ts loaded_at --dry-run`. No model reads the column by name;
 the satellite's own keys and its test do. The three models that read the satellite are read
-again all the same: a rename is proven on every reader, edited or not.
+again all the same: a rename is proven on every reader, edited or not. `customer_orders` reads
+it with a `select *` in its CTE `details`, which passes the new name on to nobody.
 
 ```
 Rename sat_customer.dv_load_ts to loaded_at
@@ -214,7 +282,8 @@ Proven: 4 models were read again with the edits. Each returns the columns it ret
 read from where it read them before.
 
 Gets the new name
-  sat_customer.dv_load_ts
+  sat_customer.dv_load_ts                   named here
+  customer_orders.details.dv_load_ts        reads it with select *
 
 models/raw_vault/sat_customer.sql
    1:65   dv_load_ts → dv_load_ts as loaded_at                     the column is named here
@@ -231,58 +300,75 @@ Most models of a dbt project end with `select * from final`. In `models/marts`,
 `country_names` is `with final as (select * from {{ ref('ref_country') }}) select * from
 final`, with an entry in `marts.yml` that holds a contract, a primary key constraint and tests;
 `country_codes` reads it by name; `country_ranked` ends with `select * from final order by
-label`, and `label` is written by `as` inside the CTE.
+label`, and `label` is written by `as` inside the CTE; `customers_current` is `select *` over
+the hub, with a `where`.
 
-`dbt-s2 rename ref_country.country_name title --dry-run`: `country_names` has no edit in its
-file, and its column and its entry in YAML follow.
+The new name begins in the model you name, and a `*` that returns the column cannot stand
+there: it is written out as its columns, and this one is `c as new` (rule 3). What the model
+reads, upstream of it, is not touched.
+
+`dbt-s2 rename country_names.country_name title --dry-run`: the `*` of the last select is
+written out, the model's entry in YAML follows, and `country_codes`, which copies the column,
+reads the new name. `ref_country` and `final` keep `country_name`.
 
 ```
-Rename ref_country.country_name to title
+Rename country_names.country_name to title
 
-  6 edits in 6 files
+  3 edits in 3 files
   1 place to look at
-  3 other places spell country_name and stay: there it is another column
+  7 other places spell country_name and stay: there it is another column
 
-Proven: 6 models were read again with the edits. Each returns the columns it returned before,
+Proven: 2 models were read again with the edits. Each returns the columns it returned before,
 read from where it read them before.
 
 Gets the new name
-  ref_country.country_name
-  country_names.country_name        reads it with select *
+  country_names.country_name        the * is written out
+  country_codes.country_name        copies it
 
-models/raw_vault/ref_country.sql
-   1:22   country_name → country_name as title                     the column is named here
-
-models/marts/country_codes.sql
-   1:22   country_name → title as country_name                     country_codes keeps its column
-
-models/marts/country_ranked.sql
-   2:26   country_name → title
-
-models/marts/customer_countries.sql
-   1:23   country_name → title as country_name                     customer_countries keeps its column
-
-models/marts/customer_orders.sql
-  25:19   country_name → title as country_name                     joined keeps its column
+models/marts/country_names.sql
+   4:7    * → country_code, country_name as title                  the * is written out
 
 models/marts/marts.yml
   37:15   country_name → title                                     column
+
+models/marts/country_codes.sql
+   1:22   country_name → title
 
 Look at
   models/marts/marts.yml:23:33
       description: The countries. country_name is the English name.
 ```
 
-`dbt-s2 rename ref_country.country_code iso_code --dry-run` changes the same entry in two
+`dbt-s2 rename country_names.country_code iso_code --dry-run` changes the same entry in two
 places: the column, and the `columns` of the constraint (`constraint columns`), which stands
 before the entry's own `columns:` and must not be taken for them.
 
-`dbt-s2 rename country_ranked.label caption --dry-run`, or F2 on `label` where `as` writes it:
-the model returns what the CTE returns, so the name is the model's column; the `order by` of
-the last select reads it and is written again.
+`dbt-s2 rename country_ranked.label caption --dry-run`: the model returns what `final` returns,
+so the `*` is written out and `final` keeps `label`. The `order by` of the last select reads
+`label` of `final` as it did and stays.
 
 ```
 Rename country_ranked.label to caption
+
+  1 edit in 1 file
+  2 other places spell label and stay: there it is another column
+
+Proven: 1 model was read again with the edits. It returns the columns it returned before, read
+from where it read them before.
+
+Gets the new name
+  country_ranked.label        the * is written out
+
+models/marts/country_ranked.sql
+   5:7   * → country_code, label as caption                       the * is written out
+```
+
+F2 on `label` where `as` writes it, in the CTE, begins the new name there: the `*` of the last
+select passes it on, so the model's column is renamed, and the `order by` that reads it from
+`final` is written again.
+
+```
+Rename the column label to caption in models/marts/country_ranked.sql
 
   2 edits in 1 file
 
@@ -290,19 +376,48 @@ Proven: 1 model was read again with the edits. It returns the columns it returne
 from where it read them before.
 
 Gets the new name
-  country_ranked.label
+  country_ranked.final.label        named here
+  country_ranked.label              reads it with select *
 
 models/marts/country_ranked.sql
    2:42   label → caption
    6:10   label → caption
 ```
 
+`dbt-s2 rename customers_current.hub_customer_hkey customer_hkey --dry-run`: the model is
+`select *` over the hub, with a `where`. The `*` is written out; the hub, which it reads, is not
+touched. The YAML of the model follows, and `customer_keys` copies the column. Renamed back, the
+files are the fixture's, except that the `*` of `customers_current.sql` stays written out.
+
+```
+Rename customers_current.hub_customer_hkey to customer_hkey
+
+   4 edits in 3 files
+  47 other places spell hub_customer_hkey and stay: there it is another column
+
+Proven: 2 models were read again with the edits. Each returns the columns it returned before,
+read from where it read them before.
+
+Gets the new name
+  customers_current.hub_customer_hkey        the * is written out
+  customer_keys.hub_customer_hkey            copies it
+
+models/marts/customers_current.sql
+   1:7    * → hub_customer_hkey as customer_hkey, customer_bk, dv_load_ts   the * is written out
+
+models/marts/customers_current.yml
+   7:19   hub_customer_hkey → customer_hkey                                 shard_key
+   9:15   hub_customer_hkey → customer_hkey                                 column
+
+models/marts/customer_keys.sql
+   1:8    hub_customer_hkey → customer_hkey
+```
+
 A `final` that a macro writes (`with final as ({{ build_hash_cte(source_relation="prep_final",
-…) }}) select * from final`) names the column where its arguments name it. The column is
-renamed where this file writes it with `as`; an argument that is the name and nothing else is
-changed when rendering proves it (rule 5), and a call that writes the name in any other way is
-listed under *change by hand* with its reason. The model is proven except at that place, as
-`customers_with_orders` is for `without_ghost_customer()`.
+…) }}) select * from final`) is read by the model's last select, upstream of X, and is not
+changed: the `*` of the last select is written out. A last select that a macro writes cannot be
+written out: the place is listed under *change by hand* with its reason, and the model is proven
+except at that place, as `customers_with_orders` is for `without_ghost_customer()`.
 
 Two things are refused here, because the result would really differ (the last two sentences of
 "refused"). The first: the `*` hands a column the name of one that the select writes (`select
@@ -313,9 +428,46 @@ with `on` it would be returned twice, so the place under *change by hand* would 
 model back what it returned.
 
 A subquery in `from` that has no name is read by the select around it, by `*` or by name, as a
-CTE is: its items keep their names (`customer_hkey as hub_customer_hkey`, *the subquery keeps
-its column*), as `select * from (select …, row_number() over (…) as rn from …) where rn = 1`
-needs.
+CTE is: it passes the new name on, and so do the items that copy it, as `select * from (select
+…, row_number() over (…) as rn from …) where rn = 1` needs.
+
+## a column that a CTE returns
+
+F2 on a name read where a CTE returns it begins the new name in that CTE. In `customer_orders.sql`
+the CTE `customers` is `select *` over the hub, and `customers.hub_customer_hkey` on line 34 is
+read from it: the `*` of `customers` is written out, this one as `hub_customer_hkey as
+customer_hkey`, and the hub keeps its name, as do the CTEs `details` and `links` and every
+other model. What reads the CTE's column reads the new name: `joined` copies it, the last
+select copies it from `joined`, and so the column of `customer_orders` is renamed, with its
+`shard_key` in `marts.yml`. The chunk filter on line 3 reads the hub's column, upstream of
+`customers`, and stays.
+
+```
+Rename the column hub_customer_hkey to customer_hkey in models/marts/customer_orders.sql
+
+   8 edits in 2 files
+  43 other places spell hub_customer_hkey and stay: there it is another column
+
+Proven: 1 model was read again with the edits. It returns the columns it returned before, read
+from where it read them before.
+
+Gets the new name
+  customer_orders.customers.hub_customer_hkey        the * is written out
+  customer_orders.joined.hub_customer_hkey           copies it
+  customer_orders.hub_customer_hkey                  copies it
+
+models/marts/customer_orders.sql
+   2:11   * → hub_customer_hkey as customer_hkey, customer_bk, dv_load_ts   the * is written out
+  22:19   hub_customer_hkey → customer_hkey
+  29:36   hub_customer_hkey → customer_hkey
+  33:59   hub_customer_hkey → customer_hkey
+  34:55   hub_customer_hkey → customer_hkey
+  39:5    hub_customer_hkey → customer_hkey
+  47:10   hub_customer_hkey → customer_hkey
+
+models/marts/marts.yml
+   9:19   hub_customer_hkey → customer_hkey                                 shard_key
+```
 
 ## refused
 
@@ -362,11 +514,19 @@ There is no name here to rename.
 After the rename, {name} at {file}:{line}:{column} would read {other} instead.
 After the rename, {model} would return two columns named {name}, the second at {file}:{line}:{column}.
 {model} returns {name} once through a * over the join using ({name}) at {file}:{line}:{column}: after the rename the join needs on, and {model} would return two columns.
+The * at {file}:{line}:{column} has to be written out to rename {name}. {reason}
+The item at {file}:{line}:{column} returns a column named by its own text, which the rename changes, and no AS can be added there: write AS on it first.
 ```
 
 A reader that joins with `using (country_code)` cannot follow a rename of one side: the place
 is listed under *change by hand* with `using ({name}) needs the column under one name in both
 tables: write the join with on.`
+
+`{reason}` is the sentence that says why the columns of the `*` are not all known, the one that
+*Expand `*`* gives: `{relation} declares no columns: the list would be a guess.`, `{relation}
+declares its columns in YAML, and that order need not be the table's: the list could be in the
+wrong order.`, or, for a `*` that a macro writes, `This `*` is written by a macro: its columns are
+not written out here.`
 
 ## a model's name
 
@@ -504,7 +664,9 @@ for every column only when the model's contract is enforced.
 
 - F2, a name, Enter. A change inside one file is applied at once. A change that leaves the
   file opens the editor's preview of the edits first, under the first line of the report
-  (`Rename hub_customer.hub_customer_hkey to customer_hkey`) and its counts.
+  (`Rename hub_customer.hub_customer_hkey to customer_hkey`) and its counts. A `*` that the
+  rename writes out stands in the preview in a group of its own, `The * is written out`, so
+  that the reason is on its edit as it is in the third column of the report.
 - After a change with places under *change by hand* or *look at*, one message:
   `Renamed. 1 place to change by hand, 1 to look at.` with *Show*, which lists the places with
   their reasons and jumps to each.
@@ -570,7 +732,9 @@ New file {path}
 ```
 
 Reasons in the third column of an edit, besides those above: `index columns`, `{key} in config()`,
-`name`, `column_name`.
+`name`, `column_name`, `the * is written out` (a `*` that names the renamed column, written as its
+columns), `{model} keeps its column` (a computed item with no `as` of its own: its name would
+change with its text, so it gains an `as` with the old text).
 
 In the editor, as built (written while it was wired). The preview's group is labelled with the
 report's first line; its description is the counts on one line, joined by ` · `, and for a model
@@ -672,7 +836,8 @@ cannot write {file}: {error}. Nothing was written.
   it does for `dv_load_ts`, `amount`, a CTE and a model file; not for the hub key, because after
   the first rename `customers_with_orders.sql` has its place to change by hand, and a rename is
   refused while a file it changes has an error. After that place is changed by hand, it does.
-- The count *23 other places*: 50 whole-word places in the project's `.sql` and `.yml` files,
-  less the 25 edits, the macro's own line and the description.
+  A `*` that the first rename wrote out (`customers_current.sql`) stays written out.
+- The count *20 other places*: 50 whole-word places in the project's `.sql` and `.yml` files,
+  less the 28 edits, the macro's own line and the description.
 - Whether the editor's preview can show a place that is not an edit; if not, the message with
   *Show* is the only place the two lists appear.

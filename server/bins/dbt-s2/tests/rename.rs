@@ -184,6 +184,53 @@ fn rename_prints_the_other_golden_reports() {
     assert_eq!(ran.stdout.trim_end(), golden("a column in YAML only", 0));
 }
 
+const STAR_SECTION: &str = "a column that a model passes on with `*`";
+
+#[test]
+fn rename_prints_the_golden_reports_of_where_the_new_name_begins() {
+    let (project, cache) = prepare_copy("begins");
+    let before = read_files(&project);
+    let reports: [(&[&str], String); 6] = [
+        (
+            &["customer_keys.hub_customer_hkey", "customer_hkey"],
+            golden("a column of a model", 1),
+        ),
+        (
+            &["country_names.country_name", "title"],
+            golden(STAR_SECTION, 0),
+        ),
+        (
+            &["country_ranked.label", "caption"],
+            golden(STAR_SECTION, 1),
+        ),
+        (
+            &["models/marts/country_ranked.sql", "--at", "2:42", "caption"],
+            golden(STAR_SECTION, 2),
+        ),
+        (
+            &["customers_current.hub_customer_hkey", "customer_hkey"],
+            golden(STAR_SECTION, 3),
+        ),
+        (
+            &[
+                "models/marts/customer_orders.sql",
+                "--at",
+                "34:55",
+                "customer_hkey",
+            ],
+            golden("a column that a CTE returns", 0),
+        ),
+    ];
+    for (arguments, report) in reports {
+        let mut asked = arguments.to_vec();
+        asked.push("--dry-run");
+        let ran = rename(&project, &cache, &asked);
+        assert_eq!(ran.code, 0, "{asked:?}: {}", ran.stderr);
+        assert_eq!(ran.stdout.trim_end(), report, "{asked:?}");
+    }
+    assert_eq!(read_files(&project), before);
+}
+
 #[test]
 fn rename_dry_run_writes_nothing() {
     let (project, cache) = prepare_copy("dry-run");
@@ -303,7 +350,7 @@ fn a_model_that_links_outside_the_project_is_left_to_change_by_hand() {
         one_line(&ran.stdout).contains(
             "models/marts/dim_customer.sql:2:15 models/marts/dim_customer.sql is a link to \
              a file outside the project, and a rename does not write there: change \
-             hub_customer_hkey to customer_hkey as hub_customer_hkey here."
+             hub_customer_hkey to customer_hkey here."
         ),
         "{}",
         ran.stdout
@@ -364,7 +411,7 @@ fn a_snapshot_a_set_list_and_a_macro_list_argument_are_places_to_change_by_hand(
         "models/marts/m_set.sql:2:8 {{ keys | join(', ') }} writes hub_customer_hkey \
          here, and the name stands in the {% set %} at models/marts/m_set.sql:1:17. The \
          model has an error at this place until it is changed.",
-        "23 other places spell hub_customer_hkey",
+        "20 other places spell hub_customer_hkey",
     ] {
         assert!(report.contains(expected), "{expected}\n{}", ran.stdout);
     }

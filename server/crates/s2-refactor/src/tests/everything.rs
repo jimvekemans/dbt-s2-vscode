@@ -9,6 +9,8 @@ use s2_catalog::SchemaLookup;
 use super::column::{apply_change_for_tests, round_trip};
 use super::golden::golden;
 use super::vault::{Vault, read_fixture_files};
+
+const WRITTEN_OUT: &str = "the * is written out";
 use crate::{
     Refusal, describe_refusal, find_column, find_thing, plan_rename, verify_change_set,
 };
@@ -71,7 +73,23 @@ fn every_column_of_the_fixture_renames_or_is_refused_with_a_sentence() {
                         round_trip(&vault, &shown, &column.name, &new)
                     {
                         round_trips += 1;
-                        assert_eq!(end.files, vault.files, "{place} renamed back");
+                        // A `*` that was written out stays written out.
+                        let written_out: Vec<&std::path::Path> = changes
+                            .edits
+                            .iter()
+                            .filter(|edit| edit.reason.as_deref() == Some(WRITTEN_OUT))
+                            .map(|edit| edit.file.as_path())
+                            .collect();
+                        for (path, text) in &vault.files {
+                            if !written_out.contains(&path.as_path()) {
+                                assert_eq!(
+                                    &end.files[path],
+                                    text,
+                                    "{place} renamed back: {}",
+                                    path.display()
+                                );
+                            }
+                        }
                     }
                 }
                 Err(refusal) => {

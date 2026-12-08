@@ -10,7 +10,7 @@ use lsp_types::{
     OptionalVersionedTextDocumentIdentifier, Position, Range, RenameFile, ResourceOp,
     TextDocumentEdit, TextEdit, Uri, WorkspaceEdit,
 };
-use s2_refactor::{ChangeSet, ProjectFiles, Proof, describe_change_set};
+use s2_refactor::{ChangeSet, Edit, ProjectFiles, Proof, describe_change_set};
 use s2_sql::{SqlText, TextSpan};
 
 use crate::protocol::{
@@ -28,6 +28,9 @@ pub enum Confirmation {
 
 const ANNOTATION: &str = "dbt-s2-change";
 
+/// The preview's group of the edits that write a `*` out: the report says why on each.
+const WRITTEN_OUT_ANNOTATION: &str = "dbt-s2-written-out";
+
 /// The edits of `changes`, in the text each file had when the change was planned:
 /// text edits first, then new files, then renamed files.
 pub fn prepare_workspace_edit(
@@ -39,6 +42,9 @@ pub fn prepare_workspace_edit(
         Confirmation::AtOnce => None,
         Confirmation::Preview => Some(ANNOTATION.to_string()),
     };
+    let star_annotation = annotation
+        .as_ref()
+        .map(|_| WRITTEN_OUT_ANNOTATION.to_string());
     let mut operations = Vec::new();
     for file in changes.gather_edited_files() {
         let Some(text) = files.read_file(file) else {
@@ -50,7 +56,11 @@ pub fn prepare_workspace_edit(
             .iter()
             .filter(|edit| &edit.file == file)
             .map(|edit| {
-                annotate(prepare_text_edit(&text, edit.span, &edit.text), &annotation)
+                let group = match edit.writes_star_out() {
+                    true => &star_annotation,
+                    false => &annotation,
+                };
+                annotate(prepare_text_edit(&text, edit.span, &edit.text), group)
             })
             .collect();
         let Some(uri) = parse_uri(&files.uri_of(file)) else {
@@ -107,15 +117,30 @@ pub fn prepare_workspace_edit(
             },
         )));
     }
+    let writes_star_out = changes.edits.iter().any(Edit::writes_star_out);
     let change_annotations = annotation.map(|id| {
-        HashMap::from([(
+        let mut annotations = HashMap::from([(
             id,
             ChangeAnnotation {
                 label: changes.title.clone(),
                 needs_confirmation: Some(true),
                 description: Some(describe_counts(changes)),
             },
-        )])
+        )]);
+        if let (true, Some(id)) = (writes_star_out, star_annotation) {
+            annotations.insert(
+                id,
+                ChangeAnnotation {
+                    label: "The * is written out".to_string(),
+                    needs_confirmation: Some(true),
+                    description: Some(
+                        "its columns stand in its place, and the renamed one has its new name"
+                            .to_string(),
+                    ),
+                },
+            );
+        }
+        annotations
     });
     WorkspaceEdit {
         changes: None,

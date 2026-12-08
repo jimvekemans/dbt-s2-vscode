@@ -12,6 +12,9 @@ use s2_sql::{SqlText, TextSpan, locate_span};
 use crate::World;
 use crate::syntax::{Syntax, read_syntax};
 
+/// The comment that opens the wrapper the engine puts around a model's select.
+const EPHEMERAL_WRAPPER: &str = "EPHEMERAL-SELECT-WRAPPER-START";
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Target {
     Definition(TextSpan),
@@ -241,6 +244,13 @@ impl<'w> RenderView<'w> {
             .iter()
             .filter(|symbol| symbol.at.start <= offset && offset <= symbol.at.end)
             .min_by_key(|symbol| symbol.at.len())
+    }
+
+    /// Whether `holder` is the `as <model>` of the wrapper that the engine puts around
+    /// the select of a model that reads ephemeral models: the select inside it is the
+    /// model's.
+    pub(crate) fn wraps_model(&self, holder: &str, model: &str) -> bool {
+        holder == model && self.compiled.as_str().contains(EPHEMERAL_WRAPPER)
     }
 
     pub(crate) fn is_star(&self, span: TextSpan) -> bool {

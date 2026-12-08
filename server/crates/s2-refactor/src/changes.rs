@@ -21,7 +21,16 @@ pub struct Edit {
     pub reason: Option<String>,
 }
 
+/// The reason of an edit that writes a `*` out as its columns, one of them under the new
+/// name.
+pub(crate) const WRITTEN_OUT: &str = "the * is written out";
+
 impl Edit {
+    /// Whether the edit writes a `*` out as its columns.
+    pub fn writes_star_out(&self) -> bool {
+        self.reason.as_deref() == Some(WRITTEN_OUT)
+    }
+
     /// Replaces `span` of `file`, whose text is `text`.
     pub fn replace(
         file: PathBuf,
@@ -54,11 +63,22 @@ pub struct NewFile {
     pub text: String,
 }
 
-/// A column of the project that has the new name after the change.
+/// What holds a column that gets the new name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ColumnHolder {
+    /// A model or a source of the project: its schema, its YAML and its readers follow.
+    Relation,
+    /// A CTE or a subquery of one model's query: `column` names the model.
+    Query,
+}
+
+/// A column that has the new name after the change.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RenamedColumn {
     pub column: ColumnId,
-    /// As the report names it: `model.column` or `source.table.column`.
+    pub holder: ColumnHolder,
+    /// As the report names it: `model.column`, `source.table.column` or
+    /// `model.cte.column`.
     pub shown: String,
     pub new_name: String,
     /// What the report says about it: how the column came to be renamed.

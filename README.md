@@ -48,7 +48,7 @@ Screenshots of the editor on the fixture projects that the end-to-end run opens.
 
 ![The chunk-join warning on the join of customer_orders_lost.sql](docs/images/tour-lint.png)
 
-**Rename.** F2 on `hub_customer_hkey` opens VS Code's preview with the 25 proven edits in 11 files, and lists the place to change by hand and the place to look at beside them.
+**Rename.** F2 on `hub_customer_hkey` opens VS Code's preview with the 28 proven edits in 12 files, and lists the place to change by hand and the place to look at beside them.
 
 ![The refactor preview of renaming hub_customer_hkey](docs/images/tour-rename.png)
 
@@ -106,7 +106,7 @@ dbt S2 brings the `jinja-sql` language: the `.sql` files of a project's models, 
 
 ## Changing code safely
 
-**Rename (F2)** a column, a CTE, an alias, a model or a macro, and dbt S2 changes it where it means that thing and nowhere else: in a data vault `hub_customer_hkey` stands in every table, and only the hub's column is renamed when you rename the hub's. Before anything is offered, every model the rename touches is rendered and traced again with the edits; each must return the columns it returned before, read from where it read them before. A rename across files opens VS Code's preview first, with the places it cannot change listed beside the edits (*change by hand*: a use inside a macro's output; *look at*: the old name as text, in a description); after it, one message says how many such places are left, and *Show* goes to each. YAML follows by key: column entries, key settings, test arguments, `relationships` fields. A model or macro rename is found by name, not proven, and says so. What cannot be proven is refused with the reason and the place.
+**Rename (F2)** a column, a CTE, an alias, a model or a macro, and dbt S2 changes it where it means that thing and nowhere else: in a data vault `hub_customer_hkey` stands in every table, and only the hub's column and what follows it are renamed when you rename the hub's. A rename of a column starts where you rename it: the new name begins in the model, CTE or subquery whose column you name, nothing upstream of it is edited (a `select *` that returns the column is written out as its columns, this one as `c as new`), and the rename follows the column downstream, all the way: every read of it, every column that only copies it or passes it on with `select *`, and the YAML, keys and models that read them; an item with an `as` of its own keeps its name. Before anything is offered, every model the rename touches is rendered and traced again with the edits; each must return the columns it returned before, read from where it read them before. A rename across files opens VS Code's preview first, with the places it cannot change listed beside the edits (*change by hand*: a use inside a macro's output; *look at*: the old name as text, in a description); after it, one message says how many such places are left, and *Show* goes to each. YAML follows by key: column entries, key settings, test arguments, `relationships` fields. A model or macro rename is found by name, not proven, and says so. What cannot be proven is refused with the reason and the place.
 
 Renaming a model file in the explorer updates every `ref` to it. The light bulb offers *Expand `*` to N columns*, adding the table name to columns, and adding columns or an entry to the model's YAML; *Refactor* lists them all, the ones that cannot be done greyed out with their reason.
 

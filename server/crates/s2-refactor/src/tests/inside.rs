@@ -55,6 +55,15 @@ fn renaming_a_column_a_cte_names_stays_in_the_file() {
         .collect();
     assert_eq!(places, [(31, 14), (45, 19)]);
     assert_eq!(changes.gather_edited_files().len(), 1);
+    // The last select reads it only inside an item with an `as` of its own: no column of
+    // the model gets the new name.
+    assert_eq!(changes.proof, crate::Proof::FileReadAgain);
+    let shown: Vec<&str> = changes
+        .renamed_columns
+        .iter()
+        .map(|renamed| renamed.shown.as_str())
+        .collect();
+    assert_eq!(shown, ["customer_orders.joined.order_rank"]);
 }
 
 #[test]

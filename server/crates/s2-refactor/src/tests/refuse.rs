@@ -189,8 +189,14 @@ fn every_refusal_has_its_golden_sentence() {
         Refusal::UsingUnderStar {
             model: "{model}".into(),
             name: "{name}".into(),
-            at,
+            at: at.clone(),
         },
+        Refusal::StarToWrite {
+            name: "{name}".into(),
+            at: at.clone(),
+            why: "{reason}".into(),
+        },
+        Refusal::ItemWithoutAs { at },
     ];
     let written: Vec<String> = refusals
         .iter()
@@ -268,11 +274,9 @@ fn a_source_column_is_renamed_in_its_yaml_and_where_it_is_read() {
         .iter()
         .find(|edit| edit.file == Path::new("models/raw_vault/hub_customer.sql"))
         .unwrap();
-    assert_eq!(reads.text, "customer_number as customer_bk");
-    assert_eq!(
-        reads.reason.as_deref(),
-        Some("hub_customer keeps its column")
-    );
+    // `hub_customer` copies the column, so its column gets the new name too.
+    assert_eq!(reads.text, "customer_number");
+    assert_eq!(reads.reason, None);
 }
 
 #[test]
@@ -316,4 +320,32 @@ fn a_rename_that_leaves_the_file_needs_the_files_it_changes_saved() {
         "models/marts/dim_customer.sql has changes that are not saved. A rename that leaves the file reads the saved project."
     );
     let _ = Thing::Macro(String::new());
+}
+
+#[test]
+fn a_cte_column_that_reaches_the_yaml_leaves_the_file_and_needs_it_saved() {
+    let vault = Vault::rename_vault();
+    let file = "models/marts/customer_orders.sql";
+    let text = vault
+        .text(file)
+        .replacen("details as (", "-- note\ndetails as (", 1);
+    let screen = Screen::open(&vault, file, &text);
+    let world = screen.world();
+    let offset = text
+        .match_indices("customers.hub_customer_hkey")
+        .nth(3)
+        .unwrap()
+        .0
+        + 10;
+    let found = crate::find_thing(&world, Path::new(file), offset).unwrap();
+    assert!(
+        matches!(found.thing, Thing::FileColumn { .. }),
+        "{:?}",
+        found.thing
+    );
+    let refused = plan_rename(&world, &found.thing, NEW).unwrap_err();
+    assert_eq!(
+        describe_refusal(&refused),
+        "models/marts/customer_orders.sql has changes that are not saved. A rename that leaves the file reads the saved project."
+    );
 }

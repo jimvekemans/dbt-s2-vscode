@@ -348,6 +348,7 @@ fn build_model(
     let materialization = match yaml.map(|model| model.materialized.as_str()) {
         Some("incremental") => Materialization::Incremental,
         Some("table") => Materialization::Table,
+        Some("ephemeral") => Materialization::Ephemeral,
         _ => Materialization::View,
     };
     ProjectNode {

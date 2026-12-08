@@ -4,7 +4,7 @@
 //! columns and the places left to change by hand, and nothing of how the edits were
 //! found.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::PathBuf;
 
 use s2_catalog::{Catalog, RelationKey, SchemaLookup};
@@ -15,9 +15,10 @@ use s2_sourcemap::TemplateLocation;
 use s2_sql::{LineColumn, SqlText, TextSpan};
 
 use crate::World;
-use crate::changes::{ChangeSet, Edit, Proof, apply_edits};
+use crate::changes::{ChangeSet, ColumnHolder, Edit, Proof, apply_edits};
 use crate::names::{find_words, same_column};
 use crate::refusal::{FileLine, Refusal};
+use crate::syntax::ItemShape;
 use crate::view::{ModelView, RenderView, Symbol, Target, has_template};
 use crate::yaml::YamlText;
 
@@ -135,6 +136,9 @@ pub(crate) struct Check<'w> {
     pub extra_models: Vec<NodeId>,
     /// What the names of the query are compared on.
     pub names: NameCheck,
+    /// The files in which a `*` is written out: a model is proven there on what it
+    /// returns and reads, not on its symbols.
+    pub written_out: BTreeSet<PathBuf>,
 }
 
 /// A change of the text that keeps the result (a `*` written out, a table name added)
@@ -165,7 +169,14 @@ pub(crate) fn prepare_check<'w>(world: &World<'w>, changes: &ChangeSet) -> Check
     let renames: BTreeMap<ColumnId, String> = changes
         .renamed_columns
         .iter()
+        .filter(|renamed| renamed.holder == ColumnHolder::Relation)
         .map(|renamed| (renamed.column.clone(), renamed.new_name.clone()))
+        .collect();
+    let written_out: BTreeSet<PathBuf> = changes
+        .edits
+        .iter()
+        .filter(|edit| edit.writes_star_out())
+        .map(|edit| edit.file.clone())
         .collect();
     let mut by_hand: BTreeMap<PathBuf, Vec<TextSpan>> = BTreeMap::new();
     for place in &changes.by_hand {
@@ -186,6 +197,7 @@ pub(crate) fn prepare_check<'w>(world: &World<'w>, changes: &ChangeSet) -> Check
             Proof::SameResult => NameCheck::ResultOnly,
             _ => NameCheck::Symbols,
         },
+        written_out,
     }
 }
 
@@ -540,7 +552,9 @@ impl Sides<'_> {
         self.compare_usages(&mut found);
         self.compare_reads(&mut found);
         self.compare_issues(&mut found);
-        if self.check.names == NameCheck::Symbols {
+        if self.check.names == NameCheck::Symbols
+            && !self.check.written_out.contains(self.file)
+        {
             self.compare_symbols(&mut found);
         }
         found
@@ -848,7 +862,7 @@ impl Sides<'_> {
         let new_identity = Identities::of(self.new);
         let mut reported = BTreeSet::new();
         for (before, after) in old.iter().zip(&new) {
-            if before.kind != after.kind {
+            if !is_same_read(before.kind, after.kind) {
                 let what = format!("{} is now read as a {:?}", after.name, after.kind);
                 found.push(
                     self.report(Some(after.at), DifferenceKind::Symbols { what }),
@@ -866,7 +880,9 @@ impl Sides<'_> {
                 .iter()
                 .map(|target| self.identify(target, &new_identity, false))
                 .collect();
-            if expected == actual {
+            if expected == actual
+                || self.reads_what_it_copies(&expected, after, &new_identity)
+            {
                 // A name that reads a definition of the query is spelled as that
                 // definition is: it resolves to it, or the identities differ.
                 let reads_definitions = after
@@ -908,12 +924,8 @@ impl Sides<'_> {
     /// The name the symbol is written with after the edits: the new name of the column it
     /// spells, or of the thing of the file that is renamed, else the one it had.
     fn expect_spelling(&self, before: &Symbol) -> String {
-        let renamed =
-            crate::origin::find_symbol_origin(&self.check.world, self.old, before);
-        if let crate::origin::Origin::Project(column) = renamed
-            && let Some(new) = self.check.renames.get(&column)
-        {
-            return new.clone();
+        if let Some(spelled) = self.find_project_spelling(before) {
+            return spelled;
         }
         let file_rename = self.check.renamed_names.iter().find(|rename| {
             rename.file == self.file
@@ -923,6 +935,38 @@ impl Sides<'_> {
             Some(rename) => rename.new.clone(),
             None => before.name.clone(),
         }
+    }
+
+    /// The name of a symbol that reads columns of the project only, each of its targets
+    /// one: the new name when they are renamed, the one it had when they are not. `None`
+    /// where it reads anything else, or where the targets are not all alike (`using`
+    /// over a table that is renamed and one that is not).
+    fn find_project_spelling(&self, before: &Symbol) -> Option<String> {
+        let mut spelled: Vec<String> = Vec::new();
+        for target in &before.targets {
+            let single = Symbol {
+                targets: vec![target.clone()],
+                ..before.clone()
+            };
+            let origin = crate::origin::find_symbol_origin(
+                &self.check.world,
+                self.old,
+                &single,
+                &[],
+            );
+            let crate::origin::Origin::Project(column) = origin else {
+                return None;
+            };
+            spelled.push(match self.check.renames.get(&column) {
+                Some(new) => new.clone(),
+                None => before.name.clone(),
+            });
+        }
+        let first = spelled.first()?;
+        spelled
+            .iter()
+            .all(|name| same_column(name, first))
+            .then(|| first.clone())
     }
 
     fn identify(
@@ -947,6 +991,27 @@ impl Sides<'_> {
         }
     }
 
+    /// A name that reads an item that only copies what the name read before reads
+    /// that all the same: a select that returns the column under its own name is read
+    /// by `order by` in place of the column it copies.
+    fn reads_what_it_copies(
+        &self,
+        expected: &[Identity],
+        after: &Symbol,
+        identities: &Identities,
+    ) -> bool {
+        expected.len() == after.targets.len()
+            && expected
+                .iter()
+                .zip(&after.targets)
+                .all(|(identity, target)| match (identity, target) {
+                    (Identity::Definition(was), Target::Definition(span)) => {
+                        identities.find_copied_from(*span).contains(was)
+                    }
+                    _ => false,
+                })
+    }
+
     fn describe_target(&self, target: &Target) -> String {
         match target {
             Target::Column(column) => {
@@ -959,6 +1024,14 @@ impl Sides<'_> {
             }
         }
     }
+}
+
+/// A name that reads a column is a column or the alias of a select item, whichever the
+/// select it stands in has: the alias of the item that copies the column is the column.
+fn is_same_read(before: SymbolKind, after: SymbolKind) -> bool {
+    let reads_column =
+        |kind| matches!(kind, SymbolKind::Column | SymbolKind::ColumnAlias);
+    before == after || (reads_column(before) && reads_column(after))
 }
 
 /// A column read from several columns is a copy of each; whether its transform is
@@ -999,7 +1072,12 @@ enum Identity {
 /// before and after an edit that changes no structure.
 struct Identities {
     spans: Vec<TextSpan>,
+    /// The items that only copy a definition, and the definition they copy.
+    copies: HashMap<TextSpan, TextSpan>,
 }
+
+/// How many copies of copies a definition is followed through.
+const MAX_COPY_HOPS: usize = 32;
 
 impl Identities {
     fn of(view: &RenderView) -> Identities {
@@ -1013,11 +1091,37 @@ impl Identities {
         );
         spans.sort();
         spans.dedup();
-        Identities { spans }
+        let mut copies = HashMap::new();
+        for item in &view.syntax.items {
+            let ItemShape::Bare { name } = &item.shape else {
+                continue;
+            };
+            let read = view.symbols.iter().find(|symbol| symbol.at == *name);
+            if let Some(symbol) = read
+                && let [Target::Definition(from)] = symbol.targets.as_slice()
+            {
+                copies.insert(item.span, *from);
+            }
+        }
+        Identities { spans, copies }
     }
 
     fn find(&self, span: TextSpan) -> Option<usize> {
         self.spans.iter().position(|known| *known == span)
+    }
+
+    /// The definition and what it copies, and what that copies in turn.
+    fn find_copied_from(&self, span: TextSpan) -> Vec<Option<usize>> {
+        let mut found = vec![self.find(span)];
+        let mut copied = span;
+        for _ in 0..MAX_COPY_HOPS {
+            let Some(from) = self.copies.get(&copied) else {
+                break;
+            };
+            copied = *from;
+            found.push(self.find(copied));
+        }
+        found
     }
 }
 

@@ -8,7 +8,8 @@ use s2_sql::{SqlText, TextSpan};
 use super::column::{NEW, OLD, hub_key, other_places};
 use super::vault::{Vault, model_id};
 use crate::{
-    ChangeSet, Edit, Proof, RenamedColumn, Standing, Verdict, verify_change_set,
+    ChangeSet, ColumnHolder, Edit, Proof, RenamedColumn, Standing, Verdict,
+    verify_change_set,
 };
 
 fn verify(vault: &Vault, changes: &ChangeSet) -> Verdict {
@@ -28,7 +29,7 @@ fn verified_rename_keeps_lineage_up_to_the_name() {
 fn verification_fails_when_any_one_edit_is_left_out() {
     let vault = Vault::rename_vault();
     let changes = hub_key(&vault);
-    assert_eq!(changes.edits.len(), 25);
+    assert_eq!(changes.edits.len(), 28);
     for index in 0..changes.edits.len() {
         let mut fewer = changes.clone();
         let left_out = fewer.edits.remove(index);
@@ -84,10 +85,10 @@ fn verification_fails_when_any_other_place_is_edited_too() {
         );
         tried += 1;
     }
-    // 10 places in SQL, 4 arguments of chunk filters, and 9 in YAML: the shard key, the
-    // sort key, the test argument and the column of `sat_customer`, the shard key of
-    // `customer_orders`, the column of the link and the three columns of the sources.
-    assert_eq!(tried, 23);
+    // 8 places in SQL, 4 arguments of chunk filters, and 8 in YAML: the shard key, the
+    // sort key, the test argument and the column of `sat_customer`, the column of the
+    // link and the three columns of the sources.
+    assert_eq!(tried, 20);
 }
 
 /// `sat_order.amount` to `total`, written by hand: the edits of three files and the
@@ -96,6 +97,7 @@ fn by_hand(vault: &Vault) -> ChangeSet {
     let mut changes = ChangeSet::new("by hand".into(), Proof::ReadAgain { models: 0 });
     changes.renamed_columns.push(RenamedColumn {
         column: ColumnId::new(&model_id("sat_order"), "amount"),
+        holder: ColumnHolder::Relation,
         shown: "sat_order.amount".into(),
         new_name: "total".into(),
         why: None,
