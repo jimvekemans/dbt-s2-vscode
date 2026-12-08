@@ -252,3 +252,37 @@ fn an_item_that_cannot_be_given_an_as_is_refused_with_its_place() {
         "The item at models/star/unnamed.sql:1:21 returns a column named by its own text, which the rename changes, and no AS can be added there: write AS on it first."
     );
 }
+
+#[test]
+fn a_join_using_the_column_where_both_sides_are_renamed_is_written_with_the_new_name() {
+    // The hub on both sides, and the model that passes its column on with a `*`.
+    for relation in ["hub_customer", "customers_current"] {
+        let from = format!("{{{{ ref('{relation}') }}}}");
+        let sql = format!(
+            "select a.hub_customer_hkey, a.customer_bk from {from} as a join {from} as b using (hub_customer_hkey)\n"
+        );
+        let vault = Vault::rename_vault().with_files(&[("models/star/both.sql", &sql)]);
+        let changes = hand_over(rename_column(&vault, "hub_customer", OLD, NEW));
+        let places: Vec<(u64, u64)> = changes
+            .edits
+            .iter()
+            .filter(|edit| edit.file == Path::new("models/star/both.sql"))
+            .map(|edit| (edit.at.line, edit.at.column))
+            .collect();
+        assert_eq!(places.len(), 2, "{relation}: {places:?}");
+        assert!(
+            changes
+                .by_hand
+                .iter()
+                .all(|place| place.file != Path::new("models/star/both.sql"))
+        );
+        check_same_after(&vault, &changes).unwrap();
+        let after = apply_change(&vault, &changes);
+        assert!(
+            after
+                .text("models/star/both.sql")
+                .ends_with("using (customer_hkey)\n"),
+            "{relation}"
+        );
+    }
+}

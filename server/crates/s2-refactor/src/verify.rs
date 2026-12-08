@@ -924,13 +924,8 @@ impl Sides<'_> {
     /// The name the symbol is written with after the edits: the new name of the column it
     /// spells, or of the thing of the file that is renamed, else the one it had.
     fn expect_spelling(&self, before: &Symbol) -> String {
-        let renamed =
-            crate::origin::find_symbol_origin(&self.check.world, self.old, before, &[]);
-        if let crate::origin::Origin::Project(column) = renamed {
-            return match self.check.renames.get(&column) {
-                Some(new) => new.clone(),
-                None => before.name.clone(),
-            };
+        if let Some(spelled) = self.find_project_spelling(before) {
+            return spelled;
         }
         let file_rename = self.check.renamed_names.iter().find(|rename| {
             rename.file == self.file
@@ -940,6 +935,38 @@ impl Sides<'_> {
             Some(rename) => rename.new.clone(),
             None => before.name.clone(),
         }
+    }
+
+    /// The name of a symbol that reads columns of the project only, each of its targets
+    /// one: the new name when they are renamed, the one it had when they are not. `None`
+    /// where it reads anything else, or where the targets are not all alike (`using`
+    /// over a table that is renamed and one that is not).
+    fn find_project_spelling(&self, before: &Symbol) -> Option<String> {
+        let mut spelled: Vec<String> = Vec::new();
+        for target in &before.targets {
+            let single = Symbol {
+                targets: vec![target.clone()],
+                ..before.clone()
+            };
+            let origin = crate::origin::find_symbol_origin(
+                &self.check.world,
+                self.old,
+                &single,
+                &[],
+            );
+            let crate::origin::Origin::Project(column) = origin else {
+                return None;
+            };
+            spelled.push(match self.check.renames.get(&column) {
+                Some(new) => new.clone(),
+                None => before.name.clone(),
+            });
+        }
+        let first = spelled.first()?;
+        spelled
+            .iter()
+            .all(|name| same_column(name, first))
+            .then(|| first.clone())
     }
 
     fn identify(

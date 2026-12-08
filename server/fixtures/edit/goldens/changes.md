@@ -39,8 +39,10 @@ The rules, in the order they decide a doubtful case:
    constraints, `relationships` fields, arguments of Jinja calls (rule 5), descriptions to look
    at, in every model it reaches. An item with its own `as` keeps its name; only its read
    changes, and so does an item that has none and is no column name (`upper(c)`, `c is null`):
-   it gains an `as` with the text that named it. A rename never writes `new as old`. Where this would give a model two columns of
-   one name, or break a `using ( )`, nothing is offered and the sentence names the place.
+   it gains an `as` with the text that named it. A rename never writes `new as old`. A
+   `using ( )` over tables that all get the new name is written with it. Where this would give
+   a model two columns of one name, or break a `using ( )` that joins a table that gets the new
+   name and one that does not, nothing is offered and the sentence names the place.
    The report lists every column that gets the new name, and how: `named here`, `the * is
    written out`, `reads it with select *`, `copies it`.
 5. **A name inside a Jinja call is changed when rendering proves it.** A string argument that
