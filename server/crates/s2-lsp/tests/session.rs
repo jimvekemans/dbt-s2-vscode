@@ -213,6 +213,10 @@ const TESTS: &[Test] = &[
         a_problem_inside_a_macros_sql_sits_on_the_call_without_a_fix,
     ),
     (
+        "a_form_singlestore_refuses_is_said_when_jinja_writes_it",
+        a_form_singlestore_refuses_is_said_when_jinja_writes_it,
+    ),
+    (
         "broken_sql_keeps_the_last_answers_outside_the_change",
         broken_sql_keeps_the_last_answers_outside_the_change,
     ),
@@ -2683,6 +2687,83 @@ fn a_problem_inside_a_macros_sql_sits_on_the_call_without_a_fix() {
                "context": {"diagnostics": [found[0]]}}),
     );
     assert_eq!(actions, json!([]));
+    client.shutdown();
+}
+
+fn a_form_singlestore_refuses_is_said_when_jinja_writes_it() {
+    let extra = [
+        (
+            "macros/windowed.sql",
+            "{% macro windowed() %}qualify row_number() over (order by hub_customer_hkey) = 1{% endmacro %}\n",
+        ),
+        (
+            "macros/open_join.sql",
+            "{% macro open_join() %}left join analytics.sat_order o{% endmacro %}\n",
+        ),
+        (
+            "models/marts/jinja_ilike.sql",
+            "select hub_customer_hkey\nfrom {{ ref('hub_customer') }}\nwhere {{ \"customer_bk ilike 'x'\" }}\n",
+        ),
+        (
+            "models/marts/macro_qualify.sql",
+            "select hub_customer_hkey\nfrom {{ ref('hub_customer') }}\n{{ windowed() }}\n",
+        ),
+        (
+            "models/marts/macro_left_join.sql",
+            "select h.hub_customer_hkey\nfrom {{ ref('hub_customer') }} h\n{{ open_join() }}\n",
+        ),
+        (
+            "models/marts/ref_left_join.sql",
+            "select h.hub_customer_hkey\nfrom {{ ref('hub_customer') }} h\nleft join {{ ref('hub_customer') }} o\n",
+        ),
+        (
+            "models/marts/plain_ilike.sql",
+            "select hub_customer_hkey\nfrom {{ ref('hub_customer') }}\nwhere customer_bk ilike 'x'\n",
+        ),
+    ];
+    let mut client = Client::started_and_ready("jinja-forms", &extra);
+    let blocks = error_blocks("unsupported-syntax-from-jinja");
+    let said = |client: &mut Client, model: &str| -> Vec<(String, String)> {
+        let saved = client.text(model);
+        client.open(model, &saved);
+        assert_eq!(client.text_analysed(model, 1), "current", "{model}");
+        client
+            .diagnostics_of_version(model, 1)
+            .iter()
+            .filter(|found| found["code"] == "unsupported-syntax")
+            .map(|found| {
+                assert!(found["data"].is_null(), "no fix: {found}");
+                (
+                    place_of(found),
+                    found["message"].as_str().unwrap().to_string(),
+                )
+            })
+            .collect()
+    };
+    let mut all = Vec::new();
+    let mut expected = Vec::new();
+    for (model, place, block) in [
+        ("jinja_ilike", "3:7-3:36", 0),
+        ("macro_qualify", "3:1-3:17", 1),
+        ("macro_left_join", "3:1-3:18", 2),
+        ("ref_left_join", "3:11-3:36", 3),
+    ] {
+        all.push((
+            model,
+            said(&mut client, &format!("models/marts/{model}.sql")),
+        ));
+        expected.push((model, vec![(place.to_string(), blocks[block].clone())]));
+    }
+    assert_eq!(all, expected);
+    let plain = said(&mut client, "models/marts/plain_ilike.sql");
+    assert_eq!(
+        plain,
+        [(
+            "3:19-3:24".to_string(),
+            error_blocks("unsupported-syntax")[1].clone()
+        )],
+        "a form the person wrote is said on the form itself"
+    );
     client.shutdown();
 }
 
