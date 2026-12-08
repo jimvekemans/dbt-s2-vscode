@@ -3,6 +3,8 @@
 //! never a name of the project.
 
 mod client;
+mod panics;
+mod place;
 mod report;
 mod sample;
 mod tally;
@@ -14,7 +16,6 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -36,6 +37,8 @@ use serde_json::{Value, json};
 use crate::cli::{Cli, InstallPackagesArg, OutputFormat, SweepArgs};
 use crate::source::{PreparedEnvironment, find_cache_dir};
 use client::{Client, Stopped};
+use panics::{PanicLog, count_caught, count_panics_quietly};
+use place::{Place, find_place};
 use report::{EditTimes, Report, find_peak_memory, render_report, report_to_json};
 use sample::{
     FileKind, ProjectFile, SeededRandom, choose_files, find_end_position, find_word_at,
@@ -51,20 +54,6 @@ const INDEXING_LIMIT: Duration = Duration::from_secs(30 * 60);
 const MOST_TIMEOUTS_IN_A_ROW: u32 = 3;
 const SERVER_END_LIMIT: Duration = Duration::from_secs(10);
 const EDIT_RUNS: usize = 5;
-
-/// Panics caught in this process. The hook says nothing: a panic message can quote the
-/// text of the project.
-static PANICS: AtomicU64 = AtomicU64::new(0);
-
-fn count_panics_quietly() {
-    std::panic::set_hook(Box::new(|_| {
-        PANICS.fetch_add(1, Ordering::SeqCst);
-    }));
-}
-
-fn find_panics() -> u64 {
-    PANICS.load(Ordering::SeqCst)
-}
 
 /// The sweep never goes live.
 struct NoWarehouse;
@@ -252,7 +241,8 @@ fn sweep_project(
         positions: SeededRandom::new(args.seed.wrapping_add(1)),
         picks: SeededRandom::new(args.seed.wrapping_add(2)),
         timeouts_in_a_row: 0,
-        attributed_panics: 0,
+        panic_log: PanicLog::default(),
+        place: None,
         files_swept: 0,
         positions_swept: 0,
         positions_by_kind: BTreeMap::new(),
@@ -266,6 +256,7 @@ fn sweep_project(
             Err(reason) => halt = Some(reason),
         }
     }
+    let panic_groups = sweeper.panic_log.find_groups();
     let count_files = |kind: FileKind| files.iter().filter(|f| f.kind == kind).count();
     Ok(Report {
         seed: args.seed,
@@ -287,8 +278,12 @@ fn sweep_project(
                 (*kind, count.unwrap_or_default())
             })
             .collect(),
-        panics_outside_requests: find_panics()
-            .saturating_sub(sweeper.attributed_panics),
+        panics_outside_requests: panic_groups
+            .iter()
+            .filter(|group| group.request.is_none())
+            .map(|group| group.count)
+            .sum(),
+        panic_groups,
         tallies: sweeper.tallies,
         edit,
         stopped: halt.map(Halt::describe),
@@ -358,8 +353,10 @@ struct Sweeper<'a> {
     /// Which item of a list is resolved.
     picks: SeededRandom,
     timeouts_in_a_row: u32,
-    /// Panics that were caught while a request or a reading was waiting.
-    attributed_panics: u64,
+    /// The panics that were caught while a request or a reading was waiting.
+    panic_log: PanicLog,
+    /// Where the requests are asked.
+    place: Option<Place>,
     files_swept: usize,
     positions_swept: usize,
     positions_by_kind: BTreeMap<FileKind, usize>,
@@ -395,7 +392,8 @@ impl Sweeper<'_> {
             true => "jinja-sql",
             false => "yaml",
         };
-        let panics_before = find_panics();
+        let panics_before = count_caught();
+        self.place = Some(Place::File(file.kind));
         let opened = Instant::now();
         self.client.open(&uri, language, &text)?;
         if file.kind.is_sql() {
@@ -412,6 +410,7 @@ impl Sweeper<'_> {
                 character,
                 word: find_word_at(&text, line, character),
             };
+            self.place = Some(find_place(&text, line, character, file.kind));
             self.ask_everything(&open, &spot)?;
             self.positions_swept += 1;
             *self.positions_by_kind.entry(file.kind).or_default() += 1;
@@ -426,11 +425,12 @@ impl Sweeper<'_> {
         &mut self,
         uri: &str,
         opened: Instant,
-        panics_before: u64,
+        panics_before: usize,
     ) -> Result<(), Halt> {
         let arrived = self.client.wait_for_diagnostics(uri, 1, ANSWER_LIMIT)?;
-        let panics = find_panics() - panics_before;
-        self.attributed_panics += panics;
+        let panics = self
+            .panic_log
+            .claim(panics_before, Kind::Diagnostics, self.place);
         let (outcome, took) = match arrived {
             None => (Outcome::Timeout, Duration::ZERO),
             Some(at) => {
@@ -468,10 +468,9 @@ impl Sweeper<'_> {
         method: &str,
         params: Value,
     ) -> Result<Option<Value>, Halt> {
-        let panics_before = find_panics();
+        let panics_before = count_caught();
         let reply = self.client.ask(method, params, ANSWER_LIMIT)?;
-        let panics = find_panics() - panics_before;
-        self.attributed_panics += panics;
+        let panics = self.panic_log.claim(panics_before, kind, self.place);
         let Some(reply) = reply else {
             self.note(kind, Outcome::Timeout, Duration::ZERO)?;
             return Ok(None);
@@ -641,18 +640,20 @@ impl Sweeper<'_> {
         let uri = s2_lsp::uri_from_path(&path);
         self.client.open(&uri, "jinja-sql", &text)?;
         self.client.wait_for_diagnostics(&uri, 1, ANSWER_LIMIT)?;
+        self.place = Some(Place::File(file.kind));
         let mut times = Vec::new();
         for run in 0..EDIT_RUNS {
             // Blank at the end: the text is the same SQL, and the server reads it all.
             text.push(' ');
             let version = run as i32 + 2;
-            let panics_before = find_panics();
+            let panics_before = count_caught();
             let started = Instant::now();
             self.client.change(&uri, version, &text)?;
             let arrived =
                 self.client
                     .wait_for_diagnostics(&uri, version, ANSWER_LIMIT)?;
-            self.attributed_panics += find_panics() - panics_before;
+            self.panic_log
+                .claim(panics_before, Kind::Diagnostics, self.place);
             times.extend(arrived.map(|at| at.saturating_duration_since(started)));
         }
         self.client.close(&uri)?;

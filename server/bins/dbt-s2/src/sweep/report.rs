@@ -4,6 +4,8 @@ use std::time::Duration;
 
 use serde_json::{Map, Value, json};
 
+use super::panics::PanicGroup;
+use super::place::Place;
 use super::sample::FileKind;
 use super::tally::{Kind, Tallies, Tally, find_percentile};
 
@@ -47,6 +49,8 @@ pub struct Report {
     pub edit: Option<EditTimes>,
     /// Panics caught while no request was waiting.
     pub panics_outside_requests: u64,
+    /// Every panic caught: where it happened, and what was asked.
+    pub panic_groups: Vec<PanicGroup>,
     /// Why the sweep ended before it was done, in words.
     pub stopped: Option<&'static str>,
 }
@@ -135,6 +139,17 @@ fn describe_header() -> String {
     )
 }
 
+fn describe_panic(group: &PanicGroup) -> String {
+    let request = group.request.map_or("outside a request", Kind::name);
+    let place = group.place.map_or(String::new(), |place| {
+        format!(", asked at {}", place.describe())
+    });
+    format!(
+        "  {request} at {}:{}:{}{place}: {}",
+        group.site.file, group.site.line, group.site.column, group.count
+    )
+}
+
 pub fn render_report(report: &Report) -> String {
     let mut lines = vec![
         format!(
@@ -167,6 +182,11 @@ pub fn render_report(report: &Report) -> String {
         lines.push(describe_row(kind.name(), &report.tallies.find(kind)));
     }
     lines.push(describe_row("total", &report.tallies.find_total()));
+    if !report.panic_groups.is_empty() {
+        lines.push(String::new());
+        lines.push("panics, where in the source and what was asked:".to_string());
+        lines.extend(report.panic_groups.iter().map(describe_panic));
+    }
     lines.push(String::new());
     lines.push(match &report.edit {
         Some(edit) => format!(
@@ -210,6 +230,32 @@ fn tally_to_json(name: &str, tally: &Tally) -> Value {
     })
 }
 
+fn panic_to_json(group: &PanicGroup) -> Value {
+    let (file_kind, context, non_ascii_line) = match group.place {
+        Some(Place::At {
+            file,
+            context,
+            non_ascii_line,
+        }) => (
+            Some(file.name()),
+            Some(context.name()),
+            Some(non_ascii_line),
+        ),
+        Some(Place::File(file)) => (Some(file.name()), None, None),
+        None => (None, None, None),
+    };
+    json!({
+        "request": group.request.map(Kind::name),
+        "source_file": group.site.file,
+        "line": group.site.line,
+        "column": group.site.column,
+        "file_kind": file_kind,
+        "context": context,
+        "non_ascii_line": non_ascii_line,
+        "count": group.count,
+    })
+}
+
 fn counts_to_json(counts: &[(FileKind, usize)]) -> Value {
     let fields: Map<String, Value> = counts
         .iter()
@@ -248,12 +294,15 @@ pub fn report_to_json(report: &Report) -> Value {
         "total": tally_to_json("total", &report.tallies.find_total()),
         "edit_to_diagnostics": edit,
         "panics_outside_requests": report.panics_outside_requests,
+        "panic_places": report.panic_groups.iter().map(panic_to_json).collect::<Vec<_>>(),
         "stopped": report.stopped,
     })
 }
 
 #[cfg(test)]
 mod tests {
+    use super::super::panics::PanicSite;
+    use super::super::place::Context;
     use super::super::tally::Outcome;
     use super::*;
 
@@ -284,6 +333,42 @@ mod tests {
                 times: [100, 300, 200, 400].map(Duration::from_millis).to_vec(),
             }),
             panics_outside_requests: 1,
+            panic_groups: vec![
+                PanicGroup {
+                    request: Some(Kind::Completion),
+                    site: PanicSite {
+                        file: "crates/s2-complete/src/jinja.rs".to_string(),
+                        line: 61,
+                        column: 24,
+                    },
+                    place: Some(Place::At {
+                        file: FileKind::Model,
+                        context: Context::Comment,
+                        non_ascii_line: true,
+                    }),
+                    count: 3,
+                },
+                PanicGroup {
+                    request: Some(Kind::Diagnostics),
+                    site: PanicSite {
+                        file: "crates/s2-lsp/src/worker.rs".to_string(),
+                        line: 5,
+                        column: 9,
+                    },
+                    place: Some(Place::File(FileKind::Macro)),
+                    count: 1,
+                },
+                PanicGroup {
+                    request: None,
+                    site: PanicSite {
+                        file: "crates/s2-lsp/src/buffer.rs".to_string(),
+                        line: 7,
+                        column: 1,
+                    },
+                    place: None,
+                    count: 1,
+                },
+            ],
             stopped: None,
         }
     }
@@ -340,6 +425,51 @@ mod tests {
         ] {
             assert!(text.contains(expected), "{expected}\n{text}");
         }
+    }
+
+    #[test]
+    fn the_panics_follow_the_table_with_where_and_what_was_asked() {
+        let text = render_report(&sample());
+        let table_end = text.find("\ntotal").unwrap();
+        let panics = text.find("\npanics, where in the source").unwrap();
+        assert!(table_end < panics, "{text}");
+        for expected in [
+            "  completion at crates/s2-complete/src/jinja.rs:61:24, asked at model, comment, non-ASCII line: 3",
+            "  diagnostics at crates/s2-lsp/src/worker.rs:5:9, asked at macro, whole file: 1",
+            "  outside a request at crates/s2-lsp/src/buffer.rs:7:1: 1",
+        ] {
+            assert!(
+                text.lines().any(|line| line == expected),
+                "{expected}\n{text}"
+            );
+        }
+        let mut quiet = sample();
+        quiet.panic_groups.clear();
+        assert!(!render_report(&quiet).contains("panics, where"));
+    }
+
+    #[test]
+    fn the_json_names_each_panic_place() {
+        let json = report_to_json(&sample());
+        let places = json["panic_places"].as_array().unwrap();
+        assert_eq!(places.len(), 3);
+        assert_eq!(
+            places[0],
+            json!({
+                "request": "completion",
+                "source_file": "crates/s2-complete/src/jinja.rs",
+                "line": 61,
+                "column": 24,
+                "file_kind": "model",
+                "context": "comment",
+                "non_ascii_line": true,
+                "count": 3,
+            })
+        );
+        assert_eq!(places[1]["file_kind"], "macro");
+        assert_eq!(places[1]["context"], Value::Null);
+        assert_eq!(places[2]["request"], Value::Null);
+        assert_eq!(places[2]["file_kind"], Value::Null);
     }
 
     #[test]

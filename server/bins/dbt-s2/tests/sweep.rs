@@ -46,6 +46,15 @@ fn sweep(name: &str, more: &[&str]) -> Ran {
 }
 
 fn sweep_in(project: &Path, cache: &Path, more: &[&str]) -> Ran {
+    sweep_with(project, cache, more, &[])
+}
+
+fn sweep_with(
+    project: &Path,
+    cache: &Path,
+    more: &[&str],
+    environment: &[(&str, &str)],
+) -> Ran {
     let output = Command::new(env!("CARGO_BIN_EXE_dbt-s2"))
         .args(["sweep", "--project", project.to_str().unwrap()])
         .args(["--cache-dir", cache.to_str().unwrap()])
@@ -54,6 +63,7 @@ fn sweep_in(project: &Path, cache: &Path, more: &[&str]) -> Ran {
         .env_remove("S2_USER")
         .env_remove("S2_PASSWORD")
         .env_remove("DBT_S2_PROJECT")
+        .envs(environment.iter().copied())
         .stdin(Stdio::null())
         .output()
         .unwrap();
@@ -230,4 +240,156 @@ fn a_folder_that_is_no_project_is_refused_before_anything_starts() {
         "{}",
         ran.stderr
     );
+}
+
+const PROVOKE: (&str, &str) = ("DBT_S2_PROVOKE_PANIC", "textDocument/completion");
+
+/// A model with non-ASCII text on every line, in a comment, a string and a tag.
+const WIDE_MODEL: &str = "-- één kleine ë €\n\
+select 'é€😀' as \"ë\", {{ var('日本', 1) }} as x -- 😀\n\
+from {{ ref('ref_country') }} /* ü */\n";
+
+/// The line of the server's source that the test build panics on.
+fn find_provoked_line() -> usize {
+    let source = std::fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../crates/s2-lsp/src/server.rs"),
+    )
+    .unwrap();
+    let at = source
+        .lines()
+        .position(|line| line.contains("panic!(\"provoked panic"))
+        .unwrap();
+    at + 1
+}
+
+#[test]
+fn a_panic_is_reported_by_where_it_is_and_what_was_asked_never_by_what_it_said() {
+    let (project, cache) = prepare_copy("panic-text");
+    std::fs::write(project.join("models/wide.sql"), WIDE_MODEL).unwrap();
+    let ran = sweep_with(
+        &project,
+        &cache,
+        &["--positions", "300", "--seed", "4"],
+        &[PROVOKE],
+    );
+    assert_eq!(ran.code, 1, "{}\n{}", ran.stdout, ran.stderr);
+
+    let completion = ran
+        .stdout
+        .lines()
+        .find(|line| line.starts_with("completion  "))
+        .unwrap();
+    let columns: Vec<&str> = completion[19..].split_whitespace().collect();
+    assert_eq!(columns[5], "300", "panics of completion: {completion}");
+    assert_eq!(
+        columns[0], columns[5],
+        "every completion panicked: {completion}"
+    );
+
+    let (table, panics) = ran
+        .stdout
+        .split_once("\npanics, where in the source and what was asked:\n")
+        .unwrap_or_else(|| panic!("no panics after the table:\n{}", ran.stdout));
+    assert!(
+        table.lines().any(|line| line.starts_with("total")),
+        "{table}"
+    );
+    let panics: Vec<&str> = panics
+        .lines()
+        .take_while(|line| line.starts_with("  "))
+        .collect();
+    let site = format!("crates/s2-lsp/src/server.rs:{}:", find_provoked_line());
+    let mut counted = 0;
+    let mut seen = std::collections::BTreeSet::new();
+    for line in &panics {
+        let rest = line.strip_prefix("  completion at ").unwrap_or_else(|| {
+            panic!("a panic of another request: {line}\n{}", ran.stdout)
+        });
+        assert!(rest.starts_with(&site), "{rest} is not at {site}");
+        let (place, count) = rest.rsplit_once(": ").unwrap();
+        counted += count.parse::<u64>().unwrap();
+        seen.insert(place.split_once(", asked at ").unwrap().1.to_string());
+    }
+    assert_eq!(counted, 300, "{panics:?}");
+    for expected in ["model, plain, ASCII line", "model, plain, non-ASCII line"] {
+        assert!(seen.contains(expected), "{expected} in {seen:?}");
+    }
+    assert!(
+        seen.iter().any(|place| place.starts_with("yaml, ")),
+        "{seen:?}"
+    );
+    for place in &seen {
+        let kinds: Vec<&str> = place.split(", ").collect();
+        assert_eq!(kinds.len(), 3, "{place}");
+        assert!(["model", "macro", "yaml"].contains(&kinds[0]), "{place}");
+        assert!(
+            ["plain", "comment", "string", "Jinja tag"].contains(&kinds[1]),
+            "{place}"
+        );
+        assert!(kinds[2].ends_with("ASCII line"), "{place}");
+    }
+    assert!(
+        seen.iter().any(|place| place.contains("non-ASCII")
+            && ["comment", "string", "Jinja tag"]
+                .iter()
+                .any(|kind| place.contains(kind))),
+        "{seen:?}"
+    );
+
+    // Neither what the panic said, nor a name, nor a text of the project.
+    for text in [&ran.stdout, &ran.stderr] {
+        for hidden in [
+            "SECRET-TEXT",
+            "provoked",
+            "wide",
+            "ref_country",
+            "日本",
+            "één",
+        ] {
+            assert!(!text.contains(hidden), "{hidden} is printed:\n{text}");
+        }
+    }
+}
+
+#[test]
+fn the_json_lists_the_places_of_the_panics_too() {
+    let (project, cache) = prepare_copy("panic-json");
+    let ran = sweep_with(
+        &project,
+        &cache,
+        &["--positions", "20", "--seed", "2", "--format", "json"],
+        &[PROVOKE],
+    );
+    assert_eq!(ran.code, 1, "{}\n{}", ran.stdout, ran.stderr);
+    let report: Value = serde_json::from_str(&ran.stdout).unwrap();
+    let places = report["panic_places"].as_array().unwrap();
+    assert!(!places.is_empty());
+    let mut counted = 0;
+    for place in places {
+        assert_eq!(place["request"], "completion");
+        assert!(
+            place["source_file"]
+                .as_str()
+                .unwrap()
+                .ends_with("crates/s2-lsp/src/server.rs")
+        );
+        assert_eq!(
+            place["line"].as_u64().unwrap() as usize,
+            find_provoked_line()
+        );
+        assert!(place["column"].as_u64().unwrap() > 0);
+        assert!(place["file_kind"].is_string());
+        assert!(place["non_ascii_line"].is_boolean());
+        counted += place["count"].as_u64().unwrap();
+    }
+    assert_eq!(counted, 20);
+    assert_eq!(report["panics_outside_requests"], 0);
+    assert!(!ran.stdout.contains("SECRET-TEXT"));
+}
+
+#[test]
+fn a_sweep_without_panics_has_no_panic_lines() {
+    let ran = sweep("no-panic", &["--positions", "20", "--seed", "2"]);
+    assert_eq!(ran.code, 0, "{}\n{}", ran.stdout, ran.stderr);
+    assert!(!ran.stdout.contains("panics, where"), "{}", ran.stdout);
 }

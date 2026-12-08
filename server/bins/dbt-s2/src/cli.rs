@@ -221,10 +221,15 @@ the models and columns it has, and the peak memory after reading and at the end.
 it: the time from a one-character edit of the largest model to its fresh diagnostics
 (median of 5). The diagnostics row counts SQL files opened, not places; its times, like
 the edit's, include the pause the server keeps for more typing before it reads a text.
+After the table each panic is listed with the request, where in the source code (file,
+line, column) it happened, and what kind of place it was asked at: the kind of file,
+whether the place is plain code, a comment, a string or a Jinja tag, and whether its
+line holds non-ASCII text.
 
-It prints numbers and fixed words only, on standard output and on standard error: never
-a file, model or column name, or any text of the project. --format json prints the same
-numbers as one JSON object.
+It prints numbers and fixed words only, and the source location of a panic, on standard
+output and on standard error: never a file, model or column name, any text of the
+project, or what a panic said. --format json prints the same numbers as one JSON
+object.
 
 Environment:
   DBT_S2_PROJECT, DBT_S2_PROFILES_DIR, DBT_S2_TARGET, DBT_S2_VARS, DBT_S2_CACHE_DIR,
@@ -1672,6 +1677,8 @@ mod tests {
             "--cache-dir",
             "--format json",
             "numbers and fixed words only",
+            "where in the source code (file,",
+            "non-ASCII text",
             "answered",
             "empty",
             "refused",
