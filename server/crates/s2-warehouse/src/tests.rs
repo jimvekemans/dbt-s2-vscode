@@ -127,7 +127,7 @@ fn attack_list_is_refused_with_the_listed_reasons() {
 #[test]
 fn accept_list_is_accepted_and_sends_the_listed_text() {
     let entries = read_list("accept_list.sql");
-    assert_eq!(entries.len(), 28, "entries");
+    assert_eq!(entries.len(), 31, "entries");
     let mut wrong = Vec::new();
     for entry in &entries {
         assert_eq!(entry.reason, "accept");
