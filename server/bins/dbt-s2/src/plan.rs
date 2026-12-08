@@ -1,7 +1,7 @@
 //! `dbt-s2 explain` and `dbt-s2 profile`: SingleStore's plan of the statement a
 //! preview would send, as a tree with flagged steps, or what each step did.
 
-use std::process::ExitCode;
+use crate::exit::Exit;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -22,16 +22,13 @@ use s2_warehouse::{
 };
 
 use crate::cli::{Cli, ExplainArgs, PlanOutputArg};
-use crate::live::{CANNOT_CONNECT, describe_driver, describe_profile, report_failure};
+use crate::live::{describe_driver, describe_profile, report_failure};
 use crate::preview::EveryTableExists;
 use crate::relations::{SharedBuildAsk, read_shared_build};
 use crate::source::{
     EngineOutput, apply_kept_columns, engine_messages, find_cache_dir,
     prepare_engine_options, report_engine_output,
 };
-
-/// Not sent, rejected, stopped by the time limit, or a profile not confirmed.
-const NOT_DONE: u8 = 1;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PlanAsk {
@@ -42,11 +39,7 @@ pub enum PlanAsk {
     ProfileUnconfirmed,
 }
 
-pub fn run_plan(
-    cli: &Cli,
-    args: &ExplainArgs,
-    ask: PlanAsk,
-) -> miette::Result<ExitCode> {
+pub fn run_plan(cli: &Cli, args: &ExplainArgs, ask: PlanAsk) -> miette::Result<Exit> {
     let options = prepare_engine_options(&args.engine, &args.project)
         .messages(engine_messages(cli));
     let mut engine = EngineProject::open(options).into_diagnostic()?;
@@ -112,7 +105,7 @@ pub fn run_plan(
             Ok(resolved) => resolved,
             Err(refused) => {
                 eprintln!("{}", refused.message());
-                return Ok(ExitCode::from(NOT_DONE));
+                return Ok(Exit::NotDone);
             }
         };
         let interactive = |statement| {
@@ -131,7 +124,7 @@ pub fn run_plan(
             interactive(statement);
             interactive(show_profile_statement());
         }
-        return Ok(ExitCode::SUCCESS);
+        return Ok(Exit::Done);
     }
 
     let mut known = describe_profile(&details, &plan);
@@ -186,7 +179,7 @@ pub fn run_plan(
             if let Some(command) = refused.command() {
                 eprintln!("{command}");
             }
-            return Ok(ExitCode::from(NOT_DONE));
+            return Ok(Exit::NotDone);
         }
     };
     let name = resolved.cte.clone().unwrap_or(resolved.model_name.clone());
@@ -204,7 +197,7 @@ pub fn run_plan(
                 render_profile_prompt(&name, &read.tree, timeout.as_secs())
             );
             eprintln!("Not run: add --yes to run it.");
-            return Ok(ExitCode::from(NOT_DONE));
+            return Ok(Exit::NotDone);
         }
         (PlanAsk::ProfileConfirmed, Ok(read)) => {
             eprintln!(
@@ -222,7 +215,7 @@ pub fn run_plan(
     };
     let _ = warehouse.close();
     print_plan(&name, &resolved.model_name, details.target(), &read, args);
-    Ok(ExitCode::SUCCESS)
+    Ok(Exit::Done)
 }
 
 fn print_plan(
@@ -253,26 +246,26 @@ fn print_plan(
 fn report_plan_failure(
     failure: PlanFailure,
     timeout_seconds: u32,
-) -> miette::Result<ExitCode> {
+) -> miette::Result<Exit> {
     match failure {
         PlanFailure::Warehouse(WarehouseError::Rejected { code, message, .. }) => {
             eprintln!("{}", describe_rejection(code, &message));
-            Ok(ExitCode::from(NOT_DONE))
+            Ok(Exit::NotDone)
         }
         PlanFailure::Warehouse(WarehouseError::TimedOut { .. }) => {
             eprintln!(
                 "Stopped after {timeout_seconds} s, the time limit. The statement was \
                  cancelled on the server."
             );
-            Ok(ExitCode::from(NOT_DONE))
+            Ok(Exit::NotDone)
         }
         PlanFailure::Warehouse(other) => {
             eprintln!("{other}");
-            Ok(ExitCode::from(CANNOT_CONNECT))
+            Ok(Exit::CannotConnect)
         }
         PlanFailure::Unreadable(reason) => {
             eprintln!("SingleStore's plan could not be read: {reason}.");
-            Ok(ExitCode::from(NOT_DONE))
+            Ok(Exit::NotDone)
         }
     }
 }

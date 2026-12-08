@@ -66,7 +66,7 @@ pub fn find_place(text: &str, line: u32, character: u32, file: FileKind) -> Plac
     let offset = find_offset(text, line, character);
     Place::At {
         file,
-        context: find_context(&text[..offset], file == FileKind::Yaml),
+        context: find_context(&text[..offset], file),
         non_ascii_line: line_text.is_some_and(|found| !found.is_ascii()),
     }
 }
@@ -106,7 +106,8 @@ enum State {
 
 /// A scan of the text before a position. Jinja comes first: dbt renders it before
 /// anything else reads the text, in comments and strings too.
-fn find_context(before: &str, yaml: bool) -> Context {
+fn find_context(before: &str, file: FileKind) -> Context {
+    let yaml = file == FileKind::Yaml;
     let bytes = before.as_bytes();
     let mut state = State::Plain;
     let mut at = 0;
@@ -227,6 +228,14 @@ mod tests {
         assert_eq!(sql("-- {{ a ▮ }}"), Context::JinjaTag);
         assert_eq!(sql("select '{{ a ▮ }}'"), Context::JinjaTag);
         assert_eq!(sql("select {{ a ▮"), Context::JinjaTag);
+    }
+
+    #[test]
+    fn a_comment_starts_by_the_kind_of_file() {
+        assert_eq!(find_context("a # b ", FileKind::Yaml), Context::Comment);
+        assert_eq!(find_context("a # b ", FileKind::Macro), Context::Plain);
+        assert_eq!(find_context("a -- b ", FileKind::Macro), Context::Comment);
+        assert_eq!(find_context("a -- b ", FileKind::Yaml), Context::Plain);
     }
 
     #[test]

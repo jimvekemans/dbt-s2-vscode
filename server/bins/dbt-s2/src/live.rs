@@ -1,9 +1,9 @@
 //! `dbt-s2 ping`: connect with the project's profile, or print what would be sent.
 
+use crate::exit::Exit;
 use std::fmt::Write as _;
 use std::io::Read as _;
 use std::path::Path;
-use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -27,8 +27,6 @@ use crate::env_files::Origin;
 use crate::source::{
     PreparedEnvironment, engine_messages, find_cache_dir, prepare_engine_options,
 };
-
-pub(crate) const CANNOT_CONNECT: u8 = 3;
 
 /// Label, value: one line of the ping report.
 pub(crate) type Line = (&'static str, String);
@@ -71,7 +69,7 @@ pub fn run_ping(
     cli: &Cli,
     args: &PingArgs,
     environment: &PreparedEnvironment,
-) -> miette::Result<ExitCode> {
+) -> miette::Result<Exit> {
     let options = prepare_engine_options(&args.engine, &args.project)
         .messages(engine_messages(cli));
     let variables = describe_variables(&options, environment);
@@ -138,7 +136,7 @@ pub fn run_ping(
         say!("{}", render_lines(&known));
     }
     let _ = warehouse.close();
-    Ok(ExitCode::SUCCESS)
+    Ok(Exit::Done)
 }
 
 fn print_ping_sql(
@@ -146,7 +144,7 @@ fn print_ping_sql(
     details: &ConnectionDetails,
     plan: &ConnectionPlan,
     variables: &[Line],
-) -> miette::Result<ExitCode> {
+) -> miette::Result<Exit> {
     sayln!(
         "-- dbt-s2 ping: what would be sent to {} as {}. No connection was opened.",
         details.address(),
@@ -172,7 +170,7 @@ fn print_ping_sql(
             .query(&session_details_statement(), Channel::Interactive, &limits)
             .map_err(|error| miette!("{error}"))?;
     }
-    Ok(ExitCode::SUCCESS)
+    Ok(Exit::Done)
 }
 
 /// The error on stderr, after what was known before it (with --verbose). Exit code 3
@@ -181,7 +179,7 @@ pub(crate) fn report_failure(
     cli: &Cli,
     known: &[Line],
     error: WarehouseError,
-) -> miette::Result<ExitCode> {
+) -> miette::Result<Exit> {
     if cli.verbose {
         eprint!("{}", render_lines(known));
     }
@@ -198,7 +196,7 @@ pub(crate) fn report_failure(
         return Err(miette!("{error}"));
     }
     eprintln!("{:?}", miette!("{error}"));
-    Ok(ExitCode::from(CANNOT_CONNECT))
+    Ok(Exit::CannotConnect)
 }
 
 fn render_connected(

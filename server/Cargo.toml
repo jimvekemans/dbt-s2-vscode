@@ -66,6 +66,9 @@ unsafe_code = "warn"
 
 [workspace.lints.clippy]
 all = { level = "warn", priority = -1 }
+fn_params_excessive_bools = "warn"
+dbg_macro = "warn"
+todo = "warn"
 
 # The dbt v2 fork, pinned to one commit. Its crates are pulled by git rev.
 # Fork: https://github.com/jimvekemans/dbt @ 47296345b0ddbbf4a9e7e4f2f5d3510884575dd5

@@ -128,6 +128,8 @@ dbt-s2 format --project . models/marts/*.sql --check        # exit 1 when a file
 dbt-s2 sweep --project . --positions 300                    # every request of the editor at 300 places: answers and times counted, a panic located by source line and kind of place, no name printed (--format json)
 ```
 
+Every command ends with one of five exit codes, listed by `dbt-s2 --help`: `0` done, `1` not done (an error, or a check that found something), `2` usage error, `3` cannot connect to SingleStore, `130` interrupted with Ctrl-C.
+
 ## Settings
 
 All settings are optional; a fresh checkout works with none.

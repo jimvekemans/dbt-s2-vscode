@@ -17,6 +17,13 @@ use s2_sql::{
 /// How a report names a subquery in `from` that has no alias.
 const UNNAMED_SUBQUERY: &str = "the subquery";
 
+/// Where a select stands among the branches of a set operation.
+#[derive(Debug, Clone, Copy)]
+enum Branch {
+    First,
+    Later,
+}
+
 /// Who reads the names of the items of a select.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Reader {
@@ -161,10 +168,10 @@ impl Collector<'_> {
         locate_span(self.text, span)
     }
 
-    fn assign_readers(&mut self, body: &SetExpr, reader: Reader, first: bool) {
-        let reader = match first {
-            true => reader,
-            false => Reader::Position,
+    fn assign_readers(&mut self, body: &SetExpr, reader: Reader, branch: Branch) {
+        let reader = match branch {
+            Branch::First => reader,
+            Branch::Later => Reader::Position,
         };
         match body {
             SetExpr::Select(select) => {
@@ -174,8 +181,8 @@ impl Collector<'_> {
                 self.query_readers.insert(address(query.as_ref()), reader);
             }
             SetExpr::SetOperation { left, right, .. } => {
-                self.assign_readers(left, reader.clone(), first);
-                self.assign_readers(right, reader, false);
+                self.assign_readers(left, reader.clone(), branch);
+                self.assign_readers(right, reader, Branch::Later);
             }
             _ => {}
         }
@@ -319,7 +326,7 @@ impl Visitor for Collector<'_> {
                 self.define(DefinitionKind::Cte, &cte.alias.name, scope);
             }
         }
-        self.assign_readers(&query.body, reader, true);
+        self.assign_readers(&query.body, reader, Branch::First);
         ControlFlow::Continue(())
     }
 

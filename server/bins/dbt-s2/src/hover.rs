@@ -1,7 +1,7 @@
 //! `dbt-s2 hover`: the card the editor shows under the mouse, for a place of a file.
 
+use crate::exit::Exit;
 use std::collections::BTreeSet;
-use std::process::ExitCode;
 
 use miette::miette;
 use s2_lsp::diagnose::HoverEnvironment;
@@ -14,7 +14,7 @@ pub fn run_hover(
     cli: &Cli,
     args: &HoverArgs,
     environment: &PreparedEnvironment,
-) -> miette::Result<ExitCode> {
+) -> miette::Result<Exit> {
     let mut opened = open_project_of(
         cli,
         &args.engine,
@@ -43,9 +43,9 @@ pub fn run_hover(
     {
         Some(card) => {
             say!("{card}");
-            Ok(ExitCode::SUCCESS)
+            Ok(Exit::Done)
         }
-        None => Ok(ExitCode::from(1)),
+        None => Ok(Exit::NotDone),
     }
 }
 

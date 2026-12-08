@@ -1,9 +1,9 @@
 //! `dbt-s2 runs` and `dbt-s2 outcome`: the runs of dbt the editor started, and what
 //! the editor puts on each model after one.
 
+use crate::exit::Exit;
 use std::cell::OnceCell;
 use std::path::{Path, PathBuf};
-use std::process::ExitCode;
 
 use chrono::{DateTime, FixedOffset, Local};
 use s2_dbt::{NameLocator, Place, RunEnd, Severity, Since};
@@ -12,14 +12,14 @@ use s2_engine::prepare_default_cache_dir;
 use crate::cli::{Cli, OutcomeArgs, RunsArgs, WarehouseColumnsArg};
 use crate::diagnose::{Opened, open_project_of};
 
-pub fn show_runs(args: &RunsArgs) -> miette::Result<ExitCode> {
+pub fn show_runs(args: &RunsArgs) -> miette::Result<Exit> {
     let cache_dir = args
         .cache_dir
         .clone()
         .unwrap_or_else(|| prepare_default_cache_dir(&args.project));
     let runs = s2_dbt::read_runs(&cache_dir.join(s2_dbt::RUNS_FILE));
     say!("{}", s2_dbt::write_runs_rows(&runs));
-    Ok(ExitCode::SUCCESS)
+    Ok(Exit::Done)
 }
 
 /// Compiles the project the first time a name has to be placed.
@@ -50,7 +50,7 @@ impl NameLocator for ProjectLocator<'_> {
     }
 }
 
-pub fn show_outcome(cli: &Cli, args: &OutcomeArgs) -> miette::Result<ExitCode> {
+pub fn show_outcome(cli: &Cli, args: &OutcomeArgs) -> miette::Result<Exit> {
     let local = |time: DateTime<FixedOffset>| time.with_timezone(&Local).fixed_offset();
     let ended = args
         .ended
@@ -100,7 +100,7 @@ pub fn show_outcome(cli: &Cli, args: &OutcomeArgs) -> miette::Result<ExitCode> {
         printed.push('\n');
     }
     say!("{printed}");
-    Ok(ExitCode::SUCCESS)
+    Ok(Exit::Done)
 }
 
 /// `generated_at` of the results file.

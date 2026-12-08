@@ -1,7 +1,7 @@
 //! `dbt-s2 complete` and `dbt-s2 functions`: the lists and cards of the editor, for the
 //! command line.
 
-use std::process::ExitCode;
+use crate::exit::Exit;
 
 use miette::miette;
 use s2_functions::{
@@ -13,7 +13,7 @@ use s2_lsp::describe_function_card;
 use crate::cli::{Cli, FunctionsArgs, HoverArgs};
 use crate::diagnose::{find_relative_path, open_project_of, read_stdin};
 
-pub fn run_complete(cli: &Cli, args: &HoverArgs) -> miette::Result<ExitCode> {
+pub fn run_complete(cli: &Cli, args: &HoverArgs) -> miette::Result<Exit> {
     let opened = open_project_of(
         cli,
         &args.engine,
@@ -33,32 +33,32 @@ pub fn run_complete(cli: &Cli, args: &HoverArgs) -> miette::Result<ExitCode> {
             for line in lines {
                 sayln!("{line}");
             }
-            Ok(ExitCode::SUCCESS)
+            Ok(Exit::Done)
         }
         Err(reason) => {
             eprintln!("{reason}");
-            Ok(ExitCode::from(1))
+            Ok(Exit::NotDone)
         }
     }
 }
 
-pub fn run_functions(args: &FunctionsArgs) -> miette::Result<ExitCode> {
+pub fn run_functions(args: &FunctionsArgs) -> miette::Result<Exit> {
     let Some(name) = &args.name else {
         for function in list_functions() {
             sayln!("{}", describe_function_line(function));
         }
-        return Ok(ExitCode::SUCCESS);
+        return Ok(Exit::Done);
     };
     match find_function(name)
         .and_then(|function| describe_function_card(&function.name))
     {
         Some(card) => {
             say!("{card}");
-            Ok(ExitCode::SUCCESS)
+            Ok(Exit::Done)
         }
         None => {
             eprintln!("SingleStore has no function `{name}` in this catalogue.");
-            Ok(ExitCode::from(1))
+            Ok(Exit::NotDone)
         }
     }
 }

@@ -10,6 +10,7 @@ mod commands;
 mod complete;
 mod diagnose;
 mod env_files;
+mod exit;
 mod explain;
 mod format;
 mod guard_report;
@@ -28,19 +29,76 @@ mod sweep;
 mod sync;
 
 use std::io::IsTerminal;
+use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::process::ExitCode;
+use std::sync::mpsc;
 
 use miette::IntoDiagnostic;
+use signal_hook::consts::SIGINT;
+use signal_hook::iterator::Signals;
 
 use cli::Command;
+use exit::Exit;
 
-fn main() -> miette::Result<ExitCode> {
-    let done = s2_sql::run_with_large_stack(run);
-    console::flush();
-    done
+/// Every way a run ends comes here and gets its code here.
+fn main() -> ExitCode {
+    ExitCode::from(wait_for_end().code())
 }
 
-fn run() -> miette::Result<ExitCode> {
+enum End {
+    Command(std::thread::Result<miette::Result<Exit>>),
+    CtrlC,
+}
+
+/// Ctrl-C stops the process as soon as it did before, but as an `Exit`: the command
+/// is left on its thread when the process ends. The thread that waits for the signal
+/// touches nothing else, the environment least of all.
+fn wait_for_end() -> Exit {
+    // Before the command starts, so that no Ctrl-C finds the default handler.
+    let mut signals = match Signals::new([SIGINT]) {
+        Ok(signals) => signals,
+        Err(error) => {
+            eprintln!("Error: cannot watch for Ctrl-C: {error}");
+            return Exit::NotDone;
+        }
+    };
+    let (sender, ends) = mpsc::channel();
+    let ctrl_c = sender.clone();
+    std::thread::spawn(move || {
+        if signals.forever().next().is_some() {
+            let _ = ctrl_c.send(End::CtrlC);
+        }
+    });
+    let started = std::thread::Builder::new()
+        .name("dbt-s2-command".to_string())
+        .spawn(move || {
+            let ended = catch_unwind(AssertUnwindSafe(|| {
+                let done = s2_sql::run_with_large_stack(run);
+                console::flush();
+                done
+            }));
+            let _ = sender.send(End::Command(ended));
+        });
+    if let Err(error) = started {
+        eprintln!("Error: cannot start the command: {error}");
+        return Exit::NotDone;
+    }
+    match ends.recv() {
+        Ok(End::Command(Ok(Ok(exit)))) => exit,
+        Ok(End::Command(Ok(Err(report)))) => {
+            eprintln!("Error: {report:?}");
+            Exit::NotDone
+        }
+        Ok(End::Command(Err(panic))) if panic.is::<console::OutputEnded>() => {
+            Exit::NotDone
+        }
+        Ok(End::Command(Err(panic))) => resume_unwind(panic),
+        Ok(End::CtrlC) => Exit::Interrupted,
+        Err(_) => Exit::NotDone,
+    }
+}
+
+fn run() -> miette::Result<Exit> {
     // Piped or logged, a wrapped error would split paths across lines.
     if !std::io::stderr().is_terminal() {
         let _ = miette::set_hook(Box::new(|_| {
@@ -49,7 +107,7 @@ fn run() -> miette::Result<ExitCode> {
     }
     let cli = match cli::read_arguments(std::env::args_os()) {
         Ok(cli) => cli,
-        Err(error) => error.exit(),
+        Err(error) => return Ok(Exit::tell_usage(error)),
     };
     // First, while no other thread runs: the embedded engine reads environment
     // variables, and setting them once other threads run is undefined behaviour.
@@ -101,5 +159,5 @@ fn run() -> miette::Result<ExitCode> {
         Command::Runs(args) => return runs::show_runs(args),
         Command::Outcome(args) => return runs::show_outcome(&cli, args),
     };
-    done.map(|()| ExitCode::SUCCESS)
+    done.map(|()| Exit::Done)
 }

@@ -2,11 +2,11 @@
 //! for every model and every CTE of its main query. Counts on stdout; names only in
 //! the private report.
 
+use crate::exit::Exit;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::path::Path;
-use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -26,7 +26,7 @@ use s2_warehouse::{
 };
 use serde_json::{Value, json};
 
-use crate::live::{CANNOT_CONNECT, report_failure};
+use crate::live::report_failure;
 
 /// The preview's default row limit.
 const ROW_LIMIT: usize = 200;
@@ -54,7 +54,7 @@ pub fn explain_previews(
     driver: Option<&Path>,
     cache_dir: &Path,
     report: Option<&Path>,
-) -> miette::Result<ExitCode> {
+) -> miette::Result<Exit> {
     let started = Instant::now();
     let executable = std::env::current_exe().into_diagnostic()?;
     let driver = match locate_driver(driver, &executable) {
@@ -160,7 +160,7 @@ pub fn explain_previews(
             Err(error) => {
                 let _ = warehouse.close();
                 eprintln!("{error}");
-                return Ok(ExitCode::from(CANNOT_CONNECT));
+                return Ok(Exit::CannotConnect);
             }
         }
     }
@@ -180,8 +180,8 @@ pub fn explain_previews(
     }
     let rejected: usize = models.rejected.values().chain(ctes.rejected.values()).sum();
     Ok(match rejected {
-        0 => ExitCode::SUCCESS,
-        _ => ExitCode::from(1),
+        0 => Exit::Done,
+        _ => Exit::NotDone,
     })
 }
 

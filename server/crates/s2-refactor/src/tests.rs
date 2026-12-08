@@ -11,6 +11,7 @@ mod refuse;
 mod renderer;
 mod routines;
 mod star;
+mod syntax;
 mod vault;
 
 use vault::{Vault, fixtures};

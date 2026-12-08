@@ -1,0 +1,4 @@
+disallowed-methods = [
+    { path = "std::process::exit", reason = "a command ends by returning an Exit; only main turns it into a code" },
+    { path = "clap_builder::error::Error::exit", reason = "a command ends by returning an Exit; only main turns it into a code" },
+]

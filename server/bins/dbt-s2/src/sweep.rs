@@ -9,12 +9,12 @@ mod report;
 mod sample;
 mod tally;
 
+use crate::exit::Exit;
 use std::collections::BTreeMap;
 use std::os::unix::fs::DirBuilderExt;
 use std::os::unix::net::UnixListener;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
-use std::process::ExitCode;
 use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -98,7 +98,7 @@ pub fn run_sweep(
     cli: &Cli,
     args: &SweepArgs,
     environment: &PreparedEnvironment,
-) -> miette::Result<ExitCode> {
+) -> miette::Result<Exit> {
     count_panics_quietly();
     let root = args
         .project
@@ -122,8 +122,8 @@ pub fn run_sweep(
         OutputFormat::Json => sayln!("{:#}", report_to_json(&report)),
     }
     match report.count_failures() {
-        0 => Ok(ExitCode::SUCCESS),
-        _ => Ok(ExitCode::from(1)),
+        0 => Ok(Exit::Done),
+        _ => Ok(Exit::NotDone),
     }
 }
 

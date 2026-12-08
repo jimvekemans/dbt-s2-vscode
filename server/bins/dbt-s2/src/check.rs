@@ -2,7 +2,7 @@
 //! result shape without rows, a rejection placed on the template, and lineage's
 //! columns compared with the engine's.
 
-use std::process::ExitCode;
+use crate::exit::Exit;
 use std::sync::Arc;
 
 use miette::{IntoDiagnostic, miette};
@@ -19,7 +19,7 @@ use s2_project::{NodeId, NodeKind, ProjectSource, SourceColumns};
 use s2_warehouse::{PrintSqlWarehouse, SessionSetup, StatementLog, Warehouse};
 
 use crate::cli::{CheckArgs, Cli};
-use crate::live::{CANNOT_CONNECT, describe_driver, describe_profile, report_failure};
+use crate::live::{describe_driver, describe_profile, report_failure};
 use crate::preview::EveryTableExists;
 use crate::relations::{SharedBuildAsk, read_shared_build};
 use crate::source::{
@@ -27,10 +27,7 @@ use crate::source::{
     prepare_engine_options, report_engine_output,
 };
 
-/// Exit code when a model is rejected, differs, or could not be sent.
-const FOUND: u8 = 1;
-
-pub fn run_check(cli: &Cli, args: &CheckArgs) -> miette::Result<ExitCode> {
+pub fn run_check(cli: &Cli, args: &CheckArgs) -> miette::Result<Exit> {
     let options = prepare_engine_options(&args.engine, &args.project)
         .messages(engine_messages(cli));
     let mut engine = EngineProject::open(options).into_diagnostic()?;
@@ -90,7 +87,7 @@ pub fn run_check(cli: &Cli, args: &CheckArgs) -> miette::Result<ExitCode> {
                 Err(refused) => sayln!("-- {}", refused.message()),
             }
         }
-        return Ok(ExitCode::SUCCESS);
+        return Ok(Exit::Done);
     }
 
     let mut known = describe_profile(&details, &plan);
@@ -166,7 +163,7 @@ pub fn run_check(cli: &Cli, args: &CheckArgs) -> miette::Result<ExitCode> {
             Err(error) => {
                 let _ = warehouse.close();
                 eprintln!("{error}");
-                return Ok(ExitCode::from(CANNOT_CONNECT));
+                return Ok(Exit::CannotConnect);
             }
         };
         let Some(problem) = outcome.describe() else {
@@ -195,8 +192,8 @@ pub fn run_check(cli: &Cli, args: &CheckArgs) -> miette::Result<ExitCode> {
     }
     let _ = warehouse.close();
     Ok(match found {
-        0 => ExitCode::SUCCESS,
-        _ => ExitCode::from(FOUND),
+        0 => Exit::Done,
+        _ => Exit::NotDone,
     })
 }
 

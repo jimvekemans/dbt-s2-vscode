@@ -2,10 +2,10 @@
 //! saving it; with `--all`, every model's saved text read as if typed and compared
 //! with the saved file.
 
+use crate::exit::Exit;
 use std::collections::BTreeMap;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
 use lsp_types::{Diagnostic, DiagnosticSeverity, NumberOrString};
@@ -22,7 +22,7 @@ use crate::source::{
 
 const LARGEST_TEMPLATES: usize = 10;
 
-pub fn run_diagnose(cli: &Cli, args: &DiagnoseArgs) -> miette::Result<ExitCode> {
+pub fn run_diagnose(cli: &Cli, args: &DiagnoseArgs) -> miette::Result<Exit> {
     let mut opened = open_project(cli, args)?;
     match args.all {
         true => compare_every_model(&mut opened, args.details.as_deref()),
@@ -70,10 +70,7 @@ pub struct Opened {
     pub root: PathBuf,
 }
 
-fn diagnose_files(
-    opened: &mut Opened,
-    args: &DiagnoseArgs,
-) -> miette::Result<ExitCode> {
+fn diagnose_files(opened: &mut Opened, args: &DiagnoseArgs) -> miette::Result<Exit> {
     if args.stdin && args.files.len() != 1 {
         return Err(miette!(
             "--stdin reads the text of one file; name exactly one"
@@ -100,8 +97,8 @@ fn diagnose_files(
     }
     sayln!("{}", counts.describe());
     match counts.errors {
-        0 => Ok(ExitCode::SUCCESS),
-        _ => Ok(ExitCode::from(1)),
+        0 => Ok(Exit::Done),
+        _ => Ok(Exit::NotDone),
     }
 }
 
@@ -311,7 +308,7 @@ struct Summary {
 fn compare_every_model(
     opened: &mut Opened,
     details_path: Option<&Path>,
-) -> miette::Result<ExitCode> {
+) -> miette::Result<Exit> {
     let mut details = match details_path {
         Some(path) => Some(std::fs::File::create(path).into_diagnostic()?),
         None => None,
@@ -340,8 +337,8 @@ fn compare_every_model(
             .copied()
             .unwrap_or(0);
     match differing {
-        0 => Ok(ExitCode::SUCCESS),
-        _ => Ok(ExitCode::from(1)),
+        0 => Ok(Exit::Done),
+        _ => Ok(Exit::NotDone),
     }
 }
 

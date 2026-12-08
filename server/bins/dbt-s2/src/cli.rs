@@ -33,10 +33,13 @@ Where the project comes from:
 
 Exit codes:
   0  success
-  1  error (the message names the file, node, relation or variable), or the answer
-     cannot be written (a reader that closed the pipe is told nothing)
+  1  error (the message names the file, node, relation or variable), a check that
+     found something, or the answer cannot be written (a reader that closed the
+     pipe is told nothing)
   2  usage error (unknown flag or missing argument)
-  3  cannot connect to SingleStore (dbt-s2 ping, dbt-s2 sync, dbt-s2 preview)";
+  3  cannot connect to SingleStore (ping, sync, preview, check, explain, profile,
+     corpus --explain-previews)
+  130  interrupted (Ctrl-C)";
 
 const DIAGNOSE_HELP: &str = "\
 Examples:
@@ -1513,6 +1516,7 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::exit::Exit;
 
     /// Built, so every subcommand also lists the global flags it accepts.
     fn every_level() -> Vec<(String, clap::Command)> {
@@ -1525,8 +1529,62 @@ mod tests {
         levels
     }
 
+    /// The codes a help text lists under `Exit codes:`, one per line, like `  3  cannot
+    /// connect`; the lines that go on from one are skipped.
+    fn listed_exit_codes(help: &str) -> Vec<u32> {
+        help.lines()
+            .skip_while(|line| *line != "Exit codes:")
+            .skip(1)
+            .take_while(|line| !line.trim().is_empty())
+            .filter_map(|line| {
+                line.strip_prefix("  ")?.split("  ").next()?.parse().ok()
+            })
+            .collect()
+    }
+
+    /// The codes a sentence names: `exit 1`, `Exit code 3`.
+    fn exit_codes_named_in(text: &str) -> Vec<u32> {
+        let words: Vec<&str> = text
+            .split(|letter: char| !letter.is_alphanumeric())
+            .filter(|word| !word.is_empty())
+            .collect();
+        let mut named = Vec::new();
+        for (at, word) in words.iter().enumerate() {
+            if !word.eq_ignore_ascii_case("exit") {
+                continue;
+            }
+            let after = match words.get(at + 1) {
+                Some(&"code") => at + 2,
+                _ => at + 1,
+            };
+            named.extend(words.get(after).and_then(|code| code.parse::<u32>().ok()));
+        }
+        named
+    }
+
     #[test]
-    fn every_flag_appears_in_help() {
+    fn exit_codes_are_read_from_the_lines_that_start_with_one() {
+        let help = "Usage\n\nExit codes:\n  0  done\n  1  not done, because\n     of this\n  130  stopped\n\nMore";
+        assert_eq!(listed_exit_codes(help), [0, 1, 130]);
+        assert_eq!(listed_exit_codes("no list"), Vec::<u32>::new());
+        assert_eq!(
+            exit_codes_named_in("Exit 1 on an error; the exit code 3 too, exit soon"),
+            [1, 3]
+        );
+    }
+
+    #[test]
+    fn help_documents_every_flag_env_variable_subcommand_and_exit_code() {
+        let returned: Vec<u32> = Exit::ALL
+            .iter()
+            .map(|exit| u32::from(exit.code()))
+            .collect();
+        let root_help = Cli::command().render_long_help().to_string();
+        assert_eq!(
+            listed_exit_codes(&root_help),
+            returned,
+            "the root help lists the codes that main can return"
+        );
         for (level, mut command) in every_level() {
             let help = command.render_long_help().to_string();
             for arg in command.get_arguments() {
@@ -1539,6 +1597,27 @@ mod tests {
                     let env = env.to_string_lossy();
                     assert!(help.contains(&format!("env: {env}")), "{level}: {env}");
                 }
+                let named = [arg.get_help(), arg.get_long_help()]
+                    .into_iter()
+                    .flatten()
+                    .flat_map(|text| exit_codes_named_in(&text.to_string()));
+                for code in named {
+                    assert!(
+                        returned.contains(&code),
+                        "{level}: {id} names exit code {code}, which main cannot return"
+                    );
+                }
+            }
+            for code in listed_exit_codes(&help) {
+                assert!(
+                    returned.contains(&code),
+                    "{level}: the help lists exit code {code}, which main cannot return"
+                );
+            }
+            for sub in command.get_subcommands() {
+                let name = sub.get_name();
+                assert!(sub.get_about().is_some(), "{level}: {name} has no summary");
+                assert!(help.contains(name), "{level}: {name} is not in the help");
             }
         }
     }

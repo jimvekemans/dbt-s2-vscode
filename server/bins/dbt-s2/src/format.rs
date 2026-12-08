@@ -1,7 +1,7 @@
 //! `dbt-s2 format`: the editor's Format Document for files on disk.
 
+use crate::exit::Exit;
 use std::path::{Path, PathBuf};
-use std::process::ExitCode;
 use std::sync::atomic::AtomicBool;
 
 use s2_format::{FormatOutcome, describe_refusal};
@@ -17,7 +17,7 @@ enum Writing {
     Diff,
 }
 
-pub fn run_format(args: &FormatArgs) -> miette::Result<ExitCode> {
+pub fn run_format(args: &FormatArgs) -> miette::Result<Exit> {
     let writing = match (args.check, args.diff) {
         (true, _) => Writing::Check,
         (false, true) => Writing::Diff,
@@ -76,8 +76,8 @@ pub fn run_format(args: &FormatArgs) -> miette::Result<ExitCode> {
         }
     }
     Ok(match failed {
-        true => ExitCode::from(1),
-        false => ExitCode::SUCCESS,
+        true => Exit::NotDone,
+        false => Exit::Done,
     })
 }
 
