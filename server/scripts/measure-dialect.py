@@ -17,8 +17,10 @@ again with `) (` after it: when that twin is not refused as syntax, the engine s
 reading the rest, and the verdict becomes `unread`.
 
 Never sent, whatever an entry's verdict says: a statement holding a word of NEVER_SENT, a
-path with `..`, or a source other than the two allowed; on the client road, also a line the
-client takes as a command of its own. The run stops with the entry's id. An answer this
+path with `..`, or a source other than the two allowed (an `fs` or `kafka` that plain spaces
+and line ends do not join to a string with the allowed start, or to `into`: no comment, no
+prefix, no other character between); on the client road, also a line the client takes as a
+command of its own. The run stops with the entry's id. An answer this
 script does not understand also stops the run; it never becomes a verdict.
 
 Sending goes only through server/scripts/dialect-warehouse.sh. Run again at any time: it
@@ -110,9 +112,13 @@ def find_never_sent(text):
         if not re.match(r"\s*create\s+(or\s+replace\s+)?(aggregator\s+)?pipeline\b", text, re.I):
             return f"{sources[0]} outside CREATE PIPELINE"
         for source in sources:
-            after = re.findall(rf"\b{source}\s+(['\"])(.*?)\1", text, re.I | re.S)
-            if any(not place.startswith(ALLOWED_SOURCES[source]) for _, place in after):
-                return f"a {source} source other than {ALLOWED_SOURCES[source]}"
+            for use in re.finditer(rf"(?<![A-Za-z0-9_$@]){source}(?![A-Za-z0-9_$@])", text, re.I):
+                rest = text[use.end():]
+                if re.match(r"[ \t\r\n]+into\b", rest, re.I):
+                    continue
+                string = re.match(r"[ \t\r\n]*['\"]", rest)
+                if string is None or not rest.startswith(ALLOWED_SOURCES[source], string.end()):
+                    return f"a {source} source other than {ALLOWED_SOURCES[source]}"
     return None
 
 
@@ -151,6 +157,11 @@ SELF_CHECK_NEVER = [
     "backup database d to '/tmp/x'",
     "restore database d from '/tmp/x'",
     "select load_file('/tmp/x/../y')",
+    "create pipeline p as load data fs /* c */ '/etc/passwd' into table t",
+    "create pipeline p as load data fs -- c\n'/etc/passwd' into table t",
+    "create pipeline p as load data kafka /**/ 'evil.example.com:9092/t' into table t",
+    "create pipeline p as load data fs'/etc/passwd' into table t",
+    "create pipeline p as load data kafka # c\n'evil.example.com:9092/t' into table t",
 ]
 SELF_CHECK_SENT = [
     "select a from s where a = 1 into @v",
@@ -158,6 +169,7 @@ SELF_CHECK_SENT = [
     "create pipeline p as load data kafka '127.0.0.1:9/orders' into table t",
     "show links",
     "select 1 -- a comment",
+    "create pipeline p as load data fs\n  '/tmp/dbt_s2_dialect_none/*.csv' into table t",
 ]
 SELF_CHECK_CLIENT = [
     "system ls", "\\! ls", "source /tmp/x.sql", "\\. /tmp/x.sql", "tee /tmp/x", "\\T /tmp/x",
