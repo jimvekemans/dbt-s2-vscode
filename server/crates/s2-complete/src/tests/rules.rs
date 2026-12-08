@@ -1031,3 +1031,37 @@ fn a_name_with_a_dollar_and_a_digit_is_inserted_as_text_and_a_written_place_as_a
         .unwrap();
     assert_eq!(cte.format, InsertFormat::Text, "{}", cte.insert);
 }
+
+#[test]
+fn a_cursor_between_a_tag_opening_and_its_whitespace_sign_is_not_a_panic() {
+    let fixture = prepare_fixture();
+    let world = fixture.world(FileKind::Scratch);
+    for text in [
+        "{%▮- if x -%}",
+        "{%▮+ if x %}",
+        "{{▮- ref('a') -}}",
+        "select 1 {{▮+ x }}",
+        "{%- macro é(a) -%}\n{%▮- endmacro %}",
+    ] {
+        let cursor = locate_in_template(&fixture, text, &world);
+        let Cursor::Jinja(jinja) = &cursor else {
+            panic!("{text}: {cursor:?}");
+        };
+        assert_eq!(jinja.place, JinjaPlace::Elsewhere, "{text}");
+        assert_eq!(jinja.typed.start, jinja.typed.end, "{text}");
+        assert!(
+            gather_candidates(&cursor, &world).items.is_empty(),
+            "{text}"
+        );
+        assert_eq!(prepare_signature_help(&cursor, &world), None, "{text}");
+    }
+    // After the sign the tag reads as usual.
+    let cursor = locate_in_template(&fixture, "{{-▮ x }}", &world);
+    assert!(matches!(
+        cursor,
+        Cursor::Jinja(JinjaCursor {
+            place: JinjaPlace::ExpressionStart,
+            ..
+        })
+    ));
+}
