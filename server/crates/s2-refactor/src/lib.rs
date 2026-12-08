@@ -21,6 +21,7 @@ mod ports;
 mod qualify;
 mod refusal;
 mod report;
+mod routines;
 mod star;
 mod syntax;
 mod thing;
@@ -41,6 +42,7 @@ pub use ports::{OpenModel, ProjectFiles, RenderFailure, RenderModel, World};
 pub use qualify::plan_qualify;
 pub use refusal::{FileLine, Refusal, describe_refusal};
 pub use report::describe_change_set;
+pub use routines::verify_routine_change;
 pub use star::{count_star_columns, plan_expand_star};
 pub use thing::{
     Found, Thing, find_column, find_named_node, plan_rename, plan_rename_file,

@@ -5,9 +5,11 @@ use sqlparser::dialect::SingleStoreDialect;
 use sqlparser::parser::{Parser, ParserError};
 use sqlparser::tokenizer::{Location, Span, Token, TokenWithSpan, Tokenizer};
 
-use crate::syntax::{SyntaxProblem, describe_syntax_problem};
+use crate::syntax::{SyntaxProblem, SyntaxProblemKind, describe_syntax_problem};
 use crate::text::tokenizable;
-use crate::{RECURSION_LIMIT, SqlText, Statement, TextSpan, describe_parser_error};
+use crate::{
+    RECURSION_LIMIT, SqlText, Statement, TextSpan, describe_parser_error, locate_tokens,
+};
 
 /// One statement as written: from its first to its last word, without terminator.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -52,6 +54,75 @@ pub fn split_statements(sql: &str) -> Vec<StatementText> {
             text: sql[span.start..span.end].to_string(),
         })
         .collect()
+}
+
+/// What a `DELIMITER` line sets for the text after it, and where its word is written;
+/// `None` where `;` ends a statement.
+pub(crate) fn find_delimiter_at(
+    sql: &str,
+    offset: usize,
+) -> Option<(String, TextSpan)> {
+    let mut cutter = Cutter::new(sql);
+    cutter.cut_all();
+    let (_, delimiter, at) = cutter
+        .changes
+        .iter()
+        .rev()
+        .find(|(from, _, _)| *from <= offset)?;
+    (delimiter != ";").then(|| (delimiter.clone(), *at))
+}
+
+/// The sentence of a statement that should end at the delimiter and does not.
+pub(crate) fn describe_missing_delimiter(
+    text: &SqlText,
+    delimiter: &str,
+    at: TextSpan,
+    before: Option<&str>,
+) -> (String, (TextSpan, String)) {
+    let line = text.line_column(at.start).line;
+    let where_it_is = match before {
+        Some(word) => format!("before `{word}`"),
+        None => "at the end".to_string(),
+    };
+    (
+        format!(
+            "Expected `{delimiter}` {where_it_is}: after `DELIMITER {delimiter}` on line \
+             {line}, a statement ends at `{delimiter}`."
+        ),
+        (at, format!("A statement ends at this `{delimiter}`.")),
+    )
+}
+
+/// The last statement of the text when a `DELIMITER` line makes `//` or the like end
+/// a statement and the text ends before that statement reaches it. A statement that
+/// does not parse says what is wrong with it instead.
+pub fn find_unclosed_delimiter(sql: &str) -> Option<SyntaxProblem> {
+    let mut cutter = Cutter::new(sql);
+    cutter.cut_all();
+    let last = *cutter.found.last()?;
+    if !cutter.ended_open || cutter.delimiter == ";" {
+        return None;
+    }
+    let text = SqlText::new(sql);
+    parse_statement_at(&text, last).ok()?;
+    let (_, delimiter, at) = cutter.changes.last()?.clone();
+    let end = locate_tokens(&sql[last.start..last.end])?
+        .into_iter()
+        .rfind(|located| !matches!(located.token, Token::Whitespace(_) | Token::EOF))
+        .map(|located| {
+            TextSpan::new(
+                last.start + located.span.start,
+                last.start + located.span.end,
+            )
+        })?;
+    let (message, related) = describe_missing_delimiter(&text, &delimiter, at, None);
+    Some(SyntaxProblem {
+        kind: SyntaxProblemKind::DelimiterMissing,
+        message,
+        at: end,
+        related: vec![related],
+        fix: None,
+    })
 }
 
 /// Each statement parsed alone with the SingleStore dialect; a broken one becomes a
@@ -201,18 +272,28 @@ impl OpenStatement {
 
 struct Cutter<'s> {
     sql: &'s str,
+    /// Where the text starts: after a byte order mark.
+    start: usize,
     at: usize,
     delimiter: String,
+    /// Each `DELIMITER` line: where it ends, what it sets, and where that is written.
+    changes: Vec<(usize, String, TextSpan)>,
+    /// A statement was still open where the text ended.
+    ended_open: bool,
     open: OpenStatement,
     found: Vec<TextSpan>,
 }
 
 impl<'s> Cutter<'s> {
     fn new(sql: &'s str) -> Cutter<'s> {
+        let start = sql.len() - sql.strip_prefix('\u{feff}').unwrap_or(sql).len();
         Cutter {
             sql,
-            at: 0,
+            start,
+            at: start,
             delimiter: ";".to_string(),
+            changes: Vec::new(),
+            ended_open: false,
             open: OpenStatement::new(),
             found: Vec::new(),
         }
@@ -234,6 +315,7 @@ impl<'s> Cutter<'s> {
             }
             self.read_piece();
         }
+        self.ended_open = self.open.first.is_some();
         self.close_statement();
     }
 
@@ -251,7 +333,9 @@ impl<'s> Cutter<'s> {
 
     /// `DELIMITER x` at the start of a line, before any statement text.
     fn read_delimiter_line(&mut self) -> bool {
-        let line_start = self.sql[..self.at].rfind('\n').map_or(0, |found| found + 1);
+        let line_start = self.sql[..self.at]
+            .rfind('\n')
+            .map_or(self.start, |found| found + 1);
         if !self.sql[line_start..self.at].trim().is_empty() {
             return false;
         }
@@ -270,8 +354,15 @@ impl<'s> Cutter<'s> {
         let Some(delimiter) = line.split_whitespace().next() else {
             return false;
         };
+        let lead = line.len() - line.trim_start().len();
+        let word_at = self.at + 9 + lead;
         self.delimiter = delimiter.to_string();
         self.at += line_end;
+        self.changes.push((
+            self.at,
+            self.delimiter.clone(),
+            TextSpan::new(word_at, word_at + delimiter.len()),
+        ));
         true
     }
 
@@ -287,7 +378,7 @@ impl<'s> Cutter<'s> {
                 return;
             }
             '#' => measure_line_comment(rest),
-            '-' if is_dash_comment(rest) => measure_line_comment(rest),
+            '-' if starts_dash_comment(rest) => measure_line_comment(rest),
             '/' if rest.starts_with("/*") => {
                 rest.find("*/").map_or(rest.len(), |found| found + 2)
             }
@@ -310,7 +401,7 @@ impl<'s> Cutter<'s> {
             _ => character.len_utf8(),
         };
         let is_comment = matches!(character, '#')
-            || (character == '-' && is_dash_comment(rest))
+            || (character == '-' && starts_dash_comment(rest))
             || (character == '/' && rest.starts_with("/*"));
         self.at += length;
         if !is_comment {
@@ -361,9 +452,15 @@ fn is_word_character(character: char) -> bool {
     character.is_alphanumeric() || character == '_' || character == '$'
 }
 
-/// MySQL reads `--` as a comment only before whitespace or the end.
-fn is_dash_comment(rest: &str) -> bool {
-    rest.starts_with("--") && rest[2..].chars().next().is_none_or(char::is_whitespace)
+/// SingleStore reads `--` as a comment only before a space, a control character or the
+/// end; a wide or non-breaking space is no space to it.
+pub fn starts_dash_comment(rest: &str) -> bool {
+    rest.strip_prefix("--").is_some_and(|after| {
+        after
+            .chars()
+            .next()
+            .is_none_or(|next| next == ' ' || next.is_ascii_control())
+    })
 }
 
 fn measure_line_comment(rest: &str) -> usize {
@@ -395,7 +492,7 @@ fn peek_word(rest: &str) -> &str {
     let mut rest = rest;
     loop {
         let trimmed = rest.trim_start();
-        if trimmed.starts_with('#') || is_dash_comment(trimmed) {
+        if trimmed.starts_with('#') || starts_dash_comment(trimmed) {
             rest = &trimmed[measure_line_comment(trimmed)..];
         } else if trimmed.starts_with("/*") {
             rest = trimmed.find("*/").map_or("", |found| &trimmed[found + 2..]);

@@ -495,6 +495,12 @@ fn every_refusal_reads_as_the_golden_shows() {
         NotFormatted::SqlfmtRefused {
             message: "{its message}".to_string(),
         },
+        NotFormatted::SqlfmtRefused {
+            message: "RecursionError: maximum recursion depth exceeded".to_string(),
+        },
+        NotFormatted::SqlfmtRefused {
+            message: "Could not parse SQL at position 8: '\\g'".to_string(),
+        },
         not_found,
         NotFormatted::NoAnswer {
             limit: Duration::from_secs(10),
@@ -833,6 +839,47 @@ fn the_real_sqlfmt_refusal_is_reported() {
     };
     assert_eq!(
         describe_refusal(&reason),
+        "Not formatted: sqlfmt could not read this file: Closing bracket ')' found at 8 before bracket was opened."
+    );
+}
+
+#[test]
+#[ignore = "needs docker and DBT_S2_SQLFMT_IMAGE"]
+fn the_real_sqlfmt_raw_errors_get_a_reason_of_ours_first() {
+    let deep = format!("select {}1{}\n", "(".repeat(3_000), ")".repeat(3_000));
+    let FormatOutcome::NotFormatted(reason) = format_text(&deep, &real_sqlfmt()) else {
+        panic!("too deep was formatted");
+    };
+    assert_eq!(
+        describe_refusal(&reason),
+        golden_blocks("Refused, with what the user reads")[8]
+    );
+    let unreadable = "select 1 \\g\n";
+    let FormatOutcome::NotFormatted(reason) = format_text(unreadable, &real_sqlfmt())
+    else {
+        panic!("text sqlfmt cannot read was formatted");
+    };
+    assert_eq!(
+        describe_refusal(&reason),
+        golden_blocks("Refused, with what the user reads")[9]
+    );
+}
+
+#[test]
+fn a_raw_message_of_sqlfmt_keeps_only_its_first_line_as_detail() {
+    let described = describe_refusal(&NotFormatted::SqlfmtRefused {
+        message: "RecursionError: maximum recursion depth exceeded\nmore".to_string(),
+    });
+    assert!(
+        described
+            .ends_with("sqlfmt said: RecursionError: maximum recursion depth exceeded")
+    );
+    let plain = describe_refusal(&NotFormatted::SqlfmtRefused {
+        message: "Closing bracket ')' found at 8 before bracket was opened."
+            .to_string(),
+    });
+    assert_eq!(
+        plain,
         "Not formatted: sqlfmt could not read this file: Closing bracket ')' found at 8 before bracket was opened."
     );
 }

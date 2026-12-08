@@ -223,15 +223,15 @@ fn an_argument_with_a_space_is_quoted_when_shown() {
     assert_eq!(quote_shown(""), "''");
     let arguments = compose_arguments(
         DbtCommand::BuildWithUpstream,
-        Some("my model"),
+        Some("stg_*"),
         &ProjectSettings::default(),
         &[],
     )
     .unwrap();
-    assert_eq!(arguments, strings(&["build", "--select", "+my model"]));
+    assert_eq!(arguments, strings(&["build", "--select", "+stg_[*]"]));
     assert_eq!(
         show_command_line("dbt", &arguments),
-        "dbt build --select '+my model'"
+        "dbt build --select '+stg_[*]'"
     );
     assert_eq!(
         show_profiles_dir(Path::new("/p/shop"), Path::new("/p/shop/profiles")),
@@ -834,6 +834,87 @@ fn a_model_named_like_a_flag_is_refused() {
     assert!(plain.is_ok());
 }
 
+const MODEL_COMMANDS: [DbtCommand; 6] = [
+    DbtCommand::BuildModel,
+    DbtCommand::BuildWithUpstream,
+    DbtCommand::BuildWithDownstream,
+    DbtCommand::BuildWithBoth,
+    DbtCommand::RunModel,
+    DbtCommand::TestModel,
+];
+
+fn selected_by(command: DbtCommand, model: &str) -> String {
+    let arguments =
+        compose_arguments(command, Some(model), &ProjectSettings::default(), &[])
+            .unwrap();
+    assert_eq!(arguments[1], "--select");
+    arguments[2].clone()
+}
+
+#[test]
+fn a_name_dbt_reads_as_a_selection_is_selected_as_the_golden_spells_it() {
+    let golden_lines = golden("a name dbt reads as a selection", 0);
+    assert_eq!(golden_lines.lines().count(), 8);
+    for line in golden_lines.lines() {
+        let (model, spelled) = line.split_once("  ->  ").unwrap();
+        let (model, spelled) = (model.trim(), spelled.trim());
+        for (command, before, after) in [
+            (DbtCommand::BuildModel, "", ""),
+            (DbtCommand::RunModel, "", ""),
+            (DbtCommand::TestModel, "", ""),
+            (DbtCommand::BuildWithUpstream, "+", ""),
+            (DbtCommand::BuildWithDownstream, "", "+"),
+            (DbtCommand::BuildWithBoth, "+", "+"),
+        ] {
+            assert_eq!(
+                selected_by(command, model),
+                format!("{before}{spelled}{after}"),
+                "{} of {model}",
+                command.title()
+            );
+        }
+    }
+}
+
+#[test]
+fn a_name_no_selector_names_alone_is_refused_with_the_golden_sentence() {
+    let space = golden("a name dbt reads as a selection", 1);
+    let comma = golden("a name dbt reads as a selection", 2);
+    let plus = golden("a name dbt reads as a selection", 3);
+    for (golden_name, sentence, others) in [
+        ("my model", space, &["a b", " x", "x "][..]),
+        ("a,b", comma, &["a,", ",a", "a,b,c"][..]),
+        (
+            "+stg_orders",
+            plus,
+            &["stg_orders+", "a+b", "2+a", "a+2"][..],
+        ),
+    ] {
+        for name in std::iter::once(golden_name).chain(others.iter().copied()) {
+            for command in MODEL_COMMANDS {
+                let refused = compose_arguments(command, Some(name), &settings(), &[])
+                    .unwrap_err();
+                assert_eq!(
+                    refused,
+                    sentence.replace(golden_name, name),
+                    "{} of {name:?}",
+                    command.title()
+                );
+            }
+        }
+    }
+    for name in ["a@b", "a:", "a-b", "a_b.c", "a]b", "a!b", "über"] {
+        for command in MODEL_COMMANDS {
+            assert!(
+                compose_arguments(command, Some(name), &settings(), &[]).is_ok(),
+                "{name}"
+            );
+        }
+    }
+    let project = compose_arguments(DbtCommand::BuildProject, None, &settings(), &[]);
+    assert!(project.is_ok());
+}
+
 #[test]
 fn a_failed_test_without_a_manifest_is_counted_and_placed_on_the_project_file() {
     let folder =
@@ -1018,7 +1099,7 @@ fn the_kept_line_of_each_command_is_the_golden_line_without_settings() {
         assert_eq!(write_kept_command_line(command, model), shown.trim());
     }
     assert_eq!(
-        write_kept_command_line(DbtCommand::BuildWithUpstream, Some("my model")),
-        "dbt build --select '+my model'"
+        write_kept_command_line(DbtCommand::BuildWithUpstream, Some("stg_*")),
+        "dbt build --select '+stg_[*]'"
     );
 }

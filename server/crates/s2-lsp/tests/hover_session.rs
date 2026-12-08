@@ -236,6 +236,10 @@ fn main() {
         std::env::set_var("DBT_S2_HOVER_PLAIN", PLAIN_VALUE);
         std::env::set_var("DBT_S2_HOVER_SHORT", SHORT_VALUE);
         std::env::set_var("DBT_S2_HOVER_LENGTH", LENGTH_VALUE);
+        std::env::set_var(
+            "DBT_S2_HOVER_FORM",
+            format!("hub_customer_hkey ilike '{HOVER_TOKEN}'"),
+        );
         std::env::set_var("DBT_S2_HOVER_GIVEN", GIVEN_LENGTH);
         std::env::set_var("DBT_S2_HOVER_ALONE", ALONE_LENGTH);
         std::env::set_var("DBT_S2_HOVER_MATERIALIZED", "table");
@@ -2912,14 +2916,14 @@ fn error_golden(section: &str) -> Vec<String> {
 /// names, in the saved file and in the text on screen; SQL the person wrote keeps its words.
 fn a_problem_in_sql_that_the_environment_wrote_does_not_quote_it() {
     let golden = error_golden("words an environment variable gave");
-    assert_eq!(golden.len(), 8, "{golden:?}");
+    assert_eq!(golden.len(), 9, "{golden:?}");
     let project = format!(
         "{}\nvars:\n  broken_tok: \"{{{{ env_var('DBT_S2_HOVER_TOKEN') }}}}\"\n  held_len: \"{{{{ env_var('DBT_S2_HOVER_LENGTH') }}}}\"\n  held_via: \"{{{{ var('held_len') }}}}\"\n",
         std::fs::read_to_string(lint_vault().join("dbt_project.yml")).unwrap()
     );
     let properties = "version: 2\n\nmodels:\n  - name: broken_color\n    config:\n      docs:\n        node_color: \"{{ env_var('DBT_S2_HOVER_TOKEN') }}\"\n  - name: broken_get\n    config:\n      tags: [\"{{ env_var('DBT_S2_HOVER_TOKEN') }}\"]\n  - name: broken_tags\n    config:\n      tags: [\"{{ env_var('DBT_S2_HOVER_TOKEN') }}\"]\n";
     let macros = "{% macro plain_word() %}zz_word{% endmacro %}\n";
-    let shapes: [(&str, &str, &str); 8] = [
+    let shapes: [(&str, &str, &str); 9] = [
         (
             "models/marts/broken_color.sql",
             "select {{ model.config.docs.node_color }} 1 from x\n",
@@ -2960,6 +2964,11 @@ fn a_problem_in_sql_that_the_environment_wrote_does_not_quote_it() {
             "select {{ plain_word() }} 1 from x\n",
             &golden[7],
         ),
+        (
+            "models/marts/refused_form.sql",
+            "select 1 as one\nfrom {{ ref('hub_customer') }}\nwhere {{ env_var('DBT_S2_HOVER_FORM') }}\n",
+            &golden[8],
+        ),
     ];
     let typed: [(&str, &str, &str, &str); 2] = [
         (
@@ -2983,11 +2992,15 @@ fn a_problem_in_sql_that_the_environment_wrote_does_not_quote_it() {
     files.extend(shapes.iter().map(|(file, text, _)| (*file, *text)));
     files.extend(typed.iter().map(|(file, saved, _, _)| (*file, *saved)));
     let mut client = Client::start("env-broken-sql", &files, json!({}));
+    let code_of = |golden: &str| match golden.starts_with("SingleStore") {
+        true => "unsupported-syntax",
+        false => "sql-syntax",
+    };
     let check = |client: &Client, file: &str, golden: &str| {
         let problems = client.published(file).unwrap_or_default();
         let syntax: Vec<&Value> = problems
             .iter()
-            .filter(|problem| problem["code"] == "sql-syntax")
+            .filter(|problem| problem["code"] == code_of(golden))
             .collect();
         assert_eq!(syntax.len(), 1, "{file}: {problems:?}");
         assert_eq!(syntax[0]["message"], golden, "{file}");
@@ -3000,7 +3013,7 @@ fn a_problem_in_sql_that_the_environment_wrote_does_not_quote_it() {
     };
     for (file, text, golden) in &shapes {
         client.open(file, text);
-        client.wait_until_published(file, "sql-syntax");
+        client.wait_until_published(file, code_of(golden));
         check(&client, file, golden);
     }
     for (file, _, broken, golden) in &typed {

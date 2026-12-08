@@ -264,6 +264,31 @@ impl Routine {
         })
     }
 
+    /// Every parameter, variable and loop variable of the routine, in the order written.
+    pub fn find_declared(&self) -> Vec<&Declared> {
+        let mut found: Vec<&Declared> = self.parameters.iter().collect();
+        if let Some(body) = &self.body {
+            collect_declared(body, &mut found);
+        }
+        found
+    }
+
+    /// The last part of the name as written in `text`, quotes included: `load_orders` of
+    /// `db.load_orders`.
+    pub fn find_own_name(&self, text: &str) -> TextSpan {
+        let written = text.get(self.name_at.start..self.name_at.end).unwrap_or("");
+        let mut quoted = false;
+        let mut start = 0;
+        for (at, character) in written.char_indices() {
+            match character {
+                '`' => quoted = !quoted,
+                '.' if !quoted => start = at + 1,
+                _ => {}
+            }
+        }
+        TextSpan::new(self.name_at.start + start, self.name_at.end)
+    }
+
     /// The parameter, variable or loop variable whose name is written at `offset`, where
     /// it is declared.
     pub fn find_declared_at(&self, offset: usize) -> Option<&Declared> {
@@ -556,17 +581,17 @@ pub fn read_routine_file(text: &str) -> RoutineFile {
     RoutineFile { created }
 }
 
-struct Tok {
+pub(crate) struct Tok {
     /// In upper case, for a word that is not quoted.
-    word: Option<String>,
+    pub(crate) word: Option<String>,
     /// A word's own text, without quotes.
-    ident: Option<String>,
-    token: Token,
-    span: TextSpan,
+    pub(crate) ident: Option<String>,
+    pub(crate) token: Token,
+    pub(crate) span: TextSpan,
 }
 
 /// The significant tokens of the statement at `span`, placed in `text`.
-fn read_tokens(text: &str, span: TextSpan) -> Option<Vec<Tok>> {
+pub(crate) fn read_tokens(text: &str, span: TextSpan) -> Option<Vec<Tok>> {
     let located = locate_tokens(&text[span.start..span.end])?;
     Some(
         located

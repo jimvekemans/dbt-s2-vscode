@@ -31,6 +31,10 @@ const TESTS: &[Test] = &[
         a_second_procedure_shows_when_the_body_of_the_first_is_broken,
     ),
     (
+        "a_byte_order_mark_leaves_a_procedure_file_as_it_reads_without_it",
+        a_byte_order_mark_leaves_a_procedure_file_as_it_reads_without_it,
+    ),
+    (
         "a_parameter_or_variable_has_its_type_and_where_it_is_declared",
         a_parameter_or_variable_has_its_type_and_where_it_is_declared,
     ),
@@ -93,6 +97,66 @@ const TESTS: &[Test] = &[
     (
         "no_answer_about_a_broken_pipeline_shows_a_secret",
         no_answer_about_a_broken_pipeline_shows_a_secret,
+    ),
+    (
+        "definition_goes_to_where_a_name_is_declared_or_created",
+        definition_goes_to_where_a_name_is_declared_or_created,
+    ),
+    (
+        "no_definition_for_what_is_no_name_of_the_routine",
+        no_definition_for_what_is_no_name_of_the_routine,
+    ),
+    (
+        "references_are_every_place_that_reads_the_name",
+        references_are_every_place_that_reads_the_name,
+    ),
+    (
+        "references_without_the_declaration_leave_out_the_definitions",
+        references_without_the_declaration_leave_out_the_definitions,
+    ),
+    (
+        "a_call_typed_into_an_open_file_is_a_reference_and_a_deleted_one_is_not",
+        a_call_typed_into_an_open_file_is_a_reference_and_a_deleted_one_is_not,
+    ),
+    (
+        "a_call_in_a_model_is_a_reference_and_goes_to_the_definition",
+        a_call_in_a_model_is_a_reference_and_goes_to_the_definition,
+    ),
+    (
+        "prepare_rename_gives_the_name_and_where_it_stands",
+        prepare_rename_gives_the_name_and_where_it_stands,
+    ),
+    (
+        "renaming_a_name_of_a_routine_is_applied_at_once_with_the_golden_edits",
+        renaming_a_name_of_a_routine_is_applied_at_once_with_the_golden_edits,
+    ),
+    (
+        "renaming_a_routine_opens_the_preview_under_the_first_line_of_the_report",
+        renaming_a_routine_opens_the_preview_under_the_first_line_of_the_report,
+    ),
+    (
+        "a_rename_reads_the_files_as_they_are_typed",
+        a_rename_reads_the_files_as_they_are_typed,
+    ),
+    (
+        "a_rename_that_cannot_be_proven_says_why_in_the_editor",
+        a_rename_that_cannot_be_proven_says_why_in_the_editor,
+    ),
+    (
+        "a_word_that_names_an_object_has_no_card_of_the_parameter",
+        a_word_that_names_an_object_has_no_card_of_the_parameter,
+    ),
+    (
+        "renaming_a_parameter_leaves_the_objects_it_spells",
+        renaming_a_parameter_leaves_the_objects_it_spells,
+    ),
+    (
+        "a_broken_file_shows_the_sentence_of_the_golden",
+        a_broken_file_shows_the_sentence_of_the_golden,
+    ),
+    (
+        "a_file_without_the_break_shows_no_such_sentence",
+        a_file_without_the_break_shows_no_such_sentence,
     ),
 ];
 
@@ -219,7 +283,28 @@ const LOAD_ORDERS: &str = "procedures/load_orders.sql";
 const RELOAD_ORDERS: &str = "procedures/reload_orders.sql";
 const MONTH_END: &str = "procedures/month_end.sql";
 const ORDERS_FEED: &str = "pipelines/orders_feed.sql";
+const ORDERS_PROC: &str = "pipelines/orders_proc.sql";
+const FEE_REPORT: &str = "models/marts/fee_report.sql";
+const OBJECT_NAMES: &str = "procedures/object_names.sql";
+const ALIAS_NAMES: &str = "procedures/alias_names.sql";
 const CUSTOMER_ORDERS: &str = "models/marts/customer_orders.sql";
+
+fn offset_of(text: &str, line: u32, character: u32) -> usize {
+    let line_start: usize = text
+        .split_inclusive('\n')
+        .take(line as usize)
+        .map(str::len)
+        .sum();
+    let rest = &text[line_start..];
+    let mut units = 0;
+    for (index, found) in rest.char_indices() {
+        if units >= character as usize {
+            return line_start + index;
+        }
+        units += found.len_utf16();
+    }
+    text.len()
+}
 
 fn position_of(text: &str, offset: usize) -> (u32, u32) {
     let before = &text[..offset];
@@ -344,6 +429,14 @@ impl Client {
     }
 
     fn request(&mut self, method: &str, params: Value) -> Value {
+        match self.try_request(method, params) {
+            Ok(result) => result,
+            Err(message) => panic!("{method} failed: {message}"),
+        }
+    }
+
+    /// The answer, or the sentence the server refuses with.
+    fn try_request(&mut self, method: &str, params: Value) -> Result<Value, String> {
         self.next_id += 1;
         let id = RequestId::from(self.next_id);
         self.send(Request::new(id.clone(), method.to_string(), params).into());
@@ -351,10 +444,11 @@ impl Client {
             if let Some(position) =
                 self.responses.iter().position(|found| found.id == id)
             {
-                return match self.responses.remove(position).response_result {
-                    Ok(result) => result,
-                    Err(error) => panic!("{method} failed: {}", error.message),
-                };
+                return self
+                    .responses
+                    .remove(position)
+                    .response_result
+                    .map_err(|error| error.message);
             }
             self.receive();
         }
@@ -507,6 +601,125 @@ impl Client {
         found["contents"]["value"].as_str().map(str::to_string)
     }
 
+    /// The places of `textDocument/definition` (`include` is `None`) or
+    /// `textDocument/references` at the first character of `marker` (plus `shift`) in
+    /// `text`, as the golden prints them: `file line:column-line:column`.
+    fn places_at(
+        &mut self,
+        relative: &str,
+        text: &str,
+        marker: &str,
+        shift: usize,
+        include: Option<bool>,
+    ) -> Vec<String> {
+        let offset = text
+            .find(marker)
+            .unwrap_or_else(|| panic!("{marker} in {relative}"));
+        let (line, character) = position_of(text, offset + shift);
+        let mut params = json!({"textDocument": {"uri": self.uri(relative)},
+                                "position": {"line": line, "character": character}});
+        let method = match include {
+            None => "textDocument/definition",
+            Some(include) => {
+                params["context"] = json!({"includeDeclaration": include});
+                "textDocument/references"
+            }
+        };
+        let found = self.request(method, params);
+        let prefix = format!("file://{}/", self.root.display());
+        found
+            .as_array()
+            .map(Vec::as_slice)
+            .unwrap_or_default()
+            .iter()
+            .map(|place| {
+                let at = |point: &Value| {
+                    format!(
+                        "{}:{}",
+                        point["line"].as_u64().unwrap() + 1,
+                        point["character"].as_u64().unwrap() + 1
+                    )
+                };
+                format!(
+                    "{} {}-{}",
+                    place["uri"]
+                        .as_str()
+                        .unwrap()
+                        .strip_prefix(&prefix)
+                        .unwrap_or("?"),
+                    at(&place["range"]["start"]),
+                    at(&place["range"]["end"])
+                )
+            })
+            .collect()
+    }
+
+    /// `textDocument/prepareRename` (`new_name` is `None`) or `textDocument/rename` at
+    /// the first character of `marker` (plus `shift`) in `text`.
+    fn rename_at(
+        &mut self,
+        relative: &str,
+        text: &str,
+        marker: &str,
+        shift: usize,
+        new_name: Option<&str>,
+    ) -> Result<Value, String> {
+        let offset = text
+            .find(marker)
+            .unwrap_or_else(|| panic!("{marker} in {relative}"));
+        let (line, character) = position_of(text, offset + shift);
+        let mut params = json!({"textDocument": {"uri": self.uri(relative)},
+                                "position": {"line": line, "character": character}});
+        match new_name {
+            None => self.try_request("textDocument/prepareRename", params),
+            Some(new_name) => {
+                params["newName"] = json!(new_name);
+                self.try_request("textDocument/rename", params)
+            }
+        }
+    }
+
+    /// The text edits of a workspace edit, `file line:column old → new`, the old text
+    /// read from `texts` (by relative path) or the saved file.
+    fn describe_edits(&self, edit: &Value, texts: &[(&str, &str)]) -> Vec<String> {
+        let prefix = format!("file://{}/", self.root.display());
+        let mut lines = Vec::new();
+        for change in edit["documentChanges"].as_array().into_iter().flatten() {
+            let file = change["textDocument"]["uri"]
+                .as_str()
+                .unwrap()
+                .strip_prefix(&prefix)
+                .unwrap()
+                .to_string();
+            let text = match texts.iter().find(|(path, _)| *path == file) {
+                Some((_, text)) => text.to_string(),
+                None => std::fs::read_to_string(self.root.join(&file)).unwrap(),
+            };
+            for text_edit in change["edits"].as_array().unwrap() {
+                let at = |point: &Value| {
+                    offset_of(
+                        &text,
+                        point["line"].as_u64().unwrap() as u32,
+                        point["character"].as_u64().unwrap() as u32,
+                    )
+                };
+                let (from, to) = (
+                    at(&text_edit["range"]["start"]),
+                    at(&text_edit["range"]["end"]),
+                );
+                let line = text[..from].matches('\n').count() + 1;
+                let line_start = text[..from].rfind('\n').map_or(0, |found| found + 1);
+                let column = text[line_start..from].chars().count() + 1;
+                lines.push(format!(
+                    "{file} {line}:{column} {} → {}",
+                    &text[from..to],
+                    text_edit["newText"].as_str().unwrap()
+                ));
+            }
+        }
+        lines
+    }
+
     fn shutdown(mut self) {
         self.request("shutdown", Value::Null);
         self.notify("exit", Value::Null);
@@ -555,16 +768,19 @@ fn describe_symbols(symbols: &[Value], depth: usize, lines: &mut Vec<String>) {
 
 /// The files of the golden, in a project of their own.
 fn start_with_files(name: &str) -> Client {
-    let load = golden_file(LOAD_ORDERS);
-    let reload = golden_file(RELOAD_ORDERS);
-    let month = golden_file(MONTH_END);
-    let feed = golden_file(ORDERS_FEED);
-    let extra = [
-        (LOAD_ORDERS, load.as_str()),
-        (RELOAD_ORDERS, reload.as_str()),
-        (MONTH_END, month.as_str()),
-        (ORDERS_FEED, feed.as_str()),
-    ];
+    start_with_more_files(name, &[])
+}
+
+/// The files of the golden, and the golden files `more`.
+fn start_with_more_files(name: &str, more: &[&str]) -> Client {
+    let mut paths = vec![LOAD_ORDERS, RELOAD_ORDERS, MONTH_END, ORDERS_FEED];
+    paths.extend_from_slice(more);
+    let texts: Vec<String> = paths.iter().map(|path| golden_file(path)).collect();
+    let extra: Vec<(&str, &str)> = paths
+        .iter()
+        .copied()
+        .zip(texts.iter().map(String::as_str))
+        .collect();
     Client::start(name, &extra)
 }
 
@@ -1193,6 +1409,715 @@ FORMAT JSON
             .iter()
             .any(|shown| hidden.iter().any(|line| shown.contains(line.as_str())));
         assert_eq!(said_hidden, *is_hidden, "{text}: {published:?}");
+    }
+    client.shutdown();
+}
+
+fn a_byte_order_mark_leaves_a_procedure_file_as_it_reads_without_it() {
+    let load = golden_file(LOAD_ORDERS);
+    let marked_file = "procedures/marked.sql";
+    let marked = format!("\u{feff}{load}");
+    let mut client = Client::start(
+        "byte-order-mark",
+        &[(LOAD_ORDERS, load.as_str()), (marked_file, marked.as_str())],
+    );
+    let golden = lines_of(&golden_block("outline", "`procedures/load_orders.sql`:"));
+    assert_eq!(client.outline(marked_file), golden, "saved");
+    client.open(marked_file, &marked);
+    assert_eq!(client.outline(marked_file), golden, "open");
+    assert_eq!(
+        client.published(marked_file),
+        Vec::<Value>::new(),
+        "problems"
+    );
+    client.shutdown();
+}
+
+/// The blocks of a section of the golden, fenced with three backticks.
+fn golden_fences(section: &str) -> Vec<String> {
+    let text = golden();
+    let section_text = text
+        .split(&format!("\n## {section}\n"))
+        .nth(1)
+        .unwrap_or_else(|| panic!("no section {section}"));
+    let section_text = section_text.split("\n## ").next().unwrap();
+    section_text
+        .split("```\n")
+        .skip(1)
+        .step_by(2)
+        .map(|block| block.trim_end().to_string())
+        .collect()
+}
+
+/// The places of the block of `definition and references` that starts with `title`.
+fn golden_places(title: &str) -> Vec<String> {
+    let blocks = golden_fences("definition and references");
+    let block = blocks
+        .iter()
+        .find(|block| block.lines().next() == Some(title))
+        .unwrap_or_else(|| panic!("no block {title}"));
+    block.lines().skip(1).map(str::to_string).collect()
+}
+
+/// The answer the golden gives to the definition asked as `question`.
+fn golden_definition(question: &str) -> Vec<String> {
+    let blocks = golden_fences("definition and references");
+    let block = blocks
+        .iter()
+        .find(|block| block.starts_with("batch_id, line 14"))
+        .unwrap();
+    let line = block
+        .lines()
+        .find_map(|line| line.strip_prefix(question)?.strip_prefix(" → "))
+        .unwrap_or_else(|| panic!("no answer for {question}"));
+    vec![line.to_string()]
+}
+
+/// Where each question of the golden's definition block is asked: file, a marker in its
+/// text and how far into the marker the cursor stands.
+const DEFINITIONS: [(&str, &str, &str, usize); 11] = [
+    (
+        "batch_id, line 14 (CONCAT('batch ', batch_id)",
+        LOAD_ORDERS,
+        "batch_id, ': '",
+        2,
+    ),
+    (
+        "batch_id, line 3, where it is declared",
+        LOAD_ORDERS,
+        "batch_id BIGINT",
+        2,
+    ),
+    (
+        "total, line 10, either of the two",
+        LOAD_ORDERS,
+        "total = total",
+        1,
+    ),
+    (
+        "n, line 16 (ECHO SELECT n AS orders)",
+        LOAD_ORDERS,
+        "n AS orders",
+        0,
+    ),
+    ("q, line 9 (COLLECT(q))", LOAD_ORDERS, "COLLECT(q)", 8),
+    ("r, line 10 (r.amount)", LOAD_ORDERS, "r.amount", 0),
+    (
+        "amount, line 21 (RETURN amount)",
+        LOAD_ORDERS,
+        "RETURN amount",
+        8,
+    ),
+    (
+        "load_orders, month_end.sql line 7 (CALL load_orders(7))",
+        MONTH_END,
+        "CALL load_orders(7)",
+        7,
+    ),
+    (
+        "fee, month_end.sql line 5 (fee(100))",
+        MONTH_END,
+        "fee(100)",
+        1,
+    ),
+    (
+        "load_orders, load_orders.sql line 3, where it is created",
+        LOAD_ORDERS,
+        "PROCEDURE load_orders(",
+        12,
+    ),
+    (
+        "load_orders, orders_proc.sql line 3 (INTO PROCEDURE load_orders)",
+        ORDERS_PROC,
+        "INTO PROCEDURE load_orders",
+        18,
+    ),
+];
+
+fn definition_goes_to_where_a_name_is_declared_or_created() {
+    let mut client = start_with_more_files("definition", &[ORDERS_PROC]);
+    for open in [false, true] {
+        if open {
+            for file in [LOAD_ORDERS, MONTH_END, ORDERS_PROC] {
+                client.open(file, &golden_file(file));
+            }
+        }
+        for (question, file, marker, shift) in DEFINITIONS {
+            let text = golden_file(file);
+            assert_eq!(
+                client.places_at(file, &text, marker, shift, None),
+                golden_definition(question),
+                "{question} (open: {open})"
+            );
+        }
+        let text = golden_file(LOAD_ORDERS);
+        let both = client.places_at(LOAD_ORDERS, &text, "= total + r", 3, None);
+        assert_eq!(both, golden_definition("total, line 10, either of the two"));
+    }
+    client.shutdown();
+}
+
+fn no_definition_for_what_is_no_name_of_the_routine() {
+    let mut client = start_with_files("definition-none");
+    let load = golden_file(LOAD_ORDERS);
+    let month = golden_file(MONTH_END);
+    let nothing = Vec::<String>::new();
+    for (marker, shift) in [
+        ("r.amount", 3),
+        ("SELECT amount FROM", 8),
+        ("total AS amount", 10),
+        ("'batch '", 2),
+        ("INTO audit", 6),
+    ] {
+        assert_eq!(
+            client.places_at(LOAD_ORDERS, &load, marker, shift, None),
+            nothing,
+            "{marker}"
+        );
+    }
+    for (marker, shift) in [("AS fee", 4), ("CALL load_orders", 1)] {
+        assert_eq!(
+            client.places_at(MONTH_END, &month, marker, shift, None),
+            nothing,
+            "{marker}"
+        );
+    }
+    client.shutdown();
+}
+
+/// Where each block of the golden's references is asked.
+const REFERENCES: [(&str, &str, &str, usize); 11] = [
+    ("`total`", LOAD_ORDERS, "total = total", 1),
+    ("`n`, in `load_orders`", LOAD_ORDERS, "n AS orders", 0),
+    ("`r`", LOAD_ORDERS, "r.amount", 0),
+    ("`amount`, in `fee`", LOAD_ORDERS, "RETURN amount", 8),
+    ("`load_orders`", MONTH_END, "CALL load_orders(7)", 7),
+    ("`fee`", MONTH_END, "fee(100)", 1),
+    ("`tmp`, in `names_a`", OBJECT_NAMES, "names_a(tmp INT)", 9),
+    ("`tmp`, in `names_b`", OBJECT_NAMES, "names_b(tmp INT)", 9),
+    ("`tmp`, in `names_c`", OBJECT_NAMES, "names_c(tmp INT", 9),
+    ("`helper`, in `names_c`", OBJECT_NAMES, "helper INT) AS", 1),
+    ("`tmp`, in `alias_a`", ALIAS_NAMES, "alias_a(tmp INT)", 9),
+];
+
+fn references_are_every_place_that_reads_the_name() {
+    let mut client =
+        start_with_more_files("references", &[ORDERS_PROC, OBJECT_NAMES, ALIAS_NAMES]);
+    for (title, file, marker, shift) in REFERENCES {
+        let text = golden_file(file);
+        assert_eq!(
+            client.places_at(file, &text, marker, shift, Some(true)),
+            golden_places(title),
+            "{title}"
+        );
+    }
+    let load = golden_file(LOAD_ORDERS);
+    let everywhere = golden_places("`total`");
+    for (marker, shift) in [
+        ("total DECIMAL", 1),
+        ("= total + r", 3),
+        ("total AS amount", 1),
+    ] {
+        assert_eq!(
+            client.places_at(LOAD_ORDERS, &load, marker, shift, Some(true)),
+            everywhere,
+            "from {marker}"
+        );
+    }
+    client.shutdown();
+}
+
+fn references_without_the_declaration_leave_out_the_definitions() {
+    let mut client = start_with_more_files("references-plain", &[ORDERS_PROC]);
+    let load = golden_file(LOAD_ORDERS);
+    let month = golden_file(MONTH_END);
+    assert_eq!(
+        client.places_at(LOAD_ORDERS, &load, "batch_id BIGINT", 2, Some(false)),
+        ["procedures/load_orders.sql 14:60-14:68"]
+    );
+    assert_eq!(
+        client.places_at(MONTH_END, &month, "fee(100)", 1, Some(false)),
+        ["procedures/month_end.sql 5:25-5:28"]
+    );
+    assert_eq!(
+        client.places_at(MONTH_END, &month, "CALL load_orders(7)", 7, Some(false)),
+        [
+            "pipelines/orders_proc.sql 3:16-3:27",
+            "procedures/month_end.sql 7:10-7:21"
+        ]
+    );
+    client.shutdown();
+}
+
+fn a_call_typed_into_an_open_file_is_a_reference_and_a_deleted_one_is_not() {
+    let mut client = start_with_files("references-open");
+    let load = golden_file(LOAD_ORDERS);
+    let month = golden_file(MONTH_END);
+    let typed = month.replace(
+        "    ECHO SELECT due AS fee;",
+        "    CALL load_orders(8);\n    ECHO SELECT due AS fee;",
+    );
+    client.open(MONTH_END, &typed);
+    let found =
+        client.places_at(LOAD_ORDERS, &load, "PROCEDURE load_orders(", 12, Some(true));
+    assert_eq!(
+        found,
+        [
+            "procedures/load_orders.sql 3:29-3:40",
+            "procedures/month_end.sql 7:10-7:21",
+            "procedures/month_end.sql 8:10-8:21",
+        ]
+    );
+    let deleted = month.replace("    CALL load_orders(7);\n", "");
+    client.show(MONTH_END, &deleted);
+    let found =
+        client.places_at(LOAD_ORDERS, &load, "PROCEDURE load_orders(", 12, Some(true));
+    assert_eq!(found, ["procedures/load_orders.sql 3:29-3:40"]);
+    client.shutdown();
+}
+
+fn a_call_in_a_model_is_a_reference_and_goes_to_the_definition() {
+    let load = golden_file(LOAD_ORDERS);
+    let month = golden_file(MONTH_END);
+    let model = golden_file(FEE_REPORT);
+    let extra = [
+        (LOAD_ORDERS, load.as_str()),
+        (MONTH_END, month.as_str()),
+        (FEE_REPORT, model.as_str()),
+    ];
+    let mut client = Client::start("references-model", &extra);
+    let found = client.places_at(MONTH_END, &month, "fee(100)", 1, Some(true));
+    let mut expected = vec!["models/marts/fee_report.sql 1:8-1:11".to_string()];
+    expected.extend(golden_places("`fee`"));
+    assert_eq!(found, expected);
+    assert_eq!(
+        client.places_at(FEE_REPORT, &model, "fee(amount)", 1, None),
+        ["procedures/load_orders.sql 19:28-19:31"]
+    );
+    client.shutdown();
+}
+
+/// The report of the golden's `rename` section that starts with `title`.
+fn golden_rename_report(title: &str) -> String {
+    golden_fences("rename")
+        .into_iter()
+        .find(|block| block.lines().next() == Some(title))
+        .unwrap_or_else(|| panic!("no report {title}"))
+}
+
+/// The edits of a report, `file line:column old → new`, in its order.
+fn golden_rename_edits(report: &str) -> Vec<String> {
+    let mut edits = Vec::new();
+    let mut file = String::new();
+    for line in report.lines().skip(1) {
+        if !line.starts_with(' ') && line.ends_with(".sql") {
+            file = line.to_string();
+            continue;
+        }
+        let Some((place, rest)) = line.trim_start().split_once(' ') else {
+            continue;
+        };
+        let is_place = place.split_once(':').is_some_and(|(row, column)| {
+            row.parse::<u32>().is_ok() && column.parse::<u32>().is_ok()
+        });
+        let Some((old, new)) = rest.trim_start().split_once(" → ") else {
+            continue;
+        };
+        if is_place {
+            let new = new.split("   ").next().unwrap().trim_end();
+            edits.push(format!("{file} {place} {old} → {new}"));
+        }
+    }
+    edits
+}
+
+/// The sentence of the golden's `rename` section that starts with `start`.
+fn golden_rename_sentence(start: &str) -> String {
+    golden_fences("rename")
+        .iter()
+        .flat_map(|block| block.lines().map(str::to_string).collect::<Vec<_>>())
+        .find(|line| line.starts_with(start))
+        .unwrap_or_else(|| panic!("no sentence {start}"))
+}
+
+fn prepare_rename_gives_the_name_and_where_it_stands() {
+    let mut client = start_with_more_files("prepare-rename", &[ORDERS_PROC]);
+    let load = golden_file(LOAD_ORDERS);
+    let month = golden_file(MONTH_END);
+    let feed = golden_file(ORDERS_PROC);
+    let range = |line: u32, from: u32, to: u32, placeholder: &str| {
+        json!({"range": {"start": {"line": line, "character": from},
+                         "end": {"line": line, "character": to}},
+               "placeholder": placeholder})
+    };
+    assert_eq!(
+        client.rename_at(LOAD_ORDERS, &load, "batch_id, ': '", 2, None),
+        Ok(range(13, 59, 67, "batch_id"))
+    );
+    assert_eq!(
+        client.rename_at(LOAD_ORDERS, &load, "r.amount", 0, None),
+        Ok(range(9, 24, 25, "r"))
+    );
+    assert_eq!(
+        client.rename_at(MONTH_END, &month, "CALL load_orders(7)", 8, None),
+        Ok(range(6, 9, 20, "load_orders"))
+    );
+    assert_eq!(
+        client.rename_at(ORDERS_PROC, &feed, "INTO PROCEDURE load_orders", 18, None),
+        Ok(range(2, 15, 26, "load_orders"))
+    );
+    let nothing = Err("There is no name here to rename.".to_string());
+    for (marker, shift) in [
+        ("r.amount", 3),
+        ("SELECT amount FROM", 8),
+        ("'batch '", 2),
+        ("INTO audit", 6),
+    ] {
+        assert_eq!(
+            client.rename_at(LOAD_ORDERS, &load, marker, shift, None),
+            nothing,
+            "{marker}"
+        );
+    }
+    client.shutdown();
+}
+
+fn renaming_a_name_of_a_routine_is_applied_at_once_with_the_golden_edits() {
+    let mut client = start_with_files("rename-at-once");
+    let load = golden_file(LOAD_ORDERS);
+    let report = golden_rename_report(
+        "Rename the variable total to grand_total in procedures/load_orders.sql",
+    );
+    for open in [false, true] {
+        if open {
+            client.open(LOAD_ORDERS, &load);
+            // Read as text of the workspace, which is scratch SQL to the editor.
+            client.published(LOAD_ORDERS);
+        }
+        let edit = client
+            .rename_at(LOAD_ORDERS, &load, "= total + r", 3, Some("grand_total"))
+            .unwrap();
+        assert_eq!(
+            client.describe_edits(&edit, &[]),
+            golden_rename_edits(&report),
+            "open: {open}"
+        );
+        assert!(
+            edit["changeAnnotations"].is_null(),
+            "applied at once: {edit}"
+        );
+    }
+    for (marker, shift, new, title) in [
+        (
+            "batch_id BIGINT",
+            2,
+            "lot_id",
+            "Rename the parameter batch_id to lot_id in procedures/load_orders.sql",
+        ),
+        (
+            "r.amount",
+            0,
+            "item",
+            "Rename the loop variable r to item in procedures/load_orders.sql",
+        ),
+    ] {
+        let edit = client
+            .rename_at(LOAD_ORDERS, &load, marker, shift, Some(new))
+            .unwrap();
+        let edits = client.describe_edits(&edit, &[]);
+        assert!(
+            !edits.is_empty() && edits.iter().all(|line| line.starts_with(LOAD_ORDERS))
+        );
+        assert!(title.contains(new), "{title}");
+    }
+    client.shutdown();
+}
+
+fn renaming_a_routine_opens_the_preview_under_the_first_line_of_the_report() {
+    let mut client = start_with_more_files("rename-preview", &[ORDERS_PROC]);
+    let month = golden_file(MONTH_END);
+    let report = golden_rename_report("Rename the procedure load_orders to load_all");
+    let edit = client
+        .rename_at(
+            MONTH_END,
+            &month,
+            "CALL load_orders(7)",
+            8,
+            Some("load_all"),
+        )
+        .unwrap();
+    assert_eq!(
+        client.describe_edits(&edit, &[]),
+        golden_rename_edits(&report)
+    );
+    let annotation = &edit["changeAnnotations"]["dbt-s2-change"];
+    assert_eq!(annotation["label"], report.lines().next().unwrap());
+    assert_eq!(annotation["needsConfirmation"], true);
+    assert_eq!(annotation["description"], "3 edits in 3 files");
+    for change in edit["documentChanges"].as_array().unwrap() {
+        for text_edit in change["edits"].as_array().unwrap() {
+            assert_eq!(text_edit["annotationId"], "dbt-s2-change");
+        }
+    }
+    client.shutdown();
+}
+
+fn a_rename_reads_the_files_as_they_are_typed() {
+    let mut client = start_with_files("rename-typed");
+    let load = golden_file(LOAD_ORDERS);
+    let month = golden_file(MONTH_END);
+    let typed_month = month.replace(
+        "    ECHO SELECT due AS fee;",
+        "    CALL load_orders(8);\n    ECHO SELECT due AS fee;",
+    );
+    client.open(MONTH_END, &typed_month);
+    client.published(MONTH_END);
+    let edit = client
+        .rename_at(
+            LOAD_ORDERS,
+            &load,
+            "PROCEDURE load_orders(",
+            12,
+            Some("load_all"),
+        )
+        .unwrap();
+    assert_eq!(
+        client.describe_edits(&edit, &[(MONTH_END, &typed_month)]),
+        [
+            "procedures/load_orders.sql 3:29 load_orders → load_all",
+            "procedures/month_end.sql 7:10 load_orders → load_all",
+            "procedures/month_end.sql 8:10 load_orders → load_all",
+        ]
+    );
+    let versions: Vec<Option<i64>> = edit["documentChanges"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|change| change["textDocument"]["version"].as_i64())
+        .collect();
+    assert_eq!(
+        versions,
+        [None, Some(1)],
+        "the open file is edited as it is"
+    );
+
+    let typed_load = format!("-- typed, not saved\n{load}");
+    client.open(LOAD_ORDERS, &typed_load);
+    client.published(LOAD_ORDERS);
+    let edit = client
+        .rename_at(
+            LOAD_ORDERS,
+            &typed_load,
+            "= total + r",
+            3,
+            Some("grand_total"),
+        )
+        .unwrap();
+    let edits = client.describe_edits(&edit, &[(LOAD_ORDERS, &typed_load)]);
+    assert_eq!(edits.len(), 5, "{edits:?}");
+    assert!(
+        edits[0].starts_with("procedures/load_orders.sql 6:5 "),
+        "{edits:?}"
+    );
+    client.shutdown();
+}
+
+fn a_rename_that_cannot_be_proven_says_why_in_the_editor() {
+    let load = golden_file(LOAD_ORDERS);
+    let month = golden_file(MONTH_END);
+    let model = golden_file(FEE_REPORT);
+    let reload = golden_file(RELOAD_ORDERS);
+    let trim = golden_file("procedures/trim_audit.sql");
+    let extra = [
+        (LOAD_ORDERS, load.as_str()),
+        (MONTH_END, month.as_str()),
+        (FEE_REPORT, model.as_str()),
+        (RELOAD_ORDERS, reload.as_str()),
+        ("procedures/trim_audit.sql", trim.as_str()),
+    ];
+    let mut client = Client::start("rename-refused", &extra);
+    assert_eq!(
+        client.rename_at(LOAD_ORDERS, &load, "batch_id BIGINT", 2, Some("n")),
+        Err(golden_rename_sentence("load_orders already has"))
+    );
+    assert_eq!(
+        client.rename_at(RELOAD_ORDERS, &reload, "n INT = 0", 0, Some("m")),
+        Err(golden_rename_sentence(
+            "procedures/reload_orders.sql has an error"
+        ))
+    );
+    assert_eq!(
+        client.rename_at("procedures/trim_audit.sql", &trim, "n INT", 0, Some("m")),
+        Err(golden_rename_sentence("n at procedures/trim_audit.sql"))
+    );
+    assert_eq!(
+        client.rename_at(LOAD_ORDERS, &load, "FUNCTION fee(", 11, Some("fee_for")),
+        Err(golden_rename_sentence(
+            "fee is also called in models/marts/fee_report.sql"
+        ))
+    );
+    assert_eq!(
+        client.rename_at(MONTH_END, &month, "fee(100)", 1, Some("concat")),
+        Err(golden_rename_sentence(
+            "concat is a function of SingleStore."
+        ))
+    );
+    client.shutdown();
+}
+
+/// The problems of the golden's section `problems` that name a file: the file, then
+/// `severity place message`, then the related places.
+type GoldenProblem = (String, String, String, String, Vec<(String, String)>);
+
+fn golden_problems() -> Vec<GoldenProblem> {
+    golden_fences("problems")
+        .into_iter()
+        .filter(|block| {
+            block.starts_with("procedures/") || block.starts_with("pipelines/")
+        })
+        .map(|block| {
+            let mut lines = block.lines();
+            let file = lines.next().unwrap().to_string();
+            let (severity, rest) = lines.next().unwrap().split_once(' ').unwrap();
+            let (place, message) = rest.split_once(' ').unwrap();
+            let related = lines
+                .filter_map(|line| line.trim().strip_prefix("related "))
+                .map(|rest| {
+                    let (place, message) = rest.split_once(' ').unwrap();
+                    (place.to_string(), message.to_string())
+                })
+                .collect();
+            (
+                file,
+                severity.to_string(),
+                place.to_string(),
+                message.to_string(),
+                related,
+            )
+        })
+        .collect()
+}
+
+/// `line:column-line:column` of an LSP range, 1-based.
+fn describe_range(range: &Value) -> String {
+    let at = |point: &Value| {
+        format!(
+            "{}:{}",
+            point["line"].as_u64().unwrap() + 1,
+            point["character"].as_u64().unwrap() + 1
+        )
+    };
+    format!("{}-{}", at(&range["start"]), at(&range["end"]))
+}
+
+fn a_broken_file_shows_the_sentence_of_the_golden() {
+    let golden = golden_problems();
+    assert_eq!(golden.len(), 8);
+    let mut client = start_with_files("problems");
+    for (file, severity, place, message, related) in golden {
+        let text = golden_file(&file);
+        client.problems_of_new_file(&file, &text);
+        let shown = client.published(&file);
+        assert_eq!(shown.len(), 1, "{file}: {shown:?}");
+        let problem = &shown[0];
+        let level = match problem["severity"].as_u64() {
+            Some(1) => "error",
+            Some(2) => "warning",
+            other => panic!("{file}: severity {other:?}"),
+        };
+        assert_eq!(level, severity, "{file}");
+        assert_eq!(describe_range(&problem["range"]), place, "{file}");
+        assert_eq!(problem["message"], message, "{file}");
+        let shown_related: Vec<(String, String)> = problem["relatedInformation"]
+            .as_array()
+            .map(Vec::as_slice)
+            .unwrap_or_default()
+            .iter()
+            .map(|info| {
+                (
+                    describe_range(&info["location"]["range"]),
+                    info["message"].as_str().unwrap().to_string(),
+                )
+            })
+            .collect();
+        assert_eq!(shown_related, related, "{file}");
+    }
+    client.shutdown();
+}
+
+fn a_file_without_the_break_shows_no_such_sentence() {
+    let mut client = start_with_files("no-problems");
+    let load = golden_file(LOAD_ORDERS);
+    client.open(LOAD_ORDERS, &load);
+    assert_eq!(client.published(LOAD_ORDERS), Vec::<Value>::new());
+    let scratch = "select 'abc";
+    let shown = client.problems_of_new_file("scratch.sql", scratch);
+    assert!(
+        shown
+            .iter()
+            .any(|text| text.contains("SQL syntax error: Unterminated string literal")),
+        "{shown:?}"
+    );
+    client.shutdown();
+}
+
+fn renaming_a_parameter_leaves_the_objects_it_spells() {
+    let mut client =
+        start_with_more_files("rename-objects", &[OBJECT_NAMES, ALIAS_NAMES]);
+    let text = golden_file(OBJECT_NAMES);
+    let edit = client
+        .rename_at(OBJECT_NAMES, &text, "names_a(tmp INT)", 9, Some("zz"))
+        .unwrap();
+    assert_eq!(
+        client.describe_edits(&edit, &[]),
+        [
+            "procedures/object_names.sql 1:37 tmp → zz",
+            "procedures/object_names.sql 5:29 tmp → zz",
+            "procedures/object_names.sql 7:17 tmp → zz",
+        ]
+    );
+    let edit = client
+        .rename_at(OBJECT_NAMES, &text, "helper INT) AS", 1, Some("aid"))
+        .unwrap();
+    assert_eq!(
+        client.describe_edits(&edit, &[]),
+        [
+            "procedures/object_names.sql 19:46 helper → aid",
+            "procedures/object_names.sql 24:27 helper → aid",
+        ]
+    );
+    let aliases = golden_file(ALIAS_NAMES);
+    assert_eq!(
+        client.rename_at(ALIAS_NAMES, &aliases, "alias_a(tmp INT)", 9, Some("zz")),
+        Err(golden_rename_sentence(
+            "tmp at procedures/alias_names.sql:3:43"
+        ))
+    );
+    client.shutdown();
+}
+
+fn a_word_that_names_an_object_has_no_card_of_the_parameter() {
+    let mut client = start_with_more_files("hover-objects", &[OBJECT_NAMES]);
+    let text = golden_file(OBJECT_NAMES);
+    for (marker, shift) in [
+        ("DROP TABLE tmp;", 11),
+        ("TABLE tmp (tmp", 6),
+        ("sat_order tmp", 10),
+        ("ADD COLUMN tmp", 11),
+        ("PROCEDURE IF EXISTS helper", 20),
+    ] {
+        assert_eq!(
+            client.hover_in(OBJECT_NAMES, &text, marker, shift),
+            None,
+            "{marker}"
+        );
+    }
+    for (marker, shift) in [("VALUES (tmp)", 8), ("ECHO SELECT tmp AS v;", 12)] {
+        let found = client.hover_in(OBJECT_NAMES, &text, marker, shift).unwrap();
+        assert!(
+            found.starts_with("**tmp** · parameter of names_a"),
+            "{marker}: {found}"
+        );
     }
     client.shutdown();
 }

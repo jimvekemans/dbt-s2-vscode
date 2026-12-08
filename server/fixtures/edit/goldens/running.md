@@ -103,6 +103,46 @@ Accepted, it is remembered for that workspace folder and that target, in the wor
 and never in a setting or the repository; another target asks again. *Build Project* asks its
 own question after it.
 
+## a name dbt reads as a selection
+
+dbt reads what follows `--select` as a selection, not as a name: `*`, `?` and `[` match other
+names, `tag:x` is a tag, a leading `@` and a `+` reach other models, `,` joins two selections and
+a space ends one. A model whose name holds one of them is selected the one way dbt reads exactly
+that name, which `dbt ls --select` of dbt 2.0.11 showed for each line (`fqn:` makes dbt read the
+rest as a name; a character in `[ ]` stands for itself). Left of the arrow the model, right of it
+the value after `--select` (with `+` before it or after it for the upstream and downstream
+commands):
+
+```
+stg_orders  ->  stg_orders
+stg_*       ->  stg_[*]
+stg_?       ->  stg_[?]
+a[b]        ->  a[[]b]
+[x]         ->  [[]x]
+tag:x       ->  fqn:tag:x
+@x          ->  fqn:@x
+x.sql       ->  fqn:x.sql
+```
+
+For the rest dbt has no selector that names only the model, so no command is composed and the
+editor says why. A space (dbt does not accept one in a name):
+
+```
+dbt S2 cannot run dbt on a model named my model: dbt does not accept a space in a name. Rename the model.
+```
+
+A comma:
+
+```
+dbt S2 cannot run dbt on a model named a,b: dbt would read the comma as a join of two selections, and has no selector that names only this model. Rename the model, or use Build Project.
+```
+
+A `+`:
+
+```
+dbt S2 cannot run dbt on a model named +stg_orders: dbt would read the + as a request for the models before or after it, and has no selector that names only this model. Rename the model, or use Build Project.
+```
+
 ## on the model
 
 The lens beside `Build`, for each model the run included, then ` · ` and the time of day the
@@ -259,4 +299,4 @@ same and the log names the file.
   macro's output (then the place is the macro call).
 - That `generated_at` of an older results file left in the target folder is never read as the
   new run's, with the target folder of a run that stopped before any model.
-- A model name with a space or a quote in the selection.
+- A model name with a quote in the selection.

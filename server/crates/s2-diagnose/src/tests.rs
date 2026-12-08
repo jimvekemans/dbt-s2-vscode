@@ -849,6 +849,49 @@ const REFUSED_FORMS: [(&str, &str, usize); 10] = [
 ];
 
 #[test]
+fn a_form_in_text_jinja_wrote_is_found_by_its_own_gathering() {
+    let project = lint_vault();
+    let sql =
+        "select customer_bk from analytics.hub_customer where customer_bk ilike 'x'";
+    let wrote_it = [TextSpan::new(
+        sql.find("customer_bk ilike").unwrap(),
+        sql.len(),
+    )];
+    let wrote_nothing = [];
+    let text = SqlText::new(sql);
+    let statements = parse_statements_tolerantly(sql);
+    let (plain, written): (Vec<_>, Vec<_>) = [&wrote_it[..], &wrote_nothing[..]]
+        .into_iter()
+        .map(|produced| {
+            let world = World {
+                schemas: &project.catalog,
+                default_database: DatabaseName("analytics".to_string()),
+                kind: TextKind::Scratch,
+                models: &project.models,
+                sources: &project.sources,
+                produced_by_jinja: produced,
+            };
+            let problems = gather_problems(&text, &statements, &world);
+            let from_jinja = gather_forms_written_by_jinja(&statements, &text, &world);
+            (problems, from_jinja)
+        })
+        .unzip();
+    let said = golden_blocks("unsupported-syntax")[1].clone();
+    assert_eq!(plain[0], Vec::new(), "the plain gathering leaves it out");
+    assert_eq!(written[0].len(), 1, "{:#?}", written[0]);
+    assert_eq!(written[0][0].message, said);
+    assert_eq!(place(sql, written[0][0].at), "1:66-1:71");
+    assert!(written[0][0].fixes.is_empty());
+    assert_eq!(
+        plain[1].len(),
+        1,
+        "typed by hand: said by the plain gathering"
+    );
+    assert_eq!(plain[1][0].message, said);
+    assert_eq!(written[1], Vec::new(), "and not said twice");
+}
+
+#[test]
 fn a_form_singlestore_refuses_is_an_error_at_the_form() {
     let blocks = golden_blocks("unsupported-syntax");
     assert_eq!(blocks.len(), REFUSED_FORMS.len(), "one message per form");

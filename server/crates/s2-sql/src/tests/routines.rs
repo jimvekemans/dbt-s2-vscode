@@ -544,3 +544,507 @@ fn the_pipeline_file_of_the_golden_is_read_by_the_parser_and_by_the_reader() {
         "INTO TABLE analytics.sat_order"
     );
 }
+
+/// `line:column-line:column`, 1-based, end exclusive.
+fn place_of(text: &str, span: TextSpan) -> String {
+    let sql = SqlText::new(text);
+    let (start, end) = (sql.line_column(span.start), sql.line_column(span.end));
+    format!(
+        "{}:{}-{}:{}",
+        start.line, start.column, end.line, end.column
+    )
+}
+
+fn places_of(text: &str, uses: &NameUses) -> Vec<String> {
+    uses.uses
+        .iter()
+        .map(|found| place_of(text, found.at))
+        .collect()
+}
+
+/// The uses of the name `name` declared in the routine `routine` of the file.
+fn uses_of(text: &str, routine: &str, name: &str) -> NameUses {
+    let file = read_routine_file(text);
+    let routine = file.routines().find(|found| found.name == routine).unwrap();
+    let mut declared: Vec<&Declared> = routine.parameters.iter().collect();
+    fn walk<'a>(step: &'a Step, found: &mut Vec<&'a Declared>) {
+        found.extend(&step.declared);
+        step.children.iter().for_each(|child| walk(child, found));
+    }
+    if let Some(body) = &routine.body {
+        walk(body, &mut declared);
+    }
+    let declared = declared
+        .into_iter()
+        .find(|found| found.name == name)
+        .unwrap();
+    find_declared_uses(text, routine, declared)
+}
+
+#[test]
+fn a_declared_name_is_used_where_the_routine_reads_it_and_nowhere_else() {
+    let text = golden_file("procedures/load_orders.sql");
+    let cases: [(&str, &str, &[&str]); 6] = [
+        (
+            "load_orders",
+            "total",
+            &[
+                "5:5-5:10",
+                "10:9-10:14",
+                "10:17-10:22",
+                "14:92-14:97",
+                "16:30-16:35",
+            ],
+        ),
+        (
+            "load_orders",
+            "n",
+            &[
+                "6:5-6:6",
+                "11:9-11:10",
+                "13:8-13:9",
+                "14:76-14:77",
+                "16:17-16:18",
+            ],
+        ),
+        ("load_orders", "batch_id", &["3:41-3:49", "14:60-14:68"]),
+        ("load_orders", "r", &["9:9-9:10", "10:25-10:26"]),
+        ("load_orders", "q", &["7:5-7:6", "9:22-9:23"]),
+        ("fee", "amount", &["19:32-19:38", "21:12-21:18"]),
+    ];
+    for (routine, name, expected) in cases {
+        let found = uses_of(&text, routine, name);
+        assert_eq!(places_of(&text, &found), expected, "{routine}.{name}");
+        assert!(found.in_texts.is_empty() && found.in_quotes.is_empty());
+        assert!(!found.unread);
+    }
+}
+
+#[test]
+fn a_use_says_what_it_stands_in() {
+    let text = golden_file("procedures/load_orders.sql");
+    let found = uses_of(&text, "load_orders", "batch_id");
+    assert_eq!(found.uses[0].context, UseContext::Declaration);
+    assert_eq!(
+        found.uses[1].context,
+        UseContext::Plain,
+        "the values of an insert read no column"
+    );
+    let found = uses_of(&text, "load_orders", "n");
+    let contexts: Vec<&UseContext> =
+        found.uses.iter().map(|found| &found.context).collect();
+    assert!(
+        contexts[1..]
+            .iter()
+            .all(|context| **context == UseContext::Plain),
+        "{contexts:?}"
+    );
+
+    let trim = golden_file("procedures/trim_audit.sql");
+    let found = uses_of(&trim, "trim_audit", "n");
+    assert_eq!(
+        found.uses[1].context,
+        UseContext::InQuery {
+            relations: vec!["audit".to_string()],
+            opaque: false
+        }
+    );
+
+    let report = golden_file("procedures/lot_report.sql");
+    let found = uses_of(&report, "lot_report", "n");
+    assert_eq!(found.uses[1].context, UseContext::Returned);
+    let found = uses_of(&report, "lot_report", "lot");
+    assert_eq!(places_of(&report, &found), ["1:40-1:43", "5:20-5:23"]);
+    assert_eq!(found.uses[1].context, UseContext::Plain, "it has an alias");
+}
+
+#[test]
+fn a_word_after_a_dot_or_as_or_before_a_bracket_is_no_use() {
+    let text = "create procedure p(x int) as declare t int = 0; begin \
+        t = x; echo select t.x, f(x) as x, cast(t as x), x.y from t; end";
+    let found = uses_of(text, "p", "x");
+    let at: Vec<&str> = found
+        .uses
+        .iter()
+        .map(|found| &text[found.at.start..found.at.end])
+        .collect();
+    assert_eq!(at, ["x", "x", "x", "x"], "{found:?}");
+    let starts: Vec<usize> = found.uses.iter().map(|found| found.at.start).collect();
+    // The parameter, `t = x`, the argument of `f(x)`, and `x.y`: not `t.x`, not `f(`,
+    // not the alias `as x`, not the type `as x`.
+    assert_eq!(starts.len(), 4);
+}
+
+#[test]
+fn a_name_inside_a_text_is_listed_when_it_is_in_scope() {
+    let text = golden_file("procedures/run_dynamic.sql");
+    let found = uses_of(&text, "run_dynamic", "n");
+    assert_eq!(
+        found
+            .in_texts
+            .iter()
+            .map(|span| place_of(&text, *span))
+            .collect::<Vec<_>>(),
+        ["5:66-5:67"]
+    );
+    assert!(found.builds_sql);
+    let found = uses_of(&text, "run_dynamic", "t");
+    assert!(found.in_texts.is_empty(), "no whole word `t` in a text");
+    let label = golden_file("procedures/load_orders.sql");
+    assert!(!uses_of(&label, "load_orders", "n").builds_sql);
+}
+
+fn references(text: &str, name: &str) -> Vec<(String, RoutineReferenceKind)> {
+    find_routine_references(text, name)
+        .places
+        .iter()
+        .map(|found| (place_of(text, found.at), found.kind))
+        .collect()
+}
+
+#[test]
+fn a_routine_is_named_where_it_is_created_called_or_targeted() {
+    use RoutineReferenceKind::{Call, Definition, Named};
+    let load = golden_file("procedures/load_orders.sql");
+    assert_eq!(
+        references(&load, "load_orders"),
+        [("3:29-3:40".to_string(), Definition)]
+    );
+    assert_eq!(
+        references(&load, "FEE"),
+        [("19:28-19:31".to_string(), Definition)]
+    );
+    let month = golden_file("procedures/month_end.sql");
+    assert_eq!(
+        references(&month, "load_orders"),
+        [("7:10-7:21".to_string(), Call)]
+    );
+    assert_eq!(
+        references(&month, "fee"),
+        [("5:25-5:28".to_string(), Call)],
+        "`AS fee` is an alias"
+    );
+    let feed = golden_file("pipelines/orders_proc.sql");
+    assert_eq!(
+        references(&feed, "load_orders"),
+        [("3:16-3:27".to_string(), Named)]
+    );
+    let dropped = "drop procedure if exists db.p; drop function q; call db.p(); select p, q from p";
+    assert_eq!(
+        references(dropped, "p").len(),
+        2,
+        "the drop and the call, not the column or the table"
+    );
+    assert_eq!(references(dropped, "q").len(), 1);
+}
+
+#[test]
+fn a_text_that_calls_the_routine_is_listed_and_a_label_is_not() {
+    let note = golden_file("procedures/audit_note.sql");
+    let found = find_routine_references(&note, "audit_note");
+    assert_eq!(
+        found
+            .in_texts
+            .iter()
+            .map(|span| place_of(&note, *span))
+            .collect::<Vec<_>>(),
+        ["3:52-3:62"]
+    );
+    let load = golden_file("procedures/load_orders.sql");
+    assert!(
+        find_routine_references(&load, "load_orders")
+            .in_texts
+            .is_empty()
+    );
+    assert_eq!(
+        find_called_texts("a fee(1) and CALL fee and fee", "fee").len(),
+        2
+    );
+    assert_eq!(find_called_texts("a fee and a feed(1)", "fee").len(), 0);
+}
+
+#[test]
+fn the_name_at_a_place_is_what_it_reads() {
+    let text = golden_file("procedures/load_orders.sql");
+    let file = read_routine_file(&text);
+    let at = |needle: &str, shift: usize| text.find(needle).unwrap() + shift;
+    let name = |offset: usize| match find_name_at(&text, &file, offset) {
+        Some(NameAt::Declared { declared, .. }) => Some(format!(
+            "{} {}",
+            declared.name,
+            place_of(&text, declared.at)
+        )),
+        Some(NameAt::Routine { name, .. }) => Some(format!("routine {name}")),
+        None => None,
+    };
+    assert_eq!(
+        name(at("batch_id, ': '", 2)).as_deref(),
+        Some("batch_id 3:41-3:49")
+    );
+    assert_eq!(
+        name(at("total = total", 8)).as_deref(),
+        Some("total 5:5-5:10")
+    );
+    assert_eq!(name(at("r.amount", 0)).as_deref(), Some("r 9:9-9:10"));
+    assert_eq!(name(at("r.amount", 3)), None, "a field");
+    assert_eq!(name(at("SELECT amount FROM", 8)), None, "a column");
+    assert_eq!(name(at("'batch '", 2)), None, "a text");
+    assert_eq!(
+        name(at("PROCEDURE load_orders", 12)).as_deref(),
+        Some("routine load_orders")
+    );
+    assert_eq!(name(at("FUNCTION fee", 10)).as_deref(), Some("routine fee"));
+    assert_eq!(
+        name(at("RETURN amount", 8)).as_deref(),
+        Some("amount 19:32-19:38")
+    );
+    let month = golden_file("procedures/month_end.sql");
+    let file = read_routine_file(&month);
+    let found =
+        find_name_at(&month, &file, month.find("CALL load_orders").unwrap() + 6);
+    assert!(
+        matches!(found, Some(NameAt::Routine { name, .. }) if name == "load_orders")
+    );
+    let alias = find_name_at(&month, &file, month.find("AS fee").unwrap() + 4);
+    assert_eq!(alias, None);
+}
+
+/// A problem of the golden's section `problems`: `severity place message`, then the
+/// related places.
+#[derive(Debug, PartialEq, Eq)]
+struct GoldenProblem {
+    file: String,
+    severity: String,
+    place: String,
+    message: String,
+    related: Vec<(String, String)>,
+}
+
+fn golden_problems() -> Vec<GoldenProblem> {
+    let text = std::fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/edit/goldens/procedures.md"),
+    )
+    .unwrap();
+    let section = text.split("\n## problems\n").nth(1).unwrap();
+    section
+        .split("```\n")
+        .skip(1)
+        .step_by(2)
+        .filter(|block| {
+            block.starts_with("procedures/") || block.starts_with("pipelines/")
+        })
+        .map(|block| {
+            let mut lines = block.lines();
+            let file = lines.next().unwrap().to_string();
+            let problem = lines.next().unwrap();
+            let (severity, rest) = problem.split_once(' ').unwrap();
+            let (place, message) = rest.split_once(' ').unwrap();
+            let related = lines
+                .filter_map(|line| line.trim().strip_prefix("related "))
+                .map(|rest| {
+                    let (place, message) = rest.split_once(' ').unwrap();
+                    (place.to_string(), message.to_string())
+                })
+                .collect();
+            GoldenProblem {
+                file,
+                severity: severity.to_string(),
+                place: place.to_string(),
+                message: message.to_string(),
+                related,
+            }
+        })
+        .collect()
+}
+
+/// What the reader says of a file: the broken statements of `parse_statements_tolerantly`
+/// as errors, and an unclosed `DELIMITER` as a warning.
+fn read_problems(file: &str, text: &str) -> Vec<GoldenProblem> {
+    let describe = |severity: &str, problem: &SyntaxProblem| GoldenProblem {
+        file: file.to_string(),
+        severity: severity.to_string(),
+        place: place_of(text, problem.at),
+        message: problem.message.clone(),
+        related: problem
+            .related
+            .iter()
+            .map(|(span, message)| (place_of(text, *span), message.clone()))
+            .collect(),
+    };
+    let mut found: Vec<GoldenProblem> = parse_statements_tolerantly(text)
+        .iter()
+        .filter_map(|outcome| match outcome {
+            StatementOutcome::Broken { problem, .. } => {
+                Some(describe("error", problem))
+            }
+            StatementOutcome::Parsed { .. } => None,
+        })
+        .collect();
+    found.extend(
+        find_unclosed_delimiter(text).map(|problem| describe("warning", &problem)),
+    );
+    found
+}
+
+#[test]
+fn a_broken_file_is_told_in_the_words_of_the_golden() {
+    let golden = golden_problems();
+    assert_eq!(golden.len(), 8);
+    for expected in golden {
+        let text = golden_file(&expected.file);
+        assert_eq!(read_problems(&expected.file, &text), [expected]);
+    }
+}
+
+#[test]
+fn the_other_files_of_the_golden_have_no_problem() {
+    for file in [
+        "procedures/load_orders.sql",
+        "procedures/month_end.sql",
+        "pipelines/orders_feed.sql",
+        "pipelines/orders_proc.sql",
+        "procedures/lot_report.sql",
+        "procedures/big_orders.sql",
+    ] {
+        let text = golden_file(file);
+        assert_eq!(read_problems(file, &text), [], "{file}");
+    }
+}
+
+#[test]
+fn a_break_in_a_statement_that_is_no_routine_keeps_the_parsers_words() {
+    for (text, words) in [
+        (
+            "select 'abc",
+            "SQL syntax error: Unterminated string literal",
+        ),
+        (
+            "select 1 select 2",
+            "SQL syntax error: expected end of statement, found `select`",
+        ),
+    ] {
+        let found = read_problems("scratch.sql", text);
+        assert_eq!(found.len(), 1, "{text}");
+        assert_eq!(found[0].message, words, "{text}");
+    }
+}
+
+#[test]
+fn a_delimiter_that_is_set_back_or_never_set_is_no_problem() {
+    for text in [
+        "CREATE PROCEDURE p() AS BEGIN ECHO SELECT 1; END",
+        "DELIMITER //\nCREATE PROCEDURE p() AS BEGIN ECHO SELECT 1; END //\nDELIMITER ;\nSELECT 1",
+        "DELIMITER //\nCREATE PROCEDURE p() AS BEGIN ECHO SELECT 1; END //\n",
+        "DELIMITER //\n",
+    ] {
+        assert_eq!(read_problems("a.sql", text), [], "{text}");
+    }
+}
+
+#[test]
+fn the_closing_a_body_wants_is_written_in_the_case_of_its_opener() {
+    for (text, message) in [
+        (
+            "create procedure p() as begin echo select 1;",
+            "Expected `end` at the end: the `begin` on line 1 is not closed.",
+        ),
+        (
+            "CREATE PROCEDURE p() AS BEGIN WHILE 1 = 1 LOOP ECHO SELECT 1; END;",
+            "Expected `END LOOP` at the end: the `LOOP` on line 1 is not closed.",
+        ),
+        (
+            "CREATE PROCEDURE p(x INT) AS BEGIN CASE x WHEN 1 THEN ECHO SELECT 1;",
+            "Expected `END` at the end: the `CASE` on line 1 is not closed.",
+        ),
+    ] {
+        let found = read_problems("a.sql", text);
+        assert_eq!(found.len(), 1, "{text}");
+        assert_eq!(found[0].message, message, "{text}");
+    }
+}
+
+#[test]
+fn a_word_that_names_an_object_is_no_use_of_a_name() {
+    let text = golden_file("procedures/object_names.sql");
+    let cases: [(&str, &str, &[&str]); 4] = [
+        ("names_a", "tmp", &["1:37-1:40", "5:29-5:32", "7:17-7:20"]),
+        ("names_b", "tmp", &["11:37-11:40", "16:17-16:20"]),
+        ("names_c", "tmp", &["19:37-19:40", "24:17-24:20"]),
+        ("names_c", "helper", &["19:46-19:52", "24:27-24:33"]),
+    ];
+    for (routine, name, expected) in cases {
+        let found = uses_of(&text, routine, name);
+        assert_eq!(places_of(&text, &found), expected, "{routine}.{name}");
+    }
+    let file = read_routine_file(&text);
+    for (marker, shift) in [
+        ("TABLE IF EXISTS tmp", 16),
+        ("TEMPORARY TABLE tmp (", 16),
+        ("TEMPORARY TABLE tmp (tmp", 21),
+        ("INSERT INTO tmp", 12),
+        ("FROM tmp;", 5),
+        ("sat_order tmp", 10),
+        ("ADD COLUMN tmp", 11),
+        ("FUNCTION IF EXISTS tmp", 19),
+        ("PROCEDURE tmp;", 10),
+        ("PROCEDURE IF EXISTS helper", 20),
+    ] {
+        let offset = text.find(marker).unwrap_or_else(|| panic!("{marker}")) + shift;
+        // A routine of that name, never the parameter.
+        assert!(
+            !matches!(
+                find_name_at(&text, &file, offset),
+                Some(NameAt::Declared { .. })
+            ),
+            "{marker}"
+        );
+    }
+}
+
+#[test]
+fn the_name_of_a_cte_and_the_table_after_a_call_are_no_use() {
+    let text = "CREATE PROCEDURE p(tmp INT) AS DECLARE q QUERY(a INT) = WITH tmp AS (SELECT 1 AS a) \
+                SELECT a FROM tmp; BEGIN CALL tmp; USE tmp; ECHO SELECT tmp AS t; END";
+    let found = uses_of(text, "p", "tmp");
+    let at: Vec<&str> = found
+        .uses
+        .iter()
+        .map(|used| &text[used.at.start..used.at.end])
+        .collect();
+    assert_eq!(at, ["tmp", "tmp"], "{found:?}");
+    assert_eq!(found.uses[1].at.start, text.rfind("tmp AS t").unwrap());
+}
+
+#[test]
+fn the_bare_alias_of_a_select_list_is_no_use_and_is_told() {
+    let text = golden_file("procedures/alias_names.sql");
+    let found = uses_of(&text, "alias_a", "tmp");
+    assert_eq!(places_of(&text, &found), ["1:37-1:40", "4:17-4:20"]);
+    let aliases = |routine: &str, name: &str| -> Vec<String> {
+        uses_of(&text, routine, name)
+            .in_aliases
+            .iter()
+            .map(|span| place_of(&text, *span))
+            .collect()
+    };
+    assert_eq!(aliases("alias_a", "tmp"), ["3:43-3:46"]);
+    assert_eq!(aliases("alias_b", "tmp"), ["9:19-9:22"]);
+    assert_eq!(
+        aliases("alias_c", "tmp"),
+        ["14:31-14:34", "16:55-16:58", "17:38-17:41"]
+    );
+    assert_eq!(aliases("alias_d", "tmp"), ["22:32-22:35", "23:19-23:22"]);
+    let file = read_routine_file(&text);
+    for (marker, shift) in [("SELECT 1 tmp;\n    ECHO", 9), ("SELECT a tmp", 9)] {
+        let offset = text.find(marker).unwrap() + shift;
+        assert_eq!(find_name_at(&text, &file, offset), None, "{marker}");
+    }
+    for text in [
+        "CREATE PROCEDURE p(tmp INT) AS BEGIN ECHO SELECT tmp, tmp + 1 AS a, DISTINCT tmp; END",
+        "CREATE PROCEDURE p(tmp INT) AS BEGIN ECHO SELECT 1 AS tmp, 2 AS \
+         x FROM t WHERE c = tmp; END",
+    ] {
+        assert!(uses_of(text, "p", "tmp").in_aliases.is_empty(), "{text}");
+    }
+}

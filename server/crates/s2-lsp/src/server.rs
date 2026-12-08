@@ -110,6 +110,7 @@ use crate::reports::{
     map_range, prepare_compiled_sql, prepare_coverage, prepare_impact_report,
     prepare_neighbourhood, prepare_trace_level, reach_of, variant_of,
 };
+use crate::routine_places::{PlacesAsk, find_places as find_routine_places};
 use crate::routines::RoutineCache;
 use crate::scratch::{FileRole, check_scratch_text, find_file_role};
 use crate::scratch_run::{find_scratch_statement, gather_scratch_statements};
@@ -1490,6 +1491,9 @@ fn dispatch(
         ResolveCompletionItem::METHOD => return answer_resolve(state, request),
         SignatureHelpRequest::METHOD => return answer_signature_help(state, request),
         _ => {}
+    }
+    if let Some(answer) = answer_routine_places(state, request) {
+        return answer;
     }
     if let Some(answer) = answer_reading(state, request) {
         return answer;
@@ -3278,6 +3282,47 @@ fn answer_signature_help(state: &State, request: &Request) -> Answer {
     }))
 }
 
+/// Definition and references on the names of a routine, on any `.sql` file; `None` when
+/// the name is none of those, and the other readings answer.
+fn answer_routine_places(state: &State, request: &Request) -> Option<Answer> {
+    let (uri, position, with_declaration) = match request.method.as_str() {
+        GotoDefinition::METHOD => {
+            let params: GotoDefinitionParams =
+                serde_json::from_value(request.params.clone()).ok()?;
+            let at = params.text_document_position_params;
+            (at.text_document.uri.to_string(), at.position, None)
+        }
+        References::METHOD => {
+            let params: ReferenceParams =
+                serde_json::from_value(request.params.clone()).ok()?;
+            let at = params.text_document_position;
+            let include = params.context.include_declaration;
+            (at.text_document.uri.to_string(), at.position, Some(include))
+        }
+        _ => return None,
+    };
+    if !is_sql_uri(&uri) {
+        return None;
+    }
+    let text = read_text_on_screen(state, &uri);
+    let offset =
+        s2_sql::SqlText::new(&text).byte_offset_of_utf16(s2_sql::Utf16Position {
+            line: position.line,
+            character: position.character,
+        })?;
+    let routines = state.routines.gather(&state.root, &state.documents);
+    let found = find_routine_places(&PlacesAsk {
+        text: &text,
+        uri: &uri,
+        offset,
+        root: &state.root,
+        documents: &state.documents,
+        routines: &routines,
+        with_declaration,
+    })?;
+    Some(reply(found))
+}
+
 /// The card under the mouse, on any file; the editor shows a problem's own sentence
 /// itself.
 fn answer_hover(state: &State, request: &Request) -> Answer {
@@ -3595,7 +3640,23 @@ fn read_refactor_ask(
         }
         RefactorAsk::RenameFiles(_) => None,
     };
-    match uri.is_some_and(|uri| is_scratch_sql(state, &uri)) {
+    let renames = matches!(
+        ask,
+        RefactorAsk::PrepareRename { .. } | RefactorAsk::Rename { .. }
+    );
+    // A file of the workspace that creates routines is scratch SQL to the editor, and
+    // has names to rename.
+    let in_workspace = |uri: &str| {
+        path_from_uri(uri).is_some_and(|path| {
+            state
+                .analysis
+                .as_ref()
+                .is_some_and(|analysis| analysis.relative_path(&path).is_some())
+        })
+    };
+    match uri.is_some_and(|uri| {
+        is_scratch_sql(state, &uri) && !(renames && in_workspace(&uri))
+    }) {
         true => {
             let why = s2_refactor::describe_refusal(&s2_refactor::Refusal::NoName);
             Err(answer_without_project(id, ask, why))

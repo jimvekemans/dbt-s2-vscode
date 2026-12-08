@@ -52,6 +52,10 @@ const TESTS: &[Test] = &[
         "a_file_that_is_no_model_is_refused",
         a_file_that_is_no_model_is_refused,
     ),
+    (
+        "a_model_named_like_a_selection_is_spelled_or_refused",
+        a_model_named_like_a_selection_is_spelled_or_refused,
+    ),
 ];
 
 fn main() {
@@ -785,5 +789,36 @@ fn a_file_that_is_no_model_is_refused() {
         line["arguments"],
         json!(["build", "--select", "stg_orders"])
     );
+    client.shutdown();
+}
+
+fn a_model_named_like_a_selection_is_spelled_or_refused() {
+    let scratch = scratch_root().join("selection-names");
+    let _ = std::fs::remove_dir_all(&scratch);
+    copy_directory(&running(), &scratch.join("running"));
+    let mut client = Client::resume(scratch, json!({}));
+    let section = "a name dbt reads as a selection";
+    for (name, selection, shown) in [
+        ("stg_*", "+stg_[*]", "'+stg_[*]'"),
+        ("tag:x", "+fqn:tag:x", "+fqn:tag:x"),
+    ] {
+        let file = format!("models/marts/{name}.sql");
+        std::fs::write(client.root.join(&file), "select 1\n").unwrap();
+        let line = client.request(
+            "dbtS2/dbtCommand",
+            json!({"command": "buildWithUpstream", "uri": client.uri(&file)}),
+        );
+        assert_eq!(line["arguments"], json!(["build", "--select", selection]));
+        assert_eq!(line["commandLine"], format!("dbt build --select {shown}"));
+    }
+    for (name, index) in [("my model", 1), ("a,b", 2), ("+stg_orders", 3)] {
+        let file = format!("models/marts/{name}.sql");
+        std::fs::write(client.root.join(&file), "select 1\n").unwrap();
+        let refused = client.request_error(
+            "dbtS2/dbtCommand",
+            json!({"command": "buildModel", "uri": client.uri(&file)}),
+        );
+        assert_eq!(refused, golden(section, index), "{name}");
+    }
     client.shutdown();
 }

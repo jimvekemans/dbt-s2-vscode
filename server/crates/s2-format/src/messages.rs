@@ -39,9 +39,7 @@ pub fn describe_refusal(reason: &NotFormatted) -> String {
             quote(sqlfmt_writes),
             quote(written)
         ),
-        NotFormatted::SqlfmtRefused { message } => {
-            format!("Not formatted: sqlfmt could not read this file: {message}")
-        }
+        NotFormatted::SqlfmtRefused { message } => describe_sqlfmt_refusal(message),
         NotFormatted::SqlfmtNotFound { tried } => {
             let places: Vec<String> = tried.iter().map(describe_place).collect();
             let advice = match tried
@@ -94,6 +92,20 @@ fn describe_change(change: &Change) -> String {
             format!("{} moved past {}", quote(moved), quote(past))
         }
     }
+}
+
+/// What sqlfmt writes for a file too big or too nested, and for text it cannot read, says
+/// nothing a person can act on: a reason of ours comes first, its first line after.
+fn describe_sqlfmt_refusal(message: &str) -> String {
+    let first_line = message.lines().next().unwrap_or_default();
+    let reason = if first_line.starts_with("RecursionError") {
+        "sqlfmt gave up on this file, which is too big or too deeply nested for it."
+    } else if first_line.starts_with("Could not parse SQL at position") {
+        "sqlfmt cannot read some of the text in this file."
+    } else {
+        return format!("Not formatted: sqlfmt could not read this file: {message}");
+    };
+    format!("Not formatted: {reason} {UNCHANGED} sqlfmt said: {first_line}")
 }
 
 fn describe_place(place: &TriedPlace) -> String {

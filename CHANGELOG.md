@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+Procedure, function and pipeline files, second round:
+
+- **Go to definition and find references** on a parameter, a variable and the variable of a loop (within their routine), and on a procedure or function that a file of the workspace creates: its definitions and every `CALL`, call, `INTO PROCEDURE` of a pipeline and `DROP`, in the files as typed. A call in a model goes to its definition too.
+- **Rename** of a parameter, a variable or the variable of a loop within its routine, applied at once; and of a procedure or function across the workspace's procedure files and pipelines (its definition and every call), after the editor's preview. Each change is read again with its edits before it is offered. A name in a query that reads a table is renamed only when every table is known with its columns and none has a column of that name; a select item of an `ECHO` that is only the name gains `AS` and the old name; a word that names a table, a column being defined, an alias, a CTE or a routine by its place (`DROP TABLE tmp`, `FROM t tmp`, `ALTER TABLE t ADD COLUMN tmp`) is never taken for the name, in a rename, a reference or a card; a name that a select list gives to a column without `AS` (`SELECT 1 tmp`) stops the rename, with `` tmp at file:3:43 names a column that a query returns without AS: write AS before it first. `` It is refused, with a sentence that says why, when the statement has an error, the name is written in a text or in quotes, may be a column, is a name the routine has, or is called in a model, a macro or YAML.
+- **Plain sentences for a broken procedure, function or pipeline file.** A statement of a body with no `;` is `` A `;` is missing after `1`. ``; a body or an `IF` or loop that the text ends inside is `` Expected `END` at the end: the `BEGIN` on line 2 is not closed. `` (with the opener as a related place); a text that never ends is `` This `'` starts a text that never ends. Write a closing `'` where it ends. ``; a statement that goes on where `DELIMITER //` says it ends is `` Expected `//` before `CREATE`: after `DELIMITER //` on line 1, a statement ends at `//`. ``. A last statement that never reaches the `//` of a `DELIMITER` line is a warning, where there was no problem. Other breaks, and the same breaks in a model or a scratch statement, keep the parser's words.
+
 ## 0.9.1
 
 dbt S2 is on the Visual Studio Code Marketplace, and its package no longer carries the server:
@@ -14,10 +22,18 @@ dbt S2 is on the Visual Studio Code Marketplace, and its package no longer carri
 
 The SingleStore dialect, after the SQL is read:
 
-- **Ten forms that SingleStore refuses are an error**, on the form itself, with a sentence that says what to write instead: `with rollup`, `ilike`, `qualify`, `->`, `->>`, `create or replace table`, `create or replace view`, `top`, `fetch` and a `left join` without `on`. For example, `` SingleStore does not accept `ilike`. Write `like`, with `lower()` around both sides if capital letters must not count. `` The same words in a form SingleStore accepts (`group by rollup (…)`, `like`, `column::key`, `limit`) are no problem, and text that a macro or a tag writes is not checked.
+- **Ten forms that SingleStore refuses are an error**, on the form itself, with a sentence that says what to write instead: `with rollup`, `ilike`, `qualify`, `->`, `->>`, `create or replace table`, `create or replace view`, `top`, `fetch` and a `left join` without `on`. For example, `` SingleStore does not accept `ilike`. Write `like`, with `lower()` around both sides if capital letters must not count. `` The same words in a form SingleStore accepts (`group by rollup (…)`, `like`, `column::key`, `limit`) are no problem; text that a macro or a tag writes is checked as the model renders, on the call that wrote it, with `` (in the SQL that `call` renders to) `` after the sentence.
 - **Outline, hover and completion for a file that creates a procedure, a function or a pipeline.** The outline lists parameters, variables and the blocks and statements of the body, or a pipeline's source, options and target table; a broken body hides nothing else in the file. Hover has a card for a parameter, a variable and a loop variable, for a call of a procedure or function that another file of the project creates (its signature, and the file), and for a pipeline's target table. Completion in a body offers the names in scope, nearest first, and inside a query what a model's query gets there; in a pipeline it offers the words that fit and the columns of the target table.
 - **A pipeline's `CONFIG` and `CREDENTIALS` are never shown**, not in the outline, a card or a list. A problem inside one says which clause it is and nothing of its text: `` `CONFIG` does not read as written. Its text is not shown here, because it may hold a secret. ``
 - The SQL parser is checked against 1,031 statements and SingleStore's own verdicts on them (those that name a file, a user or the cluster are read from its documentation instead). What it still reads differently is listed as "not closed in the alpha" in `server/fixtures/dialect/differences.txt`, and summarised under *Known limits* in the README.
+
+Fixes after the break-it of 8 December:
+
+- **Running dbt on a model whose name dbt reads as a selection** (`stg_*`, `tag:x`, `@x`, `a[b]`, `x.sql`) selects the model by the spelling dbt reads as exactly that name (`stg_[*]`, `fqn:tag:x`, `fqn:@x`, `a[[]b]`, `fqn:x.sql`), and the command line shows it. A name with a space, a comma or a `+` is refused with a sentence that says why: dbt has no selector for it.
+- **A scratch statement that reads a model or source that is not built** says which it is, after the engine's text: `` Table 'dbt_s2_fixture.stg_customers' doesn't exist (SingleStore 1146). It is the table of model stg_customers, which is not built on target default. ``
+- **A procedure file with a byte order mark** reads as the file without it: no false `expected an SQL statement, found DELIMITER`.
+- **sqlfmt's `RecursionError` and `Could not parse SQL at position …`** come after a plain reason of dbt S2's, then `sqlfmt said:` and its first line.
+- **`--` starts a comment only before a space, a control character or the end**, as in SingleStore: `select 2 --1; select 78` is two statements for the outline, folds and colours, and a non-breaking or wide space after `--` is no comment.
 
 Documentation: the README has a tour of eight screenshots and more known limits, and *Moving from dbt Power User* names, for each row of what the team used, the end-to-end step that proves it, or says that none does yet.
 

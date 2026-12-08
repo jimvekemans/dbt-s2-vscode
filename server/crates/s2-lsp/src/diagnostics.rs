@@ -8,7 +8,9 @@ use lsp_types::{
     Diagnostic, DiagnosticRelatedInformation, DiagnosticSeverity, Location,
     NumberOrString, Position, Range,
 };
-use s2_diagnose::{Problem, Severity, TextKind, World, gather_problems};
+use s2_diagnose::{
+    Problem, Severity, TextKind, World, gather_forms_written_by_jinja, gather_problems,
+};
 use s2_draft::{JinjaProblem, check_jinja, describe_unknown_macro, scan_jinja};
 use s2_project::{LoadProblem, NodeId};
 use s2_sourcemap::{TemplateLocation, TextSpan};
@@ -416,7 +418,13 @@ fn gather_sql_problems(
             produced_by_jinja: &produced,
         };
         let hidden = render.gather_hidden(&file.template);
-        for problem in gather_problems(&render.compiled, &statements, &world) {
+        let mut problems = gather_problems(&render.compiled, &statements, &world);
+        problems.extend(gather_forms_written_by_jinja(
+            &statements,
+            &render.compiled,
+            &world,
+        ));
+        for problem in problems {
             diagnostics.push(locate_problem(analysis, file, render, &hidden, problem));
         }
     }
@@ -558,6 +566,7 @@ fn hide_quoted_words(
             .match_indices(word)
             .filter(|_| !word.is_empty())
             .map(|(at, found)| TextSpan::new(at, at + found.len()))
+            .filter(|span| is_whole_word(compiled, *span))
             .min_by_key(|span| distance(*span))
             .and_then(|span| {
                 hidden
@@ -582,6 +591,17 @@ fn hide_quoted_words(
     }
     shown.push_str(rest);
     shown
+}
+
+/// Whether `span` of `text` is not a part of a longer word: `like` is no part of `ilike`.
+fn is_whole_word(text: &str, span: TextSpan) -> bool {
+    let is_word = |c: char| c.is_alphanumeric() || c == '_';
+    let word = &text[span.start..span.end];
+    let joined_before = word.starts_with(is_word)
+        && text[..span.start].chars().next_back().is_some_and(is_word);
+    let joined_after =
+        word.ends_with(is_word) && text[span.end..].chars().next().is_some_and(is_word);
+    !(joined_before || joined_after)
 }
 
 /// What a tag of the template says, without its braces; `…` when it is not known or more

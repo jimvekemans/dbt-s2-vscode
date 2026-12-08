@@ -120,6 +120,20 @@ fn describe_proof(changes: &ChangeSet) -> Option<String> {
                 .to_string()
         }
         Proof::FoundByName { what } => format!("Found by name, not proven: {what}"),
+        Proof::RoutineReadAgain => {
+            "Proven: the routine was read again with the edits. Every name reads what it \
+             read before, and no other word reads the new one."
+                .to_string()
+        }
+        Proof::CallsReadAgain { files: 1 } => {
+            "Proven: 1 file was read again with the edits. Every call reads the routine it \
+             read before."
+                .to_string()
+        }
+        Proof::CallsReadAgain { files } => format!(
+            "Proven: {files} files were read again with the edits. Every call reads the \
+             routine it read before."
+        ),
         Proof::NothingRead => return None,
     };
     Some(wrap(&text, 0, 0))

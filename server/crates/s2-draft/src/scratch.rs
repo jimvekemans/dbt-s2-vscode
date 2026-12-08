@@ -46,6 +46,20 @@ pub struct ProjectNames {
     pub sources: Vec<ScratchSource>,
 }
 
+/// What a filled-in `ref` or `source` named.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FilledCall {
+    Ref { model: String },
+    Source { source: String, table: String },
+}
+
+/// A relation name in the SQL that a `ref` or `source` became.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FilledName {
+    pub sql: TextSpan,
+    pub call: FilledCall,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SqlReadiness {
     Ready,
@@ -154,6 +168,7 @@ pub struct ScratchText {
     pub readiness: SqlReadiness,
     /// Spans of the SQL that stand for a tag whose text is not known.
     pub placeholders: Vec<TextSpan>,
+    pub filled: Vec<FilledName>,
 }
 
 /// `ref` and `source` become the relation names the project gives; comments become
@@ -169,6 +184,7 @@ pub fn prepare_scratch_text(text: &str, names: &ProjectNames) -> ScratchText {
     let mut map = PositionMap::default();
     let mut copied_to = 0;
     let mut placeholders = Vec::new();
+    let mut filled = Vec::new();
     let mut placeholder_tags: Vec<TextSpan> = Vec::new();
     for (position, tag) in scan.tags.iter().enumerate() {
         if tag.span.start < copied_to {
@@ -183,14 +199,19 @@ pub fn prepare_scratch_text(text: &str, names: &ProjectNames) -> ScratchText {
         sql.push_str(&text[before.start..before.end]);
         let whole = find_set_block_end(&scan.tags[position..])
             .map_or(tag.span, |end| TextSpan::new(tag.span.start, end));
-        let (produced, problem) = match whole == tag.span {
+        let (produced, problem, call) = match whole == tag.span {
             true => fill_in_tag(text, tag, names),
             false => (
                 " ".repeat(text[whole.start..whole.end].chars().count()),
                 None,
+                None,
             ),
         };
         let sql_span = TextSpan::new(sql.len(), sql.len() + produced.len());
+        filled.extend(call.map(|call| FilledName {
+            sql: sql_span,
+            call,
+        }));
         match problem {
             Some(problem) if problem.message == ONLY_REF_AND_SOURCE => {
                 placeholders.push(sql_span);
@@ -224,6 +245,7 @@ pub fn prepare_scratch_text(text: &str, names: &ProjectNames) -> ScratchText {
         problems,
         readiness,
         placeholders,
+        filled,
     }
 }
 
@@ -241,15 +263,13 @@ fn find_set_block_end(tags: &[JinjaTag]) -> Option<usize> {
         .map(|tag| tag.span.end)
 }
 
-/// The text a tag becomes, and what to say about it.
-fn fill_in_tag(
-    text: &str,
-    tag: &JinjaTag,
-    names: &ProjectNames,
-) -> (String, Option<JinjaProblem>) {
+/// The text a tag becomes, what to say about it, and the call it filled in.
+type Filled = (String, Option<JinjaProblem>, Option<FilledCall>);
+
+fn fill_in_tag(text: &str, tag: &JinjaTag, names: &ProjectNames) -> Filled {
     let spaces = || " ".repeat(text[tag.span.start..tag.span.end].chars().count());
     if tag.kind == TagKind::Comment || tag.closing == Closing::Unclosed {
-        return (spaces(), None);
+        return (spaces(), None, None);
     }
     let hint = JinjaProblem {
         severity: Severity::Hint,
@@ -263,8 +283,8 @@ fn fill_in_tag(
             .as_deref()
             .is_some_and(|word| RENDER_NOTHING.contains(&word));
         return match renders_nothing {
-            true => (spaces(), None),
-            false => (spaces(), Some(hint)),
+            true => (spaces(), None, None),
+            false => (spaces(), Some(hint), None),
         };
     }
     let inner = text[tag.inner.start..tag.inner.end].trim();
@@ -273,8 +293,8 @@ fn fill_in_tag(
     match tag.calls.iter().find(whole_call) {
         Some(call) if call.name == "ref" => fill_in_ref(call, names),
         Some(call) if call.name == "source" => fill_in_source(text, call, names),
-        Some(call) if call.name == "config" => (spaces(), None),
-        _ => (JINJA_PLACEHOLDER.to_string(), Some(hint)),
+        Some(call) if call.name == "config" => (spaces(), None, None),
+        _ => (JINJA_PLACEHOLDER.to_string(), Some(hint), None),
     }
 }
 
@@ -288,13 +308,10 @@ fn text_arguments(call: &CalledName) -> Vec<(&str, TextSpan)> {
         .collect()
 }
 
-fn fill_in_ref(
-    call: &CalledName,
-    names: &ProjectNames,
-) -> (String, Option<JinjaProblem>) {
+fn fill_in_ref(call: &CalledName, names: &ProjectNames) -> Filled {
     let arguments = text_arguments(call);
     let Some(&(name, at)) = arguments.last() else {
-        return (JINJA_PLACEHOLDER.to_string(), None);
+        return (JINJA_PLACEHOLDER.to_string(), None, None);
     };
     let found = names
         .models
@@ -307,7 +324,10 @@ fn fill_in_ref(
                 .find(|model| model.name.eq_ignore_ascii_case(name))
         });
     if let Some(model) = found {
-        return (model.relation.clone(), None);
+        let call = FilledCall::Ref {
+            model: model.name.clone(),
+        };
+        return (model.relation.clone(), None, Some(call));
     }
     let known: Vec<String> = names
         .models
@@ -331,24 +351,24 @@ fn fill_in_ref(
         at,
         fix,
     };
-    (name.to_string(), Some(problem))
+    (name.to_string(), Some(problem), None)
 }
 
-fn fill_in_source(
-    text: &str,
-    call: &CalledName,
-    names: &ProjectNames,
-) -> (String, Option<JinjaProblem>) {
+fn fill_in_source(text: &str, call: &CalledName, names: &ProjectNames) -> Filled {
     let arguments = text_arguments(call);
     let [(source, source_at), (table, table_at)] = arguments.as_slice() else {
-        return (JINJA_PLACEHOLDER.to_string(), None);
+        return (JINJA_PLACEHOLDER.to_string(), None, None);
     };
     let found = names.sources.iter().find(|known| {
         known.source.eq_ignore_ascii_case(source)
             && known.table.eq_ignore_ascii_case(table)
     });
     if let Some(known) = found {
-        return (known.relation.clone(), None);
+        let call = FilledCall::Source {
+            source: known.source.clone(),
+            table: known.table.clone(),
+        };
+        return (known.relation.clone(), None, Some(call));
     }
     let written = format!("{source}.{table}");
     let known: Vec<String> = names
@@ -390,5 +410,5 @@ fn fill_in_source(
         at,
         fix,
     };
-    (table.to_string(), Some(problem))
+    (table.to_string(), Some(problem), None)
 }

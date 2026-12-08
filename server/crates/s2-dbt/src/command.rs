@@ -48,18 +48,59 @@ impl DbtCommand {
         }
     }
 
-    /// The `--select` value for the model; `None` for the whole project.
+    /// The `--select` value for the model; `None` for the whole project. The name of a
+    /// model that [`compose_arguments`] refuses is left as it is.
     pub fn selection(self, model: &str) -> Option<String> {
+        let name = spell_name(model);
         match self {
             DbtCommand::BuildModel | DbtCommand::RunModel | DbtCommand::TestModel => {
-                Some(model.to_string())
+                Some(name)
             }
-            DbtCommand::BuildWithUpstream => Some(format!("+{model}")),
-            DbtCommand::BuildWithDownstream => Some(format!("{model}+")),
-            DbtCommand::BuildWithBoth => Some(format!("+{model}+")),
+            DbtCommand::BuildWithUpstream => Some(format!("+{name}")),
+            DbtCommand::BuildWithDownstream => Some(format!("{name}+")),
+            DbtCommand::BuildWithBoth => Some(format!("+{name}+")),
             DbtCommand::BuildProject => None,
         }
     }
+}
+
+/// The name as dbt reads it in a selection as exactly that name: `fqn:` where it would be
+/// read as a method, a file or a graph operator, and `[ ]` around what would match other
+/// names.
+fn spell_name(model: &str) -> String {
+    let lower = model.to_ascii_lowercase();
+    let read_as_other = model.starts_with('@')
+        || model.contains(':')
+        || [".sql", ".py", ".csv"]
+            .iter()
+            .any(|end| lower.ends_with(end));
+    let mut spelled = String::from(if read_as_other { "fqn:" } else { "" });
+    for found in model.chars() {
+        match "*?[".contains(found) {
+            true => spelled.extend(['[', found, ']']),
+            false => spelled.push(found),
+        }
+    }
+    spelled
+}
+
+/// The sentence for a name that dbt cannot be told to select alone, which is a flag, or
+/// holds a space, a comma or a `+`.
+fn refuse_name(model: &str) -> Option<String> {
+    let reason = if model.starts_with('-') {
+        "dbt would read the name as a flag."
+    } else if model.contains(' ') {
+        "dbt does not accept a space in a name. Rename the model."
+    } else if model.contains(',') {
+        "dbt would read the comma as a join of two selections, and has no selector that names only this model. Rename the model, or use Build Project."
+    } else if model.contains('+') {
+        "dbt would read the + as a request for the models before or after it, and has no selector that names only this model. Rename the model, or use Build Project."
+    } else {
+        return None;
+    };
+    Some(format!(
+        "dbt S2 cannot run dbt on a model named {model}: {reason}"
+    ))
 }
 
 /// What dbt S2 reads the project with, as the command line gives it to dbt.
@@ -78,17 +119,15 @@ const SHORT_FLAGS_WITH_VALUE: [&str; 3] = ["-t", "-s", "-m"];
 /// The arguments after the program: the command and its selection, the project
 /// settings, then `build_args`. A flag of `build_args` replaces the same flag of the
 /// settings; one that selects is left out, the selection being the command's. A model
-/// named like a flag is refused.
+/// that dbt cannot be told to select alone is refused.
 pub fn compose_arguments(
     command: DbtCommand,
     model: Option<&str>,
     settings: &ProjectSettings,
     build_args: &[String],
 ) -> Result<Vec<String>, String> {
-    if let Some(model) = model.filter(|model| model.starts_with('-')) {
-        return Err(format!(
-            "dbt S2 cannot run dbt on a model named {model}: dbt would read the name as a flag."
-        ));
+    if let Some(refusal) = model.and_then(refuse_name) {
+        return Err(refusal);
     }
     let user_args = drop_selection(build_args);
     let user_flags: Vec<String> = user_args
