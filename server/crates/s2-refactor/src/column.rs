@@ -13,9 +13,10 @@ use s2_sourcemap::TemplateLocation;
 use s2_sql::{SqlText, TextSpan};
 
 use crate::World;
-use crate::cascade::{Cascade, Renaming, Start, WRITTEN_OUT};
+use crate::cascade::{Cascade, Renaming, Start};
 use crate::changes::{
     ChangeSet, ColumnHolder, Edit, HandPlace, LookPlace, OtherPlaces, Proof,
+    WRITTEN_OUT,
 };
 use crate::macros::find_macro_definitions;
 use crate::names::{

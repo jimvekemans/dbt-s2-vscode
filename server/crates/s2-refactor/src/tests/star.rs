@@ -319,6 +319,10 @@ const STAR_SHAPES: &[SqlCase] = &[
         sql: "select * from (select * from {{ ref('hub_customer') }}) as t where t.hub_customer_hkey <> ''\n",
     },
     SqlCase {
+        what: "a subquery with a name, read by a qualified name",
+        sql: "select t.hub_customer_hkey, t.customer_bk from (select * from {{ ref('hub_customer') }}) as t\n",
+    },
+    SqlCase {
         what: "a union of stars",
         sql: "select * from {{ ref('hub_customer') }}\nunion all\nselect * from {{ ref('customers_current') }}\n",
     },

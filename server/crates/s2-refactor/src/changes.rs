@@ -21,7 +21,16 @@ pub struct Edit {
     pub reason: Option<String>,
 }
 
+/// The reason of an edit that writes a `*` out as its columns, one of them under the new
+/// name.
+pub(crate) const WRITTEN_OUT: &str = "the * is written out";
+
 impl Edit {
+    /// Whether the edit writes a `*` out as its columns.
+    pub fn writes_star_out(&self) -> bool {
+        self.reason.as_deref() == Some(WRITTEN_OUT)
+    }
+
     /// Replaces `span` of `file`, whose text is `text`.
     pub fn replace(
         file: PathBuf,

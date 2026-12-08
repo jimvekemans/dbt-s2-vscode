@@ -184,6 +184,53 @@ fn rename_prints_the_other_golden_reports() {
     assert_eq!(ran.stdout.trim_end(), golden("a column in YAML only", 0));
 }
 
+const STAR_SECTION: &str = "a column that a model passes on with `*`";
+
+#[test]
+fn rename_prints_the_golden_reports_of_where_the_new_name_begins() {
+    let (project, cache) = prepare_copy("begins");
+    let before = read_files(&project);
+    let reports: [(&[&str], String); 6] = [
+        (
+            &["customer_keys.hub_customer_hkey", "customer_hkey"],
+            golden("a column of a model", 1),
+        ),
+        (
+            &["country_names.country_name", "title"],
+            golden(STAR_SECTION, 0),
+        ),
+        (
+            &["country_ranked.label", "caption"],
+            golden(STAR_SECTION, 1),
+        ),
+        (
+            &["models/marts/country_ranked.sql", "--at", "2:42", "caption"],
+            golden(STAR_SECTION, 2),
+        ),
+        (
+            &["customers_current.hub_customer_hkey", "customer_hkey"],
+            golden(STAR_SECTION, 3),
+        ),
+        (
+            &[
+                "models/marts/customer_orders.sql",
+                "--at",
+                "34:55",
+                "customer_hkey",
+            ],
+            golden("a column that a CTE returns", 0),
+        ),
+    ];
+    for (arguments, report) in reports {
+        let mut asked = arguments.to_vec();
+        asked.push("--dry-run");
+        let ran = rename(&project, &cache, &asked);
+        assert_eq!(ran.code, 0, "{asked:?}: {}", ran.stderr);
+        assert_eq!(ran.stdout.trim_end(), report, "{asked:?}");
+    }
+    assert_eq!(read_files(&project), before);
+}
+
 #[test]
 fn rename_dry_run_writes_nothing() {
     let (project, cache) = prepare_copy("dry-run");

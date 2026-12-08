@@ -15,7 +15,6 @@ use s2_sourcemap::TemplateLocation;
 use s2_sql::{LineColumn, SqlText, TextSpan};
 
 use crate::World;
-use crate::cascade::WRITTEN_OUT;
 use crate::changes::{ChangeSet, ColumnHolder, Edit, Proof, apply_edits};
 use crate::names::{find_words, same_column};
 use crate::refusal::{FileLine, Refusal};
@@ -176,7 +175,7 @@ pub(crate) fn prepare_check<'w>(world: &World<'w>, changes: &ChangeSet) -> Check
     let written_out: BTreeSet<PathBuf> = changes
         .edits
         .iter()
-        .filter(|edit| edit.reason.as_deref() == Some(WRITTEN_OUT))
+        .filter(|edit| edit.writes_star_out())
         .map(|edit| edit.file.clone())
         .collect();
     let mut by_hand: BTreeMap<PathBuf, Vec<TextSpan>> = BTreeMap::new();

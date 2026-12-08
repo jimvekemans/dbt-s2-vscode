@@ -9,15 +9,12 @@ use s2_project::{NodeId, RenderVariant};
 use s2_sql::TextSpan;
 
 use crate::World;
-use crate::changes::{ColumnHolder, RenamedColumn};
+use crate::changes::{ColumnHolder, RenamedColumn, WRITTEN_OUT};
 use crate::column::{display_node, find_written_name};
 use crate::names::same_column;
 use crate::origin::{Origin, find_star_origin, find_symbol_origin};
 use crate::syntax::{Item, ItemShape, Reader, UNNAMED_SUBQUERY};
 use crate::view::{ModelView, RenderView, Symbol, find_package};
-
-/// What the report says of a column that a `*` is written out for.
-pub(crate) const WRITTEN_OUT: &str = "the * is written out";
 
 /// Where the new name begins: nothing upstream of it changes.
 #[derive(Debug, Clone)]

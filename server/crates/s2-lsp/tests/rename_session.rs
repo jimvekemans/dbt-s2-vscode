@@ -35,6 +35,10 @@ const TESTS: &[Test] = &[
         a_model_that_ends_with_a_star_writes_it_out_and_the_rename_follows_through_the_server,
     ),
     (
+        "a_star_that_is_written_out_has_a_group_of_its_own_in_the_preview",
+        a_star_that_is_written_out_has_a_group_of_its_own_in_the_preview,
+    ),
+    (
         "a_rename_inside_one_file_reads_the_text_on_screen",
         a_rename_inside_one_file_reads_the_text_on_screen,
     ),
@@ -679,7 +683,8 @@ const MARTS_YML: &str = "models/marts/marts.yml";
 const RANKED: &str = "models/marts/country_ranked.sql";
 const STAR_SECTION: &str = "a column that a model passes on with `*`";
 
-fn a_model_that_ends_with_a_star_writes_it_out_and_the_rename_follows_through_the_server() {
+fn a_model_that_ends_with_a_star_writes_it_out_and_the_rename_follows_through_the_server()
+ {
     let mut client = Client::start("star", &[]);
     // `country_names` is `with final as (select * from ref_country) select * from final`:
     // the new name begins in the model, whose star is written out; the readers follow.
@@ -699,6 +704,45 @@ fn a_model_that_ends_with_a_star_writes_it_out_and_the_rename_follows_through_th
     assert_eq!(
         client.describe_edits(&edit, &[]),
         golden_edits(&golden(STAR_SECTION, 2))
+    );
+    client.shutdown();
+}
+
+fn a_star_that_is_written_out_has_a_group_of_its_own_in_the_preview() {
+    let mut client = Client::start("star-group", &[]);
+    // F2 on the entry of `customers_current` in YAML: its `*` is written out, and the
+    // reader and the YAML follow.
+    let yaml = client.text("models/marts/customers_current.yml");
+    let at = Client::place(&yaml, "- name: hub_customer_hkey", 10);
+    let edit = client
+        .rename("models/marts/customers_current.yml", at, "customer_hkey")
+        .unwrap();
+    let annotations = &edit["changeAnnotations"];
+    assert_eq!(
+        annotations["dbt-s2-written-out"]["label"],
+        "The * is written out"
+    );
+    assert_eq!(annotations["dbt-s2-written-out"]["needsConfirmation"], true);
+    assert_eq!(
+        annotations["dbt-s2-change"]["label"],
+        golden(STAR_SECTION, 3).lines().next().unwrap()
+    );
+    let mut starred = Vec::new();
+    for change in edit["documentChanges"].as_array().unwrap() {
+        for text_edit in change["edits"].as_array().unwrap() {
+            let id = text_edit["annotationId"].as_str().unwrap();
+            if id == "dbt-s2-written-out" {
+                starred.push(text_edit["newText"].as_str().unwrap().to_string());
+            } else {
+                assert_eq!(id, "dbt-s2-change");
+            }
+        }
+    }
+    assert_eq!(
+        starred,
+        [
+            "\n    hub_customer_hkey as customer_hkey,\n    customer_bk,\n    dv_load_ts\n"
+        ]
     );
     client.shutdown();
 }
@@ -1112,8 +1156,7 @@ fn a_model_saved_with_a_byte_order_mark_is_renamed_where_the_editor_shows_it() {
     let mut client = Client::start("byte-order-mark", &[(MARKED, &saved)]);
     let edit = client.rename(HUB, HUB_KEY, "customer_hkey").unwrap();
     let edits = client.describe_edits(&edit, &[(MARKED, shown)]);
-    let expected =
-        format!("{MARKED} 1:8 hub_customer_hkey → customer_hkey");
+    let expected = format!("{MARKED} 1:8 hub_customer_hkey → customer_hkey");
     assert!(edits.contains(&expected), "{edits:#?}");
 
     client.open(MARKED, shown);
