@@ -43,8 +43,10 @@ LICENSES.txt next to the library, and in the release asset driver-LICENSES-linux
 def cargo_metadata():
     out = subprocess.run(
         ["cargo", "metadata", "--locked", "--format-version", "1", "--filter-platform", PLATFORM],
-        cwd=REPO / "server", check=True, stdout=subprocess.PIPE, text=True,
+        cwd=REPO / "server", stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
     )
+    if out.returncode != 0:
+        sys.exit(out.stderr)
     return json.loads(out.stdout)
 
 
@@ -139,8 +141,7 @@ def main():
         sys.exit(__doc__)
     notices, crates, texts, without = render(linked_crates(cargo_metadata()))
     if without:
-        print(f"{len(without)} crates carry no licence file in their source: "
-              + ", ".join(f"{p['name']} {p['version']}" for p in without), file=sys.stderr)
+        print(f"{len(without)} crates carry no licence file in their source; THIRD-PARTY-NOTICES.txt lists them", file=sys.stderr)
     if check:
         if not OUT.is_file() or OUT.read_text() != notices:
             sys.exit(f"{OUT.name} is not current: run scripts/third-party-notices.py")
