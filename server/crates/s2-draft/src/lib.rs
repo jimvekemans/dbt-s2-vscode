@@ -15,8 +15,8 @@ pub use check::{
 };
 pub use scan::scan_jinja;
 pub use scratch::{
-    JINJA_PLACEHOLDER, PositionMap, ProjectNames, ScratchModel, ScratchSource,
-    ScratchText, SqlReadiness, prepare_scratch_text,
+    FilledCall, FilledName, JINJA_PLACEHOLDER, PositionMap, ProjectNames, ScratchModel,
+    ScratchSource, ScratchText, SqlReadiness, prepare_scratch_text,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]

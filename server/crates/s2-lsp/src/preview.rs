@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 use crossbeam_channel::{Receiver, Sender};
 use lsp_server::{ErrorCode, RequestId, Response};
 use lsp_types::MessageType;
+use s2_draft::FilledCall;
 use s2_live::{
     CannotResolve, HeaderFacts, INLINE_LIMIT, OnTheFly, PreviewEnd, ResolvedStatement,
     SavedState, SharedBuild, StatementRequest, StatementScope, TemplateSpot,
@@ -441,6 +442,7 @@ impl LiveWorker {
                     timeout_seconds: u64::from(job.timeout_seconds),
                     token: &job.token,
                     result_id: job.result_id,
+                    filled: &job.statement.filled,
                 };
                 Ok(send_statement(
                     &sending,
@@ -621,6 +623,7 @@ fn run_preview(
         timeout_seconds: timeout_seconds(&job.params),
         token: &job.token,
         result_id: job.result_id,
+        filled: &[],
     };
     Ok(send_statement(&sending, live, kept, result))
 }
@@ -633,6 +636,8 @@ pub(crate) struct Sending<'a> {
     pub timeout_seconds: u64,
     pub token: &'a CancelToken,
     pub result_id: u32,
+    /// The `ref` and `source` of a scratch statement, as filled in.
+    pub filled: &'a [(String, FilledCall)],
 }
 
 /// Sends it on the interactive channel, cancelled on the server when the token is,
@@ -650,6 +655,7 @@ pub(crate) fn send_statement(
         timeout_seconds,
         token,
         result_id,
+        filled,
     } = sending;
     let row_limit = *row_limit;
     result.sql = Some(statement.as_str().to_string());
@@ -714,7 +720,12 @@ pub(crate) fn send_statement(
                 PreviewEnd::TimeLimit { timeout_seconds } => {
                     Some(describe_time_limit(timeout_seconds))
                 }
-                PreviewEnd::Rejected { .. } => Some(describe_error(&error)),
+                PreviewEnd::Rejected { .. } => Some(name_filled_table(
+                    describe_error(&error),
+                    &error,
+                    filled,
+                    facts,
+                )),
                 _ => Some(describe_lost_connection(&live.details)),
             };
             result
@@ -938,6 +949,65 @@ fn describe_error(error: &WarehouseError) -> PreviewProblem {
         },
         other => problem(sentence(other.to_string())),
     }
+}
+
+/// A table SingleStore says is not there (1146) that is one a `ref` or `source` of the
+/// statement was filled in as: which model or source it is, and that it is not there.
+fn name_filled_table(
+    mut problem: PreviewProblem,
+    error: &WarehouseError,
+    filled: &[(String, FilledCall)],
+    facts: &HeaderFacts,
+) -> PreviewProblem {
+    let WarehouseError::Rejected {
+        code: 1146,
+        message,
+        ..
+    } = error
+    else {
+        return problem;
+    };
+    let Some(table) = message
+        .split_once("Table '")
+        .and_then(|(_, rest)| rest.split_once('\''))
+        .map(|(table, _)| table)
+    else {
+        return problem;
+    };
+    let reads_it = |relation: &str| {
+        let plain = unquote_relation(relation);
+        plain.eq_ignore_ascii_case(table)
+            || plain
+                .to_ascii_lowercase()
+                .ends_with(&format!(".{}", table.to_ascii_lowercase()))
+    };
+    let Some((_, call)) = filled.iter().find(|(relation, _)| reads_it(relation)) else {
+        return problem;
+    };
+    let target = &facts.target;
+    let which = match call {
+        FilledCall::Ref { model } => {
+            format!("model {model}, which is not built on target {target}")
+        }
+        FilledCall::Source { source, table } => {
+            format!("source {source}.{table}, which was not found on target {target}")
+        }
+    };
+    problem.message = format!("{}. It is the table of {which}.", problem.message);
+    problem
+}
+
+/// `` `db`.`table` `` as `db.table`.
+fn unquote_relation(relation: &str) -> String {
+    let inside = relation
+        .strip_prefix('`')
+        .and_then(|rest| rest.strip_suffix('`'))
+        .unwrap_or(relation);
+    inside
+        .split("`.`")
+        .map(|part| part.replace("``", "`"))
+        .collect::<Vec<_>>()
+        .join(".")
 }
 
 fn sentence(text: String) -> String {

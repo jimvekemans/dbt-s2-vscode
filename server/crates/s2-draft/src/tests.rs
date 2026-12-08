@@ -436,3 +436,34 @@ fn a_chain_the_engine_reads_is_not_named() {
     let comment = format!("{{# {chain}{chain}1 #}}");
     assert_eq!(check_chains(&comment, &scan_jinja(&comment)), Vec::new());
 }
+
+#[test]
+fn a_filled_in_ref_or_source_is_recorded_with_what_it_named() {
+    let text = "select * from {{ ref('hub_customer') }} h, {{ source('raw', 'Orders') }}, \
+                {{ ref('nope') }}, {{ var('x') }}, `analytics`.`sat_customer`";
+    let scratch = prepare_scratch_text(text, &project_names());
+    let found: Vec<(&str, &FilledCall)> = scratch
+        .filled
+        .iter()
+        .map(|name| (&scratch.sql[name.sql.start..name.sql.end], &name.call))
+        .collect();
+    assert_eq!(
+        found,
+        [
+            (
+                "`analytics`.`hub_customer`",
+                &FilledCall::Ref {
+                    model: "hub_customer".to_string()
+                }
+            ),
+            (
+                "`raw_vault`.`orders`",
+                &FilledCall::Source {
+                    source: "raw".to_string(),
+                    table: "orders".to_string()
+                }
+            ),
+        ],
+        "a name that is no model, another tag and a relation typed out are not recorded"
+    );
+}

@@ -1,7 +1,7 @@
 //! Running scratch SQL: the statement under the cursor, with `ref` and `source` filled
 //! in as the project names them, through the read-only guard.
 
-use s2_draft::{SqlReadiness, TextSpan, prepare_scratch_text};
+use s2_draft::{FilledCall, SqlReadiness, TextSpan, prepare_scratch_text};
 use s2_sql::{SqlText, split_statements};
 
 use crate::analysis::Analysis;
@@ -17,6 +17,8 @@ pub struct ScratchStatement {
     pub character: u32,
     /// It holds Jinja other than `ref` and `source`, which a scratch file does not fill in.
     pub has_other_jinja: bool,
+    /// Each `ref` and `source` filled in: the relation as SQL, and what it names.
+    pub filled: Vec<(String, FilledCall)>,
 }
 
 /// Why a file has no statement to run.
@@ -73,12 +75,23 @@ fn read_scratch_statements(
                 placeholder.start < statement.span.end
                     && statement.span.start < placeholder.end
             });
+            let filled = scratch
+                .filled
+                .iter()
+                .filter(|name| statement.span.contains(name.sql))
+                .map(|name| {
+                    let relation =
+                        scratch.sql[name.sql.start..name.sql.end].to_string();
+                    (relation, name.call.clone())
+                })
+                .collect();
             let position = original.utf16_position(start);
             ScratchStatement {
                 sql: statement.text,
                 line: position.line,
                 character: position.character,
                 has_other_jinja,
+                filled,
             }
         })
         .collect();

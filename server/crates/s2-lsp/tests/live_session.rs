@@ -36,7 +36,7 @@ const FRESH_PROCESS: &str = "DBT_S2_TEST_FRESH_PROCESS";
 
 type Test = (&'static str, fn());
 
-const TESTS: [Test; 51] = [
+const TESTS: [Test; 52] = [
     (
         "nothing_connects_before_an_explicit_go_live",
         nothing_connects_before_an_explicit_go_live,
@@ -169,6 +169,10 @@ const TESTS: [Test; 51] = [
     (
         "a_scratch_run_quotes_the_names_the_project_gives",
         a_scratch_run_quotes_the_names_the_project_gives,
+    ),
+    (
+        "a_scratch_table_that_is_not_there_says_which_model_or_source_it_is",
+        a_scratch_table_that_is_not_there_says_which_model_or_source_it_is,
     ),
     (
         "a_scratch_write_is_refused_with_its_reason",
@@ -556,6 +560,8 @@ struct ShopWarehouse {
     described: Mutex<Vec<String>>,
     /// A table dropped since the lookup said it exists.
     dropped: Mutex<Option<String>>,
+    /// A table the rows of a statement cannot be read from, though a check is not refused.
+    unreadable: Mutex<Option<String>>,
     /// Whether a description of a statement holding `hold_here` may end.
     gate: Run,
 }
@@ -582,6 +588,7 @@ impl ShopWarehouse {
             running: Mutex::new(None),
             described: Mutex::new(Vec::new()),
             dropped: Mutex::new(None),
+            unreadable: Mutex::new(None),
             gate: (Mutex::new(false), Condvar::new()),
         }
     }
@@ -685,6 +692,14 @@ impl Warehouse for ShopWarehouse {
             return result;
         }
         self.sent.lock().unwrap().push((channel, sql.to_string()));
+        let unreadable = self.unreadable.lock().unwrap().clone();
+        if let Some(table) = unreadable.filter(|table| sql.contains(table.as_str())) {
+            return Err(WarehouseError::Rejected {
+                code: 1146,
+                sqlstate: "42S02".to_string(),
+                message: format!("Table '{DATABASE}.{table}' doesn't exist"),
+            });
+        }
         assert!(
             !sql.contains("crash_here"),
             "the fake warehouse crashed on purpose"
@@ -2462,6 +2477,46 @@ fn a_scratch_run_quotes_the_names_the_project_gives() {
     assert!(
         sent.starts_with("select * from `dbt_s2_fixture`.`odd-name`"),
         "{sent}"
+    );
+    client.shutdown();
+}
+
+fn a_scratch_table_that_is_not_there_says_which_model_or_source_it_is() {
+    let (mut client, connector) = start_live_client("scratch-missing");
+    let text = "select * from {{ ref('stg_customers') }};\n\
+                select * from `dbt_s2_fixture`.`stg_customers`;\n\
+                select * from {{ source('shop', 'raw_regions') }}\n";
+    let uri = open_scratch(&mut client, text);
+    *connector.warehouse.unreadable.lock().unwrap() = Some("stg_customers".to_string());
+    let started = Instant::now();
+    let by_ref = loop {
+        let result = run_scratch(&mut client, &uri, 0);
+        if result["sql"]
+            .as_str()
+            .is_some_and(|sql| sql.contains("`dbt_s2_fixture`.`stg_customers`"))
+        {
+            break result;
+        }
+        assert!(started.elapsed() < Duration::from_secs(20), "{result}");
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    assert_eq!(by_ref["outcome"], "rejected", "{by_ref}");
+    assert_eq!(
+        by_ref["problem"]["message"],
+        golden("scratch-model-not-built")
+    );
+    assert_eq!(by_ref["problem"]["code"], 1146);
+    let typed = run_scratch(&mut client, &uri, 1);
+    assert_eq!(
+        typed["problem"]["message"],
+        "Table 'dbt_s2_fixture.stg_customers' doesn't exist (SingleStore 1146)",
+        "a table the statement names itself keeps the engine's text"
+    );
+    *connector.warehouse.unreadable.lock().unwrap() = Some("raw_regions".to_string());
+    let by_source = run_scratch(&mut client, &uri, 2);
+    assert_eq!(
+        by_source["problem"]["message"],
+        golden("scratch-source-not-found")
     );
     client.shutdown();
 }
