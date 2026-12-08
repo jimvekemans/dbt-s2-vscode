@@ -410,7 +410,7 @@ button {
   stroke: var(--warn);
 }
 
-/* Links: rows travel up, and the heavier the link the more rows */
+/* Links: rows travel up. Colour and dash tell the kind of link; the width never does. */
 .react-flow__edge-path.link {
   stroke: var(--edge);
   transition: stroke 120ms var(--ease-out);

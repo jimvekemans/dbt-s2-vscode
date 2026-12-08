@@ -12,7 +12,6 @@ import {
   OPERATOR_WORDS,
   operatorWords,
   PLAN_TEXT,
-  rowWeights,
   timeShares,
 } from "../src/planCards";
 
@@ -180,16 +179,4 @@ test("the_details_hold_every_value_the_engine_gave_and_the_sentence_of_a_finding
   assert.equal(orders.finding, null);
   const cost = describeDetails(find(explained, "Repartition"), null);
   assert.ok(cost.facts.some((fact) => fact.label === "Cost (estimated)" && fact.value === "846,429"));
-});
-
-test("the_link_of_a_step_is_as_heavy_as_the_rows_it_carries", () => {
-  const keyOf = (steps: PlanStep[], step: PlanStep) => gatherSteps(steps).find((at) => at.step === step)!.key;
-  const counted = rowWeights(profiled);
-  assert.equal(counted.get(keyOf(profiled, scanOf(profiled, "orders"))), 1, "800,000 rows are the most");
-  const few = counted.get(keyOf(profiled, find(profiled, "Gather")))!;
-  assert.ok(few > 0 && few < 0.3, `7 rows weigh ${few}`);
-  assert.equal(counted.get(keyOf(profiled, find(profiled, "HashJoin"))) ?? 0, 0, "no rows weigh nothing");
-  const guessed = rowWeights(explained);
-  assert.equal(guessed.get(keyOf(explained, scanOf(explained, "orders"))), 1, "the estimate stands in without a profile");
-  assert.equal(rowWeights([{ ...find(explained, "HashTableProbe"), children: [] }]).size, 0, "a plan of unknown rows has no weights");
 });

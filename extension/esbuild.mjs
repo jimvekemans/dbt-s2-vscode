@@ -38,8 +38,8 @@ const tests = {
   platform: "node",
   format: "esm",
   target: "node20",
-  // React's server renderer is CommonJS and needs Node's own modules: it is loaded, not bundled.
-  external: ["react", "react-dom", "react-dom/server", "react/jsx-runtime"],
+  // React's server renderer is CommonJS and needs Node's own modules: it is loaded, not bundled. So is the diagram library, which asks for React.
+  external: ["react", "react-dom", "react-dom/server", "react/jsx-runtime", "@xyflow/react"],
 };
 
 const harness = {

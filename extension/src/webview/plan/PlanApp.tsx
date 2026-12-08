@@ -1,4 +1,4 @@
-import { Controls, MarkerType, ReactFlow, ReactFlowProvider, useReactFlow, type EdgeTypes, type NodeTypes } from "@xyflow/react";
+import { Controls, ReactFlow, ReactFlowProvider, useReactFlow, type EdgeTypes, type NodeTypes } from "@xyflow/react";
 import { useCallback, useEffect, useMemo, useState, type KeyboardEvent } from "react";
 import type { PlanView } from "../../planBridge";
 import { describeMoves, PLAN_TEXT, type Category } from "../../planCards";
@@ -6,8 +6,9 @@ import { buildModel, stepNextTo, type Way } from "../../planModel";
 import { Details } from "./Details";
 import { onHostMessage, prefersReducedMotion, vscode } from "./host";
 import { WarningIcon } from "./icons";
+import { drawLinks } from "./links";
 import { PlanCard, type PlanCardNode } from "./PlanCard";
-import { PlanLink, type PlanLinkEdge } from "./PlanLink";
+import { PlanLink } from "./PlanLink";
 
 const nodeTypes: NodeTypes = { step: PlanCard };
 const edgeTypes: EdgeTypes = { link: PlanLink };
@@ -165,27 +166,7 @@ function Diagram({ view, asked }: { view: Shown; asked: { key: string; times: nu
     [model, tabStop, selected, pick, onArrow],
   );
 
-  const edges: PlanLinkEdge[] = useMemo(
-    () =>
-      model.layout.links.map((link) => {
-        const lit = selected === link.from || selected === link.to;
-        const moves = model.cards.get(link.from)!.moves;
-        const colour = lit ? "var(--edge-on)" : moves ? "var(--move)" : "var(--edge)";
-        return {
-          id: `l${link.from}`,
-          type: "link" as const,
-          source: `s${link.from}`,
-          target: `s${link.to}`,
-          sourceHandle: "out",
-          targetHandle: "in",
-          focusable: false,
-          selectable: false,
-          markerEnd: { type: MarkerType.ArrowClosed, width: 12, height: 12, color: colour },
-          data: { points: link.points, moves, weight: model.weights.get(link.from) ?? 0, lit },
-        };
-      }),
-    [model, selected],
-  );
+  const edges = useMemo(() => drawLinks(model, selected), [model, selected]);
 
   const open = selected ? model.steps.find((at) => at.key === selected) : undefined;
   const present = LEGEND.filter((category) => [...model.cards.values()].some((card) => card.category === category));

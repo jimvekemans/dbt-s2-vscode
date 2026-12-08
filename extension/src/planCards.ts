@@ -122,17 +122,6 @@ export function timeShares(steps: readonly PlanStep[]): Map<string, number> {
   return new Map(timed.map((at) => [at.key, (at.step.actualMillis ?? 0) / total]));
 }
 
-/** What a step's rows are: counted, else the engine's estimate. */
-const rowsOf = (step: PlanStep): number | null => step.actualRows ?? estimateOf(step);
-
-/** 0 to 1, by step key, on a scale of digits: a link draws as heavy as the rows it carries. */
-export function rowWeights(steps: readonly PlanStep[]): Map<string, number> {
-  const counted = gatherSteps(steps).flatMap((at) => (rowsOf(at.step) === null ? [] : [{ key: at.key, rows: rowsOf(at.step)! }]));
-  const most = Math.max(0, ...counted.map((each) => each.rows));
-  if (most <= 0) return new Map();
-  return new Map(counted.map((each) => [each.key, Math.log1p(each.rows) / Math.log1p(most)]));
-}
-
 const grouped = (n: number) => n.toLocaleString("en-US");
 const rowsWord = (n: number) => `${grouped(n)} ${n === 1 ? "row" : "rows"}`;
 
