@@ -12,6 +12,15 @@ pub enum Exit {
 }
 
 impl Exit {
+    #[cfg(test)]
+    pub const ALL: [Exit; 5] = [
+        Exit::Done,
+        Exit::NotDone,
+        Exit::Usage,
+        Exit::CannotConnect,
+        Exit::Interrupted,
+    ];
+
     pub fn code(self) -> u8 {
         match self {
             Exit::Done => 0,
@@ -37,17 +46,9 @@ impl Exit {
 mod tests {
     use super::*;
 
-    const EVERY_EXIT: [Exit; 5] = [
-        Exit::Done,
-        Exit::NotDone,
-        Exit::Usage,
-        Exit::CannotConnect,
-        Exit::Interrupted,
-    ];
-
     #[test]
     fn every_way_to_end_has_its_own_code() {
-        let codes = EVERY_EXIT.map(Exit::code);
+        let codes = Exit::ALL.map(Exit::code);
         assert_eq!(codes, [0, 1, 2, 3, 130]);
     }
 }
