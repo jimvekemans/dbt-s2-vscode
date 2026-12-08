@@ -331,6 +331,8 @@ const SETTING_MODELS: &[(&str, &str)] = &[
         "net_plain",
         "{% set k = 'shard_by_' ~ 'customer' %}{{ config(materialized='table', shard_key=[k]) }}\nselect 1 as a\n",
     ),
+    ("given_chain", "select 1 as a\n"),
+    ("alone_chain", "select 1 as a\n"),
     ("color_env", "select 1 as a\n"),
     ("color_plain", "select 1 as a\n"),
     ("chained", "select 1 as a\n"),
@@ -401,6 +403,10 @@ const TESTS: &[Test] = &[
         "a_setting_that_something_reading_the_environment_set_is_not_kept",
         a_setting_that_something_reading_the_environment_set_is_not_kept,
     ),
+    (
+        "a_type_that_holds_a_value_is_netted_by_the_variables_the_client_named",
+        a_type_that_holds_a_value_is_netted_by_the_variables_the_client_named,
+    ),
     ("target_holds_no_password", target_holds_no_password),
     (
         "a_render_keeps_its_read_and_its_literal_runs_together",
@@ -414,6 +420,8 @@ fn main() {
         ("S2_READS_SHORT", SHORT),
         ("S2_READS_PASSWORD", PASSWORD),
         ("S2_READS_LENGTH", LENGTH),
+        ("S2_READS_GIVEN", "48621"),
+        ("S2_READS_ALONE", "48622"),
         ("S2_READS_MATERIALIZED", "table"),
         ("S2_READS_STORAGE_DEFAULT", "columnstore"),
         ("S2_READS_STORAGE_OTHER", "rowstore"),
@@ -477,7 +485,9 @@ fn prepare_project(root: &Path) {
          model-paths: ['models']\nmacro-paths: ['macros']\nseed-paths: ['seeds']\n\
          snapshot-paths: ['snapshots']\nvars:\n  \
          token_var: \"{{ env_var('S2_READS_TOKEN') }}\"\n  plain_var: plain\n  \
-         token_len: \"{{ env_var('S2_READS_LENGTH') }}\"\n  via_var: \"{{ var('token_len') }}\"\n\
+         token_len: \"{{ env_var('S2_READS_LENGTH') }}\"\n  via_var: \"{{ var('token_len') }}\"\n  \
+         given_len: \"{{ env_var('S2_READS_' ~ 'GIVEN') }}\"\n  given_via: \"{{ var('given_len') }}\"\n  \
+         alone_len: \"{{ env_var('S2_READS_' ~ 'ALONE') }}\"\n  alone_via: \"{{ var('alone_len') }}\"\n\
          models:\n  env_reads:\n    folder_proj:\n      +sort_key: [\"{{ env_var('S2_READS_TOKEN') }}\"]\n",
     );
     write(
@@ -560,16 +570,28 @@ fn prepare_project(root: &Path) {
     );
     write(
         "models/typed.yml",
-        "version: 2\n\nsources:\n  - name: raw\n    config:\n      tags: [\"{{ env_var('S2_READS_TOKEN') }}\"]\n    tables:\n      - name: items\n        columns:\n          - name: a\n            data_type: \"varchar({{ env_var('S2_READS_LENGTH') }})\"\n          - name: b\n            data_type: char(32)\n\nmodels:\n  - name: none\n    columns:\n      - name: a\n        data_type: \"varchar({{ env_var('S2_READS_LENGTH') }})\"\n  - name: chained\n    columns:\n      - name: a\n        data_type: \"varchar({{ var('via_var') }})\"\n",
+        "version: 2\n\nsources:\n  - name: raw\n    config:\n      tags: [\"{{ env_var('S2_READS_TOKEN') }}\"]\n    tables:\n      - name: items\n        columns:\n          - name: a\n            data_type: \"varchar({{ env_var('S2_READS_LENGTH') }})\"\n          - name: b\n            data_type: char(32)\n\nmodels:\n  - name: none\n    columns:\n      - name: a\n        data_type: \"varchar({{ env_var('S2_READS_LENGTH') }})\"\n  - name: chained\n    columns:\n      - name: a\n        data_type: \"varchar({{ var('via_var') }})\"\n  - name: given_chain\n    columns:\n      - name: a\n        data_type: \"varchar({{ var('given_via') }})\"\n  - name: alone_chain\n    columns:\n      - name: a\n        data_type: \"varchar({{ var('alone_via') }})\"\n",
     );
 }
 
 fn load(name: &str) -> (EngineProject, ProjectSnapshot, PathBuf) {
+    load_naming(name, None)
+}
+
+/// `names` are the variables the client says it gave the server; none: it does not say.
+fn load_naming(
+    name: &str,
+    names: Option<&[&str]>,
+) -> (EngineProject, ProjectSnapshot, PathBuf) {
     let root = scratch_root().join(name);
     let _ = std::fs::remove_dir_all(&root);
     let project = root.join("project");
     prepare_project(&project);
-    let options = EngineOptions::for_project(&project).cache_in(&root.join("cache"));
+    let mut options =
+        EngineOptions::for_project(&project).cache_in(&root.join("cache"));
+    if let Some(names) = names {
+        options = options.environment_names(names.iter().map(|name| name.to_string()));
+    }
     let mut engine = EngineProject::open(options).expect("open");
     let snapshot = engine.load_project().expect("load");
     (engine, snapshot, project)
@@ -760,6 +782,51 @@ fn a_data_type_that_reads_the_environment_is_not_a_declared_type() {
         declared("model.env_reads.chained", "a"),
         None,
         "a variable defined from another variable that reads the environment"
+    );
+}
+
+/// A project that names a variable by a computed name has its values taken as read from the
+/// environment: without the names the client gave, all of the environment's; with them, those
+/// and the variables named by a literal.
+fn a_type_that_holds_a_value_is_netted_by_the_variables_the_client_named() {
+    let declared = |snapshot: &ProjectSnapshot, model: &str| {
+        snapshot.nodes[&model_id(model)]
+            .declared_columns
+            .iter()
+            .find(|declared| declared.name == "a")
+            .unwrap_or_else(|| panic!("{model} declares a"))
+            .data_type
+            .clone()
+    };
+    let (_, everything, _) = load("names-none");
+    assert_eq!(declared(&everything, "given_chain"), None);
+    assert_eq!(declared(&everything, "alone_chain"), None);
+    assert_eq!(declared(&everything, "chained"), None);
+    let (_, named, _) = load_naming("names-given", Some(&["S2_READS_GIVEN"]));
+    assert_eq!(
+        declared(&named, "given_chain"),
+        None,
+        "a name the client gave"
+    );
+    assert_eq!(
+        declared(&named, "alone_chain").as_deref(),
+        Some("varchar(48622)"),
+        "a variable nobody named"
+    );
+    assert_eq!(
+        declared(&named, "chained"),
+        None,
+        "a name the project wrote"
+    );
+    let (_, none_given, _) = load_naming("names-empty", Some(&[]));
+    assert_eq!(
+        declared(&none_given, "given_chain").as_deref(),
+        Some("varchar(48621)")
+    );
+    assert_eq!(
+        declared(&none_given, "chained"),
+        None,
+        "a name the project wrote"
     );
 }
 

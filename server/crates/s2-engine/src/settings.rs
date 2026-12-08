@@ -48,6 +48,7 @@ pub(crate) fn drop_environment_settings(
     project_dir: &Path,
     reaching_macros: &ReachingMacros,
     target: &BTreeSet<String>,
+    given: Option<&BTreeSet<String>>,
 ) {
     let install_path = find_install_path(project_dir);
     let variables = read_environment_variables(project_dir, &install_path);
@@ -73,7 +74,8 @@ pub(crate) fn drop_environment_settings(
     let root_project = projects
         .get(&snapshot.project_name)
         .and_then(Option::as_ref);
-    let named = NamedValues::gather(project_dir, &gather_shown_names(snapshot, target));
+    let named =
+        NamedValues::gather(project_dir, &gather_shown_names(snapshot, target), given);
     let defaults = NodeConfig::default().settings();
     let mut dropped: Vec<(NodeId, &str, Option<String>)> = Vec::new();
     for node in snapshot.nodes.values() {

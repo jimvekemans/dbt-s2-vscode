@@ -162,20 +162,29 @@ impl NamedValues {
     /// The variables `env_var('NAME')` names with a literal name in the `.sql`, `.yml` and
     /// `.yaml` files under `project_dir` (templates, macros, properties files,
     /// dbt_project.yml, installed packages); when some call names one otherwise, every
-    /// variable of the environment that dbt S2 did not set itself. A value that is one of
+    /// variable of the environment that dbt S2 did not set itself, or only the ones named
+    /// by a literal and by `given` when the caller says which it set. A value that is one of
     /// the `shown` names is left out: dbt S2 shows it whatever variable has it.
-    pub fn gather(project_dir: &Path, shown: &BTreeSet<String>) -> NamedValues {
+    pub fn gather(
+        project_dir: &Path,
+        shown: &BTreeSet<String>,
+        given: Option<&BTreeSet<String>>,
+    ) -> NamedValues {
         let mut names = BTreeSet::new();
         let mut computed = false;
         find_environment_names_in(project_dir, &mut names, &mut computed);
-        let mut values: Vec<String> = match computed {
-            true => std::env::vars()
+        let mut values: Vec<String> = match (computed, given) {
+            (true, None) => std::env::vars()
                 .filter(|(name, value)| {
                     name != EXPERIMENTAL_ADAPTERS_VARIABLE && value != PLACEHOLDER_VALUE
                 })
                 .map(|(_, value)| value)
                 .collect(),
-            false => names
+            (true, Some(given)) => names
+                .union(given)
+                .filter_map(|name| std::env::var(name).ok())
+                .collect(),
+            (false, _) => names
                 .iter()
                 .filter_map(|name| std::env::var(name).ok())
                 .collect(),

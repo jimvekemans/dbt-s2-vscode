@@ -171,6 +171,10 @@ const TESTS: &[Test] = &[
         a_data_type_in_yaml_that_reads_the_environment_is_shown_nowhere,
     ),
     (
+        "a_type_that_holds_a_value_is_hidden_for_the_names_the_client_gave",
+        a_type_that_holds_a_value_is_hidden_for_the_names_the_client_gave,
+    ),
+    (
         "a_macro_call_after_a_read_of_the_environment_says_it_shows_no_output",
         a_macro_call_after_a_read_of_the_environment_says_it_shows_no_output,
     ),
@@ -228,6 +232,8 @@ fn main() {
         std::env::set_var("DBT_S2_HOVER_PLAIN", PLAIN_VALUE);
         std::env::set_var("DBT_S2_HOVER_SHORT", SHORT_VALUE);
         std::env::set_var("DBT_S2_HOVER_LENGTH", LENGTH_VALUE);
+        std::env::set_var("DBT_S2_HOVER_GIVEN", GIVEN_LENGTH);
+        std::env::set_var("DBT_S2_HOVER_ALONE", ALONE_LENGTH);
         std::env::set_var("DBT_S2_HOVER_MATERIALIZED", "table");
         std::env::set_var("DBT_S2_HOVER_MATERIALIZED_UNKNOWN", UNKNOWN_KIND);
         std::env::set_var("DBT_S2_HOVER_STORAGE_DEFAULT", "columnstore");
@@ -301,6 +307,9 @@ const SHORT_VALUE: &str = "q7z";
 const UNKNOWN_KIND: &str = "zk-custom-kind-4711";
 /// What a type length reads.
 const LENGTH_VALUE: &str = "48611";
+/// Type lengths of two variables that a project names by a computed name.
+const GIVEN_LENGTH: &str = "48631";
+const ALONE_LENGTH: &str = "48632";
 
 /// Variables the project reads, whose values are words that stand in cards.
 const WORD_VARIABLES: [(&str, &str); 3] = [
@@ -2814,6 +2823,54 @@ fn a_data_type_in_yaml_that_reads_the_environment_is_shown_nowhere() {
     let card = client.hover_in(MODEL, model, "from_env", 2).unwrap();
     assert!(!card.contains("varchar"), "{card}");
     client.shutdown();
+}
+
+/// A project that names variables by a computed name: with the names the client gave, the
+/// values of those and of the variables written by a literal are not shown; without them,
+/// no value of the environment is.
+fn a_type_that_holds_a_value_is_hidden_for_the_names_the_client_gave() {
+    const MODEL: &str = "models/marts/env_named.sql";
+    let project = format!(
+        "{}\nvars:\n  given_len: \"{{{{ env_var('DBT_S2_HOVER_' ~ 'GIVEN') }}}}\"\n  given_via: \"{{{{ var('given_len') }}}}\"\n  alone_len: \"{{{{ env_var('DBT_S2_HOVER_' ~ 'ALONE') }}}}\"\n  alone_via: \"{{{{ var('alone_len') }}}}\"\n",
+        std::fs::read_to_string(lint_vault().join("dbt_project.yml")).unwrap()
+    );
+    let sources = "version: 2\n\nsources:\n  - name: named\n    database: raw_vault\n    schema: raw_vault\n    tables:\n      - name: items\n        columns:\n          - name: given_col\n            data_type: \"varchar({{ var('given_via') }})\"\n          - name: alone_col\n            data_type: \"varchar({{ var('alone_via') }})\"\n";
+    let model = "select given_col, alone_col\nfrom {{ source('named', 'items') }}\n";
+    let files = [
+        ("dbt_project.yml", project.as_str()),
+        ("models/named_sources.yml", sources),
+        (MODEL, model),
+    ];
+    let cards = |options: Value, name: &str| {
+        let mut client = Client::start(name, &files, options);
+        client.open(MODEL, model);
+        client.text_analysed(MODEL, 1);
+        let given = client.hover_in(MODEL, model, "given_col,", 2).unwrap();
+        let alone = client.hover_in(MODEL, model, "alone_col\nfrom", 2).unwrap();
+        client.shutdown();
+        (given, alone)
+    };
+    let (given, alone) = cards(
+        json!({"environmentNames": ["DBT_S2_HOVER_GIVEN"]}),
+        "env-named",
+    );
+    assert!(
+        !given.contains(GIVEN_LENGTH) && !given.contains("varchar"),
+        "{given}"
+    );
+    assert!(
+        alone.contains(&format!("varchar({ALONE_LENGTH})")),
+        "{alone}"
+    );
+    let (given, alone) = cards(json!({}), "env-unnamed");
+    assert!(
+        !given.contains(GIVEN_LENGTH) && !given.contains("varchar"),
+        "{given}"
+    );
+    assert!(
+        !alone.contains(ALONE_LENGTH) && !alone.contains("varchar"),
+        "{alone}"
+    );
 }
 
 /// The card of a macro call after a read of the environment holds no output.

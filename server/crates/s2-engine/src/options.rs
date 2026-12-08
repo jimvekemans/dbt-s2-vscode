@@ -1,5 +1,6 @@
 //! What to compile and where the engine may write.
 
+use std::collections::BTreeSet;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
 
@@ -22,6 +23,7 @@ pub struct EngineOptions {
     pub(crate) cache_dir: Option<PathBuf>,
     pub(crate) package_install: PackageInstall,
     pub(crate) messages: EngineMessages,
+    pub(crate) environment_names: Option<BTreeSet<String>>,
 }
 
 /// Whether the engine's own warnings and errors reach the terminal. They name
@@ -42,6 +44,7 @@ impl EngineOptions {
             cache_dir: None,
             package_install: PackageInstall::Never,
             messages: EngineMessages::Shown,
+            environment_names: None,
         }
     }
 
@@ -75,9 +78,25 @@ impl EngineOptions {
         self
     }
 
+    /// The variables the caller set from files and settings, as the project's values are
+    /// told apart from the rest of the environment's. When a project names a variable by a
+    /// computed name, its values are those of these variables and of the ones it names by
+    /// a literal. Without this, every variable counts.
+    pub fn environment_names(
+        mut self,
+        names: impl IntoIterator<Item = String>,
+    ) -> Self {
+        self.environment_names = Some(names.into_iter().collect());
+        self
+    }
+
     pub fn install_packages(mut self, package_install: PackageInstall) -> Self {
         self.package_install = package_install;
         self
+    }
+
+    pub fn given_environment_names(&self) -> Option<&BTreeSet<String>> {
+        self.environment_names.as_ref()
     }
 
     pub fn project_dir(&self) -> &Path {

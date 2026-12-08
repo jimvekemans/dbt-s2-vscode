@@ -27,4 +27,11 @@ cacheDir?: string, sourceColumns?: SourceColumnPolicy,
 /**
  * Quiet time after a save before re-indexing; default 300.
  */
-debounceMs?: number, lint?: LintOptions, diagnostics?: DiagnosticsOptions, editor?: EditorOptions, };
+debounceMs?: number, 
+/**
+ * Names of the variables the client set from its env files and settings, never their
+ * values. When a project names a variable by a computed name, these and the names it
+ * writes are the variables whose values no card or problem shows; without this, all of
+ * the environment's.
+ */
+environmentNames?: Array<string>, lint?: LintOptions, diagnostics?: DiagnosticsOptions, editor?: EditorOptions, };

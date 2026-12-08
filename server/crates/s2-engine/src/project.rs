@@ -120,6 +120,7 @@ struct Loaded {
 
 pub struct EngineProject {
     project_dir: PathBuf,
+    environment_names: Option<BTreeSet<String>>,
     profiles_path: PathBuf,
     profile: Arc<ProfileCapture>,
     install_path: PathBuf,
@@ -180,6 +181,7 @@ impl EngineProject {
         });
         Ok(EngineProject {
             install_path: find_install_path(&project_dir),
+            environment_names: options.environment_names.clone(),
             project_dir,
             profiles_path: options.profiles_dir().join("profiles.yml"),
             profile,
@@ -281,7 +283,11 @@ impl EngineProject {
             Err(error) => return Err(self.load_error(&error)),
         };
         let target = compiled.project.resolved_state().dbt_profile.target.clone();
-        let base = prepare_base_snapshot(compiled.project.as_ref(), &self.project_dir)?;
+        let base = prepare_base_snapshot(
+            compiled.project.as_ref(),
+            &self.project_dir,
+            self.environment_names.as_ref(),
+        )?;
         let relations = base
             .enabled_nodes()
             .filter(|node| {
@@ -351,8 +357,11 @@ impl EngineProject {
             Ok(compiled) => compiled,
             Err(error) => return Err(self.load_error(&error)),
         };
-        let mut base =
-            prepare_base_snapshot(compiled.project.as_ref(), &self.project_dir)?;
+        let mut base = prepare_base_snapshot(
+            compiled.project.as_ref(),
+            &self.project_dir,
+            self.environment_names.as_ref(),
+        )?;
         self.note_ephemerals(&base);
         base.load_problems = self.update_load_problems(None, Reparsed::Everything);
         self.client.update_relations(&base);
@@ -385,6 +394,7 @@ impl EngineProject {
             &self.project_dir,
             &sources.reaching_macros,
             &sources.target_names,
+            self.environment_names.as_ref(),
         );
         self.loaded = Some(Loaded {
             compiled,
@@ -448,8 +458,11 @@ impl EngineProject {
             }
         };
         let mut loaded = self.loaded.take().expect("checked above");
-        let mut base =
-            prepare_base_snapshot(compiled.project.as_ref(), &self.project_dir)?;
+        let mut base = prepare_base_snapshot(
+            compiled.project.as_ref(),
+            &self.project_dir,
+            self.environment_names.as_ref(),
+        )?;
         self.note_ephemerals(&base);
         base.load_problems = self
             .update_load_problems(None, Reparsed::ChangedFiles { now_loaded: &base });
@@ -482,6 +495,7 @@ impl EngineProject {
             &self.project_dir,
             &sources.reaching_macros,
             &sources.target_names,
+            self.environment_names.as_ref(),
         );
         loaded.base = base;
         loaded.compiled = compiled;
@@ -597,6 +611,7 @@ impl EngineProject {
             &self.project_dir,
             &sources.reaching_macros,
             &sources.target_names,
+            self.environment_names.as_ref(),
         );
         let update = SnapshotUpdate {
             changed_nodes: gather_changed_nodes(
