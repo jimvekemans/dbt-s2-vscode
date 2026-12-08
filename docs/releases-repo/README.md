@@ -20,7 +20,7 @@ code --install-extension jimvekemans.dbt-s2
 
 If you installed an earlier build as `dbt-s2.dbt-s2`, uninstall that one first.
 
-The extension is small. The language server and the SingleStore ADBC driver it needs are not in it: it downloads them from this repository's releases the first time they are needed (the server when it starts, the driver when you first go live, after you agree to it), and keeps them in the extension's own storage. The setting `dbtS2.server.autoDownload` turns the download off, and `dbtS2.server.downloadBaseUrl` points it at a mirror.
+The extension is small. The language server and the SingleStore driver it needs are not in it: it downloads them from this repository's releases the first time they are needed (the server when it starts, the driver when you first go live, after you agree to it), and keeps them in the extension's own storage. The setting `dbtS2.server.autoDownload` turns the download off, and `dbtS2.server.downloadBaseUrl` points it at a mirror.
 
 ## Release assets
 
@@ -29,7 +29,7 @@ Release `v<version>` holds four files:
 | File | What it is |
 | --- | --- |
 | `dbt-s2-linux-x64.gz` | the language server, built in Debian 12 |
-| `libadbc_driver_singlestore-linux-x64.so.gz` | the SingleStore ADBC driver, built unchanged from [singlestore-labs/singlestore-adbc-connector](https://github.com/singlestore-labs/singlestore-adbc-connector) |
+| `libadbc_driver_singlestore-linux-x64.so.gz` | the SingleStore driver, built unchanged from [singlestore-labs/singlestore-adbc-connector](https://github.com/singlestore-labs/singlestore-adbc-connector) |
 | `driver-LICENSES-linux-x64.txt.gz` | the licence texts of everything built into that driver |
 | `SHA256SUMS.txt` | the sha256 of the three files above |
 

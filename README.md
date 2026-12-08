@@ -66,17 +66,29 @@ Screenshots of the editor on the fixture projects that the end-to-end run opens.
 
 ## Install
 
-The package is built for Linux on x86-64 (glibc 2.34 or newer: Debian 12, Ubuntu 22.04, RHEL/UBI 9 and 10, and the team's devcontainer).
+The package is built for Linux on x86-64 (glibc 2.34 or newer: Debian 12, Ubuntu 22.04, RHEL/UBI 9 and 10, and the team's devcontainer). It also works in a dev container, in WSL and over Remote-SSH, from a desktop of any system: the extension runs on the Linux side.
+
+Install it from the Visual Studio Code Marketplace: search for *dbt S2* in the Extensions view, or run
+
+```sh
+code --install-extension jimvekemans.dbt-s2
+```
+
+Before 0.9.1 the extension was installed from a `.vsix` as `dbt-s2.dbt-s2`; uninstall that one first (`code --uninstall-extension dbt-s2.dbt-s2`), or both would run. Inside a devcontainer, install it in the container (the Extensions view offers *Install in Dev Container*).
+
+**What is downloaded, when, and how it is checked.** The package is under 1 MB and holds neither the server nor the SingleStore driver. The server (`dbt-s2`) is downloaded the first time a project starts, once after an install or an update; the status bar says `dbt S2 · downloading server` meanwhile. The driver is downloaded the first time you go live, after you accept the prompt that names the connection. Both come from the releases of `github.com/jimvekemans/dbt-s2` over https, or from the mirror named in `dbtS2.server.downloadBaseUrl`. The package carries the sha256 of each file, of the download and of the file it unpacks to, and its length. A download is unpacked to a temporary file, checked, and only then put in place under the extension's own storage; a file that does not match is discarded, and the message names it: `dbt-s2-linux-x64.gz arrived damaged: its checksum does not match`. Files of an older version are removed. A server download that fails shows `dbt S2 · server not found`, with the reason in the tooltip and the log; *dbt S2: Download Server and SingleStore Driver* (also in the status bar menu) tries again, and fetches both at any time.
+
+**For a computer that cannot reach GitHub,** build the package that carries the server and the driver (`scripts/package.sh --mode bundled`, see [Build, test and package](#build-test-and-package)) and install the `.vsix` from the command line or from the Extensions view (`...` menu, *Install from VSIX...*):
 
 ```sh
 code --install-extension dbt-s2-linux-x64-0.9.1.vsix
 ```
 
-or, in VS Code: Extensions view, `...` menu, *Install from VSIX...*. Inside a devcontainer, install it in the container (the Extensions view offers *Install in Dev Container*).
+It needs no download. Another way: `dbtS2.server.autoDownload: false` with `dbtS2.server.path` and `dbtS2.live.driverPath` naming copies you have.
 
 Open a folder that holds a `dbt_project.yml`. The status bar shows `dbt S2 · reading`, then `dbt S2 · <n> models · <share> certain · offline`: the share of columns traced with certainty. Click it for target, reindex, coverage report, log and *Go live*.
 
-If the project declares packages that are not in `dbt_packages`, one notification offers to install them (the same download as `dbt deps`; the only time dbt S2 uses the network).
+If the project declares packages that are not in `dbt_packages`, one notification offers to install them (the same download as `dbt deps`). Apart from that and the downloads above, dbt S2 uses the network only in live mode.
 
 ## Writing models
 
@@ -137,20 +149,22 @@ All settings are optional; a fresh checkout works with none.
 | `dbtS2.dbt.buildArgs` | none | Extra arguments for every run, after the ones dbt S2 gives; a flag here wins over dbt S2's (`["--defer", "--state", "prod-artifacts"]`). When a workspace sets a target here (`--target` or `-t`), dbt S2 asks before the first dbt command in that folder, and again for another target. |
 | `dbtS2.lineage.depth` | 1 | Models shown on each side of the centre when the Lineage panel opens. |
 | `dbtS2.lint.disabledRules` | none | Lint rules that are not reported in this workspace, by id: `["shard-key", "select-star"]`. Takes effect at once. |
-| `dbtS2.server.path` | bundled binary | Path to another `dbt-s2` binary; else the bundled one, else `dbt-s2` on `PATH`. |
+| `dbtS2.server.path` | bundled or downloaded binary | Path to another `dbt-s2` binary; else the bundled one, else the one dbt S2 downloaded, else `dbt-s2` on `PATH`. |
+| `dbtS2.server.autoDownload` | true | Download the server when it first starts, and the SingleStore driver when you first go live. Off: only *dbt S2: Download Server and SingleStore Driver* downloads them. |
+| `dbtS2.server.downloadBaseUrl` | the releases of `jimvekemans/dbt-s2` on GitHub | Where the downloads come from, for a mirror: an https address of the folder that holds the `v<version>` folders of the release files (`http` only to this computer). |
 | `dbtS2.live.rowLimit` | 200 | Rows a preview shows at most: 50, 200, 1,000 or 5,000. The Results panel can change it for the session. |
 | `dbtS2.live.timeoutSeconds` | 60 | Seconds (1 to 600) after which a preview is stopped, on the warehouse too. |
-| `dbtS2.live.driverPath` | bundled driver | The SingleStore driver file used when going live; else the bundled one, else the one in `/usr/local/lib/dbt`. |
+| `dbtS2.live.driverPath` | bundled or downloaded driver | The SingleStore driver file used when going live; else the bundled one, else the one in `/usr/local/lib/dbt`, else the one dbt S2 downloaded. |
 | `dbtS2.live.fallbackTarget` | none | A target of your dbt profile whose tables a preview, check, explain or profile reads when an upstream model is not built on the active target, for example the team's nightly build `run`. Empty: a missing upstream model is computed on the fly, at most 20. Does not switch live mode on. |
 | `dbtS2.live.checkOnSave` | true | While live, ask SingleStore after each save of a model whether it accepts the model's SQL, and with which columns: its problems appear on the template, its types in hover. Does not switch live mode on. |
 
-`dbtS2.server.path`, `dbtS2.live.driverPath`, `dbtS2.format.sqlfmtPath` and `dbtS2.dbt.path` name code that dbt S2 runs, so only your user settings can set them; a workspace, and so a cloned repository, cannot. For the same reason `PATH` and the names that start with `LD_` come from your shell only: dbt S2 leaves them out of the `.env` files and of `dbtS2.env`, and the output channel names each one it left out, never its value.
+`dbtS2.server.path`, `dbtS2.live.driverPath`, `dbtS2.format.sqlfmtPath` and `dbtS2.dbt.path` name code that dbt S2 runs, and `dbtS2.server.autoDownload` and `dbtS2.server.downloadBaseUrl` decide where it comes from, so only your user settings can set them; a workspace, and so a cloned repository, cannot. For the same reason `PATH` and the names that start with `LD_` come from your shell only: dbt S2 leaves them out of the `.env` files and of `dbtS2.env`, and the output channel names each one it left out, never its value.
 
 A repository's settings file (`.vscode/settings.json`) can set `dbtS2.live.fallbackTarget` and `dbtS2.live.checkOnSave`, so that a team shares them; both have the scope `resource`, so a multi-root workspace can set them for each folder. Neither one switches live mode on, and a change is used at the next save or request, without a restart.
 
 The editing settings (`completion.modelsAsRef`, `format.*`, `inlayHints.starColumns`) take effect at once, without a restart.
 
-Changing `dbtS2.target`, `profilesDir`, `vars`, `env`, `envFile` or `server.path`, or one of the `.env` files, restarts the server; a new driver path is used after *dbt S2: Restart Server*. A restarted server is offline until you go live again.
+Changing `dbtS2.target`, `profilesDir`, `vars`, `env`, `envFile` or `server.path`, or one of the `.env` files, restarts the server; a new driver path is used after *dbt S2: Restart Server*. A restarted server is offline until you go live again. A server that could not be downloaded starts again when `server.autoDownload` or `server.downloadBaseUrl` changes.
 
 ## What "offline" means
 
@@ -231,7 +245,7 @@ dbt-s2 relations --project .                  # where each model lives under the
 
 Exit codes of the live commands: 0 rows or report; 1 nothing sent, rejected or stopped at the time limit; 3 cannot connect.
 
-The driver is the SingleStore ADBC driver, built unchanged from `singlestore-labs/singlestore-adbc-connector` and bundled as `server/lib/dbt/libadbc_driver_singlestore.so` with the licence texts of everything in it (`LICENSES.txt` beside it).
+The driver is the SingleStore ADBC driver, built unchanged from `singlestore-labs/singlestore-adbc-connector`. It is downloaded the first time you go live, or bundled in the offline package as `server/lib/dbt/libadbc_driver_singlestore.so`, with the licence texts of everything in it (`LICENSES.txt` beside it).
 
 ## Lints
 
@@ -303,7 +317,7 @@ dbt-s2 chunks customer_orders --project . [--format json]
 - **The checks for forms SingleStore refuses do not see what Jinja writes.** `with rollup`, `ilike`, `qualify`, `->`, `->>`, `create or replace table` and `view`, `top`, `fetch` and a `left join` without `on` are reported where they are typed in the file, not where a macro or a tag produces them.
 - **Procedure, function and pipeline files are read, not edited.** They get an outline, hover and completion, but no rename and no code actions, and they are not formatted, because `sqlfmt` would change them. When one is broken, the problem is in the parser's own wording. A byte order mark at the start of the file gives false problems.
 - **One project per window** is the supported setup. A workspace with several `dbt_project.yml` files starts one server per project as you open its files; that works, at the cost of one server process and index per project.
-- **Linux x86-64 only** for the bundled server.
+- **Linux x86-64 only** for the server.
 - **Second visits re-read the project.** On a project of about 1,900 models the status bar reaches ready about 5 seconds after opening, the first time and later ones alike.
 - **Types offline come from what the project declares.** A column copied from a source has a type only when the source's YAML gives its `data_type`; a computed one when SingleStore's result was measured for that function and those argument types. On a real project of 1,881 models that is 30% of model columns offline; *Sync Catalog from Warehouse* gives the rest their warehouse type. A card says "Type not known offline" rather than guess.
 - **Where a file reads the environment, cards say less than they could.** There, a setting that is not written as a literal (one that a macro sets, too) shows as "not shown", and the lint rules that need it say nothing for that model; a model that comes from a package is treated the same way. Not caught: a value that a macro of the project puts into an error message it raises, and a setting passed through a `**dict` whose value equals the default.
