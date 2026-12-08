@@ -29,7 +29,20 @@ pub struct PlanNode {
     pub actual_millis: Option<u64>,
     pub scan: Option<ScannedTable>,
     pub flag: Option<PlanFlag>,
+    /// The engine's cost of a step that moves rows.
+    pub estimated_cost: Option<u64>,
+    /// From a profile: what the step sent over the network.
+    pub network_bytes: Option<u64>,
+    /// Every value the engine gave for the step but its inputs, by name.
+    pub fields: Vec<PlanField>,
     pub children: Vec<PlanNode>,
+}
+
+/// One value of a step, in text: `est_table_rows` `400000`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlanField {
+    pub name: String,
+    pub value: String,
 }
 
 /// The table a scan reads; a scan of a step's own result (`TableScan r2`) has none.
@@ -165,6 +178,11 @@ fn read_node(step: &Map<String, Value>) -> PlanNode {
         actual_millis: step
             .get("actual_total_time")
             .and_then(|time| number(time.get("value"))),
+        estimated_cost: number(step.get("est_select_cost")),
+        network_bytes: step
+            .get("network_traffic")
+            .and_then(|traffic| number(traffic.get("value"))),
+        fields: read_fields(step),
         operator,
         scan,
         flag,
@@ -201,6 +219,149 @@ fn describe_detail(
         parts.push(format!("AS {alias}"));
     }
     (!parts.is_empty()).then(|| parts.join(" · "))
+}
+
+/// What a field is counted in. The engine's own text profile shows these units
+/// (`exec_time: 5ms`, `network_traffic: 999.744995 KB` for a value of 999745).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Unit {
+    Plain,
+    Milliseconds,
+    Bytes,
+}
+
+impl Unit {
+    fn of_field(name: &str) -> Unit {
+        match name {
+            "actual_total_time" | "network_time" | "start_time" | "end_time" => {
+                Unit::Milliseconds
+            }
+            "network_traffic" | "memory_usage" => Unit::Bytes,
+            _ => Unit::Plain,
+        }
+    }
+
+    fn follow(self, quantity: String) -> String {
+        match self {
+            Unit::Plain => quantity,
+            Unit::Milliseconds => format!("{quantity} ms"),
+            Unit::Bytes => format!("{quantity} bytes"),
+        }
+    }
+}
+
+/// Each value of a step but its inputs, by name; a value of nothing is none.
+fn read_fields(step: &Map<String, Value>) -> Vec<PlanField> {
+    step.iter()
+        .filter(|(name, _)| name.as_str() != "inputs")
+        .filter_map(|(name, value)| {
+            let described = match name.as_str() {
+                "out" => describe_outputs(value),
+                _ => describe_value(value, Unit::of_field(name)),
+            };
+            described.map(|value| PlanField {
+                name: name.clone(),
+                value,
+            })
+        })
+        .collect()
+}
+
+fn describe_value(value: &Value, unit: Unit) -> Option<String> {
+    match value {
+        Value::Null => None,
+        Value::Bool(yes) => Some(if *yes { "yes" } else { "no" }.to_string()),
+        Value::Number(number) => Some(unit.follow(format_number(number))),
+        Value::String(text) => (!text.is_empty()).then(|| text.clone()),
+        Value::Array(items) => describe_list(items, unit),
+        Value::Object(object) if object.contains_key("value") => {
+            describe_spread(object, unit)
+        }
+        Value::Object(object) => describe_pairs(object, unit),
+    }
+}
+
+fn describe_list(items: &[Value], unit: Unit) -> Option<String> {
+    let separator = match items.iter().any(Value::is_object) {
+        true => "; ",
+        false => ", ",
+    };
+    let described: Vec<String> = items
+        .iter()
+        .filter_map(|item| describe_value(item, unit))
+        .collect();
+    (!described.is_empty()).then(|| described.join(separator))
+}
+
+fn describe_pairs(object: &Map<String, Value>, unit: Unit) -> Option<String> {
+    let pairs: Vec<String> = object
+        .iter()
+        .filter_map(|(key, value)| {
+            describe_value(value, unit).map(|text| format!("{key} {text}"))
+        })
+        .collect();
+    (!pairs.is_empty()).then(|| pairs.join(", "))
+}
+
+/// A step's `out` list: `SUM(o.amount) AS amount`, `c.region`.
+fn describe_outputs(outputs: &Value) -> Option<String> {
+    let columns: Vec<String> = outputs
+        .as_array()?
+        .iter()
+        .filter_map(describe_output)
+        .collect();
+    (!columns.is_empty()).then(|| columns.join(", "))
+}
+
+fn describe_output(output: &Value) -> Option<String> {
+    let projection = output
+        .get("projection")?
+        .as_str()
+        .filter(|projection| !projection.is_empty())?;
+    Some(match output.get("alias").and_then(Value::as_str) {
+        Some(alias) if !alias.is_empty() && alias != projection => {
+            format!("{projection} AS {alias}")
+        }
+        _ => projection.to_string(),
+    })
+}
+
+/// `50,000 (avg 6,250, max 50,000 at partition 7, std dev 16,535.95)`: a total, then
+/// how the partitions shared it.
+fn describe_spread(spread: &Map<String, Value>, unit: Unit) -> Option<String> {
+    let quantity = |key: &str| describe_value(spread.get(key)?, unit);
+    let busiest = |max: String| match spread.get("maxPartition") {
+        Some(Value::Number(partition)) => {
+            format!("max {max} at partition {}", format_number(partition))
+        }
+        _ => format!("max {max}"),
+    };
+    let mut parts = Vec::new();
+    parts.extend(quantity("avg").map(|avg| format!("avg {avg}")));
+    parts.extend(quantity("max").map(busiest));
+    parts.extend(quantity("stddev").map(|spread| format!("std dev {spread}")));
+    let total = quantity("value")?;
+    Some(match parts.is_empty() {
+        true => total,
+        false => format!("{total} ({})", parts.join(", ")),
+    })
+}
+
+/// `1,200`, `-3`, `0.5`: at most two decimals.
+fn format_number(number: &serde_json::Number) -> String {
+    if let Some(whole) = number.as_u64() {
+        return group_thousands(whole);
+    }
+    let rounded = format!("{:.2}", number.as_f64().unwrap_or_default());
+    let (whole, fraction) = rounded.split_once('.').unwrap_or((&rounded, ""));
+    let (sign, digits) = whole
+        .strip_prefix('-')
+        .map_or(("", whole), |rest| ("-", rest));
+    let digits = digits.parse().map_or(digits.to_string(), group_thousands);
+    match fraction.trim_end_matches('0') {
+        "" => format!("{sign}{digits}"),
+        fraction => format!("{sign}{digits}.{fraction}"),
+    }
 }
 
 fn text(step: &Map<String, Value>, key: &str) -> Option<String> {

@@ -13,7 +13,7 @@ use s2_live::{
     render_result_header, resolve_statement,
 };
 use s2_project::NodeId;
-use s2_queryplan::{PlanFlag, PlanNode, describe_flag};
+use s2_queryplan::{PlanFlag, PlanNode, ScannedTable, describe_flag};
 use s2_warehouse::{
     ConnectionDetails, ReadOnlySql, WarehouseError, prepare_read_only_statement,
 };
@@ -22,8 +22,8 @@ use crate::analysis::Analysis;
 use crate::check::describe_checked_connection;
 use crate::preview::{CancelToken, LiveConnection, prepare_scope};
 use crate::protocol::{
-    PlanFlagName, PlanKind, PlanOutcome, PlanParams, PlanResult, PlanStep,
-    PreviewProblem,
+    FileLocation, PlanField, PlanFlagName, PlanKind, PlanOutcome, PlanParams,
+    PlanResult, PlanStep, PlanTable, PreviewProblem,
 };
 use crate::scratch_run::ScratchStatement;
 
@@ -291,11 +291,19 @@ fn send_plan(
     };
     result.outcome = PlanOutcome::Plan;
     result.header = describe_plan_header(&facts, job.kind, &read);
+    let locate = |scan: &ScannedTable| {
+        let database = scan.database.as_deref()?;
+        let node = find_node_of_relation(
+            &job.analysis,
+            &RelationKey::new(database, &scan.table),
+        )?;
+        job.analysis.node_location(&node)
+    };
     result.steps = read
         .tree
         .roots
         .iter()
-        .map(|root| convert_step(root, &job.analysis))
+        .map(|root| convert_step(root, &locate))
         .collect();
     if job.kind == PlanKind::Explain {
         result.profile_prompt = Some(render_profile_prompt(
@@ -413,15 +421,10 @@ fn problem(message: String) -> PreviewProblem {
     }
 }
 
-fn convert_step(node: &PlanNode, analysis: &Analysis) -> PlanStep {
-    let location = node
-        .scan
-        .as_ref()
-        .and_then(|scan| {
-            let database = scan.database.as_deref()?;
-            find_node_of_relation(analysis, &RelationKey::new(database, &scan.table))
-        })
-        .and_then(|node| analysis.node_location(&node));
+fn convert_step(
+    node: &PlanNode,
+    locate: &dyn Fn(&ScannedTable) -> Option<FileLocation>,
+) -> PlanStep {
     PlanStep {
         operator: node.operator.clone(),
         detail: node.detail.clone(),
@@ -433,11 +436,27 @@ fn convert_step(node: &PlanNode, analysis: &Analysis) -> PlanStep {
             PlanFlag::Broadcast => PlanFlagName::Broadcast,
         }),
         finding: node.flag.map(|flag| describe_flag(node, flag)),
-        location,
+        location: node.scan.as_ref().and_then(locate),
+        table: node.scan.as_ref().map(|scan| PlanTable {
+            database: scan.database.clone(),
+            table: scan.table.clone(),
+            alias: scan.alias.clone(),
+            estimated_rows: scan.estimated_table_rows,
+        }),
+        estimated_cost: node.estimated_cost,
+        network_bytes: node.network_bytes,
+        fields: node
+            .fields
+            .iter()
+            .map(|field| PlanField {
+                name: field.name.clone(),
+                value: field.value.clone(),
+            })
+            .collect(),
         children: node
             .children
             .iter()
-            .map(|child| convert_step(child, analysis))
+            .map(|child| convert_step(child, locate))
             .collect(),
     }
 }
@@ -457,4 +476,133 @@ fn find_node_of_relation(
         .enabled_nodes()
         .find(|node| same(&node.relation))
         .map(|node| node.id.clone())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use s2_queryplan::{read_explain_json, read_profile_json};
+
+    fn fixture(name: &str) -> String {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/live")
+            .join(name);
+        std::fs::read_to_string(path).unwrap()
+    }
+
+    fn find_step<'a>(step: &'a PlanStep, operator: &str) -> Option<&'a PlanStep> {
+        (step.operator == operator).then_some(step).or_else(|| {
+            step.children
+                .iter()
+                .find_map(|child| find_step(child, operator))
+        })
+    }
+
+    fn no_file(_: &ScannedTable) -> Option<FileLocation> {
+        None
+    }
+
+    #[test]
+    fn a_step_carries_what_a_card_shows() {
+        let tree = read_profile_json(&fixture("profile_repartition.json")).unwrap();
+        let root = convert_step(&tree.roots[0], &no_file);
+        let broadcast = find_step(&root, "Broadcast").unwrap();
+        assert_eq!(broadcast.network_bytes, Some(999_745));
+        assert_eq!(
+            broadcast
+                .fields
+                .iter()
+                .find(|field| field.name == "distribution"),
+            Some(&PlanField {
+                name: "distribution".to_string(),
+                value: "tree".to_string(),
+            })
+        );
+        let customers = &broadcast.children[0];
+        assert_eq!(
+            customers.table,
+            Some(PlanTable {
+                database: Some("dbt_s2_fixture".to_string()),
+                table: "customers".to_string(),
+                alias: Some("c".to_string()),
+                estimated_rows: Some(50_000),
+            })
+        );
+        assert_eq!(find_step(&root, "Project").unwrap().table, None);
+        let explained =
+            read_explain_json(&fixture("explain_repartition.json")).unwrap();
+        let root = convert_step(&explained.roots[0], &no_file);
+        assert_eq!(
+            find_step(&root, "Repartition").unwrap().estimated_cost,
+            Some(846_429)
+        );
+        assert_eq!(find_step(&root, "Gather").unwrap().estimated_cost, None);
+    }
+
+    fn gather_located_scans(step: &PlanStep, found: &mut Vec<(String, String)>) {
+        if let (Some(at), Some(table)) = (&step.location, &step.table) {
+            found.push((table.table.clone(), at.uri.clone()));
+        }
+        for child in &step.children {
+            gather_located_scans(child, found);
+        }
+    }
+
+    #[test]
+    fn a_scan_is_located_by_the_caller() {
+        let tree = read_explain_json(&fixture("explain_repartition.json")).unwrap();
+        let locate = |scan: &ScannedTable| {
+            (scan.table == "orders").then(|| FileLocation {
+                uri: "file:///shop/models/orders.sql".to_string(),
+                range: Default::default(),
+            })
+        };
+        let root = convert_step(&tree.roots[0], &locate);
+        let mut found = Vec::new();
+        gather_located_scans(&root, &mut found);
+        assert_eq!(
+            found,
+            [(
+                "orders".to_string(),
+                "file:///shop/models/orders.sql".to_string()
+            )]
+        );
+    }
+
+    fn read_golden_steps(name: &str) -> String {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/live/goldens")
+            .join(name);
+        std::fs::read_to_string(path).unwrap()
+    }
+
+    /// The extension's tests and its dev page draw these.
+    #[test]
+    fn the_recorded_plans_are_sent_as_the_golden_steps() {
+        let recorded = [
+            ("explain_repartition.json", "plan_steps_explain.json"),
+            ("profile_repartition.json", "plan_steps_profile.json"),
+        ];
+        for (plan, golden) in recorded {
+            let json = fixture(plan);
+            let tree = match plan.starts_with("profile") {
+                true => read_profile_json(&json),
+                false => read_explain_json(&json),
+            }
+            .unwrap();
+            let sent: Vec<PlanStep> = tree
+                .roots
+                .iter()
+                .map(|root| convert_step(root, &no_file))
+                .collect();
+            let expected = read_golden_steps(golden);
+            assert_eq!(
+                format!("{}\n", serde_json::to_string_pretty(&sent).unwrap()),
+                expected,
+                "{golden}"
+            );
+            let read_back: Vec<PlanStep> = serde_json::from_str(&expected).unwrap();
+            assert_eq!(read_back, sent);
+        }
+    }
 }

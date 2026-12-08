@@ -528,6 +528,85 @@ explained on. A model computed on the fly that changed is among what the model r
 Not run: {model}, what it reads or the connection changed since it was explained. Explain it again, then profile it.
 ```
 
+## plan-diagram
+
+The diagram of a plan, in an editor tab titled `Query Plan · {model}`. Every card says what
+the step does in plain words; the engine's own name for it sits under the words. Tests
+compare the first block with the words the diagram uses (`Engine name: words`), the second
+with the lines the cards of the recorded plan show, the third with the rest of the diagram's
+sentences (`key: text`). A name the first block does not list reads as its CamelCase words
+(`QuantumFold` is `Quantum fold`).
+
+```
+Gather: Gather rows from the leaves
+GatherMerge: Gather sorted rows from the leaves
+Repartition: Regroup rows across leaves
+Broadcast: Copy rows to every leaf
+ColumnStoreScan: Read a columnstore table
+TableScan: Read a table
+IndexRangeScan: Read a range of an index
+IndexSeek: Look rows up in an index
+HashJoin: Join rows with a hash table
+NestedLoopJoin: Join rows one by one
+MergeJoin: Join two sorted inputs
+HashTableBuild: Build the hash table
+HashTableProbe: Look rows up in the hash table
+HashGroupBy: Group rows with a hash table
+StreamingGroupBy: Group rows that arrive sorted
+ShuffleGroupBy: Group rows (shuffle group by)
+Aggregate: Aggregate rows
+Distinct: Remove duplicate rows
+Project: Choose and compute columns
+Filter: Keep the rows that match
+Sort: Sort rows
+TopSort: Sort rows and keep the first
+Top: Keep the first rows
+Limit: Keep the first rows
+Window: Compute window functions
+UnionAll: Stack results
+Union: Combine results without duplicates
+```
+
+A scan of a step's own result (`TableScan r2`) reads no table: `Read an intermediate result`.
+Rows of a profile are counted by the engine; the estimate follows when it is known. A time
+reads `{ms} ms`, then its share of every step's time, `less than 1%` below half a percent and
+none for a step that took no time. A size reads in bytes below 1,000, then `KB`, `MB`, `GB`.
+
+```
+400,000 rows (estimated)
+800,000 rows
+estimated 400,000
+8 ms · 40% of the time
+0 ms
+999.7 KB sent over the network
+189 bytes sent over the network
+Moves rows between leaves
+inner join
+```
+
+```
+title: Query Plan · {model}
+none: Choose Explain above a model or a scratch SQL statement to see SingleStore's plan here.
+explaining: Explaining…
+profiling: Profiling…
+moves: {n} steps move rows between leaves
+moves-one: 1 step moves rows between leaves
+profile: Profile…
+profile-hint: Run the whole statement and show what each step did
+raw: Open raw plan
+details: Details of the step
+close: Close details
+open-model: Open {file}
+all-values: Every value SingleStore gave for this step
+legend-read: Reads tables
+legend-join: Joins
+legend-group: Groups
+legend-shape: Shapes rows
+legend-move: Moves rows between leaves
+diagram: Query plan
+help: The up, down, left and right keys move between steps: up to the step it feeds, down to a step that feeds it, left and right along a row. Enter shows the step's details.
+```
+
 ## refusal reasons
 
 What the guard says for each reason, after `Not sent: `. `<…>` is filled in.

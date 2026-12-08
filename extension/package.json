@@ -188,6 +188,12 @@
         "icon": "$(type-hierarchy-sub)"
       },
       {
+        "command": "dbtS2.showPlanDiagram",
+        "title": "Show Query Plan Diagram",
+        "category": "dbt S2",
+        "icon": "$(type-hierarchy)"
+      },
+      {
         "command": "dbtS2.profile",
         "title": "Profile Model",
         "category": "dbt S2",
@@ -432,6 +438,11 @@
         }
       ],
       "view/title": [
+        {
+          "command": "dbtS2.showPlanDiagram",
+          "when": "view == dbtS2.queryPlan",
+          "group": "navigation@0"
+        },
         {
           "command": "dbtS2.profile",
           "when": "view == dbtS2.queryPlan",

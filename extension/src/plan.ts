@@ -6,12 +6,15 @@ import { EXPLAIN_COMMAND, EXPLAIN_QUERY, PROFILE_QUERY } from "./generated/metho
 import type { PlanParams } from "./generated/PlanParams";
 import type { PlanResult } from "./generated/PlanResult";
 import type { PlanStep } from "./generated/PlanStep";
+import { viewOf } from "./planBridge";
 import { NOT_LIVE } from "./liveText";
+import { describeMoves, PLAN_TEXT } from "./planCards";
+import { PlanDiagram } from "./planPanel";
 import { gatherFindings, stepDescription, stepLabel } from "./planText";
 import type { ProjectServer, Projects } from "./projects";
 import { errorText } from "./reportDocuments";
 
-type Node = { type: "step"; step: PlanStep } | { type: "message"; text: string; tooltip?: string; icon: string };
+type Node = { type: "step"; step: PlanStep; path: number[] } | { type: "message"; text: string; tooltip?: string; icon: string };
 
 interface Asked {
   server: ProjectServer;
@@ -28,12 +31,23 @@ export class QueryPlan implements vscode.TreeDataProvider<Node>, vscode.Disposab
   private message: Node | undefined;
   private asked: Asked | undefined;
   private running: vscode.CancellationTokenSource | undefined;
+  private readonly diagram: PlanDiagram;
   private readonly disposables: vscode.Disposable[] = [];
 
-  constructor(private readonly projects: Projects) {
+  constructor(
+    extensionUri: vscode.Uri,
+    private readonly projects: Projects,
+  ) {
     this.view = vscode.window.createTreeView("dbtS2.queryPlan", { treeDataProvider: this, showCollapseAll: true });
+    this.diagram = new PlanDiagram(extensionUri, { profile: () => void this.profile(), openRaw: () => void this.openRaw() });
     this.disposables.push(
       this.view,
+      this.diagram,
+      this.view.onDidChangeSelection((event) => {
+        const picked = event.selection[0];
+        if (picked?.type === "step") this.diagram.select(picked.path);
+      }),
+      vscode.commands.registerCommand("dbtS2.showPlanDiagram", () => this.showDiagram()),
       vscode.commands.registerCommand(EXPLAIN_COMMAND, (arg?: unknown, line?: unknown, character?: unknown) => this.explainIn(arg, line, character)),
       vscode.commands.registerCommand("dbtS2.profile", () => this.profile()),
       vscode.commands.registerCommand("dbtS2.openRawPlan", () => this.openRaw()),
@@ -89,7 +103,7 @@ export class QueryPlan implements vscode.TreeDataProvider<Node>, vscode.Disposab
     const fallbackTarget = settings.get<string>("live.fallbackTarget")?.trim();
     if (fallbackTarget) params.fallbackTarget = fallbackTarget;
     await vscode.commands.executeCommand("dbtS2.queryPlan.focus");
-    this.show({ type: "message", text: method === PROFILE_QUERY ? "Profiling…" : "Explaining…", icon: "loading~spin" });
+    this.show({ type: "message", text: method === PROFILE_QUERY ? PLAN_TEXT.profiling : PLAN_TEXT.explaining, icon: "loading~spin" });
     try {
       const result = await server.request<PlanResult>(method, params, cancel.token);
       if (this.running !== cancel) return;
@@ -97,6 +111,8 @@ export class QueryPlan implements vscode.TreeDataProvider<Node>, vscode.Disposab
       this.message = undefined;
       this.view.message = result.header;
       this.changed.fire(undefined);
+      if (result.outcome === "plan") this.diagram.show(result);
+      else this.diagram.follow(viewOf(result));
     } catch (error) {
       if (this.running === cancel) this.show({ type: "message", text: errorText(error), icon: "error" });
     } finally {
@@ -110,6 +126,12 @@ export class QueryPlan implements vscode.TreeDataProvider<Node>, vscode.Disposab
     this.result = undefined;
     this.view.message = undefined;
     this.changed.fire(undefined);
+    if (message.type === "message") this.diagram.follow({ kind: "message", text: message.text, working: message.icon.startsWith("loading") });
+  }
+
+  private showDiagram(): void {
+    if (this.result?.outcome === "plan") this.diagram.show(this.result);
+    else this.diagram.reveal();
   }
 
   private async openRaw(): Promise<void> {
@@ -129,7 +151,7 @@ export class QueryPlan implements vscode.TreeDataProvider<Node>, vscode.Disposab
   }
 
   getChildren(node?: Node): Node[] {
-    if (node) return node.type === "step" ? node.step.children.map((step) => ({ type: "step", step })) : [];
+    if (node) return node.type === "step" ? node.step.children.map((step, index) => ({ type: "step", step, path: [...node.path, index] })) : [];
     if (this.message) return [this.message];
     const result = this.result;
     if (!result) return [];
@@ -138,8 +160,8 @@ export class QueryPlan implements vscode.TreeDataProvider<Node>, vscode.Disposab
       return [{ type: "message", text, tooltip: result.problem?.command ?? undefined, icon: "warning" }];
     }
     const findings = gatherFindings(result.steps).length;
-    const steps: Node[] = result.steps.map((step) => ({ type: "step", step }));
-    return findings === 0 ? steps : [{ type: "message", text: `${findings} ${findings === 1 ? "step moves" : "steps move"} rows between leaves`, icon: "warning" }, ...steps];
+    const steps: Node[] = result.steps.map((step, index) => ({ type: "step", step, path: [index] }));
+    return findings === 0 ? steps : [{ type: "message", text: describeMoves(findings), icon: "warning" }, ...steps];
   }
 
   getTreeItem(node: Node): vscode.TreeItem {

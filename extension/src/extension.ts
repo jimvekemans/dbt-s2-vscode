@@ -47,7 +47,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<DbtS2A
     live,
     trace,
     new Checks(projects),
-    new QueryPlan(projects),
+    new QueryPlan(context.extensionUri, projects),
     new ResultsPanel(context.extensionUri, projects, live, trace),
     new LineagePanel(context.extensionUri, projects),
     new CompiledSqlViews(projects),

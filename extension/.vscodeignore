@@ -9,6 +9,8 @@
 !out/webview/main.css
 !out/webview/results.js
 !out/webview/results.css
+!out/webview/plan.js
+!out/webview/plan.css
 !server/lib/dbt/libadbc_driver_singlestore.so
 !server/lib/dbt/LICENSES.txt
 !server/bin/dbt-s2

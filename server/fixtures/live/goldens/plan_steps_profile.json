@@ -1,0 +1,1110 @@
+[
+  {
+    "operator": "Gather",
+    "detail": "AS remote_0",
+    "estimatedRows": 7,
+    "actualRows": 7,
+    "actualMillis": 0,
+    "flag": null,
+    "finding": null,
+    "location": null,
+    "table": null,
+    "estimatedCost": null,
+    "networkBytes": 189,
+    "fields": [
+      {
+        "name": "actual_row_count",
+        "value": "7 (avg 0, max 0 at partition 0, std dev 0)"
+      },
+      {
+        "name": "actual_total_time",
+        "value": "0 ms"
+      },
+      {
+        "name": "alias",
+        "value": "remote_0"
+      },
+      {
+        "name": "create_mbc_context",
+        "value": "0 (avg 0, max 0 at partition 0, std dev 0)"
+      },
+      {
+        "name": "end_time",
+        "value": "72 ms"
+      },
+      {
+        "name": "est_rows",
+        "value": "7"
+      },
+      {
+        "name": "est_rows_source",
+        "value": "JOIN"
+      },
+      {
+        "name": "executor",
+        "value": "Gather"
+      },
+      {
+        "name": "fr_track_hash",
+        "value": "16385938250506863747"
+      },
+      {
+        "name": "fr_track_table_id",
+        "value": "3"
+      },
+      {
+        "name": "generating_query_mpl",
+        "value": "0 (avg 0, max 0 at partition 0, std dev 0)"
+      },
+      {
+        "name": "generating_user_function_mpl",
+        "value": "0 (avg 0, max 0 at partition 0, std dev 0)"
+      },
+      {
+        "name": "keyId",
+        "value": "4,295,163,904"
+      },
+      {
+        "name": "mbc_emission",
+        "value": "5 (avg 5, max 5 at partition 0, std dev 0)"
+      },
+      {
+        "name": "network_time",
+        "value": "0 ms"
+      },
+      {
+        "name": "network_traffic",
+        "value": "189 bytes"
+      },
+      {
+        "name": "optimizer_distributed_optimizations",
+        "value": "0 (avg 0, max 0 at partition 0, std dev 0)"
+      },
+      {
+        "name": "optimizer_enumerate_temporary_tables",
+        "value": "0 (avg 0, max 0 at partition 0, std dev 0)"
+      },
+      {
+        "name": "optimizer_query_rewrites",
+        "value": "0 (avg 0, max 0 at partition 0, std dev 0)"
+      },
+      {
+        "name": "optimizer_setting_up_subselect",
+        "value": "0 (avg 0, max 0 at partition 0, std dev 0)"
+      },
+      {
+        "name": "parallelism_level",
+        "value": "sub_partition"
+      },
+      {
+        "name": "parse_query",
+        "value": "2 (avg 2, max 2 at partition 0, std dev 0)"
+      },
+      {
+        "name": "partitions",
+        "value": "all"
+      },
+      {
+        "name": "persistence_mpl",
+        "value": "6 (avg 6, max 6 at partition 0, std dev 0)"
+      },
+      {
+        "name": "ppc_check",
+        "value": "0 (avg 0, max 0 at partition 0, std dev 0)"
+      },
+      {
+        "name": "query",
+        "value": "SELECT WITH(AGG_HINT_MERGE=true, PARALLELISM_LEVEL=\"SUB_PARTITION\") `r2`.`region` AS `region`, CAST( COALESCE(SUM(`r2`.`orders`),0) AS SIGNED) AS `orders`, SUM(`r2`.`amount`) AS `amount` FROM @ `dbt_s2_fixture`.REMOTE(:: `dbt_s2_fixture`.`r2`(0) AS SELECT (1!:>varchar(20) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NULL) AS `region`,(1!:>bigint(21) NOT NULL) AS `orders`,(1!:>decimal(40,2) NULL) AS `amount`) as `r2` WITH (takeover_conn_type = 1) GROUP BY 1 /*!90623 OPTION(NO_QUERY_REWRITE=1, INTERPRETER_MODE=INTERPRET_FIRST)*/"
+      },
+      {
+        "name": "start_time",
+        "value": "45 ms"
+      },
+      {
+        "name": "total",
+        "value": "15 (avg 15, max 15 at partition 0, std dev 0)"
+      }
+    ],
+    "children": [
+      {
+        "operator": "Project",
+        "detail": null,
+        "estimatedRows": 7,
+        "actualRows": 7,
+        "actualMillis": 0,
+        "flag": null,
+        "finding": null,
+        "location": null,
+        "table": null,
+        "estimatedCost": null,
+        "networkBytes": 189,
+        "fields": [
+          {
+            "name": "actual_row_count",
+            "value": "7 (avg 0.88, max 4 at partition 4, std dev 1.36)"
+          },
+          {
+            "name": "actual_total_time",
+            "value": "0 ms (avg 0 ms, max 0 ms at partition 0, std dev 0 ms)"
+          },
+          {
+            "name": "est_rows",
+            "value": "7"
+          },
+          {
+            "name": "est_rows_source",
+            "value": "JOIN"
+          },
+          {
+            "name": "executor",
+            "value": "Project"
+          },
+          {
+            "name": "fr_track_hash",
+            "value": "16385938250506863747"
+          },
+          {
+            "name": "fr_track_table_id",
+            "value": "3"
+          },
+          {
+            "name": "keyId",
+            "value": "196,916"
+          },
+          {
+            "name": "network_time",
+            "value": "0 ms (avg 0 ms, max 0 ms at partition 0, std dev 0 ms)"
+          },
+          {
+            "name": "network_traffic",
+            "value": "189 bytes (avg 23.62 bytes, max 108 bytes at partition 4, std dev 36.82 bytes)"
+          },
+          {
+            "name": "out",
+            "value": "r2.region, CAST(COALESCE($0,0) AS SIGNED) AS orders, amount"
+          },
+          {
+            "name": "start_time",
+            "value": "71 ms (avg 71 ms, max 71 ms at partition 4, std dev 0 ms)"
+          }
+        ],
+        "children": [
+          {
+            "operator": "HashGroupBy",
+            "detail": "by r2.region",
+            "estimatedRows": null,
+            "actualRows": 7,
+            "actualMillis": 0,
+            "flag": null,
+            "finding": null,
+            "location": null,
+            "table": null,
+            "estimatedCost": null,
+            "networkBytes": null,
+            "fields": [
+              {
+                "name": "actual_row_count",
+                "value": "7 (avg 0.88, max 4 at partition 4, std dev 1.36)"
+              },
+              {
+                "name": "actual_total_time",
+                "value": "0 ms (avg 0 ms, max 0 ms at partition 0, std dev 0 ms)"
+              },
+              {
+                "name": "encoded_group_by_optimization_unsupported",
+                "value": "not a columnstore table: r2"
+              },
+              {
+                "name": "executor",
+                "value": "HashGroupBy"
+              },
+              {
+                "name": "groups",
+                "value": "r2.region"
+              },
+              {
+                "name": "keyId",
+                "value": "196,927"
+              },
+              {
+                "name": "memory_usage",
+                "value": "1,048,576 bytes (avg 131,072 bytes, max 131,072 bytes at partition 0, std dev 0 bytes)"
+              },
+              {
+                "name": "out",
+                "value": "SUM(r2.orders) AS $0, SUM(r2.amount) AS amount"
+              },
+              {
+                "name": "spill_outputted_rows",
+                "value": "0 (avg 0, max 0 at partition 0, std dev 0)"
+              },
+              {
+                "name": "start_time",
+                "value": "71 ms (avg 71 ms, max 71 ms at partition 4, std dev 0 ms)"
+              }
+            ],
+            "children": [
+              {
+                "operator": "TableScan",
+                "detail": "AS r2",
+                "estimatedRows": null,
+                "actualRows": 7,
+                "actualMillis": 0,
+                "flag": null,
+                "finding": null,
+                "location": null,
+                "table": null,
+                "estimatedCost": null,
+                "networkBytes": null,
+                "fields": [
+                  {
+                    "name": "actual_row_count",
+                    "value": "7 (avg 0.88, max 4 at partition 4, std dev 1.36)"
+                  },
+                  {
+                    "name": "actual_total_time",
+                    "value": "0 ms (avg 0 ms, max 0 ms at partition 0, std dev 0 ms)"
+                  },
+                  {
+                    "name": "alias",
+                    "value": "r2"
+                  },
+                  {
+                    "name": "end_time",
+                    "value": "71 ms (avg 71 ms, max 71 ms at partition 0, std dev 0 ms)"
+                  },
+                  {
+                    "name": "est_filtered",
+                    "value": "7"
+                  },
+                  {
+                    "name": "est_filtered_source",
+                    "value": "DEFAULT"
+                  },
+                  {
+                    "name": "est_table_rows",
+                    "value": "7"
+                  },
+                  {
+                    "name": "executor",
+                    "value": "TableScan"
+                  },
+                  {
+                    "name": "keyId",
+                    "value": "4,295,229,440"
+                  },
+                  {
+                    "name": "start_time",
+                    "value": "71 ms (avg 71 ms, max 71 ms at partition 4, std dev 0 ms)"
+                  },
+                  {
+                    "name": "storage",
+                    "value": "list"
+                  },
+                  {
+                    "name": "stream",
+                    "value": "yes"
+                  },
+                  {
+                    "name": "table",
+                    "value": "r2"
+                  },
+                  {
+                    "name": "table_type",
+                    "value": "sharded"
+                  }
+                ],
+                "children": [
+                  {
+                    "operator": "Repartition",
+                    "detail": "shard key region",
+                    "estimatedRows": 7,
+                    "actualRows": 7,
+                    "actualMillis": 0,
+                    "flag": "repartition",
+                    "finding": "Rows are sent between leaves to be regrouped on region: the tables are not sharded on the columns this step joins or groups on.",
+                    "location": null,
+                    "table": null,
+                    "estimatedCost": 846429,
+                    "networkBytes": 210,
+                    "fields": [
+                      {
+                        "name": "actual_row_count",
+                        "value": "7 (avg 0.88, max 7 at partition 3, std dev 2.32)"
+                      },
+                      {
+                        "name": "actual_total_time",
+                        "value": "0 ms (avg 0 ms, max 0 ms at partition 0, std dev 0 ms)"
+                      },
+                      {
+                        "name": "alias",
+                        "value": "r2"
+                      },
+                      {
+                        "name": "context_database",
+                        "value": "dbt_s2_fixture"
+                      },
+                      {
+                        "name": "create_mbc_context",
+                        "value": "0 (avg 0, max 0 at partition 0, std dev 0)"
+                      },
+                      {
+                        "name": "destination_database",
+                        "value": "dbt_s2_fixture"
+                      },
+                      {
+                        "name": "est_rows",
+                        "value": "7"
+                      },
+                      {
+                        "name": "est_rows_source",
+                        "value": "JOIN"
+                      },
+                      {
+                        "name": "est_select_cost",
+                        "value": "846429"
+                      },
+                      {
+                        "name": "executor",
+                        "value": "Repartition"
+                      },
+                      {
+                        "name": "fr_track_hash",
+                        "value": "3169171953118423989"
+                      },
+                      {
+                        "name": "fr_track_table_id",
+                        "value": "3"
+                      },
+                      {
+                        "name": "generating_query_mpl",
+                        "value": "0 (avg 0, max 0 at partition 0, std dev 0)"
+                      },
+                      {
+                        "name": "generating_user_function_mpl",
+                        "value": "0 (avg 0, max 0 at partition 0, std dev 0)"
+                      },
+                      {
+                        "name": "keyId",
+                        "value": "328,009"
+                      },
+                      {
+                        "name": "mbc_emission",
+                        "value": "7 (avg 7, max 7 at partition 0, std dev 0)"
+                      },
+                      {
+                        "name": "network_time",
+                        "value": "0 ms (avg 0 ms, max 0 ms at partition 0, std dev 0 ms)"
+                      },
+                      {
+                        "name": "network_traffic",
+                        "value": "210 bytes (avg 26.25 bytes, max 210 bytes at partition 3, std dev 69.45 bytes)"
+                      },
+                      {
+                        "name": "optimizer_distributed_optimizations",
+                        "value": "0 (avg 0, max 0 at partition 0, std dev 0)"
+                      },
+                      {
+                        "name": "optimizer_enumerate_temporary_tables",
+                        "value": "0 (avg 0, max 0 at partition 0, std dev 0)"
+                      },
+                      {
+                        "name": "optimizer_query_rewrites",
+                        "value": "0 (avg 0, max 0 at partition 0, std dev 0)"
+                      },
+                      {
+                        "name": "optimizer_setting_up_subselect",
+                        "value": "0 (avg 0, max 0 at partition 0, std dev 0)"
+                      },
+                      {
+                        "name": "out",
+                        "value": "r1.region, orders, amount"
+                      },
+                      {
+                        "name": "parallelism_level",
+                        "value": "segment"
+                      },
+                      {
+                        "name": "parse_query",
+                        "value": "1 (avg 1, max 1 at partition 0, std dev 0)"
+                      },
+                      {
+                        "name": "persistence_mpl",
+                        "value": "7 (avg 7, max 7 at partition 0, std dev 0)"
+                      },
+                      {
+                        "name": "ppc_check",
+                        "value": "0 (avg 0, max 0 at partition 0, std dev 0)"
+                      },
+                      {
+                        "name": "query",
+                        "value": "CREATE RESULT TABLE `r2` PARTITION BY (`region`) WITH (DEST_DB=`dbt_s2_fixture`, TAKEOVER_CONN_TYPE=1) AS SELECT WITH(LOCAL_SHUFFLE_GROUP_BY=1, PARALLELISM_LEVEL=\"SEGMENT\") STRAIGHT_JOIN `r1`.`region` AS `region`, COUNT(*) AS `orders`, SUM(`o`.`amount`) AS `amount` FROM (`dbt_s2_fixture_0`.`orders` as `o`  STRAIGHT_JOIN :: `dbt_s2_fixture`.`r1` as `r1` WITH (gen_min_max = TRUE, vector_join = TRUE)) WHERE (`o`.`customer_id` = `r1`.`customer_id`) GROUP BY 1 /*!90623 OPTION(NO_QUERY_REWRITE=1, INTERPRETER_MODE=INTERPRET_FIRST)*/"
+                      },
+                      {
+                        "name": "shard_key",
+                        "value": "region"
+                      },
+                      {
+                        "name": "start_time",
+                        "value": "69 ms (avg 69 ms, max 69 ms at partition 3, std dev 0 ms)"
+                      },
+                      {
+                        "name": "total",
+                        "value": "18 (avg 18, max 18 at partition 0, std dev 0)"
+                      },
+                      {
+                        "name": "wait_for_reader_time",
+                        "value": "0 (avg 0, max 0 at partition 0, std dev 0)"
+                      }
+                    ],
+                    "children": [
+                      {
+                        "operator": "ShuffleGroupBy",
+                        "detail": "by r1.region",
+                        "estimatedRows": null,
+                        "actualRows": 7,
+                        "actualMillis": 5,
+                        "flag": null,
+                        "finding": null,
+                        "location": null,
+                        "table": null,
+                        "estimatedCost": null,
+                        "networkBytes": null,
+                        "fields": [
+                          {
+                            "name": "actual_row_count",
+                            "value": "7 (avg 0.88, max 7 at partition 3, std dev 2.32)"
+                          },
+                          {
+                            "name": "actual_total_time",
+                            "value": "5 ms (avg 5 ms, max 5 ms at partition 0, std dev 0 ms)"
+                          },
+                          {
+                            "name": "executor",
+                            "value": "ShuffleGroupBy"
+                          },
+                          {
+                            "name": "groups",
+                            "value": "r1.region"
+                          },
+                          {
+                            "name": "keyId",
+                            "value": "328,021"
+                          },
+                          {
+                            "name": "local_hashtable_memory_usage",
+                            "value": "1,048,576 (avg 131,072, max 131,072 at partition 0, std dev 0)"
+                          },
+                          {
+                            "name": "local_hashtable_processed_rows",
+                            "value": "14 (avg 1.75, max 14 at partition 3, std dev 4.63)"
+                          },
+                          {
+                            "name": "main_hashtable_processed_rows",
+                            "value": "0 (avg 0, max 0 at partition 0, std dev 0)"
+                          },
+                          {
+                            "name": "memory_usage",
+                            "value": "18,336,768 bytes (avg 2,292,096 bytes, max 2,292,096 bytes at partition 0, std dev 0 bytes)"
+                          },
+                          {
+                            "name": "non_aggregated_output_rows",
+                            "value": "0 (avg 0, max 0 at partition 0, std dev 0)"
+                          },
+                          {
+                            "name": "out",
+                            "value": "COUNT(*) AS orders, SUM(o.amount) AS amount"
+                          },
+                          {
+                            "name": "shuffle_memory_usage",
+                            "value": "17,288,192 (avg 2,161,024, max 2,161,024 at partition 0, std dev 0)"
+                          },
+                          {
+                            "name": "skew_aware_processed_rows",
+                            "value": "0 (avg 0, max 0 at partition 0, std dev 0)"
+                          },
+                          {
+                            "name": "start_time",
+                            "value": "59 ms (avg 59 ms, max 59 ms at partition 3, std dev 0 ms)"
+                          }
+                        ],
+                        "children": [
+                          {
+                            "operator": "HashJoin",
+                            "detail": null,
+                            "estimatedRows": null,
+                            "actualRows": 0,
+                            "actualMillis": 0,
+                            "flag": null,
+                            "finding": null,
+                            "location": null,
+                            "table": null,
+                            "estimatedCost": null,
+                            "networkBytes": null,
+                            "fields": [
+                              {
+                                "name": "actual_row_count",
+                                "value": "0 (avg 0, max 0 at partition 0, std dev 0)"
+                              },
+                              {
+                                "name": "actual_total_time",
+                                "value": "0 ms (avg 0 ms, max 0 ms at partition 0, std dev 0 ms)"
+                              },
+                              {
+                                "name": "encoded_join_enabled",
+                                "value": "yes"
+                              },
+                              {
+                                "name": "executor",
+                                "value": "HashJoin"
+                              },
+                              {
+                                "name": "fr_track_hash",
+                                "value": "16075934653326130741"
+                              },
+                              {
+                                "name": "fr_track_table_id",
+                                "value": "3"
+                              },
+                              {
+                                "name": "keyId",
+                                "value": "458,753"
+                              },
+                              {
+                                "name": "local_est_rows",
+                                "value": "55804"
+                              },
+                              {
+                                "name": "local_est_rows_source",
+                                "value": "CARDINALITY"
+                              },
+                              {
+                                "name": "local_join_id",
+                                "value": "6:1:2"
+                              },
+                              {
+                                "name": "type",
+                                "value": "inner"
+                              }
+                            ],
+                            "children": [
+                              {
+                                "operator": "HashTableProbe",
+                                "detail": "r1.customer_id = o.customer_id",
+                                "estimatedRows": null,
+                                "actualRows": null,
+                                "actualMillis": null,
+                                "flag": null,
+                                "finding": null,
+                                "location": null,
+                                "table": null,
+                                "estimatedCost": null,
+                                "networkBytes": null,
+                                "fields": [
+                                  {
+                                    "name": "condition",
+                                    "value": "r1.customer_id = o.customer_id"
+                                  },
+                                  {
+                                    "name": "executor",
+                                    "value": "HashTableProbe"
+                                  },
+                                  {
+                                    "name": "keyId",
+                                    "value": "524,613"
+                                  }
+                                ],
+                                "children": [
+                                  {
+                                    "operator": "HashTableBuild",
+                                    "detail": "AS r1",
+                                    "estimatedRows": null,
+                                    "actualRows": 50000,
+                                    "actualMillis": 0,
+                                    "flag": null,
+                                    "finding": null,
+                                    "location": null,
+                                    "table": null,
+                                    "estimatedCost": null,
+                                    "networkBytes": null,
+                                    "fields": [
+                                      {
+                                        "name": "actual_row_count",
+                                        "value": "50,000 (avg 0, max 0 at partition 0, std dev 0)"
+                                      },
+                                      {
+                                        "name": "actual_total_time",
+                                        "value": "0 ms"
+                                      },
+                                      {
+                                        "name": "alias",
+                                        "value": "r1"
+                                      },
+                                      {
+                                        "name": "executor",
+                                        "value": "HashTableBuild"
+                                      },
+                                      {
+                                        "name": "keyId",
+                                        "value": "524,612"
+                                      },
+                                      {
+                                        "name": "memory_usage",
+                                        "value": "2,752,512 bytes"
+                                      },
+                                      {
+                                        "name": "start_time",
+                                        "value": "55 ms"
+                                      }
+                                    ],
+                                    "children": [
+                                      {
+                                        "operator": "Broadcast",
+                                        "detail": "AS r1",
+                                        "estimatedRows": 50000,
+                                        "actualRows": 50000,
+                                        "actualMillis": 4,
+                                        "flag": "broadcast",
+                                        "finding": "Every row of customers is copied to every leaf, so that the join can run beside the other table's rows.",
+                                        "location": null,
+                                        "table": null,
+                                        "estimatedCost": null,
+                                        "networkBytes": 999745,
+                                        "fields": [
+                                          {
+                                            "name": "actual_row_count",
+                                            "value": "50,000 (avg 6,250, max 50,000 at partition 7, std dev 16,535.95)"
+                                          },
+                                          {
+                                            "name": "actual_total_time",
+                                            "value": "4 ms (avg 4 ms, max 4 ms at partition 0, std dev 0 ms)"
+                                          },
+                                          {
+                                            "name": "alias",
+                                            "value": "r1"
+                                          },
+                                          {
+                                            "name": "context_database",
+                                            "value": "dbt_s2_fixture"
+                                          },
+                                          {
+                                            "name": "create_mbc_context",
+                                            "value": "0 (avg 0, max 0 at partition 0, std dev 0)"
+                                          },
+                                          {
+                                            "name": "destination_database",
+                                            "value": "dbt_s2_fixture"
+                                          },
+                                          {
+                                            "name": "distribution",
+                                            "value": "tree"
+                                          },
+                                          {
+                                            "name": "est_rows",
+                                            "value": "50000"
+                                          },
+                                          {
+                                            "name": "est_rows_source",
+                                            "value": "AUTOSTATS"
+                                          },
+                                          {
+                                            "name": "executor",
+                                            "value": "Broadcast"
+                                          },
+                                          {
+                                            "name": "fr_track_hash",
+                                            "value": "16771616917069022861"
+                                          },
+                                          {
+                                            "name": "fr_track_table_id",
+                                            "value": "1"
+                                          },
+                                          {
+                                            "name": "generating_query_mpl",
+                                            "value": "0 (avg 0, max 0 at partition 0, std dev 0)"
+                                          },
+                                          {
+                                            "name": "generating_user_function_mpl",
+                                            "value": "0 (avg 0, max 0 at partition 0, std dev 0)"
+                                          },
+                                          {
+                                            "name": "keyId",
+                                            "value": "524,616"
+                                          },
+                                          {
+                                            "name": "mbc_emission",
+                                            "value": "2 (avg 2, max 2 at partition 0, std dev 0)"
+                                          },
+                                          {
+                                            "name": "network_time",
+                                            "value": "0 ms (avg 0 ms, max 0 ms at partition 0, std dev 0 ms)"
+                                          },
+                                          {
+                                            "name": "network_traffic",
+                                            "value": "999,745 bytes (avg 124,968.12 bytes, max 999,745 bytes at partition 7, std dev 330,634.58 bytes)"
+                                          },
+                                          {
+                                            "name": "optimizer_distributed_optimizations",
+                                            "value": "0 (avg 0, max 0 at partition 0, std dev 0)"
+                                          },
+                                          {
+                                            "name": "optimizer_enumerate_temporary_tables",
+                                            "value": "0 (avg 0, max 0 at partition 0, std dev 0)"
+                                          },
+                                          {
+                                            "name": "optimizer_query_rewrites",
+                                            "value": "0 (avg 0, max 0 at partition 0, std dev 0)"
+                                          },
+                                          {
+                                            "name": "optimizer_setting_up_subselect",
+                                            "value": "0 (avg 0, max 0 at partition 0, std dev 0)"
+                                          },
+                                          {
+                                            "name": "out",
+                                            "value": "c.region, c.customer_id"
+                                          },
+                                          {
+                                            "name": "parallelism_level",
+                                            "value": "segment"
+                                          },
+                                          {
+                                            "name": "parse_query",
+                                            "value": "2 (avg 2, max 2 at partition 0, std dev 0)"
+                                          },
+                                          {
+                                            "name": "persistence_mpl",
+                                            "value": "5 (avg 5, max 5 at partition 0, std dev 0)"
+                                          },
+                                          {
+                                            "name": "ppc_check",
+                                            "value": "0 (avg 0, max 0 at partition 0, std dev 0)"
+                                          },
+                                          {
+                                            "name": "query",
+                                            "value": "CREATE RESULT TABLE `r1` WITH (HASH=(`customer_id`), BLOOM_FILTER=false, GEN_MIN_MAX=true, VECTOR_JOIN=true, LEFT_JOIN=false) AS SELECT WITH(NO_MERGE_THIS_SELECT=1) `r0`.`region` AS `region`, `r0`.`customer_id` AS `customer_id` FROM @ `dbt_s2_fixture`.REMOTE(:: `dbt_s2_fixture`.`r0` AS SELECT (1!:>varchar(20) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NULL) AS `region`,(1!:>bigint(20) NOT NULL) AS `customer_id`) as `r0` WITH (takeover_conn_type = 1) /*!90623 OPTION(NO_QUERY_REWRITE=1, INTERPRETER_MODE=INTERPRET_FIRST)*/"
+                                          },
+                                          {
+                                            "name": "query2",
+                                            "value": "CREATE RESULT TABLE `r0` WITH (TAKEOVER_CONN_TYPE=1) AS SELECT WITH(PARALLELISM_LEVEL=\"SEGMENT\") `c`.`region` AS `region`, `c`.`customer_id` AS `customer_id` FROM `dbt_s2_fixture_0`.`customers` as `c`  /*!90623 OPTION(NO_QUERY_REWRITE=1, INTERPRETER_MODE=INTERPRET_FIRST)*/"
+                                          },
+                                          {
+                                            "name": "start_time",
+                                            "value": "17 ms (avg 17 ms, max 17 ms at partition 7, std dev 0 ms)"
+                                          },
+                                          {
+                                            "name": "total",
+                                            "value": "11 (avg 11, max 11 at partition 0, std dev 0)"
+                                          },
+                                          {
+                                            "name": "wait_for_reader_time",
+                                            "value": "3 (avg 3, max 3 at partition 0, std dev 0)"
+                                          }
+                                        ],
+                                        "children": [
+                                          {
+                                            "operator": "ColumnStoreScan",
+                                            "detail": "dbt_s2_fixture.customers AS c",
+                                            "estimatedRows": null,
+                                            "actualRows": 50000,
+                                            "actualMillis": 3,
+                                            "flag": null,
+                                            "finding": null,
+                                            "location": null,
+                                            "table": {
+                                              "database": "dbt_s2_fixture",
+                                              "table": "customers",
+                                              "alias": "c",
+                                              "estimatedRows": 50000
+                                            },
+                                            "estimatedCost": null,
+                                            "networkBytes": null,
+                                            "fields": [
+                                              {
+                                                "name": "actual_row_count",
+                                                "value": "50,000 (avg 6,250, max 50,000 at partition 7, std dev 16,535.95)"
+                                              },
+                                              {
+                                                "name": "actual_total_time",
+                                                "value": "3 ms (avg 3 ms, max 3 ms at partition 0, std dev 0 ms)"
+                                              },
+                                              {
+                                                "name": "alias",
+                                                "value": "c"
+                                              },
+                                              {
+                                                "name": "column_group_project_rows",
+                                                "value": "0 (avg 0, max 0 at partition 0, std dev 0)"
+                                              },
+                                              {
+                                                "name": "column_segment_project_rows",
+                                                "value": "50,000 (avg 6,250, max 50,000 at partition 7, std dev 16,535.95)"
+                                              },
+                                              {
+                                                "name": "columnstore_in_memory_scan_index",
+                                                "value": "SORT KEY __UNORDERED ()"
+                                              },
+                                              {
+                                                "name": "columnstore_in_memory_scan_type",
+                                                "value": "TableScan"
+                                              },
+                                              {
+                                                "name": "combined_phase_stats",
+                                                "value": "column_group_project_rows 0, column_segment_project_rows 50000, segments_scanned 2"
+                                              },
+                                              {
+                                                "name": "db",
+                                                "value": "dbt_s2_fixture"
+                                              },
+                                              {
+                                                "name": "est_filtered",
+                                                "value": "50000"
+                                              },
+                                              {
+                                                "name": "est_filtered_source",
+                                                "value": "DEFAULT"
+                                              },
+                                              {
+                                                "name": "est_table_rows",
+                                                "value": "50000"
+                                              },
+                                              {
+                                                "name": "executor",
+                                                "value": "ColumnStoreScan"
+                                              },
+                                              {
+                                                "name": "filter_phase_stats",
+                                                "value": "column_group_project_rows 0, column_segment_project_rows 0, segments_scanned 0"
+                                              },
+                                              {
+                                                "name": "fr_track_hash",
+                                                "value": "16771616917069022861"
+                                              },
+                                              {
+                                                "name": "fr_track_table_id",
+                                                "value": "1"
+                                              },
+                                              {
+                                                "name": "index",
+                                                "value": "SORT KEY __UNORDERED ()"
+                                              },
+                                              {
+                                                "name": "keyId",
+                                                "value": "4,295,557,120"
+                                              },
+                                              {
+                                                "name": "memory_usage",
+                                                "value": "262,144 bytes (avg 32,768 bytes, max 131,072 bytes at partition 0, std dev 56,755.84 bytes)"
+                                              },
+                                              {
+                                                "name": "number_of_blocks_eliminated_for_block_elim",
+                                                "value": "0 (avg 0, max 0 at partition 0, std dev 0)"
+                                              },
+                                              {
+                                                "name": "number_of_blocks_tested_for_block_elim",
+                                                "value": "0 (avg 0, max 0 at partition 0, std dev 0)"
+                                              },
+                                              {
+                                                "name": "projection_phase_stats",
+                                                "value": "column_group_project_rows 0, column_segment_project_rows 0, segments_scanned 0"
+                                              },
+                                              {
+                                                "name": "segments_filter_encoded_data",
+                                                "value": "0 (avg 0, max 0 at partition 0, std dev 0)"
+                                              },
+                                              {
+                                                "name": "segments_fully_contained",
+                                                "value": "0 (avg 0, max 0 at partition 0, std dev 0)"
+                                              },
+                                              {
+                                                "name": "segments_scanned",
+                                                "value": "2 (avg 0.25, max 2 at partition 7, std dev 0.66)"
+                                              },
+                                              {
+                                                "name": "segments_skipped",
+                                                "value": "0 (avg 0, max 0 at partition 0, std dev 0)"
+                                              },
+                                              {
+                                                "name": "start_time",
+                                                "value": "16 ms (avg 16 ms, max 16 ms at partition 7, std dev 0 ms)"
+                                              },
+                                              {
+                                                "name": "storage",
+                                                "value": "columnar"
+                                              },
+                                              {
+                                                "name": "table",
+                                                "value": "customers"
+                                              },
+                                              {
+                                                "name": "table_type",
+                                                "value": "sharded_columnstore"
+                                              },
+                                              {
+                                                "name": "used_blob_cache",
+                                                "value": "0 (avg 0, max 0 at partition 0, std dev 0)"
+                                              }
+                                            ],
+                                            "children": []
+                                          }
+                                        ]
+                                      }
+                                    ]
+                                  }
+                                ]
+                              },
+                              {
+                                "operator": "ColumnStoreScan",
+                                "detail": "dbt_s2_fixture.orders AS o",
+                                "estimatedRows": null,
+                                "actualRows": 800000,
+                                "actualMillis": 8,
+                                "flag": null,
+                                "finding": null,
+                                "location": null,
+                                "table": {
+                                  "database": "dbt_s2_fixture",
+                                  "table": "orders",
+                                  "alias": "o",
+                                  "estimatedRows": 400000
+                                },
+                                "estimatedCost": null,
+                                "networkBytes": null,
+                                "fields": [
+                                  {
+                                    "name": "actual_row_count",
+                                    "value": "800,000 (avg 100,000, max 800,000 at partition 3, std dev 264,575.13)"
+                                  },
+                                  {
+                                    "name": "actual_total_time",
+                                    "value": "8 ms (avg 8 ms, max 8 ms at partition 0, std dev 0 ms)"
+                                  },
+                                  {
+                                    "name": "alias",
+                                    "value": "o"
+                                  },
+                                  {
+                                    "name": "column_group_project_rows",
+                                    "value": "0 (avg 0, max 0 at partition 0, std dev 0)"
+                                  },
+                                  {
+                                    "name": "column_segment_project_rows",
+                                    "value": "0 (avg 0, max 0 at partition 0, std dev 0)"
+                                  },
+                                  {
+                                    "name": "columnstore_in_memory_scan_index",
+                                    "value": "SORT KEY ordered_at (ordered_at)"
+                                  },
+                                  {
+                                    "name": "columnstore_in_memory_scan_type",
+                                    "value": "TableScan"
+                                  },
+                                  {
+                                    "name": "combined_phase_stats",
+                                    "value": "column_group_project_rows 0, column_segment_project_rows 0, segments_scanned 2"
+                                  },
+                                  {
+                                    "name": "db",
+                                    "value": "dbt_s2_fixture"
+                                  },
+                                  {
+                                    "name": "est_filtered",
+                                    "value": "400000"
+                                  },
+                                  {
+                                    "name": "est_filtered_source",
+                                    "value": "DEFAULT"
+                                  },
+                                  {
+                                    "name": "est_table_rows",
+                                    "value": "400000"
+                                  },
+                                  {
+                                    "name": "executor",
+                                    "value": "ColumnStoreScan"
+                                  },
+                                  {
+                                    "name": "filter_phase_stats",
+                                    "value": "column_group_project_rows 0, column_segment_project_rows 0, segments_scanned 0"
+                                  },
+                                  {
+                                    "name": "index",
+                                    "value": "SORT KEY ordered_at (ordered_at)"
+                                  },
+                                  {
+                                    "name": "keyId",
+                                    "value": "4,295,360,512"
+                                  },
+                                  {
+                                    "name": "memory_usage",
+                                    "value": "262,144 bytes (avg 32,768 bytes, max 131,072 bytes at partition 0, std dev 56,755.84 bytes)"
+                                  },
+                                  {
+                                    "name": "number_of_blocks_eliminated_for_block_elim",
+                                    "value": "0 (avg 0, max 0 at partition 0, std dev 0)"
+                                  },
+                                  {
+                                    "name": "number_of_blocks_tested_for_block_elim",
+                                    "value": "0 (avg 0, max 0 at partition 0, std dev 0)"
+                                  },
+                                  {
+                                    "name": "projection_phase_stats",
+                                    "value": "column_group_project_rows 0, column_segment_project_rows 0, segments_scanned 0"
+                                  },
+                                  {
+                                    "name": "segments_encoded_group_by",
+                                    "value": "2 (avg 0.25, max 2 at partition 3, std dev 0.66)"
+                                  },
+                                  {
+                                    "name": "segments_filter_encoded_data",
+                                    "value": "0 (avg 0, max 0 at partition 0, std dev 0)"
+                                  },
+                                  {
+                                    "name": "segments_fully_contained",
+                                    "value": "0 (avg 0, max 0 at partition 0, std dev 0)"
+                                  },
+                                  {
+                                    "name": "segments_scanned",
+                                    "value": "2 (avg 0.25, max 2 at partition 3, std dev 0.66)"
+                                  },
+                                  {
+                                    "name": "segments_skipped",
+                                    "value": "0 (avg 0, max 0 at partition 0, std dev 0)"
+                                  },
+                                  {
+                                    "name": "start_time",
+                                    "value": "56 ms (avg 56 ms, max 56 ms at partition 3, std dev 0 ms)"
+                                  },
+                                  {
+                                    "name": "storage",
+                                    "value": "columnar"
+                                  },
+                                  {
+                                    "name": "table",
+                                    "value": "orders"
+                                  },
+                                  {
+                                    "name": "table_type",
+                                    "value": "sharded_columnstore"
+                                  },
+                                  {
+                                    "name": "used_blob_cache",
+                                    "value": "0 (avg 0, max 0 at partition 0, std dev 0)"
+                                  }
+                                ],
+                                "children": []
+                              }
+                            ]
+                          }
+                        ]
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  }
+]

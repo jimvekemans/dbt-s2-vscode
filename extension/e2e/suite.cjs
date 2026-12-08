@@ -746,6 +746,23 @@ async function inResults(fn) {
   return undefined;
 }
 
+/** Runs `fn(document)` (source text) in the Query Plan diagram's webview; undefined when it is not open. */
+async function inPlan(fn) {
+  for (const target of (await cdp.targets()).filter(cdp.isDbtS2View)) {
+    const answer = await cdp.evaluate(
+      (t) => t.id === target.id,
+      `(async () => {
+        const frame = document.getElementById('active-frame');
+        const doc = frame && frame.contentDocument;
+        if (!doc || !doc.querySelector('.plan-app, .plan-notice')) return { found: false };
+        return { found: true, value: await (${fn})(doc) };
+      })()`,
+    );
+    if (answer?.found) return answer.value;
+  }
+  return undefined;
+}
+
 const resultsHeader = () => inResults("(d) => d.querySelector('.header')?.innerText ?? ''");
 
 async function waitForHeader(test, timeoutMs, what) {
@@ -1028,7 +1045,7 @@ async function liveChecks() {
     return { header, lenses, heads, shot: shot("14 scratch run") };
   });
 
-  await step("15 Explain: the plan of customer_orders in Query Plan, flagged steps first", async () => {
+  await step("15 Explain: the plan of customer_orders in Query Plan, flagged steps first, and as a diagram of cards", async () => {
     await open("models/marts/customer_orders.sql");
     await vscode.commands.executeCommand("dbtS2.explain");
     const pane = () =>
@@ -1042,7 +1059,40 @@ async function liveChecks() {
     check(shown.rows.some((r) => r.startsWith("ColumnStoreScan dbt_s2_fixture.raw_orders")), `rows: ${shown.rows.join(" | ")}`);
     check(/^customer_orders · default · plan · [\d.]+ s · 1 computed on the fly$/.test(shown.message), `the plan's header: ${shown.message}`);
     await sleep(800);
-    return { rows: shown.rows.slice(0, 8), message: shown.message, shot: shot("15 query plan") };
+    const treeShot = shot("15 query plan");
+    // The diagram: a tab beside the code, one card for each step, flagged ones marked.
+    const cards = await waitFor(
+      () => inPlan("(d) => { const c = [...d.querySelectorAll('button.pc-button')].map((b) => b.innerText.replace(/\\s+/g, ' ').trim()); return c.length > 0 ? c : undefined; }"),
+      30000,
+      "the cards of the diagram",
+    );
+    const labels = vscode.window.tabGroups.all.flatMap((group) => group.tabs.map((tab) => tab.label));
+    check(labels.includes("Query Plan · customer_orders"), `tabs: ${labels.join(" | ")}`);
+    check(cards.length >= 8, `${cards.length} cards for the plan: ${cards.join(" | ")}`);
+    for (const words of ["Read a columnstore table", "Copy rows to every leaf", "Regroup rows across leaves", "Gather rows from the leaves"])
+      check(cards.some((card) => card.includes(words)), `no card says "${words}"; cards: ${cards.join(" | ")}`);
+    check(cards.some((card) => card.includes("dbt_s2_fixture.raw_orders") && /[\d,]+ rows \(estimated\)/.test(card)), `no scan card names raw_orders with its estimate: ${cards.join(" | ")}`);
+    check(cards.filter((card) => card.includes("Moves rows between leaves")).length === 2, "the two flagged steps carry their banner");
+    // The Results panel from the steps before takes the diagram's height.
+    await vscode.commands.executeCommand("workbench.action.closePanel");
+    await sleep(1200);
+    const diagramShot = shot("15 query plan diagram");
+    // A click on a flagged card opens its details: the sentence and every value the engine gave.
+    await waitFor(
+      () => inPlan("(d) => { const b = [...d.querySelectorAll('button.pc-button')].find((x) => x.innerText.includes('Regroup rows across leaves')); if (!b) return undefined; b.click(); return true; }"),
+      15000,
+      "the regrouping card to click",
+    );
+    const details = await waitFor(
+      () => inPlan("(d) => { const f = d.querySelector('.details-finding'); return f ? { finding: f.innerText.trim(), fields: d.querySelectorAll('.fields .field').length, facts: [...d.querySelectorAll('.facts .fact')].map((x) => x.innerText.replace(/\\s+/g, ' ').trim()) } : undefined; }"),
+      15000,
+      "the details of the regrouping step",
+    );
+    check(details.finding.startsWith("Rows are sent between leaves to be regrouped"), `the finding: ${details.finding}`);
+    check(details.fields > 8, `${details.fields} values of the engine`);
+    await sleep(500);
+    const detailsShot = shot("15 query plan details");
+    return { rows: shown.rows.slice(0, 8), message: shown.message, cards: cards.length, details, shot: treeShot, diagramShot, detailsShot };
   });
 
   await step("15b Explain with unsaved changes: the header says the plan is of the saved version", async () => {

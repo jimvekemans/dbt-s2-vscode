@@ -12,6 +12,10 @@ const step = (more: Partial<PlanStep>): PlanStep => ({
   flag: null,
   finding: null,
   location: null,
+  table: null,
+  estimatedCost: null,
+  networkBytes: null,
+  fields: [],
   children: [],
   ...more,
 });

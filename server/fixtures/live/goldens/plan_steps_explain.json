@@ -1,0 +1,546 @@
+[
+  {
+    "operator": "Gather",
+    "detail": "AS remote_0",
+    "estimatedRows": 7,
+    "actualRows": null,
+    "actualMillis": null,
+    "flag": null,
+    "finding": null,
+    "location": null,
+    "table": null,
+    "estimatedCost": null,
+    "networkBytes": null,
+    "fields": [
+      {
+        "name": "alias",
+        "value": "remote_0"
+      },
+      {
+        "name": "est_rows",
+        "value": "7"
+      },
+      {
+        "name": "est_rows_source",
+        "value": "JOIN"
+      },
+      {
+        "name": "executor",
+        "value": "Gather"
+      },
+      {
+        "name": "parallelism_level",
+        "value": "sub_partition"
+      },
+      {
+        "name": "partitions",
+        "value": "all"
+      },
+      {
+        "name": "query",
+        "value": "SELECT WITH(AGG_HINT_MERGE=true, PARALLELISM_LEVEL=\"SUB_PARTITION\") `r2`.`region` AS `region`, CAST( COALESCE(SUM(`r2`.`orders`),0) AS SIGNED) AS `orders`, SUM(`r2`.`amount`) AS `amount` FROM @ `dbt_s2_fixture`.REMOTE(:: `dbt_s2_fixture`.`r2`(0) AS SELECT (1!:>varchar(20) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NULL) AS `region`,(1!:>bigint(21) NOT NULL) AS `orders`,(1!:>decimal(40,2) NULL) AS `amount`) as `r2` WITH (takeover_conn_type = 1) GROUP BY 1 /*!90623 OPTION(NO_QUERY_REWRITE=1, INTERPRETER_MODE=INTERPRET_FIRST)*/"
+      }
+    ],
+    "children": [
+      {
+        "operator": "Project",
+        "detail": null,
+        "estimatedRows": 7,
+        "actualRows": null,
+        "actualMillis": null,
+        "flag": null,
+        "finding": null,
+        "location": null,
+        "table": null,
+        "estimatedCost": null,
+        "networkBytes": null,
+        "fields": [
+          {
+            "name": "est_rows",
+            "value": "7"
+          },
+          {
+            "name": "est_rows_source",
+            "value": "JOIN"
+          },
+          {
+            "name": "executor",
+            "value": "Project"
+          },
+          {
+            "name": "out",
+            "value": "r2.region, CAST(COALESCE($0,0) AS SIGNED) AS orders, amount"
+          }
+        ],
+        "children": [
+          {
+            "operator": "HashGroupBy",
+            "detail": "by r2.region",
+            "estimatedRows": null,
+            "actualRows": null,
+            "actualMillis": null,
+            "flag": null,
+            "finding": null,
+            "location": null,
+            "table": null,
+            "estimatedCost": null,
+            "networkBytes": null,
+            "fields": [
+              {
+                "name": "encoded_group_by_optimization_unsupported",
+                "value": "not a columnstore table: r2"
+              },
+              {
+                "name": "executor",
+                "value": "HashGroupBy"
+              },
+              {
+                "name": "groups",
+                "value": "r2.region"
+              },
+              {
+                "name": "out",
+                "value": "SUM(r2.orders) AS $0, SUM(r2.amount) AS amount"
+              }
+            ],
+            "children": [
+              {
+                "operator": "TableScan",
+                "detail": "AS r2",
+                "estimatedRows": null,
+                "actualRows": null,
+                "actualMillis": null,
+                "flag": null,
+                "finding": null,
+                "location": null,
+                "table": null,
+                "estimatedCost": null,
+                "networkBytes": null,
+                "fields": [
+                  {
+                    "name": "alias",
+                    "value": "r2"
+                  },
+                  {
+                    "name": "est_filtered",
+                    "value": "7"
+                  },
+                  {
+                    "name": "est_filtered_source",
+                    "value": "DEFAULT"
+                  },
+                  {
+                    "name": "est_table_rows",
+                    "value": "7"
+                  },
+                  {
+                    "name": "executor",
+                    "value": "TableScan"
+                  },
+                  {
+                    "name": "storage",
+                    "value": "list"
+                  },
+                  {
+                    "name": "stream",
+                    "value": "yes"
+                  },
+                  {
+                    "name": "table",
+                    "value": "r2"
+                  },
+                  {
+                    "name": "table_type",
+                    "value": "sharded"
+                  }
+                ],
+                "children": [
+                  {
+                    "operator": "Repartition",
+                    "detail": "shard key region",
+                    "estimatedRows": 7,
+                    "actualRows": null,
+                    "actualMillis": null,
+                    "flag": "repartition",
+                    "finding": "Rows are sent between leaves to be regrouped on region: the tables are not sharded on the columns this step joins or groups on.",
+                    "location": null,
+                    "table": null,
+                    "estimatedCost": 846429,
+                    "networkBytes": null,
+                    "fields": [
+                      {
+                        "name": "alias",
+                        "value": "r2"
+                      },
+                      {
+                        "name": "context_database",
+                        "value": "dbt_s2_fixture"
+                      },
+                      {
+                        "name": "destination_database",
+                        "value": "dbt_s2_fixture"
+                      },
+                      {
+                        "name": "est_rows",
+                        "value": "7"
+                      },
+                      {
+                        "name": "est_rows_source",
+                        "value": "JOIN"
+                      },
+                      {
+                        "name": "est_select_cost",
+                        "value": "846429"
+                      },
+                      {
+                        "name": "executor",
+                        "value": "Repartition"
+                      },
+                      {
+                        "name": "out",
+                        "value": "r1.region, orders, amount"
+                      },
+                      {
+                        "name": "parallelism_level",
+                        "value": "segment"
+                      },
+                      {
+                        "name": "query",
+                        "value": "CREATE RESULT TABLE `r2` PARTITION BY (`region`) WITH (DEST_DB=`dbt_s2_fixture`, TAKEOVER_CONN_TYPE=1) AS SELECT WITH(LOCAL_SHUFFLE_GROUP_BY=1, PARALLELISM_LEVEL=\"SEGMENT\") STRAIGHT_JOIN `r1`.`region` AS `region`, COUNT(*) AS `orders`, SUM(`o`.`amount`) AS `amount` FROM (`dbt_s2_fixture_0`.`orders` as `o`  STRAIGHT_JOIN :: `dbt_s2_fixture`.`r1` as `r1` WITH (gen_min_max = TRUE, vector_join = TRUE)) WHERE (`o`.`customer_id` = `r1`.`customer_id`) GROUP BY 1 /*!90623 OPTION(NO_QUERY_REWRITE=1, INTERPRETER_MODE=INTERPRET_FIRST)*/"
+                      },
+                      {
+                        "name": "shard_key",
+                        "value": "region"
+                      }
+                    ],
+                    "children": [
+                      {
+                        "operator": "ShuffleGroupBy",
+                        "detail": "by r1.region",
+                        "estimatedRows": null,
+                        "actualRows": null,
+                        "actualMillis": null,
+                        "flag": null,
+                        "finding": null,
+                        "location": null,
+                        "table": null,
+                        "estimatedCost": null,
+                        "networkBytes": null,
+                        "fields": [
+                          {
+                            "name": "executor",
+                            "value": "ShuffleGroupBy"
+                          },
+                          {
+                            "name": "groups",
+                            "value": "r1.region"
+                          },
+                          {
+                            "name": "out",
+                            "value": "COUNT(*) AS orders, SUM(o.amount) AS amount"
+                          }
+                        ],
+                        "children": [
+                          {
+                            "operator": "HashJoin",
+                            "detail": null,
+                            "estimatedRows": null,
+                            "actualRows": null,
+                            "actualMillis": null,
+                            "flag": null,
+                            "finding": null,
+                            "location": null,
+                            "table": null,
+                            "estimatedCost": null,
+                            "networkBytes": null,
+                            "fields": [
+                              {
+                                "name": "encoded_join_enabled",
+                                "value": "yes"
+                              },
+                              {
+                                "name": "executor",
+                                "value": "HashJoin"
+                              },
+                              {
+                                "name": "local_est_rows",
+                                "value": "55804"
+                              },
+                              {
+                                "name": "local_est_rows_source",
+                                "value": "CARDINALITY"
+                              },
+                              {
+                                "name": "local_join_id",
+                                "value": "6:1:2"
+                              },
+                              {
+                                "name": "type",
+                                "value": "inner"
+                              }
+                            ],
+                            "children": [
+                              {
+                                "operator": "HashTableProbe",
+                                "detail": "r1.customer_id = o.customer_id",
+                                "estimatedRows": null,
+                                "actualRows": null,
+                                "actualMillis": null,
+                                "flag": null,
+                                "finding": null,
+                                "location": null,
+                                "table": null,
+                                "estimatedCost": null,
+                                "networkBytes": null,
+                                "fields": [
+                                  {
+                                    "name": "condition",
+                                    "value": "r1.customer_id = o.customer_id"
+                                  },
+                                  {
+                                    "name": "executor",
+                                    "value": "HashTableProbe"
+                                  }
+                                ],
+                                "children": [
+                                  {
+                                    "operator": "HashTableBuild",
+                                    "detail": "AS r1",
+                                    "estimatedRows": null,
+                                    "actualRows": null,
+                                    "actualMillis": null,
+                                    "flag": null,
+                                    "finding": null,
+                                    "location": null,
+                                    "table": null,
+                                    "estimatedCost": null,
+                                    "networkBytes": null,
+                                    "fields": [
+                                      {
+                                        "name": "alias",
+                                        "value": "r1"
+                                      },
+                                      {
+                                        "name": "executor",
+                                        "value": "HashTableBuild"
+                                      }
+                                    ],
+                                    "children": [
+                                      {
+                                        "operator": "Broadcast",
+                                        "detail": "AS r1",
+                                        "estimatedRows": 50000,
+                                        "actualRows": null,
+                                        "actualMillis": null,
+                                        "flag": "broadcast",
+                                        "finding": "Every row of customers is copied to every leaf, so that the join can run beside the other table's rows.",
+                                        "location": null,
+                                        "table": null,
+                                        "estimatedCost": null,
+                                        "networkBytes": null,
+                                        "fields": [
+                                          {
+                                            "name": "alias",
+                                            "value": "r1"
+                                          },
+                                          {
+                                            "name": "context_database",
+                                            "value": "dbt_s2_fixture"
+                                          },
+                                          {
+                                            "name": "destination_database",
+                                            "value": "dbt_s2_fixture"
+                                          },
+                                          {
+                                            "name": "distribution",
+                                            "value": "tree"
+                                          },
+                                          {
+                                            "name": "est_rows",
+                                            "value": "50000"
+                                          },
+                                          {
+                                            "name": "est_rows_source",
+                                            "value": "AUTOSTATS"
+                                          },
+                                          {
+                                            "name": "executor",
+                                            "value": "Broadcast"
+                                          },
+                                          {
+                                            "name": "out",
+                                            "value": "c.region, c.customer_id"
+                                          },
+                                          {
+                                            "name": "parallelism_level",
+                                            "value": "segment"
+                                          },
+                                          {
+                                            "name": "query",
+                                            "value": "CREATE RESULT TABLE `r1` WITH (HASH=(`customer_id`), BLOOM_FILTER=false, GEN_MIN_MAX=true, VECTOR_JOIN=true, LEFT_JOIN=false) AS SELECT WITH(NO_MERGE_THIS_SELECT=1) `r0`.`region` AS `region`, `r0`.`customer_id` AS `customer_id` FROM @ `dbt_s2_fixture`.REMOTE(:: `dbt_s2_fixture`.`r0` AS SELECT (1!:>varchar(20) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NULL) AS `region`,(1!:>bigint(20) NOT NULL) AS `customer_id`) as `r0` WITH (takeover_conn_type = 1) /*!90623 OPTION(NO_QUERY_REWRITE=1, INTERPRETER_MODE=INTERPRET_FIRST)*/"
+                                          },
+                                          {
+                                            "name": "query2",
+                                            "value": "CREATE RESULT TABLE `r0` WITH (TAKEOVER_CONN_TYPE=1) AS SELECT WITH(PARALLELISM_LEVEL=\"SEGMENT\") `c`.`region` AS `region`, `c`.`customer_id` AS `customer_id` FROM `dbt_s2_fixture_0`.`customers` as `c`  /*!90623 OPTION(NO_QUERY_REWRITE=1, INTERPRETER_MODE=INTERPRET_FIRST)*/"
+                                          }
+                                        ],
+                                        "children": [
+                                          {
+                                            "operator": "ColumnStoreScan",
+                                            "detail": "dbt_s2_fixture.customers AS c",
+                                            "estimatedRows": null,
+                                            "actualRows": null,
+                                            "actualMillis": null,
+                                            "flag": null,
+                                            "finding": null,
+                                            "location": null,
+                                            "table": {
+                                              "database": "dbt_s2_fixture",
+                                              "table": "customers",
+                                              "alias": "c",
+                                              "estimatedRows": 50000
+                                            },
+                                            "estimatedCost": null,
+                                            "networkBytes": null,
+                                            "fields": [
+                                              {
+                                                "name": "alias",
+                                                "value": "c"
+                                              },
+                                              {
+                                                "name": "columnstore_in_memory_scan_index",
+                                                "value": "SORT KEY __UNORDERED ()"
+                                              },
+                                              {
+                                                "name": "columnstore_in_memory_scan_type",
+                                                "value": "TableScan"
+                                              },
+                                              {
+                                                "name": "db",
+                                                "value": "dbt_s2_fixture"
+                                              },
+                                              {
+                                                "name": "est_filtered",
+                                                "value": "50000"
+                                              },
+                                              {
+                                                "name": "est_filtered_source",
+                                                "value": "DEFAULT"
+                                              },
+                                              {
+                                                "name": "est_table_rows",
+                                                "value": "50000"
+                                              },
+                                              {
+                                                "name": "executor",
+                                                "value": "ColumnStoreScan"
+                                              },
+                                              {
+                                                "name": "index",
+                                                "value": "SORT KEY __UNORDERED ()"
+                                              },
+                                              {
+                                                "name": "storage",
+                                                "value": "columnar"
+                                              },
+                                              {
+                                                "name": "table",
+                                                "value": "customers"
+                                              },
+                                              {
+                                                "name": "table_type",
+                                                "value": "sharded_columnstore"
+                                              }
+                                            ],
+                                            "children": []
+                                          }
+                                        ]
+                                      }
+                                    ]
+                                  }
+                                ]
+                              },
+                              {
+                                "operator": "ColumnStoreScan",
+                                "detail": "dbt_s2_fixture.orders AS o",
+                                "estimatedRows": null,
+                                "actualRows": null,
+                                "actualMillis": null,
+                                "flag": null,
+                                "finding": null,
+                                "location": null,
+                                "table": {
+                                  "database": "dbt_s2_fixture",
+                                  "table": "orders",
+                                  "alias": "o",
+                                  "estimatedRows": 400000
+                                },
+                                "estimatedCost": null,
+                                "networkBytes": null,
+                                "fields": [
+                                  {
+                                    "name": "alias",
+                                    "value": "o"
+                                  },
+                                  {
+                                    "name": "columnstore_in_memory_scan_index",
+                                    "value": "SORT KEY ordered_at (ordered_at)"
+                                  },
+                                  {
+                                    "name": "columnstore_in_memory_scan_type",
+                                    "value": "TableScan"
+                                  },
+                                  {
+                                    "name": "db",
+                                    "value": "dbt_s2_fixture"
+                                  },
+                                  {
+                                    "name": "est_filtered",
+                                    "value": "400000"
+                                  },
+                                  {
+                                    "name": "est_filtered_source",
+                                    "value": "DEFAULT"
+                                  },
+                                  {
+                                    "name": "est_table_rows",
+                                    "value": "400000"
+                                  },
+                                  {
+                                    "name": "executor",
+                                    "value": "ColumnStoreScan"
+                                  },
+                                  {
+                                    "name": "index",
+                                    "value": "SORT KEY ordered_at (ordered_at)"
+                                  },
+                                  {
+                                    "name": "storage",
+                                    "value": "columnar"
+                                  },
+                                  {
+                                    "name": "table",
+                                    "value": "orders"
+                                  },
+                                  {
+                                    "name": "table_type",
+                                    "value": "sharded_columnstore"
+                                  }
+                                ],
+                                "children": []
+                              }
+                            ]
+                          }
+                        ]
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  }
+]

@@ -702,7 +702,37 @@ pub struct PlanStep {
     pub finding: Option<String>,
     /// A scan's model, seed or source.
     pub location: Option<FileLocation>,
+    /// The table a scan reads.
+    pub table: Option<PlanTable>,
+    /// The engine's cost of a step that moves rows.
+    #[ts(type = "number | null")]
+    pub estimated_cost: Option<u64>,
+    /// Of a profile: bytes the step sent over the network.
+    #[ts(type = "number | null")]
+    pub network_bytes: Option<u64>,
+    /// Every value the engine gave for the step, by its name.
+    pub fields: Vec<PlanField>,
     pub children: Vec<PlanStep>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "PlanTable.ts")]
+pub struct PlanTable {
+    pub database: Option<String>,
+    pub table: String,
+    pub alias: Option<String>,
+    /// How many rows the engine thinks the table holds.
+    #[ts(type = "number | null")]
+    pub estimated_rows: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "PlanField.ts")]
+pub struct PlanField {
+    /// As the engine names it: `est_table_rows`.
+    pub name: String,
+    pub value: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
