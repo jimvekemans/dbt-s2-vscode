@@ -827,7 +827,45 @@ fn find_named_items<'r>(
             found.push(item);
         }
     }
+    follow_written_by_macro(ctx, view, render, &mut found);
     found
+}
+
+/// An item that a macro writes names the column where the file cannot change it: the
+/// column is named where the item reads it from, and the call that writes the item is
+/// left to its arguments.
+fn follow_written_by_macro<'r>(
+    ctx: &Context,
+    view: &ModelView,
+    render: &'r RenderView,
+    found: &mut Vec<&'r Item>,
+) {
+    for _ in 0..8 {
+        let mut more: Vec<&'r Item> = Vec::new();
+        for item in found.iter() {
+            let ItemShape::Bare { name } = &item.shape else {
+                continue;
+            };
+            if matches!(view.find_place(render, *name), Place::Written(_)) {
+                continue;
+            }
+            let Some(symbol) = render.symbols.iter().find(|symbol| symbol.at == *name)
+            else {
+                continue;
+            };
+            if let Origin::Item(span) = find_symbol_origin(ctx.world, render, symbol)
+                && let Some(read) =
+                    render.syntax.items.iter().find(|item| item.span == span)
+                && !found.iter().chain(&more).any(|known| known.span == span)
+            {
+                more.push(read);
+            }
+        }
+        if more.is_empty() {
+            return;
+        }
+        found.extend(more);
+    }
 }
 
 /// The items whose `as` name is the one at `alias` in the template.

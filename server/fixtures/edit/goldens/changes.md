@@ -297,6 +297,13 @@ models/marts/country_ranked.sql
    6:10   label → caption
 ```
 
+A `final` that a macro writes (`with final as ({{ build_hash_cte(source_relation="prep_final",
+…) }}) select * from final`) names the column where its arguments name it. The column is
+renamed where this file writes it with `as`; an argument that is the name and nothing else is
+changed when rendering proves it (rule 5), and a call that writes the name in any other way is
+listed under *change by hand* with its reason. The model is proven except at that place, as
+`customers_with_orders` is for `without_ghost_customer()`.
+
 Two things are refused here, because the result would really differ (the last two sentences of
 "refused"). The first: the `*` hands a column the name of one that the select writes (`select
 h.*, s.customer_name as customer_number from … h join … s on …`, with `hub_customer.customer_bk`

@@ -397,3 +397,63 @@ fn a_star_over_a_using_join_is_refused_with_the_join_and_why() {
         )
     );
 }
+
+const FINAL_OF: &str = "{% macro final_of(source, key) -%}\nfinal as (\n    select {{ key }}, customer_bk from {{ source }}\n)\n{%- endmacro %}\n";
+
+#[test]
+fn a_column_a_macro_passes_on_in_the_last_cte_is_renamed_where_the_file_names_it() {
+    let vault = Vault::rename_vault().with_files(&[
+        ("macros/final_of.sql", FINAL_OF),
+        (
+            "models/star/macro_final.sql",
+            "with prep as (\n    select hub_customer_hkey as k, customer_bk from {{ ref('hub_customer') }}\n),\n{{ final_of('prep', 'k') }}\nselect * from final\n",
+        ),
+        (
+            "models/star/reads.sql",
+            "select k, customer_bk from {{ ref('macro_final') }}\n",
+        ),
+    ]);
+    let changes = hand_over(rename_column(&vault, "macro_final", "k", "key_id"));
+    assert_eq!(
+        reasons(&changes, "models/star/macro_final.sql"),
+        [("k", None), ("k", Some("argument of final_of"))]
+    );
+    assert_eq!(
+        reasons(&changes, "models/star/reads.sql"),
+        [("k", Some("reads keeps its column"))]
+    );
+    assert!(changes.by_hand.is_empty());
+    check_same_after(&vault, &changes).unwrap();
+}
+
+#[test]
+fn a_macro_that_writes_the_name_itself_is_listed_to_change_by_hand() {
+    let vault = Vault::rename_vault().with_files(&[
+        (
+            "macros/final_k.sql",
+            "{% macro final_k(source) -%}\nfinal as (\n    select k, customer_bk from {{ source }}\n)\n{%- endmacro %}\n",
+        ),
+        (
+            "models/star/macro_final.sql",
+            "with prep as (\n    select hub_customer_hkey as k, customer_bk from {{ ref('hub_customer') }}\n),\n{{ final_k('prep') }}\nselect * from final\n",
+        ),
+    ]);
+    let changes = hand_over(rename_column(&vault, "macro_final", "k", "key_id"));
+    assert_eq!(
+        reasons(&changes, "models/star/macro_final.sql"),
+        [("k", None)]
+    );
+    let places: Vec<(String, u64)> = changes
+        .by_hand
+        .iter()
+        .map(|place| (place.file.display().to_string(), place.at.line))
+        .collect();
+    assert_eq!(places, [("models/star/macro_final.sql".to_string(), 4)]);
+    assert!(
+        changes.by_hand[0]
+            .reason
+            .starts_with("{{ final_k('prep') }} writes k here"),
+        "{}",
+        changes.by_hand[0].reason
+    );
+}

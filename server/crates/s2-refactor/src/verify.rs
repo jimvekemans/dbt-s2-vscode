@@ -564,6 +564,8 @@ impl Sides<'_> {
         for (before, after) in old.iter().zip(new) {
             if self.excused_old_at(before.defined_at)
                 || self.excused_new_at(after.defined_at)
+                || self.excused_old_at(before.computed_at)
+                || self.excused_new_at(after.computed_at)
             {
                 continue;
             }
