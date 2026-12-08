@@ -5,6 +5,9 @@ sources:
     description: "source {{ env_var('S2W_SRC_DESC') }}"
     database: raw_vault
     schema: raw_vault
+    loaded_at_field: "{{ env_var('S2W_SRC_LOADED_AT') }}"
+    freshness:
+      warn_after: {count: "{{ env_var('S2W_SRC_FRESH_LIMIT') | as_number }}", period: day}
     config:
       tags: ["{{ env_var('S2W_SRC_TAGS') }}"]
     meta:
@@ -12,6 +15,9 @@ sources:
     tables:
       - name: hub_customer
         description: "table {{ env_var('S2W_SRC_TABLE_DESC') }} {{ var('walk_var') }}"
+        loaded_at_field: "{{ env_var('S2W_SRC_TABLE_LOADED_AT') }}"
+        freshness:
+          error_after: {count: "{{ env_var('S2W_SRC_TABLE_FRESH_LIMIT') | as_number }}", period: hour}
         config:
           tags: ["{{ env_var('S2W_SRC_TABLE_TAGS') }}"]
         meta:

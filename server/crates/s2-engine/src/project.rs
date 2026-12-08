@@ -35,10 +35,12 @@ use crate::driver::{
 };
 use crate::environment::{
     check_environment, check_gitignore, gather_environment_variables,
-    gather_package_variables,
+    gather_package_variables, read_properties_reading_environment,
 };
 use crate::packages::{check_packages, find_install_path};
-use crate::reads::{ReachingMacros, mentions_env_var, reaches_environment};
+use crate::reads::{
+    ReachingMacros, mentions_env_var, mentions_node_attribute, reaches_environment,
+};
 use crate::reported::{
     Reparsed, ReportedProblems, gather_located_errors, take_reported_errors,
 };
@@ -675,8 +677,12 @@ impl EngineProject {
         {
             let mut variables = gather_environment_variables(&project_yml);
             variables.extend(gather_package_variables(&self.install_path));
-            self.spans
-                .update_sources(|sources| sources.variables = variables);
+            let properties_read =
+                read_properties_reading_environment(&self.project_dir, &variables);
+            self.spans.update_sources(|sources| {
+                sources.variables = variables;
+                sources.properties_read = properties_read;
+            });
         }
         let future = self
             .driver
@@ -685,6 +691,8 @@ impl EngineProject {
         let compiled = run_on_engine("compiling", future);
         if let Ok(Ok(pass)) = &compiled {
             let macros = gather_macros_reading_environment(pass.project.as_ref());
+            let attribute_macros =
+                gather_macros_reading_the_node(pass.project.as_ref());
             let variables = self.spans.find_sources().variables.clone();
             let reaching = gather_macros_reaching_environment(
                 pass.project.as_ref(),
@@ -694,6 +702,7 @@ impl EngineProject {
             let target_names = gather_target_names(pass.project.as_ref());
             self.spans.update_sources(|sources| {
                 sources.macros = macros;
+                sources.attribute_macros = attribute_macros;
                 sources.reaching_macros = reaching;
                 sources.target_names = target_names;
             });
@@ -1045,6 +1054,20 @@ fn gather_macros_reading_environment(
         .macros
         .values()
         .filter(|found| mentions_env_var(&found.macro_sql))
+        .map(|found| format!("{}.{}", found.package_name, found.name))
+        .collect()
+}
+
+/// `package.macro` of each macro whose text reads what the node holds.
+fn gather_macros_reading_the_node(
+    project: &dyn dbt_compilation::traits::CompiledProject,
+) -> BTreeSet<String> {
+    project
+        .resolved_state()
+        .macros
+        .macros
+        .values()
+        .filter(|found| mentions_node_attribute(&found.macro_sql))
         .map(|found| format!("{}.{}", found.package_name, found.name))
         .collect()
 }

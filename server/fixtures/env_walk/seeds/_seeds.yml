@@ -5,6 +5,8 @@ seeds:
     description: "seed {{ env_var('S2W_SEED_DESC') }} {{ var('walk_var') }}"
     config:
       tags: ["{{ env_var('S2W_SEED_TAGS') }}"]
+      column_types:
+        id: "varchar({{ env_var('S2W_SEED_CT_TYPE') }})"
     meta:
       owner: "{{ env_var('S2W_SEED_META') }}"
     columns:

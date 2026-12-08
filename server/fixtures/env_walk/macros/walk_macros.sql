@@ -20,3 +20,7 @@
 {% macro cfg_alias_target() %}{{ env_var('S2W_PARSE_ALIAS') }}{% endmacro %}
 
 {% macro cfg_var_value() %}{{ var('walk_var') }}{% endmacro %}
+
+{% macro print_node_color() %}{{ model.config.docs.node_color }}{% endmacro %}
+
+{% test env_check(model, column_name) %}select {{ column_name }} from {{ model }} where {{ column_name }} = '{{ env_var("S2W_TEST_GENERIC") }}'{% endtest %}

@@ -16,6 +16,12 @@ models:
         meta:
           pii: "{{ env_var('S2W_PROP_COL_META') }}"
         tags: ["{{ env_var('S2W_PROP_COL_TAGS') }}"]
+        data_tests:
+          - env_check
+          - not_null:
+              config:
+                where: "customer_bk <> '{{ env_var('S2W_TEST_WHERE') }}'"
+                tags: ["{{ env_var('S2W_TEST_YAML_TAG') }}"]
       - name: through_var
         description: "through a var {{ var('walk_var') }}"
         data_type: "varchar({{ var('walk_len') }})"
@@ -55,3 +61,28 @@ models:
           allow: ["{{ env_var('S2W_PROP_ALLOW') }}"]
   - name: reads_pkg
   - name: mat_unknown
+  - name: docs_user
+    description: '{{ doc("walk_doc") }}'
+    columns:
+      - name: customer_bk
+        description: '{{ doc("walk_doc") }}'
+  - name: merged_tags
+    config:
+      tags: ["{{ env_var('S2W_MERGE_PROP') }}"]
+  - name: prints_settings
+  - name: cfg_contract
+    config:
+      contract:
+        enforced: true
+    constraints:
+      - type: check
+        name: "{{ env_var('S2W_CONTRACT_CONSTRAINT') }}"
+        expression: "hub_customer_hkey <> '{{ env_var('S2W_CONTRACT_EXPR') }}'"
+    columns:
+      - name: hub_customer_hkey
+        data_type: "char({{ env_var('S2W_CONTRACT_COL_TYPE') }})"
+        constraints:
+          - type: not_null
+            name: "{{ env_var('S2W_CONTRACT_COL_CONSTRAINT') }}"
+      - name: customer_bk
+        data_type: varchar(10)

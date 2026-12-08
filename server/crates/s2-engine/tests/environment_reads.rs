@@ -183,6 +183,39 @@ const SHAPES: &[Shape] = &[
         read: Some((8, 0, 1, 8, None)),
         shown: "select '{{ alias_read(\"S2_READS_TOKEN\") }}' as t",
     },
+    // What YAML wrote from the environment reaches the SQL through the node, not through
+    // `env_var`.
+    Shape {
+        name: "prints_node_color",
+        text: "select '{{ model.config.docs.node_color }}' as t\n",
+        read: Some((8, 0, 1, 8, None)),
+        shown: "select '{{ model.config.docs.node_color }}' as t",
+    },
+    Shape {
+        name: "prints_config_get",
+        text: "select '{{ config.get(\"tags\") | join(\",\") }}' as t\n",
+        read: Some((8, 0, 1, 8, None)),
+        shown: "select '{{ config.get(\"tags\") | join(\",\") }}' as t",
+    },
+    Shape {
+        name: "prints_model_tags",
+        text: "select '{{ model['tags'] | join(\",\") }}' as t\n",
+        read: Some((8, 0, 1, 8, None)),
+        shown: "select '{{ model['tags'] | join(\",\") }}' as t",
+    },
+    Shape {
+        name: "prints_in_a_macro",
+        text: "select '{{ print_color() }}' as t\n",
+        read: Some((8, 0, 1, 8, None)),
+        shown: "select '{{ print_color() }}' as t",
+    },
+    // Setting is not reading.
+    Shape {
+        name: "sets_config_only",
+        text: "{{ config(materialized='view') }}select 1 as a\n",
+        read: None,
+        shown: "select 1 as a",
+    },
     Shape {
         name: "unseen_before_seen",
         text: "select '{{ render(\"{{ env_var('S2_READS_TOKEN') }}\") }}', '{{ env_var(\"S2_READS_SHORT\") }}'\n",
@@ -475,7 +508,8 @@ fn prepare_project(root: &Path) {
          {% macro default__cfg_dispatched() %}{{ config(materialized='table', shard_key=[env_var('S2_READS_TOKEN')]) }}{% endmacro %}\n\
          {% macro commented() %}{# env_var is not used here #}1{% endmacro %}\n\
          {% macro wrapper_call() %}wrap({{ caller() }}){% endmacro %}\n\
-         {% macro plain_col(name) %}coalesce({{ name }}, 0){% endmacro %}\n",
+         {% macro plain_col(name) %}coalesce({{ name }}, 0){% endmacro %}\n\
+         {% macro print_color() %}{{ model.config.docs.node_color }}{% endmacro %}\n",
     );
     for shape in SHAPES {
         write(&format!("models/{}.sql", shape.name), shape.text);
@@ -488,7 +522,7 @@ fn prepare_project(root: &Path) {
     }
     write(
         "models/settings.yml",
-        "version: 2\n\nmodels:\n  - name: dict_splat\n    config:\n      sort_key: [a]\n  - name: props_env\n    config:\n      tags: [\"{{ env_var('S2_READS_TOKEN') }}\"]\n  - name: splat_literal\n    config:\n      sort_key: [a]\n      primary_key: [a]\n  - name: color_env\n    config:\n      docs:\n        node_color: \"{{ env_var('S2_READS_TOKEN') }}\"\n      meta:\n        dbt_s2:\n          allow: [\"{{ env_var('S2_READS_TOKEN') }}\"]\n  - name: color_plain\n    config:\n      docs:\n        node_color: red\n      meta:\n        dbt_s2:\n          allow: [table-keys]\n",
+        "version: 2\n\nmodels:\n  - name: dict_splat\n    config:\n      sort_key: [a]\n  - name: props_env\n    config:\n      tags: [\"{{ env_var('S2_READS_TOKEN') }}\"]\n  - name: splat_literal\n    config:\n      sort_key: [a]\n      primary_key: [a]\n  - name: color_env\n    config:\n      docs:\n        node_color: \"{{ env_var('S2_READS_TOKEN') }}\"\n      meta:\n        dbt_s2:\n          allow: [\"{{ env_var('S2_READS_TOKEN') }}\"]\n  - name: color_plain\n    config:\n      docs:\n        node_color: red\n      meta:\n        dbt_s2:\n          allow: [table-keys]\n  - name: prints_node_color\n    config:\n      docs:\n        node_color: \"{{ env_var('S2_READS_TOKEN') }}\"\n  - name: prints_config_get\n    config:\n      tags: [\"{{ env_var('S2_READS_TOKEN') }}\"]\n  - name: prints_model_tags\n    config:\n      tags: [\"{{ env_var('S2_READS_TOKEN') }}\"]\n  - name: prints_in_a_macro\n    config:\n      docs:\n        node_color: \"{{ env_var('S2_READS_TOKEN') }}\"\n",
     );
     write(
         "dbt_packages/pkg_env/dbt_project.yml",

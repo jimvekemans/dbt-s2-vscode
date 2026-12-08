@@ -119,6 +119,10 @@ const TESTS: &[Test] = &[
         a_problem_that_arrives_late_is_found_by_the_walk,
     ),
     (
+        "the_walk_reads_the_answer_to_every_request_it_sends",
+        the_walk_reads_the_answer_to_every_request_it_sends,
+    ),
+    (
         "a_description_in_yaml_that_reads_the_environment_is_shown_as_written",
         a_description_in_yaml_that_reads_the_environment_is_shown_as_written,
     ),
@@ -533,6 +537,18 @@ impl Client {
     }
 
     fn request(&mut self, method: &str, params: Value) -> Value {
+        match self.try_request(method, params) {
+            Ok(result) => result,
+            Err(error) => panic!("{method} failed: {}", error.message),
+        }
+    }
+
+    /// The answer, or the refusal with its message and data.
+    fn try_request(
+        &mut self,
+        method: &str,
+        params: Value,
+    ) -> Result<Value, lsp_server::ResponseError> {
         self.next_id += 1;
         let id = RequestId::from(self.next_id);
         self.send(Request::new(id.clone(), method.to_string(), params).into());
@@ -540,10 +556,7 @@ impl Client {
             if let Some(position) =
                 self.responses.iter().position(|found| found.id == id)
             {
-                return match self.responses.remove(position).response_result {
-                    Ok(result) => result,
-                    Err(error) => panic!("{method} failed: {}", error.message),
-                };
+                return self.responses.remove(position).response_result;
             }
             self.receive();
         }
@@ -1667,6 +1680,7 @@ fn decorate_token(name: &str, index: usize) -> String {
         "S2W_SNAP_",
         "S2W_PROJ_",
         "S2W_PKG_",
+        "S2W_EXPO_",
     ]
     .iter()
     .any(|start| name.starts_with(start))
@@ -1716,32 +1730,41 @@ fn join_digits(text: &str) -> String {
     joined
 }
 
+/// Every string and number in `value`.
+fn collect_scalars(value: &Value, found: &mut Vec<String>) {
+    match value {
+        Value::String(text) => found.push(text.clone()),
+        Value::Number(number) => found.push(number.to_string()),
+        Value::Array(items) => {
+            items.iter().for_each(|item| collect_scalars(item, found))
+        }
+        Value::Object(entries) => entries
+            .values()
+            .for_each(|entry| collect_scalars(entry, found)),
+        _ => {}
+    }
+}
+
+/// What a reader of an answer or a notification can see of it: every string and number.
+fn answer_text(value: &Value) -> String {
+    let mut found = Vec::new();
+    collect_scalars(value, &mut found);
+    found.join("\n")
+}
+
 /// What a reader of a problem can see of it: its message, source and code, the messages of
 /// its related information, and every string and number of its data.
 fn problem_text(problem: &serde_json::Value) -> String {
-    fn scalars(value: &serde_json::Value, found: &mut Vec<String>) {
-        match value {
-            serde_json::Value::String(text) => found.push(text.clone()),
-            serde_json::Value::Number(number) => found.push(number.to_string()),
-            serde_json::Value::Array(items) => {
-                items.iter().for_each(|item| scalars(item, found))
-            }
-            serde_json::Value::Object(entries) => {
-                entries.values().for_each(|entry| scalars(entry, found))
-            }
-            _ => {}
-        }
-    }
     let mut found = Vec::new();
     for field in ["message", "source", "code", "data"] {
-        scalars(&problem[field], &mut found);
+        collect_scalars(&problem[field], &mut found);
     }
     for related in problem["relatedInformation"]
         .as_array()
         .into_iter()
         .flatten()
     {
-        scalars(&related["message"], &mut found);
+        collect_scalars(&related["message"], &mut found);
     }
     found.join("\n")
 }
@@ -1769,8 +1792,8 @@ fn the_walk_reads_every_field_of_a_problem() {
     assert!(problem_text(&json!({"code": 4711})).contains("4711"));
 }
 
-/// The files of the project at `root` that the walk opens: `.sql` and `.yml`, without what
-/// dbt writes.
+/// The files of the project at `root` that the walk opens: `.sql`, `.yml` and the `.md` of
+/// docs blocks, without what dbt writes.
 fn gather_walk_files(root: &Path) -> Vec<String> {
     fn gather(folder: &Path, root: &Path, files: &mut Vec<String>) {
         for entry in std::fs::read_dir(folder).unwrap().flatten() {
@@ -1781,7 +1804,10 @@ fn gather_walk_files(root: &Path) -> Vec<String> {
                 {
                     gather(&path, root, files);
                 }
-            } else if name.ends_with(".sql") || name.ends_with(".yml") {
+            } else if [".sql", ".yml", ".md"]
+                .iter()
+                .any(|end| name.ends_with(end))
+            {
                 files.push(path.strip_prefix(root).unwrap().display().to_string());
             }
         }
@@ -1792,21 +1818,23 @@ fn gather_walk_files(root: &Path) -> Vec<String> {
     files
 }
 
-/// Where in `files`, opened one after another in the client's session, a card or a problem
-/// holds one of `tokens`: the card at the start of every token of every file, and the
-/// problems of every file, also those that arrive after the hovers. A token that a card
-/// escapes, re-quotes or prints with separators, or whose first eight characters are left,
-/// is found as well.
-fn walk_for_tokens(
-    client: &mut Client,
-    files: &[String],
-    tokens: &[(String, String)],
-) -> Vec<String> {
-    // The text as plain text, and the same with its numbers joined.
-    let leaked_in = |text: &str| -> Vec<String> {
+/// The tokens of a walk, the places where one showed, and how many answers of each kind
+/// said something.
+struct TokenWatch<'a> {
+    tokens: &'a [(String, String)],
+    leaks: Vec<String>,
+    answered: std::collections::BTreeMap<String, usize>,
+}
+
+impl TokenWatch<'_> {
+    /// Notes `place` when `text` holds a token: as plain text or with its numbers joined,
+    /// as a card escapes, re-quotes or prints it with separators, or with only its first
+    /// eight characters left.
+    fn look_in(&mut self, place: &str, text: &str) {
         let plain = unescape_markdown(text).to_lowercase();
         let joined = join_digits(&plain);
-        tokens
+        let found: Vec<&String> = self
+            .tokens
             .iter()
             .filter(|(_, value)| {
                 let value = value.to_lowercase();
@@ -1817,16 +1845,120 @@ fn walk_for_tokens(
                     || (value.starts_with(|c: char| !c.is_ascii_digit())
                         && plain.contains(&beginning))
             })
-            .map(|(name, _)| name.clone())
-            .collect()
+            .map(|(name, _)| name)
+            .collect();
+        if found.is_empty() {
+            return;
+        }
+        let shown: String = text.replace('\n', " | ").chars().take(600).collect();
+        let line = format!("{place} holds {found:?}: {shown}");
+        if !self.leaks.contains(&line) {
+            self.leaks.push(line);
+        }
+    }
+
+    /// Asks, and looks in the answer or in what a refusal says.
+    fn ask(
+        &mut self,
+        client: &mut Client,
+        place: &str,
+        method: &str,
+        params: Value,
+    ) -> Value {
+        let (answer, refused) = match client.try_request(method, params) {
+            Ok(answer) => (answer, false),
+            Err(error) => (json!([error.message, error.data]), true),
+        };
+        let said = !refused
+            && match &answer {
+                Value::Null => false,
+                Value::Array(items) => !items.is_empty(),
+                Value::Object(entries) => !entries.is_empty(),
+                _ => true,
+            };
+        *self.answered.entry(method.to_string()).or_default() += usize::from(said);
+        self.look_in(&format!("{place} {method}"), &answer_text(&answer));
+        answer
+    }
+
+    /// Everything the server has sent unasked: problems, log lines, statuses.
+    fn look_in_notifications(&mut self, client: &Client) {
+        for note in &client.notifications {
+            if note.method != "textDocument/publishDiagnostics" {
+                self.look_in(&note.method, &answer_text(&note.params));
+                continue;
+            }
+            let file = note.params["uri"].as_str().unwrap_or_default();
+            for problem in note.params["diagnostics"].as_array().into_iter().flatten() {
+                self.look_in(&format!("{file}: a problem"), &problem_text(problem));
+            }
+        }
+    }
+}
+
+/// The items of an answer to a completion request.
+fn completion_items(answer: &Value) -> Vec<Value> {
+    match answer {
+        Value::Array(items) => items.clone(),
+        _ => answer["items"].as_array().cloned().unwrap_or_default(),
+    }
+}
+
+/// What the lineage panel can ask about: the nodes the graphs named, and their columns.
+type Nodes =
+    std::collections::BTreeMap<String, (String, std::collections::BTreeSet<String>)>;
+
+fn gather_nodes(graph: &Value, nodes: &mut Nodes) {
+    for node in graph["nodes"].as_array().into_iter().flatten() {
+        let (Some(id), Some(display)) = (node["id"].as_str(), node["display"].as_str())
+        else {
+            continue;
+        };
+        let entry = nodes
+            .entry(id.to_string())
+            .or_insert_with(|| (display.to_string(), Default::default()));
+        for column in node["columns"].as_array().into_iter().flatten() {
+            entry.1.extend(column["name"].as_str().map(str::to_string));
+        }
+    }
+}
+
+/// What a walk found.
+struct Walked {
+    /// The places that show a token.
+    leaks: Vec<String>,
+    /// For each kind of request, how many answers said something.
+    answered: std::collections::BTreeMap<String, usize>,
+}
+
+/// Where in `files`, opened one after another in the client's session, something the server
+/// shows holds one of `tokens`. At the start of every token of every file it asks for the
+/// card, completion (with a resolve of each item that has one), signature help and the
+/// column; for every file the symbols, lenses, hints, links, code actions, graph and chunk
+/// plan; for every node and column of the graphs the lineage panel's requests; and it reads
+/// everything the server sends unasked, also what arrives after the server says it is done.
+/// Not asked: the compiled SQL, which shows what dbt compiled.
+fn walk_for_tokens(
+    client: &mut Client,
+    files: &[String],
+    tokens: &[(String, String)],
+) -> Walked {
+    let mut watch = TokenWatch {
+        tokens,
+        leaks: Vec::new(),
+        answered: Default::default(),
     };
-    let mut leaks: Vec<String> = Vec::new();
+    let mut resolved = std::collections::BTreeSet::new();
+    let mut called = std::collections::BTreeSet::new();
+    let mut nodes = Nodes::new();
     for file in files {
         let text = client.text(file);
         client.open(file, &text);
         if file.ends_with(".sql") {
             client.text_analysed(file, 1);
         }
+        let uri = client.uri(file);
+        let document = json!({"uri": uri});
         let mut previous_word = false;
         let mut previous_space = true;
         let mut asked = 0;
@@ -1841,47 +1973,171 @@ fn walk_for_tokens(
             }
             let (line, column) = position_of(&text, offset);
             asked += 1;
+            let place = format!("{file}:{}:{}", line + 1, column + 1);
+            let position = json!({"line": line, "character": column});
+            let at = json!({"textDocument": document, "position": position});
             if let Some(card) = client.hover_at(file, line, column) {
-                let found = leaked_in(&card);
-                if !found.is_empty() {
-                    leaks.push(format!(
-                        "{file}:{}:{} holds {found:?}: {}",
-                        line + 1,
-                        column + 1,
-                        card.replace('\n', " | ")
-                    ));
+                watch.look_in(&format!("{place} hover"), &card);
+            }
+            let completion = watch.ask(
+                client,
+                &place,
+                "textDocument/completion",
+                json!({"textDocument": document, "position": position,
+                       "context": {"triggerKind": 1}}),
+            );
+            for item in completion_items(&completion) {
+                if !item["data"].is_null() && resolved.insert(item["data"].to_string())
+                {
+                    watch.ask(client, &place, "completionItem/resolve", item);
                 }
+            }
+            watch.ask(client, &place, "textDocument/signatureHelp", at.clone());
+            let prepared = watch.ask(
+                client,
+                &place,
+                "textDocument/prepareCallHierarchy",
+                at.clone(),
+            );
+            for item in prepared.as_array().into_iter().flatten() {
+                if called.insert(item.to_string()) {
+                    for method in
+                        ["callHierarchy/incomingCalls", "callHierarchy/outgoingCalls"]
+                    {
+                        watch.ask(client, &place, method, json!({"item": item}));
+                    }
+                }
+            }
+            if file.ends_with(".sql") {
+                watch.ask(client, &place, "dbtS2/columnAt", at);
             }
         }
         assert!(asked > 0, "{file}");
-        for problem in client.published(file).unwrap_or_default() {
-            let message = problem_text(&problem);
-            let found = leaked_in(&message);
-            if !found.is_empty() {
-                leaks.push(format!("{file}: a problem holds {found:?}: {message}"));
+        let lines = text.lines().count() as u32 + 1;
+        let whole = json!({"start": {"line": 0, "character": 0},
+                           "end": {"line": lines, "character": 0}});
+        let problems = client.published(file).unwrap_or_default();
+        for (method, params) in [
+            (
+                "textDocument/documentSymbol",
+                json!({"textDocument": document}),
+            ),
+            ("textDocument/codeLens", json!({"textDocument": document})),
+            (
+                "textDocument/inlayHint",
+                json!({"textDocument": document, "range": whole}),
+            ),
+            (
+                "textDocument/documentLink",
+                json!({"textDocument": document}),
+            ),
+            (
+                "textDocument/codeAction",
+                json!({"textDocument": document, "range": whole,
+                       "context": {"diagnostics": problems}}),
+            ),
+            (
+                "dbtS2/neighbourhood",
+                json!({"textDocument": document, "upstream": 3, "downstream": 3}),
+            ),
+            ("dbtS2/chunkPlan", json!({"uri": uri})),
+            (
+                "dbtS2/dbtCommand",
+                json!({"command": "buildWithBoth", "uri": uri}),
+            ),
+        ] {
+            let answer = watch.ask(client, file, method, params);
+            if method == "dbtS2/neighbourhood" {
+                gather_nodes(&answer, &mut nodes);
             }
         }
     }
-    // A problem can arrive after the file's hovers: read them all once more when the server
-    // says it is done.
+    for (method, params) in [
+        ("workspace/symbol", json!({"query": ""})),
+        ("dbtS2/coverage", Value::Null),
+        ("dbtS2/runs", Value::Null),
+        ("dbtS2/statementLog", Value::Null),
+        ("dbtS2/dbtCommand", json!({"command": "buildProject"})),
+    ] {
+        watch.ask(client, "the project", method, params);
+    }
+    for (id, (display, columns)) in &nodes {
+        watch.ask(
+            client,
+            id,
+            "dbtS2/neighbourhood",
+            json!({"node": id, "upstream": 2, "downstream": 2}),
+        );
+        for column in columns {
+            let place = format!("{id}.{column}");
+            let reference = json!({"node": id, "display": display, "column": column});
+            watch.ask(
+                client,
+                &place,
+                "dbtS2/neighbourhood",
+                json!({"node": id, "column": column, "upstream": 2, "downstream": 2}),
+            );
+            watch.ask(
+                client,
+                &place,
+                "dbtS2/impactReport",
+                json!({"column": reference}),
+            );
+            for direction in ["upstream", "downstream"] {
+                watch.ask(
+                    client,
+                    &place,
+                    "dbtS2/traceLevel",
+                    json!({"column": reference, "direction": direction}),
+                );
+            }
+        }
+    }
+    watch.look_in_notifications(client);
+    // A problem can arrive after the file's hovers: read everything once more when the
+    // server says it is done.
     let analysed: Vec<&str> = files
         .iter()
         .map(String::as_str)
         .filter(|file| file.ends_with(".sql"))
         .collect();
     client.wait_until_done(&analysed);
-    for file in files {
-        for problem in client.published(file).unwrap_or_default() {
-            let message = problem_text(&problem);
-            let found = leaked_in(&message);
-            let line = format!("{file}: a problem holds {found:?}: {message}");
-            if !found.is_empty() && !leaks.contains(&line) {
-                leaks.push(format!("late {line}"));
-            }
-        }
+    let before = watch.leaks.len();
+    watch.look_in_notifications(client);
+    for line in &mut watch.leaks[before..] {
+        *line = format!("late {line}");
     }
-    leaks
+    Walked {
+        leaks: watch.leaks,
+        answered: watch.answered,
+    }
 }
+
+/// The requests the walk sends; the walk of the real project gets an answer that says
+/// something to each of them.
+const WALKED_REQUESTS: [&str; 21] = [
+    "textDocument/completion",
+    "completionItem/resolve",
+    "textDocument/signatureHelp",
+    "textDocument/prepareCallHierarchy",
+    "callHierarchy/incomingCalls",
+    "callHierarchy/outgoingCalls",
+    "dbtS2/dbtCommand",
+    "dbtS2/columnAt",
+    "textDocument/documentSymbol",
+    "textDocument/codeLens",
+    "textDocument/inlayHint",
+    "textDocument/documentLink",
+    "textDocument/codeAction",
+    "dbtS2/neighbourhood",
+    "dbtS2/chunkPlan",
+    "workspace/symbol",
+    "dbtS2/coverage",
+    "dbtS2/runs",
+    "dbtS2/statementLog",
+    "dbtS2/impactReport",
+    "dbtS2/traceLevel",
+];
 
 /// The card at the start of every token of every file of `fixtures/env_walk`, and the
 /// problems of every file, in a project where each place that reads the environment has
@@ -1893,8 +2149,15 @@ fn no_card_or_problem_of_a_project_that_reads_the_environment_everywhere_shows_a
     let mut client = Client::start_fixture("env_walk", "env-walk", &[], json!({}));
     let files = gather_walk_files(&client.root.clone());
     assert!(files.len() > 15, "{files:?}");
-    let leaks = walk_for_tokens(&mut client, &files, &tokens);
+    let walked = walk_for_tokens(&mut client, &files, &tokens);
     client.shutdown();
+    let silent: Vec<&str> = WALKED_REQUESTS
+        .iter()
+        .copied()
+        .filter(|method| walked.answered.get(*method).copied().unwrap_or(0) == 0)
+        .collect();
+    assert!(silent.is_empty(), "no answer said anything to {silent:?}");
+    let leaks = walked.leaks;
     assert!(
         leaks.is_empty(),
         "{} places show a token:\n{}",
@@ -1903,20 +2166,20 @@ fn no_card_or_problem_of_a_project_that_reads_the_environment_everywhere_shows_a
     );
 }
 
-/// A client connected to a stand-in server that answers every request with `null` and
-/// publishes one problem holding `token`, `delay` after the first file was opened. Its
-/// `dbtS2/reindex` ends with status `ready` once that problem is out, as a read of the real
-/// server ends after the problems it publishes.
-fn connect_to_a_server_with_a_late_problem(
+/// A client connected to a stand-in server that answers every request with `answer` and, when
+/// `late` gives a token and a delay, publishes one problem holding the token that long after
+/// the first file was opened. Its `dbtS2/reindex` ends with status `ready` once that problem
+/// is out, as a read of the real server ends after the problems it publishes.
+fn connect_to_a_stand_in_server(
     root: &Path,
-    token: &str,
-    delay: Duration,
+    answer: Value,
+    late: Option<(&str, Duration)>,
 ) -> Client {
     use std::sync::{Arc, Mutex};
     let (ours, theirs) = UnixStream::pair().unwrap();
     ours.set_read_timeout(Some(Duration::from_secs(120)))
         .unwrap();
-    let token = token.to_string();
+    let late = late.map(|(token, delay)| (token.to_string(), delay));
     let server = std::thread::spawn(move || {
         fn send(writer: &Mutex<UnixStream>, message: Message) {
             message.write(&mut *writer.lock().unwrap()).unwrap();
@@ -1927,7 +2190,7 @@ fn connect_to_a_server_with_a_late_problem(
         let mut reader = BufReader::new(theirs.try_clone().unwrap());
         let writer = Arc::new(Mutex::new(theirs));
         let mut opened: Vec<(String, i64)> = Vec::new();
-        let mut late: Option<JoinHandle<()>> = None;
+        let mut waiting: Option<JoinHandle<()>> = None;
         while let Ok(Some(message)) = Message::read(&mut reader) {
             match message {
                 Message::Notification(note) if note.method == "exit" => break,
@@ -1942,10 +2205,17 @@ fn connect_to_a_server_with_a_late_problem(
                         "dbtS2/textAnalysed",
                         json!({"uri": uri, "version": version, "outcome": "current"}),
                     );
-                    if late.is_none() {
-                        let (writer, uri, token) =
-                            (writer.clone(), uri.clone(), token.clone());
-                        late = Some(std::thread::spawn(move || {
+                    if let Some(text) = answer["text"].as_str() {
+                        tell(
+                            &writer,
+                            "window/logMessage",
+                            json!({"type": 4, "message": format!("log {text}")}),
+                        );
+                    }
+                    if let (Some((token, delay)), None) = (&late, &waiting) {
+                        let (writer, uri, token, delay) =
+                            (writer.clone(), uri.clone(), token.clone(), *delay);
+                        waiting = Some(std::thread::spawn(move || {
                             std::thread::sleep(delay);
                             tell(
                                 &writer,
@@ -1959,14 +2229,20 @@ fn connect_to_a_server_with_a_late_problem(
                     opened.push((uri, version));
                 }
                 Message::Request(request) => {
-                    send(
-                        &writer,
-                        Response::new_ok(request.id.clone(), Value::Null).into(),
-                    );
+                    let ends =
+                        matches!(request.method.as_str(), "shutdown" | "dbtS2/reindex");
+                    let result = match ends {
+                        true => Value::Null,
+                        false => answer["for"]
+                            .get(&request.method)
+                            .unwrap_or(&answer)
+                            .clone(),
+                    };
+                    send(&writer, Response::new_ok(request.id.clone(), result).into());
                     if request.method == "dbtS2/reindex" {
                         tell(&writer, "dbtS2/status", json!({"phase": "indexing"}));
-                        if let Some(late) = late.take() {
-                            late.join().unwrap();
+                        if let Some(waiting) = waiting.take() {
+                            waiting.join().unwrap();
                         }
                         tell(&writer, "dbtS2/status", json!({"phase": "ready"}));
                         for (uri, version) in &opened {
@@ -1982,8 +2258,8 @@ fn connect_to_a_server_with_a_late_problem(
                 _ => {}
             }
         }
-        if let Some(late) = late.take() {
-            late.join().unwrap();
+        if let Some(waiting) = waiting.take() {
+            waiting.join().unwrap();
         }
     });
     Client {
@@ -1997,23 +2273,63 @@ fn connect_to_a_server_with_a_late_problem(
     }
 }
 
+/// A project of one model for the stand-in server.
+fn make_a_one_model_project(name: &str) -> PathBuf {
+    let root = scratch_root().join(name);
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(root.join("models")).unwrap();
+    std::fs::write(root.join("models/only.sql"), "select 1 as a\n").unwrap();
+    root
+}
+
 /// The server's problems for a file can come long after its hovers: the walk reads them
 /// when the server says it is done, not after a quiet time that a slow read outlasts.
 fn a_problem_that_arrives_late_is_found_by_the_walk() {
-    let root = scratch_root().join("late-problem");
-    let _ = std::fs::remove_dir_all(&root);
-    std::fs::create_dir_all(root.join("models")).unwrap();
-    std::fs::write(root.join("models/late.sql"), "select 1 as a\n").unwrap();
-    let tokens = vec![("S2W_LATE".to_string(), "zw99-s2w_late".to_string())];
-    let mut client = connect_to_a_server_with_a_late_problem(
+    let root = make_a_one_model_project("late-problem");
+    let token = "zw99-s2w_late";
+    let tokens = vec![("S2W_LATE".to_string(), token.to_string())];
+    let mut client = connect_to_a_stand_in_server(
         &root,
-        "zw99-s2w_late",
-        Duration::from_secs(4),
+        Value::Null,
+        Some((token, Duration::from_secs(4))),
     );
-    let leaks = walk_for_tokens(&mut client, &["models/late.sql".to_string()], &tokens);
+    let walked =
+        walk_for_tokens(&mut client, &["models/only.sql".to_string()], &tokens);
     client.shutdown();
+    let leaks = walked.leaks;
     assert_eq!(leaks.len(), 1, "{leaks:?}");
     assert!(leaks[0].contains("a problem holds"), "{leaks:?}");
+}
+
+/// Every request the walk sends has its answer read, and so has what the server sends
+/// unasked: a stand-in server that puts a token in each of them is found by each.
+fn the_walk_reads_the_answer_to_every_request_it_sends() {
+    let root = make_a_one_model_project("every-answer");
+    let token = "zw98-s2w_answer";
+    let tokens = vec![("S2W_ANSWER".to_string(), token.to_string())];
+    let answer = json!({
+        "text": token,
+        "contents": {"kind": "markdown", "value": token},
+        "items": [{"label": "item", "data": {"item": 1}}],
+        "nodes": [{"id": "model.shop.only", "display": "only",
+                   "columns": [{"name": "a"}]}],
+        "for": {"textDocument/prepareCallHierarchy": [{"name": token}]},
+    });
+    let mut client = connect_to_a_stand_in_server(&root, answer, None);
+    let walked =
+        walk_for_tokens(&mut client, &["models/only.sql".to_string()], &tokens);
+    client.shutdown();
+    let mut kinds: Vec<&str> = WALKED_REQUESTS.to_vec();
+    kinds.extend(["hover", "window/logMessage"]);
+    let unread: Vec<&str> = kinds
+        .into_iter()
+        .filter(|kind| !walked.leaks.iter().any(|leak| leak.contains(kind)))
+        .collect();
+    assert!(
+        unread.is_empty(),
+        "no leak names {unread:?}: {:?}",
+        walked.leaks
+    );
 }
 
 /// What a card of the project must not hold: a value any of these variables has.

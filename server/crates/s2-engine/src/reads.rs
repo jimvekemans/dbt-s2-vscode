@@ -25,6 +25,31 @@ pub(crate) fn mentions_env_var(text: &str) -> bool {
     text.contains(ENV_VAR) && any_tag_body(text, names_env_var)
 }
 
+/// Whether a tag of `text` reads what the node holds: `model`, `node`, `graph` or `config`
+/// other than called. What YAML wrote from the environment reaches the SQL through these,
+/// not through `env_var`.
+pub(crate) fn mentions_node_attribute(text: &str) -> bool {
+    any_tag_body(text, names_node_attribute)
+}
+
+fn names_node_attribute(body: &str) -> bool {
+    find_words(body).into_iter().any(|word| {
+        let attribute = body[..word.start].trim_end().ends_with('.');
+        let rest = body[word.end..].trim_start();
+        match &body[word] {
+            "model" | "node" | "graph" => !attribute,
+            "config" => !attribute && !rest.starts_with('('),
+            _ => false,
+        }
+    })
+}
+
+/// Whether a tag of `text` can read the environment by name, or what the node holds when
+/// some YAML of the project reads it.
+pub(crate) fn mentions_environment(text: &str, sources: &EnvironmentSources) -> bool {
+    mentions_env_var(text) || (sources.properties_read && mentions_node_attribute(text))
+}
+
 /// The macros that reach the environment, by `package.name`: a call is placed as dbt
 /// places it, in the root project and the calling package, or in the package it names.
 #[derive(Debug, Default, Clone)]
@@ -336,6 +361,10 @@ pub(crate) struct EnvironmentSources {
     /// The file of each ephemeral model, by unique id: its SQL is injected into the
     /// models that read it.
     pub ephemerals: BTreeMap<String, PathBuf>,
+    /// Whether any YAML of the project or its packages reads the environment.
+    pub properties_read: bool,
+    /// `package.macro` of each macro whose text reads what the node holds.
+    pub attribute_macros: BTreeSet<String>,
 }
 
 /// The default listener and ours, counting the output the same way. `source` is the text
@@ -350,10 +379,11 @@ pub(crate) fn prepare_listeners(
         quiet,
         location.clone(),
     ));
+    let mentioned = mentions_environment(source, &sources);
     let reads = Rc::new(EnvironmentReadListener {
         location,
         sources,
-        source: mentions_env_var(source).then(|| source.to_string()),
+        source: mentioned.then(|| source.to_string()),
         calls: default.clone(),
         first: RefCell::new(None),
         called: Cell::new(false),
@@ -412,7 +442,7 @@ struct FirstRead {
 struct EnvironmentReadListener {
     location: Rc<OutputTrackerLocation>,
     sources: Arc<EnvironmentSources>,
-    /// The template, when it mentions `env_var`.
+    /// The template, when it mentions the environment (see `mentions_environment`).
     source: Option<String>,
     /// Holds the top-level tags the render has written.
     calls: Rc<DefaultRenderingEventListener>,
@@ -454,7 +484,7 @@ impl EnvironmentReadListener {
             calls.iter().find_map(|(tag, output)| {
                 let text =
                     source.get(tag.start_offset as usize..tag.end_offset as usize)?;
-                mentions_env_var(text).then_some(output.start_offset)
+                mentions_environment(text, &self.sources).then_some(output.start_offset)
             })
         });
         let first = self.first.borrow();
@@ -515,7 +545,10 @@ impl RenderingEventListener for EnvironmentReadListener {
         _def_path: &Path,
         _def_span: &Span,
     ) {
-        if self.first.borrow().is_none() && self.sources.macros.contains(name) {
+        let reads = self.sources.macros.contains(name)
+            || (self.sources.properties_read
+                && self.sources.attribute_macros.contains(name));
+        if self.first.borrow().is_none() && reads {
             self.note_macro_start();
         }
     }
@@ -704,5 +737,58 @@ mod tests {
             !reaches_environment("{{ var(name) }}", &none, &nothing, "shop"),
             "no variable is defined from the environment: any name is safe"
         );
+    }
+
+    #[test]
+    fn a_tag_that_reads_what_the_node_holds_can_print_what_yaml_wrote_from_the_environment()
+     {
+        for text in [
+            "{{ model.config.docs.node_color }}",
+            "{{ model['tags'] | join(',') }}",
+            "{% set m = model %}",
+            "{{ config.get('tags') }}",
+            "{{ config . require ('x') }}",
+            "{{ config.meta_get('owner') }}",
+            "{% set c = config %}",
+            "{{ graph.nodes | length }}",
+            "{{ node.config.meta }}",
+            "{% if model.description %}x{% endif %}",
+        ] {
+            assert!(mentions_node_attribute(text), "{text}");
+        }
+        for text in [
+            "{{ config(materialized='view') }}",
+            "{{ config (tags=['a']) }}",
+            "{{ x.model }}",
+            "{{ x.config.get('a') }}",
+            "{{ models }}",
+            "{{ my_model }}",
+            "{{ 'model.config' }}",
+            "{# model.config #}",
+            "{% raw %}{{ model }}{% endraw %}",
+            "model.config.get('a')",
+            "{{ docs }}",
+            "select 1",
+        ] {
+            assert!(!mentions_node_attribute(text), "{text}");
+        }
+    }
+
+    #[test]
+    fn the_node_counts_as_a_read_only_where_yaml_reads_the_environment() {
+        let reads = |text: &str, properties_read: bool| {
+            let sources = EnvironmentSources {
+                properties_read,
+                ..EnvironmentSources::default()
+            };
+            mentions_environment(text, &sources)
+        };
+        assert!(reads("{{ model.config.docs.node_color }}", true));
+        assert!(!reads("{{ model.config.docs.node_color }}", false));
+        assert!(
+            reads("{{ env_var('A') }}", false),
+            "env_var is a read anyway"
+        );
+        assert!(!reads("{{ config(materialized='view') }}", true));
     }
 }

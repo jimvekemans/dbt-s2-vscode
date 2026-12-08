@@ -1,0 +1,29 @@
+select 1 as one
+from {{ ref('cfg_direct') }} as t00
+cross join {{ ref('cfg_set') }} as t01
+cross join {{ ref('cfg_dict') }} as t02
+cross join {{ ref('cfg_macro_arg') }} as t03
+cross join {{ ref('cfg_in_macro') }} as t04
+cross join {{ ref('cfg_hook') }} as t05
+cross join {{ ref('cfg_indexes') }} as t06
+cross join {{ ref('cfg_fields') }} as t07
+cross join {{ ref('cfg_colored') }} as t08
+cross join {{ ref('cfg_contract') }} as t09
+cross join {{ ref('merged_tags') }} as t10
+cross join {{ ref('prints_settings') }} as t11
+cross join {{ ref('docs_user') }} as t12
+cross join {{ ref('props_model') }} as t13
+cross join {{ ref('uses_var') }} as t14
+cross join {{ ref('sql_places') }} as t15
+cross join {{ ref('sql_blocks') }} as t16
+cross join {{ ref('parse_direct') }} as t17
+cross join {{ ref('parse_macro') }} as t18
+cross join {{ ref('parse_dispatch') }} as t19
+cross join {{ ref('parse_alias') }} as t20
+cross join {{ ref('parse_var') }} as t21
+cross join {{ ref('parse_var_by_name') }} as t22
+cross join {{ ref('parse_context') }} as t23
+cross join {{ ref('parse_dispatch_by_name') }} as t24
+cross join {{ ref('parse_macro_var') }} as t25
+cross join {{ ref('net_context_alias') }} as t26
+cross join {{ ref('net_pkg_subscript') }} as t27

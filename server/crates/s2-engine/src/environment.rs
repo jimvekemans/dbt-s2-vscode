@@ -265,6 +265,41 @@ pub(crate) fn find_environment_names(text: &str, names: &mut BTreeSet<String>) -
     computed
 }
 
+/// Whether a YAML file of the project, installed packages included, reads the
+/// environment: `variables` are those defined from it. The files of the connection and of
+/// the packages are no node's.
+pub(crate) fn read_properties_reading_environment(
+    folder: &Path,
+    variables: &BTreeSet<String>,
+) -> bool {
+    let Ok(entries) = std::fs::read_dir(folder) else {
+        return false;
+    };
+    entries.flatten().any(|entry| {
+        let path = entry.path();
+        let name = entry.file_name().to_string_lossy().to_string();
+        if path.is_dir() {
+            let skipped = name.starts_with('.')
+                || ["target", "logs", "dbt_internal_packages", "node_modules"]
+                    .contains(&name.as_str());
+            return !skipped && read_properties_reading_environment(&path, variables);
+        }
+        let is_yaml = name.ends_with(".yml") || name.ends_with(".yaml");
+        let is_node_free = [
+            "profiles.yml",
+            "packages.yml",
+            "package-lock.yml",
+            "dependencies.yml",
+            "selectors.yml",
+        ]
+        .contains(&name.as_str());
+        is_yaml
+            && !is_node_free
+            && std::fs::read_to_string(&path)
+                .is_ok_and(|text| reads_environment(&text, variables))
+    })
+}
+
 /// The names under `vars:` in dbt_project.yml, at any depth, whose definition mentions
 /// `env_var`.
 pub(crate) fn gather_environment_variables(project_yml: &str) -> BTreeSet<String> {
