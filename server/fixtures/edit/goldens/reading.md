@@ -16,6 +16,10 @@ Three rules hold for all of them.
 3. **At least what the editor did alone.** VS Code folds by indentation and selects by word when
    no extension answers. dbt S2 answers, so it must offer every fold a well-indented model had
    before, and more.
+4. **A comment starts where SingleStore starts it.** `--` starts one only before a space, a
+   control character (a tab, a line end) or the end of the text; `--1` and `--` before a
+   non-breaking or wide space are two minus signs. So `select 2 --1; select 78` is two statements,
+   and the second is read, folded and coloured as one.
 
 ## colours
 

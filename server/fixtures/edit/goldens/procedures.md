@@ -19,6 +19,8 @@ Rules that hold for all of them:
 4. **The same words everywhere:** a name that is a type, a table or a call has the card it has in
    a model; what only these files have (a parameter, a variable, a procedure of the project, a
    pipeline) has the cards of this file.
+5. **A byte order mark at the start of a file is no part of it.** The file reads as the same
+   file without the mark: its `DELIMITER` line is read as one, and no problem comes of the mark.
 
 ## files
 

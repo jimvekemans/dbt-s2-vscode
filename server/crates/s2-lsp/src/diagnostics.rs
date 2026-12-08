@@ -8,7 +8,9 @@ use lsp_types::{
     Diagnostic, DiagnosticRelatedInformation, DiagnosticSeverity, Location,
     NumberOrString, Position, Range,
 };
-use s2_diagnose::{Problem, Severity, TextKind, World, gather_problems};
+use s2_diagnose::{
+    Problem, Severity, TextKind, World, gather_forms_written_by_jinja, gather_problems,
+};
 use s2_draft::{JinjaProblem, check_jinja, describe_unknown_macro, scan_jinja};
 use s2_project::{LoadProblem, NodeId};
 use s2_sourcemap::{TemplateLocation, TextSpan};
@@ -415,7 +417,13 @@ fn gather_sql_problems(
             sources: analysis.known_sources(),
             produced_by_jinja: &produced,
         };
-        for problem in gather_problems(&render.compiled, &statements, &world) {
+        let mut problems = gather_problems(&render.compiled, &statements, &world);
+        problems.extend(gather_forms_written_by_jinja(
+            &statements,
+            &render.compiled,
+            &world,
+        ));
+        for problem in problems {
             diagnostics.push(locate_problem(analysis, file, render, problem));
         }
     }

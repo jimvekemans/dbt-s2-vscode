@@ -15,12 +15,39 @@ use s2_sql::{LocatedToken, SqlText, TextSpan, locate_span, locate_tokens};
 use crate::functions::problem;
 use crate::{Problem, ProblemCode, World, messages};
 
+/// The forms in text the person wrote.
 pub(crate) fn check_forms(
     text: &SqlText,
     statement: &Statement,
     span: TextSpan,
     world: &World,
 ) -> Vec<Problem> {
+    find_forms(text, statement, span, world)
+        .into_iter()
+        .filter_map(|(problem, produced)| (!produced).then_some(problem))
+        .collect()
+}
+
+/// The forms in text that Jinja wrote: a macro's SQL, a tag's text.
+pub(crate) fn check_forms_written_by_jinja(
+    text: &SqlText,
+    statement: &Statement,
+    span: TextSpan,
+    world: &World,
+) -> Vec<Problem> {
+    find_forms(text, statement, span, world)
+        .into_iter()
+        .filter_map(|(problem, produced)| produced.then_some(problem))
+        .collect()
+}
+
+/// Each form with whether Jinja wrote it.
+fn find_forms(
+    text: &SqlText,
+    statement: &Statement,
+    span: TextSpan,
+    world: &World,
+) -> Vec<(Problem, bool)> {
     let mut forms = Forms {
         text,
         found: Vec::new(),
@@ -34,20 +61,18 @@ pub(crate) fn check_forms(
     forms
         .found
         .into_iter()
-        .filter_map(|finding| {
+        .map(|finding| {
             let at = finding
                 .search
                 .and_then(|search| search.run(&tokens))
                 .or(finding.known)
                 .unwrap_or(span);
-            let produced = world.is_produced(at);
-            (!produced).then(|| {
-                problem(
-                    ProblemCode::UnsupportedSyntax,
-                    at,
-                    finding.form.message().to_string(),
-                )
-            })
+            let problem = problem(
+                ProblemCode::UnsupportedSyntax,
+                at,
+                finding.form.message().to_string(),
+            );
+            (problem, world.is_produced(at))
         })
         .collect()
 }

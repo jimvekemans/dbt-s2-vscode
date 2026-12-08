@@ -209,6 +209,28 @@ fn trace_safely(
     catch_unwind(AssertUnwindSafe(|| trace_query(query, text, &context))).ok()
 }
 
+/// The forms SingleStore refuses (`ilike`, `qualify`, …) in the text of a render that
+/// Jinja wrote, which [`gather_problems`] leaves out: a macro's SQL, a tag's text. For
+/// the SQL a model renders to; where Jinja is only a placeholder, nothing is known.
+pub fn gather_forms_written_by_jinja(
+    statements: &[StatementOutcome],
+    text: &SqlText,
+    world: &World,
+) -> Vec<Problem> {
+    let mut problems: Vec<Problem> = statements
+        .iter()
+        .filter_map(|outcome| match outcome {
+            StatementOutcome::Parsed { statement, span } => Some(
+                forms::check_forms_written_by_jinja(text, statement, *span, world),
+            ),
+            StatementOutcome::Broken { .. } => None,
+        })
+        .flatten()
+        .collect();
+    problems.sort_by_key(|problem| (problem.at.start, problem.at.end));
+    problems
+}
+
 pub fn convert_syntax_problem(problem: &SyntaxProblem) -> Problem {
     Problem {
         code: ProblemCode::SqlSyntax,

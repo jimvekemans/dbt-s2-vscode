@@ -334,10 +334,42 @@ SingleStore does not accept `fetch`. Write `limit` and the number of rows at the
 SingleStore does not accept `left join` without `on`. Write `on` and the condition that matches the rows, or `using` and the shared column.
 ```
 
-No fix is offered. Nothing is said about text that Jinja wrote, or about a variant nobody
-measured: `left outer join`, `right join` and `full join` without `on`, a join of a subquery or
-a table function without `on`, `top (10)`, and `create or replace` of a reference, temporary or
-external table.
+No fix is offered. Nothing is said about a variant nobody measured: `left outer join`,
+`right join` and `full join` without `on`, a join of a subquery or a table function without `on`,
+`top (10)`, and `create or replace` of a reference, temporary or external table. A form that
+Jinja writes is said too: see the next section.
+
+## unsupported-syntax-from-jinja
+
+The same forms, in the SQL that Jinja writes: a macro's SQL, or a tag whose text holds the form
+(`{{ "customer_bk ilike 'x'" }}`). The model is checked as it renders, so the place is the Jinja
+call or tag that wrote the form, never a part of it, and the message of the form is followed by
+the call, as for any other problem of the SQL a macro writes (`sql-syntax` has the same). No fix
+is offered. Each fenced block is one whole message. In a model:
+
+`where {{ "customer_bk ilike 'x'" }}`:
+
+```
+SingleStore does not accept `ilike`. Write `like`, with `lower()` around both sides if capital letters must not count. (in the SQL that `"customer_bk ilike 'x'"` renders to)
+```
+
+`{{ windowed() }}`, a macro that writes `qualify row_number() over (order by hub_customer_hkey) = 1`:
+
+```
+SingleStore does not accept `qualify`. Compute the window function in a subquery or CTE, then filter on that column with `where` in the select that reads it. (in the SQL that `windowed()` renders to)
+```
+
+`{{ open_join() }}`, a macro that writes `left join analytics.sat_order o`:
+
+```
+SingleStore does not accept `left join` without `on`. Write `on` and the condition that matches the rows, or `using` and the shared column. (in the SQL that `open_join()` renders to)
+```
+
+`left join {{ ref('hub_customer') }} o` with no `on`: the table that lacks it is the `ref`:
+
+```
+SingleStore does not accept `left join` without `on`. Write `on` and the condition that matches the rows, or `using` and the shared column. (in the SQL that `ref('hub_customer')` renders to)
+```
 
 ## also said
 

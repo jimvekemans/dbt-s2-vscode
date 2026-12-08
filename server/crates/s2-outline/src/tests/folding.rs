@@ -192,3 +192,15 @@ fn no_fold_of_indentation_is_lost() {
     }
     assert_eq!(lost, Vec::<String>::new());
 }
+
+#[test]
+fn two_dashes_before_a_digit_are_no_comment_and_the_next_statement_folds() {
+    let text = "select 2,\n  3 --1;\nselect 78,\n  79";
+    assert_eq!(describe_folds(&gather_folds(text)), ["1-2", "3-4"]);
+    let comment = "select 2,\n  3 -- 1;\nselect 78,\n  79";
+    assert_eq!(describe_folds(&gather_folds(comment)), Vec::<String>::new());
+    let wide = "select 2,\n  3 --\u{a0}1;\nselect 78,\n  79";
+    assert_eq!(describe_folds(&gather_folds(wide)), ["1-2", "3-4"]);
+    let control = "select 2,\n  3 --\u{1}1;\nselect 78,\n  79";
+    assert_eq!(describe_folds(&gather_folds(control)), Vec::<String>::new());
+}

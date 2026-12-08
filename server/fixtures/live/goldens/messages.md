@@ -337,6 +337,25 @@ snapshot (`{kind}` is `model` or `snapshot`), nothing is sent and it answers:
 {file} is not a SQL file: Run Statement runs statements of .sql files.
 ```
 
+## scratch-model-not-built
+
+*Run Statement* in a scratch file, when SingleStore says a table does not exist (1146) and the
+table is the one a `ref` of the statement was filled in as: the engine's text, then which
+model it is and that it is not built on the target of the run. A table the statement names
+itself keeps the engine's text alone. The model is `stg_customers` here.
+
+```
+Table 'dbt_s2_fixture.stg_customers' doesn't exist (SingleStore 1146). It is the table of model stg_customers, which is not built on target default.
+```
+
+## scratch-source-not-found
+
+The same for a `source`, here `shop.raw_regions`.
+
+```
+Table 'dbt_s2_fixture.raw_regions' doesn't exist (SingleStore 1146). It is the table of source shop.raw_regions, which was not found on target default.
+```
+
 ## refused-statement
 
 Shown in the Results panel in place of rows, with the reason from the guard.

@@ -155,6 +155,77 @@ fn a_delimiter_line_changes_the_terminator() {
 }
 
 #[test]
+fn two_dashes_start_a_comment_only_before_a_space_or_a_control_character() {
+    assert_eq!(
+        texts("select 2 --1; select 78 as marker"),
+        vec!["select 2 --1", "select 78 as marker"]
+    );
+    for after in ["x", "\u{a0}x", "\u{2003}x", "\u{3000}x", "-x", "+"] {
+        let sql = format!("select 1 --{after}; select 2");
+        assert_eq!(
+            texts(&sql),
+            vec![format!("select 1 --{after}"), "select 2".to_string()],
+            "{sql:?}"
+        );
+    }
+    assert_eq!(
+        texts("select 1 --"),
+        vec!["select 1"],
+        "the end of the text"
+    );
+    assert_eq!(
+        texts("select 1 --; select 2"),
+        vec!["select 1 --", "select 2"]
+    );
+    for after in [" x", "\tx", "\u{1}x", "\u{b}x", "\u{7f}x"] {
+        let sql = format!("select 1 --{after}; select 2");
+        assert_eq!(texts(&sql), vec!["select 1"], "{sql:?}");
+    }
+    assert_eq!(
+        texts("select 1 --\nx; select 2"),
+        vec!["select 1 --\nx", "select 2"],
+        "the line ends the comment"
+    );
+}
+
+#[test]
+fn a_byte_order_mark_is_no_part_of_the_first_statement() {
+    let plain = "DELIMITER //\ncreate procedure p() as begin select 1; select 2; end //\nDELIMITER ;\nselect 5; select 6";
+    let marked = format!("\u{feff}{plain}");
+    assert_eq!(texts(&marked), texts(plain));
+    let mark = '\u{feff}'.len_utf8();
+    let spans = |sql: &str| -> Vec<TextSpan> {
+        split_statements(sql)
+            .iter()
+            .map(|found| found.span)
+            .collect()
+    };
+    for (marked, plain) in spans(&marked).iter().zip(spans(plain)) {
+        assert_eq!(
+            (marked.start, marked.end),
+            (plain.start + mark, plain.end + mark),
+            "the text keeps its positions"
+        );
+    }
+    assert!(
+        parse_statements_tolerantly(&marked)
+            .iter()
+            .all(|outcome| matches!(outcome, StatementOutcome::Parsed { .. })),
+        "{:#?}",
+        parse_statements_tolerantly(&marked)
+    );
+    assert_eq!(
+        texts("\u{feff}select 1; select 2"),
+        vec!["select 1", "select 2"]
+    );
+    assert_eq!(
+        split_statements("\u{feff}select 1")[0].span,
+        TextSpan::new(mark, mark + "select 1".len())
+    );
+    assert_eq!(texts("\u{feff}"), Vec::<String>::new());
+}
+
+#[test]
 fn a_broken_statement_costs_one_error() {
     let sql = "select 1;\nselect a b c from t;\nselect 3";
     let outcomes = parse_statements_tolerantly(sql);

@@ -110,6 +110,19 @@ its own `sqlfmt encountered an error:`, or else the last line it wrote.
 Not formatted: sqlfmt could not read this file: {its message}
 ```
 
+Two of its messages tell a person nothing to act on, and `sqlfmt` writes them as they are:
+`RecursionError: maximum recursion depth exceeded` for a file too big or too nested for it, and
+`Could not parse SQL at position 8: …` for text it cannot read (here `select 1 \g`). They get a
+reason of dbt S2's first, then `sqlfmt said:` and the first line `sqlfmt` wrote, as it wrote it:
+
+```
+Not formatted: sqlfmt gave up on this file, which is too big or too deeply nested for it. The file is unchanged. sqlfmt said: RecursionError: maximum recursion depth exceeded
+```
+
+```
+Not formatted: sqlfmt cannot read some of the text in this file. The file is unchanged. sqlfmt said: Could not parse SQL at position 8: '\g'
+```
+
 `sqlfmt` was not found (after the colon: every place that was tried, in order):
 
 ```
