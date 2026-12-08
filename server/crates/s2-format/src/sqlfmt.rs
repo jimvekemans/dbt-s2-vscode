@@ -115,13 +115,14 @@ pub(crate) fn run_sqlfmt(
     };
     let deadline = Instant::now() + command.time_limit;
 
-    if let Some(mut input) = child.stdin.take() {
-        let text = text.as_bytes().to_vec();
-        thread::spawn(move || input.write_all(&text));
-    }
     let (sender, receiver) = mpsc::channel();
-    read_on_thread(child.stdout.take(), Stream::Output, sender.clone());
-    read_on_thread(child.stderr.take(), Stream::Error, sender);
+    if let Err(error) = start_pipe_threads(&mut child, text, sender) {
+        let refused = NotFormatted::CouldNotStart {
+            program: command.program.display().to_string(),
+            reason: format!("no thread to pass it the text: {error}"),
+        };
+        return kill_child(&mut child, SqlfmtAnswer::Refused(refused));
+    }
 
     let (mut output, mut error) = (Vec::new(), Vec::new());
     let mut received = 0;
@@ -158,18 +159,33 @@ pub(crate) fn run_sqlfmt(
     }
 }
 
+/// One thread writes the text to standard input, one reads each output.
+fn start_pipe_threads(
+    child: &mut Child,
+    text: &str,
+    sender: mpsc::Sender<(Stream, Vec<u8>)>,
+) -> std::io::Result<()> {
+    if let Some(mut input) = child.stdin.take() {
+        let text = text.as_bytes().to_vec();
+        thread::Builder::new().spawn(move || input.write_all(&text))?;
+    }
+    read_on_thread(child.stdout.take(), Stream::Output, sender.clone())?;
+    read_on_thread(child.stderr.take(), Stream::Error, sender)
+}
+
 fn read_on_thread(
     pipe: Option<impl Read + Send + 'static>,
     stream: Stream,
     sender: mpsc::Sender<(Stream, Vec<u8>)>,
-) {
-    thread::spawn(move || {
+) -> std::io::Result<()> {
+    thread::Builder::new().spawn(move || {
         let mut bytes = Vec::new();
         if let Some(mut pipe) = pipe {
             let _ = pipe.read_to_end(&mut bytes);
         }
         let _ = sender.send((stream, bytes));
-    });
+    })?;
+    Ok(())
 }
 
 enum Waited {

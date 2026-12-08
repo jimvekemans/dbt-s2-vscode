@@ -106,7 +106,7 @@ fn run_within(
         .spawn()
         .map_err(|error| format!("cannot start dbt-s2 relations: {error}"))?;
     let read_all = |pipe: Option<Box<dyn Read + Send>>| {
-        std::thread::spawn(move || {
+        std::thread::Builder::new().spawn(move || {
             let mut bytes = Vec::new();
             if let Some(mut pipe) = pipe {
                 let _ = pipe.read_to_end(&mut bytes);
@@ -116,6 +116,14 @@ fn run_within(
     };
     let stdout = read_all(child.stdout.take().map(|pipe| Box::new(pipe) as _));
     let stderr = read_all(child.stderr.take().map(|pipe| Box::new(pipe) as _));
+    let (stdout, stderr) = match (stdout, stderr) {
+        (Ok(stdout), Ok(stderr)) => (stdout, stderr),
+        (Err(error), _) | (_, Err(error)) => {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(format!("cannot read what dbt-s2 relations writes: {error}"));
+        }
+    };
     let deadline = Instant::now() + limit;
     let status = loop {
         match child.try_wait() {

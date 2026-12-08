@@ -30,6 +30,7 @@ use s2_project::RenderVariant;
 use s2_sourcemap::{EnvironmentRead, RenderSpans, SpanPair, TextSpan};
 
 use crate::client::CatalogClient;
+use crate::locks::lock;
 use crate::reads::{EnvironmentSources, find_environment_read, prepare_listeners};
 
 type SpanKey = (RenderVariant, PathBuf);
@@ -100,7 +101,7 @@ impl SpanRecordingFactory {
     }
 
     pub fn update_sources(&self, update: impl FnOnce(&mut EnvironmentSources)) {
-        let mut sources = self.sources.lock().unwrap();
+        let mut sources = lock(&self.sources);
         let mut changed = EnvironmentSources {
             variables: sources.variables.clone(),
             macros: sources.macros.clone(),
@@ -119,7 +120,7 @@ impl SpanRecordingFactory {
     /// known. Ephemeral models render in the normal variant only.
     fn reads_environment(&self, file: &Path) -> bool {
         let key = (RenderVariant::Normal, file.to_path_buf());
-        let spans = self.spans.lock().unwrap();
+        let spans = lock(&self.spans);
         spans
             .get(&key)
             .is_none_or(|spans| spans.environment != EnvironmentRead::Never)
@@ -138,7 +139,7 @@ impl SpanRecordingFactory {
     }
 
     pub fn find_sources(&self) -> Arc<EnvironmentSources> {
-        self.sources.lock().unwrap().clone()
+        lock(&self.sources).clone()
     }
 
     fn prepare_listeners_of(
@@ -147,27 +148,27 @@ impl SpanRecordingFactory {
         source: &str,
     ) -> Vec<Rc<dyn RenderingEventListener>> {
         self.client.begin_render(filename);
-        let variant = *self.variant.lock().unwrap();
+        let variant = *lock(&self.variant);
         let rendered = (variant, filename.to_path_buf());
-        self.rendered.lock().unwrap().push(rendered);
+        lock(&self.rendered).push(rendered);
         // The default factory minus `.without_raw_source_spans()` (listener.rs:138).
         prepare_listeners(self.inner.quiet, self.find_sources(), source)
     }
 
     pub fn find_context(&self, variant: RenderVariant) -> Option<KeptContext> {
-        self.contexts.lock().unwrap().get(&variant).cloned()
+        lock(&self.contexts).get(&variant).cloned()
     }
 
     pub fn set_selection(&self, selection: Selection) {
-        *self.selection.lock().unwrap() = selection;
+        *lock(&self.selection) = selection;
     }
 
     /// Records the selection of a full load, or puts the recorded one in place of the
     /// pass's own (only the nodes it re-renders).
     fn standardize_selection(&self, variant: RenderVariant, ctx: &mut TaskRunnerCtx) {
         let selected = &ctx.inner.schedule.selected_nodes;
-        let mut recorded = self.full_selection.lock().unwrap();
-        let full = match *self.selection.lock().unwrap() {
+        let mut recorded = lock(&self.full_selection);
+        let full = match *lock(&self.selection) {
             Selection::Record => {
                 recorded.insert(variant, selected.clone());
                 return;
@@ -188,7 +189,7 @@ impl SpanRecordingFactory {
     }
 
     pub fn set_variant(&self, variant: RenderVariant) {
-        *self.variant.lock().unwrap() = variant;
+        *lock(&self.variant) = variant;
     }
 
     pub fn find_spans(
@@ -197,12 +198,12 @@ impl SpanRecordingFactory {
         file: &Path,
     ) -> Option<RenderSpans> {
         let key = (variant, file.to_path_buf());
-        self.spans.lock().unwrap().get(&key).cloned()
+        lock(&self.spans).get(&key).cloned()
     }
 
     /// Each file once, in render order.
     pub fn take_rendered_files(&self) -> Vec<(RenderVariant, PathBuf)> {
-        let rendered = std::mem::take(&mut *self.rendered.lock().unwrap());
+        let rendered = std::mem::take(&mut *lock(&self.rendered));
         let mut unique = Vec::with_capacity(rendered.len());
         for file in rendered {
             if !unique.contains(&file) {
@@ -213,8 +214,8 @@ impl SpanRecordingFactory {
     }
 
     fn update_spans(&self, file: &Path, update: impl FnOnce(&mut RenderSpans)) {
-        let key = (*self.variant.lock().unwrap(), file.to_path_buf());
-        update(self.spans.lock().unwrap().entry(key).or_default());
+        let key = (*lock(&self.variant), file.to_path_buf());
+        update(lock(&self.spans).entry(key).or_default());
     }
 }
 
@@ -381,17 +382,13 @@ impl TaskRunnerCtxFactory for SpanCtxFactory {
         Box::pin(async move {
             let mut ctx = built.await?;
             ctx.rendering_listener_factory = self.listeners.clone();
-            let variant = *self.listeners.variant.lock().unwrap();
+            let variant = *lock(&self.listeners.variant);
             self.listeners.standardize_selection(variant, &mut ctx);
             let kept = KeptContext {
                 ctx: ctx.clone(),
                 limited_env: Arc::new(OnceLock::new()),
             };
-            self.listeners
-                .contexts
-                .lock()
-                .unwrap()
-                .insert(variant, kept);
+            lock(&self.listeners.contexts).insert(variant, kept);
             Ok(ctx)
         })
     }

@@ -14,10 +14,14 @@ mod describe;
 pub mod diagnose;
 #[doc(hidden)]
 pub use buffer::fail_analysis_of;
+pub use errors::{
+    DbtRunError, InitializationError, LiveError, NothingToComplete, SharedBuildError,
+};
 pub use hover::describe_function_card;
 pub use paths::uri_from_path;
 mod diagnostics;
 mod documents;
+mod errors;
 pub mod format;
 mod hover;
 mod jinja;
@@ -186,11 +190,10 @@ pub trait WarehouseConnector: Send + Sync {
         &self,
         request: &SharedBuildRequest,
         _cancelled: &dyn Fn() -> bool,
-    ) -> Result<s2_live::SharedBuild, String> {
-        Err(format!(
-            "this server cannot read the shared build of target {}",
-            request.target
-        ))
+    ) -> Result<s2_live::SharedBuild, SharedBuildError> {
+        Err(SharedBuildError::Unsupported {
+            target: request.target.clone(),
+        })
     }
 }
 
@@ -219,8 +222,8 @@ pub enum LspError {
     Connect { path: PathBuf, reason: String },
     #[error("the client hung up before sending `initialize`")]
     NoInitialize,
-    #[error("the client's `initialize` names no project: {reason}")]
-    NoProject { reason: String },
+    #[error("the client's `initialize` names no project: {0}")]
+    NoProject(InitializationError),
     #[error("lost the connection to the client: {0}")]
     Io(String),
 }
@@ -298,9 +301,9 @@ pub fn connect_to_pipe(pipe: &Path) -> Result<PendingSession, LspError> {
             Ok(options) => {
                 session.options = ServerOptions::from_initialization(options)
             }
-            Err(reason) => {
-                session.refuse(&reason);
-                return Err(LspError::NoProject { reason });
+            Err(error) => {
+                session.refuse(&error.to_string());
+                return Err(LspError::NoProject(error));
             }
         }
         return Ok(session);
@@ -308,7 +311,9 @@ pub fn connect_to_pipe(pipe: &Path) -> Result<PendingSession, LspError> {
 }
 
 /// `initializationOptions`, with the project folder defaulting to the workspace root.
-fn read_initialization(params: &Value) -> Result<InitializationOptions, String> {
+fn read_initialization(
+    params: &Value,
+) -> Result<InitializationOptions, InitializationError> {
     let given = params
         .get("initializationOptions")
         .filter(|value| !value.is_null())
@@ -323,12 +328,11 @@ fn read_initialization(params: &Value) -> Result<InitializationOptions, String> 
         let root_uri = params["rootUri"]
             .as_str()
             .or_else(|| params["workspaceFolders"][0]["uri"].as_str())
-            .ok_or("set initializationOptions.projectDir or open a folder")?;
-        let root =
-            path_from_uri(root_uri).ok_or("the workspace is not a local folder")?;
+            .ok_or(InitializationError::NoFolder)?;
+        let root = path_from_uri(root_uri).ok_or(InitializationError::NotLocal)?;
         given["projectDir"] = Value::String(root.display().to_string());
     }
-    serde_json::from_value(given).map_err(|error| error.to_string())
+    serde_json::from_value(given).map_err(InitializationError::Unreadable)
 }
 
 impl PendingSession {

@@ -445,14 +445,17 @@ pub(crate) fn trace_model_reporting(
     // An incremental model's two renders are about as long as each other.
     let traced: Vec<_> = match node.renders.as_slice() {
         [first, second] => std::thread::scope(|scope| {
-            let second = std::thread::Builder::new()
+            let spawned = std::thread::Builder::new()
                 .stack_size(THREAD_STACK_BYTES)
-                .spawn_scoped(scope, || trace_variant(second))
-                .expect("a tracing thread starts");
+                .spawn_scoped(scope, || trace_variant(second));
             let first = trace_variant(first);
-            let second = second
-                .join()
-                .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+            // When no thread can start, the second render is traced after the first.
+            let second = match spawned {
+                Ok(thread) => thread
+                    .join()
+                    .unwrap_or_else(|panic| std::panic::resume_unwind(panic)),
+                Err(_) => trace_variant(second),
+            };
             vec![first, second]
         }),
         renders => renders.iter().map(trace_variant).collect(),

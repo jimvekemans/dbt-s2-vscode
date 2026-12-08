@@ -242,7 +242,11 @@ pub enum SpotColumn {
 
 pub fn find_spot_column(spot: &Spot) -> Option<SpotColumn> {
     match spot {
-        Spot::Symbol { symbol, render, .. } => {
+        Spot::Symbol {
+            file,
+            render,
+            symbol,
+        } => {
             if !matches!(symbol.kind, SymbolKind::Column | SymbolKind::ColumnAlias) {
                 return None;
             }
@@ -252,32 +256,30 @@ pub fn find_spot_column(spot: &Spot) -> Option<SpotColumn> {
                 }
                 LocatedTarget::Definition(item) => {
                     let origin = symbol.at;
-                    Some(classify_item(spot, render, *item, &symbol.name, origin))
+                    Some(classify_item(file, render, *item, &symbol.name, origin))
                 }
                 LocatedTarget::Node(_) => None,
             }
         }
-        Spot::Item { render, item, .. } => {
+        Spot::Item {
+            file, render, item, ..
+        } => {
             let name = name_of_item(render, *item);
-            Some(classify_item(spot, render, *item, &name, *item))
+            Some(classify_item(file, render, *item, &name, *item))
         }
         _ => None,
     }
 }
 
 fn classify_item(
-    spot: &Spot,
+    file: &FileIndex,
     render: &RenderIndex,
     item: TextSpan,
     name: &str,
     origin: TextSpan,
 ) -> SpotColumn {
-    let node = match spot {
-        Spot::Symbol { file, .. } | Spot::Item { file, .. } => &file.node,
-        _ => unreachable!("only symbols and items hold columns"),
-    };
     match render.find_output(item) {
-        Some(output) => SpotColumn::Model(ColumnId::new(node, &output.name)),
+        Some(output) => SpotColumn::Model(ColumnId::new(&file.node, &output.name)),
         None => SpotColumn::Step {
             item,
             name: name.to_lowercase(),

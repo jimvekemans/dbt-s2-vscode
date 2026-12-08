@@ -20,6 +20,7 @@ use crate::buffer::{
 use crate::completion::{CompletionRequest, Trigger, describe_item, gather_completion};
 use crate::diagnostics::gather_diagnostics;
 use crate::documents::TextChange;
+use crate::errors::NothingToComplete;
 use crate::hover::{HoverInput, Problems, find_card};
 use crate::lint::{merge_diagnostics, run_lint};
 use crate::reading::{ModelView, OnScreen};
@@ -254,7 +255,7 @@ impl Diagnoser {
         relative: &Path,
         text: &str,
         at: (u32, u32),
-    ) -> Result<Vec<String>, String> {
+    ) -> Result<Vec<String>, NothingToComplete> {
         let path = self.served.root.join(relative);
         let saved_text = self.served.indexed_template(relative);
         let change = TextChange::between(saved_text.unwrap_or_default(), text);
@@ -279,10 +280,12 @@ impl Diagnoser {
             unread: &[],
         });
         match completion.items.is_empty() {
-            true => Err(completion
-                .empty_because
-                .filter(|reason| !reason.is_empty())
-                .unwrap_or_else(|| "Nothing can be written here.".to_string())),
+            true => Err(NothingToComplete {
+                reason: completion
+                    .empty_because
+                    .filter(|reason| !reason.is_empty())
+                    .unwrap_or_else(|| "Nothing can be written here.".to_string()),
+            }),
             false => Ok(completion
                 .items
                 .iter()

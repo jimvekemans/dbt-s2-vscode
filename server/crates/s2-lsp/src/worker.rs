@@ -31,6 +31,7 @@ use crate::buffer::{
     describe_panic,
 };
 use crate::diagnostics::{gather_diagnostics, gather_load_diagnostics};
+use crate::errors::LiveError;
 use crate::lint::{merge_diagnostics, parse_disabled_rules, run_lint};
 use crate::live::{LiveState, prepare_response};
 use crate::paths::shorten_paths;
@@ -668,9 +669,8 @@ impl Worker {
         let (Some(engine), Some(current)) =
             (self.engine.as_mut(), self.current.as_mut())
         else {
-            let message = "The project is not read yet, so the warehouse columns were                            kept for later."
-                .to_string();
-            return answer_sync(&self.events, request.reply, Err(message));
+            let not_read = Err(LiveError::ProjectNotRead);
+            return answer_sync(&self.events, request.reply, not_read);
         };
         let from_yaml = self
             .from_yaml
@@ -680,10 +680,9 @@ impl Worker {
         if let Err(error) =
             apply_snapshot_to_project(current, engine, &request.snapshot)
         {
-            let message =
-                format!("The warehouse columns could not be applied: {error}");
-            self.log(MessageType::ERROR, message.clone());
-            return answer_sync(&self.events, request.reply, Err(message));
+            let error = LiveError::NotApplied(error);
+            self.log(MessageType::ERROR, error.to_string());
+            return answer_sync(&self.events, request.reply, Err(error));
         }
         let drift = compare_declared_with_warehouse(
             &request.relations,
@@ -992,21 +991,21 @@ impl Worker {
 pub fn answer_sync(
     events: &Sender<WorkerEvent>,
     reply: SyncReply,
-    result: Result<SyncCatalogResult, String>,
+    result: Result<SyncCatalogResult, LiveError>,
 ) {
     let response = match reply {
         SyncReply::SyncCatalog(id) => prepare_response(id, result),
         SyncReply::GoLive(id, connection) => {
             let (sync, sync_error) = match result {
                 Ok(sync) => (Some(sync), None),
-                Err(message) => (None, Some(message)),
+                Err(error) => (None, Some(error.to_string())),
             };
             let result = GoLiveResult {
                 connection,
                 sync,
                 sync_error,
             };
-            prepare_response(id, Ok::<_, String>(result))
+            prepare_response(id, Ok::<_, LiveError>(result))
         }
     };
     let _ = events.send(WorkerEvent::Answer(response));
