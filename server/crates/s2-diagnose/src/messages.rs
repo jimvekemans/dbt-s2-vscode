@@ -96,3 +96,23 @@ pub(crate) fn ref_call(model: &str) -> String {
 pub(crate) fn source_call(source: &str, table: &str) -> String {
     format!("{{{{ source('{source}', '{table}') }}}}")
 }
+
+pub(crate) const WITH_ROLLUP: &str = "SingleStore does not accept `with rollup`. Write `group by rollup (a, b)` instead, with your columns in the brackets.";
+
+pub(crate) const ILIKE: &str = "SingleStore does not accept `ilike`. Write `like`, with `lower()` around both sides if capital letters must not count.";
+
+pub(crate) const QUALIFY: &str = "SingleStore does not accept `qualify`. Compute the window function in a subquery or CTE, then filter on that column with `where` in the select that reads it.";
+
+pub(crate) const ARROW: &str = "SingleStore does not accept `->`. To read a key of a JSON column write `column::key`.";
+
+pub(crate) const LONG_ARROW: &str = "SingleStore does not accept `->>`. To read a key of a JSON column as text write `column::%key`.";
+
+pub(crate) const CREATE_OR_REPLACE_TABLE: &str = "SingleStore does not accept `create or replace table`. Write `drop table if exists` with the name of the table, then `create table`.";
+
+pub(crate) const CREATE_OR_REPLACE_VIEW: &str = "SingleStore does not accept `create or replace view`. Write `create view`, or `alter view` to change a view that exists.";
+
+pub(crate) const TOP: &str = "SingleStore does not accept `top`. Write `limit` and the number of rows at the end of the select.";
+
+pub(crate) const FETCH: &str = "SingleStore does not accept `fetch`. Write `limit` and the number of rows at the end of the select.";
+
+pub(crate) const LEFT_JOIN_WITHOUT_ON: &str = "SingleStore does not accept `left join` without `on`. Write `on` and the condition that matches the rows, or `using` and the shared column.";

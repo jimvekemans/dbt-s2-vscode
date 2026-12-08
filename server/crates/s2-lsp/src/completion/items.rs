@@ -68,7 +68,9 @@ fn find_item_kind(kind: CandidateKind) -> CompletionItemKind {
         CandidateKind::Keyword | CandidateKind::JinjaTag => CompletionItemKind::KEYWORD,
         CandidateKind::Setting => CompletionItemKind::PROPERTY,
         CandidateKind::Value => CompletionItemKind::ENUM_MEMBER,
-        CandidateKind::Variable => CompletionItemKind::VARIABLE,
+        CandidateKind::Variable | CandidateKind::Declared => {
+            CompletionItemKind::VARIABLE
+        }
     }
 }
 
@@ -100,6 +102,11 @@ pub enum CardOf {
     DbtName(String),
     Setting(String),
     Variable(String),
+    /// A name of the procedure or function being written, seen from an offset.
+    Declared {
+        name: String,
+        at: usize,
+    },
 }
 
 /// `None` for what has no card: a keyword, a tag, a written suggestion.
@@ -130,6 +137,7 @@ fn write_subject(subject: &Subject) -> Option<Value> {
         Subject::DbtName { name } => json!({"dbt": name}),
         Subject::Setting { key } => json!({"setting": key}),
         Subject::Variable { name } => json!({"variable": name}),
+        Subject::Declared { name, at } => json!({"declared": name, "at": at}),
         _ => return None,
     })
 }
@@ -167,6 +175,10 @@ pub fn read_subject(data: &Value) -> Option<(String, CardOf)> {
         _ if subject.get("dbt").is_some() => CardOf::DbtName(text("dbt")?),
         _ if subject.get("setting").is_some() => CardOf::Setting(text("setting")?),
         _ if subject.get("variable").is_some() => CardOf::Variable(text("variable")?),
+        _ if subject.get("declared").is_some() => CardOf::Declared {
+            name: text("declared")?,
+            at: subject["at"].as_u64()? as usize,
+        },
         _ => return None,
     };
     Some((uri, card))

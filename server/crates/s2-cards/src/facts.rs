@@ -392,3 +392,39 @@ pub struct SettingFacts {
     /// A command or page that shows more.
     pub link: Option<Linked>,
 }
+
+/// What a name inside a procedure or function is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DeclaredKind {
+    Parameter,
+    Variable,
+    /// The `r` of `FOR r IN ... LOOP`.
+    LoopVariable,
+}
+
+/// A parameter, a variable or a loop variable of a procedure or function.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeclaredFacts {
+    pub name: String,
+    pub kind: DeclaredKind,
+    /// The procedure or function it belongs to.
+    pub routine: String,
+    /// As written in the file; a loop variable has none.
+    pub data_type: Option<String>,
+    /// What it starts as, as written; for a loop variable what it takes each value of.
+    pub value: Option<String>,
+    /// Where it is declared, a link to the line.
+    pub declared: Linked,
+}
+
+/// A procedure or function that a file of the workspace creates.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RoutineFacts {
+    pub name: String,
+    pub is_function: bool,
+    /// Each as written: `batch_id bigint`.
+    pub parameters: Vec<String>,
+    pub returns: Option<String>,
+    /// The files that create it.
+    pub homes: Vec<Linked>,
+}

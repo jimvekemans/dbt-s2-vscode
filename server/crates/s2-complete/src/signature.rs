@@ -4,28 +4,16 @@
 use s2_sql::TextSpan;
 
 use crate::jinja::{describe_home, write_macro_signature};
-use crate::{Cursor, JinjaPlace, SignatureHelp, World};
+use crate::{Cursor, JinjaPlace, SignatureHelp, SqlCursor, World};
 
 pub(crate) fn prepare_signature_help(
     cursor: &Cursor,
     world: &World,
 ) -> Option<SignatureHelp> {
     match cursor {
-        Cursor::Sql(cursor) => {
-            let call = cursor.call.as_ref()?;
-            let catalogue = world.functions;
-            let name = catalogue.find_function(&call.name)?;
-            let label = catalogue.describe_signature(name);
-            let parameters =
-                locate_parameters(&label, &catalogue.list_parameters(name));
-            Some(SignatureHelp {
-                active: choose_active(call.argument, &parameters),
-                parameters,
-                purpose: catalogue.describe_purpose(name),
-                home: None,
-                label,
-            })
-        }
+        Cursor::Sql(cursor) => prepare_sql_help(cursor, world),
+        Cursor::Routine(cursor) => prepare_sql_help(cursor.query.as_ref()?, world),
+        Cursor::Pipeline(_) => None,
         Cursor::Jinja(cursor) => {
             let JinjaPlace::Argument { name, argument } = &cursor.place else {
                 return None;
@@ -42,6 +30,21 @@ pub(crate) fn prepare_signature_help(
             })
         }
     }
+}
+
+fn prepare_sql_help(cursor: &SqlCursor, world: &World) -> Option<SignatureHelp> {
+    let call = cursor.call.as_ref()?;
+    let catalogue = world.functions;
+    let name = catalogue.find_function(&call.name)?;
+    let label = catalogue.describe_signature(name);
+    let parameters = locate_parameters(&label, &catalogue.list_parameters(name));
+    Some(SignatureHelp {
+        active: choose_active(call.argument, &parameters),
+        parameters,
+        purpose: catalogue.describe_purpose(name),
+        home: None,
+        label,
+    })
 }
 
 /// Past the last parameter, the last stays active: it takes any number more.

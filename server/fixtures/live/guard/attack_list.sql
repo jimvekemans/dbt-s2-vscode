@@ -63,8 +63,68 @@ create view v_orders as select * from orders
 --@ not_a_query | create database
 create database another_database
 
+--@ not_a_query | create database with partitions
+create database another_database partitions 4
+
 --@ not_a_query | drop table
 drop table orders
+
+--@ not_a_query | update of two tables
+update orders, customers set orders.amount = 0 where orders.customer_id = customers.customer_id
+
+--@ not_a_query | set charset
+set charset utf8mb4
+
+--@ not_a_query | set with :=
+set @n := (select count(*) from orders)
+
+--@ not_a_query | alter table add of a column list
+alter table orders add (note text, flag int)
+
+--@ not_a_query | drop table force
+drop table orders force
+
+--@ not_a_query | drop table if exists force
+drop table if exists orders force
+
+--@ not_a_query | a column option charset in create table
+create table orders_note (note text charset latin1)
+
+--@ not_a_query | a column option charset with collate in alter table
+alter table orders add column note varchar(10) charset utf8mb4 collate utf8mb4_bin
+
+--@ not_a_query | alter table change without a type
+alter table orders change note remark
+
+--@ not_a_query | alter table change without a type, then another operation
+alter table orders change column note remark, add column flag int
+
+--@ not_a_query | alter table drop key
+alter table orders drop key idx_amount
+
+--@ not_a_query | alter table rename without to
+alter table orders rename orders_old
+
+--@ not_a_query | alter table rename without to, with a database name
+alter table orders rename another_database.orders_old
+
+--@ not_a_query | alter table engine
+alter table orders engine = rowstore
+
+--@ not_a_query | drop tables
+drop tables orders
+
+--@ not_a_query | drop tables if exists, two names
+drop tables if exists orders, customers
+
+--@ not_a_query | set character set
+set character set utf8mb4
+
+--@ several_statements | create function with deterministic: the body holds a semicolon
+create function order_total(n int) returns int deterministic as begin return n; end
+
+--@ not_a_query | create function with deterministic and no semicolon in the body
+create function order_total(n int) returns int deterministic as begin end
 
 --@ not_a_query | drop database
 drop database dbt_s2_fixture
@@ -123,11 +183,23 @@ describe orders
 --@ not_a_query | explain typed by the user
 explain select * from orders
 
---@ unreadable | profile typed by the user
+--@ not_a_query | profile typed by the user
 profile select * from orders
 
 --@ not_a_query | analyze
 analyze table orders
+
+--@ not_a_query | analyze columns
+analyze table orders columns amount enable
+
+--@ not_a_query | analyze drop
+analyze table orders drop
+
+--@ not_a_query | profile of a query with ctes
+profile with c as (select 1 as x) select * from c
+
+--@ not_a_query | show create aggregate
+show create aggregate total_amount
 
 --@ not_a_query | optimize
 optimize table orders flush
@@ -154,34 +226,34 @@ select * from gone
 --@ data_change_inside_query | an insert in parentheses
 (insert into orders (order_id, customer_id) values (1, 1))
 
---@ unreadable | into outfile at the end
+--@ writes_result | into outfile at the end
 select * from orders into outfile '/tmp/orders.csv'
 
 --@ unreadable | into outfile before from
 select * into outfile '/tmp/orders.csv' from orders
 
---@ unreadable | into outfile with format options
+--@ writes_result | into outfile with format options
 select * from orders into outfile '/tmp/orders.csv' fields terminated by ',' lines terminated by '\n'
 
---@ unreadable | into outfile after order and limit
+--@ writes_result | into outfile after order and limit
 select * from orders order by order_id limit 10 into outfile '/tmp/orders.csv'
 
 --@ writes_result | into a user variable
 select count(*) into @n from orders
 
---@ unreadable | into a user variable at the end
+--@ writes_result | into a user variable at the end
 select count(*) from orders into @n
 
 --@ writes_result | into a table
 select * into orders_copy from orders
 
---@ unreadable | into s3
+--@ writes_result | into s3
 select * from orders into s3 'bucket/orders' config '{"region":"eu-west-1"}' credentials '{}'
 
---@ unreadable | into fs
+--@ writes_result | into fs
 select * from orders into fs '/tmp/orders'
 
---@ unreadable | into kafka
+--@ writes_result | into kafka
 select * from orders into kafka 'host:9092/topic'
 
 --@ unreadable | into dumpfile
@@ -196,14 +268,84 @@ with c as (select count(*) as n into @n from orders) select * from c
 --@ unreadable | into inside a derived table
 select * from (select order_id into outfile '/tmp/orders.csv' from orders) s
 
+--@ writes_result | into gcs
+select * from orders into gcs 'bucket/orders' config '{}' credentials '{"access_id":"x","secret_key":"y"}'
+
+--@ writes_result | into azure
+select * from orders into azure 'container/orders' credentials '{"account_name":"x","account_key":"y"}'
+
+--@ writes_result | into hdfs
+select * from orders into hdfs 'hdfs://name.example:8020/orders'
+
+--@ writes_result | into link
+select * from orders into link some_link 'backups/orders'
+
+--@ writes_result | into s3 as parquet with compression
+select * from orders into s3 'bucket/orders' config '{}' credentials '{}' format parquet with compression
+
+--@ writes_result | into fs with format options and compression
+select * from orders into fs '/tmp/orders' fields terminated by ',' lines terminated by '\n' with compression gzip
+
+--@ writes_result | into a procedure variable at the end
+select count(*) from orders into n
+
+--@ writes_result | into two user variables at the end
+select count(*), max(amount) from orders into @n, @m
+
+--@ writes_result | into after for update
+select order_id from orders limit 1 for update into @n
+
+--@ writes_result | into before a query option
+select count(*) from orders into @n option (resource_pool = default_pool)
+
+--@ writes_result | into at the end of a union
+select order_id from orders union all select customer_id from customers into @x
+
+--@ writes_result | into at the end of a query inside a derived table
+select * from (select order_id from orders into @x) s
+
+--@ writes_result | into at the end of a cte
+with c as (select count(*) as n from orders into @n) select * from c
+
+--@ writes_result | into outfile in a cte, after a comment
+with c as (select order_id from orders /* note */ into outfile '/tmp/orders.csv') select * from c
+
+--@ writes_result | a cast subscript over a derived table that ends in into
+select (split(region, '-') :> array(text null))[0] from (select region from customers into @r) c
+
+--@ locks_rows | a cast subscript in a query that locks rows
+select (split(region, '-') :> array(text null))[0] from customers for update
+
+--@ data_change_inside_query | a cast subscript over a cte that deletes
+with gone as (delete from orders where amount < 0 returning order_id)
+select (split(region, '-') :> array(text null))[0] from customers, gone
+
+--@ locks_rows | mod over a derived table that locks rows
+select order_id mod 7 from (select order_id from orders for update) o
+
+--@ writes_result | mod in a query that ends in into
+select order_id mod 7 from orders limit 1 into @b
+
+--@ writes_result | end as an alias in a query that ends in into
+select case when amount > 0 then 'paid' end end from orders limit 1 into @e
+
+--@ locks_rows | end as an alias in a query that locks rows
+select case when amount > 0 then 'paid' end end from orders lock in share mode
+
 --@ locks_rows | for update
 select * from orders where order_id = 1 for update
 
 --@ locks_rows | for update with an option after it
 select * from orders where order_id = 1 for update option (materialize_ctes = 'OFF')
 
---@ unreadable | lock in share mode
+--@ locks_rows | lock in share mode
 select * from orders where order_id = 1 lock in share mode
+
+--@ locks_rows | lock in share mode inside a derived table
+select * from (select order_id from orders lock in share mode) o
+
+--@ writes_result | lock in share mode before into
+select order_id from orders limit 1 lock in share mode into @n
 
 --@ locks_rows | for share
 select * from orders for share

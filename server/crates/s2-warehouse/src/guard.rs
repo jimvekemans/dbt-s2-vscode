@@ -296,6 +296,9 @@ impl Visitor for ReadOnlyWalk {
 }
 
 fn check_query(query: &Query) -> Option<RefusalReason> {
+    if query.into.is_some() {
+        return Some(RefusalReason::WritesResult);
+    }
     if let Some(lock) = query.locks.first() {
         return Some(RefusalReason::LocksRows {
             clause: lock.to_string().to_uppercase(),
