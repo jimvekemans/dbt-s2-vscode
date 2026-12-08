@@ -29,6 +29,7 @@ use minijinja::listener::RenderingEventListener;
 use s2_sourcemap::{RenderSpans, SpanPair, TextSpan};
 
 use crate::client::CatalogClient;
+use crate::locks::lock;
 use crate::reads::{EnvironmentSources, find_environment_read, prepare_listeners};
 use crate::spans::KeptContext;
 use crate::{CannotRender, TemplatePlace};
@@ -60,7 +61,7 @@ impl BufferSpanFactory {
     }
 
     pub fn take_spans(&self) -> RenderSpans {
-        std::mem::take(&mut *self.spans.lock().unwrap())
+        std::mem::take(&mut *lock(&self.spans))
     }
 }
 
@@ -91,7 +92,7 @@ impl RenderingEventListenerFactory for BufferSpanFactory {
     ) {
         self.client.end_render(filename);
         if let Some(reads) = find_environment_read(&listener) {
-            self.spans.lock().unwrap().environment =
+            lock(&self.spans).environment =
                 reads.include_ephemerals(|file| self.ephemerals_reading.contains(file));
         }
         if let Some(default_listener) = listener
@@ -99,7 +100,7 @@ impl RenderingEventListenerFactory for BufferSpanFactory {
             .downcast_ref::<DefaultRenderingEventListener>()
         {
             let macro_spans: MacroSpans = default_listener.macro_spans.borrow().clone();
-            self.spans.lock().unwrap().literal_runs = macro_spans
+            lock(&self.spans).literal_runs = macro_spans
                 .raw_source_spans
                 .iter()
                 .map(|(source, rendered)| SpanPair {
@@ -126,7 +127,7 @@ impl RenderingEventListenerFactory for BufferSpanFactory {
         macro_spans: Vec<MacroSpan>,
         filename: &Path,
     ) -> Box<dyn CompiledSpans> {
-        self.spans.lock().unwrap().macro_calls = macro_spans
+        lock(&self.spans).macro_calls = macro_spans
             .iter()
             .map(|span| SpanPair {
                 template: TextSpan::new(

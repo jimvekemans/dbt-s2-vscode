@@ -64,11 +64,15 @@ fn wait_for_end() -> Exit {
     };
     let (sender, ends) = mpsc::channel();
     let ctrl_c = sender.clone();
-    std::thread::spawn(move || {
+    let watching = std::thread::Builder::new().spawn(move || {
         if signals.forever().next().is_some() {
             let _ = ctrl_c.send(End::CtrlC);
         }
     });
+    if let Err(error) = watching {
+        eprintln!("Error: cannot watch for Ctrl-C: {error}");
+        return Exit::NotDone;
+    }
     let started = std::thread::Builder::new()
         .name("dbt-s2-command".to_string())
         .spawn(move || {

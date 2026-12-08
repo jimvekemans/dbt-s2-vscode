@@ -10,6 +10,7 @@ mod client;
 mod connection;
 mod driver;
 mod environment;
+mod locks;
 mod notes;
 mod options;
 mod packages;

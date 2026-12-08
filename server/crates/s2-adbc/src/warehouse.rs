@@ -262,10 +262,11 @@ impl AdbcWarehouse {
         slot: &SessionSlot,
         session: &'a mut Option<Session>,
     ) -> Result<&'a mut Session, WarehouseError> {
-        if session.is_none() {
-            *session = Some(self.open_session(slot)?);
-        }
-        let open = session.as_mut().expect("opened above");
+        let open = match session.take() {
+            Some(open) => open,
+            None => self.open_session(slot)?,
+        };
+        let open = session.insert(open);
         open.last_used = Instant::now();
         Ok(open)
     }

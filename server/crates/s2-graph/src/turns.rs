@@ -92,11 +92,18 @@ pub(crate) fn trace_in_turns(
     let schedule = Mutex::new(Schedule::new(&turns.parents));
     let wake = Condvar::new();
     std::thread::scope(|scope| {
+        let mut started = 0;
         for _ in 0..order.len().clamp(1, MAX_THREADS) {
-            std::thread::Builder::new()
+            let spawned = std::thread::Builder::new()
                 .stack_size(THREAD_STACK_BYTES)
-                .spawn_scoped(scope, || turns.take_turns(&schedule, &wake))
-                .expect("a tracing thread starts");
+                .spawn_scoped(scope, || turns.take_turns(&schedule, &wake));
+            if spawned.is_ok() {
+                started += 1;
+            }
+        }
+        // When no thread can start, the calling thread takes every turn itself.
+        if started == 0 {
+            turns.take_turns(&schedule, &wake);
         }
     });
     let schedule = schedule

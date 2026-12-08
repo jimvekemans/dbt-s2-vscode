@@ -36,6 +36,7 @@ use s2_catalog::{Catalog, RelationKey, SchemaLookup, SchemaOrigin};
 use s2_project::{Materialization, NodeKind, ProjectSnapshot, RenderVariant};
 
 use crate::connection::ProfileCapture;
+use crate::locks::{lock, read, write};
 
 /// Types are not tracked by lineage; macros that look at them get a string type.
 const UNKNOWN_DATA_TYPE: &str = "text";
@@ -161,19 +162,19 @@ impl CatalogClient {
             }
             relations.insert(key, entry);
         }
-        let mut knowledge = self.knowledge.write().unwrap();
+        let mut knowledge = write(&self.knowledge);
         knowledge.relations = relations;
         knowledge.own_relations = own_relations;
         knowledge.first_built = first_built;
     }
 
     pub fn update_catalog(&self, catalog: Catalog) {
-        self.knowledge.write().unwrap().catalog = catalog;
+        write(&self.knowledge).catalog = catalog;
     }
 
     /// The warehouse columns among what the client knows.
     pub fn gather_warehouse_schemas(&self) -> Catalog {
-        let knowledge = self.knowledge.read().unwrap();
+        let knowledge = read(&self.knowledge);
         let mut warehouse = Catalog::new();
         for (key, schema) in knowledge.catalog.relations() {
             if schema.origin == SchemaOrigin::Warehouse {
@@ -190,8 +191,8 @@ impl CatalogClient {
     pub fn gather_asked_relations(
         &self,
     ) -> BTreeMap<RelationKey, BTreeSet<Option<PathBuf>>> {
-        let knowledge = self.knowledge.read().unwrap();
-        let records = self.records.lock().unwrap();
+        let knowledge = read(&self.knowledge);
+        let records = lock(&self.records);
         let mut asked: BTreeMap<RelationKey, BTreeSet<Option<PathBuf>>> =
             BTreeMap::new();
         for ((_, file), questions) in records.iter() {
@@ -206,7 +207,7 @@ impl CatalogClient {
     }
 
     pub fn set_variant(&self, variant: RenderVariant) {
-        *self.variant.lock().unwrap() = variant;
+        *lock(&self.variant) = variant;
     }
 
     pub fn enter_unrecorded(&self) -> UnrecordedGuard {
@@ -223,7 +224,7 @@ impl CatalogClient {
             return;
         }
         let key = (self.current_variant(), Some(file.to_path_buf()));
-        self.records.lock().unwrap().remove(&key);
+        lock(&self.records).remove(&key);
     }
 
     pub fn end_render(&self, file: &Path) {
@@ -237,8 +238,8 @@ impl CatalogClient {
     /// Rendered files that asked a question whose answer is now different, and how
     /// many such questions were asked outside any render.
     pub fn gather_changed_answers(&self) -> (Vec<(RenderVariant, PathBuf)>, usize) {
-        let knowledge = self.knowledge.read().unwrap();
-        let records = self.records.lock().unwrap();
+        let knowledge = read(&self.knowledge);
+        let records = lock(&self.records);
         let mut changed = Vec::new();
         let mut unattributed = 0;
         for ((variant, file), asked) in records.iter() {
@@ -268,7 +269,7 @@ impl CatalogClient {
     }
 
     fn current_variant(&self) -> RenderVariant {
-        *self.variant.lock().unwrap()
+        *lock(&self.variant)
     }
 
     fn ask(&self, question: Question) -> Answer {
@@ -277,13 +278,13 @@ impl CatalogClient {
             variant: self.current_variant(),
             file: file.as_deref(),
         };
-        let answer = answer_question(&self.knowledge.read().unwrap(), asker, &question);
+        let answer = answer_question(&read(&self.knowledge), asker, &question);
         self.questions_answered.fetch_add(1, Ordering::Relaxed);
         if UNRECORDED.get() {
             return answer;
         }
         let key = (self.current_variant(), file);
-        let mut records = self.records.lock().unwrap();
+        let mut records = lock(&self.records);
         records
             .entry(key)
             .or_default()
@@ -550,7 +551,7 @@ impl SidecarClient for CatalogClient {
         let Answer::Relations(names) = self.ask(question) else {
             return Ok(Vec::new());
         };
-        let knowledge = self.knowledge.read().unwrap();
+        let knowledge = read(&self.knowledge);
         let databases = [database.to_lowercase(), schema.to_lowercase()];
         let relations = knowledge
             .relations
