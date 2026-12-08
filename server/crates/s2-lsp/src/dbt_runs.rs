@@ -17,6 +17,7 @@ use s2_sql::sqlparser::tokenizer::Token;
 
 use crate::ServerOptions;
 use crate::analysis::Analysis;
+use crate::errors::DbtRunError;
 use crate::paths::{path_from_uri, uri_from_path};
 use crate::protocol::{
     DbtCommandKind, DbtCommandLine, DbtCommandParams, DbtMessageSeverity, DbtRunEnded,
@@ -24,7 +25,6 @@ use crate::protocol::{
 };
 
 const SOURCE: &str = "dbt";
-const NOT_A_MODEL: &str = "dbt S2: open a model of the project first.";
 const DEFAULT_TARGET_PATH: &str = "target";
 
 /// What dbt reads from the environment of its task. The server runs in the environment the
@@ -182,14 +182,18 @@ impl DbtRunState {
         analysis: Option<&Analysis>,
         profile_target: Option<String>,
         params: DbtCommandParams,
-    ) -> Result<DbtCommandLine, String> {
+    ) -> Result<DbtCommandLine, DbtRunError> {
         let command = convert_command(params.command);
         let model = match (command, &params.uri) {
             (DbtCommand::BuildProject, _) => None,
             (_, Some(uri)) => Some(name_model_of(analysis, uri)?),
             (_, None) => match &params.model {
                 Some(model) => Some(model.clone()),
-                None => return Err(format!("{} needs a model", command.title())),
+                None => {
+                    return Err(DbtRunError::NeedsModel {
+                        command: command.title(),
+                    });
+                }
             },
         };
         let settings = ProjectSettings {
@@ -205,7 +209,8 @@ impl DbtRunState {
             model.as_deref(),
             &settings,
             &params.build_args,
-        )?;
+        )
+        .map_err(DbtRunError::Arguments)?;
         let project = analysis
             .map(|analysis| analysis.project.snapshot.project_name.clone())
             .filter(|name| !name.is_empty())
@@ -252,11 +257,14 @@ impl DbtRunState {
         &mut self,
         analysis: Option<&Analysis>,
         params: DbtRunEndedParams,
-    ) -> Result<EndedRun, String> {
+    ) -> Result<EndedRun, DbtRunError> {
         let read_time = |text: &str| {
             DateTime::parse_from_rfc3339(text)
                 .map(|time| time.with_timezone(&Local).fixed_offset())
-                .map_err(|error| format!("not an RFC 3339 time: {text}: {error}"))
+                .map_err(|reason| DbtRunError::NotATime {
+                    text: text.to_string(),
+                    reason,
+                })
         };
         let end = RunEnd {
             started: read_time(&params.started)?,
@@ -428,12 +436,17 @@ impl DbtRunState {
 
 /// The model's name in the project; its file's when the project has not read a new file
 /// in a folder of models yet. A seed or snapshot goes by its own name.
-fn name_model_of(analysis: Option<&Analysis>, uri: &str) -> Result<String, String> {
-    let path = path_from_uri(uri).ok_or_else(|| format!("not a file: {uri}"))?;
+fn name_model_of(
+    analysis: Option<&Analysis>,
+    uri: &str,
+) -> Result<String, DbtRunError> {
+    let path = path_from_uri(uri).ok_or_else(|| DbtRunError::NotAFile {
+        uri: uri.to_string(),
+    })?;
     let stem = || {
         path.file_stem()
             .map(|stem| stem.to_string_lossy().to_string())
-            .ok_or_else(|| NOT_A_MODEL.to_string())
+            .ok_or(DbtRunError::NotAModel)
     };
     let Some(analysis) = analysis else {
         return stem();
@@ -443,9 +456,9 @@ fn name_model_of(analysis: Option<&Analysis>, uri: &str) -> Result<String, Strin
         .and_then(|node| analysis.find_project_node(&node));
     match node {
         Some(found) if found.kind != NodeKind::Source => Ok(found.name.clone()),
-        Some(_) => Err(NOT_A_MODEL.to_string()),
+        Some(_) => Err(DbtRunError::NotAModel),
         None if is_in_model_folder(analysis, &path) => stem(),
-        None => Err(NOT_A_MODEL.to_string()),
+        None => Err(DbtRunError::NotAModel),
     }
 }
 

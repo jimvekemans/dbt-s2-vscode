@@ -8,7 +8,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use crossbeam_channel::{Receiver, Sender};
-use lsp_server::{ErrorCode, RequestId, Response};
+use lsp_server::RequestId;
 use lsp_types::MessageType;
 use s2_draft::FilledCall;
 use s2_live::{
@@ -27,6 +27,8 @@ use s2_warehouse::{
 use crate::analysis::Analysis;
 use crate::buffer::describe_panic;
 use crate::check::{CheckDone, CheckJob, run_check};
+use crate::errors::{LiveError, SharedBuildError};
+use crate::live::prepare_response;
 use crate::plan::{PlanJob, run_plan};
 use crate::protocol::{
     CellKind, PreviewOutcome, PreviewParams, PreviewProblem, PreviewResult,
@@ -162,7 +164,7 @@ pub struct SharedBuilds {
 struct KeptSharedBuild {
     target: String,
     full_reads: u64,
-    answer: Result<SharedBuild, String>,
+    answer: Result<SharedBuild, SharedBuildError>,
 }
 
 /// Whether the answer was asked for now or kept from before.
@@ -191,7 +193,7 @@ impl SharedBuilds {
         target: &str,
         full_reads: u64,
         token: &CancelToken,
-    ) -> (Result<SharedBuild, String>, Asked) {
+    ) -> (Result<SharedBuild, SharedBuildError>, Asked) {
         if let Some(kept) = lock(&self.kept).as_ref()
             && kept.target == target
             && kept.full_reads == full_reads
@@ -200,7 +202,7 @@ impl SharedBuilds {
         }
         let cancelled = || token.is_cancelled();
         if cancelled() {
-            return (Err("cancelled".to_string()), Asked::Cancelled);
+            return (Err(SharedBuildError::Cancelled), Asked::Cancelled);
         }
         let ask = SharedBuildRequest {
             target: target.to_string(),
@@ -369,22 +371,17 @@ impl LiveWorker {
         let _ = self
             .events
             .send(WorkerEvent::Log(MessageType::ERROR, message));
-        let answer = Err(LIVE_CRASH.to_string());
         let event = match check {
             Some(job) => WorkerEvent::Checked(Box::new(CheckDone {
                 id,
                 uri: job.uri.clone(),
                 node: job.node.clone(),
-                answer,
+                answer: Err(LiveError::Crashed),
                 diagnostics: None,
                 engine: None,
                 sql_hash: 0,
             })),
-            None => WorkerEvent::Answer(Response::new_err(
-                id,
-                ErrorCode::RequestFailed as i32,
-                LIVE_CRASH.to_string(),
-            )),
+            None => WorkerEvent::Answer(LiveError::Crashed.into_response(id)),
         };
         let _ = self.events.send(event);
     }
@@ -400,26 +397,16 @@ impl LiveWorker {
                 );
                 run_plan(job, &live, prepare_upstream(None, shared))
             }
-            None => Err(PREVIEW_OFFLINE.to_string()),
+            None => Err(LiveError::Offline),
         };
-        let response = match answer {
-            Ok(result) => Response::new_ok(
-                job.id.clone(),
-                serde_json::to_value(result).unwrap_or_default(),
-            ),
-            Err(message) => Response::new_err(
-                job.id.clone(),
-                ErrorCode::RequestFailed as i32,
-                message,
-            ),
-        };
+        let response = prepare_response(job.id.clone(), answer);
         let _ = self.events.send(WorkerEvent::Answer(response));
     }
 
     fn answer_scratch(&self, job: &ScratchJob) {
         let live = lock(&self.connection).clone();
         let answer = match (live, prepare_read_only_statement(&job.statement.sql)) {
-            (None, _) => Err(PREVIEW_OFFLINE.to_string()),
+            (None, _) => Err(LiveError::Offline),
             (Some(_), _) if job.token.is_cancelled() => {
                 let mut result = job.empty_result();
                 result.outcome = PreviewOutcome::Cancelled;
@@ -431,7 +418,7 @@ impl LiveWorker {
                 );
                 Ok(result)
             }
-            (Some(_), Err(refusal)) => Err(format!("Not sent: {refusal}")),
+            (Some(_), Err(refusal)) => Err(LiveError::NotReadOnly(refusal)),
             (Some(live), Ok(statement)) => {
                 let row_limit = job.row_limit as usize;
                 let shaped = shape_statement(&statement, row_limit).statement;
@@ -452,17 +439,7 @@ impl LiveWorker {
                 ))
             }
         };
-        let response = match answer {
-            Ok(result) => Response::new_ok(
-                job.id.clone(),
-                serde_json::to_value(result).unwrap_or_default(),
-            ),
-            Err(message) => Response::new_err(
-                job.id.clone(),
-                ErrorCode::RequestFailed as i32,
-                message,
-            ),
-        };
+        let response = prepare_response(job.id.clone(), answer);
         let _ = self.events.send(WorkerEvent::Answer(response));
     }
 
@@ -482,7 +459,7 @@ impl LiveWorker {
                 id: job.id.clone(),
                 uri: job.uri.clone(),
                 node: job.node.clone(),
-                answer: Err(PREVIEW_OFFLINE.to_string()),
+                answer: Err(LiveError::Offline),
                 diagnostics: None,
                 engine: None,
                 sql_hash: 0,
@@ -531,23 +508,9 @@ impl LiveWorker {
                 let upstream = prepare_upstream(job.params.inline_limit, shared);
                 run_preview(job, &live, kept, upstream)
             }
-            None => Err(PREVIEW_OFFLINE.to_string()),
+            None => Err(LiveError::Offline),
         };
-        let response = match response {
-            Ok(result) => match serde_json::to_value(result) {
-                Ok(value) => Response::new_ok(job.id.clone(), value),
-                Err(error) => Response::new_err(
-                    job.id.clone(),
-                    ErrorCode::InternalError as i32,
-                    error.to_string(),
-                ),
-            },
-            Err(message) => Response::new_err(
-                job.id.clone(),
-                ErrorCode::RequestFailed as i32,
-                message,
-            ),
-        };
+        let response = prepare_response(job.id.clone(), response);
         let _ = events.send(WorkerEvent::Answer(response));
     }
 }
@@ -566,9 +529,6 @@ fn prepare_upstream(
         .on_the_fly(on_the_fly)
 }
 
-const LIVE_CRASH: &str =
-    "dbt S2 failed while answering this request; the log says why.";
-
 pub const PREVIEW_OFFLINE: &str =
     "dbt S2 is offline. Go live first: the warehouse is only read while live.";
 
@@ -577,12 +537,12 @@ fn run_preview(
     live: &LiveConnection,
     kept: &KeptSlot,
     upstream: UpstreamPolicy,
-) -> Result<PreviewResult, String> {
+) -> Result<PreviewResult, LiveError> {
     let started = Instant::now();
     let project_node = job
         .analysis
         .find_project_node(&job.node)
-        .ok_or_else(|| "not a model of this project".to_string())?;
+        .ok_or(LiveError::NotAModel)?;
     let mut result = prepare_result(job, &project_node.name, live.details.target());
     if job.token.is_cancelled() {
         return Ok(cancelled(result, &job.params, Duration::ZERO));
@@ -900,7 +860,7 @@ fn describe_refusal(
     params: &PreviewParams,
     details: &ConnectionDetails,
     refused: CannotResolve,
-) -> Result<PreviewResult, String> {
+) -> Result<PreviewResult, LiveError> {
     let outcome = match &refused {
         CannotResolve::NotReadOnly { .. } => PreviewOutcome::NotSent,
         CannotResolve::TableMissing(_) => PreviewOutcome::TableMissing,
@@ -926,7 +886,7 @@ fn describe_refusal(
             result.problem = Some(describe_lost_connection(details));
             return Ok(result);
         }
-        _ => return Err(refused.message()),
+        _ => return Err(LiveError::CannotResolve(refused)),
     };
     result.outcome = outcome;
     result.header =

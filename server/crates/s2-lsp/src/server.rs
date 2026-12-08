@@ -75,7 +75,8 @@ use crate::format::{
 use crate::hover::{HoverInput, Problems, describe_declared_name, find_card};
 use crate::lint::{prepare_chunk_lens, prepare_explain_actions};
 use crate::live::{
-    LiveState, MetaCommand, describe_connection_target, find_target, spawn_meta_worker,
+    LiveState, MetaCommand, describe_connection_target, find_target, prepare_response,
+    spawn_meta_worker,
 };
 use crate::navigate::{
     describe_column_at, find_definitions, find_references, find_spot,
@@ -1194,11 +1195,11 @@ fn end_dbt_run(
     };
     let ended = match state.dbt.end_run(state.analysis.as_ref(), params) {
         Ok(ended) => ended,
-        Err(message) => {
+        Err(error) => {
             return Response::new_err(
                 request.id,
                 ErrorCode::RequestFailed as i32,
-                message,
+                error.to_string(),
             );
         }
     };
@@ -1479,7 +1480,9 @@ fn dispatch(
             return state
                 .dbt
                 .compose(state.analysis.as_ref(), profile_target, params)
-                .map_err(|message| Refusal::Plain(ErrorCode::InvalidParams, message))
+                .map_err(|error| {
+                    Refusal::Plain(ErrorCode::InvalidParams, error.to_string())
+                })
                 .and_then(reply);
         }
         method::DBT_RUNS => return reply(state.dbt.list_runs()),
@@ -2476,15 +2479,7 @@ fn finish_check(connection: &Connection, state: &mut State, done: CheckDone) {
         );
         republish_diagnostics(connection, state, &done.uri);
     }
-    let response = match done.answer {
-        Ok(result) => {
-            Response::new_ok(done.id, serde_json::to_value(result).unwrap_or_default())
-        }
-        Err(message) => {
-            Response::new_err(done.id, ErrorCode::RequestFailed as i32, message)
-        }
-    };
-    send(connection, response);
+    send(connection, prepare_response(done.id, done.answer));
 }
 
 fn refuse_no_lineage(id: RequestId, no_lineage: NoLineage) -> Response {

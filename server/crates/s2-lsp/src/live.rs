@@ -19,6 +19,7 @@ use s2_live::{
 use s2_warehouse::{ConnectionDetails, StatementLog, Warehouse, WarehouseError};
 use serde::Serialize;
 
+use crate::errors::LiveError;
 use crate::preview::{ConnectionSlot, LiveConnection};
 use crate::protocol::{
     ConnectionPhase, ConnectionState, ConnectionTarget, GoLiveResult,
@@ -164,8 +165,9 @@ impl MetaWorker {
         let connected = self.connect(&details, driver_path);
         let warehouse = match connected {
             Ok(warehouse) => warehouse,
-            Err(message) => {
-                let state = self.report(ConnectionPhase::Failed, Some(message));
+            Err(error) => {
+                let failed = Some(error.to_string());
+                let state = self.report(ConnectionPhase::Failed, failed);
                 return self.answer(id, Ok(went_live(state)));
             }
         };
@@ -190,30 +192,24 @@ impl MetaWorker {
         &self,
         details: &ConnectionDetails,
         driver_path: Option<PathBuf>,
-    ) -> Result<Arc<dyn Warehouse>, String> {
-        let log_path = self.cache_dir.join(STATEMENT_LOG);
-        let statement_log = StatementLog::open(&log_path).map_err(|error| {
-            format!(
-                "Cannot write the statement log {}: {error}. dbt S2 stays offline.",
-                log_path.display()
-            )
-        })?;
+    ) -> Result<Arc<dyn Warehouse>, LiveError> {
+        let path = self.cache_dir.join(STATEMENT_LOG);
+        let statement_log = match StatementLog::open(&path) {
+            Ok(statement_log) => statement_log,
+            Err(reason) => return Err(LiveError::StatementLog { path, reason }),
+        };
         let request = ConnectRequest {
             details: details.clone(),
             driver_path,
             statement_log: Arc::new(statement_log),
         };
-        self.connector
-            .connect(&request)
-            .map_err(|error| error.to_string())
+        Ok(self.connector.connect(&request)?)
     }
 
     /// The index worker applies what was read and answers `reply` with the report.
     fn sync(&mut self, reply: SyncReply, relations: Vec<RelationToSync>) {
         let (Some(warehouse), Some(details)) = (&self.warehouse, &self.details) else {
-            let message = "dbt S2 is offline. Go live first: the warehouse is only read \
-                           while live.";
-            return answer_sync(&self.events, reply, Err(message.to_string()));
+            return answer_sync(&self.events, reply, Err(LiveError::Offline));
         };
         let keys: Vec<RelationKey> = relations
             .iter()
@@ -222,12 +218,11 @@ impl MetaWorker {
         let snapshot = match sync_catalog(warehouse.as_ref(), &keys) {
             Ok(snapshot) => snapshot,
             Err(error) => {
-                let message = error.to_string();
                 if is_connection_gone(&error) {
                     self.close();
-                    self.report(ConnectionPhase::Failed, Some(message.clone()));
+                    self.report(ConnectionPhase::Failed, Some(error.to_string()));
                 }
-                return answer_sync(&self.events, reply, Err(message));
+                return answer_sync(&self.events, reply, Err(error.into()));
             }
         };
         let address = WarehouseAddress::of(details);
@@ -273,7 +268,7 @@ impl MetaWorker {
         }
     }
 
-    fn answer<T: Serialize>(&self, id: RequestId, result: Result<T, String>) {
+    fn answer<T: Serialize>(&self, id: RequestId, result: Result<T, LiveError>) {
         let _ = self
             .events
             .send(WorkerEvent::Answer(prepare_response(id, result)));
@@ -294,14 +289,14 @@ fn went_live(connection: ConnectionState) -> GoLiveResult {
 
 pub fn prepare_response<T: Serialize>(
     id: RequestId,
-    result: Result<T, String>,
+    result: Result<T, LiveError>,
 ) -> Response {
     match result.map(|value| serde_json::to_value(value)) {
         Ok(Ok(value)) => Response::new_ok(id, value),
         Ok(Err(error)) => {
             Response::new_err(id, ErrorCode::InternalError as i32, error.to_string())
         }
-        Err(message) => Response::new_err(id, ErrorCode::RequestFailed as i32, message),
+        Err(error) => error.into_response(id),
     }
 }
 

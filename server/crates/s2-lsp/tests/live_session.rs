@@ -21,7 +21,7 @@ use arrow::record_batch::RecordBatch;
 use lsp_server::{Message, Notification, Request, RequestId};
 use s2_catalog::RelationKey;
 use s2_engine::{EngineOptions, gather_offline_environment};
-use s2_lsp::{ConnectRequest, WarehouseConnector};
+use s2_lsp::{ConnectRequest, SharedBuildError, WarehouseConnector};
 use s2_warehouse::{
     CancelOutcome, Channel, FakeAnswer, FakeWarehouse, QueryLimits, QueryResult,
     ReadOnlySql, ResultShape, StoppedBy, Warehouse, WarehouseError,
@@ -524,7 +524,7 @@ impl WarehouseConnector for FakeConnector {
         &self,
         request: &s2_lsp::SharedBuildRequest,
         cancelled: &dyn Fn() -> bool,
-    ) -> Result<s2_live::SharedBuild, String> {
+    ) -> Result<s2_live::SharedBuild, SharedBuildError> {
         self.shared_asks
             .lock()
             .unwrap()
@@ -534,12 +534,12 @@ impl WarehouseConnector for FakeConnector {
             while !cancelled() && started.elapsed() < Duration::from_secs(3) {
                 std::thread::sleep(Duration::from_millis(10));
             }
-            return Err("the look-up ended".into());
+            return Err(SharedBuildError::Failed("the look-up ended".into()));
         }
         if request.target == "broken" {
-            return Err(
+            return Err(SharedBuildError::Failed(
                 "cannot resolve the project under target broken: no such target".into(),
-            );
+            ));
         }
         let id = s2_project::NodeId("model.live_shop.stg_customers".to_string());
         let relation = s2_catalog::RelationKey::new(DATABASE, "nightly_stg_customers");

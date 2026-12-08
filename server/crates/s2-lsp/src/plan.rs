@@ -20,6 +20,7 @@ use s2_warehouse::{
 
 use crate::analysis::Analysis;
 use crate::check::describe_checked_connection;
+use crate::errors::LiveError;
 use crate::preview::{CancelToken, LiveConnection, prepare_scope};
 use crate::protocol::{
     FileLocation, PlanField, PlanFlagName, PlanKind, PlanOutcome, PlanParams,
@@ -53,7 +54,7 @@ pub fn run_plan(
     job: &PlanJob,
     live: &LiveConnection,
     upstream: UpstreamPolicy,
-) -> Result<PlanResult, String> {
+) -> Result<PlanResult, LiveError> {
     if job.token.is_cancelled() {
         return Ok(prepare_cancelled_plan(job, live.details.target()));
     }
@@ -116,7 +117,7 @@ fn run_scratch_plan(
     name: &str,
     statement: &ScratchStatement,
     live: &LiveConnection,
-) -> Result<PlanResult, String> {
+) -> Result<PlanResult, LiveError> {
     let facts = HeaderFacts {
         model: format!("{name} · line {}", statement.line + 1),
         cte: None,
@@ -164,11 +165,11 @@ fn run_model_plan(
     template: &str,
     live: &LiveConnection,
     upstream: UpstreamPolicy,
-) -> Result<PlanResult, String> {
+) -> Result<PlanResult, LiveError> {
     let project_node = job
         .analysis
         .find_project_node(node)
-        .ok_or_else(|| "not a model of this project".to_string())?;
+        .ok_or(LiveError::NotAModel)?;
     let mut result = PlanResult {
         kind: job.kind,
         outcome: PlanOutcome::Cancelled,
@@ -215,7 +216,7 @@ fn run_model_plan(
                 );
                 return Ok(result);
             }
-            Err(CannotResolve::Lookup(error)) => return Err(error.to_string()),
+            Err(CannotResolve::Lookup(error)) => return Err(error.into()),
             Err(refused) => {
                 result.outcome = PlanOutcome::NotSent;
                 result.header = render_result_header(&facts, &PreviewEnd::NotSent);
@@ -255,7 +256,7 @@ fn send_plan(
     (prompt_name, changed_name): (&str, &str),
     live: &LiveConnection,
     mut result: PlanResult,
-) -> Result<PlanResult, String> {
+) -> Result<PlanResult, LiveError> {
     result.sql = Some(select.as_str().to_string());
     let token = hash_statement(select, &live.details);
     if job.kind == PlanKind::Profile && job.params.explained.as_deref() != Some(&token)

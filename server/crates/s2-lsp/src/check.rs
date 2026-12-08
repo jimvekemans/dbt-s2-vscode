@@ -18,6 +18,7 @@ use s2_sourcemap::TextSpan;
 use crate::analysis::{
     Analysis, CheckedColumns, FileIndex, RenderIndex, hash_compiled_sql,
 };
+use crate::errors::LiveError;
 use crate::preview::{CancelToken, LiveConnection};
 use crate::protocol::{CheckOutcomeName, CheckParams, CheckResult, ResultColumnType};
 use s2_sql::sqlparser::tokenizer::Token;
@@ -42,7 +43,7 @@ pub struct CheckDone {
     pub id: RequestId,
     pub uri: String,
     pub node: NodeId,
-    pub answer: Result<CheckResult, String>,
+    pub answer: Result<CheckResult, LiveError>,
     /// On the model's template; `None` when nothing was asked, so the last ones stay.
     pub diagnostics: Option<Vec<Diagnostic>>,
     pub engine: Option<CheckedColumns>,
@@ -67,8 +68,7 @@ pub fn run_check(
         sql_hash,
     };
     let Some(node) = node else {
-        let message = "This file is no model of the project any more.".to_string();
-        return done(Err(message), None, None);
+        return done(Err(LiveError::NoLongerAModel), None, None);
     };
     let mut result = CheckResult {
         outcome: CheckOutcomeName::Cancelled,
@@ -98,7 +98,7 @@ pub fn run_check(
             Ok(resolved) => resolved,
             Err(_) if job.token.is_cancelled() => return done(Ok(result), None, None),
             Err(CannotResolve::Lookup(error)) => {
-                return done(Err(error.to_string()), None, None);
+                return done(Err(error.into()), None, None);
             }
             Err(refused) => {
                 result.outcome = CheckOutcomeName::NotSent;
@@ -115,7 +115,7 @@ pub fn run_check(
     let outcome = match outcome {
         Ok(outcome) => outcome,
         Err(_) if job.token.is_cancelled() => return done(Ok(result), None, None),
-        Err(error) => return done(Err(error.to_string()), None, None),
+        Err(error) => return done(Err(error.into()), None, None),
     };
     result.message = outcome.describe();
     result.columns = outcome

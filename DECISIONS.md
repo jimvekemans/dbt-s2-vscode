@@ -22,5 +22,6 @@ follows the house style; a departure not listed here is drift to fix.
 2. Done 2026-12-08: clippy lints `fn_params_excessive_bools`, `dbg_macro`, `todo`; the four boolean parameters become enums.
 3. Environment reads gathered into one value built in `main` and passed down.
 4. Typed errors instead of `Result<_, String>` in `s2-lsp`, `s2-sql`, `s2-refactor`, one crate at a time.
+   `s2-lsp` done 2026-12-08 (`s2-lsp/src/errors.rs`); `s2-sql` and `s2-refactor` to go.
 5. Named-field structs for functions with six or more positional parameters; `rename`'s dry run as a
    writer swap.
