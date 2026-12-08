@@ -197,3 +197,143 @@ fn a_deep_value_that_is_no_step_is_not_called_steps() {
         "the plan nests more than 2,008 levels of brackets, the most dbt S2 reads"
     );
 }
+
+fn find_step<'a>(node: &'a PlanNode, operator: &str) -> Option<&'a PlanNode> {
+    (node.operator == operator).then_some(node).or_else(|| {
+        node.children
+            .iter()
+            .find_map(|child| find_step(child, operator))
+    })
+}
+
+fn read_field<'a>(node: &'a PlanNode, name: &str) -> Option<&'a str> {
+    node.fields
+        .iter()
+        .find(|field| field.name == name)
+        .map(|field| field.value.as_str())
+}
+
+fn gather_steps(node: &PlanNode) -> Vec<&PlanNode> {
+    let below = node.children.iter().flat_map(gather_steps);
+    std::iter::once(node).chain(below).collect()
+}
+
+#[test]
+fn a_step_carries_its_cost_and_every_value_the_engine_gave() {
+    let tree = read_explain_json(&fixture("explain_repartition.json")).unwrap();
+    let root = &tree.roots[0];
+    let repartition = find_step(root, "Repartition").unwrap();
+    assert_eq!(repartition.estimated_cost, Some(846_429));
+    assert_eq!(read_field(repartition, "shard_key"), Some("region"));
+    assert_eq!(
+        read_field(repartition, "parallelism_level"),
+        Some("segment")
+    );
+    assert_eq!(
+        read_field(find_step(root, "Project").unwrap(), "out"),
+        Some("r2.region, CAST(COALESCE($0,0) AS SIGNED) AS orders, amount")
+    );
+    let broadcast = find_step(root, "Broadcast").unwrap();
+    assert_eq!(
+        read_field(broadcast, "out"),
+        Some("c.region, c.customer_id")
+    );
+    assert_eq!(read_field(broadcast, "distribution"), Some("tree"));
+    assert_eq!(broadcast.estimated_cost, None);
+    assert_eq!(
+        read_field(find_step(root, "HashJoin").unwrap(), "type"),
+        Some("inner")
+    );
+    let all = gather_steps(root);
+    let orders = all
+        .iter()
+        .find(|node| {
+            node.scan
+                .as_ref()
+                .is_some_and(|scan| scan.table == "orders")
+        })
+        .unwrap();
+    assert_eq!(
+        read_field(orders, "index"),
+        Some("SORT KEY ordered_at (ordered_at)")
+    );
+    assert_eq!(read_field(orders, "est_table_rows"), Some("400000"));
+    for node in all {
+        for name in ["inputs", "subselects"] {
+            assert_eq!(read_field(node, name), None, "{name} of {}", node.operator);
+        }
+        assert!(node.fields.iter().all(|field| !field.value.is_empty()));
+    }
+}
+
+#[test]
+fn a_profile_adds_the_traffic_and_how_each_step_spread_over_partitions() {
+    let tree = read_profile_json(&fixture("profile_repartition.json")).unwrap();
+    let root = &tree.roots[0];
+    let broadcast = find_step(root, "Broadcast").unwrap();
+    assert_eq!(broadcast.network_bytes, Some(999_745));
+    assert_eq!(
+        read_field(broadcast, "actual_row_count"),
+        Some("50,000 (avg 6,250, max 50,000 at partition 7, std dev 16,535.95)")
+    );
+    assert_eq!(
+        read_field(broadcast, "actual_total_time"),
+        Some("4 ms (avg 4 ms, max 4 ms at partition 0, std dev 0 ms)")
+    );
+    assert_eq!(
+        read_field(broadcast, "network_traffic"),
+        Some(
+            "999,745 bytes (avg 124,968.12 bytes, max 999,745 bytes at partition 7, \
+             std dev 330,634.58 bytes)"
+        )
+    );
+    assert_eq!(
+        read_field(find_step(root, "HashTableBuild").unwrap(), "memory_usage"),
+        Some("2,752,512 bytes")
+    );
+    assert_eq!(find_step(root, "Project").unwrap().network_bytes, Some(189));
+    assert_eq!(find_step(root, "HashGroupBy").unwrap().network_bytes, None);
+    let all = gather_steps(root);
+    let scan = all
+        .iter()
+        .find(|node| {
+            node.scan
+                .as_ref()
+                .is_some_and(|scan| scan.table == "customers")
+        })
+        .unwrap();
+    assert_eq!(
+        read_field(scan, "combined_phase_stats"),
+        Some(
+            "column_group_project_rows 0, column_segment_project_rows 50000, \
+             segments_scanned 2"
+        )
+    );
+}
+
+#[test]
+fn values_of_every_shape_read_as_text() {
+    let json = r#"{"explain": [{"executor": "QuantumFold", "flag": true, "ratio": 0.5,
+        "negative": -1200, "huge": 1e30, "nothing": null, "empty": "", "none": [], "bare": {},
+        "names": ["a", "", "b"], "stats": {"value": 3, "max": 4},
+        "pairs": [{"x": "1"}, {"y": 2}], "inputs": []}]}"#;
+    let node = &read_explain_json(json).unwrap().roots[0];
+    let read: Vec<(&str, &str)> = node
+        .fields
+        .iter()
+        .map(|field| (field.name.as_str(), field.value.as_str()))
+        .collect();
+    assert_eq!(
+        read,
+        [
+            ("executor", "QuantumFold"),
+            ("flag", "yes"),
+            ("huge", "1000000000000000019884624838656"),
+            ("names", "a, b"),
+            ("negative", "-1,200"),
+            ("pairs", "x 1; y 2"),
+            ("ratio", "0.5"),
+            ("stats", "3 (max 4)"),
+        ]
+    );
+}

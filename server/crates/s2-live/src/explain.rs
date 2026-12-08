@@ -194,6 +194,9 @@ mod tests {
                     estimated_table_rows: Some(rows),
                 }),
                 flag: None,
+                estimated_cost: None,
+                network_bytes: None,
+                fields: Vec::new(),
                 children: Vec::new(),
             }],
         }
