@@ -63,6 +63,10 @@ const TESTS: &[Test] = &[
         completion_in_a_body_offers_nothing_where_no_name_can_be_written,
     ),
     (
+        "the_head_of_an_if_or_while_offers_names_only_where_a_value_can_be_written",
+        the_head_of_an_if_or_while_offers_names_only_where_a_value_can_be_written,
+    ),
+    (
         "the_card_beside_a_name_of_the_routine_is_its_hover",
         the_card_beside_a_name_of_the_routine_is_its_hover,
     ),
@@ -842,6 +846,77 @@ fn completion_in_a_body_offers_nothing_where_no_name_can_be_written() {
     let in_type = insert_after(&text, 6, &["    z ▮"]);
     assert_eq!(client.complete(LOAD_ORDERS, &in_type), Vec::<String>::new());
     client.shutdown();
+}
+
+fn the_head_of_an_if_or_while_offers_names_only_where_a_value_can_be_written() {
+    let mut client = start_with_files("complete-heads");
+    let text = golden_file(LOAD_ORDERS);
+    let names = list_after("after line 16, outside the loop");
+    for (heading, written) in [
+        ("IF", "n > 0 ▮ THEN"),
+        ("IF", "n ▮ THEN"),
+        ("IF", "(n > 0) ▮ THEN"),
+        ("IF", "n = 'a' ▮ THEN"),
+        ("IF", "n IS NULL ▮ THEN"),
+        ("IF", "n > 0 AND n < 9 ▮ THEN"),
+        ("IF", "n > 0 ▮"),
+        ("ELSIF", "n > 0 ▮ THEN"),
+        ("ELSEIF", "n ▮ THEN"),
+        ("WHILE", "n < 10 ▮ LOOP"),
+        ("WHILE", "n ▮ LOOP"),
+        ("WHILE", "(n < 10) ▮ LOOP"),
+        ("WHILE", "n < 10 ▮"),
+        ("WHEN", "1 ▮ THEN"),
+        ("WHEN", "'a' ▮ THEN"),
+    ] {
+        let typed = condition_in_loop(&text, heading, written);
+        assert_eq!(
+            client.complete(LOAD_ORDERS, &typed),
+            Vec::<String>::new(),
+            "{heading} {written}"
+        );
+    }
+    for (heading, written) in [
+        ("IF", "▮ THEN"),
+        ("IF", "n > ▮ THEN"),
+        ("IF", "n > 0 AND ▮ THEN"),
+        ("IF", "NOT ▮ THEN"),
+        ("IF", "(▮) THEN"),
+        ("ELSIF", "n > ▮ THEN"),
+        ("WHILE", "▮ LOOP"),
+        ("WHILE", "n < ▮ LOOP"),
+        ("WHILE", "n < 10 OR ▮ LOOP"),
+        ("WHEN", "▮ THEN"),
+        ("WHEN", "n + ▮ THEN"),
+    ] {
+        let typed = condition_in_loop(&text, heading, written);
+        let found = client.complete(LOAD_ORDERS, &typed);
+        assert!(
+            found.len() >= names.len() && found[..names.len()] == names[..],
+            "{heading} {written}: {found:?}"
+        );
+    }
+    client.shutdown();
+}
+
+/// Line 13 of the file, `IF n > 0 THEN`, as the head of an `IF`, an `ELSIF` after it, a
+/// `WHILE` loop or a `WHEN` of a `CASE` after line 16, with `written` after the word.
+fn condition_in_loop(text: &str, heading: &str, written: &str) -> String {
+    let head = format!("    {heading} {written}");
+    match heading {
+        "ELSIF" | "ELSEIF" => insert_after(
+            &replace_line(text, 13, "    IF n > 0 THEN"),
+            14,
+            &[&head, "        n += 1;"],
+        ),
+        "WHILE" => replace_line(&replace_line(text, 13, &head), 15, "    END LOOP;"),
+        "WHEN" => insert_after(
+            text,
+            16,
+            &["    CASE n", &head, "        n += 1;", "    END CASE;"],
+        ),
+        _ => replace_line(text, 13, &head),
+    }
 }
 
 fn the_card_beside_a_name_of_the_routine_is_its_hover() {

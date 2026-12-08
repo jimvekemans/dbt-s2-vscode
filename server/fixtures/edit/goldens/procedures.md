@@ -329,7 +329,8 @@ Line 16 retyped as `    ECHO SELECT amount FROM ▮;`: no name of the routine, o
 `select amount from ▮` in a scratch file.
 
 Nothing is offered after a dot, `    total = r.▮;`, nor in a text, `CONCAT('batch ▮'` in line 14, nor
-after a finished value, `    total = total ▮;`.
+after a finished value, `    total = total ▮;`, nor in the head of an `IF`, `ELSIF`, `WHILE` or `WHEN`,
+`    IF n > 0 ▮ THEN`.
 
 Line 7 retyped as `    q QUERY(amount DECIMAL(18,2)) = SELECT amount FROM analytics.sat_order WHERE amount > ▮;`:
 only what is declared above it, then the list of the query.

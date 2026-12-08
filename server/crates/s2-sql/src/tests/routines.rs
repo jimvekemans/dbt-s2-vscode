@@ -385,6 +385,35 @@ end //";
 }
 
 #[test]
+fn the_head_of_an_elsif_or_a_when_is_a_statement_up_to_its_then() {
+    let text = "create procedure p(x int) as
+begin
+    if x > 0 then
+        x = 1;
+    elsif x > 5 then
+        x = 2;
+    end if;
+    case x
+        when 1 then
+            x = 3;
+    end case;
+end";
+    let found = routines(text);
+    let procedure = &found[0];
+    for (head, written, then) in [("elsif ", "x > 5 ", "then"), ("when ", "1 ", "then")]
+    {
+        let from = text.find(&format!("{head}{written}{then}")).unwrap() + head.len();
+        let to = from + written.len();
+        let place = procedure.find_place(to).unwrap();
+        let statement = place.statement.unwrap_or_else(|| panic!("no head {head}"));
+        assert_eq!(slice(text, statement), written, "{head}");
+        assert!(place.names_allowed, "{head}");
+        let in_body = procedure.find_place(to + then.len() + 1).unwrap();
+        assert_eq!(in_body.statement, None, "after the {then} of {head}");
+    }
+}
+
+#[test]
 fn a_name_is_found_where_it_is_declared() {
     let text = golden_file("procedures/load_orders.sql");
     let found = routines(&text);

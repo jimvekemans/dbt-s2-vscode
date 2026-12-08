@@ -1086,17 +1086,22 @@ impl Reader<'_> {
             match self.word() {
                 Some("ELSIF" | "ELSEIF") => {
                     self.at += 1;
+                    let inner_from = self.start();
                     let from = self.at;
                     let end = self.skip_until("THEN");
                     let condition = self.tokens_written(from, self.at);
                     if self.is("THEN") {
                         self.at += 1;
                     }
-                    children.push(marker(
-                        StepKind::ElseIf { condition },
-                        TextSpan::new(marker_start, end.max(marker_start)),
-                        self.start(),
-                    ));
+                    children.push(Step {
+                        inner_from,
+                        body_from: self.last_end(),
+                        ..marker(
+                            StepKind::ElseIf { condition },
+                            TextSpan::new(marker_start, end.max(marker_start)),
+                            self.start(),
+                        )
+                    });
                     children.extend(self.read_steps());
                 }
                 Some("ELSE") => {
@@ -1223,17 +1228,22 @@ impl Reader<'_> {
             match self.word() {
                 Some("WHEN") => {
                     self.at += 1;
+                    let inner_from = self.start();
                     let from = self.at;
                     let end = self.skip_until("THEN");
                     let value = self.tokens_written(from, self.at);
                     if self.is("THEN") {
                         self.at += 1;
                     }
-                    children.push(marker(
-                        StepKind::When { value },
-                        TextSpan::new(marker_start, end.max(marker_start)),
-                        self.start(),
-                    ));
+                    children.push(Step {
+                        inner_from,
+                        body_from: self.last_end(),
+                        ..marker(
+                            StepKind::When { value },
+                            TextSpan::new(marker_start, end.max(marker_start)),
+                            self.start(),
+                        )
+                    });
                     children.extend(self.read_steps());
                 }
                 Some("ELSE") => {
