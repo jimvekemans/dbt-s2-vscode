@@ -28,6 +28,42 @@ While live (see [Live mode](#live-mode)):
 
 The extension starts a language server, `dbt-s2`, written in Rust. It embeds the dbt v2 engine, compiles the project without a warehouse, parses every model with a SingleStore SQL parser and traces each output column.
 
+## A tour
+
+Screenshots of the editor on the fixture projects that the end-to-end run opens.
+
+**Hover.** The card of `total_amount` says it is aggregated, gives its type, its expression and where it comes from (`raw.sat_order.amount`), and that nothing downstream reads it.
+
+![Hover on total_amount in customer_orders.sql](docs/images/tour-hover.png)
+
+**Completion.** After `from`, the list holds the model's own CTEs with their column counts, then the models of the project, and a model is written as `{{ ref('…') }}`.
+
+![The completion list after from](docs/images/tour-completion.png)
+
+**Lineage.** With `customer_name` picked in the Lineage panel, only the path of that column is drawn: here a column of the source table `raw.sat_customer_details`, copied unchanged into the model that reads it.
+
+![The Lineage panel with the path of customer_name](docs/images/tour-lineage.png)
+
+**A lint problem.** A join between two inputs of a chunked rebuild that does not match the columns they are filtered on is underlined with what would go wrong (a rebuild misses rows that belong together) and the two places it refers to.
+
+![The chunk-join warning on the join of customer_orders_lost.sql](docs/images/tour-lint.png)
+
+**Rename.** F2 on `hub_customer_hkey` opens VS Code's preview with the 25 proven edits in 11 files, and lists the place to change by hand and the place to look at beside them.
+
+![The refactor preview of renaming hub_customer_hkey](docs/images/tour-rename.png)
+
+**Live preview.** Alt+Enter previews the model: its first rows with the engine's types in the Results panel, headed by what ran, and the same preview sits above each CTE.
+
+![The Results panel after previewing order_payments](docs/images/tour-preview.png)
+
+**Check on save.** A mistyped column gets SingleStore's own error on the line of the template, `Unknown column 'c.regionn' in 'field list' (SingleStore 1054)`, beside dbt S2's own problem, which names the nearest column, `region`.
+
+![The two problems of a mistyped column in the Problems panel](docs/images/tour-check-on-save.png)
+
+**Explain.** SingleStore's plan is a tree in the Query Plan view, which starts with how many steps move rows between leaves (here 2) and marks each of them with a warning icon.
+
+![The Query Plan view with the plan of customer_orders](docs/images/tour-explain.png)
+
 ## Install
 
 The package is built for Linux on x86-64 (glibc 2.34 or newer: Debian 12, Ubuntu 22.04, RHEL/UBI 9 and 10, and the team's devcontainer).
@@ -257,10 +293,15 @@ dbt-s2 chunks customer_orders --project . [--format json]
 ## Known limits
 
 - **A preview needs the sources and seeds it reads.** A missing source or seed stops it, with the command that loads a seed. A missing upstream model is read from the shared build or computed on the fly, at most 20 of them; a model that cannot be computed, or a 21st, stops it with the `dbt run --select …` line that builds them.
+- **Explain of a model whose missing upstream models are long to compute can pass the time limit.** The editor then says `Stopped after 60 s, the time limit in dbtS2.live.timeoutSeconds. The statement was cancelled on the server.` (60 s unless you changed the setting), and there is no plan. In a terminal, `dbt-s2 explain` does not say which upstream models it computed on the fly.
+- **A scratch `ref` to a model that is not built gets SingleStore's own answer.** The `ref` is filled in with the model's table, and nothing computes the model on the fly, as a preview does: the answer is `Table '…' doesn't exist (SingleStore 1146)`.
 - **A killed server leaves its statement running.** Cancel, a newer preview, going offline, closing VS Code and the time limit all stop the statement on the warehouse. If the `dbt-s2` process itself is killed, the statement it was running goes on until it ends.
 - **Live mode was measured on SingleStore 10.10 without encryption.** `ssl_mode: required` with the cleartext plugin builds the same connection string as dbt and is covered by tests, but has not met a server yet; `dbt-s2 ping --verbose` is the first thing to run when it fails.
 - **Disabled models have no lineage.** A model with `enabled: false` is not compiled; opening it says so and how to turn it on.
 - **The SQL parser is a local path dependency.** `server/Cargo.toml` points at a checkout of the SingleStore dialect branch of `sqlparser-rs` (`/home/jim/Documents/sqlparser-rs`) until those commits are pushed; building the server needs that checkout at that path (or `DBT_S2_PARSER_DIR` for `scripts/build-server.sh`, mounted at the path `Cargo.toml` names).
+- **The SQL parser reads a few forms differently from SingleStore.** The ones the alpha does not close are listed with their reasons in `server/fixtures/dialect/differences.txt`: some forms of `SHOW` and `EXPLAIN` (`EXTENDED`, `JSON`, `SHOW INDEX … WHERE`), `CHECK TABLE`, `SET TRANSFORM` and `RELOAD TRANSFORM` of a pipeline, `CHAR(1) BINARY`, typed literals such as `date '…'` and prefixed strings such as `n'…'`, and `qualify` or `top` as an alias. For those the editor can read a statement otherwise than SingleStore does.
+- **The checks for forms SingleStore refuses do not see what Jinja writes.** `with rollup`, `ilike`, `qualify`, `->`, `->>`, `create or replace table` and `view`, `top`, `fetch` and a `left join` without `on` are reported where they are typed in the file, not where a macro or a tag produces them.
+- **Procedure, function and pipeline files are read, not edited.** They get an outline, hover and completion, but no rename and no code actions, and they are not formatted, because `sqlfmt` would change them. When one is broken, the problem is in the parser's own wording. A byte order mark at the start of the file gives false problems.
 - **One project per window** is the supported setup. A workspace with several `dbt_project.yml` files starts one server per project as you open its files; that works, at the cost of one server process and index per project.
 - **Linux x86-64 only** for the bundled server.
 - **Second visits re-read the project.** On a project of about 1,900 models the status bar reaches ready about 5 seconds after opening, the first time and later ones alike.
@@ -271,6 +312,8 @@ dbt-s2 chunks customer_orders --project . [--format json]
 - **Loose `.sql` files in a folder with several projects** are not served: dbt S2 cannot tell which project they belong to. A project inside another project's folder gets its files from both servers.
 - **Go to Symbol lists in VS Code's order.** dbt S2 sends the best matches first; the picker sorts them by its own score.
 - **Another dbt extension answering F12 as well.** VS Code then shows a peek with both answers. To keep only dbt S2's in one workspace, disable the other extension there (Extensions view, the extension's gear menu, *Disable (Workspace)*), or keep both and set `"editor.gotoLocation.multipleDefinitions": "goto"` in the workspace settings to jump to the first answer without the peek.
+- **A model file whose name holds `*`, `+`, `,` or `tag:` selects more than that model when run.** dbt reads those as selection syntax in `--select`; give the file another name.
+- **The question before a build on another target reacts to `--target` and `-t` only.** A workspace setting that sends the build elsewhere in another way, for example `--profile`, is not asked about.
 
 ## Build, test and package
 

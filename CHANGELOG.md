@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.9.0
+
+The SingleStore dialect, after the SQL is read:
+
+- **Ten forms that SingleStore refuses are an error**, on the form itself, with a sentence that says what to write instead: `with rollup`, `ilike`, `qualify`, `->`, `->>`, `create or replace table`, `create or replace view`, `top`, `fetch` and a `left join` without `on`. For example, `` SingleStore does not accept `ilike`. Write `like`, with `lower()` around both sides if capital letters must not count. `` The same words in a form SingleStore accepts (`group by rollup (…)`, `like`, `column::key`, `limit`) are no problem, and text that a macro or a tag writes is not checked.
+- **Outline, hover and completion for a file that creates a procedure, a function or a pipeline.** The outline lists parameters, variables and the blocks and statements of the body, or a pipeline's source, options and target table; a broken body hides nothing else in the file. Hover has a card for a parameter, a variable and a loop variable, for a call of a procedure or function that another file of the project creates (its signature, and the file), and for a pipeline's target table. Completion in a body offers the names in scope, nearest first, and inside a query what a model's query gets there; in a pipeline it offers the words that fit and the columns of the target table.
+- **A pipeline's `CONFIG` and `CREDENTIALS` are never shown**, not in the outline, a card or a list. A problem inside one says which clause it is and nothing of its text: `` `CONFIG` does not read as written. Its text is not shown here, because it may hold a secret. ``
+- The SQL parser is checked against 1,031 statements and SingleStore's own verdicts on them (those that name a file, a user or the cluster are read from its documentation instead). What it still reads differently is listed as "not closed in the alpha" in `server/fixtures/dialect/differences.txt`, and summarised under *Known limits* in the README.
+
+Documentation: the README has a tour of eight screenshots and more known limits, and *Moving from dbt Power User* names, for each row of what the team used, the end-to-end step that proves it, or says that none does yet.
+
 ## 0.5.0
 
 Live mode, new:
@@ -15,3 +26,39 @@ Live mode, new:
 Cards and problems:
 
 - Values from the environment stay out more widely: a setting is decided field by field, and one that holds the value of an environment variable the project reads is not shown, whoever set it. Names (relation, schema, database, alias, `target.*`) are always shown.
+
+## 0.4.2
+
+Safety:
+
+- **A repository's `.env` can no longer set `PATH` or a name that starts with `LD_`** for the programs dbt S2 starts: only your shell sets those. The output channel names each one that was left out, never its value.
+- **A repository's `.vscode/settings.json` can no longer send every dbt run to a target of its choosing unasked.** When the workspace puts `--target` or `-t` in `dbtS2.dbt.buildArgs`, dbt S2 asks before the first dbt command in that folder, and again for another target. The question before *Build Project* names the target the build will use.
+- **Values from the environment stay out of cards and problems.** What Jinja reads with `env_var()` is not shown, whether it reaches a card as a setting, a declared type, a description or the text a file passes on after its first read; names (relation, schema, database, alias, `target.*`) are shown as dbt resolves them.
+
+Fixes:
+
+- A file saved with a byte order mark no longer loses its first word to "not SQL here" and every hover with it, no longer blocks every rename, and a change in it lands where the editor shows it.
+- The Lineage tab could be missing from the panel after the first preview.
+- Running dbt: a results file of another run is not this run's; the list of runs keeps `dbt <verb> --select <selection>` and no settings; a run that selected nothing is no failure; a failed unit test is counted and placed like a failed test; Build Model on a macro, a singular test or an analysis is refused; `dbtS2.dbt.path` may be a bare program name, looked up on `PATH`.
+- Rename never overwrites or half-writes a file of the project; only a rename cancels a rename; the places it leaves are shown, and a file rename that changes no `ref` says so.
+- A new file in a folder of models stops being scratch once the project has read it. A character wider than one byte inside a Jinja tag no longer makes the server fail while it reads the tag.
+- From a terminal, a chain of 10,000 operators, an empty model, a write error and a closed pipe no longer end a command badly.
+
+## 0.4.1
+
+Changing code:
+
+- **Rename (F2)** of a column, a CTE, an alias, a model or a macro, changed only where it means that thing. Every model the rename touches is rendered and traced again with the edits first; what cannot be proven is refused with the reason and the place. A rename across files opens VS Code's preview, with the places that cannot be changed listed beside the edits (*change by hand*, *look at*); YAML follows by key. `dbt-s2 rename --dry-run` shows the proven edits from a terminal.
+- **Renaming a model file** in the explorer updates every `ref` to it.
+- **Light bulb:** *Expand `*` to N columns*, adding the table name to columns, and adding columns or an entry to the model's YAML; *Refactor* lists them all, the ones that cannot be done greyed out with their reason.
+
+Running dbt:
+
+- **Build Model, Build with Upstream, Build with Downstream, Build with Both, Run Model, Test Model and Build Project**, in the run menu of a model, in the Command Palette and as *Build* above the first line. dbt S2 composes the command line and runs your own `dbt` as a VS Code task in a terminal you can read and stop.
+- **The outcome lands on the model:** a lens (`built in 12.4 s · 14:02`, `failed after 2.1 s · 14:02`, `skipped: stg_orders failed`), the engine's error on the line of the template it names, a failed test on its line in the YAML. *Show Runs* lists the last 20 runs with *Run Again*.
+- Two settings: `dbtS2.dbt.path` and `dbtS2.dbt.buildArgs`.
+
+Fixes from the review of 6 December:
+
+- A card never shows the value of an environment variable, and text of the repository or the engine in a card is escaped.
+- A wide character before the word being typed no longer stops completion; a source's name is found wherever its YAML entry writes it; expanding a `*` keeps what stands between `select` and the star.
