@@ -8595,6 +8595,7 @@ dependencies = [
 [[package]]
 name = "sqlparser"
 version = "0.64.0"
+source = "git+https://github.com/jimvekemans/sqlparser-rs?rev=813a7a12fa9b029cdc07db6a83c74b6be1a7df8f#813a7a12fa9b029cdc07db6a83c74b6be1a7df8f"
 dependencies = [
  "log",
  "recursive",
@@ -8614,6 +8615,7 @@ dependencies = [
 [[package]]
 name = "sqlparser_derive"
 version = "0.7.0"
+source = "git+https://github.com/jimvekemans/sqlparser-rs?rev=813a7a12fa9b029cdc07db6a83c74b6be1a7df8f#813a7a12fa9b029cdc07db6a83c74b6be1a7df8f"
 dependencies = [
  "proc-macro2",
  "quote",
