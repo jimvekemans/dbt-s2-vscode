@@ -374,7 +374,7 @@ fn guard_refuses_a_string_that_singlestore_ends_elsewhere() {
         r"select b'\' as x",
         r"select b'\\' as x",
         r"select x'41\'42' as x",
-        r"select n'it''s' as x",
+        r"select n'it''s'",
         r"select t.b'\' , ' from (select 1 as b) t",
         r"select 1 as'it''s'",
         r#"select 1 as"it\"s""#,
@@ -387,6 +387,26 @@ fn guard_refuses_a_string_that_singlestore_ends_elsewhere() {
         r#"select 'a\'b', 'a''b', "a\"b", "a""b", `a``b`, `a\`"#,
     ] {
         assert_eq!(sent(sql), sql);
+    }
+}
+
+#[test]
+fn guard_reads_a_word_before_a_string_as_a_column_with_an_alias() {
+    for sql in [
+        "select date '2026-01-01', timestamp '2026-01-01 10:00:00' from t",
+        "select n'x', N 'y', _utf8mb4'z' from t",
+        "select _binary 'x', _binary'y' from t",
+        "select * from t where a = _binary 'x'",
+    ] {
+        assert_eq!(sent(sql), sql);
+    }
+    for sql in [
+        "select * from t where d > date '2026-01-01'",
+        "select date '2026-01-01' as d from t",
+        "select * from t where a = n'x'",
+        "select * from t where a = _utf8mb4'x'",
+    ] {
+        assert_eq!(refusal(sql).code(), "unreadable", "{sql}");
     }
 }
 
