@@ -14,3 +14,7 @@
 !server/bin/dbt-s2
 !README.md
 !LICENSE*
+!binaries.json
+!CHANGELOG.md
+!LICENSE.txt
+!THIRD-PARTY-NOTICES.txt

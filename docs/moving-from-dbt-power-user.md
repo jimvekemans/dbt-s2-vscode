@@ -14,7 +14,7 @@ In `.vscode/settings.json`, or the `settings` block of `devcontainer.json`:
 
 ```jsonc
 "[jinja-sql]": {
-    "editor.defaultFormatter": "dbt-s2.dbt-s2",   // was "innoverio.vscode-dbt-power-user"
+    "editor.defaultFormatter": "jimvekemans.dbt-s2",   // was "innoverio.vscode-dbt-power-user"
     "editor.formatOnSave": true
 },
 "files.associations": { "*.sql": "jinja-sql" }    // may stay; dbt S2 brings the language itself

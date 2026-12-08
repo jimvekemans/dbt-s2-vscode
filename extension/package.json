@@ -3,9 +3,24 @@
   "displayName": "dbt S2",
   "description": "Column-level lineage for dbt projects on SingleStore, offline, and rows from the warehouse when you go live.",
   "version": "0.9.0",
-  "publisher": "dbt-s2",
-  "private": true,
-  "license": "UNLICENSED",
+  "publisher": "jimvekemans",
+  "license": "SEE LICENSE IN LICENSE.txt",
+  "icon": "media/icon.png",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/jimvekemans/dbt-s2.git"
+  },
+  "homepage": "https://github.com/jimvekemans/dbt-s2",
+  "bugs": {
+    "url": "https://github.com/jimvekemans/dbt-s2/issues"
+  },
+  "keywords": [
+    "dbt",
+    "singlestore",
+    "sql",
+    "lineage",
+    "jinja"
+  ],
   "engines": {
     "vscode": "^1.82.0"
   },
@@ -17,7 +32,13 @@
   },
   "categories": [
     "Programming Languages",
-    "Visualization"
+    "Linters",
+    "Formatters",
+    "Visualization",
+    "Snippets"
+  ],
+  "extensionKind": [
+    "workspace"
   ],
   "activationEvents": [
     "workspaceContains:**/dbt_project.yml"
@@ -687,7 +708,7 @@
     },
     "configurationDefaults": {
       "[jinja-sql]": {
-        "editor.defaultFormatter": "dbt-s2.dbt-s2",
+        "editor.defaultFormatter": "jimvekemans.dbt-s2",
         "editor.semanticHighlighting.enabled": true,
         "editor.quickSuggestions": {
           "other": "on",
