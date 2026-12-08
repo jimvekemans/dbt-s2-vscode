@@ -31,6 +31,10 @@ const TESTS: &[Test] = &[
         a_second_procedure_shows_when_the_body_of_the_first_is_broken,
     ),
     (
+        "a_byte_order_mark_leaves_a_procedure_file_as_it_reads_without_it",
+        a_byte_order_mark_leaves_a_procedure_file_as_it_reads_without_it,
+    ),
+    (
         "a_parameter_or_variable_has_its_type_and_where_it_is_declared",
         a_parameter_or_variable_has_its_type_and_where_it_is_declared,
     ),
@@ -1194,5 +1198,25 @@ FORMAT JSON
             .any(|shown| hidden.iter().any(|line| shown.contains(line.as_str())));
         assert_eq!(said_hidden, *is_hidden, "{text}: {published:?}");
     }
+    client.shutdown();
+}
+
+fn a_byte_order_mark_leaves_a_procedure_file_as_it_reads_without_it() {
+    let load = golden_file(LOAD_ORDERS);
+    let marked_file = "procedures/marked.sql";
+    let marked = format!("\u{feff}{load}");
+    let mut client = Client::start(
+        "byte-order-mark",
+        &[(LOAD_ORDERS, load.as_str()), (marked_file, marked.as_str())],
+    );
+    let golden = lines_of(&golden_block("outline", "`procedures/load_orders.sql`:"));
+    assert_eq!(client.outline(marked_file), golden, "saved");
+    client.open(marked_file, &marked);
+    assert_eq!(client.outline(marked_file), golden, "open");
+    assert_eq!(
+        client.published(marked_file),
+        Vec::<Value>::new(),
+        "problems"
+    );
     client.shutdown();
 }

@@ -155,6 +155,43 @@ fn a_delimiter_line_changes_the_terminator() {
 }
 
 #[test]
+fn a_byte_order_mark_is_no_part_of_the_first_statement() {
+    let plain = "DELIMITER //\ncreate procedure p() as begin select 1; select 2; end //\nDELIMITER ;\nselect 5; select 6";
+    let marked = format!("\u{feff}{plain}");
+    assert_eq!(texts(&marked), texts(plain));
+    let mark = '\u{feff}'.len_utf8();
+    let spans = |sql: &str| -> Vec<TextSpan> {
+        split_statements(sql)
+            .iter()
+            .map(|found| found.span)
+            .collect()
+    };
+    for (marked, plain) in spans(&marked).iter().zip(spans(plain)) {
+        assert_eq!(
+            (marked.start, marked.end),
+            (plain.start + mark, plain.end + mark),
+            "the text keeps its positions"
+        );
+    }
+    assert!(
+        parse_statements_tolerantly(&marked)
+            .iter()
+            .all(|outcome| matches!(outcome, StatementOutcome::Parsed { .. })),
+        "{:#?}",
+        parse_statements_tolerantly(&marked)
+    );
+    assert_eq!(
+        texts("\u{feff}select 1; select 2"),
+        vec!["select 1", "select 2"]
+    );
+    assert_eq!(
+        split_statements("\u{feff}select 1")[0].span,
+        TextSpan::new(mark, mark + "select 1".len())
+    );
+    assert_eq!(texts("\u{feff}"), Vec::<String>::new());
+}
+
+#[test]
 fn a_broken_statement_costs_one_error() {
     let sql = "select 1;\nselect a b c from t;\nselect 3";
     let outcomes = parse_statements_tolerantly(sql);

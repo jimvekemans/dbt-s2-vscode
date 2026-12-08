@@ -201,6 +201,8 @@ impl OpenStatement {
 
 struct Cutter<'s> {
     sql: &'s str,
+    /// Where the text starts: after a byte order mark.
+    start: usize,
     at: usize,
     delimiter: String,
     open: OpenStatement,
@@ -209,9 +211,11 @@ struct Cutter<'s> {
 
 impl<'s> Cutter<'s> {
     fn new(sql: &'s str) -> Cutter<'s> {
+        let start = sql.len() - sql.strip_prefix('\u{feff}').unwrap_or(sql).len();
         Cutter {
             sql,
-            at: 0,
+            start,
+            at: start,
             delimiter: ";".to_string(),
             open: OpenStatement::new(),
             found: Vec::new(),
@@ -251,7 +255,9 @@ impl<'s> Cutter<'s> {
 
     /// `DELIMITER x` at the start of a line, before any statement text.
     fn read_delimiter_line(&mut self) -> bool {
-        let line_start = self.sql[..self.at].rfind('\n').map_or(0, |found| found + 1);
+        let line_start = self.sql[..self.at]
+            .rfind('\n')
+            .map_or(self.start, |found| found + 1);
         if !self.sql[line_start..self.at].trim().is_empty() {
             return false;
         }
