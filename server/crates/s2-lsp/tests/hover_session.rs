@@ -175,6 +175,10 @@ const TESTS: &[Test] = &[
         a_type_that_holds_a_value_is_hidden_for_the_names_the_client_gave,
     ),
     (
+        "a_problem_in_sql_that_the_environment_wrote_does_not_quote_it",
+        a_problem_in_sql_that_the_environment_wrote_does_not_quote_it,
+    ),
+    (
         "a_macro_call_after_a_read_of_the_environment_says_it_shows_no_output",
         a_macro_call_after_a_read_of_the_environment_says_it_shows_no_output,
     ),
@@ -1682,6 +1686,10 @@ fn walk_tokens() -> Vec<(String, String)> {
 /// stays plain.
 fn decorate_token(name: &str, index: usize) -> String {
     let token = format!("zw{index:02}-{}", name.to_lowercase());
+    // Broken SQL quotes the last word it reads: the one with the name in it.
+    if name.starts_with("S2W_BROKEN_") {
+        return token;
+    }
     let yaml_only = [
         "S2W_SRC_",
         "S2W_PROP_",
@@ -1840,19 +1848,28 @@ impl TokenWatch<'_> {
     /// as a card escapes, re-quotes or prints it with separators, or with only its first
     /// eight characters left.
     fn look_in(&mut self, place: &str, text: &str) {
-        let plain = unescape_markdown(text).to_lowercase();
+        let exact = unescape_markdown(text);
+        let plain = exact.to_lowercase();
         let joined = join_digits(&plain);
         let found: Vec<&String> = self
             .tokens
             .iter()
             .filter(|(_, value)| {
+                // A value of letters has words in lower case: the name of its variable,
+                // shown in capitals, is no value. The reader of a problem can be left
+                // with one word of it.
+                let words: Vec<&str> = value
+                    .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+                    .filter(|word| word.len() >= 4)
+                    .collect();
                 let value = value.to_lowercase();
                 let start = value.find("zw").unwrap_or(0);
                 let beginning: String = value[start..].chars().take(8).collect();
                 plain.contains(&value)
                     || joined.contains(&value)
                     || (value.starts_with(|c: char| !c.is_ascii_digit())
-                        && plain.contains(&beginning))
+                        && (plain.contains(&beginning)
+                            || words.iter().any(|word| exact.contains(word))))
             })
             .map(|(name, _)| name)
             .collect();
@@ -2871,6 +2888,132 @@ fn a_type_that_holds_a_value_is_hidden_for_the_names_the_client_gave() {
         !alone.contains(ALONE_LENGTH) && !alone.contains("varchar"),
         "{alone}"
     );
+}
+
+/// The blocks of a section of `errors.md`, in order.
+fn error_golden(section: &str) -> Vec<String> {
+    let text =
+        std::fs::read_to_string(fixtures().join("edit/goldens/errors.md")).unwrap();
+    let section = text
+        .split(&format!("\n## {section}\n"))
+        .nth(1)
+        .unwrap_or_else(|| panic!("no section {section}"));
+    let section = section.split("\n## ").next().unwrap();
+    section
+        .split("```\n")
+        .skip(1)
+        .step_by(2)
+        .map(|block| block.trim_end().to_string())
+        .collect()
+}
+
+/// A problem of broken SQL that a tag wrote from the environment never quotes it: not for
+/// what `env_var`, a variable, `model` or `config.get` gave, not for a value the project
+/// names, in the saved file and in the text on screen; SQL the person wrote keeps its words.
+fn a_problem_in_sql_that_the_environment_wrote_does_not_quote_it() {
+    let golden = error_golden("words an environment variable gave");
+    assert_eq!(golden.len(), 8, "{golden:?}");
+    let project = format!(
+        "{}\nvars:\n  broken_tok: \"{{{{ env_var('DBT_S2_HOVER_TOKEN') }}}}\"\n  held_len: \"{{{{ env_var('DBT_S2_HOVER_LENGTH') }}}}\"\n  held_via: \"{{{{ var('held_len') }}}}\"\n",
+        std::fs::read_to_string(lint_vault().join("dbt_project.yml")).unwrap()
+    );
+    let properties = "version: 2\n\nmodels:\n  - name: broken_color\n    config:\n      docs:\n        node_color: \"{{ env_var('DBT_S2_HOVER_TOKEN') }}\"\n  - name: broken_get\n    config:\n      tags: [\"{{ env_var('DBT_S2_HOVER_TOKEN') }}\"]\n  - name: broken_tags\n    config:\n      tags: [\"{{ env_var('DBT_S2_HOVER_TOKEN') }}\"]\n";
+    let macros = "{% macro plain_word() %}zz_word{% endmacro %}\n";
+    let shapes: [(&str, &str, &str); 8] = [
+        (
+            "models/marts/broken_color.sql",
+            "select {{ model.config.docs.node_color }} 1 from x\n",
+            &golden[0],
+        ),
+        (
+            "models/marts/broken_get.sql",
+            "select {{ config.get('tags')[0] }} 1 from x\n",
+            &golden[1],
+        ),
+        (
+            "models/marts/broken_tags.sql",
+            "select {{ model.tags | join(',') }} 1 from x\n",
+            &golden[2],
+        ),
+        (
+            "models/marts/broken_var.sql",
+            "select {{ var('broken_tok') }} 1 from x\n",
+            &golden[3],
+        ),
+        (
+            "models/marts/broken_env.sql",
+            "select {{ env_var('DBT_S2_HOVER_TOKEN') }} 1 from x\n",
+            &golden[4],
+        ),
+        (
+            "models/marts/broken_held.sql",
+            "select {{ var('held_via') }} 1 from x\n",
+            &golden[5],
+        ),
+        (
+            "models/marts/broken_after.sql",
+            "select {{ env_var('DBT_S2_HOVER_TOKEN') }} as t, hub_customer_hkey 1 from x\n",
+            &golden[6],
+        ),
+        (
+            "models/marts/broken_word.sql",
+            "select {{ plain_word() }} 1 from x\n",
+            &golden[7],
+        ),
+    ];
+    let typed: [(&str, &str, &str, &str); 2] = [
+        (
+            "models/marts/typed_env.sql",
+            "select {{ env_var('DBT_S2_HOVER_TOKEN') }} as t\n",
+            "select {{ env_var('DBT_S2_HOVER_TOKEN') }} 1\n",
+            &golden[4],
+        ),
+        (
+            "models/marts/typed_held.sql",
+            "select {{ var('held_via') }} as t\n",
+            "select {{ var('held_via') }} 1\n",
+            &golden[5],
+        ),
+    ];
+    let mut files: Vec<(&str, &str)> = vec![
+        ("dbt_project.yml", project.as_str()),
+        ("models/marts/_broken.yml", properties),
+        ("macros/plain_word.sql", macros),
+    ];
+    files.extend(shapes.iter().map(|(file, text, _)| (*file, *text)));
+    files.extend(typed.iter().map(|(file, saved, _, _)| (*file, *saved)));
+    let mut client = Client::start("env-broken-sql", &files, json!({}));
+    let check = |client: &Client, file: &str, golden: &str| {
+        let problems = client.published(file).unwrap_or_default();
+        let syntax: Vec<&Value> = problems
+            .iter()
+            .filter(|problem| problem["code"] == "sql-syntax")
+            .collect();
+        assert_eq!(syntax.len(), 1, "{file}: {problems:?}");
+        assert_eq!(syntax[0]["message"], golden, "{file}");
+        for problem in &problems {
+            let text = problem_text(problem);
+            for value in [HOVER_TOKEN, "9f8e7d6c5b4a", LENGTH_VALUE] {
+                assert!(!text.contains(value), "{file}: {text}");
+            }
+        }
+    };
+    for (file, text, golden) in &shapes {
+        client.open(file, text);
+        client.wait_until_published(file, "sql-syntax");
+        check(&client, file, golden);
+    }
+    for (file, _, broken, golden) in &typed {
+        client.open(file, broken);
+        client.wait_until_published(file, "sql-syntax");
+        check(&client, file, golden);
+    }
+    let start = client.published(shapes[0].0).unwrap()[0]["range"]["start"].clone();
+    assert_eq!(
+        (start["line"].as_u64(), start["character"].as_u64()),
+        (Some(0), Some(7))
+    );
+    client.shutdown();
 }
 
 /// The card of a macro call after a read of the environment holds no output.

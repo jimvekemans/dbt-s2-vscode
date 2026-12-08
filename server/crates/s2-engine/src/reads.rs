@@ -15,7 +15,7 @@ use minijinja::{CodeLocation, OutputTrackerLocation, Value};
 
 use s2_sourcemap::EnvironmentRead;
 
-use crate::environment::calls_variable;
+use crate::environment::{NamedVariables, calls_variable};
 
 const ENV_VAR: &str = "env_var";
 
@@ -365,6 +365,8 @@ pub(crate) struct EnvironmentSources {
     pub properties_read: bool,
     /// `package.macro` of each macro whose text reads what the node holds.
     pub attribute_macros: BTreeSet<String>,
+    /// The variables the project names.
+    pub named: NamedVariables,
 }
 
 /// The default listener and ours, counting the output the same way. `source` is the text

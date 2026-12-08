@@ -222,8 +222,9 @@ fn render_variants(
     for variant in gather_variants(saved) {
         let failure = match engine.render_buffer(&saved.id, variant, text) {
             Ok(render) => {
-                let source_map =
+                let mut source_map =
                     SourceMap::from_render_spans(&render.spans, text, &render.sql);
+                source_map.hold_values(render.held);
                 let compiled_path = saved
                     .find_render(variant)
                     .and_then(|stored| stored.compiled_path.clone());

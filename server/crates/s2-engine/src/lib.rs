@@ -48,6 +48,8 @@ pub struct RelationNames {
 pub struct BufferRender {
     pub sql: String,
     pub spans: s2_sourcemap::RenderSpans,
+    /// Where `sql` holds the value of a variable the project names.
+    pub held: Vec<s2_sourcemap::TextSpan>,
 }
 
 /// The folders of the root project, project-relative.

@@ -86,3 +86,13 @@ models:
             name: "{{ env_var('S2W_CONTRACT_COL_CONSTRAINT') }}"
       - name: customer_bk
         data_type: varchar(10)
+  - name: broken_color
+    config:
+      docs:
+        node_color: "{{ env_var('S2W_BROKEN_COLOR') }}"
+  - name: broken_get
+    config:
+      tags: ["{{ env_var('S2W_BROKEN_GET') }}"]
+  - name: broken_tags
+    config:
+      tags: ["{{ env_var('S2W_BROKEN_TAGS') }}"]

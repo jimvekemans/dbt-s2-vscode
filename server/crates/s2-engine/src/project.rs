@@ -34,8 +34,9 @@ use crate::driver::{
     is_cache_error, is_no_files_changed,
 };
 use crate::environment::{
-    check_environment, check_gitignore, gather_environment_variables,
-    gather_package_variables, read_properties_reading_environment,
+    NamedValues, NamedVariables, check_environment, check_gitignore,
+    gather_environment_variables, gather_package_variables, gather_shown_names,
+    read_properties_reading_environment,
 };
 use crate::packages::{check_packages, find_install_path};
 use crate::reads::{
@@ -694,9 +695,11 @@ impl EngineProject {
             variables.extend(gather_package_variables(&self.install_path));
             let properties_read =
                 read_properties_reading_environment(&self.project_dir, &variables);
+            let named = NamedVariables::scan(&self.project_dir);
             self.spans.update_sources(|sources| {
                 sources.variables = variables;
                 sources.properties_read = properties_read;
+                sources.named = named;
             });
         }
         let future = self
@@ -826,6 +829,21 @@ impl EngineProject {
     /// Renders `text` as if it were the saved template of `node`, without saving it:
     /// in the context of the last render pass of `variant`, writing nothing. Call it
     /// from the thread that loads and refreshes the project, never during a pass.
+    /// Where `sql` holds the value of a variable the project names.
+    fn find_held_values(&self, sql: &str) -> Vec<s2_sourcemap::TextSpan> {
+        let Some(loaded) = &self.loaded else {
+            return Vec::new();
+        };
+        let sources = self.spans.find_sources();
+        let shown = gather_shown_names(&loaded.snapshot, &sources.target_names);
+        NamedValues::from_variables(
+            &sources.named,
+            &shown,
+            self.environment_names.as_ref(),
+        )
+        .find_in(sql)
+    }
+
     pub fn render_buffer(
         &self,
         node: &NodeId,
@@ -860,6 +878,7 @@ impl EngineProject {
         self.client.set_variant(RenderVariant::Normal);
         match result.map_err(CannotRender::Engine)? {
             Ok(sql) => Ok(BufferRender {
+                held: self.find_held_values(&sql),
                 sql,
                 spans: listeners.take_spans(),
             }),

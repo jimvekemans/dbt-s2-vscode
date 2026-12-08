@@ -331,6 +331,7 @@ const SETTING_MODELS: &[(&str, &str)] = &[
         "net_plain",
         "{% set k = 'shard_by_' ~ 'customer' %}{{ config(materialized='table', shard_key=[k]) }}\nselect 1 as a\n",
     ),
+    ("holds_value", "select {{ var('via_var') }} 1 from x\n"),
     ("given_chain", "select 1 as a\n"),
     ("alone_chain", "select 1 as a\n"),
     ("secret_chain", "select 1 as a\n"),
@@ -408,6 +409,10 @@ const TESTS: &[Test] = &[
     (
         "a_type_that_holds_a_value_is_netted_by_the_variables_the_client_named",
         a_type_that_holds_a_value_is_netted_by_the_variables_the_client_named,
+    ),
+    (
+        "what_jinja_wrote_that_holds_a_named_value_is_noted_though_no_read_was",
+        what_jinja_wrote_that_holds_a_named_value_is_noted_though_no_read_was,
     ),
     (
         "a_secret_set_only_in_the_shell_is_netted_when_the_client_named_variables",
@@ -844,6 +849,44 @@ fn a_type_that_holds_a_value_is_netted_by_the_variables_the_client_named() {
         None,
         "a name the project wrote"
     );
+}
+
+/// What Jinja wrote that holds the value of a variable the project names is hidden from a
+/// problem, though nothing the rules know read the environment: in the saved file and in
+/// the text on screen.
+fn what_jinja_wrote_that_holds_a_named_value_is_noted_though_no_read_was() {
+    let (engine, snapshot, project) = load("held");
+    let node = &snapshot.nodes[&model_id("holds_value")];
+    let render = node.find_render(RenderVariant::Normal).expect("a render");
+    let map = render.source_map.as_ref().expect("a source map");
+    assert!(!map.reads_environment(), "{}", render.sql);
+    let template =
+        std::fs::read_to_string(project.join("models/holds_value.sql")).unwrap();
+    let texts = |hidden: Vec<(TextSpan, String)>, sql: &str| -> Vec<String> {
+        hidden
+            .into_iter()
+            .map(|(span, written)| {
+                format!("{} by {written}", &sql[span.start..span.end])
+            })
+            .collect()
+    };
+    assert_eq!(
+        texts(map.gather_hidden(&template, render.sql.len()), &render.sql),
+        ["48611 by {{ var('via_var') }}"]
+    );
+    let buffer = engine
+        .render_buffer(&model_id("holds_value"), RenderVariant::Normal, &template)
+        .unwrap();
+    let held: Vec<&str> = buffer
+        .held
+        .iter()
+        .map(|span| &buffer.sql[span.start..span.end])
+        .collect();
+    assert_eq!(held, ["48611"]);
+    let plain = engine
+        .render_buffer(&model_id("none"), RenderVariant::Normal, "select 1 as a\n")
+        .unwrap();
+    assert!(plain.held.is_empty());
 }
 
 /// Whatever the client named, a variable of the shell whose name says it holds a secret is

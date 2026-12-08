@@ -109,6 +109,7 @@ impl SpanRecordingFactory {
             ephemerals: sources.ephemerals.clone(),
             properties_read: sources.properties_read,
             attribute_macros: sources.attribute_macros.clone(),
+            named: sources.named.clone(),
         };
         update(&mut changed);
         *sources = Arc::new(changed);

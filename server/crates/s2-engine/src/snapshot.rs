@@ -76,6 +76,18 @@ pub(crate) fn parse_yaml(text: &str) -> Option<Value> {
     dbt_yaml::from_str(text.strip_prefix('\u{feff}').unwrap_or(text)).ok()
 }
 
+/// Notes where the SQL of each render holds the value of a variable the project names:
+/// no problem quotes what Jinja wrote there.
+fn hold_named_values(snapshot: &mut ProjectSnapshot, named: &NamedValues) {
+    for node in snapshot.nodes.values_mut() {
+        for render in &mut node.renders {
+            if let Some(source_map) = render.source_map.as_mut() {
+                source_map.hold_values(named.find_in(&render.sql));
+            }
+        }
+    }
+}
+
 /// A type that YAML writes from the environment is no declared type: no catalog, card or
 /// inference takes it. A file that cannot be parsed and reads the environment loses all
 /// its types; one that cannot be read leaves them.
@@ -307,13 +319,13 @@ impl RenderStore {
             }
         }
         snapshot.problems = problems;
-        drop_environment_settings(
-            &mut snapshot,
+        let named = NamedValues::gather(
             project_dir,
-            reaching_macros,
-            target,
+            &gather_shown_names(&snapshot, target),
             given,
         );
+        drop_environment_settings(&mut snapshot, project_dir, reaching_macros, &named);
+        hold_named_values(&mut snapshot, &named);
         snapshot
     }
 

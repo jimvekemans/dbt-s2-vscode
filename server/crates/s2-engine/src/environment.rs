@@ -5,6 +5,7 @@ use std::path::Path;
 
 use dbt_yaml::Value;
 use s2_project::ProjectSnapshot;
+use s2_sourcemap::TextSpan;
 
 use crate::{EngineError, EngineOptions};
 
@@ -158,6 +159,23 @@ pub(crate) struct NamedValues {
 /// Fewer characters than this are no part of a text: they count when the text is the value.
 const LEAST_PART: usize = 4;
 
+/// The variables a project names: those `env_var('NAME')` gives with a literal name in its
+/// `.sql`, `.yml` and `.yaml` files (templates, macros, properties files, dbt_project.yml,
+/// installed packages), and whether some call names one otherwise.
+#[derive(Debug, Default, Clone)]
+pub(crate) struct NamedVariables {
+    names: BTreeSet<String>,
+    computed: bool,
+}
+
+impl NamedVariables {
+    pub fn scan(project_dir: &Path) -> NamedVariables {
+        let mut named = NamedVariables::default();
+        find_environment_names_in(project_dir, &mut named.names, &mut named.computed);
+        named
+    }
+}
+
 impl NamedValues {
     /// The variables `env_var('NAME')` names with a literal name in the `.sql`, `.yml` and
     /// `.yaml` files under `project_dir` (templates, macros, properties files,
@@ -171,10 +189,17 @@ impl NamedValues {
         shown: &BTreeSet<String>,
         given: Option<&BTreeSet<String>>,
     ) -> NamedValues {
-        let mut names = BTreeSet::new();
-        let mut computed = false;
-        find_environment_names_in(project_dir, &mut names, &mut computed);
-        let mut values: Vec<String> = match (computed, given) {
+        NamedValues::from_variables(&NamedVariables::scan(project_dir), shown, given)
+    }
+
+    /// As `gather`, from the variables a scan of the project found.
+    pub fn from_variables(
+        named: &NamedVariables,
+        shown: &BTreeSet<String>,
+        given: Option<&BTreeSet<String>>,
+    ) -> NamedValues {
+        let NamedVariables { names, computed } = named;
+        let mut values: Vec<String> = match (*computed, given) {
             (true, None) => std::env::vars()
                 .filter(|(name, value)| {
                     name != EXPERIMENTAL_ADAPTERS_VARIABLE && value != PLACEHOLDER_VALUE
@@ -196,6 +221,22 @@ impl NamedValues {
         values.sort();
         values.dedup();
         NamedValues { values }
+    }
+
+    /// Where `text` holds a value of 4 characters or more; a shorter one is no part of a
+    /// text.
+    pub fn find_in(&self, text: &str) -> Vec<TextSpan> {
+        let mut found: Vec<TextSpan> = self
+            .values
+            .iter()
+            .filter(|value| value.chars().count() >= LEAST_PART)
+            .flat_map(|value| {
+                text.match_indices(value.as_str())
+                    .map(|(at, found)| TextSpan::new(at, at + found.len()))
+            })
+            .collect();
+        found.sort_by_key(|span| (span.start, span.end));
+        found
     }
 
     /// Whether `text` holds a value: as a part when the value has 4 characters or more,
