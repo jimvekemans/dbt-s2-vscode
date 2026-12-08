@@ -1,0 +1,126 @@
+name: release
+
+# Builds what scripts/release.sh builds: the server (Debian bookworm, smoke-tested on UBI 10), the
+# driver, the release assets and the thin .vsix, and keeps them as workflow artifacts. It creates
+# the GitHub release and publishes to the Marketplace only for a tag, or a manual run with
+# `publish`, and only when the secret VSCE_PAT exists. RELEASES_TOKEN must be a token that may
+# write to jimvekemans/dbt-s2, where the release lives.
+on:
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: Create the GitHub release and publish to the Marketplace
+        type: boolean
+        default: false
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    env:
+      CARGO_NET_GIT_FETCH_WITH_CLI: "true"
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Free disk space for the build
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup
+          df -h /
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: extension/package-lock.json
+
+      - name: Versions match
+        id: version
+        run: |
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            version="$(scripts/check-versions.sh "${GITHUB_REF_NAME#v}")"
+          else
+            version="$(scripts/check-versions.sh)"
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - name: Publishing is asked for, and the Marketplace token exists
+        id: gate
+        env:
+          ASKED: ${{ inputs.publish == true || startsWith(github.ref, 'refs/tags/v') }}
+          VSCE_PAT: ${{ secrets.VSCE_PAT }}
+        run: |
+          if [ "$ASKED" = true ] && [ -n "$VSCE_PAT" ]; then
+            echo "publish=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "publish=false" >> "$GITHUB_OUTPUT"
+            echo "Building only: no release, no Marketplace (publishing asked for: $ASKED; VSCE_PAT set: $([ -n "$VSCE_PAT" ] && echo yes || echo no))."
+          fi
+
+      - name: The third-party notices are current
+        run: |
+          (cd server && rustup toolchain install --profile minimal)
+          scripts/third-party-notices.py --check
+
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/dbt-s2/bookworm/cargo
+          key: cargo-${{ hashFiles('server/Cargo.lock') }}
+          restore-keys: cargo-
+
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cache/dbt-s2/driver/gomodcache
+            ~/.cache/dbt-s2/driver/gocache
+          key: go-${{ hashFiles('scripts/build-driver.sh') }}
+
+      - name: Server, built in bookworm and run in UBI 10
+        run: scripts/build-server.sh
+
+      - name: Driver, built in bookworm from the pinned commit
+        run: scripts/build-driver.sh
+
+      - name: Release assets
+        run: scripts/release-assets.sh "${{ steps.version.outputs.version }}"
+
+      - name: Thin package
+        run: scripts/package.sh --mode thin
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-assets-v${{ steps.version.outputs.version }}
+          path: |
+            dist/release/v${{ steps.version.outputs.version }}/*
+            extension/binaries.json
+          if-no-files-found: error
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: vsix-v${{ steps.version.outputs.version }}
+          path: extension/dbt-s2-linux-x64-${{ steps.version.outputs.version }}.vsix
+          if-no-files-found: error
+
+      - name: GitHub release, with its assets checked
+        if: steps.gate.outputs.publish == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.RELEASES_TOKEN }}
+        run: |
+          [ -n "$GH_TOKEN" ] || { echo "the secret RELEASES_TOKEN is missing: a token that may write to jimvekemans/dbt-s2" >&2; exit 1; }
+          scripts/github-release.sh check "${{ steps.version.outputs.version }}"
+          scripts/github-release.sh create "${{ steps.version.outputs.version }}" --publish
+
+      - name: Marketplace
+        if: steps.gate.outputs.publish == 'true'
+        env:
+          VSCE_PAT: ${{ secrets.VSCE_PAT }}
+        working-directory: extension
+        run: npx --no-install vsce publish --packagePath "dbt-s2-linux-x64-${{ steps.version.outputs.version }}.vsix"

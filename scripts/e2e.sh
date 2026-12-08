@@ -4,6 +4,10 @@
 #
 #   scripts/e2e.sh                 # mini (synthetic project) and packages (missing dbt_packages)
 #   scripts/e2e.sh mini            # one scenario
+#   scripts/e2e.sh download        # the thin package (the Marketplace's) installed into a fresh profile,
+#                                  # its server downloaded from the release folder, served over HTTP
+#                                  # from inside the container: a damaged copy refused, then a good one
+#                                  # (builds the folder and the package itself; needs extension/server/)
 #   scripts/e2e.sh editor          # break-it runs: two projects, saves, renames, target, branch
 #   scripts/e2e.sh lint            # the lints in the editor, on a copy of lint_vault
 #   scripts/e2e.sh language        # Jinja SQL without files.associations, on a copy of lint_vault
@@ -41,9 +45,16 @@ VSIX="$EXT/dbt-s2-linux-x64-$VERSION.vsix"
 SCENARIOS=("$@")
 [ ${#SCENARIOS[@]} -gt 0 ] || SCENARIOS=(mini packages)
 
-[ -f "$VSIX" ] || { echo "No package at $VSIX. Run scripts/build-server.sh and scripts/package.sh first." >&2; exit 1; }
+# Every scenario but download runs the bundled package; download makes its own thin one.
+BUNDLED=0
+for scenario in "${SCENARIOS[@]}"; do [ "$scenario" = download ] || BUNDLED=1; done
+[ "$BUNDLED" = 0 ] || [ -f "$VSIX" ] || { echo "No package at $VSIX. Run scripts/build-server.sh and scripts/package.sh first." >&2; exit 1; }
 [ -d "$EXT/node_modules/@vscode/test-electron" ] || { echo "Run npm ci in extension/ first (scripts/package.sh does)." >&2; exit 1; }
 mkdir -p "$CACHE" "$REPORTS"
+
+# A node_modules that is a link, as in a worktree that shares one, must be there in the container too.
+LINK_ARGS=()
+[ ! -L "$EXT/node_modules" ] || LINK_ARGS=(-v "$(readlink -f "$EXT/node_modules"):$(readlink -f "$EXT/node_modules"):ro")
 
 # No network: VS Code cannot ask which version is newest, so use one already downloaded.
 NETWORK_ARGS=()
@@ -66,11 +77,14 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
  && rm -rf /var/lib/apt/lists/*
 DOCKERFILE
 
-UNPACKED="$CACHE/unpacked/extension"
-echo "==> unpack $(basename "$VSIX")"
-rm -rf "$CACHE/unpacked" && mkdir -p "$CACHE/unpacked"
-unzip -q "$VSIX" -d "$CACHE/unpacked"
-UNDER_TEST="$UNPACKED"
+UNDER_TEST=""
+if [ "$BUNDLED" = 1 ]; then
+  UNPACKED="$CACHE/unpacked/extension"
+  echo "==> unpack $(basename "$VSIX")"
+  rm -rf "$CACHE/unpacked" && mkdir -p "$CACHE/unpacked"
+  unzip -q "$VSIX" -d "$CACHE/unpacked"
+  UNDER_TEST="$UNPACKED"
+fi
 
 # run <name> <workspace> <scenes> [xdg cache dir] [extra docker args...]
 run() {
@@ -80,7 +94,7 @@ run() {
   echo "==> scenario $name ($workspace)"
   local code=0
   docker run --rm --user "$(id -u):$(id -g)" --shm-size=2g --init \
-    -v "$REPO:$REPO:ro" -v "$CACHE:$CACHE" -v "$REPORTS:$REPORTS" "$@" \
+    -v "$REPO:$REPO:ro" -v "$CACHE:$CACHE" -v "$REPORTS:$REPORTS" "${LINK_ARGS[@]}" "$@" \
     ${E2E_VSCODE_VERSION:+-e E2E_VSCODE_VERSION="$E2E_VSCODE_VERSION"} \
     -e HOME="$CACHE/home" -e XDG_CACHE_HOME="$xdg" \
     -e E2E_EXTENSION="$UNDER_TEST" -e E2E_WORKSPACE="$workspace" -e E2E_STATE="$state" \
@@ -97,6 +111,36 @@ run() {
 }
 
 fresh_copy() { rm -rf "$2" && mkdir -p "$(dirname "$2")" && cp -r "$1" "$2"; }
+
+# The package the Marketplace gets (thin: no server, no driver), installed into a fresh profile. The
+# server comes from the release folder that scripts/release-assets.sh writes, served over HTTP on
+# 127.0.0.1 inside the container; each .gz answers after 3 s, so that the download is on screen.
+# The first base address holds a copy of the server with one byte changed, in a folder of its own.
+download() {
+  local work="$CACHE/work/download" served="$CACHE/work/download/served" port=8765 code=0
+  rm -rf "$work" && mkdir -p "$served"
+  "$REPO/scripts/release-assets.sh" "$VERSION" > "$work/release-assets.log" 2>&1 \
+    || { echo "download: scripts/release-assets.sh failed:" >&2; tail -n 5 "$work/release-assets.log" >&2; return 1; }
+  PACKAGE_OUT="$work/dbt-s2-linux-x64-$VERSION.vsix" "$REPO/scripts/package.sh" --mode thin > "$work/package.log" 2>&1 \
+    || { echo "download: scripts/package.sh --mode thin failed:" >&2; tail -n 5 "$work/package.log" >&2; return 1; }
+  echo "    thin package: $(du -h "$work/dbt-s2-linux-x64-$VERSION.vsix" | cut -f1)"
+  cp -r "$REPO/dist/release/v$VERSION" "$served/"
+  mkdir -p "$served/damaged/v$VERSION"
+  cp "$served/v$VERSION/dbt-s2-linux-x64.gz" "$served/damaged/v$VERSION/"
+  # Byte 4 is the time field of the gzip header: the file still unzips to the right server, so only
+  # its sha256 says that it is not the one the package vouches for.
+  node -e 'const fs = require("fs"), fd = fs.openSync(process.argv[1], "r+"), b = Buffer.alloc(1);
+           fs.readSync(fd, b, 0, 1, 4); b[0] ^= 0xff; fs.writeSync(fd, b, 0, 1, 4)' \
+    "$served/damaged/v$VERSION/dbt-s2-linux-x64.gz"
+  fresh_copy "$REPO/server/fixtures/mini_vault" "$work/mini_vault"
+  rm -rf "$CACHE/xdg-download"
+  run download "$work/mini_vault" "" "$CACHE/xdg-download" "${NETWORK_ARGS[@]}" \
+    -e E2E_DRIVER=1 -e E2E_INSTALL_VSIX="$work/dbt-s2-linux-x64-$VERSION.vsix" \
+    -e E2E_SERVE="$served" -e E2E_SERVE_PORT="$port" -e E2E_SERVE_DELAY_MS=3000 \
+    -e E2E_DOWNLOAD_BASE="http://127.0.0.1:$port" -e E2E_DOWNLOAD_DAMAGED_BASE="http://127.0.0.1:$port/damaged" \
+    -e E2E_SETTINGS="{\"dbtS2.server.downloadBaseUrl\":\"http://127.0.0.1:$port/damaged\",\"window.dialogStyle\":\"custom\"}" || code=$?
+  return $code
+}
 
 # Live mode against the fixture warehouse. The workspace reads the connection from its .env,
 # as a developer's would; the password is never passed on the command line or printed.
@@ -223,6 +267,8 @@ for scenario in "${SCENARIOS[@]}"; do
       fresh_copy "$REPO/server/fixtures/mini_vault" "$CACHE/work/editor/ws/two"
       rm -rf "$CACHE/xdg-editor"
       run editor "$CACHE/work/editor/ws" "" "$CACHE/xdg-editor" "${NETWORK_ARGS[@]}" || status=1 ;;
+    download)
+      download || status=1 ;;
     live)
       live || status=1 ;;
     running)
@@ -277,7 +323,7 @@ for scenario in "${SCENARIOS[@]}"; do
       rm -rf "$CACHE/xdg-corpus"
       run corpus-cold "$E2E_CORPUS" "${E2E_CORPUS_SCENES:-}" "$CACHE/xdg-corpus" -v "$E2E_CORPUS:$E2E_CORPUS:ro" || status=1
       run corpus-warm "$E2E_CORPUS" "${E2E_CORPUS_SCENES:-}" "$CACHE/xdg-corpus" -v "$E2E_CORPUS:$E2E_CORPUS:ro" || status=1 ;;
-    *) echo "unknown scenario $scenario (mini, packages, editor, corpus, live, running, lint, language, typing, completion, reading, format, rename)" >&2; exit 2 ;;
+    *) echo "unknown scenario $scenario (mini, packages, download, editor, corpus, live, running, lint, language, typing, completion, reading, format, rename)" >&2; exit 2 ;;
   esac
 done
 exit $status

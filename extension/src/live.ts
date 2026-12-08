@@ -2,6 +2,8 @@
 
 import * as os from "node:os";
 import * as vscode from "vscode";
+import { downloadError, type Binaries } from "./binaries";
+import { DRIVER_PROGRESS_TITLE, downloadPercent, driverDownloadProblem } from "./binaryText";
 import type { ConnectionTarget } from "./generated/ConnectionTarget";
 import type { GoLiveResult } from "./generated/GoLiveResult";
 import { CONNECTION_TARGET, GO_LIVE, GO_OFFLINE, SYNC_CATALOG } from "./generated/methods";
@@ -35,6 +37,7 @@ export class LiveMode implements vscode.Disposable {
     private readonly projects: Projects,
     private readonly reports: ReportDocuments,
     private readonly globalState: vscode.Memento,
+    private readonly binaries: Binaries,
   ) {
     this.disposables.push(
       vscode.commands.registerCommand("dbtS2.goLive", () => this.withServer((s) => this.goLive(s))),
@@ -85,8 +88,9 @@ export class LiveMode implements vscode.Disposable {
       if (answer !== prompt.button) return;
       await this.globalState.update(CONSENTS, withConsent(accepted, target));
     }
-    const driverPath = vscode.workspace.getConfiguration("dbtS2").get<string>("live.driverPath")?.trim();
-    const params = goLiveParams(target, driverPath?.startsWith("~") ? expandPath(driverPath, os.homedir(), os.homedir()) : driverPath);
+    const driver = await this.driverFile(server);
+    if (!driver) return;
+    const params = goLiveParams(target, driver.path);
     let result: GoLiveResult;
     try {
       result = await vscode.window.withProgress(
@@ -102,6 +106,48 @@ export class LiveMode implements vscode.Disposable {
     if (result.connection.message) this.log(server, result.connection.message);
     if (result.sync) await this.showSync(server, result.sync);
     else if (result.syncError) this.fail(server, result.syncError, () => this.syncCatalog(server));
+  }
+
+  /** The driver file to name to the server (none: it finds one itself), after fetching it if needed; undefined to stop. */
+  private async driverFile(server: ProjectServer): Promise<{ path?: string } | undefined> {
+    const setting = vscode.workspace.getConfiguration("dbtS2").get<string>("live.driverPath")?.trim();
+    const choice = this.binaries.driverFor(setting?.startsWith("~") ? expandPath(setting, os.homedir(), os.homedir()) : setting, server.serverPath);
+    switch (choice.kind) {
+      case "given":
+        return { path: choice.path };
+      case "found":
+      case "none":
+        return {};
+      case "off":
+        this.log(server, choice.problem);
+        void vscode.window.showErrorMessage(choice.problem);
+        return undefined;
+      case "managed":
+        return choice.download ? this.downloadDriver(server) : { path: choice.path };
+    }
+  }
+
+  private async downloadDriver(server: ProjectServer): Promise<{ path: string } | undefined> {
+    this.log(server, "downloading the SingleStore driver.");
+    try {
+      const path = await vscode.window.withProgress(
+        { location: vscode.ProgressLocation.Notification, title: DRIVER_PROGRESS_TITLE, cancellable: true },
+        (progress, token) => {
+          const controller = new AbortController();
+          token.onCancellationRequested(() => controller.abort());
+          return this.binaries.ensureDriver(controller.signal, (p) => {
+            const percent = downloadPercent(p.received, p.total);
+            if (percent !== undefined) progress.report({ message: `${percent}%` });
+          });
+        },
+      );
+      return { path };
+    } catch (error) {
+      const failure = downloadError(error);
+      if (failure.kind === "cancelled") this.log(server, "the download of the driver was cancelled.");
+      else this.fail(server, driverDownloadProblem(failure), () => this.goLive(server));
+      return undefined;
+    }
   }
 
   private async goOffline(server: ProjectServer): Promise<void> {

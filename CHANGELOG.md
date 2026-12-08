@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.9.1
+
+dbt S2 is on the Visual Studio Code Marketplace, and its package no longer carries the server:
+
+- **Install it with `code --install-extension jimvekemans.dbt-s2`**, or from the Extensions view. The publisher is `jimvekemans`, so the extension id changes from `dbt-s2.dbt-s2`: uninstall the old one first. The package is for Linux on x86-64 and under 1 MB; it also works in dev containers, WSL and Remote-SSH, where the extension runs on the Linux side.
+- **The server is downloaded when it first starts, and the SingleStore driver when you first go live.** The status bar says `dbt S2 · downloading server` while it happens, once after an install or an update. Each file is checked against the sha256 that the extension carries (of the download, and of the file it unpacks to) before it is put in place; a file that does not match is discarded, with `<file> arrived damaged: its checksum does not match`. The files are kept in the extension's own storage, and those of an older version are removed.
+- **Two settings and a command.** `dbtS2.server.autoDownload` (default true) turns the downloads off, and then *dbt S2: Download Server and SingleStore Driver* fetches them on demand. `dbtS2.server.downloadBaseUrl` points the downloads at a mirror of the release files. Both are machine settings, so a cloned repository cannot set them.
+- The bundled `.vsix`, with the server and the driver inside, is still built (`scripts/package.sh --mode bundled`) for a computer that cannot reach GitHub.
+- The SQL parser is taken from its pinned git revision, so the server builds without a local checkout of it. The package holds `LICENSE.txt` and `THIRD-PARTY-NOTICES.txt`.
+
 ## 0.9.0
 
 The SingleStore dialect, after the SQL is read:

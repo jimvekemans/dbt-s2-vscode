@@ -4,13 +4,11 @@
 set -euo pipefail
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-PARSER="${DBT_S2_PARSER_DIR:-/home/jim/Documents/sqlparser-rs}"
 CACHE="${DBT_S2_CACHE:-$HOME/.cache/dbt-s2}/bookworm"
 IMAGE="dbt-s2-build:bookworm-1.96"
 OUT="$REPO/extension/server/bin/dbt-s2"
 JOBS="${CARGO_BUILD_JOBS:-8}"
 
-[ -d "$PARSER" ] || { echo "The sqlparser-rs checkout is missing: $PARSER (set DBT_S2_PARSER_DIR)" >&2; exit 1; }
 mkdir -p "$CACHE/cargo" "$CACHE/target" "$CACHE/home" "$(dirname "$OUT")"
 
 echo "==> build image $IMAGE"
@@ -26,7 +24,7 @@ DOCKERFILE
 echo "==> cargo build --release -p dbt-s2 (bookworm, $JOBS jobs)"
 start=$(date +%s)
 docker run --rm --user "$(id -u):$(id -g)" \
-  -v "$REPO:$REPO" -v "$PARSER:$PARSER:ro" -v "$CACHE:$CACHE" \
+  -v "$REPO:$REPO" -v "$CACHE:$CACHE" \
   -e HOME="$CACHE/home" -e CARGO_HOME="$CACHE/cargo" -e CARGO_TARGET_DIR="$CACHE/target" \
   -e CARGO_BUILD_JOBS="$JOBS" -e RUST_TEST_THREADS="${RUST_TEST_THREADS:-8}" \
   -e CARGO_NET_GIT_FETCH_WITH_CLI=true \

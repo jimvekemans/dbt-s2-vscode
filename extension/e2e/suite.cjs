@@ -3230,14 +3230,155 @@ async function runningChecks() {
   });
 }
 
+// ---- download: the thin package, installed, fetching its server from a release folder -------
+
+/** The lines of the HTTP server's log (e2e/serve.mjs): "<ms> <method> <path> <status>". */
+function requestLog() {
+  try {
+    return fs.readFileSync(path.join(OUT, "requests.log"), "utf8").split("\n").filter(Boolean);
+  } catch {
+    return [];
+  }
+}
+
+/** Each change of dbt S2's status bar text, sampled until stopped. */
+function watchStatusBar() {
+  const seen = [];
+  let stopped = false;
+  const watcher = { seen, held: false };
+  const loop = (async () => {
+    while (!stopped) {
+      const text = watcher.held ? "" : await statusBarText().catch(() => "");
+      if (text && seen[seen.length - 1] !== text) seen.push(text);
+      await sleep(50);
+    }
+  })();
+  return Object.assign(watcher, {
+    /** Reading the window opens a session, which closes an open tooltip: a step that needs one holds the sampling. */
+    hold: async (held) => {
+      watcher.held = held;
+      await sleep(200);
+    },
+    stop: async () => {
+      stopped = true;
+      await loop;
+    },
+  });
+}
+
+async function downloadChecks() {
+  const goodBase = process.env.E2E_DOWNLOAD_BASE;
+  const damagedBase = process.env.E2E_DOWNLOAD_DAMAGED_BASE;
+  check(goodBase && damagedBase, "E2E_DOWNLOAD_BASE and E2E_DOWNLOAD_DAMAGED_BASE are not set");
+  const storage = path.join(process.env.E2E_STATE, "user-data", "User", "globalStorage", "jimvekemans.dbt-s2");
+  const watcher = watchStatusBar();
+  let version;
+  let asset;
+  let managedServer;
+
+  await step("the thin package is what is installed", async () => {
+    const ext = vscode.extensions.getExtension("jimvekemans.dbt-s2");
+    check(ext, "the extension is not installed");
+    check(ext.extensionPath.startsWith(path.join(process.env.E2E_STATE, "extensions") + path.sep), `it runs from ${ext.extensionPath}, not from the profile's extensions folder`);
+    version = ext.packageJSON.version;
+    const files = fs.readdirSync(ext.extensionPath);
+    check(!files.includes("server"), `the package carries a server folder: ${files.join(", ")}`);
+    const manifest = JSON.parse(fs.readFileSync(path.join(ext.extensionPath, "binaries.json"), "utf8"));
+    check(manifest.version === version, `binaries.json is for ${manifest.version}, the extension is ${version}`);
+    asset = manifest.targets["linux-x64"].server;
+    managedServer = path.join(storage, "runtime", `v${version}`, "bin", "dbt-s2");
+    check(vscode.workspace.getConfiguration("dbtS2").get("server.downloadBaseUrl") === damagedBase, "the profile does not point at the damaged copy");
+    api = ext.isActive ? ext.exports : await ext.activate();
+    check(api?.projects, "the extension exports no API");
+    return { version, files, serverGz: asset.file, base: damagedBase, shot: shot("installed") };
+  });
+  if (!api) return;
+
+  await step("a damaged server is refused, and nothing is kept", async () => {
+    await waitFor(() => server(), 20000, "a project");
+    const refused = await waitFor(() => server().state.kind === "missing" && server().state, 90000, "the server to be refused");
+    await sleep(500);
+    const status = await statusBarText();
+    const sentence = `${asset.file} arrived damaged: its checksum does not match`;
+    await watcher.hold(true);
+    const tooltip = await statusTooltipLine("dbt S2 could not download its server");
+    const shotName = shot("damaged server refused");
+    await watcher.hold(false);
+    check(tooltip?.includes(sentence), `the tooltip says ${JSON.stringify(tooltip)}`);
+    check(refused.problem.includes(sentence), `the problem is ${JSON.stringify(refused.problem)}`);
+    check(refused.problem.startsWith("dbt S2 could not download its server: "), `the problem is ${JSON.stringify(refused.problem)}`);
+    check(/server not found/.test(status), `the status bar says ${JSON.stringify(status)}`);
+    const bin = path.dirname(managedServer);
+    const left = fs.existsSync(bin) ? fs.readdirSync(bin) : [];
+    check(left.length === 0, `the refused download left ${left.join(", ")} in ${bin}`);
+    const asked = requestLog().filter((line) => line.endsWith(`/damaged/v${version}/${asset.file} 200`));
+    check(asked.length >= 1, `the damaged copy was never asked for: ${JSON.stringify(requestLog())}`);
+    return { problem: refused.problem, status, tooltip, requests: requestLog(), shot: shotName };
+  });
+
+  const mark = watcher.seen.length;
+  await step("the right copy: the status bar passes downloading server and reaches ready", async () => {
+    const changedAt = Date.now();
+    await vscode.workspace.getConfiguration("dbtS2").update("server.downloadBaseUrl", goodBase, vscode.ConfigurationTarget.Global);
+    const downloading = await waitFor(() => watcher.seen.slice(mark).find((text) => /downloading server/.test(text)), 30000, "the status bar to say downloading server");
+    const shotDownloading = shot("downloading server");
+    await waitFor(() => phase() === "ready", 180000, "ready after the download");
+    facts.downloadToReadyMs = Date.now() - changedAt;
+    await sleep(1000);
+    await watcher.stop();
+    const sequence = watcher.seen.slice(mark);
+    const last = sequence[sequence.length - 1];
+    check(/models/.test(last), `the status bar ends as ${JSON.stringify(last)}`);
+    const shotReady = shot("ready after the download");
+    facts.models = server().status.models;
+    facts.statusBar = last;
+    check(facts.models > 0, "the project has no models");
+    return { downloading, sequence, models: facts.models, downloadToReadyMs: facts.downloadToReadyMs, shotDownloading, shot: shotReady };
+  });
+
+  await step("the server is a file of the extension's storage, whole and executable", async () => {
+    const bin = path.dirname(managedServer);
+    check(server().serverPath === managedServer, `the server runs from ${server().serverPath}, not ${managedServer}`);
+    check(managedServer.endsWith(path.join("runtime", `v${version}`, "bin", "dbt-s2")), managedServer);
+    const stat = fs.statSync(managedServer);
+    check(stat.isFile() && (stat.mode & 0o777) === 0o755, `${managedServer} has mode ${(stat.mode & 0o777).toString(8)}`);
+    check(stat.size === asset.size, `${stat.size} bytes, not ${asset.size}`);
+    const digest = require("node:crypto").createHash("sha256").update(fs.readFileSync(managedServer)).digest("hex");
+    check(digest === asset.sha256, `its sha256 is ${digest}, not ${asset.sha256}`);
+    check(fs.readdirSync(bin).join() === "dbt-s2", `${bin} holds ${fs.readdirSync(bin).join(", ")}`);
+    const lib = path.join(storage, "runtime", `v${version}`, "lib");
+    check(!fs.existsSync(lib), "the driver was downloaded before anyone went live");
+    const log = requestLog();
+    check(!log.some((line) => /libadbc_driver/.test(line)), `the driver was asked for: ${JSON.stringify(log)}`);
+    const running = execSync(`pgrep -f '${managedServer} ls[p]' | wc -l`).toString().trim();
+    check(Number(running) >= 1, "no process runs the downloaded server");
+    return { path: managedServer, mode: "0755", size: stat.size, sha256: digest, requests: log };
+  });
+
+  await step("a restart uses the file and downloads nothing", async () => {
+    const asks = () => requestLog().filter((line) => line.includes(`/v${version}/${asset.file} `)).length;
+    const before = asks();
+    await api.projects.restart(server());
+    await waitFor(() => phase() === "ready", 120000, "ready after the restart");
+    check(asks() === before, `the server was asked for again: ${JSON.stringify(requestLog())}`);
+    return { requestsForTheServer: before, status: await statusBarText(), shot: shot("restarted") };
+  });
+  await watcher.stop();
+}
+
 // ---- entry ---------------------------------------------------------------------------
 
 async function run() {
   fs.mkdirSync(OUT, { recursive: true });
   facts.vscode = vscode.version;
 
+  if (SCENARIO === "download") {
+    await downloadChecks();
+    return finish();
+  }
+
   await step("activation and the status bar reaching ready", async () => {
-    const ext = vscode.extensions.getExtension("dbt-s2.dbt-s2");
+    const ext = vscode.extensions.getExtension("jimvekemans.dbt-s2");
     check(ext, "the extension is not installed");
     api = ext.isActive ? ext.exports : await ext.activate();
     check(api?.projects, "the extension exports no API");

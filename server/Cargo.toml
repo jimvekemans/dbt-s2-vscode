@@ -4,7 +4,7 @@ members = ["crates/*", "bins/*", "spikes/engine-spike", "spikes/live-spike", "sp
 
 [workspace.package]
 edition = "2024"
-version = "0.9.0"
+version = "0.9.1"
 publish = false
 
 [workspace.dependencies]
@@ -30,8 +30,8 @@ s2-types = { path = "crates/s2-types" }
 s2-dbt = { path = "crates/s2-dbt" }
 s2-queryplan = { path = "crates/s2-queryplan" }
 
-# The user's fork (branch singlestore-dialect @ e5f8b4f7); becomes a pinned git rev once those commits are pushed.
-sqlparser = { path = "/home/jim/Documents/sqlparser-rs", features = ["visitor"] }
+# The SingleStore dialect: branch singlestore-dialect of the fork.
+sqlparser = { git = "https://github.com/jimvekemans/sqlparser-rs", rev = "813a7a12fa9b029cdc07db6a83c74b6be1a7df8f", features = ["visitor"] }
 clap = { version = "4.6", features = ["derive", "env"] }
 miette = { version = "7", features = ["fancy"] }
 serde = { version = "1", features = ["derive"] }

@@ -1,0 +1,49 @@
+# dbt S2
+
+dbt S2 is a Visual Studio Code extension for dbt v2 projects on SingleStore.
+
+- Column-level lineage inside the editor: jump from a column to where it comes from, list where it is used, and see what a change would reach.
+- It works offline. A language server written in Rust compiles the project and parses every model with a SingleStore SQL parser, so errors appear while you type.
+- Completion, cards under the mouse, and lints for what a build only tells you later, such as key settings SingleStore refuses.
+- An opt-in, read-only live mode reads the warehouse's real columns, previews rows, and asks SingleStore whether it accepts a model's SQL.
+- Linux on x86-64 (glibc 2.34 or newer), also in dev containers, WSL and Remote-SSH.
+
+The source is private. This repository holds the releases and the issue tracker.
+
+## Install
+
+Install it from the Visual Studio Code Marketplace: search for *dbt S2* in the Extensions view, or run
+
+```sh
+code --install-extension jimvekemans.dbt-s2
+```
+
+If you installed an earlier build as `dbt-s2.dbt-s2`, uninstall that one first.
+
+The extension is small. The language server and the SingleStore driver it needs are not in it: it downloads them from this repository's releases the first time they are needed (the server when it starts, the driver when you first go live, after you agree to it), and keeps them in the extension's own storage. The setting `dbtS2.server.autoDownload` turns the download off, and `dbtS2.server.downloadBaseUrl` points it at a mirror.
+
+## Release assets
+
+Release `v<version>` holds four files:
+
+| File | What it is |
+| --- | --- |
+| `dbt-s2-linux-x64.gz` | the language server, built in Debian 12 |
+| `libadbc_driver_singlestore-linux-x64.so.gz` | the SingleStore driver, built unchanged from [singlestore-labs/singlestore-adbc-connector](https://github.com/singlestore-labs/singlestore-adbc-connector) |
+| `driver-LICENSES-linux-x64.txt.gz` | the licence texts of everything built into that driver |
+| `SHA256SUMS.txt` | the sha256 of the three files above |
+
+The extension does not trust this page for the checksums. The version of the extension you installed carries, in `binaries.json`, the file names, the sha256 of each download and of the file it unpacks to, and its size. The extension checks the download against it, unpacks to a temporary file, checks the result, and only then puts it in place; a file that does not match is discarded.
+
+To check a release by hand:
+
+```sh
+sha256sum --check SHA256SUMS.txt
+gunzip -k dbt-s2-linux-x64.gz
+```
+
+The licence of dbt S2 is in `LICENSE.txt` and the notices of the third-party components in `THIRD-PARTY-NOTICES.txt`, both inside the extension.
+
+## Issues
+
+Report a problem or ask for something at <https://github.com/jimvekemans/dbt-s2/issues>. Say the extension version, what you did and what you saw, and attach the log from the status bar menu when it is about a failure. Leave out passwords and tokens.
