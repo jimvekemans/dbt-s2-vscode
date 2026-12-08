@@ -69,7 +69,7 @@ function Diagram({ view, asked }: { view: Shown; asked: { key: string; times: nu
       if (!frame || !root) return;
       const { width, height } = model.layout;
       const whole = Math.min((frame.width - 68) / width, (frame.height - 32) / height);
-      const zoom = Math.min(1, Math.max(0.6, whole));
+      const zoom = Math.min(1, Math.max(0.75, whole));
       const centre = width * zoom <= frame.width - 68 ? width / 2 : root.x + root.width / 2;
       void flow.setViewport({ zoom, x: frame.width / 2 - centre * zoom, y: 16 - root.y * zoom });
     });

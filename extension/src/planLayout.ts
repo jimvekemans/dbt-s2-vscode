@@ -48,7 +48,7 @@ export interface Spacing {
 }
 
 export const SPACING: Spacing = { between: 28, above: 56, margin: 24 };
-export const CARD_WIDTH = 252;
+export const CARD_WIDTH = 288;
 
 interface Subtree {
   at: StepAt;
@@ -114,7 +114,7 @@ export function layoutPlan(steps: readonly PlanStep[], sizeOf: (step: PlanStep) 
 }
 
 const LINES = { head: 52, table: 16, detail: 15, join: 16, rows: 18, estimate: 16, time: 28, sent: 16, banner: 28, foot: 10, gap: 2 };
-const CHARS = { table: 30, detail: 33 };
+const CHARS = { table: 34, detail: 38 };
 
 const linesOf = (text: string, perLine: number) => Math.min(2, Math.max(1, Math.ceil(text.length / perLine)));
 
