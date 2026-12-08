@@ -45,6 +45,9 @@ pub struct NameUses {
     pub in_texts: Vec<TextSpan>,
     /// Where the name is written in quotes in its scope.
     pub in_quotes: Vec<TextSpan>,
+    /// Where the name is the bare alias of an item of a select list in its scope: the
+    /// name of a column that a query returns.
+    pub in_aliases: Vec<TextSpan>,
     /// The routine runs SQL it builds from texts (`EXECUTE`).
     pub builds_sql: bool,
     /// The routine's statement does not tokenize.
@@ -113,6 +116,10 @@ pub fn find_declared_uses(
                 }
                 if word.quote_style.is_some() {
                     found.in_quotes.push(token.span);
+                    continue;
+                }
+                if names_an_alias(routine, &tokens, index) {
+                    found.in_aliases.push(token.span);
                     continue;
                 }
                 if let Some(context) = describe_context(routine, &tokens, index) {
@@ -311,6 +318,131 @@ fn names_an_object(routine: &Routine, tokens: &[Tok], index: usize) -> bool {
     };
     let read = read_relations(&region);
     find_objects(&region, read.objects).contains(&position)
+        || find_aliases(&region).contains(&position)
+}
+
+/// Whether the word at `index` is the bare alias of an item of a select list.
+fn names_an_alias(routine: &Routine, tokens: &[Tok], index: usize) -> bool {
+    read_statement_region(routine, tokens, index)
+        .is_some_and(|(region, position)| find_aliases(&region).contains(&position))
+}
+
+/// Words after which no expression is complete.
+const OPEN_ENDS: [&str; 26] = [
+    "AND",
+    "OR",
+    "NOT",
+    "IS",
+    "IN",
+    "LIKE",
+    "BETWEEN",
+    "REGEXP",
+    "RLIKE",
+    "XOR",
+    "DIV",
+    "MOD",
+    "SELECT",
+    "DISTINCT",
+    "ALL",
+    "DISTINCTROW",
+    "CASE",
+    "WHEN",
+    "THEN",
+    "ELSE",
+    "ON",
+    "BY",
+    "AS",
+    "INTERVAL",
+    "COLLATE",
+    "ESCAPE",
+];
+
+/// Words that end an item and are no name.
+const NO_ALIASES: [&str; 6] = ["END", "NULL", "TRUE", "FALSE", "UNKNOWN", "DEFAULT"];
+
+/// The places in the statement where an item of a select list is given a name without
+/// `AS`: the last word of an item of more than one word, after a complete expression.
+fn find_aliases(region: &[&Tok]) -> BTreeSet<usize> {
+    let word = |at: usize| region.get(at).and_then(|token| token.word.as_deref());
+    let mut found = BTreeSet::new();
+    for select in 0..region.len() {
+        if word(select) != Some("SELECT") {
+            continue;
+        }
+        let mut start = select + 1;
+        while matches!(word(start), Some("DISTINCT" | "ALL" | "DISTINCTROW")) {
+            start += 1;
+        }
+        let mut depth = 0usize;
+        let mut item_start = start;
+        let mut at = start;
+        loop {
+            let token = region.get(at);
+            let ends_list = token.is_none_or(|token| {
+                depth == 0
+                    && (token.token == Token::SemiColon
+                        || token.token == Token::RParen
+                        || token
+                            .word
+                            .as_deref()
+                            .is_some_and(|word| ENDS_OF_LIST.contains(&word)))
+            });
+            let ends_item = ends_list
+                || token.is_some_and(|token| depth == 0 && token.token == Token::Comma);
+            if ends_item {
+                if let Some(alias) = find_alias_of(region, item_start, at) {
+                    found.insert(alias);
+                }
+                if ends_list {
+                    break;
+                }
+                item_start = at + 1;
+            }
+            match token.map(|token| &token.token) {
+                Some(Token::LParen) => depth += 1,
+                Some(Token::RParen) => depth = depth.saturating_sub(1),
+                _ => {}
+            }
+            at += 1;
+        }
+    }
+    found
+}
+
+/// The bare alias of the item `from..to`, if it has one.
+fn find_alias_of(region: &[&Tok], from: usize, to: usize) -> Option<usize> {
+    if to < from + 2 {
+        return None;
+    }
+    let mut depth = 0usize;
+    for token in &region[from..to] {
+        match token.token {
+            Token::LParen => depth += 1,
+            Token::RParen => depth = depth.saturating_sub(1),
+            _ if depth == 0 && token.word.as_deref() == Some("AS") => return None,
+            _ => {}
+        }
+    }
+    let last = region[to - 1];
+    let before = region[to - 2];
+    let names = last.ident.is_some()
+        && !last
+            .word
+            .as_deref()
+            .is_some_and(|word| NO_ALIASES.contains(&word));
+    let ends_an_expression = match &before.token {
+        Token::Number(..)
+        | Token::SingleQuotedString(_)
+        | Token::DoubleQuotedString(_)
+        | Token::RParen
+        | Token::RBracket => true,
+        Token::Word(_) => !before
+            .word
+            .as_deref()
+            .is_some_and(|word| OPEN_ENDS.contains(&word)),
+        _ => false,
+    };
+    (names && ends_an_expression).then_some(to - 1)
 }
 
 /// The words of the routine that name an object by their place: a table, a column that

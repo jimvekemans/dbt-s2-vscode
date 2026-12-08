@@ -22,6 +22,7 @@ const AUDIT_NOTE: &str = "procedures/audit_note.sql";
 const BIG_ORDERS: &str = "procedures/big_orders.sql";
 const LOT_TOTAL: &str = "procedures/lot_total.sql";
 const OBJECT_NAMES: &str = "procedures/object_names.sql";
+const ALIAS_NAMES: &str = "procedures/alias_names.sql";
 const FEE_REPORT: &str = "models/marts/fee_report.sql";
 
 fn golden() -> String {
@@ -463,5 +464,58 @@ fn a_change_that_edits_a_word_that_names_an_object_is_not_proven() {
     assert_eq!(
         golden_sentence("After the rename, names_a would not return"),
         "After the rename, names_a would not return what it returned before, at procedures/object_names.sql:8:16."
+    );
+}
+
+#[test]
+fn a_name_that_a_select_list_gives_to_a_column_is_refused_with_its_sentence() {
+    let vault = vault_with(&[ALIAS_NAMES]);
+    for (marker, sentence) in [
+        ("alias_a(tmp INT)", "tmp at procedures/alias_names.sql:3:43"),
+        ("alias_b(tmp INT)", "tmp at procedures/alias_names.sql:9:19"),
+        (
+            "alias_c(tmp INT)",
+            "tmp at procedures/alias_names.sql:14:31",
+        ),
+        ("alias_d(tmp INT", "tmp at procedures/alias_names.sql:22:32"),
+    ] {
+        assert_eq!(
+            refused(&vault, ALIAS_NAMES, marker, 9, "zz"),
+            golden_sentence(sentence),
+            "{marker}"
+        );
+    }
+}
+
+#[test]
+fn a_change_that_edits_a_bare_alias_is_not_proven() {
+    let mut files = read_fixture_files(PROJECT);
+    let text = "CREATE OR REPLACE PROCEDURE b2(tmp INT) AS\nBEGIN\n    ECHO SELECT tmp AS v;\n    ECHO SELECT 1 tmp;\nEND;\n";
+    files.insert(PathBuf::from("procedures/b2.sql"), text.to_string());
+    let vault = Vault::from_files(files);
+    let sql = SqlText::new(text);
+    let span = |marker: &str| {
+        let at = text.find(marker).unwrap();
+        s2_sql::TextSpan::new(at, at + 3)
+    };
+    let mut changes = ChangeSet::new("x".to_string(), crate::Proof::RoutineReadAgain);
+    changes.renamed_names.push(crate::RenamedName {
+        file: PathBuf::from("procedures/b2.sql"),
+        old: "tmp".to_string(),
+        new: "zz".to_string(),
+    });
+    for marker in ["tmp INT", "tmp AS v", "tmp;"] {
+        changes.edits.push(Edit::replace(
+            PathBuf::from("procedures/b2.sql"),
+            &sql,
+            span(marker),
+            "zz",
+            None,
+        ));
+    }
+    let refusal = verify_routine_change(&vault.world(), &changes).unwrap_err();
+    assert_eq!(
+        describe_refusal(&refusal),
+        "After the rename, b2 would not return what it returned before, at procedures/b2.sql:4:19."
     );
 }

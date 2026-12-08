@@ -163,6 +163,11 @@ pub enum Refusal {
         name: String,
         at: FileLine,
     },
+    /// A name that a select list gives to a column, without `AS`.
+    NameAsColumn {
+        name: String,
+        at: FileLine,
+    },
     RoutineExists {
         new: String,
     },
@@ -320,6 +325,13 @@ pub fn describe_refusal(refusal: &Refusal) -> String {
         Refusal::ReturnedByText { name, at } => format!(
             "{name} at {}:{}:{} is part of a column that ECHO returns under the text of its \
              item: write a name for the column with AS first.",
+            at.file.display(),
+            at.line,
+            at.column
+        ),
+        Refusal::NameAsColumn { name, at } => format!(
+            "{name} at {}:{}:{} names a column that a query returns without AS: write AS \
+             before it first.",
             at.file.display(),
             at.line,
             at.column

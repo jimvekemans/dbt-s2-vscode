@@ -286,6 +286,7 @@ const ORDERS_FEED: &str = "pipelines/orders_feed.sql";
 const ORDERS_PROC: &str = "pipelines/orders_proc.sql";
 const FEE_REPORT: &str = "models/marts/fee_report.sql";
 const OBJECT_NAMES: &str = "procedures/object_names.sql";
+const ALIAS_NAMES: &str = "procedures/alias_names.sql";
 const CUSTOMER_ORDERS: &str = "models/marts/customer_orders.sql";
 
 fn offset_of(text: &str, line: u32, character: u32) -> usize {
@@ -1585,7 +1586,7 @@ fn no_definition_for_what_is_no_name_of_the_routine() {
 }
 
 /// Where each block of the golden's references is asked.
-const REFERENCES: [(&str, &str, &str, usize); 10] = [
+const REFERENCES: [(&str, &str, &str, usize); 11] = [
     ("`total`", LOAD_ORDERS, "total = total", 1),
     ("`n`, in `load_orders`", LOAD_ORDERS, "n AS orders", 0),
     ("`r`", LOAD_ORDERS, "r.amount", 0),
@@ -1596,10 +1597,12 @@ const REFERENCES: [(&str, &str, &str, usize); 10] = [
     ("`tmp`, in `names_b`", OBJECT_NAMES, "names_b(tmp INT)", 9),
     ("`tmp`, in `names_c`", OBJECT_NAMES, "names_c(tmp INT", 9),
     ("`helper`, in `names_c`", OBJECT_NAMES, "helper INT) AS", 1),
+    ("`tmp`, in `alias_a`", ALIAS_NAMES, "alias_a(tmp INT)", 9),
 ];
 
 fn references_are_every_place_that_reads_the_name() {
-    let mut client = start_with_more_files("references", &[ORDERS_PROC, OBJECT_NAMES]);
+    let mut client =
+        start_with_more_files("references", &[ORDERS_PROC, OBJECT_NAMES, ALIAS_NAMES]);
     for (title, file, marker, shift) in REFERENCES {
         let text = golden_file(file);
         assert_eq!(
@@ -2059,7 +2062,8 @@ fn a_file_without_the_break_shows_no_such_sentence() {
 }
 
 fn renaming_a_parameter_leaves_the_objects_it_spells() {
-    let mut client = start_with_more_files("rename-objects", &[OBJECT_NAMES]);
+    let mut client =
+        start_with_more_files("rename-objects", &[OBJECT_NAMES, ALIAS_NAMES]);
     let text = golden_file(OBJECT_NAMES);
     let edit = client
         .rename_at(OBJECT_NAMES, &text, "names_a(tmp INT)", 9, Some("zz"))
@@ -2081,6 +2085,13 @@ fn renaming_a_parameter_leaves_the_objects_it_spells() {
             "procedures/object_names.sql 19:46 helper → aid",
             "procedures/object_names.sql 24:27 helper → aid",
         ]
+    );
+    let aliases = golden_file(ALIAS_NAMES);
+    assert_eq!(
+        client.rename_at(ALIAS_NAMES, &aliases, "alias_a(tmp INT)", 9, Some("zz")),
+        Err(golden_rename_sentence(
+            "tmp at procedures/alias_names.sql:3:43"
+        ))
     );
     client.shutdown();
 }

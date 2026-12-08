@@ -312,6 +312,37 @@ BEGIN
 END;
 ```
 
+### `procedures/alias_names.sql`
+
+A name that a select list gives to a column without `AS`.
+
+```sql
+CREATE OR REPLACE PROCEDURE alias_a(tmp INT) AS
+BEGIN
+    CREATE TEMPORARY TABLE t1 AS SELECT 1 tmp;
+    ECHO SELECT tmp AS v;
+END;
+
+CREATE OR REPLACE PROCEDURE alias_b(tmp INT) AS
+BEGIN
+    ECHO SELECT 1 tmp;
+END;
+
+CREATE OR REPLACE PROCEDURE alias_c(tmp INT) AS
+DECLARE
+    q QUERY(a INT) = SELECT 1 tmp;
+BEGIN
+    INSERT INTO analytics.sat_order (amount) SELECT 1 tmp;
+    ECHO SELECT t.tmp FROM (SELECT 1 tmp) t;
+END;
+
+CREATE OR REPLACE PROCEDURE alias_d(tmp INT, a INT) AS
+BEGIN
+    ECHO SELECT hub_order_hkey tmp FROM analytics.sat_order;
+    ECHO SELECT a tmp;
+END;
+```
+
 ### `models/marts/fee_report.sql`
 
 A model of the project that calls the function `fee`; it is no procedure file.
@@ -643,8 +674,10 @@ and `pipelines/orders_proc.sql`, saved, unless a case says they are open.
    the name after `TABLE`, `VIEW`, `INDEX`, `PROCEDURE`, `FUNCTION` and `CALL`; the table of an
    `INSERT INTO`, `FROM`, `JOIN` and `UPDATE`, and the alias after it; the name of a CTE; and
    every word of a `CREATE`, `ALTER`, `DROP`, `TRUNCATE`, `SHOW`, `GRANT`, `DESCRIBE` or `USE`
-   statement up to its query, the columns it defines among them. In `procedures/object_names.sql`
-   only the places below are the parameter `tmp` and the variable `helper`.
+   statement up to its query, the columns it defines among them; and the bare alias of an item of
+   a select list, the last word of an item that is more than one word and has no `AS`
+   (`SELECT 1 tmp`). In `procedures/object_names.sql` only the places below are the parameter
+   `tmp` and the variable `helper`.
 
 ```
 `tmp`, in `names_a`
@@ -669,6 +702,12 @@ procedures/object_names.sql 24:17-24:20
 `helper`, in `names_c`
 procedures/object_names.sql 19:46-19:52
 procedures/object_names.sql 24:27-24:33
+```
+
+```
+`tmp`, in `alias_a`
+procedures/alias_names.sql 1:37-1:40
+procedures/alias_names.sql 4:17-4:20
 ```
 
 Without the declaration, `includeDeclaration` false, the references leave out the definitions.
@@ -865,6 +904,18 @@ Rename the parameter tmp to zz in procedures/object_names.sql
 Rename the parameter helper to aid in procedures/object_names.sql
   19:46   helper → aid
   24:27   helper → aid
+```
+
+A name that stands where a select list gives a name to a column, without `AS`, is refused:
+what the name is renamed to would rename that column, and what reads it. In any statement, an
+`ECHO`, a `CREATE TABLE ... AS SELECT`, an `INSERT ... SELECT`, a subquery, the value of a
+declaration. The first such place of the routine is told:
+
+```
+tmp at procedures/alias_names.sql:3:43 names a column that a query returns without AS: write AS before it first.
+tmp at procedures/alias_names.sql:9:19 names a column that a query returns without AS: write AS before it first.
+tmp at procedures/alias_names.sql:14:31 names a column that a query returns without AS: write AS before it first.
+tmp at procedures/alias_names.sql:22:32 names a column that a query returns without AS: write AS before it first.
 ```
 
 A change that edits such a word is not proven, whoever wrote it: the files are read again, and

@@ -208,6 +208,12 @@ pub(crate) fn plan_declared_rename(
             at: file_line(file, &text, quoted.start),
         });
     }
+    if let Some(alias) = uses.in_aliases.first() {
+        return Err(Refusal::NameAsColumn {
+            name: name.to_string(),
+            at: file_line(file, &text, alias.start),
+        });
+    }
     if let (Some(inside), true) = (uses.in_texts.first(), uses.builds_sql) {
         return Err(Refusal::NameInText {
             name: name.to_string(),

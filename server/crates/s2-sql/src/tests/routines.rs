@@ -1015,3 +1015,36 @@ fn the_name_of_a_cte_and_the_table_after_a_call_are_no_use() {
     assert_eq!(at, ["tmp", "tmp"], "{found:?}");
     assert_eq!(found.uses[1].at.start, text.rfind("tmp AS t").unwrap());
 }
+
+#[test]
+fn the_bare_alias_of_a_select_list_is_no_use_and_is_told() {
+    let text = golden_file("procedures/alias_names.sql");
+    let found = uses_of(&text, "alias_a", "tmp");
+    assert_eq!(places_of(&text, &found), ["1:37-1:40", "4:17-4:20"]);
+    let aliases = |routine: &str, name: &str| -> Vec<String> {
+        uses_of(&text, routine, name)
+            .in_aliases
+            .iter()
+            .map(|span| place_of(&text, *span))
+            .collect()
+    };
+    assert_eq!(aliases("alias_a", "tmp"), ["3:43-3:46"]);
+    assert_eq!(aliases("alias_b", "tmp"), ["9:19-9:22"]);
+    assert_eq!(
+        aliases("alias_c", "tmp"),
+        ["14:31-14:34", "16:55-16:58", "17:38-17:41"]
+    );
+    assert_eq!(aliases("alias_d", "tmp"), ["22:32-22:35", "23:19-23:22"]);
+    let file = read_routine_file(&text);
+    for (marker, shift) in [("SELECT 1 tmp;\n    ECHO", 9), ("SELECT a tmp", 9)] {
+        let offset = text.find(marker).unwrap() + shift;
+        assert_eq!(find_name_at(&text, &file, offset), None, "{marker}");
+    }
+    for text in [
+        "CREATE PROCEDURE p(tmp INT) AS BEGIN ECHO SELECT tmp, tmp + 1 AS a, DISTINCT tmp; END",
+        "CREATE PROCEDURE p(tmp INT) AS BEGIN ECHO SELECT 1 AS tmp, 2 AS \
+         x FROM t WHERE c = tmp; END",
+    ] {
+        assert!(uses_of(text, "p", "tmp").in_aliases.is_empty(), "{text}");
+    }
+}
