@@ -61,7 +61,10 @@ export interface ManagedPaths {
   licenses: string;
 }
 
+export const DEFAULT_BASE_URL = "https://github.com/jimvekemans/dbt-s2/releases/download";
+
 const MAX_REDIRECTS = 5;
+const IDLE_TIMEOUT_MS = 30_000;
 const STALE_TEMP_MS = 24 * 60 * 60 * 1000;
 const LOCAL_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]"]);
 const DRIVER_FILE = "libadbc_driver_singlestore.so";
@@ -93,7 +96,7 @@ export function parseManifest(text: string): Manifest {
     return manifestProblem("it is not JSON");
   }
   if (typeof raw?.version !== "string" || !/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(raw.version)) manifestProblem("version is missing or odd");
-  if (typeof raw.baseUrl !== "string") manifestProblem("baseUrl is missing");
+  if (raw.baseUrl !== undefined && typeof raw.baseUrl !== "string") manifestProblem("baseUrl is not text");
   const rawTargets = raw.targets as Record<string, Record<string, unknown>> | undefined;
   if (typeof rawTargets !== "object" || rawTargets === null || Array.isArray(rawTargets)) manifestProblem("targets is missing");
   const targets: Record<string, TargetAssets> = {};
@@ -105,7 +108,7 @@ export function parseManifest(text: string): Manifest {
     };
   }
   if (Object.keys(targets).length === 0) manifestProblem("targets is empty");
-  return { version: raw.version as string, baseUrl: raw.baseUrl as string, targets };
+  return { version: raw.version as string, baseUrl: (raw.baseUrl as string | undefined)?.trim() || DEFAULT_BASE_URL, targets };
 }
 
 /** `binaries.json` in the extension's folder; undefined when the extension has none. */
@@ -155,14 +158,16 @@ function classify(error: unknown, signal: AbortSignal, file: string, host: strin
 }
 
 /** The response of a GET that answered 200, after at most five redirects. */
-function open(url: URL, signal: AbortSignal, file: string, redirects = 0): Promise<{ res: http.IncomingMessage; url: URL }> {
+function open(url: URL, signal: AbortSignal, file: string, idleMs: number, redirects = 0): Promise<{ res: http.IncomingMessage; url: URL }> {
   return new Promise((resolve, reject) => {
     if (!isAllowedUrl(url)) {
       reject(new DownloadError("refused", `${url.protocol}//${url.host} is not allowed: downloads need https`, { file, host: url.host }));
       return;
     }
     const get = url.protocol === "https:" ? https.get : http.get;
-    const request = get(url, { signal, headers: { "user-agent": "dbt-s2", accept: "application/octet-stream" } }, (res) => {
+    let answer: http.IncomingMessage | undefined;
+    const request = get(url, { signal, timeout: idleMs, headers: { "user-agent": "dbt-s2", accept: "application/octet-stream" } }, (res) => {
+      answer = res;
       const status = res.statusCode ?? 0;
       const location = res.headers.location;
       if ([301, 302, 303, 307, 308].includes(status) && location) {
@@ -178,7 +183,7 @@ function open(url: URL, signal: AbortSignal, file: string, redirects = 0): Promi
           reject(new DownloadError("refused", `a redirect to ${location} is not an address`, { file, host: url.host }));
           return;
         }
-        open(next, signal, file, redirects + 1).then(resolve, reject);
+        open(next, signal, file, idleMs, redirects + 1).then(resolve, reject);
         return;
       }
       if (status !== 200) {
@@ -187,6 +192,11 @@ function open(url: URL, signal: AbortSignal, file: string, redirects = 0): Promi
         return;
       }
       resolve({ res, url });
+    });
+    request.on("timeout", () => {
+      const stalled = Object.assign(new Error("no data arrived"), { code: "ETIMEDOUT" });
+      // Once the answer has begun, the body's stream is the one that reports it.
+      (answer ?? request).destroy(stalled);
     });
     request.on("error", (error) => reject(classify(error, signal, file, url.host)));
   });
@@ -206,6 +216,8 @@ export interface BinaryManagerOptions {
   /** Where releases are fetched from instead of the list's `baseUrl`; empty means the list's. */
   baseUrl?: () => string | undefined;
   onProgress?: (progress: Progress) => void;
+  /** Gives up when no data arrives for this long; 30 seconds by default. */
+  idleTimeoutMs?: number;
 }
 
 export class BinaryManager {
@@ -314,7 +326,7 @@ export class BinaryManager {
     try {
       const url = this.urlFor(asset.file);
       host = url.host;
-      const opened = await open(url, signal, asset.file);
+      const opened = await open(url, signal, asset.file, this.options.idleTimeoutMs ?? IDLE_TIMEOUT_MS);
       host = opened.url.host;
       const length = Number(opened.res.headers["content-length"]);
       const total = Number.isFinite(length) && length > 0 ? length : undefined;

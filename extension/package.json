@@ -648,7 +648,7 @@
         "dbtS2.server.downloadBaseUrl": {
           "type": "string",
           "default": "",
-          "markdownDescription": "Where the downloads come from, for a mirror: the folder that holds the `v<version>` folders of the release files. Empty: dbt S2's releases on GitHub. Only your user settings can set this, not a workspace.",
+          "markdownDescription": "Where the downloads come from, for a mirror: an https address of the folder that holds the `v<version>` folders of the release files. Empty: dbt S2's releases on GitHub. Only your user settings can set this, not a workspace.",
           "scope": "machine"
         },
         "dbtS2.dbt.path": {

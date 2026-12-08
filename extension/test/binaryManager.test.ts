@@ -9,6 +9,7 @@ import { test, type TestContext } from "node:test";
 import * as zlib from "node:zlib";
 import {
   BinaryManager,
+  DEFAULT_BASE_URL,
   DownloadError,
   isAllowedUrl,
   loadManifest,
@@ -101,13 +102,18 @@ function storage(t: TestContext): string {
   return dir;
 }
 
-function managerFor(t: TestContext, site: Site, options: { manifest?: Manifest; onProgress?: (p: Progress) => void; dir?: string } = {}) {
+function managerFor(
+  t: TestContext,
+  site: Site,
+  options: { manifest?: Manifest; onProgress?: (p: Progress) => void; dir?: string; idleTimeoutMs?: number } = {},
+) {
   const dir = options.dir ?? storage(t);
   const manager = new BinaryManager({
     storageDir: dir,
     manifest: options.manifest ?? manifest(site.base),
     target: TARGET,
     onProgress: options.onProgress,
+    idleTimeoutMs: options.idleTimeoutMs,
   });
   return { dir, manager };
 }
@@ -273,6 +279,18 @@ test("a server that cannot be reached is a network failure", async (t) => {
   const error = await failure(manager.ensure("server"));
   assert.equal(kind(error), "network");
   assert.equal(error.detail.code, "ECONNREFUSED");
+});
+
+test("a connection that stops sending is given up on, and leaves nothing", async (t) => {
+  const site = await serve(t, (_req, res) => {
+    res.writeHead(200, { "content-length": SERVER.gz.length });
+    res.write(SERVER.gz.subarray(0, 1000));
+  });
+  const { dir, manager } = managerFor(t, site, { idleTimeoutMs: 150 });
+  const error = await failure(manager.ensure("server"));
+  assert.equal(kind(error), "network");
+  assert.equal(error.detail.code, "ETIMEDOUT");
+  assert.deepEqual(leftovers(dir), []);
 });
 
 test("a redirect loop stops after five redirects", async (t) => {
@@ -445,6 +463,14 @@ test("the list of downloads is read and checked", () => {
     assert.throws(() => parseManifest(JSON.stringify(m)), (e: unknown) => e instanceof DownloadError && e.kind === "manifest", label);
   }
   assert.throws(() => parseManifest("{ not json"), (e: unknown) => e instanceof DownloadError && e.kind === "manifest");
+});
+
+test("a list without a base address downloads from the GitHub releases of dbt S2", () => {
+  assert.equal(DEFAULT_BASE_URL, "https://github.com/jimvekemans/dbt-s2/releases/download");
+  for (const baseUrl of [undefined, ""]) {
+    const m = { ...good(), baseUrl };
+    assert.equal(parseManifest(JSON.stringify(m)).baseUrl, DEFAULT_BASE_URL);
+  }
 });
 
 test("the list is read from binaries.json beside the extension, or there is none", (t) => {
