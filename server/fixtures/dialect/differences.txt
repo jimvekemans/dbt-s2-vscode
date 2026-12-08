@@ -166,10 +166,6 @@ show-131 | read-but-refused | SHOW PROFILE PROCESS: SingleStore refuses it as sy
 show-141 | read-but-refused | ANALYZE / OPTIMIZE without TABLE: SingleStore refuses it as syntax; the parser is more permissive here
 show-151 | read-but-refused | ANALYZE / OPTIMIZE without TABLE: SingleStore refuses it as syntax; the parser is more permissive here
 
-query-156 | read-as-other | not closed in the alpha: date '...', timestamp '...', time '...': the engine reads a column named date and an alias, the parser a typed literal
-query-242 | read-as-other | not closed in the alpha: _utf8mb4'...': the engine reads a column named _utf8mb4 and an alias, the parser a string with a character set introducer
-query-243 | read-as-other | not closed in the alpha: _utf8mb4'...': the engine reads a column named _utf8mb4 and an alias, the parser a string with a character set introducer
-query-244 | read-as-other | not closed in the alpha: n'...': the engine reads a column named n and an alias, the parser a national string
 
 query-179 | syntax-elsewhere | not closed in the alpha: both refuse it as syntax, at different tokens: the engine stops near "a", the parser at "order"
 query-215 | syntax-elsewhere | not closed in the alpha: both refuse it as syntax, at different tokens: the engine stops near "procedure analyse()", the parser at "analyse"
@@ -272,7 +268,6 @@ reading-13 | read-differently | not closed in the alpha: a lone carriage return:
 reading-17 | read-differently | not closed in the alpha: /*! ... */: the tokenizer reads its content as code, the engine as a comment
 reading-29 | read-differently | not closed in the alpha: b"...": the tokenizer reads a byte string with backslash escapes, the engine a name and a string
 reading-30 | read-differently | not closed in the alpha: x'...' with a backslash: the engine refuses it, the tokenizer reads a hex string
-reading-31 | read-differently | not closed in the alpha: n'...': the tokenizer reads a national string, the engine a name and a string
 reading-33 | read-differently | not closed in the alpha: t.b'...': the engine reads a bit string after the dot and refuses it, the tokenizer reads a name
 reading-37 | read-differently | not closed in the alpha: a vertical tab: the engine refuses it, the tokenizer reads it as a space
 reading-39 | read-differently | not closed in the alpha: two statements in one text: the engine's HTTP API refuses them (1064, additional statements); the parser reads two statements
