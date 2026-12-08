@@ -13,8 +13,7 @@ use dbt_common::tracing::create_root_info_span;
 use dbt_common::tracing::invocation::create_invocation_attributes;
 use dbt_common::{ErrorCode, FsError, FsResult};
 use dbt_compilation::schedule::{
-    DbtCustomScheduleDescription, DbtProjectCompilationCacheChanges,
-    DbtScheduleDescription,
+    DbtCustomScheduleDescription, DbtScheduleDescription, IncrementalChanges,
 };
 use dbt_compilation::traits::{
     CompilationCache, CompilationDriver as _, CompiledProject, TaskExecutionDriver as _,
@@ -39,13 +38,14 @@ pub(crate) enum Schedule {
     Selected,
     /// These unique ids only; the render cache serves the ones not evicted.
     Nodes(Vec<String>),
-    /// What changed since the previous compile, plus what it needs.
-    Changes,
+    /// What changed since the previous compile, plus what it needs: these unique ids
+    /// with everything up- and downstream of them.
+    Changes(Vec<String>),
 }
 
 pub(crate) struct CompiledPass {
     pub project: Arc<dyn CompiledProject>,
-    pub changes: Option<Arc<DbtProjectCompilationCacheChanges>>,
+    pub changes: Option<Arc<IncrementalChanges>>,
 }
 
 pub(crate) struct RenderedPass {
@@ -116,7 +116,6 @@ impl Driver {
                     )
                 })?;
             let changes = compiled.changes.as_deref();
-            let wants_changes = matches!(schedule, Schedule::Changes);
             let custom = match schedule {
                 Schedule::Nodes(unique_ids) => Some(DbtCustomScheduleDescription {
                     unique_ids,
@@ -124,14 +123,17 @@ impl Driver {
                     include_children: false,
                     indirect_selection: IndirectSelection::Empty,
                 }),
-                Schedule::Selected | Schedule::Changes => None,
+                Schedule::Changes(unique_ids) => Some(DbtCustomScheduleDescription {
+                    unique_ids,
+                    include_parents: true,
+                    include_children: true,
+                    indirect_selection: IndirectSelection::Eager,
+                }),
+                Schedule::Selected => None,
             };
-            let description = match (&custom, changes, wants_changes) {
-                (Some(custom), _, _) => DbtScheduleDescription::Custom(custom),
-                (None, Some(changes), true) => {
-                    DbtScheduleDescription::CacheChanges(changes)
-                }
-                (None, _, _) => DbtScheduleDescription::Default,
+            let description = match &custom {
+                Some(custom) => DbtScheduleDescription::Custom(custom),
+                None => DbtScheduleDescription::Default,
             };
             let schedule = concrete
                 .create_schedule(

@@ -39,23 +39,24 @@ serde_json = "1"
 thiserror = "2"
 
 # The dbt v2 fork, linked in-process by s2-engine only (see spikes/engine-spike/FINDINGS.md).
-dbt-adapter = { git = "https://github.com/jimvekemans/dbt", rev = "47296345b0ddbbf4a9e7e4f2f5d3510884575dd5" }
-dbt-adapter-engine = { git = "https://github.com/jimvekemans/dbt", rev = "47296345b0ddbbf4a9e7e4f2f5d3510884575dd5" }
-dbt-adbc = { git = "https://github.com/jimvekemans/dbt", rev = "47296345b0ddbbf4a9e7e4f2f5d3510884575dd5" }
-dbt-clap-core = { git = "https://github.com/jimvekemans/dbt", rev = "47296345b0ddbbf4a9e7e4f2f5d3510884575dd5" }
-dbt-common = { git = "https://github.com/jimvekemans/dbt", rev = "47296345b0ddbbf4a9e7e4f2f5d3510884575dd5" }
-dbt-compilation = { git = "https://github.com/jimvekemans/dbt", rev = "47296345b0ddbbf4a9e7e4f2f5d3510884575dd5" }
-dbt-dag = { git = "https://github.com/jimvekemans/dbt", rev = "47296345b0ddbbf4a9e7e4f2f5d3510884575dd5" }
-dbt-features = { git = "https://github.com/jimvekemans/dbt", rev = "47296345b0ddbbf4a9e7e4f2f5d3510884575dd5" }
-dbt-frontend-common = { git = "https://github.com/jimvekemans/dbt", rev = "47296345b0ddbbf4a9e7e4f2f5d3510884575dd5" }
-dbt-jinja-utils = { git = "https://github.com/jimvekemans/dbt", rev = "47296345b0ddbbf4a9e7e4f2f5d3510884575dd5" }
-dbt-main = { git = "https://github.com/jimvekemans/dbt", rev = "47296345b0ddbbf4a9e7e4f2f5d3510884575dd5", default-features = false }
-dbt-runtime = { git = "https://github.com/jimvekemans/dbt", rev = "47296345b0ddbbf4a9e7e4f2f5d3510884575dd5" }
-dbt-schema-store = { git = "https://github.com/jimvekemans/dbt", rev = "47296345b0ddbbf4a9e7e4f2f5d3510884575dd5" }
-dbt-schemas = { git = "https://github.com/jimvekemans/dbt", rev = "47296345b0ddbbf4a9e7e4f2f5d3510884575dd5" }
-dbt-tasks-core = { git = "https://github.com/jimvekemans/dbt", rev = "47296345b0ddbbf4a9e7e4f2f5d3510884575dd5" }
-dbt-tracing = { git = "https://github.com/jimvekemans/dbt", rev = "47296345b0ddbbf4a9e7e4f2f5d3510884575dd5" }
-minijinja = { git = "https://github.com/jimvekemans/dbt", rev = "47296345b0ddbbf4a9e7e4f2f5d3510884575dd5" }
+dbt-adapter = { git = "https://github.com/jimvekemans/dbt", rev = "13fc76140a07d236fb3b5b9d449db01d111b7b29" }
+dbt-adapter-engine = { git = "https://github.com/jimvekemans/dbt", rev = "13fc76140a07d236fb3b5b9d449db01d111b7b29" }
+dbt-adbc = { git = "https://github.com/jimvekemans/dbt", rev = "13fc76140a07d236fb3b5b9d449db01d111b7b29" }
+dbt-clap-core = { git = "https://github.com/jimvekemans/dbt", rev = "13fc76140a07d236fb3b5b9d449db01d111b7b29" }
+dbt-common = { git = "https://github.com/jimvekemans/dbt", rev = "13fc76140a07d236fb3b5b9d449db01d111b7b29" }
+dbt-compilation = { git = "https://github.com/jimvekemans/dbt", rev = "13fc76140a07d236fb3b5b9d449db01d111b7b29" }
+dbt-dag = { git = "https://github.com/jimvekemans/dbt", rev = "13fc76140a07d236fb3b5b9d449db01d111b7b29" }
+dbt-features = { git = "https://github.com/jimvekemans/dbt", rev = "13fc76140a07d236fb3b5b9d449db01d111b7b29" }
+dbt-frontend-common = { git = "https://github.com/jimvekemans/dbt", rev = "13fc76140a07d236fb3b5b9d449db01d111b7b29" }
+dbt-jinja-utils = { git = "https://github.com/jimvekemans/dbt", rev = "13fc76140a07d236fb3b5b9d449db01d111b7b29" }
+dbt-main = { git = "https://github.com/jimvekemans/dbt", rev = "13fc76140a07d236fb3b5b9d449db01d111b7b29", default-features = false }
+dbt-runtime = { git = "https://github.com/jimvekemans/dbt", rev = "13fc76140a07d236fb3b5b9d449db01d111b7b29" }
+dbt-schema-store = { git = "https://github.com/jimvekemans/dbt", rev = "13fc76140a07d236fb3b5b9d449db01d111b7b29" }
+dbt-schemas = { git = "https://github.com/jimvekemans/dbt", rev = "13fc76140a07d236fb3b5b9d449db01d111b7b29" }
+dbt-schemas-core = { git = "https://github.com/jimvekemans/dbt", rev = "13fc76140a07d236fb3b5b9d449db01d111b7b29" }
+dbt-tasks-core = { git = "https://github.com/jimvekemans/dbt", rev = "13fc76140a07d236fb3b5b9d449db01d111b7b29" }
+dbt-tracing = { git = "https://github.com/jimvekemans/dbt", rev = "13fc76140a07d236fb3b5b9d449db01d111b7b29" }
+minijinja = { git = "https://github.com/jimvekemans/dbt", rev = "13fc76140a07d236fb3b5b9d449db01d111b7b29" }
 arrow = "=58.4.0"
 dbt-yaml = "0.9.7"
 tokio = { version = "1.41.1", features = ["rt-multi-thread", "macros", "time"] }
@@ -71,9 +72,9 @@ dbg_macro = "warn"
 todo = "warn"
 
 # The dbt v2 fork, pinned to one commit. Its crates are pulled by git rev.
-# Fork: https://github.com/jimvekemans/dbt @ 47296345b0ddbbf4a9e7e4f2f5d3510884575dd5
+# Fork: https://github.com/jimvekemans/dbt @ 13fc76140a07d236fb3b5b9d449db01d111b7b29
 
-# Mirrored verbatim from the fork's Cargo.toml:126-186. [patch] only applies at a
+# Mirrored verbatim from the fork's Cargo.toml:127-187. [patch] only applies at a
 # workspace root, so without it arrow/datafusion/sqlparser/ring resolve to crates.io
 # releases and the fork does not compile.
 [patch.crates-io]

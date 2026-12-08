@@ -1,7 +1,7 @@
 //! Snapshot parts from the fork's in-memory results: nodes from its manifest, renders
 //! from compiled code and recorded spans.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use dbt_compilation::traits::CompiledProject;
@@ -336,6 +336,39 @@ impl RenderStore {
         self.failures
             .retain(|(id, _), _| snapshot.nodes.contains_key(id));
     }
+}
+
+/// The nodes whose template or CSV is a changed file or the file of an impacted node,
+/// as the fork's former `CacheChanges` schedule picked them by path. By file rather
+/// than by the impacted ids alone: a model whose file failed to load the time before
+/// is new to the fork now, and only its file names it.
+pub(crate) fn gather_changed_schedule<'a>(
+    snapshot: &ProjectSnapshot,
+    changed_files: impl IntoIterator<Item = &'a Path>,
+    impacted: &HashSet<String>,
+) -> Vec<String> {
+    let mut files: HashSet<&Path> = changed_files.into_iter().collect();
+    files.extend(
+        snapshot
+            .nodes
+            .values()
+            .filter(|node| impacted.contains(&node.id.0))
+            .filter_map(|node| node.file_path.as_deref()),
+    );
+    let is_template = |path: &Path| {
+        path.extension()
+            .is_some_and(|extension| extension == "sql" || extension == "csv")
+    };
+    snapshot
+        .nodes
+        .values()
+        .filter(|node| {
+            node.file_path
+                .as_deref()
+                .is_some_and(|path| is_template(path) && files.contains(path))
+        })
+        .map(|node| node.id.0.clone())
+        .collect()
 }
 
 /// What a render of `wanted` schedules: the nodes, plus the ephemeral models they

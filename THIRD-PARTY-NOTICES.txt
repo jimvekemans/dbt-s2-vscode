@@ -12,11 +12,11 @@ The SingleStore ADBC driver is not a Rust crate and is not part of this file. It
 when it is first needed; the licence texts of everything built into it are in the file
 LICENSES.txt next to the library, and in the release asset driver-LICENSES-linux-x64.txt.gz.
 
-RUST CRATES (766)
+RUST CRATES (767)
 
 adbc-record-replay 2.0.11
     licence: Apache-2.0
-    source:  https://github.com/jimvekemans/dbt at 47296345b0dd
+    source:  https://github.com/jimvekemans/dbt at 13fc76140a07
     repository: https://github.com/dbt-labs/dbt-core
 adbc_core 0.24.0
     licence: Apache-2.0
@@ -624,27 +624,27 @@ darling_macro 0.24.1
     repository: https://github.com/TedDriggs/darling
 dbt-adapter 2.0.11
     licence: Apache-2.0
-    source:  https://github.com/jimvekemans/dbt at 47296345b0dd
+    source:  https://github.com/jimvekemans/dbt at 13fc76140a07
     repository: https://github.com/dbt-labs/dbt-core
 dbt-adapter-core 2.0.11
     licence: Apache-2.0
-    source:  https://github.com/jimvekemans/dbt at 47296345b0dd
+    source:  https://github.com/jimvekemans/dbt at 13fc76140a07
     repository: https://github.com/dbt-labs/dbt-core
 dbt-adapter-engine 2.0.11
     licence: Apache-2.0
-    source:  https://github.com/jimvekemans/dbt at 47296345b0dd
+    source:  https://github.com/jimvekemans/dbt at 13fc76140a07
     repository: https://github.com/dbt-labs/dbt-core
 dbt-adapter-sql 2.0.11
     licence: Apache-2.0
-    source:  https://github.com/jimvekemans/dbt at 47296345b0dd
+    source:  https://github.com/jimvekemans/dbt at 13fc76140a07
     repository: https://github.com/dbt-labs/dbt-core
 dbt-adbc 2.0.11
     licence: Apache-2.0
-    source:  https://github.com/jimvekemans/dbt at 47296345b0dd
+    source:  https://github.com/jimvekemans/dbt at 13fc76140a07
     repository: https://github.com/dbt-labs/dbt-core
 dbt-agate 2.0.11
     licence: Apache-2.0
-    source:  https://github.com/jimvekemans/dbt at 47296345b0dd
+    source:  https://github.com/jimvekemans/dbt at 13fc76140a07
     repository: https://github.com/dbt-labs/dbt-core
 dbt-antlr4 2.0.3
     licence: BSD-3-Clause
@@ -652,98 +652,98 @@ dbt-antlr4 2.0.3
     repository: https://github.com/sdf-labs/antlr4
 dbt-artifact-download 2.0.11
     licence: Apache-2.0
-    source:  https://github.com/jimvekemans/dbt at 47296345b0dd
+    source:  https://github.com/jimvekemans/dbt at 13fc76140a07
 dbt-auth 2.0.11
     licence: Apache-2.0
-    source:  https://github.com/jimvekemans/dbt at 47296345b0dd
+    source:  https://github.com/jimvekemans/dbt at 13fc76140a07
     repository: https://github.com/dbt-labs/dbt-core
 dbt-base 2.0.11
     licence: Apache-2.0
-    source:  https://github.com/jimvekemans/dbt at 47296345b0dd
+    source:  https://github.com/jimvekemans/dbt at 13fc76140a07
     repository: https://github.com/dbt-labs/dbt-core
 dbt-cancel 2.0.11
     licence: Apache-2.0
-    source:  https://github.com/jimvekemans/dbt at 47296345b0dd
+    source:  https://github.com/jimvekemans/dbt at 13fc76140a07
     repository: https://github.com/dbt-labs/dbt-core
 dbt-clap-core 2.0.11
     licence: Apache-2.0
-    source:  https://github.com/jimvekemans/dbt at 47296345b0dd
+    source:  https://github.com/jimvekemans/dbt at 13fc76140a07
     repository: https://github.com/dbt-labs/dbt-core
 dbt-classification-types 2.0.11
     licence: Apache-2.0
-    source:  https://github.com/jimvekemans/dbt at 47296345b0dd
+    source:  https://github.com/jimvekemans/dbt at 13fc76140a07
     repository: https://github.com/dbt-labs/dbt-core
 dbt-cloud-api 2.0.11
     licence: Apache-2.0
-    source:  https://github.com/jimvekemans/dbt at 47296345b0dd
+    source:  https://github.com/jimvekemans/dbt at 13fc76140a07
     repository: https://github.com/dbt-labs/dbt-core
 dbt-cloud-config 2.0.11
     licence: Apache-2.0
-    source:  https://github.com/jimvekemans/dbt at 47296345b0dd
+    source:  https://github.com/jimvekemans/dbt at 13fc76140a07
     repository: https://github.com/dbt-labs/dbt-core
 dbt-common 2.0.11
     licence: Apache-2.0
-    source:  https://github.com/jimvekemans/dbt at 47296345b0dd
+    source:  https://github.com/jimvekemans/dbt at 13fc76140a07
     repository: https://github.com/dbt-labs/dbt-core
 dbt-compilation 2.0.11
     licence: Apache-2.0
-    source:  https://github.com/jimvekemans/dbt at 47296345b0dd
+    source:  https://github.com/jimvekemans/dbt at 13fc76140a07
     repository: https://github.com/dbt-labs/dbt-core
 dbt-csv 2.0.11
     licence: Apache-2.0
-    source:  https://github.com/jimvekemans/dbt at 47296345b0dd
+    source:  https://github.com/jimvekemans/dbt at 13fc76140a07
     repository: https://github.com/dbt-labs/dbt-core
 dbt-dag 2.0.11
     licence: Apache-2.0
-    source:  https://github.com/jimvekemans/dbt at 47296345b0dd
+    source:  https://github.com/jimvekemans/dbt at 13fc76140a07
     repository: https://github.com/dbt-labs/dbt-core
 dbt-defer 2.0.11
     licence: Apache-2.0
-    source:  https://github.com/jimvekemans/dbt at 47296345b0dd
+    source:  https://github.com/jimvekemans/dbt at 13fc76140a07
     repository: https://github.com/dbt-labs/dbt-core
 dbt-deps 2.0.11
     licence: Apache-2.0
-    source:  https://github.com/jimvekemans/dbt at 47296345b0dd
+    source:  https://github.com/jimvekemans/dbt at 13fc76140a07
     repository: https://github.com/dbt-labs/dbt-core
 dbt-dist 2.0.11
     licence: Apache-2.0
-    source:  https://github.com/jimvekemans/dbt at 47296345b0dd
+    source:  https://github.com/jimvekemans/dbt at 13fc76140a07
     repository: https://github.com/dbt-labs/dbt-core
 dbt-dist-classify 2.0.11
     licence: Apache-2.0
-    source:  https://github.com/jimvekemans/dbt at 47296345b0dd
+    source:  https://github.com/jimvekemans/dbt at 13fc76140a07
     repository: https://github.com/dbt-labs/dbt-core
 dbt-docs-core 2.0.11
     licence: Apache-2.0
-    source:  https://github.com/jimvekemans/dbt at 47296345b0dd
+    source:  https://github.com/jimvekemans/dbt at 13fc76140a07
     repository: https://github.com/dbt-labs/dbt-core
 dbt-docs-server 2.0.11
     licence: Apache-2.0
-    source:  https://github.com/jimvekemans/dbt at 47296345b0dd
+    source:  https://github.com/jimvekemans/dbt at 13fc76140a07
     repository: https://github.com/dbt-labs/dbt-core
 dbt-env 2.0.11
     licence: Apache-2.0
-    source:  https://github.com/jimvekemans/dbt at 47296345b0dd
+    source:  https://github.com/jimvekemans/dbt at 13fc76140a07
     repository: https://github.com/dbt-labs/dbt-core
 dbt-error 2.0.11
     licence: Apache-2.0
-    source:  https://github.com/jimvekemans/dbt at 47296345b0dd
+    source:  https://github.com/jimvekemans/dbt at 13fc76140a07
     repository: https://github.com/dbt-labs/dbt-core
 dbt-features 2.0.11
     licence: Apache-2.0
-    source:  https://github.com/jimvekemans/dbt at 47296345b0dd
+    source:  https://github.com/jimvekemans/dbt at 13fc76140a07
     repository: https://github.com/dbt-labs/dbt-core
 dbt-flags 2.0.11
     licence: Apache-2.0
-    source:  https://github.com/jimvekemans/dbt at 47296345b0dd
+    source:  https://github.com/jimvekemans/dbt at 13fc76140a07
     repository: https://github.com/dbt-labs/dbt-core
 dbt-freshness 2.0.11
     licence: Apache-2.0
-    source:  https://github.com/jimvekemans/dbt at 47296345b0dd
+    source:  https://github.com/jimvekemans/dbt at 13fc76140a07
     repository: https://github.com/dbt-labs/dbt-core
 dbt-frontend-common 2.0.11
     licence: Apache-2.0
-    source:  https://github.com/jimvekemans/dbt at 47296345b0dd
+    source:  https://github.com/jimvekemans/dbt at 13fc76140a07
     repository: https://github.com/dbt-labs/dbt-core
 dbt-fusion-workspace-hack 0.1.0
     licence: Apache-2.0
@@ -751,187 +751,191 @@ dbt-fusion-workspace-hack 0.1.0
     repository: https://github.com/dbt-labs/dbt-fusion
 dbt-handles 2.0.11
     licence: Apache-2.0
-    source:  https://github.com/jimvekemans/dbt at 47296345b0dd
+    source:  https://github.com/jimvekemans/dbt at 13fc76140a07
     repository: https://github.com/dbt-labs/dbt-core
 dbt-index-core 2.0.11
     licence: Apache-2.0
-    source:  https://github.com/jimvekemans/dbt at 47296345b0dd
+    source:  https://github.com/jimvekemans/dbt at 13fc76140a07
     repository: https://github.com/dbt-labs/dbt-core
 dbt-init 2.0.11
     licence: Apache-2.0
-    source:  https://github.com/jimvekemans/dbt at 47296345b0dd
+    source:  https://github.com/jimvekemans/dbt at 13fc76140a07
     repository: https://github.com/dbt-labs/dbt-core
 dbt-jinja-ctx 2.0.11
     licence: Apache-2.0
-    source:  https://github.com/jimvekemans/dbt at 47296345b0dd
+    source:  https://github.com/jimvekemans/dbt at 13fc76140a07
     repository: https://github.com/dbt-labs/dbt-core
 dbt-jinja-filters 2.0.11
     licence: Apache-2.0
-    source:  https://github.com/jimvekemans/dbt at 47296345b0dd
+    source:  https://github.com/jimvekemans/dbt at 13fc76140a07
     repository: https://github.com/dbt-labs/dbt-core
 dbt-jinja-utils 2.0.11
     licence: Apache-2.0
-    source:  https://github.com/jimvekemans/dbt at 47296345b0dd
+    source:  https://github.com/jimvekemans/dbt at 13fc76140a07
     repository: https://github.com/dbt-labs/dbt-core
 dbt-jinja-vars 2.0.11
     licence: Apache-2.0
-    source:  https://github.com/jimvekemans/dbt at 47296345b0dd
+    source:  https://github.com/jimvekemans/dbt at 13fc76140a07
     repository: https://github.com/dbt-labs/dbt-core
 dbt-lexer-bigquery 2.0.11
     licence: Apache-2.0
-    source:  https://github.com/jimvekemans/dbt at 47296345b0dd
+    source:  https://github.com/jimvekemans/dbt at 13fc76140a07
     repository: https://github.com/dbt-labs/dbt-core
 dbt-lexer-databricks 2.0.11
     licence: Apache-2.0
-    source:  https://github.com/jimvekemans/dbt at 47296345b0dd
+    source:  https://github.com/jimvekemans/dbt at 13fc76140a07
     repository: https://github.com/dbt-labs/dbt-core
 dbt-lexer-duckdb 2.0.11
     licence: Apache-2.0
-    source:  https://github.com/jimvekemans/dbt at 47296345b0dd
+    source:  https://github.com/jimvekemans/dbt at 13fc76140a07
     repository: https://github.com/dbt-labs/dbt-core
 dbt-lexer-redshift 2.0.11
     licence: Apache-2.0
-    source:  https://github.com/jimvekemans/dbt at 47296345b0dd
+    source:  https://github.com/jimvekemans/dbt at 13fc76140a07
     repository: https://github.com/dbt-labs/dbt-core
 dbt-lexer-snowflake 2.0.11
     licence: Apache-2.0
-    source:  https://github.com/jimvekemans/dbt at 47296345b0dd
+    source:  https://github.com/jimvekemans/dbt at 13fc76140a07
     repository: https://github.com/dbt-labs/dbt-core
 dbt-lexer-trino 2.0.11
     licence: Apache-2.0
-    source:  https://github.com/jimvekemans/dbt at 47296345b0dd
+    source:  https://github.com/jimvekemans/dbt at 13fc76140a07
     repository: https://github.com/dbt-labs/dbt-core
 dbt-lineage-core 2.0.11
     licence: Apache-2.0
-    source:  https://github.com/jimvekemans/dbt at 47296345b0dd
+    source:  https://github.com/jimvekemans/dbt at 13fc76140a07
     repository: https://github.com/dbt-labs/dbt-core
 dbt-loader 2.0.11
     licence: Apache-2.0
-    source:  https://github.com/jimvekemans/dbt at 47296345b0dd
+    source:  https://github.com/jimvekemans/dbt at 13fc76140a07
     repository: https://github.com/dbt-labs/dbt-core
 dbt-login 2.0.11
     licence: Apache-2.0
-    source:  https://github.com/jimvekemans/dbt at 47296345b0dd
+    source:  https://github.com/jimvekemans/dbt at 13fc76140a07
     repository: https://github.com/dbt-labs/dbt-core
 dbt-main 2.0.11
     licence: Apache-2.0
-    source:  https://github.com/jimvekemans/dbt at 47296345b0dd
+    source:  https://github.com/jimvekemans/dbt at 13fc76140a07
     repository: https://github.com/dbt-labs/dbt-core
 dbt-metadata 2.0.11
     licence: Apache-2.0
-    source:  https://github.com/jimvekemans/dbt at 47296345b0dd
+    source:  https://github.com/jimvekemans/dbt at 13fc76140a07
     repository: https://github.com/dbt-labs/dbt-core
 dbt-metadata-parquet 2.0.11
     licence: Apache-2.0
-    source:  https://github.com/jimvekemans/dbt at 47296345b0dd
+    source:  https://github.com/jimvekemans/dbt at 13fc76140a07
     repository: https://github.com/dbt-labs/dbt-core
 dbt-parser 2.0.11
     licence: Apache-2.0
-    source:  https://github.com/jimvekemans/dbt at 47296345b0dd
+    source:  https://github.com/jimvekemans/dbt at 13fc76140a07
     repository: https://github.com/dbt-labs/dbt-core
 dbt-path 2.0.11
     licence: Apache-2.0
-    source:  https://github.com/jimvekemans/dbt at 47296345b0dd
+    source:  https://github.com/jimvekemans/dbt at 13fc76140a07
     repository: https://github.com/dbt-labs/dbt-core
 dbt-platform-auth 2.0.11
     licence: Apache-2.0
-    source:  https://github.com/jimvekemans/dbt at 47296345b0dd
+    source:  https://github.com/jimvekemans/dbt at 13fc76140a07
     repository: https://github.com/dbt-labs/dbt-core
 dbt-pretty-table 2.0.11
     licence: Apache-2.0
-    source:  https://github.com/jimvekemans/dbt at 47296345b0dd
+    source:  https://github.com/jimvekemans/dbt at 13fc76140a07
     repository: https://github.com/dbt-labs/dbt-core
 dbt-proc-macros 2.0.11
     licence: Apache-2.0
-    source:  https://github.com/jimvekemans/dbt at 47296345b0dd
+    source:  https://github.com/jimvekemans/dbt at 13fc76140a07
     repository: https://github.com/dbt-labs/dbt-core
 dbt-profile 2.0.11
     licence: Apache-2.0
-    source:  https://github.com/jimvekemans/dbt at 47296345b0dd
+    source:  https://github.com/jimvekemans/dbt at 13fc76140a07
     repository: https://github.com/dbt-labs/dbt-core
 dbt-profile-schemas 2.0.11
     licence: Apache-2.0
-    source:  https://github.com/jimvekemans/dbt at 47296345b0dd
+    source:  https://github.com/jimvekemans/dbt at 13fc76140a07
     repository: https://github.com/dbt-labs/dbt-core
 dbt-runtime 2.0.11
     licence: Apache-2.0
-    source:  https://github.com/jimvekemans/dbt at 47296345b0dd
+    source:  https://github.com/jimvekemans/dbt at 13fc76140a07
     repository: https://github.com/dbt-labs/dbt-core
 dbt-runtime-macros 2.0.11
     licence: Apache-2.0
-    source:  https://github.com/jimvekemans/dbt at 47296345b0dd
+    source:  https://github.com/jimvekemans/dbt at 13fc76140a07
     repository: https://github.com/dbt-labs/dbt-core
 dbt-scheduler 2.0.11
     licence: Apache-2.0
-    source:  https://github.com/jimvekemans/dbt at 47296345b0dd
+    source:  https://github.com/jimvekemans/dbt at 13fc76140a07
     repository: https://github.com/dbt-labs/dbt-core
 dbt-schema-store 2.0.11
     licence: Apache-2.0
-    source:  https://github.com/jimvekemans/dbt at 47296345b0dd
+    source:  https://github.com/jimvekemans/dbt at 13fc76140a07
     repository: https://github.com/dbt-labs/dbt-core
 dbt-schemas 2.0.11
     licence: Apache-2.0
-    source:  https://github.com/jimvekemans/dbt at 47296345b0dd
+    source:  https://github.com/jimvekemans/dbt at 13fc76140a07
+    repository: https://github.com/dbt-labs/dbt-core
+dbt-schemas-core 2.0.11
+    licence: Apache-2.0
+    source:  https://github.com/jimvekemans/dbt at 13fc76140a07
     repository: https://github.com/dbt-labs/dbt-core
 dbt-selector-parser 2.0.11
     licence: Apache-2.0
-    source:  https://github.com/jimvekemans/dbt at 47296345b0dd
+    source:  https://github.com/jimvekemans/dbt at 13fc76140a07
     repository: https://github.com/dbt-labs/dbt-core
 dbt-skills 2.0.11
     licence: Apache-2.0
-    source:  https://github.com/jimvekemans/dbt at 47296345b0dd
+    source:  https://github.com/jimvekemans/dbt at 13fc76140a07
     repository: https://github.com/dbt-labs/dbt-core
 dbt-sql-base 2.0.11
     licence: Apache-2.0
-    source:  https://github.com/jimvekemans/dbt at 47296345b0dd
+    source:  https://github.com/jimvekemans/dbt at 13fc76140a07
     repository: https://github.com/dbt-labs/dbt-core
 dbt-sql-keywords 2.0.11
     licence: Apache-2.0
-    source:  https://github.com/jimvekemans/dbt at 47296345b0dd
+    source:  https://github.com/jimvekemans/dbt at 13fc76140a07
     repository: https://github.com/dbt-labs/dbt-core
 dbt-sql-utils 2.0.11
     licence: Apache-2.0
-    source:  https://github.com/jimvekemans/dbt at 47296345b0dd
+    source:  https://github.com/jimvekemans/dbt at 13fc76140a07
     repository: https://github.com/dbt-labs/dbt-core
 dbt-sqlparser-compat 2.0.11
     licence: Apache-2.0
-    source:  https://github.com/jimvekemans/dbt at 47296345b0dd
+    source:  https://github.com/jimvekemans/dbt at 13fc76140a07
     repository: https://github.com/dbt-labs/dbt-core
 dbt-state 2.0.11
     licence: Apache-2.0
-    source:  https://github.com/jimvekemans/dbt at 47296345b0dd
+    source:  https://github.com/jimvekemans/dbt at 13fc76140a07
     repository: https://github.com/dbt-labs/dbt-core
 dbt-tasks-core 2.0.11
     licence: Apache-2.0
-    source:  https://github.com/jimvekemans/dbt at 47296345b0dd
+    source:  https://github.com/jimvekemans/dbt at 13fc76140a07
     repository: https://github.com/dbt-labs/dbt-core
 dbt-tasks-sa 2.0.11
     licence: Apache-2.0
-    source:  https://github.com/jimvekemans/dbt at 47296345b0dd
+    source:  https://github.com/jimvekemans/dbt at 13fc76140a07
     repository: https://github.com/dbt-labs/dbt-core
 dbt-telemetry 2.0.11
     licence: Apache-2.0
-    source:  https://github.com/jimvekemans/dbt at 47296345b0dd
+    source:  https://github.com/jimvekemans/dbt at 13fc76140a07
     repository: https://github.com/dbt-labs/dbt-core
 dbt-test-primitives 2.0.11
     licence: Apache-2.0
-    source:  https://github.com/jimvekemans/dbt at 47296345b0dd
+    source:  https://github.com/jimvekemans/dbt at 13fc76140a07
     repository: https://github.com/dbt-labs/dbt-core
 dbt-tracing 2.0.11
     licence: Apache-2.0
-    source:  https://github.com/jimvekemans/dbt at 47296345b0dd
+    source:  https://github.com/jimvekemans/dbt at 13fc76140a07
     repository: https://github.com/dbt-labs/dbt-core
 dbt-tracked-stmt 2.0.11
     licence: Apache-2.0
-    source:  https://github.com/jimvekemans/dbt at 47296345b0dd
+    source:  https://github.com/jimvekemans/dbt at 13fc76140a07
     repository: https://github.com/dbt-labs/dbt-core
 dbt-tui-progress 2.0.11
     licence: Apache-2.0
-    source:  https://github.com/jimvekemans/dbt at 47296345b0dd
+    source:  https://github.com/jimvekemans/dbt at 13fc76140a07
     repository: https://github.com/dbt-labs/dbt-core
 dbt-vortex 2.0.11
     licence: Apache-2.0
-    source:  https://github.com/jimvekemans/dbt at 47296345b0dd
+    source:  https://github.com/jimvekemans/dbt at 13fc76140a07
     repository: https://github.com/dbt-labs/dbt-core
 dbt-yaml 0.9.7
     licence: MIT OR Apache-2.0
@@ -1807,15 +1811,15 @@ mime_guess 2.0.5
     repository: https://github.com/abonander/mime_guess
 minijinja 2.5.0
     licence: Apache-2.0
-    source:  https://github.com/jimvekemans/dbt at 47296345b0dd
+    source:  https://github.com/jimvekemans/dbt at 13fc76140a07
     repository: https://github.com/mitsuhiko/minijinja
 minijinja-contrib 2.5.0
     licence: Apache-2.0
-    source:  https://github.com/jimvekemans/dbt at 47296345b0dd
+    source:  https://github.com/jimvekemans/dbt at 13fc76140a07
     repository: https://github.com/mitsuhiko/minijinja
 minijinja-typecheck-builtins 0.0.0
     licence: (none declared in the manifest)
-    source:  https://github.com/jimvekemans/dbt at 47296345b0dd
+    source:  https://github.com/jimvekemans/dbt at 13fc76140a07
 miniz_oxide 0.9.1
     licence: MIT OR Zlib OR Apache-2.0
     source:  https://crates.io/crates/miniz_oxide/0.9.1
@@ -2122,11 +2126,11 @@ prost-types 0.14.4
     repository: https://github.com/tokio-rs/prost
 proto-rust 2.0.11
     licence: Apache-2.0
-    source:  https://github.com/jimvekemans/dbt at 47296345b0dd
+    source:  https://github.com/jimvekemans/dbt at 13fc76140a07
     repository: https://github.com/dbt-labs/dbt-core
 proto-rust-macros 2.0.11
     licence: Apache-2.0
-    source:  https://github.com/jimvekemans/dbt at 47296345b0dd
+    source:  https://github.com/jimvekemans/dbt at 13fc76140a07
     repository: https://github.com/dbt-labs/dbt-core
 psm 0.1.32
     licence: MIT OR Apache-2.0
@@ -2956,11 +2960,11 @@ version_check 0.9.5
     repository: https://github.com/SergioBenitez/version_check
 vortex-client 2.0.11
     licence: Apache-2.0
-    source:  https://github.com/jimvekemans/dbt at 47296345b0dd
+    source:  https://github.com/jimvekemans/dbt at 13fc76140a07
     repository: https://github.com/dbt-labs/dbt-core
 vortex-events 2.0.11
     licence: Apache-2.0
-    source:  https://github.com/jimvekemans/dbt at 47296345b0dd
+    source:  https://github.com/jimvekemans/dbt at 13fc76140a07
     repository: https://github.com/dbt-labs/dbt-core
 vsimd 0.8.0
     licence: MIT
@@ -3106,12 +3110,12 @@ Text 1 (sha256 aaec0fc491a8), as found in:
   dbt-login 2.0.11, dbt-main 2.0.11, dbt-metadata 2.0.11, dbt-metadata-parquet 2.0.11, dbt-parser
   2.0.11, dbt-path 2.0.11, dbt-platform-auth 2.0.11, dbt-pretty-table 2.0.11, dbt-proc-macros
   2.0.11, dbt-profile 2.0.11, dbt-profile-schemas 2.0.11, dbt-runtime 2.0.11, dbt-runtime-macros
-  2.0.11, dbt-scheduler 2.0.11, dbt-schema-store 2.0.11, dbt-schemas 2.0.11, dbt-selector-parser
-  2.0.11, dbt-skills 2.0.11, dbt-sql-base 2.0.11, dbt-sql-keywords 2.0.11, dbt-sql-utils 2.0.11,
-  dbt-sqlparser-compat 2.0.11, dbt-state 2.0.11, dbt-tasks-core 2.0.11, dbt-tasks-sa 2.0.11,
-  dbt-telemetry 2.0.11, dbt-test-primitives 2.0.11, dbt-tracing 2.0.11, dbt-tracked-stmt 2.0.11,
-  dbt-tui-progress 2.0.11, dbt-vortex 2.0.11, minijinja-typecheck-builtins 0.0.0, proto-rust 2.0.11,
-  proto-rust-macros 2.0.11, vortex-client 2.0.11, vortex-events 2.0.11
+  2.0.11, dbt-scheduler 2.0.11, dbt-schema-store 2.0.11, dbt-schemas 2.0.11, dbt-schemas-core
+  2.0.11, dbt-selector-parser 2.0.11, dbt-skills 2.0.11, dbt-sql-base 2.0.11, dbt-sql-keywords
+  2.0.11, dbt-sql-utils 2.0.11, dbt-sqlparser-compat 2.0.11, dbt-state 2.0.11, dbt-tasks-core
+  2.0.11, dbt-tasks-sa 2.0.11, dbt-telemetry 2.0.11, dbt-test-primitives 2.0.11, dbt-tracing 2.0.11,
+  dbt-tracked-stmt 2.0.11, dbt-tui-progress 2.0.11, dbt-vortex 2.0.11, minijinja-typecheck-builtins
+  0.0.0, proto-rust 2.0.11, proto-rust-macros 2.0.11, vortex-client 2.0.11, vortex-events 2.0.11
 ----------------------------------------------------------------------------------------------------
 
                                  Apache License
