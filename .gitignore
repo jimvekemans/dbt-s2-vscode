@@ -1,0 +1,3 @@
+# Release assets and the file that lists them: made by scripts/release-assets.sh.
+dist/
+/extension/binaries.json
