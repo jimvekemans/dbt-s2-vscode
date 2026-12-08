@@ -109,6 +109,74 @@ FORMAT JSON
 (hub_order_hkey <- hub_order_hkey, amount <- amount, order_ts <- order_ts);
 ```
 
+### `pipelines/orders_proc.sql`
+
+A pipeline whose target is a procedure.
+
+```sql
+CREATE OR REPLACE PIPELINE orders_proc AS
+LOAD DATA KAFKA '127.0.0.1:9/orders'
+INTO PROCEDURE load_orders
+FORMAT JSON;
+```
+
+### `procedures/lot_report.sql`
+
+Its `ECHO` returns `n` under its own name.
+
+```sql
+CREATE OR REPLACE PROCEDURE lot_report(lot BIGINT) AS
+DECLARE
+    n INT = 0;
+BEGIN
+    ECHO SELECT n, lot AS lot_id;
+END;
+```
+
+### `procedures/trim_audit.sql`
+
+`audit` is a table dbt S2 does not know: `n` there may be the parameter or a column.
+
+```sql
+CREATE OR REPLACE PROCEDURE trim_audit(n INT) AS
+BEGIN
+    DELETE FROM audit WHERE n = 0;
+END;
+```
+
+### `procedures/run_dynamic.sql`
+
+It runs SQL that it builds from a text.
+
+```sql
+CREATE OR REPLACE PROCEDURE run_dynamic(t TEXT) AS
+DECLARE
+    n BIGINT;
+BEGIN
+    EXECUTE IMMEDIATE CONCAT('select count(*) from ', t, ' where n > 0') INTO n;
+    ECHO SELECT n AS found;
+END;
+```
+
+### `procedures/audit_note.sql`
+
+It writes a call of itself as a text.
+
+```sql
+CREATE OR REPLACE PROCEDURE audit_note(lot INT) AS
+BEGIN
+    INSERT INTO audit VALUES (NOW(6), CONCAT('CALL audit_note(', lot, ')'));
+END;
+```
+
+### `models/marts/fee_report.sql`
+
+A model of the project that calls the function `fee`; it is no procedure file.
+
+```sql
+select fee(amount) as fee from {{ ref('sat_order') }}
+```
+
 ## outline
 
 The outline (Ctrl+Shift+O) of a procedure file, as the editor nests it: `name | grey text |
@@ -407,6 +475,106 @@ offered again, as above.
 Nothing is offered after `<-` (`(amount <- ▮`), inside the text of the source
 (`'127.0.0.1:9/orders▮'`), after `LOAD DATA`, or after `INTO TABLE`; and no column is offered for
 a target that dbt S2 does not know.
+
+## definition and references
+
+Go to definition (F12) and find all references (Shift+F12) on the names of a routine. An answer is
+a list of places, `file line:column-line:column`, 1-based, end exclusive: the files by path, the
+places of a file in the order they are written. The files are the four of the section `files`
+and `pipelines/orders_proc.sql`, saved, unless a case says they are open.
+
+1. **A parameter, a variable or the variable of a loop** has one definition: the name where it is
+   declared, in its routine. Its references are that place and every place of the routine where
+   the name reads it: where hover shows its card (rule 4 at the top), and in no other routine,
+   whatever it spells there. A name in a query that reads a table may be a column of that table; it is
+   listed all the same, as its card is shown there.
+2. **A routine that a file of the workspace creates** has one definition per file that creates
+   it: its name there. Its references are the definitions and every call: `CALL`, a call
+   `name(...)`, `INTO PROCEDURE name` of a pipeline, and the name after `PROCEDURE` or
+   `FUNCTION` where a statement drops it or shows it; in the `.sql` files of the workspace, as
+   typed in the files that are open. A word that only spells the name (`AS fee`) is no call.
+3. **Nothing else has a definition**: a field (`r.amount`), a column, a word inside a text, a
+   keyword, a table. The answer is empty.
+
+Without the declaration, `includeDeclaration` false, the references leave out the definitions.
+
+Definition, the place the cursor is on → the answer:
+
+```
+batch_id, line 14 (CONCAT('batch ', batch_id) → procedures/load_orders.sql 3:41-3:49
+batch_id, line 3, where it is declared → procedures/load_orders.sql 3:41-3:49
+total, line 10, either of the two → procedures/load_orders.sql 5:5-5:10
+n, line 16 (ECHO SELECT n AS orders) → procedures/load_orders.sql 6:5-6:6
+q, line 9 (COLLECT(q)) → procedures/load_orders.sql 7:5-7:6
+r, line 10 (r.amount) → procedures/load_orders.sql 9:9-9:10
+amount, line 21 (RETURN amount) → procedures/load_orders.sql 19:32-19:38
+load_orders, month_end.sql line 7 (CALL load_orders(7)) → procedures/load_orders.sql 3:29-3:40
+fee, month_end.sql line 5 (fee(100)) → procedures/load_orders.sql 19:28-19:31
+load_orders, load_orders.sql line 3, where it is created → procedures/load_orders.sql 3:29-3:40
+load_orders, orders_proc.sql line 3 (INTO PROCEDURE load_orders) → procedures/load_orders.sql 3:29-3:40
+```
+
+No definition: in `procedures/load_orders.sql` `amount` in `r.amount` (line 10, a field), `amount` in
+`SELECT amount` (line 7, a column of the table) and in `total AS amount` (line 16, an alias), `batch`
+in the text `'batch '` (line 14), `audit` (line 14); in `procedures/month_end.sql` `fee` in `AS fee`
+(line 8) and the word `CALL` (line 7).
+
+References, with the declaration:
+
+```
+`total`
+procedures/load_orders.sql 5:5-5:10
+procedures/load_orders.sql 10:9-10:14
+procedures/load_orders.sql 10:17-10:22
+procedures/load_orders.sql 14:92-14:97
+procedures/load_orders.sql 16:30-16:35
+```
+
+```
+`n`, in `load_orders`
+procedures/load_orders.sql 6:5-6:6
+procedures/load_orders.sql 11:9-11:10
+procedures/load_orders.sql 13:8-13:9
+procedures/load_orders.sql 14:76-14:77
+procedures/load_orders.sql 16:17-16:18
+```
+
+```
+`r`
+procedures/load_orders.sql 9:9-9:10
+procedures/load_orders.sql 10:25-10:26
+```
+
+`amount` of `fee`: the `amount` of `load_orders` (a field, a column, an alias) is another name.
+
+```
+`amount`, in `fee`
+procedures/load_orders.sql 19:32-19:38
+procedures/load_orders.sql 21:12-21:18
+```
+
+```
+`load_orders`
+pipelines/orders_proc.sql 3:16-3:27
+procedures/load_orders.sql 3:29-3:40
+procedures/month_end.sql 7:10-7:21
+```
+
+```
+`fee`
+procedures/load_orders.sql 19:28-19:31
+procedures/month_end.sql 5:25-5:28
+```
+
+Without the declaration, `batch_id` has `procedures/load_orders.sql 14:60-14:68` and `fee` has
+`procedures/month_end.sql 5:25-5:28`.
+
+A call in a model or a macro is listed and followed too: with `models/marts/fee_report.sql` in
+the project, the references of `fee` are `models/marts/fee_report.sql 1:8-1:11`, then the two
+above.
+
+A file that is open is read as typed: a call typed into `procedures/month_end.sql` and not saved
+is a reference of `load_orders`, and one deleted there is none.
 
 ## problems
 

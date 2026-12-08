@@ -4,6 +4,7 @@ mod chain;
 mod cursor;
 mod keywords;
 mod names;
+mod routine_names;
 mod routines;
 mod skeleton;
 mod stack;
@@ -26,6 +27,11 @@ pub use keywords::{
     gather_following_keywords_unreduced,
 };
 pub use names::{edit_distance, find_nearest};
+pub use routine_names::{
+    NameAt, NameUse, NameUses, RoutineReference, RoutineReferenceKind,
+    RoutineReferences, UseContext, find_called_texts, find_declared_uses, find_name_at,
+    find_routine_references,
+};
 pub use routines::{
     BodyPlace, Created, Declared, DeclaredRole, Pipeline, PipelineOption,
     PipelineOptionKind, PipelinePlace, PipelineSource, PipelineTarget, Routine,

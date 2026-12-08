@@ -155,11 +155,14 @@ fn describe_routine(
     let own_home;
     let homes: Vec<&RoutineHome> = match (found.is_empty(), own) {
         (true, Some(routine)) => {
+            let sql = SqlText::new(input.on_screen.text);
             own_home = RoutineHome {
                 path: input.file.to_path_buf(),
-                line: SqlText::new(input.on_screen.text)
-                    .utf16_position(routine.name_at.start)
-                    .line,
+                line: sql.utf16_position(routine.name_at.start).line,
+                name_at: crate::refactor::editor_range_of(
+                    &sql,
+                    routine.find_own_name(input.on_screen.text),
+                ),
                 routine: routine.clone(),
             };
             vec![&own_home]

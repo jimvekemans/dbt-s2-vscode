@@ -98,6 +98,30 @@ const TESTS: &[Test] = &[
         "no_answer_about_a_broken_pipeline_shows_a_secret",
         no_answer_about_a_broken_pipeline_shows_a_secret,
     ),
+    (
+        "definition_goes_to_where_a_name_is_declared_or_created",
+        definition_goes_to_where_a_name_is_declared_or_created,
+    ),
+    (
+        "no_definition_for_what_is_no_name_of_the_routine",
+        no_definition_for_what_is_no_name_of_the_routine,
+    ),
+    (
+        "references_are_every_place_that_reads_the_name",
+        references_are_every_place_that_reads_the_name,
+    ),
+    (
+        "references_without_the_declaration_leave_out_the_definitions",
+        references_without_the_declaration_leave_out_the_definitions,
+    ),
+    (
+        "a_call_typed_into_an_open_file_is_a_reference_and_a_deleted_one_is_not",
+        a_call_typed_into_an_open_file_is_a_reference_and_a_deleted_one_is_not,
+    ),
+    (
+        "a_call_in_a_model_is_a_reference_and_goes_to_the_definition",
+        a_call_in_a_model_is_a_reference_and_goes_to_the_definition,
+    ),
 ];
 
 fn main() {
@@ -223,6 +247,8 @@ const LOAD_ORDERS: &str = "procedures/load_orders.sql";
 const RELOAD_ORDERS: &str = "procedures/reload_orders.sql";
 const MONTH_END: &str = "procedures/month_end.sql";
 const ORDERS_FEED: &str = "pipelines/orders_feed.sql";
+const ORDERS_PROC: &str = "pipelines/orders_proc.sql";
+const FEE_REPORT: &str = "models/marts/fee_report.sql";
 const CUSTOMER_ORDERS: &str = "models/marts/customer_orders.sql";
 
 fn position_of(text: &str, offset: usize) -> (u32, u32) {
@@ -511,6 +537,59 @@ impl Client {
         found["contents"]["value"].as_str().map(str::to_string)
     }
 
+    /// The places of `textDocument/definition` (`include` is `None`) or
+    /// `textDocument/references` at the first character of `marker` (plus `shift`) in
+    /// `text`, as the golden prints them: `file line:column-line:column`.
+    fn places_at(
+        &mut self,
+        relative: &str,
+        text: &str,
+        marker: &str,
+        shift: usize,
+        include: Option<bool>,
+    ) -> Vec<String> {
+        let offset = text
+            .find(marker)
+            .unwrap_or_else(|| panic!("{marker} in {relative}"));
+        let (line, character) = position_of(text, offset + shift);
+        let mut params = json!({"textDocument": {"uri": self.uri(relative)},
+                                "position": {"line": line, "character": character}});
+        let method = match include {
+            None => "textDocument/definition",
+            Some(include) => {
+                params["context"] = json!({"includeDeclaration": include});
+                "textDocument/references"
+            }
+        };
+        let found = self.request(method, params);
+        let prefix = format!("file://{}/", self.root.display());
+        found
+            .as_array()
+            .map(Vec::as_slice)
+            .unwrap_or_default()
+            .iter()
+            .map(|place| {
+                let at = |point: &Value| {
+                    format!(
+                        "{}:{}",
+                        point["line"].as_u64().unwrap() + 1,
+                        point["character"].as_u64().unwrap() + 1
+                    )
+                };
+                format!(
+                    "{} {}-{}",
+                    place["uri"]
+                        .as_str()
+                        .unwrap()
+                        .strip_prefix(&prefix)
+                        .unwrap_or("?"),
+                    at(&place["range"]["start"]),
+                    at(&place["range"]["end"])
+                )
+            })
+            .collect()
+    }
+
     fn shutdown(mut self) {
         self.request("shutdown", Value::Null);
         self.notify("exit", Value::Null);
@@ -559,16 +638,19 @@ fn describe_symbols(symbols: &[Value], depth: usize, lines: &mut Vec<String>) {
 
 /// The files of the golden, in a project of their own.
 fn start_with_files(name: &str) -> Client {
-    let load = golden_file(LOAD_ORDERS);
-    let reload = golden_file(RELOAD_ORDERS);
-    let month = golden_file(MONTH_END);
-    let feed = golden_file(ORDERS_FEED);
-    let extra = [
-        (LOAD_ORDERS, load.as_str()),
-        (RELOAD_ORDERS, reload.as_str()),
-        (MONTH_END, month.as_str()),
-        (ORDERS_FEED, feed.as_str()),
-    ];
+    start_with_more_files(name, &[])
+}
+
+/// The files of the golden, and the golden files `more`.
+fn start_with_more_files(name: &str, more: &[&str]) -> Client {
+    let mut paths = vec![LOAD_ORDERS, RELOAD_ORDERS, MONTH_END, ORDERS_FEED];
+    paths.extend_from_slice(more);
+    let texts: Vec<String> = paths.iter().map(|path| golden_file(path)).collect();
+    let extra: Vec<(&str, &str)> = paths
+        .iter()
+        .copied()
+        .zip(texts.iter().map(String::as_str))
+        .collect();
     Client::start(name, &extra)
 }
 
@@ -1217,6 +1299,264 @@ fn a_byte_order_mark_leaves_a_procedure_file_as_it_reads_without_it() {
         client.published(marked_file),
         Vec::<Value>::new(),
         "problems"
+    );
+    client.shutdown();
+}
+
+/// The blocks of a section of the golden, fenced with three backticks.
+fn golden_fences(section: &str) -> Vec<String> {
+    let text = golden();
+    let section_text = text
+        .split(&format!("\n## {section}\n"))
+        .nth(1)
+        .unwrap_or_else(|| panic!("no section {section}"));
+    let section_text = section_text.split("\n## ").next().unwrap();
+    section_text
+        .split("```\n")
+        .skip(1)
+        .step_by(2)
+        .map(|block| block.trim_end().to_string())
+        .collect()
+}
+
+/// The places of the block of `definition and references` that starts with `title`.
+fn golden_places(title: &str) -> Vec<String> {
+    let blocks = golden_fences("definition and references");
+    let block = blocks
+        .iter()
+        .find(|block| block.lines().next() == Some(title))
+        .unwrap_or_else(|| panic!("no block {title}"));
+    block.lines().skip(1).map(str::to_string).collect()
+}
+
+/// The answer the golden gives to the definition asked as `question`.
+fn golden_definition(question: &str) -> Vec<String> {
+    let blocks = golden_fences("definition and references");
+    let block = blocks
+        .iter()
+        .find(|block| block.starts_with("batch_id, line 14"))
+        .unwrap();
+    let line = block
+        .lines()
+        .find_map(|line| line.strip_prefix(question)?.strip_prefix(" → "))
+        .unwrap_or_else(|| panic!("no answer for {question}"));
+    vec![line.to_string()]
+}
+
+/// Where each question of the golden's definition block is asked: file, a marker in its
+/// text and how far into the marker the cursor stands.
+const DEFINITIONS: [(&str, &str, &str, usize); 11] = [
+    (
+        "batch_id, line 14 (CONCAT('batch ', batch_id)",
+        LOAD_ORDERS,
+        "batch_id, ': '",
+        2,
+    ),
+    (
+        "batch_id, line 3, where it is declared",
+        LOAD_ORDERS,
+        "batch_id BIGINT",
+        2,
+    ),
+    (
+        "total, line 10, either of the two",
+        LOAD_ORDERS,
+        "total = total",
+        1,
+    ),
+    (
+        "n, line 16 (ECHO SELECT n AS orders)",
+        LOAD_ORDERS,
+        "n AS orders",
+        0,
+    ),
+    ("q, line 9 (COLLECT(q))", LOAD_ORDERS, "COLLECT(q)", 8),
+    ("r, line 10 (r.amount)", LOAD_ORDERS, "r.amount", 0),
+    (
+        "amount, line 21 (RETURN amount)",
+        LOAD_ORDERS,
+        "RETURN amount",
+        8,
+    ),
+    (
+        "load_orders, month_end.sql line 7 (CALL load_orders(7))",
+        MONTH_END,
+        "CALL load_orders(7)",
+        7,
+    ),
+    (
+        "fee, month_end.sql line 5 (fee(100))",
+        MONTH_END,
+        "fee(100)",
+        1,
+    ),
+    (
+        "load_orders, load_orders.sql line 3, where it is created",
+        LOAD_ORDERS,
+        "PROCEDURE load_orders(",
+        12,
+    ),
+    (
+        "load_orders, orders_proc.sql line 3 (INTO PROCEDURE load_orders)",
+        ORDERS_PROC,
+        "INTO PROCEDURE load_orders",
+        18,
+    ),
+];
+
+fn definition_goes_to_where_a_name_is_declared_or_created() {
+    let mut client = start_with_more_files("definition", &[ORDERS_PROC]);
+    for open in [false, true] {
+        if open {
+            for file in [LOAD_ORDERS, MONTH_END, ORDERS_PROC] {
+                client.open(file, &golden_file(file));
+            }
+        }
+        for (question, file, marker, shift) in DEFINITIONS {
+            let text = golden_file(file);
+            assert_eq!(
+                client.places_at(file, &text, marker, shift, None),
+                golden_definition(question),
+                "{question} (open: {open})"
+            );
+        }
+        let text = golden_file(LOAD_ORDERS);
+        let both = client.places_at(LOAD_ORDERS, &text, "= total + r", 3, None);
+        assert_eq!(both, golden_definition("total, line 10, either of the two"));
+    }
+    client.shutdown();
+}
+
+fn no_definition_for_what_is_no_name_of_the_routine() {
+    let mut client = start_with_files("definition-none");
+    let load = golden_file(LOAD_ORDERS);
+    let month = golden_file(MONTH_END);
+    let nothing = Vec::<String>::new();
+    for (marker, shift) in [
+        ("r.amount", 3),
+        ("SELECT amount FROM", 8),
+        ("total AS amount", 10),
+        ("'batch '", 2),
+        ("INTO audit", 6),
+    ] {
+        assert_eq!(
+            client.places_at(LOAD_ORDERS, &load, marker, shift, None),
+            nothing,
+            "{marker}"
+        );
+    }
+    for (marker, shift) in [("AS fee", 4), ("CALL load_orders", 1)] {
+        assert_eq!(
+            client.places_at(MONTH_END, &month, marker, shift, None),
+            nothing,
+            "{marker}"
+        );
+    }
+    client.shutdown();
+}
+
+/// Where each block of the golden's references is asked.
+const REFERENCES: [(&str, &str, &str, usize); 6] = [
+    ("`total`", LOAD_ORDERS, "total = total", 1),
+    ("`n`, in `load_orders`", LOAD_ORDERS, "n AS orders", 0),
+    ("`r`", LOAD_ORDERS, "r.amount", 0),
+    ("`amount`, in `fee`", LOAD_ORDERS, "RETURN amount", 8),
+    ("`load_orders`", MONTH_END, "CALL load_orders(7)", 7),
+    ("`fee`", MONTH_END, "fee(100)", 1),
+];
+
+fn references_are_every_place_that_reads_the_name() {
+    let mut client = start_with_more_files("references", &[ORDERS_PROC]);
+    for (title, file, marker, shift) in REFERENCES {
+        let text = golden_file(file);
+        assert_eq!(
+            client.places_at(file, &text, marker, shift, Some(true)),
+            golden_places(title),
+            "{title}"
+        );
+    }
+    let load = golden_file(LOAD_ORDERS);
+    let everywhere = golden_places("`total`");
+    for (marker, shift) in [
+        ("total DECIMAL", 1),
+        ("= total + r", 3),
+        ("total AS amount", 1),
+    ] {
+        assert_eq!(
+            client.places_at(LOAD_ORDERS, &load, marker, shift, Some(true)),
+            everywhere,
+            "from {marker}"
+        );
+    }
+    client.shutdown();
+}
+
+fn references_without_the_declaration_leave_out_the_definitions() {
+    let mut client = start_with_more_files("references-plain", &[ORDERS_PROC]);
+    let load = golden_file(LOAD_ORDERS);
+    let month = golden_file(MONTH_END);
+    assert_eq!(
+        client.places_at(LOAD_ORDERS, &load, "batch_id BIGINT", 2, Some(false)),
+        ["procedures/load_orders.sql 14:60-14:68"]
+    );
+    assert_eq!(
+        client.places_at(MONTH_END, &month, "fee(100)", 1, Some(false)),
+        ["procedures/month_end.sql 5:25-5:28"]
+    );
+    assert_eq!(
+        client.places_at(MONTH_END, &month, "CALL load_orders(7)", 7, Some(false)),
+        [
+            "pipelines/orders_proc.sql 3:16-3:27",
+            "procedures/month_end.sql 7:10-7:21"
+        ]
+    );
+    client.shutdown();
+}
+
+fn a_call_typed_into_an_open_file_is_a_reference_and_a_deleted_one_is_not() {
+    let mut client = start_with_files("references-open");
+    let load = golden_file(LOAD_ORDERS);
+    let month = golden_file(MONTH_END);
+    let typed = month.replace(
+        "    ECHO SELECT due AS fee;",
+        "    CALL load_orders(8);\n    ECHO SELECT due AS fee;",
+    );
+    client.open(MONTH_END, &typed);
+    let found =
+        client.places_at(LOAD_ORDERS, &load, "PROCEDURE load_orders(", 12, Some(true));
+    assert_eq!(
+        found,
+        [
+            "procedures/load_orders.sql 3:29-3:40",
+            "procedures/month_end.sql 7:10-7:21",
+            "procedures/month_end.sql 8:10-8:21",
+        ]
+    );
+    let deleted = month.replace("    CALL load_orders(7);\n", "");
+    client.show(MONTH_END, &deleted);
+    let found =
+        client.places_at(LOAD_ORDERS, &load, "PROCEDURE load_orders(", 12, Some(true));
+    assert_eq!(found, ["procedures/load_orders.sql 3:29-3:40"]);
+    client.shutdown();
+}
+
+fn a_call_in_a_model_is_a_reference_and_goes_to_the_definition() {
+    let load = golden_file(LOAD_ORDERS);
+    let month = golden_file(MONTH_END);
+    let model = golden_file(FEE_REPORT);
+    let extra = [
+        (LOAD_ORDERS, load.as_str()),
+        (MONTH_END, month.as_str()),
+        (FEE_REPORT, model.as_str()),
+    ];
+    let mut client = Client::start("references-model", &extra);
+    let found = client.places_at(MONTH_END, &month, "fee(100)", 1, Some(true));
+    let mut expected = vec!["models/marts/fee_report.sql 1:8-1:11".to_string()];
+    expected.extend(golden_places("`fee`"));
+    assert_eq!(found, expected);
+    assert_eq!(
+        client.places_at(FEE_REPORT, &model, "fee(amount)", 1, None),
+        ["procedures/load_orders.sql 19:28-19:31"]
     );
     client.shutdown();
 }
