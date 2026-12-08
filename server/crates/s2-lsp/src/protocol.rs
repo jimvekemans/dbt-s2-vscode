@@ -56,6 +56,22 @@ pub mod method {
     /// `$/cancelRequest`. A newer preview cancels the one that is running. Fails while
     /// offline, and with [`super::NoLineage`] when the file has no lineage.
     pub const PREVIEW_ROWS: &str = "dbtS2/previewRows";
+    /// [`super::CheckParams`] → [`super::CheckResult`]: SingleStore's result shape of
+    /// the saved model, without rows. Its problems are published on the template; a
+    /// newer check of the same file cancels the older one. Fails while offline.
+    pub const CHECK_MODEL: &str = "dbtS2/checkModel";
+    /// [`super::ScratchRunParams`] → [`super::PreviewResult`]: the SELECT on a line of
+    /// a scratch SQL file, `ref` and `source` filled in, through the read-only guard.
+    /// Cancelled like a preview; a newer preview or run replaces it.
+    pub const RUN_SCRATCH: &str = "dbtS2/runScratch";
+    /// [`super::PlanParams`] → [`super::PlanResult`]: SingleStore's plan of the model
+    /// or CTE a preview would send, as a tree with flagged steps. Cancelled like a
+    /// preview.
+    pub const EXPLAIN_QUERY: &str = "dbtS2/explainQuery";
+    /// [`super::PlanParams`] → [`super::PlanResult`]: runs the whole statement, its
+    /// rows counted and dropped, and answers the plan with what each step did. The
+    /// client asks the user first, with the `profilePrompt` of an explain.
+    pub const PROFILE_QUERY: &str = "dbtS2/profileQuery";
     /// [`super::CellTextParams`] → [`super::CellText`]: the whole value of a cell the
     /// page shows shortened. Fails once a newer result replaced it.
     pub const CELL_TEXT: &str = "dbtS2/cellText";
@@ -107,6 +123,12 @@ pub mod command {
     pub const PREVIEW_MODEL: &str = "dbtS2.previewModel";
     /// Arguments: the model file's URI, the name of a top-level CTE. A lens while live.
     pub const PREVIEW_CTE: &str = "dbtS2.previewCte";
+    /// Arguments: the scratch file's URI, the 0-based line its statement starts on.
+    /// A lens while live.
+    pub const RUN_SCRATCH: &str = "dbtS2.runScratch";
+    /// Arguments: the file's URI, and for a scratch file the 0-based line its
+    /// statement starts on. A lens while live.
+    pub const EXPLAIN: &str = "dbtS2.explain";
     /// Arguments: the model file's URI. The lens of a model rebuilt in chunks.
     pub const SHOW_CHUNK_PLAN: &str = "dbtS2.showChunkPlan";
     /// Arguments: a lint rule's name. The code action on a lint finding.
@@ -501,6 +523,16 @@ pub struct PreviewParams {
     /// The editor holds changes that are not saved: the preview runs the saved file
     /// and its header says so.
     pub unsaved: bool,
+    /// A missing upstream model is read from its table under this target when that
+    /// exists (`dbtS2.live.fallbackTarget`); absent or empty: none.
+    #[serde(default)]
+    #[ts(optional)]
+    pub fallback_target: Option<String>,
+    /// Upstream models computed on the fly at most; 0
+    /// stops at the first missing one. Absent: 20.
+    #[serde(default)]
+    #[ts(optional)]
+    pub inline_limit: Option<u32>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -551,7 +583,6 @@ pub struct PreviewResult {
     /// The statement as it was sent, or as it would have been; null when none could
     /// be built.
     pub sql: Option<String>,
-    pub stale: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -563,6 +594,171 @@ pub struct PreviewProblem {
     pub code: Option<u32>,
     /// A shell command that fixes it, to copy: `dbt run --select stg_customers`.
     pub command: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "PlanParams.ts")]
+pub struct PlanParams {
+    pub text_document: DocumentRef,
+    /// Of a model; ignored for a scratch file.
+    pub scope: PreviewScope,
+    /// Of a scratch file: the cursor, 0-based, the character in UTF-16 units. The
+    /// statement it is in runs; outside any, the nearest one above, else the first.
+    #[serde(default)]
+    #[ts(optional)]
+    pub line: Option<u32>,
+    #[serde(default)]
+    #[ts(optional)]
+    pub character: Option<u32>,
+    /// Of a profile: the `statementToken` of the explain whose question was asked.
+    #[serde(default)]
+    #[ts(optional)]
+    pub explained: Option<String>,
+    /// Seconds after which the statement is stopped on the warehouse, 1 to 600.
+    pub timeout_seconds: u32,
+    /// The editor holds changes that are not saved: the plan is of the saved file and
+    /// its header says so.
+    #[serde(default)]
+    pub unsaved: bool,
+    #[serde(default)]
+    #[ts(optional)]
+    pub fallback_target: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "PlanKind.ts")]
+pub enum PlanKind {
+    Explain,
+    Profile,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "PlanOutcome.ts")]
+pub enum PlanOutcome {
+    /// `steps` hold the plan.
+    Plan,
+    /// The guard refused the statement, or a table it reads is missing.
+    NotSent,
+    Rejected,
+    Cancelled,
+    TimedOut,
+    ConnectionLost,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "PlanResult.ts")]
+pub struct PlanResult {
+    pub kind: PlanKind,
+    pub outcome: PlanOutcome,
+    /// What ran, in one line.
+    pub header: String,
+    pub model: String,
+    pub cte: Option<String>,
+    pub steps: Vec<PlanStep>,
+    /// The engine's JSON, as it gave it.
+    pub raw: Option<String>,
+    /// Of an explain: the question to ask before a profile.
+    pub profile_prompt: Option<String>,
+    pub problem: Option<PreviewProblem>,
+    pub sql: Option<String>,
+    /// Of the statement explained or profiled: a profile request carries the one of
+    /// its explain back.
+    pub statement_token: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "PlanFlagName.ts")]
+pub enum PlanFlagName {
+    Repartition,
+    Broadcast,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "PlanStep.ts")]
+pub struct PlanStep {
+    pub operator: String,
+    pub detail: Option<String>,
+    #[ts(type = "number | null")]
+    pub estimated_rows: Option<u64>,
+    #[ts(type = "number | null")]
+    pub actual_rows: Option<u64>,
+    #[ts(type = "number | null")]
+    pub actual_millis: Option<u64>,
+    pub flag: Option<PlanFlagName>,
+    /// The flag in one plain sentence.
+    pub finding: Option<String>,
+    /// A scan's model, seed or source.
+    pub location: Option<FileLocation>,
+    pub children: Vec<PlanStep>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "ScratchRunParams.ts")]
+pub struct ScratchRunParams {
+    pub text_document: DocumentRef,
+    /// The cursor, 0-based, the character in UTF-16 units: the statement it is in, from
+    /// its first word to its `;`; outside any, the nearest one above, else the first.
+    pub line: u32,
+    pub character: u32,
+    /// As for a preview.
+    pub row_limit: u32,
+    pub timeout_seconds: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "CheckParams.ts")]
+pub struct CheckParams {
+    pub text_document: DocumentRef,
+    /// As for a preview: `dbtS2.live.fallbackTarget`.
+    #[serde(default)]
+    #[ts(optional)]
+    pub fallback_target: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "CheckOutcomeName.ts")]
+pub enum CheckOutcomeName {
+    /// SingleStore accepts the SQL, with the columns lineage traced.
+    Clean,
+    /// SingleStore accepts the SQL, with other columns than lineage traced.
+    Differs,
+    Rejected,
+    /// Nothing was sent: the guard refused it, or a table it reads is missing.
+    NotSent,
+    /// A newer check of the file replaced this one, or the connection went.
+    Cancelled,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "CheckResult.ts")]
+pub struct CheckResult {
+    pub outcome: CheckOutcomeName,
+    pub model: String,
+    /// The problem published, or why nothing was sent.
+    pub message: Option<String>,
+    /// SingleStore's columns, when it accepted the SQL.
+    pub columns: Vec<ResultColumnType>,
+    /// The statement as sent, or as it would have been.
+    pub sql: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "ResultColumnType.ts")]
+pub struct ResultColumnType {
+    pub name: String,
+    #[serde(rename = "type")]
+    pub type_name: String,
 }
 
 /// The shape of `fixtures/live/goldens/result_page_type_probe.json`.
@@ -1245,6 +1441,11 @@ pub fn export_typescript(out_dir: &Path) -> Result<(), ts_rs::ExportError> {
     SyncCatalogResult::export_all(&config)?;
     PreviewParams::export_all(&config)?;
     PreviewResult::export_all(&config)?;
+    CheckParams::export_all(&config)?;
+    ScratchRunParams::export_all(&config)?;
+    PlanParams::export_all(&config)?;
+    PlanResult::export_all(&config)?;
+    CheckResult::export_all(&config)?;
     CellTextParams::export_all(&config)?;
     CellText::export_all(&config)?;
     StatementLog::export_all(&config)?;
@@ -1286,6 +1487,10 @@ fn render_method_names() -> String {
         ("GO_OFFLINE", method::GO_OFFLINE),
         ("SYNC_CATALOG", method::SYNC_CATALOG),
         ("PREVIEW_ROWS", method::PREVIEW_ROWS),
+        ("CHECK_MODEL", method::CHECK_MODEL),
+        ("RUN_SCRATCH", method::RUN_SCRATCH),
+        ("EXPLAIN_QUERY", method::EXPLAIN_QUERY),
+        ("PROFILE_QUERY", method::PROFILE_QUERY),
         ("CELL_TEXT", method::CELL_TEXT),
         ("STATEMENT_LOG", method::STATEMENT_LOG),
         ("FORGET_WAREHOUSE_COLUMNS", method::FORGET_WAREHOUSE_COLUMNS),
@@ -1300,6 +1505,8 @@ fn render_method_names() -> String {
         ("DBT_RUNS", method::DBT_RUNS),
         ("PREVIEW_MODEL_COMMAND", command::PREVIEW_MODEL),
         ("PREVIEW_CTE_COMMAND", command::PREVIEW_CTE),
+        ("RUN_SCRATCH_COMMAND", command::RUN_SCRATCH),
+        ("EXPLAIN_COMMAND", command::EXPLAIN),
         ("SHOW_CHUNK_PLAN_COMMAND", command::SHOW_CHUNK_PLAN),
         ("EXPLAIN_RULE_COMMAND", command::EXPLAIN_RULE),
         ("BUILD_MODEL_COMMAND", command::BUILD_MODEL),

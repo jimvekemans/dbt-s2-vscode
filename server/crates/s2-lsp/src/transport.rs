@@ -30,8 +30,10 @@ pub fn spawn_transport(
     let reader = std::thread::Builder::new()
         .name("dbt-s2-lsp-read".to_string())
         .spawn(move || read_messages(reader, &incoming_sender))?;
+    // Writing and dropping an answer walks its tree, a plan 1,000 steps deep included.
     let writer = std::thread::Builder::new()
         .name("dbt-s2-lsp-write".to_string())
+        .stack_size(s2_sql::WORK_STACK_BYTES)
         .spawn(move || write_messages(writer, &outgoing_receiver))?;
     let connection = Connection {
         sender: outgoing,

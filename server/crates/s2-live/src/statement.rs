@@ -15,11 +15,15 @@ use s2_sql::sqlparser::ast::{
 };
 use s2_sql::{ParsedSql, locate_span, parse_statements};
 use s2_warehouse::{
-    Channel, NotReadOnly, QueryLimits, ReadOnlySql, Warehouse, WarehouseError,
-    list_tables_statement, prepare_read_only_statement, standardize_database_name,
+    Channel, NotReadOnly, QueryLimits, ReadOnlySql, RefusalReason, Warehouse,
+    WarehouseError, list_tables_statement, prepare_read_only_statement,
+    standardize_database_name,
 };
 
 use crate::relations::describe_source;
+use crate::upstream::{
+    Substitution, UpstreamPolicy, describe_substitutions, substitute_upstream,
+};
 
 const EPHEMERAL_CTE_PREFIX: &str = "__dbt__cte__";
 const WRAPPER_START: &str = "-- EPHEMERAL-SELECT-WRAPPER-START\nselect * from (\n";
@@ -62,6 +66,7 @@ pub struct StatementRequest<'a> {
     /// For messages: the dbt target and the warehouse user.
     pub target: String,
     pub user: String,
+    pub upstream: UpstreamPolicy,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -79,6 +84,9 @@ pub struct ResolvedStatement {
     pub reads: Vec<RelationKey>,
     /// Those of `reads` it names without a database.
     pub unqualified_reads: Vec<RelationKey>,
+    /// Upstream tables read from the shared build or computed on the fly.
+    pub substitutions: Vec<Substitution>,
+    pub shared_target: Option<String>,
 }
 
 impl ResolvedStatement {
@@ -91,6 +99,11 @@ impl ResolvedStatement {
             RenderVariant::Normal => Some("incremental run"),
             RenderVariant::FullRefresh => Some("full refresh"),
         }
+    }
+
+    /// The header's substitution segment.
+    pub fn describe_substitutions(&self) -> Option<String> {
+        describe_substitutions(&self.substitutions, self.shared_target.as_deref())
     }
 }
 
@@ -164,6 +177,8 @@ pub struct MissingTables {
     pub command: Option<String>,
     /// The statement that was not sent.
     pub sql: String,
+    /// The missing models, in dependency order.
+    pub models: Vec<NodeId>,
 }
 
 impl CannotResolve {
@@ -299,24 +314,79 @@ pub fn resolve_statement(
         .filter(|relation| !existing.contains(&fold(relation)))
         .cloned()
         .collect();
-    if !missing.is_empty() {
-        let problem = describe_missing_tables(request, node, lineage, &missing);
-        return Err(CannotResolve::TableMissing(MissingTables {
-            sql: statement.statement.as_str().to_string(),
-            ..problem
-        }));
+    let variants = node.renders.iter().map(|render| render.variant).collect();
+    if missing.is_empty() {
+        return Ok(ResolvedStatement {
+            model: node.id.clone(),
+            model_name: node.name.clone(),
+            cte: statement.cte,
+            variant: chosen,
+            variants,
+            materialization: node.config.materialization,
+            statement: statement.statement,
+            reads: statement.reads,
+            unqualified_reads: statement.unqualified_reads,
+            substitutions: Vec::new(),
+            shared_target: None,
+        });
     }
+    let mut existing = existing;
+    let text = statement.statement.as_str().to_string();
+    let spliced = substitute_upstream(
+        request,
+        node,
+        lineage,
+        tables,
+        &text,
+        missing,
+        &mut existing,
+    )
+    .map_err(|refused| match refused {
+        CannotResolve::TableMissing(missing) => {
+            CannotResolve::TableMissing(MissingTables {
+                sql: text.clone(),
+                ..missing
+            })
+        }
+        other => other,
+    })?;
     Ok(ResolvedStatement {
         model: node.id.clone(),
         model_name: node.name.clone(),
         cte: statement.cte,
         variant: chosen,
-        variants: node.renders.iter().map(|render| render.variant).collect(),
+        variants,
         materialization: node.config.materialization,
-        statement: statement.statement,
-        reads: statement.reads,
-        unqualified_reads: statement.unqualified_reads,
+        statement: spliced.statement,
+        reads: spliced.reads.relations,
+        unqualified_reads: spliced.reads.unqualified,
+        substitutions: spliced.substitutions,
+        shared_target: request
+            .upstream
+            .shared
+            .as_ref()
+            .map(|shared| shared.target.clone()),
     })
+}
+
+/// The models' tables, or the sources, that stop the statement.
+pub(crate) fn refuse_missing(
+    request: &StatementRequest,
+    node: &ProjectNode,
+    lineage: &s2_graph::ProjectLineage,
+    missing: &[RelationKey],
+) -> CannotResolve {
+    CannotResolve::TableMissing(describe_missing_tables(
+        request, node, lineage, missing,
+    ))
+}
+
+/// The text of the compiled model's own statement: its query, without header
+/// statements.
+pub(crate) fn read_model_statement(compiled: &str) -> Option<String> {
+    let parsed = parse_statements(compiled);
+    let model = find_model_statement(&parsed).ok()?;
+    Some(compiled[model.statement.start..model.statement.end].to_string())
 }
 
 struct Built {
@@ -374,7 +444,19 @@ fn build_statement(
         model: node.name.clone(),
         reason: reason.to_string(),
     };
-    let model = find_model_statement(&parsed).map_err(no_anchor)?;
+    let model = find_model_statement(&parsed).map_err(|reason| {
+        match prepare_read_only_statement(compiled) {
+            Err(refusal)
+                if matches!(refusal.reason, RefusalReason::Unreadable { .. }) =>
+            {
+                CannotResolve::NotReadOnly {
+                    sql: compiled.to_string(),
+                    refusal,
+                }
+            }
+            _ => no_anchor(reason),
+        }
+    })?;
     let ctes = gather_ctes(&parsed, model.main);
     let cte = match scope {
         StatementScope::Model => None,
@@ -621,13 +703,8 @@ pub fn gather_table_reads(sql: &str, session_database: &str) -> Option<TableRead
     let mut reads = TableReads::default();
     let mut seen: BTreeSet<RelationKey> = BTreeSet::new();
     for name in walk.names {
-        let key = match name.as_slice() {
-            [table] if walk.ctes.contains(&table.to_lowercase()) => continue,
-            [table] => RelationKey::new(session_database, table),
-            [.., database, table] => {
-                RelationKey::new(&standardize_database_name(database), table)
-            }
-            [] => continue,
+        let Some(key) = resolve_key(&name, session_database) else {
+            continue;
         };
         if !seen.insert(fold(&key)) {
             continue;
@@ -640,26 +717,159 @@ pub fn gather_table_reads(sql: &str, session_database: &str) -> Option<TableRead
     Some(reads)
 }
 
+/// Every table the statement reads, once per spelling; `None` when it does not parse.
+pub(crate) fn gather_spelled_reads(
+    sql: &str,
+    session_database: &str,
+) -> Option<Vec<RelationKey>> {
+    let parsed = parse_statements(sql);
+    let [statement] = parsed.statements.as_slice() else {
+        return None;
+    };
+    let mut walk = TableWalk::default();
+    let _ = statement.statement.visit(&mut walk);
+    let mut reads: Vec<RelationKey> = Vec::new();
+    for key in walk
+        .names
+        .iter()
+        .filter_map(|name| resolve_key(name, session_database))
+    {
+        if !reads.contains(&key) {
+            reads.push(key);
+        }
+    }
+    Some(reads)
+}
+
+/// The name of every CTE the statement defines, at any depth, lowercase.
+pub(crate) fn gather_cte_names(sql: &str) -> BTreeSet<String> {
+    struct Names(BTreeSet<String>);
+    impl Visitor for Names {
+        type Break = ();
+        fn pre_visit_query(&mut self, query: &Query) -> ControlFlow<()> {
+            for cte in query.with.iter().flat_map(|with| &with.cte_tables) {
+                self.0.insert(cte.alias.name.value.to_lowercase());
+            }
+            ControlFlow::Continue(())
+        }
+    }
+    let mut names = Names(BTreeSet::new());
+    for statement in &parse_statements(sql).statements {
+        let _ = statement.statement.visit(&mut names);
+    }
+    names.0
+}
+
+/// The relation a table name that is no CTE reads.
+pub(crate) fn resolve_key(
+    name: &[String],
+    session_database: &str,
+) -> Option<RelationKey> {
+    match name {
+        [table] => Some(RelationKey::new(session_database, table)),
+        [.., database, table] => Some(RelationKey::new(
+            &standardize_database_name(database),
+            table,
+        )),
+        [] => None,
+    }
+}
+
+/// The CTE names in scope during a walk. A name is a CTE inside the query its `WITH`
+/// belongs to: in the later CTEs of that `WITH`, its body, and their subqueries; in
+/// its own definition only when the `WITH` is recursive.
+#[derive(Default)]
+pub(crate) struct CteScopes {
+    frames: Vec<CteFrame>,
+}
+
+struct CteFrame {
+    /// In scope where the query starts.
+    outer: BTreeSet<String>,
+    /// Its own CTEs, lowercase, and the query of each.
+    names: Vec<String>,
+    queries: Vec<*const Query>,
+    recursive: bool,
+}
+
+impl CteScopes {
+    pub(crate) fn enter(&mut self, query: &Query) {
+        let outer = match self.frames.last() {
+            None => BTreeSet::new(),
+            Some(parent) => {
+                let position = parent
+                    .queries
+                    .iter()
+                    .position(|cte_query| std::ptr::eq(*cte_query, query));
+                let visible = match position {
+                    Some(at) if parent.recursive => &parent.names[..=at],
+                    Some(at) => &parent.names[..at],
+                    None => &parent.names[..],
+                };
+                let mut outer = parent.outer.clone();
+                outer.extend(visible.iter().cloned());
+                outer
+            }
+        };
+        let (names, queries, recursive) = match &query.with {
+            Some(with) => (
+                with.cte_tables
+                    .iter()
+                    .map(|cte| cte.alias.name.value.to_lowercase())
+                    .collect(),
+                with.cte_tables
+                    .iter()
+                    .map(|cte| &*cte.query as *const Query)
+                    .collect(),
+                with.recursive,
+            ),
+            None => (Vec::new(), Vec::new(), false),
+        };
+        self.frames.push(CteFrame {
+            outer,
+            names,
+            queries,
+            recursive,
+        });
+    }
+
+    pub(crate) fn leave(&mut self) {
+        self.frames.pop();
+    }
+
+    /// A one-part name that is a CTE here.
+    pub(crate) fn is_cte(&self, name: &[String]) -> bool {
+        let [table] = name else {
+            return false;
+        };
+        let table = table.to_lowercase();
+        self.frames.last().is_some_and(|frame| {
+            frame.outer.contains(&table) || frame.names.contains(&table)
+        })
+    }
+}
+
 #[derive(Default)]
 struct TableWalk {
     names: Vec<Vec<String>>,
-    ctes: BTreeSet<String>,
+    scopes: CteScopes,
 }
 
 impl Visitor for TableWalk {
     type Break = ();
 
     fn pre_visit_query(&mut self, query: &Query) -> ControlFlow<()> {
-        if let Some(with) = &query.with {
-            for cte in &with.cte_tables {
-                self.ctes.insert(cte.alias.name.value.to_lowercase());
-            }
-        }
+        self.scopes.enter(query);
+        ControlFlow::Continue(())
+    }
+
+    fn post_visit_query(&mut self, _query: &Query) -> ControlFlow<()> {
+        self.scopes.leave();
         ControlFlow::Continue(())
     }
 
     fn pre_visit_relation(&mut self, relation: &ObjectName) -> ControlFlow<()> {
-        let parts = relation
+        let parts: Vec<String> = relation
             .0
             .iter()
             .map(|part| match part {
@@ -667,12 +877,14 @@ impl Visitor for TableWalk {
                 other => other.to_string(),
             })
             .collect();
-        self.names.push(parts);
+        if !self.scopes.is_cte(&parts) {
+            self.names.push(parts);
+        }
         ControlFlow::Continue(())
     }
 }
 
-fn fold(key: &RelationKey) -> RelationKey {
+pub(crate) fn fold(key: &RelationKey) -> RelationKey {
     RelationKey::new(&key.database.to_lowercase(), &key.table.to_lowercase())
 }
 
@@ -736,6 +948,7 @@ fn describe_missing_tables(
             message,
             command: None,
             sql: String::new(),
+            models: Vec::new(),
         };
     }
     let mut models: Vec<(&ProjectNode, &RelationKey)> = found
@@ -755,7 +968,18 @@ fn describe_missing_tables(
         .iter()
         .map(|(_, read)| format!("{}.{}", read.database, read.table))
         .collect();
+    let all_seeds = models.iter().all(|(model, _)| model.kind == NodeKind::Seed);
     let message = match models.len() {
+        1 if all_seeds => format!(
+            "Cannot preview {}: seed {} is not loaded on target {} (no table {}).",
+            node.name, names[0], request.target, tables[0]
+        ),
+        count if all_seeds => format!(
+            "Cannot preview {}: {count} seeds are not loaded on target {} (no tables {}).",
+            node.name,
+            request.target,
+            tables.join(", ")
+        ),
         1 => format!(
             "Cannot preview {}: upstream model {} is not built on target {} (no table {}).",
             node.name, names[0], request.target, tables[0]
@@ -772,6 +996,7 @@ fn describe_missing_tables(
         .iter()
         .all(|(model, _)| model.kind == NodeKind::Model)
     {
+        _ if all_seeds => "seed",
         true => "run",
         false => "build",
     };
@@ -779,6 +1004,7 @@ fn describe_missing_tables(
         message,
         command: Some(format!("dbt {verb} --select {}", names.join(" "))),
         sql: String::new(),
+        models: models.iter().map(|(model, _)| model.id.clone()).collect(),
     }
 }
 
@@ -807,5 +1033,6 @@ fn describe_missing_own_table(
         ),
         command: Some(format!("dbt run --select {}", node.name)),
         sql: statement.statement.as_str().to_string(),
+        models: vec![node.id.clone()],
     })
 }

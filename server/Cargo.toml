@@ -4,7 +4,7 @@ members = ["crates/*", "bins/*", "spikes/engine-spike", "spikes/live-spike", "sp
 
 [workspace.package]
 edition = "2024"
-version = "0.4.1"
+version = "0.9.0"
 publish = false
 
 [workspace.dependencies]
@@ -28,6 +28,7 @@ s2-refactor = { path = "crates/s2-refactor" }
 s2-functions = { path = "crates/s2-functions" }
 s2-types = { path = "crates/s2-types" }
 s2-dbt = { path = "crates/s2-dbt" }
+s2-queryplan = { path = "crates/s2-queryplan" }
 
 # The user's fork (branch singlestore-dialect @ e5f8b4f7); becomes a pinned git rev once those commits are pushed.
 sqlparser = { path = "/home/jim/Documents/sqlparser-rs", features = ["visitor"] }

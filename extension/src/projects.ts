@@ -630,8 +630,11 @@ export class Projects implements vscode.Disposable {
 
   /** For keys that only apply in files of a dbt S2 project. */
   private updateEditorContext(): void {
-    const inProject = this.forUri(vscode.window.activeTextEditor?.document.uri) !== undefined;
+    const document = vscode.window.activeTextEditor?.document;
+    const inProject = this.forUri(document?.uri) !== undefined;
     void vscode.commands.executeCommand("setContext", "dbtS2.editorInProject", inProject);
+    const scratch = this.routeFor(document)?.scratch === true;
+    void vscode.commands.executeCommand("setContext", "dbtS2.editorScratch", scratch);
   }
 
   /** The project of the active editor, else one the user picks; undefined when none. */

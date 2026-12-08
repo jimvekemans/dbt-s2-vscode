@@ -2,7 +2,7 @@
   "name": "dbt-s2",
   "displayName": "dbt S2",
   "description": "Column-level lineage for dbt projects on SingleStore, offline, and rows from the warehouse when you go live.",
-  "version": "0.4.1",
+  "version": "0.9.0",
   "publisher": "dbt-s2",
   "private": true,
   "license": "UNLICENSED",
@@ -145,6 +145,35 @@
         "category": "dbt S2"
       },
       {
+        "command": "dbtS2.checkModel",
+        "title": "Check Model Against Warehouse",
+        "category": "dbt S2"
+      },
+      {
+        "command": "dbtS2.runScratch",
+        "title": "Run Statement at Cursor",
+        "category": "dbt S2",
+        "icon": "$(play)"
+      },
+      {
+        "command": "dbtS2.explain",
+        "title": "Explain Model",
+        "category": "dbt S2",
+        "icon": "$(type-hierarchy-sub)"
+      },
+      {
+        "command": "dbtS2.profile",
+        "title": "Profile Model",
+        "category": "dbt S2",
+        "icon": "$(dashboard)"
+      },
+      {
+        "command": "dbtS2.openRawPlan",
+        "title": "Open Raw Plan",
+        "category": "dbt S2",
+        "icon": "$(json)"
+      },
+      {
         "command": "dbtS2.previewCte",
         "title": "Preview CTE",
         "category": "dbt S2"
@@ -237,6 +266,18 @@
         {
           "command": "dbtS2.previewCteAtCursor",
           "when": "dbtS2.editorInProject && resourceExtname == .sql"
+        },
+        {
+          "command": "dbtS2.checkModel",
+          "when": "dbtS2.editorInProject && resourceExtname == .sql && !dbtS2.editorScratch"
+        },
+        {
+          "command": "dbtS2.runScratch",
+          "when": "dbtS2.editorScratch"
+        },
+        {
+          "command": "dbtS2.explain",
+          "when": "dbtS2.editorInProject && resourceExtname == .sql || dbtS2.editorScratch"
         },
         {
           "command": "dbtS2.previewCte",
@@ -366,6 +407,16 @@
       ],
       "view/title": [
         {
+          "command": "dbtS2.profile",
+          "when": "view == dbtS2.queryPlan",
+          "group": "navigation@1"
+        },
+        {
+          "command": "dbtS2.openRawPlan",
+          "when": "view == dbtS2.queryPlan",
+          "group": "navigation@2"
+        },
+        {
           "command": "dbtS2.reindex",
           "when": "view == dbtS2.lineage",
           "group": "navigation@9"
@@ -399,6 +450,11 @@
           "id": "dbtS2.columnTrace",
           "name": "Column Trace",
           "when": "dbtS2.active"
+        },
+        {
+          "id": "dbtS2.queryPlan",
+          "name": "Query Plan",
+          "when": "dbtS2.active"
         }
       ],
       "dbtS2Panel": [
@@ -422,6 +478,10 @@
       {
         "view": "dbtS2.columnTrace",
         "contents": "Put the cursor on a column in a model to see where it comes from and what it feeds."
+      },
+      {
+        "view": "dbtS2.queryPlan",
+        "contents": "While live, choose Explain above a model or a scratch SQL statement to see SingleStore's plan here."
       }
     ],
     "configuration": {
@@ -593,6 +653,18 @@
           "maximum": 600,
           "markdownDescription": "Seconds after which a preview is stopped, on the warehouse too.",
           "scope": "resource"
+        },
+        "dbtS2.live.fallbackTarget": {
+          "type": "string",
+          "default": "",
+          "markdownDescription": "A target of your dbt profile whose tables a preview reads when an upstream model is not built on the active target, for example the team's nightly build `run`. Empty: none; a missing upstream model is then computed on the fly, at most 20. Does not switch live mode on.",
+          "scope": "resource"
+        },
+        "dbtS2.live.checkOnSave": {
+          "type": "boolean",
+          "default": true,
+          "markdownDescription": "While live, ask SingleStore after each save of a model whether it accepts the model's SQL, and with which columns: its problems appear on the template, its types in hover. Does not switch live mode on.",
+          "scope": "resource"
         }
       }
     },
@@ -613,13 +685,24 @@
       {
         "command": "dbtS2.previewModel",
         "key": "alt+enter",
-        "when": "editorTextFocus && dbtS2.editorInProject && resourceExtname == .sql && !findWidgetVisible"
+        "when": "editorTextFocus && dbtS2.editorInProject && resourceExtname == .sql && !dbtS2.editorScratch && !findWidgetVisible"
       },
       {
         "command": "dbtS2.previewModel",
         "key": "ctrl+enter",
         "mac": "cmd+enter",
-        "when": "editorTextFocus && dbtS2.editorInProject && resourceExtname == .sql && !findWidgetVisible"
+        "when": "editorTextFocus && dbtS2.editorInProject && resourceExtname == .sql && !dbtS2.editorScratch && !findWidgetVisible"
+      },
+      {
+        "command": "dbtS2.runScratch",
+        "key": "alt+enter",
+        "when": "editorTextFocus && dbtS2.editorScratch && !findWidgetVisible"
+      },
+      {
+        "command": "dbtS2.runScratch",
+        "key": "ctrl+enter",
+        "mac": "cmd+enter",
+        "when": "editorTextFocus && dbtS2.editorScratch && !findWidgetVisible"
       },
       {
         "command": "dbtS2.previewCteAtCursor",

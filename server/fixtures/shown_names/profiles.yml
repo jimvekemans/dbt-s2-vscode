@@ -1,0 +1,12 @@
+shown_names:
+  target: default
+  outputs:
+    default:
+      type: singlestore
+      host: "{{ env_var('SHOWN_HOST') }}"
+      port: 3306
+      user: "{{ env_var('SHOWN_USER') }}"
+      password: "{{ env_var('SHOWN_PASS') }}"
+      database: "{{ env_var('SHOWN_DB') }}"
+      schema: "{{ env_var('SHOWN_USER') }}"
+      threads: 2

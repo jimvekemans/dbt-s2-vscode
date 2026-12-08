@@ -14,8 +14,10 @@ mod notes;
 mod options;
 mod packages;
 mod project;
+mod reads;
 mod reported;
 mod runtime;
+mod settings;
 mod snapshot;
 mod spans;
 
@@ -24,13 +26,22 @@ use std::path::PathBuf;
 pub use connection::ConnectionStatus;
 pub use environment::{
     EXPERIMENTAL_ADAPTERS_VARIABLE, EnvPlaceholder, gather_missing_env_vars,
-    gather_offline_environment, gather_profile_variables,
+    gather_offline_environment, gather_profile_variables, read_environment_variables,
+    reads_environment,
 };
 pub use notes::{COLUMNS_UNKNOWN_CODE, EngineNote, NoteLevel, take_engine_notes};
 pub use options::{
     EngineMessages, EngineOptions, PackageInstall, prepare_default_cache_dir,
 };
 pub use project::{EngineProject, EngineStats, MacroFact, MacroFactKind};
+
+/// Where each model lives under one target.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RelationNames {
+    pub target: String,
+    pub relations:
+        std::collections::BTreeMap<s2_project::NodeId, s2_catalog::RelationKey>,
+}
 
 /// The SQL the text on screen renders to, with the spans of that render.
 #[derive(Debug, Clone)]

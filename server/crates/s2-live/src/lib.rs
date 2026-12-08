@@ -6,7 +6,9 @@
 //! the caller hands in.
 
 mod apply;
+mod check;
 mod drift;
+mod explain;
 mod file;
 mod header;
 mod page;
@@ -15,6 +17,7 @@ mod report;
 mod shape;
 mod statement;
 mod sync;
+mod upstream;
 
 #[cfg(test)]
 mod preview_tests;
@@ -32,9 +35,17 @@ pub use apply::{
     CertainShare, SnapshotChanges, apply_snapshot_to_project, apply_warehouse_snapshot,
     measure_certain_share,
 };
+pub use check::{
+    CheckOutcome, ColumnDifference, EngineColumn, ErrorTarget, check_against_warehouse,
+    compare_engine_columns, find_near_text, locate_warehouse_error,
+};
 pub use drift::{
     AbsentColumn, DriftReport, MissingRelation, OutsideRelation, UndeclaredColumn,
     compare_declared_with_warehouse,
+};
+pub use explain::{
+    PlanFailure, ReadPlan, explain_resolved, explain_select, profile_resolved,
+    profile_select, render_profile_prompt,
 };
 pub use file::{
     SnapshotFileError, WarehouseAddress, prepare_snapshot_path,
@@ -53,13 +64,20 @@ pub use relations::{
     gather_relations_without_columns,
 };
 pub use report::{ReportContext, render_sync_report};
-pub use shape::{PreviewShape, ShapedPreview, shape_preview, shape_preview_statement};
+pub use shape::{
+    PreviewShape, ShapedPreview, shape_preview, shape_preview_statement,
+    shape_statement,
+};
 pub use statement::{
     CannotResolve, MainQueryCte, MissingTables, ResolvedStatement, StatementRequest,
     StatementScope, TableLookup, TableReads, TemplateSpot, VariantChoice,
     WarehouseTables, gather_main_query_ctes, gather_table_reads, resolve_statement,
 };
 pub use sync::sync_catalog;
+pub use upstream::{
+    INLINE_LIMIT, OnTheFly, SharedBuild, Substitution, UpstreamPolicy,
+    describe_substitutions,
+};
 
 /// A relation sync reads, and why: a source declares it, a macro asked about it, or
 /// both.

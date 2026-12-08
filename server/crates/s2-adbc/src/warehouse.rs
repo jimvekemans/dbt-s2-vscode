@@ -1,7 +1,6 @@
 //! `AdbcWarehouse`: two lazily opened sessions, one statement at a time on each.
 
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
-use std::thread;
 use std::time::{Duration, Instant};
 
 use arrow::datatypes::SchemaRef;
@@ -22,11 +21,7 @@ use crate::uri::{ConnectionPlan, prepare_connection};
 
 /// Describe and session setup have no limits of their own.
 const SETUP_TIMEOUT: Duration = Duration::from_secs(60);
-/// While a stop is pending, the cancel is sent again this often: a cancel that
-/// reaches the server before the statement does finds nothing to kill.
-const CANCEL_REPEAT: Duration = Duration::from_millis(200);
-
-type SharedConnection = Arc<Mutex<Box<dyn Connection>>>;
+pub(crate) type SharedConnection = Arc<Mutex<Box<dyn Connection>>>;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ConnectTimings {
@@ -57,78 +52,126 @@ struct Session {
     last_used: Instant,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum StopRequest {
-    Cancel,
-    Timeout(Duration),
-    /// A cap was reached: the rest of the result is not wanted.
-    EarlyEnd,
-}
+/// What runs a statement under its watchdog. `watch` and `finish` are private here, so
+/// `run_watched` is the only way to run one: it ends the watchdog however the statement
+/// ends.
+mod run {
+    use std::sync::{Arc, Condvar, Mutex};
+    use std::thread;
+    use std::time::{Duration, Instant};
 
-#[derive(Default)]
-struct RunState {
-    stop: Option<StopRequest>,
-    done: bool,
-}
+    use super::{SharedConnection, lock, wait};
 
-/// Shared between the statement's thread, its watchdog and `cancel_running`.
-struct RunControl {
-    connection: SharedConnection,
-    state: Mutex<RunState>,
-    wake: Condvar,
-}
+    /// While a stop is pending, the cancel is sent again this often: a cancel that
+    /// reaches the server before the statement does finds nothing to kill.
+    const CANCEL_REPEAT: Duration = Duration::from_millis(200);
 
-impl RunControl {
-    fn new(connection: SharedConnection) -> RunControl {
-        RunControl {
-            connection,
-            state: Mutex::new(RunState::default()),
-            wake: Condvar::new(),
-        }
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub(crate) enum StopRequest {
+        Cancel,
+        Timeout(Duration),
+        /// A cap was reached: the rest of the result is not wanted.
+        EarlyEnd,
     }
 
-    /// Asks for a stop (the first request wins) and cancels on the server at once.
-    fn stop(&self, request: StopRequest) {
-        {
-            let mut state = lock(&self.state);
-            state.stop.get_or_insert(request);
-        }
-        self.wake.notify_all();
-        let _ = lock(&self.connection).cancel();
+    #[derive(Default)]
+    struct RunState {
+        stop: Option<StopRequest>,
+        done: bool,
     }
 
-    fn finish(&self) {
-        lock(&self.state).done = true;
-        self.wake.notify_all();
+    /// Shared between the statement's thread, its watchdog and `cancel_running`.
+    pub(crate) struct RunControl {
+        connection: SharedConnection,
+        state: Mutex<RunState>,
+        wake: Condvar,
     }
 
-    fn stop_requested(&self) -> Option<StopRequest> {
-        lock(&self.state).stop
-    }
-
-    /// Runs on its own thread: stops the statement at its timeout, and repeats the
-    /// cancel while a stop is pending and the statement has not ended.
-    fn watch(&self, timeout: Duration) {
-        let started = Instant::now();
-        let mut state = lock(&self.state);
-        while !state.done && state.stop.is_none() {
-            let left = timeout.saturating_sub(started.elapsed());
-            if left.is_zero() {
-                state.stop = Some(StopRequest::Timeout(started.elapsed()));
-                break;
+    impl RunControl {
+        pub(crate) fn new(connection: SharedConnection) -> RunControl {
+            RunControl {
+                connection,
+                state: Mutex::new(RunState::default()),
+                wake: Condvar::new(),
             }
-            state = wait(&self.wake, state, left);
         }
-        while !state.done {
-            drop(state);
+
+        /// Asks for a stop (the first request wins) and cancels on the server at once.
+        pub(crate) fn stop(&self, request: StopRequest) {
+            {
+                let mut state = lock(&self.state);
+                state.stop.get_or_insert(request);
+            }
+            self.wake.notify_all();
             let _ = lock(&self.connection).cancel();
-            state = lock(&self.state);
-            if !state.done {
-                state = wait(&self.wake, state, CANCEL_REPEAT);
+        }
+
+        fn finish(&self) {
+            lock(&self.state).done = true;
+            self.wake.notify_all();
+        }
+
+        pub(crate) fn stop_requested(&self) -> Option<StopRequest> {
+            lock(&self.state).stop
+        }
+
+        /// Runs on its own thread: stops the statement at its timeout, and repeats the
+        /// cancel while a stop is pending and the statement has not ended.
+        fn watch(&self, timeout: Duration) {
+            let started = Instant::now();
+            let mut state = lock(&self.state);
+            while !state.done && state.stop.is_none() {
+                let left = timeout.saturating_sub(started.elapsed());
+                if left.is_zero() {
+                    state.stop = Some(StopRequest::Timeout(started.elapsed()));
+                    break;
+                }
+                state = wait(&self.wake, state, left);
+            }
+            while !state.done {
+                drop(state);
+                let _ = lock(&self.connection).cancel();
+                state = lock(&self.state);
+                if !state.done {
+                    state = wait(&self.wake, state, CANCEL_REPEAT);
+                }
             }
         }
     }
+
+    /// Runs `work` under a watchdog that enforces the timeout, with the run reachable
+    /// through `running` for a cancel. However `work` ends, a panic included, the watchdog
+    /// is told and the run is no longer reachable.
+    pub(crate) fn run_watched<T>(
+        running: &Mutex<Option<Arc<RunControl>>>,
+        control: &Arc<RunControl>,
+        timeout: Duration,
+        work: impl FnOnce() -> T,
+    ) -> T {
+        struct Finish<'a> {
+            running: &'a Mutex<Option<Arc<RunControl>>>,
+            control: &'a RunControl,
+        }
+        impl Drop for Finish<'_> {
+            fn drop(&mut self) {
+                self.control.finish();
+                *lock(self.running) = None;
+            }
+        }
+        *lock(running) = Some(control.clone());
+        thread::scope(|scope| {
+            let watchdog = scope.spawn(|| control.watch(timeout));
+            let outcome = {
+                let _finish = Finish { running, control };
+                work()
+            };
+            let _ = watchdog.join();
+            outcome
+        })
+    }
 }
+
+pub(crate) use run::{RunControl, StopRequest, run_watched};
 
 impl AdbcWarehouse {
     /// Loads the driver (once per process), checks the connection string and
@@ -344,15 +387,9 @@ impl AdbcWarehouse {
             .set_sql_query(sql)
             .map_err(|error| self.read_failure(&Failure::Adbc(error)))?;
         let control = Arc::new(RunControl::new(connection.clone()));
-        *lock(&slot.running) = Some(control.clone());
-        let outcome = thread::scope(|scope| {
-            let watchdog = scope.spawn(|| control.watch(timeout));
-            let outcome = work(statement.as_mut(), &control);
-            control.finish();
-            let _ = watchdog.join();
-            outcome
+        let outcome = run_watched(&slot.running, &control, timeout, || {
+            work(statement.as_mut(), &control)
         });
-        *lock(&slot.running) = None;
         drop(statement);
         match (outcome, control.stop_requested()) {
             (Ok(value), _) => Ok(value),

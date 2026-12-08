@@ -20,6 +20,29 @@ pub struct RenderSpans {
     /// Raw template text copied to the output; `rendered` is in raw-render coordinates,
     /// so later edits to the SQL (ephemeral CTE injection) can move it.
     pub literal_runs: Vec<SpanPair>,
+    /// Recorded with the literal runs of the same render.
+    pub environment: EnvironmentRead,
+}
+
+/// What a render read from the environment.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum EnvironmentRead {
+    /// Not recorded: counts as read from the start.
+    #[default]
+    Unknown,
+    Never,
+    /// The first read.
+    At {
+        /// The length of the output so far, counted as `literal_runs` count it.
+        offset: usize,
+        /// How many of the `calls` macro calls had ended by then.
+        calls_before: usize,
+        calls: usize,
+        /// The output written since the last of those calls ended.
+        after_previous: usize,
+        /// What it asked for, when it asked for one variable.
+        variable: Option<String>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -42,6 +65,10 @@ pub struct SourceMap {
     block_literals: Vec<TextSpan>,
     /// Compiled spans copied from template text, sorted.
     copied: Vec<TextSpan>,
+    /// From where Jinja's output is shown as the tags that wrote it; none when the
+    /// render never read the environment.
+    environment_from: Option<usize>,
+    environment_variable: Option<String>,
 }
 
 impl SourceMap {
@@ -62,22 +89,30 @@ impl SourceMap {
                 macro_calls: Vec::new(),
                 block_literals: Vec::new(),
                 copied: vec![whole],
+                environment_from: None,
+                environment_variable: None,
             };
         }
 
-        let mut macro_calls: Vec<SpanPair> =
-            rebase_macro_calls(spans, template, compiled)
-                .iter()
-                .filter(|call| {
-                    template
-                        .get(call.template.start..call.template.end)
+        let rebased = rebase_macro_calls(spans, template, compiled);
+        let environment_from =
+            locate_first_read(&spans.environment, &rebased, template, compiled);
+        let environment_variable = match &spans.environment {
+            EnvironmentRead::At { variable, .. } => variable.clone(),
+            _ => None,
+        };
+        let mut macro_calls: Vec<SpanPair> = rebased
+            .iter()
+            .filter(|call| {
+                template
+                    .get(call.template.start..call.template.end)
+                    .is_some()
+                    && compiled
+                        .get(call.rendered.start..call.rendered.end)
                         .is_some()
-                        && compiled
-                            .get(call.rendered.start..call.rendered.end)
-                            .is_some()
-                })
-                .copied()
-                .collect();
+            })
+            .copied()
+            .collect();
         macro_calls.sort_by_key(|call| call.rendered.start);
         let (blocks, expressions): (Vec<SpanPair>, Vec<SpanPair>) = macro_calls
             .iter()
@@ -104,7 +139,81 @@ impl SourceMap {
             macro_calls,
             block_literals,
             copied,
+            environment_from,
+            environment_variable,
         }
+    }
+
+    /// Whether the render read the environment at all.
+    pub fn reads_environment(&self) -> bool {
+        self.environment_from.is_some()
+    }
+
+    /// Whether `compiled` starts where the environment was read or after.
+    pub fn is_read_before(&self, compiled: TextSpan) -> bool {
+        self.environment_from
+            .is_some_and(|from| compiled.start >= from)
+    }
+
+    /// What the first read of the environment asked for, when it asked for one variable.
+    pub fn environment_variable(&self) -> Option<&str> {
+        self.environment_variable.as_deref()
+    }
+
+    /// The compiled text at `span` as a card shows it: literal text as it is; what
+    /// Jinja wrote before the first read of the environment as compiled; what it wrote
+    /// from then on as the tags that wrote it, or `{{ … }}` where no tag is known.
+    pub fn show_compiled(
+        &self,
+        template: &str,
+        compiled: &str,
+        span: TextSpan,
+    ) -> String {
+        let text_of =
+            |span: TextSpan| compiled.get(span.start..span.end).unwrap_or_default();
+        let Some(from) = self.environment_from else {
+            return text_of(span).to_string();
+        };
+        let mut shown = String::new();
+        let mut at = span.start;
+        for produced in self.gather_produced_spans(compiled.len()) {
+            let start = produced.start.max(from).max(span.start);
+            let end = produced.end.min(span.end);
+            if start >= end {
+                continue;
+            }
+            shown.push_str(text_of(TextSpan::new(at, start)));
+            shown.push_str(&self.describe_tags(template, TextSpan::new(start, end)));
+            at = end;
+        }
+        shown.push_str(text_of(TextSpan::new(at, span.end)));
+        shown
+    }
+
+    /// The tags whose output overlaps `produced`; `{{ … }}` for what no call of its own
+    /// wrote (a block's body, injected text: the fork records that as a call with no
+    /// template text).
+    fn describe_tags(&self, template: &str, produced: TextSpan) -> String {
+        let mut tags = String::new();
+        let mut cursor = produced.start;
+        let expressions = self.macro_calls.iter().filter(|call| {
+            anchor::overlaps(call.rendered, produced)
+                && !anchor::is_block_call(template, call.template)
+        });
+        for call in expressions {
+            if call.rendered.start > cursor {
+                tags.push_str(UNKNOWN_TAG);
+            }
+            let written = template
+                .get(call.template.start..call.template.end)
+                .filter(|written| !written.is_empty());
+            tags.push_str(written.unwrap_or(UNKNOWN_TAG));
+            cursor = cursor.max(call.rendered.end);
+        }
+        if cursor < produced.end {
+            tags.push_str(UNKNOWN_TAG);
+        }
+        tags
     }
 
     /// The parts of the compiled SQL of `compiled_len` bytes that are not template
@@ -177,6 +286,56 @@ impl SourceMap {
             .map(|call| call.rendered)
             .collect()
     }
+}
+
+/// What a card shows of text no tag can be named for.
+pub const UNKNOWN_TAG: &str = "{{ … }}";
+
+/// The compiled offset from which Jinja's output is shown as its tags: none when the
+/// render never read the environment, 0 when it did not say where. The read is placed
+/// from the call that ended before it, so what a block the fork does not record wrote
+/// is after it; the start of the next call moves it earlier, never later.
+fn locate_first_read(
+    read: &EnvironmentRead,
+    calls: &[SpanPair],
+    template: &str,
+    compiled: &str,
+) -> Option<usize> {
+    let EnvironmentRead::At {
+        calls_before,
+        calls: recorded,
+        after_previous,
+        ..
+    } = read
+    else {
+        return match read {
+            EnvironmentRead::Never => None,
+            _ => Some(0),
+        };
+    };
+    let is_found = |call: &SpanPair| {
+        template
+            .get(call.template.start..call.template.end)
+            .is_some()
+            && compiled
+                .get(call.rendered.start..call.rendered.end)
+                .is_some()
+    };
+    if *recorded != calls.len() {
+        return Some(0);
+    }
+    let after_read = match calls_before.checked_sub(1).map(|previous| &calls[previous])
+    {
+        Some(previous) if !is_found(previous) => return Some(0),
+        Some(previous) => previous.rendered.end + after_previous,
+        None => *after_previous,
+    };
+    let before_next = match calls.get(*calls_before) {
+        Some(next) if !is_found(next) => return Some(0),
+        Some(next) => next.rendered.start,
+        None => compiled.len(),
+    };
+    Some(after_read.min(before_next))
 }
 
 /// Where dbt pastes the model's own render when it puts ephemeral CTEs in front of a

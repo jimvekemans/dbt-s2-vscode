@@ -14,7 +14,7 @@ use s2_adbc::{
 use s2_engine::{
     ConnectionStatus, EngineOptions, EngineProject, gather_profile_variables,
 };
-use s2_lsp::{ConnectRequest, WarehouseConnector};
+use s2_lsp::{ConnectRequest, SharedBuildRequest, WarehouseConnector};
 use s2_warehouse::{
     Channel, ConnectionDetails, PrintSqlWarehouse, QueryLimits, SessionDetails,
     SessionSetup, StatementLog, Warehouse, WarehouseError, WarehouseIdentity,
@@ -49,6 +49,21 @@ impl WarehouseConnector for AdbcConnector {
         let warehouse = AdbcWarehouse::connect(&request.details, &driver, &setup)?;
         warehouse.identify()?;
         Ok(Arc::new(warehouse))
+    }
+
+    fn read_shared_build(
+        &self,
+        request: &SharedBuildRequest,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<s2_live::SharedBuild, String> {
+        let ask = crate::relations::SharedBuildAsk {
+            project_dir: &request.project_dir,
+            profiles_dir: request.profiles_dir.as_deref(),
+            vars: request.vars.as_deref(),
+            target: &request.target,
+            cache_dir: &request.cache_dir,
+        };
+        crate::relations::read_shared_build(&ask, cancelled)
     }
 }
 

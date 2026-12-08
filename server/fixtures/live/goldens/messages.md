@@ -2,7 +2,8 @@
 
 Golden texts for M6. Tests compare against these blocks verbatim (the text inside each fence).
 Names come from the `live_shop` fixture. Words that never appear in any of them: ADBC, Arrow,
-sidecar, snapshot.
+sidecar. The word snapshot appears only where it names a dbt snapshot of the project
+(`run-statement-model`), never for what dbt S2 itself stores.
 
 Numbers use a comma for thousands. Times: `0.4 s` below ten seconds, `12 s` from ten, `1 min 05 s`
 from sixty. Segments of a result header are joined by ` · `.
@@ -179,6 +180,17 @@ Cannot preview order_payments: 2 upstream models are not built on target default
 dbt run --select stg_orders stg_payments
 ```
 
+## seed-missing
+
+A missing seed is named as a seed, with the command that loads it. Several seeds: `N seeds
+are not loaded … (no tables …)`; seeds and models together keep the wording of
+upstream-missing-several, with `dbt build`.
+
+```
+Cannot preview customer_orders: seed regions is not loaded on target default (no table dbt_s2_fixture.regions).
+dbt seed --select regions
+```
+
 ## source-missing
 
 A missing source comes before missing models: no dbt command builds it.
@@ -243,6 +255,88 @@ one since.
 The connection changed since you were asked: it is now 127.0.0.1:3307 as dbt_s2_dev. Go live again to confirm it.
 ```
 
+## save-not-read
+
+A check, explain, profile or preview asked before its file's save was read waits for it, at
+most 5 s. When the save is still not read then, nothing is sent and the request is answered
+with this.
+`{file}` is the file's path in the project.
+
+```
+Not sent: {file} changed since dbt S2 last read the project. Try again once it is read.
+```
+
+## save-not-compiling
+
+The same, for a request (a preview too) whose file's save was read and not served because the
+project does not compile, or because the project cannot be read at all: it is answered when it
+is asked, or as soon as that is known, without waiting out the 5 s. A request whose save is
+still to be read waits for that reading. Nothing is ever sent or answered from a reading
+older than the save.
+
+```
+Not sent: {file} changed since dbt S2 last read the project, and the project does not compile now. Fix what Problems shows, then try again.
+```
+
+## live-crash
+
+The answer to a preview, check, scratch run, explain or profile that failed inside dbt S2
+itself; the log has the reason, and the next request is answered as usual.
+
+```
+dbt S2 failed while answering this request; the log says why.
+```
+
+## run-statement-none
+
+Which statement *Run Statement* (and *Explain* in a scratch file) runs: the request carries the
+cursor's line and character. The statement the cursor is in runs, from its first word to its
+`;`. Outside any statement (a blank line, a comment, after a `;`) the nearest statement above
+runs; when there is none above, the first one below. So in `select 'A'; select 'B'` the one
+the cursor is in runs, and a cursor on a comment that opens the file runs the first
+statement. Only a file without any statement answers, with the sentence below (while a Jinja
+tag is open, with `run-statement-open-tag`):
+
+```
+There is no SQL statement in this file.
+```
+
+## run-statement-open-tag
+
+While a Jinja tag of the file is not closed, no statement can be told apart: that is not a
+file without statements.
+
+```
+Not run: a Jinja tag in this file is not closed. Close it, then run the statement.
+```
+
+## run-statement-not-read
+
+*Run Statement* in a `.sql` file inside the project, before the project has been read: it
+cannot be told from a model or a snapshot yet, so nothing is sent. Files outside the project
+are not affected. When the project could not be read, the sentence of that failure is
+given instead (`dbt S2 could not read the project, so there is no lineage yet. <why>`).
+
+```
+dbt S2 is still reading the project; try again when it is ready.
+```
+
+## run-statement-model
+
+*Run Statement* runs a statement of a `.sql` file that is no model and no snapshot of the
+project: scratch files, analyses, singular tests, files outside the project. For a model or a
+snapshot (`{kind}` is `model` or `snapshot`), nothing is sent and it answers:
+
+```
+{file} is a {kind} of this project: use Preview Model to see its rows.
+```
+
+## run-statement-not-sql
+
+```
+{file} is not a SQL file: Run Statement runs statements of .sql files.
+```
+
 ## refused-statement
 
 Shown in the Results panel in place of rows, with the reason from the guard.
@@ -278,12 +372,37 @@ MySQL server version".
 Syntax error near 'form stg_orders o' (SingleStore 1064)
 ```
 
+## diagnostic-upstream-on-the-fly
+
+When the name SingleStore refuses is not in the checked model's SQL but in the SQL of an
+upstream model computed on the fly: on the `ref(...)` through which that model is read (the
+first line when there is none), the engine's text followed by this.
+
+```
+Unknown column 'nosuch_up' in 'field list' (SingleStore 1054). It is in stg_customers, which dbt S2 computed on the fly because it is not built.
+```
+
 ## diagnostic-lineage-differs
 
 On the model's first line. Severity warning.
 
 ```
 Lineage differs from the warehouse: dbt S2 traced 5 columns, SingleStore returns 6. Not traced: note.
+```
+
+## shared-build-not-used
+
+One log line, when the shared build under `dbtS2.live.fallbackTarget` cannot be read. Its
+answer, a failure included, is kept until the project is read again in full, `dbt_project.yml`
+or a `profiles.yml` is saved in the editor, or the setting changes, so the line is written
+once per failure kept, and says when dbt S2 asks again. A `profiles.yml` outside the project
+(`~/.dbt`) is not watched: dbt S2: Reindex Project reads it again. The child `dbt-s2
+relations` gets 30 s; after that it is stopped and counts as failed. A request cancelled
+before the look-up starts or while it runs does not start it or stops it, and logs and keeps
+nothing. On the command line the line is printed without its last sentence:
+
+```
+The shared build is not used: dbt-s2 relations gave no answer within 30 s and was stopped. Missing upstream models are computed on the fly. dbt S2 asks again when dbt_project.yml or a profiles.yml is saved in the editor, when the project is read again in full (dbt S2: Reindex Project, which also reads a profiles.yml outside the project) or when dbtS2.live.fallbackTarget changes.
 ```
 
 ## upstream-cap
@@ -297,6 +416,43 @@ dbt run --select stg_customers stg_orders stg_payments
 
 The command lists every missing model in dependency order (three shown here).
 
+## upstream-cte-name-taken
+
+A model computed on the fly becomes the CTE `__s2__<model>`; when the statement already has a
+CTE of that name, nothing is sent.
+
+```
+Cannot preview customer_orders: it has a CTE named __s2__stg_customers, the name dbt S2 gives stg_customers when it computes it on the fly; rename that CTE.
+```
+
+## upstream-cte-name-taken-upstream
+
+The same, when the CTE is in an upstream model's SQL: the sentence names the model that
+holds it.
+
+```
+Cannot preview customer_orders: upstream model up has a CTE named __s2__up, the name dbt S2 gives up when it computes it on the fly; rename that CTE.
+```
+
+## upstream-case
+
+A missing table is the model whose table it spells exactly; without one, the only model whose
+table matches it without case. With several such, nothing is sent.
+
+```
+Cannot preview customer_orders: dbt_s2_fixture.DUP may be the table of Dup or of dup, whose names differ only in case; write it as one of them spells it.
+```
+
+## upstream-cycle
+
+The models computed on the fly stand in the order of the tables each one's compiled SQL reads.
+When they read each other's tables, nothing is sent, and the sentence names the models on
+that cycle, not the ones that only read it.
+
+```
+Cannot preview customer_orders: upstream models aa_mid and zz_base read each other's tables, so they cannot be computed on the fly.
+```
+
 ## profile-prompt
 
 Modal. Button: `Run and profile`.
@@ -305,6 +461,52 @@ Modal. Button: `Run and profile`.
 Profile customer_orders?
 
 This runs the whole query: about 400,000 rows are read and then discarded. It stops after 120 s.
+```
+
+## plan-header-unsaved
+
+The header of an explain or a profile, when the editor holds changes that are not saved: the
+request says so, the plan is of the saved file, and the header ends as a preview's does.
+
+```
+order_payments · default · plan · 0.1 s · last saved version
+```
+
+## plan-too-deep
+
+In the Query Plan view, when SingleStore's plan nests more steps than dbt S2 reads.
+
+```
+SingleStore's plan could not be read: the plan is more than 1,000 steps deep, the most dbt S2 reads.
+```
+
+## plan-too-nested
+
+The same view, when the plan holds a value that nests more brackets than dbt S2 reads, whatever
+the value is: it is not counted in steps.
+
+```
+SingleStore's plan could not be read: the plan nests more than 2,008 levels of brackets, the most dbt S2 reads.
+```
+
+## profile-not-explained
+
+A profile runs only the statement its question described: the answer of an explain carries a
+token for the statement it explained, and the profile request carries it back.
+
+```
+Not run: a profile runs only a statement that was explained first. Explain it, then profile it.
+```
+
+## profile-changed
+
+When the model (or the scratch statement: `{model}` is then `the statement`) resolves to
+another statement than the one explained, or the connection is another one, nothing is sent.
+The token covers the statement and the connection (target, address, user, database) it was
+explained on. A model computed on the fly that changed is among what the model reads.
+
+```
+Not run: {model}, what it reads or the connection changed since it was explained. Explain it again, then profile it.
 ```
 
 ## refusal reasons

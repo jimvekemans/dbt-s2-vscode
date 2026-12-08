@@ -800,3 +800,61 @@ fn reading_check_passes_on_the_local_warehouse() {
         Ok(())
     );
 }
+
+// ----------------------------------------------------------------------------------
+// No server: a connection that holds nothing
+// ----------------------------------------------------------------------------------
+
+struct EmptyConnection;
+
+impl dbt_adbc::Connection for EmptyConnection {
+    fn new_statement(
+        &mut self,
+    ) -> adbc_core::error::Result<Box<dyn dbt_adbc::Statement>> {
+        Err(AdbcError::with_message_and_status(
+            "no statements here",
+            Status::NotImplemented,
+        ))
+    }
+
+    fn cancel(&mut self) -> adbc_core::error::Result<()> {
+        Ok(())
+    }
+
+    fn commit(&mut self) -> adbc_core::error::Result<()> {
+        Ok(())
+    }
+
+    fn rollback(&mut self) -> adbc_core::error::Result<()> {
+        Ok(())
+    }
+}
+
+#[test]
+fn a_panic_in_a_statement_ends_its_watchdog_and_frees_the_session() {
+    use crate::warehouse::{RunControl, SharedConnection, run_watched};
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+    use std::sync::{Arc, Mutex, mpsc};
+
+    let connection: SharedConnection = Arc::new(Mutex::new(Box::new(EmptyConnection)));
+    let running = Arc::new(Mutex::new(None));
+    let control = Arc::new(RunControl::new(connection));
+    let (ended, answers) = mpsc::channel();
+    let (slot, run) = (running.clone(), control.clone());
+    thread::spawn(move || {
+        let outcome = catch_unwind(AssertUnwindSafe(|| {
+            run_watched(&slot, &run, Duration::from_millis(100), || {
+                panic!("the statement failed on purpose")
+            })
+        }));
+        let _ = ended.send(outcome.is_err());
+    });
+    let panicked = answers
+        .recv_timeout(Duration::from_secs(5))
+        .expect("the watchdog never ended: the run waits for it for good");
+    assert!(panicked, "the panic reaches the caller");
+    assert!(
+        running.lock().unwrap().is_none(),
+        "the session is free again"
+    );
+}

@@ -27,6 +27,16 @@ fn setting(key: &str, item: Option<&str>) -> Place {
     }
 }
 
+/// The settings the chunk rules need: one the snapshot did not keep, because something
+/// that reads the environment set it, silences them for the model.
+const CHUNK_SETTINGS: [&str; 5] = [
+    "chunks",
+    "unique_key",
+    "chunk_output_by",
+    "incremental_strategy",
+    "materialized",
+];
+
 fn is_table(node: &ProjectNode) -> bool {
     matches!(
         node.config.materialization,
@@ -39,6 +49,9 @@ pub(crate) fn check_chunk_setup(
     node: &ProjectNode,
     _lineage: &NodeLineage,
 ) -> Vec<Finding> {
+    if node.config.has_dropped(&CHUNK_SETTINGS) {
+        return Vec::new();
+    }
     let config = &node.config;
     if !is_rebuilt_in_chunks(node)
         || config.incremental_strategy.as_deref() == Some("microbatch")
@@ -204,6 +217,8 @@ pub(crate) fn check_table_keys(node: &ProjectNode) -> Vec<Finding> {
     if !is_table(node) {
         return Vec::new();
     }
+    // A finding is made only when none of the settings it reads was dropped.
+    let kept = |keys: &[&str]| !config.has_dropped(keys);
     let model = node.name.as_str();
     let reference = config.table_kind == TableKind::Reference;
     let columnstore = config.storage == Storage::Columnstore;
@@ -223,7 +238,8 @@ pub(crate) fn check_table_keys(node: &ProjectNode) -> Vec<Finding> {
             Some((&config.unique_table_key, ShardKeyFrom::UniqueTableKey))
         }
         _ => None,
-    };
+    }
+    .filter(|_| kept(&["shard_key", "reference"]));
     let mut refused_1744 = false;
     if let Some((shard_key, from)) = shard_key {
         let mut unique: Vec<(&str, &Vec<String>)> = Vec::new();
@@ -233,6 +249,7 @@ pub(crate) fn check_table_keys(node: &ProjectNode) -> Vec<Finding> {
         if from == ShardKeyFrom::ShardKey
             && !config.unique_table_key.is_empty()
             && fold(&config.unique_table_key) != fold(&config.primary_key)
+            && kept(&["primary_key"])
         {
             unique.push(("unique_table_key", &config.unique_table_key));
         }
@@ -263,7 +280,12 @@ pub(crate) fn check_table_keys(node: &ProjectNode) -> Vec<Finding> {
         && !config.unique_table_key.is_empty()
         && fold(&config.primary_key) != fold(&config.unique_table_key)
         && (config.primary_key.len() > 1 || config.unique_table_key.len() > 1);
-    if two_unique_keys && columnstore && !reference && !refused_1744 {
+    if two_unique_keys
+        && columnstore
+        && !reference
+        && !refused_1744
+        && kept(&["shard_key", "reference", "storage_type"])
+    {
         findings.push(refused(
             "primary_key",
             messages::table_keys_two_unique_keys(),
@@ -273,7 +295,8 @@ pub(crate) fn check_table_keys(node: &ProjectNode) -> Vec<Finding> {
         .indexes
         .iter()
         .any(|index| index.unique == Uniqueness::Unique);
-    if unique_index && columnstore && !reference {
+    if unique_index && columnstore && !reference && kept(&["reference", "storage_type"])
+    {
         findings.push(refused("indexes", messages::table_keys_unique_index(model)));
     }
     if !config.fulltext_key.is_empty() && config.storage == Storage::Rowstore {

@@ -2,30 +2,40 @@
 //! its request when the rows are in, the statement was refused or failed, or the
 //! request was cancelled. The main thread never waits on it.
 
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use crossbeam_channel::{Receiver, Sender};
 use lsp_server::{ErrorCode, RequestId, Response};
+use lsp_types::MessageType;
 use s2_live::{
-    CannotResolve, HeaderFacts, PreviewEnd, ResolvedStatement, SavedState,
-    StatementRequest, StatementScope, TemplateSpot, VariantChoice, WarehouseTables,
-    describe_rejection, render_result_header, resolve_statement,
-    shape_preview_statement, shape_result_page,
+    CannotResolve, HeaderFacts, INLINE_LIMIT, OnTheFly, PreviewEnd, ResolvedStatement,
+    SavedState, SharedBuild, StatementRequest, StatementScope, TemplateSpot,
+    UpstreamPolicy, VariantChoice, WarehouseTables, describe_rejection,
+    render_result_header, resolve_statement, shape_preview_statement,
+    shape_result_page, shape_statement,
 };
 use s2_project::NodeId;
 use s2_warehouse::{
-    Channel, ConnectionDetails, QueryLimits, QueryResult, Warehouse, WarehouseError,
+    Channel, ConnectionDetails, QueryLimits, QueryResult, ReadOnlySql, Warehouse,
+    WarehouseError,
 };
 
 use crate::analysis::Analysis;
+use crate::buffer::describe_panic;
+use crate::check::{CheckDone, CheckJob, run_check};
+use crate::plan::{PlanJob, run_plan};
 use crate::protocol::{
     CellKind, PreviewOutcome, PreviewParams, PreviewProblem, PreviewResult,
     PreviewScope, RenderVariantName, ResultCell, ResultColumn, ResultPage,
 };
 use crate::reports::name_of_variant;
+use crate::scratch_run::ScratchStatement;
 use crate::worker::WorkerEvent;
+use crate::{SharedBuildRequest, WarehouseConnector};
+use s2_warehouse::prepare_read_only_statement;
 
 /// When a cancel is sent again while the statement has not ended: a cancel that
 /// arrives before the statement reaches the server finds nothing to stop. After the
@@ -85,9 +95,33 @@ impl CancelToken {
         lock(&self.state).cancelled
     }
 
-    fn finish(&self) {
+    pub(crate) fn finish(&self) {
         lock(&self.state).finished = true;
         self.wake.notify_all();
+    }
+
+    /// Runs `work` while a second thread cancels it on the server once the token is
+    /// cancelled; the watch ends however `work` ends, a panic included.
+    pub(crate) fn run_watched<T>(
+        &self,
+        warehouse: &dyn Warehouse,
+        work: impl FnOnce() -> T,
+    ) -> T {
+        struct Finish<'a>(&'a CancelToken);
+        impl Drop for Finish<'_> {
+            fn drop(&mut self) {
+                self.0.finish();
+            }
+        }
+        std::thread::scope(|scope| {
+            let watcher = scope.spawn(|| self.watch(warehouse));
+            let outcome = {
+                let _finish = Finish(self);
+                work()
+            };
+            let _ = watcher.join();
+            outcome
+        })
     }
 
     /// Until the statement ends: once cancelled, cancels it on the server, again and
@@ -115,6 +149,75 @@ impl CancelToken {
     }
 }
 
+/// Where models live under the fallback target: asked once per target, a failure
+/// included, again after the project was read whole.
+pub struct SharedBuilds {
+    pub connector: Arc<dyn WarehouseConnector>,
+    /// `target` is filled in per request.
+    pub ask: SharedBuildRequest,
+    kept: Mutex<Option<KeptSharedBuild>>,
+}
+
+struct KeptSharedBuild {
+    target: String,
+    full_reads: u64,
+    answer: Result<SharedBuild, String>,
+}
+
+/// Whether the answer was asked for now or kept from before.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Asked {
+    Now,
+    Before,
+    /// The request was cancelled: nothing is kept, nothing is logged.
+    Cancelled,
+}
+
+impl SharedBuilds {
+    pub fn new(
+        connector: Arc<dyn WarehouseConnector>,
+        ask: SharedBuildRequest,
+    ) -> Self {
+        SharedBuilds {
+            connector,
+            ask,
+            kept: Mutex::new(None),
+        }
+    }
+
+    fn read(
+        &self,
+        target: &str,
+        full_reads: u64,
+        token: &CancelToken,
+    ) -> (Result<SharedBuild, String>, Asked) {
+        if let Some(kept) = lock(&self.kept).as_ref()
+            && kept.target == target
+            && kept.full_reads == full_reads
+        {
+            return (kept.answer.clone(), Asked::Before);
+        }
+        let cancelled = || token.is_cancelled();
+        if cancelled() {
+            return (Err("cancelled".to_string()), Asked::Cancelled);
+        }
+        let ask = SharedBuildRequest {
+            target: target.to_string(),
+            ..self.ask.clone()
+        };
+        let answer = self.connector.read_shared_build(&ask, &cancelled);
+        if answer.is_err() && cancelled() {
+            return (answer, Asked::Cancelled);
+        }
+        *lock(&self.kept) = Some(KeptSharedBuild {
+            target: target.to_string(),
+            full_reads,
+            answer: answer.clone(),
+        });
+        (answer, Asked::Now)
+    }
+}
+
 pub struct PreviewJob {
     pub id: RequestId,
     pub result_id: u32,
@@ -122,42 +225,310 @@ pub struct PreviewJob {
     pub analysis: Analysis,
     pub node: NodeId,
     pub template: String,
-    /// The preview could not wait for the last save to be read.
-    pub stale: bool,
     pub token: Arc<CancelToken>,
+    /// How often the project was read whole: the shared build is read again after.
+    pub full_reads: u64,
 }
 
 pub enum LiveCommand {
     Preview(Box<PreviewJob>),
+    Check(Box<CheckJob>),
+    Scratch(Box<ScratchJob>),
+    Plan(Box<PlanJob>),
     Shutdown,
+}
+
+/// A statement of a scratch file to run.
+pub struct ScratchJob {
+    pub id: RequestId,
+    pub result_id: u32,
+    /// The file's name, for the header.
+    pub name: String,
+    pub statement: ScratchStatement,
+    pub target: String,
+    pub row_limit: u32,
+    pub timeout_seconds: u32,
+    pub token: Arc<CancelToken>,
+}
+
+impl ScratchJob {
+    /// `scratch.sql · line 3 · default`, then how it ended.
+    fn facts(&self) -> HeaderFacts {
+        HeaderFacts {
+            model: format!("{} · line {}", self.name, self.statement.line + 1),
+            cte: None,
+            target: self.target.clone(),
+            variant: None,
+            substitutions: None,
+            saved: SavedState::Saved,
+        }
+    }
+
+    fn empty_result(&self) -> PreviewResult {
+        PreviewResult {
+            result_id: self.result_id,
+            outcome: PreviewOutcome::NotSent,
+            header: String::new(),
+            model: self.name.clone(),
+            node: None,
+            cte: None,
+            target: self.target.clone(),
+            variant: RenderVariantName::Normal,
+            variants: Vec::new(),
+            row_limit: self.row_limit,
+            page: None,
+            more_rows: false,
+            problem: None,
+            sql: Some(self.statement.sql.clone()),
+        }
+    }
+}
+
+/// The file name of a URI, as the header shows it.
+pub fn describe_scratch_file(uri: &str) -> String {
+    let path = uri.split(['?', '#']).next().unwrap_or(uri);
+    let name = path.rsplit('/').next().unwrap_or(path);
+    let name = name.rsplit(':').next().unwrap_or(name);
+    match name.is_empty() {
+        true => uri.to_string(),
+        false => name.replace("%20", " "),
+    }
+}
+
+/// The answer when the statement is not sent: other Jinja, or the guard refused it.
+pub fn refuse_scratch_statement(job: &ScratchJob) -> Option<PreviewResult> {
+    let message = match prepare_read_only_statement(&job.statement.sql) {
+        _ if job.statement.has_other_jinja => "Not sent: a scratch file fills in only \
+            ref() and source(); this statement holds other Jinja."
+            .to_string(),
+        Ok(_) => return None,
+        Err(refusal) => format!("Not sent: {refusal}"),
+    };
+    let mut result = job.empty_result();
+    result.header = render_result_header(&job.facts(), &PreviewEnd::NotSent);
+    result.problem = Some(problem(message));
+    Some(result)
 }
 
 pub fn spawn_live_worker(
     connection: ConnectionSlot,
     kept: KeptSlot,
+    shared_builds: SharedBuilds,
     events: Sender<WorkerEvent>,
 ) -> std::io::Result<(Sender<LiveCommand>, JoinHandle<()>)> {
     let (commands, received) = crossbeam_channel::unbounded();
     let handle = std::thread::Builder::new()
         .name("dbt-s2-live".to_string())
         .stack_size(s2_sql::WORK_STACK_BYTES)
-        .spawn(move || run_live_worker(&received, &connection, &kept, &events))?;
+        .spawn(move || {
+            let worker = LiveWorker {
+                connection,
+                kept,
+                shared_builds,
+                events,
+            };
+            worker.run(&received)
+        })?;
     Ok((commands, handle))
 }
 
-fn run_live_worker(
-    commands: &Receiver<LiveCommand>,
-    connection: &ConnectionSlot,
-    kept: &KeptSlot,
-    events: &Sender<WorkerEvent>,
-) {
-    for command in commands {
-        let LiveCommand::Preview(job) = command else {
-            return;
+struct LiveWorker {
+    connection: ConnectionSlot,
+    kept: KeptSlot,
+    shared_builds: SharedBuilds,
+    events: Sender<WorkerEvent>,
+}
+
+impl LiveWorker {
+    fn run(&self, commands: &Receiver<LiveCommand>) {
+        for command in commands {
+            let (id, check) = match &command {
+                LiveCommand::Preview(job) => (job.id.clone(), None),
+                LiveCommand::Check(job) => (job.id.clone(), Some(job.as_ref())),
+                LiveCommand::Scratch(job) => (job.id.clone(), None),
+                LiveCommand::Plan(job) => (job.id.clone(), None),
+                LiveCommand::Shutdown => return,
+            };
+            let answered = catch_unwind(AssertUnwindSafe(|| match &command {
+                LiveCommand::Preview(job) => self.answer_preview(job),
+                LiveCommand::Check(job) => self.answer_check(job),
+                LiveCommand::Scratch(job) => self.answer_scratch(job),
+                LiveCommand::Plan(job) => self.answer_plan(job),
+                LiveCommand::Shutdown => {}
+            }));
+            if let Err(panic) = answered {
+                self.answer_crash(id, check, &describe_panic(panic.as_ref()));
+            }
+        }
+    }
+
+    /// One request failed inside dbt S2: it is answered, the log says why.
+    fn answer_crash(&self, id: RequestId, check: Option<&CheckJob>, reason: &str) {
+        let message = format!("A live request failed unexpectedly: {reason}");
+        let _ = self
+            .events
+            .send(WorkerEvent::Log(MessageType::ERROR, message));
+        let answer = Err(LIVE_CRASH.to_string());
+        let event = match check {
+            Some(job) => WorkerEvent::Checked(Box::new(CheckDone {
+                id,
+                uri: job.uri.clone(),
+                node: job.node.clone(),
+                answer,
+                diagnostics: None,
+                engine: None,
+                sql_hash: 0,
+            })),
+            None => WorkerEvent::Answer(Response::new_err(
+                id,
+                ErrorCode::RequestFailed as i32,
+                LIVE_CRASH.to_string(),
+            )),
         };
+        let _ = self.events.send(event);
+    }
+
+    fn answer_plan(&self, job: &PlanJob) {
+        let live = lock(&self.connection).clone();
+        let answer = match live {
+            Some(live) => {
+                let shared = self.find_shared_build(
+                    job.params.fallback_target.as_deref(),
+                    job.full_reads,
+                    &job.token,
+                );
+                run_plan(job, &live, prepare_upstream(None, shared))
+            }
+            None => Err(PREVIEW_OFFLINE.to_string()),
+        };
+        let response = match answer {
+            Ok(result) => Response::new_ok(
+                job.id.clone(),
+                serde_json::to_value(result).unwrap_or_default(),
+            ),
+            Err(message) => Response::new_err(
+                job.id.clone(),
+                ErrorCode::RequestFailed as i32,
+                message,
+            ),
+        };
+        let _ = self.events.send(WorkerEvent::Answer(response));
+    }
+
+    fn answer_scratch(&self, job: &ScratchJob) {
+        let live = lock(&self.connection).clone();
+        let answer = match (live, prepare_read_only_statement(&job.statement.sql)) {
+            (None, _) => Err(PREVIEW_OFFLINE.to_string()),
+            (Some(_), _) if job.token.is_cancelled() => {
+                let mut result = job.empty_result();
+                result.outcome = PreviewOutcome::Cancelled;
+                result.header = render_result_header(
+                    &job.facts(),
+                    &PreviewEnd::Cancelled {
+                        after: Duration::ZERO,
+                    },
+                );
+                Ok(result)
+            }
+            (Some(_), Err(refusal)) => Err(format!("Not sent: {refusal}")),
+            (Some(live), Ok(statement)) => {
+                let row_limit = job.row_limit as usize;
+                let shaped = shape_statement(&statement, row_limit).statement;
+                let sending = Sending {
+                    statement: &shaped,
+                    facts: job.facts(),
+                    row_limit,
+                    timeout_seconds: u64::from(job.timeout_seconds),
+                    token: &job.token,
+                    result_id: job.result_id,
+                };
+                Ok(send_statement(
+                    &sending,
+                    &live,
+                    &self.kept,
+                    job.empty_result(),
+                ))
+            }
+        };
+        let response = match answer {
+            Ok(result) => Response::new_ok(
+                job.id.clone(),
+                serde_json::to_value(result).unwrap_or_default(),
+            ),
+            Err(message) => Response::new_err(
+                job.id.clone(),
+                ErrorCode::RequestFailed as i32,
+                message,
+            ),
+        };
+        let _ = self.events.send(WorkerEvent::Answer(response));
+    }
+
+    fn answer_check(&self, job: &CheckJob) {
+        let live = lock(&self.connection).clone();
+        let done = match live {
+            Some(live) => {
+                let shared = self.find_shared_build(
+                    job.params.fallback_target.as_deref(),
+                    job.full_reads,
+                    &job.token,
+                );
+                let upstream = prepare_upstream(None, shared);
+                run_check(job, &live, upstream)
+            }
+            None => CheckDone {
+                id: job.id.clone(),
+                uri: job.uri.clone(),
+                node: job.node.clone(),
+                answer: Err(PREVIEW_OFFLINE.to_string()),
+                diagnostics: None,
+                engine: None,
+                sql_hash: 0,
+            },
+        };
+        let _ = self.events.send(WorkerEvent::Checked(Box::new(done)));
+    }
+
+    /// The fallback target's names, when the request names one and they can be read.
+    fn find_shared_build(
+        &self,
+        target: Option<&str>,
+        full_reads: u64,
+        token: &CancelToken,
+    ) -> Option<SharedBuild> {
+        let target = target.filter(|target| !target.trim().is_empty())?;
+        match self.shared_builds.read(target, full_reads, token) {
+            (Ok(shared), _) => Some(shared),
+            (Err(_), Asked::Before | Asked::Cancelled) => None,
+            (Err(reason), Asked::Now) => {
+                let message = format!(
+                    "The shared build is not used: {reason}. Missing upstream models are \
+                     computed on the fly. dbt S2 asks again when dbt_project.yml or a \
+                     profiles.yml is saved in the editor, when the project is read again \
+                     in full (dbt S2: Reindex Project, which also reads a profiles.yml \
+                     outside the project) or when dbtS2.live.fallbackTarget changes."
+                );
+                let _ = self
+                    .events
+                    .send(WorkerEvent::Log(MessageType::WARNING, message));
+                None
+            }
+        }
+    }
+
+    fn answer_preview(&self, job: &PreviewJob) {
+        let (connection, kept, events) = (&self.connection, &self.kept, &self.events);
         let live = lock(connection).clone();
         let response = match live {
-            Some(live) => run_preview(&job, &live, kept),
+            Some(live) => {
+                let shared = self.find_shared_build(
+                    job.params.fallback_target.as_deref(),
+                    job.full_reads,
+                    &job.token,
+                );
+                let upstream = prepare_upstream(job.params.inline_limit, shared);
+                run_preview(job, &live, kept, upstream)
+            }
             None => Err(PREVIEW_OFFLINE.to_string()),
         };
         let response = match response {
@@ -179,6 +550,23 @@ fn run_live_worker(
     }
 }
 
+fn prepare_upstream(
+    inline_limit: Option<u32>,
+    shared: Option<SharedBuild>,
+) -> UpstreamPolicy {
+    let on_the_fly = match inline_limit {
+        Some(0) => OnTheFly::Off,
+        Some(limit) => OnTheFly::UpTo(limit.min(100) as usize),
+        None => OnTheFly::UpTo(INLINE_LIMIT),
+    };
+    UpstreamPolicy::default()
+        .shared(shared)
+        .on_the_fly(on_the_fly)
+}
+
+const LIVE_CRASH: &str =
+    "dbt S2 failed while answering this request; the log says why.";
+
 pub const PREVIEW_OFFLINE: &str =
     "dbt S2 is offline. Go live first: the warehouse is only read while live.";
 
@@ -186,6 +574,7 @@ fn run_preview(
     job: &PreviewJob,
     live: &LiveConnection,
     kept: &KeptSlot,
+    upstream: UpstreamPolicy,
 ) -> Result<PreviewResult, String> {
     let started = Instant::now();
     let project_node = job
@@ -204,6 +593,7 @@ fn run_preview(
         session_database: Some(live.details.database()),
         target: live.details.target().to_string(),
         user: live.details.user(),
+        upstream,
     };
     let tables = WarehouseTables {
         warehouse: live.warehouse.as_ref(),
@@ -224,26 +614,58 @@ fn run_preview(
     }
     let row_limit = job.params.row_limit.clamp(1, 5_000) as usize;
     let statement = shape_preview_statement(&resolved, row_limit);
+    let sending = Sending {
+        statement: &statement,
+        facts: header_facts(&result, &resolved, &job.params),
+        row_limit,
+        timeout_seconds: timeout_seconds(&job.params),
+        token: &job.token,
+        result_id: job.result_id,
+    };
+    Ok(send_statement(&sending, live, kept, result))
+}
+
+/// A statement with its row limit, and what its header says.
+pub(crate) struct Sending<'a> {
+    pub statement: &'a ReadOnlySql,
+    pub facts: HeaderFacts,
+    pub row_limit: usize,
+    pub timeout_seconds: u64,
+    pub token: &'a CancelToken,
+    pub result_id: u32,
+}
+
+/// Sends it on the interactive channel, cancelled on the server when the token is,
+/// and fills in the result: its rows, or how it ended.
+pub(crate) fn send_statement(
+    sending: &Sending,
+    live: &LiveConnection,
+    kept: &KeptSlot,
+    mut result: PreviewResult,
+) -> PreviewResult {
+    let Sending {
+        statement,
+        facts,
+        row_limit,
+        timeout_seconds,
+        token,
+        result_id,
+    } = sending;
+    let row_limit = *row_limit;
     result.sql = Some(statement.as_str().to_string());
     let limits = QueryLimits::preview()
         .max_rows(row_limit + 1)
-        .timeout(Duration::from_secs(timeout_seconds(&job.params)));
+        .timeout(Duration::from_secs(*timeout_seconds));
     let sent = Instant::now();
-    let outcome = std::thread::scope(|scope| {
-        let watcher = scope.spawn(|| job.token.watch(live.warehouse.as_ref()));
-        let outcome = live
-            .warehouse
-            .query(&statement, Channel::Interactive, &limits);
-        job.token.finish();
-        let _ = watcher.join();
-        outcome
+    let outcome = token.run_watched(live.warehouse.as_ref(), || {
+        live.warehouse
+            .query(statement, Channel::Interactive, &limits)
     });
-    let facts = header_facts(&result, &resolved, &job.params);
     match outcome {
         Ok(rows) => {
             let end = PreviewEnd::of_rows(&rows, row_limit, limits.max_bytes);
             result.outcome = PreviewOutcome::Rows;
-            result.header = render_result_header(&facts, &end);
+            result.header = render_result_header(facts, &end);
             result.page = Some(convert_page(shape_result_page(&rows, row_limit)));
             result.more_rows = matches!(
                 end,
@@ -256,21 +678,31 @@ fn run_preview(
                 result.problem = Some(describe_size_limit(max_bytes));
             }
             *lock(kept) = Some(KeptResult {
-                result_id: job.result_id,
+                result_id: *result_id,
                 result: rows,
             });
-            Ok(result)
+            result
         }
-        Err(_) if job.token.is_cancelled() => {
-            Ok(cancelled(result, &job.params, sent.elapsed()))
+        Err(_) if token.is_cancelled() => {
+            let plain = HeaderFacts {
+                variant: None,
+                substitutions: None,
+                ..facts.clone()
+            };
+            result.outcome = PreviewOutcome::Cancelled;
+            result.header = render_result_header(
+                &plain,
+                &PreviewEnd::Cancelled {
+                    after: sent.elapsed(),
+                },
+            );
+            result.page = None;
+            result.more_rows = false;
+            result
         }
         Err(error) => {
-            let end = PreviewEnd::of_error(
-                &error,
-                sent.elapsed(),
-                timeout_seconds(&job.params),
-            );
-            result.header = render_result_header(&facts, &end);
+            let end = PreviewEnd::of_error(&error, sent.elapsed(), *timeout_seconds);
+            result.header = render_result_header(facts, &end);
             result.outcome = match end {
                 PreviewEnd::Cancelled { .. } => PreviewOutcome::Cancelled,
                 PreviewEnd::TimeLimit { .. } => PreviewOutcome::TimedOut,
@@ -285,7 +717,7 @@ fn run_preview(
                 PreviewEnd::Rejected { .. } => Some(describe_error(&error)),
                 _ => Some(describe_lost_connection(&live.details)),
             };
-            Ok(result)
+            result
         }
     }
 }
@@ -323,7 +755,7 @@ fn choose_variant(name: Option<RenderVariantName>) -> VariantChoice {
     }
 }
 
-fn prepare_scope(scope: &PreviewScope, template: &str) -> StatementScope {
+pub(crate) fn prepare_scope(scope: &PreviewScope, template: &str) -> StatementScope {
     match scope {
         PreviewScope::Model => StatementScope::Model,
         PreviewScope::Cte { name } => StatementScope::Cte(name.clone()),
@@ -375,7 +807,6 @@ fn prepare_result(job: &PreviewJob, model: &str, target: &str) -> PreviewResult 
         more_rows: false,
         problem: None,
         sql: None,
-        stale: job.stale,
     }
 }
 
@@ -399,6 +830,7 @@ fn header_facts(
         cte: result.cte.clone(),
         target: result.target.clone(),
         variant: resolved.describe_variant().map(str::to_string),
+        substitutions: resolved.describe_substitutions(),
         saved: saved_state(params),
     }
 }
@@ -417,6 +849,7 @@ fn plain_facts(result: &PreviewResult, params: &PreviewParams) -> HeaderFacts {
         cte: result.cte.clone(),
         target: result.target.clone(),
         variant: None,
+        substitutions: None,
         saved: saved_state(params),
     }
 }
@@ -624,6 +1057,19 @@ mod tests {
         assert_eq!(
             describe_lost_connection(&details).message,
             golden("preview-connection-lost")
+        );
+    }
+
+    #[test]
+    fn a_scratch_file_is_named_by_its_file_name() {
+        assert_eq!(
+            describe_scratch_file("file:///work/shop/scratch.sql"),
+            "scratch.sql"
+        );
+        assert_eq!(describe_scratch_file("untitled:Untitled-1"), "Untitled-1");
+        assert_eq!(
+            describe_scratch_file("file:///work/my%20query.sql"),
+            "my query.sql"
         );
     }
 

@@ -46,4 +46,4 @@ problem: PreviewProblem | null,
  * The statement as it was sent, or as it would have been; null when none could
  * be built.
  */
-sql: string | null, stale: boolean, };
+sql: string | null, };

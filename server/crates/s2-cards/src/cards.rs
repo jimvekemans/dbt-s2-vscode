@@ -248,6 +248,7 @@ pub(crate) fn render_alias(facts: &AliasFacts) -> String {
 /// What it is and where: `table in analytics`.
 fn describe_built(built: Built, database: Option<&str>) -> String {
     let noun = match built {
+        Built::Model => return "model".into(),
         Built::Table => "table",
         Built::View => "view",
         Built::Incremental => "incremental table",
@@ -550,9 +551,23 @@ fn render_defined_macro(facts: &DefinedMacro) -> String {
     let mut card =
         CardText::new(first_line(&facts.name, &call, vec!["macro".into(), origin]));
     card.add_paragraph(cut_description_lines(facts.description.as_deref()));
-    if let Some(rendered) = &facts.rendered {
-        card.add_line("Renders to".to_string());
-        card.add_line(fence_sql(rendered));
+    match &facts.rendered {
+        Some(Rendered::Text(rendered)) => {
+            card.add_line("Renders to".to_string());
+            card.add_line(fence_sql(rendered));
+        }
+        Some(Rendered::NotShown { variable }) => {
+            let read = match variable {
+                Some(name) => {
+                    format!("the environment variable `{}`", name.replace('`', ""))
+                }
+                None => "the environment".to_string(),
+            };
+            card.add_line(format!(
+                "What it renders to is not shown: {read} is read here or earlier in this file."
+            ));
+        }
+        None => {}
     }
     card.finish()
 }
@@ -615,11 +630,17 @@ pub(crate) fn render_setting(facts: &SettingFacts) -> String {
         SettingKind::Dbt => "setting · dbt",
     };
     let mut card = CardText::new(first_line(facts.setting.key, "", vec![kind.into()]));
-    let here = match (&facts.value, &facts.link) {
-        (Some(value), Some(more)) => {
-            Some(format!("Here: {} · see {}", escape(value), link(more)))
+    let value = facts.value.as_ref().map(|here| match here {
+        Here::Value(value) => format!("Here: {}", escape(value)),
+        Here::Written(text) => format!("Here, as written: {}", escape(text)),
+        Here::Withheld => {
+            "Here: not shown. This file reads the environment, and the value may come from it."
+                .to_string()
         }
-        (Some(value), None) => Some(format!("Here: {}", escape(value))),
+    });
+    let here = match (value, &facts.link) {
+        (Some(value), Some(more)) => Some(format!("{value} · see {}", link(more))),
+        (Some(value), None) => Some(value),
         (None, Some(more)) => Some(format!("See {}", link(more))),
         (None, None) => None,
     };

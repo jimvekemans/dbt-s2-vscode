@@ -1,0 +1,2 @@
+{{ config(materialized='incremental', unique_key=[env_var('S2W_CFG_UNIQUE')], incremental_strategy=env_var('S2W_CFG_STRATEGY'), chunks=env_var('S2W_CFG_CHUNKS_LIMIT') | int, chunk_output_by=env_var('S2W_CFG_CHUNKBY'), full_refresh_strategy=env_var('S2W_CFG_REFRESH'), sort_key=[env_var('S2W_CFG_SORT')], primary_key=[env_var('S2W_CFG_PK')], unique_table_key=[env_var('S2W_CFG_UTK')], fulltext_key=[env_var('S2W_CFG_FULLTEXT')], tags=[env_var('S2W_CFG_FIELD_TAG')]) }}
+select hub_customer_hkey, customer_bk from {{ source('raw', 'hub_customer') }}

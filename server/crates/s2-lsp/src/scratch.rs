@@ -273,28 +273,37 @@ fn gather_syntax_problems(statements: &[StatementOutcome]) -> Vec<Problem> {
 }
 
 /// What `ref` and `source` name in this project, as SQL.
-fn prepare_project_names(analysis: &Analysis) -> ProjectNames {
-    let quoted =
-        |key: &s2_catalog::RelationKey| format!("`{}`.`{}`", key.database, key.table);
+pub(crate) fn prepare_project_names(analysis: &Analysis) -> ProjectNames {
+    describe_project_names(analysis.known_models(), analysis.known_sources())
+}
+
+fn describe_project_names(
+    models: &[KnownModel],
+    sources: &[KnownSource],
+) -> ProjectNames {
     ProjectNames {
-        models: analysis
-            .known_models()
+        models: models
             .iter()
-            .map(|model: &KnownModel| ScratchModel {
+            .map(|model| ScratchModel {
                 name: model.name.clone(),
-                relation: quoted(&model.relation),
+                relation: quote_relation(&model.relation),
             })
             .collect(),
-        sources: analysis
-            .known_sources()
+        sources: sources
             .iter()
-            .map(|source: &KnownSource| ScratchSource {
+            .map(|source| ScratchSource {
                 source: source.source.clone(),
                 table: source.table.clone(),
-                relation: quoted(&source.relation),
+                relation: quote_relation(&source.relation),
             })
             .collect(),
     }
+}
+
+/// `` `database`.`table` ``, a backtick in a name doubled.
+fn quote_relation(key: &s2_catalog::RelationKey) -> String {
+    let quote = |name: &str| format!("`{}`", name.replace('`', "``"));
+    format!("{}.{}", quote(&key.database), quote(&key.table))
 }
 
 #[cfg(test)]
@@ -302,6 +311,25 @@ mod tests {
     use std::path::{Path, PathBuf};
 
     use super::*;
+
+    #[test]
+    fn names_are_quoted_with_their_backticks_doubled() {
+        let key = s2_catalog::RelationKey::new("shop`db", "odd`name");
+        assert_eq!(quote_relation(&key), "`shop``db`.`odd``name`");
+        let names = describe_project_names(
+            &[KnownModel {
+                name: "odd".to_string(),
+                relation: key.clone(),
+            }],
+            &[KnownSource {
+                source: "shop".to_string(),
+                table: "odd".to_string(),
+                relation: key,
+            }],
+        );
+        assert_eq!(names.models[0].relation, "`shop``db`.`odd``name`");
+        assert_eq!(names.sources[0].relation, "`shop``db`.`odd``name`");
+    }
 
     const ROOT: &str = "/p";
 

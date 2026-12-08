@@ -79,7 +79,6 @@ function result(overrides: Partial<PreviewResult>): PreviewResult {
     moreRows: false,
     problem: null,
     sql: "select\n  o.order_id,\n  sum(p.paid_amount) as paid\nfrom dbt_s2_fixture.stg_orders o\njoin dbt_s2_fixture.stg_payments p using (order_id)\ngroup by 1",
-    stale: false,
     ...overrides,
   };
 }
@@ -118,7 +117,6 @@ const STATES: Record<string, () => ResultsView> = {
     }),
   }),
   traceIcon: () => ({ kind: "result", result: result({ page: generated(37, 7) }) }),
-  stale: () => ({ kind: "result", result: result({ stale: true, page: generated(37, 7) }) }),
   zero: () => ({ kind: "result", result: result({ header: golden("result-header-empty"), model: "stg_payments", page: { columns: probe.columns, rows: [] } }) }),
   incremental: () => ({
     kind: "result",

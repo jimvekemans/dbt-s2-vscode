@@ -94,7 +94,6 @@ export function panelHeader(view: ResultsView): string {
 export function previewHint(mac: boolean): string {
   return `${mac ? "Cmd+Enter" : "Ctrl+Enter"} or Alt+Enter previews the model in the editor, Alt+Shift+Enter the CTE at the cursor.`;
 }
-export const STALE_NOTE = "This preview ran the version compiled before your last save, because dbt S2 was still compiling.";
 /** Above an empty grid when the incremental run was previewed. */
 export function incrementalEmptyText(model: string): string {
   return `This is what the next incremental run would add to ${model}. Preview the full refresh to see the whole model.`;

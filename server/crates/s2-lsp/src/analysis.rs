@@ -1,7 +1,7 @@
 //! The immutable snapshot the main thread answers from: the indexed project plus
 //! per-file position indexes, built lazily on first use.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
@@ -12,11 +12,10 @@ use s2_lineage::{BaseColumn, QueryLineage, SymbolKind, SymbolTarget};
 use s2_project::{
     NodeId, NodeKind, ProjectNode, ProjectSnapshot, RenderProblem, RenderVariant,
 };
-use s2_sourcemap::{SourceMap, TemplateLocation, TextSpan};
+use s2_sourcemap::{SourceMap, TemplateLocation, TextSpan, UNKNOWN_TAG};
 use s2_sql::{SqlText, Utf16Position, locate_span};
 
 use crate::completion::CompletionIndex;
-use crate::hidden::find_env_var_names;
 use crate::lint::prepare_chunk_plans;
 use crate::navigate::{name_of_item, split_alias};
 use crate::paths::uri_from_path;
@@ -47,6 +46,32 @@ pub struct Analysis {
     index: Arc<ProjectIndex>,
     pub stale: Staleness,
     buffer: Option<Arc<BufferIndex>>,
+    engine: Arc<EngineTypes>,
+}
+
+/// SingleStore's columns of each checked model, for the compiled SQL they were
+/// checked for.
+pub type EngineTypes = BTreeMap<NodeId, CheckedColumns>;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CheckedColumns {
+    pub sql_hash: u64,
+    /// Name and type, in the engine's order.
+    pub columns: Vec<(String, String)>,
+    /// The connection and target checked on, as `describe_checked_connection` says.
+    pub connection: String,
+    /// The models computed on the fly for the check, with the hash of their SQL then.
+    pub upstream: Vec<(NodeId, u64)>,
+}
+
+/// Of every render of the node, in order: what a check is tied to.
+pub fn hash_compiled_sql(node: &ProjectNode) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    for render in &node.renders {
+        render.sql.hash(&mut hasher);
+    }
+    hasher.finish()
 }
 
 /// One model as the text on screen has it: what the project index has for a saved
@@ -94,6 +119,7 @@ impl Analysis {
             index: Arc::new(index),
             stale,
             buffer: None,
+            engine: Arc::default(),
         }
     }
 
@@ -102,6 +128,7 @@ impl Analysis {
             index: self.index.clone(),
             stale,
             buffer: self.buffer.clone(),
+            engine: self.engine.clone(),
         }
     }
 
@@ -111,7 +138,36 @@ impl Analysis {
             index: self.index.clone(),
             stale: self.stale.clone(),
             buffer: Some(buffer),
+            engine: self.engine.clone(),
         }
+    }
+
+    pub fn with_engine_types(&self, engine: Arc<EngineTypes>) -> Analysis {
+        Analysis {
+            engine,
+            ..self.clone()
+        }
+    }
+
+    /// SingleStore's type of a model's column, when a check of the SQL the model
+    /// has now returned it.
+    pub fn find_engine_type(&self, node: &NodeId, column: &str) -> Option<&str> {
+        let checked = self.engine.get(node)?;
+        let project_node = self.find_project_node(node)?;
+        if hash_compiled_sql(project_node) != checked.sql_hash {
+            return None;
+        }
+        let upstream_changed = checked.upstream.iter().any(|(upstream, sql_hash)| {
+            self.find_project_node(upstream).map(hash_compiled_sql) != Some(*sql_hash)
+        });
+        if upstream_changed {
+            return None;
+        }
+        checked
+            .columns
+            .iter()
+            .find(|(name, _)| name.eq_ignore_ascii_case(column))
+            .map(|(_, engine_type)| engine_type.as_str())
     }
 
     pub fn is_stale(&self) -> bool {
@@ -165,10 +221,6 @@ impl Analysis {
             Some(buffer) => Some(&buffer.node),
             None => self.index.find_project_node(node),
         }
-    }
-
-    pub fn env_names(&self) -> &BTreeSet<String> {
-        &self.env_names
     }
 
     pub fn chunk_plan(&self, node: &NodeId) -> Option<&ChunkPlanView> {
@@ -279,8 +331,6 @@ pub struct ProjectIndex {
     indexes: HashMap<NodeId, OnceLock<Option<FileIndex>>>,
     children: HashMap<NodeId, Vec<NodeId>>,
     macros: HashMap<String, MacroDefinition>,
-    /// The names `env_var` reads anywhere in the project's text.
-    env_names: BTreeSet<String>,
     /// `.sql` files under `models/` that are no enabled model and that dbt reported no
     /// error for: disabled.
     orphans: Vec<PathBuf>,
@@ -291,6 +341,8 @@ pub struct ProjectIndex {
     folders: Option<ProjectFolders>,
     symbols: ProjectSymbols,
     completion: Arc<CompletionIndex>,
+    /// The `vars:` that dbt_project.yml defines from `env_var`.
+    environment_variables: OnceLock<BTreeSet<String>>,
 }
 
 /// What only the engine knows about the project.
@@ -392,12 +444,7 @@ impl ProjectIndex {
                     .push(node.summary.id.clone());
             }
         }
-        let mut env_names: BTreeSet<String> = templates
-            .values()
-            .flat_map(|text| find_env_var_names(text))
-            .map(str::to_string)
-            .collect();
-        let macros = gather_macro_definitions(&root, &mut env_names);
+        let macros = gather_macro_definitions(&root);
         let broken: Vec<&PathBuf> = project
             .snapshot
             .load_problems
@@ -416,7 +463,6 @@ impl ProjectIndex {
             indexes,
             children,
             macros,
-            env_names,
             orphans,
             chunk_plans: HashMap::new(),
             known_models: Vec::new(),
@@ -425,6 +471,7 @@ impl ProjectIndex {
             folders: None,
             symbols: ProjectSymbols::default(),
             completion: Arc::new(CompletionIndex::default()),
+            environment_variables: OnceLock::new(),
         };
         (index.known_models, index.known_sources) =
             gather_known_names(&index.project.snapshot);
@@ -447,6 +494,19 @@ impl ProjectIndex {
 
     pub fn chunk_plan(&self, node: &NodeId) -> Option<&ChunkPlanView> {
         self.chunk_plans.get(node)
+    }
+
+    /// Whether a text of the project reads the environment: `env_var`, or a `var` defined
+    /// from it.
+    pub fn reads_environment(&self, text: &str) -> bool {
+        let variables = self.environment_variables.get_or_init(|| {
+            let packages = self.folders.as_ref().map_or_else(
+                || PathBuf::from("dbt_packages"),
+                |found| found.packages.clone(),
+            );
+            s2_engine::read_environment_variables(&self.root, &self.root.join(packages))
+        });
+        s2_engine::reads_environment(text, variables)
     }
 
     /// The enabled models, by name, as `ref` names them.
@@ -837,6 +897,36 @@ impl FileIndex {
 }
 
 impl RenderIndex {
+    /// What a card quotes of the compiled SQL at `span`, in place of `compiled.slice`:
+    /// from the first read of the environment on, what Jinja wrote is shown as the tags
+    /// that wrote it. A render with no source map reads from its start.
+    pub fn show_compiled(&self, template: &SqlText, span: TextSpan) -> String {
+        match &self.source_map {
+            Some(source_map) => source_map.show_compiled(
+                template.as_str(),
+                self.compiled.as_str(),
+                span,
+            ),
+            None if self.identical_to_template => self.compiled.slice(span).to_string(),
+            None => UNKNOWN_TAG.to_string(),
+        }
+    }
+
+    /// Whether the environment was read at or before what Jinja wrote at `output`.
+    pub fn is_read_before(&self, output: TextSpan) -> bool {
+        match &self.source_map {
+            Some(source_map) => source_map.is_read_before(output),
+            None => !self.identical_to_template,
+        }
+    }
+
+    /// The variable the first read of the environment asked for, when it asked for one.
+    pub fn find_environment_variable(&self) -> Option<&str> {
+        self.source_map
+            .as_ref()
+            .and_then(|source_map| source_map.environment_variable())
+    }
+
     /// The parts of the compiled SQL that Jinja wrote.
     pub fn produced_spans(&self) -> Vec<TextSpan> {
         let length = self.compiled.as_str().len();
@@ -1226,17 +1316,11 @@ fn gather_orphan_files(root: &Path, files: &HashMap<PathBuf, NodeId>) -> Vec<Pat
 /// The names (lower case) of the macros in the project's and its packages' files, read
 /// from the folder before the project is.
 pub fn read_macro_names(root: &Path) -> BTreeSet<String> {
-    gather_macro_definitions(root, &mut BTreeSet::new())
-        .into_keys()
-        .collect()
+    gather_macro_definitions(root).into_keys().collect()
 }
 
-/// `{% macro name(` in the `macros` folders of the project and its packages. The names
-/// `env_var` reads in them and in the YAML files go to `env_names`.
-fn gather_macro_definitions(
-    root: &Path,
-    env_names: &mut BTreeSet<String>,
-) -> HashMap<String, MacroDefinition> {
+/// `{% macro name(` in the `macros` folders of the project and its packages.
+fn gather_macro_definitions(root: &Path) -> HashMap<String, MacroDefinition> {
     let mut definitions = HashMap::new();
     let mut folders = vec![(root.to_path_buf(), 0)];
     while let Some((folder, depth)) = folders.pop() {
@@ -1251,12 +1335,7 @@ fn gather_macro_definitions(
             if is_dir && !skipped && depth < 5 {
                 folders.push((path, depth + 1));
             } else if !is_dir && name.ends_with(".sql") && is_in_macros_folder(&path) {
-                gather_macros_in_file(&path, &mut definitions, env_names);
-            } else if !is_dir
-                && (name.ends_with(".yml") || name.ends_with(".yaml"))
-                && let Ok(text) = std::fs::read_to_string(&path)
-            {
-                env_names.extend(find_env_var_names(&text).map(str::to_string));
+                gather_macros_in_file(&path, &mut definitions);
             }
         }
     }
@@ -1271,12 +1350,10 @@ fn is_in_macros_folder(path: &Path) -> bool {
 fn gather_macros_in_file(
     path: &Path,
     definitions: &mut HashMap<String, MacroDefinition>,
-    env_names: &mut BTreeSet<String>,
 ) {
     let Ok(text) = std::fs::read_to_string(path) else {
         return;
     };
-    env_names.extend(find_env_var_names(&text).map(str::to_string));
     for (line_index, line) in text.lines().enumerate() {
         let Some(found) = line.find("macro ") else {
             continue;

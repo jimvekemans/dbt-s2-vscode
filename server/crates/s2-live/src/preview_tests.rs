@@ -282,6 +282,7 @@ fn request<'a>(
         session_database: None,
         target: "default".to_string(),
         user: "dbt_s2_dev".to_string(),
+        upstream: UpstreamPolicy::stop_at_missing(),
     }
 }
 
@@ -489,6 +490,7 @@ fn macro_project() -> (ProjectSnapshot, String) {
                 rendered: TextSpan::new(5 + output.len(), compiled.len()),
             },
         ],
+        ..RenderSpans::default()
     };
     let mut project = shop_project();
     let node = project.nodes.get_mut(&model_id("stg_customers")).unwrap();
@@ -780,6 +782,8 @@ fn resolved_from(sql: &str) -> ResolvedStatement {
         statement: prepare_read_only_statement(sql).unwrap(),
         reads: Vec::new(),
         unqualified_reads: Vec::new(),
+        substitutions: Vec::new(),
+        shared_target: None,
     }
 }
 
@@ -1107,6 +1111,7 @@ fn facts(model: &str, cte: Option<&str>) -> HeaderFacts {
         cte: cte.map(str::to_string),
         target: "default".to_string(),
         variant: None,
+        substitutions: None,
         saved: SavedState::Saved,
     }
 }
@@ -1186,6 +1191,17 @@ fn every_header_matches_its_golden_text() {
                 after: after(12_000),
             },
         ),
+        (
+            "result-header-substituted",
+            HeaderFacts {
+                substitutions: Some(
+                    "2 tables from the shared build (run), 1 computed on the fly"
+                        .to_string(),
+                ),
+                ..facts("daily_revenue", None)
+            },
+            rows(200, MoreRows::Exist, 2_300),
+        ),
     ];
     for (name, facts, end) in cases {
         assert_eq!(render_result_header(&facts, &end), golden(name), "{name}");
@@ -1237,4 +1253,621 @@ fn engine_rejections_read_like_the_diagnostics() {
         ),
         golden("diagnostic-syntax")
     );
+}
+
+// ----------------------------------------------------------------------------------
+// Missing upstream: the shared build, then on the fly
+// ----------------------------------------------------------------------------------
+
+fn shared_build(pairs: &[(&str, &str)]) -> SharedBuild {
+    SharedBuild {
+        target: "run".to_string(),
+        relations: pairs
+            .iter()
+            .map(|(model, table)| (model_id(model), key(table)))
+            .collect(),
+    }
+}
+
+fn resolve_with(
+    project: &ProjectSnapshot,
+    name: &str,
+    upstream: UpstreamPolicy,
+    tables: &FakeTables,
+) -> Result<ResolvedStatement, CannotResolve> {
+    let lineage = trace(project);
+    let mut asked = request(project, name, StatementScope::Model);
+    asked.upstream = upstream;
+    resolve_statement(&asked, &lineage, tables)
+}
+
+#[test]
+fn a_missing_upstream_uses_the_shared_build() {
+    let tables = FakeTables::with(&["stg_orders", "nightly_stg_customers"]);
+    let policy = UpstreamPolicy::default().shared(Some(shared_build(&[(
+        "stg_customers",
+        "nightly_stg_customers",
+    )])));
+    let resolved =
+        resolve_with(&shop_project(), "customer_orders", policy, &tables).unwrap();
+    assert_eq!(
+        resolved.statement.as_str(),
+        "select c.region, count(*) as orders\nfrom `dbt_s2_fixture`.`nightly_stg_customers` c\n\
+         join `dbt_s2_fixture`.`stg_orders` o on o.customer_id = c.customer_id\ngroup by c.region"
+    );
+    assert_eq!(
+        resolved.describe_substitutions().as_deref(),
+        Some("1 table from the shared build (run)")
+    );
+    assert_eq!(
+        *tables.asked.borrow(),
+        [
+            vec![key("stg_customers"), key("stg_orders")],
+            vec![key("nightly_stg_customers")]
+        ]
+    );
+}
+
+#[test]
+fn a_missing_upstream_without_a_shared_build_is_computed_on_the_fly() {
+    let tables = FakeTables::fixture();
+    let resolved = resolve_with(
+        &shop_project(),
+        "customer_orders",
+        UpstreamPolicy::default(),
+        &tables,
+    )
+    .unwrap();
+    assert_eq!(
+        resolved.statement.as_str(),
+        "with `__s2__stg_customers` as (\n\
+         select customer_id, region from `dbt_s2_fixture`.`raw_customers`\n)\n\
+         select c.region, count(*) as orders\nfrom `__s2__stg_customers` c\n\
+         join `dbt_s2_fixture`.`stg_orders` o on o.customer_id = c.customer_id\ngroup by c.region"
+    );
+    assert_eq!(
+        resolved.describe_substitutions().as_deref(),
+        Some("1 computed on the fly")
+    );
+    let reads: BTreeSet<RelationKey> = resolved.reads.iter().cloned().collect();
+    assert_eq!(reads, [key("raw_customers"), key("stg_orders")].into());
+    assert_eq!(tables.asked.borrow().len(), 2, "one lookup per level");
+}
+
+#[test]
+fn missing_upstream_prefers_own_then_shared_then_on_the_fly() {
+    let tables = FakeTables::with(&["raw_payments", "nightly_stg_orders"]);
+    let policy = UpstreamPolicy::default().shared(Some(shared_build(&[
+        ("stg_orders", "nightly_stg_orders"),
+        ("stg_payments", "nightly_stg_payments"),
+    ])));
+    let resolved =
+        resolve_with(&shop_project(), "order_payments", policy, &tables).unwrap();
+    let sql = resolved.statement.as_str();
+    assert!(
+        sql.starts_with(
+            "with `__s2__stg_payments` as (\nselect *\nfrom `dbt_s2_fixture`.`raw_payments`\n),\norders as ("
+        ),
+        "{sql}"
+    );
+    assert!(sql.contains("from `dbt_s2_fixture`.`nightly_stg_orders` as `stg_orders`"));
+    assert!(sql.contains("from `__s2__stg_payments` as `stg_payments`"));
+    assert_eq!(
+        resolved.describe_substitutions().as_deref(),
+        Some("1 table from the shared build (run), 1 computed on the fly")
+    );
+}
+
+#[test]
+fn an_upstream_of_an_ephemeral_model_is_computed_before_it() {
+    let tables = FakeTables::with(&["raw_orders"]);
+    let resolved = resolve_with(
+        &shop_project(),
+        "daily_revenue",
+        UpstreamPolicy::default(),
+        &tables,
+    )
+    .unwrap();
+    let sql = resolved.statement.as_str();
+    assert!(
+        sql.starts_with(
+            "with `__s2__stg_orders` as (\nselect order_id, customer_id, amount, status, ordered_at\n\
+             from `dbt_s2_fixture`.`raw_orders`\n),\n__dbt__cte__paid_orders as ("
+        ),
+        "{sql}"
+    );
+    assert_eq!(resolved.reads, [key("raw_orders")]);
+}
+
+#[test]
+fn a_source_missing_under_a_computed_model_stops_the_preview() {
+    let tables = FakeTables::with(&["raw_orders", "stg_orders"]);
+    let refused = resolve_with(
+        &shop_project(),
+        "customer_orders",
+        UpstreamPolicy::default(),
+        &tables,
+    )
+    .unwrap_err();
+    assert_eq!(
+        refused.message(),
+        "Cannot preview customer_orders: source shop.raw_customers was not found (no \
+         table dbt_s2_fixture.raw_customers that dbt_s2_dev may read)."
+    );
+}
+
+/// `wide` reads `count` models; each reads the source raw_orders.
+fn wide_project(count: usize) -> ProjectSnapshot {
+    let mut project = shop_project();
+    let names: Vec<String> = (1..=count).map(|index| format!("m{index:02}")).collect();
+    for name in &names {
+        let node = model(
+            name,
+            "select order_id from `dbt_s2_fixture`.`raw_orders`",
+            &[],
+        );
+        project.nodes.insert(node.id.clone(), node);
+    }
+    let selects: Vec<String> = names
+        .iter()
+        .map(|name| format!("select order_id from `dbt_s2_fixture`.`{name}`"))
+        .collect();
+    let parents: Vec<&str> = names.iter().map(String::as_str).collect();
+    let wide = model("daily_revenue", &selects.join("\nunion all\n"), &parents);
+    project.nodes.insert(wide.id.clone(), wide);
+    project
+}
+
+#[test]
+fn more_than_twenty_upstream_models_stop_with_the_golden() {
+    let project = wide_project(23);
+    let refused = resolve_with(
+        &project,
+        "daily_revenue",
+        UpstreamPolicy::default(),
+        &FakeTables::fixture(),
+    )
+    .unwrap_err();
+    let golden_text = golden("upstream-cap");
+    let (message, _) = golden_text.split_once('\n').unwrap();
+    assert_eq!(refused.message(), message);
+    let names: Vec<String> = (1..=23).map(|index| format!("m{index:02}")).collect();
+    assert_eq!(
+        refused.command(),
+        Some(format!("dbt run --select {}", names.join(" ")).as_str())
+    );
+    let CannotResolve::TableMissing(missing) = &refused else {
+        panic!("{refused:?}");
+    };
+    assert_eq!(missing.models.len(), 23);
+
+    let resolved = resolve_with(
+        &wide_project(20),
+        "daily_revenue",
+        UpstreamPolicy::default(),
+        &FakeTables::fixture(),
+    )
+    .unwrap();
+    assert_eq!(
+        resolved.describe_substitutions().as_deref(),
+        Some("20 computed on the fly")
+    );
+}
+
+#[test]
+fn inlining_stops_at_the_cap_and_lists_what_to_build() {
+    let mut project = shop_project();
+    let mut previous = "raw_orders".to_string();
+    for index in 1..=21 {
+        let name = format!("chain{index:02}");
+        let node = model(
+            &name,
+            &format!("select order_id from `dbt_s2_fixture`.`{previous}`"),
+            &[],
+        );
+        project.nodes.insert(node.id.clone(), node);
+        previous = name;
+    }
+    let top = model(
+        "daily_revenue",
+        &format!("select order_id from `dbt_s2_fixture`.`{previous}`"),
+        &[previous.as_str()],
+    );
+    project.nodes.insert(top.id.clone(), top);
+    let tables = FakeTables::fixture();
+    let refused = resolve_with(
+        &project,
+        "daily_revenue",
+        UpstreamPolicy::default(),
+        &tables,
+    )
+    .unwrap_err();
+    assert!(
+        refused.message().starts_with(
+            "Cannot preview daily_revenue: 21 upstream models are not built"
+        ),
+        "{}",
+        refused.message()
+    );
+    assert_eq!(tables.asked.borrow().len(), 21, "one lookup per level");
+    let limited = UpstreamPolicy::default().on_the_fly(OnTheFly::UpTo(30));
+    let resolved = resolve_with(&project, "daily_revenue", limited, &tables).unwrap();
+    let sql = resolved.statement.as_str();
+    assert!(sql.starts_with("with `__s2__chain01` as ("), "{sql}");
+    assert_eq!(resolved.reads, [key("raw_orders")]);
+}
+
+#[test]
+fn self_join_renames_every_reference() {
+    let sql = "select stg_customers.region, other.customer_id\n\
+               from dbt_s2_fixture.stg_customers\n\
+               join `dbt_s2_fixture`.`STG_CUSTOMERS` other on other.customer_id = stg_customers.customer_id";
+    let tables = FakeTables::with(&["raw_customers"]);
+    let mut project = shop_project();
+    let node = model("customer_orders", sql, &["stg_customers"]);
+    project.nodes.insert(node.id.clone(), node);
+    let resolved = resolve_with(
+        &project,
+        "customer_orders",
+        UpstreamPolicy::default(),
+        &tables,
+    )
+    .unwrap();
+    assert_eq!(
+        resolved.statement.as_str(),
+        "with `__s2__stg_customers` as (\n\
+         select customer_id, region from `dbt_s2_fixture`.`raw_customers`\n)\n\
+         select stg_customers.region, other.customer_id\n\
+         from `__s2__stg_customers` as stg_customers\n\
+         join `__s2__stg_customers` other on other.customer_id = stg_customers.customer_id"
+    );
+    assert_eq!(resolved.substitutions.len(), 1);
+}
+
+#[test]
+fn every_substituted_statement_passes_the_guard() {
+    let project = shop_project();
+    let only_sources =
+        FakeTables::with(&["raw_customers", "raw_orders", "raw_payments"]);
+    let sources: BTreeSet<RelationKey> =
+        [key("raw_customers"), key("raw_orders"), key("raw_payments")].into();
+    let mut substituted = 0;
+    for node in project.enabled_nodes() {
+        if node.kind != NodeKind::Model
+            || node.config.materialization == Materialization::Ephemeral
+        {
+            continue;
+        }
+        let ctes = gather_main_query_ctes(&node.renders[0].sql);
+        let scopes = std::iter::once(StatementScope::Model)
+            .chain(ctes.into_iter().map(|cte| StatementScope::Cte(cte.name)));
+        for scope in scopes {
+            let lineage = trace(&project);
+            let mut asked = request(&project, &node.name, scope.clone());
+            asked.upstream = UpstreamPolicy::default();
+            let resolved = resolve_statement(&asked, &lineage, &only_sources)
+                .unwrap_or_else(|refused| {
+                    panic!("{} {scope:?}: {refused:?}", node.name)
+                });
+            let again =
+                prepare_read_only_statement(resolved.statement.as_str()).unwrap();
+            assert_eq!(again.as_str(), resolved.statement.as_str());
+            for read in &resolved.reads {
+                assert!(sources.contains(read), "{} reads {read:?}", node.name);
+            }
+            substituted += resolved.substitutions.len();
+        }
+    }
+    assert!(substituted >= 8, "{substituted}");
+}
+
+#[test]
+fn a_model_that_cannot_be_computed_is_named_to_build() {
+    let mut project = shop_project();
+    project
+        .nodes
+        .get_mut(&model_id("stg_customers"))
+        .unwrap()
+        .renders
+        .clear();
+    let refused = resolve_with(
+        &project,
+        "customer_orders",
+        UpstreamPolicy::default(),
+        &FakeTables::fixture(),
+    )
+    .unwrap_err();
+    let golden_text = golden("upstream-missing");
+    let (message, command) = golden_text.split_once('\n').unwrap();
+    assert_eq!(refused.message(), message);
+    assert_eq!(refused.command(), Some(command));
+}
+
+/// customer_orders replaced by a model whose compiled SQL is `sql`, reading
+/// stg_customers.
+fn resolve_customer_orders(
+    sql: &str,
+    tables: &[&str],
+) -> Result<ResolvedStatement, CannotResolve> {
+    let mut project = shop_project();
+    let node = model("customer_orders", sql, &["stg_customers"]);
+    project.nodes.insert(node.id.clone(), node);
+    resolve_with(
+        &project,
+        "customer_orders",
+        UpstreamPolicy::default(),
+        &FakeTables::with(tables),
+    )
+}
+
+#[test]
+fn a_cte_hides_a_table_only_where_it_is_in_scope() {
+    let resolved = resolve_customer_orders(
+        "with stg_customers as (select * from stg_customers) select region from stg_customers",
+        &["raw_customers"],
+    )
+    .unwrap();
+    assert_eq!(
+        resolved.statement.as_str(),
+        "with `__s2__stg_customers` as (\nselect customer_id, region from \
+         `dbt_s2_fixture`.`raw_customers`\n),\nstg_customers as (select * from \
+         `__s2__stg_customers` as stg_customers) select region from stg_customers"
+    );
+    let resolved = resolve_customer_orders(
+        "select * from stg_customers where region in \
+         (with stg_customers as (select 'a' as region) select region from stg_customers)",
+        &["raw_customers"],
+    )
+    .unwrap();
+    assert!(
+        resolved
+            .statement
+            .as_str()
+            .contains("select * from `__s2__stg_customers` as stg_customers where"),
+        "{}",
+        resolved.statement.as_str()
+    );
+    assert_eq!(resolved.substitutions.len(), 1);
+
+    let reads = |sql: &str| {
+        gather_table_reads(sql, DATABASE)
+            .unwrap()
+            .relations
+            .into_iter()
+            .map(|read| read.table)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(reads("with x as (select * from x) select * from x"), ["x"]);
+    assert_eq!(
+        reads("with a as (select * from b), b as (select 1) select * from a, b"),
+        ["b"],
+        "a later CTE is not in scope in an earlier one"
+    );
+    assert!(
+        reads(
+            "with recursive r as (select 1 union all select * from r) select * from r"
+        )
+        .is_empty()
+    );
+    assert_eq!(
+        reads("select * from (with t as (select 1) select * from t) d, t"),
+        ["t"],
+        "a CTE of a subquery is not in scope outside it"
+    );
+}
+
+#[test]
+fn a_read_is_the_model_whose_table_it_spells() {
+    let mut project = shop_project();
+    for (name, value) in [("Dup", 1), ("dup", 2)] {
+        let sql = format!("select {value} as a from `dbt_s2_fixture`.`raw_orders`");
+        let node = model(name, &sql, &[]);
+        project.nodes.insert(node.id.clone(), node);
+    }
+    let resolve = |project: &ProjectSnapshot, sql: &str| {
+        let mut project = project.clone();
+        let top = model("customer_orders", sql, &["Dup", "dup"]);
+        project.nodes.insert(top.id.clone(), top);
+        resolve_with(
+            &project,
+            "customer_orders",
+            UpstreamPolicy::default(),
+            &FakeTables::with(&["raw_orders"]),
+        )
+    };
+    let resolved = resolve(
+        &project,
+        "select x.a, y.a from `dbt_s2_fixture`.`Dup` x, `dbt_s2_fixture`.`dup` y",
+    )
+    .unwrap();
+    let sql = resolved.statement.as_str();
+    assert!(sql.contains("`__s2__Dup` as (\nselect 1 as a"), "{sql}");
+    assert!(sql.contains("`__s2__dup_2` as (\nselect 2 as a"), "{sql}");
+    assert!(
+        sql.ends_with("select x.a, y.a from `__s2__Dup` x, `__s2__dup_2` y"),
+        "{sql}"
+    );
+
+    let refused =
+        resolve(&project, "select a from `dbt_s2_fixture`.`DUP`").unwrap_err();
+    assert_eq!(refused.message(), golden("upstream-case"));
+
+    project.nodes.remove(&model_id("dup"));
+    let resolved = resolve(&project, "select a from `dbt_s2_fixture`.`DUP`").unwrap();
+    assert!(
+        resolved
+            .statement
+            .as_str()
+            .ends_with("select a from `__s2__Dup` as `DUP`"),
+        "the only model alike: {}",
+        resolved.statement.as_str()
+    );
+}
+
+#[test]
+fn computed_models_stand_in_the_order_of_what_they_read() {
+    let resolve = |nodes: Vec<ProjectNode>| {
+        let mut project = shop_project();
+        for node in nodes {
+            project.nodes.insert(node.id.clone(), node);
+        }
+        resolve_with(
+            &project,
+            "customer_orders",
+            UpstreamPolicy::default(),
+            &FakeTables::with(&["raw_orders"]),
+        )
+    };
+    let top = || {
+        model(
+            "customer_orders",
+            "select order_id from `dbt_s2_fixture`.`aa_mid`",
+            &["aa_mid"],
+        )
+    };
+    let resolved = resolve(vec![
+        model(
+            "zz_base",
+            "select order_id from `dbt_s2_fixture`.`raw_orders`",
+            &[],
+        ),
+        model(
+            "aa_mid",
+            "select order_id from `dbt_s2_fixture`.`zz_base`",
+            &[],
+        ),
+        top(),
+    ])
+    .unwrap();
+    let sql = resolved.statement.as_str();
+    let base = sql.find("`__s2__zz_base` as (").unwrap();
+    let mid = sql.find("`__s2__aa_mid` as (").unwrap();
+    assert!(base < mid, "{sql}");
+
+    let refused = resolve(vec![
+        model(
+            "zz_base",
+            "select order_id from `dbt_s2_fixture`.`aa_mid`",
+            &[],
+        ),
+        model(
+            "aa_mid",
+            "select order_id from `dbt_s2_fixture`.`zz_base`",
+            &[],
+        ),
+        top(),
+    ])
+    .unwrap_err();
+    assert_eq!(refused.message(), golden("upstream-cycle"));
+
+    let beside = resolve(vec![
+        model(
+            "zz_base",
+            "select order_id from `dbt_s2_fixture`.`aa_mid`",
+            &[],
+        ),
+        model(
+            "aa_mid",
+            "select order_id from `dbt_s2_fixture`.`zz_base`",
+            &[],
+        ),
+        model(
+            "mm_third",
+            "select order_id from `dbt_s2_fixture`.`aa_mid`",
+            &[],
+        ),
+        model(
+            "customer_orders",
+            "select order_id from `dbt_s2_fixture`.`aa_mid`, `dbt_s2_fixture`.`mm_third`",
+            &[],
+        ),
+    ])
+    .unwrap_err();
+    assert_eq!(
+        beside.message(),
+        golden("upstream-cycle"),
+        "mm_third only reads the cycle, it is not on it"
+    );
+}
+
+#[test]
+fn a_model_whose_sql_cannot_be_read_says_why() {
+    let refused = resolve_sql(
+        "select order_id\nform `dbt_s2_fixture`.`raw_orders`",
+        &FakeTables::fixture(),
+    )
+    .unwrap_err();
+    let message = refused.message();
+    assert!(
+        message.starts_with("Not sent: dbt S2 could not read this SQL ("),
+        "{message}"
+    );
+}
+
+#[test]
+fn a_cte_named_like_one_dbt_s2_adds_is_refused() {
+    let refused = resolve_customer_orders(
+        "with `__s2__stg_customers` as (select 1 as a) \
+         select * from `__s2__stg_customers`, dbt_s2_fixture.stg_customers",
+        &["raw_customers"],
+    )
+    .unwrap_err();
+    assert_eq!(refused.message(), golden("upstream-cte-name-taken"));
+}
+
+#[test]
+fn a_cte_named_like_one_dbt_s2_adds_names_the_model_that_holds_it() {
+    let mut project = shop_project();
+    for node in [
+        model(
+            "up",
+            "with `__s2__up` as (select 1 as order_id) select order_id from `__s2__up`",
+            &[],
+        ),
+        model(
+            "customer_orders",
+            "select order_id from `dbt_s2_fixture`.`up`",
+            &["up"],
+        ),
+    ] {
+        project.nodes.insert(node.id.clone(), node);
+    }
+    let refused = resolve_with(
+        &project,
+        "customer_orders",
+        UpstreamPolicy::default(),
+        &FakeTables::fixture(),
+    )
+    .unwrap_err();
+    assert_eq!(
+        refused.message(),
+        golden("upstream-cte-name-taken-upstream")
+    );
+}
+
+#[test]
+fn a_missing_seed_is_called_a_seed() {
+    let mut project = shop_project();
+    let mut seed = model("regions", "", &[]);
+    seed.id = NodeId("seed.live_shop.regions".to_string());
+    seed.kind = NodeKind::Seed;
+    seed.renders.clear();
+    project.nodes.insert(seed.id.clone(), seed);
+    let top = model(
+        "customer_orders",
+        "select region from `dbt_s2_fixture`.`regions`",
+        &[],
+    );
+    project.nodes.insert(top.id.clone(), top);
+    let refused = resolve_with(
+        &project,
+        "customer_orders",
+        UpstreamPolicy::default(),
+        &FakeTables::fixture(),
+    )
+    .unwrap_err();
+    let golden_text = golden("seed-missing");
+    let (message, command) = golden_text.split_once('\n').unwrap();
+    assert_eq!(refused.message(), message);
+    assert_eq!(refused.command(), Some(command));
 }
