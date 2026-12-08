@@ -18,8 +18,9 @@ done
 VERSION="$(node -p 'require("./package.json").version')"
 VSIX="$EXT/dbt-s2-linux-x64-$VERSION.vsix"
 rm -rf out "$VSIX"
-# The repository README is the extension's page; vsce reads it from the extension folder.
-cp "$REPO/README.md" README.md
+# The repository README is the extension's page, without its tour: the screenshots stay out of
+# the package, and vsce refuses a relative image when no repository is known.
+awk '/^## /{ skip = ($0 == "## A tour") } !skip' "$REPO/README.md" > README.md
 # vsce runs the vscode:prepublish script: the production bundles.
 npx --no-install vsce package --target linux-x64 --no-dependencies --skip-license \
   --allow-missing-repository --out "$VSIX"
