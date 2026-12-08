@@ -461,3 +461,15 @@ select x'41\'42' as marker
 
 --@ read_differently | a string glued to a keyword, with a doubled quote in it
 select 1 as'it''s'
+
+--@ locks_rows | a word before a string, as a column and its alias, in a query that locks rows
+select date 'x' from t for update
+
+--@ writes_result | a word before a string in a query that ends in into a variable
+select n'a' into @v
+
+--@ writes_result | _binary before a string in a query that ends in into outfile
+select _binary'x' from t into outfile '/tmp/x'
+
+--@ several_statements | a word before a string, then a second statement
+select date 'x'; drop table t

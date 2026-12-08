@@ -561,6 +561,28 @@ fn names_unaliased_items_as_singlestore_does() {
 }
 
 #[test]
+fn a_word_before_a_string_is_a_column_with_that_string_as_its_alias() {
+    let relations: &[(&str, &[&str])] = &[("dw.t", &["id", "date", "n", "_utf8mb4"])];
+    let lineage = trace(
+        "select id, date '2026-01-01', n'nat', N 'label', _utf8mb4'u', _binary 'b' \
+         from dw.t",
+        relations,
+    );
+    assert_eq!(
+        names(&lineage),
+        ["id", "2026-01-01", "nat", "label", "u", "_binary 'b'"]
+    );
+    assert_eq!(inputs(&lineage, "2026-01-01"), ["dw.t.date"]);
+    assert_eq!(inputs(&lineage, "nat"), ["dw.t.n"]);
+    assert_eq!(inputs(&lineage, "label"), ["dw.t.n"]);
+    assert_eq!(inputs(&lineage, "u"), ["dw.t._utf8mb4"]);
+    assert!(inputs(&lineage, "_binary 'b'").is_empty());
+    assert!(lineage.issues.is_empty(), "{:?}", lineage.issues);
+    let missing = trace("select date '2026-01-01' from dw.t", &[("dw.t", &["id"])]);
+    assert_eq!(issue_kinds(&missing), [IssueKind::UnknownColumn]);
+}
+
+#[test]
 fn names_after_select_modifiers_and_cuts_long_names_at_256_bytes() {
     let long_literal = "é".repeat(200);
     let sql = format!(

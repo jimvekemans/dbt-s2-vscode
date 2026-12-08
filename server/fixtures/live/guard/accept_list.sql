@@ -111,3 +111,12 @@ select order_id mod 7 as bucket from orders
 
 --@ accept | END as a column alias after CASE ... END
 select case when amount > 0 then 'paid' end end from orders
+
+--@ accept | a word before a string: a column and its alias, not a typed literal
+select date '2026-01-01' from t
+
+--@ accept | _binary before a string stays an introducer
+select _binary 'x' from t
+
+--@ accept | n and a character set name before a string: a column and its alias
+select n'x', _utf8mb4'y' from t

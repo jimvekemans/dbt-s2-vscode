@@ -1065,3 +1065,19 @@ fn a_lost_comment_is_refused() {
         }
     ));
 }
+
+#[test]
+fn a_word_before_a_string_is_a_name_and_a_text() {
+    assert_layout_only(
+        "select n'x', date '2026-01-01' from t",
+        "select\n    n 'x',\n    DATE '2026-01-01'\nfrom t",
+    );
+    assert_layout_only("select N'x' from t", "select n'x' from t");
+    assert!(matches!(
+        refuse("select n'x' from t", "select n'y' from t"),
+        NotFormatted::MoreThanLayout {
+            change: Change::Became { .. },
+            ..
+        }
+    ));
+}

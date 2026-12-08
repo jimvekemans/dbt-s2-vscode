@@ -2569,7 +2569,7 @@ sqlparser 0.61.0
     repository: https://github.com/apache/datafusion-sqlparser-rs
 sqlparser 0.64.0
     licence: Apache-2.0
-    source:  https://github.com/jimvekemans/sqlparser-rs at 813a7a12fa9b
+    source:  https://github.com/jimvekemans/sqlparser-rs at 831afaa60440
     repository: https://github.com/apache/datafusion-sqlparser-rs
 sqlparser_derive 0.5.0
     licence: Apache-2.0
@@ -2577,7 +2577,7 @@ sqlparser_derive 0.5.0
     repository: https://github.com/sqlparser-rs/sqlparser-rs
 sqlparser_derive 0.7.0
     licence: Apache-2.0
-    source:  https://github.com/jimvekemans/sqlparser-rs at 813a7a12fa9b
+    source:  https://github.com/jimvekemans/sqlparser-rs at 831afaa60440
     repository: https://github.com/sqlparser-rs/sqlparser-rs
 stable_deref_trait 1.2.1
     licence: MIT OR Apache-2.0
