@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.9.3
+
+A column rename starts where you rename it and follows the column downstream:
+
+- **Nothing upstream of the rename is edited.** The new name begins in the model, CTE or subquery whose column you name: F2 on an item of its select, `<model>.<column>` on the command line, or F2 on a read in `where`, `on` or an expression, which picks the nearest model or CTE that returns what is read (no longer the model where the name was first written, through `select *`). There the column is written `c as new`. When it reaches that select through `*`, the `*` is written out as its columns, this one as `c as new`, in a preview group of its own; a `*` whose columns are not known, or that a macro writes, is refused: `` The * at {file}:{line}:{column} has to be written out to rename {name}. {reason} ``
+- **Downstream follows, all the way.** Every read of the column reads the new name; a select item that only copies it, and a `select *`, pass the new name on, so that model's column is renamed too, with its YAML entries, keys, constraints, `relationships` fields and the models that read it. An item with an `as` of its own keeps its name. A rename no longer writes `new as old`. *Gets the new name* lists every column that is renamed and how (`named here`, `the * is written out`, `reads it with select *`, `copies it`); *look at* lists only places in models the rename reaches.
+- **An item without `as` whose name is its own text** (`upper(c)`, `c is null`, `cast(c as char)`, `c || 'x'`) keeps that name with an `as`; where no `as` can be added: `` The item at {file}:{line}:{column} returns a column named by its own text, which the rename changes, and no AS can be added there: write AS on it first. `` A `join … using (c)` where both sides are renamed becomes `using (new)`.
+- Renaming back gives the files you started from, except that a `*` written out stays written out.
+
+The query plan diagram draws every arrow alike: one width and one arrowhead, whatever the rows (they stand on the cards). Moving rows between leaves stays orange and dashed.
+
+The language server:
+
+- **A panic in one request no longer breaks the requests after it.** The engine's locks recover after a panic, where before every hover, completion and check failed until the server restarted. A thread that cannot be started is no longer a panic: lineage runs on the thread that asked, `sqlfmt` answers that it could not start, and the command line says so and exits with 1.
+- Errors of the language server are typed; the texts are the same, except that "The project is not read yet, so the warehouse columns were kept for later." loses a run of spaces in its middle. A plan, scratch run or check whose answer cannot be sent is an error instead of an empty answer.
+
 ## 0.9.2
 
 Procedure, function and pipeline files, second round:
