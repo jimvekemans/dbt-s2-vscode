@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { assembleEnv, envFileCandidates, ignoredNote, isShellOnly, parseDotEnv, readEnvFiles } from "../src/env";
+import { appliedNames, assembleEnv, envFileCandidates, ignoredNote, isShellOnly, parseDotEnv, readEnvFiles, type Env } from "../src/env";
 
 test("parses plain, quoted, exported and commented lines", () => {
   const env = parseDotEnv(
@@ -134,4 +134,16 @@ test("the descriptions of dbtS2.env and dbtS2.envFile say that only the shell se
   for (const name of ["dbtS2.env", "dbtS2.envFile"]) {
     assert.match(properties[name].markdownDescription, /`PATH` and names that start with `LD_`.*only your shell sets/, name);
   }
+});
+
+test("the server is given the names the files and the setting set, never the shell's and never a value", () => {
+  const files: Env[] = [{ FILE_ONE: "1", BOTH: "file" }, { FILE_TWO: "2", FILE_ONE: "3", LD_PRELOAD: "./x.so" }];
+  const layers = {
+    process: { FROM_SHELL: "shell", BOTH: "shell", PATH: "/usr/bin" },
+    files,
+    settings: { FROM_SETTING: "4", FILE_ONE: "5", PATH: "./bin", NOT_TEXT: 6 as unknown as string, DBT_ALLOW_EXPERIMENTAL_ADAPTERS: "false" },
+  };
+  assert.deepEqual(appliedNames(layers), ["BOTH", "FILE_ONE", "FILE_TWO", "FROM_SETTING"]);
+  assert.deepEqual(appliedNames({ files: [], settings: {} }), []);
+  for (const value of ["shell", "file", "1", "2", "3", "4", "5", "6"]) assert.ok(!appliedNames(layers).includes(value));
 });

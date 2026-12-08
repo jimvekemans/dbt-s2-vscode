@@ -13,6 +13,8 @@ export interface StartSettings {
   target?: string;
   vars?: string;
   asYouType?: boolean;
+  /** The names of the variables the extension set from env files and settings. */
+  environmentNames?: string[];
 }
 
 /** The settings that reach a running server without a restart, under `dbtS2.`. */
@@ -52,5 +54,6 @@ export function initializationOptions(
   if (target) options.target = target;
   const vars = settings.vars?.trim();
   if (vars) options.vars = vars;
+  if (settings.environmentNames) options.environmentNames = settings.environmentNames;
   return options;
 }

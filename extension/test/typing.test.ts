@@ -134,6 +134,16 @@ test("as_you_type_off_is_sent_to_the_server", () => {
   });
 });
 
+test("the_names_of_the_variables_the_extension_set_are_sent_to_the_server", () => {
+  const lint = { disabledRules: [] };
+  const editor = editorOptions({}, "/w", "/home/me");
+  const start = (environmentNames?: string[]) => initializationOptions("/w/shop", lint, { environmentNames }, editor, "/w", "/home/me");
+  assert.deepEqual(start(["A_TOKEN", "B_HOST"]).environmentNames, ["A_TOKEN", "B_HOST"]);
+  // None set is a list of none; only a client that does not know leaves the option out.
+  assert.deepEqual(start([]).environmentNames, []);
+  assert.ok(!("environmentNames" in start(undefined)));
+});
+
 test("the_tooltip_says_when_sql_checks_wait_for_jinja", () => {
   const texts = new AnalysedTexts();
   const uri = "file:///w/shop/models/orders.sql";

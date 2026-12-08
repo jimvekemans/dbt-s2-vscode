@@ -1,0 +1,18 @@
+version: 2
+
+exposures:
+  - name: walk_exposure
+    label: "exposure {{ env_var('S2W_EXPO_LABEL') }}"
+    type: dashboard
+    maturity: high
+    url: "https://example.test/{{ env_var('S2W_EXPO_URL') }}"
+    description: "exposure {{ env_var('S2W_EXPO_DESC') }}"
+    depends_on:
+      - ref('props_model')
+      - source('raw', 'hub_customer')
+    owner:
+      name: "{{ env_var('S2W_EXPO_OWNER') }}"
+      email: "owner@example.test"
+    tags: ["{{ env_var('S2W_EXPO_TAGS') }}"]
+    meta:
+      who: "{{ env_var('S2W_EXPO_META') }}"

@@ -34,11 +34,14 @@ use crate::driver::{
     is_cache_error, is_no_files_changed,
 };
 use crate::environment::{
-    check_environment, check_gitignore, gather_environment_variables,
-    gather_package_variables,
+    NamedValues, NamedVariables, check_environment, check_gitignore,
+    gather_environment_variables, gather_package_variables, gather_shown_names,
+    read_properties_reading_environment,
 };
 use crate::packages::{check_packages, find_install_path};
-use crate::reads::{ReachingMacros, mentions_env_var, reaches_environment};
+use crate::reads::{
+    ReachingMacros, mentions_env_var, mentions_node_attribute, reaches_environment,
+};
 use crate::reported::{
     Reparsed, ReportedProblems, gather_located_errors, take_reported_errors,
 };
@@ -118,6 +121,7 @@ struct Loaded {
 
 pub struct EngineProject {
     project_dir: PathBuf,
+    environment_names: Option<BTreeSet<String>>,
     profiles_path: PathBuf,
     profile: Arc<ProfileCapture>,
     install_path: PathBuf,
@@ -178,6 +182,7 @@ impl EngineProject {
         });
         Ok(EngineProject {
             install_path: find_install_path(&project_dir),
+            environment_names: options.environment_names.clone(),
             project_dir,
             profiles_path: options.profiles_dir().join("profiles.yml"),
             profile,
@@ -279,7 +284,11 @@ impl EngineProject {
             Err(error) => return Err(self.load_error(&error)),
         };
         let target = compiled.project.resolved_state().dbt_profile.target.clone();
-        let base = prepare_base_snapshot(compiled.project.as_ref(), &self.project_dir)?;
+        let base = prepare_base_snapshot(
+            compiled.project.as_ref(),
+            &self.project_dir,
+            self.environment_names.as_ref(),
+        )?;
         let relations = base
             .enabled_nodes()
             .filter(|node| {
@@ -349,8 +358,11 @@ impl EngineProject {
             Ok(compiled) => compiled,
             Err(error) => return Err(self.load_error(&error)),
         };
-        let mut base =
-            prepare_base_snapshot(compiled.project.as_ref(), &self.project_dir)?;
+        let mut base = prepare_base_snapshot(
+            compiled.project.as_ref(),
+            &self.project_dir,
+            self.environment_names.as_ref(),
+        )?;
         self.note_ephemerals(&base);
         base.load_problems = self.update_load_problems(None, Reparsed::Everything);
         self.client.update_relations(&base);
@@ -383,6 +395,7 @@ impl EngineProject {
             &self.project_dir,
             &sources.reaching_macros,
             &sources.target_names,
+            self.environment_names.as_ref(),
         );
         self.loaded = Some(Loaded {
             compiled,
@@ -446,8 +459,11 @@ impl EngineProject {
             }
         };
         let mut loaded = self.loaded.take().expect("checked above");
-        let mut base =
-            prepare_base_snapshot(compiled.project.as_ref(), &self.project_dir)?;
+        let mut base = prepare_base_snapshot(
+            compiled.project.as_ref(),
+            &self.project_dir,
+            self.environment_names.as_ref(),
+        )?;
         self.note_ephemerals(&base);
         base.load_problems = self
             .update_load_problems(None, Reparsed::ChangedFiles { now_loaded: &base });
@@ -480,6 +496,7 @@ impl EngineProject {
             &self.project_dir,
             &sources.reaching_macros,
             &sources.target_names,
+            self.environment_names.as_ref(),
         );
         loaded.base = base;
         loaded.compiled = compiled;
@@ -595,6 +612,7 @@ impl EngineProject {
             &self.project_dir,
             &sources.reaching_macros,
             &sources.target_names,
+            self.environment_names.as_ref(),
         );
         let update = SnapshotUpdate {
             changed_nodes: gather_changed_nodes(
@@ -675,8 +693,14 @@ impl EngineProject {
         {
             let mut variables = gather_environment_variables(&project_yml);
             variables.extend(gather_package_variables(&self.install_path));
-            self.spans
-                .update_sources(|sources| sources.variables = variables);
+            let properties_read =
+                read_properties_reading_environment(&self.project_dir, &variables);
+            let named = NamedVariables::scan(&self.project_dir);
+            self.spans.update_sources(|sources| {
+                sources.variables = variables;
+                sources.properties_read = properties_read;
+                sources.named = named;
+            });
         }
         let future = self
             .driver
@@ -685,6 +709,8 @@ impl EngineProject {
         let compiled = run_on_engine("compiling", future);
         if let Ok(Ok(pass)) = &compiled {
             let macros = gather_macros_reading_environment(pass.project.as_ref());
+            let attribute_macros =
+                gather_macros_reading_the_node(pass.project.as_ref());
             let variables = self.spans.find_sources().variables.clone();
             let reaching = gather_macros_reaching_environment(
                 pass.project.as_ref(),
@@ -694,6 +720,7 @@ impl EngineProject {
             let target_names = gather_target_names(pass.project.as_ref());
             self.spans.update_sources(|sources| {
                 sources.macros = macros;
+                sources.attribute_macros = attribute_macros;
                 sources.reaching_macros = reaching;
                 sources.target_names = target_names;
             });
@@ -802,6 +829,21 @@ impl EngineProject {
     /// Renders `text` as if it were the saved template of `node`, without saving it:
     /// in the context of the last render pass of `variant`, writing nothing. Call it
     /// from the thread that loads and refreshes the project, never during a pass.
+    /// Where `sql` holds the value of a variable the project names.
+    fn find_held_values(&self, sql: &str) -> Vec<s2_sourcemap::TextSpan> {
+        let Some(loaded) = &self.loaded else {
+            return Vec::new();
+        };
+        let sources = self.spans.find_sources();
+        let shown = gather_shown_names(&loaded.snapshot, &sources.target_names);
+        NamedValues::from_variables(
+            &sources.named,
+            &shown,
+            self.environment_names.as_ref(),
+        )
+        .find_in(sql)
+    }
+
     pub fn render_buffer(
         &self,
         node: &NodeId,
@@ -836,6 +878,7 @@ impl EngineProject {
         self.client.set_variant(RenderVariant::Normal);
         match result.map_err(CannotRender::Engine)? {
             Ok(sql) => Ok(BufferRender {
+                held: self.find_held_values(&sql),
                 sql,
                 spans: listeners.take_spans(),
             }),
@@ -1045,6 +1088,20 @@ fn gather_macros_reading_environment(
         .macros
         .values()
         .filter(|found| mentions_env_var(&found.macro_sql))
+        .map(|found| format!("{}.{}", found.package_name, found.name))
+        .collect()
+}
+
+/// `package.macro` of each macro whose text reads what the node holds.
+fn gather_macros_reading_the_node(
+    project: &dyn dbt_compilation::traits::CompiledProject,
+) -> BTreeSet<String> {
+    project
+        .resolved_state()
+        .macros
+        .macros
+        .values()
+        .filter(|found| mentions_node_attribute(&found.macro_sql))
         .map(|found| format!("{}.{}", found.package_name, found.name))
         .collect()
 }

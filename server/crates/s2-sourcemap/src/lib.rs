@@ -69,6 +69,8 @@ pub struct SourceMap {
     /// render never read the environment.
     environment_from: Option<usize>,
     environment_variable: Option<String>,
+    /// Compiled spans that hold the value of a variable the project names.
+    held: Vec<TextSpan>,
 }
 
 impl SourceMap {
@@ -91,6 +93,7 @@ impl SourceMap {
                 copied: vec![whole],
                 environment_from: None,
                 environment_variable: None,
+                held: Vec::new(),
             };
         }
 
@@ -141,6 +144,7 @@ impl SourceMap {
             copied,
             environment_from,
             environment_variable,
+            held: Vec::new(),
         }
     }
 
@@ -214,6 +218,40 @@ impl SourceMap {
             tags.push_str(UNKNOWN_TAG);
         }
         tags
+    }
+
+    /// Notes the compiled `spans` that hold the value of a variable the project names.
+    pub fn hold_values(&mut self, spans: Vec<TextSpan>) {
+        self.held = spans;
+    }
+
+    /// What Jinja wrote that a reader must not be told the words of, with the tags that
+    /// wrote it as `show_compiled` names them: from the first read of the environment on,
+    /// and wherever it holds a value that was noted with `hold_values`.
+    pub fn gather_hidden(
+        &self,
+        template: &str,
+        compiled_len: usize,
+    ) -> Vec<(TextSpan, String)> {
+        self.gather_produced_spans(compiled_len)
+            .into_iter()
+            .filter_map(|produced| {
+                let read = self
+                    .environment_from
+                    .map(|from| TextSpan::new(produced.start.max(from), produced.end))
+                    .filter(|read| read.start < read.end);
+                let holds = self
+                    .held
+                    .iter()
+                    .any(|held| anchor::overlaps(*held, produced));
+                let hidden = match (read, holds) {
+                    (_, true) => produced,
+                    (Some(read), false) => read,
+                    (None, false) => return None,
+                };
+                Some((hidden, self.describe_tags(template, hidden)))
+            })
+            .collect()
     }
 
     /// The parts of the compiled SQL of `compiled_len` bytes that are not template

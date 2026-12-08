@@ -417,6 +417,7 @@ fn gather_sql_problems(
             sources: analysis.known_sources(),
             produced_by_jinja: &produced,
         };
+        let hidden = render.gather_hidden(&file.template);
         let mut problems = gather_problems(&render.compiled, &statements, &world);
         problems.extend(gather_forms_written_by_jinja(
             &statements,
@@ -424,7 +425,7 @@ fn gather_sql_problems(
             &world,
         ));
         for problem in problems {
-            diagnostics.push(locate_problem(analysis, file, render, problem));
+            diagnostics.push(locate_problem(analysis, file, render, &hidden, problem));
         }
     }
     diagnostics
@@ -436,13 +437,30 @@ fn locate_problem(
     analysis: &Analysis,
     file: &FileIndex,
     render: &RenderIndex,
+    hidden: &[(TextSpan, String)],
     problem: Problem,
 ) -> Diagnostic {
+    let mut told = Vec::new();
+    let mut hide = |text: &str, near: TextSpan| {
+        hide_quoted_words(text, near, render.compiled.as_str(), hidden, &mut told)
+    };
     let exact = |at: TextSpan| match render.template_location(at) {
         TemplateLocation::Exact(span) => Some(span),
         _ => None,
     };
     let message = restate_unclosed_parenthesis(&problem, file, &exact);
+    let message = hide(&message, problem.at);
+    let related_messages: Vec<String> = problem
+        .related
+        .iter()
+        .map(|related| hide(&related.message, related.at))
+        .collect();
+    let fix_titles: Vec<String> = problem
+        .fixes
+        .iter()
+        .map(|fix| hide(&fix.title, fix.replace))
+        .collect();
+    let told = told;
     let mut diagnostic = match render.template_location(problem.at) {
         TemplateLocation::Exact(span) => prepare_problem_diagnostic(
             range_of(&file.template, span),
@@ -461,8 +479,14 @@ fn locate_problem(
                 .map_or(problem.at.start, |rendered| rendered.start);
             let before = render.compiled.slice(TextSpan::new(0, rendered_from));
             let hint = describe_misplaced_chunk_macro(call_text, before);
-            let message =
-                format!("{message} (in the SQL that `{call_text}` renders to){hint}");
+            let message = match told.iter().any(|written| written == call_text) {
+                true => format!("{message}{hint}"),
+                false => {
+                    format!(
+                        "{message} (in the SQL that `{call_text}` renders to){hint}"
+                    )
+                }
+            };
             let mut diagnostic = prepare_problem_diagnostic(
                 range_of(&file.template, call),
                 &problem,
@@ -483,14 +507,15 @@ fn locate_problem(
     let related: Vec<DiagnosticRelatedInformation> = problem
         .related
         .iter()
-        .filter_map(|related| {
+        .zip(related_messages)
+        .filter_map(|(related, message)| {
             let span = exact(related.at)?;
             Some(DiagnosticRelatedInformation {
                 location: Location {
                     uri: uri.parse().ok()?,
                     range: to_lsp_range(range_of(&file.template, span)),
                 },
-                message: related.message.clone(),
+                message,
             })
         })
         .collect();
@@ -498,9 +523,10 @@ fn locate_problem(
     let fixes: Vec<FixData> = problem
         .fixes
         .iter()
-        .filter_map(|fix| {
+        .zip(fix_titles)
+        .filter_map(|(fix, title)| {
             Some(FixData {
-                title: fix.title.clone(),
+                title,
                 range: range_of(&file.template, exact(fix.replace)?),
                 new_text: fix.with.clone(),
             })
@@ -508,6 +534,96 @@ fn locate_problem(
         .collect();
     diagnostic.data = prepare_fix_data(&fixes);
     diagnostic
+}
+
+/// `text` with each word of the compiled SQL that it quotes in backticks and that Jinja
+/// wrote from the environment (`hidden`: where, and the tags that wrote it) said as the
+/// value that those tags render to. The word is the one in the compiled SQL nearest to
+/// `near`; `told` gets the tags named.
+fn hide_quoted_words(
+    text: &str,
+    near: TextSpan,
+    compiled: &str,
+    hidden: &[(TextSpan, String)],
+    told: &mut Vec<String>,
+) -> String {
+    if hidden.is_empty() {
+        return text.to_string();
+    }
+    let distance = |span: TextSpan| {
+        near.start
+            .saturating_sub(span.end)
+            .max(span.start.saturating_sub(near.end))
+    };
+    let mut shown = String::new();
+    let mut rest = text;
+    while let Some(open) = rest.find('`') {
+        let Some(length) = rest[open + 1..].find('`') else {
+            break;
+        };
+        let word = &rest[open + 1..open + 1 + length];
+        let found = compiled
+            .match_indices(word)
+            .filter(|_| !word.is_empty())
+            .map(|(at, found)| TextSpan::new(at, at + found.len()))
+            .filter(|span| is_whole_word(compiled, *span))
+            .min_by_key(|span| distance(*span))
+            .and_then(|span| {
+                hidden
+                    .iter()
+                    .find(|(place, _)| place.start < span.end && span.start < place.end)
+            });
+        shown.push_str(&rest[..open]);
+        match found {
+            Some((_, written)) => {
+                let written = name_the_tag(written);
+                let start = shown.is_empty();
+                let value = format!("the value that `{written}` renders to");
+                shown.push_str(&match start {
+                    true => capitalize(&value),
+                    false => value,
+                });
+                told.push(written);
+            }
+            None => shown.push_str(&rest[open..open + length + 2]),
+        }
+        rest = &rest[open + length + 2..];
+    }
+    shown.push_str(rest);
+    shown
+}
+
+/// Whether `span` of `text` is not a part of a longer word: `like` is no part of `ilike`.
+fn is_whole_word(text: &str, span: TextSpan) -> bool {
+    let is_word = |c: char| c.is_alphanumeric() || c == '_';
+    let word = &text[span.start..span.end];
+    let joined_before = word.starts_with(is_word)
+        && text[..span.start].chars().next_back().is_some_and(is_word);
+    let joined_after =
+        word.ends_with(is_word) && text[span.end..].chars().next().is_some_and(is_word);
+    !(joined_before || joined_after)
+}
+
+/// What a tag of the template says, without its braces; `…` when it is not known or more
+/// than one wrote the text.
+fn name_the_tag(written: &str) -> String {
+    let single = written.matches("{{").count() == 1;
+    let call = written
+        .trim_start_matches("{{")
+        .trim_end_matches("}}")
+        .trim_matches(['-', ' ']);
+    match single && !call.is_empty() {
+        true => call.to_string(),
+        false => "…".to_string(),
+    }
+}
+
+fn capitalize(text: &str) -> String {
+    let mut characters = text.chars();
+    match characters.next() {
+        Some(first) => first.to_uppercase().chain(characters).collect(),
+        None => String::new(),
+    }
 }
 
 /// A problem found in the text itself, at its place there, with its fixes.

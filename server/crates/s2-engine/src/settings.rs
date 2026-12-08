@@ -6,16 +6,14 @@
 //! `dbt_project.yml` for that key reads it; or when it equals a literal written for that
 //! key in the repository, which tells nothing the repository does not, or is the default.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use dbt_yaml::Value;
 use s2_draft::scan_jinja;
 use s2_project::{NodeConfig, NodeId, NodeKind, ProjectNode, ProjectSnapshot};
 
-use crate::environment::{
-    NamedValues, gather_shown_names, read_environment_variables, reads_environment,
-};
+use crate::environment::{NamedValues, read_environment_variables, reads_environment};
 use crate::packages::find_install_path;
 use crate::reads::{ReachingMacros, reaches_environment};
 use crate::snapshot::{
@@ -47,7 +45,7 @@ pub(crate) fn drop_environment_settings(
     snapshot: &mut ProjectSnapshot,
     project_dir: &Path,
     reaching_macros: &ReachingMacros,
-    target: &BTreeSet<String>,
+    named: &NamedValues,
 ) {
     let install_path = find_install_path(project_dir);
     let variables = read_environment_variables(project_dir, &install_path);
@@ -73,7 +71,6 @@ pub(crate) fn drop_environment_settings(
     let root_project = projects
         .get(&snapshot.project_name)
         .and_then(Option::as_ref);
-    let named = NamedValues::gather(project_dir, &gather_shown_names(snapshot, target));
     let defaults = NodeConfig::default().settings();
     let mut dropped: Vec<(NodeId, &str, Option<String>)> = Vec::new();
     for node in snapshot.nodes.values() {

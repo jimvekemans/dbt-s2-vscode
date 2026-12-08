@@ -98,6 +98,9 @@ export function readEnvFiles(files: { file: string; text: string }[], shell: Env
   });
 }
 
+/** The switch `assembleEnv` always sets itself. */
+const EXPERIMENTAL_ADAPTERS = "DBT_ALLOW_EXPERIMENTAL_ADAPTERS";
+
 export interface EnvLayers {
   process: NodeJS.ProcessEnv | Env;
   /** Parsed env files, in reading order; later files win. */
@@ -116,8 +119,17 @@ export function assembleEnv(layers: EnvLayers): Env {
   for (const [key, value] of Object.entries(layers.settings)) {
     if (typeof value === "string" && !isShellOnly(key)) env[key] = value;
   }
-  env.DBT_ALLOW_EXPERIMENTAL_ADAPTERS = "true";
+  env[EXPERIMENTAL_ADAPTERS] = "true";
   return env;
+}
+
+/** The names the files and the settings gave the server, which `assembleEnv` took from them; never a value. */
+export function appliedNames(layers: Pick<EnvLayers, "files" | "settings">): string[] {
+  const names = new Set<string>();
+  for (const file of layers.files) for (const name of Object.keys(withoutShellOnly(file).kept)) names.add(name);
+  for (const [name, value] of Object.entries(layers.settings)) if (typeof value === "string" && !isShellOnly(name)) names.add(name);
+  names.delete(EXPERIMENTAL_ADAPTERS);
+  return [...names].sort();
 }
 
 /** Env files to read for a project, in reading order, without duplicates. */

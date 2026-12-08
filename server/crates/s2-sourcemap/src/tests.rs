@@ -792,3 +792,52 @@ fn what_a_block_wrote_before_the_next_call_is_not_shown_as_compiled() {
         "select a, {{ … }} as t from {{ ref('orders') }}"
     );
 }
+
+/// The text of the spans, and what wrote it.
+fn describe_hidden(fixture: &Fixture, held: &[&str]) -> Vec<(String, String)> {
+    let (template, compiled, mut source_map) = fixture.source_map();
+    let spans = held.iter().map(|text| find(&compiled, text)).collect();
+    source_map.hold_values(spans);
+    source_map
+        .gather_hidden(&template, compiled.len())
+        .into_iter()
+        .map(|(span, written)| (compiled[span.start..span.end].to_string(), written))
+        .collect()
+}
+
+#[test]
+fn what_jinja_wrote_from_the_first_read_on_is_hidden_with_the_tags_that_wrote_it() {
+    assert_eq!(
+        describe_hidden(&model_reading_the_environment(None), &[]),
+        []
+    );
+    assert_eq!(
+        describe_hidden(&model_reading_the_environment(Some(1)), &[]),
+        [
+            ("a".to_string(), "{{ pick_column('a') }}".to_string()),
+            (
+                "analytics.orders".to_string(),
+                "{{ ref('orders') }}".to_string()
+            ),
+        ]
+    );
+    let mut unknown = model_reading_the_environment(None);
+    unknown.spans.environment = EnvironmentRead::Unknown;
+    let hidden = describe_hidden(&unknown, &[]);
+    assert_eq!(hidden.len(), 3, "{hidden:?}");
+    assert_eq!(hidden[0].0, "tok-12345");
+}
+
+#[test]
+fn what_jinja_wrote_that_holds_a_value_is_hidden_wherever_the_read_was() {
+    let hidden = describe_hidden(&model_reading_the_environment(None), &["ok-1234"]);
+    assert_eq!(
+        hidden,
+        [(
+            "tok-12345".to_string(),
+            "{{ env_var('S2_TOKEN') }}".to_string()
+        )]
+    );
+    let literal = describe_hidden(&model_reading_the_environment(None), &["_suffix"]);
+    assert_eq!(literal, [], "the text a person wrote is not hidden");
+}

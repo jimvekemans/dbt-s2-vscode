@@ -115,6 +115,14 @@ const TESTS: &[Test] = &[
         the_walk_reads_every_field_of_a_problem,
     ),
     (
+        "a_problem_that_arrives_late_is_found_by_the_walk",
+        a_problem_that_arrives_late_is_found_by_the_walk,
+    ),
+    (
+        "the_walk_reads_the_answer_to_every_request_it_sends",
+        the_walk_reads_the_answer_to_every_request_it_sends,
+    ),
+    (
         "a_description_in_yaml_that_reads_the_environment_is_shown_as_written",
         a_description_in_yaml_that_reads_the_environment_is_shown_as_written,
     ),
@@ -161,6 +169,14 @@ const TESTS: &[Test] = &[
     (
         "a_data_type_in_yaml_that_reads_the_environment_is_shown_nowhere",
         a_data_type_in_yaml_that_reads_the_environment_is_shown_nowhere,
+    ),
+    (
+        "a_type_that_holds_a_value_is_hidden_for_the_names_the_client_gave",
+        a_type_that_holds_a_value_is_hidden_for_the_names_the_client_gave,
+    ),
+    (
+        "a_problem_in_sql_that_the_environment_wrote_does_not_quote_it",
+        a_problem_in_sql_that_the_environment_wrote_does_not_quote_it,
     ),
     (
         "a_macro_call_after_a_read_of_the_environment_says_it_shows_no_output",
@@ -220,6 +236,12 @@ fn main() {
         std::env::set_var("DBT_S2_HOVER_PLAIN", PLAIN_VALUE);
         std::env::set_var("DBT_S2_HOVER_SHORT", SHORT_VALUE);
         std::env::set_var("DBT_S2_HOVER_LENGTH", LENGTH_VALUE);
+        std::env::set_var(
+            "DBT_S2_HOVER_FORM",
+            format!("hub_customer_hkey ilike '{HOVER_TOKEN}'"),
+        );
+        std::env::set_var("DBT_S2_HOVER_GIVEN", GIVEN_LENGTH);
+        std::env::set_var("DBT_S2_HOVER_ALONE", ALONE_LENGTH);
         std::env::set_var("DBT_S2_HOVER_MATERIALIZED", "table");
         std::env::set_var("DBT_S2_HOVER_MATERIALIZED_UNKNOWN", UNKNOWN_KIND);
         std::env::set_var("DBT_S2_HOVER_STORAGE_DEFAULT", "columnstore");
@@ -293,6 +315,9 @@ const SHORT_VALUE: &str = "q7z";
 const UNKNOWN_KIND: &str = "zk-custom-kind-4711";
 /// What a type length reads.
 const LENGTH_VALUE: &str = "48611";
+/// Type lengths of two variables that a project names by a computed name.
+const GIVEN_LENGTH: &str = "48631";
+const ALONE_LENGTH: &str = "48632";
 
 /// Variables the project reads, whose values are words that stand in cards.
 const WORD_VARIABLES: [(&str, &str); 3] = [
@@ -529,6 +554,18 @@ impl Client {
     }
 
     fn request(&mut self, method: &str, params: Value) -> Value {
+        match self.try_request(method, params) {
+            Ok(result) => result,
+            Err(error) => panic!("{method} failed: {}", error.message),
+        }
+    }
+
+    /// The answer, or the refusal with its message and data.
+    fn try_request(
+        &mut self,
+        method: &str,
+        params: Value,
+    ) -> Result<Value, lsp_server::ResponseError> {
         self.next_id += 1;
         let id = RequestId::from(self.next_id);
         self.send(Request::new(id.clone(), method.to_string(), params).into());
@@ -536,41 +573,24 @@ impl Client {
             if let Some(position) =
                 self.responses.iter().position(|found| found.id == id)
             {
-                return match self.responses.remove(position).response_result {
-                    Ok(result) => result,
-                    Err(error) => panic!("{method} failed: {}", error.message),
-                };
+                return self.responses.remove(position).response_result;
             }
             self.receive();
         }
     }
 
-    /// Reads what the server sends until it has sent nothing for `quiet`.
-    fn settle(&mut self, quiet: Duration) {
-        self.writer.set_read_timeout(Some(quiet)).unwrap();
-        loop {
-            match Message::read(&mut self.reader) {
-                Ok(Some(Message::Notification(note))) => self.notifications.push(note),
-                Ok(Some(Message::Request(request))) => {
-                    let response = Response::new_ok(request.id.clone(), Value::Null);
-                    self.send(response.into());
-                }
-                Ok(Some(Message::Response(response))) => self.responses.push(response),
-                Ok(None) => break,
-                Err(error)
-                    if matches!(
-                        error.kind(),
-                        std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
-                    ) =>
-                {
-                    break;
-                }
-                Err(error) => panic!("{error}"),
-            }
+    /// Reads the project again and waits for what the server says at the end of it: the
+    /// status `ready`, which follows the problems of the read, and a new outcome for each
+    /// of `analysed`, the open files it reads against the project again.
+    fn wait_until_done(&mut self, analysed: &[&str]) {
+        self.notifications.retain(|note| {
+            note.method != "dbtS2/status" && note.method != "dbtS2/textAnalysed"
+        });
+        self.request("dbtS2/reindex", Value::Null);
+        self.wait_for_status("ready");
+        for file in analysed {
+            self.text_analysed(file, 1);
         }
-        self.writer
-            .set_read_timeout(Some(Duration::from_secs(120)))
-            .unwrap();
     }
 
     fn wait_for_status(&mut self, phase: &str) {
@@ -1670,6 +1690,10 @@ fn walk_tokens() -> Vec<(String, String)> {
 /// stays plain.
 fn decorate_token(name: &str, index: usize) -> String {
     let token = format!("zw{index:02}-{}", name.to_lowercase());
+    // Broken SQL quotes the last word it reads: the one with the name in it.
+    if name.starts_with("S2W_BROKEN_") {
+        return token;
+    }
     let yaml_only = [
         "S2W_SRC_",
         "S2W_PROP_",
@@ -1677,6 +1701,7 @@ fn decorate_token(name: &str, index: usize) -> String {
         "S2W_SNAP_",
         "S2W_PROJ_",
         "S2W_PKG_",
+        "S2W_EXPO_",
     ]
     .iter()
     .any(|start| name.starts_with(start))
@@ -1726,32 +1751,41 @@ fn join_digits(text: &str) -> String {
     joined
 }
 
+/// Every string and number in `value`.
+fn collect_scalars(value: &Value, found: &mut Vec<String>) {
+    match value {
+        Value::String(text) => found.push(text.clone()),
+        Value::Number(number) => found.push(number.to_string()),
+        Value::Array(items) => {
+            items.iter().for_each(|item| collect_scalars(item, found))
+        }
+        Value::Object(entries) => entries
+            .values()
+            .for_each(|entry| collect_scalars(entry, found)),
+        _ => {}
+    }
+}
+
+/// What a reader of an answer or a notification can see of it: every string and number.
+fn answer_text(value: &Value) -> String {
+    let mut found = Vec::new();
+    collect_scalars(value, &mut found);
+    found.join("\n")
+}
+
 /// What a reader of a problem can see of it: its message, source and code, the messages of
 /// its related information, and every string and number of its data.
 fn problem_text(problem: &serde_json::Value) -> String {
-    fn scalars(value: &serde_json::Value, found: &mut Vec<String>) {
-        match value {
-            serde_json::Value::String(text) => found.push(text.clone()),
-            serde_json::Value::Number(number) => found.push(number.to_string()),
-            serde_json::Value::Array(items) => {
-                items.iter().for_each(|item| scalars(item, found))
-            }
-            serde_json::Value::Object(entries) => {
-                entries.values().for_each(|entry| scalars(entry, found))
-            }
-            _ => {}
-        }
-    }
     let mut found = Vec::new();
     for field in ["message", "source", "code", "data"] {
-        scalars(&problem[field], &mut found);
+        collect_scalars(&problem[field], &mut found);
     }
     for related in problem["relatedInformation"]
         .as_array()
         .into_iter()
         .flatten()
     {
-        scalars(&related["message"], &mut found);
+        collect_scalars(&related["message"], &mut found);
     }
     found.join("\n")
 }
@@ -1779,59 +1813,182 @@ fn the_walk_reads_every_field_of_a_problem() {
     assert!(problem_text(&json!({"code": 4711})).contains("4711"));
 }
 
-/// The card at the start of every token of every file of `fixtures/env_walk`, and the
-/// problems of every file, in a project where each place that reads the environment has
-/// a token of its own: none may hold one. Names (relations, schemas, `target`) and bare
-/// SQL made from a value are not in the project.
-fn no_card_or_problem_of_a_project_that_reads_the_environment_everywhere_shows_a_token()
-{
-    fn gather_files(folder: &Path, root: &Path, files: &mut Vec<String>) {
+/// The files of the project at `root` that the walk opens: `.sql`, `.yml` and the `.md` of
+/// docs blocks, without what dbt writes.
+fn gather_walk_files(root: &Path) -> Vec<String> {
+    fn gather(folder: &Path, root: &Path, files: &mut Vec<String>) {
         for entry in std::fs::read_dir(folder).unwrap().flatten() {
             let path = entry.path();
             let name = entry.file_name().to_string_lossy().to_string();
             if path.is_dir() {
                 if !["target", "logs", "dbt_internal_packages"].contains(&name.as_str())
                 {
-                    gather_files(&path, root, files);
+                    gather(&path, root, files);
                 }
-            } else if name.ends_with(".sql") || name.ends_with(".yml") {
+            } else if [".sql", ".yml", ".md"]
+                .iter()
+                .any(|end| name.ends_with(end))
+            {
                 files.push(path.strip_prefix(root).unwrap().display().to_string());
             }
         }
     }
-    let tokens = walk_tokens();
-    let mut client = Client::start_fixture("env_walk", "env-walk", &[], json!({}));
     let mut files = Vec::new();
-    gather_files(&client.root.clone(), &client.root.clone(), &mut files);
+    gather(root, root, &mut files);
     files.sort();
-    assert!(files.len() > 15, "{files:?}");
-    // The card as plain text, and the same with its numbers joined: a token that a card
-    // escapes, re-quotes or prints with separators, or whose first eight characters are
-    // left, is found as well.
-    let leaked_in = |text: &str| -> Vec<String> {
-        let plain = unescape_markdown(text).to_lowercase();
+    files
+}
+
+/// The tokens of a walk, the places where one showed, and how many answers of each kind
+/// said something.
+struct TokenWatch<'a> {
+    tokens: &'a [(String, String)],
+    leaks: Vec<String>,
+    answered: std::collections::BTreeMap<String, usize>,
+}
+
+impl TokenWatch<'_> {
+    /// Notes `place` when `text` holds a token: as plain text or with its numbers joined,
+    /// as a card escapes, re-quotes or prints it with separators, or with only its first
+    /// eight characters left.
+    fn look_in(&mut self, place: &str, text: &str) {
+        let exact = unescape_markdown(text);
+        let plain = exact.to_lowercase();
         let joined = join_digits(&plain);
-        tokens
+        let found: Vec<&String> = self
+            .tokens
             .iter()
             .filter(|(_, value)| {
+                // A value of letters has words in lower case: the name of its variable,
+                // shown in capitals, is no value. The reader of a problem can be left
+                // with one word of it.
+                let words: Vec<&str> = value
+                    .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+                    .filter(|word| word.len() >= 4)
+                    .collect();
                 let value = value.to_lowercase();
                 let start = value.find("zw").unwrap_or(0);
                 let beginning: String = value[start..].chars().take(8).collect();
                 plain.contains(&value)
                     || joined.contains(&value)
                     || (value.starts_with(|c: char| !c.is_ascii_digit())
-                        && plain.contains(&beginning))
+                        && (plain.contains(&beginning)
+                            || words.iter().any(|word| exact.contains(word))))
             })
-            .map(|(name, _)| name.clone())
-            .collect()
+            .map(|(name, _)| name)
+            .collect();
+        if found.is_empty() {
+            return;
+        }
+        let shown: String = text.replace('\n', " | ").chars().take(600).collect();
+        let line = format!("{place} holds {found:?}: {shown}");
+        if !self.leaks.contains(&line) {
+            self.leaks.push(line);
+        }
+    }
+
+    /// Asks, and looks in the answer or in what a refusal says.
+    fn ask(
+        &mut self,
+        client: &mut Client,
+        place: &str,
+        method: &str,
+        params: Value,
+    ) -> Value {
+        let (answer, refused) = match client.try_request(method, params) {
+            Ok(answer) => (answer, false),
+            Err(error) => (json!([error.message, error.data]), true),
+        };
+        let said = !refused
+            && match &answer {
+                Value::Null => false,
+                Value::Array(items) => !items.is_empty(),
+                Value::Object(entries) => !entries.is_empty(),
+                _ => true,
+            };
+        *self.answered.entry(method.to_string()).or_default() += usize::from(said);
+        self.look_in(&format!("{place} {method}"), &answer_text(&answer));
+        answer
+    }
+
+    /// Everything the server has sent unasked: problems, log lines, statuses.
+    fn look_in_notifications(&mut self, client: &Client) {
+        for note in &client.notifications {
+            if note.method != "textDocument/publishDiagnostics" {
+                self.look_in(&note.method, &answer_text(&note.params));
+                continue;
+            }
+            let file = note.params["uri"].as_str().unwrap_or_default();
+            for problem in note.params["diagnostics"].as_array().into_iter().flatten() {
+                self.look_in(&format!("{file}: a problem"), &problem_text(problem));
+            }
+        }
+    }
+}
+
+/// The items of an answer to a completion request.
+fn completion_items(answer: &Value) -> Vec<Value> {
+    match answer {
+        Value::Array(items) => items.clone(),
+        _ => answer["items"].as_array().cloned().unwrap_or_default(),
+    }
+}
+
+/// What the lineage panel can ask about: the nodes the graphs named, and their columns.
+type Nodes =
+    std::collections::BTreeMap<String, (String, std::collections::BTreeSet<String>)>;
+
+fn gather_nodes(graph: &Value, nodes: &mut Nodes) {
+    for node in graph["nodes"].as_array().into_iter().flatten() {
+        let (Some(id), Some(display)) = (node["id"].as_str(), node["display"].as_str())
+        else {
+            continue;
+        };
+        let entry = nodes
+            .entry(id.to_string())
+            .or_insert_with(|| (display.to_string(), Default::default()));
+        for column in node["columns"].as_array().into_iter().flatten() {
+            entry.1.extend(column["name"].as_str().map(str::to_string));
+        }
+    }
+}
+
+/// What a walk found.
+struct Walked {
+    /// The places that show a token.
+    leaks: Vec<String>,
+    /// For each kind of request, how many answers said something.
+    answered: std::collections::BTreeMap<String, usize>,
+}
+
+/// Where in `files`, opened one after another in the client's session, something the server
+/// shows holds one of `tokens`. At the start of every token of every file it asks for the
+/// card, completion (with a resolve of each item that has one), signature help and the
+/// column; for every file the symbols, lenses, hints, links, code actions, graph and chunk
+/// plan; for every node and column of the graphs the lineage panel's requests; and it reads
+/// everything the server sends unasked, also what arrives after the server says it is done.
+/// Not asked: the compiled SQL, which shows what dbt compiled.
+fn walk_for_tokens(
+    client: &mut Client,
+    files: &[String],
+    tokens: &[(String, String)],
+) -> Walked {
+    let mut watch = TokenWatch {
+        tokens,
+        leaks: Vec::new(),
+        answered: Default::default(),
     };
-    let mut leaks: Vec<String> = Vec::new();
-    for file in &files {
+    let mut resolved = std::collections::BTreeSet::new();
+    let mut called = std::collections::BTreeSet::new();
+    let mut nodes = Nodes::new();
+    for file in files {
         let text = client.text(file);
         client.open(file, &text);
         if file.ends_with(".sql") {
             client.text_analysed(file, 1);
         }
+        let uri = client.uri(file);
+        let document = json!({"uri": uri});
         let mut previous_word = false;
         let mut previous_space = true;
         let mut asked = 0;
@@ -1846,46 +2003,362 @@ fn no_card_or_problem_of_a_project_that_reads_the_environment_everywhere_shows_a
             }
             let (line, column) = position_of(&text, offset);
             asked += 1;
+            let place = format!("{file}:{}:{}", line + 1, column + 1);
+            let position = json!({"line": line, "character": column});
+            let at = json!({"textDocument": document, "position": position});
             if let Some(card) = client.hover_at(file, line, column) {
-                let found = leaked_in(&card);
-                if !found.is_empty() {
-                    leaks.push(format!(
-                        "{file}:{}:{} holds {found:?}: {}",
-                        line + 1,
-                        column + 1,
-                        card.replace('\n', " | ")
-                    ));
+                watch.look_in(&format!("{place} hover"), &card);
+            }
+            let completion = watch.ask(
+                client,
+                &place,
+                "textDocument/completion",
+                json!({"textDocument": document, "position": position,
+                       "context": {"triggerKind": 1}}),
+            );
+            for item in completion_items(&completion) {
+                if !item["data"].is_null() && resolved.insert(item["data"].to_string())
+                {
+                    watch.ask(client, &place, "completionItem/resolve", item);
                 }
+            }
+            watch.ask(client, &place, "textDocument/signatureHelp", at.clone());
+            let prepared = watch.ask(
+                client,
+                &place,
+                "textDocument/prepareCallHierarchy",
+                at.clone(),
+            );
+            for item in prepared.as_array().into_iter().flatten() {
+                if called.insert(item.to_string()) {
+                    for method in
+                        ["callHierarchy/incomingCalls", "callHierarchy/outgoingCalls"]
+                    {
+                        watch.ask(client, &place, method, json!({"item": item}));
+                    }
+                }
+            }
+            if file.ends_with(".sql") {
+                watch.ask(client, &place, "dbtS2/columnAt", at);
             }
         }
         assert!(asked > 0, "{file}");
-        for problem in client.published(file).unwrap_or_default() {
-            let message = problem_text(&problem);
-            let found = leaked_in(&message);
-            if !found.is_empty() {
-                leaks.push(format!("{file}: a problem holds {found:?}: {message}"));
+        let lines = text.lines().count() as u32 + 1;
+        let whole = json!({"start": {"line": 0, "character": 0},
+                           "end": {"line": lines, "character": 0}});
+        let problems = client.published(file).unwrap_or_default();
+        for (method, params) in [
+            (
+                "textDocument/documentSymbol",
+                json!({"textDocument": document}),
+            ),
+            ("textDocument/codeLens", json!({"textDocument": document})),
+            (
+                "textDocument/inlayHint",
+                json!({"textDocument": document, "range": whole}),
+            ),
+            (
+                "textDocument/documentLink",
+                json!({"textDocument": document}),
+            ),
+            (
+                "textDocument/codeAction",
+                json!({"textDocument": document, "range": whole,
+                       "context": {"diagnostics": problems}}),
+            ),
+            (
+                "dbtS2/neighbourhood",
+                json!({"textDocument": document, "upstream": 3, "downstream": 3}),
+            ),
+            ("dbtS2/chunkPlan", json!({"uri": uri})),
+            (
+                "dbtS2/dbtCommand",
+                json!({"command": "buildWithBoth", "uri": uri}),
+            ),
+        ] {
+            let answer = watch.ask(client, file, method, params);
+            if method == "dbtS2/neighbourhood" {
+                gather_nodes(&answer, &mut nodes);
             }
         }
     }
-    // A problem can arrive after the file's hovers: read them all once more when nothing
-    // has come for a while.
-    client.settle(Duration::from_secs(3));
-    for file in &files {
-        for problem in client.published(file).unwrap_or_default() {
-            let message = problem_text(&problem);
-            let found = leaked_in(&message);
-            let line = format!("{file}: a problem holds {found:?}: {message}");
-            if !found.is_empty() && !leaks.contains(&line) {
-                leaks.push(format!("late {line}"));
+    for (method, params) in [
+        ("workspace/symbol", json!({"query": ""})),
+        ("dbtS2/coverage", Value::Null),
+        ("dbtS2/runs", Value::Null),
+        ("dbtS2/statementLog", Value::Null),
+        ("dbtS2/dbtCommand", json!({"command": "buildProject"})),
+    ] {
+        watch.ask(client, "the project", method, params);
+    }
+    for (id, (display, columns)) in &nodes {
+        watch.ask(
+            client,
+            id,
+            "dbtS2/neighbourhood",
+            json!({"node": id, "upstream": 2, "downstream": 2}),
+        );
+        for column in columns {
+            let place = format!("{id}.{column}");
+            let reference = json!({"node": id, "display": display, "column": column});
+            watch.ask(
+                client,
+                &place,
+                "dbtS2/neighbourhood",
+                json!({"node": id, "column": column, "upstream": 2, "downstream": 2}),
+            );
+            watch.ask(
+                client,
+                &place,
+                "dbtS2/impactReport",
+                json!({"column": reference}),
+            );
+            for direction in ["upstream", "downstream"] {
+                watch.ask(
+                    client,
+                    &place,
+                    "dbtS2/traceLevel",
+                    json!({"column": reference, "direction": direction}),
+                );
             }
         }
     }
+    watch.look_in_notifications(client);
+    // A problem can arrive after the file's hovers: read everything once more when the
+    // server says it is done.
+    let analysed: Vec<&str> = files
+        .iter()
+        .map(String::as_str)
+        .filter(|file| file.ends_with(".sql"))
+        .collect();
+    client.wait_until_done(&analysed);
+    let before = watch.leaks.len();
+    watch.look_in_notifications(client);
+    for line in &mut watch.leaks[before..] {
+        *line = format!("late {line}");
+    }
+    Walked {
+        leaks: watch.leaks,
+        answered: watch.answered,
+    }
+}
+
+/// The requests the walk sends; the walk of the real project gets an answer that says
+/// something to each of them.
+const WALKED_REQUESTS: [&str; 21] = [
+    "textDocument/completion",
+    "completionItem/resolve",
+    "textDocument/signatureHelp",
+    "textDocument/prepareCallHierarchy",
+    "callHierarchy/incomingCalls",
+    "callHierarchy/outgoingCalls",
+    "dbtS2/dbtCommand",
+    "dbtS2/columnAt",
+    "textDocument/documentSymbol",
+    "textDocument/codeLens",
+    "textDocument/inlayHint",
+    "textDocument/documentLink",
+    "textDocument/codeAction",
+    "dbtS2/neighbourhood",
+    "dbtS2/chunkPlan",
+    "workspace/symbol",
+    "dbtS2/coverage",
+    "dbtS2/runs",
+    "dbtS2/statementLog",
+    "dbtS2/impactReport",
+    "dbtS2/traceLevel",
+];
+
+/// The card at the start of every token of every file of `fixtures/env_walk`, and the
+/// problems of every file, in a project where each place that reads the environment has
+/// a token of its own: none may hold one. Names (relations, schemas, `target`) and bare
+/// SQL made from a value are not in the project.
+fn no_card_or_problem_of_a_project_that_reads_the_environment_everywhere_shows_a_token()
+{
+    let tokens = walk_tokens();
+    let mut client = Client::start_fixture("env_walk", "env-walk", &[], json!({}));
+    let files = gather_walk_files(&client.root.clone());
+    assert!(files.len() > 15, "{files:?}");
+    let walked = walk_for_tokens(&mut client, &files, &tokens);
     client.shutdown();
+    let silent: Vec<&str> = WALKED_REQUESTS
+        .iter()
+        .copied()
+        .filter(|method| walked.answered.get(*method).copied().unwrap_or(0) == 0)
+        .collect();
+    assert!(silent.is_empty(), "no answer said anything to {silent:?}");
+    let leaks = walked.leaks;
     assert!(
         leaks.is_empty(),
         "{} places show a token:\n{}",
         leaks.len(),
         leaks.join("\n")
+    );
+}
+
+/// A client connected to a stand-in server that answers every request with `answer` and, when
+/// `late` gives a token and a delay, publishes one problem holding the token that long after
+/// the first file was opened. Its `dbtS2/reindex` ends with status `ready` once that problem
+/// is out, as a read of the real server ends after the problems it publishes.
+fn connect_to_a_stand_in_server(
+    root: &Path,
+    answer: Value,
+    late: Option<(&str, Duration)>,
+) -> Client {
+    use std::sync::{Arc, Mutex};
+    let (ours, theirs) = UnixStream::pair().unwrap();
+    ours.set_read_timeout(Some(Duration::from_secs(120)))
+        .unwrap();
+    let late = late.map(|(token, delay)| (token.to_string(), delay));
+    let server = std::thread::spawn(move || {
+        fn send(writer: &Mutex<UnixStream>, message: Message) {
+            message.write(&mut *writer.lock().unwrap()).unwrap();
+        }
+        fn tell(writer: &Mutex<UnixStream>, method: &str, params: Value) {
+            send(writer, Notification::new(method.to_string(), params).into());
+        }
+        let mut reader = BufReader::new(theirs.try_clone().unwrap());
+        let writer = Arc::new(Mutex::new(theirs));
+        let mut opened: Vec<(String, i64)> = Vec::new();
+        let mut waiting: Option<JoinHandle<()>> = None;
+        while let Ok(Some(message)) = Message::read(&mut reader) {
+            match message {
+                Message::Notification(note) if note.method == "exit" => break,
+                Message::Notification(note)
+                    if note.method == "textDocument/didOpen" =>
+                {
+                    let document = &note.params["textDocument"];
+                    let uri = document["uri"].as_str().unwrap().to_string();
+                    let version = document["version"].as_i64().unwrap();
+                    tell(
+                        &writer,
+                        "dbtS2/textAnalysed",
+                        json!({"uri": uri, "version": version, "outcome": "current"}),
+                    );
+                    if let Some(text) = answer["text"].as_str() {
+                        tell(
+                            &writer,
+                            "window/logMessage",
+                            json!({"type": 4, "message": format!("log {text}")}),
+                        );
+                    }
+                    if let (Some((token, delay)), None) = (&late, &waiting) {
+                        let (writer, uri, token, delay) =
+                            (writer.clone(), uri.clone(), token.clone(), *delay);
+                        waiting = Some(std::thread::spawn(move || {
+                            std::thread::sleep(delay);
+                            tell(
+                                &writer,
+                                "textDocument/publishDiagnostics",
+                                json!({"uri": uri, "diagnostics": [
+                                    {"message": format!("late {token}")},
+                                ]}),
+                            );
+                        }));
+                    }
+                    opened.push((uri, version));
+                }
+                Message::Request(request) => {
+                    let ends =
+                        matches!(request.method.as_str(), "shutdown" | "dbtS2/reindex");
+                    let result = match ends {
+                        true => Value::Null,
+                        false => answer["for"]
+                            .get(&request.method)
+                            .unwrap_or(&answer)
+                            .clone(),
+                    };
+                    send(&writer, Response::new_ok(request.id.clone(), result).into());
+                    if request.method == "dbtS2/reindex" {
+                        tell(&writer, "dbtS2/status", json!({"phase": "indexing"}));
+                        if let Some(waiting) = waiting.take() {
+                            waiting.join().unwrap();
+                        }
+                        tell(&writer, "dbtS2/status", json!({"phase": "ready"}));
+                        for (uri, version) in &opened {
+                            tell(
+                                &writer,
+                                "dbtS2/textAnalysed",
+                                json!({"uri": uri, "version": version,
+                                       "outcome": "current"}),
+                            );
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        if let Some(waiting) = waiting.take() {
+            waiting.join().unwrap();
+        }
+    });
+    Client {
+        root: root.canonicalize().unwrap(),
+        reader: BufReader::new(ours.try_clone().unwrap()),
+        writer: ours,
+        next_id: 0,
+        notifications: Vec::new(),
+        responses: Vec::new(),
+        server: Some(server),
+    }
+}
+
+/// A project of one model for the stand-in server.
+fn make_a_one_model_project(name: &str) -> PathBuf {
+    let root = scratch_root().join(name);
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(root.join("models")).unwrap();
+    std::fs::write(root.join("models/only.sql"), "select 1 as a\n").unwrap();
+    root
+}
+
+/// The server's problems for a file can come long after its hovers: the walk reads them
+/// when the server says it is done, not after a quiet time that a slow read outlasts.
+fn a_problem_that_arrives_late_is_found_by_the_walk() {
+    let root = make_a_one_model_project("late-problem");
+    let token = "zw99-s2w_late";
+    let tokens = vec![("S2W_LATE".to_string(), token.to_string())];
+    let mut client = connect_to_a_stand_in_server(
+        &root,
+        Value::Null,
+        Some((token, Duration::from_secs(4))),
+    );
+    let walked =
+        walk_for_tokens(&mut client, &["models/only.sql".to_string()], &tokens);
+    client.shutdown();
+    let leaks = walked.leaks;
+    assert_eq!(leaks.len(), 1, "{leaks:?}");
+    assert!(leaks[0].contains("a problem holds"), "{leaks:?}");
+}
+
+/// Every request the walk sends has its answer read, and so has what the server sends
+/// unasked: a stand-in server that puts a token in each of them is found by each.
+fn the_walk_reads_the_answer_to_every_request_it_sends() {
+    let root = make_a_one_model_project("every-answer");
+    let token = "zw98-s2w_answer";
+    let tokens = vec![("S2W_ANSWER".to_string(), token.to_string())];
+    let answer = json!({
+        "text": token,
+        "contents": {"kind": "markdown", "value": token},
+        "items": [{"label": "item", "data": {"item": 1}}],
+        "nodes": [{"id": "model.shop.only", "display": "only",
+                   "columns": [{"name": "a"}]}],
+        "for": {"textDocument/prepareCallHierarchy": [{"name": token}]},
+    });
+    let mut client = connect_to_a_stand_in_server(&root, answer, None);
+    let walked =
+        walk_for_tokens(&mut client, &["models/only.sql".to_string()], &tokens);
+    client.shutdown();
+    let mut kinds: Vec<&str> = WALKED_REQUESTS.to_vec();
+    kinds.extend(["hover", "window/logMessage"]);
+    let unread: Vec<&str> = kinds
+        .into_iter()
+        .filter(|kind| !walked.leaks.iter().any(|leak| leak.contains(kind)))
+        .collect();
+    assert!(
+        unread.is_empty(),
+        "no leak names {unread:?}: {:?}",
+        walked.leaks
     );
 }
 
@@ -2370,6 +2843,189 @@ fn a_data_type_in_yaml_that_reads_the_environment_is_shown_nowhere() {
     }
     let card = client.hover_in(MODEL, model, "from_env", 2).unwrap();
     assert!(!card.contains("varchar"), "{card}");
+    client.shutdown();
+}
+
+/// A project that names variables by a computed name: with the names the client gave, the
+/// values of those and of the variables written by a literal are not shown; without them,
+/// no value of the environment is.
+fn a_type_that_holds_a_value_is_hidden_for_the_names_the_client_gave() {
+    const MODEL: &str = "models/marts/env_named.sql";
+    let project = format!(
+        "{}\nvars:\n  given_len: \"{{{{ env_var('DBT_S2_HOVER_' ~ 'GIVEN') }}}}\"\n  given_via: \"{{{{ var('given_len') }}}}\"\n  alone_len: \"{{{{ env_var('DBT_S2_HOVER_' ~ 'ALONE') }}}}\"\n  alone_via: \"{{{{ var('alone_len') }}}}\"\n",
+        std::fs::read_to_string(lint_vault().join("dbt_project.yml")).unwrap()
+    );
+    let sources = "version: 2\n\nsources:\n  - name: named\n    database: raw_vault\n    schema: raw_vault\n    tables:\n      - name: items\n        columns:\n          - name: given_col\n            data_type: \"varchar({{ var('given_via') }})\"\n          - name: alone_col\n            data_type: \"varchar({{ var('alone_via') }})\"\n";
+    let model = "select given_col, alone_col\nfrom {{ source('named', 'items') }}\n";
+    let files = [
+        ("dbt_project.yml", project.as_str()),
+        ("models/named_sources.yml", sources),
+        (MODEL, model),
+    ];
+    let cards = |options: Value, name: &str| {
+        let mut client = Client::start(name, &files, options);
+        client.open(MODEL, model);
+        client.text_analysed(MODEL, 1);
+        let given = client.hover_in(MODEL, model, "given_col,", 2).unwrap();
+        let alone = client.hover_in(MODEL, model, "alone_col\nfrom", 2).unwrap();
+        client.shutdown();
+        (given, alone)
+    };
+    let (given, alone) = cards(
+        json!({"environmentNames": ["DBT_S2_HOVER_GIVEN"]}),
+        "env-named",
+    );
+    assert!(
+        !given.contains(GIVEN_LENGTH) && !given.contains("varchar"),
+        "{given}"
+    );
+    assert!(
+        alone.contains(&format!("varchar({ALONE_LENGTH})")),
+        "{alone}"
+    );
+    let (given, alone) = cards(json!({}), "env-unnamed");
+    assert!(
+        !given.contains(GIVEN_LENGTH) && !given.contains("varchar"),
+        "{given}"
+    );
+    assert!(
+        !alone.contains(ALONE_LENGTH) && !alone.contains("varchar"),
+        "{alone}"
+    );
+}
+
+/// The blocks of a section of `errors.md`, in order.
+fn error_golden(section: &str) -> Vec<String> {
+    let text =
+        std::fs::read_to_string(fixtures().join("edit/goldens/errors.md")).unwrap();
+    let section = text
+        .split(&format!("\n## {section}\n"))
+        .nth(1)
+        .unwrap_or_else(|| panic!("no section {section}"));
+    let section = section.split("\n## ").next().unwrap();
+    section
+        .split("```\n")
+        .skip(1)
+        .step_by(2)
+        .map(|block| block.trim_end().to_string())
+        .collect()
+}
+
+/// A problem of broken SQL that a tag wrote from the environment never quotes it: not for
+/// what `env_var`, a variable, `model` or `config.get` gave, not for a value the project
+/// names, in the saved file and in the text on screen; SQL the person wrote keeps its words.
+fn a_problem_in_sql_that_the_environment_wrote_does_not_quote_it() {
+    let golden = error_golden("words an environment variable gave");
+    assert_eq!(golden.len(), 9, "{golden:?}");
+    let project = format!(
+        "{}\nvars:\n  broken_tok: \"{{{{ env_var('DBT_S2_HOVER_TOKEN') }}}}\"\n  held_len: \"{{{{ env_var('DBT_S2_HOVER_LENGTH') }}}}\"\n  held_via: \"{{{{ var('held_len') }}}}\"\n",
+        std::fs::read_to_string(lint_vault().join("dbt_project.yml")).unwrap()
+    );
+    let properties = "version: 2\n\nmodels:\n  - name: broken_color\n    config:\n      docs:\n        node_color: \"{{ env_var('DBT_S2_HOVER_TOKEN') }}\"\n  - name: broken_get\n    config:\n      tags: [\"{{ env_var('DBT_S2_HOVER_TOKEN') }}\"]\n  - name: broken_tags\n    config:\n      tags: [\"{{ env_var('DBT_S2_HOVER_TOKEN') }}\"]\n";
+    let macros = "{% macro plain_word() %}zz_word{% endmacro %}\n";
+    let shapes: [(&str, &str, &str); 9] = [
+        (
+            "models/marts/broken_color.sql",
+            "select {{ model.config.docs.node_color }} 1 from x\n",
+            &golden[0],
+        ),
+        (
+            "models/marts/broken_get.sql",
+            "select {{ config.get('tags')[0] }} 1 from x\n",
+            &golden[1],
+        ),
+        (
+            "models/marts/broken_tags.sql",
+            "select {{ model.tags | join(',') }} 1 from x\n",
+            &golden[2],
+        ),
+        (
+            "models/marts/broken_var.sql",
+            "select {{ var('broken_tok') }} 1 from x\n",
+            &golden[3],
+        ),
+        (
+            "models/marts/broken_env.sql",
+            "select {{ env_var('DBT_S2_HOVER_TOKEN') }} 1 from x\n",
+            &golden[4],
+        ),
+        (
+            "models/marts/broken_held.sql",
+            "select {{ var('held_via') }} 1 from x\n",
+            &golden[5],
+        ),
+        (
+            "models/marts/broken_after.sql",
+            "select {{ env_var('DBT_S2_HOVER_TOKEN') }} as t, hub_customer_hkey 1 from x\n",
+            &golden[6],
+        ),
+        (
+            "models/marts/broken_word.sql",
+            "select {{ plain_word() }} 1 from x\n",
+            &golden[7],
+        ),
+        (
+            "models/marts/refused_form.sql",
+            "select 1 as one\nfrom {{ ref('hub_customer') }}\nwhere {{ env_var('DBT_S2_HOVER_FORM') }}\n",
+            &golden[8],
+        ),
+    ];
+    let typed: [(&str, &str, &str, &str); 2] = [
+        (
+            "models/marts/typed_env.sql",
+            "select {{ env_var('DBT_S2_HOVER_TOKEN') }} as t\n",
+            "select {{ env_var('DBT_S2_HOVER_TOKEN') }} 1\n",
+            &golden[4],
+        ),
+        (
+            "models/marts/typed_held.sql",
+            "select {{ var('held_via') }} as t\n",
+            "select {{ var('held_via') }} 1\n",
+            &golden[5],
+        ),
+    ];
+    let mut files: Vec<(&str, &str)> = vec![
+        ("dbt_project.yml", project.as_str()),
+        ("models/marts/_broken.yml", properties),
+        ("macros/plain_word.sql", macros),
+    ];
+    files.extend(shapes.iter().map(|(file, text, _)| (*file, *text)));
+    files.extend(typed.iter().map(|(file, saved, _, _)| (*file, *saved)));
+    let mut client = Client::start("env-broken-sql", &files, json!({}));
+    let code_of = |golden: &str| match golden.starts_with("SingleStore") {
+        true => "unsupported-syntax",
+        false => "sql-syntax",
+    };
+    let check = |client: &Client, file: &str, golden: &str| {
+        let problems = client.published(file).unwrap_or_default();
+        let syntax: Vec<&Value> = problems
+            .iter()
+            .filter(|problem| problem["code"] == code_of(golden))
+            .collect();
+        assert_eq!(syntax.len(), 1, "{file}: {problems:?}");
+        assert_eq!(syntax[0]["message"], golden, "{file}");
+        for problem in &problems {
+            let text = problem_text(problem);
+            for value in [HOVER_TOKEN, "9f8e7d6c5b4a", LENGTH_VALUE] {
+                assert!(!text.contains(value), "{file}: {text}");
+            }
+        }
+    };
+    for (file, text, golden) in &shapes {
+        client.open(file, text);
+        client.wait_until_published(file, code_of(golden));
+        check(&client, file, golden);
+    }
+    for (file, _, broken, golden) in &typed {
+        client.open(file, broken);
+        client.wait_until_published(file, "sql-syntax");
+        check(&client, file, golden);
+    }
+    let start = client.published(shapes[0].0).unwrap()[0]["range"]["start"].clone();
+    assert_eq!(
+        (start["line"].as_u64(), start["character"].as_u64()),
+        (Some(0), Some(7))
+    );
     client.shutdown();
 }
 

@@ -25,7 +25,7 @@ import { downloadError, type Binaries } from "./binaries";
 import { downloadPercent, serverDownloadProblem } from "./binaryText";
 import type { TextAnalysedParams } from "./generated/TextAnalysedParams";
 import { CARD_COMMANDS } from "./cardCommands";
-import { assembleEnv, envFileCandidates, ignoredNote, readEnvFiles, withoutShellOnly, type Env } from "./env";
+import { appliedNames, assembleEnv, envFileCandidates, ignoredNote, readEnvFiles, withoutShellOnly, type Env } from "./env";
 import type { LintOptions } from "./generated/LintOptions";
 import type { EditorOptions } from "./generated/EditorOptions";
 import type { FormatDocumentParams } from "./generated/FormatDocumentParams";
@@ -186,6 +186,11 @@ export class ProjectServer implements vscode.Disposable {
 
   /** The environment the server reads the project with; dbt runs in it too. */
   buildEnv(): Env {
+    return this.readEnv().env;
+  }
+
+  /** The environment, and the names the env files and the setting gave it. */
+  private readEnv(): { env: Env; names: string[] } {
     const texts: { file: string; text: string }[] = [];
     for (const file of this.envFiles()) {
       try {
@@ -202,7 +207,8 @@ export class ProjectServer implements vscode.Disposable {
     const settings = vscode.workspace.getConfiguration("dbtS2", this.folder.uri).get<Env>("env") ?? {};
     const ignored = withoutShellOnly(settings).ignored;
     if (ignored.length > 0) this.output.appendLine(`[dbt S2] ${this.name}: ${ignoredNote(ignored, "the setting dbtS2.env")}`);
-    return assembleEnv({ process: process.env, files: read.map((file) => file.vars), settings });
+    const layers = { process: process.env, files: read.map((file) => file.vars), settings };
+    return { env: assembleEnv(layers), names: appliedNames(layers) };
   }
 
   async start(): Promise<void> {
@@ -213,7 +219,7 @@ export class ProjectServer implements vscode.Disposable {
     this.changed.fire(this);
 
     const config = vscode.workspace.getConfiguration("dbtS2", this.folder.uri);
-    const env = this.buildEnv();
+    const { env, names } = this.readEnv();
     const choice = chooseServerPath({
       setting: config.get<string>("server.path"),
       extensionDir: this.extensionDir,
@@ -252,6 +258,7 @@ export class ProjectServer implements vscode.Disposable {
         target: config.get<string>("target"),
         vars: config.get<string>("vars"),
         asYouType: config.get<boolean>("diagnostics.asYouType"),
+        environmentNames: names,
       },
       this.editorOptions(),
       this.folder.uri.fsPath,

@@ -27,6 +27,7 @@ use crate::settings::drop_environment_settings;
 pub(crate) fn prepare_base_snapshot(
     compiled: &dyn CompiledProject,
     project_dir: &Path,
+    given: Option<&BTreeSet<String>>,
 ) -> Result<ProjectSnapshot, EngineError> {
     let manifest = build_manifest("dbt-s2", compiled.resolved_state());
     let text =
@@ -40,7 +41,7 @@ pub(crate) fn prepare_base_snapshot(
             message: error.to_string(),
         })?;
     let target = gather_target_names(compiled);
-    drop_environment_types(&mut snapshot, project_dir, &target);
+    drop_environment_types(&mut snapshot, project_dir, &target, given);
     Ok(snapshot)
 }
 
@@ -75,6 +76,18 @@ pub(crate) fn parse_yaml(text: &str) -> Option<Value> {
     dbt_yaml::from_str(text.strip_prefix('\u{feff}').unwrap_or(text)).ok()
 }
 
+/// Notes where the SQL of each render holds the value of a variable the project names:
+/// no problem quotes what Jinja wrote there.
+fn hold_named_values(snapshot: &mut ProjectSnapshot, named: &NamedValues) {
+    for node in snapshot.nodes.values_mut() {
+        for render in &mut node.renders {
+            if let Some(source_map) = render.source_map.as_mut() {
+                source_map.hold_values(named.find_in(&render.sql));
+            }
+        }
+    }
+}
+
 /// A type that YAML writes from the environment is no declared type: no catalog, card or
 /// inference takes it. A file that cannot be parsed and reads the environment loses all
 /// its types; one that cannot be read leaves them.
@@ -82,10 +95,12 @@ fn drop_environment_types(
     snapshot: &mut ProjectSnapshot,
     project_dir: &Path,
     target: &BTreeSet<String>,
+    given: Option<&BTreeSet<String>>,
 ) {
     let variables =
         read_environment_variables(project_dir, &find_install_path(project_dir));
-    let named = NamedValues::gather(project_dir, &gather_shown_names(snapshot, target));
+    let named =
+        NamedValues::gather(project_dir, &gather_shown_names(snapshot, target), given);
     let mut documents: HashMap<PathBuf, Yaml> = HashMap::new();
     for node in snapshot.nodes.values_mut() {
         let Some(yaml) = node.yaml_path.clone() else {
@@ -273,6 +288,7 @@ impl RenderStore {
         project_dir: &Path,
         reaching_macros: &ReachingMacros,
         target: &BTreeSet<String>,
+        given: Option<&BTreeSet<String>>,
     ) -> ProjectSnapshot {
         let mut snapshot = base.clone();
         let mut problems = Vec::new();
@@ -303,7 +319,13 @@ impl RenderStore {
             }
         }
         snapshot.problems = problems;
-        drop_environment_settings(&mut snapshot, project_dir, reaching_macros, target);
+        let named = NamedValues::gather(
+            project_dir,
+            &gather_shown_names(&snapshot, target),
+            given,
+        );
+        drop_environment_settings(&mut snapshot, project_dir, reaching_macros, &named);
+        hold_named_values(&mut snapshot, &named);
         snapshot
     }
 

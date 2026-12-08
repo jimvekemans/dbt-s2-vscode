@@ -927,6 +927,18 @@ impl RenderIndex {
             .and_then(|source_map| source_map.environment_variable())
     }
 
+    /// What Jinja wrote that no problem may quote, with the tags that wrote it: from the
+    /// first read of the environment on, and where it holds the value of a variable the
+    /// project names. A render nobody recorded counts as read from its start.
+    pub fn gather_hidden(&self, template: &SqlText) -> Vec<(TextSpan, String)> {
+        let length = self.compiled.as_str().len();
+        match &self.source_map {
+            Some(source_map) => source_map.gather_hidden(template.as_str(), length),
+            None if self.identical_to_template => Vec::new(),
+            None => vec![(TextSpan::new(0, length), UNKNOWN_TAG.to_string())],
+        }
+    }
+
     /// The parts of the compiled SQL that Jinja wrote.
     pub fn produced_spans(&self) -> Vec<TextSpan> {
         let length = self.compiled.as_str().len();

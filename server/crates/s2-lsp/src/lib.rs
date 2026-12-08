@@ -89,6 +89,8 @@ pub struct ServerOptions {
     pub cache_dir: Option<PathBuf>,
     pub source_columns: SourceColumns,
     pub debounce: Duration,
+    /// The variables the client set; none when it does not say.
+    pub environment_names: Option<Vec<String>>,
     /// Lint rule names, as the client gave them.
     pub disabled_rules: Vec<String>,
     pub as_you_type: AsYouType,
@@ -119,6 +121,7 @@ impl ServerOptions {
             debounce: options
                 .debounce_ms
                 .map_or(DEFAULT_DEBOUNCE, |ms| Duration::from_millis(ms.into())),
+            environment_names: options.environment_names,
             disabled_rules: options
                 .lint
                 .map(|lint| lint.disabled_rules)
@@ -151,6 +154,9 @@ impl ServerOptions {
         }
         if let Some(vars) = &self.vars {
             options = options.vars(vars);
+        }
+        if let Some(names) = &self.environment_names {
+            options = options.environment_names(names.iter().cloned());
         }
         options
     }
@@ -481,5 +487,40 @@ fn prepare_colour_legend() -> SemanticTokensLegend {
             .iter()
             .map(|mark| SemanticTokenModifier::new(mark))
             .collect(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+
+    use serde_json::json;
+
+    use super::*;
+
+    fn engine_names(initialization: Value) -> Option<BTreeSet<String>> {
+        let options = serde_json::from_value(initialization).unwrap();
+        let options = ServerOptions::from_initialization(options);
+        options.engine_options().given_environment_names().cloned()
+    }
+
+    #[test]
+    fn the_names_of_the_variables_the_client_set_reach_the_engine() {
+        let names = engine_names(json!({
+            "projectDir": "/shop", "environmentNames": ["SHOP_TOKEN", "SHOP_HOST"],
+        }));
+        let expected: BTreeSet<String> =
+            ["SHOP_HOST", "SHOP_TOKEN"].map(str::to_string).into();
+        assert_eq!(names, Some(expected));
+        assert_eq!(
+            engine_names(json!({"projectDir": "/shop", "environmentNames": []})),
+            Some(BTreeSet::new()),
+            "a client that set none says so"
+        );
+        assert_eq!(
+            engine_names(json!({"projectDir": "/shop"})),
+            None,
+            "a client that does not say leaves the engine to take every variable"
+        );
     }
 }

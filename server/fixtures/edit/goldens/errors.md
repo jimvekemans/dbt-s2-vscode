@@ -371,6 +371,72 @@ SingleStore does not accept `left join` without `on`. Write `on` and the conditi
 SingleStore does not accept `left join` without `on`. Write `on` and the condition that matches the rows, or `using` and the shared column. (in the SQL that `ref('hub_customer')` renders to)
 ```
 
+## words an environment variable gave
+
+SQL that a tag writes from the environment is never quoted in a problem: not what `env_var`
+returns, not a variable defined from it, not what YAML wrote from it that the tag reads
+(`model`, `node`, `graph`, `config.get`), and not any SQL that holds the value of a variable the
+project names. The problem is placed on the tag, and says which tag wrote the words it would
+have quoted. SQL the person wrote is still quoted, also after such a tag.
+
+`select {{ model.config.docs.node_color }} 1 from x`, with `docs.node_color` set from the
+environment. Place `1:8-1:42` (the tag).
+
+```
+A comma is missing after the value that `model.config.docs.node_color` renders to.
+```
+
+`select {{ config.get('tags')[0] }} 1 from x`, with `tags` set from the environment.
+
+```
+A comma is missing after the value that `config.get('tags')[0]` renders to.
+```
+
+`select {{ model.tags | join(',') }} 1 from x`, with `tags` set from the environment.
+
+```
+A comma is missing after the value that `model.tags | join(',')` renders to.
+```
+
+`select {{ var('broken_tok') }} 1 from x`, with the variable defined from the environment.
+
+```
+A comma is missing after the value that `var('broken_tok')` renders to.
+```
+
+`select {{ env_var('DBT_S2_HOVER_TOKEN') }} 1 from x`.
+
+```
+A comma is missing after the value that `env_var('DBT_S2_HOVER_TOKEN')` renders to.
+```
+
+`select {{ var('held_via') }} 1 from x`, where nothing says that the variable reads the
+environment, but what it renders to is the value of a variable the project names.
+
+```
+A comma is missing after the value that `var('held_via')` renders to.
+```
+
+The same problem in SQL the person wrote, with no tag, or after such a tag, keeps its words:
+
+```
+A comma is missing after `hub_customer_hkey`.
+```
+
+A tag that read nothing from the environment keeps its words and says where they come from:
+
+```
+A comma is missing after `zz_word`. (in the SQL that `plain_word()` renders to)
+```
+
+One of the forms SingleStore refuses (`ilike`, `qualify`, `left join` without `on`, …) in SQL
+that a tag wrote from the environment is said without the SQL, as any other problem there.
+`where {{ env_var('DBT_S2_HOVER_FORM') }}`, the variable holding `hub_customer_hkey ilike '…'`:
+
+```
+SingleStore does not accept the value that `env_var('DBT_S2_HOVER_FORM')` renders to. Write `like`, with `lower()` around both sides if capital letters must not count.
+```
+
 ## also said
 
 Texts for cases the examples above do not reach. Each fenced block is one whole message.

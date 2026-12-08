@@ -183,6 +183,39 @@ const SHAPES: &[Shape] = &[
         read: Some((8, 0, 1, 8, None)),
         shown: "select '{{ alias_read(\"S2_READS_TOKEN\") }}' as t",
     },
+    // What YAML wrote from the environment reaches the SQL through the node, not through
+    // `env_var`.
+    Shape {
+        name: "prints_node_color",
+        text: "select '{{ model.config.docs.node_color }}' as t\n",
+        read: Some((8, 0, 1, 8, None)),
+        shown: "select '{{ model.config.docs.node_color }}' as t",
+    },
+    Shape {
+        name: "prints_config_get",
+        text: "select '{{ config.get(\"tags\") | join(\",\") }}' as t\n",
+        read: Some((8, 0, 1, 8, None)),
+        shown: "select '{{ config.get(\"tags\") | join(\",\") }}' as t",
+    },
+    Shape {
+        name: "prints_model_tags",
+        text: "select '{{ model['tags'] | join(\",\") }}' as t\n",
+        read: Some((8, 0, 1, 8, None)),
+        shown: "select '{{ model['tags'] | join(\",\") }}' as t",
+    },
+    Shape {
+        name: "prints_in_a_macro",
+        text: "select '{{ print_color() }}' as t\n",
+        read: Some((8, 0, 1, 8, None)),
+        shown: "select '{{ print_color() }}' as t",
+    },
+    // Setting is not reading.
+    Shape {
+        name: "sets_config_only",
+        text: "{{ config(materialized='view') }}select 1 as a\n",
+        read: None,
+        shown: "select 1 as a",
+    },
     Shape {
         name: "unseen_before_seen",
         text: "select '{{ render(\"{{ env_var('S2_READS_TOKEN') }}\") }}', '{{ env_var(\"S2_READS_SHORT\") }}'\n",
@@ -298,6 +331,11 @@ const SETTING_MODELS: &[(&str, &str)] = &[
         "net_plain",
         "{% set k = 'shard_by_' ~ 'customer' %}{{ config(materialized='table', shard_key=[k]) }}\nselect 1 as a\n",
     ),
+    ("holds_value", "select {{ var('via_var') }} 1 from x\n"),
+    ("given_chain", "select 1 as a\n"),
+    ("alone_chain", "select 1 as a\n"),
+    ("secret_chain", "select 1 as a\n"),
+    ("home_chain", "select 1 as a\n"),
     ("color_env", "select 1 as a\n"),
     ("color_plain", "select 1 as a\n"),
     ("chained", "select 1 as a\n"),
@@ -368,6 +406,18 @@ const TESTS: &[Test] = &[
         "a_setting_that_something_reading_the_environment_set_is_not_kept",
         a_setting_that_something_reading_the_environment_set_is_not_kept,
     ),
+    (
+        "a_type_that_holds_a_value_is_netted_by_the_variables_the_client_named",
+        a_type_that_holds_a_value_is_netted_by_the_variables_the_client_named,
+    ),
+    (
+        "what_jinja_wrote_that_holds_a_named_value_is_noted_though_no_read_was",
+        what_jinja_wrote_that_holds_a_named_value_is_noted_though_no_read_was,
+    ),
+    (
+        "a_secret_set_only_in_the_shell_is_netted_when_the_client_named_variables",
+        a_secret_set_only_in_the_shell_is_netted_when_the_client_named_variables,
+    ),
     ("target_holds_no_password", target_holds_no_password),
     (
         "a_render_keeps_its_read_and_its_literal_runs_together",
@@ -381,6 +431,9 @@ fn main() {
         ("S2_READS_SHORT", SHORT),
         ("S2_READS_PASSWORD", PASSWORD),
         ("S2_READS_LENGTH", LENGTH),
+        ("S2_READS_GIVEN", "48621"),
+        ("S2_READS_ALONE", "48622"),
+        ("S2_READS_SHELL_PASSWORD", "48633"),
         ("S2_READS_MATERIALIZED", "table"),
         ("S2_READS_STORAGE_DEFAULT", "columnstore"),
         ("S2_READS_STORAGE_OTHER", "rowstore"),
@@ -390,6 +443,13 @@ fn main() {
         #[allow(unsafe_code)]
         unsafe {
             std::env::set_var(name, value)
+        };
+    }
+    if std::env::var_os("HOME").is_none() {
+        // SAFETY: no other thread exists yet.
+        #[allow(unsafe_code)]
+        unsafe {
+            std::env::set_var("HOME", "/home/made-up")
         };
     }
     let filter = std::env::args()
@@ -444,7 +504,11 @@ fn prepare_project(root: &Path) {
          model-paths: ['models']\nmacro-paths: ['macros']\nseed-paths: ['seeds']\n\
          snapshot-paths: ['snapshots']\nvars:\n  \
          token_var: \"{{ env_var('S2_READS_TOKEN') }}\"\n  plain_var: plain\n  \
-         token_len: \"{{ env_var('S2_READS_LENGTH') }}\"\n  via_var: \"{{ var('token_len') }}\"\n\
+         token_len: \"{{ env_var('S2_READS_LENGTH') }}\"\n  via_var: \"{{ var('token_len') }}\"\n  \
+         given_len: \"{{ env_var('S2_READS_' ~ 'GIVEN') }}\"\n  given_via: \"{{ var('given_len') }}\"\n  \
+         alone_len: \"{{ env_var('S2_READS_' ~ 'ALONE') }}\"\n  alone_via: \"{{ var('alone_len') }}\"\n  \
+         secret_len: \"{{ env_var('S2_READS_' ~ 'SHELL_PASSWORD') }}\"\n  secret_via: \"{{ var('secret_len') }}\"\n  \
+         home_len: \"{{ env_var('HO' ~ 'ME') }}\"\n  home_via: \"{{ var('home_len') }}\"\n\
          models:\n  env_reads:\n    folder_proj:\n      +sort_key: [\"{{ env_var('S2_READS_TOKEN') }}\"]\n",
     );
     write(
@@ -475,7 +539,8 @@ fn prepare_project(root: &Path) {
          {% macro default__cfg_dispatched() %}{{ config(materialized='table', shard_key=[env_var('S2_READS_TOKEN')]) }}{% endmacro %}\n\
          {% macro commented() %}{# env_var is not used here #}1{% endmacro %}\n\
          {% macro wrapper_call() %}wrap({{ caller() }}){% endmacro %}\n\
-         {% macro plain_col(name) %}coalesce({{ name }}, 0){% endmacro %}\n",
+         {% macro plain_col(name) %}coalesce({{ name }}, 0){% endmacro %}\n\
+         {% macro print_color() %}{{ model.config.docs.node_color }}{% endmacro %}\n",
     );
     for shape in SHAPES {
         write(&format!("models/{}.sql", shape.name), shape.text);
@@ -488,7 +553,7 @@ fn prepare_project(root: &Path) {
     }
     write(
         "models/settings.yml",
-        "version: 2\n\nmodels:\n  - name: dict_splat\n    config:\n      sort_key: [a]\n  - name: props_env\n    config:\n      tags: [\"{{ env_var('S2_READS_TOKEN') }}\"]\n  - name: splat_literal\n    config:\n      sort_key: [a]\n      primary_key: [a]\n  - name: color_env\n    config:\n      docs:\n        node_color: \"{{ env_var('S2_READS_TOKEN') }}\"\n      meta:\n        dbt_s2:\n          allow: [\"{{ env_var('S2_READS_TOKEN') }}\"]\n  - name: color_plain\n    config:\n      docs:\n        node_color: red\n      meta:\n        dbt_s2:\n          allow: [table-keys]\n",
+        "version: 2\n\nmodels:\n  - name: dict_splat\n    config:\n      sort_key: [a]\n  - name: props_env\n    config:\n      tags: [\"{{ env_var('S2_READS_TOKEN') }}\"]\n  - name: splat_literal\n    config:\n      sort_key: [a]\n      primary_key: [a]\n  - name: color_env\n    config:\n      docs:\n        node_color: \"{{ env_var('S2_READS_TOKEN') }}\"\n      meta:\n        dbt_s2:\n          allow: [\"{{ env_var('S2_READS_TOKEN') }}\"]\n  - name: color_plain\n    config:\n      docs:\n        node_color: red\n      meta:\n        dbt_s2:\n          allow: [table-keys]\n  - name: prints_node_color\n    config:\n      docs:\n        node_color: \"{{ env_var('S2_READS_TOKEN') }}\"\n  - name: prints_config_get\n    config:\n      tags: [\"{{ env_var('S2_READS_TOKEN') }}\"]\n  - name: prints_model_tags\n    config:\n      tags: [\"{{ env_var('S2_READS_TOKEN') }}\"]\n  - name: prints_in_a_macro\n    config:\n      docs:\n        node_color: \"{{ env_var('S2_READS_TOKEN') }}\"\n",
     );
     write(
         "dbt_packages/pkg_env/dbt_project.yml",
@@ -526,16 +591,28 @@ fn prepare_project(root: &Path) {
     );
     write(
         "models/typed.yml",
-        "version: 2\n\nsources:\n  - name: raw\n    config:\n      tags: [\"{{ env_var('S2_READS_TOKEN') }}\"]\n    tables:\n      - name: items\n        columns:\n          - name: a\n            data_type: \"varchar({{ env_var('S2_READS_LENGTH') }})\"\n          - name: b\n            data_type: char(32)\n\nmodels:\n  - name: none\n    columns:\n      - name: a\n        data_type: \"varchar({{ env_var('S2_READS_LENGTH') }})\"\n  - name: chained\n    columns:\n      - name: a\n        data_type: \"varchar({{ var('via_var') }})\"\n",
+        "version: 2\n\nsources:\n  - name: raw\n    config:\n      tags: [\"{{ env_var('S2_READS_TOKEN') }}\"]\n    tables:\n      - name: items\n        columns:\n          - name: a\n            data_type: \"varchar({{ env_var('S2_READS_LENGTH') }})\"\n          - name: b\n            data_type: char(32)\n\nmodels:\n  - name: none\n    columns:\n      - name: a\n        data_type: \"varchar({{ env_var('S2_READS_LENGTH') }})\"\n  - name: chained\n    columns:\n      - name: a\n        data_type: \"varchar({{ var('via_var') }})\"\n  - name: given_chain\n    columns:\n      - name: a\n        data_type: \"varchar({{ var('given_via') }})\"\n  - name: alone_chain\n    columns:\n      - name: a\n        data_type: \"varchar({{ var('alone_via') }})\"\n  - name: secret_chain\n    columns:\n      - name: a\n        data_type: \"varchar({{ var('secret_via') }})\"\n  - name: home_chain\n    columns:\n      - name: a\n        data_type: \"varchar({{ var('home_via') }})\"\n",
     );
 }
 
 fn load(name: &str) -> (EngineProject, ProjectSnapshot, PathBuf) {
+    load_naming(name, None)
+}
+
+/// `names` are the variables the client says it gave the server; none: it does not say.
+fn load_naming(
+    name: &str,
+    names: Option<&[&str]>,
+) -> (EngineProject, ProjectSnapshot, PathBuf) {
     let root = scratch_root().join(name);
     let _ = std::fs::remove_dir_all(&root);
     let project = root.join("project");
     prepare_project(&project);
-    let options = EngineOptions::for_project(&project).cache_in(&root.join("cache"));
+    let mut options =
+        EngineOptions::for_project(&project).cache_in(&root.join("cache"));
+    if let Some(names) = names {
+        options = options.environment_names(names.iter().map(|name| name.to_string()));
+    }
     let mut engine = EngineProject::open(options).expect("open");
     let snapshot = engine.load_project().expect("load");
     (engine, snapshot, project)
@@ -726,6 +803,129 @@ fn a_data_type_that_reads_the_environment_is_not_a_declared_type() {
         declared("model.env_reads.chained", "a"),
         None,
         "a variable defined from another variable that reads the environment"
+    );
+}
+
+/// A project that names a variable by a computed name has its values taken as read from the
+/// environment: without the names the client gave, all of the environment's; with them, those
+/// and the variables named by a literal.
+fn a_type_that_holds_a_value_is_netted_by_the_variables_the_client_named() {
+    let declared = |snapshot: &ProjectSnapshot, model: &str| {
+        snapshot.nodes[&model_id(model)]
+            .declared_columns
+            .iter()
+            .find(|declared| declared.name == "a")
+            .unwrap_or_else(|| panic!("{model} declares a"))
+            .data_type
+            .clone()
+    };
+    let (_, everything, _) = load("names-none");
+    assert_eq!(declared(&everything, "given_chain"), None);
+    assert_eq!(declared(&everything, "alone_chain"), None);
+    assert_eq!(declared(&everything, "chained"), None);
+    let (_, named, _) = load_naming("names-given", Some(&["S2_READS_GIVEN"]));
+    assert_eq!(
+        declared(&named, "given_chain"),
+        None,
+        "a name the client gave"
+    );
+    assert_eq!(
+        declared(&named, "alone_chain").as_deref(),
+        Some("varchar(48622)"),
+        "a variable nobody named"
+    );
+    assert_eq!(
+        declared(&named, "chained"),
+        None,
+        "a name the project wrote"
+    );
+    let (_, none_given, _) = load_naming("names-empty", Some(&[]));
+    assert_eq!(
+        declared(&none_given, "given_chain").as_deref(),
+        Some("varchar(48621)")
+    );
+    assert_eq!(
+        declared(&none_given, "chained"),
+        None,
+        "a name the project wrote"
+    );
+}
+
+/// What Jinja wrote that holds the value of a variable the project names is hidden from a
+/// problem, though nothing the rules know read the environment: in the saved file and in
+/// the text on screen.
+fn what_jinja_wrote_that_holds_a_named_value_is_noted_though_no_read_was() {
+    let (engine, snapshot, project) = load("held");
+    let node = &snapshot.nodes[&model_id("holds_value")];
+    let render = node.find_render(RenderVariant::Normal).expect("a render");
+    let map = render.source_map.as_ref().expect("a source map");
+    assert!(!map.reads_environment(), "{}", render.sql);
+    let template =
+        std::fs::read_to_string(project.join("models/holds_value.sql")).unwrap();
+    let texts = |hidden: Vec<(TextSpan, String)>, sql: &str| -> Vec<String> {
+        hidden
+            .into_iter()
+            .map(|(span, written)| {
+                format!("{} by {written}", &sql[span.start..span.end])
+            })
+            .collect()
+    };
+    assert_eq!(
+        texts(map.gather_hidden(&template, render.sql.len()), &render.sql),
+        ["48611 by {{ var('via_var') }}"]
+    );
+    let buffer = engine
+        .render_buffer(&model_id("holds_value"), RenderVariant::Normal, &template)
+        .unwrap();
+    let held: Vec<&str> = buffer
+        .held
+        .iter()
+        .map(|span| &buffer.sql[span.start..span.end])
+        .collect();
+    assert_eq!(held, ["48611"]);
+    let plain = engine
+        .render_buffer(&model_id("none"), RenderVariant::Normal, "select 1 as a\n")
+        .unwrap();
+    assert!(plain.held.is_empty());
+}
+
+/// Whatever the client named, a variable of the shell whose name says it holds a secret is
+/// netted too when the project names a variable by a computed name; an ordinary one is not.
+fn a_secret_set_only_in_the_shell_is_netted_when_the_client_named_variables() {
+    let declared = |snapshot: &ProjectSnapshot, model: &str| {
+        snapshot.nodes[&model_id(model)]
+            .declared_columns
+            .iter()
+            .find(|declared| declared.name == "a")
+            .unwrap_or_else(|| panic!("{model} declares a"))
+            .data_type
+            .clone()
+    };
+    let home = std::env::var("HOME").unwrap();
+    let (_, named, _) = load_naming("secret-named", Some(&["S2_READS_GIVEN"]));
+    assert_eq!(
+        declared(&named, "secret_chain"),
+        None,
+        "a name with PASS in it"
+    );
+    assert_eq!(
+        declared(&named, "home_chain"),
+        Some(format!("varchar({home})")),
+        "HOME is no secret"
+    );
+    assert_eq!(
+        declared(&named, "alone_chain").as_deref(),
+        Some("varchar(48622)"),
+        "nor is a variable nobody named"
+    );
+    let (_, none_given, _) = load_naming("secret-none", Some(&[]));
+    assert_eq!(declared(&none_given, "secret_chain"), None);
+    let (_, everything, _) = load("secret-all");
+    assert_eq!(declared(&everything, "secret_chain"), None);
+    assert_eq!(
+        declared(&everything, "home_chain"),
+        None,
+        "without names every variable of the environment counts"
     );
 }
 

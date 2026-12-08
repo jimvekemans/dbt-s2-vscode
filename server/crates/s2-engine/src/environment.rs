@@ -5,6 +5,7 @@ use std::path::Path;
 
 use dbt_yaml::Value;
 use s2_project::ProjectSnapshot;
+use s2_sourcemap::TextSpan;
 
 use crate::{EngineError, EngineOptions};
 
@@ -158,24 +159,60 @@ pub(crate) struct NamedValues {
 /// Fewer characters than this are no part of a text: they count when the text is the value.
 const LEAST_PART: usize = 4;
 
+/// The variables a project names: those `env_var('NAME')` gives with a literal name in its
+/// `.sql`, `.yml` and `.yaml` files (templates, macros, properties files, dbt_project.yml,
+/// installed packages), and whether some call names one otherwise.
+#[derive(Debug, Default, Clone)]
+pub(crate) struct NamedVariables {
+    names: BTreeSet<String>,
+    computed: bool,
+}
+
+impl NamedVariables {
+    pub fn scan(project_dir: &Path) -> NamedVariables {
+        let mut named = NamedVariables::default();
+        find_environment_names_in(project_dir, &mut named.names, &mut named.computed);
+        named
+    }
+}
+
 impl NamedValues {
     /// The variables `env_var('NAME')` names with a literal name in the `.sql`, `.yml` and
     /// `.yaml` files under `project_dir` (templates, macros, properties files,
     /// dbt_project.yml, installed packages); when some call names one otherwise, every
-    /// variable of the environment that dbt S2 did not set itself. A value that is one of
+    /// variable of the environment that dbt S2 did not set itself, or only the ones named
+    /// by a literal, by `given` (when the caller says which it set) and by a name that says
+    /// it holds a secret. A value that is one of
     /// the `shown` names is left out: dbt S2 shows it whatever variable has it.
-    pub fn gather(project_dir: &Path, shown: &BTreeSet<String>) -> NamedValues {
-        let mut names = BTreeSet::new();
-        let mut computed = false;
-        find_environment_names_in(project_dir, &mut names, &mut computed);
-        let mut values: Vec<String> = match computed {
-            true => std::env::vars()
+    pub fn gather(
+        project_dir: &Path,
+        shown: &BTreeSet<String>,
+        given: Option<&BTreeSet<String>>,
+    ) -> NamedValues {
+        NamedValues::from_variables(&NamedVariables::scan(project_dir), shown, given)
+    }
+
+    /// As `gather`, from the variables a scan of the project found.
+    pub fn from_variables(
+        named: &NamedVariables,
+        shown: &BTreeSet<String>,
+        given: Option<&BTreeSet<String>>,
+    ) -> NamedValues {
+        let NamedVariables { names, computed } = named;
+        let mut values: Vec<String> = match (*computed, given) {
+            (true, None) => std::env::vars()
                 .filter(|(name, value)| {
                     name != EXPERIMENTAL_ADAPTERS_VARIABLE && value != PLACEHOLDER_VALUE
                 })
                 .map(|(_, value)| value)
                 .collect(),
-            false => names
+            (true, Some(given)) => std::env::vars()
+                .filter(|(name, _)| {
+                    names.contains(name) || given.contains(name) || names_a_secret(name)
+                })
+                .map(|(_, value)| value)
+                .collect(),
+            (false, _) => names
                 .iter()
                 .filter_map(|name| std::env::var(name).ok())
                 .collect(),
@@ -184,6 +221,22 @@ impl NamedValues {
         values.sort();
         values.dedup();
         NamedValues { values }
+    }
+
+    /// Where `text` holds a value of 4 characters or more; a shorter one is no part of a
+    /// text.
+    pub fn find_in(&self, text: &str) -> Vec<TextSpan> {
+        let mut found: Vec<TextSpan> = self
+            .values
+            .iter()
+            .filter(|value| value.chars().count() >= LEAST_PART)
+            .flat_map(|value| {
+                text.match_indices(value.as_str())
+                    .map(|(at, found)| TextSpan::new(at, at + found.len()))
+            })
+            .collect();
+        found.sort_by_key(|span| (span.start, span.end));
+        found
     }
 
     /// Whether `text` holds a value: as a part when the value has 4 characters or more,
@@ -196,6 +249,23 @@ impl NamedValues {
                 false => text == value,
             })
     }
+}
+
+/// Words in the name of a variable that holds a secret.
+const SECRET_WORDS: [&str; 8] = [
+    "PASS",
+    "PWD",
+    "TOKEN",
+    "SECRET",
+    "KEY",
+    "CREDENTIAL",
+    "AUTH",
+    "CERT",
+];
+
+fn names_a_secret(name: &str) -> bool {
+    let name = name.to_uppercase();
+    SECRET_WORDS.iter().any(|word| name.contains(word))
 }
 
 /// The names dbt S2 shows by decision: those of every relation (its database or schema,
@@ -263,6 +333,41 @@ pub(crate) fn find_environment_names(text: &str, names: &mut BTreeSet<String>) -
         }
     }
     computed
+}
+
+/// Whether a YAML file of the project, installed packages included, reads the
+/// environment: `variables` are those defined from it. The files of the connection and of
+/// the packages are no node's.
+pub(crate) fn read_properties_reading_environment(
+    folder: &Path,
+    variables: &BTreeSet<String>,
+) -> bool {
+    let Ok(entries) = std::fs::read_dir(folder) else {
+        return false;
+    };
+    entries.flatten().any(|entry| {
+        let path = entry.path();
+        let name = entry.file_name().to_string_lossy().to_string();
+        if path.is_dir() {
+            let skipped = name.starts_with('.')
+                || ["target", "logs", "dbt_internal_packages", "node_modules"]
+                    .contains(&name.as_str());
+            return !skipped && read_properties_reading_environment(&path, variables);
+        }
+        let is_yaml = name.ends_with(".yml") || name.ends_with(".yaml");
+        let is_node_free = [
+            "profiles.yml",
+            "packages.yml",
+            "package-lock.yml",
+            "dependencies.yml",
+            "selectors.yml",
+        ]
+        .contains(&name.as_str());
+        is_yaml
+            && !is_node_free
+            && std::fs::read_to_string(&path)
+                .is_ok_and(|text| reads_environment(&text, variables))
+    })
 }
 
 /// The names under `vars:` in dbt_project.yml, at any depth, whose definition mentions

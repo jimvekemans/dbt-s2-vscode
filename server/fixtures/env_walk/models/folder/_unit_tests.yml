@@ -1,0 +1,13 @@
+version: 2
+
+unit_tests:
+  - name: ut_env
+    description: "unit test {{ env_var('S2W_UT_DESC') }}"
+    model: props_model
+    given:
+      - input: source('raw', 'hub_customer')
+        rows:
+          - {hub_customer_hkey: "{{ env_var('S2W_UT_GIVEN') }}", customer_bk: "one"}
+    expect:
+      rows:
+        - {hub_customer_hkey: "{{ env_var('S2W_UT_EXPECT') }}", customer_bk: "one"}
