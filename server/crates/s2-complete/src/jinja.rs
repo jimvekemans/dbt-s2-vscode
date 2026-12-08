@@ -21,13 +21,17 @@ pub fn locate_jinja_cursor(template: &str, offset: usize) -> Option<JinjaCursor>
     let tag = scan.tags.iter().find(|tag| {
         tag.opening().end <= offset && offset <= tag.inner.end.max(tag.opening().end)
     })?;
-    if tag.kind == TagKind::Comment || !template.is_char_boundary(offset) {
+    let start = tag.inner.start.max(tag.opening().end);
+    // Before the tag's text: between the opening and its `-` or `+` sign.
+    if tag.kind == TagKind::Comment
+        || offset < start
+        || !template.is_char_boundary(offset)
+    {
         return Some(JinjaCursor {
             typed: TextSpan::new(offset, offset),
             place: JinjaPlace::Elsewhere,
         });
     }
-    let start = tag.inner.start.max(tag.opening().end);
     let mut cursor = read_tag_text(template, start, offset, tag.kind);
     if let JinjaPlace::TagStart { open, closing } = &mut cursor.place {
         *closing = match tag.closing {

@@ -26,6 +26,10 @@ type Test = (&'static str, fn());
 
 const TESTS: &[Test] = &[
     (
+        "every_place_of_a_text_with_wide_characters_gets_an_answer",
+        every_place_of_a_text_with_wide_characters_gets_an_answer,
+    ),
+    (
         "a_card_has_no_stale_line_while_the_file_is_mid_typing",
         a_card_has_no_stale_line_while_the_file_is_mid_typing,
     ),
@@ -2094,4 +2098,116 @@ fn every_golden_list_of_live_shop_is_the_editors_list() {
         &[("not-all-columns-known", 1, Compare::StartsWith)],
     );
     client.shutdown();
+}
+
+/// Every column of every line in UTF-16 units, the middle of a surrogate pair, past
+/// the end of each line, and lines past the end of the text.
+fn all_places(text: &str) -> Vec<(u32, u32)> {
+    let lines: Vec<&str> = text.split('\n').collect();
+    let mut places = Vec::new();
+    for (line, content) in lines.iter().enumerate() {
+        let units = content.encode_utf16().count() as u32;
+        places.extend((0..=units + 2).map(|character| (line as u32, character)));
+    }
+    places.push((lines.len() as u32 + 3, 5));
+    places
+}
+
+/// Completion (invoked, and by each character the editor triggers on), its resolve,
+/// and signature help, asked at every place of texts with `{%-`, CRLF, tabs and
+/// characters of two, three and four bytes, in a model with an analysis, a model
+/// without, a macro file, a scratch file and YAML. None may fail unexpectedly.
+fn every_place_of_a_text_with_wide_characters_gets_an_answer() {
+    let sql_texts = [
+        "{%- set cols = ['é', '€'] -%}\r\n{%+ for c in cols %}\r\n\tselect {{- c }} as \"ë\"\r\n{%- endfor -%}\r\n",
+        "select '😀' as e, ref_é from {{ ref('hub_customer') }} h -- één\n{%- if is_incremental() -%} where a > 1 {%- endif %}\n",
+        "{# één #}{{- config(materialized='table') -}}\nselect date_format(a, 'é'), coalesce(b, '€', c) from {{- ref('sat_order') -}}\n",
+        "{%- macro m(é, b='日本') -%}\n  {{- é }} {{ b -}}\n{%- endmacro %}\nselect {{ m(1, '😀') }} from {{ source('raw', 'orders_stream') }}\n",
+    ];
+    let yaml_texts = [
+        "version: 2\r\nmodels:\r\n  - name: customer_orders\r\n    description: '{{ doc(\"é\") }}'\r\n    columns:\r\n      - name: \r\n\t- name: 😀\r\n",
+        "models:\n- name: hub_customer\n  columns:\n  - name: \"é\" # één\n  - name: €\n",
+    ];
+    let mut client = Client::start("every-place", "lint_vault", &[]);
+    let triggers = [".", " ", "'", "\"", "{", "(", ","];
+    let mut failed = Vec::new();
+    let mut asked = 0;
+    let cases = [
+        (CUSTOMER_ORDERS, "jinja-sql", &sql_texts[..]),
+        (
+            "models/staging/not_saved_yet.sql",
+            "jinja-sql",
+            &sql_texts[..],
+        ),
+        ("macros/import_chunked.sql", "jinja-sql", &sql_texts[..]),
+        (SCRATCH, "jinja-sql", &sql_texts[..]),
+        ("models/marts/_marts.yml", "yaml", &yaml_texts[..]),
+    ];
+    for (relative, language, texts) in cases {
+        for text in texts {
+            client.open_as(relative, language, text);
+            for (index, (line, character)) in all_places(text).into_iter().enumerate() {
+                let at = json!({"line": line, "character": character});
+                let document = json!({"uri": client.uri(relative)});
+                let trigger = match index % 3 {
+                    0 => json!({"triggerKind": 2,
+                                "triggerCharacter": triggers[index / 3 % triggers.len()]}),
+                    _ => json!({"triggerKind": 1}),
+                };
+                let requests = [
+                    (
+                        "textDocument/completion",
+                        json!({"textDocument": document, "position": at,
+                               "context": trigger}),
+                    ),
+                    (
+                        "textDocument/signatureHelp",
+                        json!({"textDocument": document, "position": at,
+                               "context": {"triggerKind": 1, "isRetrigger": false}}),
+                    ),
+                ];
+                for (method, params) in requests {
+                    let id = client.send_request(method, params);
+                    let answer = client.response(&id).response_result;
+                    asked += 1;
+                    match answer {
+                        Err(error) => {
+                            failed.push(format!(
+                                "{relative} {line}:{character} {method}: {}",
+                                error.message
+                            ));
+                        }
+                        Ok(list) if method == "textDocument/completion" => {
+                            let first = list["items"].get(index % 5).cloned();
+                            if let Some(item) = first {
+                                let id =
+                                    client.send_request("completionItem/resolve", item);
+                                if let Err(error) = client.response(&id).response_result
+                                {
+                                    failed.push(format!(
+                                        "{relative} {line}:{character} resolve: {}",
+                                        error.message
+                                    ));
+                                }
+                            }
+                        }
+                        Ok(_) => {}
+                    }
+                }
+            }
+            let uri = client.uri(relative);
+            client.notify(
+                "textDocument/didClose",
+                json!({"textDocument": {"uri": uri}}),
+            );
+        }
+    }
+    client.shutdown();
+    assert!(asked > 3000, "{asked}");
+    assert!(
+        failed.is_empty(),
+        "{} of {asked} failed, first: {:#?}",
+        failed.len(),
+        &failed[..failed.len().min(5)]
+    );
 }

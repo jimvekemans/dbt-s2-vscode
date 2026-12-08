@@ -24,6 +24,7 @@ mod rename;
 mod runs;
 mod shadow;
 mod source;
+mod sweep;
 mod sync;
 
 use std::io::IsTerminal;
@@ -62,11 +63,9 @@ fn run() -> miette::Result<ExitCode> {
         json_lines_file: cli.log_file.clone(),
     };
     kit_log::init(log_settings).into_diagnostic()?;
-    source::report_ignored_variables(&environment.ignored);
-    source::report_placeholders(
-        &environment.placeholders,
-        source::engine_output_of(&cli),
-    );
+    let engine_output = source::engine_output_of(&cli);
+    source::report_ignored_variables(&environment.ignored, engine_output);
+    source::report_placeholders(&environment.placeholders, engine_output);
 
     let done = match &cli.command {
         Command::Lsp(args) => commands::run_lsp(&cli, args),
@@ -97,6 +96,7 @@ fn run() -> miette::Result<ExitCode> {
         Command::Hover(args) => return hover::run_hover(&cli, args, &environment),
         Command::Complete(args) => return complete::run_complete(&cli, args),
         Command::Rename(args) => return rename::run_rename(&cli, args),
+        Command::Sweep(args) => return sweep::run_sweep(&cli, args, &environment),
         Command::Functions(args) => return complete::run_functions(args),
         Command::Runs(args) => return runs::show_runs(args),
         Command::Outcome(args) => return runs::show_outcome(&cli, args),

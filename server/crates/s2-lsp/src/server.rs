@@ -1389,8 +1389,10 @@ fn answer_request(
             "shutting down".into(),
         );
     }
-    let outcome =
-        catch_unwind(AssertUnwindSafe(|| dispatch(state, commands, &request)));
+    let outcome = catch_unwind(AssertUnwindSafe(|| {
+        provoke_panic(&request.method);
+        dispatch(state, commands, &request)
+    }));
     match outcome {
         Ok(Ok(result)) => Response::new_ok(id, result),
         Ok(Err(Refusal::Plain(code, message))) => {
@@ -1411,6 +1413,18 @@ fn answer_request(
         ),
     }
 }
+
+/// A debug build panics on the request named by `DBT_S2_PROVOKE_PANIC`, to test what a
+/// sweep reports of a panic.
+#[cfg(debug_assertions)]
+fn provoke_panic(method: &str) {
+    if std::env::var("DBT_S2_PROVOKE_PANIC").is_ok_and(|wanted| wanted == method) {
+        panic!("provoked panic that quotes SECRET-TEXT-OF-THE-PROJECT");
+    }
+}
+
+#[cfg(not(debug_assertions))]
+fn provoke_panic(_method: &str) {}
 
 enum Refusal {
     Plain(ErrorCode, String),

@@ -113,6 +113,7 @@ dbt-s2 hover --project . models/marts/dim_customer.sql --at 12:9
 dbt-s2 complete --project . models/marts/dim_customer.sql --at 12:9  # the list the editor would show
 dbt-s2 functions [<name>]                                     # SingleStore's functions, as measured
 dbt-s2 format --project . models/marts/*.sql --check        # exit 1 when a file would change
+dbt-s2 sweep --project . --positions 300                    # every request of the editor at 300 places: answers and times counted, a panic located by source line and kind of place, no name printed (--format json)
 ```
 
 ## Settings
