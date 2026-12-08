@@ -131,6 +131,46 @@ pub enum Refusal {
     NothingToDo {
         what: String,
     },
+    /// A procedure or function whose statement does not read as SQL.
+    RoutineFileError {
+        file: PathBuf,
+        line: u64,
+    },
+    /// The routine has a parameter or a variable of that name.
+    NameTaken {
+        routine: String,
+        new: String,
+    },
+    /// A name that may be the thing renamed or a column of a table of its query.
+    NameOrColumn {
+        name: String,
+        at: FileLine,
+        /// The thing, as the sentence names it: `the parameter n of trim_audit`.
+        what: String,
+        holders: Vec<String>,
+    },
+    /// A name inside a text, which dynamic SQL may read.
+    NameInText {
+        name: String,
+        at: FileLine,
+    },
+    NameInQuotes {
+        name: String,
+        at: FileLine,
+    },
+    /// A name inside an item of an `ECHO` that the caller reads by the text of the item.
+    ReturnedByText {
+        name: String,
+        at: FileLine,
+    },
+    RoutineExists {
+        new: String,
+    },
+    /// A file that is no procedure file calls the routine.
+    CalledElsewhere {
+        name: String,
+        at: FileLine,
+    },
 }
 
 pub fn describe_refusal(refusal: &Refusal) -> String {
@@ -242,5 +282,57 @@ pub fn describe_refusal(refusal: &Refusal) -> String {
             at.column
         ),
         Refusal::NothingToDo { what } => what.clone(),
+        Refusal::RoutineFileError { file, line } => format!(
+            "{} has an error on line {line}. Fix it first: a rename is only proven on a \
+             procedure or function that is read without one.",
+            file.display()
+        ),
+        Refusal::NameTaken { routine, new } => {
+            format!("{routine} already has a parameter or variable {new}.")
+        }
+        Refusal::NameOrColumn {
+            name,
+            at,
+            what,
+            holders,
+        } => format!(
+            "{name} at {}:{}:{} could be {what} or a column of {}: a rename cannot tell \
+             which.",
+            at.file.display(),
+            at.line,
+            at.column,
+            holders.join(" or of ")
+        ),
+        Refusal::NameInText { name, at } => format!(
+            "{name} is written inside a text at {}:{}:{}: a rename does not follow SQL that \
+             is built from a text. Change that text by hand first.",
+            at.file.display(),
+            at.line,
+            at.column
+        ),
+        Refusal::NameInQuotes { name, at } => format!(
+            "{name} is written in quotes at {}:{}:{}, where a rename does not change it. \
+             Write it without quotes first.",
+            at.file.display(),
+            at.line,
+            at.column
+        ),
+        Refusal::ReturnedByText { name, at } => format!(
+            "{name} at {}:{}:{} is part of a column that ECHO returns under the text of its \
+             item: write a name for the column with AS first.",
+            at.file.display(),
+            at.line,
+            at.column
+        ),
+        Refusal::RoutineExists { new } => {
+            format!("There is a procedure or function {new} already.")
+        }
+        Refusal::CalledElsewhere { name, at } => format!(
+            "{name} is also called in {}:{}:{}, which is no procedure file: a rename \
+             changes procedure files only. Write the new name there first, then rename.",
+            at.file.display(),
+            at.line,
+            at.column
+        ),
     }
 }

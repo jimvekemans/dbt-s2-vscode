@@ -1,7 +1,7 @@
 //! What `s2-refactor` reads and renders through: the engine, and the project's files
 //! as the editor has them.
 
-use std::cell::RefCell;
+use std::cell::{OnceCell, RefCell};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -18,6 +18,7 @@ use crate::analysis::range_of;
 use crate::buffer::gather_variants;
 use crate::paths::uri_from_path;
 use crate::protocol::TextRange;
+use crate::routines::list_sql_files;
 
 /// Renders text as a model's template with the engine, every variant the model has;
 /// stops at the next render once `cancel` is set.
@@ -101,6 +102,7 @@ pub struct EditorFiles {
     root: PathBuf,
     on_screen: BTreeMap<PathBuf, ScreenText>,
     listed: Vec<PathBuf>,
+    scripts: OnceCell<Vec<PathBuf>>,
     packages: PathBuf,
     read: RefCell<BTreeMap<PathBuf, Option<String>>>,
 }
@@ -124,6 +126,7 @@ impl EditorFiles {
                 .map(|screen| (screen.path.clone(), screen))
                 .collect(),
             listed: list_project_files(root, folders),
+            scripts: OnceCell::new(),
             packages: folders
                 .map(|folders| {
                     let packages = &folders.packages;
@@ -222,6 +225,28 @@ impl ProjectFiles for EditorFiles {
 
     fn list_files(&self) -> Vec<PathBuf> {
         self.listed.clone()
+    }
+
+    fn list_script_files(&self) -> Vec<PathBuf> {
+        self.scripts
+            .get_or_init(|| {
+                let mut files: Vec<PathBuf> = list_sql_files(&self.root)
+                    .iter()
+                    .filter_map(|path| path.strip_prefix(&self.root).ok())
+                    .map(Path::to_path_buf)
+                    .collect();
+                files.extend(
+                    self.on_screen
+                        .keys()
+                        .filter(|path| path.extension().is_some_and(|ext| ext == "sql"))
+                        .cloned(),
+                );
+                files.retain(|path| !self.listed.contains(path));
+                files.sort();
+                files.dedup();
+                files
+            })
+            .clone()
     }
 
     fn has_file(&self, path: &Path) -> bool {

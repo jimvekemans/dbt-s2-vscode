@@ -106,6 +106,10 @@ pub enum Proof {
     FoundByName { what: String },
     /// Nothing that a model reads changes.
     NothingRead,
+    /// The routine was read again with the edits: each name reads what it read before.
+    RoutineReadAgain,
+    /// Every file with an edit was read again: each call reads the routine it read.
+    CallsReadAgain { files: usize },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+Procedure, function and pipeline files, second round:
+
+- **Go to definition and find references** on a parameter, a variable and the variable of a loop (within their routine), and on a procedure or function that a file of the workspace creates: its definitions and every `CALL`, call, `INTO PROCEDURE` of a pipeline and `DROP`, in the files as typed. A call in a model goes to its definition too.
+- **Rename** of a parameter, a variable or the variable of a loop within its routine, applied at once; and of a procedure or function across the workspace's procedure files and pipelines (its definition and every call), after the editor's preview. Each change is read again with its edits before it is offered. A name in a query that reads a table is renamed only when every table is known with its columns and none has a column of that name; a select item of an `ECHO` that is only the name gains `AS` and the old name. It is refused, with a sentence that says why, when the statement has an error, the name is written in a text or in quotes, may be a column, is a name the routine has, or is called in a model, a macro or YAML.
+
 ## 0.9.1
 
 dbt S2 is on the Visual Studio Code Marketplace, and its package no longer carries the server:

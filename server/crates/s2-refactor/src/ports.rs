@@ -32,6 +32,12 @@ pub trait ProjectFiles {
     /// analyses and properties.
     fn list_files(&self) -> Vec<PathBuf>;
 
+    /// Every `.sql` file of the workspace that no folder of the project holds: scripts,
+    /// and the files that create procedures, functions and pipelines.
+    fn list_script_files(&self) -> Vec<PathBuf> {
+        Vec::new()
+    }
+
     /// Whether anything stands at the path, a file of any kind or a folder.
     fn has_file(&self, path: &Path) -> bool {
         self.read_file(path).is_some()

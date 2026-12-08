@@ -3640,7 +3640,23 @@ fn read_refactor_ask(
         }
         RefactorAsk::RenameFiles(_) => None,
     };
-    match uri.is_some_and(|uri| is_scratch_sql(state, &uri)) {
+    let renames = matches!(
+        ask,
+        RefactorAsk::PrepareRename { .. } | RefactorAsk::Rename { .. }
+    );
+    // A file of the workspace that creates routines is scratch SQL to the editor, and
+    // has names to rename.
+    let in_workspace = |uri: &str| {
+        path_from_uri(uri).is_some_and(|path| {
+            state
+                .analysis
+                .as_ref()
+                .is_some_and(|analysis| analysis.relative_path(&path).is_some())
+        })
+    };
+    match uri.is_some_and(|uri| {
+        is_scratch_sql(state, &uri) && !(renames && in_workspace(&uri))
+    }) {
         true => {
             let why = s2_refactor::describe_refusal(&s2_refactor::Refusal::NoName);
             Err(answer_without_project(id, ask, why))

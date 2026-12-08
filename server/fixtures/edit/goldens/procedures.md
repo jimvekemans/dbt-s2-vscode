@@ -169,6 +169,29 @@ BEGIN
 END;
 ```
 
+### `procedures/big_orders.sql`
+
+A query that reads `analytics.sat_order`, a table dbt S2 knows, with its columns.
+
+```sql
+CREATE OR REPLACE PROCEDURE big_orders(floor_amount DECIMAL(18,2)) AS
+BEGIN
+    ECHO SELECT order_ts FROM analytics.sat_order WHERE amount > floor_amount;
+END;
+```
+
+### `procedures/lot_total.sql`
+
+An item of an `ECHO` that is more than the name, and a name in quotes.
+
+```sql
+CREATE OR REPLACE PROCEDURE lot_total(lot INT, note INT) AS
+BEGIN
+    ECHO SELECT lot + 1;
+    ECHO SELECT `note`;
+END;
+```
+
 ### `models/marts/fee_report.sql`
 
 A model of the project that calls the function `fee`; it is no procedure file.
@@ -575,6 +598,183 @@ above.
 
 A file that is open is read as typed: a call typed into `procedures/month_end.sql` and not saved
 is a reference of `load_orders`, and one deleted there is none.
+
+## rename
+
+F2 on a name of a routine. What it renames, and how far:
+
+| The cursor is on | What is renamed | How far |
+|---|---|---|
+| a parameter, a variable or the variable of a loop, where declared or read | that name | its routine |
+| the name of a procedure or function, where created or called | the routine | the `.sql` files of the workspace that are no file of the project's models, macros, tests, snapshots or analyses, and the pipelines among them |
+| anything else: a field, a column, a table, a keyword, a word in a text | nothing | `There is no name here to rename.` |
+
+The places of a name are the references of the section above, with these differences. A name in
+a query that reads tables is a place only when it is shown that none of them has a column of that
+name: each table named with its database, known to dbt S2, with all its columns known. Until
+then the rename is refused. A select item of an `ECHO` that is only the name keeps its column:
+the caller reads it under the old name, so the item gains `AS` and the old name. A name written
+in quotes, or inside a text of a routine that runs SQL it builds from texts, is never changed.
+
+**A change is proven before it is offered.** Every file it touches is read again with the edits.
+Each name must read what it read before, and no word that was not the name may read it now; the
+routines, their parameters and variables, and the calls must be what they were. A change inside
+one routine is applied at once. A rename of a routine leaves the file: the editor's preview opens
+first. A file that is open is changed as it is typed, saved or not.
+
+`total` in line 10 of `procedures/load_orders.sql`, to `grand_total`:
+
+```
+Rename the variable total to grand_total in procedures/load_orders.sql
+
+  5 edits in 1 file
+
+Proven: the routine was read again with the edits. Every name reads what it read before, and no
+other word reads the new one.
+
+procedures/load_orders.sql
+   5:5    total → grand_total
+  10:9    total → grand_total
+  10:17   total → grand_total
+  14:92   total → grand_total
+  16:30   total → grand_total
+```
+
+The other names of `procedures/load_orders.sql`: a title, then each edit as `line:column old →
+new`. The words of the title are `the parameter`, `the variable` and `the loop variable`; the last
+is the `amount` of `fee`, and the `amount` of `load_orders` stays.
+
+```
+Rename the parameter batch_id to lot_id in procedures/load_orders.sql
+   3:41   batch_id → lot_id
+  14:60   batch_id → lot_id
+
+Rename the variable n to cnt in procedures/load_orders.sql
+   6:5    n → cnt
+  11:9    n → cnt
+  13:8    n → cnt
+  14:76   n → cnt
+  16:17   n → cnt
+
+Rename the loop variable r to item in procedures/load_orders.sql
+   9:9    r → item
+  10:25   r → item
+
+Rename the parameter amount to base in procedures/load_orders.sql
+  19:32   amount → base
+  21:12   amount → base
+```
+
+A select item of an `ECHO` that is only the name, in `procedures/lot_report.sql`, `n` to
+`row_count`, keeps its column:
+
+```
+Rename the variable n to row_count in procedures/lot_report.sql
+
+  2 edits in 1 file
+
+Proven: the routine was read again with the edits. Every name reads what it read before, and no
+other word reads the new one.
+
+procedures/lot_report.sql
+   3:5    n → row_count
+   5:17   n → row_count AS n                                       the caller reads the column as n
+```
+
+In a query that reads tables of dbt S2, `floor_amount` of `procedures/big_orders.sql` to
+`min_amount` (`sat_order` has no column of either name):
+
+```
+Rename the parameter floor_amount to min_amount in procedures/big_orders.sql
+   1:40   floor_amount → min_amount
+   3:66   floor_amount → min_amount
+```
+
+A routine, `load_orders` to `load_all`: where it is created, every call, and the pipeline that
+reads into it. `AS fee` in `procedures/month_end.sql` is no call and stays. A routine that
+`models/marts/fee_report.sql` calls is another case (below).
+
+```
+Rename the procedure load_orders to load_all
+
+  3 edits in 3 files
+
+Proven: 3 files were read again with the edits. Every call reads the routine it read before.
+
+pipelines/orders_proc.sql
+   3:16   load_orders → load_all
+
+procedures/load_orders.sql
+   3:29   load_orders → load_all
+
+procedures/month_end.sql
+   7:10   load_orders → load_all
+```
+
+`fee` to `fee_for` is the same change for a function (`Rename the function fee to fee_for`), in a
+workspace without `models/marts/fee_report.sql`: `procedures/load_orders.sql` 19:28 and
+`procedures/month_end.sql` 5:25.
+
+Refused. Nothing is changed and the sentence is the whole answer. `{x}` is filled in.
+
+`batch_id` to `n`, a name that `load_orders` has:
+
+```
+load_orders already has a parameter or variable n.
+```
+
+`n` of `procedures/reload_orders.sql`, whose body does not read (section `problems`). The line is
+the one of the problem the file shows:
+
+```
+procedures/reload_orders.sql has an error on line 7. Fix it first: a rename is only proven on a procedure or function that is read without one.
+```
+
+`total` to `amount`: the `amount` of the query on line 7 of `procedures/load_orders.sql` would read
+the variable. `floor_amount` to `amount` in `procedures/big_orders.sql`: the table has that column.
+
+```
+After the rename, amount at procedures/load_orders.sql:7:44 would read the variable amount of load_orders instead.
+After the rename, amount at procedures/big_orders.sql:3:66 could be a column of sat_order.
+```
+
+`n` of `procedures/trim_audit.sql`, where a table dbt S2 does not know is read:
+
+```
+n at procedures/trim_audit.sql:3:29 could be the parameter n of trim_audit or a column of audit: a rename cannot tell which.
+```
+
+`n` of `procedures/run_dynamic.sql`, a name inside a text of a routine that runs SQL it builds from
+texts, and `audit_note` in the text of `procedures/audit_note.sql` that calls it:
+
+```
+n is written inside a text at procedures/run_dynamic.sql:5:66: a rename does not follow SQL that is built from a text. Change that text by hand first.
+audit_note is written inside a text at procedures/audit_note.sql:3:52: a rename does not follow SQL that is built from a text. Change that text by hand first.
+```
+
+`lot` of `procedures/lot_total.sql`, in an item that `ECHO` returns under its text, and `note`,
+written in quotes:
+
+```
+lot at procedures/lot_total.sql:3:17 is part of a column that ECHO returns under the text of its item: write a name for the column with AS first.
+note is written in quotes at procedures/lot_total.sql:4:17, where a rename does not change it. Write it without quotes first.
+```
+
+`fee`, which `models/marts/fee_report.sql` calls:
+
+```
+fee is also called in models/marts/fee_report.sql:1:8, which is no procedure file: a rename changes procedure files only. Write the new name there first, then rename.
+```
+
+`load_orders` to a name that a routine has, and `fee` to a function of SingleStore:
+
+```
+There is a procedure or function month_end already.
+concat is a function of SingleStore.
+```
+
+The sentences of a rename inside a file that are the same as for a model: `{new}` is not a name dbt S2
+writes, `{new}` is a reserved word of SingleStore, `{name}` is its name already.
 
 ## problems
 
