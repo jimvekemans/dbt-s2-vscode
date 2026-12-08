@@ -61,21 +61,18 @@ pub(crate) fn other_places(vault: &Vault, changes: &ChangeSet) -> Vec<String> {
 
 pub(crate) use super::golden::apply_change as apply_change_for_tests;
 
-/// The 23 places that spell the name and stay, and the line of the macro.
-const STAY: [&str; 24] = [
+/// The 20 places that spell the name and stay, and the line of the macro.
+const STAY: [&str; 21] = [
     "macros/without_ghost_customer.sql:3:7",
     "models/marts/customer_orders.sql:7:21",
     "models/marts/customer_orders.sql:12:19",
     "models/marts/customer_orders.sql:33:29",
     "models/marts/customer_orders.sql:34:25",
-    "models/marts/customer_orders.sql:39:5",
-    "models/marts/customer_orders.sql:47:10",
     "models/marts/customer_orders_lost.sql:7:21",
     "models/marts/customer_orders_lost.sql:15:21",
     "models/marts/customers_with_orders.sql:7:21",
     "models/marts/customers_with_orders.sql:14:26",
     "models/marts/dim_customer.sql:7:54",
-    "models/marts/marts.yml:9:19",
     "models/raw_vault/hub_customer.sql:4:7",
     "models/raw_vault/link_customer_order.sql:1:34",
     "models/raw_vault/link_customer_order.yml:9:15",
@@ -95,7 +92,7 @@ fn a_same_named_column_of_another_table_is_never_touched() {
     let changes = hub_key(&vault);
     let stays = other_places(&vault, &changes);
     assert_eq!(stays, STAY);
-    assert_eq!(changes.other_places.as_ref().unwrap().count, 23);
+    assert_eq!(changes.other_places.as_ref().unwrap().count, 20);
     let after = apply_change(&vault, &changes);
     for place in STAY {
         let (file, rest) = place
@@ -114,39 +111,51 @@ fn a_same_named_column_of_another_table_is_never_touched() {
 }
 
 #[test]
-fn a_reader_keeps_its_own_column_names() {
+fn a_reader_that_copies_the_column_gets_the_new_name_and_one_with_its_own_as_keeps_its_name()
+ {
     let vault = Vault::rename_vault();
     let changes = hub_key(&vault);
     let after = apply_change(&vault, &changes);
-    let names = |vault: &Vault, model: &str| -> Vec<Vec<String>> {
-        vault
-            .lineage(model)
-            .variants
+    let names = |vault: &Vault, model: &str| -> Vec<String> {
+        vault.lineage(model).variants[0]
+            .lineage
+            .outputs
             .iter()
-            .map(|variant| {
-                variant
-                    .lineage
-                    .outputs
-                    .iter()
-                    .map(|output| output.name.clone())
-                    .collect()
-            })
+            .map(|output| output.name.clone())
             .collect()
     };
+    // `all_keys` returns the hub's column as `hkey`: its read changes, its name does not.
+    assert_eq!(names(&vault, "all_keys"), names(&after, "all_keys"));
+    // The others copy it, so the new name goes on: their first column is the hub's.
     for reader in [
         "customer_keys",
         "customer_orders",
         "customer_orders_lost",
         "customers_with_orders",
         "dim_customer",
-        "all_keys",
     ] {
-        assert_eq!(names(&vault, reader), names(&after, reader), "{reader}");
+        assert_eq!(names(&vault, reader)[0], OLD, "{reader}");
+        assert_eq!(names(&after, reader)[0], NEW, "{reader}");
+        assert_eq!(
+            names(&vault, reader)[1..],
+            names(&after, reader)[1..],
+            "{reader}"
+        );
     }
     assert_eq!(
-        names(&after, "hub_customer")[0],
+        names(&after, "hub_customer"),
         ["customer_hkey", "customer_bk", "dv_load_ts"]
     );
+    // A rename never writes the new name with the old one as its alias.
+    for edit in &changes.edits {
+        assert!(
+            !edit.text.ends_with(&format!(" as {OLD}")),
+            "{}:{} {}",
+            edit.file.display(),
+            edit.at.line,
+            edit.text
+        );
+    }
 }
 
 #[test]
@@ -161,11 +170,36 @@ fn a_star_at_the_end_of_a_model_passes_the_new_name_on() {
     assert_eq!(
         shown,
         [
-            ("hub_customer.hub_customer_hkey", None),
+            ("hub_customer.hub_customer_hkey", Some("named here")),
+            (
+                "all_keys.customers.hub_customer_hkey",
+                Some("reads it with select *")
+            ),
+            (
+                "customer_orders.customers.hub_customer_hkey",
+                Some("reads it with select *")
+            ),
+            (
+                "customer_orders.joined.hub_customer_hkey",
+                Some("copies it")
+            ),
+            ("customer_orders.hub_customer_hkey", Some("copies it")),
+            (
+                "customer_orders_lost.customers.hub_customer_hkey",
+                Some("reads it with select *")
+            ),
+            ("customer_orders_lost.hub_customer_hkey", Some("copies it")),
             (
                 "customers_current.hub_customer_hkey",
                 Some("reads it with select *")
             ),
+            (
+                "customers_with_orders.customers.hub_customer_hkey",
+                Some("reads it with select *")
+            ),
+            ("customers_with_orders.hub_customer_hkey", Some("copies it")),
+            ("dim_customer.hub_customer_hkey", Some("copies it")),
+            ("customer_keys.hub_customer_hkey", Some("copies it")),
         ]
     );
     let files: Vec<&Path> = changes
@@ -183,9 +217,16 @@ fn a_star_at_the_end_of_a_model_passes_the_new_name_on() {
         .map(|column| column.name.as_str())
         .collect();
     assert_eq!(names, ["customer_hkey", "customer_bk", "dv_load_ts"]);
-    // F2 on the star's column renames the hub's.
+    // The rename of the star's column begins in the star model, not in the hub.
     let thing = find_column(&vault.world(), "customers_current", OLD).unwrap();
-    assert_eq!(plan_rename(&vault.world(), &thing, NEW).unwrap(), changes);
+    let begins_there = plan_rename(&vault.world(), &thing, NEW).unwrap();
+    assert_ne!(begins_there, changes);
+    assert!(
+        begins_there
+            .edits
+            .iter()
+            .all(|edit| !edit.file.starts_with("models/raw_vault"))
+    );
 }
 
 fn reason_of<'c>(

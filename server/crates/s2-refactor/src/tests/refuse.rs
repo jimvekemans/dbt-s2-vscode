@@ -268,11 +268,9 @@ fn a_source_column_is_renamed_in_its_yaml_and_where_it_is_read() {
         .iter()
         .find(|edit| edit.file == Path::new("models/raw_vault/hub_customer.sql"))
         .unwrap();
-    assert_eq!(reads.text, "customer_number as customer_bk");
-    assert_eq!(
-        reads.reason.as_deref(),
-        Some("hub_customer keeps its column")
-    );
+    // `hub_customer` copies the column, so its column gets the new name too.
+    assert_eq!(reads.text, "customer_number");
+    assert_eq!(reads.reason, None);
 }
 
 #[test]

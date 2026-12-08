@@ -1,0 +1,181 @@
+//! Where the new name begins, and how far it goes downstream.
+
+use std::path::Path;
+
+use super::column::{NEW, OLD, rename_column};
+use super::find::find_at;
+use super::golden::{apply_change, golden};
+use super::star::{check_same_after, hand_over, reasons};
+use super::vault::Vault;
+use crate::{ChangeSet, describe_change_set, plan_rename};
+
+const MARTS: &str = "models/marts";
+
+/// The files a change edits, by path.
+fn gather_files(changes: &ChangeSet) -> Vec<String> {
+    let mut files: Vec<String> = changes
+        .gather_edited_files()
+        .iter()
+        .map(|file| file.display().to_string())
+        .collect();
+    files.sort();
+    files
+}
+
+#[test]
+fn a_select_that_names_the_column_begins_the_new_name_there() {
+    let vault = Vault::rename_vault();
+    let changes = hand_over(rename_column(&vault, "customer_keys", OLD, NEW));
+    assert_eq!(
+        describe_change_set(&changes),
+        golden("a column of a model", 1)
+    );
+    // Nothing upstream: the model it reads, and the hub behind that, keep the name.
+    assert_eq!(
+        gather_files(&changes),
+        [format!("{MARTS}/customer_keys.sql")]
+    );
+    check_same_after(&vault, &changes).unwrap();
+}
+
+#[test]
+fn a_cte_that_returns_the_column_begins_the_new_name_in_the_cte() {
+    let vault = Vault::rename_vault();
+    let file = "models/marts/customer_orders.sql";
+    let found = find_at(&vault, file, 34, 55).unwrap();
+    let changes = hand_over(plan_rename(&vault.world(), &found.thing, NEW));
+    assert_eq!(
+        describe_change_set(&changes),
+        golden("a column that a CTE returns", 0)
+    );
+    assert_eq!(
+        gather_files(&changes),
+        [
+            format!("{MARTS}/customer_orders.sql"),
+            format!("{MARTS}/marts.yml")
+        ]
+    );
+    check_same_after(&vault, &changes).unwrap();
+    // The chunk filter of line 3 reads the hub's column, upstream of the CTE.
+    assert!(
+        !changes
+            .edits
+            .iter()
+            .any(|edit| edit.at.line == 3 && edit.file == Path::new(file))
+    );
+}
+
+#[test]
+fn a_column_a_cte_copies_into_the_last_select_renames_the_models_column() {
+    let vault = Vault::rename_vault();
+    let file = "models/marts/customer_orders.sql";
+    // F2 on `customers.hub_customer_hkey`, the item of `joined`.
+    let found = find_at(&vault, file, 22, 19).unwrap();
+    let changes = hand_over(plan_rename(&vault.world(), &found.thing, NEW));
+    assert_eq!(
+        reasons(&changes, file),
+        [
+            ("hub_customer_hkey", Some("the column is named here")),
+            ("hub_customer_hkey", None),
+            ("hub_customer_hkey", None),
+        ]
+    );
+    let places: Vec<(u64, u64)> = changes
+        .edits
+        .iter()
+        .filter(|edit| edit.file == Path::new(file))
+        .map(|edit| (edit.at.line, edit.at.column))
+        .collect();
+    assert_eq!(places, [(22, 19), (39, 5), (47, 10)]);
+    assert_eq!(reasons(&changes, "models/marts/marts.yml").len(), 1);
+    check_same_after(&vault, &changes).unwrap();
+}
+
+#[test]
+fn a_rename_never_writes_the_new_name_with_the_old_one_as_its_alias() {
+    let vault = Vault::rename_vault();
+    for (model, column, new) in [
+        ("hub_customer", OLD, NEW),
+        ("customers_current", OLD, NEW),
+        ("raw.hub_customer", OLD, NEW),
+        ("ref_country", "country_name", "title"),
+    ] {
+        let changes = hand_over(rename_column(&vault, model, column, new));
+        for edit in &changes.edits {
+            assert!(
+                !edit.text.ends_with(&format!(" as {column}")),
+                "{model}: {}:{} {}",
+                edit.file.display(),
+                edit.at.line,
+                edit.text
+            );
+        }
+        check_same_after(&vault, &changes).unwrap();
+    }
+}
+
+/// What a rename that begins at `model.column` may edit: the files of that model, of
+/// what reads it, and nothing it reads.
+const NOTHING_UPSTREAM: [(&str, &str, &str, &[&str]); 4] = [
+    (
+        "customers_current",
+        OLD,
+        NEW,
+        &[
+            "models/marts/customer_keys.sql",
+            "models/marts/customers_current.sql",
+            "models/marts/customers_current.yml",
+        ],
+    ),
+    (
+        "customer_keys",
+        OLD,
+        NEW,
+        &["models/marts/customer_keys.sql"],
+    ),
+    (
+        "country_names",
+        "country_name",
+        "title",
+        &[
+            "models/marts/country_codes.sql",
+            "models/marts/country_names.sql",
+            "models/marts/marts.yml",
+        ],
+    ),
+    (
+        "country_ranked",
+        "label",
+        "caption",
+        &["models/marts/country_ranked.sql"],
+    ),
+];
+
+#[test]
+fn nothing_upstream_of_the_column_that_is_named_is_edited() {
+    let vault = Vault::rename_vault();
+    for (model, column, new, files) in NOTHING_UPSTREAM {
+        let changes = hand_over(rename_column(&vault, model, column, new));
+        assert_eq!(gather_files(&changes), files, "{model}.{column}");
+        check_same_after(&vault, &changes).unwrap();
+    }
+}
+
+#[test]
+fn renaming_back_leaves_the_star_written_out() {
+    let vault = Vault::rename_vault();
+    let changes = hand_over(rename_column(&vault, "customers_current", OLD, NEW));
+    let middle = apply_change(&vault, &changes);
+    let back = hand_over(rename_column(&middle, "customers_current", NEW, OLD));
+    let end = apply_change(&middle, &back);
+    let star = "models/marts/customers_current.sql";
+    for (path, text) in &vault.files {
+        match path == Path::new(star) {
+            true => assert_eq!(
+                end.text(star),
+                "select\n    hub_customer_hkey,\n    customer_bk,\n    dv_load_ts\nfrom {{ ref('hub_customer') }}\nwhere dv_load_ts >= '2020-01-01'\n"
+            ),
+            false => assert_eq!(&end.files[path], text, "{}", path.display()),
+        }
+    }
+}

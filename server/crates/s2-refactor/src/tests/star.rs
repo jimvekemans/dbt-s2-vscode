@@ -3,7 +3,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::column::rename_column;
+use super::column::{NEW, OLD, rename_column};
 use super::find::find_at;
 use super::golden::{apply_change, golden};
 use super::refuse::find_place;
@@ -143,7 +143,10 @@ fn check_yaml_lists_returned_columns(vault: &Vault) -> Result<(), String> {
 /// The project after the change reads what it read before: each model returns its columns
 /// from the columns it read, the renamed ones under the new name, and no YAML entry lists
 /// a column its model does not return.
-fn check_same_after(vault: &Vault, changes: &ChangeSet) -> Result<(), String> {
+pub(crate) fn check_same_after(
+    vault: &Vault,
+    changes: &ChangeSet,
+) -> Result<(), String> {
     let names = gather_new_names(vault, changes);
     let after = apply_change(vault, changes);
     let now = read_shape(&after);
@@ -159,14 +162,14 @@ fn check_same_after(vault: &Vault, changes: &ChangeSet) -> Result<(), String> {
     check_yaml_lists_returned_columns(&after)
 }
 
-fn sentence(refusal: Result<ChangeSet, Refusal>) -> String {
+pub(crate) fn sentence(refusal: Result<ChangeSet, Refusal>) -> String {
     match refusal {
         Ok(changes) => panic!("not refused: {}", changes.title),
         Err(refusal) => describe_refusal(&refusal),
     }
 }
 
-fn hand_over(changes: Result<ChangeSet, Refusal>) -> ChangeSet {
+pub(crate) fn hand_over(changes: Result<ChangeSet, Refusal>) -> ChangeSet {
     match changes {
         Ok(changes) => changes,
         Err(refusal) => panic!("{}", describe_refusal(&refusal)),
@@ -174,7 +177,10 @@ fn hand_over(changes: Result<ChangeSet, Refusal>) -> ChangeSet {
 }
 
 /// What the edits of a file replace and why they are not the plain edit.
-fn reasons<'c>(changes: &'c ChangeSet, file: &str) -> Vec<(&'c str, Option<&'c str>)> {
+pub(crate) fn reasons<'c>(
+    changes: &'c ChangeSet,
+    file: &str,
+) -> Vec<(&'c str, Option<&'c str>)> {
     changes
         .edits
         .iter()
@@ -188,7 +194,7 @@ fn the_report_of_a_star_model_with_a_contract_is_the_golden() {
     let vault = Vault::rename_vault();
     let changes = hand_over(rename_column(
         &vault,
-        "ref_country",
+        "country_names",
         "country_name",
         "title",
     ));
@@ -201,7 +207,7 @@ fn the_constraint_of_a_model_lists_columns_that_follow() {
     let vault = Vault::rename_vault();
     let changes = hand_over(rename_column(
         &vault,
-        "ref_country",
+        "country_names",
         "country_code",
         "iso_code",
     ));
@@ -216,21 +222,61 @@ fn the_constraint_of_a_model_lists_columns_that_follow() {
 }
 
 #[test]
-fn a_name_the_star_select_reads_from_its_cte_follows_the_column() {
+fn a_star_model_writes_its_star_out_and_the_name_it_reads_stays() {
     let vault = Vault::rename_vault();
     let changes =
         hand_over(rename_column(&vault, "country_ranked", "label", "caption"));
     assert_eq!(describe_change_set(&changes), golden(GOLDEN, 1));
     check_same_after(&vault, &changes).unwrap();
+    let after = apply_change(&vault, &changes);
+    assert_eq!(
+        after
+            .text("models/marts/country_ranked.sql")
+            .lines()
+            .skip(4)
+            .collect::<Vec<_>>(),
+        [
+            "select",
+            "    country_code,",
+            "    label as caption",
+            "from final",
+            "order by label"
+        ]
+    );
+}
 
-    // F2 on the `as` that writes the name finds the same column.
+#[test]
+fn a_name_that_as_writes_in_a_cte_begins_the_new_name_in_the_cte() {
+    let vault = Vault::rename_vault();
+    // F2 on the `as` that writes the name.
     let file = "models/marts/country_ranked.sql";
     let (line, column) = find_place(&vault, file, "as label", 0);
     let found = find_at(&vault, file, line, column + 3).unwrap();
-    assert!(matches!(found.thing, Thing::Column(_)), "{:?}", found.thing);
+    assert!(
+        matches!(found.thing, Thing::FileColumn { .. }),
+        "{:?}",
+        found.thing
+    );
+    let changes = hand_over(plan_rename(&vault.world(), &found.thing, "caption"));
+    assert_eq!(describe_change_set(&changes), golden(GOLDEN, 2));
+    check_same_after(&vault, &changes).unwrap();
+}
+
+#[test]
+fn a_star_over_a_model_is_written_out_where_the_model_returns_the_column() {
+    let vault = Vault::rename_vault();
+    let changes = hand_over(rename_column(
+        &vault,
+        "customers_current",
+        "hub_customer_hkey",
+        "customer_hkey",
+    ));
+    assert_eq!(describe_change_set(&changes), golden(GOLDEN, 3));
+    check_same_after(&vault, &changes).unwrap();
+    let after = apply_change(&vault, &changes);
     assert_eq!(
-        plan_rename(&vault.world(), &found.thing, "caption").unwrap(),
-        changes
+        after.text("models/marts/customers_current.sql"),
+        "select\n    hub_customer_hkey as customer_hkey,\n    customer_bk,\n    dv_load_ts\nfrom {{ ref('hub_customer') }}\nwhere dv_load_ts >= '2020-01-01'\n"
     );
 }
 
@@ -336,7 +382,8 @@ const NAMED_BY_AS: &[SqlCase] = &[
 ];
 
 #[test]
-fn a_column_named_by_as_and_read_by_name_in_the_last_select_is_renamed_there_too() {
+fn a_model_whose_last_select_reads_a_column_that_as_names_returns_it_under_the_new_name()
+ {
     for SqlCase { what, sql } in NAMED_BY_AS {
         let vault = Vault::rename_vault().with_files(&[
             ("models/star/named.sql", sql),
@@ -388,7 +435,7 @@ fn a_column_a_star_passes_on_over_a_source_follows_into_the_yaml_of_the_model() 
 }
 
 #[test]
-fn a_subquery_without_a_name_keeps_the_names_the_select_around_it_reads() {
+fn a_subquery_without_a_name_passes_the_new_name_on_to_the_select_around_it() {
     let shapes = [
         "select * from (\n    select hub_customer_hkey, customer_bk, row_number() over (partition by customer_bk order by dv_load_ts desc) as rn\n    from {{ ref('hub_customer') }}\n) where rn = 1\n",
         "with final as (\n    select * from (select hub_customer_hkey, customer_bk from {{ ref('hub_customer') }}) where hub_customer_hkey <> ''\n)\nselect * from final\n",
@@ -410,7 +457,7 @@ fn a_subquery_without_a_name_keeps_the_names_the_select_around_it_reads() {
         check_same_after(&vault, &changes).unwrap();
         assert_eq!(
             reasons(&changes, "models/star/deduped.sql"),
-            [("hub_customer_hkey", Some("the subquery keeps its column"))],
+            [("hub_customer_hkey", None)],
             "{sql}"
         );
     }
@@ -451,7 +498,7 @@ fn a_star_over_a_using_join_is_refused_with_the_join_and_why() {
 const FINAL_OF: &str = "{% macro final_of(source, key) -%}\nfinal as (\n    select {{ key }}, customer_bk from {{ source }}\n)\n{%- endmacro %}\n";
 
 #[test]
-fn a_column_a_macro_passes_on_in_the_last_cte_is_renamed_where_the_file_names_it() {
+fn a_cte_a_macro_writes_is_upstream_of_the_star_and_is_not_changed() {
     let vault = Vault::rename_vault().with_files(&[
         ("macros/final_of.sql", FINAL_OF),
         (
@@ -464,47 +511,76 @@ fn a_column_a_macro_passes_on_in_the_last_cte_is_renamed_where_the_file_names_it
         ),
     ]);
     let changes = hand_over(rename_column(&vault, "macro_final", "k", "key_id"));
+    // The star of the last select is written out; `prep` and the call stay.
     assert_eq!(
         reasons(&changes, "models/star/macro_final.sql"),
-        [("k", None), ("k", Some("argument of final_of"))]
+        [("*", Some("the * is written out"))]
     );
-    assert_eq!(
-        reasons(&changes, "models/star/reads.sql"),
-        [("k", Some("reads keeps its column"))]
-    );
+    assert_eq!(reasons(&changes, "models/star/reads.sql"), [("k", None)]);
     assert!(changes.by_hand.is_empty());
     check_same_after(&vault, &changes).unwrap();
 }
 
 #[test]
-fn a_macro_that_writes_the_name_itself_is_listed_to_change_by_hand() {
+fn a_last_select_that_a_macro_writes_is_listed_to_change_by_hand() {
     let vault = Vault::rename_vault().with_files(&[
         (
-            "macros/final_k.sql",
-            "{% macro final_k(source) -%}\nfinal as (\n    select k, customer_bk from {{ source }}\n)\n{%- endmacro %}\n",
+            "macros/last_k.sql",
+            "{% macro last_k(source) -%}\nselect k, customer_bk from {{ source }}\n{%- endmacro %}\n",
         ),
         (
-            "models/star/macro_final.sql",
-            "with prep as (\n    select hub_customer_hkey as k, customer_bk from {{ ref('hub_customer') }}\n),\n{{ final_k('prep') }}\nselect * from final\n",
+            "models/star/macro_last.sql",
+            "with prep as (\n    select hub_customer_hkey as k, customer_bk from {{ ref('hub_customer') }}\n)\n{{ last_k('prep') }}\n",
         ),
     ]);
-    let changes = hand_over(rename_column(&vault, "macro_final", "k", "key_id"));
-    assert_eq!(
-        reasons(&changes, "models/star/macro_final.sql"),
-        [("k", None)]
-    );
+    let changes = hand_over(rename_column(&vault, "macro_last", "k", "key_id"));
+    assert!(changes.edits.is_empty(), "{:?}", changes.edits);
     let places: Vec<(String, u64)> = changes
         .by_hand
         .iter()
         .map(|place| (place.file.display().to_string(), place.at.line))
         .collect();
-    assert_eq!(places, [("models/star/macro_final.sql".to_string(), 4)]);
+    assert_eq!(places, [("models/star/macro_last.sql".to_string(), 4)]);
     assert!(
         changes.by_hand[0]
             .reason
-            .starts_with("{{ final_k('prep') }} writes k here"),
+            .starts_with("{{ last_k('prep') }} writes k here"),
         "{}",
         changes.by_hand[0].reason
+    );
+}
+
+#[test]
+fn a_star_that_cannot_be_written_out_refuses_with_its_line() {
+    let file = "models/star/countries_copy.sql";
+    let vault = Vault::rename_vault()
+        .with_files(&[(file, "select * from {{ source('raw', 'countries') }}\n")]);
+    assert_eq!(
+        sentence(rename_column(
+            &vault,
+            "countries_copy",
+            "country_name",
+            "title"
+        )),
+        "The * at models/star/countries_copy.sql:1:8 has to be written out to rename country_name. raw.countries declares its columns in YAML, and that order need not be the table's: the list could be in the wrong order."
+    );
+}
+
+#[test]
+fn a_star_that_a_macro_writes_cannot_be_written_out() {
+    let vault = Vault::rename_vault().with_files(&[
+        (
+            "macros/all_of.sql",
+            "{% macro all_of(source) -%}\nselect * from {{ source }}\n{%- endmacro %}\n",
+        ),
+        (
+            "models/star/macro_star.sql",
+            "with prep as (\n    select hub_customer_hkey, customer_bk from {{ ref('hub_customer') }}\n)\n{{ all_of('prep') }}\n",
+        ),
+    ]);
+    assert_eq!(
+        sentence(rename_column(&vault, "macro_star", OLD, NEW)),
+        "The * at models/star/macro_star.sql:4:1 has to be written out to rename hub_customer_hkey. This `*` is written by a macro: its columns are not written out here."
     );
 }
 

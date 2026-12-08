@@ -26,24 +26,53 @@ fn column(model: &str, name: &str) -> Thing {
 }
 
 #[test]
-fn a_column_is_found_where_it_is_named_and_where_it_is_read() {
+fn a_column_is_found_in_the_nearest_model_or_cte_that_returns_it() {
     let vault = Vault::rename_vault();
     let hub = column("hub_customer", "hub_customer_hkey");
+    // Where the hub names it and where another select reads it from the hub itself.
     for (file, line, column) in [
+        ("models/raw_vault/hub_customer.sql", 1, 8),
         ("models/raw_vault/hub_customer.sql", 4, 40),
         ("models/marts/dim_customer.sql", 7, 84),
-        ("models/marts/customer_orders.sql", 22, 19),
-        ("models/marts/customer_orders.sql", 33, 59),
-        ("models/marts/all_keys.sql", 5, 8),
-        ("models/marts/customers_current.yml", 9, 15),
     ] {
         let found = find_at(&vault, file, line, column)
             .unwrap_or_else(|why| panic!("{file}:{line}:{column}: {why}"));
         assert_eq!(found.thing, hub, "{file}:{line}:{column}");
     }
+    // The YAML entry of a model that passes it on with a star is the star model's.
+    let yaml = find_at(&vault, "models/marts/customers_current.yml", 9, 15).unwrap();
+    assert_eq!(yaml.thing, column("customers_current", "hub_customer_hkey"));
+    assert_eq!(yaml.name, "hub_customer_hkey");
+    // Read from a CTE, it is that CTE's: `customers` is a star over the hub, and both
+    // reads of its column name the same place.
+    let orders = "models/marts/customer_orders.sql";
+    let from_customers = [(orders, 29, 36), (orders, 33, 59), (orders, 34, 55)];
+    let places: Vec<_> = from_customers
+        .iter()
+        .map(
+            |(file, line, column)| match find_at(&vault, file, *line, *column) {
+                Ok(Found {
+                    thing: Thing::FileColumn { name, defined, .. },
+                    ..
+                }) => (name, defined),
+                other => panic!("{file}:{line}:{column}: {other:?}"),
+            },
+        )
+        .collect();
+    assert!(places.iter().all(|place| place == &places[0]), "{places:?}");
+    assert_eq!(places[0].0, "hub_customer_hkey");
+    // The item that copies it into `joined` names `joined`'s column, another place.
+    let joined = find_at(&vault, orders, 22, 19).unwrap();
+    assert!(
+        matches!(joined.thing, Thing::FileColumn { ref name, defined, .. } if name == "hub_customer_hkey" && defined != places[0].1),
+        "{:?}",
+        joined.thing
+    );
+    // And a read of a CTE's column by `all_keys` is the CTE's, not the hub's.
+    let all_keys = find_at(&vault, "models/marts/all_keys.sql", 5, 8).unwrap();
+    assert!(matches!(all_keys.thing, Thing::FileColumn { .. }));
     // The item of a last select names the column of that model, whichever it reads.
     let own = [
-        ("models/raw_vault/hub_customer.sql", 1, 8, "hub_customer"),
         ("models/marts/customer_orders.sql", 39, 5, "customer_orders"),
         (
             "models/marts/customer_orders.sql",
@@ -51,6 +80,7 @@ fn a_column_is_found_where_it_is_named_and_where_it_is_read() {
             20,
             "customer_orders",
         ),
+        ("models/marts/customer_keys.sql", 1, 8, "customer_keys"),
     ];
     for (file, line, column_at, model) in own {
         let found = find_at(&vault, file, line, column_at).unwrap();
@@ -59,9 +89,6 @@ fn a_column_is_found_where_it_is_named_and_where_it_is_read() {
         };
         assert_eq!(found.node, model_id(model));
     }
-    // The yaml of a model that copies it through a star names the hub's column.
-    let yaml = find_at(&vault, "models/marts/customers_current.yml", 9, 15).unwrap();
-    assert_eq!(yaml.name, "hub_customer_hkey");
 }
 
 #[test]
