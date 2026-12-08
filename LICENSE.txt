@@ -1,0 +1,5 @@
+dbt S2
+
+Copyright (c) 2026 Jim Vekemans. All rights reserved.
+
+Use of this software free of charge is permitted; redistribution and modification are not, except as the licences of its components allow.
