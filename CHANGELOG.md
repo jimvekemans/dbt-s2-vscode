@@ -35,6 +35,12 @@ Rename of a column that models read through `select *`, checked on a real projec
 - **A column that a union reads from two models** is proven when only one of them is renamed.
 - **The refusals that stay say why**: ``After the rename, {model} would return two columns named {name}, the second at {file}:{line}:{column}.`` and, for a `*` over a join with `using`, ``{model} returns {name} once through a * over the join using ({name}) at {file}:{line}:{column}: after the rename the join needs on, and {model} would return two columns.``
 
+A visual query plan, and the command line keeps its exit codes:
+
+- **Explain and Profile open a diagram** beside the code (Query Plan · <model>): one card per step of SingleStore's plan in plain words, with its table, estimated and actual rows, the time with its share, the bytes sent; the steps that move rows between leaves stand out; a card opens every value the engine gave. The outline tree stays.
+- **Rename follows a column through `select *`**, a CTE alias read later, an unnamed subquery, a macro-written final CTE and a union, and renames the columns a contract's constraints list; the refusals that remain say which model, where and why.
+- **`dbt-s2` exits with 0, 1, 2, 3 or 130** (done, not done, usage, cannot connect, interrupted); Ctrl-C ends a run with 130.
+
 ## 0.9.1
 
 dbt S2 is on the Visual Studio Code Marketplace, and its package no longer carries the server:

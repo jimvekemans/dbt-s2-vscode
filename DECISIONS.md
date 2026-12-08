@@ -12,13 +12,14 @@ follows the house style; a departure not listed here is drift to fix.
 | 2026-12-08 | Secret type (opt-out) | `s2_warehouse::Secret` and the redaction in `s2-adbc/src/errors.rs` instead of `secrecy::SecretString`. | It hides Debug and Display and is covered by tests. Revisit if zeroize-on-drop is wanted. |
 | 2026-12-08 | CLI configuration (opt-out) | Flags plus `DBT_S2_*` environment variables; dbt's `profiles.yml` and the VS Code settings are the third key. No dbt S2 config file. | Connection details belong to the user's dbt profile; a second config file would drift from it. |
 | 2026-12-08 | Signatures dictated by the dbt engine (opt-out) | `AdapterFactory::create_adapter` (11 parameters) and other traits of the engine keep their signatures. | The signature belongs to `dbt-adapter`, not to dbt S2. |
+| 2026-12-08 | Dependency `signal-hook` (added) | `bins/dbt-s2` uses `signal-hook` to turn Ctrl-C into exit code 130. | Its core `signal-hook-registry` was already in the tree through `tokio`; a hand-written handler would need `unsafe` libc calls. |
 | 2026-12-08 | Preview as adapter swap (confirmed) | Warehouse previews use the `PrintSqlWarehouse` and `LoggedWarehouse` decorators. The `dry_run` branch in `rename` is the one inline branch, to be migrated. | Reads pass through; the decorators capture statements. |
 
 ## Migrations agreed (in this order)
 
-1. Exit codes 0/1/2/3/130 mapped in one place in `main`, and a help contract test over every flag and
+1. Done 2026-12-08 (`m1-house-style`): exit codes 0/1/2/3/130 mapped in one place in `main`, and a help contract test over every flag and
    environment variable.
-2. Clippy lints `fn_params_excessive_bools`, `dbg_macro`, `todo`; the four boolean parameters become enums.
+2. Done 2026-12-08: clippy lints `fn_params_excessive_bools`, `dbg_macro`, `todo`; the four boolean parameters become enums.
 3. Environment reads gathered into one value built in `main` and passed down.
 4. Typed errors instead of `Result<_, String>` in `s2-lsp`, `s2-sql`, `s2-refactor`, one crate at a time.
 5. Named-field structs for functions with six or more positional parameters; `rename`'s dry run as a
