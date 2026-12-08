@@ -963,3 +963,55 @@ fn the_closing_a_body_wants_is_written_in_the_case_of_its_opener() {
         assert_eq!(found[0].message, message, "{text}");
     }
 }
+
+#[test]
+fn a_word_that_names_an_object_is_no_use_of_a_name() {
+    let text = golden_file("procedures/object_names.sql");
+    let cases: [(&str, &str, &[&str]); 4] = [
+        ("names_a", "tmp", &["1:37-1:40", "5:29-5:32", "7:17-7:20"]),
+        ("names_b", "tmp", &["11:37-11:40", "16:17-16:20"]),
+        ("names_c", "tmp", &["19:37-19:40", "24:17-24:20"]),
+        ("names_c", "helper", &["19:46-19:52", "24:27-24:33"]),
+    ];
+    for (routine, name, expected) in cases {
+        let found = uses_of(&text, routine, name);
+        assert_eq!(places_of(&text, &found), expected, "{routine}.{name}");
+    }
+    let file = read_routine_file(&text);
+    for (marker, shift) in [
+        ("TABLE IF EXISTS tmp", 16),
+        ("TEMPORARY TABLE tmp (", 16),
+        ("TEMPORARY TABLE tmp (tmp", 21),
+        ("INSERT INTO tmp", 12),
+        ("FROM tmp;", 5),
+        ("sat_order tmp", 10),
+        ("ADD COLUMN tmp", 11),
+        ("FUNCTION IF EXISTS tmp", 19),
+        ("PROCEDURE tmp;", 10),
+        ("PROCEDURE IF EXISTS helper", 20),
+    ] {
+        let offset = text.find(marker).unwrap_or_else(|| panic!("{marker}")) + shift;
+        // A routine of that name, never the parameter.
+        assert!(
+            !matches!(
+                find_name_at(&text, &file, offset),
+                Some(NameAt::Declared { .. })
+            ),
+            "{marker}"
+        );
+    }
+}
+
+#[test]
+fn the_name_of_a_cte_and_the_table_after_a_call_are_no_use() {
+    let text = "CREATE PROCEDURE p(tmp INT) AS DECLARE q QUERY(a INT) = WITH tmp AS (SELECT 1 AS a) \
+                SELECT a FROM tmp; BEGIN CALL tmp; USE tmp; ECHO SELECT tmp AS t; END";
+    let found = uses_of(text, "p", "tmp");
+    let at: Vec<&str> = found
+        .uses
+        .iter()
+        .map(|used| &text[used.at.start..used.at.end])
+        .collect();
+    assert_eq!(at, ["tmp", "tmp"], "{found:?}");
+    assert_eq!(found.uses[1].at.start, text.rfind("tmp AS t").unwrap());
+}

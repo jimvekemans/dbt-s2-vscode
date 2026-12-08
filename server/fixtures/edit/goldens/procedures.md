@@ -280,6 +280,38 @@ BEGIN
 END
 ```
 
+### `procedures/object_names.sql`
+
+Words that spell a parameter and name a table, a column, an alias, an index or a routine.
+
+```sql
+CREATE OR REPLACE PROCEDURE names_a(tmp INT) AS
+BEGIN
+    DROP TABLE IF EXISTS tmp;
+    CREATE TEMPORARY TABLE tmp (tmp INT);
+    INSERT INTO tmp VALUES (tmp);
+    TRUNCATE TABLE tmp;
+    ECHO SELECT tmp AS v;
+    DROP TABLE tmp;
+END;
+
+CREATE OR REPLACE PROCEDURE names_b(tmp INT) AS
+BEGIN
+    ECHO SELECT 1 AS v FROM tmp;
+    ECHO SELECT 2 AS v FROM analytics.sat_order tmp;
+    ALTER TABLE tmp ADD COLUMN tmp INT;
+    ECHO SELECT tmp AS w;
+END;
+
+CREATE OR REPLACE PROCEDURE names_c(tmp INT, helper INT) AS
+BEGIN
+    DROP FUNCTION IF EXISTS tmp;
+    SHOW CREATE PROCEDURE tmp;
+    DROP PROCEDURE IF EXISTS helper;
+    ECHO SELECT tmp AS t, helper AS h;
+END;
+```
+
 ### `models/marts/fee_report.sql`
 
 A model of the project that calls the function `fee`; it is no procedure file.
@@ -607,6 +639,38 @@ and `pipelines/orders_proc.sql`, saved, unless a case says they are open.
 3. **Nothing else has a definition**: a field (`r.amount`), a column, a word inside a text, a
    keyword, a table. The answer is empty.
 
+4. **A word that names an object by its place is never the name of a parameter or a variable**:
+   the name after `TABLE`, `VIEW`, `INDEX`, `PROCEDURE`, `FUNCTION` and `CALL`; the table of an
+   `INSERT INTO`, `FROM`, `JOIN` and `UPDATE`, and the alias after it; the name of a CTE; and
+   every word of a `CREATE`, `ALTER`, `DROP`, `TRUNCATE`, `SHOW`, `GRANT`, `DESCRIBE` or `USE`
+   statement up to its query, the columns it defines among them. In `procedures/object_names.sql`
+   only the places below are the parameter `tmp` and the variable `helper`.
+
+```
+`tmp`, in `names_a`
+procedures/object_names.sql 1:37-1:40
+procedures/object_names.sql 5:29-5:32
+procedures/object_names.sql 7:17-7:20
+```
+
+```
+`tmp`, in `names_b`
+procedures/object_names.sql 11:37-11:40
+procedures/object_names.sql 16:17-16:20
+```
+
+```
+`tmp`, in `names_c`
+procedures/object_names.sql 19:37-19:40
+procedures/object_names.sql 24:17-24:20
+```
+
+```
+`helper`, in `names_c`
+procedures/object_names.sql 19:46-19:52
+procedures/object_names.sql 24:27-24:33
+```
+
 Without the declaration, `includeDeclaration` false, the references leave out the definitions.
 
 Definition, the place the cursor is on → the answer:
@@ -778,6 +842,37 @@ In a query that reads tables of dbt S2, `floor_amount` of `procedures/big_orders
 Rename the parameter floor_amount to min_amount in procedures/big_orders.sql
    1:40   floor_amount → min_amount
    3:66   floor_amount → min_amount
+```
+
+Words that name an object are never changed (section `definition and references`, rule 4).
+`tmp` to `zz` in `names_a`, `names_b` and `names_c` of `procedures/object_names.sql`, and
+`helper` to `aid` in `names_c`:
+
+```
+Rename the parameter tmp to zz in procedures/object_names.sql
+   1:37   tmp → zz
+   5:29   tmp → zz
+   7:17   tmp → zz
+
+Rename the parameter tmp to zz in procedures/object_names.sql
+  11:37   tmp → zz
+  16:17   tmp → zz
+
+Rename the parameter tmp to zz in procedures/object_names.sql
+  19:37   tmp → zz
+  24:17   tmp → zz
+
+Rename the parameter helper to aid in procedures/object_names.sql
+  19:46   helper → aid
+  24:27   helper → aid
+```
+
+A change that edits such a word is not proven, whoever wrote it: the files are read again, and
+the words that name objects must be what they were. The same change with an edit at `DROP TABLE
+tmp` on line 8 of `names_a`:
+
+```
+After the rename, names_a would not return what it returned before, at procedures/object_names.sql:8:16.
 ```
 
 A routine, `load_orders` to `load_all`: where it is created, every call, and the pipeline that

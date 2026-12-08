@@ -9,7 +9,8 @@ use s2_outline::blank_jinja;
 use s2_sql::{
     Declared, DeclaredRole, NameAt, Routine, RoutineKind, SqlText, StatementOutcome,
     TextSpan, UseContext, find_called_texts, find_declared_uses, find_name_at,
-    find_routine_references, parse_statements_tolerantly, read_routine_file,
+    find_object_names, find_routine_references, parse_statements_tolerantly,
+    read_routine_file,
 };
 
 use crate::World;
@@ -549,6 +550,41 @@ fn verify_declared(
     let used_before = find_declared_uses(&blank, routine, target);
     let used_after = find_declared_uses(&after_blank, after_routine, after_target);
     let shift = Shift::new(&edits);
+    // Nothing but a use of the name is edited.
+    if let Some(edit) = edits
+        .iter()
+        .find(|edit| !used_before.uses.iter().any(|used| used.at == edit.span))
+    {
+        return Err(not_what_it_was(file, &text, &routine.name, edit.span.start));
+    }
+    // The words that name an object, a table, a column that is defined, an alias, a
+    // routine, are the words they were.
+    let named = |blank: &str,
+                 routine: &Routine,
+                 shifted: Option<&Shift>|
+     -> Vec<(usize, String)> {
+        find_object_names(blank, routine)
+            .into_iter()
+            .map(|span| {
+                let at = shifted.map_or(span.start, |shift| shift.forward(span.start));
+                (at, blank[span.start..span.end].to_string())
+            })
+            .collect()
+    };
+    let objects_before = named(&blank, routine, Some(&shift));
+    let objects_after = named(&after_blank, after_routine, None);
+    if let Some((at, _)) = objects_before
+        .iter()
+        .find(|place| !objects_after.contains(place))
+    {
+        return Err(not_what_it_was(file, &text, &routine.name, shift.back(*at)));
+    }
+    if let Some((at, _)) = objects_after
+        .iter()
+        .find(|place| !objects_before.contains(place))
+    {
+        return Err(not_what_it_was(file, &text, &routine.name, shift.back(*at)));
+    }
     // A name returned as it is gains an alias, and reads as a name with one.
     let mapped: Vec<(usize, UseKind)> = used_before
         .uses

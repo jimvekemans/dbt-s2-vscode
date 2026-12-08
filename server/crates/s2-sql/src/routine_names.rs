@@ -1,6 +1,8 @@
 //! Where the names of a routine are written: a parameter, a variable, a loop variable,
 //! and the routine itself. Read from the tokens of each statement, as the reader does.
 
+use std::collections::BTreeSet;
+
 use sqlparser::tokenizer::Token;
 
 use crate::routines::{Tok, read_tokens};
@@ -186,30 +188,42 @@ const ENDS_OF_LIST: [&str; 12] = [
     "WINDOW",
 ];
 
-/// What the use at `index` of the routine's tokens stands in; `None` where the word is
-/// the name of a column by its place.
-fn describe_context(
+/// The tokens of the statement, the value of a declaration or the head of a compound
+/// statement that the token at `index` is in, and where it stands among them.
+fn read_statement_region<'t>(
     routine: &Routine,
-    tokens: &[Tok],
+    tokens: &'t [Tok],
     index: usize,
-) -> Option<UseContext> {
-    let offset = tokens[index].span.start;
-    let place = routine.find_place(offset)?;
-    let Some(statement) = place.statement else {
-        return Some(UseContext::Plain);
-    };
+) -> Option<(Vec<&'t Tok>, usize)> {
+    let place = routine.find_place(tokens[index].span.start)?;
+    let statement = place.statement?;
     let region: Vec<&Tok> = tokens
         .iter()
         .filter(|token| {
             statement.start <= token.span.start && token.span.start < statement.end
         })
         .collect();
-    let Some(position) = region
+    let position = region
         .iter()
-        .position(|token| token.span == tokens[index].span)
-    else {
+        .position(|token| token.span == tokens[index].span)?;
+    Some((region, position))
+}
+
+/// What the use at `index` of the routine's tokens stands in; `None` where the word is
+/// the name of a column, a table or the like by its place.
+fn describe_context(
+    routine: &Routine,
+    tokens: &[Tok],
+    index: usize,
+) -> Option<UseContext> {
+    routine.find_place(tokens[index].span.start)?;
+    let Some((region, position)) = read_statement_region(routine, tokens, index) else {
         return Some(UseContext::Plain);
     };
+    let read = read_relations(&region);
+    if find_objects(&region, read.objects).contains(&position) {
+        return None;
+    }
     let first = region[0].word.as_deref();
     let second = region.get(1).and_then(|token| token.word.as_deref());
     if first == Some("ECHO")
@@ -225,11 +239,102 @@ fn describe_context(
             InsertPlace::Other => {}
         }
     }
-    let (relations, opaque) = read_relations(&region);
+    let (relations, opaque) = (read.relations, read.opaque);
     Some(match relations.is_empty() && !opaque {
         true => UseContext::Plain,
         false => UseContext::InQuery { relations, opaque },
     })
+}
+
+/// Words that start a statement that creates, changes, drops, shows or grants: what it
+/// says, up to its query, names objects.
+const STARTS_OF_DEFINITIONS: [&str; 12] = [
+    "CREATE", "ALTER", "DROP", "TRUNCATE", "SHOW", "GRANT", "REVOKE", "RENAME",
+    "DESCRIBE", "DESC", "USE", "ANALYZE",
+];
+
+/// Words after which a name is an object: a table, a view, a routine.
+const BEFORE_OBJECTS: [&str; 5] = ["TABLE", "VIEW", "PROCEDURE", "FUNCTION", "CALL"];
+
+/// The places of a statement where a word names an object, a table, a column that is
+/// defined, an alias, a CTE or a routine, and so is no name of the routine being read.
+/// `relations` are those a `FROM`, a `JOIN`, an `UPDATE` or an `INSERT INTO` names.
+fn find_objects(region: &[&Tok], relations: Vec<usize>) -> BTreeSet<usize> {
+    let word = |at: usize| region.get(at).and_then(|token| token.word.as_deref());
+    let mut objects: BTreeSet<usize> = relations.into_iter().collect();
+    if word(0).is_some_and(|first| STARTS_OF_DEFINITIONS.contains(&first)) {
+        let query = (0..region.len())
+            .find(|at| matches!(word(*at), Some("SELECT" | "WITH")))
+            .unwrap_or(region.len());
+        objects.extend(0..query);
+    }
+    let mut depth = 0usize;
+    for at in 0..region.len() {
+        match region[at].token {
+            Token::LParen => depth += 1,
+            Token::RParen => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+        let after_keyword = at > 0
+            && word(at - 1).is_some_and(|before| BEFORE_OBJECTS.contains(&before));
+        let names_a_cte = depth == 0
+            && region[at].ident.is_some()
+            && word(at + 1) == Some("AS")
+            && region
+                .get(at + 2)
+                .is_some_and(|open| open.token == Token::LParen);
+        if after_keyword {
+            let mut last = at;
+            objects.insert(last);
+            while region
+                .get(last + 1)
+                .is_some_and(|period| period.token == Token::Period)
+                && region
+                    .get(last + 2)
+                    .is_some_and(|part| part.ident.is_some())
+            {
+                objects.insert(last + 2);
+                last += 2;
+            }
+        }
+        if names_a_cte {
+            objects.insert(at);
+        }
+    }
+    objects
+}
+
+/// Whether the word at `index` of the routine's tokens names an object by its place.
+fn names_an_object(routine: &Routine, tokens: &[Tok], index: usize) -> bool {
+    let Some((region, position)) = read_statement_region(routine, tokens, index) else {
+        return false;
+    };
+    let read = read_relations(&region);
+    find_objects(&region, read.objects).contains(&position)
+}
+
+/// The words of the routine that name an object by their place: a table, a column that
+/// is defined, an alias, a CTE, a routine.
+pub fn find_object_names(text: &str, routine: &Routine) -> Vec<TextSpan> {
+    let Some(tokens) = read_tokens(text, routine.span) else {
+        return Vec::new();
+    };
+    (0..tokens.len())
+        .filter(|index| matches!(tokens[*index].token, Token::Word(_)))
+        .filter(|index| names_an_object(routine, &tokens, *index))
+        .map(|index| tokens[index].span)
+        .collect()
+}
+
+/// Whether the word at `offset` of `text` names an object by its place.
+pub fn is_object_name_at(text: &str, routine: &Routine, offset: usize) -> bool {
+    let Some(tokens) = read_tokens(text, routine.span) else {
+        return false;
+    };
+    tokens
+        .iter()
+        .position(|token| token.span.start <= offset && offset <= token.span.end)
+        .is_some_and(|index| names_an_object(routine, &tokens, index))
 }
 
 /// The item of the list of an `ECHO SELECT` that holds `position`, when it has no alias.
@@ -390,13 +495,25 @@ const AFTER_A_TABLE: [&str; 24] = [
     "SELECT",
 ];
 
-/// The tables a statement reads, as written, and whether it also reads what has no
-/// list of columns here: a subquery, a CTE, a table function.
-fn read_relations(region: &[&Tok]) -> (Vec<String>, bool) {
+/// What a statement reads.
+struct Relations {
+    /// The tables, as written.
+    relations: Vec<String>,
+    /// It also reads what has no list of columns here: a subquery, a CTE, a table
+    /// function.
+    opaque: bool,
+    /// The places of the names of the tables and of their aliases.
+    objects: Vec<usize>,
+}
+
+fn read_relations(region: &[&Tok]) -> Relations {
     let first = region[0].word.as_deref();
     let inserts = matches!(first, Some("INSERT" | "REPLACE"));
-    let mut relations = Vec::new();
-    let mut opaque = first == Some("WITH");
+    let mut read = Relations {
+        relations: Vec::new(),
+        opaque: first == Some("WITH"),
+        objects: Vec::new(),
+    };
     let mut owners: Vec<Option<String>> = Vec::new();
     let mut at = 0;
     while at < region.len() {
@@ -426,24 +543,19 @@ fn read_relations(region: &[&Tok]) -> (Vec<String>, bool) {
             _ => false,
         };
         at = match introduces {
-            true => read_relation_list(region, at + 1, &mut relations, &mut opaque),
+            true => read_relation_list(region, at + 1, &mut read),
             false => at + 1,
         };
     }
-    (relations, opaque)
+    read
 }
 
 /// The tables from `at`, with their aliases and commas; where the list ends.
-fn read_relation_list(
-    region: &[&Tok],
-    mut at: usize,
-    relations: &mut Vec<String>,
-    opaque: &mut bool,
-) -> usize {
+fn read_relation_list(region: &[&Tok], mut at: usize, read: &mut Relations) -> usize {
     loop {
         match region.get(at) {
             Some(token) if token.token == Token::LParen => {
-                *opaque = true;
+                read.opaque = true;
                 at = skip_group(region, at);
             }
             Some(token)
@@ -454,6 +566,7 @@ fn read_relation_list(
                         .is_some_and(|word| AFTER_A_TABLE.contains(&word)) =>
             {
                 let mut parts = vec![token.ident.clone().unwrap_or_default()];
+                read.objects.push(at);
                 at += 1;
                 while region
                     .get(at)
@@ -462,21 +575,28 @@ fn read_relation_list(
                         region.get(at + 1).and_then(|part| part.ident.clone())
                 {
                     parts.push(part);
+                    read.objects.push(at + 1);
                     at += 2;
                 }
                 match region.get(at) {
                     Some(open) if open.token == Token::LParen => {
-                        *opaque = true;
+                        read.opaque = true;
                         at = skip_group(region, at);
                     }
-                    _ => relations.push(parts.join(".")),
+                    _ => read.relations.push(parts.join(".")),
                 }
             }
             _ => return at,
         }
         match region.get(at).and_then(|token| token.word.as_deref()) {
-            Some("AS") => at += 2,
-            Some(word) if !AFTER_A_TABLE.contains(&word) => at += 1,
+            Some("AS") => {
+                read.objects.push(at + 1);
+                at += 2;
+            }
+            Some(word) if !AFTER_A_TABLE.contains(&word) => {
+                read.objects.push(at);
+                at += 1;
+            }
             _ => {}
         }
         match region.get(at) {
@@ -691,6 +811,13 @@ pub fn find_name_at<'a>(
         found.token == Token::Period || found.word.as_deref() == Some("AS")
     }) || after.is_some_and(|found| found.token == Token::LParen);
     if excluded {
+        return None;
+    }
+    let tokens_of_routine = read_tokens(text, routine.span)?;
+    let at_token = tokens_of_routine
+        .iter()
+        .position(|found| found.span == token.span)?;
+    if names_an_object(routine, &tokens_of_routine, at_token) {
         return None;
     }
     let place = routine.find_place(token.span.start)?;

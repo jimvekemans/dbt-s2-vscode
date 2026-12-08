@@ -143,6 +143,14 @@ const TESTS: &[Test] = &[
         a_rename_that_cannot_be_proven_says_why_in_the_editor,
     ),
     (
+        "a_word_that_names_an_object_has_no_card_of_the_parameter",
+        a_word_that_names_an_object_has_no_card_of_the_parameter,
+    ),
+    (
+        "renaming_a_parameter_leaves_the_objects_it_spells",
+        renaming_a_parameter_leaves_the_objects_it_spells,
+    ),
+    (
         "a_broken_file_shows_the_sentence_of_the_golden",
         a_broken_file_shows_the_sentence_of_the_golden,
     ),
@@ -277,6 +285,7 @@ const MONTH_END: &str = "procedures/month_end.sql";
 const ORDERS_FEED: &str = "pipelines/orders_feed.sql";
 const ORDERS_PROC: &str = "pipelines/orders_proc.sql";
 const FEE_REPORT: &str = "models/marts/fee_report.sql";
+const OBJECT_NAMES: &str = "procedures/object_names.sql";
 const CUSTOMER_ORDERS: &str = "models/marts/customer_orders.sql";
 
 fn offset_of(text: &str, line: u32, character: u32) -> usize {
@@ -1576,17 +1585,21 @@ fn no_definition_for_what_is_no_name_of_the_routine() {
 }
 
 /// Where each block of the golden's references is asked.
-const REFERENCES: [(&str, &str, &str, usize); 6] = [
+const REFERENCES: [(&str, &str, &str, usize); 10] = [
     ("`total`", LOAD_ORDERS, "total = total", 1),
     ("`n`, in `load_orders`", LOAD_ORDERS, "n AS orders", 0),
     ("`r`", LOAD_ORDERS, "r.amount", 0),
     ("`amount`, in `fee`", LOAD_ORDERS, "RETURN amount", 8),
     ("`load_orders`", MONTH_END, "CALL load_orders(7)", 7),
     ("`fee`", MONTH_END, "fee(100)", 1),
+    ("`tmp`, in `names_a`", OBJECT_NAMES, "names_a(tmp INT)", 9),
+    ("`tmp`, in `names_b`", OBJECT_NAMES, "names_b(tmp INT)", 9),
+    ("`tmp`, in `names_c`", OBJECT_NAMES, "names_c(tmp INT", 9),
+    ("`helper`, in `names_c`", OBJECT_NAMES, "helper INT) AS", 1),
 ];
 
 fn references_are_every_place_that_reads_the_name() {
-    let mut client = start_with_more_files("references", &[ORDERS_PROC]);
+    let mut client = start_with_more_files("references", &[ORDERS_PROC, OBJECT_NAMES]);
     for (title, file, marker, shift) in REFERENCES {
         let text = golden_file(file);
         assert_eq!(
@@ -2042,5 +2055,58 @@ fn a_file_without_the_break_shows_no_such_sentence() {
             .any(|text| text.contains("SQL syntax error: Unterminated string literal")),
         "{shown:?}"
     );
+    client.shutdown();
+}
+
+fn renaming_a_parameter_leaves_the_objects_it_spells() {
+    let mut client = start_with_more_files("rename-objects", &[OBJECT_NAMES]);
+    let text = golden_file(OBJECT_NAMES);
+    let edit = client
+        .rename_at(OBJECT_NAMES, &text, "names_a(tmp INT)", 9, Some("zz"))
+        .unwrap();
+    assert_eq!(
+        client.describe_edits(&edit, &[]),
+        [
+            "procedures/object_names.sql 1:37 tmp → zz",
+            "procedures/object_names.sql 5:29 tmp → zz",
+            "procedures/object_names.sql 7:17 tmp → zz",
+        ]
+    );
+    let edit = client
+        .rename_at(OBJECT_NAMES, &text, "helper INT) AS", 1, Some("aid"))
+        .unwrap();
+    assert_eq!(
+        client.describe_edits(&edit, &[]),
+        [
+            "procedures/object_names.sql 19:46 helper → aid",
+            "procedures/object_names.sql 24:27 helper → aid",
+        ]
+    );
+    client.shutdown();
+}
+
+fn a_word_that_names_an_object_has_no_card_of_the_parameter() {
+    let mut client = start_with_more_files("hover-objects", &[OBJECT_NAMES]);
+    let text = golden_file(OBJECT_NAMES);
+    for (marker, shift) in [
+        ("DROP TABLE tmp;", 11),
+        ("TABLE tmp (tmp", 6),
+        ("sat_order tmp", 10),
+        ("ADD COLUMN tmp", 11),
+        ("PROCEDURE IF EXISTS helper", 20),
+    ] {
+        assert_eq!(
+            client.hover_in(OBJECT_NAMES, &text, marker, shift),
+            None,
+            "{marker}"
+        );
+    }
+    for (marker, shift) in [("VALUES (tmp)", 8), ("ECHO SELECT tmp AS v;", 12)] {
+        let found = client.hover_in(OBJECT_NAMES, &text, marker, shift).unwrap();
+        assert!(
+            found.starts_with("**tmp** · parameter of names_a"),
+            "{marker}: {found}"
+        );
+    }
     client.shutdown();
 }

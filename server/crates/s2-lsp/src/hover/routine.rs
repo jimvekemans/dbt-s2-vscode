@@ -6,7 +6,7 @@ use s2_outline::blank_jinja;
 use s2_sql::sqlparser::tokenizer::Token;
 use s2_sql::{
     Declared, DeclaredRole, LocatedToken, Routine, RoutineKind, SqlText, TextSpan,
-    locate_tokens, read_routine_file,
+    is_object_name_at, locate_tokens, read_routine_file,
 };
 
 use std::path::Path;
@@ -94,7 +94,8 @@ fn describe_in_routine(
             declared,
         ));
     }
-    if is_call {
+    if is_call || is_object_name_at(&blank_jinja(input.on_screen.text), routine, offset)
+    {
         return None;
     }
     let place = routine.find_place(offset)?;

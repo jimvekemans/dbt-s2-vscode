@@ -21,6 +21,7 @@ const RUN_DYNAMIC: &str = "procedures/run_dynamic.sql";
 const AUDIT_NOTE: &str = "procedures/audit_note.sql";
 const BIG_ORDERS: &str = "procedures/big_orders.sql";
 const LOT_TOTAL: &str = "procedures/lot_total.sql";
+const OBJECT_NAMES: &str = "procedures/object_names.sql";
 const FEE_REPORT: &str = "models/marts/fee_report.sql";
 
 fn golden() -> String {
@@ -407,4 +408,60 @@ fn a_change_that_misses_a_place_or_adds_one_is_not_proven() {
         None,
     ));
     assert!(verify_routine_change(&vault.world(), &added).is_err());
+}
+
+#[test]
+fn a_word_that_names_an_object_is_not_renamed() {
+    let vault = vault_with(&[OBJECT_NAMES]);
+    let asked = [
+        ("names_a(tmp INT)", 9, "zz"),
+        ("names_b(tmp INT)", 9, "zz"),
+        ("names_c(tmp INT", 9, "zz"),
+        ("helper INT) AS", 1, "aid"),
+    ];
+    let compact =
+        golden_compact("Rename the parameter tmp to zz in procedures/object_names.sql");
+    assert_eq!(compact.len(), asked.len());
+    for ((marker, shift, new), expected) in asked.iter().zip(&compact) {
+        let changes = plan(&vault, OBJECT_NAMES, marker, *shift, new).unwrap();
+        assert_eq!(&describe_compact(&changes), expected);
+        assert!(verify_routine_change(&vault.world(), &changes).is_ok());
+    }
+}
+
+#[test]
+fn a_change_that_edits_a_word_that_names_an_object_is_not_proven() {
+    let vault = vault_with(&[OBJECT_NAMES]);
+    let changes = plan(&vault, OBJECT_NAMES, "names_a(tmp INT)", 9, "zz").unwrap();
+    let text = vault.text(OBJECT_NAMES);
+    for (marker, shift) in [
+        ("DROP TABLE tmp;", 11),
+        ("TRUNCATE TABLE tmp", 15),
+        ("TABLE tmp (tmp", 11),
+    ] {
+        let at = text.find(marker).unwrap() + shift;
+        let mut wrong = changes.clone();
+        wrong.edits.push(Edit::replace(
+            PathBuf::from(OBJECT_NAMES),
+            &SqlText::new(text),
+            s2_sql::TextSpan::new(at, at + 3),
+            "zz",
+            None,
+        ));
+        wrong.edits.sort_by_key(|edit| edit.span.start);
+        let refusal = verify_routine_change(&vault.world(), &wrong).unwrap_err();
+        let line = text[..at].matches('\n').count() + 1;
+        let column = at - text[..at].rfind('\n').unwrap_or(0);
+        assert_eq!(
+            describe_refusal(&refusal),
+            format!(
+                "After the rename, names_a would not return what it returned before, at procedures/object_names.sql:{line}:{column}."
+            ),
+            "{marker}"
+        );
+    }
+    assert_eq!(
+        golden_sentence("After the rename, names_a would not return"),
+        "After the rename, names_a would not return what it returned before, at procedures/object_names.sql:8:16."
+    );
 }

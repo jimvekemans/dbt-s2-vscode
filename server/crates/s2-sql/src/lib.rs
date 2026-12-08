@@ -30,7 +30,7 @@ pub use names::{edit_distance, find_nearest};
 pub use routine_names::{
     NameAt, NameUse, NameUses, RoutineReference, RoutineReferenceKind,
     RoutineReferences, UseContext, find_called_texts, find_declared_uses, find_name_at,
-    find_routine_references,
+    find_object_names, find_routine_references, is_object_name_at,
 };
 pub use routines::{
     BodyPlace, Created, Declared, DeclaredRole, Pipeline, PipelineOption,
