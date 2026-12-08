@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Builds the SingleStore ADBC driver from /opt/singlestore-adbc-connector (read-only) inside a
+# Builds the SingleStore ADBC driver from /opt/singlestore-adbc-connector (read-only), or, where
+# that checkout is absent, from a shallow clone of the pinned commit kept in the cache, inside a
 # Debian bookworm Go container, so the library needs glibc no newer than bookworm's 2.36, and
 # puts it where dbt-s2 looks first after its setting: extension/server/lib/dbt/ (next to
 # extension/server/bin/dbt-s2), with the licence texts of what it contains beside it
@@ -11,11 +12,24 @@ set -euo pipefail
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 SRC="${DBT_S2_DRIVER_SRC:-/opt/singlestore-adbc-connector}"
 PINNED="acde89ba4cc520aeb048846e894419c54f2bf6a0"
+UPSTREAM="https://github.com/singlestore-labs/singlestore-adbc-connector"
 IMAGE="${DBT_S2_GO_IMAGE:-golang:1.26-bookworm}"
 CACHE="${DBT_S2_CACHE:-$HOME/.cache/dbt-s2}/driver"
 OUT_DIR="$CACHE/${PINNED:0:7}"
 OUT="$OUT_DIR/libadbc_driver_singlestore.so"
 BUNDLED="$REPO/extension/server/lib/dbt/libadbc_driver_singlestore.so"
+
+if [ ! -d "$SRC" ]; then
+  SRC="$CACHE/src"
+  if [ "$(git -C "$SRC" rev-parse HEAD 2> /dev/null || true)" != "$PINNED" ]; then
+    echo "==> shallow clone of $UPSTREAM at ${PINNED:0:7} into $SRC"
+    rm -rf "$SRC"; mkdir -p "$SRC"
+    git -C "$SRC" init -q
+    git -C "$SRC" fetch -q --depth 1 "$UPSTREAM" "$PINNED"
+    git -C "$SRC" -c advice.detachedHead=false checkout -q FETCH_HEAD
+  fi
+fi
+export DBT_S2_DRIVER_SRC="$SRC"
 
 head="$(git -C "$SRC" rev-parse HEAD)"
 [ "$head" = "$PINNED" ] || { echo "$SRC is at $head, expected $PINNED" >&2; exit 1; }
