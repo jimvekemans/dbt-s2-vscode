@@ -1,8 +1,8 @@
 //! `dbt-s2 rename`: the report of a rename, proven as in the editor, and the files it
 //! writes.
 
+use crate::exit::Exit;
 use std::path::{Path, PathBuf};
-use std::process::ExitCode;
 
 use miette::{IntoDiagnostic, miette};
 use s2_engine::EngineProject;
@@ -21,7 +21,7 @@ use crate::source::{
     apply_kept_columns, engine_messages, find_cache_dir, prepare_engine_options,
 };
 
-pub fn run_rename(cli: &Cli, args: &RenameArgs) -> miette::Result<ExitCode> {
+pub fn run_rename(cli: &Cli, args: &RenameArgs) -> miette::Result<Exit> {
     let options = prepare_engine_options(&args.engine, &args.project)
         .messages(engine_messages(cli));
     let mut engine = EngineProject::open(options).into_diagnostic()?;
@@ -59,14 +59,14 @@ pub fn run_rename(cli: &Cli, args: &RenameArgs) -> miette::Result<ExitCode> {
         Ok(changes) => changes,
         Err(refusal) => {
             eprintln!("{}", describe_refusal(&refusal));
-            return Ok(ExitCode::from(1));
+            return Ok(Exit::NotDone);
         }
     };
     if !args.dry_run {
         write_changes(&files, &root, &changes)?;
     }
     sayln!("{}", describe_change_set(&changes));
-    Ok(ExitCode::SUCCESS)
+    Ok(Exit::Done)
 }
 
 /// The column `<node>.<column>`, or with `--at` what stands at that place of the file.

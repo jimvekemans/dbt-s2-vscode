@@ -33,10 +33,13 @@ Where the project comes from:
 
 Exit codes:
   0  success
-  1  error (the message names the file, node, relation or variable), or the answer
-     cannot be written (a reader that closed the pipe is told nothing)
+  1  error (the message names the file, node, relation or variable), a check that
+     found something, or the answer cannot be written (a reader that closed the
+     pipe is told nothing)
   2  usage error (unknown flag or missing argument)
-  3  cannot connect to SingleStore (dbt-s2 ping, dbt-s2 sync, dbt-s2 preview)";
+  3  cannot connect to SingleStore (ping, sync, preview, check, explain, profile,
+     corpus --explain-previews)
+  130  interrupted (Ctrl-C)";
 
 const DIAGNOSE_HELP: &str = "\
 Examples:

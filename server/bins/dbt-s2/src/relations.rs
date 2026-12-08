@@ -2,10 +2,11 @@
 //! without rendering it. The editor and `preview --fallback-target` read it from a
 //! child process, because the engine holds one project per process.
 
+use crate::exit::Exit;
 use std::collections::BTreeMap;
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitCode, Output, Stdio};
+use std::process::{Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
 use miette::IntoDiagnostic;
@@ -18,7 +19,7 @@ use serde_json::{Map, Value, json};
 use crate::cli::{Cli, RelationsArgs, RelationsOutputArg};
 use crate::source::{engine_messages, prepare_engine_options};
 
-pub fn run_relations(cli: &Cli, args: &RelationsArgs) -> miette::Result<ExitCode> {
+pub fn run_relations(cli: &Cli, args: &RelationsArgs) -> miette::Result<Exit> {
     let mut engine_args = args.engine.clone();
     if engine_args.cache_dir.is_none() {
         let target = engine_args.target.as_deref().unwrap_or("default");
@@ -57,7 +58,7 @@ pub fn run_relations(cli: &Cli, args: &RelationsArgs) -> miette::Result<ExitCode
             sayln!("{json}");
         }
     }
-    Ok(ExitCode::SUCCESS)
+    Ok(Exit::Done)
 }
 
 /// A cache folder of its own per target, so the child never writes where the project

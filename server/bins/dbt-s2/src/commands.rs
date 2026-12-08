@@ -1,4 +1,4 @@
-use std::process::ExitCode;
+use crate::exit::Exit;
 
 use miette::{IntoDiagnostic, WrapErr, miette};
 use s2_engine::ConnectionStatus;
@@ -104,15 +104,15 @@ pub fn show_impact(cli: &Cli, args: &ImpactArgs) -> miette::Result<()> {
     Ok(())
 }
 
-pub fn summarize_corpus(cli: &Cli, args: &CorpusArgs) -> miette::Result<ExitCode> {
+pub fn summarize_corpus(cli: &Cli, args: &CorpusArgs) -> miette::Result<Exit> {
     if args.shadow_ddl.is_some() || args.explain_previews {
         return run_without_names(cli, args);
     }
-    summarize_coverage(cli, args).map(|()| ExitCode::SUCCESS)
+    summarize_coverage(cli, args).map(|()| Exit::Done)
 }
 
 /// The shadow's DDL and the EXPLAIN check: counts on stdout, names only in files.
-fn run_without_names(cli: &Cli, args: &CorpusArgs) -> miette::Result<ExitCode> {
+fn run_without_names(cli: &Cli, args: &CorpusArgs) -> miette::Result<Exit> {
     let Some(project_dir) = &args.source.project else {
         return Err(miette!(
             "--shadow-ddl and --explain-previews need --project"
@@ -130,7 +130,7 @@ fn run_without_names(cli: &Cli, args: &CorpusArgs) -> miette::Result<ExitCode> {
         say!("{}", shadow::render_shadow_counts(&counts));
     }
     if !args.explain_previews {
-        return Ok(ExitCode::SUCCESS);
+        return Ok(Exit::Done);
     }
     let details = match project.connection {
         Some(ConnectionStatus::Ready(details)) => details,

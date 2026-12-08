@@ -27,6 +27,10 @@ pub fn flush() {
     }
 }
 
+/// Ends the command from wherever it writes, for `main` to catch: unwinding runs the
+/// destructors, and the exit code stays `main`'s to give.
+pub struct OutputEnded;
+
 fn stop_after(error: &std::io::Error) -> ! {
     if error.kind() != ErrorKind::BrokenPipe {
         let _ = writeln!(
@@ -34,7 +38,7 @@ fn stop_after(error: &std::io::Error) -> ! {
             "dbt-s2 cannot write to standard output: {error}"
         );
     }
-    std::process::exit(1)
+    std::panic::resume_unwind(Box::new(OutputEnded))
 }
 
 macro_rules! say {

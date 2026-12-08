@@ -1,8 +1,8 @@
 //! `dbt-s2 sync`: read the columns of the project's sources from the warehouse, keep
 //! them for the language server, and report what the YAML misses.
 
+use crate::exit::Exit;
 use std::path::Path;
-use std::process::ExitCode;
 use std::sync::Arc;
 
 use miette::{IntoDiagnostic, WrapErr, miette};
@@ -30,7 +30,7 @@ use crate::source::{
     report_engine_output,
 };
 
-pub fn run_sync(cli: &Cli, args: &SyncArgs) -> miette::Result<ExitCode> {
+pub fn run_sync(cli: &Cli, args: &SyncArgs) -> miette::Result<Exit> {
     let options = prepare_engine_options(&args.engine, &args.project)
         .messages(engine_messages(cli));
     let mut engine = EngineProject::open(options).into_diagnostic()?;
@@ -101,13 +101,13 @@ pub fn run_sync(cli: &Cli, args: &SyncArgs) -> miette::Result<ExitCode> {
         Some(file) => write_report(file, &report, &snapshot, &path)?,
         None => say!("{report}"),
     }
-    Ok(ExitCode::SUCCESS)
+    Ok(Exit::Done)
 }
 
 fn print_sync_sql(
     details: &ConnectionDetails,
     relations: &[RelationKey],
-) -> miette::Result<ExitCode> {
+) -> miette::Result<Exit> {
     sayln!(
         "-- dbt-s2 sync: what would be sent to {} as {}. No connection was opened.",
         details.address(),
@@ -122,7 +122,7 @@ fn print_sync_sql(
             .query(&statement, Channel::Metadata, &QueryLimits::catalog())
             .map_err(|error| miette!("{error}"))?;
     }
-    Ok(ExitCode::SUCCESS)
+    Ok(Exit::Done)
 }
 
 /// Applies the columns, then compares them with the YAML. `from_yaml`: measured when

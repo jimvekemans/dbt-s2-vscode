@@ -1,8 +1,8 @@
 //! `dbt-s2 lint` and `dbt-s2 chunks`: findings and chunk plans at file positions.
 
+use crate::exit::Exit;
 use std::collections::BTreeSet;
 use std::path::Path;
-use std::process::ExitCode;
 
 use miette::miette;
 use serde_json::{Value, json};
@@ -292,10 +292,10 @@ fn find_model<'s>(
         .ok_or_else(|| miette!("model {name:?} is not in the project (or is disabled)"))
 }
 
-pub fn run_lint(cli: &Cli, args: &LintArgs) -> miette::Result<ExitCode> {
+pub fn run_lint(cli: &Cli, args: &LintArgs) -> miette::Result<Exit> {
     if let Some(rule) = args.explain {
         sayln!("{}", explain_rule(rule));
-        return Ok(ExitCode::SUCCESS);
+        return Ok(Exit::Done);
     }
     if args.source.project.is_none() && args.source.artifacts.is_none() {
         let mut command = <Cli as clap::CommandFactory>::command();
@@ -303,11 +303,10 @@ pub fn run_lint(cli: &Cli, args: &LintArgs) -> miette::Result<ExitCode> {
         let lint = command
             .find_subcommand_mut("lint")
             .expect("lint is a subcommand");
-        lint.error(
+        return Ok(Exit::tell_usage(lint.error(
             clap::error::ErrorKind::MissingRequiredArgument,
             "give --project <dir> or --artifacts <dir>, or --explain <rule>",
-        )
-        .exit();
+        )));
     }
     let project = load_project(
         cli,
@@ -344,12 +343,12 @@ pub fn run_lint(cli: &Cli, args: &LintArgs) -> miette::Result<ExitCode> {
         OutputFormat::Json => sayln!("{:#}", lint_to_json(snapshot, &shown, &report)),
     }
     Ok(match fails(&shown, snapshot, args.fail_on) {
-        true => ExitCode::from(1),
-        false => ExitCode::SUCCESS,
+        true => Exit::NotDone,
+        false => Exit::Done,
     })
 }
 
-pub fn show_chunk_plan(cli: &Cli, args: &ChunksArgs) -> miette::Result<ExitCode> {
+pub fn show_chunk_plan(cli: &Cli, args: &ChunksArgs) -> miette::Result<Exit> {
     let project = load_project(
         cli,
         &args.source,
@@ -374,7 +373,7 @@ pub fn show_chunk_plan(cli: &Cli, args: &ChunksArgs) -> miette::Result<ExitCode>
         }
         OutputFormat::Json => sayln!("{:#}", plan_to_json(&locator, node, &plan)),
     }
-    Ok(ExitCode::SUCCESS)
+    Ok(Exit::Done)
 }
 
 fn plan_to_json(locator: &Locator, node: &ProjectNode, plan: &ChunkPlan) -> Value {

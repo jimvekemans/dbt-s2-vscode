@@ -1,8 +1,8 @@
 //! `dbt-s2 preview`: the first rows of a model or one of its CTEs, or the statements
 //! that would be sent.
 
+use crate::exit::Exit;
 use std::collections::BTreeSet;
-use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -25,18 +25,17 @@ use s2_warehouse::{
 };
 
 use crate::cli::{Cli, PreviewArgs, PreviewOutputArg, PreviewVariantArg};
-use crate::live::{CANNOT_CONNECT, describe_driver, describe_profile, report_failure};
+use crate::live::{describe_driver, describe_profile, report_failure};
 use crate::relations::{SharedBuildAsk, read_shared_build};
 use crate::source::{
     EngineOutput, engine_messages, find_cache_dir, prepare_engine_options,
     report_engine_output,
 };
 
-const NOT_SENT: u8 = 1;
 /// Characters of a cell the table shows.
 const TABLE_CELL_WIDTH: usize = 40;
 
-pub fn run_preview(cli: &Cli, args: &PreviewArgs) -> miette::Result<ExitCode> {
+pub fn run_preview(cli: &Cli, args: &PreviewArgs) -> miette::Result<Exit> {
     let options = prepare_engine_options(&args.engine, &args.project)
         .messages(engine_messages(cli));
     let mut engine = EngineProject::open(options).into_diagnostic()?;
@@ -103,7 +102,7 @@ pub fn run_preview(cli: &Cli, args: &PreviewArgs) -> miette::Result<ExitCode> {
                     Channel::Interactive,
                     &QueryLimits::preview(),
                 );
-                Ok(ExitCode::SUCCESS)
+                Ok(Exit::Done)
             }
             Err(refused) => Ok(report_not_sent(&refused, None)),
         };
@@ -184,7 +183,7 @@ pub fn run_preview(cli: &Cli, args: &PreviewArgs) -> miette::Result<ExitCode> {
             let end = PreviewEnd::of_rows(&result, row_limit, limits.max_bytes);
             sayln!("{}", render_result_header(&facts, &end));
             print_rows(&result, row_limit, args.output);
-            Ok(ExitCode::SUCCESS)
+            Ok(Exit::Done)
         }
         Err(error) => {
             let end = PreviewEnd::of_error(
@@ -238,7 +237,7 @@ fn facts_before_resolution(
 }
 
 /// The header (when there is one) on stdout, the reason and its fix on stderr.
-fn report_not_sent(refused: &CannotResolve, facts: Option<&HeaderFacts>) -> ExitCode {
+fn report_not_sent(refused: &CannotResolve, facts: Option<&HeaderFacts>) -> Exit {
     if let Some(facts) = facts {
         sayln!("{}", render_result_header(facts, &PreviewEnd::NotSent));
     }
@@ -246,31 +245,31 @@ fn report_not_sent(refused: &CannotResolve, facts: Option<&HeaderFacts>) -> Exit
     if let Some(command) = refused.command() {
         eprintln!("{command}");
     }
-    ExitCode::from(NOT_SENT)
+    Exit::NotDone
 }
 
 fn report_query_failure(
     details: &ConnectionDetails,
     error: WarehouseError,
-) -> miette::Result<ExitCode> {
+) -> miette::Result<Exit> {
     match error {
         WarehouseError::Rejected { code, message, .. } => {
             eprintln!("{}", describe_rejection(code, &message));
-            Ok(ExitCode::from(NOT_SENT))
+            Ok(Exit::NotDone)
         }
         WarehouseError::Cancelled | WarehouseError::TimedOut { .. } => {
-            Ok(ExitCode::from(NOT_SENT))
+            Ok(Exit::NotDone)
         }
         WarehouseError::Lost { .. } => {
             eprintln!(
                 "The connection to {} was lost while the statement ran.",
                 details.address()
             );
-            Ok(ExitCode::from(CANNOT_CONNECT))
+            Ok(Exit::CannotConnect)
         }
         other => {
             eprintln!("{other}");
-            Ok(ExitCode::from(CANNOT_CONNECT))
+            Ok(Exit::CannotConnect)
         }
     }
 }
