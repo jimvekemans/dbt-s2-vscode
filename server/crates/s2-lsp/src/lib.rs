@@ -27,6 +27,7 @@ mod hover;
 mod jinja;
 mod lint;
 mod live;
+mod locks;
 mod names;
 mod navigate;
 mod no_lineage;

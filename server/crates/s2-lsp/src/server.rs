@@ -115,7 +115,7 @@ use crate::reports::{
 };
 use crate::routine_places::{PlacesAsk, find_places as find_routine_places};
 use crate::routines::RoutineCache;
-use crate::run_target::{OtherTarget, RunTargets, TargetConnections};
+use crate::run_target::{OtherTarget, RunTargets, TargetPool};
 use crate::scratch::{FileRole, check_scratch_text, find_file_role};
 use crate::scratch_run::{find_scratch_statement, gather_scratch_statements};
 use crate::symbols::answer_workspace_symbols;
@@ -358,7 +358,7 @@ pub fn run(
     let (commands, worker) = spawn_worker(options, placeholders, event_sender.clone())
         .map_err(|error| LspError::Io(error.to_string()))?;
     let shared: ConnectionSlot = Arc::new(Mutex::new(None));
-    let targets: TargetConnections = Arc::new(Mutex::new(BTreeMap::new()));
+    let pool = Arc::new(TargetPool::new(shared.clone()));
     let kept: KeptSlot = Arc::new(Mutex::new(None));
     let ask = SharedBuildRequest {
         project_dir: root.clone(),
@@ -368,10 +368,9 @@ pub fn run(
         cache_dir: cache_dir.clone(),
     };
     let shared_builds = SharedBuilds::new(connector.clone(), ask.clone());
-    let run_targets =
-        RunTargets::new(connector.clone(), ask, shared.clone(), targets.clone());
+    let run_targets = RunTargets::new(connector.clone(), ask, pool.clone());
     let (live_commands, live_worker) = spawn_live_worker(
-        shared.clone(),
+        shared,
         kept.clone(),
         shared_builds,
         run_targets,
@@ -383,8 +382,7 @@ pub fn run(
         connector,
         event_sender,
         commands.clone(),
-        shared,
-        targets,
+        pool,
     )
     .map_err(|error| LspError::Io(error.to_string()))?;
     let mut state = State {

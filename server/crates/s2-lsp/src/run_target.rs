@@ -5,13 +5,14 @@
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex};
 
 use s2_engine::ConnectionStatus;
 use s2_warehouse::{ConnectionDetails, StatementLog};
 
 use crate::analysis::Analysis;
 use crate::errors::{LiveError, SharedBuildError};
+use crate::locks::lock;
 use crate::preview::{CancelToken, ConnectionSlot, LiveConnection, ScratchJob};
 use crate::protocol::AcceptedTarget;
 use crate::scratch::prepare_target_names;
@@ -20,9 +21,79 @@ use crate::{ConnectRequest, ResolvedTarget, SharedBuildRequest, WarehouseConnect
 
 const STATEMENT_LOG: &str = "live/statements.sql";
 
-/// The connections to other targets, by target. The metadata worker empties it when the
-/// live connection closes.
-pub type TargetConnections = Arc<Mutex<BTreeMap<String, Arc<LiveConnection>>>>;
+/// The editor's live connection and the connections to other targets, which exist only
+/// while it does. The live connection is written only here.
+pub struct TargetPool {
+    live: ConnectionSlot,
+    open: Mutex<BTreeMap<String, Arc<LiveConnection>>>,
+}
+
+impl TargetPool {
+    /// `live` is the slot the live worker reads the editor's connection from.
+    pub fn new(live: ConnectionSlot) -> Self {
+        TargetPool {
+            live,
+            open: Mutex::new(BTreeMap::new()),
+        }
+    }
+
+    pub fn go_live(&self, connection: Arc<LiveConnection>) {
+        *lock(&self.live) = Some(connection);
+    }
+
+    /// Takes the live connection away, then closes the others (not the live one itself).
+    pub fn go_offline(&self) {
+        *lock(&self.live) = None;
+        let closed = std::mem::take(&mut *lock(&self.open));
+        for connection in closed.into_values() {
+            let _ = connection.warehouse.close();
+        }
+    }
+
+    /// The connection open for the target with these details, else the one `connect`
+    /// opens, which runs with no lock held.
+    pub fn get_or_connect(
+        &self,
+        target: &str,
+        details: &ConnectionDetails,
+        connect: impl FnOnce() -> Result<Arc<LiveConnection>, LiveError>,
+    ) -> Result<Arc<LiveConnection>, LiveError> {
+        if let Some(open) = self.find_open(target, details) {
+            return Ok(open);
+        }
+        self.keep(target, connect()?)
+    }
+
+    fn find_open(
+        &self,
+        target: &str,
+        details: &ConnectionDetails,
+    ) -> Option<Arc<LiveConnection>> {
+        let open = lock(&self.open);
+        open.get(target)
+            .filter(|connection| connection.details == *details)
+            .cloned()
+    }
+
+    /// Going offline meanwhile either is seen here, since `go_offline` clears the live
+    /// connection before it takes `open`, or empties `open` after this insert.
+    fn keep(
+        &self,
+        target: &str,
+        connection: Arc<LiveConnection>,
+    ) -> Result<Arc<LiveConnection>, LiveError> {
+        let mut open = lock(&self.open);
+        if lock(&self.live).is_none() {
+            drop(open);
+            let _ = connection.warehouse.close();
+            return Err(LiveError::Offline);
+        }
+        if let Some(replaced) = open.insert(target.to_string(), connection.clone()) {
+            let _ = replaced.warehouse.close();
+        }
+        Ok(connection)
+    }
+}
 
 /// What a run on another target needs besides the statement the editor's names give.
 pub struct OtherTarget {
@@ -47,23 +118,20 @@ pub struct RunTargets {
     /// `target` is filled in per request.
     ask: SharedBuildRequest,
     kept: Mutex<BTreeMap<String, KeptTarget>>,
-    live: ConnectionSlot,
-    connections: TargetConnections,
+    pool: Arc<TargetPool>,
 }
 
 impl RunTargets {
     pub fn new(
         connector: Arc<dyn WarehouseConnector>,
         ask: SharedBuildRequest,
-        live: ConnectionSlot,
-        connections: TargetConnections,
+        pool: Arc<TargetPool>,
     ) -> Self {
         RunTargets {
             connector,
             ask,
             kept: Mutex::new(BTreeMap::new()),
-            live,
-            connections,
+            pool,
         }
     }
 
@@ -134,21 +202,17 @@ impl RunTargets {
         let (line, character) = (job.statement.line, job.statement.character);
         let statement = find_named_statement(&other.text, line, character, &names)
             .map_err(|none| LiveError::RunRefused(none.describe().to_string()))?;
-        let connection = self.connect(target, details, other.driver_path.clone())?;
+        let connection = self.pool.get_or_connect(target, details, || {
+            self.open_connection(details, other.driver_path.clone())
+        })?;
         Ok((connection, statement))
     }
 
-    fn connect(
+    fn open_connection(
         &self,
-        target: &str,
         details: &ConnectionDetails,
         driver_path: Option<PathBuf>,
     ) -> Result<Arc<LiveConnection>, LiveError> {
-        if let Some(open) = lock(&self.connections).get(target)
-            && open.details == *details
-        {
-            return Ok(open.clone());
-        }
         let path = self.ask.cache_dir.join(STATEMENT_LOG);
         let statement_log = match StatementLog::open(&path) {
             Ok(statement_log) => statement_log,
@@ -160,32 +224,10 @@ impl RunTargets {
             statement_log: Arc::new(statement_log),
         };
         let warehouse = self.connector.connect(&request)?;
-        let connection = Arc::new(LiveConnection {
+        Ok(Arc::new(LiveConnection {
             warehouse,
             details: details.clone(),
-        });
-        // Held while the live connection is looked at: going offline in the meantime
-        // either is seen here or empties the map after this insert.
-        let mut connections = lock(&self.connections);
-        if lock(&self.live).is_none() {
-            drop(connections);
-            let _ = connection.warehouse.close();
-            return Err(LiveError::Offline);
-        }
-        if let Some(replaced) =
-            connections.insert(target.to_string(), connection.clone())
-        {
-            let _ = replaced.warehouse.close();
-        }
-        Ok(connection)
-    }
-}
-
-/// Closes every connection to another target.
-pub fn close_target_connections(connections: &TargetConnections) {
-    let closed = std::mem::take(&mut *lock(connections));
-    for connection in closed.into_values() {
-        let _ = connection.warehouse.close();
+        }))
     }
 }
 
@@ -198,15 +240,177 @@ fn describe_target_refusal(target: &str, status: &ConnectionStatus) -> String {
     }
 }
 
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-}
-
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use s2_warehouse::{
+        CancelOutcome, Channel, FakeWarehouse, QueryLimits, QueryResult, ReadOnlySql,
+        ResultShape, SettingValue, Warehouse, WarehouseError,
+    };
+
     use super::*;
+
+    /// Counts how often it is closed.
+    #[derive(Default)]
+    struct CountedWarehouse {
+        answers: FakeWarehouse,
+        closed: AtomicUsize,
+    }
+
+    impl CountedWarehouse {
+        fn closes(&self) -> usize {
+            self.closed.load(Ordering::SeqCst)
+        }
+    }
+
+    impl Warehouse for CountedWarehouse {
+        fn query(
+            &self,
+            statement: &ReadOnlySql,
+            channel: Channel,
+            limits: &QueryLimits,
+        ) -> Result<QueryResult, WarehouseError> {
+            self.answers.query(statement, channel, limits)
+        }
+
+        fn describe(
+            &self,
+            statement: &ReadOnlySql,
+            channel: Channel,
+        ) -> Result<ResultShape, WarehouseError> {
+            self.answers.describe(statement, channel)
+        }
+
+        fn cancel_running(
+            &self,
+            channel: Channel,
+        ) -> Result<CancelOutcome, WarehouseError> {
+            self.answers.cancel_running(channel)
+        }
+
+        fn close(&self) -> Result<(), WarehouseError> {
+            self.closed.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        }
+    }
+
+    fn details_of(target: &str, host: &str) -> ConnectionDetails {
+        ConnectionDetails::for_target("shop", target)
+            .with_setting("host", SettingValue::Text(host.to_string()))
+    }
+
+    fn connect_to(
+        details: &ConnectionDetails,
+    ) -> (Arc<LiveConnection>, Arc<CountedWarehouse>) {
+        let warehouse = Arc::new(CountedWarehouse::default());
+        let connection = Arc::new(LiveConnection {
+            warehouse: warehouse.clone(),
+            details: details.clone(),
+        });
+        (connection, warehouse)
+    }
+
+    /// With the editor live, on a connection of its own.
+    fn live_pool() -> (TargetPool, Arc<CountedWarehouse>) {
+        let pool = TargetPool::new(Arc::new(Mutex::new(None)));
+        let (editor, warehouse) = connect_to(&details_of("default", "editor"));
+        pool.go_live(editor);
+        (pool, warehouse)
+    }
+
+    fn open_targets(pool: &TargetPool) -> Vec<String> {
+        lock(&pool.open).keys().cloned().collect()
+    }
+
+    #[test]
+    fn a_connection_is_opened_once_for_the_same_details() {
+        let (pool, _) = live_pool();
+        let details = details_of("nightly", "nightly-host");
+        let opened = AtomicUsize::new(0);
+        let connect = || {
+            opened.fetch_add(1, Ordering::SeqCst);
+            Ok(connect_to(&details).0)
+        };
+        let first = pool.get_or_connect("nightly", &details, connect).unwrap();
+        let again = pool.get_or_connect("nightly", &details, connect).unwrap();
+        assert!(Arc::ptr_eq(&first, &again));
+        assert_eq!(opened.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn a_connection_for_other_details_replaces_and_closes_the_old_one() {
+        let (pool, _) = live_pool();
+        let before = details_of("nightly", "old-host");
+        let (old, old_warehouse) = connect_to(&before);
+        pool.get_or_connect("nightly", &before, || Ok(old)).unwrap();
+        let after = details_of("nightly", "new-host");
+        let (new, new_warehouse) = connect_to(&after);
+        let kept = pool
+            .get_or_connect("nightly", &after, || Ok(new.clone()))
+            .unwrap();
+        assert!(Arc::ptr_eq(&kept, &new));
+        assert_eq!((old_warehouse.closes(), new_warehouse.closes()), (1, 0));
+        assert_eq!(open_targets(&pool), ["nightly"]);
+    }
+
+    #[test]
+    fn a_failed_opening_keeps_nothing() {
+        let (pool, _) = live_pool();
+        let details = details_of("nightly", "nightly-host");
+        let failed =
+            pool.get_or_connect("nightly", &details, || Err(LiveError::Crashed));
+        assert!(matches!(failed, Err(LiveError::Crashed)));
+        assert!(open_targets(&pool).is_empty());
+    }
+
+    #[test]
+    fn going_offline_closes_every_connection_to_another_target() {
+        let (pool, editor) = live_pool();
+        let mut warehouses = Vec::new();
+        for target in ["nightly", "prod"] {
+            let details = details_of(target, "host");
+            let (connection, warehouse) = connect_to(&details);
+            pool.get_or_connect(target, &details, || Ok(connection))
+                .unwrap();
+            warehouses.push(warehouse);
+        }
+        pool.go_offline();
+        assert!(open_targets(&pool).is_empty());
+        assert!(lock(&pool.live).is_none());
+        let closes: Vec<usize> = warehouses.iter().map(|w| w.closes()).collect();
+        assert_eq!(closes, [1, 1]);
+        assert_eq!(
+            editor.closes(),
+            0,
+            "the live one is closed by whoever opened it"
+        );
+    }
+
+    #[test]
+    fn a_connection_opened_while_the_editor_is_offline_is_closed_and_refused() {
+        let pool = TargetPool::new(Arc::new(Mutex::new(None)));
+        let details = details_of("nightly", "nightly-host");
+        let (connection, warehouse) = connect_to(&details);
+        let refused = pool.get_or_connect("nightly", &details, || Ok(connection));
+        assert!(matches!(refused, Err(LiveError::Offline)));
+        assert_eq!(warehouse.closes(), 1);
+        assert!(open_targets(&pool).is_empty());
+    }
+
+    #[test]
+    fn a_connection_still_opening_when_the_editor_goes_offline_is_closed_not_kept() {
+        let (pool, _) = live_pool();
+        let details = details_of("nightly", "nightly-host");
+        let (connection, warehouse) = connect_to(&details);
+        let opened = pool.get_or_connect("nightly", &details, || {
+            pool.go_offline();
+            Ok(connection)
+        });
+        assert!(matches!(opened, Err(LiveError::Offline)));
+        assert_eq!(warehouse.closes(), 1);
+        assert!(open_targets(&pool).is_empty());
+    }
 
     #[test]
     fn a_refusal_names_the_target_it_was_for() {

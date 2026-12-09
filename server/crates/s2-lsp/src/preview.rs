@@ -29,6 +29,7 @@ use crate::buffer::describe_panic;
 use crate::check::{CheckDone, CheckJob, run_check};
 use crate::errors::{LiveError, SharedBuildError};
 use crate::live::{describe_connection_target, prepare_response};
+use crate::locks::lock;
 use crate::plan::{PlanJob, run_plan};
 use crate::protocol::{
     CellKind, PreviewOutcome, PreviewParams, PreviewProblem, PreviewResult,
@@ -1068,12 +1069,6 @@ pub fn convert_page(page: s2_live::ResultPage) -> ResultPage {
             })
             .collect(),
     }
-}
-
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
 fn wait<'a, T>(
