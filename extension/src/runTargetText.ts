@@ -68,3 +68,8 @@ export function runConsentPrompt(target: Ready): { message: string; detail: stri
     button: `Run on ${target.target}`,
   };
 }
+
+/** What the Results panel says when the question before a run was not answered with a yes. */
+export function notSaidYes(target: string): string {
+  return `Not run: you did not say yes to target ${target}. Run the statement again to be asked.`;
+}

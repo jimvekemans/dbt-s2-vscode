@@ -6,7 +6,7 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import type { ConnectionTarget } from "../src/generated/ConnectionTarget";
 import { readProfileTargets } from "../src/profiles";
-import { otherRunTarget, runConsentPrompt, runTargetItems, runTargetRefusal, runTargetText, runTargetTooltip } from "../src/runTargetText";
+import { notSaidYes, otherRunTarget, runConsentPrompt, runTargetItems, runTargetRefusal, runTargetText, runTargetTooltip } from "../src/runTargetText";
 
 // Runs as out/test/runTarget.test.mjs.
 const extensionDir = fileURLToPath(new URL("../../", import.meta.url));
@@ -72,6 +72,10 @@ test("the_consent_prompt_names_where_a_run_on_another_target_connects", () => {
   assert.equal(prompt.button, "Run on prod");
   assert.ok(prompt.detail.startsWith("Target prod of profile shop, database analytics."), prompt.detail);
   assert.ok(prompt.detail.includes("read-only"), prompt.detail);
+});
+
+test("a_run_that_was_not_said_yes_to_says_so_by_name_and_how_to_be_asked_again", () => {
+  assert.equal(notSaidYes("nightly"), "Not run: you did not say yes to target nightly. Run the statement again to be asked.");
 });
 
 test("the_targets_come_from_the_profiles_yml_dbt_reads", () => {

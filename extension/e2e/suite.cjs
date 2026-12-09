@@ -806,7 +806,7 @@ async function pickQuick(label) {
   await cdp.press("Enter", "Enter", 13);
 }
 
-// ---- scratch SQL on another target (steps 18 to 31 of liveChecks) ----
+// ---- scratch SQL on another target (steps 18 to 31 of liveChecks, with 19b) ----
 
 const ALIAS_HOST = process.env.E2E_LIVE_ALIAS_HOST ?? "localhost";
 const SCALE_DB = process.env.E2E_LIVE_SCALE_DB ?? "dbt_s2_scale";
@@ -901,6 +901,18 @@ async function chooseTypedTarget(name) {
   await cdp.press("Enter", "Enter", 13);
   await waitFor(async () => ((await targetLabel()) === `dbt S2 SQL target: ${name}` ? true : undefined), 10000, `the status bar to name ${name}`);
   return boxShot;
+}
+
+/** What the Results panel shows: its header, its buttons, and whether it says that something runs. */
+const panelState = () =>
+  inResults(`(d) => ({ header: d.querySelector('.header')?.innerText ?? '', buttons: [...d.querySelectorAll('button')].map(b => b.innerText.trim()), running: !!d.querySelector('.elapsed') })`);
+const claimsRunning = (panel) => panel.running || /Running/.test(panel.header) || panel.buttons.includes("Cancel");
+
+/** The Results panel while a question is open: it must not say that anything runs. */
+async function panelWhileAsked() {
+  const panel = await waitFor(panelState, 10000, "the Results panel");
+  check(!claimsRunning(panel), `the Results panel claims that a statement runs while the question is open: ${JSON.stringify(panel)}`);
+  return panel;
 }
 
 /** Clicks `label` in the menu beside the run button of the editor title. */
@@ -1300,13 +1312,37 @@ async function liveChecks() {
     return { label, title: pick.title, rows: pick.rows, shot: shotName };
   });
 
-  await step("20 a target not said yes to asks Run on <host>:<port> as <user>?; No sends nothing and says so", async () => {
+  await step("19b a run waits for the question without saying that it runs; a newer run replaces it, and the answer changes nothing", async () => {
+    await open(SCRATCH_ORDERS);
+    await chooseFromStatusBar("loopback");
+    const before = (await statementLog()).length;
+    await runScratchFile(SCRATCH_ORDERS);
+    await waitFor(dialogShown, 30000, "the question");
+    const waiting = await panelWhileAsked();
+    void vscode.commands.executeCommand("dbtS2.previewModel", vscode.Uri.file(path.join(root(), "models/marts/order_payments.sql")));
+    const header = await waitForHeader((h) => h.startsWith("order_payments · default · ") && !/Previewing/.test(h), 30000, "the header of the newer preview");
+    const question = await dialogShown();
+    check(question, "the question closed by itself");
+    await sleep(700);
+    const shotName = shot("19b newer preview under the open question");
+    check(await clickDialogButton("Cancel"), "could not click Cancel");
+    await sleep(2000);
+    const after = await panelState();
+    check(after.header === header && !claimsRunning(after), `the Results panel after the answer: ${JSON.stringify(after)}`);
+    check(!(await inResults("(d) => !!d.querySelector('.tone-error')")), "the answer to the replaced run shows a problem");
+    const sent = interactive((await statementLog()).slice(before));
+    check(!sent.some((e) => e.head.includes("new session") || e.sql.startsWith("select order_id, amount")), `the replaced run sent: ${JSON.stringify(sent.map((e) => e.head))}`);
+    return { waiting, header, shot: shotName };
+  });
+
+  await step("20 a target not said yes to asks Run on <host>:<port> as <user>?; No, or closing the question, sends nothing and says so", async () => {
     await open(SCRATCH_ORDERS);
     await chooseFromStatusBar("loopback");
     const before = (await statementLog()).length;
     await runScratchFile(SCRATCH_ORDERS);
     const dialog = await waitFor(dialogShown, 30000, "the question");
-    const questionShot = shot("20 question");
+    const waiting = await panelWhileAsked();
+    const questionShot = shot("20 question, nothing runs");
     const expected = asRun(golden("run-consent-prompt")).replace(`${LIVE_HOST}:${LIVE_PORT}`, `${ALIAS_HOST}:${LIVE_PORT}`).replaceAll("{target}", "loopback");
     const shown = `${dialog.title}\n\n${dialog.detail}`;
     check(dialog.title === `Run on ${ALIAS_HOST}:${LIVE_PORT} as ${LIVE_USER}?`, `the question reads: ${dialog.title}`);
@@ -1316,11 +1352,22 @@ async function liveChecks() {
     const said = await waitFor(() => inResults("(d) => d.querySelector('.state.tone-error')?.innerText"), 15000, "the Results panel to say that nothing ran");
     await sleep(700);
     const answeredShot = shot("20 answered no");
-    check(/Not run/.test(said) && said.includes("loopback"), `the Results panel reads: ${said}`);
+    const notRun = `dbt S2: ${golden("run-not-said-yes").replaceAll("{target}", "loopback")}`;
+    check(oneSpace(said) === oneSpace(notRun), `the Results panel reads: ${said}\n--- expected:\n${notRun}`);
+    check(!claimsRunning(await panelState()), "the Results panel still says that a statement runs");
+    // Closing the question is the same answer.
+    await runScratchFile(SCRATCH_ORDERS);
+    await waitFor(dialogShown, 30000, "the question asked again");
+    await panelWhileAsked();
+    await escape();
+    await waitFor(async () => ((await dialogShown()) ? undefined : true), 5000, "the question to close");
     await sleep(1500);
+    const closed = await panelState();
+    check(!claimsRunning(closed), `the Results panel after closing the question: ${JSON.stringify(closed)}`);
+    check(oneSpace(await inResults("(d) => d.querySelector('.state.tone-error')?.innerText")) === oneSpace(notRun), "closing the question did not end in the same message");
     const sent = interactive((await statementLog()).slice(before));
     check(sent.length === 0, `the statement log gained: ${JSON.stringify(sent)}`);
-    return { question: dialog.title, said: oneSpace(said), shots: [questionShot, answeredShot] };
+    return { question: dialog.title, waiting, said: oneSpace(said), shots: [questionShot, answeredShot] };
   });
 
   await step("21 running again asks again; Run on loopback runs it, and the header names the target", async () => {
@@ -1508,7 +1555,9 @@ async function liveChecks() {
     );
     await sleep(700);
     const shotName = shot("31 unknown target");
-    check(/Not run|Cannot run/.test(said), `the Results panel reads: ${said}`);
+    // What every wording of the refusal shares: that nothing ran, the target, and what is wrong with it.
+    const message = oneSpace(said).replace(/^dbt S2: /, "");
+    check(message.startsWith("Not run:") && message.includes("nightly") && message.includes("not found in profile 'live_shop'"), `the Results panel reads: ${said}`);
     check(!(await dialogShown()), "a question was asked");
     await sleep(1000);
     const sent = interactive((await statementLog()).slice(before));

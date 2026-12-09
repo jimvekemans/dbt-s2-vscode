@@ -4,6 +4,7 @@ import * as crypto from "node:crypto";
 import * as path from "node:path";
 import * as vscode from "vscode";
 import { noLineageOf } from "./bridge";
+import type { AcceptedTarget } from "./generated/AcceptedTarget";
 import type { CellText } from "./generated/CellText";
 import type { CellTextParams } from "./generated/CellTextParams";
 import { CELL_TEXT, FORGET_WAREHOUSE_COLUMNS, PREVIEW_CTE_COMMAND, PREVIEW_MODEL_COMMAND, PREVIEW_ROWS, RUN_SCRATCH, RUN_SCRATCH_COMMAND, STATEMENT_LOG } from "./generated/methods";
@@ -15,6 +16,7 @@ import type { ScratchRunParams } from "./generated/ScratchRunParams";
 import type { StatementLog } from "./generated/StatementLog";
 import type { LiveMode } from "./live";
 import type { RunTargets } from "./runTarget";
+import { notSaidYes } from "./runTargetText";
 import { NOT_LIVE } from "./liveText";
 import { NotRunning, type ProjectServer, type Projects } from "./projects";
 import { errorText } from "./reportDocuments";
@@ -41,6 +43,12 @@ interface Preview {
   uri: vscode.Uri;
   scope: Scope;
   variant?: RenderVariantName;
+}
+
+/** A scratch statement's target when it is not the editor's, and where the user said yes to connecting. */
+interface RunOn {
+  name: string;
+  accepted: AcceptedTarget;
 }
 
 function modelName(uri: vscode.Uri): string {
@@ -76,6 +84,8 @@ export class ResultsPanel implements vscode.WebviewViewProvider, vscode.TextDocu
   private shown: { server: ProjectServer; result: PreviewResult } | undefined;
   private waitingForLive: Preview | undefined;
   private readonly latest = new Latest();
+  /** Runs asked for so far: a run that waits for a question is dropped when a newer one was asked for meanwhile. */
+  private requests = 0;
   private running: { ticket: number; cancel: vscode.CancellationTokenSource } | undefined;
   private readonly sent = new Map<string, string>();
   private readonly disposables: vscode.Disposable[] = [];
@@ -232,29 +242,41 @@ export class ResultsPanel implements vscode.WebviewViewProvider, vscode.TextDocu
   private async run(preview: Preview): Promise<void> {
     const { server } = preview;
     this.last = preview;
+    const request = ++this.requests;
     await this.reveal();
     if (!server.running) return this.post({ kind: "error", message: new NotRunning(server).message });
     if (!this.isLive(server)) {
       this.waitingForLive = preview;
       return this.post({ kind: "offline", message: NOT_LIVE });
     }
+    const runOn = preview.scope.kind === "scratch" ? this.runTargets.otherTarget(server, preview.uri) : undefined;
+    let target: RunOn | undefined;
+    if (runOn) {
+      // The panel shows what it showed until the user has said yes: nothing runs before.
+      const asking = new vscode.CancellationTokenSource();
+      try {
+        const accepted = await this.runTargets.accept(server, runOn, asking.token);
+        if (request !== this.requests) return;
+        if (!accepted) return this.showFailure(preview, new Error(notSaidYes(runOn)));
+        target = { name: runOn, accepted };
+      } catch (error) {
+        if (request === this.requests) this.showFailure(preview, error);
+        return;
+      } finally {
+        asking.dispose();
+      }
+    }
     const ticket = this.latest.begin();
     const cancel = new vscode.CancellationTokenSource();
     this.running = { ticket, cancel };
-    const runOn = preview.scope.kind === "scratch" ? this.runTargets.otherTarget(server, preview.uri) : undefined;
     this.post({ kind: "running", what: describe(preview, runOn), startedAt: Date.now() });
     const document = vscode.workspace.textDocuments.find((doc) => doc.uri.toString() === preview.uri.toString());
     let result: PreviewResult;
     try {
-      result = await this.ask(preview, document, cancel.token, runOn);
+      result = await this.ask(preview, document, cancel.token, target);
     } catch (error) {
       if (!this.latest.isCurrent(ticket)) return;
-      const message = noLineageOf(error)?.message ?? errorText(error);
-      if (message.includes(NOT_LIVE)) {
-        this.waitingForLive = preview;
-        return this.post({ kind: "offline", message: NOT_LIVE });
-      }
-      return this.post({ kind: "error", message });
+      return this.showFailure(preview, error);
     } finally {
       if (this.running?.ticket === ticket) this.running = undefined;
       cancel.dispose();
@@ -268,12 +290,21 @@ export class ResultsPanel implements vscode.WebviewViewProvider, vscode.TextDocu
     this.post({ kind: "result", result });
   }
 
+  private showFailure(preview: Preview, error: unknown): void {
+    const message = noLineageOf(error)?.message ?? errorText(error);
+    if (message.includes(NOT_LIVE)) {
+      this.waitingForLive = preview;
+      return this.post({ kind: "offline", message: NOT_LIVE });
+    }
+    this.post({ kind: "error", message });
+  }
+
   /** `runOn`: for a scratch statement, the target it runs on when that is not the editor's. */
   private async ask(
     preview: Preview,
     document: vscode.TextDocument | undefined,
     token: vscode.CancellationToken,
-    runOn: string | undefined,
+    runOn: RunOn | undefined,
   ): Promise<PreviewResult> {
     const { server, scope } = preview;
     const uri = preview.uri.toString();
@@ -281,10 +312,8 @@ export class ResultsPanel implements vscode.WebviewViewProvider, vscode.TextDocu
     if (scope.kind === "scratch") {
       const params: ScratchRunParams = { textDocument: { uri }, line: scope.line, character: scope.character, rowLimit: this.rowLimit, timeoutSeconds };
       if (runOn) {
-        const accepted = await this.runTargets.accept(server, runOn, token);
-        if (!accepted) throw new Error(`Not run: dbt S2 connects to target ${runOn} only once you say yes to it.`);
-        params.target = runOn;
-        params.accepted = accepted;
+        params.target = runOn.name;
+        params.accepted = runOn.accepted;
       }
       return server.request<PreviewResult>(RUN_SCRATCH, params, token);
     }

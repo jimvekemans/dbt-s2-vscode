@@ -372,6 +372,16 @@ dbt S2 opens a read-only connection of its own for this target and sends it only
 The password comes from your dbt profile. dbt S2 does not store or show it.
 ```
 
+## run-not-said-yes
+
+Shown in the Results panel when the question before a scratch statement on a target
+(`run-consent-prompt`) is answered with Cancel or closed. Nothing runs, and until it is
+answered the panel does not say that anything runs. The panel puts `dbt S2: ` before it.
+
+```
+Not run: you did not say yes to target {target}. Run the statement again to be asked.
+```
+
 ## refused-statement
 
 Shown in the Results panel in place of rows, with the reason from the guard.
