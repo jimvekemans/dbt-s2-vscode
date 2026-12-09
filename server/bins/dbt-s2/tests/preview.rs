@@ -656,6 +656,37 @@ fn relations_for_another_target_are_listed_without_rendering() {
 }
 
 #[test]
+fn relations_for_a_target_the_profile_lacks_end_naming_it() {
+    let (project, cache) = prepare_copy("live_shop", "relations-no-target");
+    let ran = run(
+        &[
+            "relations",
+            "--project",
+            text(&project),
+            "--target",
+            "nope",
+            "--cache-dir",
+            text(&cache),
+            "--output",
+            "json",
+        ],
+        Profile::Offline,
+    );
+    assert_eq!(ran.code, 1, "{}", ran.stderr);
+    let said = ran
+        .stderr
+        .lines()
+        .rev()
+        .find(|line| !line.trim().is_empty());
+    assert!(
+        said.unwrap()
+            .ends_with("target 'nope' not found in profile 'live_shop'"),
+        "the server tells a missing target by this sentence: {}",
+        ran.stderr
+    );
+}
+
+#[test]
 fn relations_for_the_editor_carry_where_the_target_connects() {
     let (project, cache) = prepare_copy("live_shop", "relations-editor");
     let ran = run(

@@ -541,12 +541,16 @@ impl WarehouseConnector for FakeConnector {
             while !cancelled() && started.elapsed() < Duration::from_secs(3) {
                 std::thread::sleep(Duration::from_millis(10));
             }
-            return Err(SharedBuildError::Failed("the look-up ended".into()));
+            return Err(SharedBuildError::Failed {
+                target: request.target.clone(),
+                said: "the look-up ended".into(),
+            });
         }
         if request.target == "broken" {
-            return Err(SharedBuildError::Failed(
-                "cannot resolve the project under target broken: no such target".into(),
-            ));
+            return Err(SharedBuildError::Failed {
+                target: request.target.clone(),
+                said: "no such target".into(),
+            });
         }
         Ok(prepare_nightly_build(&request.target))
     }

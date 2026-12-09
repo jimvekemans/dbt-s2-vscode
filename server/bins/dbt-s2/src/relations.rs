@@ -15,6 +15,7 @@ use s2_engine::{
     ConnectionStatus, EngineProject, RelationNames, prepare_default_cache_dir,
 };
 use s2_live::SharedBuild;
+use s2_lsp::SharedBuildError;
 use s2_project::NodeId;
 use s2_warehouse::{ConnectionDetails, Secret, SettingValue};
 use serde_json::{Map, Value, json};
@@ -197,24 +198,24 @@ pub struct SharedBuildAsk<'a> {
 /// How long the child may take before it is stopped and counts as failed.
 const RELATIONS_TIME_LIMIT: Duration = Duration::from_secs(30);
 
-const LOOK_UP_CANCELLED: &str = "the look-up was cancelled";
-
 /// The child's output, or why there is none: it did not start, it ran past `limit` and
 /// was killed, or `cancelled` turned true and it was killed.
 fn run_within(
     command: &mut Command,
     limit: Duration,
     cancelled: &dyn Fn() -> bool,
-) -> Result<Output, String> {
+) -> Result<Output, SharedBuildError> {
     if cancelled() {
-        return Err(LOOK_UP_CANCELLED.to_string());
+        return Err(SharedBuildError::Cancelled);
     }
     let mut child = command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .map_err(|error| format!("cannot start dbt-s2 relations: {error}"))?;
+        .map_err(|error| SharedBuildError::NotStarted {
+            reason: error.to_string(),
+        })?;
     let read_all = |pipe: Option<Box<dyn Read + Send>>| {
         std::thread::Builder::new().spawn(move || {
             let mut bytes = Vec::new();
@@ -231,7 +232,9 @@ fn run_within(
         (Err(error), _) | (_, Err(error)) => {
             let _ = child.kill();
             let _ = child.wait();
-            return Err(format!("cannot read what dbt-s2 relations writes: {error}"));
+            return Err(SharedBuildError::NotRead {
+                reason: error.to_string(),
+            });
         }
     };
     let deadline = Instant::now() + limit;
@@ -241,7 +244,7 @@ fn run_within(
             Ok(None) if cancelled() => {
                 let _ = child.kill();
                 let _ = child.wait();
-                return Err(LOOK_UP_CANCELLED.to_string());
+                return Err(SharedBuildError::Cancelled);
             }
             Ok(None) if Instant::now() < deadline => {
                 std::thread::sleep(Duration::from_millis(20));
@@ -252,10 +255,9 @@ fn run_within(
     let Some(status) = status else {
         let _ = child.kill();
         let _ = child.wait();
-        return Err(format!(
-            "dbt-s2 relations gave no answer within {} s and was stopped",
-            limit.as_secs()
-        ));
+        return Err(SharedBuildError::TimedOut {
+            seconds: limit.as_secs(),
+        });
     };
     Ok(Output {
         status,
@@ -268,8 +270,8 @@ fn run_within(
 pub fn read_shared_build(
     ask: &SharedBuildAsk,
     cancelled: &dyn Fn() -> bool,
-) -> Result<SharedBuild, String> {
-    let json = run_relations_child(ask, RelationsOutputArg::Json, cancelled)?;
+) -> Result<SharedBuild, SharedBuildError> {
+    let json = run_relations_child(ask, "json", cancelled)?;
     read_relations(ask, &json)
 }
 
@@ -277,15 +279,13 @@ pub fn read_shared_build(
 pub fn resolve_target(
     ask: &SharedBuildAsk,
     cancelled: &dyn Fn() -> bool,
-) -> Result<(SharedBuild, ConnectionStatus), String> {
-    let json = run_relations_child(ask, RelationsOutputArg::Editor, cancelled)?;
+) -> Result<(SharedBuild, ConnectionStatus), SharedBuildError> {
+    let json = run_relations_child(ask, "editor", cancelled)?;
     let build = read_relations(ask, &json)?;
     let connection = read_connection(&json["connection"]).ok_or_else(|| {
-        format!(
-            "cannot resolve the project under target {}: dbt-s2 relations did not say \
-             where to connect",
-            ask.target
-        )
+        SharedBuildError::NoConnection {
+            target: ask.target.to_string(),
+        }
     })?;
     Ok((build, connection))
 }
@@ -293,16 +293,13 @@ pub fn resolve_target(
 /// The last line of JSON the child printed.
 fn run_relations_child(
     ask: &SharedBuildAsk,
-    output: RelationsOutputArg,
+    output_name: &str,
     cancelled: &dyn Fn() -> bool,
-) -> Result<Value, String> {
-    let executable = std::env::current_exe()
-        .map_err(|error| format!("cannot find the dbt-s2 program: {error}"))?;
-    let output_name = match output {
-        RelationsOutputArg::Text => "text",
-        RelationsOutputArg::Json => "json",
-        RelationsOutputArg::Editor => "editor",
-    };
+) -> Result<Value, SharedBuildError> {
+    let executable =
+        std::env::current_exe().map_err(|error| SharedBuildError::NoProgram {
+            reason: error.to_string(),
+        })?;
     let mut command = Command::new(executable);
     command
         .arg("relations")
@@ -321,17 +318,16 @@ fn run_relations_child(
         command.arg("--vars").arg(vars);
     }
     let output = run_within(&mut command, RELATIONS_TIME_LIMIT, cancelled)?;
-    let failed = || {
-        let said = String::from_utf8_lossy(&output.stderr);
-        let last = said.lines().rev().find(|line| !line.trim().is_empty());
-        format!(
-            "cannot resolve the project under target {}: {}",
-            ask.target,
-            last.unwrap_or("dbt-s2 relations failed").trim()
-        )
+    let said = last_line_of(&output.stderr);
+    let failed = || SharedBuildError::Failed {
+        target: ask.target.to_string(),
+        said: said.clone(),
     };
     if !output.status.success() {
-        return Err(failed());
+        return Err(find_missing_target(&said)
+            .map_or_else(failed, |(target, profile)| {
+                SharedBuildError::NoSuchTarget { target, profile }
+            }));
     }
     let stdout = String::from_utf8_lossy(&output.stdout);
     let line = stdout
@@ -342,13 +338,27 @@ fn run_relations_child(
     serde_json::from_str(line).map_err(|_| failed())
 }
 
-fn read_relations(ask: &SharedBuildAsk, json: &Value) -> Result<SharedBuild, String> {
-    let failed = || {
-        format!(
-            "cannot resolve the project under target {}: dbt-s2 relations wrote a list \
-             it cannot read",
-            ask.target
-        )
+/// What the child said last, for the person who reads why it failed.
+fn last_line_of(stderr: &[u8]) -> String {
+    let said = String::from_utf8_lossy(stderr);
+    let last = said.lines().rev().find(|line| !line.trim().is_empty());
+    last.unwrap_or("dbt-s2 relations failed").trim().to_string()
+}
+
+/// The target and the profile of dbt's "target 'a' not found in profile 'b'".
+fn find_missing_target(said: &str) -> Option<(String, String)> {
+    let (before, after) = said.split_once("' not found in profile '")?;
+    let (profile, _) = after.split_once('\'')?;
+    let (_, target) = before.rsplit_once("target '")?;
+    Some((target.to_string(), profile.to_string()))
+}
+
+fn read_relations(
+    ask: &SharedBuildAsk,
+    json: &Value,
+) -> Result<SharedBuild, SharedBuildError> {
+    let failed = || SharedBuildError::UnreadableList {
+        target: ask.target.to_string(),
     };
     let entries = json["relations"].as_object().ok_or_else(failed)?;
     let mut relations = BTreeMap::new();
@@ -384,7 +394,8 @@ mod tests {
             "{:?}",
             started.elapsed()
         );
-        assert_eq!(stopped, "the look-up was cancelled");
+        assert_eq!(stopped, SharedBuildError::Cancelled);
+        assert_eq!(stopped.to_string(), "the look-up was cancelled");
         let mut before = Command::new("sleep");
         before.arg("10");
         let started = std::time::Instant::now();
@@ -400,14 +411,53 @@ mod tests {
         let stopped =
             run_within(&mut slow, Duration::from_millis(200), &|| false).unwrap_err();
         assert!(started.elapsed() < Duration::from_secs(5));
+        assert_eq!(stopped, SharedBuildError::TimedOut { seconds: 0 });
         assert_eq!(
-            stopped,
+            stopped.to_string(),
             "dbt-s2 relations gave no answer within 0 s and was stopped"
         );
         let mut quick = Command::new("echo");
         quick.arg("{}");
         let output = run_within(&mut quick, Duration::from_secs(5), &|| false).unwrap();
         assert_eq!(String::from_utf8_lossy(&output.stdout), "{}\n");
+    }
+
+    #[test]
+    fn a_missing_target_is_told_by_its_name_and_its_profile() {
+        let said = "Error:   \u{d7} dbt could not compile /home/me/shop: target 'nope' \
+                    not found in profile 'live_shop'";
+        assert_eq!(
+            find_missing_target(said),
+            Some(("nope".to_string(), "live_shop".to_string()))
+        );
+        let failure = SharedBuildError::NoSuchTarget {
+            target: "nope".to_string(),
+            profile: "live_shop".to_string(),
+        };
+        assert_eq!(
+            failure.to_string(),
+            "target nope not found in profile live_shop"
+        );
+    }
+
+    #[test]
+    fn another_failure_of_the_child_is_not_taken_for_a_missing_target() {
+        for said in [
+            "",
+            "dbt-s2 relations failed",
+            "Profile 'live_shop' not found in profiles.yml",
+            "target 'run' in profile 'live_shop' must be a mapping",
+            "' not found in profile '",
+        ] {
+            assert_eq!(find_missing_target(said), None, "{said}");
+        }
+    }
+
+    #[test]
+    fn the_last_line_the_child_wrote_is_what_its_failure_says() {
+        let stderr = b"warning: first\nError: second\n\n  \n";
+        assert_eq!(last_line_of(stderr), "Error: second");
+        assert_eq!(last_line_of(b""), "dbt-s2 relations failed");
     }
 
     #[test]
