@@ -3039,7 +3039,7 @@ dependencies = [
 
 [[package]]
 name = "dbt-s2"
-version = "0.9.3"
+version = "0.9.4"
 dependencies = [
  "arrow",
  "chrono",
@@ -3695,7 +3695,7 @@ checksum = "1aaf95b3e5c8f23aa320147307562d361db0ae0d51242340f558153b4eb2439b"
 
 [[package]]
 name = "draft-spike"
-version = "0.9.3"
+version = "0.9.4"
 dependencies = [
  "clap",
  "s2-engine",
@@ -3779,7 +3779,7 @@ dependencies = [
 
 [[package]]
 name = "engine-spike"
-version = "0.9.3"
+version = "0.9.4"
 dependencies = [
  "arrow",
  "dbt-adapter",
@@ -5700,7 +5700,7 @@ dependencies = [
 
 [[package]]
 name = "kit-log"
-version = "0.9.3"
+version = "0.9.4"
 dependencies = [
  "serde_json",
  "thiserror 2.0.21",
@@ -5858,7 +5858,7 @@ checksum = "4744e383959f0db86ede514b809b1c53251889093803c05267acc7d4e7030d70"
 
 [[package]]
 name = "live-spike"
-version = "0.9.3"
+version = "0.9.4"
 dependencies = [
  "adbc_core",
  "arrow",
@@ -7743,7 +7743,7 @@ checksum = "9774ba4a74de5f7b1c1451ed6cd5285a32eddb5cccb8cc655a4e50009e06477f"
 
 [[package]]
 name = "s2-adbc"
-version = "0.9.3"
+version = "0.9.4"
 dependencies = [
  "adbc_core",
  "arrow",
@@ -7758,18 +7758,18 @@ dependencies = [
 
 [[package]]
 name = "s2-cards"
-version = "0.9.3"
+version = "0.9.4"
 
 [[package]]
 name = "s2-catalog"
-version = "0.9.3"
+version = "0.9.4"
 dependencies = [
  "s2-sql",
 ]
 
 [[package]]
 name = "s2-complete"
-version = "0.9.3"
+version = "0.9.4"
 dependencies = [
  "s2-catalog",
  "s2-draft",
@@ -7779,7 +7779,7 @@ dependencies = [
 
 [[package]]
 name = "s2-dbt"
-version = "0.9.3"
+version = "0.9.4"
 dependencies = [
  "chrono",
  "serde",
@@ -7789,7 +7789,7 @@ dependencies = [
 
 [[package]]
 name = "s2-diagnose"
-version = "0.9.3"
+version = "0.9.4"
 dependencies = [
  "s2-catalog",
  "s2-draft",
@@ -7800,14 +7800,14 @@ dependencies = [
 
 [[package]]
 name = "s2-draft"
-version = "0.9.3"
+version = "0.9.4"
 dependencies = [
  "s2-sql",
 ]
 
 [[package]]
 name = "s2-engine"
-version = "0.9.3"
+version = "0.9.4"
 dependencies = [
  "arrow",
  "dbt-adapter",
@@ -7846,7 +7846,7 @@ dependencies = [
 
 [[package]]
 name = "s2-format"
-version = "0.9.3"
+version = "0.9.4"
 dependencies = [
  "s2-draft",
  "s2-sql",
@@ -7854,7 +7854,7 @@ dependencies = [
 
 [[package]]
 name = "s2-functions"
-version = "0.9.3"
+version = "0.9.4"
 dependencies = [
  "serde",
  "serde_json",
@@ -7862,7 +7862,7 @@ dependencies = [
 
 [[package]]
 name = "s2-graph"
-version = "0.9.3"
+version = "0.9.4"
 dependencies = [
  "s2-catalog",
  "s2-lineage",
@@ -7872,7 +7872,7 @@ dependencies = [
 
 [[package]]
 name = "s2-lineage"
-version = "0.9.3"
+version = "0.9.4"
 dependencies = [
  "s2-catalog",
  "s2-sql",
@@ -7882,7 +7882,7 @@ dependencies = [
 
 [[package]]
 name = "s2-lint"
-version = "0.9.3"
+version = "0.9.4"
 dependencies = [
  "s2-catalog",
  "s2-graph",
@@ -7894,7 +7894,7 @@ dependencies = [
 
 [[package]]
 name = "s2-live"
-version = "0.9.3"
+version = "0.9.4"
 dependencies = [
  "arrow",
  "chrono",
@@ -7914,7 +7914,7 @@ dependencies = [
 
 [[package]]
 name = "s2-lsp"
-version = "0.9.3"
+version = "0.9.4"
 dependencies = [
  "arrow",
  "chrono",
@@ -7951,7 +7951,7 @@ dependencies = [
 
 [[package]]
 name = "s2-outline"
-version = "0.9.3"
+version = "0.9.4"
 dependencies = [
  "s2-draft",
  "s2-sql",
@@ -7959,7 +7959,7 @@ dependencies = [
 
 [[package]]
 name = "s2-project"
-version = "0.9.3"
+version = "0.9.4"
 dependencies = [
  "s2-catalog",
  "s2-sourcemap",
@@ -7970,7 +7970,7 @@ dependencies = [
 
 [[package]]
 name = "s2-queryplan"
-version = "0.9.3"
+version = "0.9.4"
 dependencies = [
  "serde",
  "serde_json",
@@ -7979,7 +7979,7 @@ dependencies = [
 
 [[package]]
 name = "s2-refactor"
-version = "0.9.3"
+version = "0.9.4"
 dependencies = [
  "dbt-yaml",
  "s2-catalog",
@@ -7996,14 +7996,14 @@ dependencies = [
 
 [[package]]
 name = "s2-sourcemap"
-version = "0.9.3"
+version = "0.9.4"
 dependencies = [
  "s2-sql",
 ]
 
 [[package]]
 name = "s2-sql"
-version = "0.9.3"
+version = "0.9.4"
 dependencies = [
  "serde_json",
  "sqlparser 0.64.0",
@@ -8011,7 +8011,7 @@ dependencies = [
 
 [[package]]
 name = "s2-types"
-version = "0.9.3"
+version = "0.9.4"
 dependencies = [
  "s2-functions",
  "s2-sql",
@@ -8021,7 +8021,7 @@ dependencies = [
 
 [[package]]
 name = "s2-warehouse"
-version = "0.9.3"
+version = "0.9.4"
 dependencies = [
  "arrow",
  "s2-catalog",
@@ -9409,7 +9409,7 @@ checksum = "b6f5e870be6c3b371b77fe0ee0bafb859fa4964b4404c27de1d380043c4dda20"
 
 [[package]]
 name = "typing-spike"
-version = "0.9.3"
+version = "0.9.4"
 dependencies = [
  "clap",
  "s2-catalog",

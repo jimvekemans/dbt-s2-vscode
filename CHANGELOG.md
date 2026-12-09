@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.9.4
+
+SQL files of the project run, each on a target you choose:
+
+- **A `.sql` file of the project outside its model, test, snapshot, analysis and macro folders is scratch SQL** (for example `queries/orders.sql`): it gets Alt+Enter and Ctrl+Enter, the *Run* lens and the run button in the editor title, instead of dbt's build and run buttons.
+- **A scratch SQL file runs on the editor's target until you choose another one for it.** Click the target in the status bar, run *dbt S2: Choose Target for This SQL File*, or take *Run Statement on Target…* from the run button's menu, which asks for the target and then runs. The picker lists the targets of the project's profile, and *Other target…* takes any name; *Editor's target* goes back. The choice is kept per file.
+- **The statement runs over a read-only connection of that target's own**, with `ref` filled in with the model's table under the chosen target, and the header of the result names the target. The editor, completion, previews, checks and dbt builds stay on the editor's target.
+- **You are asked before a target is used**: `Run on <host>:<port> as <user>?`, the first time for a host, port and user, kept like the answer for going live. Running on a target needs live mode; going offline closes every such connection.
+- Two limits: `source()` keeps the editor's names on another target, and *Explain* of a scratch statement still runs on the editor's target.
+
+The Lineage panel:
+
+- **A column of the model's `primary_key` carries a key.** dbt `constraints:` of type `primary_key` are not read.
+- **A name too long for its card slides sideways while the pointer is over it**, and back when the pointer leaves: a card's title, a column name, the model name in the toolbar.
+- ***Transformations* in the toolbar hides the labels on the lines** (copied, renamed, aggregated, ...), and the graph is laid out again without them, so only the lineage is drawn.
+
+The server:
+
+- The dbt engine inside it is the rebased `feat/backfill-hardening-pr` of the fork (`13fc7614`), on 72 newer commits of dbt.
+
 ## 0.9.3
 
 A column rename starts where you rename it and follows the column downstream:
