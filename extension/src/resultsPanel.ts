@@ -86,6 +86,8 @@ export class ResultsPanel implements vscode.WebviewViewProvider, vscode.TextDocu
   private readonly latest = new Latest();
   /** Runs asked for so far: a run that waits for a question is dropped when a newer one was asked for meanwhile. */
   private requests = 0;
+  /** The look-up of another target that a run waits for: a newer run stops it. */
+  private asking: vscode.CancellationTokenSource | undefined;
   private running: { ticket: number; cancel: vscode.CancellationTokenSource } | undefined;
   private readonly sent = new Map<string, string>();
   private readonly disposables: vscode.Disposable[] = [];
@@ -243,6 +245,7 @@ export class ResultsPanel implements vscode.WebviewViewProvider, vscode.TextDocu
     const { server } = preview;
     this.last = preview;
     const request = ++this.requests;
+    this.asking?.cancel();
     await this.reveal();
     if (!server.running) return this.post({ kind: "error", message: new NotRunning(server).message });
     if (!this.isLive(server)) {
@@ -254,6 +257,7 @@ export class ResultsPanel implements vscode.WebviewViewProvider, vscode.TextDocu
     if (runOn) {
       // The panel shows what it showed until the user has said yes: nothing runs before.
       const asking = new vscode.CancellationTokenSource();
+      this.asking = asking;
       try {
         const accepted = await this.runTargets.accept(server, runOn, asking.token);
         if (request !== this.requests) return;
@@ -263,6 +267,7 @@ export class ResultsPanel implements vscode.WebviewViewProvider, vscode.TextDocu
         if (request === this.requests) this.showFailure(preview, error);
         return;
       } finally {
+        if (this.asking === asking) this.asking = undefined;
         asking.dispose();
       }
     }

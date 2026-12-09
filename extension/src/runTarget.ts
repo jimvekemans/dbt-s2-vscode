@@ -11,7 +11,7 @@ import type { RunTargetParams } from "./generated/RunTargetParams";
 import type { LiveMode } from "./live";
 import { readProfileTargets } from "./profiles";
 import type { ProjectServer, Projects } from "./projects";
-import { otherRunTarget, runConsentPrompt, runTargetItems, runTargetRefusal, runTargetText, runTargetTooltip } from "./runTargetText";
+import { otherRunTarget, readingTarget, runConsentPrompt, runTargetItems, runTargetRefusal, runTargetText, runTargetTooltip } from "./runTargetText";
 
 /** Workspace state: by file URI, the target chosen for it. Untitled files keep theirs while open. */
 const CHOSEN = "dbtS2.runTargets";
@@ -87,7 +87,11 @@ export class RunTargets implements vscode.Disposable {
    */
   async accept(server: ProjectServer, target: string, token: vscode.CancellationToken): Promise<AcceptedTarget | undefined> {
     const params: RunTargetParams = { target };
-    const described = await server.request<ConnectionTarget>(RUN_TARGET, params, token);
+    const described = await vscode.window.withProgress(
+      { location: vscode.ProgressLocation.Window, title: readingTarget(target) },
+      () => server.request<ConnectionTarget>(RUN_TARGET, params, token),
+    );
+    if (token.isCancellationRequested) throw new vscode.CancellationError();
     if (described.kind !== "ready") throw new Error(runTargetRefusal(target, described) ?? `Cannot run on target ${target}.`);
     if (!(await this.live.consentTo(described, runConsentPrompt(described)))) return undefined;
     return { host: described.host, port: described.port, user: described.user };
