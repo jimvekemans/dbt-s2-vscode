@@ -47,9 +47,10 @@ use crate::reported::{
 };
 use crate::runtime::{prepare_tracing, run_on_engine};
 use crate::snapshot::{
-    NO_SQL, RenderStore, find_template_path, gather_ephemeral_dependents,
-    gather_rendered_nodes, gather_schedule, has_incremental_models,
-    prepare_base_snapshot, prepare_compiled_path, prepare_render,
+    NO_SQL, RenderStore, find_template_path, gather_changed_schedule,
+    gather_ephemeral_dependents, gather_rendered_nodes, gather_schedule,
+    has_incremental_models, prepare_base_snapshot, prepare_compiled_path,
+    prepare_render,
 };
 use crate::spans::{Selection, SpanCtxFactory, SpanRecordingFactory};
 use crate::{
@@ -536,9 +537,14 @@ impl EngineProject {
         let dependents = gather_ephemeral_dependents(base, changed);
         let evicted: Vec<String> = dependents.iter().map(|id| id.0.clone()).collect();
         evict_renders(&loaded.normal_cache, &evicted);
-        let schedule = match dependents.is_empty() {
-            true => Schedule::Changes,
-            false => Schedule::Nodes(gather_schedule(
+        let schedule = match (dependents.is_empty(), compiled.changes.as_deref()) {
+            (true, Some(changes)) => Schedule::Changes(gather_changed_schedule(
+                base,
+                changes.changed_files().iter().map(|file| file.as_path()),
+                changes.impacted_nodes(),
+            )),
+            (true, None) => Schedule::Selected,
+            (false, _) => Schedule::Nodes(gather_schedule(
                 base,
                 changed.iter().chain(&dependents).cloned(),
             )),

@@ -13,7 +13,7 @@ arrow.workspace = true
 dbt-yaml.workspace = true
 
 dbt-adbc.workspace = true
-dbt-auth = { git = "https://github.com/jimvekemans/dbt", rev = "47296345b0ddbbf4a9e7e4f2f5d3510884575dd5" }
+dbt-auth = { git = "https://github.com/jimvekemans/dbt", rev = "13fc76140a07d236fb3b5b9d449db01d111b7b29" }
 adbc-core = { git = "https://github.com/dbt-labs/arrow-adbc", package = "adbc_core", rev = "4e3ede565afbb1ebafc438369b28ea71d92e9980" }
 url = "2.5"
 percent-encoding = "2.3"

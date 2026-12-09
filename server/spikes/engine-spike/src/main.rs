@@ -13,11 +13,12 @@ use std::time::{Duration, Instant, SystemTime};
 use dbt_clap_core::{Cli, CliParser, CliParserFactory as _, from_lib};
 use dbt_common::cancellation::{CancellationToken, CancellationTokenSource};
 use dbt_common::io_args::EvalArgs;
+use dbt_common::node_selector::IndirectSelection;
 use dbt_common::tracing::invocation::create_invocation_attributes;
 use dbt_common::tracing::{FsTraceConfigBuilder, create_root_info_span};
 use dbt_common::{ErrorCode, FsResult};
 use dbt_compilation::schedule::{
-    DbtProjectCompilationCacheChanges, DbtScheduleDescription,
+    DbtCustomScheduleDescription, DbtScheduleDescription, IncrementalChanges,
 };
 use dbt_compilation::traits::{
     CompilationCache, CompilationDriver as _, CompiledProject, TaskExecutionDriver as _,
@@ -293,8 +294,21 @@ async fn compile_pass_inner(
         .as_any()
         .downcast_ref::<DbtProjectCompilation>()
         .expect("DbtProjectCompilation");
-    let desc = match &changes {
-        Some(c) => DbtScheduleDescription::CacheChanges(c),
+    // The fork no longer has a `CacheChanges` schedule, which picked the impacted
+    // files by path. The impacted nodes with everything up- and downstream of them
+    // come close (s2-engine selects by file: `gather_changed_schedule`).
+    let custom = changes.as_ref().map(|c| {
+        let mut unique_ids: Vec<String> = c.impacted_nodes().iter().cloned().collect();
+        unique_ids.sort_unstable();
+        DbtCustomScheduleDescription {
+            unique_ids,
+            include_parents: true,
+            include_children: true,
+            indirect_selection: IndirectSelection::Eager,
+        }
+    });
+    let desc = match &custom {
+        Some(c) => DbtScheduleDescription::Custom(c),
         None => DbtScheduleDescription::Default,
     };
     let schedule = concrete
@@ -325,7 +339,7 @@ async fn compile_pass_inner(
     })
 }
 
-fn describe_changes(c: &DbtProjectCompilationCacheChanges) -> String {
+fn describe_changes(c: &IncrementalChanges) -> String {
     format!(
         "changed_files={:?} new_files={:?} deleted_files={:?} changed_nodes={:?}",
         c.changed_files(),

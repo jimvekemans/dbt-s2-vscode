@@ -5,7 +5,7 @@ version = 4
 [[package]]
 name = "adbc-record-replay"
 version = "2.0.11"
-source = "git+https://github.com/jimvekemans/dbt?rev=47296345b0ddbbf4a9e7e4f2f5d3510884575dd5#47296345b0ddbbf4a9e7e4f2f5d3510884575dd5"
+source = "git+https://github.com/jimvekemans/dbt?rev=13fc76140a07d236fb3b5b9d449db01d111b7b29#13fc76140a07d236fb3b5b9d449db01d111b7b29"
 dependencies = [
  "adbc_core",
  "arrow",
@@ -336,6 +336,7 @@ dependencies = [
  "arrow-schema",
  "arrow-select",
  "flatbuffers",
+ "lz4_flex",
 ]
 
 [[package]]
@@ -1868,7 +1869,7 @@ dependencies = [
 [[package]]
 name = "dbt-adapter"
 version = "2.0.11"
-source = "git+https://github.com/jimvekemans/dbt?rev=47296345b0ddbbf4a9e7e4f2f5d3510884575dd5#47296345b0ddbbf4a9e7e4f2f5d3510884575dd5"
+source = "git+https://github.com/jimvekemans/dbt?rev=13fc76140a07d236fb3b5b9d449db01d111b7b29#13fc76140a07d236fb3b5b9d449db01d111b7b29"
 dependencies = [
  "adbc-record-replay",
  "adbc_core",
@@ -1894,6 +1895,7 @@ dependencies = [
  "dbt-runtime",
  "dbt-schema-store",
  "dbt-schemas",
+ "dbt-schemas-core",
  "dbt-sql-keywords",
  "dbt-sql-utils",
  "dbt-telemetry",
@@ -1923,7 +1925,7 @@ dependencies = [
 [[package]]
 name = "dbt-adapter-core"
 version = "2.0.11"
-source = "git+https://github.com/jimvekemans/dbt?rev=47296345b0ddbbf4a9e7e4f2f5d3510884575dd5#47296345b0ddbbf4a9e7e4f2f5d3510884575dd5"
+source = "git+https://github.com/jimvekemans/dbt?rev=13fc76140a07d236fb3b5b9d449db01d111b7b29#13fc76140a07d236fb3b5b9d449db01d111b7b29"
 dependencies = [
  "dbt-fusion-workspace-hack",
  "serde",
@@ -1933,7 +1935,7 @@ dependencies = [
 [[package]]
 name = "dbt-adapter-engine"
 version = "2.0.11"
-source = "git+https://github.com/jimvekemans/dbt?rev=47296345b0ddbbf4a9e7e4f2f5d3510884575dd5#47296345b0ddbbf4a9e7e4f2f5d3510884575dd5"
+source = "git+https://github.com/jimvekemans/dbt?rev=13fc76140a07d236fb3b5b9d449db01d111b7b29#13fc76140a07d236fb3b5b9d449db01d111b7b29"
 dependencies = [
  "adbc_core",
  "arrow",
@@ -1948,6 +1950,7 @@ dependencies = [
  "dbt-fusion-workspace-hack",
  "dbt-runtime",
  "dbt-schemas",
+ "dbt-schemas-core",
  "dbt-yaml",
  "futures",
  "indexmap 2.14.2",
@@ -1963,7 +1966,7 @@ dependencies = [
 [[package]]
 name = "dbt-adapter-sql"
 version = "2.0.11"
-source = "git+https://github.com/jimvekemans/dbt?rev=47296345b0ddbbf4a9e7e4f2f5d3510884575dd5#47296345b0ddbbf4a9e7e4f2f5d3510884575dd5"
+source = "git+https://github.com/jimvekemans/dbt?rev=13fc76140a07d236fb3b5b9d449db01d111b7b29#13fc76140a07d236fb3b5b9d449db01d111b7b29"
 dependencies = [
  "arrow-array",
  "arrow-data",
@@ -1976,7 +1979,7 @@ dependencies = [
 [[package]]
 name = "dbt-adbc"
 version = "2.0.11"
-source = "git+https://github.com/jimvekemans/dbt?rev=47296345b0ddbbf4a9e7e4f2f5d3510884575dd5#47296345b0ddbbf4a9e7e4f2f5d3510884575dd5"
+source = "git+https://github.com/jimvekemans/dbt?rev=13fc76140a07d236fb3b5b9d449db01d111b7b29#13fc76140a07d236fb3b5b9d449db01d111b7b29"
 dependencies = [
  "adbc_core",
  "adbc_driver_manager",
@@ -2010,7 +2013,7 @@ dependencies = [
 [[package]]
 name = "dbt-agate"
 version = "2.0.11"
-source = "git+https://github.com/jimvekemans/dbt?rev=47296345b0ddbbf4a9e7e4f2f5d3510884575dd5#47296345b0ddbbf4a9e7e4f2f5d3510884575dd5"
+source = "git+https://github.com/jimvekemans/dbt?rev=13fc76140a07d236fb3b5b9d449db01d111b7b29#13fc76140a07d236fb3b5b9d449db01d111b7b29"
 dependencies = [
  "arrow",
  "arrow-array",
@@ -2044,7 +2047,7 @@ dependencies = [
 [[package]]
 name = "dbt-artifact-download"
 version = "2.0.11"
-source = "git+https://github.com/jimvekemans/dbt?rev=47296345b0ddbbf4a9e7e4f2f5d3510884575dd5#47296345b0ddbbf4a9e7e4f2f5d3510884575dd5"
+source = "git+https://github.com/jimvekemans/dbt?rev=13fc76140a07d236fb3b5b9d449db01d111b7b29#13fc76140a07d236fb3b5b9d449db01d111b7b29"
 dependencies = [
  "aws-config",
  "aws-sdk-s3",
@@ -2064,7 +2067,7 @@ dependencies = [
 [[package]]
 name = "dbt-auth"
 version = "2.0.11"
-source = "git+https://github.com/jimvekemans/dbt?rev=47296345b0ddbbf4a9e7e4f2f5d3510884575dd5#47296345b0ddbbf4a9e7e4f2f5d3510884575dd5"
+source = "git+https://github.com/jimvekemans/dbt?rev=13fc76140a07d236fb3b5b9d449db01d111b7b29#13fc76140a07d236fb3b5b9d449db01d111b7b29"
 dependencies = [
  "adbc_core",
  "base64 0.22.1",
@@ -2085,7 +2088,7 @@ dependencies = [
 [[package]]
 name = "dbt-base"
 version = "2.0.11"
-source = "git+https://github.com/jimvekemans/dbt?rev=47296345b0ddbbf4a9e7e4f2f5d3510884575dd5#47296345b0ddbbf4a9e7e4f2f5d3510884575dd5"
+source = "git+https://github.com/jimvekemans/dbt?rev=13fc76140a07d236fb3b5b9d449db01d111b7b29#13fc76140a07d236fb3b5b9d449db01d111b7b29"
 dependencies = [
  "dbt-fusion-workspace-hack",
 ]
@@ -2093,7 +2096,7 @@ dependencies = [
 [[package]]
 name = "dbt-cancel"
 version = "2.0.11"
-source = "git+https://github.com/jimvekemans/dbt?rev=47296345b0ddbbf4a9e7e4f2f5d3510884575dd5#47296345b0ddbbf4a9e7e4f2f5d3510884575dd5"
+source = "git+https://github.com/jimvekemans/dbt?rev=13fc76140a07d236fb3b5b9d449db01d111b7b29#13fc76140a07d236fb3b5b9d449db01d111b7b29"
 dependencies = [
  "dbt-fusion-workspace-hack",
 ]
@@ -2101,7 +2104,7 @@ dependencies = [
 [[package]]
 name = "dbt-clap-core"
 version = "2.0.11"
-source = "git+https://github.com/jimvekemans/dbt?rev=47296345b0ddbbf4a9e7e4f2f5d3510884575dd5#47296345b0ddbbf4a9e7e4f2f5d3510884575dd5"
+source = "git+https://github.com/jimvekemans/dbt?rev=13fc76140a07d236fb3b5b9d449db01d111b7b29#13fc76140a07d236fb3b5b9d449db01d111b7b29"
 dependencies = [
  "clap",
  "clap_complete",
@@ -2119,7 +2122,7 @@ dependencies = [
 [[package]]
 name = "dbt-classification-types"
 version = "2.0.11"
-source = "git+https://github.com/jimvekemans/dbt?rev=47296345b0ddbbf4a9e7e4f2f5d3510884575dd5#47296345b0ddbbf4a9e7e4f2f5d3510884575dd5"
+source = "git+https://github.com/jimvekemans/dbt?rev=13fc76140a07d236fb3b5b9d449db01d111b7b29#13fc76140a07d236fb3b5b9d449db01d111b7b29"
 dependencies = [
  "dbt-fusion-workspace-hack",
  "im",
@@ -2130,7 +2133,7 @@ dependencies = [
 [[package]]
 name = "dbt-cloud-api"
 version = "2.0.11"
-source = "git+https://github.com/jimvekemans/dbt?rev=47296345b0ddbbf4a9e7e4f2f5d3510884575dd5#47296345b0ddbbf4a9e7e4f2f5d3510884575dd5"
+source = "git+https://github.com/jimvekemans/dbt?rev=13fc76140a07d236fb3b5b9d449db01d111b7b29#13fc76140a07d236fb3b5b9d449db01d111b7b29"
 dependencies = [
  "dbt-fusion-workspace-hack",
  "reqwest 0.12.28",
@@ -2143,10 +2146,11 @@ dependencies = [
 [[package]]
 name = "dbt-cloud-config"
 version = "2.0.11"
-source = "git+https://github.com/jimvekemans/dbt?rev=47296345b0ddbbf4a9e7e4f2f5d3510884575dd5#47296345b0ddbbf4a9e7e4f2f5d3510884575dd5"
+source = "git+https://github.com/jimvekemans/dbt?rev=13fc76140a07d236fb3b5b9d449db01d111b7b29#13fc76140a07d236fb3b5b9d449db01d111b7b29"
 dependencies = [
  "dbt-fusion-workspace-hack",
  "dbt-schemas",
+ "dbt-schemas-core",
  "dbt-yaml",
  "dirs",
 ]
@@ -2154,7 +2158,7 @@ dependencies = [
 [[package]]
 name = "dbt-common"
 version = "2.0.11"
-source = "git+https://github.com/jimvekemans/dbt?rev=47296345b0ddbbf4a9e7e4f2f5d3510884575dd5#47296345b0ddbbf4a9e7e4f2f5d3510884575dd5"
+source = "git+https://github.com/jimvekemans/dbt?rev=13fc76140a07d236fb3b5b9d449db01d111b7b29#13fc76140a07d236fb3b5b9d449db01d111b7b29"
 dependencies = [
  "arc-swap",
  "blake3",
@@ -2202,7 +2206,7 @@ dependencies = [
 [[package]]
 name = "dbt-compilation"
 version = "2.0.11"
-source = "git+https://github.com/jimvekemans/dbt?rev=47296345b0ddbbf4a9e7e4f2f5d3510884575dd5#47296345b0ddbbf4a9e7e4f2f5d3510884575dd5"
+source = "git+https://github.com/jimvekemans/dbt?rev=13fc76140a07d236fb3b5b9d449db01d111b7b29#13fc76140a07d236fb3b5b9d449db01d111b7b29"
 dependencies = [
  "arrow-schema",
  "async-trait",
@@ -2210,7 +2214,6 @@ dependencies = [
  "dbt-adapter-core",
  "dbt-adbc",
  "dbt-clap-core",
- "dbt-cloud-config",
  "dbt-common",
  "dbt-dag",
  "dbt-defer",
@@ -2223,6 +2226,7 @@ dependencies = [
  "dbt-parser",
  "dbt-schema-store",
  "dbt-schemas",
+ "dbt-schemas-core",
  "dbt-tasks-core",
  "dbt-yaml",
  "tracing",
@@ -2231,7 +2235,7 @@ dependencies = [
 [[package]]
 name = "dbt-csv"
 version = "2.0.11"
-source = "git+https://github.com/jimvekemans/dbt?rev=47296345b0ddbbf4a9e7e4f2f5d3510884575dd5#47296345b0ddbbf4a9e7e4f2f5d3510884575dd5"
+source = "git+https://github.com/jimvekemans/dbt?rev=13fc76140a07d236fb3b5b9d449db01d111b7b29#13fc76140a07d236fb3b5b9d449db01d111b7b29"
 dependencies = [
  "arrow-array",
  "arrow-cast",
@@ -2247,7 +2251,7 @@ dependencies = [
 [[package]]
 name = "dbt-dag"
 version = "2.0.11"
-source = "git+https://github.com/jimvekemans/dbt?rev=47296345b0ddbbf4a9e7e4f2f5d3510884575dd5#47296345b0ddbbf4a9e7e4f2f5d3510884575dd5"
+source = "git+https://github.com/jimvekemans/dbt?rev=13fc76140a07d236fb3b5b9d449db01d111b7b29#13fc76140a07d236fb3b5b9d449db01d111b7b29"
 dependencies = [
  "dbt-common",
  "dbt-fusion-workspace-hack",
@@ -2260,7 +2264,7 @@ dependencies = [
 [[package]]
 name = "dbt-defer"
 version = "2.0.11"
-source = "git+https://github.com/jimvekemans/dbt?rev=47296345b0ddbbf4a9e7e4f2f5d3510884575dd5#47296345b0ddbbf4a9e7e4f2f5d3510884575dd5"
+source = "git+https://github.com/jimvekemans/dbt?rev=13fc76140a07d236fb3b5b9d449db01d111b7b29#13fc76140a07d236fb3b5b9d449db01d111b7b29"
 dependencies = [
  "dbt-adapter",
  "dbt-adapter-core",
@@ -2281,7 +2285,7 @@ dependencies = [
 [[package]]
 name = "dbt-deps"
 version = "2.0.11"
-source = "git+https://github.com/jimvekemans/dbt?rev=47296345b0ddbbf4a9e7e4f2f5d3510884575dd5#47296345b0ddbbf4a9e7e4f2f5d3510884575dd5"
+source = "git+https://github.com/jimvekemans/dbt?rev=13fc76140a07d236fb3b5b9d449db01d111b7b29#13fc76140a07d236fb3b5b9d449db01d111b7b29"
 dependencies = [
  "astral-tokio-tar",
  "async-compression",
@@ -2292,6 +2296,7 @@ dependencies = [
  "dbt-jinja-utils",
  "dbt-path",
  "dbt-schemas",
+ "dbt-schemas-core",
  "dbt-skills",
  "dbt-telemetry",
  "dbt-yaml",
@@ -2315,7 +2320,7 @@ dependencies = [
 [[package]]
 name = "dbt-dist"
 version = "2.0.11"
-source = "git+https://github.com/jimvekemans/dbt?rev=47296345b0ddbbf4a9e7e4f2f5d3510884575dd5#47296345b0ddbbf4a9e7e4f2f5d3510884575dd5"
+source = "git+https://github.com/jimvekemans/dbt?rev=13fc76140a07d236fb3b5b9d449db01d111b7b29#13fc76140a07d236fb3b5b9d449db01d111b7b29"
 dependencies = [
  "async-trait",
  "dbt-common",
@@ -2336,7 +2341,7 @@ dependencies = [
 [[package]]
 name = "dbt-dist-classify"
 version = "2.0.11"
-source = "git+https://github.com/jimvekemans/dbt?rev=47296345b0ddbbf4a9e7e4f2f5d3510884575dd5#47296345b0ddbbf4a9e7e4f2f5d3510884575dd5"
+source = "git+https://github.com/jimvekemans/dbt?rev=13fc76140a07d236fb3b5b9d449db01d111b7b29#13fc76140a07d236fb3b5b9d449db01d111b7b29"
 dependencies = [
  "dbt-fusion-workspace-hack",
  "serde",
@@ -2345,7 +2350,7 @@ dependencies = [
 [[package]]
 name = "dbt-docs-core"
 version = "2.0.11"
-source = "git+https://github.com/jimvekemans/dbt?rev=47296345b0ddbbf4a9e7e4f2f5d3510884575dd5#47296345b0ddbbf4a9e7e4f2f5d3510884575dd5"
+source = "git+https://github.com/jimvekemans/dbt?rev=13fc76140a07d236fb3b5b9d449db01d111b7b29#13fc76140a07d236fb3b5b9d449db01d111b7b29"
 dependencies = [
  "dbt-fusion-workspace-hack",
  "dbt-index-core",
@@ -2355,7 +2360,7 @@ dependencies = [
 [[package]]
 name = "dbt-docs-server"
 version = "2.0.11"
-source = "git+https://github.com/jimvekemans/dbt?rev=47296345b0ddbbf4a9e7e4f2f5d3510884575dd5#47296345b0ddbbf4a9e7e4f2f5d3510884575dd5"
+source = "git+https://github.com/jimvekemans/dbt?rev=13fc76140a07d236fb3b5b9d449db01d111b7b29#13fc76140a07d236fb3b5b9d449db01d111b7b29"
 dependencies = [
  "arrow-array",
  "axum",
@@ -2375,16 +2380,17 @@ dependencies = [
 [[package]]
 name = "dbt-env"
 version = "2.0.11"
-source = "git+https://github.com/jimvekemans/dbt?rev=47296345b0ddbbf4a9e7e4f2f5d3510884575dd5#47296345b0ddbbf4a9e7e4f2f5d3510884575dd5"
+source = "git+https://github.com/jimvekemans/dbt?rev=13fc76140a07d236fb3b5b9d449db01d111b7b29#13fc76140a07d236fb3b5b9d449db01d111b7b29"
 dependencies = [
  "dbt-fusion-workspace-hack",
  "dbt-schemas",
+ "dbt-schemas-core",
 ]
 
 [[package]]
 name = "dbt-error"
 version = "2.0.11"
-source = "git+https://github.com/jimvekemans/dbt?rev=47296345b0ddbbf4a9e7e4f2f5d3510884575dd5#47296345b0ddbbf4a9e7e4f2f5d3510884575dd5"
+source = "git+https://github.com/jimvekemans/dbt?rev=13fc76140a07d236fb3b5b9d449db01d111b7b29#13fc76140a07d236fb3b5b9d449db01d111b7b29"
 dependencies = [
  "arrow",
  "dbt-cancel",
@@ -2412,7 +2418,7 @@ dependencies = [
 [[package]]
 name = "dbt-features"
 version = "2.0.11"
-source = "git+https://github.com/jimvekemans/dbt?rev=47296345b0ddbbf4a9e7e4f2f5d3510884575dd5#47296345b0ddbbf4a9e7e4f2f5d3510884575dd5"
+source = "git+https://github.com/jimvekemans/dbt?rev=13fc76140a07d236fb3b5b9d449db01d111b7b29#13fc76140a07d236fb3b5b9d449db01d111b7b29"
 dependencies = [
  "async-trait",
  "chrono",
@@ -2420,7 +2426,6 @@ dependencies = [
  "dbt-adapter",
  "dbt-adbc",
  "dbt-clap-core",
- "dbt-cloud-config",
  "dbt-common",
  "dbt-compilation",
  "dbt-dag",
@@ -2439,6 +2444,7 @@ dependencies = [
  "dbt-parser",
  "dbt-schema-store",
  "dbt-schemas",
+ "dbt-schemas-core",
  "dbt-tasks-core",
  "dbt-tasks-sa",
  "minijinja",
@@ -2451,7 +2457,7 @@ dependencies = [
 [[package]]
 name = "dbt-file-security"
 version = "2.0.11"
-source = "git+https://github.com/jimvekemans/dbt?rev=47296345b0ddbbf4a9e7e4f2f5d3510884575dd5#47296345b0ddbbf4a9e7e4f2f5d3510884575dd5"
+source = "git+https://github.com/jimvekemans/dbt?rev=13fc76140a07d236fb3b5b9d449db01d111b7b29#13fc76140a07d236fb3b5b9d449db01d111b7b29"
 dependencies = [
  "dbt-fusion-workspace-hack",
  "tempfile",
@@ -2461,7 +2467,7 @@ dependencies = [
 [[package]]
 name = "dbt-flags"
 version = "2.0.11"
-source = "git+https://github.com/jimvekemans/dbt?rev=47296345b0ddbbf4a9e7e4f2f5d3510884575dd5#47296345b0ddbbf4a9e7e4f2f5d3510884575dd5"
+source = "git+https://github.com/jimvekemans/dbt?rev=13fc76140a07d236fb3b5b9d449db01d111b7b29#13fc76140a07d236fb3b5b9d449db01d111b7b29"
 dependencies = [
  "dbt-fusion-workspace-hack",
 ]
@@ -2469,7 +2475,7 @@ dependencies = [
 [[package]]
 name = "dbt-freshness"
 version = "2.0.11"
-source = "git+https://github.com/jimvekemans/dbt?rev=47296345b0ddbbf4a9e7e4f2f5d3510884575dd5#47296345b0ddbbf4a9e7e4f2f5d3510884575dd5"
+source = "git+https://github.com/jimvekemans/dbt?rev=13fc76140a07d236fb3b5b9d449db01d111b7b29#13fc76140a07d236fb3b5b9d449db01d111b7b29"
 dependencies = [
  "arrow",
  "chrono",
@@ -2498,7 +2504,7 @@ dependencies = [
 [[package]]
 name = "dbt-frontend-common"
 version = "2.0.11"
-source = "git+https://github.com/jimvekemans/dbt?rev=47296345b0ddbbf4a9e7e4f2f5d3510884575dd5#47296345b0ddbbf4a9e7e4f2f5d3510884575dd5"
+source = "git+https://github.com/jimvekemans/dbt?rev=13fc76140a07d236fb3b5b9d449db01d111b7b29#13fc76140a07d236fb3b5b9d449db01d111b7b29"
 dependencies = [
  "arrow",
  "arrow-schema",
@@ -2524,7 +2530,7 @@ checksum = "a8430f049d5c7bbc7a95ae1bd10e769c4008cc6df873faab785eedbbae3ad902"
 [[package]]
 name = "dbt-handles"
 version = "2.0.11"
-source = "git+https://github.com/jimvekemans/dbt?rev=47296345b0ddbbf4a9e7e4f2f5d3510884575dd5#47296345b0ddbbf4a9e7e4f2f5d3510884575dd5"
+source = "git+https://github.com/jimvekemans/dbt?rev=13fc76140a07d236fb3b5b9d449db01d111b7b29#13fc76140a07d236fb3b5b9d449db01d111b7b29"
 dependencies = [
  "dbt-fusion-workspace-hack",
 ]
@@ -2532,7 +2538,7 @@ dependencies = [
 [[package]]
 name = "dbt-index-core"
 version = "2.0.11"
-source = "git+https://github.com/jimvekemans/dbt?rev=47296345b0ddbbf4a9e7e4f2f5d3510884575dd5#47296345b0ddbbf4a9e7e4f2f5d3510884575dd5"
+source = "git+https://github.com/jimvekemans/dbt?rev=13fc76140a07d236fb3b5b9d449db01d111b7b29#13fc76140a07d236fb3b5b9d449db01d111b7b29"
 dependencies = [
  "adbc_core",
  "arrow-array",
@@ -2555,7 +2561,7 @@ dependencies = [
 [[package]]
 name = "dbt-init"
 version = "2.0.11"
-source = "git+https://github.com/jimvekemans/dbt?rev=47296345b0ddbbf4a9e7e4f2f5d3510884575dd5#47296345b0ddbbf4a9e7e4f2f5d3510884575dd5"
+source = "git+https://github.com/jimvekemans/dbt?rev=13fc76140a07d236fb3b5b9d449db01d111b7b29#13fc76140a07d236fb3b5b9d449db01d111b7b29"
 dependencies = [
  "dbt-adapter-core",
  "dbt-cloud-api",
@@ -2568,6 +2574,7 @@ dependencies = [
  "dbt-loader",
  "dbt-profile-schemas",
  "dbt-schemas",
+ "dbt-schemas-core",
  "dbt-yaml",
  "dialoguer",
  "dirs",
@@ -2582,7 +2589,7 @@ dependencies = [
 [[package]]
 name = "dbt-jinja-ctx"
 version = "2.0.11"
-source = "git+https://github.com/jimvekemans/dbt?rev=47296345b0ddbbf4a9e7e4f2f5d3510884575dd5#47296345b0ddbbf4a9e7e4f2f5d3510884575dd5"
+source = "git+https://github.com/jimvekemans/dbt?rev=13fc76140a07d236fb3b5b9d449db01d111b7b29#13fc76140a07d236fb3b5b9d449db01d111b7b29"
 dependencies = [
  "chrono",
  "chrono-tz",
@@ -2599,7 +2606,7 @@ dependencies = [
 [[package]]
 name = "dbt-jinja-filters"
 version = "2.0.11"
-source = "git+https://github.com/jimvekemans/dbt?rev=47296345b0ddbbf4a9e7e4f2f5d3510884575dd5#47296345b0ddbbf4a9e7e4f2f5d3510884575dd5"
+source = "git+https://github.com/jimvekemans/dbt?rev=13fc76140a07d236fb3b5b9d449db01d111b7b29#13fc76140a07d236fb3b5b9d449db01d111b7b29"
 dependencies = [
  "dbt-fusion-workspace-hack",
  "minijinja",
@@ -2608,7 +2615,7 @@ dependencies = [
 [[package]]
 name = "dbt-jinja-utils"
 version = "2.0.11"
-source = "git+https://github.com/jimvekemans/dbt?rev=47296345b0ddbbf4a9e7e4f2f5d3510884575dd5#47296345b0ddbbf4a9e7e4f2f5d3510884575dd5"
+source = "git+https://github.com/jimvekemans/dbt?rev=13fc76140a07d236fb3b5b9d449db01d111b7b29#13fc76140a07d236fb3b5b9d449db01d111b7b29"
 dependencies = [
  "arrow",
  "chrono",
@@ -2624,6 +2631,7 @@ dependencies = [
  "dbt-jinja-filters",
  "dbt-jinja-vars",
  "dbt-schemas",
+ "dbt-schemas-core",
  "dbt-telemetry",
  "dbt-yaml",
  "indexmap 2.14.2",
@@ -2642,7 +2650,7 @@ dependencies = [
 [[package]]
 name = "dbt-jinja-vars"
 version = "2.0.11"
-source = "git+https://github.com/jimvekemans/dbt?rev=47296345b0ddbbf4a9e7e4f2f5d3510884575dd5#47296345b0ddbbf4a9e7e4f2f5d3510884575dd5"
+source = "git+https://github.com/jimvekemans/dbt?rev=13fc76140a07d236fb3b5b9d449db01d111b7b29#13fc76140a07d236fb3b5b9d449db01d111b7b29"
 dependencies = [
  "chrono",
  "dbt-fusion-workspace-hack",
@@ -2657,7 +2665,7 @@ dependencies = [
 [[package]]
 name = "dbt-lexer-bigquery"
 version = "2.0.11"
-source = "git+https://github.com/jimvekemans/dbt?rev=47296345b0ddbbf4a9e7e4f2f5d3510884575dd5#47296345b0ddbbf4a9e7e4f2f5d3510884575dd5"
+source = "git+https://github.com/jimvekemans/dbt?rev=13fc76140a07d236fb3b5b9d449db01d111b7b29#13fc76140a07d236fb3b5b9d449db01d111b7b29"
 dependencies = [
  "dbt-antlr4",
  "dbt-fusion-workspace-hack",
@@ -2666,7 +2674,7 @@ dependencies = [
 [[package]]
 name = "dbt-lexer-databricks"
 version = "2.0.11"
-source = "git+https://github.com/jimvekemans/dbt?rev=47296345b0ddbbf4a9e7e4f2f5d3510884575dd5#47296345b0ddbbf4a9e7e4f2f5d3510884575dd5"
+source = "git+https://github.com/jimvekemans/dbt?rev=13fc76140a07d236fb3b5b9d449db01d111b7b29#13fc76140a07d236fb3b5b9d449db01d111b7b29"
 dependencies = [
  "dbt-antlr4",
  "dbt-fusion-workspace-hack",
@@ -2675,7 +2683,7 @@ dependencies = [
 [[package]]
 name = "dbt-lexer-duckdb"
 version = "2.0.11"
-source = "git+https://github.com/jimvekemans/dbt?rev=47296345b0ddbbf4a9e7e4f2f5d3510884575dd5#47296345b0ddbbf4a9e7e4f2f5d3510884575dd5"
+source = "git+https://github.com/jimvekemans/dbt?rev=13fc76140a07d236fb3b5b9d449db01d111b7b29#13fc76140a07d236fb3b5b9d449db01d111b7b29"
 dependencies = [
  "dbt-antlr4",
  "dbt-fusion-workspace-hack",
@@ -2684,7 +2692,7 @@ dependencies = [
 [[package]]
 name = "dbt-lexer-redshift"
 version = "2.0.11"
-source = "git+https://github.com/jimvekemans/dbt?rev=47296345b0ddbbf4a9e7e4f2f5d3510884575dd5#47296345b0ddbbf4a9e7e4f2f5d3510884575dd5"
+source = "git+https://github.com/jimvekemans/dbt?rev=13fc76140a07d236fb3b5b9d449db01d111b7b29#13fc76140a07d236fb3b5b9d449db01d111b7b29"
 dependencies = [
  "dbt-antlr4",
  "dbt-fusion-workspace-hack",
@@ -2693,7 +2701,7 @@ dependencies = [
 [[package]]
 name = "dbt-lexer-snowflake"
 version = "2.0.11"
-source = "git+https://github.com/jimvekemans/dbt?rev=47296345b0ddbbf4a9e7e4f2f5d3510884575dd5#47296345b0ddbbf4a9e7e4f2f5d3510884575dd5"
+source = "git+https://github.com/jimvekemans/dbt?rev=13fc76140a07d236fb3b5b9d449db01d111b7b29#13fc76140a07d236fb3b5b9d449db01d111b7b29"
 dependencies = [
  "dbt-antlr4",
  "dbt-fusion-workspace-hack",
@@ -2702,7 +2710,7 @@ dependencies = [
 [[package]]
 name = "dbt-lexer-trino"
 version = "2.0.11"
-source = "git+https://github.com/jimvekemans/dbt?rev=47296345b0ddbbf4a9e7e4f2f5d3510884575dd5#47296345b0ddbbf4a9e7e4f2f5d3510884575dd5"
+source = "git+https://github.com/jimvekemans/dbt?rev=13fc76140a07d236fb3b5b9d449db01d111b7b29#13fc76140a07d236fb3b5b9d449db01d111b7b29"
 dependencies = [
  "dbt-antlr4",
  "dbt-fusion-workspace-hack",
@@ -2711,7 +2719,7 @@ dependencies = [
 [[package]]
 name = "dbt-lineage-core"
 version = "2.0.11"
-source = "git+https://github.com/jimvekemans/dbt?rev=47296345b0ddbbf4a9e7e4f2f5d3510884575dd5#47296345b0ddbbf4a9e7e4f2f5d3510884575dd5"
+source = "git+https://github.com/jimvekemans/dbt?rev=13fc76140a07d236fb3b5b9d449db01d111b7b29#13fc76140a07d236fb3b5b9d449db01d111b7b29"
 dependencies = [
  "dbt-fusion-workspace-hack",
  "dbt-scheduler",
@@ -2720,7 +2728,7 @@ dependencies = [
 [[package]]
 name = "dbt-loader"
 version = "2.0.11"
-source = "git+https://github.com/jimvekemans/dbt?rev=47296345b0ddbbf4a9e7e4f2f5d3510884575dd5#47296345b0ddbbf4a9e7e4f2f5d3510884575dd5"
+source = "git+https://github.com/jimvekemans/dbt?rev=13fc76140a07d236fb3b5b9d449db01d111b7b29#13fc76140a07d236fb3b5b9d449db01d111b7b29"
 dependencies = [
  "async-trait",
  "chrono",
@@ -2735,6 +2743,7 @@ dependencies = [
  "dbt-jinja-vars",
  "dbt-profile",
  "dbt-schemas",
+ "dbt-schemas-core",
  "dbt-skills",
  "dbt-telemetry",
  "dbt-yaml",
@@ -2759,7 +2768,7 @@ dependencies = [
 [[package]]
 name = "dbt-login"
 version = "2.0.11"
-source = "git+https://github.com/jimvekemans/dbt?rev=47296345b0ddbbf4a9e7e4f2f5d3510884575dd5#47296345b0ddbbf4a9e7e4f2f5d3510884575dd5"
+source = "git+https://github.com/jimvekemans/dbt?rev=13fc76140a07d236fb3b5b9d449db01d111b7b29#13fc76140a07d236fb3b5b9d449db01d111b7b29"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -2768,6 +2777,7 @@ dependencies = [
  "dbt-fusion-workspace-hack",
  "dbt-platform-auth",
  "dbt-schemas",
+ "dbt-schemas-core",
  "dbt-state",
  "dbt-yaml",
  "dialoguer",
@@ -2785,7 +2795,7 @@ dependencies = [
 [[package]]
 name = "dbt-main"
 version = "2.0.11"
-source = "git+https://github.com/jimvekemans/dbt?rev=47296345b0ddbbf4a9e7e4f2f5d3510884575dd5#47296345b0ddbbf4a9e7e4f2f5d3510884575dd5"
+source = "git+https://github.com/jimvekemans/dbt?rev=13fc76140a07d236fb3b5b9d449db01d111b7b29#13fc76140a07d236fb3b5b9d449db01d111b7b29"
 dependencies = [
  "arrow",
  "astral-tokio-tar",
@@ -2821,6 +2831,7 @@ dependencies = [
  "dbt-scheduler",
  "dbt-schema-store",
  "dbt-schemas",
+ "dbt-schemas-core",
  "dbt-state",
  "dbt-tasks-core",
  "dbt-tasks-sa",
@@ -2850,26 +2861,17 @@ dependencies = [
 [[package]]
 name = "dbt-metadata"
 version = "2.0.11"
-source = "git+https://github.com/jimvekemans/dbt?rev=47296345b0ddbbf4a9e7e4f2f5d3510884575dd5#47296345b0ddbbf4a9e7e4f2f5d3510884575dd5"
+source = "git+https://github.com/jimvekemans/dbt?rev=13fc76140a07d236fb3b5b9d449db01d111b7b29#13fc76140a07d236fb3b5b9d449db01d111b7b29"
 dependencies = [
  "arrow",
- "blake3",
- "chrono",
- "chrono-tz",
- "dbt-adapter",
- "dbt-adapter-core",
  "dbt-common",
  "dbt-fusion-workspace-hack",
- "dbt-jinja-vars",
  "dbt-metadata-parquet",
  "dbt-schemas",
+ "dbt-schemas-core",
  "dbt-yaml",
  "gix",
  "gix-discover",
- "hex",
- "ignore",
- "indexmap 2.14.2",
- "minijinja",
  "parquet",
  "serde",
  "serde_arrow",
@@ -2879,7 +2881,7 @@ dependencies = [
 [[package]]
 name = "dbt-metadata-parquet"
 version = "2.0.11"
-source = "git+https://github.com/jimvekemans/dbt?rev=47296345b0ddbbf4a9e7e4f2f5d3510884575dd5#47296345b0ddbbf4a9e7e4f2f5d3510884575dd5"
+source = "git+https://github.com/jimvekemans/dbt?rev=13fc76140a07d236fb3b5b9d449db01d111b7b29#13fc76140a07d236fb3b5b9d449db01d111b7b29"
 dependencies = [
  "arrow",
  "dbt-error",
@@ -2892,7 +2894,7 @@ dependencies = [
 [[package]]
 name = "dbt-parser"
 version = "2.0.11"
-source = "git+https://github.com/jimvekemans/dbt?rev=47296345b0ddbbf4a9e7e4f2f5d3510884575dd5#47296345b0ddbbf4a9e7e4f2f5d3510884575dd5"
+source = "git+https://github.com/jimvekemans/dbt?rev=13fc76140a07d236fb3b5b9d449db01d111b7b29#13fc76140a07d236fb3b5b9d449db01d111b7b29"
 dependencies = [
  "async-trait",
  "chrono",
@@ -2908,6 +2910,7 @@ dependencies = [
  "dbt-jinja-utils",
  "dbt-runtime",
  "dbt-schemas",
+ "dbt-schemas-core",
  "dbt-selector-parser",
  "dbt-telemetry",
  "dbt-yaml",
@@ -2929,7 +2932,7 @@ dependencies = [
 [[package]]
 name = "dbt-path"
 version = "2.0.11"
-source = "git+https://github.com/jimvekemans/dbt?rev=47296345b0ddbbf4a9e7e4f2f5d3510884575dd5#47296345b0ddbbf4a9e7e4f2f5d3510884575dd5"
+source = "git+https://github.com/jimvekemans/dbt?rev=13fc76140a07d236fb3b5b9d449db01d111b7b29#13fc76140a07d236fb3b5b9d449db01d111b7b29"
 dependencies = [
  "dbt-fusion-workspace-hack",
 ]
@@ -2937,12 +2940,13 @@ dependencies = [
 [[package]]
 name = "dbt-platform-auth"
 version = "2.0.11"
-source = "git+https://github.com/jimvekemans/dbt?rev=47296345b0ddbbf4a9e7e4f2f5d3510884575dd5#47296345b0ddbbf4a9e7e4f2f5d3510884575dd5"
+source = "git+https://github.com/jimvekemans/dbt?rev=13fc76140a07d236fb3b5b9d449db01d111b7b29#13fc76140a07d236fb3b5b9d449db01d111b7b29"
 dependencies = [
  "base64 0.22.1",
  "dbt-file-security",
  "dbt-fusion-workspace-hack",
  "dbt-schemas",
+ "dbt-schemas-core",
  "dbt-yaml",
  "dirs",
  "open",
@@ -2960,7 +2964,7 @@ dependencies = [
 [[package]]
 name = "dbt-pretty-table"
 version = "2.0.11"
-source = "git+https://github.com/jimvekemans/dbt?rev=47296345b0ddbbf4a9e7e4f2f5d3510884575dd5#47296345b0ddbbf4a9e7e4f2f5d3510884575dd5"
+source = "git+https://github.com/jimvekemans/dbt?rev=13fc76140a07d236fb3b5b9d449db01d111b7b29#13fc76140a07d236fb3b5b9d449db01d111b7b29"
 dependencies = [
  "arrow",
  "arrow-schema",
@@ -2973,7 +2977,7 @@ dependencies = [
 [[package]]
 name = "dbt-proc-macros"
 version = "2.0.11"
-source = "git+https://github.com/jimvekemans/dbt?rev=47296345b0ddbbf4a9e7e4f2f5d3510884575dd5#47296345b0ddbbf4a9e7e4f2f5d3510884575dd5"
+source = "git+https://github.com/jimvekemans/dbt?rev=13fc76140a07d236fb3b5b9d449db01d111b7b29#13fc76140a07d236fb3b5b9d449db01d111b7b29"
 dependencies = [
  "dbt-fusion-workspace-hack",
  "proc-macro2",
@@ -2984,7 +2988,7 @@ dependencies = [
 [[package]]
 name = "dbt-profile"
 version = "2.0.11"
-source = "git+https://github.com/jimvekemans/dbt?rev=47296345b0ddbbf4a9e7e4f2f5d3510884575dd5#47296345b0ddbbf4a9e7e4f2f5d3510884575dd5"
+source = "git+https://github.com/jimvekemans/dbt?rev=13fc76140a07d236fb3b5b9d449db01d111b7b29#13fc76140a07d236fb3b5b9d449db01d111b7b29"
 dependencies = [
  "dbt-fusion-workspace-hack",
  "dbt-jinja-filters",
@@ -3001,7 +3005,7 @@ dependencies = [
 [[package]]
 name = "dbt-profile-schemas"
 version = "2.0.11"
-source = "git+https://github.com/jimvekemans/dbt?rev=47296345b0ddbbf4a9e7e4f2f5d3510884575dd5#47296345b0ddbbf4a9e7e4f2f5d3510884575dd5"
+source = "git+https://github.com/jimvekemans/dbt?rev=13fc76140a07d236fb3b5b9d449db01d111b7b29#13fc76140a07d236fb3b5b9d449db01d111b7b29"
 dependencies = [
  "dbt-adapter-core",
  "dbt-common",
@@ -3014,7 +3018,7 @@ dependencies = [
 [[package]]
 name = "dbt-runtime"
 version = "2.0.11"
-source = "git+https://github.com/jimvekemans/dbt?rev=47296345b0ddbbf4a9e7e4f2f5d3510884575dd5#47296345b0ddbbf4a9e7e4f2f5d3510884575dd5"
+source = "git+https://github.com/jimvekemans/dbt?rev=13fc76140a07d236fb3b5b9d449db01d111b7b29#13fc76140a07d236fb3b5b9d449db01d111b7b29"
 dependencies = [
  "dbt-fusion-workspace-hack",
  "dbt-runtime-macros",
@@ -3025,7 +3029,7 @@ dependencies = [
 [[package]]
 name = "dbt-runtime-macros"
 version = "2.0.11"
-source = "git+https://github.com/jimvekemans/dbt?rev=47296345b0ddbbf4a9e7e4f2f5d3510884575dd5#47296345b0ddbbf4a9e7e4f2f5d3510884575dd5"
+source = "git+https://github.com/jimvekemans/dbt?rev=13fc76140a07d236fb3b5b9d449db01d111b7b29#13fc76140a07d236fb3b5b9d449db01d111b7b29"
 dependencies = [
  "dbt-fusion-workspace-hack",
  "proc-macro2",
@@ -3071,7 +3075,7 @@ dependencies = [
 [[package]]
 name = "dbt-scheduler"
 version = "2.0.11"
-source = "git+https://github.com/jimvekemans/dbt?rev=47296345b0ddbbf4a9e7e4f2f5d3510884575dd5#47296345b0ddbbf4a9e7e4f2f5d3510884575dd5"
+source = "git+https://github.com/jimvekemans/dbt?rev=13fc76140a07d236fb3b5b9d449db01d111b7b29#13fc76140a07d236fb3b5b9d449db01d111b7b29"
 dependencies = [
  "arrow-schema",
  "dbt-adapter",
@@ -3092,7 +3096,7 @@ dependencies = [
 [[package]]
 name = "dbt-schema-store"
 version = "2.0.11"
-source = "git+https://github.com/jimvekemans/dbt?rev=47296345b0ddbbf4a9e7e4f2f5d3510884575dd5#47296345b0ddbbf4a9e7e4f2f5d3510884575dd5"
+source = "git+https://github.com/jimvekemans/dbt?rev=13fc76140a07d236fb3b5b9d449db01d111b7b29#13fc76140a07d236fb3b5b9d449db01d111b7b29"
 dependencies = [
  "arrow",
  "arrow-schema",
@@ -3112,7 +3116,7 @@ dependencies = [
 [[package]]
 name = "dbt-schemas"
 version = "2.0.11"
-source = "git+https://github.com/jimvekemans/dbt?rev=47296345b0ddbbf4a9e7e4f2f5d3510884575dd5#47296345b0ddbbf4a9e7e4f2f5d3510884575dd5"
+source = "git+https://github.com/jimvekemans/dbt?rev=13fc76140a07d236fb3b5b9d449db01d111b7b29#13fc76140a07d236fb3b5b9d449db01d111b7b29"
 dependencies = [
  "arrow",
  "blake3",
@@ -3126,10 +3130,10 @@ dependencies = [
  "dbt-jinja-vars",
  "dbt-proc-macros",
  "dbt-schema-store",
+ "dbt-schemas-core",
  "dbt-telemetry",
  "dbt-tracing",
  "dbt-yaml",
- "dirs",
  "hex",
  "humantime",
  "indexmap 2.14.2",
@@ -3148,9 +3152,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "dbt-schemas-core"
+version = "2.0.11"
+source = "git+https://github.com/jimvekemans/dbt?rev=13fc76140a07d236fb3b5b9d449db01d111b7b29#13fc76140a07d236fb3b5b9d449db01d111b7b29"
+dependencies = [
+ "chrono",
+ "dbt-adapter-core",
+ "dbt-common",
+ "dbt-fusion-workspace-hack",
+ "dbt-yaml",
+ "dirs",
+ "humantime",
+ "schemars 0.8.22",
+ "serde",
+ "serde_json",
+ "serde_with",
+]
+
+[[package]]
 name = "dbt-selector-parser"
 version = "2.0.11"
-source = "git+https://github.com/jimvekemans/dbt?rev=47296345b0ddbbf4a9e7e4f2f5d3510884575dd5#47296345b0ddbbf4a9e7e4f2f5d3510884575dd5"
+source = "git+https://github.com/jimvekemans/dbt?rev=13fc76140a07d236fb3b5b9d449db01d111b7b29#13fc76140a07d236fb3b5b9d449db01d111b7b29"
 dependencies = [
  "dbt-common",
  "dbt-fusion-workspace-hack",
@@ -3160,7 +3182,7 @@ dependencies = [
 [[package]]
 name = "dbt-skills"
 version = "2.0.11"
-source = "git+https://github.com/jimvekemans/dbt?rev=47296345b0ddbbf4a9e7e4f2f5d3510884575dd5#47296345b0ddbbf4a9e7e4f2f5d3510884575dd5"
+source = "git+https://github.com/jimvekemans/dbt?rev=13fc76140a07d236fb3b5b9d449db01d111b7b29#13fc76140a07d236fb3b5b9d449db01d111b7b29"
 dependencies = [
  "chrono",
  "dbt-adapter-core",
@@ -3178,7 +3200,7 @@ dependencies = [
 [[package]]
 name = "dbt-sql-base"
 version = "2.0.11"
-source = "git+https://github.com/jimvekemans/dbt?rev=47296345b0ddbbf4a9e7e4f2f5d3510884575dd5#47296345b0ddbbf4a9e7e4f2f5d3510884575dd5"
+source = "git+https://github.com/jimvekemans/dbt?rev=13fc76140a07d236fb3b5b9d449db01d111b7b29#13fc76140a07d236fb3b5b9d449db01d111b7b29"
 dependencies = [
  "dbt-fusion-workspace-hack",
  "enum-map",
@@ -3191,7 +3213,7 @@ dependencies = [
 [[package]]
 name = "dbt-sql-keywords"
 version = "2.0.11"
-source = "git+https://github.com/jimvekemans/dbt?rev=47296345b0ddbbf4a9e7e4f2f5d3510884575dd5#47296345b0ddbbf4a9e7e4f2f5d3510884575dd5"
+source = "git+https://github.com/jimvekemans/dbt?rev=13fc76140a07d236fb3b5b9d449db01d111b7b29#13fc76140a07d236fb3b5b9d449db01d111b7b29"
 dependencies = [
  "dbt-fusion-workspace-hack",
 ]
@@ -3199,7 +3221,7 @@ dependencies = [
 [[package]]
 name = "dbt-sql-utils"
 version = "2.0.11"
-source = "git+https://github.com/jimvekemans/dbt?rev=47296345b0ddbbf4a9e7e4f2f5d3510884575dd5#47296345b0ddbbf4a9e7e4f2f5d3510884575dd5"
+source = "git+https://github.com/jimvekemans/dbt?rev=13fc76140a07d236fb3b5b9d449db01d111b7b29#13fc76140a07d236fb3b5b9d449db01d111b7b29"
 dependencies = [
  "dbt-antlr4",
  "dbt-frontend-common",
@@ -3216,7 +3238,7 @@ dependencies = [
 [[package]]
 name = "dbt-sqlparser-compat"
 version = "2.0.11"
-source = "git+https://github.com/jimvekemans/dbt?rev=47296345b0ddbbf4a9e7e4f2f5d3510884575dd5#47296345b0ddbbf4a9e7e4f2f5d3510884575dd5"
+source = "git+https://github.com/jimvekemans/dbt?rev=13fc76140a07d236fb3b5b9d449db01d111b7b29#13fc76140a07d236fb3b5b9d449db01d111b7b29"
 dependencies = [
  "dbt-fusion-workspace-hack",
  "sqlparser 0.61.0",
@@ -3225,7 +3247,7 @@ dependencies = [
 [[package]]
 name = "dbt-state"
 version = "2.0.11"
-source = "git+https://github.com/jimvekemans/dbt?rev=47296345b0ddbbf4a9e7e4f2f5d3510884575dd5#47296345b0ddbbf4a9e7e4f2f5d3510884575dd5"
+source = "git+https://github.com/jimvekemans/dbt?rev=13fc76140a07d236fb3b5b9d449db01d111b7b29#13fc76140a07d236fb3b5b9d449db01d111b7b29"
 dependencies = [
  "arrow-schema",
  "async-trait",
@@ -3233,7 +3255,6 @@ dependencies = [
  "chrono",
  "dbt-adapter",
  "dbt-adapter-sql",
- "dbt-cloud-config",
  "dbt-common",
  "dbt-frontend-common",
  "dbt-fusion-workspace-hack",
@@ -3243,6 +3264,7 @@ dependencies = [
  "dbt-platform-auth",
  "dbt-profile",
  "dbt-schemas",
+ "dbt-schemas-core",
  "dbt-telemetry",
  "dbt-yaml",
  "dirs",
@@ -3275,7 +3297,7 @@ dependencies = [
 [[package]]
 name = "dbt-tasks-core"
 version = "2.0.11"
-source = "git+https://github.com/jimvekemans/dbt?rev=47296345b0ddbbf4a9e7e4f2f5d3510884575dd5#47296345b0ddbbf4a9e7e4f2f5d3510884575dd5"
+source = "git+https://github.com/jimvekemans/dbt?rev=13fc76140a07d236fb3b5b9d449db01d111b7b29#13fc76140a07d236fb3b5b9d449db01d111b7b29"
 dependencies = [
  "arrow",
  "arrow-schema",
@@ -3287,7 +3309,6 @@ dependencies = [
  "dbt-adapter-engine",
  "dbt-adapter-sql",
  "dbt-adbc",
- "dbt-cloud-config",
  "dbt-common",
  "dbt-dag",
  "dbt-frontend-common",
@@ -3298,6 +3319,7 @@ dependencies = [
  "dbt-scheduler",
  "dbt-schema-store",
  "dbt-schemas",
+ "dbt-schemas-core",
  "dbt-state",
  "dbt-telemetry",
  "dbt-tracing",
@@ -3318,7 +3340,7 @@ dependencies = [
 [[package]]
 name = "dbt-tasks-sa"
 version = "2.0.11"
-source = "git+https://github.com/jimvekemans/dbt?rev=47296345b0ddbbf4a9e7e4f2f5d3510884575dd5#47296345b0ddbbf4a9e7e4f2f5d3510884575dd5"
+source = "git+https://github.com/jimvekemans/dbt?rev=13fc76140a07d236fb3b5b9d449db01d111b7b29#13fc76140a07d236fb3b5b9d449db01d111b7b29"
 dependencies = [
  "adbc_core",
  "arrow",
@@ -3350,6 +3372,7 @@ dependencies = [
  "dbt-scheduler",
  "dbt-schema-store",
  "dbt-schemas",
+ "dbt-schemas-core",
  "dbt-sqlparser-compat",
  "dbt-state",
  "dbt-tasks-core",
@@ -3374,7 +3397,7 @@ dependencies = [
 [[package]]
 name = "dbt-telemetry"
 version = "2.0.11"
-source = "git+https://github.com/jimvekemans/dbt?rev=47296345b0ddbbf4a9e7e4f2f5d3510884575dd5#47296345b0ddbbf4a9e7e4f2f5d3510884575dd5"
+source = "git+https://github.com/jimvekemans/dbt?rev=13fc76140a07d236fb3b5b9d449db01d111b7b29#13fc76140a07d236fb3b5b9d449db01d111b7b29"
 dependencies = [
  "arrow-schema",
  "dbt-fusion-workspace-hack",
@@ -3396,7 +3419,7 @@ dependencies = [
 [[package]]
 name = "dbt-test-primitives"
 version = "2.0.11"
-source = "git+https://github.com/jimvekemans/dbt?rev=47296345b0ddbbf4a9e7e4f2f5d3510884575dd5#47296345b0ddbbf4a9e7e4f2f5d3510884575dd5"
+source = "git+https://github.com/jimvekemans/dbt?rev=13fc76140a07d236fb3b5b9d449db01d111b7b29#13fc76140a07d236fb3b5b9d449db01d111b7b29"
 dependencies = [
  "dbt-fusion-workspace-hack",
  "regex",
@@ -3405,7 +3428,7 @@ dependencies = [
 [[package]]
 name = "dbt-tracing"
 version = "2.0.11"
-source = "git+https://github.com/jimvekemans/dbt?rev=47296345b0ddbbf4a9e7e4f2f5d3510884575dd5#47296345b0ddbbf4a9e7e4f2f5d3510884575dd5"
+source = "git+https://github.com/jimvekemans/dbt?rev=13fc76140a07d236fb3b5b9d449db01d111b7b29#13fc76140a07d236fb3b5b9d449db01d111b7b29"
 dependencies = [
  "arrow",
  "arrow-schema",
@@ -3437,7 +3460,7 @@ dependencies = [
 [[package]]
 name = "dbt-tracked-stmt"
 version = "2.0.11"
-source = "git+https://github.com/jimvekemans/dbt?rev=47296345b0ddbbf4a9e7e4f2f5d3510884575dd5#47296345b0ddbbf4a9e7e4f2f5d3510884575dd5"
+source = "git+https://github.com/jimvekemans/dbt?rev=13fc76140a07d236fb3b5b9d449db01d111b7b29#13fc76140a07d236fb3b5b9d449db01d111b7b29"
 dependencies = [
  "adbc_core",
  "arrow-array",
@@ -3451,7 +3474,7 @@ dependencies = [
 [[package]]
 name = "dbt-tui-progress"
 version = "2.0.11"
-source = "git+https://github.com/jimvekemans/dbt?rev=47296345b0ddbbf4a9e7e4f2f5d3510884575dd5#47296345b0ddbbf4a9e7e4f2f5d3510884575dd5"
+source = "git+https://github.com/jimvekemans/dbt?rev=13fc76140a07d236fb3b5b9d449db01d111b7b29#13fc76140a07d236fb3b5b9d449db01d111b7b29"
 dependencies = [
  "console",
  "dbt-fusion-workspace-hack",
@@ -3463,7 +3486,7 @@ dependencies = [
 [[package]]
 name = "dbt-vortex"
 version = "2.0.11"
-source = "git+https://github.com/jimvekemans/dbt?rev=47296345b0ddbbf4a9e7e4f2f5d3510884575dd5#47296345b0ddbbf4a9e7e4f2f5d3510884575dd5"
+source = "git+https://github.com/jimvekemans/dbt?rev=13fc76140a07d236fb3b5b9d449db01d111b7b29#13fc76140a07d236fb3b5b9d449db01d111b7b29"
 dependencies = [
  "dbt-fusion-workspace-hack",
  "prost 0.14.4",
@@ -3773,6 +3796,7 @@ dependencies = [
  "dbt-runtime",
  "dbt-schema-store",
  "dbt-schemas",
+ "dbt-schemas-core",
  "dbt-tasks-core",
  "dbt-yaml",
  "minijinja",
@@ -6081,7 +6105,7 @@ dependencies = [
 [[package]]
 name = "minijinja"
 version = "2.5.0"
-source = "git+https://github.com/jimvekemans/dbt?rev=47296345b0ddbbf4a9e7e4f2f5d3510884575dd5#47296345b0ddbbf4a9e7e4f2f5d3510884575dd5"
+source = "git+https://github.com/jimvekemans/dbt?rev=13fc76140a07d236fb3b5b9d449db01d111b7b29#13fc76140a07d236fb3b5b9d449db01d111b7b29"
 dependencies = [
  "aho-corasick",
  "dbt-base",
@@ -6102,7 +6126,7 @@ dependencies = [
 [[package]]
 name = "minijinja-contrib"
 version = "2.5.0"
-source = "git+https://github.com/jimvekemans/dbt?rev=47296345b0ddbbf4a9e7e4f2f5d3510884575dd5#47296345b0ddbbf4a9e7e4f2f5d3510884575dd5"
+source = "git+https://github.com/jimvekemans/dbt?rev=13fc76140a07d236fb3b5b9d449db01d111b7b29#13fc76140a07d236fb3b5b9d449db01d111b7b29"
 dependencies = [
  "chrono",
  "chrono-tz",
@@ -6123,7 +6147,7 @@ dependencies = [
 [[package]]
 name = "minijinja-typecheck-builtins"
 version = "0.0.0"
-source = "git+https://github.com/jimvekemans/dbt?rev=47296345b0ddbbf4a9e7e4f2f5d3510884575dd5#47296345b0ddbbf4a9e7e4f2f5d3510884575dd5"
+source = "git+https://github.com/jimvekemans/dbt?rev=13fc76140a07d236fb3b5b9d449db01d111b7b29#13fc76140a07d236fb3b5b9d449db01d111b7b29"
 dependencies = [
  "dbt-fusion-workspace-hack",
  "dbt-yaml",
@@ -6945,7 +6969,7 @@ dependencies = [
 [[package]]
 name = "proto-rust"
 version = "2.0.11"
-source = "git+https://github.com/jimvekemans/dbt?rev=47296345b0ddbbf4a9e7e4f2f5d3510884575dd5#47296345b0ddbbf4a9e7e4f2f5d3510884575dd5"
+source = "git+https://github.com/jimvekemans/dbt?rev=13fc76140a07d236fb3b5b9d449db01d111b7b29#13fc76140a07d236fb3b5b9d449db01d111b7b29"
 dependencies = [
  "chrono",
  "dbt-fusion-workspace-hack",
@@ -6957,7 +6981,7 @@ dependencies = [
 [[package]]
 name = "proto-rust-macros"
 version = "2.0.11"
-source = "git+https://github.com/jimvekemans/dbt?rev=47296345b0ddbbf4a9e7e4f2f5d3510884575dd5#47296345b0ddbbf4a9e7e4f2f5d3510884575dd5"
+source = "git+https://github.com/jimvekemans/dbt?rev=13fc76140a07d236fb3b5b9d449db01d111b7b29#13fc76140a07d236fb3b5b9d449db01d111b7b29"
 dependencies = [
  "dbt-fusion-workspace-hack",
  "proc-macro2",
@@ -7800,6 +7824,7 @@ dependencies = [
  "dbt-runtime",
  "dbt-schema-store",
  "dbt-schemas",
+ "dbt-schemas-core",
  "dbt-state",
  "dbt-tasks-core",
  "dbt-telemetry",
@@ -9616,7 +9641,7 @@ checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 [[package]]
 name = "vortex-client"
 version = "2.0.11"
-source = "git+https://github.com/jimvekemans/dbt?rev=47296345b0ddbbf4a9e7e4f2f5d3510884575dd5#47296345b0ddbbf4a9e7e4f2f5d3510884575dd5"
+source = "git+https://github.com/jimvekemans/dbt?rev=13fc76140a07d236fb3b5b9d449db01d111b7b29#13fc76140a07d236fb3b5b9d449db01d111b7b29"
 dependencies = [
  "dbt-fusion-workspace-hack",
  "http 1.5.0",
@@ -9634,7 +9659,7 @@ dependencies = [
 [[package]]
 name = "vortex-events"
 version = "2.0.11"
-source = "git+https://github.com/jimvekemans/dbt?rev=47296345b0ddbbf4a9e7e4f2f5d3510884575dd5#47296345b0ddbbf4a9e7e4f2f5d3510884575dd5"
+source = "git+https://github.com/jimvekemans/dbt?rev=13fc76140a07d236fb3b5b9d449db01d111b7b29#13fc76140a07d236fb3b5b9d449db01d111b7b29"
 dependencies = [
  "base64 0.22.1",
  "dbt-common",
@@ -9642,6 +9667,7 @@ dependencies = [
  "dbt-fusion-workspace-hack",
  "dbt-jinja-utils",
  "dbt-schemas",
+ "dbt-schemas-core",
  "dbt-vortex",
  "dbt-yaml",
  "dirs",

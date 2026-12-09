@@ -30,9 +30,10 @@ dbt-main.workspace = true
 dbt-runtime.workspace = true
 dbt-schema-store.workspace = true
 dbt-schemas.workspace = true
+dbt-schemas-core.workspace = true
 dbt-tasks-core.workspace = true
 dbt-tracing.workspace = true
-dbt-telemetry = { git = "https://github.com/jimvekemans/dbt", rev = "47296345b0ddbbf4a9e7e4f2f5d3510884575dd5" }
+dbt-telemetry = { git = "https://github.com/jimvekemans/dbt", rev = "13fc76140a07d236fb3b5b9d449db01d111b7b29" }
 minijinja = { workspace = true, features = ["fuel"] }
 arrow.workspace = true
 dbt-yaml.workspace = true
@@ -41,7 +42,7 @@ tracing.workspace = true
 
 [dependencies.dbt-state]
 git = "https://github.com/jimvekemans/dbt"
-rev = "47296345b0ddbbf4a9e7e4f2f5d3510884575dd5"
+rev = "13fc76140a07d236fb3b5b9d449db01d111b7b29"
 
 [dependencies.petgraph]
 version = "0.8.1"
