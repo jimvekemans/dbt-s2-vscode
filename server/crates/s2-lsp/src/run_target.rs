@@ -179,29 +179,12 @@ impl RunTargets {
         let resolved = self
             .resolve(target, other.full_reads, &job.token)
             .map_err(LiveError::TargetNotResolved)?;
-        let details = match &resolved.connection {
-            ConnectionStatus::Ready(details) => details,
-            refused => {
-                return Err(LiveError::RunRefused(describe_target_refusal(
-                    target, refused,
-                )));
-            }
-        };
-        let accepted = &other.accepted;
-        let same = accepted.host == details.host()
-            && accepted.port == details.port()
-            && accepted.user == details.user();
-        if !same {
-            return Err(LiveError::TargetChanged {
-                target: target.clone(),
-                address: details.address(),
-                user: details.user(),
-            });
-        }
+        let details =
+            find_accepted_details(target, &other.accepted, &resolved.connection)?;
         let names = prepare_target_names(&other.analysis, &resolved.build);
         let (line, character) = (job.statement.line, job.statement.character);
         let statement = find_named_statement(&other.text, line, character, &names)
-            .map_err(|none| LiveError::RunRefused(none.describe().to_string()))?;
+            .map_err(LiveError::NoStatement)?;
         let connection = self.pool.get_or_connect(target, details, || {
             self.open_connection(details, other.driver_path.clone())
         })?;
@@ -231,12 +214,28 @@ impl RunTargets {
     }
 }
 
-/// Why a statement cannot run on the target, as going live there would say it.
-fn describe_target_refusal(target: &str, status: &ConnectionStatus) -> String {
-    let refusal = status.describe_refusal().unwrap_or_default();
-    match refusal.strip_prefix("Cannot go live: ") {
-        Some(reason) => format!("Cannot run on target {target}: {reason}"),
-        None => refusal,
+/// Where the target connects, when it is where the person said yes to.
+fn find_accepted_details<'a>(
+    target: &str,
+    accepted: &AcceptedTarget,
+    status: &'a ConnectionStatus,
+) -> Result<&'a ConnectionDetails, LiveError> {
+    let ConnectionStatus::Ready(details) = status else {
+        return Err(LiveError::TargetRefused {
+            target: target.to_string(),
+            reason: status.describe_refusal_reason().unwrap_or_default(),
+        });
+    };
+    let same = accepted.host == details.host()
+        && accepted.port == details.port()
+        && accepted.user == details.user();
+    match same {
+        true => Ok(details),
+        false => Err(LiveError::TargetChanged {
+            target: target.to_string(),
+            address: details.address(),
+            user: details.user(),
+        }),
     }
 }
 
@@ -412,25 +411,76 @@ mod tests {
         assert!(open_targets(&pool).is_empty());
     }
 
+    fn accepted(host: &str) -> AcceptedTarget {
+        AcceptedTarget {
+            host: host.to_string(),
+            port: "3306".to_string(),
+            user: "dbt_s2_dev".to_string(),
+        }
+    }
+
+    fn ready_at(host: &str) -> ConnectionStatus {
+        let text = |value: &str| SettingValue::Text(value.to_string());
+        ConnectionStatus::Ready(
+            ConnectionDetails::for_target("shop", "prod")
+                .with_setting("host", text(host))
+                .with_setting("port", SettingValue::Number("3306".to_string()))
+                .with_setting("user", text("dbt_s2_dev")),
+        )
+    }
+
+    fn needs_variables() -> ConnectionStatus {
+        ConnectionStatus::NeedsVariables(vec!["PROD_PASSWORD".to_string()])
+    }
+
     #[test]
     fn a_refusal_names_the_target_it_was_for() {
-        let needs = ConnectionStatus::NeedsVariables(vec!["PROD_PASSWORD".to_string()]);
-        let text = describe_target_refusal("prod", &needs);
-        assert!(
-            text.starts_with(
-                "Cannot run on target prod: the dbt profile needs PROD_PASSWORD"
-            ),
-            "{text}"
-        );
+        let needs = needs_variables();
+        let refused = find_accepted_details("prod", &accepted("h"), &needs);
+        assert!(refused.unwrap_err().to_string().starts_with(
+            "Cannot run on target prod: the dbt profile needs PROD_PASSWORD"
+        ),);
         let other = ConnectionStatus::NotSingleStore {
             profile: "shop".to_string(),
             target: "prod".to_string(),
             adapter_type: "postgres".to_string(),
         };
         assert_eq!(
-            describe_target_refusal("prod", &other),
+            find_accepted_details("prod", &accepted("h"), &other)
+                .unwrap_err()
+                .to_string(),
             "Cannot run on target prod: target prod of profile shop is of type \
              postgres. dbt S2 connects to SingleStore only."
         );
+    }
+
+    #[test]
+    fn a_refusal_to_run_gives_the_reason_going_live_gives() {
+        let status = needs_variables();
+        let to_run = find_accepted_details("prod", &accepted("h"), &status)
+            .unwrap_err()
+            .to_string();
+        let to_go_live = status.describe_refusal().unwrap();
+        let reason = to_go_live.strip_prefix("Cannot go live: ").unwrap();
+        assert_eq!(to_run, format!("Cannot run on target prod: {reason}"));
+    }
+
+    #[test]
+    fn a_target_that_connects_elsewhere_than_accepted_is_refused_with_where() {
+        let status = ready_at("new-host");
+        let refused = find_accepted_details("prod", &accepted("old-host"), &status);
+        assert_eq!(
+            refused.unwrap_err().to_string(),
+            "Not run: target prod now connects to new-host:3306 as dbt_s2_dev, not \
+             where you said yes to. Run the statement again to be asked."
+        );
+    }
+
+    #[test]
+    fn a_target_that_connects_where_the_person_said_yes_gives_its_details() {
+        let status = ready_at("accepted-host");
+        let details =
+            find_accepted_details("prod", &accepted("accepted-host"), &status);
+        assert_eq!(details.unwrap().host(), "accepted-host");
     }
 }

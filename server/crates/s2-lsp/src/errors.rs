@@ -9,6 +9,7 @@ use s2_project::ProjectError;
 use s2_warehouse::{NotReadOnly, WarehouseError};
 
 use crate::preview::PREVIEW_OFFLINE;
+use crate::scratch_run::NoStatement;
 
 /// A live request (preview, check, explain, profile, scratch run, sync) with no
 /// result.
@@ -45,9 +46,11 @@ pub enum LiveError {
     /// The project could not be resolved under the target a statement was to run on.
     #[error("Not run: {0}")]
     TargetNotResolved(SharedBuildError),
-    /// A run on another target refused, in the words the person reads.
-    #[error("{0}")]
-    RunRefused(String),
+    /// The target a statement was to run on cannot be connected to.
+    #[error("Cannot run on target {target}: {reason}")]
+    TargetRefused { target: String, reason: String },
+    #[error("{}", .0.describe())]
+    NoStatement(NoStatement),
     #[error(
         "Not run: target {target} now connects to {address} as {user}, not where you \
          said yes to. Run the statement again to be asked."
