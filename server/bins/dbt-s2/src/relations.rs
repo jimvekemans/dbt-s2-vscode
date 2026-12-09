@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
-use miette::{IntoDiagnostic, miette};
+use miette::IntoDiagnostic;
 use s2_catalog::RelationKey;
 use s2_engine::{
     ConnectionStatus, EngineProject, RelationNames, prepare_default_cache_dir,
@@ -24,18 +24,19 @@ use crate::cli::{Cli, RelationsArgs, RelationsOutputArg};
 use crate::source::{engine_messages, prepare_engine_options};
 
 pub fn run_relations(cli: &Cli, args: &RelationsArgs) -> miette::Result<Exit> {
+    if args.output == RelationsOutputArg::Editor && std::io::stdout().is_terminal() {
+        eprintln!(
+            "Error: --output editor is for dbt S2's own server: it prints the password \
+             of the target's connection. Use --output json."
+        );
+        return Ok(Exit::Usage);
+    }
     let mut engine_args = args.engine.clone();
     if engine_args.cache_dir.is_none() {
         let target = engine_args.target.as_deref().unwrap_or("default");
         engine_args.cache_dir = Some(prepare_relations_cache_dir(
             &prepare_default_cache_dir(&args.project),
             target,
-        ));
-    }
-    if args.output == RelationsOutputArg::Editor && std::io::stdout().is_terminal() {
-        return Err(miette!(
-            "--output editor is for dbt S2's own server: it prints the password of the \
-             target's connection. Use --output json."
         ));
     }
     let options = prepare_engine_options(&engine_args, &args.project)
