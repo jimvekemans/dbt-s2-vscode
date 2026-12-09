@@ -1,8 +1,11 @@
 #!/usr/bin/env bash
 # Builds the SingleStore ADBC driver from /opt/singlestore-adbc-connector (read-only), or, where
 # that checkout is absent, from a shallow clone of the pinned commit kept in the cache, inside a
-# Debian bookworm Go container, so the library needs glibc no newer than bookworm's 2.36, and
-# puts it where dbt-s2 looks first after its setting: extension/server/lib/dbt/ (next to
+# Debian bookworm Go container, so the library needs glibc no newer than bookworm's 2.36. The
+# build runs on a copy of the pinned commit (in the cache) with every
+# scripts/driver-patches/*.patch applied in name order; a patch that does not apply stops the
+# script, and with no patch files the library is built unchanged. The library goes
+# where dbt-s2 looks first after its setting: extension/server/lib/dbt/ (next to
 # extension/server/bin/dbt-s2), with the licence texts of what it contains beside it
 # (scripts/driver-licenses.sh). Neither is committed (extension/.gitignore); scripts/package.sh
 # puts both in the .vsix.
@@ -18,6 +21,8 @@ CACHE="${DBT_S2_CACHE:-$HOME/.cache/dbt-s2}/driver"
 OUT_DIR="$CACHE/${PINNED:0:7}"
 OUT="$OUT_DIR/libadbc_driver_singlestore.so"
 BUNDLED="$REPO/extension/server/lib/dbt/libadbc_driver_singlestore.so"
+PATCHES="$REPO/scripts/driver-patches"
+BUILD_SRC="$CACHE/build-src"
 
 if [ ! -d "$SRC" ]; then
   SRC="$CACHE/src"
@@ -35,13 +40,24 @@ head="$(git -C "$SRC" rev-parse HEAD)"
 [ "$head" = "$PINNED" ] || { echo "$SRC is at $head, expected $PINNED" >&2; exit 1; }
 [ -z "$(git -C "$SRC" status --porcelain --untracked-files=no)" ] || { echo "$SRC has local changes" >&2; exit 1; }
 
-need="$(sed -n 's/^go \([0-9.]*\)$/\1/p' "$SRC/go/go.mod")"
+# The copy holds the tracked files of the pinned commit and nothing else.
+rm -rf "$BUILD_SRC"; mkdir -p "$BUILD_SRC"
+git -C "$SRC" archive "$PINNED" | tar -x -C "$BUILD_SRC"
+git -C "$BUILD_SRC" init -q
+mapfile -t patches < <(find "$PATCHES" -maxdepth 1 -name '*.patch' 2> /dev/null | LC_ALL=C sort)
+for patch in "${patches[@]}"; do
+  git -C "$BUILD_SRC" apply "$patch" || { echo "$patch does not apply to ${PINNED:0:7}" >&2; exit 1; }
+  echo "==> patch applied: $(basename "$patch")"
+done
+[ ${#patches[@]} -gt 0 ] || echo "==> no driver patches: built unchanged"
+
+need="$(sed -n 's/^go \([0-9.]*\)$/\1/p' "$BUILD_SRC/go/go.mod")"
 mkdir -p "$CACHE/gocache" "$CACHE/gomodcache" "$CACHE/home" "$OUT_DIR"
 
 echo "==> image $IMAGE, go.mod wants Go >= $need"
 start=$(date +%s)
 docker run --rm --user "$(id -u):$(id -g)" \
-  -v "$SRC:/src:ro" -v "$CACHE:$CACHE" \
+  -v "$BUILD_SRC:/src:ro" -v "$CACHE:$CACHE" \
   -e HOME="$CACHE/home" -e GOCACHE="$CACHE/gocache" -e GOMODCACHE="$CACHE/gomodcache" \
   -e GOTOOLCHAIN=local -e GOFLAGS=-mod=readonly -e CGO_ENABLED=1 -e NEED="$need" -e OUT="$OUT" \
   -w /src/go "$IMAGE" bash -c '

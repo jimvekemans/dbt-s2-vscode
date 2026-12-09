@@ -1,0 +1,37 @@
+Keep no idle connections in the database/sql pool.
+
+Against singlestore-labs/singlestore-adbc-connector acde89ba4cc520aeb048846e894419c54f2bf6a0.
+
+Why: closing an ADBC connection only hands its *sql.Conn back to the pool, which keeps up to two
+idle connections, and the pool is closed only when the database handle is released. Releasing the
+handle does not close it: driverbase-go's driverbase/database.go, (*database).Close, calls
+DatabaseImplBase.Close (it only shuts the tracing down) instead of the implementation's Close, so
+sqlwrapper's (*databaseImpl).Close, the one that calls db.Close(), never runs. The sessions stayed
+on the server until the process exited. With no idle slot, database/sql closes the physical
+connection when a connection is released.
+
+Cost: a new session is one more handshake (the connection that the open pings with is not reused),
+and each KILL QUERY of a cancel opens a connection of its own, as it does when the pool has none idle.
+
+Remove when the pinned driverbase-go closes the pool on release.
+
+diff --git a/go/db_factory.go b/go/db_factory.go
+index a3ec770..ba34d6a 100644
+--- a/go/db_factory.go
++++ b/go/db_factory.go
+@@ -58,7 +58,14 @@ func (f *SingleStoreDBFactory) CreateDB(ctx context.Context, driverName string,
+ 		return nil, err
+ 	}
+ 
+-	return sql.Open(driverName, dsn)
++	db, err := sql.Open(driverName, dsn)
++	if err != nil {
++		return nil, err
++	}
++	// Nothing is kept idle: releasing a connection then closes the physical one, which ends
++	// its session on the server.
++	db.SetMaxIdleConns(0)
++	return db, nil
+ }
+ 
+ // forceUTCTimezone parses the DSN and overrides the time_zone and loc parameters to UTC
