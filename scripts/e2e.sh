@@ -23,7 +23,8 @@
 #                                  # live mode on the fixture warehouse: consent, sync, preview,
 #                                  # cancel, upstream computed on the fly, check on save, scratch run,
 #                                  # explain as an outline and a diagram of cards (also on unsaved
-#                                  # changes), offline: 19 steps.
+#                                  # changes), offline; then scratch SQL on other targets of the
+#                                  # profile (the question, ref per target, per file, offline): 33 steps.
 #   server/scripts/fixture-warehouse.sh run --as dev -- scripts/e2e.sh running
 #                                  # running dbt from the editor on a copy of fixtures/edit/running/shop:
 #                                  # a failing build, test problems, Ctrl+C, Show Runs, the question
@@ -143,6 +144,21 @@ download() {
   return $code
 }
 
+# add_target <profiles.yml> <name> <host> <database> [password variable]: one more output, as the user of the fixture warehouse.
+add_target() {
+  cat >> "$1" <<YAML
+    $2:
+      type: singlestore
+      host: "$3"
+      port: "{{ env_var('SINGLESTORE_PORT', '3306') | as_number }}"
+      user: "{{ env_var('SINGLESTORE_USER') }}"
+      password: "{{ env_var('${5:-SINGLESTORE_PASS}') }}"
+      database: "$4"
+      schema: ""
+      threads: 2
+YAML
+}
+
 # Live mode against the fixture warehouse. The workspace reads the connection from its .env,
 # as a developer's would; the password is never passed on the command line or printed.
 live() {
@@ -157,6 +173,17 @@ live() {
   local ws="$CACHE/work/live/live_shop" code=0
   fresh_copy "$REPO/server/fixtures/live_shop" "$ws"
   printf 'select sleep(30) as waited\n' > "$ws/models/marts/slow_orders.sql"
+  # Scratch SQL files, and three more targets of the copy's profile for running on another target:
+  # elsewhere reads another database; loopback names this host another way, so that the yes for
+  # going live does not cover it; locked needs a variable that nothing sets.
+  mkdir -p "$ws/queries"
+  printf "select order_id, amount\nfrom {{ ref('stg_orders') }}\norder by order_id\n" > "$ws/queries/orders.sql"
+  printf "select *\nfrom {{ ref('stg_payments') }}\norder by order_id\n" > "$ws/queries/payments.sql"
+  local loopback=localhost scale="${DBT_S2_SCALE_DB:-dbt_s2_scale}"
+  [ "${SINGLESTORE_HOST,,}" != localhost ] || loopback=127.0.0.1
+  add_target "$ws/profiles.yml" elsewhere "{{ env_var('SINGLESTORE_HOST') }}" "$scale"
+  add_target "$ws/profiles.yml" loopback "$loopback" "{{ env_var('SINGLESTORE_DB') }}"
+  add_target "$ws/profiles.yml" locked "{{ env_var('SINGLESTORE_HOST') }}" "{{ env_var('SINGLESTORE_DB') }}" E2E_LOCKED_PASS
   (umask 077
    for name in SINGLESTORE_HOST SINGLESTORE_PORT SINGLESTORE_USER SINGLESTORE_PASS SINGLESTORE_DB; do
      printf '%s=%s\n' "$name" "${!name}"
@@ -165,7 +192,8 @@ live() {
   run live "$ws" "" "$CACHE/xdg-live" \
     --network "container:${SINGLESTORE_CONTAINER:-singlestore}" \
     -e E2E_SETTINGS='{"window.dialogStyle":"custom"}' -e E2E_DRIVER=1 \
-    -e E2E_LIVE_HOST="$SINGLESTORE_HOST" -e E2E_LIVE_PORT="$SINGLESTORE_PORT" -e E2E_LIVE_USER="$SINGLESTORE_USER" || code=$?
+    -e E2E_LIVE_HOST="$SINGLESTORE_HOST" -e E2E_LIVE_PORT="$SINGLESTORE_PORT" -e E2E_LIVE_USER="$SINGLESTORE_USER" \
+    -e E2E_LIVE_ALIAS_HOST="$loopback" -e E2E_LIVE_SCALE_DB="$scale" || code=$?
 
   # Everything the run wrote, except the .env it was given: the password must be in none of it.
   local hits

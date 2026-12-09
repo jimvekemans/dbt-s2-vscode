@@ -806,6 +806,130 @@ async function pickQuick(label) {
   await cdp.press("Enter", "Enter", 13);
 }
 
+// ---- scratch SQL on another target (steps 18 to 31 of liveChecks) ----
+
+const ALIAS_HOST = process.env.E2E_LIVE_ALIAS_HOST ?? "localhost";
+const SCALE_DB = process.env.E2E_LIVE_SCALE_DB ?? "dbt_s2_scale";
+const SCRATCH_ORDERS = "queries/orders.sql";
+const SCRATCH_PAYMENTS = "queries/payments.sql";
+
+/** The open modal question: its title, detail and buttons; undefined when there is none. */
+const dialogShown = () =>
+  cdp.workbench("(() => { const d = document.querySelector('.monaco-dialog-box'); return d ? { title: d.querySelector('.dialog-message-text')?.innerText ?? '', detail: d.querySelector('.dialog-message-detail')?.innerText ?? '', buttons: [...d.querySelectorAll('.dialog-buttons .monaco-button')].map(b => b.innerText.trim()) } : undefined; })()");
+
+const clickDialogButton = (label) =>
+  cdp.workbench(`(() => { const b = [...document.querySelectorAll('.monaco-dialog-box .dialog-buttons .monaco-button')].find(b => b.innerText.trim() === ${JSON.stringify(label)}); if (!b) return false; b.click(); return true; })()`);
+
+/** The status bar entry that names the target of the scratch SQL file in front; undefined when it is not shown. */
+const targetLabel = () =>
+  cdp.workbench("(() => { const e = [...document.querySelectorAll('.statusbar [aria-label]')].find(e => (e.getAttribute('aria-label') || '').startsWith('dbt S2 SQL target') && e.offsetParent !== null); return e ? e.getAttribute('aria-label') : undefined; })()");
+
+const clickTargetLabel = () =>
+  cdp.workbench("(() => { const e = [...document.querySelectorAll('.statusbar [aria-label]')].find(e => (e.getAttribute('aria-label') || '').startsWith('dbt S2 SQL target') && e.offsetParent !== null); const a = e && (e.matches('a') ? e : e.querySelector('a') ?? e); if (!a) return false; a.click(); return true; })()");
+
+/** What the server wrote to its statement log so far, oldest first: `channel` is `interactive`, `metadata`, ... */
+let statementLogFile;
+async function statementLog() {
+  if (!statementLogFile) {
+    await vscode.commands.executeCommand("dbtS2.showStatementLog");
+    const doc = await waitFor(() => vscode.window.visibleTextEditors.map((e) => e.document).find((d) => d.uri.fsPath.endsWith("statements.sql")), 10000, "the statement log");
+    statementLogFile = doc.uri.fsPath;
+  }
+  return fs
+    .readFileSync(statementLogFile, "utf8")
+    .split(/^-- \d{4}-\d\d-\d\d \d\d:\d\d:\d\d UTC · /m)
+    .slice(1)
+    .map((entry) => {
+      const [head, ...sql] = entry.split("\n");
+      return { channel: head.split(" · ")[0], head, sql: sql.join("\n").trim() };
+    });
+}
+
+/**
+ * The statements sent since `before` entries of the log, once one of them names `relation` (a new connection
+ * logs its own two first); `unasked`: and no question is open.
+ */
+async function sentSince(before, relation, unasked = false) {
+  return waitFor(async () => {
+    const dialog = unasked && (await dialogShown());
+    if (dialog) throw new Error(`asked: ${dialog.title}`);
+    const fresh = (await statementLog()).slice(before).filter((e) => e.channel === "interactive");
+    return fresh.some((e) => e.sql.includes(relation)) ? fresh : undefined;
+  }, 30000, `a statement naming ${relation} in the log`);
+}
+
+/** Ctrl+Enter on the first line of a scratch file of the project. */
+async function runScratchFile(file) {
+  const ed = await open(file);
+  ed.selection = new vscode.Selection(0, 0, 0, 0);
+  await pressKeys("Enter", "Enter", 13, CTRL);
+}
+
+/** The result's header, once it satisfies `test`, while no question is asked. */
+const headerUnasked = (test, what) =>
+  waitFor(async () => {
+    const dialog = await dialogShown();
+    if (dialog) throw new Error(`asked: ${dialog.title}`);
+    const header = await resultsHeader();
+    return header && test(header) ? header : undefined;
+  }, 30000, what);
+
+/** Waits until the target picker of the file in front is shown: a quick pick that was closed leaves its rows in the page. */
+const targetPickerShown = () =>
+  waitFor(async () => {
+    const p = await quickPickShown();
+    return p?.title.startsWith("dbt S2: run ") && p.rows.length ? p : undefined;
+  }, 10000, "the target picker");
+
+/** The target of the file's status bar entry once it is `name`, picked from the quick pick that a click on it opens. */
+async function chooseFromStatusBar(name) {
+  check(await clickTargetLabel(), "no SQL target in the status bar to click");
+  await targetPickerShown();
+  await pickQuick(name);
+  return waitFor(async () => ((await targetLabel()) === `dbt S2 SQL target: ${name === "Editor's target" ? "default" : name}` ? name : undefined), 10000, `the status bar to name ${name}`);
+}
+
+/** Chooses a target for the file in front by typing its name after Other target…; the screenshot of the box. */
+async function chooseTypedTarget(name) {
+  check(await clickTargetLabel(), "could not click the SQL target");
+  await targetPickerShown();
+  await pickQuick("Other target");
+  await waitFor(async () => ((await quickPickShown())?.title === "dbt S2: target name" ? true : undefined), 10000, "the box for a target name");
+  await cdp.type(name);
+  await sleep(300);
+  const boxShot = shot(`target name ${name}`);
+  await cdp.press("Enter", "Enter", 13);
+  await waitFor(async () => ((await targetLabel()) === `dbt S2 SQL target: ${name}` ? true : undefined), 10000, `the status bar to name ${name}`);
+  return boxShot;
+}
+
+/** Clicks `label` in the menu beside the run button of the editor title. */
+async function clickRunMenu(label) {
+  const arrow = await cdp.workbench(`(() => {
+    const arrow = document.querySelector('.editor-actions .monaco-dropdown-with-primary .dropdown-label') ?? document.querySelector('.editor-actions .monaco-dropdown .dropdown-label');
+    if (!arrow) return false;
+    for (const type of ['mousedown', 'mouseup', 'click']) arrow.dispatchEvent(new MouseEvent(type, { bubbles: true, cancelable: true, button: 0, detail: 1 }));
+    return true;
+  })()`);
+  const actions = await cdp.workbench("[...document.querySelectorAll('.editor-actions .action-item')].map(e => e.className + ' | ' + (e.getAttribute('aria-label') || e.innerText || '').trim())");
+  check(arrow, `no run button in the editor title: ${JSON.stringify(actions)}`);
+  const items = await waitFor(
+    () => cdp.workbench("(() => { const items = [...document.querySelectorAll('.monaco-menu .action-item')].map(i => (i.innerText || '').trim()); return items.length ? items : undefined; })()"),
+    5000,
+    `the run button's menu; the title shows ${JSON.stringify(actions)}`,
+  );
+  // The menu answers the keyboard: a click event on its item is not what its items listen to.
+  let focused = "";
+  for (let i = 0; i <= items.length && !focused.startsWith(label); i++) {
+    await cdp.press("ArrowDown", "ArrowDown", 40);
+    await sleep(150);
+    focused = await cdp.workbench("(document.querySelector('.monaco-menu .action-item.focused')?.innerText || '').trim()");
+  }
+  check(focused.startsWith(label), `no ${label} in the run button's menu: ${JSON.stringify(items)}`);
+  await cdp.press("Enter", "Enter", 13);
+  return items;
+}
+
 async function liveChecks() {
   await step("1 start: offline, the share of certain columns", async () => {
     const text = await waitFor(async () => {
@@ -1134,6 +1258,262 @@ async function liveChecks() {
     check(tooltip, "the tooltip has no line about the columns' age");
     await cdp.hover(5, 5);
     return { status: text, tooltip, shot: shotName0 };
+  });
+
+  // Scratch SQL on a target of its own (steps 18 to 31): the steps after 16, so Go live comes first.
+  const [capped] = golden("result-header-cte-capped").match(/\d+ rows, more exist/);
+  const someRows = String.raw`\d[\d,]* rows?(?:, more exist)?`;
+  const interactive = (entries) => entries.filter((e) => e.channel === "interactive");
+
+  await step("18 Go live again: no question, the yes for going live was kept", async () => {
+    void vscode.commands.executeCommand("dbtS2.goLive");
+    const text = await waitFor(async () => {
+      const dialog = await dialogShown();
+      if (dialog) throw new Error(`asked again: ${dialog.title}`);
+      const t = await statusBarText();
+      return /100\.0% certain · live \(default\)/.test(t) ? t : undefined;
+    }, 90000, "the status bar to read 100.0% certain · live (default)");
+    await sleep(1000);
+    await clearNotifications();
+    return { status: text, shot: shot("18 live again") };
+  });
+
+  await step("19 a scratch SQL file shows the editor's target in the status bar, and the picker lists the targets of the profile", async () => {
+    await open("models/marts/order_payments.sql");
+    await waitFor(async () => ((await targetLabel()) === undefined ? true : undefined), 5000, "the SQL target to stay out of the status bar for a model");
+    await open(SCRATCH_ORDERS);
+    const label = await waitFor(targetLabel, 10000, "the SQL target in the status bar");
+    check(label === "dbt S2 SQL target: default", `the status bar item: ${label}`);
+    check(await clickTargetLabel(), "could not click the SQL target");
+    const pick = await waitFor(async () => {
+      const p = await quickPickShown();
+      return p?.rows.length ? p : undefined;
+    }, 10000, "the target picker");
+    await sleep(500);
+    const shotName = shot("19 target picker");
+    check(pick.title === "dbt S2: run orders.sql on target", `the picker's title: ${pick.title}`);
+    const labels = pick.rows.map((r) => r.label);
+    check(JSON.stringify(labels) === JSON.stringify(["Editor's target", "run", "elsewhere", "loopback", "locked", "Other target…"]), `the picker lists ${JSON.stringify(labels)}`);
+    check(pick.rows[0].description === "default · this file", `the editor's target reads: ${pick.rows[0].description}`);
+    await escape();
+    check((await targetLabel()) === label, `Escape changed the target: ${await targetLabel()}`);
+    return { label, title: pick.title, rows: pick.rows, shot: shotName };
+  });
+
+  await step("20 a target not said yes to asks Run on <host>:<port> as <user>?; No sends nothing and says so", async () => {
+    await open(SCRATCH_ORDERS);
+    await chooseFromStatusBar("loopback");
+    const before = (await statementLog()).length;
+    await runScratchFile(SCRATCH_ORDERS);
+    const dialog = await waitFor(dialogShown, 30000, "the question");
+    const questionShot = shot("20 question");
+    const expected = asRun(golden("run-consent-prompt")).replace(`${LIVE_HOST}:${LIVE_PORT}`, `${ALIAS_HOST}:${LIVE_PORT}`).replaceAll("{target}", "loopback");
+    const shown = `${dialog.title}\n\n${dialog.detail}`;
+    check(dialog.title === `Run on ${ALIAS_HOST}:${LIVE_PORT} as ${LIVE_USER}?`, `the question reads: ${dialog.title}`);
+    check(oneSpace(shown) === oneSpace(expected), `the question reads:\n${shown}\n--- expected:\n${expected}`);
+    check(dialog.buttons.includes("Run on loopback") && dialog.buttons.includes("Cancel"), `buttons: ${dialog.buttons.join(", ")}`);
+    check(await clickDialogButton("Cancel"), "could not click Cancel");
+    const said = await waitFor(() => inResults("(d) => d.querySelector('.state.tone-error')?.innerText"), 15000, "the Results panel to say that nothing ran");
+    await sleep(700);
+    const answeredShot = shot("20 answered no");
+    check(/Not run/.test(said) && said.includes("loopback"), `the Results panel reads: ${said}`);
+    await sleep(1500);
+    const sent = interactive((await statementLog()).slice(before));
+    check(sent.length === 0, `the statement log gained: ${JSON.stringify(sent)}`);
+    return { question: dialog.title, said: oneSpace(said), shots: [questionShot, answeredShot] };
+  });
+
+  await step("21 running again asks again; Run on loopback runs it, and the header names the target", async () => {
+    const before = (await statementLog()).length;
+    await runScratchFile(SCRATCH_ORDERS);
+    const dialog = await waitFor(dialogShown, 30000, "the question asked again");
+    check(dialog.title === `Run on ${ALIAS_HOST}:${LIVE_PORT} as ${LIVE_USER}?`, `the question reads: ${dialog.title}`);
+    check(await clickDialogButton("Run on loopback"), "could not click Run on loopback");
+    const header = await waitForHeader((h) => h.startsWith("orders.sql · line 1 · loopback · "), 30000, "the header of the run on loopback");
+    check(new RegExp(`^orders\\.sql · line 1 · loopback · ${capped} · [\\d.]+ s$`).test(header), `header: ${header}`);
+    await headerWhole(header);
+    await settled();
+    const heads = await inResults("(d) => [...d.querySelectorAll('.head-cell .head-name')].map(h => h.innerText)");
+    check(["order_id", "amount"].every((column) => heads.includes(column)), `the grid's columns: ${JSON.stringify(heads)}`);
+    const sent = await sentSince(before, "`dbt_s2_fixture`.`stg_orders`");
+    return { header, heads, sent: sent.length, shot: shot("21 run on loopback") };
+  });
+
+  await step("22 a second run on that target is not asked about again", async () => {
+    const before = (await statementLog()).length;
+    await runScratchFile(SCRATCH_ORDERS);
+    const sent = await sentSince(before, "`dbt_s2_fixture`.`stg_orders`", true);
+    const header = await headerUnasked((h) => new RegExp(`^orders\\.sql · line 1 · loopback · ${capped} · [\\d.]+ s$`).test(h), "the header of the second run");
+    await settled();
+    return { header, sent: sent.length, shot: shot("22 second run, not asked") };
+  });
+
+  await step("23 a target of the host, port and user of going live runs without a question", async () => {
+    await open(SCRATCH_ORDERS);
+    await chooseFromStatusBar("run");
+    const before = (await statementLog()).length;
+    await runScratchFile(SCRATCH_ORDERS);
+    const sent = await sentSince(before, "`dbt_s2_fixture`.`stg_orders`", true);
+    const header = await headerUnasked((h) => h.startsWith("orders.sql · line 1 · run · "), "the header of the run on run");
+    check(new RegExp(`^orders\\.sql · line 1 · run · ${capped} · [\\d.]+ s$`).test(header), `header: ${header}`);
+    await settled();
+    return { header, sent: sent.length, shot: shot("23 run target, same host") };
+  });
+
+  await step("24 ref follows the chosen target: the table of the model under another database, and the model is not built there", async () => {
+    await open(SCRATCH_ORDERS);
+    await chooseFromStatusBar("elsewhere");
+    const before = (await statementLog()).length;
+    await runScratchFile(SCRATCH_ORDERS);
+    const sent = await sentSince(before, `\`${SCALE_DB}\`.\`stg_orders\``, true);
+    const header = await headerUnasked((h) => h.startsWith("orders.sql · line 1 · elsewhere · "), "the header of the run on elsewhere");
+    check(/^orders\.sql · line 1 · elsewhere · failed after [\d.]+ s$/.test(header), `header: ${header}`);
+    const problem = await waitFor(() => inResults("(d) => d.querySelector('.problem')?.innerText"), 10000, "the problem in the Results panel");
+    await sleep(700);
+    const shotName = shot("24 model not built on elsewhere");
+    const expected = golden("scratch-model-not-built")
+      .replace("dbt_s2_fixture.stg_customers", `${SCALE_DB}.stg_orders`)
+      .replace("model stg_customers", "model stg_orders")
+      .replace("target default", "target elsewhere");
+    check(oneSpace(problem) === oneSpace(expected), `the problem reads:\n${problem}\n--- expected:\n${expected}`);
+    check(!sent.some((e) => e.sql.includes("`dbt_s2_fixture`")), `a statement named the editor's database: ${JSON.stringify(sent)}`);
+    check(/live \(default\)/.test(await statusBarText()), `the editor's target changed: ${await statusBarText()}`);
+    return { header, problem: oneSpace(problem), sent: sent.map((e) => e.sql), shot: shotName };
+  });
+
+  await step("25 the choice is per file: a second scratch file runs on the editor's target", async () => {
+    await open(SCRATCH_PAYMENTS);
+    const label = await waitFor(targetLabel, 10000, "the SQL target in the status bar");
+    check(label === "dbt S2 SQL target: default", `the status bar item of payments.sql: ${label}`);
+    const before = (await statementLog()).length;
+    await runScratchFile(SCRATCH_PAYMENTS);
+    const sent = await sentSince(before, "`dbt_s2_fixture`.`stg_payments`", true);
+    const header = await headerUnasked((h) => h.startsWith("payments.sql · line 1 · default · "), "the header of payments.sql");
+    check(new RegExp(`^payments\\.sql · line 1 · default · ${someRows} · [\\d.]+ s$`).test(header), `header: ${header}`);
+    await settled();
+    const shotName = shot("25 second file on the editor's target");
+    await open(SCRATCH_ORDERS);
+    const first = await waitFor(async () => ((await targetLabel()) === "dbt S2 SQL target: elsewhere" ? true : undefined), 5000, "orders.sql to keep its target");
+    return { header, sent: sent.length, firstFileKeeps: first, shot: shotName };
+  });
+
+  await step("26 Editor's target goes back: the next run names the editor's target, and asks nothing", async () => {
+    await open(SCRATCH_ORDERS);
+    await vscode.commands.executeCommand("workbench.action.showCommands");
+    await waitFor(async () => ((await quickPickShown())?.rows.length ? true : undefined), 10000, "the command palette");
+    await pickQuick("dbt S2: Choose Target for This SQL File");
+    const pick = await waitFor(async () => {
+      const p = await quickPickShown();
+      return p?.title === "dbt S2: run orders.sql on target" && p.rows.length ? p : undefined;
+    }, 10000, "the target picker");
+    await sleep(500);
+    const pickShot = shot("26 picker, elsewhere chosen");
+    check(pick.rows.find((r) => r.label === "elsewhere")?.description === "this file", `the picker marks: ${JSON.stringify(pick.rows)}`);
+    check(pick.rows[0].description === "default", `the editor's target reads: ${pick.rows[0].description}`);
+    await pickQuick("Editor's target");
+    await waitFor(async () => ((await targetLabel()) === "dbt S2 SQL target: default" ? true : undefined), 10000, "the status bar to name default");
+    const before = (await statementLog()).length;
+    await runScratchFile(SCRATCH_ORDERS);
+    const sent = await sentSince(before, "`dbt_s2_fixture`.`stg_orders`", true);
+    const header = await headerUnasked((h) => h.startsWith("orders.sql · line 1 · default · "), "the header of the run on the editor's target");
+    check(new RegExp(`^orders\\.sql · line 1 · default · ${capped} · [\\d.]+ s$`).test(header), `header: ${header}`);
+    await settled();
+    return { header, sent: sent.length, shots: [pickShot, shot("26 back on the editor's target")] };
+  });
+
+  await step("27 Run Statement on Target… in the run button's menu asks for the target, then runs", async () => {
+    const ed = await open(SCRATCH_PAYMENTS);
+    ed.selection = new vscode.Selection(0, 0, 0, 0);
+    await focusEditor();
+    const items = await clickRunMenu("Run Statement on Target…");
+    const pick = await waitFor(async () => {
+      const p = await quickPickShown();
+      return p?.title === "dbt S2: run payments.sql on target" && p.rows.length ? p : undefined;
+    }, 10000, "the target picker");
+    await sleep(500);
+    const pickShot = shot("27 picker from the run menu");
+    const before = (await statementLog()).length;
+    await pickQuick("run");
+    const sent = await sentSince(before, "`dbt_s2_fixture`.`stg_payments`", true);
+    const header = await headerUnasked((h) => h.startsWith("payments.sql · line 1 · run · "), "the header of the run on run");
+    check(new RegExp(`^payments\\.sql · line 1 · run · ${someRows} · [\\d.]+ s$`).test(header), `header: ${header}`);
+    check((await targetLabel()) === "dbt S2 SQL target: run", `the status bar item: ${await targetLabel()}`);
+    await settled();
+    return { menu: items, picker: pick.rows.map((r) => r.label), header, shots: [pickShot, shot("27 run from the menu")] };
+  });
+
+  await step("28 offline, a run on a chosen target is refused with the way to go live, and nothing is sent", async () => {
+    await vscode.commands.executeCommand("dbtS2.goOffline");
+    await waitFor(async () => (/100\.0% certain · offline/.test(await statusBarText()) ? true : undefined), 20000, "the status bar to read offline");
+    const before = (await statementLog()).length;
+    await runScratchFile(SCRATCH_PAYMENTS);
+    check((await targetLabel()) === "dbt S2 SQL target: run", `payments.sql is not on a chosen target: ${await targetLabel()}`);
+    const state = await waitFor(
+      () => inResults("(d) => { const b = [...d.querySelectorAll('button')].find(b => b.innerText.trim() === 'Go Live'); return b ? d.querySelector('.state')?.innerText : undefined; }"),
+      15000,
+      "the Go Live button in the Results panel",
+    );
+    await sleep(700);
+    const shotName = shot("28 offline run refused");
+    check(oneSpace(state).includes(golden("preview-offline")), `the Results panel reads: ${state}`);
+    const dialog = await dialogShown();
+    check(!dialog, `a question was asked: ${dialog?.title}`);
+    await sleep(1500);
+    const sent = interactive((await statementLog()).slice(before));
+    check(sent.length === 0, `the statement log gained: ${JSON.stringify(sent)}`);
+    return { shown: oneSpace(state), shot: shotName };
+  });
+
+  await step("29 Go Live in the Results panel runs the waiting statement on its target", async () => {
+    const before = (await statementLog()).length;
+    check(await clickInResults("Go Live"), "no Go Live button in the Results panel");
+    const header = await waitFor(async () => {
+      const dialog = await dialogShown();
+      if (dialog) throw new Error(`asked: ${dialog.title}`);
+      const h = await resultsHeader();
+      return h && /^payments\.sql · line 1 · run · /.test(h) ? h : undefined;
+    }, 90000, "the header of the run on run after going live");
+    check(new RegExp(`^payments\\.sql · line 1 · run · ${someRows} · [\\d.]+ s$`).test(header), `header: ${header}`);
+    const sent = await sentSince(before, "`dbt_s2_fixture`.`stg_payments`", true);
+    await settled();
+    return { header, sent: sent.length, shot: shot("29 live again, statement run") };
+  });
+
+  await step("30 Other target… takes a name by hand; a target the profile cannot connect to says why, and nothing is sent", async () => {
+    await open(SCRATCH_ORDERS);
+    const inputShot = await chooseTypedTarget("locked");
+    const before = (await statementLog()).length;
+    await runScratchFile(SCRATCH_ORDERS);
+    const said = await waitFor(() => inResults("(d) => d.querySelector('.state.tone-error')?.innerText"), 30000, "the Results panel to say why nothing ran");
+    await sleep(700);
+    const shotName = shot("30 locked target");
+    const expected = golden("missing-variable").replace("Cannot go live:", "Cannot run on target locked:").replace("SINGLESTORE_PASS", "E2E_LOCKED_PASS");
+    check(oneSpace(said).includes(oneSpace(expected)), `the Results panel reads:\n${said}\n--- expected:\n${expected}`);
+    check(!(await dialogShown()), "a question was asked");
+    await sleep(1000);
+    const sent = interactive((await statementLog()).slice(before));
+    check(sent.length === 0, `the statement log gained: ${JSON.stringify(sent)}`);
+    return { said: oneSpace(said), shots: [inputShot, shotName] };
+  });
+
+  await step("31 a name the profile does not have is refused by name, and nothing is sent", async () => {
+    await open(SCRATCH_ORDERS);
+    const inputShot = await chooseTypedTarget("nightly");
+    const before = (await statementLog()).length;
+    await runScratchFile(SCRATCH_ORDERS);
+    const said = await waitFor(
+      () => inResults("(d) => { const t = d.querySelector('.state.tone-error')?.innerText ?? ''; return t.includes('nightly') ? t : undefined; }"),
+      30000,
+      "the Results panel to name nightly",
+    );
+    await sleep(700);
+    const shotName = shot("31 unknown target");
+    check(/Not run|Cannot run/.test(said), `the Results panel reads: ${said}`);
+    check(!(await dialogShown()), "a question was asked");
+    await sleep(1000);
+    const sent = interactive((await statementLog()).slice(before));
+    check(sent.length === 0, `the statement log gained: ${JSON.stringify(sent)}`);
+    return { said: oneSpace(said), shots: [inputShot, shotName] };
   });
 
   await step("17 closing VS Code (checked after exit: no dbt-s2 server left)", async () => ({ servers: api.projects.all().length }));

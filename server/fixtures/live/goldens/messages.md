@@ -356,6 +356,22 @@ The same for a `source`, here `shop.raw_regions`.
 Table 'dbt_s2_fixture.raw_regions' doesn't exist (SingleStore 1146). It is the table of source shop.raw_regions, which was not found on target default.
 ```
 
+## run-consent-prompt
+
+Modal, before a scratch statement runs on a target (`{target}`) whose host, port and user were
+not said yes to yet, for going live or for another target. Button: `Run on {target}`. The yes
+is kept, and counts for going live there too.
+
+```
+Run on 127.0.0.1:3306 as dbt_s2_dev?
+
+Target {target} of profile live_shop, database dbt_s2_fixture.
+
+dbt S2 opens a read-only connection of its own for this target and sends it only the statements you run from a SQL file. It runs your SELECT as written, including any functions it calls. Everything it sends is kept in the statement log.
+
+The password comes from your dbt profile. dbt S2 does not store or show it.
+```
+
 ## refused-statement
 
 Shown in the Results panel in place of rows, with the reason from the guard.
