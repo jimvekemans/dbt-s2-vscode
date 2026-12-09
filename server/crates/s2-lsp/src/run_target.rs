@@ -114,7 +114,7 @@ pub struct OtherTarget {
 /// A target's resolution, kept until the project is read whole again.
 struct KeptTarget {
     full_reads: ReadCount,
-    answer: Result<ResolvedTarget, SharedBuildError>,
+    resolved: ResolvedTarget,
 }
 
 /// How the live worker reaches other targets.
@@ -140,8 +140,8 @@ impl RunTargets {
         }
     }
 
-    /// Asked once per target and full read of the project, a failure included; a
-    /// cancelled look-up is not kept.
+    /// Asked once per target and full read of the project. Only an answer is kept: a
+    /// failure, a time-out or a cancelled look-up is asked again by the next request.
     pub fn resolve(
         &self,
         target: &str,
@@ -151,7 +151,7 @@ impl RunTargets {
         if let Some(kept) = lock(&self.kept).get(target)
             && kept.full_reads == full_reads
         {
-            return kept.answer.clone();
+            return Ok(kept.resolved.clone());
         }
         let cancelled = || token.is_cancelled();
         if cancelled() {
@@ -161,16 +161,19 @@ impl RunTargets {
             target: target.to_string(),
             ..self.ask.clone()
         };
-        let answer = self.connector.resolve_target(&ask, &cancelled);
-        if answer.is_err() && cancelled() {
-            return Err(SharedBuildError::Cancelled);
-        }
+        let resolved =
+            self.connector
+                .resolve_target(&ask, &cancelled)
+                .map_err(|error| match cancelled() {
+                    true => SharedBuildError::Cancelled,
+                    false => error,
+                })?;
         let kept = KeptTarget {
             full_reads,
-            answer: answer.clone(),
+            resolved: resolved.clone(),
         };
         lock(&self.kept).insert(target.to_string(), kept);
-        answer
+        Ok(resolved)
     }
 
     /// The statement with `ref` filled in for the other target, and the connection
@@ -248,8 +251,10 @@ fn find_accepted_details<'a>(
 
 #[cfg(test)]
 mod tests {
+    use std::collections::VecDeque;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
+    use s2_live::SharedBuild;
     use s2_warehouse::{
         CancelOutcome, Channel, FakeWarehouse, QueryLimits, QueryResult, ReadOnlySql,
         ResultShape, SettingValue, Warehouse, WarehouseError,
@@ -489,5 +494,157 @@ mod tests {
         let details =
             find_accepted_details("prod", &accepted("accepted-host"), &status);
         assert_eq!(details.unwrap().host(), "accepted-host");
+    }
+
+    /// Answers each look-up with the next one scripted; may cancel the request it is
+    /// asked for.
+    #[derive(Default)]
+    struct ScriptedConnector {
+        answers: Mutex<VecDeque<Result<ResolvedTarget, SharedBuildError>>>,
+        asked: Mutex<Vec<String>>,
+        cancels: Mutex<Option<Arc<CancelToken>>>,
+    }
+
+    impl WarehouseConnector for ScriptedConnector {
+        fn connect(
+            &self,
+            request: &ConnectRequest,
+        ) -> Result<Arc<dyn Warehouse>, WarehouseError> {
+            Err(WarehouseError::Unreachable {
+                address: request.details.address(),
+                reason: "no warehouse in this test".to_string(),
+            })
+        }
+
+        fn resolve_target(
+            &self,
+            request: &SharedBuildRequest,
+            _cancelled: &dyn Fn() -> bool,
+        ) -> Result<ResolvedTarget, SharedBuildError> {
+            lock(&self.asked).push(request.target.clone());
+            if let Some(token) = lock(&self.cancels).take() {
+                token.cancel();
+            }
+            lock(&self.answers).pop_front().unwrap_or_else(|| {
+                Err(SharedBuildError::Unsupported {
+                    target: request.target.clone(),
+                })
+            })
+        }
+    }
+
+    impl ScriptedConnector {
+        fn answering(
+            answers: Vec<Result<ResolvedTarget, SharedBuildError>>,
+        ) -> Arc<Self> {
+            Arc::new(ScriptedConnector {
+                answers: Mutex::new(answers.into()),
+                ..ScriptedConnector::default()
+            })
+        }
+
+        fn asked(&self) -> Vec<String> {
+            lock(&self.asked).clone()
+        }
+    }
+
+    fn resolved(target: &str) -> ResolvedTarget {
+        ResolvedTarget {
+            build: SharedBuild {
+                target: target.to_string(),
+                relations: BTreeMap::new(),
+            },
+            connection: ready_at("host"),
+        }
+    }
+
+    fn failed(target: &str) -> SharedBuildError {
+        SharedBuildError::Failed {
+            target: target.to_string(),
+            said: "dbt-s2 relations failed".to_string(),
+        }
+    }
+
+    fn run_targets(connector: &Arc<ScriptedConnector>) -> RunTargets {
+        let ask = SharedBuildRequest {
+            project_dir: PathBuf::from("project"),
+            profiles_dir: None,
+            vars: None,
+            target: String::new(),
+            cache_dir: PathBuf::from("cache"),
+        };
+        let pool = TargetPool::new(Arc::new(Mutex::new(None)));
+        RunTargets::new(connector.clone(), ask, Arc::new(pool))
+    }
+
+    #[test]
+    fn a_target_is_asked_once_until_the_project_is_read_again() {
+        let connector =
+            ScriptedConnector::answering(vec![Ok(resolved("a")), Ok(resolved("a"))]);
+        let targets = run_targets(&connector);
+        let token = CancelToken::default();
+        for _ in 0..3 {
+            targets.resolve("a", ReadCount(1), &token).unwrap();
+        }
+        assert_eq!(connector.asked(), ["a"]);
+        targets.resolve("a", ReadCount(2), &token).unwrap();
+        assert_eq!(connector.asked(), ["a", "a"]);
+    }
+
+    #[test]
+    fn each_target_is_kept_under_its_own_name() {
+        let connector =
+            ScriptedConnector::answering(vec![Ok(resolved("a")), Ok(resolved("b"))]);
+        let targets = run_targets(&connector);
+        let token = CancelToken::default();
+        let first = targets.resolve("a", ReadCount(1), &token).unwrap();
+        let second = targets.resolve("b", ReadCount(1), &token).unwrap();
+        let again = targets.resolve("a", ReadCount(1), &token).unwrap();
+        assert_eq!(first.build.target, "a");
+        assert_eq!(second.build.target, "b");
+        assert_eq!(again.build.target, "a");
+        assert_eq!(connector.asked(), ["a", "b"]);
+    }
+
+    #[test]
+    fn a_failed_lookup_is_asked_again() {
+        let connector =
+            ScriptedConnector::answering(vec![Err(failed("a")), Ok(resolved("a"))]);
+        let targets = run_targets(&connector);
+        let token = CancelToken::default();
+        let first = targets.resolve("a", ReadCount(1), &token);
+        assert_eq!(first.unwrap_err(), failed("a"));
+        targets.resolve("a", ReadCount(1), &token).unwrap();
+        targets.resolve("a", ReadCount(1), &token).unwrap();
+        assert_eq!(
+            connector.asked(),
+            ["a", "a"],
+            "the answer is kept, the failure was not"
+        );
+    }
+
+    #[test]
+    fn a_cancelled_lookup_is_not_kept() {
+        let connector =
+            ScriptedConnector::answering(vec![Err(failed("a")), Ok(resolved("a"))]);
+        let targets = run_targets(&connector);
+        let token = Arc::new(CancelToken::default());
+        *lock(&connector.cancels) = Some(token.clone());
+        let cancelled = targets.resolve("a", ReadCount(1), &token);
+        assert_eq!(cancelled.unwrap_err(), SharedBuildError::Cancelled);
+        let fresh = CancelToken::default();
+        targets.resolve("a", ReadCount(1), &fresh).unwrap();
+        assert_eq!(connector.asked(), ["a", "a"]);
+    }
+
+    #[test]
+    fn a_lookup_cancelled_before_it_starts_asks_nobody() {
+        let connector = ScriptedConnector::answering(vec![Ok(resolved("a"))]);
+        let targets = run_targets(&connector);
+        let token = CancelToken::default();
+        token.cancel();
+        let cancelled = targets.resolve("a", ReadCount(1), &token);
+        assert_eq!(cancelled.unwrap_err(), SharedBuildError::Cancelled);
+        assert!(connector.asked().is_empty());
     }
 }
