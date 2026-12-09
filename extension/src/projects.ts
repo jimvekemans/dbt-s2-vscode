@@ -581,13 +581,16 @@ export class Projects implements vscode.Disposable {
     return syncFilters(server.projectDir, this.places(), this.folderDirs());
   }
 
-  /** The one server an open document is sent to, and whether it is scratch SQL there. */
+  /**
+   * The one server an open document is sent to, and whether it is scratch SQL there: SQL that is no file of
+   * a project, or a file of the project that the server runs statement by statement.
+   */
   routeFor(doc: vscode.TextDocument | undefined): { server: ProjectServer; scratch: boolean } | undefined {
     if (!doc) return undefined;
     const place: DocumentPlace = { scheme: doc.uri.scheme, file: doc.uri.scheme === "file" ? doc.uri.fsPath : "", languageId: doc.languageId };
     const route: Route | undefined = routeOf(place, this.places(), this.folderDirs());
     const server = route && this.servers.get(route.projectDir);
-    return server && route ? { server, scratch: route.scratch } : undefined;
+    return server && route ? { server, scratch: route.scratch || this.analysed.isScratch(doc.uri.toString()) } : undefined;
   }
 
   /** The project of the active editor (its scratch SQL included), else the only project. */
@@ -617,7 +620,11 @@ export class Projects implements vscode.Disposable {
       });
       server.onDidChange((s) => this.changed.fire(s));
       server.onDidAnalyse((params) => {
-        if (this.analysed.note(params)) this.lineEvent.fire(params.uri);
+        const wasScratch = this.analysed.isScratch(params.uri);
+        const lineChanged = this.analysed.note(params);
+        const scratchChanged = this.analysed.isScratch(params.uri) !== wasScratch;
+        if (scratchChanged && vscode.window.activeTextEditor?.document.uri.toString() === params.uri) this.updateEditorContext();
+        if (lineChanged || scratchChanged) this.lineEvent.fire(params.uri);
         this.analysedEvent.fire(params);
       });
       server.onDidPlanChange((params) => this.plannedEvent.fire(params));

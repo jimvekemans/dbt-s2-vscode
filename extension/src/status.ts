@@ -1,14 +1,12 @@
 // The status bar item and its quick pick.
 
-import * as fs from "node:fs";
 import * as os from "node:os";
-import * as path from "node:path";
 import * as vscode from "vscode";
 import { DOWNLOADING_TOOLTIP, downloadingStatus } from "./binaryText";
 import { COVERAGE, REINDEX } from "./generated/methods";
 import type { CoverageSummary } from "./generated/CoverageSummary";
 import { powerUserNote } from "./jinjaSql";
-import { listTargets, profileName } from "./profiles";
+import { readProfileTargets } from "./profiles";
 import type { ProjectServer, Projects } from "./projects";
 import { coverageMarkdown } from "./reports";
 import { describeStatus, percent } from "./liveText";
@@ -209,19 +207,8 @@ export class StatusBar implements vscode.Disposable {
   }
 
   private readTargets(server: ProjectServer): { targets: string[]; defaultTarget?: string } {
-    try {
-      const profile = profileName(fs.readFileSync(path.join(server.projectDir, "dbt_project.yml"), "utf8"));
-      if (!profile) return { targets: [] };
-      const setting = vscode.workspace.getConfiguration("dbtS2", server.folder.uri).get<string>("profilesDir")?.trim();
-      const dirs = [setting ? setting.replace(/^~(?=\/|$)/, os.homedir()) : server.projectDir, path.join(os.homedir(), ".dbt")];
-      for (const dir of dirs) {
-        const file = path.resolve(server.folder.uri.fsPath, dir, "profiles.yml");
-        if (fs.existsSync(file)) return listTargets(fs.readFileSync(file, "utf8"), profile);
-      }
-    } catch {
-      // Fall through to typing a target name.
-    }
-    return { targets: [] };
+    const profilesDir = vscode.workspace.getConfiguration("dbtS2", server.folder.uri).get<string>("profilesDir");
+    return readProfileTargets(server.projectDir, profilesDir, server.folder.uri.fsPath, os.homedir());
   }
 
   private async showCoverage(server: ProjectServer): Promise<void> {

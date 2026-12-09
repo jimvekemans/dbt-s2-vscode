@@ -28,13 +28,14 @@ use crate::analysis::Analysis;
 use crate::buffer::describe_panic;
 use crate::check::{CheckDone, CheckJob, run_check};
 use crate::errors::{LiveError, SharedBuildError};
-use crate::live::prepare_response;
+use crate::live::{describe_connection_target, prepare_response};
 use crate::plan::{PlanJob, run_plan};
 use crate::protocol::{
     CellKind, PreviewOutcome, PreviewParams, PreviewProblem, PreviewResult,
     PreviewScope, RenderVariantName, ResultCell, ResultColumn, ResultPage,
 };
 use crate::reports::name_of_variant;
+use crate::run_target::{OtherTarget, RunTargets};
 use crate::scratch_run::ScratchStatement;
 use crate::worker::WorkerEvent;
 use crate::{SharedBuildRequest, WarehouseConnector};
@@ -238,7 +239,16 @@ pub enum LiveCommand {
     Check(Box<CheckJob>),
     Scratch(Box<ScratchJob>),
     Plan(Box<PlanJob>),
+    DescribeTarget(Box<DescribeTargetJob>),
     Shutdown,
+}
+
+/// Where a run on another target would connect, for the consent prompt.
+pub struct DescribeTargetJob {
+    pub id: RequestId,
+    pub target: String,
+    pub full_reads: u64,
+    pub token: Arc<CancelToken>,
 }
 
 /// A statement of a scratch file to run.
@@ -248,7 +258,10 @@ pub struct ScratchJob {
     /// The file's name, for the header.
     pub name: String,
     pub statement: ScratchStatement,
+    /// The editor's target, or the other one it runs on.
     pub target: String,
+    /// Set when it runs on another target than the editor's.
+    pub other: Option<OtherTarget>,
     pub row_limit: u32,
     pub timeout_seconds: u32,
     pub token: Arc<CancelToken>,
@@ -317,6 +330,7 @@ pub fn spawn_live_worker(
     connection: ConnectionSlot,
     kept: KeptSlot,
     shared_builds: SharedBuilds,
+    run_targets: RunTargets,
     events: Sender<WorkerEvent>,
 ) -> std::io::Result<(Sender<LiveCommand>, JoinHandle<()>)> {
     let (commands, received) = crossbeam_channel::unbounded();
@@ -328,6 +342,7 @@ pub fn spawn_live_worker(
                 connection,
                 kept,
                 shared_builds,
+                run_targets,
                 events,
             };
             worker.run(&received)
@@ -339,6 +354,7 @@ struct LiveWorker {
     connection: ConnectionSlot,
     kept: KeptSlot,
     shared_builds: SharedBuilds,
+    run_targets: RunTargets,
     events: Sender<WorkerEvent>,
 }
 
@@ -350,6 +366,7 @@ impl LiveWorker {
                 LiveCommand::Check(job) => (job.id.clone(), Some(job.as_ref())),
                 LiveCommand::Scratch(job) => (job.id.clone(), None),
                 LiveCommand::Plan(job) => (job.id.clone(), None),
+                LiveCommand::DescribeTarget(job) => (job.id.clone(), None),
                 LiveCommand::Shutdown => return,
             };
             let answered = catch_unwind(AssertUnwindSafe(|| match &command {
@@ -357,6 +374,7 @@ impl LiveWorker {
                 LiveCommand::Check(job) => self.answer_check(job),
                 LiveCommand::Scratch(job) => self.answer_scratch(job),
                 LiveCommand::Plan(job) => self.answer_plan(job),
+                LiveCommand::DescribeTarget(job) => self.answer_describe_target(job),
                 LiveCommand::Shutdown => {}
             }));
             if let Err(panic) = answered {
@@ -405,40 +423,27 @@ impl LiveWorker {
 
     fn answer_scratch(&self, job: &ScratchJob) {
         let live = lock(&self.connection).clone();
-        let answer = match (live, prepare_read_only_statement(&job.statement.sql)) {
+        let answer = match (live, &job.other) {
             (None, _) => Err(LiveError::Offline),
-            (Some(_), _) if job.token.is_cancelled() => {
-                let mut result = job.empty_result();
-                result.outcome = PreviewOutcome::Cancelled;
-                result.header = render_result_header(
-                    &job.facts(),
-                    &PreviewEnd::Cancelled {
-                        after: Duration::ZERO,
-                    },
-                );
-                Ok(result)
-            }
-            (Some(_), Err(refusal)) => Err(LiveError::NotReadOnly(refusal)),
-            (Some(live), Ok(statement)) => {
-                let row_limit = job.row_limit as usize;
-                let shaped = shape_statement(&statement, row_limit).statement;
-                let sending = Sending {
-                    statement: &shaped,
-                    facts: job.facts(),
-                    row_limit,
-                    timeout_seconds: u64::from(job.timeout_seconds),
-                    token: &job.token,
-                    result_id: job.result_id,
-                    filled: &job.statement.filled,
-                };
-                Ok(send_statement(
-                    &sending,
-                    &live,
-                    &self.kept,
-                    job.empty_result(),
-                ))
-            }
+            (Some(live), None) => run_scratch(job, &live, &job.statement, &self.kept),
+            (Some(_), Some(other)) => match self.run_targets.prepare(job, other) {
+                Ok((live, statement)) => {
+                    run_scratch(job, &live, &statement, &self.kept)
+                }
+                Err(_) if job.token.is_cancelled() => Ok(cancel_scratch(job)),
+                Err(error) => Err(error),
+            },
         };
+        let response = prepare_response(job.id.clone(), answer);
+        let _ = self.events.send(WorkerEvent::Answer(response));
+    }
+
+    fn answer_describe_target(&self, job: &DescribeTargetJob) {
+        let answer = self
+            .run_targets
+            .resolve(&job.target, job.full_reads, &job.token)
+            .map(|resolved| describe_connection_target(&resolved.connection))
+            .map_err(LiveError::TargetNotResolved);
         let response = prepare_response(job.id.clone(), answer);
         let _ = self.events.send(WorkerEvent::Answer(response));
     }
@@ -513,6 +518,45 @@ impl LiveWorker {
         let response = prepare_response(job.id.clone(), response);
         let _ = events.send(WorkerEvent::Answer(response));
     }
+}
+
+/// The answer to a run cancelled before its statement was sent.
+fn cancel_scratch(job: &ScratchJob) -> PreviewResult {
+    let mut result = job.empty_result();
+    result.outcome = PreviewOutcome::Cancelled;
+    let end = PreviewEnd::Cancelled {
+        after: Duration::ZERO,
+    };
+    result.header = render_result_header(&job.facts(), &end);
+    result
+}
+
+/// Sends the statement through the read-only guard, unless the job was cancelled first.
+fn run_scratch(
+    job: &ScratchJob,
+    live: &LiveConnection,
+    scratch: &ScratchStatement,
+    kept: &KeptSlot,
+) -> Result<PreviewResult, LiveError> {
+    if job.token.is_cancelled() {
+        return Ok(cancel_scratch(job));
+    }
+    let mut result = job.empty_result();
+    result.sql = Some(scratch.sql.clone());
+    let statement =
+        prepare_read_only_statement(&scratch.sql).map_err(LiveError::NotReadOnly)?;
+    let row_limit = job.row_limit as usize;
+    let shaped = shape_statement(&statement, row_limit).statement;
+    let sending = Sending {
+        statement: &shaped,
+        facts: job.facts(),
+        row_limit,
+        timeout_seconds: u64::from(job.timeout_seconds),
+        token: &job.token,
+        result_id: job.result_id,
+        filled: &scratch.filled,
+    };
+    Ok(send_statement(&sending, live, kept, result))
 }
 
 fn prepare_upstream(

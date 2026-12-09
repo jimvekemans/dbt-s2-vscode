@@ -1,7 +1,9 @@
 //! Running scratch SQL: the statement under the cursor, with `ref` and `source` filled
 //! in as the project names them, through the read-only guard.
 
-use s2_draft::{FilledCall, SqlReadiness, TextSpan, prepare_scratch_text};
+use s2_draft::{
+    FilledCall, ProjectNames, SqlReadiness, TextSpan, prepare_scratch_text,
+};
 use s2_sql::{SqlText, split_statements};
 
 use crate::analysis::Analysis;
@@ -47,15 +49,15 @@ pub fn gather_scratch_statements(
     text: &str,
     served: Option<&Analysis>,
 ) -> Vec<ScratchStatement> {
-    read_scratch_statements(text, served).unwrap_or_default()
+    let names = served.map(prepare_project_names).unwrap_or_default();
+    read_scratch_statements(text, &names).unwrap_or_default()
 }
 
 fn read_scratch_statements(
     text: &str,
-    served: Option<&Analysis>,
+    names: &ProjectNames,
 ) -> Result<Vec<ScratchStatement>, NoStatement> {
-    let names = served.map(prepare_project_names).unwrap_or_default();
-    let scratch = prepare_scratch_text(text, &names);
+    let scratch = prepare_scratch_text(text, names);
     if scratch.readiness != SqlReadiness::Ready {
         return Err(NoStatement::JinjaOpen);
     }
@@ -107,7 +109,19 @@ pub fn find_scratch_statement(
     character: u32,
     served: Option<&Analysis>,
 ) -> Result<ScratchStatement, NoStatement> {
-    let statements = read_scratch_statements(text, served)?;
+    let names = served.map(prepare_project_names).unwrap_or_default();
+    find_named_statement(text, line, character, &names)
+}
+
+/// As `find_scratch_statement`, with `ref` and `source` filled in from `names`: those
+/// of another target.
+pub fn find_named_statement(
+    text: &str,
+    line: u32,
+    character: u32,
+    names: &ProjectNames,
+) -> Result<ScratchStatement, NoStatement> {
+    let statements = read_scratch_statements(text, names)?;
     let above = statements.iter().rposition(|statement| {
         (statement.line, statement.character) <= (line, character)
     });

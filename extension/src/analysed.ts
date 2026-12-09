@@ -19,7 +19,7 @@ export function outcomeLine(outcome: TextOutcome | undefined): string | undefine
 
 export class AnalysedTexts {
   /** `lined`: the outcome the tooltip line follows; `waitingForProject` keeps a Jinja line, not `failed`. */
-  private readonly last = new Map<string, { version: number; outcome: TextOutcome; lined: TextOutcome | undefined }>();
+  private readonly last = new Map<string, { version: number; outcome: TextOutcome; lined: TextOutcome | undefined; scratch: boolean }>();
 
   /** Keeps the newest outcome of a file; true when its tooltip line changed. */
   note(params: TextAnalysedParams): boolean {
@@ -27,7 +27,7 @@ export class AnalysedTexts {
     if (known && params.version < known.version) return false;
     const keep = params.outcome === "waitingForProject" && known?.lined !== "failed";
     const lined = keep ? known?.lined : params.outcome;
-    this.last.set(params.uri, { version: params.version, outcome: params.outcome, lined });
+    this.last.set(params.uri, { version: params.version, outcome: params.outcome, lined, scratch: params.scratch });
     return outcomeLine(lined) !== outcomeLine(known?.lined);
   }
 
@@ -40,6 +40,11 @@ export class AnalysedTexts {
 
   outcome(uri: string): TextOutcome | undefined {
     return this.last.get(uri)?.outcome;
+  }
+
+  /** The server runs this file statement by statement: SQL that is no model, snapshot, macro or test. */
+  isScratch(uri: string): boolean {
+    return this.last.get(uri)?.scratch === true;
   }
 
   version(uri: string): number | undefined {

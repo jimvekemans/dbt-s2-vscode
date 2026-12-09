@@ -13,6 +13,7 @@ import { ReportDocuments } from "./reportDocuments";
 import { Checks } from "./check";
 import { QueryPlan } from "./plan";
 import { ResultsPanel } from "./resultsPanel";
+import { RunTargets } from "./runTarget";
 import { StatusBar } from "./status";
 import { ColumnTrace } from "./trace";
 
@@ -35,6 +36,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<DbtS2A
   const trace = new ColumnTrace(projects);
   const changes = new ChangePlaces(projects);
   const runs = new DbtRuns(projects, context.workspaceState);
+  const runTargets = new RunTargets(projects, context.workspaceState, live);
   context.subscriptions.push(
     binaries,
     changes,
@@ -48,7 +50,8 @@ export async function activate(context: vscode.ExtensionContext): Promise<DbtS2A
     trace,
     new Checks(projects),
     new QueryPlan(context.extensionUri, projects),
-    new ResultsPanel(context.extensionUri, projects, live, trace),
+    runTargets,
+    new ResultsPanel(context.extensionUri, projects, live, trace, runTargets),
     new LineagePanel(context.extensionUri, projects),
     new CompiledSqlViews(projects),
     registerImpact(projects, reports),

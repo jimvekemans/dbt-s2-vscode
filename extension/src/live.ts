@@ -25,6 +25,8 @@ import { expandPath } from "./serverPath";
 /** Global state only: a workspace cannot carry a consent. */
 const CONSENTS = "dbtS2.live.consents";
 
+type Ready = Extract<ConnectionTarget, { kind: "ready" }>;
+
 function messageOf(error: unknown): string {
   return (error as Error)?.message ?? String(error);
 }
@@ -81,13 +83,7 @@ export class LiveMode implements vscode.Disposable {
       void vscode.window.showErrorMessage(refusal);
       return;
     }
-    const accepted = this.globalState.get<string[]>(CONSENTS, []);
-    if (!isConsented(accepted, target)) {
-      const prompt = consentPrompt(target);
-      const answer = await vscode.window.showInformationMessage(prompt.message, { modal: true, detail: prompt.detail }, prompt.button);
-      if (answer !== prompt.button) return;
-      await this.globalState.update(CONSENTS, withConsent(accepted, target));
-    }
+    if (!(await this.consentTo(target, consentPrompt(target)))) return;
     const driver = await this.driverFile(server);
     if (!driver) return;
     const params = goLiveParams(target, driver.path);
@@ -106,6 +102,19 @@ export class LiveMode implements vscode.Disposable {
     if (result.connection.message) this.log(server, result.connection.message);
     if (result.sync) await this.showSync(server, result.sync);
     else if (result.syncError) this.fail(server, result.syncError, () => this.syncCatalog(server));
+  }
+
+  /**
+   * True once the user said yes to connecting to this host, port and user, now or before: going live and running
+   * a statement on another target share the answer.
+   */
+  async consentTo(target: Ready, prompt: { message: string; detail: string; button: string }): Promise<boolean> {
+    const accepted = this.globalState.get<string[]>(CONSENTS, []);
+    if (isConsented(accepted, target)) return true;
+    const answer = await vscode.window.showInformationMessage(prompt.message, { modal: true, detail: prompt.detail }, prompt.button);
+    if (answer !== prompt.button) return false;
+    await this.globalState.update(CONSENTS, withConsent(accepted, target));
+    return true;
   }
 
   /** The driver file to name to the server (none: it finds one itself), after fetching it if needed; undefined to stop. */

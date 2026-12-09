@@ -182,6 +182,17 @@
         "icon": "$(play)"
       },
       {
+        "command": "dbtS2.runScratchOnTarget",
+        "title": "Run Statement on Target…",
+        "category": "dbt S2",
+        "icon": "$(database)"
+      },
+      {
+        "command": "dbtS2.chooseRunTarget",
+        "title": "Choose Target for This SQL File",
+        "category": "dbt S2"
+      },
+      {
         "command": "dbtS2.explain",
         "title": "Explain Model",
         "category": "dbt S2",
@@ -308,6 +319,14 @@
           "when": "dbtS2.editorScratch"
         },
         {
+          "command": "dbtS2.runScratchOnTarget",
+          "when": "dbtS2.editorScratch"
+        },
+        {
+          "command": "dbtS2.chooseRunTarget",
+          "when": "dbtS2.editorScratch"
+        },
+        {
           "command": "dbtS2.explain",
           "when": "dbtS2.editorInProject && resourceExtname == .sql || dbtS2.editorScratch"
         },
@@ -402,38 +421,48 @@
       ],
       "editor/title/run": [
         {
+          "command": "dbtS2.runScratch",
+          "when": "dbtS2.editorScratch",
+          "group": "dbtS2@1"
+        },
+        {
+          "command": "dbtS2.runScratchOnTarget",
+          "when": "dbtS2.editorScratch",
+          "group": "dbtS2@2"
+        },
+        {
           "command": "dbtS2.buildModel",
-          "when": "dbtS2.active && resourceExtname == .sql && resourceScheme == file",
+          "when": "dbtS2.active && resourceExtname == .sql && resourceScheme == file && !dbtS2.editorScratch",
           "group": "dbtS2@1"
         },
         {
           "command": "dbtS2.buildWithUpstream",
-          "when": "dbtS2.active && resourceExtname == .sql && resourceScheme == file",
+          "when": "dbtS2.active && resourceExtname == .sql && resourceScheme == file && !dbtS2.editorScratch",
           "group": "dbtS2@2"
         },
         {
           "command": "dbtS2.buildWithDownstream",
-          "when": "dbtS2.active && resourceExtname == .sql && resourceScheme == file",
+          "when": "dbtS2.active && resourceExtname == .sql && resourceScheme == file && !dbtS2.editorScratch",
           "group": "dbtS2@3"
         },
         {
           "command": "dbtS2.buildWithBoth",
-          "when": "dbtS2.active && resourceExtname == .sql && resourceScheme == file",
+          "when": "dbtS2.active && resourceExtname == .sql && resourceScheme == file && !dbtS2.editorScratch",
           "group": "dbtS2@4"
         },
         {
           "command": "dbtS2.runModel",
-          "when": "dbtS2.active && resourceExtname == .sql && resourceScheme == file",
+          "when": "dbtS2.active && resourceExtname == .sql && resourceScheme == file && !dbtS2.editorScratch",
           "group": "dbtS2@5"
         },
         {
           "command": "dbtS2.testModel",
-          "when": "dbtS2.active && resourceExtname == .sql && resourceScheme == file",
+          "when": "dbtS2.active && resourceExtname == .sql && resourceScheme == file && !dbtS2.editorScratch",
           "group": "dbtS2@6"
         },
         {
           "command": "dbtS2.showRuns",
-          "when": "dbtS2.active && resourceExtname == .sql && resourceScheme == file",
+          "when": "dbtS2.active && resourceExtname == .sql && resourceScheme == file && !dbtS2.editorScratch",
           "group": "dbtS2@9"
         }
       ],

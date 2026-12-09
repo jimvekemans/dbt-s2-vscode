@@ -148,10 +148,10 @@ test("the_tooltip_says_when_sql_checks_wait_for_jinja", () => {
   const texts = new AnalysedTexts();
   const uri = "file:///w/shop/models/orders.sql";
   assert.equal(texts.line(uri), undefined);
-  assert.equal(texts.note({ uri, version: 3, outcome: "jinjaIncomplete" }), true);
+  assert.equal(texts.note({ uri, version: 3, outcome: "jinjaIncomplete", scratch: false }), true);
   assert.equal(texts.line(uri), "SQL checks wait until the Jinja of this file is complete.");
-  assert.equal(texts.note({ uri, version: 4, outcome: "jinjaIncomplete" }), false);
-  assert.equal(texts.note({ uri, version: 5, outcome: "tookTooLong" }), true);
+  assert.equal(texts.note({ uri, version: 4, outcome: "jinjaIncomplete", scratch: false }), false);
+  assert.equal(texts.note({ uri, version: 5, outcome: "tookTooLong", scratch: false }), true);
   assert.equal(texts.line(uri), "SQL checks of this file are paused: working out its Jinja took too long.");
   // Nothing for the other two.
   assert.equal(outcomeLine("current"), undefined);
@@ -163,23 +163,40 @@ test("the_tooltip_says_when_sql_checks_wait_for_jinja", () => {
 test("the_line_goes_when_the_file_is_current_again_or_closed", () => {
   const texts = new AnalysedTexts();
   const uri = "file:///w/shop/models/orders.sql";
-  texts.note({ uri, version: 3, outcome: "jinjaIncomplete" });
+  texts.note({ uri, version: 3, outcome: "jinjaIncomplete", scratch: false });
   // An answer about older text does not count.
-  assert.equal(texts.note({ uri, version: 2, outcome: "current" }), false);
+  assert.equal(texts.note({ uri, version: 2, outcome: "current", scratch: false }), false);
   assert.ok(texts.line(uri));
-  assert.equal(texts.note({ uri, version: 4, outcome: "current" }), true);
+  assert.equal(texts.note({ uri, version: 4, outcome: "current", scratch: false }), true);
   assert.equal(texts.line(uri), undefined);
-  texts.note({ uri, version: 5, outcome: "tookTooLong" });
+  texts.note({ uri, version: 5, outcome: "tookTooLong", scratch: false });
   // Waiting for the project says nothing new about the Jinja: the line stays.
-  assert.equal(texts.note({ uri, version: 6, outcome: "waitingForProject" }), false);
+  assert.equal(texts.note({ uri, version: 6, outcome: "waitingForProject", scratch: false }), false);
   assert.equal(texts.line(uri), "SQL checks of this file are paused: working out its Jinja took too long.");
   assert.equal(texts.outcome(uri), "waitingForProject");
-  texts.note({ uri, version: 7, outcome: "jinjaIncomplete" });
+  texts.note({ uri, version: 7, outcome: "jinjaIncomplete", scratch: false });
   assert.equal(texts.closed(uri), true);
   assert.equal(texts.line(uri), undefined);
   assert.equal(texts.closed(uri), false);
   // Opened again: version numbers start over.
-  assert.equal(texts.note({ uri, version: 1, outcome: "jinjaIncomplete" }), true);
+  assert.equal(texts.note({ uri, version: 1, outcome: "jinjaIncomplete", scratch: false }), true);
+});
+
+test("a_file_of_the_project_is_scratch_sql_once_the_server_says_so", () => {
+  const texts = new AnalysedTexts();
+  const uri = "file:///w/shop/scripts/setup.sql";
+  assert.equal(texts.isScratch(uri), false, "nothing heard yet");
+  texts.note({ uri, version: 1, outcome: "current", scratch: true });
+  assert.equal(texts.isScratch(uri), true);
+  // An answer about older text does not count.
+  texts.note({ uri, version: 0, outcome: "current", scratch: false });
+  assert.equal(texts.isScratch(uri), true);
+  // Read again once the project names it a model.
+  texts.note({ uri, version: 1, outcome: "current", scratch: false });
+  assert.equal(texts.isScratch(uri), false);
+  texts.note({ uri, version: 2, outcome: "current", scratch: true });
+  texts.closed(uri);
+  assert.equal(texts.isScratch(uri), false);
 });
 
 test("the_compiled_view_refreshes_when_its_model_was_analysed", () => {
@@ -189,11 +206,11 @@ test("the_compiled_view_refreshes_when_its_model_was_analysed", () => {
     { view: "dbt-s2-compiled:/w/shop/models/orders.full-refresh.compiled.sql", model },
     { view: "dbt-s2-compiled:/w/shop/models/other.compiled.sql", model: "file:///w/shop/models/other.sql" },
   ];
-  assert.deepEqual(compiledViewsToRefresh({ uri: model, version: 9, outcome: "current" }, views), [views[0].view, views[1].view]);
+  assert.deepEqual(compiledViewsToRefresh({ uri: model, version: 9, outcome: "current", scratch: false }, views), [views[0].view, views[1].view]);
   for (const outcome of ["jinjaIncomplete", "tookTooLong", "waitingForProject"] as const) {
-    assert.deepEqual(compiledViewsToRefresh({ uri: model, version: 9, outcome }, views), []);
+    assert.deepEqual(compiledViewsToRefresh({ uri: model, version: 9, outcome, scratch: false }, views), []);
   }
-  assert.deepEqual(compiledViewsToRefresh({ uri: "untitled:Untitled-1", version: 1, outcome: "current" }, views), []);
+  assert.deepEqual(compiledViewsToRefresh({ uri: "untitled:Untitled-1", version: 1, outcome: "current", scratch: false }, views), []);
 });
 
 test("every_setting_in_package_json_is_read_somewhere", () => {

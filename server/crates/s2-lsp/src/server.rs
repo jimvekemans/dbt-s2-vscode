@@ -88,7 +88,9 @@ use crate::preview::{
     CancelToken, ConnectionSlot, KeptSlot, LiveCommand, PREVIEW_OFFLINE, PreviewJob,
     SharedBuilds, prepare_cancelled_before_start, spawn_live_worker,
 };
-use crate::preview::{ScratchJob, describe_scratch_file, refuse_scratch_statement};
+use crate::preview::{
+    DescribeTargetJob, ScratchJob, describe_scratch_file, refuse_scratch_statement,
+};
 use crate::protocol::{
     CellText, CellTextParams, CheckParams, ChunkPlanParams, ChunkPlanView,
     CompiledSqlParams, ConnectionPhase, DbtCommandParams, DbtRunEndedParams,
@@ -99,7 +101,7 @@ use crate::protocol::{
     StatementLog, StatusParams, StatusPhase, TextAnalysedOutcome, TextAnalysedParams,
     TextPosition, TextRange, TraceLevelParams, command, method,
 };
-use crate::protocol::{PlanKind, PlanParams, ScratchRunParams};
+use crate::protocol::{PlanKind, PlanParams, RunTargetParams, ScratchRunParams};
 use crate::reading::{
     ModelView, OnScreen, gather_colours, gather_document_links, gather_folding_ranges,
     gather_highlights, gather_macro_symbols, gather_readers, gather_reads,
@@ -113,6 +115,7 @@ use crate::reports::{
 };
 use crate::routine_places::{PlacesAsk, find_places as find_routine_places};
 use crate::routines::RoutineCache;
+use crate::run_target::{OtherTarget, RunTargets, TargetConnections};
 use crate::scratch::{FileRole, check_scratch_text, find_file_role};
 use crate::scratch_run::{find_scratch_statement, gather_scratch_statements};
 use crate::symbols::answer_workspace_symbols;
@@ -141,6 +144,9 @@ struct State {
     live: LiveState,
     /// `None` until the project is read.
     connection: Option<s2_engine::ConnectionStatus>,
+    /// The driver file the client named when it last went live; a run on another
+    /// target connects with it too.
+    driver_path: Option<PathBuf>,
     relations_to_sync: Vec<s2_live::RelationToSync>,
     cache_dir: PathBuf,
     refreshes: ClientRefreshes,
@@ -352,21 +358,23 @@ pub fn run(
     let (commands, worker) = spawn_worker(options, placeholders, event_sender.clone())
         .map_err(|error| LspError::Io(error.to_string()))?;
     let shared: ConnectionSlot = Arc::new(Mutex::new(None));
+    let targets: TargetConnections = Arc::new(Mutex::new(BTreeMap::new()));
     let kept: KeptSlot = Arc::new(Mutex::new(None));
-    let shared_builds = SharedBuilds::new(
-        connector.clone(),
-        SharedBuildRequest {
-            project_dir: root.clone(),
-            profiles_dir: profiles_dir.clone(),
-            vars: vars.clone(),
-            target: String::new(),
-            cache_dir: cache_dir.clone(),
-        },
-    );
+    let ask = SharedBuildRequest {
+        project_dir: root.clone(),
+        profiles_dir: profiles_dir.clone(),
+        vars: vars.clone(),
+        target: String::new(),
+        cache_dir: cache_dir.clone(),
+    };
+    let shared_builds = SharedBuilds::new(connector.clone(), ask.clone());
+    let run_targets =
+        RunTargets::new(connector.clone(), ask, shared.clone(), targets.clone());
     let (live_commands, live_worker) = spawn_live_worker(
         shared.clone(),
         kept.clone(),
         shared_builds,
+        run_targets,
         event_sender.clone(),
     )
     .map_err(|error| LspError::Io(error.to_string()))?;
@@ -376,6 +384,7 @@ pub fn run(
         event_sender,
         commands.clone(),
         shared,
+        targets,
     )
     .map_err(|error| LspError::Io(error.to_string()))?;
     let mut state = State {
@@ -390,6 +399,7 @@ pub fn run(
             message: None,
         },
         connection: None,
+        driver_path: None,
         relations_to_sync: Vec::new(),
         cache_dir,
         refreshes,
@@ -507,6 +517,11 @@ fn handle_message(
         }
         Message::Request(request) if request.method == method::RUN_SCRATCH => {
             if let Some(response) = start_scratch_run(connection, state, request) {
+                send(connection, response);
+            }
+        }
+        Message::Request(request) if request.method == method::RUN_TARGET => {
+            if let Some(response) = start_run_target(state, request) {
                 send(connection, response);
             }
         }
@@ -649,7 +664,7 @@ fn is_live_request(request: &Request) -> bool {
 /// Answers at once what needs no warehouse; hands the rest to the metadata worker,
 /// which answers later (`None` here).
 fn route_live_request(
-    state: &State,
+    state: &mut State,
     meta: &crossbeam_channel::Sender<MetaCommand>,
     request: Request,
 ) -> Option<Response> {
@@ -706,15 +721,18 @@ fn route_live_request(
                     details.user()
                 ));
             }
-            MetaCommand::GoLive {
+            let driver_path = params
+                .driver_path
+                .filter(|path| !path.is_empty())
+                .map(PathBuf::from);
+            let command = MetaCommand::GoLive {
                 id,
                 details: details.clone(),
-                driver_path: params
-                    .driver_path
-                    .filter(|path| !path.is_empty())
-                    .map(PathBuf::from),
+                driver_path: driver_path.clone(),
                 relations: state.relations_to_sync.clone(),
-            }
+            };
+            state.driver_path = driver_path;
+            command
         }
         method::GO_OFFLINE => MetaCommand::GoOffline { id },
         _ => {
@@ -894,7 +912,8 @@ fn apply_buffer_report(
             buffer.text_only = Some((report.text, diagnostics, scratch));
         }
     }
-    send_text_analysed(connection, &uri, report.version, outcome);
+    let scratch = is_scratch_sql(state, &uri);
+    send_text_analysed(connection, &uri, report.version, outcome, scratch);
     match state.buffers.contains_key(&uri) {
         true => publish_buffer_diagnostics(
             connection,
@@ -1001,11 +1020,13 @@ fn send_text_analysed(
     uri: &str,
     version: i32,
     outcome: TextAnalysedOutcome,
+    scratch: bool,
 ) {
     let params = TextAnalysedParams {
         uri: uri.to_string(),
         version,
         outcome,
+        scratch,
     };
     send(
         connection,
@@ -2091,19 +2112,46 @@ fn start_scratch_run(
             return failed(ErrorCode::RequestFailed, none.describe().to_string());
         }
     };
-    cancel_previews(connection, state);
-    state.next_result_id += 1;
-    let target = state
+    let editor_target = state
         .connection
         .as_ref()
         .and_then(find_target)
         .unwrap_or_default();
+    let (target, other) = match find_other_target(&editor_target, params.target) {
+        None => (editor_target, None),
+        Some(target) => {
+            let Some(accepted) = params.accepted else {
+                let message = format!(
+                    "invalid params for {}: running on target {target} needs the host, \
+                     port and user the user accepted for it.",
+                    request.method
+                );
+                return failed(ErrorCode::InvalidParams, message);
+            };
+            let Some(analysis) = state.analysis.clone() else {
+                let not_ready =
+                    describe_project_not_ready(state.phase, &state.status_message);
+                return failed(ErrorCode::RequestFailed, not_ready.message);
+            };
+            let other = OtherTarget {
+                accepted,
+                text,
+                analysis,
+                driver_path: state.driver_path.clone(),
+                full_reads: state.full_reads,
+            };
+            (target, Some(other))
+        }
+    };
+    cancel_previews(connection, state);
+    state.next_result_id += 1;
     let job = ScratchJob {
         id: id.clone(),
         result_id: state.next_result_id,
         name: describe_scratch_file(&uri),
         statement,
         target,
+        other,
         row_limit: params.row_limit.clamp(1, 5_000),
         timeout_seconds: params.timeout_seconds.clamp(1, 600),
         token: Arc::new(CancelToken::default()),
@@ -2118,6 +2166,55 @@ fn start_scratch_run(
     let _ = state
         .live_commands
         .send(LiveCommand::Scratch(Box::new(job)));
+    None
+}
+
+/// The target a run asks for when it is not the editor's own: none, an empty one and
+/// the editor's mean the live connection.
+fn find_other_target(editor_target: &str, asked: Option<String>) -> Option<String> {
+    let asked = asked?.trim().to_string();
+    (!asked.is_empty() && asked != editor_target).then_some(asked)
+}
+
+/// Where a run on another target would connect: the editor's own target is answered at
+/// once, another one by the live worker once the project is resolved under it.
+fn start_run_target(state: &mut State, request: Request) -> Option<Response> {
+    let id = request.id.clone();
+    let failed = |code: ErrorCode, message: String| {
+        Some(Response::new_err(id.clone(), code as i32, message))
+    };
+    if state.shutdown_requested {
+        return failed(ErrorCode::InvalidRequest, "shutting down".to_string());
+    }
+    let params: RunTargetParams = match serde_json::from_value(request.params) {
+        Ok(params) => params,
+        Err(error) => {
+            let message = format!("invalid params for {}: {error}", request.method);
+            return failed(ErrorCode::InvalidParams, message);
+        }
+    };
+    let Some(status) = &state.connection else {
+        return failed(
+            ErrorCode::RequestFailed,
+            "dbt S2 is still reading the project; try again when it is ready."
+                .to_string(),
+        );
+    };
+    let editor_target = find_target(status).unwrap_or_default();
+    let Some(target) = find_other_target(&editor_target, Some(params.target)) else {
+        let value = serde_json::to_value(describe_connection_target(status));
+        return Some(Response::new_ok(id, value.unwrap_or_default()));
+    };
+    let job = DescribeTargetJob {
+        id: id.clone(),
+        target,
+        full_reads: state.full_reads,
+        token: Arc::new(CancelToken::default()),
+    };
+    state.running.insert(id, job.token.clone());
+    let _ = state
+        .live_commands
+        .send(LiveCommand::DescribeTarget(Box::new(job)));
     None
 }
 

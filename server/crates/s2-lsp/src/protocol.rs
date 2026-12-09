@@ -62,8 +62,13 @@ pub mod method {
     pub const CHECK_MODEL: &str = "dbtS2/checkModel";
     /// [`super::ScratchRunParams`] → [`super::PreviewResult`]: the SELECT on a line of
     /// a scratch SQL file, `ref` and `source` filled in, through the read-only guard.
-    /// Cancelled like a preview; a newer preview or run replaces it.
+    /// Cancelled like a preview; a newer preview or run replaces it. With a `target`
+    /// other than the editor's, it runs on a connection of that target's own.
     pub const RUN_SCRATCH: &str = "dbtS2/runScratch";
+    /// [`super::RunTargetParams`] → [`super::ConnectionTarget`]: where a scratch
+    /// statement run on that target would connect, for the consent prompt. Resolves the
+    /// project under the target in a child process; sends nothing to the warehouse.
+    pub const RUN_TARGET: &str = "dbtS2/runTarget";
     /// [`super::PlanParams`] → [`super::PlanResult`]: SingleStore's plan of the model
     /// or CTE a preview would send, as a tree with flagged steps. Cancelled like a
     /// preview.
@@ -288,6 +293,9 @@ pub struct TextAnalysedParams {
     pub uri: String,
     pub version: i32,
     pub outcome: TextAnalysedOutcome,
+    /// Scratch SQL: an untitled editor, or a `.sql` file outside the project's model,
+    /// test, snapshot, analysis and macro folders. Its statements run one at a time.
+    pub scratch: bool,
 }
 
 /// How the newest text of an open file was read.
@@ -747,6 +755,24 @@ pub struct ScratchRunParams {
     /// As for a preview.
     pub row_limit: u32,
     pub timeout_seconds: u32,
+    /// The dbt target to run on; absent, empty or the editor's own: the live
+    /// connection.
+    #[serde(default)]
+    #[ts(optional)]
+    pub target: Option<String>,
+    /// For another target: the host, port and user the user accepted for it. The run
+    /// is refused when the target now resolves to another one.
+    #[serde(default)]
+    #[ts(optional)]
+    pub accepted: Option<AcceptedTarget>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "RunTargetParams.ts")]
+pub struct RunTargetParams {
+    /// A target of the project's dbt profile.
+    pub target: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -1480,6 +1506,7 @@ pub fn export_typescript(out_dir: &Path) -> Result<(), ts_rs::ExportError> {
     PreviewResult::export_all(&config)?;
     CheckParams::export_all(&config)?;
     ScratchRunParams::export_all(&config)?;
+    RunTargetParams::export_all(&config)?;
     PlanParams::export_all(&config)?;
     PlanResult::export_all(&config)?;
     CheckResult::export_all(&config)?;
@@ -1526,6 +1553,7 @@ fn render_method_names() -> String {
         ("PREVIEW_ROWS", method::PREVIEW_ROWS),
         ("CHECK_MODEL", method::CHECK_MODEL),
         ("RUN_SCRATCH", method::RUN_SCRATCH),
+        ("RUN_TARGET", method::RUN_TARGET),
         ("EXPLAIN_QUERY", method::EXPLAIN_QUERY),
         ("PROFILE_QUERY", method::PROFILE_QUERY),
         ("CELL_TEXT", method::CELL_TEXT),

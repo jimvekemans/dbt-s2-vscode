@@ -1432,6 +1432,10 @@ pub enum RelationsOutputArg {
     Text,
     /// One line of JSON: the target and, by unique id, database and table
     Json,
+    /// As json, with where live mode would connect under the target, its password
+    /// included: for dbt S2's own server, which reads it from a pipe
+    #[value(hide = true)]
+    Editor,
 }
 
 impl Command {
