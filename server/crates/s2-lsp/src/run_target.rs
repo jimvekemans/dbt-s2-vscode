@@ -88,7 +88,9 @@ impl TargetPool {
             let _ = connection.warehouse.close();
             return Err(LiveError::Offline);
         }
-        if let Some(replaced) = open.insert(target.to_string(), connection.clone()) {
+        let replaced = open.insert(target.to_string(), connection.clone());
+        drop(open);
+        if let Some(replaced) = replaced {
             let _ = replaced.warehouse.close();
         }
         Ok(connection)

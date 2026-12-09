@@ -69,12 +69,12 @@ export function runConsentPrompt(target: Ready): { message: string; detail: stri
   };
 }
 
-/** What the Results panel says when the question before a run was not answered with a yes. */
 /** Shown in the status bar while dbt S2 finds out where a target connects, before the question. */
 export function readingTarget(target: string): string {
   return `dbt S2: reading the project under target ${target}`;
 }
 
+/** What the Results panel says when the question before a run was not answered with a yes. */
 export function notSaidYes(target: string): string {
   return `Not run: you did not say yes to target ${target}. Run the statement again to be asked.`;
 }
