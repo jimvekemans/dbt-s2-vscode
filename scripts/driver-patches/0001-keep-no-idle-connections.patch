@@ -3,19 +3,23 @@ Keep no idle connections in the database/sql pool.
 Against singlestore-labs/singlestore-adbc-connector acde89ba4cc520aeb048846e894419c54f2bf6a0.
 
 Why: closing an ADBC connection only hands its *sql.Conn back to the pool, which keeps up to two
-idle connections, and the pool is closed only when the database handle is released. Releasing the
-handle does not close it: driverbase-go's driverbase/database.go, (*database).Close, calls
-DatabaseImplBase.Close (it only shuts the tracing down) instead of the implementation's Close, so
-sqlwrapper's (*databaseImpl).Close, the one that calls db.Close(), never runs. The sessions stayed
-on the server until the process exited. With no idle slot, database/sql closes the physical
-connection when a connection is released.
+idle connections, and the pool is closed only when the database handle is released. In the
+driverbase-go this commit pins (v0.0.0-20260423045143-148150eea03b), releasing the handle does
+not close it either: driverbase/database.go, (*database).Close, calls DatabaseImplBase.Close (it
+only shuts the tracing down) instead of the implementation's Close, so sqlwrapper's
+(*databaseImpl).Close, the one that calls db.Close(), never runs. The sessions stayed on the
+server until the process exited. With no idle slot, database/sql closes the physical connection
+when a connection is released.
 
 Cost: a new session is one more handshake (the connection that the open pings with is not reused),
 and each KILL QUERY of a cancel opens a connection of its own, as it does when the pool has none idle.
 
 Remove when the pinned connector ends a session by itself when its connection is released: the
 live tests of s2-adbc (close_ends_every_session_of_the_warehouse_on_the_server first) then pass on a
-build without this patch.
+build without this patch. driverbase-go's main branch has called the implementation's Close since
+its #164 (May 2026), which the connector did not pin yet on 2026-12-09. That closes the pool when
+the database handle is released; a released connection still idles while the handle lives, so
+it does not make those tests pass by itself.
 
 diff --git a/go/db_factory.go b/go/db_factory.go
 index a3ec770..ba34d6a 100644
