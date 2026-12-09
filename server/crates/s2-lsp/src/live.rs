@@ -20,11 +20,11 @@ use s2_warehouse::{ConnectionDetails, StatementLog, Warehouse, WarehouseError};
 use serde::Serialize;
 
 use crate::errors::LiveError;
-use crate::preview::{ConnectionSlot, LiveConnection};
+use crate::preview::LiveConnection;
 use crate::protocol::{
     ConnectionPhase, ConnectionState, ConnectionTarget, GoLiveResult,
 };
-use crate::run_target::{TargetConnections, close_target_connections};
+use crate::run_target::TargetPool;
 use crate::worker::{ApplyRequest, SyncReply, WorkerCommand, WorkerEvent, answer_sync};
 use crate::{ConnectRequest, WarehouseConnector};
 
@@ -61,8 +61,7 @@ pub fn spawn_meta_worker(
     connector: Arc<dyn WarehouseConnector>,
     events: Sender<WorkerEvent>,
     index: Sender<WorkerCommand>,
-    shared: ConnectionSlot,
-    targets: TargetConnections,
+    pool: Arc<TargetPool>,
 ) -> std::io::Result<(Sender<MetaCommand>, JoinHandle<()>)> {
     let (commands, received) = crossbeam_channel::unbounded();
     let handle = std::thread::Builder::new()
@@ -75,8 +74,7 @@ pub fn spawn_meta_worker(
                 index,
                 warehouse: None,
                 details: None,
-                shared,
-                targets,
+                pool,
             };
             worker.run(&received);
         })?;
@@ -123,10 +121,8 @@ struct MetaWorker {
     index: Sender<WorkerCommand>,
     warehouse: Option<Arc<dyn Warehouse>>,
     details: Option<ConnectionDetails>,
-    /// What the live worker previews on.
-    shared: ConnectionSlot,
-    /// What it runs scratch statements on for other targets; closed with the live one.
-    targets: TargetConnections,
+    /// Holds what the live worker previews on, and its connections to other targets.
+    pool: Arc<TargetPool>,
 }
 
 impl MetaWorker {
@@ -176,7 +172,7 @@ impl MetaWorker {
                 return self.answer(id, Ok(went_live(state)));
             }
         };
-        *lock(&self.shared) = Some(Arc::new(LiveConnection {
+        self.pool.go_live(Arc::new(LiveConnection {
             warehouse: warehouse.clone(),
             details: details.clone(),
         }));
@@ -247,10 +243,7 @@ impl MetaWorker {
     }
 
     fn close(&mut self) {
-        // In this order: the live worker opens a target's connection only while the
-        // live one is there.
-        *lock(&self.shared) = None;
-        close_target_connections(&self.targets);
+        self.pool.go_offline();
         if let Some(warehouse) = self.warehouse.take() {
             let _ = warehouse.close();
         }
@@ -306,12 +299,6 @@ pub fn prepare_response<T: Serialize>(
         }
         Err(error) => error.into_response(id),
     }
-}
-
-fn lock<T>(mutex: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
-    mutex
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
 fn is_refresh_due(cache_dir: &Path, details: &ConnectionDetails) -> bool {

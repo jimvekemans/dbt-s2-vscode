@@ -89,7 +89,8 @@ use crate::preview::{
     SharedBuilds, prepare_cancelled_before_start, spawn_live_worker,
 };
 use crate::preview::{
-    DescribeTargetJob, ScratchJob, describe_scratch_file, refuse_scratch_statement,
+    DescribeTargetJob, RunOn, ScratchJob, describe_scratch_file,
+    refuse_scratch_statement,
 };
 use crate::protocol::{
     CellText, CellTextParams, CheckParams, ChunkPlanParams, ChunkPlanView,
@@ -115,9 +116,11 @@ use crate::reports::{
 };
 use crate::routine_places::{PlacesAsk, find_places as find_routine_places};
 use crate::routines::RoutineCache;
-use crate::run_target::{OtherTarget, RunTargets, TargetConnections};
+use crate::run_target::{OtherTarget, ReadCount, RunTargets, TargetPool};
 use crate::scratch::{FileRole, check_scratch_text, find_file_role};
-use crate::scratch_run::{find_scratch_statement, gather_scratch_statements};
+use crate::scratch_run::{
+    ScratchStatement, find_scratch_statement, gather_scratch_statements,
+};
 use crate::symbols::answer_workspace_symbols;
 use crate::waiting::{Moment, select_published};
 use crate::worker::{
@@ -358,7 +361,7 @@ pub fn run(
     let (commands, worker) = spawn_worker(options, placeholders, event_sender.clone())
         .map_err(|error| LspError::Io(error.to_string()))?;
     let shared: ConnectionSlot = Arc::new(Mutex::new(None));
-    let targets: TargetConnections = Arc::new(Mutex::new(BTreeMap::new()));
+    let pool = Arc::new(TargetPool::new(shared.clone()));
     let kept: KeptSlot = Arc::new(Mutex::new(None));
     let ask = SharedBuildRequest {
         project_dir: root.clone(),
@@ -368,10 +371,9 @@ pub fn run(
         cache_dir: cache_dir.clone(),
     };
     let shared_builds = SharedBuilds::new(connector.clone(), ask.clone());
-    let run_targets =
-        RunTargets::new(connector.clone(), ask, shared.clone(), targets.clone());
+    let run_targets = RunTargets::new(connector.clone(), ask, pool.clone());
     let (live_commands, live_worker) = spawn_live_worker(
-        shared.clone(),
+        shared,
         kept.clone(),
         shared_builds,
         run_targets,
@@ -383,8 +385,7 @@ pub fn run(
         connector,
         event_sender,
         commands.clone(),
-        shared,
-        targets,
+        pool,
     )
     .map_err(|error| LspError::Io(error.to_string()))?;
     let mut state = State {
@@ -912,8 +913,13 @@ fn apply_buffer_report(
             buffer.text_only = Some((report.text, diagnostics, scratch));
         }
     }
-    let scratch = is_scratch_sql(state, &uri);
-    send_text_analysed(connection, &uri, report.version, outcome, scratch);
+    let analysed = TextAnalysedParams {
+        uri: uri.clone(),
+        version: report.version,
+        outcome,
+        scratch: is_scratch_sql(state, &uri),
+    };
+    send_text_analysed(connection, analysed);
     match state.buffers.contains_key(&uri) {
         true => publish_buffer_diagnostics(
             connection,
@@ -1015,19 +1021,7 @@ fn describe_text_outcome(outcome: &BufferOutcome) -> TextAnalysedOutcome {
     }
 }
 
-fn send_text_analysed(
-    connection: &Connection,
-    uri: &str,
-    version: i32,
-    outcome: TextAnalysedOutcome,
-    scratch: bool,
-) {
-    let params = TextAnalysedParams {
-        uri: uri.to_string(),
-        version,
-        outcome,
-        scratch,
-    };
+fn send_text_analysed(connection: &Connection, params: TextAnalysedParams) {
     send(
         connection,
         Notification::new(method::TEXT_ANALYSED.to_string(), params),
@@ -2008,10 +2002,11 @@ fn start_plan(
     let of = match is_scratch_sql(state, &uri) {
         true => {
             let text = read_text_on_screen(state, &uri);
-            let line = params.line.unwrap_or_default();
-            let character = params.character.unwrap_or_default();
-            let found =
-                find_scratch_statement(&text, line, character, state.analysis.as_ref());
+            let at = Utf16Position {
+                line: params.line.unwrap_or_default(),
+                character: params.character.unwrap_or_default(),
+            };
+            let found = find_scratch_statement(&text, at, state.analysis.as_ref());
             let statement = match found {
                 Ok(statement) => statement,
                 Err(none) => {
@@ -2082,91 +2077,127 @@ fn start_scratch_run(
     let failed = |code: ErrorCode, message: String| {
         Some(Response::new_err(id.clone(), code as i32, message))
     };
-    if state.shutdown_requested {
-        return failed(ErrorCode::InvalidRequest, "shutting down".to_string());
-    }
-    let params: ScratchRunParams = match serde_json::from_value(request.params) {
+    let params = match read_scratch_run_params(state, request) {
         Ok(params) => params,
-        Err(error) => {
-            let message = format!("invalid params for {}: {error}", request.method);
-            return failed(ErrorCode::InvalidParams, message);
-        }
+        Err((code, message)) => return failed(code, message),
     };
-    if state.live.phase != ConnectionPhase::Live {
-        return failed(ErrorCode::RequestFailed, PREVIEW_OFFLINE.to_string());
-    }
-    let uri = params.text_document.uri.clone();
-    if let Some(refusal) = refuse_scratch_file(state, &uri) {
-        return failed(ErrorCode::RequestFailed, refusal);
-    }
-    let text = read_text_on_screen(state, &uri);
-    let found = find_scratch_statement(
-        &text,
-        params.line,
-        params.character,
-        state.analysis.as_ref(),
-    );
-    let statement = match found {
+    let text = read_text_on_screen(state, &params.text_document.uri);
+    let at = Utf16Position {
+        line: params.line,
+        character: params.character,
+    };
+    let statement = match find_scratch_statement(&text, at, state.analysis.as_ref()) {
         Ok(statement) => statement,
         Err(none) => {
             return failed(ErrorCode::RequestFailed, none.describe().to_string());
         }
     };
-    let editor_target = state
-        .connection
-        .as_ref()
-        .and_then(find_target)
-        .unwrap_or_default();
-    let (target, other) = match find_other_target(&editor_target, params.target) {
-        None => (editor_target, None),
-        Some(target) => {
-            let Some(accepted) = params.accepted else {
-                let message = format!(
-                    "invalid params for {}: running on target {target} needs the host, \
-                     port and user the user accepted for it.",
-                    request.method
-                );
-                return failed(ErrorCode::InvalidParams, message);
-            };
-            let Some(analysis) = state.analysis.clone() else {
-                let not_ready =
-                    describe_project_not_ready(state.phase, &state.status_message);
-                return failed(ErrorCode::RequestFailed, not_ready.message);
-            };
-            let other = OtherTarget {
-                accepted,
-                text,
-                analysis,
-                driver_path: state.driver_path.clone(),
-                full_reads: state.full_reads,
-            };
-            (target, Some(other))
-        }
+    let run_on = match prepare_run_on(state, &params, text) {
+        Ok(run_on) => run_on,
+        Err((code, message)) => return failed(code, message),
     };
     cancel_previews(connection, state);
-    state.next_result_id += 1;
-    let job = ScratchJob {
-        id: id.clone(),
-        result_id: state.next_result_id,
-        name: describe_scratch_file(&uri),
-        statement,
-        target,
-        other,
-        row_limit: params.row_limit.clamp(1, 5_000),
-        timeout_seconds: params.timeout_seconds.clamp(1, 600),
-        token: Arc::new(CancelToken::default()),
-    };
+    let job = prepare_scratch_job(state, id.clone(), &params, statement, run_on);
     if let Some(answer) = refuse_scratch_statement(&job) {
-        return Some(Response::new_ok(
-            id,
-            serde_json::to_value(answer).unwrap_or_default(),
-        ));
+        return Some(respond_with(id, answer));
     }
     state.running.insert(id, job.token.clone());
     let _ = state
         .live_commands
         .send(LiveCommand::Scratch(Box::new(job)));
     None
+}
+
+/// The params of a run, once the server is up, live, and the file is one to run.
+fn read_scratch_run_params(
+    state: &State,
+    request: Request,
+) -> Result<ScratchRunParams, (ErrorCode, String)> {
+    if state.shutdown_requested {
+        return Err((ErrorCode::InvalidRequest, "shutting down".to_string()));
+    }
+    let params: ScratchRunParams =
+        serde_json::from_value(request.params).map_err(|error| {
+            let message = format!("invalid params for {}: {error}", request.method);
+            (ErrorCode::InvalidParams, message)
+        })?;
+    if state.live.phase != ConnectionPhase::Live {
+        return Err((ErrorCode::RequestFailed, PREVIEW_OFFLINE.to_string()));
+    }
+    match refuse_scratch_file(state, &params.text_document.uri) {
+        Some(refusal) => Err((ErrorCode::RequestFailed, refusal)),
+        None => Ok(params),
+    }
+}
+
+/// The editor's live connection, or the other target the run asks for, once the
+/// person has said where it connects.
+fn prepare_run_on(
+    state: &State,
+    params: &ScratchRunParams,
+    text: String,
+) -> Result<RunOn, (ErrorCode, String)> {
+    let editor_target = state
+        .connection
+        .as_ref()
+        .and_then(find_target)
+        .unwrap_or_default();
+    let Some(target) = find_other_target(&editor_target, params.target.clone()) else {
+        return Ok(RunOn::Editor {
+            target: editor_target,
+        });
+    };
+    let Some(accepted) = params.accepted.clone() else {
+        let message = format!(
+            "invalid params for {}: running on target {target} needs the host, port and \
+             user the user accepted for it.",
+            method::RUN_SCRATCH
+        );
+        return Err((ErrorCode::InvalidParams, message));
+    };
+    let Some(analysis) = state.analysis.clone() else {
+        let not_ready = describe_project_not_ready(state.phase, &state.status_message);
+        return Err((ErrorCode::RequestFailed, not_ready.message));
+    };
+    Ok(RunOn::Elsewhere(OtherTarget {
+        target,
+        accepted,
+        text,
+        analysis,
+        driver_path: state.driver_path.clone(),
+        full_reads: ReadCount(state.full_reads),
+    }))
+}
+
+fn prepare_scratch_job(
+    state: &mut State,
+    id: RequestId,
+    params: &ScratchRunParams,
+    statement: ScratchStatement,
+    run_on: RunOn,
+) -> ScratchJob {
+    state.next_result_id += 1;
+    ScratchJob {
+        id,
+        result_id: state.next_result_id,
+        name: describe_scratch_file(&params.text_document.uri),
+        statement,
+        run_on,
+        row_limit: params.row_limit.clamp(1, 5_000),
+        timeout_seconds: params.timeout_seconds.clamp(1, 600),
+        token: Arc::new(CancelToken::default()),
+    }
+}
+
+/// The answer with `value` as its result; an internal error when it cannot be written
+/// as JSON.
+fn respond_with(id: RequestId, value: impl Serialize) -> Response {
+    match serde_json::to_value(value) {
+        Ok(value) => Response::new_ok(id, value),
+        Err(error) => {
+            Response::new_err(id, ErrorCode::InternalError as i32, error.to_string())
+        }
+    }
 }
 
 /// The target a run asks for when it is not the editor's own: none, an empty one and
@@ -2202,13 +2233,12 @@ fn start_run_target(state: &mut State, request: Request) -> Option<Response> {
     };
     let editor_target = find_target(status).unwrap_or_default();
     let Some(target) = find_other_target(&editor_target, Some(params.target)) else {
-        let value = serde_json::to_value(describe_connection_target(status));
-        return Some(Response::new_ok(id, value.unwrap_or_default()));
+        return Some(respond_with(id, describe_connection_target(status)));
     };
     let job = DescribeTargetJob {
         id: id.clone(),
         target,
-        full_reads: state.full_reads,
+        full_reads: ReadCount(state.full_reads),
         token: Arc::new(CancelToken::default()),
     };
     state.running.insert(id, job.token.clone());
@@ -2788,7 +2818,7 @@ fn prepare_scratch_lenses(state: &State, uri: &str) -> Vec<CodeLens> {
     gather_scratch_statements(&text, state.analysis.as_ref())
         .into_iter()
         .flat_map(|statement| {
-            let (line, character) = (statement.line, statement.character);
+            let Utf16Position { line, character } = statement.position;
             [
                 lens(line, character, "Run", command::RUN_SCRATCH),
                 lens(line, character, "Explain", command::EXPLAIN),
@@ -4151,5 +4181,28 @@ mod tests {
             Verdict::Read,
             "a file that is read goes on"
         );
+    }
+
+    struct CannotBeWritten;
+
+    impl Serialize for CannotBeWritten {
+        fn serialize<S: serde::Serializer>(&self, _: S) -> Result<S::Ok, S::Error> {
+            Err(serde::ser::Error::custom("no way to write this"))
+        }
+    }
+
+    #[test]
+    fn a_result_that_cannot_be_written_is_answered_as_an_error_not_as_null() {
+        let response = respond_with(RequestId::from(5), CannotBeWritten);
+        let error = response.response_result.expect_err("an error answer");
+        assert_eq!(error.code, ErrorCode::InternalError as i32);
+        assert!(error.message.contains("no way to write this"), "{error:?}");
+    }
+
+    #[test]
+    fn a_result_that_can_be_written_is_answered_as_it_is() {
+        let response = respond_with(RequestId::from(5), vec![1, 2]);
+        let result = response.response_result.expect("an answer");
+        assert_eq!(result, serde_json::json!([1, 2]));
     }
 }

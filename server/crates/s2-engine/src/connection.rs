@@ -54,6 +54,12 @@ impl ConnectionStatus {
 
     /// Why live mode cannot start, in the words the user reads; `None` when ready.
     pub fn describe_refusal(&self) -> Option<String> {
+        let reason = self.describe_refusal_reason()?;
+        Some(format!("Cannot go live: {reason}"))
+    }
+
+    /// The refusal without its opening, for a sentence of its own to open with.
+    pub fn describe_refusal_reason(&self) -> Option<String> {
         match self {
             ConnectionStatus::Ready(_) => None,
             ConnectionStatus::NeedsVariables(names) => {
@@ -62,8 +68,7 @@ impl ConnectionStatus {
                     _ => "are",
                 };
                 Some(format!(
-                    "Cannot go live: the dbt profile needs {}, which {verb} not set. \
-                     {EDITOR_READS}",
+                    "the dbt profile needs {}, which {verb} not set. {EDITOR_READS}",
                     join_names(names)
                 ))
             }
@@ -72,8 +77,8 @@ impl ConnectionStatus {
                 target,
                 adapter_type,
             } => Some(format!(
-                "Cannot go live: target {target} of profile {profile} is of type \
-                 {adapter_type}. dbt S2 connects to SingleStore only."
+                "target {target} of profile {profile} is of type {adapter_type}. dbt S2 \
+                 connects to SingleStore only."
             )),
         }
     }
@@ -313,6 +318,28 @@ mod tests {
             one.describe_refusal_on_the_command_line().unwrap(),
             golden("missing-variable-cli")
         );
+    }
+
+    #[test]
+    fn a_refusal_is_its_reason_behind_the_words_cannot_go_live() {
+        let ready = ConnectionStatus::Ready(ConnectionDetails::for_target("shop", "a"));
+        assert_eq!(ready.describe_refusal_reason(), None);
+        let refused = [
+            ConnectionStatus::NeedsVariables(vec!["A".to_string(), "B".to_string()]),
+            ConnectionStatus::NotSingleStore {
+                profile: "shop".to_string(),
+                target: "a".to_string(),
+                adapter_type: "postgres".to_string(),
+            },
+        ];
+        for status in refused {
+            let reason = status.describe_refusal_reason().unwrap();
+            assert!(!reason.starts_with("Cannot"), "{reason}");
+            assert_eq!(
+                status.describe_refusal().unwrap(),
+                format!("Cannot go live: {reason}")
+            );
+        }
     }
 
     #[test]

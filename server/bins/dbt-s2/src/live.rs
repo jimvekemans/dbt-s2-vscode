@@ -65,7 +65,6 @@ impl WarehouseConnector for AdbcConnector {
             cache_dir: &request.cache_dir,
         };
         crate::relations::read_shared_build(&ask, cancelled)
-            .map_err(SharedBuildError::Failed)
     }
 
     fn resolve_target(
@@ -80,8 +79,7 @@ impl WarehouseConnector for AdbcConnector {
             target: &request.target,
             cache_dir: &request.cache_dir,
         };
-        let (build, connection) = crate::relations::resolve_target(&ask, cancelled)
-            .map_err(SharedBuildError::Failed)?;
+        let (build, connection) = crate::relations::resolve_target(&ask, cancelled)?;
         Ok(ResolvedTarget { build, connection })
     }
 }

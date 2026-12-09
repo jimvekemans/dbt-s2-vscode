@@ -9,6 +9,7 @@ use s2_project::ProjectError;
 use s2_warehouse::{NotReadOnly, WarehouseError};
 
 use crate::preview::PREVIEW_OFFLINE;
+use crate::scratch_run::NoStatement;
 
 /// A live request (preview, check, explain, profile, scratch run, sync) with no
 /// result.
@@ -45,9 +46,11 @@ pub enum LiveError {
     /// The project could not be resolved under the target a statement was to run on.
     #[error("Not run: {0}")]
     TargetNotResolved(SharedBuildError),
-    /// A run on another target refused, in the words the person reads.
-    #[error("{0}")]
-    RunRefused(String),
+    /// The target a statement was to run on cannot be connected to.
+    #[error("Cannot run on target {target}: {reason}")]
+    TargetRefused { target: String, reason: String },
+    #[error("{}", .0.describe())]
+    NoStatement(NoStatement),
     #[error(
         "Not run: target {target} now connects to {address} as {user}, not where you \
          said yes to. Run the statement again to be asked."
@@ -65,16 +68,37 @@ impl LiveError {
     }
 }
 
-/// Why the models of the fallback target cannot be read.
+/// Why the models of another target cannot be read. The look-up runs in another
+/// process, `dbt-s2 relations`.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum SharedBuildError {
     #[error("the look-up was cancelled")]
     Cancelled,
     #[error("this server cannot read the shared build of target {target}")]
     Unsupported { target: String },
-    /// The look-up runs in another process: its own words.
-    #[error("{0}")]
-    Failed(String),
+    #[error("cannot find the dbt-s2 program: {reason}")]
+    NoProgram { reason: String },
+    #[error("cannot start dbt-s2 relations: {reason}")]
+    NotStarted { reason: String },
+    #[error("cannot read what dbt-s2 relations writes: {reason}")]
+    NotRead { reason: String },
+    #[error("dbt-s2 relations gave no answer within {seconds} s and was stopped")]
+    TimedOut { seconds: u64 },
+    #[error("target {target} not found in profile {profile}")]
+    NoSuchTarget { target: String, profile: String },
+    /// `said` is the last line the child wrote on its standard error.
+    #[error("cannot resolve the project under target {target}: {said}")]
+    Failed { target: String, said: String },
+    #[error(
+        "cannot resolve the project under target {target}: dbt-s2 relations did not \
+         say where to connect"
+    )]
+    NoConnection { target: String },
+    #[error(
+        "cannot resolve the project under target {target}: dbt-s2 relations wrote a \
+         list it cannot read"
+    )]
+    UnreadableList { target: String },
 }
 
 /// A dbt command that cannot be composed, or a run whose end cannot be read.

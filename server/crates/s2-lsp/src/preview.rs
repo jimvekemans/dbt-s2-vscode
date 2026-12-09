@@ -29,13 +29,14 @@ use crate::buffer::describe_panic;
 use crate::check::{CheckDone, CheckJob, run_check};
 use crate::errors::{LiveError, SharedBuildError};
 use crate::live::{describe_connection_target, prepare_response};
+use crate::locks::lock;
 use crate::plan::{PlanJob, run_plan};
 use crate::protocol::{
     CellKind, PreviewOutcome, PreviewParams, PreviewProblem, PreviewResult,
     PreviewScope, RenderVariantName, ResultCell, ResultColumn, ResultPage,
 };
 use crate::reports::name_of_variant;
-use crate::run_target::{OtherTarget, RunTargets};
+use crate::run_target::{OtherTarget, ReadCount, RunTargets};
 use crate::scratch_run::ScratchStatement;
 use crate::worker::WorkerEvent;
 use crate::{SharedBuildRequest, WarehouseConnector};
@@ -247,7 +248,7 @@ pub enum LiveCommand {
 pub struct DescribeTargetJob {
     pub id: RequestId,
     pub target: String,
-    pub full_reads: u64,
+    pub full_reads: ReadCount,
     pub token: Arc<CancelToken>,
 }
 
@@ -257,23 +258,39 @@ pub struct ScratchJob {
     pub result_id: u32,
     /// The file's name, for the header.
     pub name: String,
+    /// As the editor's target names the models.
     pub statement: ScratchStatement,
-    /// The editor's target, or the other one it runs on.
-    pub target: String,
-    /// Set when it runs on another target than the editor's.
-    pub other: Option<OtherTarget>,
+    pub run_on: RunOn,
     pub row_limit: u32,
     pub timeout_seconds: u32,
     pub token: Arc<CancelToken>,
+}
+
+/// Where a scratch statement runs.
+pub enum RunOn {
+    /// The editor's live connection, under the editor's target.
+    Editor {
+        target: String,
+    },
+    Elsewhere(OtherTarget),
+}
+
+impl RunOn {
+    pub fn target(&self) -> &str {
+        match self {
+            RunOn::Editor { target } => target,
+            RunOn::Elsewhere(other) => &other.target,
+        }
+    }
 }
 
 impl ScratchJob {
     /// `scratch.sql · line 3 · default`, then how it ended.
     fn facts(&self) -> HeaderFacts {
         HeaderFacts {
-            model: format!("{} · line {}", self.name, self.statement.line + 1),
+            model: format!("{} · line {}", self.name, self.statement.position.line + 1),
             cte: None,
-            target: self.target.clone(),
+            target: self.run_on.target().to_string(),
             variant: None,
             substitutions: None,
             saved: SavedState::Saved,
@@ -288,7 +305,7 @@ impl ScratchJob {
             model: self.name.clone(),
             node: None,
             cte: None,
-            target: self.target.clone(),
+            target: self.run_on.target().to_string(),
             variant: RenderVariantName::Normal,
             variants: Vec::new(),
             row_limit: self.row_limit,
@@ -423,16 +440,20 @@ impl LiveWorker {
 
     fn answer_scratch(&self, job: &ScratchJob) {
         let live = lock(&self.connection).clone();
-        let answer = match (live, &job.other) {
+        let answer = match (live, &job.run_on) {
             (None, _) => Err(LiveError::Offline),
-            (Some(live), None) => run_scratch(job, &live, &job.statement, &self.kept),
-            (Some(_), Some(other)) => match self.run_targets.prepare(job, other) {
-                Ok((live, statement)) => {
-                    run_scratch(job, &live, &statement, &self.kept)
+            (Some(live), RunOn::Editor { .. }) => {
+                run_scratch(job, &live, &job.statement, &self.kept)
+            }
+            (Some(_), RunOn::Elsewhere(other)) => {
+                match self.run_targets.prepare(job, other) {
+                    Ok((live, statement)) => {
+                        run_scratch(job, &live, &statement, &self.kept)
+                    }
+                    Err(_) if job.token.is_cancelled() => Ok(cancel_scratch(job)),
+                    Err(error) => Err(error),
                 }
-                Err(_) if job.token.is_cancelled() => Ok(cancel_scratch(job)),
-                Err(error) => Err(error),
-            },
+            }
         };
         let response = prepare_response(job.id.clone(), answer);
         let _ = self.events.send(WorkerEvent::Answer(response));
@@ -1068,12 +1089,6 @@ pub fn convert_page(page: s2_live::ResultPage) -> ResultPage {
             })
             .collect(),
     }
-}
-
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
 fn wait<'a, T>(
