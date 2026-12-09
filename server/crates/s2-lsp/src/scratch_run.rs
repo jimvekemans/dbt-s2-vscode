@@ -4,7 +4,7 @@
 use s2_draft::{
     FilledCall, ProjectNames, SqlReadiness, TextSpan, prepare_scratch_text,
 };
-use s2_sql::{SqlText, split_statements};
+use s2_sql::{SqlText, Utf16Position, split_statements};
 
 use crate::analysis::Analysis;
 use crate::scratch::prepare_project_names;
@@ -14,9 +14,8 @@ use crate::scratch::prepare_project_names;
 pub struct ScratchStatement {
     /// With `ref` and `source` filled in.
     pub sql: String,
-    /// Where its first word is in the file, 0-based; the character in UTF-16 units.
-    pub line: u32,
-    pub character: u32,
+    /// Where its first word is in the file.
+    pub position: Utf16Position,
     /// It holds Jinja other than `ref` and `source`, which a scratch file does not fill in.
     pub has_other_jinja: bool,
     /// Each `ref` and `source` filled in: the relation as SQL, and what it names.
@@ -87,11 +86,9 @@ fn read_scratch_statements(
                     (relation, name.call.clone())
                 })
                 .collect();
-            let position = original.utf16_position(start);
             ScratchStatement {
                 sql: statement.text,
-                line: position.line,
-                character: position.character,
+                position: original.utf16_position(start),
                 has_other_jinja,
                 filled,
             }
@@ -105,28 +102,28 @@ fn read_scratch_statements(
 /// only for a file without any statement.
 pub fn find_scratch_statement(
     text: &str,
-    line: u32,
-    character: u32,
+    at: Utf16Position,
     served: Option<&Analysis>,
 ) -> Result<ScratchStatement, NoStatement> {
     let names = served.map(prepare_project_names).unwrap_or_default();
-    find_named_statement(text, line, character, &names)
+    find_named_statement(text, at, &names)
 }
 
 /// As `find_scratch_statement`, with `ref` and `source` filled in from `names`: those
 /// of another target.
 pub fn find_named_statement(
     text: &str,
-    line: u32,
-    character: u32,
+    at: Utf16Position,
     names: &ProjectNames,
 ) -> Result<ScratchStatement, NoStatement> {
     let statements = read_scratch_statements(text, names)?;
-    let above = statements.iter().rposition(|statement| {
-        (statement.line, statement.character) <= (line, character)
-    });
-    let at = above.unwrap_or(0);
-    statements.into_iter().nth(at).ok_or(NoStatement::Empty)
+    let above = statements
+        .iter()
+        .rposition(|statement| statement.position <= at);
+    statements
+        .into_iter()
+        .nth(above.unwrap_or(0))
+        .ok_or(NoStatement::Empty)
 }
 
 #[cfg(test)]
@@ -134,7 +131,7 @@ mod tests {
     use super::*;
 
     fn run_at(text: &str, line: u32, character: u32) -> Option<String> {
-        find_scratch_statement(text, line, character, None)
+        find_scratch_statement(text, Utf16Position { line, character }, None)
             .ok()
             .map(|statement| statement.sql)
     }
@@ -165,12 +162,16 @@ mod tests {
             "below the last"
         );
         assert_eq!(run_at("-- nothing to run\n\n", 1, 0), None);
+        let start = Utf16Position {
+            line: 0,
+            character: 0,
+        };
         assert_eq!(
-            find_scratch_statement("-- nothing to run\n\n", 1, 0, None),
+            find_scratch_statement("-- nothing to run\n\n", start, None),
             Err(NoStatement::Empty)
         );
         assert_eq!(
-            find_scratch_statement("select 1;\nselect {{ ref('a'\n", 0, 0, None),
+            find_scratch_statement("select 1;\nselect {{ ref('a'\n", start, None),
             Err(NoStatement::JinjaOpen)
         );
     }

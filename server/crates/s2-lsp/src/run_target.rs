@@ -95,20 +95,25 @@ impl TargetPool {
     }
 }
 
+/// How often the project was read whole: what is kept about a target is asked again
+/// after.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ReadCount(pub u64);
+
 /// What a run on another target needs besides the statement the editor's names give.
 pub struct OtherTarget {
+    pub target: String,
     pub accepted: AcceptedTarget,
     /// The file's text, to fill in `ref` again with the target's names.
     pub text: String,
     pub analysis: Analysis,
     pub driver_path: Option<PathBuf>,
-    /// How often the project was read whole: a target is resolved again after.
-    pub full_reads: u64,
+    pub full_reads: ReadCount,
 }
 
 /// A target's resolution, kept until the project is read whole again.
 struct KeptTarget {
-    full_reads: u64,
+    full_reads: ReadCount,
     answer: Result<ResolvedTarget, SharedBuildError>,
 }
 
@@ -140,7 +145,7 @@ impl RunTargets {
     pub fn resolve(
         &self,
         target: &str,
-        full_reads: u64,
+        full_reads: ReadCount,
         token: &CancelToken,
     ) -> Result<ResolvedTarget, SharedBuildError> {
         if let Some(kept) = lock(&self.kept).get(target)
@@ -168,24 +173,26 @@ impl RunTargets {
         answer
     }
 
-    /// The statement with `ref` filled in for the job's target, and the connection
+    /// The statement with `ref` filled in for the other target, and the connection
     /// to send it on, opened when there is none yet for these details.
     pub fn prepare(
         &self,
         job: &ScratchJob,
         other: &OtherTarget,
     ) -> Result<(Arc<LiveConnection>, ScratchStatement), LiveError> {
-        let target = &job.target;
         let resolved = self
-            .resolve(target, other.full_reads, &job.token)
+            .resolve(&other.target, other.full_reads, &job.token)
             .map_err(LiveError::TargetNotResolved)?;
-        let details =
-            find_accepted_details(target, &other.accepted, &resolved.connection)?;
+        let details = find_accepted_details(
+            &other.target,
+            &other.accepted,
+            &resolved.connection,
+        )?;
         let names = prepare_target_names(&other.analysis, &resolved.build);
-        let (line, character) = (job.statement.line, job.statement.character);
-        let statement = find_named_statement(&other.text, line, character, &names)
-            .map_err(LiveError::NoStatement)?;
-        let connection = self.pool.get_or_connect(target, details, || {
+        let statement =
+            find_named_statement(&other.text, job.statement.position, &names)
+                .map_err(LiveError::NoStatement)?;
+        let connection = self.pool.get_or_connect(&other.target, details, || {
             self.open_connection(details, other.driver_path.clone())
         })?;
         Ok((connection, statement))

@@ -81,7 +81,7 @@ pub fn prepare_cancelled_plan(job: &PlanJob, target: &str) -> PlanResult {
         }
         PlanOf::Scratch { name, statement } => (
             name.clone(),
-            format!("{name} · line {}", statement.line + 1),
+            format!("{name} · line {}", statement.position.line + 1),
         ),
     };
     let facts = HeaderFacts {
@@ -119,7 +119,7 @@ fn run_scratch_plan(
     live: &LiveConnection,
 ) -> Result<PlanResult, LiveError> {
     let facts = HeaderFacts {
-        model: format!("{name} · line {}", statement.line + 1),
+        model: format!("{name} · line {}", statement.position.line + 1),
         cte: None,
         target: live.details.target().to_string(),
         variant: None,
