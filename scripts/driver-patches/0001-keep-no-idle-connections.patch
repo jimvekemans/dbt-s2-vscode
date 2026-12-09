@@ -13,7 +13,9 @@ connection when a connection is released.
 Cost: a new session is one more handshake (the connection that the open pings with is not reused),
 and each KILL QUERY of a cancel opens a connection of its own, as it does when the pool has none idle.
 
-Remove when the pinned driverbase-go closes the pool on release.
+Remove when the pinned connector ends a session by itself when its connection is released: the
+live tests of s2-adbc (close_ends_every_session_of_the_warehouse_on_the_server first) then pass on a
+build without this patch.
 
 diff --git a/go/db_factory.go b/go/db_factory.go
 index a3ec770..ba34d6a 100644
