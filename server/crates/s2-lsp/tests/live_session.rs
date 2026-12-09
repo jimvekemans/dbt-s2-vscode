@@ -20,12 +20,12 @@ use arrow::datatypes::{DataType, Field, Schema};
 use arrow::record_batch::RecordBatch;
 use lsp_server::{Message, Notification, Request, RequestId};
 use s2_catalog::RelationKey;
-use s2_engine::{EngineOptions, gather_offline_environment};
-use s2_lsp::{ConnectRequest, SharedBuildError, WarehouseConnector};
+use s2_engine::{ConnectionStatus, EngineOptions, gather_offline_environment};
+use s2_lsp::{ConnectRequest, ResolvedTarget, SharedBuildError, WarehouseConnector};
 use s2_warehouse::{
-    CancelOutcome, Channel, FakeAnswer, FakeWarehouse, QueryLimits, QueryResult,
-    ReadOnlySql, ResultShape, StoppedBy, Warehouse, WarehouseError,
-    list_columns_statement,
+    CancelOutcome, Channel, ConnectionDetails, FakeAnswer, FakeWarehouse, QueryLimits,
+    QueryResult, ReadOnlySql, ResultShape, SettingValue, StoppedBy, Warehouse,
+    WarehouseError, list_columns_statement,
 };
 use serde_json::{Value, json};
 
@@ -36,7 +36,7 @@ const FRESH_PROCESS: &str = "DBT_S2_TEST_FRESH_PROCESS";
 
 type Test = (&'static str, fn());
 
-const TESTS: [Test; 53] = [
+const TESTS: [Test; 54] = [
     (
         "nothing_connects_before_an_explicit_go_live",
         nothing_connects_before_an_explicit_go_live,
@@ -161,6 +161,10 @@ const TESTS: [Test; 53] = [
     (
         "run_statement_answers_only_for_scratch_sql",
         run_statement_answers_only_for_scratch_sql,
+    ),
+    (
+        "a_scratch_statement_runs_on_another_target_over_its_own_connection",
+        a_scratch_statement_runs_on_another_target_over_its_own_connection,
     ),
     (
         "live_requests_after_shutdown_are_refused",
@@ -483,6 +487,8 @@ struct FakeConnector {
     connects: AtomicUsize,
     /// Targets whose shared build was asked for.
     shared_asks: Mutex<Vec<String>>,
+    /// Targets a statement was to run on, resolved.
+    resolved: Mutex<Vec<String>>,
 }
 
 impl FakeConnector {
@@ -492,6 +498,7 @@ impl FakeConnector {
             failures: Mutex::new(VecDeque::new()),
             connects: AtomicUsize::new(0),
             shared_asks: Mutex::new(Vec::new()),
+            resolved: Mutex::new(Vec::new()),
         })
     }
 
@@ -541,12 +548,42 @@ impl WarehouseConnector for FakeConnector {
                 "cannot resolve the project under target broken: no such target".into(),
             ));
         }
-        let id = s2_project::NodeId("model.live_shop.stg_customers".to_string());
-        let relation = s2_catalog::RelationKey::new(DATABASE, "nightly_stg_customers");
-        Ok(s2_live::SharedBuild {
-            target: request.target.clone(),
-            relations: [(id, relation)].into(),
-        })
+        Ok(prepare_nightly_build(&request.target))
+    }
+
+    /// Target `locked` needs a variable; any other connects where the live one does
+    /// and holds `stg_customers` as `nightly_stg_customers`.
+    fn resolve_target(
+        &self,
+        request: &s2_lsp::SharedBuildRequest,
+        _cancelled: &dyn Fn() -> bool,
+    ) -> Result<ResolvedTarget, SharedBuildError> {
+        self.resolved.lock().unwrap().push(request.target.clone());
+        let build = prepare_nightly_build(&request.target);
+        let text = |value: &str| SettingValue::Text(value.to_string());
+        let details = ConnectionDetails::for_target("live_shop", &request.target)
+            .with_setting("host", text("127.0.0.1"))
+            .with_setting("port", SettingValue::Number("3306".to_string()))
+            .with_setting("user", text("dbt_s2_dev"))
+            .with_setting("password", text(PASSWORD))
+            .with_setting("database", text(DATABASE));
+        let connection = match request.target.as_str() {
+            "locked" => {
+                ConnectionStatus::NeedsVariables(vec!["LOCKED_PASS".to_string()])
+            }
+            _ => ConnectionStatus::Ready(details),
+        };
+        Ok(ResolvedTarget { build, connection })
+    }
+}
+
+/// The project built under `target`, as far as `stg_customers` goes.
+fn prepare_nightly_build(target: &str) -> s2_live::SharedBuild {
+    let id = s2_project::NodeId("model.live_shop.stg_customers".to_string());
+    let relation = RelationKey::new(DATABASE, "nightly_stg_customers");
+    s2_live::SharedBuild {
+        target: target.to_string(),
+        relations: [(id, relation)].into(),
     }
 }
 
@@ -2379,6 +2416,152 @@ fn a_scratch_select_runs_through_the_guard() {
         .map(|(_, sql)| sql)
         .collect();
     assert_eq!(interactive, [sent]);
+    client.shutdown();
+}
+
+/// Waits for the server's word on the open file's text.
+fn wait_for_text_analysed(client: &mut Client, uri: &str) -> Value {
+    let deadline = Instant::now() + Duration::from_secs(60);
+    loop {
+        let found = client.notifications.iter().find(|note| {
+            note.method == "dbtS2/textAnalysed" && note.params["uri"] == uri
+        });
+        if let Some(note) = found {
+            return note.params.clone();
+        }
+        assert!(Instant::now() < deadline, "no textAnalysed for {uri}");
+        if let Message::Notification(note) = client.receive() {
+            client.notifications.push(note);
+        }
+    }
+}
+
+/// Runs the first statement of the file on `target`; `accepted` is left out when null.
+fn run_scratch_on(
+    client: &mut Client,
+    uri: &str,
+    target: &str,
+    accepted: Value,
+) -> Result<Value, String> {
+    let mut params = json!({"textDocument": {"uri": uri}, "character": 0, "line": 0,
+                            "rowLimit": 2, "timeoutSeconds": 60, "target": target});
+    if !accepted.is_null() {
+        params["accepted"] = accepted;
+    }
+    let id = client.send_request("dbtS2/runScratch", params);
+    client.wait_for_answer(&id)
+}
+
+fn a_scratch_statement_runs_on_another_target_over_its_own_connection() {
+    let (mut client, connector) = start_live_client("scratch-other-target");
+    let text = "select customer_id\nfrom {{ ref('stg_customers') }}\n";
+    let uri = open_scratch(&mut client, text);
+    let analysed = wait_for_text_analysed(&mut client, &uri);
+    assert_eq!(analysed["scratch"], true, "{analysed}");
+    let model = "models/staging/stg_orders.sql";
+    let model_text = std::fs::read_to_string(client.project.join(model)).unwrap();
+    let model_uri = client.uri(model);
+    client.notify(
+        "textDocument/didOpen",
+        json!({"textDocument": {"uri": model_uri, "languageId": "sql", "version": 1,
+                                "text": model_text}}),
+    );
+    let analysed = wait_for_text_analysed(&mut client, &model_uri);
+    assert_eq!(analysed["scratch"], false, "{analysed}");
+
+    let editor = client.request("dbtS2/runTarget", json!({"target": "default"}));
+    assert_eq!(editor["kind"], "ready", "{editor}");
+    assert_eq!(editor["target"], "default", "{editor}");
+    let nightly = client.request("dbtS2/runTarget", json!({"target": "nightly"}));
+    let expected = json!({"kind": "ready", "host": "127.0.0.1", "port": "3306",
+                          "user": "dbt_s2_dev", "profile": "live_shop",
+                          "target": "nightly", "database": DATABASE});
+    assert_eq!(nightly, expected);
+    let locked = client.request("dbtS2/runTarget", json!({"target": "locked"}));
+    assert_eq!(locked["kind"], "needsVariables", "{locked}");
+    assert_eq!(
+        *connector.resolved.lock().unwrap(),
+        ["nightly", "locked"],
+        "the editor's target is known already"
+    );
+
+    let unasked = run_scratch_on(&mut client, &uri, "nightly", Value::Null);
+    assert!(
+        unasked
+            .as_ref()
+            .unwrap_err()
+            .contains("needs the host, port and user"),
+        "{unasked:?}"
+    );
+    let mut elsewhere = accepted()["accepted"].clone();
+    elsewhere["host"] = json!("10.0.0.9");
+    assert_eq!(
+        run_scratch_on(&mut client, &uri, "nightly", elsewhere).unwrap_err(),
+        "Not run: target nightly now connects to 127.0.0.1:3306 as dbt_s2_dev, not \
+         where you said yes to. Run the statement again to be asked."
+    );
+    let refused =
+        run_scratch_on(&mut client, &uri, "locked", accepted()["accepted"].clone());
+    let refused = refused.unwrap_err();
+    assert!(
+        refused.starts_with(
+            "Cannot run on target locked: the dbt profile needs LOCKED_PASS"
+        ),
+        "{refused}"
+    );
+    assert_eq!(
+        connector.connects(),
+        1,
+        "nothing connected for a refused run"
+    );
+
+    let result =
+        run_scratch_on(&mut client, &uri, "nightly", accepted()["accepted"].clone())
+            .unwrap();
+    assert_eq!(result["outcome"], "rows", "{result}");
+    let header = result["header"].as_str().unwrap();
+    assert!(
+        header.starts_with("scratch.sql · line 1 · nightly · "),
+        "{header}"
+    );
+    let sent =
+        "select customer_id\nfrom `dbt_s2_fixture`.`nightly_stg_customers` limit 3";
+    assert_eq!(result["sql"], sent);
+    assert_eq!(connector.connects(), 2, "a connection of the target's own");
+    let again =
+        run_scratch_on(&mut client, &uri, "nightly", accepted()["accepted"].clone())
+            .unwrap();
+    assert_eq!(again["sql"], sent);
+    assert_eq!(connector.connects(), 2, "kept for the next statement");
+    let editor_run = run_scratch(&mut client, &uri, 0);
+    let header = editor_run["header"].as_str().unwrap();
+    assert!(
+        header.starts_with("scratch.sql · line 1 · default · "),
+        "{header}"
+    );
+    assert_eq!(
+        editor_run["sql"],
+        "select customer_id\nfrom `dbt_s2_fixture`.`stg_customers` limit 3"
+    );
+    assert_eq!(
+        *connector.resolved.lock().unwrap(),
+        ["nightly", "locked"],
+        "resolved once per read of the project"
+    );
+
+    client.request("dbtS2/goOffline", Value::Null);
+    let offline =
+        run_scratch_on(&mut client, &uri, "nightly", accepted()["accepted"].clone());
+    assert!(offline.is_err(), "{offline:?}");
+    client.request("dbtS2/goLive", accepted());
+    assert_eq!(connector.connects(), 3);
+    run_scratch_on(&mut client, &uri, "nightly", accepted()["accepted"].clone())
+        .unwrap();
+    assert_eq!(
+        connector.connects(),
+        4,
+        "going offline closed the target's connection"
+    );
     client.shutdown();
 }
 

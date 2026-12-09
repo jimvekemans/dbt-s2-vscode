@@ -15,7 +15,8 @@ use s2_engine::{
     ConnectionStatus, EngineOptions, EngineProject, gather_profile_variables,
 };
 use s2_lsp::{
-    ConnectRequest, SharedBuildError, SharedBuildRequest, WarehouseConnector,
+    ConnectRequest, ResolvedTarget, SharedBuildError, SharedBuildRequest,
+    WarehouseConnector,
 };
 use s2_warehouse::{
     Channel, ConnectionDetails, PrintSqlWarehouse, QueryLimits, SessionDetails,
@@ -65,6 +66,23 @@ impl WarehouseConnector for AdbcConnector {
         };
         crate::relations::read_shared_build(&ask, cancelled)
             .map_err(SharedBuildError::Failed)
+    }
+
+    fn resolve_target(
+        &self,
+        request: &SharedBuildRequest,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<ResolvedTarget, SharedBuildError> {
+        let ask = crate::relations::SharedBuildAsk {
+            project_dir: &request.project_dir,
+            profiles_dir: request.profiles_dir.as_deref(),
+            vars: request.vars.as_deref(),
+            target: &request.target,
+            cache_dir: &request.cache_dir,
+        };
+        let (build, connection) = crate::relations::resolve_target(&ask, cancelled)
+            .map_err(SharedBuildError::Failed)?;
+        Ok(ResolvedTarget { build, connection })
     }
 }
 

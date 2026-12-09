@@ -18,6 +18,9 @@ use s2_sql::{
     find_unclosed_delimiter, parse_statements_tolerantly,
 };
 
+use s2_live::SharedBuild;
+use s2_project::NodeKind;
+
 use crate::analysis::Analysis;
 use crate::diagnostics::{
     prepare_jinja_problem_diagnostic, prepare_text_diagnostic,
@@ -282,6 +285,30 @@ fn gather_syntax_problems(statements: &[StatementOutcome]) -> Vec<Problem> {
 /// What `ref` and `source` name in this project, as SQL.
 pub(crate) fn prepare_project_names(analysis: &Analysis) -> ProjectNames {
     describe_project_names(analysis.known_models(), analysis.known_sources())
+}
+
+/// As `prepare_project_names`, with each model where it lives under another target. A
+/// model that target does not list (an ephemeral one) and every source keep the names
+/// of the editor's target.
+pub(crate) fn prepare_target_names(
+    analysis: &Analysis,
+    build: &SharedBuild,
+) -> ProjectNames {
+    let models: Vec<KnownModel> = analysis
+        .project
+        .snapshot
+        .enabled_nodes()
+        .filter(|node| node.kind == NodeKind::Model)
+        .map(|node| KnownModel {
+            name: node.name.clone(),
+            relation: build
+                .relations
+                .get(&node.id)
+                .unwrap_or(&node.relation)
+                .clone(),
+        })
+        .collect();
+    describe_project_names(&models, analysis.known_sources())
 }
 
 fn describe_project_names(

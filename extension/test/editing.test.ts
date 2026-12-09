@@ -27,14 +27,14 @@ function formatGolden(section: string): string[] {
 test("the_line_says_when_the_checks_of_a_file_stopped", () => {
   const texts = new AnalysedTexts();
   const uri = "file:///w/shop/models/orders.sql";
-  assert.equal(texts.note({ uri, version: 1, outcome: "failed" }), true);
+  assert.equal(texts.note({ uri, version: 1, outcome: "failed", scratch: false }), true);
   assert.equal(texts.line(uri), "The checks of this file stopped unexpectedly. dbt S2: Show Log has the reason.");
-  assert.equal(texts.note({ uri, version: 2, outcome: "failed" }), false);
+  assert.equal(texts.note({ uri, version: 2, outcome: "failed", scratch: false }), false);
   // Any outcome that is not `failed` takes it away, waiting for the project too.
-  assert.equal(texts.note({ uri, version: 3, outcome: "waitingForProject" }), true);
+  assert.equal(texts.note({ uri, version: 3, outcome: "waitingForProject", scratch: false }), true);
   assert.equal(texts.line(uri), undefined);
-  texts.note({ uri, version: 4, outcome: "failed" });
-  assert.equal(texts.note({ uri, version: 5, outcome: "jinjaIncomplete" }), true);
+  texts.note({ uri, version: 4, outcome: "failed", scratch: false });
+  assert.equal(texts.note({ uri, version: 5, outcome: "jinjaIncomplete", scratch: false }), true);
   assert.equal(texts.line(uri), "SQL checks wait until the Jinja of this file is complete.");
 });
 

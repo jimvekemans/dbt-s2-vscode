@@ -39,6 +39,7 @@ pub mod refactor;
 mod reports;
 mod routine_places;
 mod routines;
+mod run_target;
 mod scratch;
 mod scratch_run;
 mod server;
@@ -195,6 +196,26 @@ pub trait WarehouseConnector: Send + Sync {
             target: request.target.clone(),
         })
     }
+
+    /// As `read_shared_build`, with where live mode would connect under the target:
+    /// a scratch statement can run there.
+    fn resolve_target(
+        &self,
+        request: &SharedBuildRequest,
+        _cancelled: &dyn Fn() -> bool,
+    ) -> Result<ResolvedTarget, SharedBuildError> {
+        Err(SharedBuildError::Unsupported {
+            target: request.target.clone(),
+        })
+    }
+}
+
+/// The project under another target: where each model lives, and where live mode would
+/// connect.
+#[derive(Debug, Clone)]
+pub struct ResolvedTarget {
+    pub build: s2_live::SharedBuild,
+    pub connection: s2_engine::ConnectionStatus,
 }
 
 /// The project as the server reads it, under another target.

@@ -42,6 +42,21 @@ pub enum LiveError {
     ProjectNotRead,
     #[error("The warehouse columns could not be applied: {0}")]
     NotApplied(ProjectError),
+    /// The project could not be resolved under the target a statement was to run on.
+    #[error("Not run: {0}")]
+    TargetNotResolved(SharedBuildError),
+    /// A run on another target refused, in the words the person reads.
+    #[error("{0}")]
+    RunRefused(String),
+    #[error(
+        "Not run: target {target} now connects to {address} as {user}, not where you \
+         said yes to. Run the statement again to be asked."
+    )]
+    TargetChanged {
+        target: String,
+        address: String,
+        user: String,
+    },
 }
 
 impl LiveError {

@@ -4,16 +4,19 @@
 
 use crate::exit::Exit;
 use std::collections::BTreeMap;
-use std::io::Read;
+use std::io::{IsTerminal as _, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
-use miette::IntoDiagnostic;
+use miette::{IntoDiagnostic, miette};
 use s2_catalog::RelationKey;
-use s2_engine::{EngineProject, prepare_default_cache_dir};
+use s2_engine::{
+    ConnectionStatus, EngineProject, RelationNames, prepare_default_cache_dir,
+};
 use s2_live::SharedBuild;
 use s2_project::NodeId;
+use s2_warehouse::{ConnectionDetails, Secret, SettingValue};
 use serde_json::{Map, Value, json};
 
 use crate::cli::{Cli, RelationsArgs, RelationsOutputArg};
@@ -28,9 +31,22 @@ pub fn run_relations(cli: &Cli, args: &RelationsArgs) -> miette::Result<Exit> {
             target,
         ));
     }
+    if args.output == RelationsOutputArg::Editor && std::io::stdout().is_terminal() {
+        return Err(miette!(
+            "--output editor is for dbt S2's own server: it prints the password of the \
+             target's connection. Use --output json."
+        ));
+    }
     let options = prepare_engine_options(&engine_args, &args.project)
         .messages(engine_messages(cli));
     let mut engine = EngineProject::open(options).into_diagnostic()?;
+    if args.output == RelationsOutputArg::Editor {
+        let (names, connection) = engine.resolve_target().into_diagnostic()?;
+        let mut json = render_relations(names);
+        json["connection"] = render_connection(&connection);
+        sayln!("{json}");
+        return Ok(Exit::Done);
+    }
     let names = engine.list_relation_names().into_diagnostic()?;
     match args.output {
         RelationsOutputArg::Text => {
@@ -44,21 +60,115 @@ pub fn run_relations(cli: &Cli, args: &RelationsArgs) -> miette::Result<Exit> {
                 sayln!("{:<width$}  {}.{}", id.0, relation.database, relation.table);
             }
         }
-        RelationsOutputArg::Json => {
-            let relations: Map<String, Value> = names
-                .relations
-                .into_iter()
-                .map(|(id, relation)| {
-                    let place =
-                        json!({"database": relation.database, "table": relation.table});
-                    (id.0, place)
-                })
-                .collect();
-            let json = json!({"target": names.target, "relations": relations});
-            sayln!("{json}");
+        RelationsOutputArg::Json | RelationsOutputArg::Editor => {
+            sayln!("{}", render_relations(names));
         }
     }
     Ok(Exit::Done)
+}
+
+/// `{"target": …, "relations": {<unique id>: {"database": …, "table": …}}}`.
+fn render_relations(names: RelationNames) -> Value {
+    let relations: Map<String, Value> = names
+        .relations
+        .into_iter()
+        .map(|(id, relation)| {
+            let place = json!({"database": relation.database, "table": relation.table});
+            (id.0, place)
+        })
+        .collect();
+    json!({"target": names.target, "relations": relations})
+}
+
+/// Where live mode would connect, every setting with its kind; a secret in the clear,
+/// because the server that reads it connects with it.
+fn render_connection(connection: &ConnectionStatus) -> Value {
+    match connection {
+        ConnectionStatus::Ready(details) => {
+            let settings: Map<String, Value> = details
+                .settings()
+                .map(|(key, value)| {
+                    let value = match value {
+                        SettingValue::Text(text) => json!({"text": text}),
+                        SettingValue::Number(number) => json!({"number": number}),
+                        SettingValue::Flag(flag) => json!({"flag": flag}),
+                        SettingValue::Secret(secret) => {
+                            json!({"secret": secret.expose()})
+                        }
+                    };
+                    (key.to_string(), value)
+                })
+                .collect();
+            json!({
+                "kind": "ready",
+                "profile": details.profile(),
+                "target": details.target(),
+                "settings": settings,
+            })
+        }
+        ConnectionStatus::NeedsVariables(variables) => {
+            json!({"kind": "needsVariables", "variables": variables})
+        }
+        ConnectionStatus::NotSingleStore {
+            profile,
+            target,
+            adapter_type,
+        } => json!({
+            "kind": "notSingleStore",
+            "profile": profile,
+            "target": target,
+            "adapterType": adapter_type,
+        }),
+    }
+}
+
+/// The other way round; `None` when the child wrote something else.
+fn read_connection(json: &Value) -> Option<ConnectionStatus> {
+    let text = |key: &str| json[key].as_str().map(str::to_string);
+    match json["kind"].as_str()? {
+        "ready" => {
+            let mut details = ConnectionDetails::for_target(
+                json["profile"].as_str()?,
+                json["target"].as_str()?,
+            );
+            for (key, value) in json["settings"].as_object()? {
+                let value = match (
+                    value["text"].as_str(),
+                    value["number"].as_str(),
+                    value["flag"].as_bool(),
+                    value["secret"].as_str(),
+                ) {
+                    (Some(text), None, None, None) => {
+                        SettingValue::Text(text.to_string())
+                    }
+                    (None, Some(number), None, None) => {
+                        SettingValue::Number(number.to_string())
+                    }
+                    (None, None, Some(flag), None) => SettingValue::Flag(flag),
+                    (None, None, None, Some(secret)) => {
+                        SettingValue::Secret(Secret::new(secret))
+                    }
+                    _ => return None,
+                };
+                details = details.with_setting(key, value);
+            }
+            Some(ConnectionStatus::Ready(details))
+        }
+        "needsVariables" => {
+            let variables = json["variables"]
+                .as_array()?
+                .iter()
+                .map(|name| name.as_str().map(str::to_string))
+                .collect::<Option<Vec<String>>>()?;
+            Some(ConnectionStatus::NeedsVariables(variables))
+        }
+        "notSingleStore" => Some(ConnectionStatus::NotSingleStore {
+            profile: text("profile")?,
+            target: text("target")?,
+            adapter_type: text("adapterType")?,
+        }),
+        _ => None,
+    }
 }
 
 /// A cache folder of its own per target, so the child never writes where the project
@@ -159,13 +269,45 @@ pub fn read_shared_build(
     ask: &SharedBuildAsk,
     cancelled: &dyn Fn() -> bool,
 ) -> Result<SharedBuild, String> {
+    let json = run_relations_child(ask, RelationsOutputArg::Json, cancelled)?;
+    read_relations(ask, &json)
+}
+
+/// As `read_shared_build`, with where live mode would connect under the target.
+pub fn resolve_target(
+    ask: &SharedBuildAsk,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<(SharedBuild, ConnectionStatus), String> {
+    let json = run_relations_child(ask, RelationsOutputArg::Editor, cancelled)?;
+    let build = read_relations(ask, &json)?;
+    let connection = read_connection(&json["connection"]).ok_or_else(|| {
+        format!(
+            "cannot resolve the project under target {}: dbt-s2 relations did not say \
+             where to connect",
+            ask.target
+        )
+    })?;
+    Ok((build, connection))
+}
+
+/// The last line of JSON the child printed.
+fn run_relations_child(
+    ask: &SharedBuildAsk,
+    output: RelationsOutputArg,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<Value, String> {
     let executable = std::env::current_exe()
         .map_err(|error| format!("cannot find the dbt-s2 program: {error}"))?;
+    let output_name = match output {
+        RelationsOutputArg::Text => "text",
+        RelationsOutputArg::Json => "json",
+        RelationsOutputArg::Editor => "editor",
+    };
     let mut command = Command::new(executable);
     command
         .arg("relations")
         .arg("--output")
-        .arg("json")
+        .arg(output_name)
         .arg("--target")
         .arg(ask.target)
         .arg("--project")
@@ -197,7 +339,17 @@ pub fn read_shared_build(
         .rev()
         .find(|line| line.starts_with('{'))
         .ok_or_else(failed)?;
-    let json: Value = serde_json::from_str(line).map_err(|_| failed())?;
+    serde_json::from_str(line).map_err(|_| failed())
+}
+
+fn read_relations(ask: &SharedBuildAsk, json: &Value) -> Result<SharedBuild, String> {
+    let failed = || {
+        format!(
+            "cannot resolve the project under target {}: dbt-s2 relations wrote a list \
+             it cannot read",
+            ask.target
+        )
+    };
     let entries = json["relations"].as_object().ok_or_else(failed)?;
     let mut relations = BTreeMap::new();
     for (id, place) in entries {
@@ -256,5 +408,48 @@ mod tests {
         quick.arg("{}");
         let output = run_within(&mut quick, Duration::from_secs(5), &|| false).unwrap();
         assert_eq!(String::from_utf8_lossy(&output.stdout), "{}\n");
+    }
+
+    #[test]
+    fn the_server_reads_back_the_connection_the_child_wrote() {
+        let details = ConnectionDetails::for_target("shop", "prod")
+            .with_setting("host", SettingValue::Text("s2.example".to_string()))
+            .with_setting("port", SettingValue::Number("3307".to_string()))
+            .with_setting("password", SettingValue::Text("p4ss".to_string()))
+            .with_setting("ssl_disable", SettingValue::Flag(false));
+        let statuses = [
+            ConnectionStatus::Ready(details),
+            ConnectionStatus::NeedsVariables(vec!["S2_PASSWORD".to_string()]),
+            ConnectionStatus::NotSingleStore {
+                profile: "shop".to_string(),
+                target: "prod".to_string(),
+                adapter_type: "postgres".to_string(),
+            },
+        ];
+        for status in statuses {
+            let written = render_connection(&status);
+            let line = serde_json::to_string(&written).unwrap();
+            let read = read_connection(&serde_json::from_str(&line).unwrap());
+            assert_eq!(read.as_ref(), Some(&status), "{line}");
+        }
+        let ready = render_connection(&ConnectionStatus::Ready(
+            ConnectionDetails::for_target("shop", "prod")
+                .with_setting("password", SettingValue::Text("p4ss".to_string())),
+        ));
+        assert_eq!(ready["settings"]["password"], json!({"secret": "p4ss"}));
+    }
+
+    #[test]
+    fn a_connection_the_server_cannot_read_is_none() {
+        for written in [
+            json!(null),
+            json!({"kind": "elsewhere"}),
+            json!({"kind": "ready", "profile": "shop", "target": "prod"}),
+            json!({"kind": "ready", "profile": "shop", "target": "prod",
+                   "settings": {"host": {"text": "a", "number": "1"}}}),
+            json!({"kind": "needsVariables", "variables": [1]}),
+        ] {
+            assert_eq!(read_connection(&written), None, "{written}");
+        }
     }
 }

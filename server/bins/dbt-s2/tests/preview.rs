@@ -655,6 +655,43 @@ fn relations_for_another_target_are_listed_without_rendering() {
     assert!(rendered.is_empty(), "rendered: {rendered:?}");
 }
 
+#[test]
+fn relations_for_the_editor_carry_where_the_target_connects() {
+    let (project, cache) = prepare_copy("live_shop", "relations-editor");
+    let ran = run(
+        &[
+            "relations",
+            "--project",
+            text(&project),
+            "--target",
+            "run",
+            "--cache-dir",
+            text(&cache),
+            "--output",
+            "editor",
+        ],
+        Profile::Offline,
+    );
+    assert_eq!(ran.code, 0, "{}", ran.stderr);
+    let line = ran
+        .stdout
+        .lines()
+        .rev()
+        .find(|line| line.starts_with('{'))
+        .unwrap();
+    let listed: Value = serde_json::from_str(line).unwrap();
+    assert_eq!(listed["target"], "run");
+    assert!(listed["relations"]["model.live_shop.stg_orders"].is_object());
+    let connection = &listed["connection"];
+    assert_eq!(connection["kind"], "ready", "{connection}");
+    assert_eq!(connection["profile"], "live_shop");
+    assert_eq!(connection["target"], "run");
+    let settings = &connection["settings"];
+    assert_eq!(settings["host"], json!({"text": "127.0.0.1"}));
+    assert_eq!(settings["user"], json!({"text": "dbt_s2_dev"}));
+    assert_eq!(settings["password"], json!({"secret": "not-used-77d2"}));
+}
+
 // ----------------------------------------------------------------------------------
 // Live, over a language-server session
 // ----------------------------------------------------------------------------------

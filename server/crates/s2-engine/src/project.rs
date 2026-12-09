@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 use dbt_clap_core::{CliParser, CliParserFactory as _, from_lib};
 use dbt_common::FsError;
 use dbt_common::cancellation::CancellationTokenSource;
-use dbt_compilation::traits::CompilationCache;
+use dbt_compilation::traits::{CompilationCache, CompiledProject};
 use dbt_features::cli::DefaultCliParserFactory;
 use dbt_features::feature_stack::{FeatureStack, FeatureStackConfig};
 use dbt_features::feature_stack_builder::FeatureStackBuilder;
@@ -284,9 +284,30 @@ impl EngineProject {
             Ok(compiled) => compiled,
             Err(error) => return Err(self.load_error(&error)),
         };
-        let target = compiled.project.resolved_state().dbt_profile.target.clone();
+        self.gather_relation_names(&compiled.project)
+    }
+
+    /// Where each model lives under the target the project was opened with, and where
+    /// live mode would connect there: one resolve answers both, no model rendered.
+    pub fn resolve_target(
+        &mut self,
+    ) -> Result<(RelationNames, ConnectionStatus), EngineError> {
+        let compiled = match self.compile(None)? {
+            Ok(compiled) => compiled,
+            Err(error) => return Err(self.load_error(&error)),
+        };
+        let names = self.gather_relation_names(&compiled.project)?;
+        let connection = self.describe_connection(&compiled.project)?;
+        Ok((names, connection))
+    }
+
+    fn gather_relation_names(
+        &self,
+        compiled: &Arc<dyn CompiledProject>,
+    ) -> Result<RelationNames, EngineError> {
+        let target = compiled.resolved_state().dbt_profile.target.clone();
         let base = prepare_base_snapshot(
-            compiled.project.as_ref(),
+            compiled.as_ref(),
             &self.project_dir,
             self.environment_names.as_ref(),
         )?;
@@ -314,6 +335,13 @@ impl EngineProject {
                 Err(error) => return Err(self.compile_error(&error)),
             },
         };
+        self.describe_connection(&compiled)
+    }
+
+    fn describe_connection(
+        &self,
+        compiled: &Arc<dyn CompiledProject>,
+    ) -> Result<ConnectionStatus, EngineError> {
         let dbt_profile = &compiled.resolved_state().dbt_profile;
         // Adapters are created when models render; a project only resolved has none
         // yet, so its mapping is made the way the fork makes it for `create_adapter`.

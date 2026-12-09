@@ -18,6 +18,7 @@ export const SYNC_CATALOG = "dbtS2/syncCatalog";
 export const PREVIEW_ROWS = "dbtS2/previewRows";
 export const CHECK_MODEL = "dbtS2/checkModel";
 export const RUN_SCRATCH = "dbtS2/runScratch";
+export const RUN_TARGET = "dbtS2/runTarget";
 export const EXPLAIN_QUERY = "dbtS2/explainQuery";
 export const PROFILE_QUERY = "dbtS2/profileQuery";
 export const CELL_TEXT = "dbtS2/cellText";

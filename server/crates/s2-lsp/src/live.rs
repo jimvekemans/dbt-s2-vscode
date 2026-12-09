@@ -24,6 +24,7 @@ use crate::preview::{ConnectionSlot, LiveConnection};
 use crate::protocol::{
     ConnectionPhase, ConnectionState, ConnectionTarget, GoLiveResult,
 };
+use crate::run_target::{TargetConnections, close_target_connections};
 use crate::worker::{ApplyRequest, SyncReply, WorkerCommand, WorkerEvent, answer_sync};
 use crate::{ConnectRequest, WarehouseConnector};
 
@@ -61,6 +62,7 @@ pub fn spawn_meta_worker(
     events: Sender<WorkerEvent>,
     index: Sender<WorkerCommand>,
     shared: ConnectionSlot,
+    targets: TargetConnections,
 ) -> std::io::Result<(Sender<MetaCommand>, JoinHandle<()>)> {
     let (commands, received) = crossbeam_channel::unbounded();
     let handle = std::thread::Builder::new()
@@ -74,6 +76,7 @@ pub fn spawn_meta_worker(
                 warehouse: None,
                 details: None,
                 shared,
+                targets,
             };
             worker.run(&received);
         })?;
@@ -122,6 +125,8 @@ struct MetaWorker {
     details: Option<ConnectionDetails>,
     /// What the live worker previews on.
     shared: ConnectionSlot,
+    /// What it runs scratch statements on for other targets; closed with the live one.
+    targets: TargetConnections,
 }
 
 impl MetaWorker {
@@ -242,7 +247,10 @@ impl MetaWorker {
     }
 
     fn close(&mut self) {
+        // In this order: the live worker opens a target's connection only while the
+        // live one is there.
         *lock(&self.shared) = None;
+        close_target_connections(&self.targets);
         if let Some(warehouse) = self.warehouse.take() {
             let _ = warehouse.close();
         }

@@ -14,6 +14,7 @@ import type { RenderVariantName } from "./generated/RenderVariantName";
 import type { ScratchRunParams } from "./generated/ScratchRunParams";
 import type { StatementLog } from "./generated/StatementLog";
 import type { LiveMode } from "./live";
+import type { RunTargets } from "./runTarget";
 import { NOT_LIVE } from "./liveText";
 import { NotRunning, type ProjectServer, type Projects } from "./projects";
 import { errorText } from "./reportDocuments";
@@ -46,7 +47,7 @@ function modelName(uri: vscode.Uri): string {
   return path.basename(uri.fsPath, ".sql");
 }
 
-function describe(preview: Preview): string {
+function describe(preview: Preview, runOn: string | undefined): string {
   const model = modelName(preview.uri);
   switch (preview.scope.kind) {
     case "model":
@@ -56,7 +57,7 @@ function describe(preview: Preview): string {
     case "at":
       return `Previewing the CTE at line ${preview.scope.position.line + 1} of ${model}…`;
     case "scratch":
-      return `Running line ${preview.scope.line + 1} of ${path.basename(preview.uri.path)}…`;
+      return `Running line ${preview.scope.line + 1} of ${path.basename(preview.uri.path)}${runOn ? ` on ${runOn}` : ""}…`;
   }
 }
 
@@ -84,6 +85,7 @@ export class ResultsPanel implements vscode.WebviewViewProvider, vscode.TextDocu
     private readonly projects: Projects,
     private readonly live: LiveMode,
     private readonly trace: ColumnTrace,
+    private readonly runTargets: RunTargets,
   ) {
     this.rowLimit = this.settingRowLimit();
     this.disposables.push(
@@ -103,6 +105,12 @@ export class ResultsPanel implements vscode.WebviewViewProvider, vscode.TextDocu
         const uri = uriOf(arg);
         const at = typeof line === "number" ? { line, character: typeof character === "number" ? character : 0 } : active && { line: active.line, character: active.character };
         return this.runScratchIn(uri, at);
+      }),
+      vscode.commands.registerCommand("dbtS2.runScratchOnTarget", async (arg?: unknown) => {
+        const uri = uriOf(arg);
+        const editor = vscode.window.visibleTextEditors.find((e) => e.document.uri.toString() === uri?.toString());
+        const at = editor?.selection.active;
+        if (await this.runTargets.choose(uri)) await this.runScratchIn(uri, at && { line: at.line, character: at.character });
       }),
       vscode.commands.registerCommand("dbtS2.cancelQuery", () => this.cancel()),
       vscode.commands.registerCommand("dbtS2.showStatementLog", () => this.showStatementLog()),
@@ -233,11 +241,12 @@ export class ResultsPanel implements vscode.WebviewViewProvider, vscode.TextDocu
     const ticket = this.latest.begin();
     const cancel = new vscode.CancellationTokenSource();
     this.running = { ticket, cancel };
-    this.post({ kind: "running", what: describe(preview), startedAt: Date.now() });
+    const runOn = preview.scope.kind === "scratch" ? this.runTargets.otherTarget(server, preview.uri) : undefined;
+    this.post({ kind: "running", what: describe(preview, runOn), startedAt: Date.now() });
     const document = vscode.workspace.textDocuments.find((doc) => doc.uri.toString() === preview.uri.toString());
     let result: PreviewResult;
     try {
-      result = await this.ask(preview, document, cancel.token);
+      result = await this.ask(preview, document, cancel.token, runOn);
     } catch (error) {
       if (!this.latest.isCurrent(ticket)) return;
       const message = noLineageOf(error)?.message ?? errorText(error);
@@ -259,12 +268,24 @@ export class ResultsPanel implements vscode.WebviewViewProvider, vscode.TextDocu
     this.post({ kind: "result", result });
   }
 
-  private ask(preview: Preview, document: vscode.TextDocument | undefined, token: vscode.CancellationToken): Promise<PreviewResult> {
+  /** `runOn`: for a scratch statement, the target it runs on when that is not the editor's. */
+  private async ask(
+    preview: Preview,
+    document: vscode.TextDocument | undefined,
+    token: vscode.CancellationToken,
+    runOn: string | undefined,
+  ): Promise<PreviewResult> {
     const { server, scope } = preview;
     const uri = preview.uri.toString();
     const timeoutSeconds = this.timeoutSeconds(server);
     if (scope.kind === "scratch") {
       const params: ScratchRunParams = { textDocument: { uri }, line: scope.line, character: scope.character, rowLimit: this.rowLimit, timeoutSeconds };
+      if (runOn) {
+        const accepted = await this.runTargets.accept(server, runOn, token);
+        if (!accepted) throw new Error(`Not run: dbt S2 connects to target ${runOn} only once you say yes to it.`);
+        params.target = runOn;
+        params.accepted = accepted;
+      }
       return server.request<PreviewResult>(RUN_SCRATCH, params, token);
     }
     const params: PreviewParams = { textDocument: { uri }, scope, rowLimit: this.rowLimit, timeoutSeconds, unsaved: document?.isDirty ?? false };
