@@ -752,6 +752,127 @@ fn idle_sessions_close_and_reopen_on_the_next_statement() {
     assert!(!text.contains(&live_env("SINGLESTORE_PASS")));
 }
 
+/// The ids of both sessions of `warehouse`, after a read on each channel.
+fn open_both_sessions(warehouse: &AdbcWarehouse) -> Vec<String> {
+    [Channel::Interactive, Channel::Metadata]
+        .into_iter()
+        .map(|channel| connection_id(warehouse, channel))
+        .collect()
+}
+
+fn count_on_server(observer: &AdbcWarehouse, ids: &[String]) -> usize {
+    let sql = format!(
+        "select count(*) from information_schema.processlist where id in ({})",
+        ids.join(", ")
+    );
+    first_cell(&query(observer, &sql, Channel::Metadata))
+        .unwrap()
+        .parse()
+        .unwrap()
+}
+
+/// How many of `ids` are still sessions on the server after the server had time to
+/// see the sockets close.
+fn count_left_on_server(observer: &AdbcWarehouse, ids: &[String]) -> usize {
+    let started = Instant::now();
+    loop {
+        let left = count_on_server(observer, ids);
+        if left == 0 || started.elapsed() > Duration::from_secs(3) {
+            return left;
+        }
+        thread::sleep(Duration::from_millis(50));
+    }
+}
+
+#[test]
+#[ignore = "needs the local warehouse: server/scripts/fixture-warehouse.sh run"]
+fn close_ends_every_session_of_the_warehouse_on_the_server() {
+    let observer = connect_live();
+    let warehouse = connect_live();
+    let ids = open_both_sessions(&warehouse);
+    assert_eq!(
+        count_on_server(&observer, &ids),
+        2,
+        "both sessions are open"
+    );
+    warehouse.close().unwrap();
+    assert_eq!(count_left_on_server(&observer, &ids), 0, "sessions {ids:?}");
+}
+
+#[test]
+#[ignore = "needs the local warehouse: server/scripts/fixture-warehouse.sh run"]
+fn a_warehouse_works_again_on_new_sessions_after_close() {
+    let observer = connect_live();
+    let warehouse = connect_live();
+    let before = open_both_sessions(&warehouse);
+    warehouse.close().unwrap();
+    let after = open_both_sessions(&warehouse);
+    assert!(
+        after.iter().all(|id| !before.contains(id)),
+        "{before:?} {after:?}"
+    );
+    assert_eq!(
+        count_on_server(&observer, &after),
+        2,
+        "both sessions are open"
+    );
+    assert_eq!(
+        count_left_on_server(&observer, &before),
+        0,
+        "sessions {before:?}"
+    );
+}
+
+#[test]
+#[ignore = "needs the local warehouse: server/scripts/fixture-warehouse.sh run"]
+fn dropping_a_warehouse_ends_its_sessions_on_the_server() {
+    let observer = connect_live();
+    let warehouse = connect_live();
+    let ids = open_both_sessions(&warehouse);
+    assert_eq!(
+        count_on_server(&observer, &ids),
+        2,
+        "both sessions are open"
+    );
+    drop(warehouse);
+    assert_eq!(count_left_on_server(&observer, &ids), 0, "sessions {ids:?}");
+}
+
+#[test]
+#[ignore = "needs the local warehouse: server/scripts/fixture-warehouse.sh run"]
+fn releasing_a_connection_ends_its_session_while_its_database_handle_is_kept() {
+    let observer = connect_live();
+    let plan = prepare_connection(&live_details()).unwrap();
+    let mut driver = crate::driver::load_driver(&live_driver()).unwrap();
+    let database = plan.builder.build(&mut driver).unwrap();
+    let mut connection = database.new_connection().unwrap();
+    let mut statement = connection.new_statement().unwrap();
+    statement.set_sql_query("select connection_id()").unwrap();
+    let batch = statement.execute().unwrap().next().unwrap().unwrap();
+    drop(statement);
+    let id = cast(batch.column(0), &DataType::Utf8).unwrap();
+    let ids = vec![id.as_string::<i32>().value(0).to_string()];
+    assert_eq!(count_on_server(&observer, &ids), 1, "the session is open");
+    drop(connection);
+    assert_eq!(count_left_on_server(&observer, &ids), 0, "session {ids:?}");
+    drop(database);
+}
+
+#[test]
+#[ignore = "needs the local warehouse: server/scripts/fixture-warehouse.sh run"]
+fn idle_close_ends_the_idle_session_on_the_server() {
+    let observer = connect_live();
+    let warehouse = connect_live();
+    let ids = open_both_sessions(&warehouse);
+    assert_eq!(warehouse.close_idle_sessions(Duration::ZERO), 2);
+    assert_eq!(count_left_on_server(&observer, &ids), 0, "sessions {ids:?}");
+    let again = connection_id(&warehouse, Channel::Interactive);
+    assert!(
+        !ids.contains(&again),
+        "the next statement opened a new session"
+    );
+}
+
 #[test]
 #[ignore = "needs the local warehouse: server/scripts/fixture-warehouse.sh run"]
 fn statement_log_lists_a_new_session_before_the_statement_that_opened_it() {

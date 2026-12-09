@@ -10,7 +10,7 @@ use std::io::BufReader;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -36,7 +36,7 @@ const FRESH_PROCESS: &str = "DBT_S2_TEST_FRESH_PROCESS";
 
 type Test = (&'static str, fn());
 
-const TESTS: [Test; 54] = [
+const TESTS: [Test; 55] = [
     (
         "nothing_connects_before_an_explicit_go_live",
         nothing_connects_before_an_explicit_go_live,
@@ -250,6 +250,10 @@ const TESTS: [Test; 54] = [
         "forget_warehouse_columns_traces_from_yaml_again",
         forget_warehouse_columns_traces_from_yaml_again,
     ),
+    (
+        "going_offline_closes_the_editors_warehouse_and_that_of_every_other_target",
+        going_offline_closes_the_editors_warehouse_and_that_of_every_other_target,
+    ),
 ];
 
 fn main() {
@@ -448,7 +452,11 @@ fn shop_warehouse() -> FakeWarehouse {
         .answer(statement.as_str(), FakeAnswer::Rows(vec![columns_batch()]))
 }
 
-struct SharedShop(Arc<ShopWarehouse>);
+/// A connection to the fake that notes when it was closed.
+struct SharedShop {
+    shop: Arc<ShopWarehouse>,
+    closed: Arc<AtomicBool>,
+}
 
 impl Warehouse for SharedShop {
     fn query(
@@ -457,7 +465,7 @@ impl Warehouse for SharedShop {
         channel: Channel,
         limits: &QueryLimits,
     ) -> Result<QueryResult, WarehouseError> {
-        self.0.query(statement, channel, limits)
+        self.shop.query(statement, channel, limits)
     }
 
     fn describe(
@@ -465,18 +473,19 @@ impl Warehouse for SharedShop {
         statement: &ReadOnlySql,
         channel: Channel,
     ) -> Result<ResultShape, WarehouseError> {
-        self.0.describe(statement, channel)
+        self.shop.describe(statement, channel)
     }
 
     fn cancel_running(
         &self,
         channel: Channel,
     ) -> Result<CancelOutcome, WarehouseError> {
-        self.0.cancel_running(channel)
+        self.shop.cancel_running(channel)
     }
 
     fn close(&self) -> Result<(), WarehouseError> {
-        self.0.close()
+        self.closed.store(true, Ordering::SeqCst);
+        self.shop.close()
     }
 }
 
@@ -485,6 +494,8 @@ struct FakeConnector {
     warehouse: Arc<ShopWarehouse>,
     failures: Mutex<VecDeque<WarehouseError>>,
     connects: AtomicUsize,
+    /// One flag per connection made, in order: set when that connection was closed.
+    closed: Mutex<Vec<Arc<AtomicBool>>>,
     /// Targets whose shared build was asked for.
     shared_asks: Mutex<Vec<String>>,
     /// Targets a statement was to run on, resolved.
@@ -497,6 +508,7 @@ impl FakeConnector {
             warehouse: Arc::new(ShopWarehouse::new()),
             failures: Mutex::new(VecDeque::new()),
             connects: AtomicUsize::new(0),
+            closed: Mutex::new(Vec::new()),
             shared_asks: Mutex::new(Vec::new()),
             resolved: Mutex::new(Vec::new()),
         })
@@ -508,6 +520,15 @@ impl FakeConnector {
 
     fn connects(&self) -> usize {
         self.connects.load(Ordering::SeqCst)
+    }
+
+    /// For each connection made, in order: whether it was closed.
+    fn closed(&self) -> Vec<bool> {
+        let flags = self.closed.lock().unwrap();
+        flags
+            .iter()
+            .map(|flag| flag.load(Ordering::SeqCst))
+            .collect()
     }
 }
 
@@ -521,7 +542,12 @@ impl WarehouseConnector for FakeConnector {
         if let Some(error) = self.failures.lock().unwrap().pop_front() {
             return Err(error);
         }
-        let shared = SharedShop(self.warehouse.clone());
+        let closed = Arc::new(AtomicBool::new(false));
+        self.closed.lock().unwrap().push(closed.clone());
+        let shared = SharedShop {
+            shop: self.warehouse.clone(),
+            closed,
+        };
         let logged =
             s2_warehouse::LoggedWarehouse::new(shared, request.statement_log.clone());
         Ok(Arc::new(logged))
@@ -3462,4 +3488,35 @@ fn preview_right_after_a_save_runs_the_saved_text() {
         "a preview is never stale: {result}"
     );
     client.shutdown();
+}
+
+fn going_offline_closes_the_editors_warehouse_and_that_of_every_other_target() {
+    let (mut client, connector) = start_live_client("offline-closes-all");
+    let uri = open_scratch(
+        &mut client,
+        "select customer_id\nfrom {{ ref('stg_customers') }}\n",
+    );
+    wait_for_text_analysed(&mut client, &uri);
+    client.request("dbtS2/runTarget", json!({"target": "nightly"}));
+    run_scratch_on(&mut client, &uri, "nightly", accepted()["accepted"].clone())
+        .unwrap();
+    assert_eq!(
+        connector.closed(),
+        [false, false],
+        "the editor's and the target's"
+    );
+    client.request("dbtS2/goOffline", Value::Null);
+    assert_eq!(connector.closed(), [true, true]);
+    client.request("dbtS2/goLive", accepted());
+    assert_eq!(
+        connector.closed(),
+        [true, true, false],
+        "a new connection is open"
+    );
+    client.shutdown();
+    assert_eq!(
+        connector.closed(),
+        [true, true, true],
+        "shutting down closes it"
+    );
 }

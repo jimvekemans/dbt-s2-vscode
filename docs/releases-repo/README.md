@@ -29,8 +29,8 @@ Release `v<version>` holds four files:
 | File | What it is |
 | --- | --- |
 | `dbt-s2-linux-x64.gz` | the language server, built in Debian 12 |
-| `libadbc_driver_singlestore-linux-x64.so.gz` | the SingleStore driver, built unchanged from [singlestore-labs/singlestore-adbc-connector](https://github.com/singlestore-labs/singlestore-adbc-connector) |
-| `driver-LICENSES-linux-x64.txt.gz` | the licence texts of everything built into that driver |
+| `libadbc_driver_singlestore-linux-x64.so.gz` | the SingleStore driver, built from [singlestore-labs/singlestore-adbc-connector](https://github.com/singlestore-labs/singlestore-adbc-connector) at a pinned commit with one change (it keeps no idle connections), stated in the licence file |
+| `driver-LICENSES-linux-x64.txt.gz` | the licence texts of everything built into that driver, and the text of that change |
 | `SHA256SUMS.txt` | the sha256 of the three files above |
 
 The extension does not trust this page for the checksums. The version of the extension you installed carries, in `binaries.json`, the file names, the sha256 of each download and of the file it unpacks to, and its size. The extension checks the download against it, unpacks to a temporary file, checks the result, and only then puts it in place; a file that does not match is discarded.

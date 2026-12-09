@@ -251,7 +251,7 @@ dbt-s2 relations --project .                  # where each model lives under the
 
 Exit codes of the live commands: 0 rows or report; 1 nothing sent, rejected or stopped at the time limit; 3 cannot connect.
 
-The driver is the SingleStore ADBC driver, built unchanged from `singlestore-labs/singlestore-adbc-connector`. It is downloaded the first time you go live, or bundled in the offline package as `server/lib/dbt/libadbc_driver_singlestore.so`, with the licence texts of everything in it (`LICENSES.txt` beside it).
+The driver is the SingleStore ADBC driver, built from `singlestore-labs/singlestore-adbc-connector` at a pinned commit with one change: it keeps no idle connections, so that *Go offline* ends dbt S2's sessions on the warehouse (the change is in `scripts/driver-patches/`). It is downloaded the first time you go live, or bundled in the offline package as `server/lib/dbt/libadbc_driver_singlestore.so`, with the licence texts of everything in it and the text of the change (`LICENSES.txt` beside it). A driver you name in `dbtS2.live.driverPath`, or one found in `/usr/local/lib/dbt`, is used as it is: unless it has the same change, its sessions stay open on the warehouse, idle, until the window is closed or reloaded.
 
 ## Lints
 
