@@ -2,6 +2,8 @@ import type { GraphRequest, HostMessage, WebviewMessage } from "../bridge";
 
 export interface Saved {
   history: GraphRequest[];
+  /** The user hid how each column is transformed. */
+  hideTransforms?: boolean;
 }
 
 interface VsCodeApi {

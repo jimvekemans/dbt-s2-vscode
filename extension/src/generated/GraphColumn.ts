@@ -8,4 +8,8 @@ coverage: string,
 /**
  * The reason and the fix, for an untraced or uncertain column.
  */
-note: string | null, };
+note: string | null, 
+/**
+ * Named by the node's `primary_key` setting.
+ */
+primaryKey: boolean, };

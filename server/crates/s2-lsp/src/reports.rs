@@ -9,7 +9,7 @@ use s2_graph::{
     Reach,
 };
 use s2_lineage::UsageRole;
-use s2_project::{NodeId, NodeKind, RenderVariant};
+use s2_project::{NodeId, NodeKind, ProjectNode, RenderVariant};
 use s2_sourcemap::{TemplateLocation, TextSpan};
 use s2_sql::Utf16Position;
 
@@ -265,21 +265,20 @@ fn prepare_graph_node(
     show_all: bool,
 ) -> GraphNode {
     let summary = &node.summary;
+    let found = analysis.find_project_node(&summary.id);
+    let primary_key = found.map(gather_primary_key).unwrap_or_default();
     let columns = node
         .columns
         .iter()
         .filter(|column| {
             show_all || involved.contains(&ColumnId::new(&summary.id, &column.name))
         })
-        .map(prepare_graph_column)
+        .map(|column| prepare_graph_column(column, &primary_key))
         .collect();
-    let file =
-        analysis
-            .find_project_node(&summary.id)
-            .and_then(|found| match found.kind {
-                NodeKind::Source => found.yaml_path.clone(),
-                _ => found.file_path.clone(),
-            });
+    let file = found.and_then(|found| match found.kind {
+        NodeKind::Source => found.yaml_path.clone(),
+        _ => found.file_path.clone(),
+    });
     GraphNode {
         id: summary.id.0.clone(),
         display: analysis.display_node(&summary.id),
@@ -294,7 +293,20 @@ fn prepare_graph_node(
     }
 }
 
-fn prepare_graph_column(column: &NodeColumn) -> GraphColumn {
+/// The columns of the node's `primary_key` setting, unquoted and lowercased.
+fn gather_primary_key(found: &ProjectNode) -> BTreeSet<String> {
+    found
+        .config
+        .primary_key
+        .iter()
+        .map(|column| column.trim().trim_matches(['`', '"']).to_lowercase())
+        .collect()
+}
+
+fn prepare_graph_column(
+    column: &NodeColumn,
+    primary_key: &BTreeSet<String>,
+) -> GraphColumn {
     let (coverage, note) = match column.coverage {
         ColumnCoverage::Declared => ("declared", None),
         ColumnCoverage::Traced(confidence) => match confidence_note(confidence) {
@@ -311,6 +323,7 @@ fn prepare_graph_column(column: &NodeColumn) -> GraphColumn {
         data_type: column.data_type.clone(),
         coverage: coverage.to_string(),
         note,
+        primary_key: primary_key.contains(&column.name.to_lowercase()),
     }
 }
 

@@ -18,6 +18,8 @@ export const TOGGLE = 30;
 export const PROBLEM = 56;
 const MIN_WIDTH = 216;
 const MAX_WIDTH = 320;
+/** The key of a primary key column and the gap after it. */
+const KEY = 20;
 
 export interface Point {
   x: number;
@@ -70,9 +72,10 @@ export const estimate: Measure = (text, kind) => text.length * PER_CHAR[kind];
 function nodeWidth(node: GraphNode, shown: GraphColumn[], picked: string | null, measure: Measure): number {
   const title = measure(node.display, "title") + 64;
   const meta = measure(`${node.layer} · ${node.materialization}`, "meta") + 40;
+  const key = shown.some((c) => c.primaryKey) ? KEY : 0;
   const cols = Math.max(
     0,
-    ...shown.map((c) => measure(c.name, c.name === picked ? "picked" : "column") + (c.dataType ? measure(c.dataType, "type") + 8 : 0) + 60),
+    ...shown.map((c) => measure(c.name, c.name === picked ? "picked" : "column") + (c.dataType ? measure(c.dataType, "type") + 8 : 0) + key + 60),
   );
   return Math.ceil(Math.min(MAX_WIDTH, Math.max(MIN_WIDTH, title, meta, cols)));
 }
@@ -113,7 +116,13 @@ function edgeLabel(edge: GraphEdge): string {
 
 const elk = new ELK();
 
-export async function layoutGraph(graph: GraphPayload, expanded: ReadonlySet<string>, measure: Measure = estimate): Promise<Layout> {
+/** With `transforms` false, edges carry no label (copied, renamed, ...): only the lineage is drawn. */
+export async function layoutGraph(
+  graph: GraphPayload,
+  expanded: ReadonlySet<string>,
+  measure: Measure = estimate,
+  transforms = true,
+): Promise<Layout> {
   const columnMode = graph.column !== null;
   // On a column's path, a model that only reads the centre's rows through other columns is not on the path.
   const onPath = new Set([graph.centre]);
@@ -160,8 +169,9 @@ export async function layoutGraph(graph: GraphPayload, expanded: ReadonlySet<str
     const sourceHandle = resolve(edge.from.node, edge.from.column, "out");
     const targetHandle = resolve(edge.to.node, edge.to.column, "in");
     if (!sourceHandle || !targetHandle || edge.from.node === edge.to.node) return;
-    const text = edgeLabel(edge);
-    const key = `${edge.from.node}|${sourceHandle}>${edge.to.node}|${targetHandle}|${text}`;
+    const text = transforms ? edgeLabel(edge) : "";
+    const rowUse = edge.kind === "rows" || isRowUse(edge.label);
+    const key = `${edge.from.node}|${sourceHandle}>${edge.to.node}|${targetHandle}|${text}|${rowUse}`;
     if (seen.has(key)) return;
     seen.add(key);
     const id = `e${edges.length}`;
@@ -174,7 +184,7 @@ export async function layoutGraph(graph: GraphPayload, expanded: ReadonlySet<str
       targetHandle,
       points: [],
       label: null,
-      rowUse: edge.kind === "rows" || isRowUse(edge.label),
+      rowUse,
     });
     elkEdges.push({
       id,

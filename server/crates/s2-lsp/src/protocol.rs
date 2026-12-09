@@ -1095,6 +1095,8 @@ pub struct GraphColumn {
     pub coverage: String,
     /// The reason and the fix, for an untraced or uncertain column.
     pub note: Option<String>,
+    /// Named by the node's `primary_key` setting.
+    pub primary_key: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]

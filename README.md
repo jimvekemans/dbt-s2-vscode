@@ -40,7 +40,7 @@ Screenshots of the editor on the fixture projects that the end-to-end run opens.
 
 ![The completion list after from](docs/images/tour-completion.png)
 
-**Lineage.** With `customer_name` picked in the Lineage panel, only the path of that column is drawn: here a column of the source table `raw.sat_customer_details`, copied unchanged into the model that reads it.
+**Lineage.** With `customer_name` picked in the Lineage panel, only the path of that column is drawn: here a column of the source table `raw.sat_customer_details`, copied unchanged into the model that reads it. A column of the model's `primary_key` carries a key, a name too long for its card slides sideways while the pointer is over it, and *Transformations* in the panel's toolbar hides the labels on the lines (copied, renamed, aggregated, ...) so that only the lineage is drawn.
 
 ![The Lineage panel with the path of customer_name](docs/images/tour-lineage.png)
 
