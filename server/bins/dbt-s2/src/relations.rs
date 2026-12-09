@@ -291,7 +291,7 @@ pub fn resolve_target(
     Ok((build, connection))
 }
 
-/// The last line of JSON the child printed.
+/// Runs the child and reads what it printed.
 fn run_relations_child(
     ask: &SharedBuildAsk,
     output_name: &str,
@@ -319,9 +319,14 @@ fn run_relations_child(
         command.arg("--vars").arg(vars);
     }
     let output = run_within(&mut command, RELATIONS_TIME_LIMIT, cancelled)?;
+    read_child_output(ask.target, &output)
+}
+
+/// The last line of JSON the child printed, or why it failed.
+fn read_child_output(target: &str, output: &Output) -> Result<Value, SharedBuildError> {
     let said = last_line_of(&output.stderr);
     let failed = || SharedBuildError::Failed {
-        target: ask.target.to_string(),
+        target: target.to_string(),
         said: said.clone(),
     };
     if !output.status.success() {
@@ -452,6 +457,65 @@ mod tests {
         ] {
             assert_eq!(find_missing_target(said), None, "{said}");
         }
+    }
+
+    fn child_output(code: i32, stdout: &str, stderr: &str) -> Output {
+        use std::os::unix::process::ExitStatusExt;
+        Output {
+            status: std::process::ExitStatus::from_raw(code << 8),
+            stdout: stdout.as_bytes().to_vec(),
+            stderr: stderr.as_bytes().to_vec(),
+        }
+    }
+
+    #[test]
+    fn a_child_that_failed_on_a_missing_target_is_told_by_the_target_and_the_profile() {
+        let stderr = "Error:   \u{d7} dbt could not compile /home/me/shop: target 'nope' \
+                      not found in profile 'live_shop'\n\n";
+        let failure = read_child_output("nope", &child_output(1, "", stderr));
+        let failure = failure.unwrap_err();
+        assert_eq!(
+            failure,
+            SharedBuildError::NoSuchTarget {
+                target: "nope".to_string(),
+                profile: "live_shop".to_string(),
+            }
+        );
+        assert!(
+            !failure.to_string().contains("could not compile"),
+            "{failure}"
+        );
+    }
+
+    #[test]
+    fn another_failure_of_the_child_keeps_its_last_line() {
+        let stderr =
+            "warning: first\nError: dbt could not compile /home/me/shop: oops\n";
+        let failure = read_child_output("run", &child_output(1, "", stderr));
+        assert_eq!(
+            failure.unwrap_err().to_string(),
+            "cannot resolve the project under target run: Error: dbt could not compile \
+             /home/me/shop: oops"
+        );
+    }
+
+    #[test]
+    fn a_child_that_printed_no_json_failed_with_its_last_words() {
+        let failure = read_child_output("run", &child_output(0, "no json here\n", ""));
+        assert_eq!(
+            failure.unwrap_err(),
+            SharedBuildError::Failed {
+                target: "run".to_string(),
+                said: "dbt-s2 relations failed".to_string(),
+            }
+        );
+    }
+
+    #[test]
+    fn the_last_line_of_json_the_child_printed_is_read() {
+        let stdout = "debug:warning=noise\n{\"target\":\"run\"}\n";
+        let read = read_child_output("run", &child_output(0, stdout, ""));
+        assert_eq!(read.unwrap(), json!({"target": "run"}));
     }
 
     #[test]
