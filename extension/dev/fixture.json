@@ -65,61 +65,71 @@
       "name": "order_id",
       "dataType": "bigint",
       "coverage": "traced",
-      "note": null
+      "note": null,
+      "primaryKey": true
      },
      {
       "name": "customer_id",
       "dataType": "bigint",
       "coverage": "traced",
-      "note": null
+      "note": null,
+      "primaryKey": false
      },
      {
       "name": "ordered_on",
       "dataType": "date",
       "coverage": "traced",
-      "note": null
+      "note": null,
+      "primaryKey": false
      },
      {
       "name": "order_status",
       "dataType": "varchar(20)",
       "coverage": "traced",
-      "note": null
+      "note": null,
+      "primaryKey": false
      },
      {
       "name": "amount_total",
       "dataType": "decimal(18,2)",
       "coverage": "traced",
-      "note": null
+      "note": null,
+      "primaryKey": false
      },
      {
       "name": "payment_method",
       "dataType": "varchar(30)",
       "coverage": "uncertain",
-      "note": "may come from stg_payments or stg_orders: both have a column with this name"
+      "note": "may come from stg_payments or stg_orders: both have a column with this name",
+      "primaryKey": false
      },
      {
       "name": "promo_code",
       "dataType": "varchar(40)",
       "coverage": "untraced",
-      "note": "source shop_raw.orders declares no columns: declare them in the source YAML or sync them from the warehouse"
+      "note": "source shop_raw.orders declares no columns: declare them in the source YAML or sync them from the warehouse",
+      "primaryKey": false
      },
      {
       "name": "customer_segment",
       "dataType": "varchar(20)",
       "coverage": "traced",
-      "note": null
+      "note": null,
+      "primaryKey": false
      },
      {
       "name": "is_first_order",
       "dataType": "boolean",
       "coverage": "traced",
-      "note": null
+      "note": null,
+      "primaryKey": false
      },
      {
       "name": "loaded_at",
       "dataType": "datetime(6)",
       "coverage": "declared",
-      "note": null
+      "note": null,
+      "primaryKey": false
      }
     ],
     "problem": null
@@ -150,7 +160,7 @@
    },
    {
     "id": "model.shop.rpt_daily_revenue",
-    "display": "rpt_daily_revenue",
+    "display": "rpt_daily_revenue_by_region_channel_and_customer_segment",
     "kind": "model",
     "layer": "reporting",
     "color": null,
@@ -317,19 +327,22 @@
        "name": "amount",
        "dataType": "decimal(18,2)",
        "coverage": "traced",
-       "note": null
+       "note": null,
+       "primaryKey": false
       },
       {
        "name": "order_id",
        "dataType": "bigint",
        "coverage": "traced",
-       "note": null
+       "note": null,
+       "primaryKey": false
       },
       {
        "name": "payment_status",
        "dataType": "varchar(20)",
        "coverage": "traced",
-       "note": null
+       "note": null,
+       "primaryKey": false
       }
      ],
      "problem": null
@@ -348,7 +361,8 @@
        "name": "order_id",
        "dataType": "bigint",
        "coverage": "traced",
-       "note": null
+       "note": null,
+       "primaryKey": false
       }
      ],
      "problem": null
@@ -379,7 +393,8 @@
        "name": "amount_total",
        "dataType": "decimal(18,2)",
        "coverage": "traced",
-       "note": null
+       "note": null,
+       "primaryKey": false
       }
      ],
      "problem": null
@@ -398,13 +413,15 @@
        "name": "revenue",
        "dataType": "decimal(18,2)",
        "coverage": "traced",
-       "note": null
+       "note": null,
+       "primaryKey": false
       },
       {
        "name": "net_revenue",
        "dataType": "decimal(18,2)",
        "coverage": "traced",
-       "note": null
+       "note": null,
+       "primaryKey": false
       }
      ],
      "problem": null
@@ -423,13 +440,15 @@
        "name": "lifetime_value",
        "dataType": "decimal(38,2)",
        "coverage": "traced",
-       "note": null
+       "note": null,
+       "primaryKey": false
       },
       {
        "name": "value_band",
        "dataType": "varchar(10)",
        "coverage": "uncertain",
-       "note": "may come from more than one table"
+       "note": "may come from more than one table",
+       "primaryKey": false
       }
      ],
      "problem": null

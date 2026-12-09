@@ -26,9 +26,9 @@ function columnGraph(node: string, column: string): GraphPayload {
     column,
     stale: false,
     nodes: [
-      { ...up, columns: [{ name: column, dataType: own?.dataType ?? null, coverage: "traced", note: null }] },
-      { ...centre, distance: 0, columns: [own ?? { name: column, dataType: null, coverage: "traced", note: null }] },
-      { ...down, columns: [{ name: column, dataType: own?.dataType ?? null, coverage: "traced", note: null }] },
+      { ...up, columns: [{ name: column, dataType: own?.dataType ?? null, coverage: "traced", note: null, primaryKey: false }] },
+      { ...centre, distance: 0, columns: [own ?? { name: column, dataType: null, coverage: "traced", note: null, primaryKey: false }] },
+      { ...down, columns: [{ name: column, dataType: own?.dataType ?? null, coverage: "traced", note: null, primaryKey: false }] },
     ],
     edges: [
       { kind: "column", from: { node: up.id, column }, to: { node: centre.id, column }, label: "copied" },

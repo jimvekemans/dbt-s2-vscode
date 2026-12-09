@@ -2,6 +2,7 @@ import { Handle, Position, type Node, type NodeProps } from "@xyflow/react";
 import type { KeyboardEvent } from "react";
 import type { GraphColumn } from "../generated/GraphColumn";
 import { handleId, HEADER, noteHeight, PROBLEM, ROW, type LaidNode } from "./layout";
+import { SlideText } from "./SlideText";
 
 export interface CardData extends Record<string, unknown> {
   laid: LaidNode;
@@ -62,12 +63,24 @@ function Marker({ coverage }: { coverage: string }) {
   );
 }
 
+/** A key on a column of the table's primary key; an empty slot on the others, so names line up. */
+export function KeyMark({ on }: { on: boolean }) {
+  if (!on) return <span className="key key-none" aria-hidden="true" />;
+  return (
+    <svg className="key" viewBox="0 0 16 16" aria-hidden="true">
+      <circle cx="5.5" cy="10.5" r="3" />
+      <path d="M7.6 8.4L13.5 2.5M11.5 4.5l2 2M9.8 6.2l1.5 1.5" />
+    </svg>
+  );
+}
+
 export function NodeCard({ data }: NodeProps<CardNode>) {
   const { laid, colour, centre, pickedColumn } = data;
   const node = laid.node;
   const kind = KIND_WORDS[node.kind];
   const meta = [node.layer, node.kind === "model" ? node.materialization : kind].filter(Boolean).join(" · ");
   const fileName = node.uri ? decodeURIComponent(node.uri.split("/").pop() ?? "") : null;
+  const keyed = laid.shown.some((column) => column.primaryKey);
 
   const onHeadKey = (event: KeyboardEvent<HTMLButtonElement>) => {
     if (event.key === "Enter") {
@@ -99,7 +112,7 @@ export function NodeCard({ data }: NodeProps<CardNode>) {
           aria-pressed={data.selected}
           title={fileName ? `${node.display}\nDouble-click or Enter to open ${fileName}` : node.display}
         >
-          <span className="card-title">{node.display}</span>
+          <SlideText className="card-title" text={node.display} />
           <span className="card-meta">{meta}</span>
         </button>
         {!centre && (
@@ -133,11 +146,12 @@ export function NodeCard({ data }: NodeProps<CardNode>) {
                   style={{ height: ROW }}
                   onClick={() => data.onPick(node.id, column.name)}
                   aria-current={picked ? "true" : undefined}
-                  aria-label={`${column.name}${column.dataType ? `, ${column.dataType}` : ""}, ${words}${column.note ? `: ${column.note}` : ""}. Show its path`}
-                  title={column.note ? `${column.name}: ${column.note}` : `Show the path of ${column.name}`}
+                  aria-label={`${column.name}${column.primaryKey ? ", primary key" : ""}${column.dataType ? `, ${column.dataType}` : ""}, ${words}${column.note ? `: ${column.note}` : ""}. Show its path`}
+                  title={column.note ? `${column.name}: ${column.note}` : `Show the path of ${column.name}${column.primaryKey ? " (primary key)" : ""}`}
                 >
                   <Marker coverage={column.coverage} />
-                  <span className="col-name">{column.name}</span>
+                  {keyed && <KeyMark on={column.primaryKey} />}
+                  <SlideText className="col-name" text={column.name} />
                   {column.dataType && <span className="col-type">{column.dataType}</span>}
                 </button>
                 {note && (

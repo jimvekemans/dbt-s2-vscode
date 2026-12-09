@@ -16,6 +16,9 @@ body.vscode-dark {
   --vscode-widget-border: #313131;
   --vscode-widget-shadow: rgba(0, 0, 0, 0.36);
   --vscode-focusBorder: #0078d4;
+  --vscode-inputOption-activeBackground: rgba(36, 137, 219, 0.51);
+  --vscode-inputOption-activeBorder: #2488db;
+  --vscode-inputOption-activeForeground: #ffffff;
   --vscode-textLink-foreground: #4daafc;
   --vscode-editorLineNumber-foreground: #6e7681;
   --vscode-editorWarning-foreground: #cca700;
@@ -57,6 +60,9 @@ body.vscode-light {
   --vscode-widget-border: #e5e5e5;
   --vscode-widget-shadow: rgba(0, 0, 0, 0.16);
   --vscode-focusBorder: #005fb8;
+  --vscode-inputOption-activeBackground: #bed6ed;
+  --vscode-inputOption-activeBorder: #005fb8;
+  --vscode-inputOption-activeForeground: #000000;
   --vscode-textLink-foreground: #005fb8;
   --vscode-editorLineNumber-foreground: #6e7681;
   --vscode-editorWarning-foreground: #bf8803;
@@ -97,6 +103,8 @@ body.vscode-high-contrast {
   --vscode-editorWidget-background: #0c141f;
   --vscode-editorWidget-border: #6fc3df;
   --vscode-focusBorder: #f38518;
+  --vscode-inputOption-activeBorder: #f38518;
+  --vscode-inputOption-activeForeground: #ffffff;
   --vscode-textLink-foreground: #21a6ff;
   --vscode-editorLineNumber-foreground: #ffffff;
   --vscode-editorWarning-foreground: #ffd370;

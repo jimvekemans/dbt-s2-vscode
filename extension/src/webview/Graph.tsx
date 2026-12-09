@@ -48,9 +48,11 @@ interface Props {
   onRecentre(node: string): void;
   onPick(node: string, column: string): void;
   onLaidOut(): void;
+  /** Whether edges say how each column is transformed. */
+  transforms: boolean;
 }
 
-export function Graph({ graph, colours, onOpen, onRecentre, onPick, onLaidOut }: Props) {
+export function Graph({ graph, colours, onOpen, onRecentre, onPick, onLaidOut, transforms }: Props) {
   const flow = useReactFlow();
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
   const [layout, setLayout] = useState<Layout | null>(null);
@@ -67,14 +69,14 @@ export function Graph({ graph, colours, onOpen, onRecentre, onPick, onLaidOut }:
 
   useEffect(() => {
     let live = true;
-    layoutGraph(graph, expanded, measure).then(
+    layoutGraph(graph, expanded, measure, transforms).then(
       (result) => live && setLayout(result),
       (error) => console.error("layout failed", error),
     );
     return () => {
       live = false;
     };
-  }, [graph, expanded, measure]);
+  }, [graph, expanded, measure, transforms]);
 
   // Fit once per graph, not on every expand.
   useEffect(() => {

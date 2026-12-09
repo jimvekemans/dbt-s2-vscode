@@ -4,6 +4,8 @@ import type { GraphRequest, Notice, NoticeActionId, PanelState } from "../bridge
 import type { GraphPayload } from "../generated/GraphPayload";
 import { layerColours, type LayerColours } from "./colours";
 import { Graph } from "./Graph";
+import { KeyMark } from "./NodeCard";
+import { SlideText } from "./SlideText";
 import { onHostMessage, vscode } from "./vscode";
 
 const same = (a: GraphRequest | null, b: GraphRequest | null) =>
@@ -13,6 +15,7 @@ export function App() {
   const [state, setState] = useState<PanelState>({ kind: "loading" });
   const [shown, setShown] = useState<{ graph: GraphPayload; request: GraphRequest } | null>(null);
   const [history, setHistory] = useState<GraphRequest[]>(() => vscode.getState()?.history ?? []);
+  const [transforms, setTransforms] = useState(() => !vscode.getState()?.hideTransforms);
   const [announce, setAnnounce] = useState("");
   const goingBack = useRef(false);
 
@@ -36,8 +39,8 @@ export function App() {
     vscode.postMessage({ type: "ready" });
   }, []);
   useEffect(() => {
-    vscode.setState({ history });
-  }, [history]);
+    vscode.setState({ history, hideTransforms: !transforms });
+  }, [history, transforms]);
 
   const request = useCallback((r: GraphRequest) => vscode.postMessage({ type: "request", request: r }), []);
   const current = shown?.request ?? null;
@@ -105,6 +108,8 @@ export function App() {
           onRequest={request}
           onClearColumn={clearColumn}
           onPick={pick}
+          transforms={transforms}
+          onTransforms={() => setTransforms((on) => !on)}
         />
       )}
       {shown && !notice && shown.graph.nodes.length === 1 && (
@@ -119,7 +124,15 @@ export function App() {
         ) : shown ? (
           <>
             <ReactFlowProvider>
-              <Graph graph={shown.graph} colours={colours} onOpen={open} onRecentre={recentre} onPick={pick} onLaidOut={onLaidOut} />
+              <Graph
+                graph={shown.graph}
+                colours={colours}
+                onOpen={open}
+                onRecentre={recentre}
+                onPick={pick}
+                onLaidOut={onLaidOut}
+                transforms={transforms}
+              />
             </ReactFlowProvider>
           </>
         ) : null}
@@ -137,6 +150,8 @@ function Toolbar(props: {
   onRequest(r: GraphRequest): void;
   onClearColumn(): void;
   onPick(node: string, column: string): void;
+  transforms: boolean;
+  onTransforms(): void;
 }) {
   const { graph, request } = props;
   const centre = graph.nodes.find((n) => n.id === graph.centre);
@@ -165,7 +180,7 @@ function Toolbar(props: {
         </svg>
       </button>
       <h1 className="crumb">
-        <span className="crumb-model">{centre?.display ?? graph.centre}</span>
+        <SlideText className="crumb-model" text={centre?.display ?? graph.centre} />
         {graph.column && (
           <span className="chip">
             <span className="chip-text">{graph.column}</span>
@@ -206,6 +221,21 @@ function Toolbar(props: {
           </datalist>
         </form>
       )}
+      {graph.column && (
+        <button
+          type="button"
+          className="toggle"
+          aria-pressed={props.transforms}
+          onClick={props.onTransforms}
+          title={props.transforms ? "Hide how each column is transformed, to see only the lineage" : "Show how each column is transformed"}
+        >
+          <svg viewBox="0 0 16 16" aria-hidden="true">
+            <path d="M2.5 3.5h5.8l5.2 5.2-4.8 4.8-5.2-5.2z" />
+            <circle cx="5.5" cy="6" r="1" />
+          </svg>
+          Transformations
+        </button>
+      )}
       <div className="hops" role="group" aria-label="How far to look">
         <Stepper label="Upstream" value={request.upstream} onChange={(d) => hops("upstream", d)} />
         <Stepper label="Downstream" value={request.downstream} onChange={(d) => hops("downstream", d)} />
@@ -241,6 +271,7 @@ function Legend({ graph, colours }: { graph: GraphPayload; colours: LayerColours
   const hasColumns = graph.column !== null;
   const hasRows = graph.edges.some((e) => e.kind === "rows");
   const hasUntraced = graph.nodes.some((n) => n.columns.some((c) => c.coverage === "untraced" || c.coverage === "uncertain"));
+  const hasKeys = graph.nodes.some((n) => n.columns.some((c) => c.primaryKey));
   return (
     <aside className="legend" aria-label="Legend">
       <ul className="legend-row">
@@ -251,6 +282,14 @@ function Legend({ graph, colours }: { graph: GraphPayload; colours: LayerColours
           </li>
         ))}
       </ul>
+      {hasKeys && (
+        <ul className="legend-row">
+          <li>
+            <KeyMark on />
+            primary key
+          </li>
+        </ul>
+      )}
       {hasColumns && (
         <ul className="legend-row">
           <li>
