@@ -33,7 +33,7 @@ section() { printf '\n%s\n%s\n%s\n\n' "$rule" "$1" "$rule"; }
   else
     echo "libadbc_driver_singlestore.so is the SingleStore ADBC driver, built from"
     echo "github.com/singlestore-labs/singlestore-adbc-connector at commit $(git -C "$SRC" rev-parse HEAD)"
-    echo "with the changes named and given in full in the last section of this file,"
+    echo "(with the changes named and given in full in the last section of this file)"
   fi
   echo "with $(cat "$work/go-version"). It contains the Go runtime and the modules listed below."
   echo "The licence text of each follows. Source code of the MPL-2.0 module"
