@@ -1555,9 +1555,7 @@ async function liveChecks() {
     );
     await sleep(700);
     const shotName = shot("31 unknown target");
-    // What every wording of the refusal shares: that nothing ran, the target, and what is wrong with it.
-    const message = oneSpace(said).replace(/^dbt S2: /, "");
-    check(message.startsWith("Not run:") && message.includes("nightly") && message.includes("not found in profile 'live_shop'"), `the Results panel reads: ${said}`);
+    check(oneSpace(said) === "dbt S2: Not run: target nightly not found in profile live_shop", `the Results panel reads: ${said}`);
     check(!(await dialogShown()), "a question was asked");
     await sleep(1000);
     const sent = interactive((await statementLog()).slice(before));
