@@ -2099,10 +2099,7 @@ fn start_scratch_run(
     cancel_previews(connection, state);
     let job = prepare_scratch_job(state, id.clone(), &params, statement, run_on);
     if let Some(answer) = refuse_scratch_statement(&job) {
-        return Some(Response::new_ok(
-            id,
-            serde_json::to_value(answer).unwrap_or_default(),
-        ));
+        return Some(respond_with(id, answer));
     }
     state.running.insert(id, job.token.clone());
     let _ = state
@@ -2192,6 +2189,17 @@ fn prepare_scratch_job(
     }
 }
 
+/// The answer with `value` as its result; an internal error when it cannot be written
+/// as JSON.
+fn respond_with(id: RequestId, value: impl Serialize) -> Response {
+    match serde_json::to_value(value) {
+        Ok(value) => Response::new_ok(id, value),
+        Err(error) => {
+            Response::new_err(id, ErrorCode::InternalError as i32, error.to_string())
+        }
+    }
+}
+
 /// The target a run asks for when it is not the editor's own: none, an empty one and
 /// the editor's mean the live connection.
 fn find_other_target(editor_target: &str, asked: Option<String>) -> Option<String> {
@@ -2225,8 +2233,7 @@ fn start_run_target(state: &mut State, request: Request) -> Option<Response> {
     };
     let editor_target = find_target(status).unwrap_or_default();
     let Some(target) = find_other_target(&editor_target, Some(params.target)) else {
-        let value = serde_json::to_value(describe_connection_target(status));
-        return Some(Response::new_ok(id, value.unwrap_or_default()));
+        return Some(respond_with(id, describe_connection_target(status)));
     };
     let job = DescribeTargetJob {
         id: id.clone(),
@@ -4174,5 +4181,28 @@ mod tests {
             Verdict::Read,
             "a file that is read goes on"
         );
+    }
+
+    struct CannotBeWritten;
+
+    impl Serialize for CannotBeWritten {
+        fn serialize<S: serde::Serializer>(&self, _: S) -> Result<S::Ok, S::Error> {
+            Err(serde::ser::Error::custom("no way to write this"))
+        }
+    }
+
+    #[test]
+    fn a_result_that_cannot_be_written_is_answered_as_an_error_not_as_null() {
+        let response = respond_with(RequestId::from(5), CannotBeWritten);
+        let error = response.response_result.expect_err("an error answer");
+        assert_eq!(error.code, ErrorCode::InternalError as i32);
+        assert!(error.message.contains("no way to write this"), "{error:?}");
+    }
+
+    #[test]
+    fn a_result_that_can_be_written_is_answered_as_it_is() {
+        let response = respond_with(RequestId::from(5), vec![1, 2]);
+        let result = response.response_result.expect("an answer");
+        assert_eq!(result, serde_json::json!([1, 2]));
     }
 }
