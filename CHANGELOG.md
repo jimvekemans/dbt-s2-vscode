@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.9.5
+
+*Go offline* ends dbt S2's sessions on the warehouse:
+
+- **After *Go offline*, no session of dbt S2 is left on the warehouse.** Until now its connections stayed open there, idle, until the window was closed or reloaded, and each *Go live* opened new ones (the known problem named under 0.9.4). The same goes for the connection to a target a scratch file ran on, and for a session dbt S2 closes after ten idle minutes.
+- **The SingleStore driver that comes with dbt S2 is built with one change: it keeps no idle connections.** The library the driver is built on handed a released connection back to a pool that kept it open, and never closed the pool. The change is `scripts/driver-patches/0001-keep-no-idle-connections.patch`, and its text is in the driver's `LICENSES.txt`. It costs one more connection handshake when a session opens and when a statement is cancelled. A driver you name in `dbtS2.live.driverPath`, or one found in `/usr/local/lib/dbt`, is used as it is and keeps the old behaviour.
+
+Running a scratch statement on another target:
+
+- **Nothing is said to run before you have answered `Run on <host>:<port> as <user>?`.** The Results panel keeps what it showed until you say yes. While dbt S2 finds out where the target connects, the status bar says `dbt S2: reading the project under target <target>`. After a no: `Not run: you did not say yes to target <target>. Run the statement again to be asked.`
+- **A target the profile does not have is refused in one line**: `Not run: target <target> not found in profile <profile>`, instead of dbt's whole compile error. A `dbtS2.live.fallbackTarget` that does not exist is named the same way.
+- A target whose look-up failed or timed out is looked up again at the next run; it used to fail until the project was read again in full.
+
 ## 0.9.4
 
 SQL files of the project run, each on a target you choose:
