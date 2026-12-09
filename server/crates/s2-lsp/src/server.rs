@@ -912,8 +912,13 @@ fn apply_buffer_report(
             buffer.text_only = Some((report.text, diagnostics, scratch));
         }
     }
-    let scratch = is_scratch_sql(state, &uri);
-    send_text_analysed(connection, &uri, report.version, outcome, scratch);
+    let analysed = TextAnalysedParams {
+        uri: uri.clone(),
+        version: report.version,
+        outcome,
+        scratch: is_scratch_sql(state, &uri),
+    };
+    send_text_analysed(connection, analysed);
     match state.buffers.contains_key(&uri) {
         true => publish_buffer_diagnostics(
             connection,
@@ -1015,19 +1020,7 @@ fn describe_text_outcome(outcome: &BufferOutcome) -> TextAnalysedOutcome {
     }
 }
 
-fn send_text_analysed(
-    connection: &Connection,
-    uri: &str,
-    version: i32,
-    outcome: TextAnalysedOutcome,
-    scratch: bool,
-) {
-    let params = TextAnalysedParams {
-        uri: uri.to_string(),
-        version,
-        outcome,
-        scratch,
-    };
+fn send_text_analysed(connection: &Connection, params: TextAnalysedParams) {
     send(
         connection,
         Notification::new(method::TEXT_ANALYSED.to_string(), params),
