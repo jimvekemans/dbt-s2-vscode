@@ -57,15 +57,7 @@ pub(crate) fn find_places_of(
             blocks: &blocks,
         };
         for (rule, places) in &mut found {
-            if *rule == StyleRule::CommentRemove {
-                continue;
-            }
-            for candidate in find_candidates(*rule, &find) {
-                let place = placement.place(&candidate, &render.sql);
-                if !places.contains(&place) {
-                    places.push(place);
-                }
-            }
+            collect_places(*rule, &find, &placement, places);
         }
     }
     for (rule, places) in &mut found {
@@ -76,6 +68,24 @@ pub(crate) fn find_places_of(
         places.sort_by_key(|place| (place.line, place.shown_at.map(|at| at.start)));
     }
     found
+}
+
+/// The places of one rule in one render that are not known already.
+fn collect_places(
+    rule: StyleRule,
+    find: &Find,
+    placement: &Placement,
+    places: &mut Vec<Place>,
+) {
+    if rule == StyleRule::CommentRemove {
+        return;
+    }
+    for candidate in find_candidates(rule, find) {
+        let place = placement.place(&candidate, &placement.render.sql);
+        if !places.contains(&place) {
+            places.push(place);
+        }
+    }
 }
 
 /// Whether the SQL of every render reads: tokenizes and parses.

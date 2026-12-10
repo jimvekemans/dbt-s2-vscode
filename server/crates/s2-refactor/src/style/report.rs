@@ -26,7 +26,8 @@ pub(crate) struct AppliedRule {
 /// A place that was not changed, or a step that was dropped, with the reason.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LeftPlace {
-    pub rule: StyleRule,
+    /// `None` for what is left of the whole model.
+    pub rule: Option<StyleRule>,
     pub line: u64,
     pub reason: String,
 }
@@ -156,7 +157,7 @@ fn describe_left(left: &[LeftPlace]) -> Option<String> {
         lines.push(format!(
             "  {:<10}{:<15}   {}",
             format!("line {}", place.line),
-            place.rule.id(),
+            place.rule.map_or("(whole model)", StyleRule::id),
             place.reason
         ));
     }

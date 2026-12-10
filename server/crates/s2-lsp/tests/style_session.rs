@@ -825,11 +825,24 @@ fn a_change_of_the_file_applies_on_save() {
     let mut client = Client::start("save", &[], json!({}));
     client.open("models/marts/customer_orders.sql");
     let before = client.refactor_file("models/marts/customer_orders.sql");
-    assert!(before["report"].as_str().unwrap().contains("comment-remove     1"), "{before}");
+    assert!(
+        before["report"]
+            .as_str()
+            .unwrap()
+            .contains("comment-remove     1"),
+        "{before}"
+    );
     // The project stops asking for the comment to go, and the next answer follows at once.
-    std::fs::write(client.root.join("dbt_s2.yml"), "style:\n  off: [alias-as]\n").unwrap();
+    std::fs::write(
+        client.root.join("dbt_s2.yml"),
+        "style:\n  off: [alias-as]\n",
+    )
+    .unwrap();
     let uri = client.uri("dbt_s2.yml");
-    client.notify("workspace/didChangeWatchedFiles", json!({"changes": [{"uri": uri, "type": 2}]}));
+    client.notify(
+        "workspace/didChangeWatchedFiles",
+        json!({"changes": [{"uri": uri, "type": 2}]}),
+    );
     let deadline = Instant::now() + Duration::from_secs(60);
     let after = loop {
         let answer = client.refactor_file("models/marts/customer_orders.sql");
@@ -852,26 +865,41 @@ fn thousand_lines() -> String {
     for number in 0..995 {
         text.push_str(&format!("    nvl(o.amount, {number}) c{number:04},\n"));
     }
-    text.push_str("    o.status\nfrom {{ ref('stg_orders') }} o\nwhere o.status <> 'x'\n");
+    text.push_str(
+        "    o.status\nfrom {{ ref('stg_orders') }} o\nwhere o.status <> 'x'\n",
+    );
     text
 }
 
-fn refactor_file_answers_a_thousand_lines_in_two_seconds_and_the_findings_do_not_wait_for_it() {
+fn refactor_file_answers_a_thousand_lines_in_two_seconds_and_the_findings_do_not_wait_for_it()
+ {
     let model = thousand_lines();
     assert_eq!(model.lines().count(), 1000);
-    let mut client = Client::start("thousand", &[("models/marts/thousand.sql", &model)], json!({}));
+    let mut client = Client::start(
+        "thousand",
+        &[("models/marts/thousand.sql", &model)],
+        json!({}),
+    );
     let opened = Instant::now();
     client.open("models/marts/thousand.sql");
     let found = client.wait_for_diagnostics("models/marts/thousand.sql", |found| {
-        found.iter().any(|diagnostic| has_code(diagnostic, "coalesce"))
+        found
+            .iter()
+            .any(|diagnostic| has_code(diagnostic, "coalesce"))
     });
     let hints_after = opened.elapsed();
     let started = Instant::now();
     let answer = client.refactor_file("models/marts/thousand.sql");
     let answered = started.elapsed();
-    println!("1,000 lines: hints after {hints_after:?}, Refactor File answered in {answered:?}, {} findings", found.len());
+    println!(
+        "1,000 lines: hints after {hints_after:?}, Refactor File answered in {answered:?}, {} findings",
+        found.len()
+    );
     assert_eq!(answer["outcome"], "changes", "{}", answer["report"]);
     assert_eq!(answer["places"], 1992);
-    assert!(answered < Duration::from_secs(2), "Refactor File took {answered:?}");
+    assert!(
+        answered < Duration::from_secs(2),
+        "Refactor File took {answered:?}"
+    );
     client.shutdown();
 }

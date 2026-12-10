@@ -14,19 +14,19 @@ use super::file_style::{FileStyle, WordCase};
 use super::finder::{Reading, Text, find_places, is_readable};
 use super::house::{Likeness, compare_apart_from_comments, compare_in_house_form};
 use super::messages::{
-    Applied, NOT_A_MODEL_MESSAGE, applied_message, not_compiling_message,
-    nothing_proven_message, nothing_to_do_message,
+    Applied, NOT_A_MODEL_MESSAGE, applied_message, describe_count,
+    not_compiling_message, nothing_proven_message, nothing_to_do_message,
 };
 use super::place::Place;
 use super::project_file::StyleSettings;
 use super::report::{
     AppliedRule, Connectivity, DecidePlace, LeftPlace, ReportOf, describe_report, total,
 };
-use crate::{OpenModel, ProjectFiles, World};
 use crate::changes::{ChangeSet, Edit, Proof};
 use crate::column::{Ambiguity, find_error_line};
 use crate::verify::{Difference, DifferenceKind, verify_columns};
 use crate::view::ModelView;
+use crate::{OpenModel, ProjectFiles, World};
 
 /// What *Refactor File* and the findings are told besides the project.
 #[derive(Debug, Clone, Copy)]
@@ -87,6 +87,14 @@ impl FileRefactoring {
             to_decide: 0,
         }
     }
+}
+
+/// What the answer says besides the edits.
+struct Facts {
+    report: String,
+    columns: usize,
+    left: usize,
+    to_decide: usize,
 }
 
 /// Why a step was not made.
@@ -248,7 +256,8 @@ impl<'a, 'w> Run<'a, 'w> {
     }
 
     /// The model as the text the steps so far left has it, for a rule that reads names
-    /// and columns: its renders traced again, and the file as the pipeline's text.
+    /// and columns: its renders traced again, and the file as the pipeline's text. The
+    /// structure rules of the next stage read it; until they do, only a test does.
     #[allow(dead_code)]
     pub(super) fn with_view_of<T>(
         &self,
@@ -330,7 +339,7 @@ impl<'a, 'w> Run<'a, 'w> {
             many => format!("the {many} places of this rule were not changed"),
         };
         self.dropped.push(LeftPlace {
-            rule,
+            rule: Some(rule),
             line,
             reason: format!("{what}: {}", reason.describe()),
         });
@@ -462,27 +471,14 @@ impl<'a, 'w> Run<'a, 'w> {
         changes
     }
 
-    fn finish(mut self, name: &str) -> FileRefactoring {
-        let original = self.view.template.as_str().to_string();
-        let changed = self.state.text != original;
-        if changed && self.proven_text.as_deref() != Some(&self.state.text) {
-            let text = self.state.text.clone();
-            if let Err(reason) = self.prove_result(&text) {
-                self.dropped.push(LeftPlace {
-                    rule: self
-                        .applied
-                        .first()
-                        .map_or(StyleRule::NotEqual, |step| step.rule),
-                    line: 1,
-                    reason: format!("nothing was changed: {}", reason.describe()),
-                });
-                return self.answer_unproven(name);
-            }
+    fn finish(self, name: &str) -> FileRefactoring {
+        let changed = self.state.text != self.view.template.as_str();
+        if changed && let Err(reason) = self.prove_final() {
+            return self.answer_unproven(name, &reason);
         }
         let to_decide = self.find_to_decide();
         let left = self.gather_left();
         let columns = self.count_columns();
-        let (places, rules) = total(&self.applied);
         let report = describe_report(&ReportOf {
             file: &self.view.path,
             applied: &self.applied,
@@ -491,59 +487,86 @@ impl<'a, 'w> Run<'a, 'w> {
             left: &left,
             to_decide: &to_decide,
         });
-        if !changed {
-            return self.answer_without_changes(name, report, &left, &to_decide);
-        }
-        let mut changes = self.make_change_set(&self.state.text);
-        changes.title = format!(
-            "Refactor File to the house style: {} by {}",
-            super::messages::describe_count(places, "change", "changes"),
-            super::messages::describe_count(rules, "rule", "rules")
-        );
-        FileRefactoring {
-            outcome: FileOutcome::Changes,
-            message: applied_message(&Applied {
-                file: name,
-                changes: places,
-                rules,
-                columns,
-                to_decide: to_decide.len(),
-            }),
+        let facts = Facts {
             report,
-            changes: Some(changes),
-            places,
-            rules,
+            columns,
+            left: left.len(),
             to_decide: to_decide.len(),
+        };
+        match changed {
+            true => self.answer_changes(name, facts),
+            false => self.answer_without_changes(name, facts),
         }
     }
 
-    fn answer_without_changes(
-        &self,
-        name: &str,
-        report: String,
-        left: &[LeftPlace],
-        to_decide: &[DecidePlace],
-    ) -> FileRefactoring {
-        let proven_nothing = !self.dropped.is_empty();
-        let (outcome, message) = match proven_nothing {
+    /// The whole text proven once more, unless the last step proved it already.
+    fn prove_final(&self) -> Result<(), DropReason> {
+        match self.proven_text.as_deref() == Some(self.state.text.as_str()) {
+            true => Ok(()),
+            false => self.prove_result(&self.state.text),
+        }
+    }
+
+    fn answer_changes(&self, name: &str, facts: Facts) -> FileRefactoring {
+        let (places, rules) = total(&self.applied);
+        let mut changes = self.make_change_set(&self.state.text);
+        changes.title = format!(
+            "Refactor File to the house style: {} by {}",
+            describe_count(places, "change", "changes"),
+            describe_count(rules, "rule", "rules")
+        );
+        let message = applied_message(&Applied {
+            file: name,
+            changes: places,
+            rules,
+            columns: facts.columns,
+            to_decide: facts.to_decide,
+        });
+        FileRefactoring {
+            outcome: FileOutcome::Changes,
+            message,
+            report: facts.report,
+            changes: Some(changes),
+            places,
+            rules,
+            to_decide: facts.to_decide,
+        }
+    }
+
+    /// Nothing is changed: either nothing is to do, or the steps that were to be made
+    /// were dropped.
+    fn answer_without_changes(&self, name: &str, facts: Facts) -> FileRefactoring {
+        let dropped_something = !self.dropped.is_empty();
+        let (outcome, message) = match dropped_something {
             true => (FileOutcome::NothingProven, nothing_proven_message(name)),
             false => (FileOutcome::NothingToDo, nothing_to_do_message(name)),
         };
-        let shown = left.is_empty() && to_decide.is_empty() && !proven_nothing;
+        let has_something_to_say =
+            facts.left > 0 || facts.to_decide > 0 || dropped_something;
         FileRefactoring {
-            report: if shown { String::new() } else { report },
-            to_decide: to_decide.len(),
+            report: if has_something_to_say {
+                facts.report
+            } else {
+                String::new()
+            },
+            to_decide: facts.to_decide,
             ..FileRefactoring::answer(outcome, message)
         }
     }
 
-    fn answer_unproven(&self, name: &str) -> FileRefactoring {
+    fn answer_unproven(&self, name: &str, reason: &DropReason) -> FileRefactoring {
+        let mut left = self.dropped.clone();
+        left.push(LeftPlace {
+            rule: None,
+            line: 1,
+            reason: format!("nothing was changed: {}", reason.describe()),
+        });
         let report = describe_report(&ReportOf {
             file: &self.view.path,
             applied: &[],
             columns: None,
             connectivity: self.options.connectivity,
-            left: &self.dropped,
+            left: &left,
             to_decide: &[],
         });
         FileRefactoring {
@@ -577,7 +600,7 @@ impl<'a, 'w> Run<'a, 'w> {
                 .filter(|place| place.blocked.is_some());
             for place in blocked {
                 left.push(LeftPlace {
-                    rule,
+                    rule: Some(rule),
                     line: place.line,
                     reason: place.blocked.unwrap_or_default(),
                 });

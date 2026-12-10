@@ -178,7 +178,7 @@ fn the_edit_is_the_difference_between_the_file_and_the_last_proven_text() {
     let lines_changed: usize = changes.edits.len();
     // The comment line, the select lines, the from line and the join lines: lines the
     // rules did not touch stay out of the edits.
-    assert!((3..=6).contains(&lines_changed), "{lines_changed} edits");
+    assert!((6..=12).contains(&lines_changed), "{lines_changed} edits");
     assert!(
         changes
             .edits
@@ -564,12 +564,19 @@ fn a_view_of_the_state_reads_the_text_the_steps_left() {
     run.apply_step(StyleRule::AliasAs);
     let read = |run: &Run, state: &crate::style::pipeline::State| {
         run.with_view_of(state, |_, seen| {
-            (seen.template.as_str().to_string(), seen.renders.len(), seen.lineage.variants.len())
+            (
+                seen.template.as_str().to_string(),
+                seen.renders.len(),
+                seen.lineage.variants.len(),
+            )
         })
         .unwrap()
     };
     let (text, renders, variants) = read(&run, &run.state);
-    assert!(text.contains("status != 'cancelled'") && text.contains("as customer_name"), "{text}");
+    assert!(
+        text.contains("status != 'cancelled'") && text.contains("as customer_name"),
+        "{text}"
+    );
     assert_eq!((renders, variants), (1, 1));
     let (original, _, _) = read(&run, &before);
     assert!(original.contains("status <> 'cancelled'"));

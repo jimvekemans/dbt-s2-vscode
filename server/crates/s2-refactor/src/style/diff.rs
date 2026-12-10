@@ -46,7 +46,19 @@ pub(crate) fn diff_lines(old: &str, new: &str) -> Vec<Hunk> {
         .into_iter()
         .chain(std::iter::once((old_middle.end, new_middle.end)));
     for (old_match, new_match) in ends {
-        if old_match > old_at || new_match > new_at {
+        let (old_count, new_count) = (old_match - old_at, new_match - new_at);
+        if old_count == new_count && old_count > 1 {
+            // Lines that change one for one are one edit each: the preview shows them apart.
+            for step in 0..old_count {
+                let (from, to) = (old_at + step, new_at + step);
+                if old_lines[from] != new_lines[to] {
+                    hunks.push(Hunk {
+                        old: TextSpan::new(offsets[from], offsets[from + 1]),
+                        text: new_lines[to].to_string(),
+                    });
+                }
+            }
+        } else if old_count > 0 || new_count > 0 {
             hunks.push(Hunk {
                 old: TextSpan::new(offsets[old_at], offsets[old_match]),
                 text: new_lines[new_at..new_match].concat(),
@@ -150,6 +162,17 @@ mod tests {
         }
         let hunks = diff_lines("a\nb\nc\nd\ne\n", "a\nc\nd\nX\n");
         assert_eq!(hunks.len(), 2);
+    }
+
+    #[test]
+    fn lines_that_change_one_for_one_are_one_edit_each() {
+        let old = "a\nb\nc\nd\ne\n";
+        let new = "a\nB\nC\nD\ne\n";
+        let hunks = diff_lines(old, new);
+        assert_eq!(hunks.len(), 3);
+        assert_eq!(apply(old, &hunks), new);
+        let moved = diff_lines("a\nb\n", "a\nb\nc\n");
+        assert_eq!(moved.len(), 1);
     }
 
     #[test]
