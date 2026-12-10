@@ -1,0 +1,12 @@
+style_vault:
+  target: dev
+  outputs:
+    dev:
+      type: singlestore
+      host: "{{ env_var('S2_HOST') }}"
+      port: 3306
+      user: "{{ env_var('S2_USER') }}"
+      password: "{{ env_var('S2_PASSWORD') }}"
+      database: analytics
+      schema: analytics
+      threads: 4

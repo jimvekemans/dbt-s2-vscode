@@ -1,0 +1,11 @@
+name: style_vault
+version: "1.0.0"
+config-version: 2
+profile: style_vault
+
+model-paths: ["models"]
+macro-paths: ["macros"]
+
+models:
+  style_vault:
+    +materialized: view

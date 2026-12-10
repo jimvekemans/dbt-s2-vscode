@@ -1,0 +1,278 @@
+# House style: the texts a user reads
+
+Golden texts for Refactor File and the style findings. Tests compare against these blocks
+verbatim (the text inside each fence). The project is `server/fixtures/style_vault`; the
+file that holds its own rules is `style_vault/dbt_s2.yml`. Places are `line`, 1-based, in the
+file the user edits.
+
+**The principle:** a change that cannot be proven to keep the model's meaning is not made;
+it is named, with the reason. A wording rule is proven on the tree (the compiled SQL before
+and after is the same tree once both are put into the house form of that rule). A structure
+rule is proven by rendering and tracing the model again with the edit (the same columns, in
+the same order, from the same columns of the same inputs).
+
+## rules
+
+The table of the README, of `Explain` and of the setting `dbtS2.lint.disabledRules`: id,
+kind, summary. The kind is `wording`, `structure` or `decide`.
+
+```
+not-equal         wording    `<>` is written `!=`
+alias-as          wording    an alias is introduced with `as`
+join-type         wording    `join` is written `inner join`
+cast-operator     wording    `cast(x as t)` and `convert(x, t)` are written `x :> t`
+coalesce          wording    `nvl` and `ifnull` are written `coalesce`
+function-names    wording    `lcase`, `ucase`, `character_length`, `now()`, `curdate()` and `curtime()` are written `lower`, `upper`, `char_length`, `current_timestamp()`, `current_date()` and `current_time()`
+type-names        wording    `dec`, `fixed`, `numeric` and `real` in a cast are written `decimal` and `double`
+comment-remove    wording    comments that the project asks to remove are removed
+imports-first     structure  every `ref` and `source` is read in an import at the top
+subquery-to-cte   structure  a subquery in `from` or `join` becomes a CTE
+final-cte         structure  the model ends in `select * from final`
+qualify-columns   structure  the columns of a select that reads several inputs carry the name of their input
+relation-to-ref   structure  a table written by its name in the warehouse becomes a `ref` or a `source`
+case-over-if      structure  `if(c, a, b)` is written `case when c then a else b end`
+case-over-decode  structure  `decode(x, s1, r1, …)` is written `case x when s1 then r1 … end`
+length-bytes      decide     `length(x)` counts bytes, where `char_length(x)` counts characters
+pipes-concat      decide     `a || b` joins text only under `PIPES_AS_CONCAT`, and is OR otherwise
+join-using        decide     `using (…)` returns the joined columns once, where `on` keeps both
+comma-join        decide     tables separated by a comma
+union-distinct    decide     `union` with neither `all` nor `distinct`
+avoid-function    decide     a function that the project asks to avoid
+```
+
+## the pair
+
+`models/marts/customer_orders.sql` of `style_vault`, as it is, and as Refactor File writes it
+with the wording rules and `case-over-if`, the project file of the vault applying
+(`remove_comments_starting_with: ["Migrated from:"]`). The query keeps its shape: no import,
+no CTE is made (those are the structure rules of the next stage). Text the refactor writes
+follows the file; lines it does not change keep their layout. The first block is the file,
+the second its text after.
+
+```
+{# Migrated from: legacy/customer_orders.sql #}
+{{ config(materialized='table') }}
+
+select c.customer_id, c.name customer_name,
+       nvl(o.order_count, 0) order_count,
+       cast(o.first_order_at as date) first_order_date,
+       if(o.order_count > 10, 'loyal', 'new') segment,
+       now() loaded_at
+from {{ ref('stg_customers') }} c
+join (
+    select customer_id, count(*) order_count, min(ordered_at) first_order_at
+    from {{ ref('stg_orders') }}
+    where status <> 'cancelled'
+    group by customer_id
+) o on o.customer_id = c.customer_id
+```
+
+```
+{{ config(materialized='table') }}
+
+select c.customer_id, c.name as customer_name,
+       coalesce(o.order_count, 0) as order_count,
+       o.first_order_at :> date as first_order_date,
+       case when o.order_count > 10 then 'loyal' else 'new' end as segment,
+       current_timestamp() as loaded_at
+from {{ ref('stg_customers') }} as c
+inner join (
+    select customer_id, count(*) as order_count, min(ordered_at) as first_order_at
+    from {{ ref('stg_orders') }}
+    where status != 'cancelled'
+    group by customer_id
+) as o on o.customer_id = c.customer_id
+```
+
+## report
+
+The report of *Show Report*, a document as the other reports. Counts per rule, in the order
+the rules run (the structure rules, then the wording rules, then `comment-remove`); what was
+checked; what was left as it was, and why; what is left for you to decide. A section with
+nothing in it is not written. The first is the golden pair above; the second is
+`order_checks.sql`, which has things to decide; the third is `order_blocks.sql`, whose two
+places are left: one is inside a Jinja block, one is written by a macro.
+
+```
+Refactor File · models/marts/customer_orders.sql
+
+Changed (16 places, 8 rules)
+  case-over-if       1   `if()` is now `case`
+  not-equal          1   `<>` is now `!=`
+  alias-as           9   `as` before an alias
+  join-type          1   `join` is now `inner join`
+  cast-operator      1   `cast(x as t)` is now `x :> t`
+  coalesce           1   `nvl` and `ifnull` are now `coalesce`
+  function-names     1   `now()` is now `current_timestamp()`
+  comment-remove     1   a comment that the project asks to remove is gone
+
+Checked
+  The model returns the same 6 columns, in the same order, from the same columns of the same inputs.
+  Types were not checked: dbt S2 is offline.
+```
+
+```
+Refactor File · models/marts/order_checks.sql
+
+Changed (1 place, 1 rule)
+  coalesce           1   `nvl` and `ifnull` are now `coalesce`
+
+Checked
+  The model returns the same 5 columns, in the same order, from the same columns of the same inputs.
+  Types were not checked: dbt S2 is offline.
+
+For you to decide (6, also in Problems)
+  line 3    length-bytes      `length()` counts bytes; `char_length()` counts characters
+  line 4    pipes-concat      `||` joins text only when `sql_mode` holds `PIPES_AS_CONCAT`; otherwise it is OR
+  line 6    avoid-function    `str_to_date` is on this project's list of functions to avoid: use `to_date`, because its result is a binary type
+  line 7    comma-join        tables separated by a comma are a cross join: write `cross join`, or join them with `on`
+  line 9    union-distinct    `union` removes duplicate rows: `union all` keeps them, `union distinct` says what `union` does
+  line 17   join-using        `using (customer_id)` returns that column once, and `select *` shows it once; `on` names both sides
+```
+
+```
+Refactor File · models/marts/order_blocks.sql
+
+Changed (2 places, 2 rules)
+  not-equal          1   `<>` is now `!=`
+  coalesce           1   `nvl` and `ifnull` are now `coalesce`
+
+Checked
+  The model returns the same 4 columns, in the same order, from the same columns of the same inputs.
+  Types were not checked: dbt S2 is offline.
+
+Left as it was (2)
+  line 4    coalesce          `nvl` is inside a Jinja block (`{% if … %}`), which can render another text
+  line 8    function-names    `ucase` is written by the macro call `{{ upper_status('o.status') }}`, not in this file
+```
+
+A step whose proof fails is dropped and named in the same section, as one line at its first
+place: `  line 9    coalesce          the 2 places of this rule were not changed: after the change the SQL did not parse to the same tree`.
+
+## messages
+
+What *Refactor File* says, in order: after the change is applied; the same with things left
+to decide; nothing to change; nothing could be proven; the file does not compile; the file is
+no model.
+
+```
+Refactored customer_orders.sql: 16 changes by 8 rules. It returns the same 6 columns from the same inputs.
+```
+
+```
+Refactored customer_orders.sql: 16 changes by 8 rules. It returns the same 6 columns from the same inputs. 3 things are left for you to decide (Problems).
+```
+
+```
+customer_orders.sql already follows the house style.
+```
+
+```
+Nothing was changed in customer_orders.sql: no change could be proven safe.
+```
+
+```
+customer_orders.sql does not compile: fix that first.
+```
+
+```
+Refactor File works on a model of the project.
+```
+
+One of each count, in the singular.
+
+```
+Refactored customer_orders.sql: 1 change by 1 rule. It returns the same 1 column from the same inputs. 1 thing is left for you to decide (Problems).
+```
+
+## lens
+
+The lens above the first line of a model with something to change; nothing when there is
+nothing.
+
+```
+House style · 16 changes
+```
+
+```
+House style · 1 change
+```
+
+## findings
+
+The hints and the information that open files get, with the light bulb's titles. A hint sits
+on the word that changes. `order_blocks.sql` has line 4 inside a Jinja block (a finding whose
+fix is greyed out, with its reason in the Refactor menu) and line 8 written by a macro (no
+finding: nothing in this file can change it).
+
+```
+order_blocks.sql 4:5-4:8 hint coalesce `nvl` is written `coalesce`
+  Fix: write `coalesce`  (greyed out: `nvl` is inside a Jinja block (`{% if … %}`), which can render another text)
+  Fix all coalesce in this file
+  Explain coalesce
+order_blocks.sql 9:5-9:11 hint coalesce `ifnull` is written `coalesce`
+  Fix: write `coalesce`
+  Fix all coalesce in this file
+  Explain coalesce
+order_blocks.sql 11:16-11:18 hint not-equal `<>` is written `!=`
+  Fix: write `!=`
+  Fix all not-equal in this file
+  Explain not-equal
+```
+
+```
+order_checks.sql 3:5-3:11 information length-bytes `length()` counts bytes; `char_length()` counts characters
+  Use char_length (counts characters)
+  Explain length-bytes
+order_checks.sql 4:5-4:27 information pipes-concat `||` joins text only when `sql_mode` holds `PIPES_AS_CONCAT`; otherwise it is OR
+  Write concat(a, b)
+  Explain pipes-concat
+order_checks.sql 9:1-9:6 information union-distinct `union` removes duplicate rows: `union all` keeps them, `union distinct` says what `union` does
+  union all (keeps duplicate rows)
+  union distinct (says what it does)
+  Explain union-distinct
+```
+
+## project file
+
+`dbt_s2.yml` with one mistake of each kind (`server/fixtures/edit/style/dbt_s2_mistakes.yml`):
+each is a problem on its own line of that file, and the rest of the file applies. The first
+block lists them as `line:column-column  text`; the second is the file that is right
+(`dbt_s2_complete.yml`) with the settings it reads.
+
+```
+2:1-2:5  `styl` is not a key of dbt_s2.yml. The keys are: style. Did you mean `style`?
+5:9-5:22  `union-distint` is not a style rule. Did you mean `union-distinct`?
+5:36-5:48  `no-such-rule` is not a style rule. See "dbt S2: Explain Lint Rule" for the names.
+6:14-6:15  `style.final_cte` must be a name of letters, digits and `_`; here it is a number.
+8:12-8:16  `style.imports.style` must be `cte` or `macro`; here it is `view`.
+9:12-9:27  `style.imports.macro` must be a name of letters, digits and `_`; here it is a list.
+11:12-11:24  `{models}` is not a place of `style.imports.entries.ref`. Its place is: {model}.
+12:7-12:11  `refs` is not a key under `style.imports.entries`. The keys are: ref, ref_as, source, source_as. Did you mean `ref`?
+13:15-13:16  `style.imports.entries.source` must be a text; here it is a number.
+14:34-14:50  `style.remove_comments_starting_with` must be a list of texts; here it is a text.
+18:7-18:13  `reason` is not a key of an `avoid_functions` entry. The keys are: name, use, because.
+19:7-19:19  An `avoid_functions` entry needs a `name`.
+20:3-20:14  `unknown_key` is not a key under `style`. The keys are: off, final_cte, imports, remove_comments_starting_with, avoid_functions.
+```
+
+What the right file reads:
+
+```
+off: union-distinct
+final_cte: final
+imports.style: macro
+imports.macro: import_inputs
+imports.entries.ref: "{model}"
+imports.entries.ref_as: {"input": "{model}", "alias": "{alias}"}
+imports.entries.source: {"input": "{table}", "source": "{source}"}
+imports.entries.source_as: {"input": "{table}", "source": "{source}", "alias": "{alias}"}
+remove_comments_starting_with: Migrated from:
+avoid_functions: str_to_date use to_date because its result is a binary type
+```
+
+## nothing in the file
+
+A model that already follows the style, a file that is no model, and a model the project does
+not compile are answered with the messages above and no report. *Show Report* is offered
+with `Nothing was changed … no change could be proven safe.` only.

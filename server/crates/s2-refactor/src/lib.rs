@@ -25,6 +25,7 @@ mod refusal;
 mod report;
 mod routines;
 mod star;
+mod style;
 mod syntax;
 mod thing;
 mod verify;
@@ -46,6 +47,11 @@ pub use refusal::{FileLine, Refusal, describe_refusal};
 pub use report::describe_change_set;
 pub use routines::verify_routine_change;
 pub use star::{count_star_columns, plan_expand_star};
+pub use style::{
+    AvoidedFunction, DEFAULT_FINAL_CTE, ImportEntries, ImportSettings, ImportStyle,
+    PROJECT_FILE_NAME, ProjectFile, ProjectFileProblem, RuleKind, StyleRule,
+    StyleSettings, read_project_file,
+};
 pub use thing::{
     Found, Thing, find_column, find_named_node, plan_rename, plan_rename_file,
 };

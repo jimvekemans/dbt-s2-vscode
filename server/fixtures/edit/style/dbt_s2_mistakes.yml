@@ -1,0 +1,20 @@
+# One mistake of each kind. The goldens (style.md, "project file") name the problem of each line.
+styl:
+  off: [union-distinct]
+style:
+  off: [union-distint, comma-join, no-such-rule]
+  final_cte: 5
+  imports:
+    style: view
+    macro: [import_inputs]
+    entries:
+      ref: '"{models}"'
+      refs: '"{model}"'
+      source: 3
+  remove_comments_starting_with: "Migrated from:"
+  avoid_functions:
+    - name: str_to_date
+      use: to_date
+      reason: its result is a binary type
+    - use: to_date
+  unknown_key: 1

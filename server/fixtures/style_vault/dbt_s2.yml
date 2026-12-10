@@ -1,0 +1,8 @@
+# The house style of this project for dbt S2: Refactor File and the style findings.
+style:
+  remove_comments_starting_with:
+    - "Migrated from:"
+  avoid_functions:
+    - name: str_to_date
+      use: to_date
+      because: its result is a binary type

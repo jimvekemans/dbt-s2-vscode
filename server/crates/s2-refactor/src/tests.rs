@@ -9,11 +9,11 @@ mod inside;
 mod other;
 mod prove;
 mod refuse;
-mod renderer;
+pub(crate) mod renderer;
 mod routines;
 mod star;
 mod syntax;
-mod vault;
+pub(crate) mod vault;
 
 use vault::{Vault, fixtures};
 

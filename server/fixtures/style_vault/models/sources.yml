@@ -1,0 +1,27 @@
+version: 2
+
+sources:
+  - name: shop
+    database: raw_shop
+    schema: raw_shop
+    tables:
+      - name: customers
+        columns:
+          - name: customer_id
+            data_type: bigint
+          - name: name
+            data_type: varchar(120)
+          - name: country_code
+            data_type: char(2)
+      - name: orders
+        columns:
+          - name: order_id
+            data_type: bigint
+          - name: customer_id
+            data_type: bigint
+          - name: status
+            data_type: varchar(20)
+          - name: amount
+            data_type: decimal(18,2)
+          - name: ordered_at
+            data_type: datetime(6)

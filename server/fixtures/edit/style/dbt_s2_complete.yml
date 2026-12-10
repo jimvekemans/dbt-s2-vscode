@@ -1,0 +1,18 @@
+# The house style of this project for dbt S2: Refactor File and the style findings.
+style:
+  off: [union-distinct]            # rules this project does not want
+  final_cte: final                 # the name of the last CTE
+  imports:
+    style: macro                   # cte (the default) or macro
+    macro: import_inputs           # the macro to call; its one argument is a list
+    entries:                       # how one input is written in that list
+      ref: '"{model}"'
+      ref_as: '{"input": "{model}", "alias": "{alias}"}'
+      source: '{"input": "{table}", "source": "{source}"}'
+      source_as: '{"input": "{table}", "source": "{source}", "alias": "{alias}"}'
+  remove_comments_starting_with:
+    - "Migrated from:"
+  avoid_functions:
+    - name: str_to_date
+      use: to_date
+      because: its result is a binary type
