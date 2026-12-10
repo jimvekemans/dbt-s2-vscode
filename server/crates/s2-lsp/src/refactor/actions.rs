@@ -285,7 +285,7 @@ fn prepare_style_actions(
                 true => Ask::Menu,
                 false => Ask::Problem(vec![diagnostic.clone()]),
             };
-            for mut action in prepare_action(offer, files, ask) {
+            if let Some(mut action) = prepare_action(offer, files, ask) {
                 action.is_preferred = preferred.then_some(true);
                 actions.push(action);
             }
