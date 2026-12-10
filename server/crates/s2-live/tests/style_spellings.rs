@@ -57,7 +57,13 @@ impl Answer {
 
 fn ask(warehouse: &AdbcWarehouse, expression: &str) -> Answer {
     let sql = format!("select {expression} as v");
-    let statement = prepare_read_only_statement(&sql).unwrap();
+    let statement = match prepare_read_only_statement(&sql) {
+        Ok(statement) => statement,
+        Err(error) => {
+            let reason = format!("not read by dbt S2: {error:?}");
+            return Answer::Refused(reason.chars().take(70).collect());
+        }
+    };
     let limits = QueryLimits::preview().max_rows(2);
     let result = match warehouse.query(&statement, Channel::Interactive, &limits) {
         Ok(result) => result,
@@ -333,96 +339,437 @@ fn dec_and_real_are_decimal_and_double_but_a_cast_refuses_numeric_and_fixed() {
     let _ = warehouse.close();
 }
 
+/// Values that a text, a number or a date cast has to treat with care, besides the matrix
+/// and `ODD_VALUES`: a text too long for a small `char`, a text of 2^63 or more, a negative
+/// number, a number with no room in an integer, a text of accents.
+const MORE_ODD_VALUES: [&str; 14] = [
+    "'abcdefghijklmnop'",
+    "'  padded  '",
+    "123456789012345678901234567890",
+    "'-5'",
+    "-5",
+    "'18446744073709551616'",
+    "9223372036854775807",
+    "'9223372036854775808'",
+    "'abc'",
+    "'1e3'",
+    "'0x1F'",
+    "1.9",
+    "-1.9",
+    "'\u{e9}t\u{e9}'",
+];
+
+/// Operand types besides the matrix, for what `cast(x as char(n))` is asked of.
+const MORE_TYPES: [(&str, &str); 12] = [
+    ("tinyint", "(1 :> tinyint)"),
+    ("smallint", "(300 :> smallint)"),
+    ("int", "(70000 :> int)"),
+    (
+        "bigint unsigned",
+        "(18446744073709551615 :> bigint unsigned)",
+    ),
+    ("decimal(30,10)", "(1.5 :> decimal(30,10))"),
+    ("float", "(1.1 :> float)"),
+    ("year", "(2024 :> year)"),
+    ("text", "('abc' :> text)"),
+    ("longtext", "('abc' :> longtext)"),
+    ("blob", "('abc' :> blob)"),
+    ("json", "('{\"a\": 1}' :> json)"),
+    (
+        "datetime(6) fraction",
+        "('2024-01-02 03:04:05.5' :> datetime(6))",
+    ),
+];
+
+/// Every value the casts are asked about, with the name the report gives it.
+fn cast_values() -> Vec<(String, String)> {
+    let mut values: Vec<(String, String)> = MATRIX
+        .iter()
+        .chain(MORE_TYPES.iter())
+        .map(|(kind, value)| (kind.to_string(), value.to_string()))
+        .collect();
+    for odd in ODD_VALUES.iter().chain(MORE_ODD_VALUES.iter()) {
+        values.push((odd.to_string(), odd.to_string()));
+    }
+    values
+}
+
+/// The values for which `cast(value as target)` and `(value :> partner)` answer alike or
+/// not, as the cases of `Disagreements`, and how many of them were answered with a value.
+fn compare_cast_with_operator(
+    warehouse: &AdbcWarehouse,
+    target: &str,
+    partner: &str,
+) -> (Disagreements, usize) {
+    let mut found = Disagreements::new();
+    let mut returned = 0;
+    for (kind, value) in cast_values() {
+        let spellings = [
+            format!("cast({value} as {target})"),
+            format!("convert({value}, {target})"),
+            format!("({value} :> {partner})"),
+        ];
+        if !ask(warehouse, &spellings[0]).is_refused() {
+            returned += 1;
+        }
+        compare(
+            warehouse,
+            Compare::TypeAndValue,
+            kind,
+            &spellings,
+            &mut found,
+        );
+    }
+    (found, returned)
+}
+
+fn names_of(found: &Disagreements) -> Vec<&str> {
+    found.keys().map(String::as_str).collect()
+}
+
+fn returns_type(answer: &Answer, database_type: &str) -> bool {
+    let named = format!("sql.database_type_name={database_type}");
+    matches!(answer, Answer::Returns { kind, .. }
+        if kind.ends_with(&named) || kind.contains(&format!("{named} sql.")))
+}
+
 #[test]
 #[ignore = "needs the local warehouse: server/scripts/fixture-warehouse.sh run"]
-fn cast_convert_and_the_cast_operator_are_the_same_thing_for_date_datetime_and_time_only()
+fn cast_convert_and_the_cast_operator_are_the_same_thing_for_date_datetime_and_time() {
+    let warehouse = connect_live();
+    for target in ["date", "datetime", "datetime(6)", "time", "time(6)"] {
+        let (found, returned) = compare_cast_with_operator(&warehouse, target, target);
+        assert!(found.is_empty(), "{target}:\n{}", describe_found(&found));
+        assert!(returned >= 3, "{target} answered {returned} values");
+    }
+    let _ = warehouse.close();
+}
+
+/// The cases of `compare_cast_with_operator` with a floating-point operand: a `double`
+/// or a `float`, whatever the name says.
+fn is_floating(case: &str) -> bool {
+    case == "double" || case == "float"
+}
+
+#[test]
+#[ignore = "needs the local warehouse: server/scripts/fixture-warehouse.sh run"]
+fn cast_as_char_n_and_the_cast_operator_to_varchar_n_are_the_same_thing_for_every_operand_but_a_float()
  {
     let warehouse = connect_live();
-    let same = ["date", "datetime", "datetime(6)", "time", "time(6)"];
-    let mut found = Disagreements::new();
-    for (kind, value) in MATRIX {
-        for target in same {
-            let case = format!("{kind} to {target}");
-            compare(
-                &warehouse,
-                Compare::TypeAndValue,
-                case,
-                &spell_cast(value, target),
-                &mut found,
-            );
-        }
+    for n in ["0", "1", "5", "10", "255", "256", "4000", "8191", "8192"] {
+        let (found, returned) = compare_cast_with_operator(
+            &warehouse,
+            &format!("char({n})"),
+            &format!("varchar({n})"),
+        );
+        let others: Vec<&str> = names_of(&found)
+            .into_iter()
+            .filter(|case| !is_floating(case))
+            .collect();
+        assert!(
+            others.is_empty(),
+            "char({n}): {others:?}\n{}",
+            describe_found(&found)
+        );
+        assert!(returned > 30, "char({n}) answered {returned} values");
     }
-    for value in ODD_VALUES {
-        for target in same {
-            let case = format!("{value} to {target}");
-            compare(
-                &warehouse,
-                Compare::TypeAndValue,
-                case,
-                &spell_cast(value, target),
-                &mut found,
-            );
-        }
-    }
-    assert!(found.is_empty(), "{}", describe_found(&found));
-
-    // Where the cast operator is another thing: the type it returns, or that it refuses.
-    for target in [
-        "char",
-        "char(10)",
-        "binary",
-        "binary(10)",
-        "signed",
-        "unsigned",
-        "signed integer",
-        "double",
-        "float",
-        "json",
+    // The type is a varchar for both, and the operator to a char is another thing.
+    assert!(returns_type(
+        &ask(&warehouse, "cast(1 as char(10))"),
+        "VARCHAR"
+    ));
+    assert!(returns_type(
+        &ask(&warehouse, "(1 :> varchar(10))"),
+        "VARCHAR"
+    ));
+    assert!(returns_type(&ask(&warehouse, "(1 :> char(10))"), "CHAR"));
+    // A text too long for the type is cut to it by both.
+    for spelling in [
+        "cast('abcdefghijklmnop' as char(5))",
+        "('abcdefghijklmnop' :> varchar(5))",
     ] {
-        let mut differing = Disagreements::new();
-        for (kind, value) in MATRIX {
-            let case = format!("{kind} to {target}");
-            compare(
-                &warehouse,
-                Compare::TypeAndValue,
-                case,
-                &spell_cast(value, target),
-                &mut differing,
-            );
-        }
-        assert!(
-            !differing.is_empty(),
-            "`:>` is the same as `cast` for {target}"
-        );
-        let converted_alike = differing
-            .values()
-            .all(|answers| answers[0].1 == answers[1].1);
-        assert!(
-            converted_alike,
-            "convert is not cast for {target}:\n{}",
-            describe_found(&differing)
-        );
+        let Answer::Returns { value, .. } = ask(&warehouse, spelling) else {
+            panic!("{spelling} was refused");
+        };
+        assert_eq!(value, "abcde", "{spelling}");
     }
+    let (found, _) = compare_cast_with_operator(&warehouse, "char(10)", "char(10)");
     assert_eq!(
-        ask(&warehouse, "cast(1 as char(10))"),
+        found.len(),
+        cast_values().len(),
+        "`:> char(10)` is another thing"
+    );
+    let _ = warehouse.close();
+}
+
+#[test]
+#[ignore = "needs the local warehouse: server/scripts/fixture-warehouse.sh run"]
+fn cast_as_char_n_and_the_cast_operator_to_varchar_n_differ_for_a_float_or_a_double_operand()
+ {
+    let warehouse = connect_live();
+    // A float is written from its single-precision value by `cast` and from the double
+    // it is widened to by the operator, whatever the length.
+    assert_eq!(
+        ask(&warehouse, "cast((1.1 :> float) as char(30))"),
         Answer::Returns {
             kind: "Utf8 sql.database_type_name=VARCHAR".to_string(),
-            value: "1".to_string()
+            value: "1.1".to_string()
         }
     );
     assert_eq!(
-        ask(&warehouse, "(1 :> char(10))"),
+        ask(&warehouse, "((1.1 :> float) :> varchar(30))"),
         Answer::Returns {
-            kind: "Utf8 sql.database_type_name=CHAR".to_string(),
-            value: "1".to_string()
+            kind: "Utf8 sql.database_type_name=VARCHAR".to_string(),
+            value: "1.100000023841858".to_string()
         }
     );
-    // A value too big for the decimal: the cast keeps what the type holds, the operator stops.
-    for value in ["'999999999999'", "1e30", "99999999999.5"] {
-        let cast = ask(&warehouse, &format!("cast({value} as decimal(10,2))"));
-        let operator = ask(&warehouse, &format!("({value} :> decimal(10,2))"));
-        assert!(!cast.is_refused(), "{cast:?}");
-        assert!(operator.is_refused(), "{operator:?}");
+    // A double longer than the length: `cast` cuts the text, the operator rounds the number.
+    assert_eq!(
+        ask(&warehouse, "cast((123456.789 :> double) as char(7))"),
+        Answer::Returns {
+            kind: "Utf8 sql.database_type_name=VARCHAR".to_string(),
+            value: "123456.".to_string()
+        }
+    );
+    assert_eq!(
+        ask(&warehouse, "((123456.789 :> double) :> varchar(7))"),
+        Answer::Returns {
+            kind: "Utf8 sql.database_type_name=VARCHAR".to_string(),
+            value: "123457".to_string()
+        }
+    );
+    // The two agree for a double that fits.
+    let (found, _) = compare_cast_with_operator(&warehouse, "char(40)", "varchar(40)");
+    assert_eq!(names_of(&found), ["float"], "{}", describe_found(&found));
+    let _ = warehouse.close();
+}
+
+#[test]
+#[ignore = "needs the local warehouse: server/scripts/fixture-warehouse.sh run"]
+fn cast_refuses_a_char_above_8192_and_the_operator_takes_a_varchar_up_to_21844() {
+    let warehouse = connect_live();
+    for n in ["8193", "10000", "21844"] {
+        assert!(
+            ask(&warehouse, &format!("cast('x' as char({n}))")).is_refused(),
+            "char({n})"
+        );
+        assert!(
+            !ask(&warehouse, &format!("('x' :> varchar({n}))")).is_refused(),
+            "varchar({n})"
+        );
+    }
+    assert!(ask(&warehouse, "('x' :> varchar(21846))").is_refused());
+    let _ = warehouse.close();
+}
+
+#[test]
+#[ignore = "needs the local warehouse: server/scripts/fixture-warehouse.sh run"]
+fn cast_as_char_without_a_length_returns_a_longtext_for_a_text_and_no_type_after_the_operator_does()
+ {
+    let warehouse = connect_live();
+    assert!(returns_type(
+        &ask(&warehouse, "cast('abc' as char)"),
+        "LONGTEXT"
+    ));
+    assert!(returns_type(
+        &ask(&warehouse, "cast(12 as char)"),
+        "VARCHAR"
+    ));
+    for partner in [
+        "char",
+        "char(1)",
+        "varchar(255)",
+        "varchar(8192)",
+        "text",
+        "longtext",
+    ] {
+        let (found, _) = compare_cast_with_operator(&warehouse, "char", partner);
+        assert!(
+            !found.is_empty(),
+            "`:> {partner}` is the same thing as `cast(… as char)`"
+        );
+    }
+    let _ = warehouse.close();
+}
+
+#[test]
+#[ignore = "needs the local warehouse: server/scripts/fixture-warehouse.sh run"]
+fn cast_as_binary_n_pads_to_n_bytes_and_no_type_after_the_operator_does_the_same() {
+    let warehouse = connect_live();
+    let Answer::Returns { kind, value } = ask(&warehouse, "cast('abc' as binary(5))")
+    else {
+        panic!("refused");
+    };
+    assert!(kind.ends_with("VARBINARY"), "{kind}");
+    assert_eq!(value, "6162630000");
+    assert_eq!(
+        ask(&warehouse, "('abc' :> varbinary(5))"),
+        Answer::Returns {
+            kind: "Binary sql.database_type_name=VARBINARY".to_string(),
+            value: "616263".to_string()
+        }
+    );
+    assert!(returns_type(
+        &ask(&warehouse, "('abc' :> binary(5))"),
+        "BINARY"
+    ));
+    for partner in ["varbinary(5)", "binary(5)"] {
+        let (found, _) = compare_cast_with_operator(&warehouse, "binary(5)", partner);
+        assert!(!found.is_empty(), "`:> {partner}` is the same thing");
+    }
+    // Without a length: a longblob, and the operator's binary is one byte.
+    assert!(returns_type(
+        &ask(&warehouse, "cast('abc' as binary)"),
+        "LONGBLOB"
+    ));
+    assert_eq!(
+        ask(&warehouse, "('abc' :> binary)"),
+        Answer::Returns {
+            kind: "Binary sql.database_type_name=BINARY".to_string(),
+            value: "61".to_string()
+        }
+    );
+    let _ = warehouse.close();
+}
+
+#[test]
+#[ignore = "needs the local warehouse: server/scripts/fixture-warehouse.sh run"]
+fn cast_as_signed_and_unsigned_differ_from_bigint_for_a_value_that_does_not_fit() {
+    let warehouse = connect_live();
+    for target in ["signed", "signed integer"] {
+        let (found, _) = compare_cast_with_operator(&warehouse, target, "bigint");
+        assert_eq!(
+            names_of(&found),
+            [
+                "'18446744073709551616'",
+                "'9223372036854775808'",
+                "bigint unsigned"
+            ],
+            "{target}:\n{}",
+            describe_found(&found)
+        );
+    }
+    assert_eq!(
+        ask(&warehouse, "cast('9223372036854775808' as signed)"),
+        Answer::Returns {
+            kind: "Int64 sql.database_type_name=BIGINT".to_string(),
+            value: "-9223372036854775808".to_string()
+        }
+    );
+    assert_eq!(
+        ask(&warehouse, "('9223372036854775808' :> bigint)"),
+        Answer::Returns {
+            kind: "Int64 sql.database_type_name=BIGINT".to_string(),
+            value: "9223372036854775807".to_string()
+        }
+    );
+    for target in ["unsigned", "unsigned integer"] {
+        let (found, _) =
+            compare_cast_with_operator(&warehouse, target, "bigint unsigned");
+        assert_eq!(
+            names_of(&found),
+            ["'-5'", "-5", "1e30"],
+            "{target}:\n{}",
+            describe_found(&found)
+        );
+    }
+    assert_eq!(
+        ask(&warehouse, "cast(-5 as unsigned)"),
+        Answer::Returns {
+            kind: "UInt64 sql.database_type_name=BIGINT UNSIGNED".to_string(),
+            value: "18446744073709551611".to_string()
+        }
+    );
+    // The operator has no word for them.
+    for word in ["signed", "unsigned", "signed integer", "unsigned integer"] {
+        assert!(
+            ask(&warehouse, &format!("(1 :> {word})")).is_refused(),
+            "{word}"
+        );
+    }
+    let _ = warehouse.close();
+}
+
+#[test]
+#[ignore = "needs the local warehouse: server/scripts/fixture-warehouse.sh run"]
+fn cast_as_decimal_differs_from_the_operator_only_for_a_value_that_is_too_large() {
+    let warehouse = connect_live();
+    let too_large = [
+        "'18446744073709551616'",
+        "'9223372036854775808'",
+        "'999999999999'",
+        "123456789012345678901234567890",
+        "1e30",
+        "9223372036854775807",
+        "99999999999.5",
+        "bigint unsigned",
+        "datetime",
+        "datetime(6)",
+        "datetime(6) fraction",
+    ];
+    for target in ["decimal(10,2)", "decimal(10)", "decimal", "dec(10,2)"] {
+        let (found, _) = compare_cast_with_operator(&warehouse, target, target);
+        let mut names = names_of(&found);
+        names.sort_unstable();
+        let mut wanted = too_large.to_vec();
+        wanted.sort_unstable();
+        assert_eq!(names, wanted, "{target}:\n{}", describe_found(&found));
+        for answers in found.values() {
+            assert!(!answers[0].1.is_refused(), "{answers:?}");
+            assert!(answers[2].1.is_refused(), "{answers:?}");
+        }
+    }
+    assert_eq!(
+        ask(&warehouse, "cast(1e30 as decimal(10,2))"),
+        Answer::Returns {
+            kind: "Decimal64(10, 2) sql.database_type_name=DECIMAL sql.precision=10 sql.scale=2"
+                .to_string(),
+            value: "99999999.99".to_string()
+        }
+    );
+    let _ = warehouse.close();
+}
+
+#[test]
+#[ignore = "needs the local warehouse: server/scripts/fixture-warehouse.sh run"]
+fn cast_refuses_every_other_type_that_the_operator_takes() {
+    let warehouse = connect_live();
+    for (target, database_type) in [
+        ("double", "DOUBLE"),
+        ("float", "FLOAT"),
+        ("real", "DOUBLE"),
+        ("json", "JSON"),
+        ("int", "INT"),
+        ("integer", "INT"),
+        ("bigint", "BIGINT"),
+        ("smallint", "SMALLINT"),
+        ("tinyint", "TINYINT"),
+        ("varchar(5)", "VARCHAR"),
+        ("varbinary(5)", "VARBINARY"),
+        ("text", "TEXT"),
+        ("tinytext", "TINYTEXT"),
+        ("mediumtext", "MEDIUMTEXT"),
+        ("longtext", "LONGTEXT"),
+        ("blob", "BLOB"),
+        ("year", "YEAR"),
+        ("bool", "TINYINT"),
+        ("boolean", "TINYINT"),
+        ("numeric(10,2)", "DECIMAL"),
+        ("fixed(10,2)", "DECIMAL"),
+    ] {
+        assert!(
+            ask(&warehouse, &format!("cast('12' as {target})")).is_refused(),
+            "cast as {target}"
+        );
+        assert!(
+            ask(&warehouse, &format!("convert('12', {target})")).is_refused(),
+            "convert to {target}"
+        );
+        let operator = ask(&warehouse, &format!("('12' :> {target})"));
+        assert!(
+            returns_type(&operator, database_type),
+            "{target}: {operator:?}"
+        );
     }
     let _ = warehouse.close();
 }
