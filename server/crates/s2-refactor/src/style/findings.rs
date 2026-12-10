@@ -1,0 +1,77 @@
+//! What the editor shows for a model that is open: a hint where a wording or a
+//! structure rule would change something, information where the author decides.
+//! Found from the renders the analysis made, without rendering again and without proof;
+//! each fix is proven when it is asked for.
+
+use s2_project::ProjectNode;
+use s2_sql::TextSpan;
+
+use super::file_style::FileStyle;
+use super::finder::{Reading, Text, find_places};
+use super::pipeline::StyleOptions;
+use super::place::{Finding, Place};
+use super::{RuleKind, StyleRule};
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StyleFinding {
+    pub rule: StyleRule,
+    /// 1-based, in the file as it is on screen.
+    pub line: u64,
+    pub span: TextSpan,
+    pub message: String,
+    /// The titles of the fixes the light bulb offers, in the order of the fix index.
+    pub fixes: Vec<String>,
+    /// Why no fix can be made in this file, when none can.
+    pub fix_unavailable: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct StyleFindings {
+    pub findings: Vec<StyleFinding>,
+    /// How many places *Refactor File* would change, if every step is proven: what
+    /// the lens counts.
+    pub changes: usize,
+}
+
+/// The findings of every rule for the model, in the order of the file.
+pub fn find_style_findings(
+    node: &ProjectNode,
+    template: &str,
+    options: &StyleOptions,
+) -> StyleFindings {
+    let text = Text {
+        template,
+        renders: &node.renders,
+    };
+    let reading = Reading {
+        settings: options.settings,
+        words: FileStyle::detect(template).words,
+    };
+    let allowed = &node.config.allowed_rules;
+    let mut found = StyleFindings::default();
+    for rule in StyleRule::ALL {
+        if !options.is_wanted(rule, allowed) {
+            continue;
+        }
+        for place in find_places(rule, &text, &reading) {
+            if rule.kind() != RuleKind::Decide && place.is_rewritten() {
+                found.changes += 1;
+            }
+            found.findings.extend(describe_finding(place));
+        }
+    }
+    found.findings.sort_by_key(|finding| (finding.span.start, finding.rule));
+    found
+}
+
+fn describe_finding(place: Place) -> Option<StyleFinding> {
+    let span = place.shown_at.filter(|_| place.finding == Finding::Hint)?;
+    Some(StyleFinding {
+        rule: place.rule,
+        line: place.line,
+        span,
+        message: place.what,
+        fixes: place.fixes.into_iter().map(|fix| fix.title).collect(),
+        fix_unavailable: place.blocked,
+    })
+}

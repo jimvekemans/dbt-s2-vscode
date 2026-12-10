@@ -1,0 +1,277 @@
+//! The house form of a wording rule: its two spellings put on one tree. A rewrite is
+//! proven when the SQL before and after parse to the same tree once both are put into
+//! the form of that rule; the form is applied to the tree, never to text.
+
+use std::ops::ControlFlow;
+
+use s2_sql::sqlparser::ast::{
+    CastKind, DataType, Expr, ExactNumberInfo, FunctionArgumentList, FunctionArguments,
+    Ident, JoinOperator, ObjectName, ObjectNamePart, Select, Statement, TableAlias,
+    TableFactor, TypeModifier, VisitMut, VisitorMut,
+};
+use s2_sql::{ParsedSql, parse_statements};
+
+use super::StyleRule;
+use super::sql::Sql;
+
+/// The statements of the SQL in the house form of the rule; `None` when the SQL does
+/// not parse.
+pub(crate) fn read_in_house_form(rule: StyleRule, sql: &str) -> Option<Vec<Statement>> {
+    let ParsedSql {
+        statements,
+        problems,
+        ..
+    } = parse_statements(sql);
+    if !problems.is_empty() {
+        return None;
+    }
+    let mut trees: Vec<Statement> = statements
+        .into_iter()
+        .map(|parsed| parsed.statement)
+        .collect();
+    for tree in &mut trees {
+        let _ = tree.visit(&mut HouseForm { rule });
+    }
+    Some(trees)
+}
+
+/// How two texts compare.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Likeness {
+    Same,
+    Differs,
+    /// A text does not parse, or does not tokenize.
+    Unreadable,
+}
+
+/// Whether the SQL before and after is one tree in the house form of `rule`.
+pub(crate) fn compare_in_house_form(rule: StyleRule, before: &str, after: &str) -> Likeness {
+    let (Some(before), Some(after)) = (
+        read_in_house_form(rule, before),
+        read_in_house_form(rule, after),
+    ) else {
+        return Likeness::Unreadable;
+    };
+    match before == after {
+        true => Likeness::Same,
+        false => Likeness::Differs,
+    }
+}
+
+/// Whether the SQL before and after is the same apart from comments and layout.
+pub(crate) fn compare_apart_from_comments(before: &str, after: &str) -> Likeness {
+    let (Some(before), Some(after)) = (Sql::read(before), Sql::read(after)) else {
+        return Likeness::Unreadable;
+    };
+    match before.significant_tokens() == after.significant_tokens() {
+        true => Likeness::Same,
+        false => Likeness::Differs,
+    }
+}
+
+struct HouseForm {
+    rule: StyleRule,
+}
+
+impl VisitorMut for HouseForm {
+    type Break = ();
+
+    fn pre_visit_expr(&mut self, expr: &mut Expr) -> ControlFlow<()> {
+        match self.rule {
+            StyleRule::CastOperator => put_cast_in_form(expr),
+            StyleRule::Coalesce => put_coalesce_in_form(expr),
+            StyleRule::FunctionNames => put_function_name_in_form(expr),
+            StyleRule::TypeNames => put_type_name_in_form(expr),
+            _ => {}
+        }
+        ControlFlow::Continue(())
+    }
+
+    fn pre_visit_select(&mut self, select: &mut Select) -> ControlFlow<()> {
+        if self.rule == StyleRule::JoinType {
+            for from in &mut select.from {
+                for join in &mut from.joins {
+                    put_join_in_form(&mut join.join_operator);
+                }
+            }
+        }
+        ControlFlow::Continue(())
+    }
+
+    fn pre_visit_table_factor(&mut self, factor: &mut TableFactor) -> ControlFlow<()> {
+        if self.rule == StyleRule::AliasAs
+            && let Some(Some(alias)) = alias_of(factor)
+        {
+            alias.explicit = true;
+        }
+        ControlFlow::Continue(())
+    }
+}
+
+fn alias_of(factor: &mut TableFactor) -> Option<&mut Option<TableAlias>> {
+    match factor {
+        TableFactor::Table { alias, .. }
+        | TableFactor::Derived { alias, .. }
+        | TableFactor::TableFunction { alias, .. }
+        | TableFactor::Function { alias, .. }
+        | TableFactor::UNNEST { alias, .. }
+        | TableFactor::NestedJoin { alias, .. } => Some(alias),
+        _ => None,
+    }
+}
+
+fn put_join_in_form(operator: &mut JoinOperator) {
+    if let JoinOperator::Join(constraint) = operator {
+        *operator = JoinOperator::Inner(constraint.clone());
+    }
+}
+
+/// `cast(x as t)`, `convert(x, t)` and `x :> t`; the parentheses around the `x`
+/// group nothing, so they are not part of the form.
+fn put_cast_in_form(expr: &mut Expr) {
+    match expr {
+        Expr::Cast {
+            kind: kind @ CastKind::Cast,
+            expr: inner,
+            ..
+        } => {
+            *kind = CastKind::ColonGt;
+            unwrap_parentheses(inner);
+        }
+        Expr::Cast {
+            kind: CastKind::ColonGt,
+            expr: inner,
+            ..
+        } => unwrap_parentheses(inner),
+        Expr::Convert {
+            is_try: false,
+            expr: inner,
+            data_type: Some(data_type),
+            charset: None,
+            target_before_value: false,
+            styles,
+        } if styles.is_empty() => {
+            let mut value = inner.clone();
+            unwrap_parentheses(&mut value);
+            *expr = Expr::Cast {
+                kind: CastKind::ColonGt,
+                expr: value,
+                data_type: data_type.clone(),
+                format: None,
+            };
+        }
+        _ => {}
+    }
+}
+
+fn unwrap_parentheses(expr: &mut Box<Expr>) {
+    while let Expr::Nested(inner) = expr.as_mut() {
+        *expr = inner.clone();
+    }
+}
+
+/// The one name of a call, in lower case.
+fn plain_name(name: &ObjectName) -> Option<String> {
+    match name.0.as_slice() {
+        [ObjectNamePart::Identifier(only)] if only.quote_style.is_none() => {
+            Some(only.value.to_lowercase())
+        }
+        _ => None,
+    }
+}
+
+fn rename(name: &mut ObjectName, new: &str) {
+    name.0 = vec![ObjectNamePart::Identifier(Ident::new(new))];
+}
+
+fn put_coalesce_in_form(expr: &mut Expr) {
+    let Expr::Function(function) = expr else {
+        return;
+    };
+    let has_two = matches!(&function.args, FunctionArguments::List(list) if list.args.len() == 2);
+    let names_it = matches!(
+        plain_name(&function.name).as_deref(),
+        Some("nvl" | "ifnull" | "coalesce")
+    );
+    if has_two && names_it {
+        rename(&mut function.name, "coalesce");
+    }
+}
+
+fn put_function_name_in_form(expr: &mut Expr) {
+    let Expr::Function(function) = expr else {
+        return;
+    };
+    let Some(name) = plain_name(&function.name) else {
+        return;
+    };
+    let new = match name.as_str() {
+        "lcase" => "lower",
+        "ucase" => "upper",
+        "character_length" => "char_length",
+        "now" => "current_timestamp",
+        "curdate" => "current_date",
+        "curtime" => "current_time",
+        other => other,
+    };
+    let managed = ["lower", "upper", "char_length", "current_timestamp", "current_date", "current_time"];
+    if new != name || managed.contains(&new) {
+        rename(&mut function.name, new);
+    }
+    let bare = matches!(
+        new,
+        "current_timestamp" | "current_date" | "current_time"
+    ) && matches!(function.args, FunctionArguments::None);
+    if bare {
+        function.args = FunctionArguments::List(FunctionArgumentList {
+            duplicate_treatment: None,
+            args: Vec::new(),
+            clauses: Vec::new(),
+        });
+    }
+}
+
+fn put_type_name_in_form(expr: &mut Expr) {
+    match expr {
+        Expr::Cast { data_type, .. } => put_type_in_form(data_type),
+        Expr::Convert {
+            data_type: Some(data_type),
+            ..
+        } => put_type_in_form(data_type),
+        _ => {}
+    }
+}
+
+fn put_type_in_form(data_type: &mut DataType) {
+    match data_type {
+        DataType::Dec(info) | DataType::Numeric(info) => {
+            *data_type = DataType::Decimal(*info);
+        }
+        DataType::Real => *data_type = DataType::Double(ExactNumberInfo::None),
+        DataType::Custom(name, modifiers)
+            if plain_name(name).as_deref() == Some("fixed") =>
+        {
+            if let Some(info) = exact_number_info(modifiers) {
+                *data_type = DataType::Decimal(info);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// The precision and scale a `fixed(p, s)` carries.
+fn exact_number_info(modifiers: &[TypeModifier]) -> Option<ExactNumberInfo> {
+    let number = |modifier: &TypeModifier| match modifier {
+        TypeModifier::Number(digits, _) => digits.parse::<i64>().ok(),
+        _ => None,
+    };
+    match modifiers {
+        [] => Some(ExactNumberInfo::None),
+        [precision] => Some(ExactNumberInfo::Precision(number(precision)?.try_into().ok()?)),
+        [precision, scale] => Some(ExactNumberInfo::PrecisionAndScale(
+            number(precision)?.try_into().ok()?,
+            number(scale)?,
+        )),
+        _ => None,
+    }
+}

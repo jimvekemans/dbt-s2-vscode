@@ -1,0 +1,212 @@
+//! What each rule means, as `Explain <rule>` shows it: what it does, why, what to do,
+//! and when it leaves a place.
+
+use super::StyleRule;
+
+/// What the rule finds, why it matters, what to do, and when it leaves a place.
+pub fn explain_style_rule(rule: StyleRule) -> String {
+    let (what, why, how, leaves) = match rule {
+        StyleRule::NotEqual => NOT_EQUAL,
+        StyleRule::AliasAs => ALIAS_AS,
+        StyleRule::JoinType => JOIN_TYPE,
+        StyleRule::CastOperator => CAST_OPERATOR,
+        StyleRule::Coalesce => COALESCE,
+        StyleRule::FunctionNames => FUNCTION_NAMES,
+        StyleRule::TypeNames => TYPE_NAMES,
+        StyleRule::CommentRemove => COMMENT_REMOVE,
+        StyleRule::ImportsFirst => IMPORTS_FIRST,
+        StyleRule::SubqueryToCte => SUBQUERY_TO_CTE,
+        StyleRule::FinalCte => FINAL_CTE,
+        StyleRule::QualifyColumns => QUALIFY_COLUMNS,
+        StyleRule::RelationToRef => RELATION_TO_REF,
+        StyleRule::CaseOverIf => CASE_OVER_IF,
+        StyleRule::CaseOverDecode => CASE_OVER_DECODE,
+        StyleRule::LengthBytes => LENGTH_BYTES,
+        StyleRule::PipesConcat => PIPES_CONCAT,
+        StyleRule::JoinUsing => JOIN_USING,
+        StyleRule::CommaJoin => COMMA_JOIN,
+        StyleRule::UnionDistinct => UNION_DISTINCT,
+        StyleRule::AvoidFunction => AVOID_FUNCTION,
+    };
+    let proof = match rule.kind() {
+        super::RuleKind::Wording => {
+            "How it is proven: the compiled SQL before and after is read as the same query \
+             once both spellings are written one way. A change that differs in anything \
+             else is not made, and the report names it."
+        }
+        super::RuleKind::Structure => {
+            "How it is proven: the model is rendered and traced again with the change. It \
+             must return the same columns, in the same order, each read from the same \
+             columns of the same inputs. Types are checked against SingleStore only when \
+             dbt S2 is live."
+        }
+        super::RuleKind::Decide => {
+            "Refactor File never changes it: the other spelling may mean something else, \
+             so the finding says what differs, and the light bulb offers the edit with a \
+             title that says what changes."
+        }
+    };
+    let switch = format!(
+        "To switch it off: `style: {{off: [{}]}}` in dbt_s2.yml for the project, \
+         `dbtS2.lint.disabledRules` for your editor, or `meta: {{dbt_s2: {{allow: [{}]}}}}` \
+         on one model.",
+        rule.id(),
+        rule.id()
+    );
+    format!(
+        "{} ({})\n\n{what}\n\nWhy it matters: {why}\n\nWhat to do: {how}\n\n{proof}\n\n\
+         When it leaves a place: {leaves}\n\n{switch}",
+        rule.id(),
+        rule.kind().id()
+    )
+}
+
+/// What the rule does, why it matters, what to do, when it leaves a place.
+type Parts = (&'static str, &'static str, &'static str, &'static str);
+
+const NOT_EQUAL: Parts = (
+    "`<>` is written `!=`.",
+    "Two spellings of one operator in a model make a reader wonder if they differ. They do not.",
+    "Write `!=`. Refactor File does it for the whole file.",
+    "never, apart from a place that Jinja or a macro writes.",
+);
+
+const ALIAS_AS: Parts = (
+    "An alias of a column or a table is introduced with `as`: `c.name as customer_name`, `from orders as o`.",
+    "Without `as`, a missing comma turns the next column into an alias of the one before it, and nothing fails.",
+    "Write `as` before the alias.",
+    "never, apart from a place that Jinja or a macro writes.",
+);
+
+const JOIN_TYPE: Parts = (
+    "`join` is written `inner join`.",
+    "A bare `join` hides which kind of join the model means next to its `left join` and `cross join`.",
+    "Write `inner join`.",
+    "`left join`, `right join`, `full outer join`, `cross join` and the other kinds are not touched.",
+);
+
+const CAST_OPERATOR: Parts = (
+    "`cast(x as t)` and `convert(x, t)` are written `x :> t`, with parentheses around `x` unless it is a name, a literal, a call or already in parentheses.",
+    "SingleStore's own cast operator reads from left to right and needs no closing parenthesis.",
+    "Write `x :> t`.",
+    "a type for which the two are not the same thing on SingleStore: only `date`, `datetime` and `time` are proven to return the same type and the same value. `char` returns a varchar for `cast` and a char for `:>`; `binary` the same; `decimal` keeps a value that is too big at the most the type holds where `:>` stops with an error; `signed` and `unsigned` are refused after `:>`; `double`, `float` and `json` are refused in `cast`. Also `convert(x using charset)`.",
+);
+
+const COALESCE: Parts = (
+    "`nvl(a, b)` and `ifnull(a, b)` are written `coalesce(a, b)`.",
+    "Three names for one function make a project harder to search, and `coalesce` is the one other databases read too.",
+    "Write `coalesce`.",
+    "never, apart from a place that Jinja or a macro writes. SingleStore gives the same type and the same value for all three, for every pair of types measured.",
+);
+
+const FUNCTION_NAMES: Parts = (
+    "`lcase` and `ucase` are written `lower` and `upper`, `character_length` is written `char_length`, `now()`, `curdate()` and `curtime()` are written `current_timestamp()`, `current_date()` and `current_time()` (an argument is kept: `now(6)`), and a bare `current_timestamp`, `current_date` or `current_time` gets its `()`.",
+    "One name for one function keeps the model searchable, and the standard names work wherever the model runs.",
+    "Write the name the rule gives.",
+    "never, apart from a place that Jinja or a macro writes. SingleStore gives the same type for each pair.",
+);
+
+const TYPE_NAMES: Parts = (
+    "In a cast, `dec` is written `decimal` and `real` is written `double`; after `:>`, `numeric` and `fixed` are written `decimal` too.",
+    "One name for one type keeps the model searchable.",
+    "Write `decimal` or `double`.",
+    "`numeric` and `fixed` inside `cast` or `convert`: SingleStore refuses them there, so they are no spelling of `decimal` and the model does not run as it is. Write `decimal` by hand.",
+);
+
+const COMMENT_REMOVE: Parts = (
+    "A comment that starts with a text the project lists under `remove_comments_starting_with`, in SQL (`--`, `/* */`) or in Jinja (`{# #}`), is removed, with its line when nothing else is on it.",
+    "Some comments only say where a model came from, and are no use once it is moved.",
+    "List the texts in dbt_s2.yml. Without a text, nothing is removed.",
+    "a comment that a macro writes.",
+);
+
+const IMPORTS_FIRST: Parts = (
+    "Every `ref` and `source` is read in an import at the top, and the body reads the import's name.",
+    "The inputs of a model are then listed in one place.",
+    "Run Refactor File.",
+    "a `ref` inside a Jinja block or inside the SQL of a macro call, or a name that another CTE has.",
+);
+
+const SUBQUERY_TO_CTE: Parts = (
+    "A subquery in `from` or `join` that reads nothing from outside itself becomes a CTE named as its alias.",
+    "A CTE has a name, and the model reads from top to bottom.",
+    "Run Refactor File.",
+    "a subquery that reads from outside itself, a name that is taken, or SQL that a macro call writes.",
+);
+
+const FINAL_CTE: Parts = (
+    "The last select becomes the CTE `final` (the project may name it) and the model ends in `select * from final`.",
+    "Every model then ends the same way, and any CTE can be previewed.",
+    "Run Refactor File.",
+    "an `order by` without `limit` on the last select (the order would no longer be promised), a name that is taken, or SQL that one macro call writes.",
+);
+
+const QUALIFY_COLUMNS: Parts = (
+    "In a select that reads more than one input, every column carries the name or alias of its input.",
+    "A reader sees where each column comes from, and a column added to one input cannot make another ambiguous.",
+    "Run Refactor File.",
+    "a column whose input is not known for certain.",
+);
+
+const RELATION_TO_REF: Parts = (
+    "A table written by its name in the warehouse that is a model or a source of the project becomes `ref` or `source`.",
+    "dbt can then order the build and show the lineage.",
+    "Run Refactor File.",
+    "a name that fits no model or source, or more than one.",
+);
+
+const CASE_OVER_IF: Parts = (
+    "`if(c, a, b)` is written `case when c then a else b end`.",
+    "`case` is the form every database reads, and `if` is not.",
+    "Write `case`.",
+    "never, apart from a place that Jinja or a macro writes. On SingleStore the two return the same columns, but a `decimal` and an integer in the two branches give a decimal that is one digit wider with `case`: the type check against the warehouse, when dbt S2 is live, says so.",
+);
+
+const CASE_OVER_DECODE: Parts = (
+    "`decode(x, s1, r1, …[, d])` is written `case x when s1 then r1 … [else d] end`, when every search value is a literal other than NULL.",
+    "`case` is the form every database reads.",
+    "Run Refactor File.",
+    "a search value that is no such literal: `decode` and `case` may differ on NULL.",
+);
+
+const LENGTH_BYTES: Parts = (
+    "`length(x)` counts bytes, and `char_length(x)` counts characters.",
+    "On text with accents or other characters of more than one byte the two return different numbers, and the author usually means characters.",
+    "If characters are meant, write `char_length`. The light bulb offers it.",
+    "this rule only finds; it never changes anything by itself.",
+);
+
+const PIPES_CONCAT: Parts = (
+    "`a || b` joins text only when the session's `sql_mode` holds `PIPES_AS_CONCAT`; otherwise it is OR.",
+    "The same model returns text or true/false depending on a setting of the session.",
+    "Write `concat(a, b)`. The light bulb offers it.",
+    "this rule only finds; the fix is offered where both sides are a name, a literal, a call or a parenthesis.",
+);
+
+const JOIN_USING: Parts = (
+    "`using (…)` returns the joined columns once, and `select *` shows them once; `on` keeps one from each table.",
+    "A model that changes from `using` to `on` can return other columns.",
+    "Write `on` where that is what you mean. The light bulb offers it when the model still returns the same columns.",
+    "this rule only finds; the fix is offered when one join stands between two named inputs.",
+);
+
+const COMMA_JOIN: Parts = (
+    "Tables separated by a comma are a cross join that the `where` narrows down.",
+    "A forgotten condition returns every row of one table against every row of the other, and a comma binds looser than `join`.",
+    "Write `cross join`, or join the tables with `on`.",
+    "this rule only finds; it never changes anything by itself.",
+);
+
+const UNION_DISTINCT: Parts = (
+    "`union` with neither `all` nor `distinct` removes duplicate rows.",
+    "The price of removing them is paid without being asked for, and a reader cannot tell whether it was meant.",
+    "Write `union all` to keep the duplicates, or `union distinct` to say that they go. The light bulb offers both.",
+    "this rule only finds; a project that wants plain `union` switches it off in dbt_s2.yml.",
+);
+
+const AVOID_FUNCTION: Parts = (
+    "A function that the project lists under `avoid_functions`, with the project's own reason and replacement.",
+    "The project's style says not to use it.",
+    "Use what the project names instead.",
+    "this rule only finds; there is no edit.",
+);

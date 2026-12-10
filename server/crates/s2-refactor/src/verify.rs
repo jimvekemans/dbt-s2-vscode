@@ -139,6 +139,16 @@ pub(crate) struct Check<'w> {
     /// The files in which a `*` is written out: a model is proven there on what it
     /// returns and reads, not on its symbols.
     pub written_out: BTreeSet<PathBuf>,
+    pub types: TypeCheck,
+}
+
+/// Whether the types dbt S2 reads in the columns of a model are compared.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TypeCheck {
+    Compared,
+    /// For a change whose columns, order and inputs are proven, and whose types only
+    /// the warehouse can say: what is read offline from a function's name is not one.
+    Ignored,
 }
 
 /// A change of the text that keeps the result (a `*` written out, a table name added)
@@ -151,7 +161,17 @@ pub(crate) enum NameCheck {
 }
 
 pub fn verify_change_set(world: &World, changes: &ChangeSet) -> Verdict {
-    let check = prepare_check(world, changes);
+    verify_with(prepare_check(world, changes))
+}
+
+/// As [`verify_change_set`], without comparing the types read offline.
+pub(crate) fn verify_columns(world: &World, changes: &ChangeSet) -> Verdict {
+    let mut check = prepare_check(world, changes);
+    check.types = TypeCheck::Ignored;
+    verify_with(check)
+}
+
+fn verify_with(check: Check) -> Verdict {
     let mut differences = Vec::new();
     let mut models = 0;
     for node in gather_touched_models(&check) {
@@ -198,6 +218,7 @@ pub(crate) fn prepare_check<'w>(world: &World<'w>, changes: &ChangeSet) -> Check
             _ => NameCheck::Symbols,
         },
         written_out,
+        types: TypeCheck::Compared,
     }
 }
 
@@ -620,7 +641,8 @@ impl Sides<'_> {
                     after.name
                 ));
             }
-            if before.data_type != after.data_type {
+            let types_differ = before.data_type != after.data_type;
+            if types_differ && self.check.types == TypeCheck::Compared {
                 problems.push(format!("the column {} has another type", after.name));
             }
             if !problems.is_empty() {

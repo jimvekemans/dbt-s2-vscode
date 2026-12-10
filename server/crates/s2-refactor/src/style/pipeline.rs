@@ -1,0 +1,589 @@
+//! *Refactor File*: the rules one at a time, each on the text the ones before left,
+//! each step proven before the next. A step whose proof fails is dropped with its
+//! reason, and the pipeline goes on from the text before it.
+
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
+
+use s2_project::{CompiledRender, NodeKind};
+
+use super::StyleRule;
+use super::candidates::{Rewrite, apply_rewrites};
+use super::diff::diff_lines;
+use super::file_style::{FileStyle, WordCase};
+use super::finder::{Reading, Text, find_places, is_readable};
+use super::house::{Likeness, compare_apart_from_comments, compare_in_house_form};
+use super::messages::{
+    Applied, NOT_A_MODEL_MESSAGE, applied_message, not_compiling_message,
+    nothing_proven_message, nothing_to_do_message,
+};
+use super::place::Place;
+use super::project_file::StyleSettings;
+use super::report::{
+    AppliedRule, Connectivity, DecidePlace, LeftPlace, ReportOf, describe_report, total,
+};
+use crate::changes::{ChangeSet, Edit, Proof};
+use crate::column::{Ambiguity, find_error_line};
+use crate::verify::{Difference, DifferenceKind, verify_columns};
+use crate::view::ModelView;
+use crate::{RenderModel, World};
+
+/// What *Refactor File* and the findings are told besides the project.
+#[derive(Debug, Clone, Copy)]
+pub struct StyleOptions<'a> {
+    pub settings: &'a StyleSettings,
+    /// The rules the editor's `dbtS2.lint.disabledRules` names.
+    pub switched_off: &'a BTreeSet<StyleRule>,
+    pub connectivity: Connectivity,
+}
+
+impl StyleOptions<'_> {
+    /// Whether the rule is wanted for a model: built, not off in the project or the
+    /// editor, and not allowed away by the model.
+    pub(crate) fn is_wanted(&self, rule: StyleRule, allowed: &[String]) -> bool {
+        rule.is_built()
+            && !self.settings.off.contains(&rule)
+            && !self.switched_off.contains(&rule)
+            && !allowed
+                .iter()
+                .any(|name| name.trim().eq_ignore_ascii_case(rule.id()))
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FileOutcome {
+    /// There is a change to make.
+    Changes,
+    NothingToDo,
+    NothingProven,
+    NotCompiling,
+    NotAModel,
+}
+
+/// The answer to *Refactor File*.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FileRefactoring {
+    pub outcome: FileOutcome,
+    /// What is said once the change is applied, or at once when there is none.
+    pub message: String,
+    /// The report; empty when there is none to show.
+    pub report: String,
+    /// The edits, for the preview.
+    pub changes: Option<ChangeSet>,
+    pub places: usize,
+    pub rules: usize,
+    pub to_decide: usize,
+}
+
+impl FileRefactoring {
+    fn answer(outcome: FileOutcome, message: String) -> FileRefactoring {
+        FileRefactoring {
+            outcome,
+            message,
+            report: String::new(),
+            changes: None,
+            places: 0,
+            rules: 0,
+            to_decide: 0,
+        }
+    }
+}
+
+/// Why a step was not made.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum DropReason {
+    NotRendered(String),
+    OtherTree,
+    Unreadable,
+    OtherResult(String),
+}
+
+impl DropReason {
+    pub(super) fn describe(&self) -> String {
+        match self {
+            DropReason::NotRendered(message) => {
+                let first = message.lines().next().unwrap_or_default();
+                format!("the model did not render after the change: {first}")
+            }
+            DropReason::OtherTree => {
+                "after the change the SQL did not parse to the same tree".to_string()
+            }
+            DropReason::Unreadable => "after the change the SQL did not parse".to_string(),
+            DropReason::OtherResult(what) => {
+                format!("the model would not return the same columns: {what}")
+            }
+        }
+    }
+}
+
+/// The text of the model and what it renders to.
+#[derive(Clone)]
+pub(super) struct State {
+    pub(super) text: String,
+    pub(super) renders: Vec<CompiledRender>,
+}
+
+pub(super) struct Run<'a, 'w> {
+    pub(super) world: &'a World<'w>,
+    pub(super) view: &'a ModelView<'w>,
+    file: PathBuf,
+    options: &'a StyleOptions<'a>,
+    words: WordCase,
+    allowed: Vec<String>,
+    pub(super) state: State,
+    applied: Vec<AppliedRule>,
+    dropped: Vec<LeftPlace>,
+    /// The text `verify_change_set` last proved to return what the file returns.
+    proven_text: Option<String>,
+    /// For the tests that a wrong rewrite is dropped: what a rule found is changed
+    /// before it is made.
+    #[cfg(test)]
+    tamper: Option<Tamper>,
+}
+
+#[cfg(test)]
+pub(crate) type Tamper = fn(StyleRule, &mut Vec<Place>);
+
+/// Why a file cannot be refactored at all.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum NotUsable {
+    NotAModel,
+    NotCompiling,
+}
+
+/// The model of the file as it is on screen, when it is a model that compiles.
+pub(crate) fn open_model<'w>(
+    world: &World<'w>,
+    file: &Path,
+) -> Result<(ModelView<'w>, Vec<CompiledRender>), NotUsable> {
+    let node = world
+        .find_node_of_file(file)
+        .filter(|node| node.kind == NodeKind::Model)
+        .ok_or(NotUsable::NotAModel)?;
+    let view = world.find_view(&node.id).ok_or(NotUsable::NotAModel)?;
+    let renders: Vec<CompiledRender> = view
+        .renders
+        .iter()
+        .map(|render| render.render.clone())
+        .collect();
+    if find_error_line(&view, Ambiguity::Allowed).is_some() || !is_readable(&renders) {
+        return Err(NotUsable::NotCompiling);
+    }
+    Ok((view, renders))
+}
+
+/// *Refactor File* on `file`: the edits, the report and what is said.
+pub fn refactor_file(
+    world: &World,
+    file: &Path,
+    options: &StyleOptions,
+) -> FileRefactoring {
+    let name = file_name_of(file);
+    let (view, renders) = match open_model(world, file) {
+        Ok(opened) => opened,
+        Err(NotUsable::NotAModel) => {
+            return FileRefactoring::answer(FileOutcome::NotAModel, NOT_A_MODEL_MESSAGE.into());
+        }
+        Err(NotUsable::NotCompiling) => {
+            return FileRefactoring::answer(
+                FileOutcome::NotCompiling,
+                not_compiling_message(&name),
+            );
+        }
+    };
+    let mut run = Run::start(world, &view, options, renders);
+    run.apply_every_rule();
+    run.finish(&name)
+}
+
+/// *Refactor File* with the places of each rule changed by `tamper` first.
+#[cfg(test)]
+pub(crate) fn refactor_file_tampered(
+    world: &World,
+    file: &Path,
+    options: &StyleOptions,
+    tamper: Tamper,
+) -> FileRefactoring {
+    let name = file_name_of(file);
+    let (view, renders) = open_model(world, file).expect("a model that compiles");
+    let mut run = Run::start(world, &view, options, renders);
+    run.tamper = Some(tamper);
+    run.apply_every_rule();
+    run.finish(&name)
+}
+
+fn file_name_of(file: &Path) -> String {
+    file.file_name()
+        .map(|name| name.to_string_lossy().to_string())
+        .unwrap_or_default()
+}
+
+impl<'a, 'w> Run<'a, 'w> {
+    pub(super) fn start(
+        world: &'a World<'w>,
+        view: &'a ModelView<'w>,
+        options: &'a StyleOptions<'a>,
+        renders: Vec<CompiledRender>,
+    ) -> Run<'a, 'w> {
+        let text = view.template.as_str().to_string();
+        Run {
+            #[cfg(test)]
+            tamper: None,
+            world,
+            view,
+            file: view.path.clone(),
+            options,
+            words: FileStyle::detect(&text).words,
+            allowed: view.node.config.allowed_rules.clone(),
+            state: State { text, renders },
+            applied: Vec::new(),
+            dropped: Vec::new(),
+            proven_text: None,
+        }
+    }
+
+    pub(super) fn find(&self, rule: StyleRule, state: &State) -> Vec<Place> {
+        let text = Text {
+            template: &state.text,
+            renders: &state.renders,
+        };
+        let reading = Reading {
+            settings: self.options.settings,
+            words: self.words,
+        };
+        find_places(rule, &text, &reading)
+    }
+
+    fn apply_every_rule(&mut self) {
+        for rule in StyleRule::PIPELINE {
+            if self.options.is_wanted(rule, &self.allowed) {
+                self.apply_step(rule);
+            }
+        }
+    }
+
+    /// The places of one rule that can be changed, as one step; or the reason.
+    fn apply_step(&mut self, rule: StyleRule) {
+        let mut places: Vec<Place> = self
+            .find(rule, &self.state)
+            .into_iter()
+            .filter(Place::is_rewritten)
+            .collect();
+        #[cfg(test)]
+        if let Some(tamper) = self.tamper {
+            tamper(rule, &mut places);
+        }
+        if places.is_empty() {
+            return;
+        }
+        match self.try_places(rule, &places) {
+            Ok(applied) => self.applied.push(applied),
+            Err(reason) => self.drop_step(rule, &places, &reason),
+        }
+    }
+
+    fn drop_step(&mut self, rule: StyleRule, places: &[Place], reason: &DropReason) {
+        let line = places.first().map_or(1, |place| place.line);
+        let what = match places.len() {
+            1 => "this place was not changed".to_string(),
+            many => format!("the {many} places of this rule were not changed"),
+        };
+        self.dropped.push(LeftPlace {
+            rule,
+            line,
+            reason: format!("{what}: {}", reason.describe()),
+        });
+    }
+
+    /// Makes the places, or the ones among them that prove, as one change of the text.
+    fn try_places(
+        &mut self,
+        rule: StyleRule,
+        places: &[Place],
+    ) -> Result<AppliedRule, DropReason> {
+        let attempt = self.try_together(rule, places);
+        let Err(reason) = attempt else {
+            return attempt;
+        };
+        if places.len() < 2 {
+            return Err(reason);
+        }
+        let proven: Vec<Place> = places
+            .iter()
+            .filter(|place| self.can_prove(rule, std::slice::from_ref(place)))
+            .cloned()
+            .collect();
+        match proven.is_empty() {
+            true => Err(reason),
+            false => self.try_together(rule, &proven),
+        }
+    }
+
+    fn can_prove(&self, rule: StyleRule, places: &[Place]) -> bool {
+        let text = apply_places(&self.state.text, places);
+        self.prove_step(rule, &text).is_ok()
+    }
+
+    fn try_together(
+        &mut self,
+        rule: StyleRule,
+        places: &[Place],
+    ) -> Result<AppliedRule, DropReason> {
+        let text = apply_places(&self.state.text, places);
+        let renders = self.prove_step(rule, &text)?;
+        if rule.kind() == super::RuleKind::Structure {
+            self.proven_text = Some(text.clone());
+        }
+        self.state = State { text, renders };
+        Ok(AppliedRule {
+            rule,
+            places: places.to_vec(),
+        })
+    }
+
+    /// The renders of the text, when the step that made it holds.
+    pub(super) fn prove_step(
+        &self,
+        rule: StyleRule,
+        text: &str,
+    ) -> Result<Vec<CompiledRender>, DropReason> {
+        let renders = self
+            .world
+            .render
+            .render_model(&self.view.node.id, text)
+            .map_err(|failure| DropReason::NotRendered(failure.message))?;
+        match rule.kind() {
+            super::RuleKind::Wording => self.prove_tree(rule, &renders)?,
+            _ => self.prove_result(text)?,
+        }
+        Ok(renders)
+    }
+
+    /// Each render of the text reads as the one before it, in the form of the rule.
+    fn prove_tree(&self, rule: StyleRule, renders: &[CompiledRender]) -> Result<(), DropReason> {
+        let before = &self.state.renders;
+        let same_variants = before.len() == renders.len()
+            && before.iter().zip(renders).all(|(old, new)| old.variant == new.variant);
+        if !same_variants {
+            return Err(DropReason::OtherTree);
+        }
+        for (old, new) in before.iter().zip(renders) {
+            let likeness = match rule {
+                StyleRule::CommentRemove => compare_apart_from_comments(&old.sql, &new.sql),
+                _ => compare_in_house_form(rule, &old.sql, &new.sql),
+            };
+            match likeness {
+                Likeness::Same => {}
+                Likeness::Differs => return Err(DropReason::OtherTree),
+                Likeness::Unreadable => return Err(DropReason::Unreadable),
+            }
+        }
+        Ok(())
+    }
+
+    /// The file with this text returns what it returned, from where it read it.
+    fn prove_result(&self, text: &str) -> Result<(), DropReason> {
+        let changes = self.make_change_set(text);
+        let verdict = verify_columns(self.world, &changes);
+        match verdict.differences.first() {
+            None => Ok(()),
+            Some(difference) => Err(DropReason::OtherResult(describe_difference(difference))),
+        }
+    }
+
+    pub(super) fn make_change_set(&self, text: &str) -> ChangeSet {
+        let original = self.view.template.as_str();
+        let mut changes = ChangeSet::new("Refactor File".to_string(), Proof::SameResult);
+        changes.edits = diff_lines(original, text)
+            .into_iter()
+            .map(|hunk| {
+                Edit::replace(
+                    self.file.clone(),
+                    &self.view.template,
+                    hunk.old,
+                    &hunk.text,
+                    None,
+                )
+            })
+            .collect();
+        changes
+    }
+
+    fn finish(mut self, name: &str) -> FileRefactoring {
+        let original = self.view.template.as_str().to_string();
+        let changed = self.state.text != original;
+        if changed && self.proven_text.as_deref() != Some(&self.state.text) {
+            let text = self.state.text.clone();
+            if let Err(reason) = self.prove_result(&text) {
+                self.dropped.push(LeftPlace {
+                    rule: self.applied.first().map_or(StyleRule::NotEqual, |step| step.rule),
+                    line: 1,
+                    reason: format!("nothing was changed: {}", reason.describe()),
+                });
+                return self.answer_unproven(name);
+            }
+        }
+        let to_decide = self.find_to_decide();
+        let left = self.gather_left();
+        let columns = self.count_columns();
+        let (places, rules) = total(&self.applied);
+        let report = describe_report(&ReportOf {
+            file: &self.view.path,
+            applied: &self.applied,
+            columns: Some(columns),
+            connectivity: self.options.connectivity,
+            left: &left,
+            to_decide: &to_decide,
+        });
+        if !changed {
+            return self.answer_without_changes(name, report, &left, &to_decide);
+        }
+        let mut changes = self.make_change_set(&self.state.text);
+        changes.title = format!(
+            "Refactor File to the house style: {} by {}",
+            super::messages::count(places, "change", "changes"),
+            super::messages::count(rules, "rule", "rules")
+        );
+        FileRefactoring {
+            outcome: FileOutcome::Changes,
+            message: applied_message(&Applied {
+                file: name,
+                changes: places,
+                rules,
+                columns,
+                to_decide: to_decide.len(),
+            }),
+            report,
+            changes: Some(changes),
+            places,
+            rules,
+            to_decide: to_decide.len(),
+        }
+    }
+
+    fn answer_without_changes(
+        &self,
+        name: &str,
+        report: String,
+        left: &[LeftPlace],
+        to_decide: &[DecidePlace],
+    ) -> FileRefactoring {
+        let proven_nothing = !self.dropped.is_empty();
+        let (outcome, message) = match proven_nothing {
+            true => (FileOutcome::NothingProven, nothing_proven_message(name)),
+            false => (FileOutcome::NothingToDo, nothing_to_do_message(name)),
+        };
+        let shown = left.is_empty() && to_decide.is_empty() && !proven_nothing;
+        FileRefactoring {
+            report: if shown { String::new() } else { report },
+            to_decide: to_decide.len(),
+            ..FileRefactoring::answer(outcome, message)
+        }
+    }
+
+    fn answer_unproven(&self, name: &str) -> FileRefactoring {
+        let report = describe_report(&ReportOf {
+            file: &self.view.path,
+            applied: &[],
+            columns: None,
+            connectivity: self.options.connectivity,
+            left: &self.dropped,
+            to_decide: &[],
+        });
+        FileRefactoring {
+            report,
+            ..FileRefactoring::answer(FileOutcome::NothingProven, nothing_proven_message(name))
+        }
+    }
+
+    /// The columns the model returns, as the file on screen has them.
+    fn count_columns(&self) -> usize {
+        self.view
+            .renders
+            .first()
+            .map_or(0, |render| render.lineage.outputs.len())
+    }
+
+    /// The places the rules would change if they could: those that stay, and the steps
+    /// that were dropped.
+    fn gather_left(&self) -> Vec<LeftPlace> {
+        let mut left = self.dropped.clone();
+        for rule in StyleRule::PIPELINE {
+            if !self.options.is_wanted(rule, &self.allowed) {
+                continue;
+            }
+            let blocked = self.find(rule, &self.state).into_iter().filter(|place| {
+                place.blocked.is_some()
+            });
+            for place in blocked {
+                left.push(LeftPlace {
+                    rule,
+                    line: place.line,
+                    reason: place.blocked.unwrap_or_default(),
+                });
+            }
+        }
+        left.sort_by_key(|place| place.line);
+        left
+    }
+
+    fn find_to_decide(&self) -> Vec<DecidePlace> {
+        let mut found = Vec::new();
+        for rule in StyleRule::ALL {
+            let wanted = rule.kind() == super::RuleKind::Decide;
+            if !wanted || !self.options.is_wanted(rule, &self.allowed) {
+                continue;
+            }
+            for place in self.find(rule, &self.state) {
+                if place.shown_at.is_some() {
+                    found.push(DecidePlace {
+                        rule,
+                        line: place.line,
+                        what: place.what,
+                    });
+                }
+            }
+        }
+        found.sort_by_key(|place| place.line);
+        found
+    }
+}
+
+/// The text with every edit of the places made.
+pub(crate) fn apply_places(text: &str, places: &[Place]) -> String {
+    let edits: Vec<Rewrite> = places
+        .iter()
+        .filter_map(|place| place.fixes.first())
+        .flat_map(|fix| fix.edits.iter().cloned())
+        .collect();
+    apply_rewrites(text, &edits)
+}
+
+/// What differs, in a sentence.
+fn describe_difference(difference: &Difference) -> String {
+    match &difference.kind {
+        DifferenceKind::NotRendered { message } => {
+            format!("it did not render ({})", message.lines().next().unwrap_or_default())
+        }
+        DifferenceKind::NotTraced => "it could not be traced".to_string(),
+        DifferenceKind::Variants => "it renders in other versions".to_string(),
+        DifferenceKind::Outputs { what }
+        | DifferenceKind::Schema { what }
+        | DifferenceKind::RowDependencies { what }
+        | DifferenceKind::RelationsRead { what }
+        | DifferenceKind::Issues { what }
+        | DifferenceKind::Symbols { what } => what.clone(),
+        DifferenceKind::Unresolved { name } => format!("`{name}` is not found"),
+        DifferenceKind::ReadsOther { name, other } => format!("`{name}` reads `{other}`"),
+        DifferenceKind::Ambiguous { name, holders } => format!(
+            "`{name}` could come from {}",
+            holders
+                .iter()
+                .map(|holder| format!("`{holder}`"))
+                .collect::<Vec<_>>()
+                .join(" or ")
+        ),
+        DifferenceKind::NotAColumn { name } => format!("`{name}` is not a column"),
+        DifferenceKind::DuplicateName { name } => format!("two columns are named `{name}`"),
+    }
+}

@@ -2,4 +2,6 @@
 //! `fixtures/edit/goldens/style.md`.
 
 mod golden;
+mod pipeline;
 mod project_file;
+mod words;
