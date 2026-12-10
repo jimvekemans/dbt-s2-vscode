@@ -5,7 +5,9 @@ use s2_sql::sqlparser::ast::Expr;
 use s2_sql::sqlparser::dialect::SingleStoreDialect;
 use s2_sql::sqlparser::parser::Parser;
 use s2_sql::sqlparser::tokenizer::{Token, Whitespace, Word};
-use s2_sql::{LocatedToken, ParsedSql, RECURSION_LIMIT, TextSpan, locate_tokens, parse_statements};
+use s2_sql::{
+    LocatedToken, ParsedSql, RECURSION_LIMIT, TextSpan, locate_tokens, parse_statements,
+};
 
 /// A position among the tokens that are neither white space nor comments.
 pub(crate) type At = usize;
@@ -50,10 +52,6 @@ impl Sql {
         })
     }
 
-    pub fn text(&self) -> &str {
-        &self.text
-    }
-
     pub fn len(&self) -> usize {
         self.significant.len()
     }
@@ -81,7 +79,11 @@ impl Sql {
 
     /// The word at `at`, when it is not quoted.
     pub fn word(&self, at: At) -> Option<&Word> {
-        match self.significant.get(at).map(|index| &self.tokens[*index].token) {
+        match self
+            .significant
+            .get(at)
+            .map(|index| &self.tokens[*index].token)
+        {
             Some(Token::Word(word)) if word.quote_style.is_none() => Some(word),
             _ => None,
         }
@@ -93,15 +95,9 @@ impl Sql {
     }
 
     pub fn is_token(&self, at: At, token: &Token) -> bool {
-        self.significant.get(at).is_some_and(|index| self.tokens[*index].token == *token)
-    }
-
-    pub fn previous(&self, at: At) -> Option<At> {
-        at.checked_sub(1)
-    }
-
-    pub fn next(&self, at: At) -> Option<At> {
-        (at + 1 < self.len()).then_some(at + 1)
+        self.significant
+            .get(at)
+            .is_some_and(|index| self.tokens[*index].token == *token)
     }
 
     /// Whether the word is a method or a qualified name: `x.nvl(`.
@@ -157,7 +153,10 @@ impl Sql {
                 Token::RParen => depth -= 1,
                 Token::Comma if depth == 0 => {
                     if at > first {
-                        arguments.push(Argument { first, last: at - 1 });
+                        arguments.push(Argument {
+                            first,
+                            last: at - 1,
+                        });
                     }
                     first = at + 1;
                 }
@@ -171,21 +170,6 @@ impl Sql {
             });
         }
         arguments
-    }
-
-    /// The first-level commas between the parentheses.
-    pub fn find_commas(&self, open: At, close: At) -> Vec<At> {
-        let mut depth = 0usize;
-        let mut commas = Vec::new();
-        for at in open + 1..close {
-            match self.token(at) {
-                Token::LParen => depth += 1,
-                Token::RParen => depth -= 1,
-                Token::Comma if depth == 0 => commas.push(at),
-                _ => {}
-            }
-        }
-        commas
     }
 
     /// The first word `name` of the first level of the tokens `from` to `to`.
@@ -209,7 +193,8 @@ impl Sql {
             matches!(
                 located.token,
                 Token::Whitespace(
-                    Whitespace::SingleLineComment { .. } | Whitespace::MultiLineComment(_)
+                    Whitespace::SingleLineComment { .. }
+                        | Whitespace::MultiLineComment(_)
                 )
             )
         })
@@ -260,6 +245,9 @@ impl Compiled {
     pub fn read(text: &str) -> Option<Compiled> {
         let sql = Sql::read(text)?;
         let parsed = parse_statements(text);
-        parsed.problems.is_empty().then_some(Compiled { sql, parsed })
+        parsed
+            .problems
+            .is_empty()
+            .then_some(Compiled { sql, parsed })
     }
 }

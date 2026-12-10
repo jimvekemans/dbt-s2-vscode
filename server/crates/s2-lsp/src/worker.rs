@@ -13,7 +13,6 @@ use lsp_types::{Diagnostic, MessageType};
 use s2_engine::{ConnectionStatus, EngineError, EngineProject, PackageInstall};
 use s2_graph::{IndexedProject, NodeStatus, index_project};
 use s2_lint::Rule;
-use s2_refactor::{PROJECT_FILE_NAME, read_project_file};
 use s2_live::{
     CertainShare, RelationToSync, ReportContext, WarehouseAddress, WarehouseSnapshot,
     apply_snapshot_to_project, compare_declared_with_warehouse,
@@ -23,6 +22,7 @@ use s2_live::{
 use s2_project::{
     NodeId, ProjectError, ProjectSource, SourceColumns, gather_declared_schemas,
 };
+use s2_refactor::{PROJECT_FILE_NAME, read_project_file};
 use s2_warehouse::ConnectionDetails;
 
 use crate::ServerOptions;
@@ -44,11 +44,11 @@ use crate::protocol::{
 };
 use crate::refactor::{RefactorJob, RefactorKind, RefactorOutcome, answer_refactor};
 use crate::reports::{count_columns, describe_counts, share};
-use crate::style::{StyleState, describe_project_file_problems};
 use crate::scratch::{
     FileRole, check_macro_text, check_scratch_text, check_turned_off_text,
     find_file_role,
 };
+use crate::style::{StyleState, describe_project_file_problems};
 
 pub enum WorkerCommand {
     FilesChanged(Vec<PathBuf>),
@@ -483,17 +483,17 @@ impl Worker {
                 "dbt S2 is still reading the project; try again when it is ready."
                     .to_string(),
             ),
-            (Some(engine), false) => {
-                catch_unwind(AssertUnwindSafe(|| answer_refactor(engine, job, &self.style)))
-                    .unwrap_or_else(|panic| {
-                        let message = describe_panic(panic.as_ref());
-                        self.log(
-                            MessageType::ERROR,
-                            format!("a rename or code action failed: {message}"),
-                        );
-                        RefactorOutcome::fail(job.id.clone())
-                    })
-            }
+            (Some(engine), false) => catch_unwind(AssertUnwindSafe(|| {
+                answer_refactor(engine, job, &self.style)
+            }))
+            .unwrap_or_else(|panic| {
+                let message = describe_panic(panic.as_ref());
+                self.log(
+                    MessageType::ERROR,
+                    format!("a rename or code action failed: {message}"),
+                );
+                RefactorOutcome::fail(job.id.clone())
+            }),
         };
         if job.ask.kind() != RefactorKind::CodeActions {
             let line = format!(

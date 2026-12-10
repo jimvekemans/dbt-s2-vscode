@@ -14,7 +14,6 @@ use s2_lint::Rule;
 use lsp_types::Position;
 
 use crate::analysis::{Analysis, EngineFacts, Staleness};
-use crate::style::StyleState;
 use crate::buffer::{
     BufferContext, BufferOutcome, analyse_buffer_safely, compose_buffer_diagnostics,
 };
@@ -30,6 +29,7 @@ use crate::scratch::{
     FileRole, check_macro_text, check_scratch_text, check_turned_off_text,
     find_file_role,
 };
+use crate::style::StyleState;
 
 pub use crate::buffer::{Blocked, StepTimes};
 

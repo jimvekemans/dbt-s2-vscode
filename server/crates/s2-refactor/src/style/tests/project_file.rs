@@ -68,11 +68,17 @@ fn a_broken_file_still_applies_what_it_can() {
     // The valid parts of the same file: the two rules that exist, the entries that
     // are texts, the avoided function whose entry is right.
     assert!(file.settings.off.contains(&StyleRule::CommaJoin));
-    assert_eq!(file.settings.final_cte, "final", "5 is no name: the default stays");
+    assert_eq!(
+        file.settings.final_cte, "final",
+        "5 is no name: the default stays"
+    );
     assert_eq!(file.settings.imports.style, ImportStyle::Cte);
     assert_eq!(file.settings.avoid_functions.len(), 1);
     assert_eq!(file.settings.avoid_functions[0].name, "str_to_date");
-    assert_eq!(file.settings.avoid_functions[0].replacement.as_deref(), Some("to_date"));
+    assert_eq!(
+        file.settings.avoid_functions[0].replacement.as_deref(),
+        Some("to_date")
+    );
 }
 
 #[test]
@@ -87,20 +93,39 @@ fn the_complete_file_reads_without_a_problem() {
     let file = read_project_file(&fixture("edit/style/dbt_s2_complete.yml"));
     assert!(file.problems.is_empty(), "{:?}", file.problems);
     let settings = file.settings;
-    assert_eq!(settings.off.iter().collect::<Vec<_>>(), [&StyleRule::UnionDistinct]);
+    assert_eq!(
+        settings.off.iter().collect::<Vec<_>>(),
+        [&StyleRule::UnionDistinct]
+    );
     assert_eq!(settings.final_cte, "final");
     assert_eq!(settings.imports.style, ImportStyle::Macro);
-    assert_eq!(settings.imports.macro_name.as_deref(), Some("import_inputs"));
-    assert_eq!(settings.imports.entries.reference.as_deref(), Some("\"{model}\""));
+    assert_eq!(
+        settings.imports.macro_name.as_deref(),
+        Some("import_inputs")
+    );
+    assert_eq!(
+        settings.imports.entries.reference.as_deref(),
+        Some("\"{model}\"")
+    );
     assert_eq!(
         settings.imports.entries.source_as.as_deref(),
-        Some("{\"input\": \"{table}\", \"source\": \"{source}\", \"alias\": \"{alias}\"}")
+        Some(
+            "{\"input\": \"{table}\", \"source\": \"{source}\", \"alias\": \"{alias}\"}"
+        )
     );
     assert_eq!(settings.remove_comments_starting_with, ["Migrated from:"]);
     let avoided = &settings.avoid_functions[0];
     assert_eq!(
-        (avoided.name.as_str(), avoided.replacement.as_deref(), avoided.reason.as_deref()),
-        ("str_to_date", Some("to_date"), Some("its result is a binary type"))
+        (
+            avoided.name.as_str(),
+            avoided.replacement.as_deref(),
+            avoided.reason.as_deref()
+        ),
+        (
+            "str_to_date",
+            Some("to_date"),
+            Some("its result is a binary type")
+        )
     );
 }
 
@@ -119,7 +144,11 @@ fn a_file_that_is_not_yaml_applies_nothing_and_says_where() {
     let file = read_project_file(text);
     assert_eq!(file.settings, crate::StyleSettings::default());
     assert_eq!(file.problems.len(), 1);
-    assert!(file.problems[0].message.starts_with("dbt_s2.yml is not YAML that dbt S2 can read"));
+    assert!(
+        file.problems[0]
+            .message
+            .starts_with("dbt_s2.yml is not YAML that dbt S2 can read")
+    );
 }
 
 #[test]

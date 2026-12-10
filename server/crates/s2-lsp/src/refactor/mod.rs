@@ -27,9 +27,9 @@ use s2_sql::SqlText;
 use serde::Serialize;
 
 use crate::analysis::{Analysis, BufferIndex, ProjectIndex};
-use crate::style::StyleState;
 use crate::paths::path_from_uri;
 use crate::protocol::{ChangePlacesParams, PlannedEdit};
+use crate::style::StyleState;
 
 pub(crate) use edits::{Confirmation, prepare_change_places, prepare_workspace_edit};
 pub(crate) use ports::editor_range_of;
@@ -396,7 +396,11 @@ fn answer_refactor_file(
             s2_refactor::describe_count(refactoring.places, "change", "changes"),
             s2_refactor::describe_count(refactoring.rules, "rule", "rules")
         );
-        for annotation in edit.change_annotations.iter_mut().flat_map(|all| all.values_mut()) {
+        for annotation in edit
+            .change_annotations
+            .iter_mut()
+            .flat_map(|all| all.values_mut())
+        {
             annotation.description = Some(about.clone());
         }
         serde_json::to_value(edit).unwrap_or_default()
@@ -414,7 +418,9 @@ fn answer_refactor_file(
     )
 }
 
-fn describe_file_outcome(outcome: s2_refactor::FileOutcome) -> crate::protocol::RefactorFileOutcome {
+fn describe_file_outcome(
+    outcome: s2_refactor::FileOutcome,
+) -> crate::protocol::RefactorFileOutcome {
     use crate::protocol::RefactorFileOutcome as Told;
     use s2_refactor::FileOutcome as Found;
     match outcome {

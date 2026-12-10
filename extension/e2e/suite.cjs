@@ -4340,6 +4340,214 @@ async function downloadChecks() {
 
 // ---- entry ---------------------------------------------------------------------------
 
+
+// ---- the house style: Refactor File, the lens, the findings, dbt_s2.yml ----------------
+
+const STYLE_VAULT = path.join(__dirname, "../../server/fixtures/style_vault");
+
+/** The fenced blocks of one section of the style goldens. */
+function styleGolden(section, index) {
+  const text = fs.readFileSync(path.join(__dirname, "../../server/fixtures/edit/goldens/style.md"), "utf8");
+  const part = text.split(`\n## ${section}\n`)[1].split("\n## ")[0];
+  return part.split("```\n").filter((_, i) => i % 2 === 1).map((block) => block.trimEnd())[index];
+}
+
+/** Clicks the lens of the editor that has this text. */
+const clickLens = (title) =>
+  cdp.workbench(`(() => {
+    const lens = [...document.querySelectorAll('.codelens-decoration a')].find(a => a.innerText.trim() === ${JSON.stringify(title)});
+    if (!lens) return false;
+    lens.click();
+    return true;
+  })()`);
+
+async function styleChecks() {
+  const MODEL = "models/marts/customer_orders.sql";
+  const CHECKS = "models/marts/order_checks.sql";
+  const original = fs.readFileSync(path.join(STYLE_VAULT, MODEL), "utf8");
+  const after = fs.readFileSync(path.join(__dirname, "../../server/fixtures/edit/style/customer_orders.after.sql"), "utf8");
+  const styleProblems = (file) =>
+    vscode.languages.getDiagnostics(fileUri(file)).filter((d) => d.source === "dbt S2");
+
+  await step("style 1: a model with something to change has the lens `House style · 16 changes`", async () => {
+    await open(MODEL);
+    const titles = await waitFor(async () => {
+      const found = await lensTitles(MODEL);
+      return found.includes(styleGolden("lens", 0)) ? found : undefined;
+    }, 60000, "the style lens");
+    const hints = await waitFor(() => (styleProblems(MODEL).length === 16 ? styleProblems(MODEL) : undefined), 30000, "16 hints");
+    await sleep(800);
+    const shotName = shot("style 1 the lens above customer_orders");
+    check(hints.every((d) => d.severity === vscode.DiagnosticSeverity.Hint), "every finding of the model is a hint");
+    return { titles, hints: hints.length, shot: shotName };
+  });
+
+  await step("style 2: the lens opens Refactor Preview, one group of the file before and after, nothing written", async () => {
+    await open(MODEL);
+    await focusEditor();
+    api.refactors.lastMessage = undefined;
+    const clicked = await clickLens(styleGolden("lens", 0));
+    // Not awaited: the command ends when the preview is applied or discarded.
+    if (!clicked) void vscode.commands.executeCommand("dbtS2.refactorFile", fileUri(MODEL));
+    await sleep(4000);
+    shot("style 2 four seconds after the click");
+    await waitFor(async () => /refactor preview/i.test((await bodyText()) ?? ""), 30000, "the preview");
+    await vscode.commands.executeCommand("refactorPreview.groupByType");
+    const title = "Refactor File to the house style: 16 changes by 8 rules";
+    await waitFor(async () => (await bodyText())?.includes(title), 15000, "the group of the change in the preview");
+    await sleep(800);
+    const shotName = shot("style 2 the refactor preview");
+    check(api.refactors.lastMessage === undefined, "the message came before the change was made");
+    check(fs.readFileSync(path.join(root(), MODEL), "utf8") === original, "the file was written before Apply");
+    return { clickedTheLens: clicked, shot: shotName };
+  });
+
+  await step("style 3: Apply writes the golden text, the message counts it, one undo takes it back", async () => {
+    check(await clickButton("Apply"), "no Apply button");
+    const message = await waitFor(() => api.refactors.lastMessage, 20000, "the message after the change");
+    check(message === styleGolden("messages", 0), `message "${message}"`);
+    const doc = vscode.workspace.textDocuments.find((d) => d.uri.fsPath === path.join(root(), MODEL));
+    await waitFor(() => doc.getText() === after, 10000, "the golden text in the editor");
+    check(doc.isDirty || fs.readFileSync(path.join(root(), MODEL), "utf8") === after, "applied");
+    await sleep(800);
+    const shotName = shot("style 3 applied: the model and the message");
+    await open(MODEL);
+    await focusEditor();
+    await vscode.commands.executeCommand("undo");
+    await waitFor(() => doc.getText() === original, 10000, "one undo to give the file back");
+    await sleep(300);
+    await vscode.commands.executeCommand("undo");
+    check(doc.getText() === original, "a second undo changed more than the refactoring");
+    return { message, shot: shotName };
+  });
+
+  await step("style 4: Show Report opens the report, as the golden has it", async () => {
+    // The message of step 3 has its Show Report; the undo did not take the message away.
+    await open(MODEL);
+    void vscode.commands.executeCommand("dbtS2.refactorFile", fileUri(MODEL));
+    await waitFor(async () => /refactor preview/i.test((await bodyText()) ?? ""), 30000, "the preview again");
+    check(await clickButton("Apply"), "no Apply button");
+    await waitFor(() => api.refactors.lastReport, 20000, "the report");
+    check(api.refactors.lastReport === styleGolden("report", 0), `report:\n${api.refactors.lastReport}`);
+    const shown = await clickNotificationButton("Show Report");
+    check(shown, "no Show Report button");
+    const doc = await waitFor(
+      () => vscode.workspace.textDocuments.find((d) => d.uri.scheme === "dbt-s2-text" && d.getText().startsWith("Refactor File · models/marts/customer_orders.sql")),
+      15000,
+      "the report document",
+    );
+    check(doc.getText() === styleGolden("report", 0), "the report document is not the golden");
+    await sleep(800);
+    const shotName = shot("style 4 the report");
+    await restoreFile(MODEL, original);
+    return { shot: shotName };
+  });
+
+  await step("style 5: a finding's light bulb offers Fix, Fix all and Explain, and the fix is made", async () => {
+    const ed = await open(CHECKS);
+    const hint = await waitFor(
+      () => styleProblems(CHECKS).find((d) => d.code === "coalesce"),
+      60000,
+      "the hint on ifnull",
+    );
+    ed.selection = new vscode.Selection(hint.range.start, hint.range.start);
+    ed.revealRange(hint.range, vscode.TextEditorRevealType.InCenter);
+    await focusEditor();
+    const actions = await vscode.commands.executeCommand("vscode.executeCodeActionProvider", ed.document.uri, hint.range);
+    const titles = actions.map((a) => a.title).sort();
+    check(
+      JSON.stringify(titles.filter((t) => /coalesce/.test(t))) === JSON.stringify(["Explain coalesce", "Fix all coalesce in this file", "Fix: write `coalesce`"]),
+      `actions ${JSON.stringify(titles)}`,
+    );
+    await vscode.commands.executeCommand("editor.action.quickFix");
+    await sleep(1500);
+    const menu = await bodyText();
+    const shotName = shot("style 5 the light bulb on a finding");
+    await escape();
+    check(menu.includes("Fix: write `coalesce`") && menu.includes("Explain coalesce"), "the light bulb menu does not offer them");
+    const fix = actions.find((a) => a.title === "Fix: write `coalesce`");
+    await vscode.workspace.applyEdit(fix.edit);
+    check(ed.document.getText().includes("coalesce(o.amount, 0) as amount"), "the fix was not made");
+    await vscode.commands.executeCommand("workbench.action.files.revert");
+    const explain = actions.find((a) => a.title === "Explain coalesce");
+    await vscode.commands.executeCommand(explain.command.command, ...explain.command.arguments);
+    const text = await waitFor(
+      () => vscode.workspace.textDocuments.find((d) => d.uri.scheme === "dbt-s2-text" && d.getText().startsWith("coalesce (wording)")),
+      15000,
+      "the explanation",
+    );
+    await sleep(600);
+    const explainShot = shot("style 5 Explain coalesce");
+    return { titles, explains: text.getText().split("\n")[0], shot: shotName, explainShot };
+  });
+
+  await step("style 6: the author's decisions are information in Problems, with their fixes", async () => {
+    await open(CHECKS);
+    const found = await waitFor(
+      () => (styleProblems(CHECKS).filter((d) => d.severity === vscode.DiagnosticSeverity.Information).length === 6 ? styleProblems(CHECKS) : undefined),
+      60000,
+      "six pieces of information",
+    );
+    await vscode.commands.executeCommand("workbench.actions.view.problems");
+    await sleep(1200);
+    const shotName = shot("style 6 Problems of order_checks");
+    const codes = found.filter((d) => d.severity === vscode.DiagnosticSeverity.Information).map((d) => d.code).sort();
+    check(JSON.stringify(codes) === JSON.stringify(["avoid-function", "comma-join", "join-using", "length-bytes", "pipes-concat", "union-distinct"]), `codes ${codes}`);
+    await vscode.commands.executeCommand("workbench.action.closePanel");
+    return { codes, shot: shotName };
+  });
+
+  await step("style 7: a problem in dbt_s2.yml is on its line, and a saved change applies without a restart", async () => {
+    const file = path.join(root(), "dbt_s2.yml");
+    const saved = fs.readFileSync(file, "utf8");
+    const mistakes = fs.readFileSync(path.join(__dirname, "../../server/fixtures/edit/style/dbt_s2_mistakes.yml"), "utf8");
+    fs.writeFileSync(file, mistakes);
+    const problems = await waitFor(
+      () => {
+        const found = vscode.languages.getDiagnostics(vscode.Uri.file(file)).filter((d) => d.source === "dbt S2");
+        return found.length === 13 ? found : undefined;
+      },
+      30000,
+      "13 problems in dbt_s2.yml",
+    );
+    const doc = await vscode.workspace.openTextDocument(file);
+    await vscode.window.showTextDocument(doc, { viewColumn: vscode.ViewColumn.One, preview: false });
+    await vscode.commands.executeCommand("workbench.actions.view.problems");
+    await sleep(1500);
+    const shotName = shot("style 7 problems in dbt_s2.yml");
+    await vscode.commands.executeCommand("workbench.action.closePanel");
+    const lines = problems.map((d) => `${d.range.start.line + 1}:${d.range.start.character + 1}-${d.range.end.line + 1}:${d.range.end.character + 1}  ${d.message}`).sort();
+    const wanted = styleGolden("project file", 0).split("\n").sort();
+    check(JSON.stringify(lines) === JSON.stringify(wanted), `problems ${JSON.stringify(lines)}`);
+    // A saved file that is right: no problem, and `off` applies to the open model.
+    await open(CHECKS);
+    await waitFor(() => styleProblems(CHECKS).some((d) => d.code === "coalesce"), 30000, "the coalesce hint");
+    fs.writeFileSync(file, "style:\n  off: [coalesce]\n");
+    await waitFor(() => vscode.languages.getDiagnostics(vscode.Uri.file(file)).length === 0, 30000, "no problem in dbt_s2.yml");
+    await waitFor(() => !styleProblems(CHECKS).some((d) => d.code === "coalesce"), 30000, "no coalesce hint after the save");
+    fs.writeFileSync(file, saved);
+    await waitFor(() => styleProblems(CHECKS).some((d) => d.code === "coalesce"), 30000, "the hint again once the file is put back");
+    return { problems: problems.length, shot: shotName };
+  });
+
+  await step("style 8: dbtS2.style.enabled hides the lens and the findings, and Refactor File still works", async () => {
+    await open(MODEL);
+    const config = vscode.workspace.getConfiguration("dbtS2");
+    await config.update("style.enabled", false, vscode.ConfigurationTarget.Workspace);
+    try {
+      await waitFor(async () => !(await lensTitles(MODEL)).some((t) => t.startsWith("House style")), 30000, "no style lens");
+      await waitFor(() => styleProblems(MODEL).length === 0, 30000, "no style finding");
+      void vscode.commands.executeCommand("dbtS2.refactorFile", fileUri(MODEL));
+      await waitFor(async () => /refactor preview/i.test((await bodyText()) ?? ""), 30000, "the preview, though the setting is off");
+      await vscode.commands.executeCommand("refactorPreview.discard");
+    } finally {
+      await config.update("style.enabled", undefined, vscode.ConfigurationTarget.Workspace);
+    }
+    await waitFor(async () => (await lensTitles(MODEL)).some((t) => t.startsWith("House style")), 30000, "the lens again");
+    return {};
+  });
+}
+
 async function run() {
   fs.mkdirSync(OUT, { recursive: true });
   facts.vscode = vscode.version;
@@ -4395,6 +4603,7 @@ async function run() {
     }
     if (SCENARIO === "format") await formatChecks();
     if (SCENARIO === "rename") await renameChecks();
+    if (SCENARIO === "style") await styleChecks();
     if (SCENARIO === "running") await runningChecks();
     if (SCENARIO === "corpus") await corpusChecks();
   }

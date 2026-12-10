@@ -5,7 +5,9 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use super::golden::{fixture, golden};
-use crate::style::pipeline::{FileOutcome, FileRefactoring, StyleOptions, refactor_file};
+use crate::style::pipeline::{
+    FileOutcome, FileRefactoring, StyleOptions, refactor_file,
+};
 use crate::style::report::Connectivity;
 use crate::tests::vault::{Vault, read_fixture_files};
 use crate::{StyleRule, StyleSettings, apply_edits, read_project_file};
@@ -31,7 +33,11 @@ pub(crate) fn settings_of(vault: &Vault) -> StyleSettings {
     read_project_file(vault.text("dbt_s2.yml")).settings
 }
 
-pub(crate) fn refactor(vault: &Vault, path: &str, settings: &StyleSettings) -> FileRefactoring {
+pub(crate) fn refactor(
+    vault: &Vault,
+    path: &str,
+    settings: &StyleSettings,
+) -> FileRefactoring {
     let switched_off = BTreeSet::new();
     let options = StyleOptions {
         settings,
@@ -42,7 +48,11 @@ pub(crate) fn refactor(vault: &Vault, path: &str, settings: &StyleSettings) -> F
 }
 
 /// The file with the edits of the refactoring made.
-pub(crate) fn apply(vault: &Vault, path: &str, refactoring: &FileRefactoring) -> String {
+pub(crate) fn apply(
+    vault: &Vault,
+    path: &str,
+    refactoring: &FileRefactoring,
+) -> String {
     let changes = refactoring.changes.as_ref().expect("a change");
     apply_edits(vault.text(path), &changes.edits)
 }
@@ -53,10 +63,18 @@ const CUSTOMER_ORDERS: &str = "models/marts/customer_orders.sql";
 fn refactoring_the_golden_model_writes_the_golden_text() {
     let vault = style_vault();
     let refactoring = refactor(&vault, CUSTOMER_ORDERS, &settings_of(&vault));
-    assert_eq!(refactoring.outcome, FileOutcome::Changes, "{}", refactoring.report);
-    assert_eq!(apply(&vault, CUSTOMER_ORDERS, &refactoring), fixture("edit/style/customer_orders.after.sql"));
-    assert_eq!(refactoring.report, golden("report", 0).replace("report", "report"));
-    assert_eq!(refactoring.message, golden("messages", 0).replace("16 changes by 8 rules", "16 changes by 8 rules"));
+    assert_eq!(
+        refactoring.outcome,
+        FileOutcome::Changes,
+        "{}",
+        refactoring.report
+    );
+    assert_eq!(
+        apply(&vault, CUSTOMER_ORDERS, &refactoring),
+        fixture("edit/style/customer_orders.after.sql")
+    );
+    assert_eq!(refactoring.report, golden("report", 0));
+    assert_eq!(refactoring.message, golden("messages", 0));
 }
 
 const ORDER_CHECKS: &str = "models/marts/order_checks.sql";
@@ -68,24 +86,20 @@ fn with_model(vault: &Vault, name: &str, sql: &str) -> (Vault, String) {
     (vault.with_files(&[(&path, sql)]), path)
 }
 
-fn to_decide_lines(refactoring: &FileRefactoring) -> Vec<String> {
-    refactoring
-        .report
-        .lines()
-        .skip_while(|line| !line.starts_with("For you to decide"))
-        .skip(1)
-        .map(|line| line.trim().to_string())
-        .collect()
-}
-
 #[test]
 fn the_message_after_the_change_is_the_golden_message() {
     let vault = style_vault();
     let refactoring = refactor(&vault, CUSTOMER_ORDERS, &settings_of(&vault));
     assert_eq!(refactoring.message, golden("messages", 0));
-    assert_eq!((refactoring.places, refactoring.rules, refactoring.to_decide), (16, 8, 0));
+    assert_eq!(
+        (refactoring.places, refactoring.rules, refactoring.to_decide),
+        (16, 8, 0)
+    );
     let changes = refactoring.changes.expect("changes");
-    assert_eq!(changes.title, "Refactor File to the house style: 16 changes by 8 rules");
+    assert_eq!(
+        changes.title,
+        "Refactor File to the house style: 16 changes by 8 rules"
+    );
 }
 
 #[test]
@@ -100,16 +114,28 @@ fn a_model_with_things_to_decide_reports_the_change_and_what_is_left_to_the_auth
     );
     let after = apply(&vault, ORDER_CHECKS, &refactoring);
     assert!(after.contains("coalesce(o.amount, 0) as amount"), "{after}");
-    assert!(after.contains("length(o.status)"), "a rule to decide changes nothing: {after}");
-    assert!(after.contains("from {{ ref('stg_orders') }} as o, {{ ref('stg_customers') }} as c"));
+    assert!(
+        after.contains("length(o.status)"),
+        "a rule to decide changes nothing: {after}"
+    );
+    assert!(after.contains(
+        "from {{ ref('stg_orders') }} as o, {{ ref('stg_customers') }} as c"
+    ));
 }
 
 #[test]
 fn a_model_that_already_follows_the_style_says_so() {
     let vault = style_vault();
-    let refactoring = refactor(&vault, "models/staging/stg_customers.sql", &settings_of(&vault));
+    let refactoring = refactor(
+        &vault,
+        "models/staging/stg_customers.sql",
+        &settings_of(&vault),
+    );
     assert_eq!(refactoring.outcome, FileOutcome::NothingToDo);
-    assert_eq!(refactoring.message, golden("messages", 2).replace("customer_orders", "stg_customers"));
+    assert_eq!(
+        refactoring.message,
+        golden("messages", 2).replace("customer_orders", "stg_customers")
+    );
     assert!(refactoring.changes.is_none());
     assert_eq!(refactoring.report, "");
 }
@@ -117,7 +143,11 @@ fn a_model_that_already_follows_the_style_says_so() {
 #[test]
 fn a_file_that_is_no_model_is_refused() {
     let vault = style_vault();
-    for path in ["macros/upper_status.sql", "models/sources.yml", "models/marts/nothing.sql"] {
+    for path in [
+        "macros/upper_status.sql",
+        "models/sources.yml",
+        "models/marts/nothing.sql",
+    ] {
         let refactoring = refactor(&vault, path, &settings_of(&vault));
         assert_eq!(refactoring.outcome, FileOutcome::NotAModel, "{path}");
         assert_eq!(refactoring.message, golden("messages", 5));
@@ -127,10 +157,17 @@ fn a_file_that_is_no_model_is_refused() {
 #[test]
 fn a_model_that_does_not_read_a_column_it_names_does_not_compile() {
     let vault = style_vault();
-    let (vault, path) = with_model(&vault, "broken", "select nvl(o.nothing_like_it, 0) x from {{ ref('stg_orders') }} o\n");
+    let (vault, path) = with_model(
+        &vault,
+        "broken",
+        "select nvl(o.nothing_like_it, 0) x from {{ ref('stg_orders') }} o\n",
+    );
     let refactoring = refactor(&vault, &path, &settings_of(&vault));
     assert_eq!(refactoring.outcome, FileOutcome::NotCompiling);
-    assert_eq!(refactoring.message, "broken.sql does not compile: fix that first.");
+    assert_eq!(
+        refactoring.message,
+        "broken.sql does not compile: fix that first."
+    );
 }
 
 #[test]
@@ -141,8 +178,13 @@ fn the_edit_is_the_difference_between_the_file_and_the_last_proven_text() {
     let lines_changed: usize = changes.edits.len();
     // The comment line, the select lines, the from line and the join lines: lines the
     // rules did not touch stay out of the edits.
-    assert!(lines_changed >= 3 && lines_changed <= 6, "{lines_changed} edits");
-    assert!(changes.edits.iter().all(|edit| !edit.old.contains("config(")));
+    assert!((3..=6).contains(&lines_changed), "{lines_changed} edits");
+    assert!(
+        changes
+            .edits
+            .iter()
+            .all(|edit| !edit.old.contains("config("))
+    );
 }
 
 #[test]
@@ -154,9 +196,17 @@ fn jinja_around_the_edit_is_untouched() {
         "{{ config(materialized='table') }}\nselect nvl(o.amount, 0) a, {# keep #} o.status <> 'x' b\nfrom {{ ref('stg_orders') }} o\n",
     );
     let refactoring = refactor(&vault, &path, &settings_of(&vault));
-    assert_eq!(refactoring.outcome, FileOutcome::Changes, "{}", refactoring.report);
+    assert_eq!(
+        refactoring.outcome,
+        FileOutcome::Changes,
+        "{}",
+        refactoring.report
+    );
     let after = apply(&vault, &path, &refactoring);
-    assert!(after.contains("{{ config(materialized='table') }}"), "{after}");
+    assert!(
+        after.contains("{{ config(materialized='table') }}"),
+        "{after}"
+    );
     assert!(after.contains("{# keep #}"), "{after}");
     assert!(after.contains("{{ ref('stg_orders') }} as o"), "{after}");
 }
@@ -166,9 +216,19 @@ fn a_place_in_a_jinja_block_is_left() {
     let vault = style_vault();
     let refactoring = refactor(&vault, ORDER_UPDATES, &settings_of(&vault));
     let after = apply(&vault, ORDER_UPDATES, &refactoring);
-    assert!(after.contains("where o.status <> 'x'"), "inside the block: {after}");
-    assert!(after.contains("coalesce(o.amount, 0)"), "outside the block: {after}");
-    let left: Vec<&str> = refactoring.report.lines().skip_while(|line| !line.starts_with("Left as it was")).collect();
+    assert!(
+        after.contains("where o.status <> 'x'"),
+        "inside the block: {after}"
+    );
+    assert!(
+        after.contains("coalesce(o.amount, 0)"),
+        "outside the block: {after}"
+    );
+    let left: Vec<&str> = refactoring
+        .report
+        .lines()
+        .skip_while(|line| !line.starts_with("Left as it was"))
+        .collect();
     assert_eq!(left.len(), 2, "{}", refactoring.report);
     assert_eq!(
         left[1].trim(),
@@ -185,10 +245,19 @@ fn a_place_in_a_macros_sql_is_left_with_the_reason() {
         "select {{ upper_status('o.status') }} as shout, nvl(o.amount, 0) as amount\nfrom {{ ref('stg_orders') }} as o\n",
     );
     let refactoring = refactor(&vault, &path, &settings_of(&vault));
-    assert_eq!(refactoring.outcome, FileOutcome::Changes, "{}", refactoring.report);
+    assert_eq!(
+        refactoring.outcome,
+        FileOutcome::Changes,
+        "{}",
+        refactoring.report
+    );
     let after = apply(&vault, &path, &refactoring);
     assert!(after.contains("{{ upper_status('o.status') }}"), "{after}");
-    let left: Vec<&str> = refactoring.report.lines().skip_while(|line| !line.starts_with("Left as it was")).collect();
+    let left: Vec<&str> = refactoring
+        .report
+        .lines()
+        .skip_while(|line| !line.starts_with("Left as it was"))
+        .collect();
     assert_eq!(
         left[1].trim(),
         "line 1    function-names    `ucase` is written by the macro call `{{ upper_status('o.status') }}`, not in this file"
@@ -196,7 +265,10 @@ fn a_place_in_a_macros_sql_is_left_with_the_reason() {
 }
 
 /// A rewrite of `nvl` that is not the same function.
-fn rename_to_another_function(rule: StyleRule, places: &mut Vec<crate::style::place::Place>) {
+fn rename_to_another_function(
+    rule: StyleRule,
+    places: &mut Vec<crate::style::place::Place>,
+) {
     if rule == StyleRule::Coalesce {
         for place in places {
             place.fixes[0].edits[0].text = "greatest".to_string();
@@ -222,8 +294,14 @@ fn a_rewrite_that_changes_the_tree_is_dropped_and_named() {
         rename_to_another_function,
     );
     assert_eq!(refactoring.outcome, FileOutcome::Changes);
-    let after = apply_edits(vault.text(CUSTOMER_ORDERS), &refactoring.changes.expect("changes").edits);
-    assert!(after.contains("nvl(o.order_count, 0)"), "the rewrite was not made: {after}");
+    let after = apply_edits(
+        vault.text(CUSTOMER_ORDERS),
+        &refactoring.changes.expect("changes").edits,
+    );
+    assert!(
+        after.contains("nvl(o.order_count, 0)"),
+        "the rewrite was not made: {after}"
+    );
     let named = refactoring
         .report
         .lines()
@@ -262,11 +340,23 @@ fn a_change_that_alters_a_column_is_dropped_and_named() {
         &options,
         read_another_column,
     );
-    let after = apply_edits(vault.text(CUSTOMER_ORDERS), &refactoring.changes.expect("changes").edits);
-    assert!(after.contains("if(o.order_count > 10, 'loyal', 'new')"), "{after}");
-    let named = refactoring.report.lines().find(|line| line.contains("case-over-if")).expect("named");
+    let after = apply_edits(
+        vault.text(CUSTOMER_ORDERS),
+        &refactoring.changes.expect("changes").edits,
+    );
     assert!(
-        named.contains("this place was not changed: the model would not return the same columns: "),
+        after.contains("if(o.order_count > 10, 'loyal', 'new')"),
+        "{after}"
+    );
+    let named = refactoring
+        .report
+        .lines()
+        .find(|line| line.contains("case-over-if"))
+        .expect("named");
+    assert!(
+        named.contains(
+            "this place was not changed: the model would not return the same columns: "
+        ),
         "{named}"
     );
 }
@@ -288,12 +378,27 @@ fn the_pipeline_goes_on_after_a_dropped_step() {
         &options,
         rename_to_another_function,
     );
-    let after = apply_edits(vault.text(CUSTOMER_ORDERS), &refactoring.changes.expect("changes").edits);
+    let after = apply_edits(
+        vault.text(CUSTOMER_ORDERS),
+        &refactoring.changes.expect("changes").edits,
+    );
     // The rules before and after the dropped one were made on the text it left.
-    assert!(after.contains("case when o.order_count > 10 then 'loyal' else 'new' end as segment"), "{after}");
-    assert!(after.contains("current_timestamp() as loaded_at"), "{after}");
+    assert!(
+        after.contains(
+            "case when o.order_count > 10 then 'loyal' else 'new' end as segment"
+        ),
+        "{after}"
+    );
+    assert!(
+        after.contains("current_timestamp() as loaded_at"),
+        "{after}"
+    );
     assert!(after.contains("inner join"), "{after}");
-    assert!(refactoring.report.contains("Changed (15 places, 7 rules)"), "{}", refactoring.report);
+    assert!(
+        refactoring.report.contains("Changed (15 places, 7 rules)"),
+        "{}",
+        refactoring.report
+    );
 }
 
 #[test]
@@ -304,15 +409,30 @@ fn a_rule_the_project_switches_off_is_not_applied() {
     settings.off.insert(StyleRule::AliasAs);
     let refactoring = refactor(&vault, CUSTOMER_ORDERS, &settings);
     let after = apply(&vault, CUSTOMER_ORDERS, &refactoring);
-    assert!(after.contains("nvl(o.order_count, 0) order_count"), "{after}");
-    assert!(!refactoring.report.contains("alias-as"), "{}", refactoring.report);
-    assert!(refactoring.report.contains("Changed (6 places, 6 rules)"), "{}", refactoring.report);
+    assert!(
+        after.contains("nvl(o.order_count, 0) order_count"),
+        "{after}"
+    );
+    assert!(
+        !refactoring.report.contains("alias-as"),
+        "{}",
+        refactoring.report
+    );
+    assert!(
+        refactoring.report.contains("Changed (6 places, 6 rules)"),
+        "{}",
+        refactoring.report
+    );
 }
 
 #[test]
 fn a_rule_the_model_allows_is_not_applied() {
     let vault = style_vault();
-    let (vault, path) = with_model(&vault, "allows", "select nvl(o.amount, 0) a, o.status <> 'x' b from {{ ref('stg_orders') }} as o\n");
+    let (vault, path) = with_model(
+        &vault,
+        "allows",
+        "select nvl(o.amount, 0) a, o.status <> 'x' b from {{ ref('stg_orders') }} as o\n",
+    );
     let node_id = crate::tests::vault::model_id("allows");
     let mut allowed = vault;
     let node = allowed.project.snapshot.nodes.get_mut(&node_id).unwrap();
@@ -333,14 +453,19 @@ fn a_rule_the_editor_switches_off_is_not_applied() {
         switched_off: &switched_off,
         connectivity: Connectivity::Offline,
     };
-    let refactoring = refactor_file(&vault.world(), Path::new(CUSTOMER_ORDERS), &options);
+    let refactoring =
+        refactor_file(&vault.world(), Path::new(CUSTOMER_ORDERS), &options);
     let after = apply(&vault, CUSTOMER_ORDERS, &refactoring);
-    assert!(after.contains("join (") && !after.contains("inner join"), "{after}");
+    assert!(
+        after.contains("join (") && !after.contains("inner join"),
+        "{after}"
+    );
     assert!(after.contains("<> 'cancelled'"), "{after}");
 }
 
 #[test]
-fn comment_remove_removes_a_jinja_comment_on_a_line_of_its_own_and_only_one_that_starts_with_the_text() {
+fn comment_remove_removes_a_jinja_comment_on_a_line_of_its_own_and_only_one_that_starts_with_the_text()
+ {
     let vault = style_vault();
     let (vault, path) = with_model(
         &vault,
@@ -348,13 +473,24 @@ fn comment_remove_removes_a_jinja_comment_on_a_line_of_its_own_and_only_one_that
         "{# Migrated from: old/commented.sql #}\n{# another comment #}\nselect 1 as one -- Migrated from: elsewhere\nfrom {{ ref('stg_orders') }} as o /* keep this */\n",
     );
     let refactoring = refactor(&vault, &path, &settings_of(&vault));
-    assert_eq!(refactoring.outcome, FileOutcome::Changes, "{}", refactoring.report);
+    assert_eq!(
+        refactoring.outcome,
+        FileOutcome::Changes,
+        "{}",
+        refactoring.report
+    );
     let after = apply(&vault, &path, &refactoring);
     assert_eq!(
         after,
         "{# another comment #}\nselect 1 as one\nfrom {{ ref('stg_orders') }} as o /* keep this */\n"
     );
-    assert!(refactoring.report.contains("comment-remove     2   comments that the project asks to remove are gone"), "{}", refactoring.report);
+    assert!(
+        refactoring.report.contains(
+            "comment-remove     2   comments that the project asks to remove are gone"
+        ),
+        "{}",
+        refactoring.report
+    );
 }
 
 #[test]
@@ -364,7 +500,10 @@ fn comment_remove_leaves_everything_when_the_project_names_no_text() {
     settings.remove_comments_starting_with.clear();
     let refactoring = refactor(&vault, CUSTOMER_ORDERS, &settings);
     let after = apply(&vault, CUSTOMER_ORDERS, &refactoring);
-    assert!(after.starts_with("{# Migrated from: legacy/customer_orders.sql #}\n"), "{after}");
+    assert!(
+        after.starts_with("{# Migrated from: legacy/customer_orders.sql #}\n"),
+        "{after}"
+    );
 }
 
 #[test]
@@ -388,7 +527,12 @@ fn refactoring_twice_changes_nothing_the_second_time() {
             let text = apply(&vault, &path, &first);
             let again = vault.with_files(&[(&path, &text)]);
             let second = refactor(&again, &path, &settings);
-            assert_eq!(second.outcome, FileOutcome::NothingToDo, "{path}: {}", second.report);
+            assert_eq!(
+                second.outcome,
+                FileOutcome::NothingToDo,
+                "{path}: {}",
+                second.report
+            );
             assert!(second.changes.is_none(), "{path}");
         }
     }

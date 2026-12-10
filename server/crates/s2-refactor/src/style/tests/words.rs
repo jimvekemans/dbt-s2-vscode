@@ -8,7 +8,11 @@ use crate::style::house::{Likeness, compare_in_house_form, read_in_house_form};
 use crate::style::sql::Compiled;
 use crate::{RuleKind, StyleSettings};
 
-pub(crate) fn candidates_in(rule: StyleRule, sql: &str, words: WordCase) -> Vec<Candidate> {
+pub(crate) fn candidates_in(
+    rule: StyleRule,
+    sql: &str,
+    words: WordCase,
+) -> Vec<Candidate> {
     candidates_with(rule, sql, words, &StyleSettings::default())
 }
 
@@ -18,7 +22,8 @@ pub(crate) fn candidates_with(
     words: WordCase,
     settings: &StyleSettings,
 ) -> Vec<Candidate> {
-    let compiled = Compiled::read(sql).unwrap_or_else(|| panic!("does not read: {sql}"));
+    let compiled =
+        Compiled::read(sql).unwrap_or_else(|| panic!("does not read: {sql}"));
     let find = Find {
         compiled: &compiled,
         words,
@@ -41,7 +46,11 @@ fn rewrite_in(rule: StyleRule, sql: &str, words: WordCase) -> String {
         .collect();
     let after = apply_rewrites(sql, &edits);
     if !candidates.is_empty() && rule.kind() == RuleKind::Wording {
-        assert_eq!(compare_in_house_form(rule, sql, &after), Likeness::Same, "{after}");
+        assert_eq!(
+            compare_in_house_form(rule, sql, &after),
+            Likeness::Same,
+            "{after}"
+        );
     }
     after
 }
@@ -49,7 +58,10 @@ fn rewrite_in(rule: StyleRule, sql: &str, words: WordCase) -> String {
 /// Nothing is rewritten: no place, or a place with the reason it is not.
 fn leaves(rule: StyleRule, sql: &str) {
     let found = candidates_in(rule, sql, WordCase::Lower);
-    assert!(found.iter().all(|candidate| candidate.fixes.is_empty()), "{sql}: {found:?}");
+    assert!(
+        found.iter().all(|candidate| candidate.fixes.is_empty()),
+        "{sql}: {found:?}"
+    );
 }
 
 /// Why the rule leaves the place, in the report's words.
@@ -89,7 +101,10 @@ fn alias_as_rewrites_the_alias_of_a_column_and_of_a_table() {
 
 #[test]
 fn alias_as_leaves_an_alias_that_has_as_and_the_name_of_a_cte() {
-    leaves(AliasAs, "with a as (select 1 as x) select x as y from a as t");
+    leaves(
+        AliasAs,
+        "with a as (select 1 as x) select x as y from a as t",
+    );
 }
 
 #[test]
@@ -102,8 +117,18 @@ fn join_type_rewrites_a_bare_join() {
 
 #[test]
 fn join_type_leaves_the_other_kinds_of_join() {
-    for kind in ["inner", "left", "left outer", "right", "full outer", "cross"] {
-        leaves(JoinType, &format!("select 1 from a {kind} join b on a.x = b.x"));
+    for kind in [
+        "inner",
+        "left",
+        "left outer",
+        "right",
+        "full outer",
+        "cross",
+    ] {
+        leaves(
+            JoinType,
+            &format!("select 1 from a {kind} join b on a.x = b.x"),
+        );
     }
     leaves(JoinType, "select 1 from a natural join b");
 }
@@ -111,7 +136,10 @@ fn join_type_leaves_the_other_kinds_of_join() {
 #[test]
 fn cast_operator_rewrites_cast_and_convert() {
     assert_eq!(
-        rewrite(CastOperator, "select cast(a as date), convert(b, datetime(6)), cast( c.d  as  time ) from t"),
+        rewrite(
+            CastOperator,
+            "select cast(a as date), convert(b, datetime(6)), cast( c.d  as  time ) from t"
+        ),
         "select a :> date, b :> datetime(6), c.d :> time from t"
     );
 }
@@ -119,7 +147,10 @@ fn cast_operator_rewrites_cast_and_convert() {
 #[test]
 fn cast_of_an_expression_gets_parentheses() {
     assert_eq!(
-        rewrite(CastOperator, "select cast(a + b as date), cast(-1 as date), cast((a) as date), cast(f(x) as date), cast('2024-01-01' as date), cast(case when a then 1 end as date), cast(t.a as date) from t"),
+        rewrite(
+            CastOperator,
+            "select cast(a + b as date), cast(-1 as date), cast((a) as date), cast(f(x) as date), cast('2024-01-01' as date), cast(case when a then 1 end as date), cast(t.a as date) from t"
+        ),
         "select (a + b) :> date, (-1) :> date, (a) :> date, f(x) :> date, '2024-01-01' :> date, (case when a then 1 end) :> date, t.a :> date from t"
     );
 }
@@ -127,13 +158,17 @@ fn cast_of_an_expression_gets_parentheses() {
 #[test]
 fn cast_of_a_cast_is_written_with_parentheses_around_the_inner_one() {
     assert_eq!(
-        rewrite(CastOperator, "select cast(cast(a as date) as datetime) from t"),
+        rewrite(
+            CastOperator,
+            "select cast(cast(a as date) as datetime) from t"
+        ),
         "select (a :> date) :> datetime from t"
     );
 }
 
 #[test]
-fn cast_operator_leaves_the_types_that_the_cast_operator_does_not_return_alike_and_says_why() {
+fn cast_operator_leaves_the_types_that_the_cast_operator_does_not_return_alike_and_says_why()
+ {
     let sql = "select cast(a as char(10)), cast(b as decimal(10, 2)), cast(c as signed), cast(d as double), cast(e as binary), cast(f as foo) from t";
     leaves(CastOperator, sql);
     assert_eq!(
@@ -164,7 +199,10 @@ fn cast_operator_leaves_what_is_written_as_an_operator_already() {
 #[test]
 fn coalesce_rewrites_nvl_and_ifnull() {
     assert_eq!(
-        rewrite(Coalesce, "select nvl(a, 0), ifnull(b, 'x'), NVL(c, 1) from t"),
+        rewrite(
+            Coalesce,
+            "select nvl(a, 0), ifnull(b, 'x'), NVL(c, 1) from t"
+        ),
         "select coalesce(a, 0), coalesce(b, 'x'), coalesce(c, 1) from t"
     );
 }
@@ -178,7 +216,10 @@ fn coalesce_leaves_a_function_of_another_schema_and_a_column_of_that_name() {
 #[test]
 fn function_names_rewrites_the_names_it_lists() {
     assert_eq!(
-        rewrite(FunctionNames, "select lcase(a), ucase(b), character_length(c), now(), curdate(), curtime() from t"),
+        rewrite(
+            FunctionNames,
+            "select lcase(a), ucase(b), character_length(c), now(), curdate(), curtime() from t"
+        ),
         "select lower(a), upper(b), char_length(c), current_timestamp(), current_date(), current_time() from t"
     );
 }
@@ -194,14 +235,20 @@ fn now_keeps_its_argument() {
 #[test]
 fn a_bare_current_timestamp_gets_its_parentheses() {
     assert_eq!(
-        rewrite(FunctionNames, "select current_timestamp, current_date, current_time from t"),
+        rewrite(
+            FunctionNames,
+            "select current_timestamp, current_date, current_time from t"
+        ),
         "select current_timestamp(), current_date(), current_time() from t"
     );
 }
 
 #[test]
 fn function_names_leaves_a_call_that_has_the_name_and_a_column_of_that_name() {
-    leaves(FunctionNames, "select current_timestamp(), lower(a), t.now from t");
+    leaves(
+        FunctionNames,
+        "select current_timestamp(), lower(a), t.now from t",
+    );
     leaves(FunctionNames, "select a as current_date from t");
     leaves(FunctionNames, "select now, lcase from t");
 }
@@ -209,14 +256,21 @@ fn function_names_leaves_a_call_that_has_the_name_and_a_column_of_that_name() {
 #[test]
 fn type_names_rewrites_the_type_of_a_cast() {
     assert_eq!(
-        rewrite(TypeNames, "select cast(a as dec(10, 2)), convert(c, dec), d :> real, e :> numeric(8, 1), f :> fixed from t"),
+        rewrite(
+            TypeNames,
+            "select cast(a as dec(10, 2)), convert(c, dec), d :> real, e :> numeric(8, 1), f :> fixed from t"
+        ),
         "select cast(a as decimal(10, 2)), convert(c, decimal), d :> double, e :> decimal(8, 1), f :> decimal from t"
     );
 }
 
 #[test]
-fn type_names_leaves_numeric_and_fixed_in_a_cast_that_singlestore_refuses_and_says_why() {
-    leaves(TypeNames, "select cast(b as numeric), convert(c, fixed(8, 1)) from t");
+fn type_names_leaves_numeric_and_fixed_in_a_cast_that_singlestore_refuses_and_says_why()
+{
+    leaves(
+        TypeNames,
+        "select cast(b as numeric), convert(c, fixed(8, 1)) from t",
+    );
     assert_eq!(
         reason_for_leaving(TypeNames, "select cast(b as numeric) from t"),
         "SingleStore refuses `numeric` in a cast, so it is no spelling of `decimal` there: the model does not run as it is"
@@ -225,13 +279,19 @@ fn type_names_leaves_numeric_and_fixed_in_a_cast_that_singlestore_refuses_and_sa
 
 #[test]
 fn type_names_leaves_a_cast_that_has_the_names_and_a_column_of_that_name() {
-    leaves(TypeNames, "select cast(a as decimal(10, 2)), cast(b as double), real, numeric from t");
+    leaves(
+        TypeNames,
+        "select cast(a as decimal(10, 2)), cast(b as double), real, numeric from t",
+    );
 }
 
 #[test]
 fn case_over_if_rewrites_the_call_and_keeps_what_it_holds() {
     assert_eq!(
-        rewrite(CaseOverIf, "select if(a > 10, 'x', 'y'), if(b,if(c, 1, 2),3) from t"),
+        rewrite(
+            CaseOverIf,
+            "select if(a > 10, 'x', 'y'), if(b,if(c, 1, 2),3) from t"
+        ),
         "select case when a > 10 then 'x' else 'y' end, case when b then case when c then 1 else 2 end else 3 end from t"
     );
 }
@@ -249,7 +309,11 @@ fn words_are_written_in_the_case_of_the_file() {
         "SELECT COALESCE(a, 0) FROM t"
     );
     assert_eq!(
-        rewrite_in(JoinType, "SELECT 1 FROM a JOIN b ON a.x = b.x", WordCase::Upper),
+        rewrite_in(
+            JoinType,
+            "SELECT 1 FROM a JOIN b ON a.x = b.x",
+            WordCase::Upper
+        ),
         "SELECT 1 FROM a INNER JOIN b ON a.x = b.x"
     );
     assert_eq!(
@@ -264,14 +328,42 @@ fn words_are_written_in_the_case_of_the_file() {
 
 /// Both spellings of a rule, as the house form of the rule reads them.
 const SPELLINGS: [(StyleRule, &str, &str); 8] = [
-    (NotEqual, "select a from t where a <> b", "select a from t where a != b"),
+    (
+        NotEqual,
+        "select a from t where a <> b",
+        "select a from t where a != b",
+    ),
     (AliasAs, "select a x from t u", "select a as x from t as u"),
-    (JoinType, "select 1 from a join b on a.x = b.x", "select 1 from a inner join b on a.x = b.x"),
-    (CastOperator, "select cast(a as date), convert(b, datetime(6)) from t", "select a :> date, b :> datetime(6) from t"),
-    (Coalesce, "select nvl(a, b), ifnull(a, b) from t", "select coalesce(a, b), coalesce(a, b) from t"),
-    (FunctionNames, "select lcase(a), now(6), now(), current_date from t", "select lower(a), current_timestamp(6), current_timestamp(), current_date() from t"),
-    (TypeNames, "select cast(a as dec(5, 1)), b :> numeric, cast(c as real), d :> fixed(4) from t", "select cast(a as decimal(5, 1)), b :> decimal, cast(c as double), d :> decimal(4) from t"),
-    (CommentRemove, "select a /* gone */ from t", "select a from t"),
+    (
+        JoinType,
+        "select 1 from a join b on a.x = b.x",
+        "select 1 from a inner join b on a.x = b.x",
+    ),
+    (
+        CastOperator,
+        "select cast(a as date), convert(b, datetime(6)) from t",
+        "select a :> date, b :> datetime(6) from t",
+    ),
+    (
+        Coalesce,
+        "select nvl(a, b), ifnull(a, b) from t",
+        "select coalesce(a, b), coalesce(a, b) from t",
+    ),
+    (
+        FunctionNames,
+        "select lcase(a), now(6), now(), current_date from t",
+        "select lower(a), current_timestamp(6), current_timestamp(), current_date() from t",
+    ),
+    (
+        TypeNames,
+        "select cast(a as dec(5, 1)), b :> numeric, cast(c as real), d :> fixed(4) from t",
+        "select cast(a as decimal(5, 1)), b :> decimal, cast(c as double), d :> decimal(4) from t",
+    ),
+    (
+        CommentRemove,
+        "select a /* gone */ from t",
+        "select a from t",
+    ),
 ];
 
 #[test]
@@ -291,12 +383,36 @@ fn the_house_form_of_both_spellings_is_one_tree() {
 
 /// What the rule must not make equal: the arguments in another order, another name.
 const DIFFERENT_THINGS: [(StyleRule, &str, &str); 7] = [
-    (NotEqual, "select a from t where a <> b", "select a from t where a = b"),
-    (JoinType, "select 1 from a join b on a.x = b.x", "select 1 from a left join b on a.x = b.x"),
-    (CastOperator, "select cast(a as date) from t", "select cast(a as datetime) from t"),
-    (Coalesce, "select nvl(a, b) from t", "select coalesce(b, a) from t"),
-    (FunctionNames, "select lcase(a) from t", "select upper(a) from t"),
-    (TypeNames, "select cast(a as dec(5, 1)) from t", "select cast(a as decimal(5, 2)) from t"),
+    (
+        NotEqual,
+        "select a from t where a <> b",
+        "select a from t where a = b",
+    ),
+    (
+        JoinType,
+        "select 1 from a join b on a.x = b.x",
+        "select 1 from a left join b on a.x = b.x",
+    ),
+    (
+        CastOperator,
+        "select cast(a as date) from t",
+        "select cast(a as datetime) from t",
+    ),
+    (
+        Coalesce,
+        "select nvl(a, b) from t",
+        "select coalesce(b, a) from t",
+    ),
+    (
+        FunctionNames,
+        "select lcase(a) from t",
+        "select upper(a) from t",
+    ),
+    (
+        TypeNames,
+        "select cast(a as dec(5, 1)) from t",
+        "select cast(a as decimal(5, 2)) from t",
+    ),
     (AliasAs, "select a x from t", "select a y from t"),
 ];
 

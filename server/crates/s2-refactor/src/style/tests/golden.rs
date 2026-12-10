@@ -1,16 +1,10 @@
 //! The texts of `fixtures/edit/goldens/style.md`.
 
-use std::path::PathBuf;
-
 use crate::tests::vault::fixtures;
 
 pub(crate) fn fixture(path: &str) -> String {
     std::fs::read_to_string(fixtures().join(path))
         .unwrap_or_else(|_| panic!("no fixture {path}"))
-}
-
-pub(crate) fn fixture_path(path: &str) -> PathBuf {
-    fixtures().join(path)
 }
 
 /// The fenced blocks of one section, in order.

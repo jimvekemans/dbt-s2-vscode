@@ -4,7 +4,9 @@
 use std::ops::ControlFlow;
 
 use s2_sql::TextSpan;
-use s2_sql::sqlparser::ast::{JoinConstraint, JoinOperator, Select, TableFactor, Visit, Visitor};
+use s2_sql::sqlparser::ast::{
+    JoinConstraint, JoinOperator, Select, TableFactor, Visit, Visitor,
+};
 use s2_sql::sqlparser::tokenizer::Token;
 
 use super::StyleRule;
@@ -12,7 +14,12 @@ use super::candidates::{Candidate, Find, FixOffer, Rewrite};
 use super::messages::plain_line;
 use super::sql::{At, Sql};
 
-fn finding(rule: StyleRule, shown_at: TextSpan, what: &str, fixes: Vec<FixOffer>) -> Candidate {
+fn finding(
+    rule: StyleRule,
+    shown_at: TextSpan,
+    what: &str,
+    fixes: Vec<FixOffer>,
+) -> Candidate {
     Candidate {
         rule,
         shown_at,
@@ -41,7 +48,12 @@ pub(crate) fn find_length_bytes(find: &Find) -> Vec<Candidate> {
             title: "Use char_length (counts characters)".to_string(),
             edits: vec![Rewrite::replace(name, find.words.write("char_length"))],
         };
-        found.push(finding(StyleRule::LengthBytes, name, LENGTH_BYTES, vec![fix]));
+        found.push(finding(
+            StyleRule::LengthBytes,
+            name,
+            LENGTH_BYTES,
+            vec![fix],
+        ));
     }
     found
 }
@@ -95,9 +107,32 @@ fn find_operand_end(sql: &Sql, start: At) -> Option<At> {
 fn is_clause_word(word: &str) -> bool {
     matches!(
         word.to_lowercase().as_str(),
-        "case" | "not" | "interval" | "select" | "exists" | "distinct" | "end" | "then"
-            | "else" | "when" | "and" | "or" | "in" | "like" | "between" | "is" | "from"
-            | "where" | "on" | "by" | "as" | "all" | "any" | "union" | "set" | "using"
+        "case"
+            | "not"
+            | "interval"
+            | "select"
+            | "exists"
+            | "distinct"
+            | "end"
+            | "then"
+            | "else"
+            | "when"
+            | "and"
+            | "or"
+            | "in"
+            | "like"
+            | "between"
+            | "is"
+            | "from"
+            | "where"
+            | "on"
+            | "by"
+            | "as"
+            | "all"
+            | "any"
+            | "union"
+            | "set"
+            | "using"
     )
 }
 
@@ -147,7 +182,10 @@ fn describe_pipes_chain(sql: &Sql, first: At, find: &Find) -> (Candidate, At) {
         return alone(end + 1);
     }
     let span = sql.span_between(start, end);
-    let mut edits = vec![Rewrite::insert(span.start, format!("{}(", find.words.write("concat")))];
+    let mut edits = vec![Rewrite::insert(
+        span.start,
+        format!("{}(", find.words.write("concat")),
+    )];
     for operator in &operators {
         let before = sql.span(*operator - 1).end;
         let after = sql.span(*operator + 1).start;
@@ -183,11 +221,17 @@ fn find_left_operand_start(sql: &Sql, operator: At) -> Option<At> {
                 _ => {}
             }
         }
-        if sql.is_token(start, &Token::LParen) && start > 0 && sql.word(start - 1).is_some() {
+        if sql.is_token(start, &Token::LParen)
+            && start > 0
+            && sql.word(start - 1).is_some()
+        {
             start -= 1;
         }
     }
-    while start >= 2 && sql.is_token(start - 1, &Token::Period) && sql.word(start - 2).is_some() {
+    while start >= 2
+        && sql.is_token(start - 1, &Token::Period)
+        && sql.word(start - 2).is_some()
+    {
         start -= 2;
     }
     let end = find_operand_end(sql, start)?;
@@ -204,15 +248,28 @@ pub(crate) const COMMA_JOIN: &str = "tables separated by a comma are a cross joi
 
 /// Words that end the tables of a `from`.
 const FROM_ENDS: [&str; 14] = [
-    "where", "group", "having", "order", "limit", "union", "intersect", "except", "minus",
-    "window", "qualify", "for", "into", "offset",
+    "where",
+    "group",
+    "having",
+    "order",
+    "limit",
+    "union",
+    "intersect",
+    "except",
+    "minus",
+    "window",
+    "qualify",
+    "for",
+    "into",
+    "offset",
 ];
 
 pub(crate) fn find_comma_join(find: &Find) -> Vec<Candidate> {
     let sql = &find.compiled.sql;
     let mut found = Vec::new();
     for from in 0..sql.len() {
-        if !sql.is_word(from, "from") || (from > 0 && sql.is_word(from - 1, "distinct")) {
+        if !sql.is_word(from, "from") || (from > 0 && sql.is_word(from - 1, "distinct"))
+        {
             continue;
         }
         for comma in find_commas_of_from(sql, from) {
@@ -241,7 +298,9 @@ fn find_commas_of_from(sql: &Sql, from: At) -> Vec<At> {
             Token::RParen => depth = depth.saturating_sub(1),
             Token::SemiColon => break,
             Token::Comma if depth == 0 => commas.push(at),
-            _ if depth == 0 && FROM_ENDS.iter().any(|word| sql.is_word(at, word)) => break,
+            _ if depth == 0 && FROM_ENDS.iter().any(|word| sql.is_word(at, word)) => {
+                break;
+            }
             _ => {}
         }
     }
@@ -261,7 +320,10 @@ pub(crate) fn find_union_distinct(find: &Find) -> Vec<Candidate> {
         let end = sql.span(at).end;
         let offer = |words: &str, title: &str| FixOffer {
             title: title.to_string(),
-            edits: vec![Rewrite::insert(end, format!(" {}", find.words.write(words)))],
+            edits: vec![Rewrite::insert(
+                end,
+                format!(" {}", find.words.write(words)),
+            )],
         };
         found.push(finding(
             StyleRule::UnionDistinct,
@@ -276,8 +338,7 @@ pub(crate) fn find_union_distinct(find: &Find) -> Vec<Candidate> {
     found
 }
 
-pub(crate) const UNION_DISTINCT: &str =
-    "`union` removes duplicate rows: `union all` keeps them, `union distinct` says what \
+pub(crate) const UNION_DISTINCT: &str = "`union` removes duplicate rows: `union all` keeps them, `union distinct` says what \
      `union` does";
 
 pub(crate) fn find_avoid_function(find: &Find) -> Vec<Candidate> {
@@ -308,7 +369,12 @@ pub(crate) fn find_avoid_function(find: &Find) -> Vec<Candidate> {
             "`{}` is on this project's list of functions to avoid{use_instead}{because}",
             plain_line(&avoided.name)
         );
-        found.push(finding(StyleRule::AvoidFunction, sql.span(at), &what, Vec::new()));
+        found.push(finding(
+            StyleRule::AvoidFunction,
+            sql.span(at),
+            &what,
+            Vec::new(),
+        ));
     }
     found
 }
@@ -346,7 +412,9 @@ impl Visitor for UsingFinder {
                     continue;
                 };
                 let sides = match (only_one_from, position) {
-                    (true, 0) => qualifier(&from.relation).zip(qualifier(&join.relation)),
+                    (true, 0) => {
+                        qualifier(&from.relation).zip(qualifier(&join.relation))
+                    }
                     _ => None,
                 };
                 self.joins.push(UsingJoin {
@@ -388,7 +456,13 @@ pub(crate) fn find_join_using(find: &Find) -> Vec<Candidate> {
         let join = written_as_the_tree_has_it.then(|| &tree.joins[position]);
         let what = join_using_message(join.map(|join| join.columns.as_slice()));
         let fixes = match (join, sql.find_close(at + 1)) {
-            (Some(UsingJoin { columns, sides: Some((left, right)) }), Some(close)) => {
+            (
+                Some(UsingJoin {
+                    columns,
+                    sides: Some((left, right)),
+                }),
+                Some(close),
+            ) => {
                 vec![write_on(sql, find, (*at, close), (left, right), columns)]
             }
             _ => Vec::new(),
@@ -404,12 +478,22 @@ fn join_using_message(columns: Option<&[String]>) -> String {
         Some(list) => format!(
             "`using ({list})` returns {} once, and `select *` shows {} once; `on` names \
              both sides",
-            if columns.is_some_and(|columns| columns.len() == 1) { "that column" } else { "those columns" },
-            if columns.is_some_and(|columns| columns.len() == 1) { "it" } else { "them" },
+            if columns.is_some_and(|columns| columns.len() == 1) {
+                "that column"
+            } else {
+                "those columns"
+            },
+            if columns.is_some_and(|columns| columns.len() == 1) {
+                "it"
+            } else {
+                "them"
+            },
         ),
-        None => "`using (…)` returns the joined columns once, and `select *` shows them \
+        None => {
+            "`using (…)` returns the joined columns once, and `select *` shows them \
                  once; `on` names both sides"
-            .to_string(),
+                .to_string()
+        }
     }
 }
 

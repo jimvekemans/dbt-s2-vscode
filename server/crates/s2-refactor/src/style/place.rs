@@ -124,7 +124,8 @@ impl Placement<'_> {
         };
         let (shown_at, line, mut blocked) = match &shown {
             Mapped::Written(at) => {
-                let blocked = self.find_block(*at).map(|block| in_a_block(&word, block));
+                let blocked =
+                    self.find_block(*at).map(|block| in_a_block(&word, block));
                 (Some(*at), self.line_of(at.start), blocked)
             }
             Mapped::ByMacro(call) => {
@@ -164,7 +165,11 @@ impl Placement<'_> {
         }
     }
 
-    fn place_edits(&self, edits: &[Rewrite], word: &str) -> Result<Vec<Rewrite>, String> {
+    fn place_edits(
+        &self,
+        edits: &[Rewrite],
+        word: &str,
+    ) -> Result<Vec<Rewrite>, String> {
         let mut placed = Vec::new();
         for edit in edits {
             let at = match self.map(edit.span) {
@@ -186,7 +191,8 @@ impl Placement<'_> {
 /// An insertion at the end of a literal run belongs to the character before it.
 fn locate(map: &SourceMap, span: TextSpan) -> TemplateLocation {
     let found = map.locate_in_template(span);
-    if span.is_empty() && span.start > 0 && !matches!(found, TemplateLocation::Exact(_)) {
+    if span.is_empty() && span.start > 0 && !matches!(found, TemplateLocation::Exact(_))
+    {
         let before = TextSpan::new(span.start - 1, span.start);
         if let TemplateLocation::Exact(at) = map.locate_in_template(before) {
             return TemplateLocation::Exact(TextSpan::new(at.end, at.end));

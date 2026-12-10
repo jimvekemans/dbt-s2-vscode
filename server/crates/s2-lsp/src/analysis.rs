@@ -234,7 +234,8 @@ impl Analysis {
 
     /// Only a model that is open has its style read.
     pub fn style_changes(&self, node: &NodeId) -> usize {
-        self.buffer_of(node).map_or(0, |buffer| buffer.style_changes)
+        self.buffer_of(node)
+            .map_or(0, |buffer| buffer.style_changes)
     }
 
     /// Why renders of the node failed.

@@ -110,7 +110,9 @@ fn places_of(entry: &str) -> &'static [&'static str] {
 
 /// The file's text, as far as it can be read.
 pub fn read_project_file(text: &str) -> ProjectFile {
-    let bom = text.strip_prefix('\u{feff}').map_or(0, |_| '\u{feff}'.len_utf8());
+    let bom = text
+        .strip_prefix('\u{feff}')
+        .map_or(0, |_| '\u{feff}'.len_utf8());
     let yaml = &text[bom..];
     let mut reader = Reader {
         text,
@@ -123,7 +125,8 @@ pub fn read_project_file(text: &str) -> ProjectFile {
         Ok(Value::Null(..)) => {}
         Ok(Value::Mapping(top, _)) => reader.read_top(&top, &mut settings),
         Ok(other) => {
-            let message = messages::wrong_kind("dbt_s2.yml", "a mapping", &describe(&other));
+            let message =
+                messages::wrong_kind("dbt_s2.yml", "a mapping", &describe(&other));
             reader.problem(other.span(), message);
         }
     }
@@ -164,7 +167,9 @@ impl Reader<'_> {
     }
 
     fn fail_to_read(&mut self, error: &dbt_yaml::Error) {
-        let at = error.location().map_or(0, |marker| marker.index + self.shift);
+        let at = error
+            .location()
+            .map_or(0, |marker| marker.index + self.shift);
         let start = at.min(self.text.len());
         let line_start = self.text[..start].rfind('\n').map_or(0, |found| found + 1);
         let line_end = self.text[start..]
@@ -223,7 +228,8 @@ impl Reader<'_> {
                 "imports" => self.read_imports(value, &mut settings.imports),
                 "remove_comments_starting_with" => {
                     let path = "style.remove_comments_starting_with";
-                    settings.remove_comments_starting_with = self.read_texts(value, path);
+                    settings.remove_comments_starting_with =
+                        self.read_texts(value, path);
                 }
                 "avoid_functions" => self.read_avoid_functions(value, settings),
                 _ => self.unknown_key(key, &name, Under::Style, &STYLE_KEYS),
@@ -233,7 +239,11 @@ impl Reader<'_> {
 
     /// The mapping a key holds; nothing for `key:` with no value, a problem for
     /// anything else.
-    fn mapping_or_empty<'v>(&mut self, value: &'v Value, path: &str) -> Option<&'v Mapping> {
+    fn mapping_or_empty<'v>(
+        &mut self,
+        value: &'v Value,
+        path: &str,
+    ) -> Option<&'v Mapping> {
         match value {
             Value::Mapping(mapping, _) => Some(mapping),
             Value::Null(..) => None,
@@ -246,14 +256,17 @@ impl Reader<'_> {
     }
 
     fn read_off(&mut self, value: &Value, settings: &mut StyleSettings) {
-        let known: Vec<String> = StyleRule::ALL.iter().map(|r| r.id().to_string()).collect();
-        let Some(items) = self.list_of(value, "style.off", "a list of rule names") else {
+        let known: Vec<String> =
+            StyleRule::ALL.iter().map(|r| r.id().to_string()).collect();
+        let Some(items) = self.list_of(value, "style.off", "a list of rule names")
+        else {
             return;
         };
         for (position, item) in items.iter().enumerate() {
             let Value::String(name, _) = item else {
                 let path = format!("style.off[{}]", position + 1);
-                let message = messages::wrong_kind(&path, "a rule name", &describe(item));
+                let message =
+                    messages::wrong_kind(&path, "a rule name", &describe(item));
                 self.problem(item.span(), message);
                 continue;
             };
@@ -262,7 +275,8 @@ impl Reader<'_> {
                     settings.off.insert(rule);
                 }
                 None => {
-                    let message = messages::unknown_rule(name, find_nearest(name, &known));
+                    let message =
+                        messages::unknown_rule(name, find_nearest(name, &known));
                     self.problem(item.span(), message);
                 }
             }
@@ -312,7 +326,9 @@ impl Reader<'_> {
         let mut texts = Vec::new();
         for (position, item) in items.iter().enumerate() {
             match item {
-                Value::String(text, _) if !text.trim().is_empty() => texts.push(text.clone()),
+                Value::String(text, _) if !text.trim().is_empty() => {
+                    texts.push(text.clone())
+                }
                 other => {
                     let at = format!("{path}[{}]", position + 1);
                     let message = messages::wrong_kind(&at, "a text", &describe(other));
@@ -341,9 +357,9 @@ impl Reader<'_> {
             }
         }
         if imports.style == ImportStyle::Macro && imports.macro_name.is_none() {
-            let at = mapping
-                .iter()
-                .find(|(key, _)| matches!(key, Value::String(name, _) if name == "style"));
+            let at = mapping.iter().find(
+                |(key, _)| matches!(key, Value::String(name, _) if name == "style"),
+            );
             if let Some((_, style)) = at {
                 let message = messages::macro_style_needs_a_macro();
                 self.problem(style.span(), message);
@@ -354,21 +370,29 @@ impl Reader<'_> {
     fn read_import_style(&mut self, value: &Value, imports: &mut ImportSettings) {
         match value {
             Value::String(text, _) if text == "cte" => imports.style = ImportStyle::Cte,
-            Value::String(text, _) if text == "macro" => imports.style = ImportStyle::Macro,
+            Value::String(text, _) if text == "macro" => {
+                imports.style = ImportStyle::Macro
+            }
             other => {
                 let found = match other {
-                    Value::String(text, _) => format!("`{}`", messages::plain_line(text)),
+                    Value::String(text, _) => {
+                        format!("`{}`", messages::plain_line(text))
+                    }
                     other => describe(other),
                 };
-                let message =
-                    messages::wrong_kind("style.imports.style", "`cte` or `macro`", &found);
+                let message = messages::wrong_kind(
+                    "style.imports.style",
+                    "`cte` or `macro`",
+                    &found,
+                );
                 self.problem(other.span(), message);
             }
         }
     }
 
     fn read_entries(&mut self, value: &Value, entries: &mut ImportEntries) {
-        let Some(mapping) = self.mapping_or_empty(value, "style.imports.entries") else {
+        let Some(mapping) = self.mapping_or_empty(value, "style.imports.entries")
+        else {
             return;
         };
         for (key, value) in mapping {
@@ -417,7 +441,11 @@ impl Reader<'_> {
         for (position, item) in items.iter().enumerate() {
             let path = format!("style.avoid_functions[{}]", position + 1);
             let Value::Mapping(entry, _) = item else {
-                let message = messages::wrong_kind(&path, "a mapping with a `name`", &describe(item));
+                let message = messages::wrong_kind(
+                    &path,
+                    "a mapping with a `name`",
+                    &describe(item),
+                );
                 self.problem(item.span(), message);
                 continue;
             };
@@ -427,7 +455,12 @@ impl Reader<'_> {
         }
     }
 
-    fn read_avoided(&mut self, item: &Value, entry: &Mapping, path: &str) -> Option<AvoidedFunction> {
+    fn read_avoided(
+        &mut self,
+        item: &Value,
+        entry: &Mapping,
+        path: &str,
+    ) -> Option<AvoidedFunction> {
         let (mut name, mut replacement, mut reason) = (None, None, None);
         for (key, value) in entry {
             let Some(word) = self.key_text(key) else {
@@ -442,7 +475,10 @@ impl Reader<'_> {
             }
         }
         let Some(name) = name else {
-            if !entry.iter().any(|(key, _)| matches!(key, Value::String(word, _) if word == "name")) {
+            if !entry
+                .iter()
+                .any(|(key, _)| matches!(key, Value::String(word, _) if word == "name"))
+            {
                 self.problem(item.span(), messages::avoid_entry_needs_a_name());
             }
             return None;

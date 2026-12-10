@@ -227,7 +227,12 @@ impl StyleRule {
         StyleRule::ALL
             .iter()
             .map(|rule| {
-                format!("{:<18}{:<11}{}", rule.id(), rule.kind().id(), rule.summary())
+                format!(
+                    "{:<18}{:<11}{}",
+                    rule.id(),
+                    rule.kind().id(),
+                    rule.summary()
+                )
             })
             .collect::<Vec<_>>()
             .join("\n")
@@ -261,14 +266,14 @@ mod tests {
 
     #[test]
     fn the_pipeline_runs_structure_rules_then_wording_rules_then_comment_remove() {
-        let kinds: Vec<RuleKind> = StyleRule::PIPELINE
-            .iter()
-            .map(|rule| rule.kind())
-            .collect();
+        let kinds: Vec<RuleKind> =
+            StyleRule::PIPELINE.iter().map(|rule| rule.kind()).collect();
         let first_wording = kinds.iter().position(|kind| *kind == RuleKind::Wording);
-        assert!(kinds[..first_wording.unwrap()]
-            .iter()
-            .all(|kind| *kind == RuleKind::Structure));
+        assert!(
+            kinds[..first_wording.unwrap()]
+                .iter()
+                .all(|kind| *kind == RuleKind::Structure)
+        );
         assert_eq!(StyleRule::PIPELINE.last(), Some(&StyleRule::CommentRemove));
         for rule in StyleRule::ALL {
             let runs = StyleRule::PIPELINE.contains(&rule);

@@ -7,7 +7,13 @@ pub(crate) fn plain_line(text: &str) -> String {
     const LONGEST: usize = 120;
     let spaced: String = text
         .chars()
-        .map(|character| if character.is_control() { ' ' } else { character })
+        .map(|character| {
+            if character.is_control() {
+                ' '
+            } else {
+                character
+            }
+        })
         .map(|character| if character == '`' { '\'' } else { character })
         .collect();
     let clean = spaced.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -24,7 +30,10 @@ pub fn describe_count(number: usize, one: &str, many: &str) -> String {
 
 /// The lens above the first line of a model with something to change.
 pub fn describe_style_lens(changes: usize) -> String {
-    format!("House style · {}", describe_count(changes, "change", "changes"))
+    format!(
+        "House style · {}",
+        describe_count(changes, "change", "changes")
+    )
 }
 
 /// What *Refactor File* says once the change is applied.
@@ -143,7 +152,11 @@ pub(crate) fn unknown_place(place: &str, path: &str, places: &[&str]) -> String 
         .map(|name| format!("{{{name}}}"))
         .collect::<Vec<_>>()
         .join(", ");
-    let noun = if places.len() == 1 { "place is" } else { "places are" };
+    let noun = if places.len() == 1 {
+        "place is"
+    } else {
+        "places are"
+    };
     format!(
         "`{{{}}}` is not a place of `{path}`. Its {noun}: {list}.",
         plain_line(place)

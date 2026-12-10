@@ -265,10 +265,13 @@ fn prepare_style_actions(
         let Some(rule) = find_style_rule(diagnostic) else {
             continue;
         };
-        let Some(offset) = offset_of_editor_position(text, diagnostic.range.start) else {
+        let Some(offset) = offset_of_editor_position(text, diagnostic.range.start)
+        else {
             continue;
         };
-        for offered in s2_refactor::offer_style_fixes(world, relative, rule, offset, &options) {
+        for offered in
+            s2_refactor::offer_style_fixes(world, relative, rule, offset, &options)
+        {
             let offer = match offered.plan {
                 Ok(planned) => Offer::Changes(Box::new(planned.changes)),
                 Err(refusal) => Offer::Greyed {

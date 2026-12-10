@@ -1,15 +1,15 @@
 //! `comment-remove`: the comments the project asks to remove, in the SQL and in Jinja.
 
 use s2_draft::{Closing, TagKind, scan_jinja};
+use s2_project::CompiledRender;
+use s2_sourcemap::TemplateLocation;
 use s2_sql::TextSpan;
 use s2_sql::sqlparser::tokenizer::Whitespace;
-use s2_sourcemap::TemplateLocation;
-use s2_project::CompiledRender;
 
 use super::StyleRule;
 use super::candidates::Rewrite;
 use super::messages::plain_line;
-use super::place::{Finding, PlacedFix, Place};
+use super::place::{Finding, Place, PlacedFix};
 use super::project_file::StyleSettings;
 use super::sql::Sql;
 
@@ -71,7 +71,9 @@ pub(crate) fn find_comment_places(
         if tag.kind != TagKind::Comment || tag.closing != Closing::Closed {
             continue;
         }
-        let text = template.get(tag.inner.start..tag.inner.end).unwrap_or_default();
+        let text = template
+            .get(tag.inner.start..tag.inner.end)
+            .unwrap_or_default();
         if let Some(prefix) = find_prefix(settings, text) {
             let line = lines.line_column(tag.span.start).line;
             places.push(removal(template, tag.span, prefix, line));
@@ -85,7 +87,10 @@ pub(crate) fn find_comment_places(
             let Some(prefix) = find_prefix(settings, read_comment(comment)) else {
                 continue;
             };
-            let span = TextSpan::new(span.start, span.start + sql.slice(span).trim_end().len());
+            let span = TextSpan::new(
+                span.start,
+                span.start + sql.slice(span).trim_end().len(),
+            );
             let Some(found) = locate_exact(render, span) else {
                 continue;
             };
@@ -110,7 +115,9 @@ fn locate_exact(render: &CompiledRender, span: TextSpan) -> Option<TextSpan> {
 /// What goes with a comment that is removed: its line when nothing else is on it,
 /// otherwise the comment and the white space before it.
 fn expand_removal(template: &str, at: TextSpan) -> TextSpan {
-    let line_start = template[..at.start].rfind('\n').map_or(0, |found| found + 1);
+    let line_start = template[..at.start]
+        .rfind('\n')
+        .map_or(0, |found| found + 1);
     let line_end = template[at.end..]
         .find('\n')
         .map_or(template.len(), |found| at.end + found);
@@ -139,18 +146,27 @@ mod tests {
     #[test]
     fn a_comment_alone_on_its_line_goes_with_its_line() {
         let template = "{# a #}\nselect 1\n";
-        assert_eq!(expand_removal(template, TextSpan::new(0, 7)), TextSpan::new(0, 8));
+        assert_eq!(
+            expand_removal(template, TextSpan::new(0, 7)),
+            TextSpan::new(0, 8)
+        );
     }
 
     #[test]
     fn a_comment_after_text_goes_with_the_space_before_it() {
         let template = "select 1 -- gone\nfrom t\n";
-        assert_eq!(expand_removal(template, TextSpan::new(9, 16)), TextSpan::new(8, 16));
+        assert_eq!(
+            expand_removal(template, TextSpan::new(9, 16)),
+            TextSpan::new(8, 16)
+        );
     }
 
     #[test]
     fn a_comment_before_text_goes_with_the_space_after_it() {
         let template = "/* gone */ select 1";
-        assert_eq!(expand_removal(template, TextSpan::new(0, 10)), TextSpan::new(0, 11));
+        assert_eq!(
+            expand_removal(template, TextSpan::new(0, 10)),
+            TextSpan::new(0, 11)
+        );
     }
 }

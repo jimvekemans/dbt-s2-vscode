@@ -25,8 +25,8 @@ use crate::diagnostics::{
 };
 use crate::documents::TextChange;
 use crate::lint::lint_buffer;
-use crate::style::{StyleState, describe_style_findings};
 use crate::protocol::{TextPosition, TextRange};
+use crate::style::{StyleState, describe_style_findings};
 use s2_draft::{JinjaProblem, check_chains, check_jinja, scan_jinja};
 
 /// Time spent per step of one analysis.
@@ -201,7 +201,10 @@ pub fn analyse_buffer(
     let mut diagnostics =
         gather_buffer_diagnostics(&overlaid, &buffer.file, &buffer.node.id);
     diagnostics.extend(lint);
-    diagnostics.extend(describe_style_findings(&style.findings, &SqlText::new(text)));
+    diagnostics.extend(describe_style_findings(
+        &style.findings,
+        &SqlText::new(text),
+    ));
     times.index = started.elapsed();
     BufferAnalysis {
         outcome: BufferOutcome::Analysed {

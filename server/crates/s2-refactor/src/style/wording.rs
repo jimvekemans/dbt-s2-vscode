@@ -2,11 +2,11 @@
 //! other spelling.
 
 use s2_sql::TextSpan;
+use s2_sql::locate_span;
 use s2_sql::sqlparser::ast::{
     Expr, Ident, Select, SelectItem, TableAlias, TableFactor, Visit, Visitor,
 };
 use s2_sql::sqlparser::tokenizer::Token;
-use s2_sql::locate_span;
 use std::ops::ControlFlow;
 
 use super::StyleRule;
@@ -119,7 +119,8 @@ pub(crate) fn find_alias_as(find: &Find) -> Vec<Candidate> {
     let sql = &find.compiled.sql;
     let mut found = Vec::new();
     for alias in find_aliases(find) {
-        let Some(at) = (0..sql.len()).find(|at| sql.span(*at).start == alias.at.start) else {
+        let Some(at) = (0..sql.len()).find(|at| sql.span(*at).start == alias.at.start)
+        else {
             continue;
         };
         let after_as = at > 0 && sql.is_word(at - 1, "as");
@@ -143,8 +144,17 @@ pub(crate) fn find_alias_as(find: &Find) -> Vec<Candidate> {
 
 /// Words that stand before `join` and make it another kind of join.
 const JOIN_KINDS: [&str; 11] = [
-    "inner", "left", "right", "full", "cross", "outer", "natural", "semi", "anti",
-    "straight_join", "asof",
+    "inner",
+    "left",
+    "right",
+    "full",
+    "cross",
+    "outer",
+    "natural",
+    "semi",
+    "anti",
+    "straight_join",
+    "asof",
 ];
 
 pub(crate) fn find_join_type(find: &Find) -> Vec<Candidate> {
@@ -224,7 +234,9 @@ pub(crate) fn find_function_names(find: &Find) -> Vec<Candidate> {
             }
             let new = find.words.write(new);
             let shown = match name.as_str() {
-                "now" | "curdate" | "curtime" => (format!("{name}()"), format!("{new}()")),
+                "now" | "curdate" | "curtime" => {
+                    (format!("{name}()"), format!("{new}()"))
+                }
                 _ => (name.clone(), new.clone()),
             };
             found.push(candidate(
@@ -237,7 +249,10 @@ pub(crate) fn find_function_names(find: &Find) -> Vec<Candidate> {
                 ),
                 Some(shown),
             ));
-        } else if BARE_FUNCTIONS.contains(&name.as_str()) && !called && !is_a_name_here(sql, at) {
+        } else if BARE_FUNCTIONS.contains(&name.as_str())
+            && !called
+            && !is_a_name_here(sql, at)
+        {
             let end = sql.span(at).end;
             found.push(candidate(
                 StyleRule::FunctionNames,
@@ -287,7 +302,8 @@ fn find_cast_types(sql: &Sql) -> Vec<(At, CastForm)> {
             continue;
         };
         if sql.is_word(at, "cast")
-            && let Some(keyword) = sql.find_word_at_first_level(call.open + 1, call.close, "as")
+            && let Some(keyword) =
+                sql.find_word_at_first_level(call.open + 1, call.close, "as")
         {
             types.push((keyword + 1, CastForm::Call));
         }
@@ -378,7 +394,10 @@ fn judge_cast_target(type_text: &str) -> Result<(), String> {
     let size = lower[word.len()..].trim();
     let has_size = size.starts_with('(')
         && size.ends_with(')')
-        && size[1..size.len() - 1].trim().chars().all(|c| c.is_ascii_digit());
+        && size[1..size.len() - 1]
+            .trim()
+            .chars()
+            .all(|c| c.is_ascii_digit());
     let shown = plain_line(type_text);
     match word.as_str() {
         "date" if size.is_empty() => Ok(()),
@@ -412,14 +431,17 @@ fn split_cast(sql: &Sql, call: &Call) -> Option<(super::sql::Argument, At, At)> 
     let keyword = sql.find_word_at_first_level(call.open + 1, call.close, "as")?;
     let value = super::sql::Argument {
         first: call.open + 1,
-        last: keyword.checked_sub(1).filter(|last| *last >= call.open + 1)?,
+        last: keyword.checked_sub(1).filter(|last| *last > call.open)?,
     };
     (keyword + 1 < call.close).then_some((value, keyword + 1, call.close - 1))
 }
 
 /// `convert(value, type)`; not `convert(value using charset)`.
 fn split_convert(sql: &Sql, call: &Call) -> Option<(super::sql::Argument, At, At)> {
-    if sql.find_word_at_first_level(call.open + 1, call.close, "using").is_some() {
+    if sql
+        .find_word_at_first_level(call.open + 1, call.close, "using")
+        .is_some()
+    {
         return None;
     }
     let [value, kind] = call.arguments.as_slice() else {
@@ -438,7 +460,9 @@ fn cast_candidate(
         true => ("(", ")"),
         false => ("", ""),
     };
-    let type_text = sql.slice(sql.span_between(type_first, type_last)).to_string();
+    let type_text = sql
+        .slice(sql.span_between(type_first, type_last))
+        .to_string();
     let cast = TextSpan::new(sql.span(call.name).start, sql.span(call.open).end);
     let edits = vec![
         Rewrite::replace(
@@ -449,7 +473,10 @@ fn cast_candidate(
             TextSpan::new(sql.span(value.last).end, sql.span(type_first).start),
             format!("{} :> ", open_with.1),
         ),
-        Rewrite::delete(TextSpan::new(sql.span(type_last).end, sql.span(call.close).end)),
+        Rewrite::delete(TextSpan::new(
+            sql.span(type_last).end,
+            sql.span(call.close).end,
+        )),
     ];
     let name = sql.written(call.name).to_lowercase();
     let mut place = candidate(

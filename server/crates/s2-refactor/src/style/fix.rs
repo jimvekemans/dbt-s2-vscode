@@ -5,7 +5,9 @@ use std::path::Path;
 
 use super::StyleRule;
 use super::candidates::Rewrite;
-use super::pipeline::{DropReason, NotUsable, Run, StyleOptions, apply_places, open_model};
+use super::pipeline::{
+    DropReason, NotUsable, Run, StyleOptions, apply_places, open_model,
+};
 use super::place::Place;
 use crate::World;
 use crate::changes::ChangeSet;
@@ -87,7 +89,8 @@ fn select_places(
     let found = run.find(rule, &run.state);
     match scope {
         FixScope::EveryPlace => {
-            let places: Vec<Place> = found.into_iter().filter(Place::is_rewritten).collect();
+            let places: Vec<Place> =
+                found.into_iter().filter(Place::is_rewritten).collect();
             match places.is_empty() {
                 true => Err(FixRefusal::NoFixHere),
                 false => Ok((places, rule.describe_fix_all_action())),
@@ -101,7 +104,12 @@ fn select_places(
             if let Some(reason) = &place.blocked {
                 return Err(FixRefusal::NotHere(reason.clone()));
             }
-            let title = place.fixes.get(fix).ok_or(FixRefusal::NoFixHere)?.title.clone();
+            let title = place
+                .fixes
+                .get(fix)
+                .ok_or(FixRefusal::NoFixHere)?
+                .title
+                .clone();
             Ok((vec![place], title))
         }
     }
@@ -161,10 +169,11 @@ pub fn offer_style_fixes(
                 false => placed.title.clone(),
             };
             let scope = FixScope::At { offset, fix };
-            let plan = plan_style_fix(world, file, rule, scope, options).map(|mut planned| {
-                planned.changes.title = title.clone();
-                planned
-            });
+            let plan =
+                plan_style_fix(world, file, rule, scope, options).map(|mut planned| {
+                    planned.changes.title = title.clone();
+                    planned
+                });
             FixOffer { title, plan }
         })
         .collect();

@@ -44,7 +44,10 @@ pub fn parse_disabled_rules(names: &[String]) -> (BTreeSet<Rule>, Vec<String>) {
 
 /// The style rules a client turned off.
 pub fn parse_disabled_style_rules(names: &[String]) -> BTreeSet<StyleRule> {
-    names.iter().filter_map(|name| StyleRule::parse(name)).collect()
+    names
+        .iter()
+        .filter_map(|name| StyleRule::parse(name))
+        .collect()
 }
 
 /// What a model's `allow` may name besides the lint rules.
@@ -424,7 +427,8 @@ pub fn prepare_explain_actions(diagnostics: &[Diagnostic]) -> Vec<CodeActionOrCo
             let NumberOrString::String(code) = diagnostic.code.as_ref()? else {
                 return None;
             };
-            let (id, title) = match Rule::ALL.into_iter().find(|rule| rule.id() == code) {
+            let (id, title) = match Rule::ALL.into_iter().find(|rule| rule.id() == code)
+            {
                 Some(rule) => (rule.id(), describe_explain_action(rule)),
                 None => {
                     let rule = StyleRule::parse(code)?;

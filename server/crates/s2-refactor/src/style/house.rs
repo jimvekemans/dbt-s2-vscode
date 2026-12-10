@@ -5,7 +5,7 @@
 use std::ops::ControlFlow;
 
 use s2_sql::sqlparser::ast::{
-    CastKind, DataType, Expr, ExactNumberInfo, FunctionArgumentList, FunctionArguments,
+    CastKind, DataType, ExactNumberInfo, Expr, FunctionArgumentList, FunctionArguments,
     Ident, JoinOperator, ObjectName, ObjectNamePart, Select, Statement, TableAlias,
     TableFactor, TypeModifier, VisitMut, VisitorMut,
 };
@@ -45,7 +45,11 @@ pub(crate) enum Likeness {
 }
 
 /// Whether the SQL before and after is one tree in the house form of `rule`.
-pub(crate) fn compare_in_house_form(rule: StyleRule, before: &str, after: &str) -> Likeness {
+pub(crate) fn compare_in_house_form(
+    rule: StyleRule,
+    before: &str,
+    after: &str,
+) -> Likeness {
     let (Some(before), Some(after)) = (
         read_in_house_form(rule, before),
         read_in_house_form(rule, after),
@@ -188,7 +192,8 @@ fn put_coalesce_in_form(expr: &mut Expr) {
     let Expr::Function(function) = expr else {
         return;
     };
-    let has_two = matches!(&function.args, FunctionArguments::List(list) if list.args.len() == 2);
+    let has_two =
+        matches!(&function.args, FunctionArguments::List(list) if list.args.len() == 2);
     let names_it = matches!(
         plain_name(&function.name).as_deref(),
         Some("nvl" | "ifnull" | "coalesce")
@@ -214,14 +219,19 @@ fn put_function_name_in_form(expr: &mut Expr) {
         "curtime" => "current_time",
         other => other,
     };
-    let managed = ["lower", "upper", "char_length", "current_timestamp", "current_date", "current_time"];
+    let managed = [
+        "lower",
+        "upper",
+        "char_length",
+        "current_timestamp",
+        "current_date",
+        "current_time",
+    ];
     if new != name || managed.contains(&new) {
         rename(&mut function.name, new);
     }
-    let bare = matches!(
-        new,
-        "current_timestamp" | "current_date" | "current_time"
-    ) && matches!(function.args, FunctionArguments::None);
+    let bare = matches!(new, "current_timestamp" | "current_date" | "current_time")
+        && matches!(function.args, FunctionArguments::None);
     if bare {
         function.args = FunctionArguments::List(FunctionArgumentList {
             duplicate_treatment: None,
@@ -267,7 +277,9 @@ fn exact_number_info(modifiers: &[TypeModifier]) -> Option<ExactNumberInfo> {
     };
     match modifiers {
         [] => Some(ExactNumberInfo::None),
-        [precision] => Some(ExactNumberInfo::Precision(number(precision)?.try_into().ok()?)),
+        [precision] => Some(ExactNumberInfo::Precision(
+            number(precision)?.try_into().ok()?,
+        )),
         [precision, scale] => Some(ExactNumberInfo::PrecisionAndScale(
             number(precision)?.try_into().ok()?,
             number(scale)?,

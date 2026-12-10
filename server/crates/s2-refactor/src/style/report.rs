@@ -4,7 +4,9 @@
 use std::path::Path;
 
 use super::StyleRule;
-use super::messages::{TYPES_NOT_CHECKED, TYPES_OFFLINE, describe_count as count, same_result};
+use super::messages::{
+    TYPES_NOT_CHECKED, TYPES_OFFLINE, describe_count as count, same_result,
+};
 use super::place::Place;
 
 /// Whether dbt S2 can ask SingleStore, as far as the types of the result go.
@@ -112,8 +114,12 @@ fn describe_change(step: &AppliedRule) -> String {
         }
         StyleRule::SubqueryToCte => "a subquery became a CTE".to_string(),
         StyleRule::FinalCte => "the model ends in `select * from final`".to_string(),
-        StyleRule::QualifyColumns => "a column has its input's name before it".to_string(),
-        StyleRule::RelationToRef => "a table name is now a `ref` or a `source`".to_string(),
+        StyleRule::QualifyColumns => {
+            "a column has its input's name before it".to_string()
+        }
+        StyleRule::RelationToRef => {
+            "a table name is now a `ref` or a `source`".to_string()
+        }
         rule => rule.summary().to_string(),
     }
 }
@@ -161,7 +167,10 @@ fn describe_to_decide(to_decide: &[DecidePlace]) -> Option<String> {
     if to_decide.is_empty() {
         return None;
     }
-    let mut lines = vec![format!("For you to decide ({}, also in Problems)", to_decide.len())];
+    let mut lines = vec![format!(
+        "For you to decide ({}, also in Problems)",
+        to_decide.len()
+    )];
     for place in to_decide {
         lines.push(format!(
             "  {:<10}{:<15}   {}",

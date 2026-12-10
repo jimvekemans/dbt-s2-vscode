@@ -17,6 +17,8 @@
 #   scripts/e2e.sh format          # format.md with stand-ins for sqlfmt, on a copy of lint_vault
 #   scripts/e2e.sh rename          # F2, the preview, file renames and the light bulb of changes.md,
 #                                  # on a copy of rename_vault
+#   scripts/e2e.sh style           # the house style: the lens, Refactor File and its preview, the report,
+#                                  # the findings and their fixes, dbt_s2.yml, on a copy of style_vault
 #   E2E_CORPUS=/path/to/project E2E_CORPUS_SCENES=/a.json:/b.json scripts/e2e.sh corpus
 #                                  # a real project, mounted read-only, cold then warm start
 #   server/scripts/fixture-warehouse.sh run --as ro -- scripts/e2e.sh live
@@ -363,12 +365,16 @@ for scenario in "${SCENARIOS[@]}"; do
       fresh_copy "$REPO/server/fixtures/rename_vault" "$CACHE/work/rename/rename_vault"
       rm -rf "$CACHE/xdg-rename"
       run rename "$CACHE/work/rename/rename_vault" "" "$CACHE/xdg-rename" "${NETWORK_ARGS[@]}" || status=1 ;;
+    style)
+      fresh_copy "$REPO/server/fixtures/style_vault" "$CACHE/work/style/style_vault"
+      rm -rf "$CACHE/xdg-style"
+      run style "$CACHE/work/style/style_vault" "" "$CACHE/xdg-style" "${NETWORK_ARGS[@]}" || status=1 ;;
     corpus)
       : "${E2E_CORPUS:?set E2E_CORPUS to a dbt project to mount read-only}"
       rm -rf "$CACHE/xdg-corpus"
       run corpus-cold "$E2E_CORPUS" "${E2E_CORPUS_SCENES:-}" "$CACHE/xdg-corpus" -v "$E2E_CORPUS:$E2E_CORPUS:ro" || status=1
       run corpus-warm "$E2E_CORPUS" "${E2E_CORPUS_SCENES:-}" "$CACHE/xdg-corpus" -v "$E2E_CORPUS:$E2E_CORPUS:ro" || status=1 ;;
-    *) echo "unknown scenario $scenario (mini, packages, download, editor, corpus, live, running, lint, language, typing, completion, reading, format, rename)" >&2; exit 2 ;;
+    *) echo "unknown scenario $scenario (mini, packages, download, editor, corpus, live, running, lint, language, typing, completion, reading, format, rename, style)" >&2; exit 2 ;;
   esac
 done
 exit $status

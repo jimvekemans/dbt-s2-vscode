@@ -7,8 +7,8 @@ use lsp_types::{
     CodeLens, Command, Diagnostic, DiagnosticSeverity, NumberOrString, Position, Range,
 };
 use s2_refactor::{
-    Connectivity, ProjectFile, ProjectFileProblem, RuleKind, StyleFinding, StyleOptions,
-    StyleRule,
+    Connectivity, ProjectFile, ProjectFileProblem, RuleKind, StyleFinding,
+    StyleOptions, StyleRule,
 };
 use s2_sql::SqlText;
 

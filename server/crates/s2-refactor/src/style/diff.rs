@@ -82,7 +82,8 @@ fn longest_common_lines(
             lengths[cell(row, column)] =
                 match old[old_middle.start + row] == new[new_middle.start + column] {
                     true => lengths[cell(row + 1, column + 1)] + 1,
-                    false => lengths[cell(row + 1, column)].max(lengths[cell(row, column + 1)]),
+                    false => lengths[cell(row + 1, column)]
+                        .max(lengths[cell(row, column + 1)]),
                 };
         }
     }
@@ -128,7 +129,10 @@ mod tests {
         let (old, new) = ("a\nb\nc\n", "a\nB\nc\n");
         let hunks = diff_lines(old, new);
         assert_eq!(hunks.len(), 1);
-        assert_eq!((hunks[0].old, hunks[0].text.as_str()), (TextSpan::new(2, 4), "B\n"));
+        assert_eq!(
+            (hunks[0].old, hunks[0].text.as_str()),
+            (TextSpan::new(2, 4), "B\n")
+        );
         assert_eq!(apply(old, &hunks), new);
     }
 

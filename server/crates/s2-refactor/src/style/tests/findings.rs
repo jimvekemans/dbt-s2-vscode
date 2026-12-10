@@ -13,7 +13,7 @@ use crate::style::report::Connectivity;
 use crate::tests::vault::Vault;
 use crate::{
     FixRefusal, FixScope, RuleKind, StyleFindings, StyleRule, StyleSettings,
-    find_style_findings, plan_style_fix, apply_edits,
+    apply_edits, find_style_findings, plan_style_fix,
 };
 
 fn findings_of(vault: &Vault, path: &str, settings: &StyleSettings) -> StyleFindings {
@@ -47,7 +47,12 @@ fn describe_findings(vault: &Vault, path: &str, found: &StyleFindings) -> String
         };
         lines.push(format!(
             "{file} {}:{}-{}:{} {kind} {} {}",
-            start.line, start.column, end.line, end.column, finding.rule.id(), finding.message
+            start.line,
+            start.column,
+            end.line,
+            end.column,
+            finding.rule.id(),
+            finding.message
         ));
         for (index, title) in finding.fixes.iter().enumerate() {
             let shown = match finding.rule.kind() {
@@ -71,7 +76,11 @@ fn describe_findings(vault: &Vault, path: &str, found: &StyleFindings) -> String
 #[test]
 fn the_findings_of_a_model_with_things_to_decide_are_the_golden_findings() {
     let vault = style_vault();
-    let found = findings_of(&vault, "models/marts/order_checks.sql", &settings_of(&vault));
+    let found = findings_of(
+        &vault,
+        "models/marts/order_checks.sql",
+        &settings_of(&vault),
+    );
     assert_eq!(
         describe_findings(&vault, "models/marts/order_checks.sql", &found),
         golden("findings", 1)
@@ -93,7 +102,11 @@ fn the_lens_counts_the_places_refactor_file_would_change() {
 #[test]
 fn a_place_in_a_jinja_block_has_a_finding_whose_fix_is_greyed_out_with_the_reason() {
     let vault = style_vault();
-    let found = findings_of(&vault, "models/marts/order_updates.sql", &settings_of(&vault));
+    let found = findings_of(
+        &vault,
+        "models/marts/order_updates.sql",
+        &settings_of(&vault),
+    );
     let in_block = found
         .findings
         .iter()
@@ -101,7 +114,9 @@ fn a_place_in_a_jinja_block_has_a_finding_whose_fix_is_greyed_out_with_the_reaso
         .expect("a finding");
     assert_eq!(
         in_block.fix_unavailable.as_deref(),
-        Some("`<>` is inside a Jinja block (`{% if … %}`), which can render another text")
+        Some(
+            "`<>` is inside a Jinja block (`{% if … %}`), which can render another text"
+        )
     );
     assert_eq!(in_block.fixes, ["write `!=`"]);
     // The place outside the block is one the lens counts; the one inside is not.
@@ -116,12 +131,16 @@ fn a_cast_the_rule_leaves_for_its_type_has_no_finding() {
         "select cast(o.amount as char(10)) as a, cast(o.ordered_at as date) as b from {{ ref('stg_orders') }} as o\n",
     )]);
     let found = findings_of(&vault, "models/marts/casts.sql", &settings_of(&vault));
-    let rules: Vec<StyleRule> = found.findings.iter().map(|finding| finding.rule).collect();
+    let rules: Vec<StyleRule> =
+        found.findings.iter().map(|finding| finding.rule).collect();
     assert_eq!(rules, [StyleRule::CastOperator], "{found:?}");
     assert_eq!(found.changes, 1);
 }
 
-fn options_of<'a>(settings: &'a StyleSettings, switched_off: &'a BTreeSet<StyleRule>) -> StyleOptions<'a> {
+fn options_of<'a>(
+    settings: &'a StyleSettings,
+    switched_off: &'a BTreeSet<StyleRule>,
+) -> StyleOptions<'a> {
     StyleOptions {
         settings,
         switched_off,
@@ -169,7 +188,10 @@ fn fix_all_changes_every_place_of_the_rule_and_nothing_else() {
     assert_eq!(fix.changes.title, "Fix all alias-as in this file");
     let after = apply_edits(vault.text(path), &fix.changes.edits);
     assert!(after.contains("c.name as customer_name"), "{after}");
-    assert!(after.contains("nvl(o.order_count, 0) as order_count"), "{after}");
+    assert!(
+        after.contains("nvl(o.order_count, 0) as order_count"),
+        "{after}"
+    );
     assert!(after.contains("<> 'cancelled'"), "{after}");
 }
 
@@ -210,13 +232,39 @@ fn a_fix_of_a_rule_to_decide_is_one_edit_and_says_what_it_changes_in_its_title()
     let path = "models/marts/order_checks.sql";
     let text = vault.text(path);
     for (rule, marker, fix, title, replaced) in [
-        (StyleRule::LengthBytes, "length(", 0, "Use char_length (counts characters)", ("length(o.status)", "char_length(o.status)")),
-        (StyleRule::UnionDistinct, "union\n", 1, "union distinct (says what it does)", ("union\n", "union distinct\n")),
-        (StyleRule::UnionDistinct, "union\n", 0, "union all (keeps duplicate rows)", ("union\n", "union all\n")),
-        (StyleRule::CommaJoin, ", {{ ref('stg_customers') }}", 0, "Write cross join", (", {{ ref('stg_customers') }}", " cross join {{ ref('stg_customers') }}")),
+        (
+            StyleRule::LengthBytes,
+            "length(",
+            0,
+            "Use char_length (counts characters)",
+            ("length(o.status)", "char_length(o.status)"),
+        ),
+        (
+            StyleRule::UnionDistinct,
+            "union\n",
+            1,
+            "union distinct (says what it does)",
+            ("union\n", "union distinct\n"),
+        ),
+        (
+            StyleRule::UnionDistinct,
+            "union\n",
+            0,
+            "union all (keeps duplicate rows)",
+            ("union\n", "union all\n"),
+        ),
+        (
+            StyleRule::CommaJoin,
+            ", {{ ref('stg_customers') }}",
+            0,
+            "Write cross join",
+            (
+                ", {{ ref('stg_customers') }}",
+                " cross join {{ ref('stg_customers') }}",
+            ),
+        ),
     ] {
         let at = text.find(marker).unwrap();
-        let at = if rule == StyleRule::UnionDistinct { at } else if rule == StyleRule::CommaJoin { at } else { at };
         let planned = plan_style_fix(
             &vault.world(),
             Path::new(path),
@@ -226,7 +274,12 @@ fn a_fix_of_a_rule_to_decide_is_one_edit_and_says_what_it_changes_in_its_title()
         )
         .unwrap_or_else(|refusal| panic!("{}: {}", rule.id(), refusal.describe()));
         assert_eq!(planned.changes.title, title);
-        assert_eq!(apply_edits(text, &planned.changes.edits), text.replace(replaced.0, replaced.1), "{}", rule.id());
+        assert_eq!(
+            apply_edits(text, &planned.changes.edits),
+            text.replace(replaced.0, replaced.1),
+            "{}",
+            rule.id()
+        );
     }
 }
 
@@ -252,7 +305,10 @@ fn a_fix_that_would_change_what_the_model_returns_is_refused_with_what_differs()
     let FixRefusal::NotProven(reason) = refusal else {
         panic!("{refusal:?}");
     };
-    assert!(reason.starts_with("the model would not return the same columns: "), "{reason}");
+    assert!(
+        reason.starts_with("the model would not return the same columns: "),
+        "{reason}"
+    );
 }
 
 #[test]
@@ -261,7 +317,12 @@ fn every_rule_has_an_explanation_that_says_what_why_and_how() {
         let text = crate::explain_style_rule(rule);
         let first = text.lines().next().unwrap();
         assert_eq!(first, format!("{} ({})", rule.id(), rule.kind().id()));
-        for part in ["Why it matters: ", "What to do: ", "When it leaves a place: ", "To switch it off: "] {
+        for part in [
+            "Why it matters: ",
+            "What to do: ",
+            "When it leaves a place: ",
+            "To switch it off: ",
+        ] {
             assert!(text.contains(part), "{}: {part}", rule.id());
         }
         assert!(text.contains(&format!("[{}]", rule.id())), "{}", rule.id());

@@ -112,7 +112,11 @@ fn compare(
         .collect();
     let alike = |left: &Answer, right: &Answer| match (left, right, how) {
         (Answer::Refused(_), Answer::Refused(_), _) => true,
-        (Answer::Returns { kind: a, .. }, Answer::Returns { kind: b, .. }, Compare::TypeOnly) => a == b,
+        (
+            Answer::Returns { kind: a, .. },
+            Answer::Returns { kind: b, .. },
+            Compare::TypeOnly,
+        ) => a == b,
         (left, right, _) => left == right,
     };
     let first = &answers[0].1;
@@ -131,15 +135,28 @@ const MATRIX: [(&str, &str); 11] = [
     ("binary", "('abc' :> binary(10))"),
     ("date", "('2024-01-02' :> date)"),
     ("datetime", "('2024-01-02 03:04:05' :> datetime)"),
-    ("datetime(6)", "('2024-01-02 03:04:05.123456' :> datetime(6))"),
+    (
+        "datetime(6)",
+        "('2024-01-02 03:04:05.123456' :> datetime(6))",
+    ),
     ("time", "('03:04:05' :> time)"),
     ("null", "null"),
 ];
 
 /// Values that a conversion treats with care: too big, not a number, not a date.
 const ODD_VALUES: [&str; 12] = [
-    "'1.555'", "'12abc'", "'999999999999'", "'2024-13-45'", "'0000-00-00'", "'24:61:61'",
-    "1e30", "-1.555", "''", "'1.5'", "1.555", "99999999999.5",
+    "'1.555'",
+    "'12abc'",
+    "'999999999999'",
+    "'2024-13-45'",
+    "'0000-00-00'",
+    "'24:61:61'",
+    "1e30",
+    "-1.555",
+    "''",
+    "'1.5'",
+    "1.555",
+    "99999999999.5",
 ];
 
 fn describe_found(found: &Disagreements) -> String {
@@ -163,14 +180,22 @@ fn spell_cast(value: &str, target: &str) -> [String; 3] {
 
 #[test]
 #[ignore = "needs the local warehouse: server/scripts/fixture-warehouse.sh run"]
-fn nvl_ifnull_and_coalesce_return_the_same_type_and_value_for_every_pair_of_the_matrix() {
+fn nvl_ifnull_and_coalesce_return_the_same_type_and_value_for_every_pair_of_the_matrix()
+{
     let warehouse = connect_live();
     let mut found = Disagreements::new();
     for (left, a) in MATRIX {
         for (right, b) in MATRIX {
-            let spellings = ["nvl", "ifnull", "coalesce"].map(|name| format!("{name}({a}, {b})"));
+            let spellings =
+                ["nvl", "ifnull", "coalesce"].map(|name| format!("{name}({a}, {b})"));
             let case = format!("coalesce: {left}, {right}");
-            compare(&warehouse, Compare::TypeAndValue, case, &spellings, &mut found);
+            compare(
+                &warehouse,
+                Compare::TypeAndValue,
+                case,
+                &spellings,
+                &mut found,
+            );
         }
     }
     let _ = warehouse.close();
@@ -186,7 +211,13 @@ fn not_equal_and_bang_equal_return_the_same_for_every_pair_of_the_matrix() {
         for (right, b) in MATRIX {
             let spellings = [format!("({a} <> {b})"), format!("({a} != {b})")];
             let case = format!("not-equal: {left}, {right}");
-            compare(&warehouse, Compare::TypeAndValue, case, &spellings, &mut found);
+            compare(
+                &warehouse,
+                Compare::TypeAndValue,
+                case,
+                &spellings,
+                &mut found,
+            );
         }
     }
     let _ = warehouse.close();
@@ -199,10 +230,20 @@ fn the_function_names_return_the_same_type_as_the_names_they_become() {
     let warehouse = connect_live();
     let mut found = Disagreements::new();
     for (kind, value) in MATRIX {
-        for (old, new) in [("lcase", "lower"), ("ucase", "upper"), ("character_length", "char_length")] {
+        for (old, new) in [
+            ("lcase", "lower"),
+            ("ucase", "upper"),
+            ("character_length", "char_length"),
+        ] {
             let spellings = [format!("{old}({value})"), format!("{new}({value})")];
             let case = format!("function-names: {old} of {kind}");
-            compare(&warehouse, Compare::TypeAndValue, case, &spellings, &mut found);
+            compare(
+                &warehouse,
+                Compare::TypeAndValue,
+                case,
+                &spellings,
+                &mut found,
+            );
         }
     }
     let clocks = [
@@ -217,7 +258,13 @@ fn the_function_names_return_the_same_type_as_the_names_they_become() {
     ];
     for (old, new) in clocks {
         let spellings = [old.to_string(), new.to_string()];
-        compare(&warehouse, Compare::TypeOnly, format!("function-names: {old}"), &spellings, &mut found);
+        compare(
+            &warehouse,
+            Compare::TypeOnly,
+            format!("function-names: {old}"),
+            &spellings,
+            &mut found,
+        );
     }
     let _ = warehouse.close();
     assert!(found.is_empty(), "{}", describe_found(&found));
@@ -228,17 +275,49 @@ fn the_function_names_return_the_same_type_as_the_names_they_become() {
 fn dec_and_real_are_decimal_and_double_but_a_cast_refuses_numeric_and_fixed() {
     let warehouse = connect_live();
     let mut found = Disagreements::new();
-    let renamed = [("dec(10,2)", "decimal(10,2)"), ("dec", "decimal"), ("real", "double")];
+    let renamed = [
+        ("dec(10,2)", "decimal(10,2)"),
+        ("dec", "decimal"),
+        ("real", "double"),
+    ];
     for (kind, value) in MATRIX {
         for (old, new) in renamed {
-            let spellings = [format!("cast({value} as {old})"), format!("cast({value} as {new})")];
-            compare(&warehouse, Compare::TypeAndValue, format!("cast {kind} as {old}"), &spellings, &mut found);
-            let spellings = [format!("({value} :> {old})"), format!("({value} :> {new})")];
-            compare(&warehouse, Compare::TypeAndValue, format!("{kind} :> {old}"), &spellings, &mut found);
+            let spellings = [
+                format!("cast({value} as {old})"),
+                format!("cast({value} as {new})"),
+            ];
+            compare(
+                &warehouse,
+                Compare::TypeAndValue,
+                format!("cast {kind} as {old}"),
+                &spellings,
+                &mut found,
+            );
+            let spellings =
+                [format!("({value} :> {old})"), format!("({value} :> {new})")];
+            compare(
+                &warehouse,
+                Compare::TypeAndValue,
+                format!("{kind} :> {old}"),
+                &spellings,
+                &mut found,
+            );
         }
-        for (old, new) in [("numeric(10,2)", "decimal(10,2)"), ("fixed(10,2)", "decimal(10,2)"), ("numeric", "decimal"), ("fixed", "decimal")] {
-            let spellings = [format!("({value} :> {old})"), format!("({value} :> {new})")];
-            compare(&warehouse, Compare::TypeAndValue, format!("{kind} :> {old}"), &spellings, &mut found);
+        for (old, new) in [
+            ("numeric(10,2)", "decimal(10,2)"),
+            ("fixed(10,2)", "decimal(10,2)"),
+            ("numeric", "decimal"),
+            ("fixed", "decimal"),
+        ] {
+            let spellings =
+                [format!("({value} :> {old})"), format!("({value} :> {new})")];
+            compare(
+                &warehouse,
+                Compare::TypeAndValue,
+                format!("{kind} :> {old}"),
+                &spellings,
+                &mut found,
+            );
         }
     }
     assert!(found.is_empty(), "{}", describe_found(&found));
@@ -246,41 +325,83 @@ fn dec_and_real_are_decimal_and_double_but_a_cast_refuses_numeric_and_fixed() {
         let refused = ask(&warehouse, &format!("cast(1 as {word})"));
         assert!(refused.is_refused(), "cast(1 as {word}) is {refused:?}");
         let converted = ask(&warehouse, &format!("convert(1, {word})"));
-        assert!(converted.is_refused(), "convert(1, {word}) is {converted:?}");
+        assert!(
+            converted.is_refused(),
+            "convert(1, {word}) is {converted:?}"
+        );
     }
     let _ = warehouse.close();
 }
 
 #[test]
 #[ignore = "needs the local warehouse: server/scripts/fixture-warehouse.sh run"]
-fn cast_convert_and_the_cast_operator_are_the_same_thing_for_date_datetime_and_time_only() {
+fn cast_convert_and_the_cast_operator_are_the_same_thing_for_date_datetime_and_time_only()
+ {
     let warehouse = connect_live();
     let same = ["date", "datetime", "datetime(6)", "time", "time(6)"];
     let mut found = Disagreements::new();
     for (kind, value) in MATRIX {
         for target in same {
             let case = format!("{kind} to {target}");
-            compare(&warehouse, Compare::TypeAndValue, case, &spell_cast(value, target), &mut found);
+            compare(
+                &warehouse,
+                Compare::TypeAndValue,
+                case,
+                &spell_cast(value, target),
+                &mut found,
+            );
         }
     }
     for value in ODD_VALUES {
         for target in same {
             let case = format!("{value} to {target}");
-            compare(&warehouse, Compare::TypeAndValue, case, &spell_cast(value, target), &mut found);
+            compare(
+                &warehouse,
+                Compare::TypeAndValue,
+                case,
+                &spell_cast(value, target),
+                &mut found,
+            );
         }
     }
     assert!(found.is_empty(), "{}", describe_found(&found));
 
     // Where the cast operator is another thing: the type it returns, or that it refuses.
-    for target in ["char", "char(10)", "binary", "binary(10)", "signed", "unsigned", "signed integer", "double", "float", "json"] {
+    for target in [
+        "char",
+        "char(10)",
+        "binary",
+        "binary(10)",
+        "signed",
+        "unsigned",
+        "signed integer",
+        "double",
+        "float",
+        "json",
+    ] {
         let mut differing = Disagreements::new();
         for (kind, value) in MATRIX {
             let case = format!("{kind} to {target}");
-            compare(&warehouse, Compare::TypeAndValue, case, &spell_cast(value, target), &mut differing);
+            compare(
+                &warehouse,
+                Compare::TypeAndValue,
+                case,
+                &spell_cast(value, target),
+                &mut differing,
+            );
         }
-        assert!(!differing.is_empty(), "`:>` is the same as `cast` for {target}");
-        let converted_alike = differing.values().all(|answers| answers[0].1 == answers[1].1);
-        assert!(converted_alike, "convert is not cast for {target}:\n{}", describe_found(&differing));
+        assert!(
+            !differing.is_empty(),
+            "`:>` is the same as `cast` for {target}"
+        );
+        let converted_alike = differing
+            .values()
+            .all(|answers| answers[0].1 == answers[1].1);
+        assert!(
+            converted_alike,
+            "convert is not cast for {target}:\n{}",
+            describe_found(&differing)
+        );
     }
     assert_eq!(
         ask(&warehouse, "cast(1 as char(10))"),
@@ -308,7 +429,8 @@ fn cast_convert_and_the_cast_operator_are_the_same_thing_for_date_datetime_and_t
 
 #[test]
 #[ignore = "needs the local warehouse: server/scripts/fixture-warehouse.sh run"]
-fn if_and_case_return_the_same_type_except_for_the_precision_of_a_decimal_and_an_integer() {
+fn if_and_case_return_the_same_type_except_for_the_precision_of_a_decimal_and_an_integer()
+ {
     let warehouse = connect_live();
     let mut found = Disagreements::new();
     for (left, a) in MATRIX {
@@ -318,12 +440,26 @@ fn if_and_case_return_the_same_type_except_for_the_precision_of_a_decimal_and_an
                 format!("case when {a} is null then {b} else {a} end"),
             ];
             let case = format!("case-over-if: {left}, {right}");
-            compare(&warehouse, Compare::TypeAndValue, case, &spellings, &mut found);
+            compare(
+                &warehouse,
+                Compare::TypeAndValue,
+                case,
+                &spellings,
+                &mut found,
+            );
         }
     }
     let _ = warehouse.close();
     let cases: Vec<&String> = found.keys().collect();
-    assert_eq!(cases, ["case-over-if: decimal, integer", "case-over-if: integer, decimal"], "{}", describe_found(&found));
+    assert_eq!(
+        cases,
+        [
+            "case-over-if: decimal, integer",
+            "case-over-if: integer, decimal"
+        ],
+        "{}",
+        describe_found(&found)
+    );
 }
 
 #[test]
@@ -331,11 +467,29 @@ fn if_and_case_return_the_same_type_except_for_the_precision_of_a_decimal_and_an
 fn the_cast_operator_binds_tighter_than_plus() {
     let warehouse = connect_live();
     let mut found = Disagreements::new();
-    let spellings = ["(1 + 2 :> char)".to_string(), "(1 + (2 :> char))".to_string()];
-    compare(&warehouse, Compare::TypeAndValue, "binds tighter".to_string(), &spellings, &mut found);
+    let spellings = [
+        "(1 + 2 :> char)".to_string(),
+        "(1 + (2 :> char))".to_string(),
+    ];
+    compare(
+        &warehouse,
+        Compare::TypeAndValue,
+        "binds tighter".to_string(),
+        &spellings,
+        &mut found,
+    );
     assert!(found.is_empty(), "{}", describe_found(&found));
-    let spellings = ["(1 + 2 :> char)".to_string(), "((1 + 2) :> char)".to_string()];
-    compare(&warehouse, Compare::TypeAndValue, "binds looser".to_string(), &spellings, &mut found);
+    let spellings = [
+        "(1 + 2 :> char)".to_string(),
+        "((1 + 2) :> char)".to_string(),
+    ];
+    compare(
+        &warehouse,
+        Compare::TypeAndValue,
+        "binds looser".to_string(),
+        &spellings,
+        &mut found,
+    );
     assert_eq!(found.len(), 1);
     let _ = warehouse.close();
 }
@@ -351,18 +505,36 @@ fn join_and_inner_join_return_the_same_and_so_does_an_alias_with_as() {
         format!("(select count(*) from {from} join {other} on t.a = u.b)"),
         format!("(select count(*) from {from} inner join {other} on t.a = u.b)"),
     ];
-    compare(&warehouse, Compare::TypeAndValue, "join".to_string(), &spellings, &mut found);
+    compare(
+        &warehouse,
+        Compare::TypeAndValue,
+        "join".to_string(),
+        &spellings,
+        &mut found,
+    );
     let spellings = [
         "(select t.a from (select 1 as a) t)".to_string(),
         "(select t.a from (select 1 as a) as t)".to_string(),
     ];
-    compare(&warehouse, Compare::TypeAndValue, "table alias".to_string(), &spellings, &mut found);
+    compare(
+        &warehouse,
+        Compare::TypeAndValue,
+        "table alias".to_string(),
+        &spellings,
+        &mut found,
+    );
     // A column alias names the column as the one with `as` does.
     let spellings = [
         "(select t.x from (select 1 x) t)".to_string(),
         "(select t.x from (select 1 as x) t)".to_string(),
     ];
-    compare(&warehouse, Compare::TypeAndValue, "column alias".to_string(), &spellings, &mut found);
+    compare(
+        &warehouse,
+        Compare::TypeAndValue,
+        "column alias".to_string(),
+        &spellings,
+        &mut found,
+    );
     let _ = warehouse.close();
     assert!(found.is_empty(), "{}", describe_found(&found));
 }

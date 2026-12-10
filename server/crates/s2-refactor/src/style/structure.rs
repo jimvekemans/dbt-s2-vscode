@@ -32,7 +32,10 @@ pub(crate) fn find_case_over_if(find: &Find) -> Vec<Candidate> {
             (then.last, otherwise.first),
             (otherwise.last, call.close),
         ];
-        if gaps.iter().any(|(from, to)| is_comment_in_gap(sql, *from, *to)) {
+        if gaps
+            .iter()
+            .any(|(from, to)| is_comment_in_gap(sql, *from, *to))
+        {
             continue;
         }
         found.push(case_candidate(sql, &call, [*test, *then, *otherwise], find));

@@ -22,11 +22,11 @@ use super::project_file::StyleSettings;
 use super::report::{
     AppliedRule, Connectivity, DecidePlace, LeftPlace, ReportOf, describe_report, total,
 };
+use crate::World;
 use crate::changes::{ChangeSet, Edit, Proof};
 use crate::column::{Ambiguity, find_error_line};
 use crate::verify::{Difference, DifferenceKind, verify_columns};
 use crate::view::ModelView;
-use crate::{RenderModel, World};
 
 /// What *Refactor File* and the findings are told besides the project.
 #[derive(Debug, Clone, Copy)]
@@ -108,7 +108,9 @@ impl DropReason {
             DropReason::OtherTree => {
                 "after the change the SQL did not parse to the same tree".to_string()
             }
-            DropReason::Unreadable => "after the change the SQL did not parse".to_string(),
+            DropReason::Unreadable => {
+                "after the change the SQL did not parse".to_string()
+            }
             DropReason::OtherResult(what) => {
                 format!("the model would not return the same columns: {what}")
             }
@@ -182,7 +184,10 @@ pub fn refactor_file(
     let (view, renders) = match open_model(world, file) {
         Ok(opened) => opened,
         Err(NotUsable::NotAModel) => {
-            return FileRefactoring::answer(FileOutcome::NotAModel, NOT_A_MODEL_MESSAGE.into());
+            return FileRefactoring::answer(
+                FileOutcome::NotAModel,
+                NOT_A_MODEL_MESSAGE.into(),
+            );
         }
         Err(NotUsable::NotCompiling) => {
             return FileRefactoring::answer(
@@ -264,15 +269,13 @@ impl<'a, 'w> Run<'a, 'w> {
 
     /// The places of one rule that can be changed, as one step; or the reason.
     fn apply_step(&mut self, rule: StyleRule) {
-        let mut places: Vec<Place> = self
+        let places: Vec<Place> = self
             .find(rule, &self.state)
             .into_iter()
             .filter(Place::is_rewritten)
             .collect();
         #[cfg(test)]
-        if let Some(tamper) = self.tamper {
-            tamper(rule, &mut places);
-        }
+        let places = self.tampered(rule, places);
         if places.is_empty() {
             return;
         }
@@ -280,6 +283,14 @@ impl<'a, 'w> Run<'a, 'w> {
             Ok(applied) => self.applied.push(applied),
             Err(reason) => self.drop_step(rule, &places, &reason),
         }
+    }
+
+    #[cfg(test)]
+    fn tampered(&self, rule: StyleRule, mut places: Vec<Place>) -> Vec<Place> {
+        if let Some(tamper) = self.tamper {
+            tamper(rule, &mut places);
+        }
+        places
     }
 
     fn drop_step(&mut self, rule: StyleRule, places: &[Place], reason: &DropReason) {
@@ -360,16 +371,25 @@ impl<'a, 'w> Run<'a, 'w> {
     }
 
     /// Each render of the text reads as the one before it, in the form of the rule.
-    fn prove_tree(&self, rule: StyleRule, renders: &[CompiledRender]) -> Result<(), DropReason> {
+    fn prove_tree(
+        &self,
+        rule: StyleRule,
+        renders: &[CompiledRender],
+    ) -> Result<(), DropReason> {
         let before = &self.state.renders;
         let same_variants = before.len() == renders.len()
-            && before.iter().zip(renders).all(|(old, new)| old.variant == new.variant);
+            && before
+                .iter()
+                .zip(renders)
+                .all(|(old, new)| old.variant == new.variant);
         if !same_variants {
             return Err(DropReason::OtherTree);
         }
         for (old, new) in before.iter().zip(renders) {
             let likeness = match rule {
-                StyleRule::CommentRemove => compare_apart_from_comments(&old.sql, &new.sql),
+                StyleRule::CommentRemove => {
+                    compare_apart_from_comments(&old.sql, &new.sql)
+                }
                 _ => compare_in_house_form(rule, &old.sql, &new.sql),
             };
             match likeness {
@@ -387,13 +407,16 @@ impl<'a, 'w> Run<'a, 'w> {
         let verdict = verify_columns(self.world, &changes);
         match verdict.differences.first() {
             None => Ok(()),
-            Some(difference) => Err(DropReason::OtherResult(describe_difference(difference))),
+            Some(difference) => {
+                Err(DropReason::OtherResult(describe_difference(difference)))
+            }
         }
     }
 
     pub(super) fn make_change_set(&self, text: &str) -> ChangeSet {
         let original = self.view.template.as_str();
-        let mut changes = ChangeSet::new("Refactor File".to_string(), Proof::SameResult);
+        let mut changes =
+            ChangeSet::new("Refactor File".to_string(), Proof::SameResult);
         changes.edits = diff_lines(original, text)
             .into_iter()
             .map(|hunk| {
@@ -416,7 +439,10 @@ impl<'a, 'w> Run<'a, 'w> {
             let text = self.state.text.clone();
             if let Err(reason) = self.prove_result(&text) {
                 self.dropped.push(LeftPlace {
-                    rule: self.applied.first().map_or(StyleRule::NotEqual, |step| step.rule),
+                    rule: self
+                        .applied
+                        .first()
+                        .map_or(StyleRule::NotEqual, |step| step.rule),
                     line: 1,
                     reason: format!("nothing was changed: {}", reason.describe()),
                 });
@@ -492,7 +518,10 @@ impl<'a, 'w> Run<'a, 'w> {
         });
         FileRefactoring {
             report,
-            ..FileRefactoring::answer(FileOutcome::NothingProven, nothing_proven_message(name))
+            ..FileRefactoring::answer(
+                FileOutcome::NothingProven,
+                nothing_proven_message(name),
+            )
         }
     }
 
@@ -512,9 +541,10 @@ impl<'a, 'w> Run<'a, 'w> {
             if !self.options.is_wanted(rule, &self.allowed) {
                 continue;
             }
-            let blocked = self.find(rule, &self.state).into_iter().filter(|place| {
-                place.blocked.is_some()
-            });
+            let blocked = self
+                .find(rule, &self.state)
+                .into_iter()
+                .filter(|place| place.blocked.is_some());
             for place in blocked {
                 left.push(LeftPlace {
                     rule,
@@ -563,7 +593,10 @@ pub(crate) fn apply_places(text: &str, places: &[Place]) -> String {
 fn describe_difference(difference: &Difference) -> String {
     match &difference.kind {
         DifferenceKind::NotRendered { message } => {
-            format!("it did not render ({})", message.lines().next().unwrap_or_default())
+            format!(
+                "it did not render ({})",
+                message.lines().next().unwrap_or_default()
+            )
         }
         DifferenceKind::NotTraced => "it could not be traced".to_string(),
         DifferenceKind::Variants => "it renders in other versions".to_string(),
@@ -574,7 +607,9 @@ fn describe_difference(difference: &Difference) -> String {
         | DifferenceKind::Issues { what }
         | DifferenceKind::Symbols { what } => what.clone(),
         DifferenceKind::Unresolved { name } => format!("`{name}` is not found"),
-        DifferenceKind::ReadsOther { name, other } => format!("`{name}` reads `{other}`"),
+        DifferenceKind::ReadsOther { name, other } => {
+            format!("`{name}` reads `{other}`")
+        }
         DifferenceKind::Ambiguous { name, holders } => format!(
             "`{name}` could come from {}",
             holders
@@ -584,6 +619,8 @@ fn describe_difference(difference: &Difference) -> String {
                 .join(" or ")
         ),
         DifferenceKind::NotAColumn { name } => format!("`{name}` is not a column"),
-        DifferenceKind::DuplicateName { name } => format!("two columns are named `{name}`"),
+        DifferenceKind::DuplicateName { name } => {
+            format!("two columns are named `{name}`")
+        }
     }
 }

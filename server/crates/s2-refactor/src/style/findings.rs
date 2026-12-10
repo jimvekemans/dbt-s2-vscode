@@ -61,7 +61,9 @@ pub fn find_style_findings(
             found.findings.extend(describe_finding(place));
         }
     }
-    found.findings.sort_by_key(|finding| (finding.span.start, finding.rule));
+    found
+        .findings
+        .sort_by_key(|finding| (finding.span.start, finding.rule));
     found
 }
 

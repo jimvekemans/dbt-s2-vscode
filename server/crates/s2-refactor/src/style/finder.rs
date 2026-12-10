@@ -24,7 +24,11 @@ pub(crate) struct Reading<'a> {
 
 /// The places of the rule, in the order of the file, each once however many renders
 /// show it. A render whose SQL does not parse shows nothing.
-pub(crate) fn find_places(rule: StyleRule, text: &Text, reading: &Reading) -> Vec<Place> {
+pub(crate) fn find_places(
+    rule: StyleRule,
+    text: &Text,
+    reading: &Reading,
+) -> Vec<Place> {
     let mut found = find_places_of(&[rule], text, reading);
     found.pop().map(|(_, places)| places).unwrap_or_default()
 }
@@ -66,7 +70,8 @@ pub(crate) fn find_places_of(
     }
     for (rule, places) in &mut found {
         if *rule == StyleRule::CommentRemove {
-            *places = find_comment_places(text.template, text.renders, reading.settings);
+            *places =
+                find_comment_places(text.template, text.renders, reading.settings);
         }
         places.sort_by_key(|place| (place.line, place.shown_at.map(|at| at.start)));
     }

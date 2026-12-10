@@ -52,6 +52,10 @@ Screenshots of the editor on the fixture projects that the end-to-end run opens.
 
 ![The refactor preview of renaming hub_customer_hkey](docs/images/tour-rename.png)
 
+**House style.** The lens above `customer_orders.sql` says `House style · 16 changes`; a click opens the preview with the file before and after, and nothing is written until *Apply*.
+
+![The refactor preview of Refactor File on customer_orders.sql](docs/images/tour-house-style.png)
+
 **Live preview.** Alt+Enter previews the model: its first rows with the engine's types in the Results panel, headed by what ran, and the same preview sits above each CTE.
 
 ![The Results panel after previewing order_payments](docs/images/tour-preview.png)
@@ -108,7 +112,66 @@ dbt S2 brings the `jinja-sql` language: the `.sql` files of a project's models, 
 
 **Rename (F2)** a column, a CTE, an alias, a model or a macro, and dbt S2 changes it where it means that thing and nowhere else: in a data vault `hub_customer_hkey` stands in every table, and only the hub's column and what follows it are renamed when you rename the hub's. A rename of a column starts where you rename it: the new name begins in the model, CTE or subquery whose column you name, nothing upstream of it is edited (a `select *` that returns the column is written out as its columns, this one as `c as new`), and the rename follows the column downstream, all the way: every read of it, every column that only copies it or passes it on with `select *`, and the YAML, keys and models that read them; an item with an `as` of its own keeps its name. Before anything is offered, every model the rename touches is rendered and traced again with the edits; each must return the columns it returned before, read from where it read them before, with only the renamed ones under their new name. A rename across files opens VS Code's preview first, with the places it cannot change listed beside the edits (*change by hand*: a use inside a macro's output; *look at*: the old name as text, in a description); after it, one message says how many such places are left, and *Show* goes to each. YAML follows by key: column entries, key settings, test arguments, `relationships` fields. A model or macro rename is found by name, not proven, and says so. What cannot be proven is refused with the reason and the place.
 
+**Refactor File** writes a model in the project's house style, each change proven first (see [House style](#house-style)).
+
 Renaming a model file in the explorer updates every `ref` to it. The light bulb offers *Expand `*` to N columns*, adding the table name to columns, and adding columns or an entry to the model's YAML; *Refactor* lists them all, the ones that cannot be done greyed out with their reason.
+
+## House style
+
+A model that came over from another system has `nvl`, `cast( as )`, `<>` and aliases without `as`. Above its first line a lens says `House style · 16 changes`; **Refactor File** (*dbt S2: Refactor File*, from the lens, the editor's context menu of a model, the Command Palette, or the *Refactor* menu of the light bulb) shows VS Code's Refactor Preview with the file before and after, writes nothing before *Apply*, and one undo takes it back. A message then says what was done, `Refactored customer_orders.sql: 16 changes by 8 rules. It returns the same 6 columns from the same inputs.`, and *Show Report* lists what changed per rule, what was left as it was and why, and what is left for you to decide.
+
+**A change that cannot be proven to keep the model's meaning is not made; it is named, with the reason.** The rules are of three kinds, and *Explain <rule>* (the light bulb on a finding, or *dbt S2: Explain Lint Rule*) says what each one does, why, and when it leaves a place.
+
+- **Wording rules** write one of two spellings of the same thing in the other. Each step is proven on the tree: the compiled SQL before and after must be the same query once both spellings are written one way, and a step that differs in anything else is dropped and named. Before a pair was made a rule, SingleStore was asked (`server/crates/s2-live/tests/style_spellings.rs`): the two returned the same type and the same value for every pair of types of the matrix.
+- **Structure rules** change the shape of the query. Each step renders the model again with the change and traces it: it must return the same columns, in the same order, each read from the same columns of the same inputs. Types are not checked against SingleStore yet, and the report says so (`Types were not checked: dbt S2 is offline.`).
+- **Rules to decide** only find: the other spelling may mean something else. They are information in *Problems*, the light bulb offers the one-edit fix with a title that says what changes in meaning, and Refactor File never makes it.
+
+| Rule | Rewrites | Leaves |
+|---|---|---|
+| `not-equal` | `<>` to `!=` | |
+| `alias-as` | an alias of a column or a table without `as` to one with | |
+| `join-type` | `join` to `inner join` | `left join`, `cross join`, … |
+| `cast-operator` | `cast(x as t)` and `convert(x, t)` to `x :> t`, with parentheses around `x` unless it is a name, a literal, a call or in parentheses already | `convert(x using …)`; every type but `date`, `datetime` and `time`: `cast(x as char(10))` returns a varchar and `x :> char(10)` a char, a value too big for `decimal` is kept at the most the type holds by `cast` and stops `:>` with an error, `:> signed` is refused and `cast(x as double)` too |
+| `coalesce` | `nvl(a, b)` and `ifnull(a, b)` to `coalesce(a, b)` | |
+| `function-names` | `lcase`, `ucase` to `lower`, `upper`; `character_length` to `char_length`; `now()`, `curdate()`, `curtime()` to `current_timestamp()`, `current_date()`, `current_time()` (an argument is kept: `now(6)`); a bare `current_timestamp`, `current_date`, `current_time` gets `()` | |
+| `type-names` | in a cast: `dec` to `decimal`, `real` to `double`; after `:>` also `numeric` and `fixed` | `numeric` and `fixed` inside `cast` and `convert`: SingleStore refuses them there |
+| `comment-remove` | a comment, in SQL or in Jinja (`{# … #}`), that starts with a text of `remove_comments_starting_with`, with its line when nothing else is on it | everything when the project names no text |
+| `case-over-if` (structure) | `if(c, a, b)` to `case when c then a else b end` | |
+| `length-bytes` (decide) | finds `length(x)`: it counts bytes, `char_length(x)` counts characters | fix: *Use char_length (counts characters)* |
+| `pipes-concat` (decide) | finds `a \|\| b`: it joins text only when the session's `sql_mode` holds `PIPES_AS_CONCAT`, otherwise it is OR | fix: *Write concat(a, b)* |
+| `join-using` (decide) | finds `using (…)` | fix: *Write `on`*, when the model still returns the same columns |
+| `comma-join` (decide) | finds tables separated by a comma | fix: *Write cross join* |
+| `union-distinct` (decide) | finds `union` with neither `all` nor `distinct` | fixes: *union all (keeps duplicate rows)*, *union distinct (says what it does)* |
+| `avoid-function` (decide) | finds a function of the project's `avoid_functions`, with the project's own reason and replacement | none |
+
+A place that is written by a macro, or inside a Jinja block (`{% if %}`), is left with the reason, and so are places the file does not write. Text the refactor writes follows the file: the case of its SQL words (lower when it has none). The rules `imports-first`, `subquery-to-cte`, `final-cte`, `qualify-columns`, `relation-to-ref` and `case-over-decode` are named in the rules table and in `dbt_s2.yml`, and come in the next version.
+
+**The findings.** A model that is open gets a hint where a wording or structure rule would change something, and information where the author decides. The light bulb on a finding offers *Fix: …*, *Fix all <rule> in this file* and *Explain <rule>*; a fix that cannot be made here (inside a Jinja block, for instance) is greyed out in the *Refactor* menu with its reason. Every fix is proven as the file refactor is. The setting `dbtS2.style.enabled` (default true) turns the findings and the lens off; *Refactor File* works either way. A rule is switched off for your editor in `dbtS2.lint.disabledRules`, for one model with `meta: {dbt_s2: {allow: [coalesce]}}`, and for everyone in the project file.
+
+**The project file** `dbt_s2.yml`, next to `dbt_project.yml`, holds what the project's own style asks for; everything in it is optional, and a change takes effect on save, without a restart.
+
+```yaml
+# The house style of this project for dbt S2: Refactor File and the style findings.
+style:
+  off: [union-distinct]            # rules this project does not want
+  final_cte: final                 # the name of the last CTE
+  imports:
+    style: macro                   # cte (the default) or macro
+    macro: import_inputs           # the macro to call; its one argument is a list
+    entries:                       # how one input is written in that list
+      ref: '"{model}"'
+      ref_as: '{"input": "{model}", "alias": "{alias}"}'
+      source: '{"input": "{table}", "source": "{source}"}'
+      source_as: '{"input": "{table}", "source": "{source}", "alias": "{alias}"}'
+  remove_comments_starting_with:
+    - "Migrated from:"
+  avoid_functions:
+    - name: str_to_date
+      use: to_date
+      because: its result is a binary type
+```
+
+An unknown key, an unknown rule or a value of the wrong kind is a problem on its own line of the file, with what is allowed and the nearest name, and the rest of the file applies. There are no regular expressions and no paths in it: it comes from a repository, and what it says is shown as plain text. `final_cte` and `imports` are read and checked now and used by the structure rules of the next version.
 
 ## Running dbt
 
@@ -150,7 +213,8 @@ All settings are optional; a fresh checkout works with none.
 | `dbtS2.dbt.path` | `dbt` on `PATH` | The `dbt` the run commands start. |
 | `dbtS2.dbt.buildArgs` | none | Extra arguments for every run, after the ones dbt S2 gives; a flag here wins over dbt S2's (`["--defer", "--state", "prod-artifacts"]`). When a workspace sets a target here (`--target` or `-t`), dbt S2 asks before the first dbt command in that folder, and again for another target. |
 | `dbtS2.lineage.depth` | 1 | Models shown on each side of the centre when the Lineage panel opens. |
-| `dbtS2.lint.disabledRules` | none | Lint rules that are not reported in this workspace, by id: `["shard-key", "select-star"]`. Takes effect at once. |
+| `dbtS2.lint.disabledRules` | none | Lint rules and style rules that are not reported in this workspace, by id: `["shard-key", "select-star", "union-distinct"]`. A style rule that is off is not applied by Refactor File either. Takes effect at once. |
+| `dbtS2.style.enabled` | true | The house style's findings (hints and information on a model, with their light bulb fixes) and the *House style* lens. *Refactor File* works either way. Takes effect at once. |
 | `dbtS2.server.path` | bundled or downloaded binary | Path to another `dbt-s2` binary; else the bundled one, else the one dbt S2 downloaded, else `dbt-s2` on `PATH`. |
 | `dbtS2.server.autoDownload` | true | Download the server when it first starts, and the SingleStore driver when you first go live. Off: only *dbt S2: Download Server and SingleStore Driver* downloads them. |
 | `dbtS2.server.downloadBaseUrl` | the releases of `jimvekemans/dbt-s2` on GitHub | Where the downloads come from, for a mirror: an https address of the folder that holds the `v<version>` folders of the release files (`http` only to this computer). |
@@ -319,6 +383,8 @@ dbt-s2 chunks customer_orders --project . [--format json]
 
 ## Known limits
 
+- **The house style is not checked against SingleStore's types yet.** Refactor File proves each change on the tree or by tracing the model again, and the report says `Types were not checked`; live, `case-over-if` can widen a decimal by one digit where one branch is an integer and the other a decimal (`if` and `case` were measured to differ there). The lens counts the places the rules find; the message after *Apply* counts the places of the steps that held, so it can be lower, and the report says which step was dropped.
+- **`cast-operator` rewrites `date`, `datetime` and `time` casts only**, and `type-names` leaves `numeric` and `fixed` inside `cast`: SingleStore does not return the same thing for the other casts (see [House style](#house-style)); they are named in the report, not changed.
 - **A preview needs the sources and seeds it reads.** A missing source or seed stops it, with the command that loads a seed. A missing upstream model is read from the shared build or computed on the fly, at most 20 of them; a model that cannot be computed, or a 21st, stops it with the `dbt run --select …` line that builds them.
 - **Explain of a model whose missing upstream models are long to compute can pass the time limit.** The editor then says `Stopped after 60 s, the time limit in dbtS2.live.timeoutSeconds. The statement was cancelled on the server.` (60 s unless you changed the setting), and there is no plan. In a terminal, `dbt-s2 explain` does not say which upstream models it computed on the fly.
 - **A scratch `ref` to a model that is not built gets SingleStore's own answer.** The `ref` is filled in with the model's table, and nothing computes the model on the fly, as a preview does: the answer is `Table '…' doesn't exist (SingleStore 1146)`.

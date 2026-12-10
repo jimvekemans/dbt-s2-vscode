@@ -39,11 +39,13 @@ export class FileRefactorings implements vscode.Disposable {
     if (!uri || !server) return this.say(NOT_A_MODEL, "");
     const params: RefactorFileParams = { uri: uri.toString() };
     const result = await server.request<RefactorFileResult>(REFACTOR_FILE, params);
+    this.projects.output.appendLine(`[dbt S2] ${server.name}: Refactor File ${uri.fsPath}: ${result.outcome}, ${result.places} places by ${result.rules} rules`);
     if (result.outcome !== "changes") return this.say(result.message, result.outcome === "nothingProven" ? result.report : "", result.outcome === "notCompiling");
     const edit = await server.toPreviewEdit(result.edit as Parameters<typeof server.toPreviewEdit>[0], PREVIEW_NOTE);
     if (!edit) return;
     // Resolves once the preview is applied; false when it is discarded.
     const applied = await vscode.workspace.applyEdit(edit, { isRefactoring: true });
+    this.projects.output.appendLine(`[dbt S2] ${server.name}: the preview was ${applied ? "applied" : "discarded"}`);
     if (applied) this.say(result.message, result.report);
   }
 

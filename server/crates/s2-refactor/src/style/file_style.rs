@@ -83,7 +83,9 @@ fn blank_jinja_and_strings(template: &str) -> String {
 
 fn detect_word_case(sql: &str) -> WordCase {
     let (mut lower, mut upper) = (0, 0);
-    for word in sql.split(|character: char| !character.is_alphanumeric() && character != '_') {
+    for word in
+        sql.split(|character: char| !character.is_alphanumeric() && character != '_')
+    {
         if !SQL_WORDS.contains(&word.to_lowercase().as_str()) {
             continue;
         }
@@ -144,18 +146,29 @@ mod tests {
 
     #[test]
     fn a_file_writes_its_sql_words_in_lower_case_unless_it_writes_them_in_upper_case() {
-        assert_eq!(FileStyle::detect("select a from t where a = 1").words, WordCase::Lower);
-        assert_eq!(FileStyle::detect("SELECT a FROM t WHERE a = 1").words, WordCase::Upper);
+        assert_eq!(
+            FileStyle::detect("select a from t where a = 1").words,
+            WordCase::Lower
+        );
+        assert_eq!(
+            FileStyle::detect("SELECT a FROM t WHERE a = 1").words,
+            WordCase::Upper
+        );
         assert_eq!(FileStyle::detect("").words, WordCase::Lower);
         // Words in a text value and in Jinja are not the file's words.
-        let template = "select 'SELECT FROM WHERE', a from {{ ref('FROM') }} where a > 1";
+        let template =
+            "select 'SELECT FROM WHERE', a from {{ ref('FROM') }} where a > 1";
         assert_eq!(FileStyle::detect(template).words, WordCase::Lower);
     }
 
     #[test]
-    fn the_indent_is_the_step_the_file_makes_most_often_and_four_spaces_when_it_has_none() {
+    fn the_indent_is_the_step_the_file_makes_most_often_and_four_spaces_when_it_has_none()
+     {
         assert_eq!(FileStyle::detect("select 1").indent, "    ");
-        assert_eq!(FileStyle::detect("with a as (\n  select 1\n)\nselect 1").indent, "  ");
+        assert_eq!(
+            FileStyle::detect("with a as (\n  select 1\n)\nselect 1").indent,
+            "  "
+        );
         let tabs = "with a as (\n\tselect 1\n)\nselect 1";
         assert_eq!(FileStyle::detect(tabs).indent, "\t");
         let aligned = "select a,\n       b\nfrom (\n    select 1\n) as t";

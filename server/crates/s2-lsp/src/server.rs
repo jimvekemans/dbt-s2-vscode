@@ -74,7 +74,6 @@ use crate::format::{
 };
 use crate::hover::{HoverInput, Problems, describe_declared_name, find_card};
 use crate::lint::{prepare_chunk_lens, prepare_explain_actions};
-use crate::style::prepare_style_lens;
 use crate::live::{
     LiveState, MetaCommand, describe_connection_target, find_target, prepare_response,
     spawn_meta_worker,
@@ -104,9 +103,8 @@ use crate::protocol::{
     FormatDocumentParams, FormatDocumentResult, GoLiveParams, ImpactReportParams,
     LintOptions, MapDirection, MapRangeParams, MappedRanges, NeighbourhoodParams,
     NoLineage, NoLineageReason, PlaceholderInfo, PreviewParams, RefactorFileParams,
-    RuleExplanation,
-    StatementLog, StatusParams, StatusPhase, TextAnalysedOutcome, TextAnalysedParams,
-    TextPosition, TextRange, TraceLevelParams, command, method,
+    RuleExplanation, StatementLog, StatusParams, StatusPhase, TextAnalysedOutcome,
+    TextAnalysedParams, TextPosition, TextRange, TraceLevelParams, command, method,
 };
 use crate::reading::{
     ModelView, OnScreen, gather_colours, gather_document_links, gather_folding_ranges,
@@ -129,6 +127,7 @@ use crate::scratch_file_run::plan_run;
 use crate::scratch_run::{
     ScratchStatement, find_scratch_statement, gather_scratch_statements,
 };
+use crate::style::prepare_style_lens;
 use crate::symbols::answer_workspace_symbols;
 use crate::waiting::{Moment, select_published};
 use crate::worker::{
@@ -582,7 +581,9 @@ fn handle_message(
         }
         Message::Notification(note) if note.method == method::EDITOR_OPTIONS => {
             match serde_json::from_value::<EditorOptions>(note.params) {
-                Ok(options) => apply_editor_options(connection, state, commands, options),
+                Ok(options) => {
+                    apply_editor_options(connection, state, commands, options)
+                }
                 Err(error) => {
                     let params = LogMessageParams {
                         typ: MessageType::WARNING,
@@ -669,7 +670,9 @@ fn handle_message(
 /// The project's `dbt_s2.yml`, next to its `dbt_project.yml`: no model reads it, so a
 /// save of it does not read the project again.
 fn is_project_style_file(state: &State, file: &std::path::Path) -> bool {
-    let named = file.file_name().is_some_and(|name| name == s2_refactor::PROJECT_FILE_NAME);
+    let named = file
+        .file_name()
+        .is_some_and(|name| name == s2_refactor::PROJECT_FILE_NAME);
     named
         && state
             .analysis

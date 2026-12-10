@@ -147,7 +147,8 @@ fn copy_directory(from: &Path, to: &Path) {
 // ---- the goldens ----------------------------------------------------------------------
 
 fn golden(section: &str, index: usize) -> String {
-    let text = std::fs::read_to_string(fixtures().join("edit/goldens/style.md")).unwrap();
+    let text =
+        std::fs::read_to_string(fixtures().join("edit/goldens/style.md")).unwrap();
     let part = text
         .split(&format!("\n## {section}\n"))
         .nth(1)
@@ -286,14 +287,20 @@ impl Client {
 
     fn response(&mut self, id: &RequestId) -> Result<Value, ResponseError> {
         loop {
-            if let Some(position) = self.responses.iter().position(|found| found.id == *id) {
+            if let Some(position) =
+                self.responses.iter().position(|found| found.id == *id)
+            {
                 return self.responses.remove(position).response_result;
             }
             self.receive();
         }
     }
 
-    fn try_request(&mut self, method: &str, params: Value) -> Result<Value, ResponseError> {
+    fn try_request(
+        &mut self,
+        method: &str,
+        params: Value,
+    ) -> Result<Value, ResponseError> {
         let id = self.send_request(method, params);
         self.response(&id)
     }
@@ -312,7 +319,8 @@ impl Client {
                 note.method == "dbtS2/status" && note.params["phase"] == phase
             });
             if found {
-                self.notifications.retain(|note| note.method != "dbtS2/status");
+                self.notifications
+                    .retain(|note| note.method != "dbtS2/status");
                 return;
             }
             assert!(Instant::now() < deadline, "no `{phase}` status");
@@ -332,7 +340,11 @@ impl Client {
     }
 
     /// The newest diagnostics of a file once `ready` says they are what is wanted.
-    fn wait_for_diagnostics(&mut self, relative: &str, ready: impl Fn(&[Value]) -> bool) -> Vec<Value> {
+    fn wait_for_diagnostics(
+        &mut self,
+        relative: &str,
+        ready: impl Fn(&[Value]) -> bool,
+    ) -> Vec<Value> {
         let uri = self.uri(relative);
         let deadline = Instant::now() + Duration::from_secs(120);
         loop {
@@ -341,13 +353,22 @@ impl Client {
                 .iter()
                 .rev()
                 .find(|note| {
-                    note.method == "textDocument/publishDiagnostics" && note.params["uri"] == uri
+                    note.method == "textDocument/publishDiagnostics"
+                        && note.params["uri"] == uri
                 })
-                .map(|note| note.params["diagnostics"].as_array().cloned().unwrap_or_default());
+                .map(|note| {
+                    note.params["diagnostics"]
+                        .as_array()
+                        .cloned()
+                        .unwrap_or_default()
+                });
             if let Some(found) = newest.filter(|found| ready(found)) {
                 return found;
             }
-            assert!(Instant::now() < deadline, "no such diagnostics for {relative}");
+            assert!(
+                Instant::now() < deadline,
+                "no such diagnostics for {relative}"
+            );
             self.receive();
         }
     }
@@ -378,8 +399,16 @@ impl Client {
         self.notifications
             .iter()
             .rev()
-            .find(|note| note.method == "textDocument/publishDiagnostics" && note.params["uri"] == uri)
-            .map(|note| note.params["diagnostics"].as_array().cloned().unwrap_or_default())
+            .find(|note| {
+                note.method == "textDocument/publishDiagnostics"
+                    && note.params["uri"] == uri
+            })
+            .map(|note| {
+                note.params["diagnostics"]
+                    .as_array()
+                    .cloned()
+                    .unwrap_or_default()
+            })
             .unwrap_or_default()
     }
 
@@ -388,7 +417,12 @@ impl Client {
         self.request("dbtS2/refactorFile", json!({"uri": uri}))
     }
 
-    fn code_actions(&mut self, relative: &str, range: &Value, context: Value) -> Vec<Value> {
+    fn code_actions(
+        &mut self,
+        relative: &str,
+        range: &Value,
+        context: Value,
+    ) -> Vec<Value> {
         let found = self.request(
             "textDocument/codeAction",
             json!({"textDocument": {"uri": self.uri(relative)}, "range": range, "context": context}),
@@ -429,7 +463,11 @@ fn apply_workspace_edit(text: &str, edit: &Value) -> String {
                     end["character"].as_u64().unwrap() as u32,
                 )
             };
-            edits.push((at(&range["start"]), at(&range["end"]), found["newText"].as_str().unwrap().to_string()));
+            edits.push((
+                at(&range["start"]),
+                at(&range["end"]),
+                found["newText"].as_str().unwrap().to_string(),
+            ));
         }
     }
     edits.sort();
@@ -469,16 +507,25 @@ fn refactor_file_answers_with_the_golden_text_report_and_message() {
     assert_eq!(answer["outcome"], "changes", "{answer}");
     assert_eq!(answer["message"], golden("messages", 0));
     assert_eq!(answer["report"], golden("report", 0));
-    assert_eq!((answer["places"].as_u64(), answer["rules"].as_u64()), (Some(16), Some(8)));
+    assert_eq!(
+        (answer["places"].as_u64(), answer["rules"].as_u64()),
+        (Some(16), Some(8))
+    );
     let before = client.text("models/marts/customer_orders.sql");
     let after = apply_workspace_edit(&before, &answer["edit"]);
-    let wanted = std::fs::read_to_string(fixtures().join("edit/style/customer_orders.after.sql")).unwrap();
+    let wanted = std::fs::read_to_string(
+        fixtures().join("edit/style/customer_orders.after.sql"),
+    )
+    .unwrap();
     assert_eq!(after, wanted);
     // The preview: one group, which names the change and counts it.
     let annotations = answer["edit"]["changeAnnotations"].as_object().unwrap();
     assert_eq!(annotations.len(), 1);
     let group = annotations.values().next().unwrap();
-    assert_eq!(group["label"], "Refactor File to the house style: 16 changes by 8 rules");
+    assert_eq!(
+        group["label"],
+        "Refactor File to the house style: 16 changes by 8 rules"
+    );
     assert_eq!(group["description"], "16 changes by 8 rules");
     assert_eq!(group["needsConfirmation"], true);
     // Nothing was written.
@@ -492,10 +539,24 @@ fn a_place_in_a_block_and_a_place_a_macro_writes_are_left_with_their_reasons() {
     let answer = client.refactor_file("models/marts/order_blocks.sql");
     assert_eq!(answer["outcome"], "changes", "{answer}");
     assert_eq!(answer["report"], golden("report", 2));
-    let after = apply_workspace_edit(&client.text("models/marts/order_blocks.sql"), &answer["edit"]);
-    assert!(after.contains("{% if target.name == 'dev' %}\n    nvl(o.amount, 0) as amount,"), "{after}");
-    assert!(after.contains("{{ upper_status('o.status') }} as status_upper"), "{after}");
-    assert!(after.contains("coalesce(o.customer_id, 0) as customer_id") || after.contains("coalesce("), "{after}");
+    let after = apply_workspace_edit(
+        &client.text("models/marts/order_blocks.sql"),
+        &answer["edit"],
+    );
+    assert!(
+        after
+            .contains("{% if target.name == 'dev' %}\n    nvl(o.amount, 0) as amount,"),
+        "{after}"
+    );
+    assert!(
+        after.contains("{{ upper_status('o.status') }} as status_upper"),
+        "{after}"
+    );
+    assert!(
+        after.contains("coalesce(o.customer_id, 0) as customer_id")
+            || after.contains("coalesce("),
+        "{after}"
+    );
     assert!(after.contains("o.status != 'cancelled'"), "{after}");
     client.shutdown();
 }
@@ -503,14 +564,23 @@ fn a_place_in_a_block_and_a_place_a_macro_writes_are_left_with_their_reasons() {
 fn an_open_model_gets_hints_a_lens_and_the_fixes_of_the_light_bulb() {
     let mut client = Client::start("lens", &[], json!({}));
     let text = client.open("models/marts/customer_orders.sql");
-    let diagnostics = client.wait_for_diagnostics("models/marts/customer_orders.sql", |found| {
-        found.iter().any(|diagnostic| has_code(diagnostic, "alias-as"))
-    });
-    let style: Vec<&Value> = diagnostics.iter().filter(|d| d["source"] == "dbt S2").collect();
+    let diagnostics =
+        client.wait_for_diagnostics("models/marts/customer_orders.sql", |found| {
+            found
+                .iter()
+                .any(|diagnostic| has_code(diagnostic, "alias-as"))
+        });
+    let style: Vec<&Value> = diagnostics
+        .iter()
+        .filter(|d| d["source"] == "dbt S2")
+        .collect();
     assert_eq!(style.len(), 16, "{style:?}");
     assert!(style.iter().all(|d| d["severity"] == 4), "hints: {style:?}");
     let lenses = client.lenses("models/marts/customer_orders.sql");
-    assert!(lenses.contains(&"House style · 16 changes".to_string()), "{lenses:?}");
+    assert!(
+        lenses.contains(&"House style · 16 changes".to_string()),
+        "{lenses:?}"
+    );
     let coalesce = style.iter().find(|d| has_code(d, "coalesce")).unwrap();
     let fixes = client.code_actions(
         "models/marts/customer_orders.sql",
@@ -519,11 +589,24 @@ fn an_open_model_gets_hints_a_lens_and_the_fixes_of_the_light_bulb() {
     );
     assert_eq!(
         sorted(titles(&fixes)),
-        ["Explain coalesce", "Fix all coalesce in this file", "Fix: write `coalesce`"]
+        [
+            "Explain coalesce",
+            "Fix all coalesce in this file",
+            "Fix: write `coalesce`"
+        ]
     );
-    let fix = fixes.iter().find(|action| action["title"] == "Fix: write `coalesce`").unwrap();
-    let all = fixes.iter().find(|action| action["title"] == "Fix all coalesce in this file").unwrap();
-    let explain = fixes.iter().find(|action| action["title"] == "Explain coalesce").unwrap();
+    let fix = fixes
+        .iter()
+        .find(|action| action["title"] == "Fix: write `coalesce`")
+        .unwrap();
+    let all = fixes
+        .iter()
+        .find(|action| action["title"] == "Fix all coalesce in this file")
+        .unwrap();
+    let explain = fixes
+        .iter()
+        .find(|action| action["title"] == "Explain coalesce")
+        .unwrap();
     assert_eq!(fix["kind"], "quickfix");
     let after = apply_workspace_edit(&text, &fix["edit"]);
     assert_eq!(after, text.replace("nvl(", "coalesce("));
@@ -537,15 +620,22 @@ fn an_open_model_gets_hints_a_lens_and_the_fixes_of_the_light_bulb() {
 fn a_greyed_fix_stands_in_the_refactor_menu_with_its_reason() {
     let mut client = Client::start("greyed", &[], json!({}));
     let text = client.open("models/marts/order_blocks.sql");
-    let diagnostics = client.wait_for_diagnostics("models/marts/order_blocks.sql", |found| {
-        found.iter().filter(|d| d["source"] == "dbt S2").count() >= 3
-    });
+    let diagnostics = client
+        .wait_for_diagnostics("models/marts/order_blocks.sql", |found| {
+            found.iter().filter(|d| d["source"] == "dbt S2").count() >= 3
+        });
     let in_block = diagnostics
         .iter()
         .find(|d| has_code(d, "coalesce") && d["range"]["start"]["line"] == 3)
         .expect("a hint on line 4");
     let (line, character) = position_of(&text, text.find("nvl").unwrap());
-    assert_eq!((in_block["range"]["start"]["line"].as_u64(), in_block["range"]["start"]["character"].as_u64()), (Some(line as u64), Some(character as u64)));
+    assert_eq!(
+        (
+            in_block["range"]["start"]["line"].as_u64(),
+            in_block["range"]["start"]["character"].as_u64()
+        ),
+        (Some(line as u64), Some(character as u64))
+    );
     let light_bulb = client.code_actions(
         "models/marts/order_blocks.sql",
         &in_block["range"],
@@ -560,31 +650,52 @@ fn a_greyed_fix_stands_in_the_refactor_menu_with_its_reason() {
         &in_block["range"],
         json!({"diagnostics": [in_block], "only": ["refactor"]}),
     );
-    let fix = menu.iter().find(|action| action["title"] == "Fix: write `coalesce`").expect("the fix in the menu");
+    let fix = menu
+        .iter()
+        .find(|action| action["title"] == "Fix: write `coalesce`")
+        .expect("the fix in the menu");
     assert_eq!(
         fix["disabled"]["reason"],
         "`nvl` is inside a Jinja block (`{% if … %}`), which can render another text"
     );
-    assert!(menu.iter().any(|action| action["title"] == "Refactor File to the house style" && action["command"]["command"] == "dbtS2.refactorFile"));
+    assert!(menu.iter().any(|action| action["title"]
+        == "Refactor File to the house style"
+        && action["command"]["command"] == "dbtS2.refactorFile"));
     client.shutdown();
 }
 
 fn information_for_the_author_to_decide_is_published_with_its_fixes() {
     let mut client = Client::start("decide", &[], json!({}));
     client.open("models/marts/order_checks.sql");
-    let diagnostics = client.wait_for_diagnostics("models/marts/order_checks.sql", |found| {
-        found.iter().any(|diagnostic| has_code(diagnostic, "join-using"))
-    });
+    let diagnostics =
+        client.wait_for_diagnostics("models/marts/order_checks.sql", |found| {
+            found
+                .iter()
+                .any(|diagnostic| has_code(diagnostic, "join-using"))
+        });
     let information: Vec<&Value> = diagnostics
         .iter()
         .filter(|d| d["source"] == "dbt S2" && d["severity"] == 3)
         .collect();
-    let codes: Vec<&str> = information.iter().map(|d| d["code"].as_str().unwrap()).collect();
+    let codes: Vec<&str> = information
+        .iter()
+        .map(|d| d["code"].as_str().unwrap())
+        .collect();
     assert_eq!(
         codes,
-        ["length-bytes", "pipes-concat", "avoid-function", "comma-join", "union-distinct", "join-using"]
+        [
+            "length-bytes",
+            "pipes-concat",
+            "avoid-function",
+            "comma-join",
+            "union-distinct",
+            "join-using"
+        ]
     );
-    let union = information.iter().find(|d| has_code(d, "union-distinct")).unwrap();
+    let union = information
+        .iter()
+        .find(|d| has_code(d, "union-distinct"))
+        .unwrap();
     let fixes = client.code_actions(
         "models/marts/order_checks.sql",
         &union["range"],
@@ -592,14 +703,21 @@ fn information_for_the_author_to_decide_is_published_with_its_fixes() {
     );
     assert_eq!(
         sorted(titles(&fixes)),
-        ["Explain union-distinct", "union all (keeps duplicate rows)", "union distinct (says what it does)"]
+        [
+            "Explain union-distinct",
+            "union all (keeps duplicate rows)",
+            "union distinct (says what it does)"
+        ]
     );
     client.shutdown();
 }
 
 fn a_problem_in_dbt_s2_yml_is_on_its_line_and_a_change_of_the_file_applies_on_save() {
-    let mistakes = std::fs::read_to_string(fixtures().join("edit/style/dbt_s2_mistakes.yml")).unwrap();
-    let mut client = Client::start("project_file", &[("dbt_s2.yml", &mistakes)], json!({}));
+    let mistakes =
+        std::fs::read_to_string(fixtures().join("edit/style/dbt_s2_mistakes.yml"))
+            .unwrap();
+    let mut client =
+        Client::start("project_file", &[("dbt_s2.yml", &mistakes)], json!({}));
     let problems = client.wait_for_diagnostics("dbt_s2.yml", |found| !found.is_empty());
     assert_eq!(problems.len(), 13, "{problems:?}");
     let golden_text = golden("project file", 0);
@@ -618,10 +736,16 @@ fn a_problem_in_dbt_s2_yml_is_on_its_line_and_a_change_of_the_file_applies_on_sa
         })
         .collect();
     assert_eq!(lines.join("\n"), golden_text);
-    assert!(problems.iter().all(|p| has_code(p, "style-file") && p["severity"] == 2));
+    assert!(
+        problems
+            .iter()
+            .all(|p| has_code(p, "style-file") && p["severity"] == 2)
+    );
     // A saved file that is right: no problem, and `off` applies without a restart.
     client.open("models/marts/order_blocks.sql");
-    client.wait_for_diagnostics("models/marts/order_blocks.sql", |found| found.iter().any(|d| has_code(d, "coalesce")));
+    client.wait_for_diagnostics("models/marts/order_blocks.sql", |found| {
+        found.iter().any(|d| has_code(d, "coalesce"))
+    });
     let right = "style:\n  off: [coalesce]\n";
     std::fs::write(client.root.join("dbt_s2.yml"), right).unwrap();
     let uri = client.uri("dbt_s2.yml");
@@ -638,13 +762,22 @@ fn a_problem_in_dbt_s2_yml_is_on_its_line_and_a_change_of_the_file_applies_on_sa
 }
 
 fn the_setting_turns_off_the_findings_and_the_lens_but_not_refactor_file() {
-    let mut client = Client::start("setting", &[], json!({"style": {"enabled": false}}));
+    let mut client =
+        Client::start("setting", &[], json!({"style": {"enabled": false}}));
     client.open("models/marts/customer_orders.sql");
     client.wait_for_analysis("models/marts/customer_orders.sql");
     let newest = client.newest_diagnostics("models/marts/customer_orders.sql");
-    assert!(!newest.iter().any(|d| d["source"] == "dbt S2" && d["code"] == "alias-as"), "{newest:?}");
+    assert!(
+        !newest
+            .iter()
+            .any(|d| d["source"] == "dbt S2" && d["code"] == "alias-as"),
+        "{newest:?}"
+    );
     let lenses = client.lenses("models/marts/customer_orders.sql");
-    assert!(!lenses.iter().any(|title| title.starts_with("House style")), "{lenses:?}");
+    assert!(
+        !lenses.iter().any(|title| title.starts_with("House style")),
+        "{lenses:?}"
+    );
     let answer = client.refactor_file("models/marts/customer_orders.sql");
     assert_eq!(answer["outcome"], "changes");
     client.shutdown();
@@ -654,9 +787,20 @@ fn explain_answers_for_a_style_rule_and_names_both_kinds_of_rule_when_it_is_unkn
     let mut client = Client::start("explain", &[], json!({}));
     let answer = client.request("dbtS2/explainRule", json!({"rule": "union-distinct"}));
     assert_eq!(answer["rule"], "union-distinct");
-    assert!(answer["text"].as_str().unwrap().starts_with("union-distinct (decide)\n\n"));
-    let refused = client.try_request("dbtS2/explainRule", json!({"rule": "nothing-like-it"})).unwrap_err();
-    assert!(refused.message.contains("chunk-join") && refused.message.contains("not-equal"), "{}", refused.message);
+    assert!(
+        answer["text"]
+            .as_str()
+            .unwrap()
+            .starts_with("union-distinct (decide)\n\n")
+    );
+    let refused = client
+        .try_request("dbtS2/explainRule", json!({"rule": "nothing-like-it"}))
+        .unwrap_err();
+    assert!(
+        refused.message.contains("chunk-join") && refused.message.contains("not-equal"),
+        "{}",
+        refused.message
+    );
     client.shutdown();
 }
 

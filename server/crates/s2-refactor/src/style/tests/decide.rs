@@ -25,7 +25,10 @@ fn length_bytes_finds_length_and_offers_char_length() {
         found[0].what,
         "`length()` counts bytes; `char_length()` counts characters"
     );
-    assert_eq!(found[0].fixes[0].title, "Use char_length (counts characters)");
+    assert_eq!(
+        found[0].fixes[0].title,
+        "Use char_length (counts characters)"
+    );
     assert_eq!(
         fixed(sql, &found[0], 0),
         "select char_length(a), char_length(b), length(a, b) from t"
@@ -93,10 +96,17 @@ fn union_distinct_offers_all_and_distinct() {
     let sql = "select 1 union select 2 union all select 3 union distinct select 4";
     let found = find(UnionDistinct, sql);
     assert_eq!(found.len(), 1);
-    let titles: Vec<&str> = found[0].fixes.iter().map(|fix| fix.title.as_str()).collect();
+    let titles: Vec<&str> = found[0]
+        .fixes
+        .iter()
+        .map(|fix| fix.title.as_str())
+        .collect();
     assert_eq!(
         titles,
-        ["union all (keeps duplicate rows)", "union distinct (says what it does)"]
+        [
+            "union all (keeps duplicate rows)",
+            "union distinct (says what it does)"
+        ]
     );
     assert_eq!(
         fixed(sql, &found[0], 0),
@@ -168,7 +178,10 @@ fn avoid_function_names_the_projects_reason_and_replacement_and_offers_no_edit()
         found[0].what,
         "`str_to_date` is on this project's list of functions to avoid: use `to_date`, because its result is a binary type"
     );
-    assert_eq!(found[1].what, "`sysdate` is on this project's list of functions to avoid");
+    assert_eq!(
+        found[1].what,
+        "`sysdate` is on this project's list of functions to avoid"
+    );
     assert!(found.iter().all(|candidate| candidate.fixes.is_empty()));
 }
 
@@ -182,7 +195,12 @@ fn a_reason_the_project_wrote_cannot_make_markup_in_a_finding() {
         }],
         ..StyleSettings::default()
     };
-    let found = candidates_with(AvoidFunction, "select f(a) from t", WordCase::Lower, &settings);
+    let found = candidates_with(
+        AvoidFunction,
+        "select f(a) from t",
+        WordCase::Lower,
+        &settings,
+    );
     assert_eq!(
         found[0].what,
         "`f` is on this project's list of functions to avoid: use `g`, because it is 'bad' [click](x)"
