@@ -188,19 +188,28 @@ live() {
    for name in SINGLESTORE_HOST SINGLESTORE_PORT SINGLESTORE_USER SINGLESTORE_PASS SINGLESTORE_DB; do
      printf '%s=%s\n' "$name" "${!name}"
    done > "$ws/.env")
+  # Run Selection or File: a repository of three projects, which the steps add to the window, and a window
+  # that is a workspace (a window of one folder reloads when it gains a second one).
+  local extra="$CACHE/work/live/extra" project
+  rm -rf "$extra" && mkdir -p "$extra/repo/team" "$extra/elsewhere"
+  for project in a team/b team/c; do
+    fresh_copy "$REPO/server/fixtures/live_shop" "$extra/repo/$project"
+    cp "$ws/.env" "$extra/repo/$project/.env"
+  done
+  printf '{"folders":[{"path":"live_shop"}]}\n' > "$CACHE/work/live/live.code-workspace"
   rm -rf "$CACHE/xdg-live" "$CACHE/home/.cache/dbt-s2"
-  run live "$ws" "" "$CACHE/xdg-live" \
+  run live "$CACHE/work/live/live.code-workspace" "" "$CACHE/xdg-live" \
     --network "container:${SINGLESTORE_CONTAINER:-singlestore}" \
     -e E2E_SETTINGS='{"window.dialogStyle":"custom"}' -e E2E_DRIVER=1 \
     -e E2E_LIVE_HOST="$SINGLESTORE_HOST" -e E2E_LIVE_PORT="$SINGLESTORE_PORT" -e E2E_LIVE_USER="$SINGLESTORE_USER" \
-    -e E2E_LIVE_ALIAS_HOST="$loopback" -e E2E_LIVE_SCALE_DB="$scale" || code=$?
+    -e E2E_LIVE_ALIAS_HOST="$loopback" -e E2E_LIVE_SCALE_DB="$scale" -e E2E_LIVE_EXTRA="$extra" || code=$?
 
   # Everything the run wrote, except the .env it was given: the password must be in none of it.
   local hits
   hits="$(grep -rlaF -f <(printf '%s\n' "$SINGLESTORE_PASS") --exclude=.env \
-      "$REPORTS/live" "$CACHE/state-live" "$CACHE/xdg-live" "$CACHE/home" "$ws" 2>/dev/null | wc -l)"
+      "$REPORTS/live" "$CACHE/state-live" "$CACHE/xdg-live" "$CACHE/home" "$ws" "$extra" 2>/dev/null | wc -l)"
   local searched
-  searched="$(find "$REPORTS/live" "$CACHE/state-live" "$CACHE/xdg-live" "$CACHE/home" "$ws" -type f ! -name .env 2>/dev/null | wc -l)"
+  searched="$(find "$REPORTS/live" "$CACHE/state-live" "$CACHE/xdg-live" "$CACHE/home" "$ws" "$extra" -type f ! -name .env 2>/dev/null | wc -l)"
   echo "    password search: $hits of $searched files written by the run contain it"
   [ "$hits" = 0 ] || code=1
   return $code

@@ -706,6 +706,60 @@ async function editorChecks() {
     }
   });
 
+  // ---- loose SQL files: each goes to exactly one project, the nearest ----
+  /** The servers that analysed each document, from the first one on. */
+  const analysedBy = new Map();
+  const watchAnalysed = () => {
+    for (const s of api.projects.all()) {
+      s.onDidAnalyse((p) => {
+        if (!analysedBy.has(p.uri)) analysedBy.set(p.uri, new Set());
+        analysedBy.get(p.uri).add(s.projectDir);
+      });
+    }
+  };
+  const looseText = "select * from {{ ref('no_such_model') }};\nselect upper(customer_bk), count(*) from {{ ref('hub_customer') }};\n";
+  /** One server told it analysed the file; the hover on a model name and the problems come once. */
+  const checkOneAnswer = async (file, expectedProject) => {
+    const ed = await openAbs(file);
+    const uri = ed.document.uri;
+    await waitFor(() => analysedBy.get(uri.toString())?.size >= 1, 120000, `a server to analyse ${path.basename(file)}`);
+    await sleep(2500);
+    const route = api.projects.routeFor(ed.document);
+    check(route?.scratch === true && route.server.projectDir === expectedProject, `${file} goes to ${route?.server.projectDir}, scratch ${route?.scratch}`);
+    const servers = [...(analysedBy.get(uri.toString()) ?? [])];
+    check(servers.length === 1 && servers[0] === expectedProject, `analysed by ${JSON.stringify(servers)}`);
+    const pos = new vscode.Position(1, looseText.split("\n")[1].indexOf("upper") + 2);
+    const hovers = await waitFor(async () => {
+      const found = await vscode.commands.executeCommand("vscode.executeHoverProvider", uri, pos);
+      return found?.length ? found : undefined;
+    }, 30000, "a hover on the function upper");
+    await sleep(1500);
+    const again = await vscode.commands.executeCommand("vscode.executeHoverProvider", uri, pos);
+    check(hovers.length === 1 && again.length === 1, `${hovers.length} then ${again.length} hover cards`);
+    const problems = vscode.languages.getDiagnostics(uri).map((d) => `${d.source}: ${d.message}`);
+    check(problems.length >= 1 && new Set(problems).size === problems.length, `problems: ${JSON.stringify(problems)}`);
+    const line = await statusTooltipLine(`Scratch SQL: names come from the project ${path.basename(expectedProject)}.`);
+    check(line, "the status bar's tooltip does not name the project");
+    return { servers, hover: hoverText(hovers).split("\n")[0], problems, tooltip: line, shot: shot(`loose file ${path.basename(path.dirname(file))}`) };
+  };
+
+  await step("a loose file among two projects goes to the nearest, and one server answers it: one hover card, one set of problems", async () => {
+    watchAnalysed();
+    const notes = path.join(ws, "notes");
+    fs.mkdirSync(notes, { recursive: true });
+    fs.writeFileSync(path.join(notes, "checks.sql"), looseText);
+    // /ws/one and /ws/two are equally near: the first in the window's order.
+    return checkOneAnswer(path.join(notes, "checks.sql"), one);
+  });
+
+  await step("a file outside every workspace folder goes to the nearest project too", async () => {
+    const outside = path.join(path.dirname(ws), "elsewhere");
+    fs.mkdirSync(outside, { recursive: true });
+    fs.writeFileSync(path.join(outside, "checks.sql"), looseText);
+    check(!vscode.workspace.workspaceFolders.some((f) => path.join(outside, "checks.sql").startsWith(f.uri.fsPath + path.sep)), "the file is inside a workspace folder");
+    return checkOneAnswer(path.join(outside, "checks.sql"), one);
+  });
+
   await step("close during indexing (checked after exit: no server left running)", async () => {
     void vscode.commands.executeCommand("dbtS2.reindex");
     await sleep(50);
@@ -1561,6 +1615,225 @@ async function liveChecks() {
     const sent = interactive((await statementLog()).slice(before));
     check(sent.length === 0, `the statement log gained: ${JSON.stringify(sent)}`);
     return { said: oneSpace(said), shots: [inputShot, shotName] };
+  });
+
+  // ---- Run Selection or File (Shift+Enter): a repository of three projects joins the window; the extra folder holds one and the loose files ----
+  const extra = process.env.E2E_LIVE_EXTRA;
+  const repo = extra && path.join(extra, "repo");
+  const projectDir = (relative) => path.join(repo, relative);
+  const loose = { team: path.join(repo ?? "", "team"), outside: path.join(extra ?? "", "elsewhere") };
+  const openLoose = async (file) => vscode.window.showTextDocument(await vscode.workspace.openTextDocument(file), { viewColumn: vscode.ViewColumn.One, preview: false });
+  const runFileKey = () => pressKeys("Enter", "Enter", 13, SHIFT);
+  const analysedBy = new Map();
+  const tabsOfRun = () => inResults("(d) => [...d.querySelectorAll('[role=tab]')].map(t => t.innerText.trim())");
+  const openEntryHeader = () => inResults("(d) => d.querySelector('.entry-header')?.innerText ?? ''");
+
+  /** The statement log is the server's own: its entries, oldest first, read from the file the server names. */
+  const logOf = async (server) => {
+    const { exists, path: logFile } = await server.request("dbtS2/statementLog");
+    if (!exists) return [];
+    return fs
+      .readFileSync(logFile, "utf8")
+      .split(/^-- \d{4}-\d\d-\d\d \d\d:\d\d:\d\d UTC · /m)
+      .slice(1)
+      .map((entry) => {
+        const [head, ...sql] = entry.split("\n");
+        return { channel: head.split(" · ")[0], head, sql: sql.join("\n").trim() };
+      });
+  };
+
+  /** Goes live for the project of the file in front; the yes for going live was kept, so nothing is asked. */
+  const goLiveHere = async (server) => {
+    if (server.status?.connection.phase === "live") return;
+    void vscode.commands.executeCommand("dbtS2.goLive");
+    await waitFor(async () => {
+      const dialog = await dialogShown();
+      if (dialog) await clickDialogButton("Go live");
+      return server.status?.connection.phase === "live";
+    }, 120000, `${server.name} to be live`);
+  };
+
+  await step("32 a repository of three projects joins the window: a loose file goes to the nearest one, and one server answers it", async () => {
+    check(extra, "E2E_LIVE_EXTRA is not set: scripts/e2e.sh live makes the repository");
+    check(vscode.workspace.updateWorkspaceFolders(1, 0, { uri: vscode.Uri.file(repo) }), "the window did not take the repository as a folder");
+    await waitFor(() => api.projects.all().length === 4, 60000, "the three projects of the repository");
+    for (const s of api.projects.all()) {
+      s.onDidAnalyse((p) => {
+        if (!analysedBy.has(p.uri)) analysedBy.set(p.uri, new Set());
+        analysedBy.get(p.uri).add(s.projectDir);
+      });
+    }
+    // team/b and team/c are equally near: the first in the window's order.
+    const file = path.join(loose.team, "problems.sql");
+    const text = "select * from {{ ref('no_such_model') }};\nselect upper(order_id), count(*) from {{ ref('stg_orders') }};\n";
+    fs.writeFileSync(file, text);
+    const ed = await openLoose(file);
+    await waitFor(() => analysedBy.get(ed.document.uri.toString())?.size >= 1, 180000, "a server to analyse the loose file");
+    await sleep(2500);
+    const route = api.projects.routeFor(ed.document);
+    check(route?.scratch === true && route.server.projectDir === projectDir("team/b"), `the loose file goes to ${route?.server.projectDir}, scratch ${route?.scratch}`);
+    const servers = [...analysedBy.get(ed.document.uri.toString())];
+    check(servers.length === 1 && servers[0] === projectDir("team/b"), `analysed by ${JSON.stringify(servers)}`);
+    const position = new vscode.Position(1, text.split("\n")[1].indexOf("upper") + 2);
+    const hovers = await waitFor(async () => {
+      const found = await vscode.commands.executeCommand("vscode.executeHoverProvider", ed.document.uri, position);
+      return found?.length ? found : undefined;
+    }, 60000, "a hover on the function upper");
+    await sleep(1500);
+    const again = await vscode.commands.executeCommand("vscode.executeHoverProvider", ed.document.uri, position);
+    check(hovers.length === 1 && again.length === 1, `${hovers.length} then ${again.length} hover cards`);
+    const problems = vscode.languages.getDiagnostics(ed.document.uri).map((d) => `${d.source}: ${d.message}`);
+    check(problems.length >= 1 && new Set(problems).size === problems.length, `problems: ${JSON.stringify(problems)}`);
+    const tooltip = await statusTooltipLine("Scratch SQL: names come from the project b.");
+    check(tooltip, "the status bar's tooltip does not name the project");
+    // A model of a project is no scratch SQL, and not the loose file's.
+    const model = await openLoose(path.join(projectDir("a"), "models/marts/order_payments.sql"));
+    const modelRoute = api.projects.routeFor(model.document);
+    check(modelRoute?.scratch === false && modelRoute.server.projectDir === projectDir("a"), `a model goes to ${modelRoute?.server.projectDir}, scratch ${modelRoute?.scratch}`);
+    await openLoose(file);
+    return { servers, hover: hoverText(hovers).split("\n")[0], problems, tooltip, shot: shot("32 loose file among three projects") };
+  });
+
+  await step("33 a file outside the window goes to the nearest project, and runs there with Shift+Enter", async () => {
+    fs.mkdirSync(loose.outside, { recursive: true });
+    const file = path.join(loose.outside, "checks.sql");
+    fs.writeFileSync(file, "select order_id, amount\nfrom {{ ref('stg_orders') }}\norder by order_id;\nselect * from {{ ref('stg_payments') }} order by order_id;\n");
+    check(!vscode.workspace.workspaceFolders.some((f) => file.startsWith(f.uri.fsPath + path.sep)), "the file is inside a workspace folder");
+    const ed = await openLoose(file);
+    // Nearest: shares the extra folder with the projects of the repository, and only /work with live_shop; the first of the three is a.
+    await waitFor(() => api.projects.routeFor(ed.document), 20000, "a route for the file");
+    const route = api.projects.routeFor(ed.document);
+    check(route.scratch === true && route.server.projectDir === projectDir("a"), `the file goes to ${route.server.projectDir}`);
+    await waitFor(() => analysedBy.get(ed.document.uri.toString())?.size >= 1, 180000, "a server to analyse the file");
+    await sleep(2500);
+    const servers = [...analysedBy.get(ed.document.uri.toString())];
+    check(servers.length === 1 && servers[0] === projectDir("a"), `analysed by ${JSON.stringify(servers)}`);
+    await waitFor(() => route.server.status?.phase === "ready", 120000, "project a to be ready");
+    await goLiveHere(route.server);
+    // Going live opens its report in front of the file.
+    await openLoose(file);
+    const lenses = await waitFor(async () => {
+      const found = await vscode.commands.executeCommand("vscode.executeCodeLensProvider", ed.document.uri, 10);
+      const titles = (found ?? []).map((l) => l.command?.title).filter(Boolean);
+      return titles.includes("Run") ? titles : undefined;
+    }, 60000, "the Run lens of the file outside the window");
+    const front = vscode.window.activeTextEditor;
+    check(front?.document.uri.fsPath === file, `the file is not in front: ${front?.document.uri.fsPath}`);
+    front.selection = new vscode.Selection(0, 0, 0, 0);
+    await runFileKey();
+    const header = await waitForHeader((h) => /^checks\.sql · 2 statements · default · 2 returned rows · [\d.]+ s$/.test(h), 90000, "the header of the run of the whole file");
+    await settled();
+    const tabs = await tabsOfRun();
+    check(tabs.length === 2 && tabs.every((t, i) => new RegExp(`^${i + 1} · \\d[\\d,]* rows?$`).test(t)), `the strip reads ${JSON.stringify(tabs)}`);
+    return { servers, lenses, header, tabs, shot: shot("33 file outside the window, run") };
+  });
+
+  const pointsAtStatement = (ed, line) => ed.visibleRanges.some((r) => r.start.line <= line && line <= r.end.line);
+
+  await step("34 Shift+Enter on a selection of two statements runs exactly those two: the summary, then 1 and 2, the first open", async () => {
+    const file = path.join(loose.team, "checks.sql");
+    fs.writeFileSync(file, "select order_id, amount\nfrom {{ ref('stg_orders') }}\norder by order_id;\nselect * from {{ ref('stg_payments') }} order by order_id;\nselect 3 as three;\n");
+    const ed = await openLoose(file);
+    const server = api.projects.routeFor(ed.document).server;
+    check(server.projectDir === projectDir("team/b"), `the file goes to ${server.projectDir}`);
+    await waitFor(() => server.status?.phase === "ready", 180000, "project b to be ready");
+    await goLiveHere(server);
+    const front = await openLoose(file);
+    const before = (await logOf(server)).length;
+    // The first two statements, not the third.
+    front.selection = new vscode.Selection(0, 0, 3, front.document.lineAt(3).text.length);
+    await runFileKey();
+    const header = await waitForHeader((h) => /^checks\.sql · 2 statements · default · 2 returned rows · [\d.]+ s$/.test(h), 90000, "the summary of the selection");
+    await settled();
+    const tabs = await tabsOfRun();
+    check(tabs.length === 2 && /^1 · \d[\d,]* rows?$/.test(tabs[0]) && /^2 · \d[\d,]* rows?$/.test(tabs[1]), `the strip reads ${JSON.stringify(tabs)}`);
+    const open = await openEntryHeader();
+    check(new RegExp(`^checks\\.sql · line 1 · default · ${someRows} · [\\d.]+ s$`).test(open), `the open entry's header: ${open}`);
+    const sent = (await logOf(server)).slice(before).filter((e) => e.channel === "interactive");
+    check(sent.length === 2 && sent[0].sql.includes("stg_orders") && sent[1].sql.includes("stg_payments"), `sent: ${JSON.stringify(sent.map((e) => e.sql))}`);
+    check(!sent.some((e) => e.sql.includes("three")), "the statement outside the selection was sent");
+    // A click on the second entry shows its rows and its statement in the editor.
+    check(await inResults("(d) => { d.querySelectorAll('[role=tab]')[1].click(); return true; }"), "no strip to click");
+    await waitForHeader((h) => /^checks\.sql · 2 statements/.test(h), 10000, "the summary again");
+    await waitFor(async () => /line 4 ·/.test(await openEntryHeader()), 10000, "the second entry's own header");
+    check(vscode.window.activeTextEditor?.document.uri.fsPath === file && pointsAtStatement(vscode.window.activeTextEditor, 3), "the editor does not show the second statement");
+    return { header, tabs, open, sent: sent.length, shot: shot("34 selection of two statements") };
+  });
+
+  await step("35 Shift+Enter on the file: a refused statement, a failing one and good ones; the summary equals the golden", async () => {
+    const file = path.join(loose.team, "mix.sql");
+    const lines = [
+      "select order_id from {{ ref('stg_orders') }} order by order_id;",
+      "select * from {{ ref('stg_payments') }} order by order_id;",
+      "select 3 as three;",
+      "create table audit_copy as select 1;",
+      "select no_such_col from {{ ref('stg_orders') }};",
+      "select 6 as six;",
+    ];
+    fs.writeFileSync(file, `${lines.join("\n")}\n`);
+    const ed = await openLoose(file);
+    const server = api.projects.routeFor(ed.document).server;
+    const before = (await logOf(server)).length;
+    ed.selection = new vscode.Selection(0, 0, 0, 0);
+    await runFileKey();
+    // The golden's line for mix.sql, with the time of this run.
+    const golden6 = golden("run-summary").replace("checks.sql", "mix.sql").replace(/ · [\d.]+ s$/, "");
+    const summary = new RegExp(`^${golden6.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")} · [\\d.]+ s$`);
+    const header = await waitForHeader((h) => summary.test(h), 90000, `the summary ${golden("run-summary")}, with this run's time`);
+    await settled();
+    const tabs = await tabsOfRun();
+    const wanted = [/^1 · \d[\d,]* rows?$/, /^2 · \d[\d,]* rows?$/, /^3 · 1 row$/, /^4 · not run$/, /^5 · failed$/, /^6 · 1 row$/];
+    check(tabs.length === 6 && wanted.every((re, i) => re.test(tabs[i])), `the strip reads ${JSON.stringify(tabs)}`);
+    const sent = interactive((await logOf(server)).slice(before));
+    check(!sent.some((e) => e.sql.includes("audit_copy")), "the refused statement was sent");
+    check(sent.filter((e) => /^select/.test(e.sql)).length === 5, `sent ${sent.length}: ${JSON.stringify(sent.map((e) => e.sql.slice(0, 40)))}`);
+    const overview = shot("35 six statements, summary");
+    // The refused entry says why; the failing one carries SingleStore's code; clicking shows the statement in the editor.
+    const stateOfEntry = async (index) => {
+      check(await inResults(`(d) => { d.querySelectorAll('[role=tab]')[${index}].click(); return true; }`), "no strip to click");
+      await waitFor(async () => (await inResults("(d) => d.querySelector('[role=tab][aria-selected=true]')?.id")) === `entry-${index}`, 10000, `entry ${index + 1} to open`);
+      await sleep(500);
+      return { header: await openEntryHeader(), message: await inResults("(d) => d.querySelector('.problem')?.innerText ?? ''") };
+    };
+    const refused = await stateOfEntry(3);
+    check(/^mix\.sql · line 4 · default · not sent$/.test(refused.header) && /^Not sent: .*CREATE/.test(refused.message), `the refused entry reads ${JSON.stringify(refused)}`);
+    check(pointsAtStatement(vscode.window.activeTextEditor, 3), "the editor does not show the refused statement");
+    const refusedShot = shot("35 refused entry");
+    const failed = await stateOfEntry(4);
+    check(/^mix\.sql · line 5 · default · failed after /.test(failed.header) && failed.message === "Unknown column 'no_such_col' in 'field list' (SingleStore 1054)", `the failed entry reads ${JSON.stringify(failed)}`);
+    check(vscode.window.activeTextEditor?.document.uri.fsPath === file && pointsAtStatement(vscode.window.activeTextEditor, 4), "the editor does not show the failed statement");
+    return { header, tabs, refused, failed, shots: [overview, refusedShot, shot("35 failed entry")], server: server.name };
+  });
+
+  await step("36 Cancel at a select sleep(30) in the middle: it stops within a second, the statements after it did not run, the first keeps its rows", async () => {
+    const file = path.join(loose.team, "slow.sql");
+    fs.writeFileSync(file, "select order_id from {{ ref('stg_orders') }} order by order_id;\nselect sleep(30) as waited;\nselect 3 as three;\nselect 4 as four;\n");
+    const ed = await openLoose(file);
+    const server = api.projects.routeFor(ed.document).server;
+    const before = (await logOf(server)).length;
+    ed.selection = new vscode.Selection(0, 0, 0, 0);
+    await runFileKey();
+    await waitFor(async () => /^2 · running$/.test((await tabsOfRun())?.[1] ?? ""), 60000, "the second statement to run");
+    await sleep(800);
+    const runningShot = shot("36 second statement running");
+    const asked = Date.now();
+    check(await clickInResults("Cancel"), "no Cancel in the Results panel");
+    const tabs = await waitFor(async () => {
+      const found = await tabsOfRun();
+      return found?.length === 4 && found.every((t) => !/running|waiting/.test(t)) ? found : undefined;
+    }, 10000, "the run to end");
+    const took = Date.now() - asked;
+    check(took < 2000, `the run took ${took} ms to stop`);
+    check(/^1 · \d[\d,]* rows?$/.test(tabs[0]) && tabs[2] === "3 · not run" && tabs[3] === "4 · not run", `the strip reads ${JSON.stringify(tabs)}`);
+    const summary = await resultsHeader();
+    check(/^slow\.sql · 4 statements · default · 1 returned rows · 1 (?:cancelled|not run) · /.test(summary) && /2 not run/.test(summary), `the summary reads ${summary}`);
+    check(await inResults("(d) => { d.querySelectorAll('[role=tab]')[2].click(); return true; }"), "no strip to click");
+    await waitFor(async () => /line 3 ·/.test(await openEntryHeader()), 10000, "the third entry");
+    const message = await inResults("(d) => d.querySelector('.problem')?.innerText ?? ''");
+    check(message === golden("run-cancelled").replace("{n}", "2"), `the third entry reads: ${message}`);
+    const sent = interactive((await logOf(server)).slice(before));
+    check(sent.length === 2, `sent: ${JSON.stringify(sent.map((e) => e.sql.slice(0, 40)))}`);
+    return { tabs, tookMs: took, summary, message, shots: [runningShot, shot("36 cancelled run")] };
   });
 
   await step("17 closing VS Code (checked after exit: no dbt-s2 server left)", async () => ({ servers: api.projects.all().length }));
