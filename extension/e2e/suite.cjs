@@ -1691,6 +1691,7 @@ async function liveChecks() {
     const modelRoute = api.projects.routeFor(model.document);
     check(modelRoute?.scratch === false && modelRoute.server.projectDir === projectDir("a"), `a model goes to ${modelRoute?.server.projectDir}, scratch ${modelRoute?.scratch}`);
     await openLoose(file);
+    await sleep(800);
     return { servers, hover: hoverText(hovers).split("\n")[0], problems, tooltip, shot: shot("32 loose file among three projects") };
   });
 
@@ -1731,7 +1732,7 @@ async function liveChecks() {
   const pointsAtStatement = (ed, line) => ed.visibleRanges.some((r) => r.start.line <= line && line <= r.end.line);
 
   await step("34 Shift+Enter on a selection of two statements runs exactly those two: the summary, then 1 and 2, the first open", async () => {
-    const file = path.join(loose.team, "checks.sql");
+    const file = path.join(loose.team, "pick.sql");
     fs.writeFileSync(file, "select order_id, amount\nfrom {{ ref('stg_orders') }}\norder by order_id;\nselect * from {{ ref('stg_payments') }} order by order_id;\nselect 3 as three;\n");
     const ed = await openLoose(file);
     const server = api.projects.routeFor(ed.document).server;
@@ -1743,18 +1744,18 @@ async function liveChecks() {
     // The first two statements, not the third.
     front.selection = new vscode.Selection(0, 0, 3, front.document.lineAt(3).text.length);
     await runFileKey();
-    const header = await waitForHeader((h) => /^checks\.sql · 2 statements · default · 2 returned rows · [\d.]+ s$/.test(h), 90000, "the summary of the selection");
+    const header = await waitForHeader((h) => /^pick\.sql · 2 statements · default · 2 returned rows · [\d.]+ s$/.test(h), 90000, "the summary of the selection");
     await settled();
     const tabs = await tabsOfRun();
     check(tabs.length === 2 && /^1 · \d[\d,]* rows?$/.test(tabs[0]) && /^2 · \d[\d,]* rows?$/.test(tabs[1]), `the strip reads ${JSON.stringify(tabs)}`);
     const open = await openEntryHeader();
-    check(new RegExp(`^checks\\.sql · line 1 · default · ${someRows} · [\\d.]+ s$`).test(open), `the open entry's header: ${open}`);
+    check(new RegExp(`^pick\\.sql · line 1 · default · ${someRows} · [\\d.]+ s$`).test(open), `the open entry's header: ${open}`);
     const sent = (await logOf(server)).slice(before).filter((e) => e.channel === "interactive");
     check(sent.length === 2 && sent[0].sql.includes("stg_orders") && sent[1].sql.includes("stg_payments"), `sent: ${JSON.stringify(sent.map((e) => e.sql))}`);
     check(!sent.some((e) => e.sql.includes("three")), "the statement outside the selection was sent");
     // A click on the second entry shows its rows and its statement in the editor.
     check(await inResults("(d) => { d.querySelectorAll('[role=tab]')[1].click(); return true; }"), "no strip to click");
-    await waitForHeader((h) => /^checks\.sql · 2 statements/.test(h), 10000, "the summary again");
+    await waitForHeader((h) => /^pick\.sql · 2 statements/.test(h), 10000, "the summary again");
     await waitFor(async () => /line 4 ·/.test(await openEntryHeader()), 10000, "the second entry's own header");
     check(vscode.window.activeTextEditor?.document.uri.fsPath === file && pointsAtStatement(vscode.window.activeTextEditor, 3), "the editor does not show the second statement");
     return { header, tabs, open, sent: sent.length, shot: shot("34 selection of two statements") };

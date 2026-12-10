@@ -592,8 +592,11 @@ export class Projects implements vscode.Disposable {
     return syncFilters(server.projectDir, this.places(), this.folderDirs(), PROJECT_YAML_TO_SERVER, [...this.openedDirs]);
   }
 
+  /** The folder of a loose file; no other file names a folder. */
   private noteOpened(doc: vscode.TextDocument): void {
-    if (doc.uri.scheme === "file" && doc.uri.fsPath.endsWith(".sql")) this.openedDirs.add(path.dirname(doc.uri.fsPath));
+    if (doc.uri.scheme !== "file") return;
+    const place: DocumentPlace = { scheme: "file", file: doc.uri.fsPath, languageId: doc.languageId };
+    if (doc.uri.fsPath.endsWith(".sql") && routeOf(place, this.places())?.scratch) this.openedDirs.add(path.dirname(doc.uri.fsPath));
   }
 
   /** A server restarts when its selector changed: the projects of the window, or a loose file opened in a new folder. */
