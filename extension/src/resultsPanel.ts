@@ -7,12 +7,16 @@ import { noLineageOf } from "./bridge";
 import type { AcceptedTarget } from "./generated/AcceptedTarget";
 import type { CellText } from "./generated/CellText";
 import type { CellTextParams } from "./generated/CellTextParams";
-import { CELL_TEXT, FORGET_WAREHOUSE_COLUMNS, PREVIEW_CTE_COMMAND, PREVIEW_MODEL_COMMAND, PREVIEW_ROWS, RUN_SCRATCH, RUN_SCRATCH_COMMAND, STATEMENT_LOG } from "./generated/methods";
+import { CELL_TEXT, FORGET_WAREHOUSE_COLUMNS, PREVIEW_CTE_COMMAND, PREVIEW_MODEL_COMMAND, PREVIEW_ROWS, RUN_SCRATCH, RUN_SCRATCH_COMMAND, RUN_SCRATCH_FILE, STATEMENT_LOG } from "./generated/methods";
 import type { PreviewParams } from "./generated/PreviewParams";
 import type { PreviewResult } from "./generated/PreviewResult";
 import type { PreviewScope } from "./generated/PreviewScope";
 import type { RenderVariantName } from "./generated/RenderVariantName";
+import type { ScratchFileRunParams } from "./generated/ScratchFileRunParams";
+import type { ScratchRunStep } from "./generated/ScratchRunStep";
+import type { ScratchRunEnd } from "./generated/ScratchRunEnd";
 import type { ScratchRunParams } from "./generated/ScratchRunParams";
+import type { TextRange } from "./generated/TextRange";
 import type { StatementLog } from "./generated/StatementLog";
 import type { LiveMode } from "./live";
 import type { RunTargets } from "./runTarget";
@@ -31,12 +35,13 @@ import {
   type ResultsView,
   type ResultsWebviewMessage,
 } from "./results";
+import { ScratchRun } from "./scratchRun";
 import type { ColumnTrace } from "./trace";
 
 const SENT_SCHEME = "dbt-s2-sent";
 
-/** A model or CTE previewed, or the statement at a cursor of a scratch file run. */
-type Scope = PreviewScope | { kind: "scratch"; line: number; character: number };
+/** A model or CTE previewed, the statement at a cursor of a scratch file run, or what is selected of it (the file when nothing is). */
+type Scope = PreviewScope | { kind: "scratch"; line: number; character: number } | { kind: "scratchFile"; selections: TextRange[] };
 
 interface Preview {
   server: ProjectServer;
@@ -66,8 +71,14 @@ function describe(preview: Preview, runOn: string | undefined): string {
       return `Previewing the CTE at line ${preview.scope.position.line + 1} of ${model}…`;
     case "scratch":
       return `Running line ${preview.scope.line + 1} of ${path.basename(preview.uri.path)}${runOn ? ` on ${runOn}` : ""}…`;
+    case "scratchFile":
+      return `Running ${path.basename(preview.uri.path)}${runOn ? ` on ${runOn}` : ""}…`;
   }
 }
+
+const isScratch = (scope: Scope) => scope.kind === "scratch" || scope.kind === "scratchFile";
+
+const toRange = (range: TextRange) => new vscode.Range(range.start.line, range.start.character, range.end.line, range.end.character);
 
 /** A code lens passes a URI as text; menus and other commands pass a `Uri`. */
 function uriOf(arg: unknown): vscode.Uri | undefined {
@@ -89,6 +100,10 @@ export class ResultsPanel implements vscode.WebviewViewProvider, vscode.TextDocu
   /** The look-up of another target that a run waits for: a newer run stops it. */
   private asking: vscode.CancellationTokenSource | undefined;
   private running: { ticket: number; cancel: vscode.CancellationTokenSource } | undefined;
+  /** The run of a selection or a file that the panel shows. */
+  private scratchRun: ScratchRun | undefined;
+  /** Marks the statement of the entry that is open, in its editor. */
+  private readonly marked = vscode.window.createTextEditorDecorationType({ backgroundColor: new vscode.ThemeColor("editor.rangeHighlightBackground"), isWholeLine: false });
   private readonly sent = new Map<string, string>();
   private readonly disposables: vscode.Disposable[] = [];
 
@@ -118,6 +133,12 @@ export class ResultsPanel implements vscode.WebviewViewProvider, vscode.TextDocu
         const at = typeof line === "number" ? { line, character: typeof character === "number" ? character : 0 } : active && { line: active.line, character: active.character };
         return this.runScratchIn(uri, at);
       }),
+      vscode.commands.registerCommand("dbtS2.runScratchFile", (arg?: unknown) => {
+        const uri = uriOf(arg);
+        const editor = vscode.window.visibleTextEditors.find((e) => e.document.uri.toString() === uri?.toString());
+        const selected = (editor?.selections ?? []).filter((selection) => !selection.isEmpty);
+        return this.runScratchFileIn(uri, selected.map((s) => ({ start: { line: s.start.line, character: s.start.character }, end: { line: s.end.line, character: s.end.character } })));
+      }),
       vscode.commands.registerCommand("dbtS2.runScratchOnTarget", async (arg?: unknown) => {
         const uri = uriOf(arg);
         const editor = vscode.window.visibleTextEditors.find((e) => e.document.uri.toString() === uri?.toString());
@@ -134,6 +155,10 @@ export class ResultsPanel implements vscode.WebviewViewProvider, vscode.TextDocu
         }
       }),
       projects.onDidChange(() => this.onServerChange()),
+      this.marked,
+      vscode.workspace.onDidChangeTextDocument((event) => {
+        if (this.last && event.document.uri.toString() === this.last.uri.toString()) this.clearMark();
+      }),
     );
   }
 
@@ -241,6 +266,16 @@ export class ResultsPanel implements vscode.WebviewViewProvider, vscode.TextDocu
     await this.run({ server: route.server, uri, scope: { kind: "scratch", line: at.line, character: at.character } });
   }
 
+  private async runScratchFileIn(uri: vscode.Uri | undefined, selections: TextRange[]): Promise<void> {
+    const document = vscode.workspace.textDocuments.find((doc) => doc.uri.toString() === uri?.toString());
+    const route = this.projects.routeFor(document);
+    if (!uri || !route) {
+      void vscode.window.showInformationMessage("dbt S2 runs scratch SQL: open a .sql file that is no model of a dbt project first.");
+      return;
+    }
+    await this.run({ server: route.server, uri, scope: { kind: "scratchFile", selections } });
+  }
+
   private async run(preview: Preview): Promise<void> {
     const { server } = preview;
     this.last = preview;
@@ -252,7 +287,7 @@ export class ResultsPanel implements vscode.WebviewViewProvider, vscode.TextDocu
       this.waitingForLive = preview;
       return this.post({ kind: "offline", message: NOT_LIVE });
     }
-    const runOn = preview.scope.kind === "scratch" ? this.runTargets.otherTarget(server, preview.uri) : undefined;
+    const runOn = isScratch(preview.scope) ? this.runTargets.otherTarget(server, preview.uri) : undefined;
     let target: RunOn | undefined;
     if (runOn) {
       // The panel shows what it showed until the user has said yes: nothing runs before.
@@ -275,6 +310,9 @@ export class ResultsPanel implements vscode.WebviewViewProvider, vscode.TextDocu
     const cancel = new vscode.CancellationTokenSource();
     this.running = { ticket, cancel };
     this.post({ kind: "running", what: describe(preview, runOn), startedAt: Date.now() });
+    this.clearMark();
+    this.scratchRun = undefined;
+    if (preview.scope.kind === "scratchFile") return this.runStatements(preview, preview.scope.selections, ticket, cancel, target);
     const document = vscode.workspace.textDocuments.find((doc) => doc.uri.toString() === preview.uri.toString());
     let result: PreviewResult;
     try {
@@ -288,11 +326,85 @@ export class ResultsPanel implements vscode.WebviewViewProvider, vscode.TextDocu
     }
     // A newer preview replaced this one; the server has stopped it.
     if (!this.latest.isCurrent(ticket)) return;
-    if (this.last === preview && preview.scope.kind !== "scratch") {
+    if (this.last === preview && !isScratch(preview.scope)) {
       this.last = { ...preview, scope: result.cte ? { kind: "cte", name: result.cte } : { kind: "model" } };
     }
     this.shown = { server, result };
     this.post({ kind: "result", result });
+  }
+
+  /** The statements of a selection or a file: the panel follows them as the server tells each one. */
+  private async runStatements(
+    preview: Preview,
+    selections: TextRange[],
+    ticket: number,
+    cancel: vscode.CancellationTokenSource,
+    runOn: RunOn | undefined,
+  ): Promise<void> {
+    const { server, uri } = preview;
+    const progressToken = crypto.randomUUID();
+    const listener = server.onDidProgressRun((progress) => {
+      if (progress.progressToken === progressToken && this.latest.isCurrent(ticket)) this.onProgress(server, progress.step);
+    });
+    try {
+      const params: ScratchFileRunParams = { textDocument: { uri: uri.toString() }, selections, rowLimit: this.rowLimit, timeoutSeconds: this.timeoutSeconds(server), progressToken };
+      if (runOn) {
+        params.target = runOn.name;
+        params.accepted = runOn.accepted;
+      }
+      const end = await server.request<ScratchRunEnd>(RUN_SCRATCH_FILE, params, cancel.token);
+      if (!this.latest.isCurrent(ticket)) return;
+      this.scratchRun?.end(end);
+      this.showRun(server);
+    } catch (error) {
+      if (!this.latest.isCurrent(ticket)) return;
+      this.scratchRun = undefined;
+      this.showFailure(preview, error);
+    } finally {
+      listener.dispose();
+      if (this.running?.ticket === ticket) this.running = undefined;
+      cancel.dispose();
+    }
+  }
+
+  private onProgress(server: ProjectServer, step: ScratchRunStep): void {
+    if (step.kind === "planned") this.scratchRun = new ScratchRun(step.file, step.target, step.statements);
+    else this.scratchRun?.apply(step, Date.now());
+    this.showRun(server);
+  }
+
+  /** What the panel shows of the run, and what the actions on a result act on. */
+  private showRun(server: ProjectServer): void {
+    const run = this.scratchRun;
+    if (!run) return;
+    const result = run.resultOf(run.open);
+    this.shown = result ? { server, result } : undefined;
+    this.post(run.view(Date.now()));
+  }
+
+  /** The user chose an entry of the strip: the panel shows it, and the editor shows its statement without taking the focus. */
+  private async openEntry(index: number): Promise<void> {
+    const run = this.scratchRun;
+    const preview = this.last;
+    if (!run || !preview) return;
+    run.choose(index);
+    this.showRun(preview.server);
+    const range = run.rangeOf(run.open);
+    if (range) await this.markStatement(preview.uri, toRange(range));
+  }
+
+  private async markStatement(uri: vscode.Uri, range: vscode.Range): Promise<void> {
+    let editor = vscode.window.visibleTextEditors.find((e) => e.document.uri.toString() === uri.toString());
+    if (!editor) {
+      const document = await vscode.workspace.openTextDocument(uri);
+      editor = await vscode.window.showTextDocument(document, { preserveFocus: true, preview: false });
+    }
+    editor.revealRange(range, vscode.TextEditorRevealType.InCenterIfOutsideViewport);
+    editor.setDecorations(this.marked, [range]);
+  }
+
+  private clearMark(): void {
+    for (const editor of vscode.window.visibleTextEditors) editor.setDecorations(this.marked, []);
   }
 
   private showFailure(preview: Preview, error: unknown): void {
@@ -314,6 +426,7 @@ export class ResultsPanel implements vscode.WebviewViewProvider, vscode.TextDocu
     const { server, scope } = preview;
     const uri = preview.uri.toString();
     const timeoutSeconds = this.timeoutSeconds(server);
+    if (scope.kind === "scratchFile") throw new Error("A run of several statements goes through runStatements.");
     if (scope.kind === "scratch") {
       const params: ScratchRunParams = { textDocument: { uri }, line: scope.line, character: scope.character, rowLimit: this.rowLimit, timeoutSeconds };
       if (runOn) {
@@ -355,9 +468,11 @@ export class ResultsPanel implements vscode.WebviewViewProvider, vscode.TextDocu
         else if (live) this.post({ kind: "idle", live: true });
         return;
       }
+      case "openEntry":
+        return this.openEntry(message.index);
       case "rowLimit":
         this.rowLimit = message.rowLimit;
-        if (this.last && this.state.kind === "result") await this.run(this.last);
+        if (this.last && (this.state.kind === "result" || (this.state.kind === "run" && this.state.run.elapsedMs !== undefined))) await this.run(this.last);
         else this.post(this.state);
         return;
       case "variant":

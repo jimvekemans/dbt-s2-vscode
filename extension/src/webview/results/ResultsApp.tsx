@@ -19,8 +19,10 @@ import {
   type CellRange,
   type ResultsView,
 } from "../../results";
+import { summaryLine, type RunView } from "../../scratchRun";
 import { vscode, onHostMessage } from "./api";
 import { Grid, rangeOf, type CellPos } from "./Grid";
+import { Strip } from "./Strip";
 
 type CellTexts = Map<string, { text: string | null; error?: string }>;
 const textKey = (resultId: number, row: number, col: number) => `${resultId}:${row}:${col}`;
@@ -36,7 +38,8 @@ export function ResultsApp() {
         if (message.type === "view") {
           setView(message.view);
           setRowLimit(message.rowLimit);
-          setCancelling(false);
+          // A run keeps telling its statements while it stops: Cancel stays "Cancelling…" until it has ended.
+          setCancelling((was) => was && goesOn(message.view) && message.view.kind === "run");
         } else {
           setTexts((old) => new Map(old).set(textKey(message.resultId, message.row, message.column), { text: message.text, error: message.error }));
         }
@@ -67,19 +70,22 @@ function CancelButton({ cancelling, onCancel }: { cancelling: boolean; onCancel(
   );
 }
 
+/** A run that still sends statements. */
+const goesOn = (view: ResultsView) => view.kind === "running" || (view.kind === "run" && view.run.elapsedMs === undefined);
+
 function Toolbar({ view, rowLimit, cancelling, onCancel }: { view: ResultsView; rowLimit: number; cancelling: boolean; onCancel(): void }) {
-  const result = view.kind === "result" ? view.result : null;
-  const header = panelHeader(view);
+  const result = view.kind === "result" ? view.result : view.kind === "run" ? view.run.shown : null;
+  const header = view.kind === "run" ? summaryLine(view.run) : panelHeader(view);
   return (
     <div className="toolbar" role="toolbar" aria-label="Results">
-      <div className={`header${view.kind === "running" ? " running" : ""}`} title={header} aria-live="polite">
+      <div className={`header${goesOn(view) ? " running" : ""}`} title={header} aria-live="polite">
         {header || "Results"}
       </div>
       <div className="actions">
-        {view.kind === "running" ? (
+        {goesOn(view) ? (
           <CancelButton cancelling={cancelling} onCancel={onCancel} />
         ) : (
-          (view.kind === "result" || view.kind === "error") && (
+          (view.kind === "result" || view.kind === "run" || view.kind === "error") && (
             <button className="button" onClick={() => vscode.postMessage({ type: "rerun" })} title="Run this preview again">
               Rerun
             </button>
@@ -148,7 +154,35 @@ function Body({ view, texts, cancelling, onCancel }: { view: ResultsView; texts:
       );
     case "result":
       return <Result result={view.result} texts={texts} />;
+    case "run":
+      return <RunBody run={view.run} texts={texts} cancelling={cancelling} onCancel={onCancel} />;
   }
+}
+
+/** The strip, and under it the open statement as a single result looks: its own header, its rows or its message. */
+function RunBody({ run, texts, cancelling, onCancel }: { run: RunView; texts: CellTexts; cancelling: boolean; onCancel(): void }) {
+  const entry = run.entries[run.open];
+  return (
+    <div className="run">
+      <Strip entries={run.entries} open={run.open} onOpen={(index) => vscode.postMessage({ type: "openEntry", index })} />
+      <div className="entry-panel" id="entry-panel" role="tabpanel" aria-labelledby={`entry-${run.open}`}>
+        {run.shown ? (
+          <>
+            <div className="entry-header" title={run.shown.header}>
+              {run.shown.header}
+            </div>
+            <Result result={run.shown} texts={texts} />
+          </>
+        ) : entry.state === "running" ? (
+          <Running startedAt={entry.startedAt ?? Date.now()} cancelling={cancelling} onCancel={onCancel} />
+        ) : (
+          <div className="state">
+            <p>Waiting for the statements before it.</p>
+          </div>
+        )}
+      </div>
+    </div>
+  );
 }
 
 function Running({ startedAt, cancelling, onCancel }: { startedAt: number; cancelling: boolean; onCancel(): void }) {

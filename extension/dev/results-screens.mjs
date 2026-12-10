@@ -7,7 +7,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { pathToFileURL } from "node:url";
 
-const ALL = "probe,narrow,stale,cancelling,incrementalEmpty,traceIcon,detailJson,detailText,selection,zero,incremental,wide50,wide300,sizeLimit,idle,idleLive,offline,running,error,notSent,tableMissing,sourceMissing,rejected,cancelled,timedOut,connectionLost";
+const ALL = "probe,narrow,stale,cancelling,incrementalEmpty,traceIcon,detailJson,detailText,selection,zero,incremental,wide50,wide300,sizeLimit,idle,idleLive,offline,running,error,notSent,tableMissing,sourceMissing,rejected,cancelled,timedOut,connectionLost,run,runFailedOpen,runRefusedOpen,runRunningOpen,runWaitingOpen,runDone,run100";
 const outDir = path.resolve(process.argv[2] ?? path.join(os.homedir(), ".cache/dbt-s2/reports/results-screens"));
 const states = (process.argv[3] ?? ALL).split(",");
 const themes = (process.argv[4] ?? "light,dark").split(",");
@@ -124,6 +124,38 @@ const CHECKS = {
   traceIcon: [
     ["the trace icon names the column", `document.querySelectorAll('.head-cell .trace-button')[1].getAttribute('title')`, (v) => v === "Trace amount in Column Trace"],
     ["the trace icon posts the column's index", `(() => { document.querySelectorAll('.head-cell .trace-button')[1].click(); return JSON.stringify(window.posted.at(-1)); })()`, (v) => v === '{"type":"trace","column":1}'],
+  ],
+  run: [
+    ["the header says which statement the run is at", `document.querySelector('.header').textContent`, (v) => v === "checks.sql · statement 5 of 6 · default"],
+    ["each state has its word in the strip", `[...document.querySelectorAll('[role=tab]')].map(t => t.textContent).join('|')`, (v) => v === "1 · 200 rows|2 · 0 rows|3 · failed|4 · not run|5 · running|6 · waiting"],
+    ["an entry's tooltip is its line and its first line", `document.querySelector('[role=tab]').getAttribute('title')`, (v) => v === "line 3: select customer_id, count(*)…"],
+    ["the first entry is open: its own header and its grid", `JSON.stringify([document.querySelector('[role=tab][aria-selected=true]').id, document.querySelector('.entry-header').textContent, !!document.querySelector('[role=grid]')])`, (v) => v === JSON.stringify(["entry-0", "checks.sql · line 3 · default · 200 rows, more exist · 0.4 s", true])],
+    ["Cancel is offered while it runs", `[...document.querySelectorAll('button')].some(b => b.textContent === 'Cancel')`, (v) => v === true],
+    ["only the open entry is a tab stop", `document.querySelectorAll('[role=tab][tabindex="0"]').length + '/' + document.querySelectorAll('[role=tab][tabindex="-1"]').length`, (v) => v === "1/5"],
+    ["a click on the failed entry shows SingleStore's answer with its code and asks the host to show the statement", `(async () => { document.querySelectorAll('[role=tab]')[2].click(); await new Promise(r => setTimeout(r, 200)); return JSON.stringify([window.posted.at(-1), document.querySelector('.problem').innerText, document.querySelector('[role=tab][aria-selected=true]').textContent]); })()`, (v) => v === JSON.stringify([{ type: "openEntry", index: 2 }, "Unknown column 'o.statuss' in 'field list' (SingleStore 1054)", "3 · failed"]), "after"],
+  ],
+  runFailedOpen: [
+    ["the failed statement shows its message and no grid", `JSON.stringify([document.querySelector('.problem').innerText, !!document.querySelector('[role=grid]')])`, (v) => v === JSON.stringify(["Unknown column 'o.statuss' in 'field list' (SingleStore 1054)", false])],
+  ],
+  runRefusedOpen: [
+    ["the refused statement says why it was not sent", `document.querySelector('.problem').innerText`, (v) => v === "Not sent: this statement starts with CREATE. dbt S2 only sends SELECT."],
+  ],
+  runRunningOpen: [
+    ["the running statement shows that it runs", `document.querySelector('.entry-panel .elapsed').textContent.startsWith('Running · ')`, (v) => v === true],
+  ],
+  runWaitingOpen: [
+    ["a statement that waits says so", `document.querySelector('.entry-panel').innerText`, (v) => v === "Waiting for the statements before it."],
+  ],
+  runDone: [
+    ["the done header is the golden's", `document.querySelector('.header').textContent`, (v) => v === "checks.sql · 6 statements · default · 4 returned rows · 1 failed · 1 not run · 2.4 s"],
+    ["the run that ended offers Rerun and no Cancel", `[...document.querySelectorAll('.toolbar button')].map(b => b.textContent).filter(t => t === 'Rerun' || t === 'Cancel').join(',')`, (v) => v === "Rerun"],
+  ],
+  run100: [
+    ["a hundred entries are a hundred tabs", `document.querySelectorAll('[role=tab]').length`, (v) => v === 100],
+    ["the strip scrolls sideways and stays one row", `(() => { const s = document.querySelector('.strip'); return JSON.stringify([s.scrollWidth > s.clientWidth * 4, s.getBoundingClientRect().height < 50]); })()`, (v) => v === "[true,true]"],
+    ["the rows keep room under the strip", `(() => { const g = document.querySelector('.grid, .no-rows, .problem'); return g ? Math.round(g.getBoundingClientRect().height) : 0; })()`, (v) => v > 100],
+    ["the open entry is in view in the strip", `(() => { const s = document.querySelector('.strip').getBoundingClientRect(); const t = document.querySelector('[role=tab][aria-selected=true]').getBoundingClientRect(); return t.left >= s.left - 1 && t.right <= s.right + 1; })()`, (v) => v === true],
+    ["the arrow keys move between entries and Enter opens one", `(async () => { const t = document.querySelector('[role=tab][aria-selected=true]'); t.focus(); t.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true })); await new Promise(r => setTimeout(r, 50)); const next = document.activeElement; next.click(); await new Promise(r => setTimeout(r, 200)); return JSON.stringify([next.id, window.posted.at(-1)]); })()`, (v) => v === JSON.stringify(["entry-42", { type: "openEntry", index: 42 }]), "after"],
   ],
   stale: [["the stale line offers Rerun", `document.querySelector('.stale').innerText`, (v) => String(v).startsWith("This preview ran the version compiled before your last save") && String(v).includes("Rerun")]],
   tableMissing: [["the command is in a copyable block", `document.querySelector('.command code').textContent`, (v) => v === "dbt run --select stg_customers"]],

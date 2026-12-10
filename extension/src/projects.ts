@@ -31,7 +31,8 @@ import type { EditorOptions } from "./generated/EditorOptions";
 import type { FormatDocumentParams } from "./generated/FormatDocumentParams";
 import type { FormatDocumentResult } from "./generated/FormatDocumentResult";
 import type { ChangePlacesParams } from "./generated/ChangePlacesParams";
-import { CHANGE_PLACES, EDITOR_OPTIONS, FORMAT_DOCUMENT, INSTALL_PACKAGES, LINT_OPTIONS, STATUS, TEXT_ANALYSED } from "./generated/methods";
+import { CHANGE_PLACES, EDITOR_OPTIONS, FORMAT_DOCUMENT, INSTALL_PACKAGES, LINT_OPTIONS, SCRATCH_RUN_PROGRESS, STATUS, TEXT_ANALYSED } from "./generated/methods";
+import type { ScratchRunProgress } from "./generated/ScratchRunProgress";
 import type { StatusParams } from "./generated/StatusParams";
 import { formatReaction, SaveWindow } from "./format";
 import { EDITOR_SETTINGS, editorOptions, initializationOptions } from "./initOptions";
@@ -89,6 +90,9 @@ export class ProjectServer implements vscode.Disposable {
   readonly onDidChange = this.changed.event;
   private readonly analysed = new vscode.EventEmitter<TextAnalysedParams>();
   readonly onDidAnalyse = this.analysed.event;
+  private readonly progressed = new vscode.EventEmitter<ScratchRunProgress>();
+  /** A statement of a run of a selection or a file started or ended. */
+  readonly onDidProgressRun = this.progressed.event;
   private readonly planned = new vscode.EventEmitter<ChangePlacesParams>();
   /** A rename the server answered leaves places to the user. */
   readonly onDidPlanChange = this.planned.event;
@@ -337,6 +341,9 @@ export class ProjectServer implements vscode.Disposable {
     client.onNotification(TEXT_ANALYSED, (params: TextAnalysedParams) => {
       if (generation === this.generation) this.analysed.fire(params);
     });
+    client.onNotification(SCRATCH_RUN_PROGRESS, (params: ScratchRunProgress) => {
+      if (generation === this.generation) this.progressed.fire(params);
+    });
     client.onNotification(CHANGE_PLACES, (params: ChangePlacesParams) => {
       if (generation !== this.generation) return;
       this.plannedPlaces = params;
@@ -468,6 +475,7 @@ export class ProjectServer implements vscode.Disposable {
     void this.stop();
     this.changed.dispose();
     this.analysed.dispose();
+    this.progressed.dispose();
   }
 }
 

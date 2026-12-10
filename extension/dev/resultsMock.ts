@@ -6,6 +6,7 @@ import type { ResultCell } from "../src/generated/ResultCell";
 import type { ResultColumn } from "../src/generated/ResultColumn";
 import type { ResultPage } from "../src/generated/ResultPage";
 import type { ResultsHostMessage, ResultsView, ResultsWebviewMessage } from "../src/results";
+import { stateOf, type RunEntry, type RunView } from "../src/scratchRun";
 import messages from "../../server/fixtures/live/goldens/messages.md";
 import probeJson from "../../server/fixtures/live/goldens/result_page_type_probe.json";
 
@@ -194,6 +195,72 @@ const STATES: Record<string, () => ResultsView> = {
   }),
 };
 
+/** What a statement of a fixture run ended as: its entry and its result. */
+type Planned = { line: number; excerpt: string; ends: "rows" | "zero" | "failed" | "refused" | "running" | "waiting" | "cancelled" | "lost" | "size"; rows?: number };
+
+const RESULTS_OF_RUN = new Map<number, PreviewResult>();
+
+function resultOfStatement(index: number, statement: Planned): PreviewResult | null {
+  const header = (end: string) => `checks.sql · line ${statement.line} · default · ${end}`;
+  const base = { resultId: 100 + index, model: "checks.sql", node: null, sql: `${statement.excerpt.replace("…", "")}\nfrom dbt_s2_fixture.stg_orders limit 201` };
+  switch (statement.ends) {
+    case "rows":
+      return result({ ...base, header: header("200 rows, more exist · 0.4 s"), page: generated(200, 7), moreRows: true });
+    case "zero":
+      return result({ ...base, header: header("0 rows · 0.1 s"), page: { columns: generated(1, 7).columns, rows: [] } });
+    case "failed":
+      return result({ ...base, outcome: "rejected", header: header("failed after 0.1 s"), page: null, problem: { message: golden("diagnostic-unknown-column"), code: 1054, command: null } });
+    case "refused":
+      return result({ ...base, outcome: "notSent", header: header("not sent"), page: null, problem: { message: "Not sent: this statement starts with CREATE. dbt S2 only sends SELECT.", code: null, command: null } });
+    case "cancelled":
+      return result({ ...base, outcome: "cancelled", header: header("cancelled after 2.1 s"), page: null });
+    case "lost":
+      return result({ ...base, outcome: "connectionLost", header: header("connection lost after 0.3 s"), page: null, problem: { message: "The connection to 127.0.0.1:3306 was lost while the statement ran.", code: null, command: null } });
+    case "size":
+      return result({ ...base, outcome: "notSent", header: header("not sent"), page: null, problem: { message: "Not run: this run already holds 64 MiB of results.", code: null, command: null } });
+    default:
+      return null;
+  }
+}
+
+/** A run as the panel shows it; `open` is the entry that is chosen. */
+function fixtureRun(statements: Planned[], elapsedMs: number | undefined, open = 0): ResultsView {
+  RESULTS_OF_RUN.clear();
+  const entries: RunEntry[] = statements.map((statement, index) => {
+    const found = resultOfStatement(index, statement);
+    if (found) RESULTS_OF_RUN.set(index, found);
+    const state = found ? stateOf(found.outcome) : statement.ends === "running" ? "running" : "waiting";
+    return { state, line: statement.line, excerpt: statement.excerpt, rows: found?.page?.rows.length, startedAt: statement.ends === "running" ? Date.now() - 2300 : undefined };
+  });
+  return { kind: "run", run: { file: "checks.sql", target: "default", entries, open, elapsedMs, shown: RESULTS_OF_RUN.get(open) ?? null } };
+}
+
+const SIX: Planned[] = [
+  { line: 3, excerpt: "select customer_id, count(*)…", ends: "rows" },
+  { line: 9, excerpt: "select * from dbt_s2_fixture.stg_payments where paid_amount < 0", ends: "zero" },
+  { line: 12, excerpt: "select o.statuss, count(*)…", ends: "failed" },
+  { line: 17, excerpt: "create table audit_copy as select * from orders", ends: "refused" },
+  { line: 19, excerpt: "select region, sum(amount)…", ends: "running" },
+  { line: 24, excerpt: "select max(ordered_at) from dbt_s2_fixture.stg_orders", ends: "waiting" },
+];
+
+const SIX_DONE: Planned[] = SIX.map((statement, index): Planned => (index < 4 ? statement : { ...statement, ends: "rows" }));
+
+/** A hundred statements: mostly rows, a failure now and then, and the run stopped when the connection was lost at the 91st. */
+const HUNDRED: Planned[] = Array.from({ length: 100 }, (_, index) => ({
+  line: index * 3 + 1,
+  excerpt: `select count(*) from dbt_s2_fixture.stg_orders where order_id > ${index * 10}…`,
+  ends: index === 90 ? "lost" : index > 90 ? "size" : index % 17 === 5 ? "failed" : index % 29 === 7 ? "refused" : index % 11 === 3 ? "zero" : "rows",
+}));
+
+STATES.run = () => fixtureRun(SIX, undefined, 0);
+STATES.runFailedOpen = () => fixtureRun(SIX, undefined, 2);
+STATES.runRefusedOpen = () => fixtureRun(SIX, undefined, 3);
+STATES.runRunningOpen = () => fixtureRun(SIX, undefined, 4);
+STATES.runWaitingOpen = () => fixtureRun(SIX, undefined, 5);
+STATES.runDone = () => fixtureRun(SIX_DONE, 2400, 0);
+STATES.run100 = () => fixtureRun(HUNDRED, 14_200, 41);
+
 const state = params.get("state") ?? "probe";
 let current: ResultsView = (STATES[state] ?? STATES.probe)();
 let rowLimit = 200;
@@ -285,6 +352,9 @@ async function bench(): Promise<void> {
         break;
       case "copy":
         (window as unknown as { copied: string }).copied = message.text;
+        break;
+      case "openEntry":
+        if (current.kind === "run") show({ kind: "run", run: { ...current.run, open: message.index, shown: RESULTS_OF_RUN.get(message.index) ?? null } as RunView });
         break;
       case "cellText": {
         const cell = current.kind === "result" ? current.result.page?.rows[message.row]?.[message.column] : undefined;

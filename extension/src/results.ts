@@ -8,6 +8,7 @@ import type { RenderVariantName } from "./generated/RenderVariantName";
 import type { ResultCell } from "./generated/ResultCell";
 import type { ResultColumn } from "./generated/ResultColumn";
 import type { ResultPage } from "./generated/ResultPage";
+import type { RunView } from "./scratchRun";
 
 export const ROW_LIMITS = [50, 200, 1000, 5000] as const;
 
@@ -16,6 +17,8 @@ export type ResultsView =
   | { kind: "offline"; message: string }
   | { kind: "running"; what: string; startedAt: number }
   | { kind: "result"; result: PreviewResult }
+  /** Two statements or more: the strip and the result of the open one. */
+  | { kind: "run"; run: RunView }
   | { kind: "error"; message: string };
 
 export type ResultsHostMessage =
@@ -33,7 +36,8 @@ export type ResultsWebviewMessage =
   | { type: "copy"; text: string; what: string }
   | { type: "saveCsv" }
   | { type: "trace"; column: number }
-  | { type: "cellText"; resultId: number; row: number; column: number };
+  | { type: "cellText"; resultId: number; row: number; column: number }
+  | { type: "openEntry"; index: number };
 
 const isIndex = (value: unknown): value is number => typeof value === "number" && Number.isInteger(value) && value >= 0;
 
@@ -57,6 +61,8 @@ export function parseResultsMessage(raw: unknown): ResultsWebviewMessage | undef
       return typeof msg.text === "string" && typeof msg.what === "string" ? { type: "copy", text: msg.text, what: msg.what } : undefined;
     case "trace":
       return isIndex(msg.column) ? { type: "trace", column: msg.column } : undefined;
+    case "openEntry":
+      return isIndex(msg.index) ? { type: "openEntry", index: msg.index } : undefined;
     case "cellText":
       return isIndex(msg.resultId) && isIndex(msg.row) && isIndex(msg.column)
         ? { type: "cellText", resultId: msg.resultId, row: msg.row, column: msg.column }

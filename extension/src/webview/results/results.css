@@ -582,3 +582,75 @@ select {
     background-position: 50% 0;
   }
 }
+
+/* A run of several statements */
+
+.run {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+}
+
+/* One row that scrolls sideways: a hundred entries never push the rows off the panel. */
+.strip {
+  display: flex;
+  flex: none;
+  gap: 4px;
+  padding: 6px 10px;
+  overflow-x: auto;
+  overflow-y: hidden;
+  border-bottom: 1px solid var(--line);
+}
+
+.entry {
+  flex: none;
+  height: 24px;
+  padding: 0 10px;
+  border: 1px solid var(--line);
+  border-radius: 2px;
+  background: transparent;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+}
+
+.entry:hover {
+  background: var(--hover);
+}
+
+.entry.open {
+  background: var(--selected);
+  border-color: var(--focus);
+  font-weight: 600;
+}
+
+/* The word says it; the mark beside the word only helps the eye find it. */
+.entry.state-failed {
+  border-left: 3px solid var(--error);
+}
+
+.entry.state-notRun,
+.entry.state-cancelled {
+  border-left: 3px solid var(--warn);
+}
+
+.entry.state-running,
+.entry.state-waiting {
+  color: var(--muted);
+}
+
+.entry-panel {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+}
+
+.entry-header {
+  flex: none;
+  padding: 6px 10px 0;
+  font-weight: 600;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
