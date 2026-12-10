@@ -73,6 +73,19 @@ export function refusalText(target: ConnectionTarget): string | undefined {
   }
 }
 
+/** What a project that was live does after dbt S2 restarted its server: connect again, or stay offline for this reason. */
+export type Resume = { kind: "resume" } | { kind: "stay-offline"; message: string };
+
+/** Live again only where the user said yes to: the same host, port and user, as going live asks them. */
+export function resumeDecision(accepted: readonly string[], target: ConnectionTarget, project: string): Resume {
+  if (target.kind !== "ready") return { kind: "stay-offline", message: refusalText(target) ?? "" };
+  if (isConsented(accepted, target)) return { kind: "resume" };
+  return {
+    kind: "stay-offline",
+    message: `dbt S2 stays offline after restarting ${project}: its profile now connects to ${target.host}:${target.port} as ${target.user}, which you did not say yes to. Go live to be asked.`,
+  };
+}
+
 export function syncNotice(sync: SyncCatalogResult): string {
   const tables = `${sync.found.toLocaleString("en-US")} of ${count(sync.tablesAsked, "table")} found`;
   return `Warehouse columns read: ${tables}. ${percent(sync.certainWithWarehouse)} of columns are now traced with certainty (${percent(sync.certainFromYaml)} from YAML alone).`;

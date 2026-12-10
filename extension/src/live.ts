@@ -14,6 +14,7 @@ import {
   isConsented,
   NOT_LIVE,
   refusalText,
+  resumeDecision,
   syncNotice,
   syncReportTitle,
   withConsent,
@@ -26,6 +27,12 @@ import { expandPath } from "./serverPath";
 const CONSENTS = "dbtS2.live.consents";
 
 type Ready = Extract<ConnectionTarget, { kind: "ready" }>;
+
+/** Whether the columns a connection read are shown (a report tab and a notice) or only logged. */
+enum Report {
+  Show,
+  Quiet,
+}
 
 function messageOf(error: unknown): string {
   return (error as Error)?.message ?? String(error);
@@ -45,6 +52,9 @@ export class LiveMode implements vscode.Disposable {
       vscode.commands.registerCommand("dbtS2.goLive", () => this.withServer((s) => this.goLive(s))),
       vscode.commands.registerCommand("dbtS2.goOffline", () => this.withServer((s) => this.goOffline(s))),
       vscode.commands.registerCommand("dbtS2.syncCatalog", () => this.withServer((s) => this.syncCatalog(s))),
+      projects.onDidRestart(({ server, wasLive }) => {
+        if (wasLive) void this.resumeLive(server);
+      }),
     );
   }
 
@@ -84,6 +94,51 @@ export class LiveMode implements vscode.Disposable {
       return;
     }
     if (!(await this.consentTo(target, consentPrompt(target)))) return;
+    await this.connect(server, target, Report.Show);
+  }
+
+  /** A project that was live when dbt S2 restarted its server is live again where the user said yes to; nothing else comes live. */
+  private async resumeLive(server: ProjectServer): Promise<void> {
+    await this.once(server, async () => {
+      try {
+        if (!(await this.waitUntilRead(server))) return this.log(server, "stays offline after the restart: the project was not read.");
+        if (server.status?.connection.phase === "live") return;
+        const target = await server.request<ConnectionTarget>(CONNECTION_TARGET);
+        const decision = resumeDecision(this.globalState.get<string[]>(CONSENTS, []), target, server.name);
+        if (decision.kind === "stay-offline") {
+          this.log(server, decision.message);
+          void vscode.window.showWarningMessage(decision.message);
+          return;
+        }
+        if (target.kind === "ready") await this.connect(server, target, Report.Quiet);
+      } catch (error) {
+        this.log(server, `stays offline after the restart: ${messageOf(error)}`);
+      } finally {
+        this.projects.forgetLiveBeforeRestart(server);
+      }
+    });
+  }
+
+  /** True once the server has read the project; false when it could not, or not in five minutes. */
+  private waitUntilRead(server: ProjectServer): Promise<boolean> {
+    return new Promise((resolve) => {
+      const finish = (read: boolean) => {
+        listener.dispose();
+        clearTimeout(timer);
+        resolve(read);
+      };
+      const check = () => {
+        if (server.status?.phase === "ready") finish(true);
+        else if (server.status?.phase === "error" || server.state.kind === "failed" || server.state.kind === "missing") finish(false);
+      };
+      const listener = server.onDidChange(check);
+      const timer = setTimeout(() => finish(false), 5 * 60_000);
+      check();
+    });
+  }
+
+  /** The driver, the connection and what it read; `report`: whether the sync opens its report and a notice. */
+  private async connect(server: ProjectServer, target: Ready, report: Report): Promise<void> {
     const driver = await this.driverFile(server);
     if (!driver) return;
     const params = goLiveParams(target, driver.path);
@@ -100,7 +155,8 @@ export class LiveMode implements vscode.Disposable {
       return this.fail(server, result.connection.message ?? "dbt S2 could not go live.", () => this.goLive(server));
     }
     if (result.connection.message) this.log(server, result.connection.message);
-    if (result.sync) await this.showSync(server, result.sync);
+    if (result.sync && report === Report.Quiet) this.log(server, syncNotice(result.sync));
+    else if (result.sync) await this.showSync(server, result.sync);
     else if (result.syncError) this.fail(server, result.syncError, () => this.syncCatalog(server));
   }
 

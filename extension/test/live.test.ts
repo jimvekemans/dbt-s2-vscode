@@ -14,6 +14,7 @@ import {
   isConsented,
   missingVariablesText,
   refusalText,
+  resumeDecision,
   syncNotice,
   withConsent,
 } from "../src/liveText";
@@ -173,4 +174,22 @@ test("check_notice_says_what_singlestore_said", () => {
   const rejected = golden("diagnostic-unknown-column");
   assert.equal(checkNotice({ ...base, outcome: "rejected", message: rejected }), `stg_orders: ${rejected}`);
   assert.equal(checkNotice({ ...base, outcome: "cancelled" }), "stg_orders: the check was replaced by a newer one.");
+});
+
+test("a_restart_goes_live_again_only_where_the_user_said_yes", () => {
+  const accepted = withConsent([], ready);
+  // The profile still connects where the user said yes to: live again, with no question.
+  assert.deepEqual(resumeDecision(accepted, ready, "shop"), { kind: "resume" });
+  assert.deepEqual(resumeDecision(accepted, { ...ready, target: "run", database: "elsewhere" }, "shop"), { kind: "resume" });
+  // Another host, port or user: it stays offline, and says why.
+  for (const changed of [{ host: "10.0.0.9" }, { port: "3307" }, { user: "someone_else" }]) {
+    const decision = resumeDecision(accepted, { ...ready, ...changed }, "shop");
+    assert.equal(decision.kind, "stay-offline");
+    assert.match(decision.kind === "stay-offline" ? decision.message : "", /^dbt S2 stays offline after restarting shop: its profile now connects to \S+:\d+ as \S+, which you did not say yes to\. Go live to be asked\.$/);
+  }
+  // A profile that cannot connect is told as going live tells it.
+  const locked: ConnectionTarget = { kind: "needsVariables", variables: ["SINGLESTORE_PASS"], message: "" };
+  assert.deepEqual(resumeDecision(accepted, locked, "shop"), { kind: "stay-offline", message: refusalText(locked) ?? "" });
+  // Nothing was agreed to: nothing comes live by itself.
+  assert.equal(resumeDecision([], ready, "shop").kind, "stay-offline");
 });
