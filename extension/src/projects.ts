@@ -63,6 +63,9 @@ export class NotRunning extends Error {
   }
 }
 
+/** What follows the folder in the pattern of a file filter. */
+const GLOBS = { sql: "**/*.sql", yaml: "**/*.{yml,yaml}", sqlDirectly: "*.sql" } as const;
+
 function escapeGlob(text: string): string {
   return text.replace(/[[\]{}*?!]/g, "[$&]");
 }
@@ -305,9 +308,7 @@ export class ProjectServer implements vscode.Disposable {
       errorHandler,
       // Files by path, so `sql` and `jinja-sql` language ids both work.
       documentSelector: filters.map((f) =>
-        f.scheme === "file"
-          ? { scheme: "file", pattern: `${escapeGlob(f.under)}/**/*.${f.files === "sql" ? "sql" : "{yml,yaml}"}` }
-          : { scheme: "untitled", language: f.language },
+        f.scheme === "file" ? { scheme: "file", pattern: `${escapeGlob(f.under)}/${GLOBS[f.files]}` } : { scheme: "untitled", language: f.language },
       ),
       workspaceFolder: this.folder,
       outputChannel: this.output,
@@ -505,6 +506,8 @@ export class Projects implements vscode.Disposable {
   private readonly disposables: vscode.Disposable[] = [];
   private envWatchers: vscode.Disposable[] = [];
   private restartTimers = new Map<string, NodeJS.Timeout>();
+  /** Folders a `.sql` file was opened in during this window: the servers' selectors name those of loose files. */
+  private readonly openedDirs = new Set<string>();
 
   constructor(
     readonly output: vscode.OutputChannel,
@@ -578,7 +581,18 @@ export class Projects implements vscode.Disposable {
   }
 
   private filtersOf(server: ProjectServer): SyncFilter[] {
-    return syncFilters(server.projectDir, this.places(), this.folderDirs());
+    return syncFilters(server.projectDir, this.places(), this.folderDirs(), PROJECT_YAML_TO_SERVER, [...this.openedDirs]);
+  }
+
+  private noteOpened(doc: vscode.TextDocument): void {
+    if (doc.uri.scheme === "file" && doc.uri.fsPath.endsWith(".sql")) this.openedDirs.add(path.dirname(doc.uri.fsPath));
+  }
+
+  /** A server restarts when its selector changed: the projects of the window, or a loose file opened in a new folder. */
+  private restartWhereSelectorChanged(why: string): void {
+    for (const server of this.servers.values()) {
+      if (server.filterKey !== undefined && server.filterKey !== JSON.stringify(this.filtersOf(server))) this.scheduleRestart(server, why);
+    }
   }
 
   /**
@@ -588,7 +602,7 @@ export class Projects implements vscode.Disposable {
   routeFor(doc: vscode.TextDocument | undefined): { server: ProjectServer; scratch: boolean } | undefined {
     if (!doc) return undefined;
     const place: DocumentPlace = { scheme: doc.uri.scheme, file: doc.uri.scheme === "file" ? doc.uri.fsPath : "", languageId: doc.languageId };
-    const route: Route | undefined = routeOf(place, this.places(), this.folderDirs());
+    const route: Route | undefined = routeOf(place, this.places());
     const server = route && this.servers.get(route.projectDir);
     return server && route ? { server, scratch: route.scratch || this.analysed.isScratch(doc.uri.toString()) } : undefined;
   }
@@ -631,11 +645,8 @@ export class Projects implements vscode.Disposable {
       this.servers.set(dir, server);
     }
     // Which server gets scratch SQL depends on all the projects.
-    for (const server of this.servers.values()) {
-      if (server.filterKey !== undefined && server.filterKey !== JSON.stringify(this.filtersOf(server))) {
-        this.scheduleRestart(server, "the projects of the workspace changed");
-      }
-    }
+    for (const doc of vscode.workspace.textDocuments) this.noteOpened(doc);
+    this.restartWhereSelectorChanged("the projects of the workspace changed");
     await vscode.commands.executeCommand("setContext", "dbtS2.active", this.servers.size > 0);
     await this.panelTabs.offer(this.servers.size > 0);
     this.updateEditorContext();
@@ -661,8 +672,10 @@ export class Projects implements vscode.Disposable {
   }
 
   async ensureFor(doc: vscode.TextDocument): Promise<void> {
+    this.noteOpened(doc);
     const server = this.routeFor(doc)?.server ?? this.forUri(doc.uri);
     if (server) await this.ensureStarted(server);
+    this.restartWhereSelectorChanged("a SQL file was opened in a folder the server did not read yet");
   }
 
   isStarted(server: ProjectServer): boolean {

@@ -26,10 +26,10 @@ test("an_untitled_sql_buffer_goes_to_the_first_project", () => {
   const folders = ["/w", "/v"];
   const projects = layout(folders, ["/v/c", "/w/b", "/w/a"]);
   for (const languageId of ["sql", "jinja-sql"]) {
-    assert.deepEqual(routeOf(untitled(languageId), projects, folders), { projectDir: "/w/a", scratch: true });
+    assert.deepEqual(routeOf(untitled(languageId), projects), { projectDir: "/w/a", scratch: true });
   }
-  assert.equal(routeOf(untitled("plaintext"), projects, folders), undefined);
-  assert.equal(routeOf(untitled("sql"), [], folders), undefined);
+  assert.equal(routeOf(untitled("plaintext"), projects), undefined);
+  assert.equal(routeOf(untitled("sql"), []), undefined);
   assert.deepEqual(syncFilters("/w/a", projects, folders).filter((f) => f.scheme === "untitled"), [
     { scheme: "untitled", language: "sql" },
     { scheme: "untitled", language: "jinja-sql" },
@@ -39,30 +39,80 @@ test("an_untitled_sql_buffer_goes_to_the_first_project", () => {
 
 test("a_loose_sql_file_goes_to_the_only_project_of_its_folder", () => {
   const one = layout(["/w"], ["/w/shop"]);
-  assert.deepEqual(routeOf(file("/w/scratch/try.sql"), one, ["/w"]), { projectDir: "/w/shop", scratch: true });
-  assert.deepEqual(routeOf(file("/w/try.sql", "jinja-sql"), one, ["/w"]), { projectDir: "/w/shop", scratch: true });
-  // Not .sql, or outside every workspace folder.
-  assert.equal(routeOf(file("/w/notes.md", "markdown"), one, ["/w"]), undefined);
-  assert.equal(routeOf(file("/elsewhere/try.sql"), one, ["/w"]), undefined);
-  // Two projects in the folder: loose files are not served.
-  const two = layout(["/w"], ["/w/shop", "/w/stock"]);
-  assert.equal(routeOf(file("/w/scratch/try.sql"), two, ["/w"]), undefined);
-  assert.deepEqual(syncFilters("/w/shop", two, ["/w"]), [{ scheme: "file", under: "/w/shop", files: "sql" }, { scheme: "file", under: "/w/shop", files: "yaml" }, { scheme: "untitled", language: "sql" }, { scheme: "untitled", language: "jinja-sql" }]);
+  assert.deepEqual(routeOf(file("/w/scratch/try.sql"), one), { projectDir: "/w/shop", scratch: true });
+  assert.deepEqual(routeOf(file("/w/try.sql", "jinja-sql"), one), { projectDir: "/w/shop", scratch: true });
+  // Not .sql: no one's.
+  assert.equal(routeOf(file("/w/notes.md", "markdown"), one), undefined);
+  // No project, no server.
+  assert.equal(routeOf(file("/w/try.sql"), []), undefined);
+});
+
+test("a_loose_file_among_three_projects_goes_to_the_nearest", () => {
+  const folders = ["/repo"];
+  const projects = layout(folders, ["/repo/shop", "/repo/stock", "/repo/team/finance"]);
+  const goes = (path: string) => routeOf(file(path), projects);
+  // Beside the projects, or in a folder of its own: the project it shares the most path with.
+  assert.deepEqual(goes("/repo/team/checks.sql"), { projectDir: "/repo/team/finance", scratch: true });
+  assert.deepEqual(goes("/repo/team/notes/checks.sql"), { projectDir: "/repo/team/finance", scratch: true });
+  assert.deepEqual(goes("/repo/team/finance_old/checks.sql"), { projectDir: "/repo/team/finance", scratch: true });
+  // Directly in the project's parent folder: the first of the equals.
+  assert.deepEqual(goes("/repo/stock_old/checks.sql"), { projectDir: "/repo/shop", scratch: true });
+  // Only a name that starts like a project's is no nearer.
+  assert.deepEqual(goes("/repo/shop2/checks.sql"), { projectDir: "/repo/shop", scratch: true });
+  assert.deepEqual(goes("/repo/stock2/deep/er/checks.sql"), { projectDir: "/repo/shop", scratch: true });
+});
+
+test("a_tie_goes_to_the_first_project_in_window_order", () => {
+  // Two folders, one project each, the second folder first in the window.
+  const folders = ["/v", "/w"];
+  const projects = layout(folders, ["/w/b", "/w/a", "/v/c"]);
+  assert.deepEqual(routeOf(file("/elsewhere/checks.sql"), projects), { projectDir: "/v/c", scratch: true });
+  // In /w, /w/a and /w/b are equally near; a comes before b.
+  assert.deepEqual(routeOf(file("/w/notes/checks.sql"), projects), { projectDir: "/w/a", scratch: true });
+  // The window's order, not the path's: /w first.
+  const reversed = layout(["/w", "/v"], ["/v/c", "/w/b"]);
+  assert.deepEqual(routeOf(file("/elsewhere/checks.sql"), reversed), { projectDir: "/w/b", scratch: true });
+});
+
+test("a_file_outside_every_folder_goes_to_the_nearest_project", () => {
+  const folders = ["/home/me/repo"];
+  const projects = layout(folders, ["/home/me/repo/shop", "/home/me/repo/stock"]);
+  assert.deepEqual(routeOf(file("/home/me/Downloads/checks.sql"), projects), { projectDir: "/home/me/repo/shop", scratch: true });
+  assert.deepEqual(routeOf(file("/tmp/checks.sql", "jinja-sql"), projects), { projectDir: "/home/me/repo/shop", scratch: true });
+  // Two projects far apart: the nearer one.
+  const apart = layout(["/a/one", "/b/two"], ["/a/one/p", "/b/two/q"]);
+  assert.deepEqual(routeOf(file("/b/other/checks.sql"), apart), { projectDir: "/b/two/q", scratch: true });
+  // Not SQL: still no one's.
+  assert.equal(routeOf(file("/tmp/notes.md", "markdown"), projects), undefined);
+  assert.equal(routeOf(file("/tmp/ci.yml", "yaml"), projects), undefined);
 });
 
 test("a_file_of_a_project_is_not_scratch", () => {
   const projects = layout(["/w"], ["/w/shop"]);
-  assert.deepEqual(routeOf(file("/w/shop/models/orders.sql", "jinja-sql"), projects, ["/w"]), { projectDir: "/w/shop", scratch: false });
+  assert.deepEqual(routeOf(file("/w/shop/models/orders.sql", "jinja-sql"), projects), { projectDir: "/w/shop", scratch: false });
   // Also a .sql file of the project's folder that is no model: the server decides what it is.
-  assert.deepEqual(routeOf(file("/w/shop/scripts/setup.sql"), projects, ["/w"]), { projectDir: "/w/shop", scratch: false });
+  assert.deepEqual(routeOf(file("/w/shop/scripts/setup.sql"), projects), { projectDir: "/w/shop", scratch: false });
   // A folder that only starts with the project's name.
-  assert.deepEqual(routeOf(file("/w/shop_old/a.sql"), projects, ["/w"]), { projectDir: "/w/shop", scratch: true });
+  assert.deepEqual(routeOf(file("/w/shop_old/a.sql"), projects), { projectDir: "/w/shop", scratch: true });
+});
+
+test("a_model_is_never_scratch", () => {
+  const folders = ["/repo"];
+  const projects = layout(folders, ["/repo/shop", "/repo/stock"]);
+  for (const model of ["/repo/shop/models/orders.sql", "/repo/shop/analyses/a.sql", "/repo/stock/macros/m.sql", "/repo/shop/models/deep/er/x.sql"]) {
+    const route = routeOf(file(model, "jinja-sql"), projects);
+    assert.equal(route?.scratch, false, model);
+    assert.equal(route?.projectDir, model.startsWith("/repo/shop") ? "/repo/shop" : "/repo/stock", model);
+  }
+  // The deepest project holds a project inside another.
+  const nested = layout(folders, ["/repo/shop"].concat([]));
+  assert.equal(routeOf(file("/repo/shop/models/x.sql"), nested)?.scratch, false);
 });
 
 test("no_document_goes_to_two_servers", () => {
   const folderChoices = [["/w"], ["/w", "/v"], ["/v", "/w"], ["/w", "/w/n"], ["/w/n", "/w"], ["/w", "/w/n", "/v"]];
   const projectChoices = ["/w", "/w/a", "/w/ab", "/w/n", "/w/n/p", "/v", "/v/c"];
-  const dirs = ["/", "/w", "/w/a", "/w/a/models", "/w/ab", "/w/b", "/w/n", "/w/n/p", "/w/n/p/models", "/w/n/q", "/v", "/v/c", "/v/d", "/x"];
+  const dirs = ["/", "/w", "/w/a", "/w/a/models", "/w/ab", "/w/b", "/w/n", "/w/n/p", "/w/n/p/models", "/w/n/q", "/w/zz/yy", "/v", "/v/c", "/v/d", "/v/d/e", "/x", "/x/y/z"];
   const docs: DocumentPlace[] = [
     ...dirs.flatMap((d) => [
       file(path.join(d, "m.sql")),
@@ -74,6 +124,7 @@ test("no_document_goes_to_two_servers", () => {
     ...["sql", "jinja-sql", "plaintext", "python"].map(untitled),
     { scheme: "git", file: "/w/a/m.sql", languageId: "sql" },
   ];
+  const looseDirs = docs.map((doc) => path.dirname(doc.file));
   let layouts = 0;
   let served = 0;
   for (const folders of folderChoices) {
@@ -85,8 +136,9 @@ test("no_document_goes_to_two_servers", () => {
       const projects = layout(folders, dirsChosen);
       layouts++;
       for (const [doc, yaml] of docs.flatMap((d) => [[d, false], [d, true]] as const)) {
-        const matching = projects.filter((p) => syncFilters(p.projectDir, projects, folders, yaml).some((f) => filterMatches(f, doc))).map((p) => p.projectDir);
-        const route = routeOf(doc, projects, folders, yaml);
+        // Every document is open, so every directory is one a loose file was opened in.
+        const matching = projects.filter((p) => syncFilters(p.projectDir, projects, folders, yaml, looseDirs).some((f) => filterMatches(f, doc))).map((p) => p.projectDir);
+        const route = routeOf(doc, projects, yaml);
         const where = `${JSON.stringify(doc)} with folders ${folders} and projects ${dirsChosen}, YAML ${yaml}`;
         assert.ok(matching.length <= 1, `${where} goes to ${matching}`);
         assert.deepEqual(matching, route ? [route.projectDir] : [], where);
@@ -101,13 +153,13 @@ test("project_yaml_goes_to_its_server", () => {
   assert.equal(PROJECT_YAML_TO_SERVER, true);
   const projects = layout(["/w"], ["/w/shop"]);
   const yml = file("/w/shop/models/_marts.yml", "yaml");
-  assert.deepEqual(routeOf(yml, projects, ["/w"]), { projectDir: "/w/shop", scratch: false });
-  assert.deepEqual(routeOf(file("/w/shop/dbt_project.yaml", "yaml"), projects, ["/w"]), { projectDir: "/w/shop", scratch: false });
+  assert.deepEqual(routeOf(yml, projects), { projectDir: "/w/shop", scratch: false });
+  assert.deepEqual(routeOf(file("/w/shop/dbt_project.yaml", "yaml"), projects), { projectDir: "/w/shop", scratch: false });
   // YAML outside the project is never scratch.
-  assert.equal(routeOf(file("/w/ci.yml", "yaml"), projects, ["/w"]), undefined);
+  assert.equal(routeOf(file("/w/ci.yml", "yaml"), projects), undefined);
   assert.ok(syncFilters("/w/shop", projects, ["/w"]).some((f) => f.scheme === "file" && f.files === "yaml" && f.under === "/w/shop"));
   // Switched off, as the flag can be: the YAML stays with the editor.
-  assert.equal(routeOf(yml, projects, ["/w"], false), undefined);
+  assert.equal(routeOf(yml, projects, false), undefined);
   assert.ok(!syncFilters("/w/shop", projects, ["/w"], false).some((f) => f.scheme === "file" && f.files === "yaml"));
 });
 
