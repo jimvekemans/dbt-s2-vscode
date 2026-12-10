@@ -83,9 +83,8 @@ pub struct RunStatement {
 }
 
 impl RunStatement {
-    pub fn describe_plan(&self, segments: &[Segment]) -> PlannedStatement {
-        let part = &segments[self.segment];
-        let source = SqlText::new(&part.text);
+    /// `source` is the text of the part the statement was read from.
+    pub fn describe_plan(&self, part: &Segment, source: &SqlText) -> PlannedStatement {
         let start = part.locate_in_part(self.statement.position);
         let end = part.locate_in_part(self.statement.end);
         let written = match (
@@ -399,11 +398,15 @@ fn tell(job: &ScratchRunJob, cx: &RunContext, step: ScratchRunStep) {
 
 fn tell_plan(job: &ScratchRunJob, cx: &RunContext) {
     let segments = &job.plan.segments;
+    let sources: Vec<SqlText> = segments
+        .iter()
+        .map(|part| SqlText::new(&part.text))
+        .collect();
     let statements = job
         .plan
         .statements
         .iter()
-        .map(|run| run.describe_plan(segments))
+        .map(|run| run.describe_plan(&segments[run.segment], &sources[run.segment]))
         .collect();
     let plan = ScratchRunStep::Planned {
         file: job.name.clone(),
@@ -638,10 +641,11 @@ mod tests {
         let text =
             "select customer_id, count(*)\nfrom orders\ngroup by 1;\nselect 1;\n";
         let run = plan(text, &[]).unwrap();
+        let source = SqlText::new(&run.segments[0].text);
         let excerpts: Vec<String> = run
             .statements
             .iter()
-            .map(|statement| statement.describe_plan(&run.segments).excerpt)
+            .map(|statement| statement.describe_plan(&run.segments[0], &source).excerpt)
             .collect();
         assert_eq!(excerpts, ["select customer_id, count(*)…", "select 1"]);
         let long = format!("select {}", "x".repeat(100));
