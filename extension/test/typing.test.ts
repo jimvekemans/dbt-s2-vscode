@@ -96,6 +96,17 @@ test("a_file_of_a_project_is_not_scratch", () => {
   assert.deepEqual(routeOf(file("/w/shop_old/a.sql"), projects), { projectDir: "/w/shop", scratch: true });
 });
 
+test("the_statement_log_is_no_scratch_sql", () => {
+  const folders = ["/home/me/repo"];
+  const projects = layout(folders, ["/home/me/repo/shop"]);
+  // It is a .sql file outside every folder, and the nearest project must not take it: opening it would restart the server.
+  const log = "/home/me/.cache/dbt-s2/projects/shop-3f9a1c/live/statements.sql";
+  assert.equal(routeOf(file(log), projects), undefined);
+  assert.equal(routeOf(file(log.replace("/home/me/.cache", "/tmp/xdg")), projects), undefined);
+  assert.deepEqual(routeOf(file("/home/me/.cache/dbt-s2/projects/shop-3f9a1c/live/other.sql"), projects), { projectDir: "/home/me/repo/shop", scratch: true });
+  assert.deepEqual(routeOf(file("/home/me/queries/statements.sql"), projects), { projectDir: "/home/me/repo/shop", scratch: true });
+});
+
 test("a_model_is_never_scratch", () => {
   const folders = ["/repo"];
   const projects = layout(folders, ["/repo/shop", "/repo/stock"]);

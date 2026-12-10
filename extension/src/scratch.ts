@@ -39,6 +39,9 @@ function isInside(file: string, dir: string): boolean {
   return relative !== "" && !relative.startsWith("..") && !path.isAbsolute(relative);
 }
 
+/** The statement log (`<cache>/dbt-s2/projects/<project>/live/statements.sql`) is dbt S2's own output, no one's SQL to run. */
+const STATEMENT_LOG = /[\\/]dbt-s2[\\/]projects[\\/][^\\/]+[\\/]live[\\/]statements\.sql$/;
+
 const isSqlFile = (doc: DocumentPlace) => doc.scheme === "file" && doc.file.endsWith(".sql");
 const isYamlFile = (doc: DocumentPlace) => doc.scheme === "file" && (doc.file.endsWith(".yml") || doc.file.endsWith(".yaml"));
 
@@ -87,6 +90,7 @@ export function routeOf(doc: DocumentPlace, projects: readonly ProjectPlace[], y
   }
   const sql = isSqlFile(doc);
   if (!sql && !(yaml && isYamlFile(doc))) return undefined;
+  if (STATEMENT_LOG.test(doc.file)) return undefined;
   let deepest: ProjectPlace | undefined;
   for (const p of projects) {
     if (isInside(doc.file, p.projectDir) && (!deepest || p.projectDir.length > deepest.projectDir.length)) deepest = p;
