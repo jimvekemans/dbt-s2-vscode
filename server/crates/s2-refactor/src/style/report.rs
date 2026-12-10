@@ -118,9 +118,6 @@ fn describe_change(step: &AppliedRule) -> String {
         StyleRule::QualifyColumns => {
             "a column has its input's name before it".to_string()
         }
-        StyleRule::RelationToRef => {
-            "a table name is now a `ref` or a `source`".to_string()
-        }
         rule => rule.summary().to_string(),
     }
 }

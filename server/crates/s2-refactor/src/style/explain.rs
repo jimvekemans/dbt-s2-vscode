@@ -18,7 +18,6 @@ pub fn explain_style_rule(rule: StyleRule) -> String {
         StyleRule::SubqueryToCte => SUBQUERY_TO_CTE,
         StyleRule::FinalCte => FINAL_CTE,
         StyleRule::QualifyColumns => QUALIFY_COLUMNS,
-        StyleRule::RelationToRef => RELATION_TO_REF,
         StyleRule::CaseOverIf => CASE_OVER_IF,
         StyleRule::CaseOverDecode => CASE_OVER_DECODE,
         StyleRule::LengthBytes => LENGTH_BYTES,
@@ -146,13 +145,6 @@ const QUALIFY_COLUMNS: Parts = (
     "A reader sees where each column comes from, and a column added to one input cannot make another ambiguous.",
     "Run Refactor File.",
     "a column whose input is not known for certain.",
-);
-
-const RELATION_TO_REF: Parts = (
-    "A table written by its name in the warehouse that is a model or a source of the project becomes `ref` or `source`.",
-    "dbt can then order the build and show the lineage.",
-    "Run Refactor File.",
-    "a name that fits no model or source, or more than one.",
 );
 
 const CASE_OVER_IF: Parts = (

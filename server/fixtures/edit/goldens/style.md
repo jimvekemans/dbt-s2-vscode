@@ -29,7 +29,6 @@ imports-first     structure  every `ref` and `source` is read in an import at th
 subquery-to-cte   structure  a subquery in `from` or `join` becomes a CTE
 final-cte         structure  the model ends in `select * from final`
 qualify-columns   structure  the columns of a select that reads several inputs carry the name of their input
-relation-to-ref   structure  a table written by its name in the warehouse becomes a `ref` or a `source`
 case-over-if      structure  `if(c, a, b)` is written `case when c then a else b end`
 case-over-decode  structure  `decode(x, s1, r1, …)` is written `case x when s1 then r1 … end`
 length-bytes      decide     `length(x)` counts bytes, where `char_length(x)` counts characters

@@ -85,7 +85,6 @@ pub(crate) fn find_candidates(rule: StyleRule, find: &Find) -> Vec<Candidate> {
         | StyleRule::SubqueryToCte
         | StyleRule::FinalCte
         | StyleRule::QualifyColumns
-        | StyleRule::RelationToRef
         | StyleRule::CaseOverDecode => Vec::new(),
     }
 }

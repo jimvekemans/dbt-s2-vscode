@@ -36,7 +36,6 @@ pub enum StyleRule {
     SubqueryToCte,
     FinalCte,
     QualifyColumns,
-    RelationToRef,
     CaseOverIf,
     CaseOverDecode,
     LengthBytes,
@@ -49,7 +48,7 @@ pub enum StyleRule {
 
 impl StyleRule {
     /// In the order of the rules table.
-    pub const ALL: [StyleRule; 21] = [
+    pub const ALL: [StyleRule; 20] = [
         StyleRule::NotEqual,
         StyleRule::AliasAs,
         StyleRule::JoinType,
@@ -62,7 +61,6 @@ impl StyleRule {
         StyleRule::SubqueryToCte,
         StyleRule::FinalCte,
         StyleRule::QualifyColumns,
-        StyleRule::RelationToRef,
         StyleRule::CaseOverIf,
         StyleRule::CaseOverDecode,
         StyleRule::LengthBytes,
@@ -75,12 +73,11 @@ impl StyleRule {
 
     /// The order *Refactor File* applies them in: the structure rules, then the wording
     /// rules, then `comment-remove`.
-    pub const PIPELINE: [StyleRule; 15] = [
+    pub const PIPELINE: [StyleRule; 14] = [
         StyleRule::ImportsFirst,
         StyleRule::SubqueryToCte,
         StyleRule::FinalCte,
         StyleRule::QualifyColumns,
-        StyleRule::RelationToRef,
         StyleRule::CaseOverIf,
         StyleRule::CaseOverDecode,
         StyleRule::NotEqual,
@@ -107,7 +104,6 @@ impl StyleRule {
             StyleRule::SubqueryToCte => "subquery-to-cte",
             StyleRule::FinalCte => "final-cte",
             StyleRule::QualifyColumns => "qualify-columns",
-            StyleRule::RelationToRef => "relation-to-ref",
             StyleRule::CaseOverIf => "case-over-if",
             StyleRule::CaseOverDecode => "case-over-decode",
             StyleRule::LengthBytes => "length-bytes",
@@ -140,7 +136,6 @@ impl StyleRule {
             | StyleRule::SubqueryToCte
             | StyleRule::FinalCte
             | StyleRule::QualifyColumns
-            | StyleRule::RelationToRef
             | StyleRule::CaseOverIf
             | StyleRule::CaseOverDecode => RuleKind::Structure,
             StyleRule::LengthBytes
@@ -161,7 +156,6 @@ impl StyleRule {
                 | StyleRule::SubqueryToCte
                 | StyleRule::FinalCte
                 | StyleRule::QualifyColumns
-                | StyleRule::RelationToRef
                 | StyleRule::CaseOverDecode
         )
     }
@@ -196,10 +190,6 @@ impl StyleRule {
             StyleRule::QualifyColumns => {
                 "the columns of a select that reads several inputs carry the name of \
                  their input"
-            }
-            StyleRule::RelationToRef => {
-                "a table written by its name in the warehouse becomes a `ref` or a \
-                 `source`"
             }
             StyleRule::CaseOverIf => {
                 "`if(c, a, b)` is written `case when c then a else b end`"
