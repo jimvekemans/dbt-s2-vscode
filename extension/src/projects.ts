@@ -38,7 +38,7 @@ import { formatReaction, SaveWindow } from "./format";
 import { EDITOR_SETTINGS, editorOptions, initializationOptions } from "./initOptions";
 import { DISABLED_RULES_SETTING } from "./lintText";
 import { PanelTabs } from "./panelTabs";
-import { PROJECT_YAML_TO_SERVER, routeOf, syncFilters, type DocumentPlace, type ProjectPlace, type Route, type SyncFilter } from "./scratch";
+import { PROJECT_YAML_TO_SERVER, regionFolders, routeOf, syncFilters, type DocumentPlace, type ProjectPlace, type Route, type SyncFilter } from "./scratch";
 import { prepareVsCodePreview } from "./renamePreview";
 import { chooseServerPath } from "./serverPath";
 import { isProjectFolderEvent } from "./watch";
@@ -66,6 +66,19 @@ export class NotRunning extends Error {
 
 /** What follows the folder in the pattern of a file filter. */
 const GLOBS = { sql: "**/*.sql", yaml: "**/*.{yml,yaml}", sqlDirectly: "*.sql" } as const;
+
+/** The folders directly in `dir`, by path; none when it cannot be read. */
+function readSubfolders(dir: string): string[] {
+  try {
+    return fs
+      .readdirSync(dir, { withFileTypes: true })
+      .filter((entry) => entry.isDirectory())
+      .map((entry) => path.join(dir, entry.name))
+      .sort();
+  } catch {
+    return [];
+  }
+}
 
 function escapeGlob(text: string): string {
   return text.replace(/[[\]{}*?!]/g, "[$&]");
@@ -514,8 +527,17 @@ export class Projects implements vscode.Disposable {
   private readonly disposables: vscode.Disposable[] = [];
   private envWatchers: vscode.Disposable[] = [];
   private restartTimers = new Map<string, NodeJS.Timeout>();
-  /** Folders a `.sql` file was opened in during this window: the servers' selectors name those of loose files. */
+  /** Folders a loose `.sql` file was opened in during this window: the servers' selectors name those that were not there to read. */
   private readonly openedDirs = new Set<string>();
+  /** The sub-folders of the folders `regionFolders` names, read when the projects were found. */
+  private subfolders = new Map<string, string[]>();
+  /** Every restart dbt S2 itself made, with its reason: for the end-to-end tests and the log. */
+  readonly restarts: { project: string; why: string }[] = [];
+  /** Projects that were live when dbt S2 restarted their server, until they are live again or stay offline. */
+  private readonly liveBeforeRestart = new Set<string>();
+  private readonly restartedEvent = new vscode.EventEmitter<{ server: ProjectServer; wasLive: boolean }>();
+  /** dbt S2 restarted a server by itself (not the user's Restart Server, not a crash); it is started again. */
+  readonly onDidRestart = this.restartedEvent.event;
 
   constructor(
     readonly output: vscode.OutputChannel,
@@ -589,7 +611,7 @@ export class Projects implements vscode.Disposable {
   }
 
   private filtersOf(server: ProjectServer): SyncFilter[] {
-    return syncFilters(server.projectDir, this.places(), this.folderDirs(), PROJECT_YAML_TO_SERVER, [...this.openedDirs]);
+    return syncFilters(server.projectDir, this.places(), this.folderDirs(), PROJECT_YAML_TO_SERVER, [...this.openedDirs], (dir) => this.subfolders.get(dir) ?? []);
   }
 
   /** The folder of a loose file; no other file names a folder. */
@@ -656,6 +678,7 @@ export class Projects implements vscode.Disposable {
       this.servers.set(dir, server);
     }
     // Which server gets scratch SQL depends on all the projects.
+    this.subfolders = new Map(regionFolders(this.places(), this.folderDirs()).map((dir) => [dir, readSubfolders(dir)]));
     for (const doc of vscode.workspace.textDocuments) this.noteOpened(doc);
     this.restartWhereSelectorChanged("the projects of the workspace changed");
     await vscode.commands.executeCommand("setContext", "dbtS2.active", this.servers.size > 0);
@@ -716,11 +739,18 @@ export class Projects implements vscode.Disposable {
     this.restartTimers.set(
       server.projectDir,
       setTimeout(() => {
+        this.restarts.push({ project: server.projectDir, why });
         this.output.appendLine(`[dbt S2] ${server.name}: restarting, ${why}.`);
         this.watchEnvFiles();
-        void server.restart();
+        if (server.status?.connection.phase === "live") this.liveBeforeRestart.add(server.projectDir);
+        void server.restart().then(() => this.restartedEvent.fire({ server, wasLive: this.liveBeforeRestart.has(server.projectDir) }));
       }, 500),
     );
+  }
+
+  /** The project is live again, or stays offline: it is no longer owed a connection. */
+  forgetLiveBeforeRestart(server: ProjectServer): void {
+    this.liveBeforeRestart.delete(server.projectDir);
   }
 
   async restart(server: ProjectServer): Promise<void> {
@@ -761,5 +791,6 @@ export class Projects implements vscode.Disposable {
     this.changed.dispose();
     this.analysedEvent.dispose();
     this.lineEvent.dispose();
+    this.restartedEvent.dispose();
   }
 }

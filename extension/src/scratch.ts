@@ -102,12 +102,36 @@ export function routeOf(doc: DocumentPlace, projects: readonly ProjectPlace[], y
   return nearest ? { projectDir: nearest.projectDir, scratch: true } : undefined;
 }
 
+/** A project, or a folder with one in it or around it. */
+const holdsOrIsInProject = (dir: string, projects: readonly ProjectPlace[]) =>
+  projects.some((p) => p.projectDir === dir || isInside(p.projectDir, dir) || isInside(dir, p.projectDir));
+
+/**
+ * The folders whose sub-folders the selectors list: each workspace folder, and each folder on the way from one down to a
+ * project. A file below such a folder, outside the projects, is a loose file the selectors know before it is opened.
+ */
+export function regionFolders(projects: readonly ProjectPlace[], folders: readonly string[]): string[] {
+  const found = new Set<string>();
+  for (const folder of folders) {
+    if (projects.some((p) => p.projectDir === folder || isInside(folder, p.projectDir))) continue;
+    found.add(folder);
+    for (const project of projects) {
+      for (let dir = path.dirname(project.projectDir); isInside(dir, folder); dir = path.dirname(dir)) {
+        if (!projects.some((p) => p.projectDir === dir || isInside(dir, p.projectDir))) found.add(dir);
+      }
+    }
+  }
+  return [...found].sort();
+}
+
 /**
  * The document selector of a project's server: what `routeOf` sends it. A project inside another
  * project is the exception: both get its files, as a glob cannot leave out a folder.
  *
- * A glob cannot say "nearest" either. Of the loose files, a folder with one project gives them whole;
- * the others come by the folders `looseDirs` names, where the loose files that were opened live.
+ * A glob cannot say "nearest" either. Of the loose files, a folder with one project gives them whole; in the folders
+ * of `regionFolders` each sub-folder that holds no project, and the folder's own files, go to the project `routeOf`
+ * names, as `listDirs` finds them on disk; and the folders `looseDirs` names, where loose files were opened, make up
+ * for a folder that was not there when the selectors were built.
  */
 export function syncFilters(
   projectDir: string,
@@ -115,15 +139,25 @@ export function syncFilters(
   folders: readonly string[],
   yaml = PROJECT_YAML_TO_SERVER,
   looseDirs: readonly string[] = [],
+  listDirs: (dir: string) => readonly string[] = () => [],
 ): SyncFilter[] {
   const filters: SyncFilter[] = [{ scheme: "file", under: projectDir, files: "sql" }];
   if (yaml) filters.push({ scheme: "file", under: projectDir, files: "yaml" });
-  const wholeFolders = folders.filter((folder) => looseOwner(folder, projects) === projectDir);
-  for (const folder of wholeFolders) filters.push({ scheme: "file", under: folder, files: "sql" });
-  const given = (directory: string) => [projectDir, ...wholeFolders].some((under) => directory === under || isInside(directory, under));
-  for (const directory of [...new Set(looseDirs)].sort()) {
+  for (const folder of folders.filter((f) => looseOwner(f, projects) === projectDir)) filters.push({ scheme: "file", under: folder, files: "sql" });
+  const mine = (directory: string) => {
     const route = routeOf({ scheme: "file", file: path.join(directory, "x.sql"), languageId: "sql" }, projects, yaml);
-    if (route?.scratch && route.projectDir === projectDir && !given(directory)) filters.push({ scheme: "file", under: directory, files: "sqlDirectly" });
+    return route?.scratch === true && route.projectDir === projectDir;
+  };
+  const given = (directory: string) => filters.some((f) => filterMatches(f, { scheme: "file", file: path.join(directory, "x.sql"), languageId: "sql" }));
+  const add = (filter: SyncFilter & { scheme: "file" }) => {
+    if (!given(filter.under)) filters.push(filter);
+  };
+  for (const dir of regionFolders(projects, folders)) {
+    if (mine(dir)) add({ scheme: "file", under: dir, files: "sqlDirectly" });
+    for (const sub of listDirs(dir)) if (!holdsOrIsInProject(sub, projects) && mine(sub)) add({ scheme: "file", under: sub, files: "sql" });
+  }
+  for (const directory of [...new Set(looseDirs)].sort()) {
+    if (mine(directory)) add({ scheme: "file", under: directory, files: "sqlDirectly" });
   }
   if (inWindowOrder(projects)[0]?.projectDir === projectDir) {
     for (const language of SCRATCH_LANGUAGES) filters.push({ scheme: "untitled", language });

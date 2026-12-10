@@ -136,8 +136,13 @@ test("no_document_goes_to_two_servers", () => {
     { scheme: "git", file: "/w/a/m.sql", languageId: "sql" },
   ];
   const looseDirs = docs.map((doc) => path.dirname(doc.file));
+  // The disk the selectors are built from: every folder of the documents, and the folders above them.
+  const onDisk = new Set(dirs.flatMap((d) => d.split("/").map((_, i, parts) => parts.slice(0, i + 1).join("/") || "/")));
+  const listDirs = (dir: string) => [...onDisk].filter((child) => child !== dir && path.dirname(child) === dir).sort();
+  const insideAFolder = (doc: DocumentPlace, folders: string[]) => doc.scheme === "untitled" || folders.some((f) => doc.file === f || doc.file.startsWith(`${f}/`));
   let layouts = 0;
   let served = 0;
+  let servedUnopened = 0;
   for (const folders of folderChoices) {
     for (let mask = 1; mask < 1 << projectChoices.length; mask++) {
       const dirsChosen = projectChoices.filter((_, i) => mask & (1 << i));
@@ -147,17 +152,23 @@ test("no_document_goes_to_two_servers", () => {
       const projects = layout(folders, dirsChosen);
       layouts++;
       for (const [doc, yaml] of docs.flatMap((d) => [[d, false], [d, true]] as const)) {
-        // Every document is open, so every directory is one a loose file was opened in.
-        const matching = projects.filter((p) => syncFilters(p.projectDir, projects, folders, yaml, looseDirs).some((f) => filterMatches(f, doc))).map((p) => p.projectDir);
         const route = routeOf(doc, projects, yaml);
         const where = `${JSON.stringify(doc)} with folders ${folders} and projects ${dirsChosen}, YAML ${yaml}`;
+        const matchingWith = (opened: string[], read: (dir: string) => readonly string[]) =>
+          projects.filter((p) => syncFilters(p.projectDir, projects, folders, yaml, opened, read).some((f) => filterMatches(f, doc))).map((p) => p.projectDir);
+        // Every document is open, so every directory is one a loose file was opened in.
+        const matching = matchingWith(looseDirs, () => []);
         assert.ok(matching.length <= 1, `${where} goes to ${matching}`);
         assert.deepEqual(matching, route ? [route.projectDir] : [], where);
         if (route) served++;
+        // Nothing opened yet: a loose file inside a workspace folder already has its server, and no other; outside, none.
+        const unopened = matchingWith([], listDirs);
+        assert.deepEqual(unopened, insideAFolder(doc, folders) && route ? [route.projectDir] : [], `unopened: ${where}`);
+        if (unopened.length > 0) servedUnopened++;
       }
     }
   }
-  assert.ok(layouts > 50 && served > 1000, `${layouts} layouts, ${served} documents served`);
+  assert.ok(layouts > 50 && served > 1000 && servedUnopened > 1000, `${layouts} layouts, ${served} documents served, ${servedUnopened} before any was opened`);
 });
 
 test("project_yaml_goes_to_its_server", () => {
