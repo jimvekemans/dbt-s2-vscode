@@ -105,13 +105,16 @@ fn the_complete_file_reads_without_a_problem() {
     );
     assert_eq!(
         settings.imports.entries.reference.as_deref(),
-        Some("\"{model}\"")
+        Some("{\"input\": \"{model}\"}")
     );
     assert_eq!(
-        settings.imports.entries.source_as.as_deref(),
-        Some(
-            "{\"input\": \"{table}\", \"source\": \"{source}\", \"alias\": \"{alias}\"}"
-        )
+        settings.imports.entries.source.as_deref(),
+        Some("{\"input\": \"{table}\", \"source\": \"{source}\"}")
+    );
+    let call = settings.imports.call.expect("a call");
+    assert_eq!(
+        call,
+        "{{\n    import_inputs(\n        [\n            {entries}\n        ]\n    )\n}}\n"
     );
     assert_eq!(settings.remove_comments_starting_with, ["Migrated from:"]);
     let avoided = &settings.avoid_functions[0];
@@ -169,5 +172,29 @@ fn a_text_the_project_wrote_is_shown_as_one_plain_line() {
     assert_eq!(
         file.problems[0].message,
         "`a 'b' [c](d)` is not a style rule. See \"dbt S2: Explain Lint Rule\" for the names."
+    );
+}
+
+#[test]
+fn a_call_that_does_not_name_the_macro_is_a_problem_on_its_line() {
+    let text = "style:\n  imports:\n    style: macro\n    macro: import_inputs\n    call: |\n      {{ other([\n          {entries}\n      ]) }}\n";
+    let file = read_project_file(text);
+    assert_eq!(file.problems.len(), 1, "{:?}", file.problems);
+    assert_eq!(
+        file.problems[0].message,
+        "`style.imports.call` must call `import_inputs`, or the call it writes is not found again."
+    );
+    let line = &text[file.problems[0].span.start..file.problems[0].span.end];
+    assert_eq!(line, "|");
+}
+
+#[test]
+fn a_call_with_two_entries_lines_is_a_problem() {
+    let text = "style:\n  imports:\n    call: |\n      x([\n      {entries}\n      {entries}\n      ])\n";
+    let file = read_project_file(text);
+    assert_eq!(file.problems.len(), 1, "{:?}", file.problems);
+    assert_eq!(
+        file.problems[0].message,
+        "`style.imports.call` must have one line that is `{entries}`; here it has 2."
     );
 }

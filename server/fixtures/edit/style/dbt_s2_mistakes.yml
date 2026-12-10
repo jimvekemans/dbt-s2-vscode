@@ -7,9 +7,11 @@ style:
   imports:
     style: view
     macro: [import_inputs]
+    call: import_inputs([])
     entries:
       ref: '"{models}"'
       refs: '"{model}"'
+      ref_as: '{"input": "{model}", "alias": "{alias}"}'
       source: 3
   remove_comments_starting_with: "Migrated from:"
   avoid_functions:

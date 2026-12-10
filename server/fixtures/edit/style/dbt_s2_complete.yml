@@ -5,11 +5,19 @@ style:
   imports:
     style: macro                   # cte (the default) or macro
     macro: import_inputs           # the macro to call; its one argument is a list
+    # How a call that is not there yet is written; its `{entries}` line is
+    # repeated for every input, each ending in a comma.
+    call: |
+      {{
+          import_inputs(
+              [
+                  {entries}
+              ]
+          )
+      }}
     entries:                       # how one input is written in that list
-      ref: '"{model}"'
-      ref_as: '{"input": "{model}", "alias": "{alias}"}'
+      ref: '{"input": "{model}"}'
       source: '{"input": "{table}", "source": "{source}"}'
-      source_as: '{"input": "{table}", "source": "{source}", "alias": "{alias}"}'
   remove_comments_starting_with:
     - "Migrated from:"
   avoid_functions:

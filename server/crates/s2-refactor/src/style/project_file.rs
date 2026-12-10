@@ -22,19 +22,19 @@ pub enum ImportStyle {
 }
 
 /// How one input is written in the list the project's import macro takes; each text has
-/// the places `{model}`, `{alias}`, `{table}` and `{source}` where its kind has them.
+/// the places `{model}`, `{table}` and `{source}` where its kind has them.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ImportEntries {
     pub reference: Option<String>,
-    pub reference_as: Option<String>,
     pub source: Option<String>,
-    pub source_as: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ImportSettings {
     pub style: ImportStyle,
     pub macro_name: Option<String>,
+    /// The layout of a call that does not exist yet: a text with one line `{entries}`.
+    pub call: Option<String>,
     pub entries: ImportEntries,
 }
 
@@ -66,6 +66,7 @@ impl Default for StyleSettings {
             imports: ImportSettings {
                 style: ImportStyle::Cte,
                 macro_name: None,
+                call: None,
                 entries: ImportEntries::default(),
             },
             remove_comments_starting_with: Vec::new(),
@@ -94,19 +95,20 @@ const STYLE_KEYS: [&str; 5] = [
     "remove_comments_starting_with",
     "avoid_functions",
 ];
-const IMPORT_KEYS: [&str; 3] = ["style", "macro", "entries"];
-const ENTRY_KEYS: [&str; 4] = ["ref", "ref_as", "source", "source_as"];
+const IMPORT_KEYS: [&str; 4] = ["style", "macro", "call", "entries"];
+const ENTRY_KEYS: [&str; 2] = ["ref", "source"];
 const AVOID_KEYS: [&str; 3] = ["name", "use", "because"];
 
 /// The places each entry may have.
 fn places_of(entry: &str) -> &'static [&'static str] {
     match entry {
         "ref" => &["model"],
-        "ref_as" => &["model", "alias"],
-        "source" => &["table", "source"],
-        _ => &["table", "source", "alias"],
+        _ => &["table", "source"],
     }
 }
+
+/// The line of a call text that the entries go on.
+pub const ENTRIES_PLACE: &str = "{entries}";
 
 /// The file's text, as far as it can be read.
 pub fn read_project_file(text: &str) -> ProjectFile {
@@ -352,10 +354,12 @@ impl Reader<'_> {
                 "macro" => {
                     imports.macro_name = self.name_of(value, "style.imports.macro");
                 }
+                "call" => imports.call = self.read_call(value),
                 "entries" => self.read_entries(value, &mut imports.entries),
                 _ => self.unknown_key(key, &name, Under::Imports, &IMPORT_KEYS),
             }
         }
+        self.check_call_names_macro(mapping, imports);
         if imports.style == ImportStyle::Macro && imports.macro_name.is_none() {
             let at = mapping.iter().find(
                 |(key, _)| matches!(key, Value::String(name, _) if name == "style"),
@@ -364,6 +368,46 @@ impl Reader<'_> {
                 let message = messages::macro_style_needs_a_macro();
                 self.problem(style.span(), message);
             }
+        }
+    }
+
+    /// The layout of a new call: one line of it is `{entries}`.
+    fn read_call(&mut self, value: &Value) -> Option<String> {
+        let Value::String(text, _) = value else {
+            let path = "style.imports.call";
+            let message = messages::wrong_kind(path, "a text", &describe(value));
+            self.problem(value.span(), message);
+            return None;
+        };
+        let lines = text
+            .lines()
+            .filter(|line| line.trim() == ENTRIES_PLACE)
+            .count();
+        if lines != 1 {
+            let found = match lines {
+                0 => "none".to_string(),
+                many => many.to_string(),
+            };
+            let message = messages::call_needs_one_entries_line(&found);
+            self.problem(value.span(), message);
+            return None;
+        }
+        Some(text.clone())
+    }
+
+    /// A call that does not name the macro would not be found again.
+    fn check_call_names_macro(&mut self, mapping: &Mapping, imports: &ImportSettings) {
+        let (Some(call), Some(macro_name)) = (&imports.call, &imports.macro_name) else {
+            return;
+        };
+        if call.contains(&format!("{macro_name}(")) {
+            return;
+        }
+        let at = mapping
+            .iter()
+            .find(|(key, _)| matches!(key, Value::String(name, _) if name == "call"));
+        if let Some((_, value)) = at {
+            self.problem(value.span(), messages::call_names_no_macro(macro_name));
         }
     }
 
@@ -409,9 +453,7 @@ impl Reader<'_> {
             };
             match name.as_str() {
                 "ref" => entries.reference = Some(text),
-                "ref_as" => entries.reference_as = Some(text),
-                "source" => entries.source = Some(text),
-                _ => entries.source_as = Some(text),
+                _ => entries.source = Some(text),
             }
         }
     }

@@ -258,13 +258,15 @@ block lists them as `line:column-column  text`; the second is the file that is r
 6:14-6:15  `style.final_cte` must be a name of letters, digits and `_`; here it is a number.
 8:12-8:16  `style.imports.style` must be `cte` or `macro`; here it is `view`.
 9:12-9:27  `style.imports.macro` must be a name of letters, digits and `_`; here it is a list.
-11:12-11:24  `{models}` is not a place of `style.imports.entries.ref`. Its place is: {model}.
-12:7-12:11  `refs` is not a key under `style.imports.entries`. The keys are: ref, ref_as, source, source_as. Did you mean `ref`?
-13:15-13:16  `style.imports.entries.source` must be a text; here it is a number.
-14:34-14:50  `style.remove_comments_starting_with` must be a list of texts; here it is a text.
-18:7-18:13  `reason` is not a key of an `avoid_functions` entry. The keys are: name, use, because.
-19:7-19:19  An `avoid_functions` entry needs a `name`.
-20:3-20:14  `unknown_key` is not a key under `style`. The keys are: off, final_cte, imports, remove_comments_starting_with, avoid_functions.
+10:11-10:28  `style.imports.call` must have one line that is `{entries}`; here it has none.
+12:12-12:24  `{models}` is not a place of `style.imports.entries.ref`. Its place is: {model}.
+13:7-13:11  `refs` is not a key under `style.imports.entries`. The keys are: ref, source. Did you mean `ref`?
+14:7-14:13  `ref_as` is not a key under `style.imports.entries`. The keys are: ref, source.
+15:15-15:16  `style.imports.entries.source` must be a text; here it is a number.
+16:34-16:50  `style.remove_comments_starting_with` must be a list of texts; here it is a text.
+20:7-20:13  `reason` is not a key of an `avoid_functions` entry. The keys are: name, use, because.
+21:7-21:19  An `avoid_functions` entry needs a `name`.
+22:3-22:14  `unknown_key` is not a key under `style`. The keys are: off, final_cte, imports, remove_comments_starting_with, avoid_functions.
 ```
 
 What the right file reads:
@@ -274,10 +276,9 @@ off: union-distinct
 final_cte: final
 imports.style: macro
 imports.macro: import_inputs
-imports.entries.ref: "{model}"
-imports.entries.ref_as: {"input": "{model}", "alias": "{alias}"}
+imports.call: {{ import_inputs( [ {entries} ] ) }}
+imports.entries.ref: {"input": "{model}"}
 imports.entries.source: {"input": "{table}", "source": "{source}"}
-imports.entries.source_as: {"input": "{table}", "source": "{source}", "alias": "{alias}"}
 remove_comments_starting_with: Migrated from:
 avoid_functions: str_to_date use to_date because its result is a binary type
 ```

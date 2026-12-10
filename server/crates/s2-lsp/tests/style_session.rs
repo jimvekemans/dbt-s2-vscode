@@ -738,7 +738,7 @@ fn a_problem_in_dbt_s2_yml_is_on_its_line_and_a_change_of_the_file_applies_on_sa
     let mut client =
         Client::start("project_file", &[("dbt_s2.yml", &mistakes)], json!({}));
     let problems = client.wait_for_diagnostics("dbt_s2.yml", |found| !found.is_empty());
-    assert_eq!(problems.len(), 13, "{problems:?}");
+    assert_eq!(problems.len(), 15, "{problems:?}");
     let golden_text = golden("project file", 0);
     let lines: Vec<String> = problems
         .iter()

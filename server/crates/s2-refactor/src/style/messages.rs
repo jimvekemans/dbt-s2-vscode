@@ -172,6 +172,19 @@ pub(crate) fn macro_style_needs_a_macro() -> String {
         .to_string()
 }
 
+pub(crate) fn call_needs_one_entries_line(found: &str) -> String {
+    format!(
+        "`style.imports.call` must have one line that is `{{entries}}`; here it has {found}."
+    )
+}
+
+pub(crate) fn call_names_no_macro(macro_name: &str) -> String {
+    format!(
+        "`style.imports.call` must call `{}`, or the call it writes is not found again.",
+        plain_line(macro_name)
+    )
+}
+
 pub(crate) fn not_yaml(reason: &str) -> String {
     format!(
         "dbt_s2.yml is not YAML that dbt S2 can read, so none of it applies: {}",
