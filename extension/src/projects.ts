@@ -540,6 +540,8 @@ export class Projects implements vscode.Disposable {
   private subfolders = new Map<string, string[]>();
   /** Every restart dbt S2 itself made, with its reason: for the end-to-end tests and the log. */
   readonly restarts: { project: string; why: string; detail?: string }[] = [];
+  /** Projects whose pending restart is for their selector: it is dropped when the selector is as it was started with. */
+  private readonly selectorPending = new Set<string>();
   /** Projects that were live when dbt S2 restarted their server, until they are live again or stay offline. */
   private readonly liveBeforeRestart = new Set<string>();
   private readonly restartedEvent = new vscode.EventEmitter<{ server: ProjectServer; wasLive: boolean }>();
@@ -632,7 +634,10 @@ export class Projects implements vscode.Disposable {
   private restartWhereSelectorChanged(why: string): void {
     for (const server of this.servers.values()) {
       const now = this.filtersOf(server);
-      if (server.filterKey !== undefined && server.filterKey !== JSON.stringify(now)) this.scheduleRestart(server, why, selectorChange(server.filterKey, now));
+      if (server.filterKey === undefined) continue;
+      if (server.filterKey !== JSON.stringify(now)) this.scheduleRestart(server, why, selectorChange(server.filterKey, now));
+      // The window changes in steps (a folder is added, then its projects are found): what looked changed in between is not.
+      else if (this.selectorPending.delete(server.projectDir)) clearTimeout(this.restartTimers.get(server.projectDir));
     }
   }
 
@@ -744,9 +749,13 @@ export class Projects implements vscode.Disposable {
   private scheduleRestart(server: ProjectServer, why: string, detail?: string): void {
     if (!this.started.has(server)) return;
     clearTimeout(this.restartTimers.get(server.projectDir));
+    if (detail === undefined) this.selectorPending.delete(server.projectDir);
+    else this.selectorPending.add(server.projectDir);
     this.restartTimers.set(
       server.projectDir,
       setTimeout(() => {
+        this.selectorPending.delete(server.projectDir);
+        if (detail !== undefined && server.filterKey === JSON.stringify(this.filtersOf(server))) return;
         this.restarts.push({ project: server.projectDir, why, detail });
         this.output.appendLine(`[dbt S2] ${server.name}: restarting, ${why}.${detail ? ` Its selector ${detail}` : ""}`);
         this.watchEnvFiles();
