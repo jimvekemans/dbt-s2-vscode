@@ -329,7 +329,16 @@ pub fn run_lint(cli: &Cli, args: &LintArgs) -> miette::Result<Exit> {
     if !args.only.is_empty() {
         skipped.extend(Rule::ALL.iter().filter(|rule| !args.only.contains(rule)));
     }
-    let options = LintOptions { skipped, models };
+    // A model's `allow` may name a rule of the house style too.
+    let other_rule_names = s2_refactor::StyleRule::ALL
+        .iter()
+        .map(|rule| rule.id().to_string())
+        .collect();
+    let options = LintOptions {
+        skipped,
+        models,
+        other_rule_names,
+    };
     let coverage = indexed.summarize_coverage();
     let report = check_project(snapshot, &indexed.lineage, &coverage, &options);
     let locator = prepare_locator(snapshot);
