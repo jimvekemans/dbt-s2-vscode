@@ -1905,6 +1905,36 @@ async function liveChecks() {
     return { sawOffline, backAfterMs, restart: restarts[0].why, status, header, shot: shot("37 live again after the restart") };
   });
 
+  await step("38 Rerun of a run of a selection is disabled once the file changed; a run of the whole file runs the file as it is now", async () => {
+    const file = path.join(loose.team, "pick.sql");
+    const ed = await openLoose(file);
+    const rerun = () => inResults("(d) => { const b = [...d.querySelectorAll('.toolbar button')].find(b => b.innerText.trim() === 'Rerun'); return b ? { disabled: b.disabled, title: b.title } : undefined; }");
+    // The first statement only: a run of one statement of a selection, shown as a single result.
+    ed.selection = new vscode.Selection(0, 0, 2, ed.document.lineAt(2).text.length);
+    await runFileKey();
+    await waitForHeader((h) => /^pick\.sql · line 1 · default · \d[\d,]* rows?(?:, more exist)? · [\d.]+ s$/.test(h), 90000, "the run of the selection");
+    await settled();
+    const fresh = await rerun();
+    check(fresh && !fresh.disabled, `Rerun before the edit: ${JSON.stringify(fresh)}`);
+    await ed.edit((edit) => edit.insert(new vscode.Position(0, 0), "-- edited\n"));
+    const stale = await waitFor(async () => {
+      const state = await rerun();
+      return state?.disabled ? state : undefined;
+    }, 10000, "Rerun to be disabled after the edit");
+    check(stale.title === "The file changed since this run. Press Shift+Enter to run again.", `the title reads: ${stale.title}`);
+    await sleep(700);
+    const staleShot = shot("38 rerun disabled after an edit");
+    // Nothing selected: the whole file, as it is now.
+    const front = await openLoose(file);
+    front.selection = new vscode.Selection(0, 0, 0, 0);
+    await runFileKey();
+    const header = await waitForHeader((h) => /^pick\.sql · 3 statements · default · 3 succeeded · [\d.]+ s$/.test(h), 90000, "the run of the whole file");
+    await settled();
+    const again = await rerun();
+    check(again && !again.disabled, `Rerun after a run of the whole file: ${JSON.stringify(again)}`);
+    return { before: fresh, after: stale, header, rerunAgain: again, shot: staleShot };
+  });
+
   await step("17 closing VS Code (checked after exit: no dbt-s2 server left)", async () => ({ servers: api.projects.all().length }));
 }
 
