@@ -543,8 +543,9 @@ export class Projects implements vscode.Disposable {
   /** Projects whose pending restart is for their selector: it is dropped when the selector is as it was started with. */
   private readonly selectorPending = new Set<string>();
   /** Projects that were live when dbt S2 restarted their server, until they are live again or stay offline. */
-  private readonly liveBeforeRestart = new Set<string>();
-  private readonly restartedEvent = new vscode.EventEmitter<{ server: ProjectServer; wasLive: boolean }>();
+  private readonly liveBeforeRestart = new Map<string, string | null>();
+  /** `liveOn`: the target the project was live on before the restart; undefined when it was not live. */
+  private readonly restartedEvent = new vscode.EventEmitter<{ server: ProjectServer; liveOn: string | null | undefined }>();
   /** dbt S2 restarted a server by itself (not the user's Restart Server, not a crash); it is started again. */
   readonly onDidRestart = this.restartedEvent.event;
 
@@ -759,8 +760,8 @@ export class Projects implements vscode.Disposable {
         this.restarts.push({ project: server.projectDir, why, detail });
         this.output.appendLine(`[dbt S2] ${server.name}: restarting, ${why}.${detail ? ` Its selector ${detail}` : ""}`);
         this.watchEnvFiles();
-        if (server.status?.connection.phase === "live") this.liveBeforeRestart.add(server.projectDir);
-        void server.restart().then(() => this.restartedEvent.fire({ server, wasLive: this.liveBeforeRestart.has(server.projectDir) }));
+        if (server.status?.connection.phase === "live") this.liveBeforeRestart.set(server.projectDir, server.status.connection.target);
+        void server.restart().then(() => this.restartedEvent.fire({ server, liveOn: this.liveBeforeRestart.get(server.projectDir) }));
       }, 500),
     );
   }

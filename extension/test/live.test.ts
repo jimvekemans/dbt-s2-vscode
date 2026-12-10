@@ -178,18 +178,28 @@ test("check_notice_says_what_singlestore_said", () => {
 
 test("a_restart_goes_live_again_only_where_the_user_said_yes", () => {
   const accepted = withConsent([], ready);
+  // Live on `default` before the restart, and the server resolves `default` again.
+  const again = (target: ConnectionTarget, agreed = accepted) => resumeDecision(agreed, target, "shop", "default", "default");
   // The profile still connects where the user said yes to: live again, with no question.
-  assert.deepEqual(resumeDecision(accepted, ready, "shop"), { kind: "resume" });
-  assert.deepEqual(resumeDecision(accepted, { ...ready, target: "run", database: "elsewhere" }, "shop"), { kind: "resume" });
+  assert.deepEqual(again(ready), { kind: "resume" });
+  assert.deepEqual(again({ ...ready, database: "elsewhere" }), { kind: "resume" });
   // Another host, port or user: it stays offline, and says why.
   for (const changed of [{ host: "10.0.0.9" }, { port: "3307" }, { user: "someone_else" }]) {
-    const decision = resumeDecision(accepted, { ...ready, ...changed }, "shop");
+    const decision = again({ ...ready, ...changed });
     assert.equal(decision.kind, "stay-offline");
     assert.match(decision.kind === "stay-offline" ? decision.message : "", /^dbt S2 stays offline after restarting shop: its profile now connects to \S+:\d+ as \S+, which you did not say yes to\. Go live to be asked\.$/);
   }
   // A profile that cannot connect is told as going live tells it.
   const locked: ConnectionTarget = { kind: "needsVariables", variables: ["SINGLESTORE_PASS"], message: "" };
-  assert.deepEqual(resumeDecision(accepted, locked, "shop"), { kind: "stay-offline", message: refusalText(locked) ?? "" });
+  assert.deepEqual(again(locked), { kind: "stay-offline", message: refusalText(locked) ?? "" });
   // Nothing was agreed to: nothing comes live by itself.
-  assert.equal(resumeDecision([], ready, "shop").kind, "stay-offline");
+  assert.equal(again(ready, []).kind, "stay-offline");
+  // Another target (the setting changed): choosing it is the user's act, so it stays offline, and says nothing. Not even
+  // for a profile that cannot connect, nor for host, port and user that were not agreed to.
+  assert.deepEqual(resumeDecision(accepted, { ...ready, target: "nightly" }, "shop", "default", "nightly"), { kind: "other-target" });
+  assert.deepEqual(resumeDecision(accepted, ready, "shop", "default", "nightly"), { kind: "other-target" });
+  assert.deepEqual(resumeDecision(accepted, locked, "shop", "default", "nightly"), { kind: "other-target" });
+  assert.deepEqual(resumeDecision([], { ...ready, target: "nightly" }, "shop", "default", "nightly"), { kind: "other-target" });
+  // The target it was live on is unknown: it is not resumed.
+  assert.deepEqual(resumeDecision(accepted, ready, "shop", null, "default"), { kind: "other-target" });
 });

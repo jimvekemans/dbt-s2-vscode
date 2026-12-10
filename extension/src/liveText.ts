@@ -74,10 +74,15 @@ export function refusalText(target: ConnectionTarget): string | undefined {
 }
 
 /** What a project that was live does after dbt S2 restarted its server: connect again, or stay offline for this reason. */
-export type Resume = { kind: "resume" } | { kind: "stay-offline"; message: string };
+export type Resume = { kind: "resume" } | { kind: "stay-offline"; message: string } | { kind: "other-target" };
 
-/** Live again only where the user said yes to: the same host, port and user, as going live asks them. */
-export function resumeDecision(accepted: readonly string[], target: ConnectionTarget, project: string): Resume {
+/**
+ * Live again only on the target it was live on (`liveOn`; `now` is the one the restarted server resolved), and only where
+ * the user said yes to: the same host, port and user, as going live asks them. Another target is the user's choice and
+ * stays offline, with nothing said.
+ */
+export function resumeDecision(accepted: readonly string[], target: ConnectionTarget, project: string, liveOn: string | null, now: string | null): Resume {
+  if (liveOn === null || liveOn !== now || (target.kind === "ready" && target.target !== liveOn)) return { kind: "other-target" };
   if (target.kind !== "ready") return { kind: "stay-offline", message: refusalText(target) ?? "" };
   if (isConsented(accepted, target)) return { kind: "resume" };
   return {

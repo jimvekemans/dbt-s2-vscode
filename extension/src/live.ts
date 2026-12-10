@@ -52,8 +52,8 @@ export class LiveMode implements vscode.Disposable {
       vscode.commands.registerCommand("dbtS2.goLive", () => this.withServer((s) => this.goLive(s))),
       vscode.commands.registerCommand("dbtS2.goOffline", () => this.withServer((s) => this.goOffline(s))),
       vscode.commands.registerCommand("dbtS2.syncCatalog", () => this.withServer((s) => this.syncCatalog(s))),
-      projects.onDidRestart(({ server, wasLive }) => {
-        if (wasLive) void this.resumeLive(server);
+      projects.onDidRestart(({ server, liveOn }) => {
+        if (liveOn !== undefined) void this.resumeLive(server, liveOn);
       }),
     );
   }
@@ -97,14 +97,15 @@ export class LiveMode implements vscode.Disposable {
     await this.connect(server, target, Report.Show);
   }
 
-  /** A project that was live when dbt S2 restarted its server is live again where the user said yes to; nothing else comes live. */
-  private async resumeLive(server: ProjectServer): Promise<void> {
+  /** A project that was live on `liveOn` when dbt S2 restarted its server is live again on it where the user said yes to; nothing else comes live. */
+  private async resumeLive(server: ProjectServer, liveOn: string | null): Promise<void> {
     await this.once(server, async () => {
       try {
         if (!(await this.waitUntilRead(server))) return this.log(server, "stays offline after the restart: the project was not read.");
         if (server.status?.connection.phase === "live") return;
         const target = await server.request<ConnectionTarget>(CONNECTION_TARGET);
-        const decision = resumeDecision(this.globalState.get<string[]>(CONSENTS, []), target, server.name);
+        const decision = resumeDecision(this.globalState.get<string[]>(CONSENTS, []), target, server.name, liveOn, server.status?.connection.target ?? null);
+        if (decision.kind === "other-target") return;
         if (decision.kind === "stay-offline") {
           this.log(server, decision.message);
           void vscode.window.showWarningMessage(decision.message);
