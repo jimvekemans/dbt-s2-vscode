@@ -85,12 +85,12 @@ pub(crate) struct Find<'a> {
 
 /// Every place of the rule in the compiled SQL.
 pub(crate) fn find_candidates(rule: StyleRule, find: &Find) -> Vec<Candidate> {
-    use super::{decide, structure, wording};
+    use super::{casts, decide, structure, wording};
     match rule {
         StyleRule::NotEqual => wording::find_not_equal(find),
         StyleRule::AliasAs => wording::find_alias_as(find),
         StyleRule::JoinType => wording::find_join_type(find),
-        StyleRule::CastOperator => wording::find_cast_operator(find),
+        StyleRule::CastOperator => casts::find_cast_operator(find),
         StyleRule::Coalesce => wording::find_coalesce(find),
         StyleRule::FunctionNames => wording::find_function_names(find),
         StyleRule::TypeNames => wording::find_type_names(find),
@@ -101,6 +101,7 @@ pub(crate) fn find_candidates(rule: StyleRule, find: &Find) -> Vec<Candidate> {
         StyleRule::CommaJoin => decide::find_comma_join(find),
         StyleRule::UnionDistinct => decide::find_union_distinct(find),
         StyleRule::AvoidFunction => decide::find_avoid_function(find),
+        StyleRule::CastFunction => casts::find_cast_function(find),
         StyleRule::CommentRemove
         | StyleRule::ImportsFirst
         | StyleRule::SubqueryToCte

@@ -1,0 +1,434 @@
+//! The casts: which `cast(x as t)` and `convert(x, t)` return what `x :> t'` returns
+//! (`cast-operator` writes them so), and for which no type after the operator does
+//! (`cast-function` finds them and says what differs). What each target does is what
+//! the live matrix measured in `s2-live/tests/style_spellings.rs`.
+
+use s2_sql::TextSpan;
+use s2_sql::sqlparser::ast::Expr;
+
+use super::StyleRule;
+use super::candidates::{Candidate, Find, FixOffer, Rewrite};
+use super::file_style::WordCase;
+use super::messages::plain_line;
+use super::sql::{Argument, At, Call, Sql, parse_expression};
+
+/// Words that make the type of a cast something `:>` may not take.
+const TYPE_ATTRIBUTES: [&str; 3] = ["character", "charset", "collate"];
+
+/// The largest length SingleStore takes in `cast(… as char(n))`.
+const LARGEST_CAST_CHAR: u64 = 8192;
+
+/// The types SingleStore refuses in a cast and takes after `:>`, written alone.
+const REFUSED_IN_A_CAST: [&str; 14] = [
+    "double",
+    "float",
+    "json",
+    "int",
+    "integer",
+    "bigint",
+    "smallint",
+    "tinyint",
+    "text",
+    "tinytext",
+    "mediumtext",
+    "longtext",
+    "blob",
+    "year",
+];
+
+/// What the matrix says of a target.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum CastTarget {
+    /// `x :> t` returns the same type and the same value, for every value.
+    Alike,
+    /// No type after the operator returns the same.
+    Differs(Difference),
+    /// A type the matrix did not measure.
+    NotMeasured,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Difference {
+    /// For the finding, with the target as written.
+    what: String,
+    /// The one edit worth offering, when there is one.
+    fix: Option<TypeFix>,
+}
+
+/// The type to write after the operator, and what changes with it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct TypeFix {
+    written: String,
+    changes: String,
+}
+
+/// A type as written, in lower case: its words and what stands after them.
+struct TypeWords {
+    first: String,
+    second: Option<String>,
+    /// `(10, 2)` as written, or empty.
+    size: String,
+}
+
+fn read_type_words(type_text: &str) -> TypeWords {
+    let lower = type_text.trim().to_lowercase();
+    let word_end = |text: &str| {
+        text.find(|c: char| !(c.is_alphabetic() || c == '_'))
+            .unwrap_or(text.len())
+    };
+    let first_end = word_end(&lower);
+    let rest = lower[first_end..].trim_start();
+    let (second, rest) = match rest.chars().next() {
+        Some(letter) if letter.is_alphabetic() => {
+            let end = word_end(rest);
+            (Some(rest[..end].to_string()), rest[end..].trim_start())
+        }
+        _ => (None, rest),
+    };
+    TypeWords {
+        first: lower[..first_end].to_string(),
+        second,
+        size: rest.to_string(),
+    }
+}
+
+impl TypeWords {
+    fn has_size(&self) -> bool {
+        !self.size.is_empty()
+    }
+
+    /// The number of `(n)`, when that is all the size says.
+    fn read_length(&self) -> Option<u64> {
+        let inner = self.size.strip_prefix('(')?.strip_suffix(')')?.trim();
+        match !inner.is_empty() && inner.chars().all(|c| c.is_ascii_digit()) {
+            true => inner.parse().ok(),
+            false => None,
+        }
+    }
+}
+
+fn differs(what: String, fix: Option<(String, String)>) -> CastTarget {
+    CastTarget::Differs(Difference {
+        what,
+        fix: fix.map(|(written, changes)| TypeFix { written, changes }),
+    })
+}
+
+/// A target that SingleStore refuses in a cast: the model does not run as it is.
+fn refused(shown: &str, written: String, above: &str) -> CastTarget {
+    differs(
+        format!(
+            "SingleStore refuses `cast(… as {shown})`{above}, so the model does not run \
+             as it is; `… :> {written}` is what it takes"
+        ),
+        Some((
+            written,
+            format!("SingleStore refuses `cast(… as {shown})`{above}"),
+        )),
+    )
+}
+
+/// What the matrix says of `cast(… as <type_text>)` against `… :> t'` for every t'.
+fn read_cast_target(type_text: &str, words: WordCase) -> CastTarget {
+    let shown = plain_line(type_text);
+    let wanted = read_type_words(type_text);
+    let first = wanted.first.as_str();
+    let second = wanted.second.as_deref();
+    let integer = matches!(second, None | Some("integer"));
+    match first {
+        "date" if second.is_none() && !wanted.has_size() => CastTarget::Alike,
+        "datetime" | "time"
+            if second.is_none()
+                && (!wanted.has_size() || wanted.read_length().is_some()) =>
+        {
+            CastTarget::Alike
+        }
+        "char" if second.is_none() => read_char_target(&wanted, &shown, words),
+        "binary" if second.is_none() => differs(
+            match wanted.read_length() {
+                Some(n) => format!(
+                    "`cast(… as {shown})` returns a varbinary padded with zero bytes to \
+                     {n} bytes; `… :> varbinary{}` is not padded, and `… :> {shown}` \
+                     returns a binary",
+                    wanted.size
+                ),
+                None => format!(
+                    "`cast(… as {shown})` returns a longblob; `… :> {shown}` returns one \
+                     byte of a binary"
+                ),
+            },
+            None,
+        ),
+        "signed" if integer => {
+            let written = words.write("bigint");
+            differs(
+                format!(
+                    "`cast(… as {shown})` wraps a text or an unsigned number of 2^63 or \
+                     more around to a negative number; `… :> {written}` gives the \
+                     largest bigint"
+                ),
+                Some((
+                    written,
+                    "a value of 2^63 or more gives the largest bigint".to_string(),
+                )),
+            )
+        }
+        "unsigned" if integer => {
+            let written = words.write("bigint unsigned");
+            differs(
+                format!(
+                    "`cast(… as {shown})` wraps a negative number around to a huge one; \
+                     `… :> {written}` gives 0"
+                ),
+                Some((written, "a negative number gives 0".to_string())),
+            )
+        }
+        "decimal" | "dec" if second.is_none() => {
+            let written = format!("{}{}", words.write("decimal"), wanted.size);
+            differs(
+                format!(
+                    "`cast(… as {shown})` keeps the largest value that fits when a value \
+                     is too large; `… :> {written}` is an error (SingleStore 2312)"
+                ),
+                Some((written, "a value that is too large is an error".to_string())),
+            )
+        }
+        "numeric" | "fixed" if second.is_none() => {
+            let written = format!("{}{}", words.write("decimal"), wanted.size);
+            refused(&shown, written, "")
+        }
+        "real" if second.is_none() && !wanted.has_size() => {
+            refused(&shown, words.write("double"), "")
+        }
+        "varchar" | "varbinary"
+            if second.is_none() && wanted.read_length().is_some() =>
+        {
+            refused(&shown, format!("{}{}", words.write(first), wanted.size), "")
+        }
+        name if second.is_none()
+            && !wanted.has_size()
+            && REFUSED_IN_A_CAST.contains(&name) =>
+        {
+            refused(&shown, words.write(name), "")
+        }
+        "bool" | "boolean" if second.is_none() && !wanted.has_size() => {
+            refused(&shown, words.write(first), "")
+        }
+        _ => CastTarget::NotMeasured,
+    }
+}
+
+/// `cast(… as char(n))`, which `:> varchar(n)` matches but for a float or a double.
+fn read_char_target(wanted: &TypeWords, shown: &str, words: WordCase) -> CastTarget {
+    let varchar = format!("{}{}", words.write("varchar"), wanted.size);
+    match wanted.read_length() {
+        Some(n) if n <= LARGEST_CAST_CHAR => differs(
+            format!(
+                "`cast(… as {shown})` and `… :> {varchar}` return the same type and the \
+                 same value, except for a float or a double, which the operator writes \
+                 as another text"
+            ),
+            Some((
+                varchar,
+                "a float or a double is written as another text".to_string(),
+            )),
+        ),
+        Some(_) => refused(
+            shown,
+            varchar,
+            &format!(" above {LARGEST_CAST_CHAR} characters"),
+        ),
+        None if wanted.has_size() => CastTarget::NotMeasured,
+        None => differs(
+            format!(
+                "`cast(… as {shown})` returns a longtext for a text and a varchar for \
+                 any other value; no type after `:>` does the same"
+            ),
+            None,
+        ),
+    }
+}
+
+/// A `cast` or `convert` call, taken apart.
+struct CastCall {
+    name: At,
+    call: Call,
+    value: Argument,
+    type_first: At,
+    type_last: At,
+}
+
+/// Every cast and convert of the SQL that can be written with the operator at all: not
+/// `convert(x using …)`, not a type with a character set, not one with a comment in it.
+fn find_casts(sql: &Sql) -> Vec<CastCall> {
+    let mut found = Vec::new();
+    for at in 0..sql.len() {
+        let Some(call) = sql.call_at(at) else {
+            continue;
+        };
+        let parts = match sql.written(at).to_lowercase().as_str() {
+            "cast" => split_cast(sql, &call),
+            "convert" => split_convert(sql, &call),
+            _ => None,
+        };
+        let Some((value, type_first, type_last)) = parts else {
+            continue;
+        };
+        let has_attribute = (type_first..=type_last)
+            .any(|t| TYPE_ATTRIBUTES.iter().any(|word| sql.is_word(t, word)));
+        if has_attribute || sql.has_comment_between(at, call.close) {
+            continue;
+        }
+        found.push(CastCall {
+            name: at,
+            call,
+            value,
+            type_first,
+            type_last,
+        });
+    }
+    found
+}
+
+/// `cast(value as type)`: the value, and the first and last token of the type.
+fn split_cast(sql: &Sql, call: &Call) -> Option<(Argument, At, At)> {
+    let keyword = sql.find_word_at_first_level(call.open + 1, call.close, "as")?;
+    let value = Argument {
+        first: call.open + 1,
+        last: keyword.checked_sub(1).filter(|last| *last > call.open)?,
+    };
+    (keyword + 1 < call.close).then_some((value, keyword + 1, call.close - 1))
+}
+
+/// `convert(value, type)`; not `convert(value using charset)`.
+fn split_convert(sql: &Sql, call: &Call) -> Option<(Argument, At, At)> {
+    if sql
+        .find_word_at_first_level(call.open + 1, call.close, "using")
+        .is_some()
+    {
+        return None;
+    }
+    let [value, kind] = call.arguments.as_slice() else {
+        return None;
+    };
+    Some((*value, kind.first, kind.last))
+}
+
+/// The edits that write `x :> type` for the call: the type the call names, or `written`.
+fn write_with_operator(
+    sql: &Sql,
+    cast: &CastCall,
+    written: Option<&str>,
+) -> Vec<Rewrite> {
+    let call = &cast.call;
+    let value_text = sql.slice(sql.span_between(cast.value.first, cast.value.last));
+    let (open, close) = match needs_parentheses(value_text) {
+        true => ("(", ")"),
+        false => ("", ""),
+    };
+    let start = sql.span(cast.name).start;
+    let mut edits = vec![
+        Rewrite::replace(TextSpan::new(start, sql.span(cast.value.first).start), open),
+        Rewrite::replace(
+            TextSpan::new(
+                sql.span(cast.value.last).end,
+                sql.span(cast.type_first).start,
+            ),
+            format!("{close} :> "),
+        ),
+        Rewrite::delete(TextSpan::new(
+            sql.span(cast.type_last).end,
+            sql.span(call.close).end,
+        )),
+    ];
+    if let Some(written) = written.filter(|written| *written != type_text(sql, cast)) {
+        let type_span = TextSpan::new(
+            sql.span(cast.type_first).start,
+            sql.span(cast.type_last).end,
+        );
+        edits.push(Rewrite::replace(type_span, written));
+    }
+    edits
+}
+
+fn type_text<'s>(sql: &'s Sql, cast: &CastCall) -> &'s str {
+    sql.slice(sql.span_between(cast.type_first, cast.type_last))
+}
+
+pub(crate) fn find_cast_operator(find: &Find) -> Vec<Candidate> {
+    let sql = &find.compiled.sql;
+    let mut found = Vec::new();
+    for cast in find_casts(sql) {
+        let type_text = type_text(sql, &cast).to_string();
+        let shown = plain_line(&type_text);
+        let name = sql.written(cast.name).to_lowercase();
+        let mut place = Candidate {
+            rule: StyleRule::CastOperator,
+            shown_at: sql.span(cast.name),
+            what: format!("`{name}(…)` is written `… :> {shown}`"),
+            fixes: vec![FixOffer {
+                title: format!("write `:> {shown}`"),
+                edits: write_with_operator(sql, &cast, None),
+            }],
+            change: None,
+            refused: None,
+        };
+        match read_cast_target(&type_text, find.words) {
+            CastTarget::Alike => {}
+            CastTarget::Differs(_) => continue,
+            CastTarget::NotMeasured => {
+                place.fixes.clear();
+                place.refused = Some(format!(
+                    "`cast(… as {shown})` is not known to be the same thing as \
+                     `… :> {shown}`"
+                ));
+            }
+        }
+        found.push(place);
+    }
+    found
+}
+
+pub(crate) fn find_cast_function(find: &Find) -> Vec<Candidate> {
+    let sql = &find.compiled.sql;
+    let mut found = Vec::new();
+    for cast in find_casts(sql) {
+        let type_text = type_text(sql, &cast).to_string();
+        let CastTarget::Differs(difference) = read_cast_target(&type_text, find.words)
+        else {
+            continue;
+        };
+        let fixes = difference
+            .fix
+            .map(|fix| FixOffer {
+                title: format!("Write `:> {}` ({})", fix.written, fix.changes),
+                edits: write_with_operator(sql, &cast, Some(&fix.written)),
+            })
+            .into_iter()
+            .collect();
+        found.push(Candidate {
+            rule: StyleRule::CastFunction,
+            shown_at: sql.span(cast.name),
+            what: difference.what,
+            fixes,
+            change: None,
+            refused: None,
+        });
+    }
+    found
+}
+
+/// A value that stands before `:>` as it is: a name, a literal, a call, or an
+/// expression in parentheses already.
+fn needs_parentheses(value: &str) -> bool {
+    !matches!(
+        parse_expression(value),
+        Some(
+            Expr::Identifier(_)
+                | Expr::CompoundIdentifier(_)
+                | Expr::Value(_)
+                | Expr::Function(_)
+                | Expr::Nested(_)
+        )
+    )
+}

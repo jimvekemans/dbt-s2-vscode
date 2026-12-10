@@ -26,6 +26,7 @@ pub fn explain_style_rule(rule: StyleRule) -> String {
         StyleRule::CommaJoin => COMMA_JOIN,
         StyleRule::UnionDistinct => UNION_DISTINCT,
         StyleRule::AvoidFunction => AVOID_FUNCTION,
+        StyleRule::CastFunction => CAST_FUNCTION,
     };
     let proof = match rule.kind() {
         super::RuleKind::Structure if has_tree_proof(rule) => {
@@ -94,10 +95,10 @@ const JOIN_TYPE: Parts = (
 );
 
 const CAST_OPERATOR: Parts = (
-    "`cast(x as t)` and `convert(x, t)` are written `x :> t`, with parentheses around `x` unless it is a name, a literal, a call or already in parentheses.",
+    "`cast(x as t)` and `convert(x, t)` are written `x :> t`, with parentheses around `x` unless it is a name, a literal, a call or already in parentheses. SingleStore returns the same type and the same value for both, for every value, when `t` is `date`, `datetime` (with or without a fraction) or `time`.",
     "SingleStore's own cast operator reads from left to right and needs no closing parenthesis.",
-    "Write `x :> t`.",
-    "a type for which the two are not the same thing on SingleStore: only `date`, `datetime` and `time` are proven to return the same type and the same value. `char` returns a varchar for `cast` and a char for `:>`; `binary` the same; `decimal` keeps a value that is too big at the most the type holds where `:>` stops with an error; `signed` and `unsigned` are refused after `:>`; `double`, `float` and `json` are refused in `cast`. Also `convert(x using charset)`.",
+    "Write `x :> t`. Every other type is the rule `cast-function`'s: no type after `:>` returns what the cast returns.",
+    "any other type, and `convert(x using charset)`; a type that was not measured is left with that reason. Also a place that Jinja or a macro writes.",
 );
 
 const COALESCE: Parts = (
@@ -222,3 +223,10 @@ fn has_tree_proof(rule: StyleRule) -> bool {
             | StyleRule::QualifyColumns
     )
 }
+
+const CAST_FUNCTION: Parts = (
+    "a `cast(x as t)` or `convert(x, t)` for which no type after `:>` returns the same type and the same value. The finding says what differs: `cast(x as char(10))` and `x :> varchar(10)` return the same but for a float or a double, which the operator writes as another text; `signed` and `unsigned` wrap a value that does not fit around where `bigint` and `bigint unsigned` stop at the largest value; `decimal(p, s)` keeps the largest value that fits where `:>` is an error; `binary(n)` is padded to n bytes; `char` and `binary` without a length return a longtext and a longblob. SingleStore refuses the other types in a cast (`double`, `float`, `json`, `int`, `varchar(n)`, `numeric`, …), so a model that has them does not run.",
+    "The two spellings can return another value for the same input, and a model that moves to the operator changes without anyone having decided it.",
+    "Write `x :> t'` where the finding offers it and the difference does not matter for your data, or leave the cast. A project that has decided to accept the difference lists the rule under `style: {decided: [cast-function]}` in dbt_s2.yml, and Refactor File then writes it.",
+    "this rule only finds; where no type after `:>` is worth offering, the finding says why and there is no edit.",
+);

@@ -37,7 +37,7 @@ test("disabled rules setting lists every lint rule and every style rule", () => 
     .map(columns)
     .map(([label, , description]) => ({ label, description }));
   assert.equal(lint.length, 13);
-  assert.equal(styleRules().length, 20);
+  assert.equal(styleRules().length, 21);
   assert.deepEqual(ruleItems(manifest()), [...lint, ...styleRules()]);
   const setting = manifest().contributes.configuration.properties["dbtS2.lint.disabledRules"];
   assert.deepEqual(setting.default, []);
@@ -82,7 +82,7 @@ test("explain without a rule asks which one", async () => {
     return items[1];
   };
   assert.equal(await chooseRule(undefined, rules, pickSecond), "chunk-repeat");
-  assert.equal(offered?.length, 33);
+  assert.equal(offered?.length, 34);
   assert.deepEqual(offered?.[0], {
     label: "chunk-join",
     description: "a join between two chunk-filtered inputs that does not match their filter columns",

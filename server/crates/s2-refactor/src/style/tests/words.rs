@@ -167,23 +167,41 @@ fn cast_of_a_cast_is_written_with_parentheses_around_the_inner_one() {
 }
 
 #[test]
-fn cast_operator_leaves_the_types_that_the_cast_operator_does_not_return_alike_and_says_why()
- {
-    let sql = "select cast(a as char(10)), cast(b as decimal(10, 2)), cast(c as signed), cast(d as double), cast(e as binary), cast(f as foo) from t";
+fn cast_operator_does_not_find_a_cast_that_has_no_spelling_after_the_operator() {
+    for target in [
+        "char(10)",
+        "char",
+        "binary(5)",
+        "binary",
+        "decimal(10, 2)",
+        "dec",
+        "signed",
+        "unsigned integer",
+        "double",
+        "numeric(10, 2)",
+        "int",
+    ] {
+        for call in [
+            format!("select cast(a as {target}) from t"),
+            format!("select convert(a, {target}) from t"),
+        ] {
+            assert_eq!(
+                candidates_in(CastOperator, &call, WordCase::Lower),
+                [],
+                "{call}"
+            );
+        }
+    }
+}
+
+#[test]
+fn cast_operator_leaves_a_type_the_matrix_did_not_measure_and_says_so() {
+    let sql = "select cast(f as foo(1)) from t";
     leaves(CastOperator, sql);
     assert_eq!(
-        reason_for_leaving(CastOperator, "select cast(a as char(10)) from t"),
-        "`cast(… as char(10))` returns a varchar, and `… :> char(10)` returns a char"
+        reason_for_leaving(CastOperator, sql),
+        "`cast(… as foo(1))` is not known to be the same thing as `… :> foo(1)`"
     );
-    assert_eq!(
-        reason_for_leaving(CastOperator, "select convert(b, decimal(10, 2)) from t"),
-        "`cast(… as decimal(10, 2))` keeps a value that is too big at the most the type holds, and `… :> decimal(10, 2)` stops with an out-of-range error"
-    );
-    assert_eq!(
-        reason_for_leaving(CastOperator, "select cast(c as signed) from t"),
-        "SingleStore does not take `signed` after `:>`, so `cast(… as signed)` has no spelling with the operator"
-    );
-    assert_eq!(candidates_in(CastOperator, sql, WordCase::Lower).len(), 6);
 }
 
 #[test]
@@ -415,6 +433,47 @@ const DIFFERENT_THINGS: [(StyleRule, &str, &str); 7] = [
     ),
     (AliasAs, "select a x from t", "select a y from t"),
 ];
+
+/// A cast and the operator that return something else.
+const OTHER_THINGS_AFTER_THE_OPERATOR: [(&str, &str); 6] = [
+    ("cast(a as char(10))", "a :> char(10)"),
+    ("cast(a as char(10))", "a :> varchar(10)"),
+    ("cast(a as decimal(10, 2))", "a :> decimal(10, 2)"),
+    ("convert(a, binary(5))", "a :> binary(5)"),
+    ("cast(a as signed)", "a :> bigint"),
+    ("cast(a as double)", "a :> double"),
+];
+
+#[test]
+fn the_house_form_keeps_a_cast_apart_from_the_operator_when_the_types_differ() {
+    for (call, operator) in OTHER_THINGS_AFTER_THE_OPERATOR {
+        assert_eq!(
+            compare_in_house_form(
+                CastOperator,
+                &format!("select {call} from t"),
+                &format!("select {operator} from t"),
+            ),
+            Likeness::Differs,
+            "{call} and {operator}"
+        );
+    }
+    // The pairs the matrix proves are one tree, whatever the case and the layout.
+    for (call, operator) in [
+        ("cast(a as date)", "a :> date"),
+        ("convert(a, DATETIME(6))", "a :> datetime(6)"),
+        ("cast((a) as time)", "a :> time"),
+    ] {
+        assert_eq!(
+            compare_in_house_form(
+                CastOperator,
+                &format!("select {call} from t"),
+                &format!("select {operator} from t"),
+            ),
+            Likeness::Same,
+            "{call} and {operator}"
+        );
+    }
+}
 
 #[test]
 fn the_house_form_keeps_apart_what_is_not_the_same_thing() {

@@ -747,3 +747,8 @@ fn a_model_that_does_not_compile_says_why() {
         Some("it reads a column that is not found, at line 1")
     );
 }
+
+#[test]
+fn the_rules_table_is_the_table_of_the_golden_texts() {
+    assert_eq!(StyleRule::describe_table(), golden("rules", 0));
+}

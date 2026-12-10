@@ -182,7 +182,7 @@ fn a_place_in_a_jinja_block_has_a_finding_whose_fix_is_greyed_out_with_the_reaso
 }
 
 #[test]
-fn a_cast_the_rule_leaves_for_its_type_has_no_finding() {
+fn a_cast_with_no_alike_spelling_is_a_finding_to_decide_that_the_lens_does_not_count() {
     let vault = style_vault();
     let vault = vault.with_files(&[(
         "models/marts/casts.sql",
@@ -196,6 +196,13 @@ fn a_cast_the_rule_leaves_for_its_type_has_no_finding() {
         .map(|finding| finding.rule)
         .collect();
     assert_eq!(wording, [StyleRule::CastOperator], "{found:?}");
+    let decide: Vec<StyleRule> = found
+        .findings
+        .iter()
+        .filter(|finding| finding.rule.kind() == RuleKind::Decide)
+        .map(|finding| finding.rule)
+        .collect();
+    assert_eq!(decide, [StyleRule::CastFunction], "{found:?}");
     // The cast to a date, the import and the last select.
     assert_eq!(found.changes, 3);
 }

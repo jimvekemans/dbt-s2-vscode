@@ -130,17 +130,22 @@ fn put_join_in_form(operator: &mut JoinOperator) {
     }
 }
 
-/// `cast(x as t)`, `convert(x, t)` and `x :> t`; the parentheses around the `x`
-/// group nothing, so they are not part of the form.
+/// `cast(x as t)`, `convert(x, t)` and `x :> t` where the live matrix says they are the
+/// same thing (`date`, `datetime` and `time`); the parentheses around the `x` group
+/// nothing, so they are not part of the form. Any other cast stays a cast, and so stays
+/// apart from the operator.
 fn put_cast_in_form(expr: &mut Expr) {
     match expr {
         Expr::Cast {
             kind: kind @ CastKind::Cast,
             expr: inner,
+            data_type,
             ..
         } => {
-            *kind = CastKind::ColonGt;
             unwrap_parentheses(inner);
+            if is_alike_after_the_operator(data_type) {
+                *kind = CastKind::ColonGt;
+            }
         }
         Expr::Cast {
             kind: CastKind::ColonGt,
@@ -157,8 +162,12 @@ fn put_cast_in_form(expr: &mut Expr) {
         } if styles.is_empty() => {
             let mut value = inner.clone();
             unwrap_parentheses(&mut value);
+            let kind = match is_alike_after_the_operator(data_type) {
+                true => CastKind::ColonGt,
+                false => CastKind::Cast,
+            };
             *expr = Expr::Cast {
-                kind: CastKind::ColonGt,
+                kind,
                 expr: value,
                 data_type: data_type.clone(),
                 format: None,
@@ -166,6 +175,15 @@ fn put_cast_in_form(expr: &mut Expr) {
         }
         _ => {}
     }
+}
+
+/// The types for which `cast(x as t)` returns what `x :> t` returns (the table of
+/// `casts.rs`).
+fn is_alike_after_the_operator(data_type: &DataType) -> bool {
+    matches!(
+        data_type,
+        DataType::Date | DataType::Datetime(_) | DataType::Time(..)
+    )
 }
 
 fn unwrap_parentheses(expr: &mut Box<Expr>) {

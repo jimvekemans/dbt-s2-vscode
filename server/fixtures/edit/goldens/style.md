@@ -20,7 +20,7 @@ kind, summary. The kind is `wording`, `structure` or `decide`.
 not-equal         wording    `<>` is written `!=`
 alias-as          wording    an alias is introduced with `as`
 join-type         wording    `join` is written `inner join`
-cast-operator     wording    `cast(x as t)` and `convert(x, t)` are written `x :> t`
+cast-operator     wording    `cast(x as t)` and `convert(x, t)` are written `x :> t` where `t` is `date`, `datetime` or `time`
 coalesce          wording    `nvl` and `ifnull` are written `coalesce`
 function-names    wording    `lcase`, `ucase`, `character_length`, `now()`, `curdate()` and `curtime()` are written `lower`, `upper`, `char_length`, `current_timestamp()`, `current_date()` and `current_time()`
 type-names        wording    `dec`, `fixed`, `numeric` and `real` in a cast are written `decimal` and `double`
@@ -31,6 +31,7 @@ final-cte         structure  the model ends in `select * from final`
 qualify-columns   structure  the columns of a select that reads several inputs carry the name of their input
 case-over-if      structure  `if(c, a, b)` is written `case when c then a else b end`
 case-over-decode  structure  `decode(x, s1, r1, …)` is written `case x when s1 then r1 … end`
+cast-function     decide     `cast(x as t)` and `convert(x, t)` for which no type after `:>` returns the same
 length-bytes      decide     `length(x)` counts bytes, where `char_length(x)` counts characters
 pipes-concat      decide     `a || b` joins text only under `PIPES_AS_CONCAT`, and is OR otherwise
 join-using        decide     `using (…)` returns the joined columns once, where `on` keeps both
@@ -285,6 +286,58 @@ order_checks.sql 17:12-17:38 hint imports-first `ref('stg_customers')` is read i
 order_checks.sql 17:44-17:49 information join-using `using (customer_id)` returns that column once, and `select *` shows it once; `on` names both sides
   Write `on`
   Explain join-using
+```
+
+## casts
+
+What `cast-function` finds for a cast that has no spelling after `:>` that returns the same
+type and the same value, as the live matrix measured it (`s2-live/tests/style_spellings.rs`),
+and the edit the light bulb offers, with what changes in its title. `cast-operator` writes
+`:>` for `date`, `datetime` and `time` only; it is the same thing for every value.
+`cast(x as char(n))` is `x :> varchar(n)` for every value but a float or a double: `cast` cuts
+the text of a number, the operator rounds it. Where no `:>` type is worth offering the finding
+says why and has no fix. `convert(x, t)` is found as `cast(x as t)` is.
+
+```
+cast(a as char(10))
+  `cast(… as char(10))` and `… :> varchar(10)` return the same type and the same value, except for a float or a double, which the operator writes as another text
+  Write `:> varchar(10)` (a float or a double is written as another text)
+cast(a as char)
+  `cast(… as char)` returns a longtext for a text and a varchar for any other value; no type after `:>` does the same
+  (no fix)
+cast(a as binary(5))
+  `cast(… as binary(5))` returns a varbinary padded with zero bytes to 5 bytes; `… :> varbinary(5)` is not padded, and `… :> binary(5)` returns a binary
+  (no fix)
+cast(a as binary)
+  `cast(… as binary)` returns a longblob; `… :> binary` returns one byte of a binary
+  (no fix)
+cast(a as signed)
+  `cast(… as signed)` wraps a text or an unsigned number of 2^63 or more around to a negative number; `… :> bigint` gives the largest bigint
+  Write `:> bigint` (a value of 2^63 or more gives the largest bigint)
+cast(a as unsigned integer)
+  `cast(… as unsigned integer)` wraps a negative number around to a huge one; `… :> bigint unsigned` gives 0
+  Write `:> bigint unsigned` (a negative number gives 0)
+cast(a as decimal(10, 2))
+  `cast(… as decimal(10, 2))` keeps the largest value that fits when a value is too large; `… :> decimal(10, 2)` is an error (SingleStore 2312)
+  Write `:> decimal(10, 2)` (a value that is too large is an error)
+cast(a as numeric(10, 2))
+  SingleStore refuses `cast(… as numeric(10, 2))`, so the model does not run as it is; `… :> decimal(10, 2)` is what it takes
+  Write `:> decimal(10, 2)` (SingleStore refuses `cast(… as numeric(10, 2))`)
+cast(a as double)
+  SingleStore refuses `cast(… as double)`, so the model does not run as it is; `… :> double` is what it takes
+  Write `:> double` (SingleStore refuses `cast(… as double)`)
+cast(a as real)
+  SingleStore refuses `cast(… as real)`, so the model does not run as it is; `… :> double` is what it takes
+  Write `:> double` (SingleStore refuses `cast(… as real)`)
+cast(a as int)
+  SingleStore refuses `cast(… as int)`, so the model does not run as it is; `… :> int` is what it takes
+  Write `:> int` (SingleStore refuses `cast(… as int)`)
+cast(a as varchar(5))
+  SingleStore refuses `cast(… as varchar(5))`, so the model does not run as it is; `… :> varchar(5)` is what it takes
+  Write `:> varchar(5)` (SingleStore refuses `cast(… as varchar(5))`)
+cast(a as char(10000))
+  SingleStore refuses `cast(… as char(10000))` above 8192 characters, so the model does not run as it is; `… :> varchar(10000)` is what it takes
+  Write `:> varchar(10000)` (SingleStore refuses `cast(… as char(10000))` above 8192 characters)
 ```
 
 ## project file

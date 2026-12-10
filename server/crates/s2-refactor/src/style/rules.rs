@@ -44,11 +44,12 @@ pub enum StyleRule {
     CommaJoin,
     UnionDistinct,
     AvoidFunction,
+    CastFunction,
 }
 
 impl StyleRule {
     /// In the order of the rules table.
-    pub const ALL: [StyleRule; 20] = [
+    pub const ALL: [StyleRule; 21] = [
         StyleRule::NotEqual,
         StyleRule::AliasAs,
         StyleRule::JoinType,
@@ -63,6 +64,7 @@ impl StyleRule {
         StyleRule::QualifyColumns,
         StyleRule::CaseOverIf,
         StyleRule::CaseOverDecode,
+        StyleRule::CastFunction,
         StyleRule::LengthBytes,
         StyleRule::PipesConcat,
         StyleRule::JoinUsing,
@@ -112,6 +114,7 @@ impl StyleRule {
             StyleRule::CommaJoin => "comma-join",
             StyleRule::UnionDistinct => "union-distinct",
             StyleRule::AvoidFunction => "avoid-function",
+            StyleRule::CastFunction => "cast-function",
         }
     }
 
@@ -138,7 +141,8 @@ impl StyleRule {
             | StyleRule::QualifyColumns
             | StyleRule::CaseOverIf
             | StyleRule::CaseOverDecode => RuleKind::Structure,
-            StyleRule::LengthBytes
+            StyleRule::CastFunction
+            | StyleRule::LengthBytes
             | StyleRule::PipesConcat
             | StyleRule::JoinUsing
             | StyleRule::CommaJoin
@@ -159,7 +163,8 @@ impl StyleRule {
             StyleRule::AliasAs => "an alias is introduced with `as`",
             StyleRule::JoinType => "`join` is written `inner join`",
             StyleRule::CastOperator => {
-                "`cast(x as t)` and `convert(x, t)` are written `x :> t`"
+                "`cast(x as t)` and `convert(x, t)` are written `x :> t` where `t` is \
+                 `date`, `datetime` or `time`"
             }
             StyleRule::Coalesce => "`nvl` and `ifnull` are written `coalesce`",
             StyleRule::FunctionNames => {
@@ -201,6 +206,10 @@ impl StyleRule {
             StyleRule::CommaJoin => "tables separated by a comma",
             StyleRule::UnionDistinct => "`union` with neither `all` nor `distinct`",
             StyleRule::AvoidFunction => "a function that the project asks to avoid",
+            StyleRule::CastFunction => {
+                "`cast(x as t)` and `convert(x, t)` for which no type after `:>` returns \
+                 the same"
+            }
         }
     }
 

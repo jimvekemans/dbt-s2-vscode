@@ -2,6 +2,7 @@
 //! offered, and rules that only find what the author decides.
 
 mod candidates;
+mod casts;
 mod comments;
 mod dbt_call;
 mod decide;

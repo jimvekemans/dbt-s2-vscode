@@ -1,6 +1,7 @@
 //! The rules to decide: what they find, the fix each offers where it is one edit, and
 //! what they leave alone.
 
+use super::golden::golden;
 use super::words::{candidates_in, candidates_with};
 use crate::StyleRule::*;
 use crate::style::candidates::{Candidate, apply_rewrites};
@@ -213,4 +214,98 @@ fn the_rules_to_decide_leave_what_they_do_not_find() {
     assert_eq!(find(PipesConcat, "select concat(a, b), a or b from t"), []);
     assert_eq!(find(JoinUsing, "select 1 from a join b on a.id = b.id"), []);
     assert_eq!(find(UnionDistinct, "select 1 union all select 2"), []);
+}
+
+/// The casts the golden section `casts` lists, in its order.
+const CASTS: [&str; 13] = [
+    "char(10)",
+    "char",
+    "binary(5)",
+    "binary",
+    "signed",
+    "unsigned integer",
+    "decimal(10, 2)",
+    "numeric(10, 2)",
+    "double",
+    "real",
+    "int",
+    "varchar(5)",
+    "char(10000)",
+];
+
+#[test]
+fn cast_function_says_for_each_target_what_differs_and_offers_the_one_edit_where_it_is_worth_it()
+ {
+    let mut lines = Vec::new();
+    for target in CASTS {
+        let sql = format!("select cast(a as {target}) from t");
+        let found = find(CastFunction, &sql);
+        assert_eq!(found.len(), 1, "{target}");
+        lines.push(format!("cast(a as {target})\n  {}", found[0].what));
+        match found[0].fixes.first() {
+            Some(fix) => lines.push(format!("  {}", fix.title)),
+            None => lines.push("  (no fix)".to_string()),
+        }
+    }
+    assert_eq!(lines.join("\n"), golden("casts", 0));
+}
+
+#[test]
+fn cast_function_writes_the_type_after_the_operator_where_it_offers_a_fix() {
+    for (target, written) in [
+        ("char(10)", "a :> varchar(10)"),
+        ("signed", "a :> bigint"),
+        ("signed integer", "a :> bigint"),
+        ("unsigned", "a :> bigint unsigned"),
+        ("decimal(10, 2)", "a :> decimal(10, 2)"),
+        ("dec(10, 2)", "a :> decimal(10, 2)"),
+        ("numeric(10,2)", "a :> decimal(10,2)"),
+        ("fixed", "a :> decimal"),
+        ("real", "a :> double"),
+        ("json", "a :> json"),
+        ("bigint", "a :> bigint"),
+    ] {
+        for call in [
+            format!("select cast(a as {target}) from t"),
+            format!("select convert(a, {target}) from t"),
+        ] {
+            let found = find(CastFunction, &call);
+            assert_eq!(found.len(), 1, "{call}");
+            assert_eq!(
+                fixed(&call, &found[0], 0),
+                format!("select {written} from t"),
+                "{call}"
+            );
+        }
+    }
+}
+
+#[test]
+fn cast_function_puts_parentheses_around_an_operand_that_needs_them_and_follows_the_case_of_the_file()
+ {
+    let found = candidates_in(
+        CastFunction,
+        "select cast(a + b as signed) from t",
+        WordCase::Upper,
+    );
+    assert_eq!(
+        fixed("select cast(a + b as signed) from t", &found[0], 0),
+        "select (a + b) :> BIGINT from t"
+    );
+    assert_eq!(
+        found[0].fixes[0].title,
+        "Write `:> BIGINT` (a value of 2^63 or more gives the largest bigint)"
+    );
+}
+
+#[test]
+fn cast_function_finds_nothing_where_the_cast_operator_writes_the_same_thing() {
+    for sql in [
+        "select cast(a as date), convert(b, datetime(6)), cast(c as time) from t",
+        "select a :> char(10), b :> decimal(10, 2) from t",
+        "select convert(a using utf8mb4), convert(a, char(10) character set utf8mb4) from t",
+        "select cast(a as foo) from t",
+    ] {
+        assert_eq!(find(CastFunction, sql), [], "{sql}");
+    }
 }
