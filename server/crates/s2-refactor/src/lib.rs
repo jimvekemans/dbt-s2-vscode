@@ -48,9 +48,12 @@ pub use report::describe_change_set;
 pub use routines::verify_routine_change;
 pub use star::{count_star_columns, plan_expand_star};
 pub use style::{
-    AvoidedFunction, DEFAULT_FINAL_CTE, ImportEntries, ImportSettings, ImportStyle,
-    PROJECT_FILE_NAME, ProjectFile, ProjectFileProblem, RuleKind, StyleRule,
-    StyleSettings, read_project_file,
+    AvoidedFunction, Connectivity, DEFAULT_FINAL_CTE, DecidePlace, FileOutcome,
+    FileRefactoring, FixRefusal, FixScope, ImportEntries, ImportSettings, ImportStyle,
+    LeftPlace, PROJECT_FILE_NAME, ProjectFile, ProjectFileProblem, RuleKind,
+    StyleFinding, StyleFindings, StyleFix, StyleOptions, StyleRule, StyleSettings,
+    explain_style_rule, find_style_findings, plan_style_fix, read_project_file,
+    refactor_file,
 };
 pub use thing::{
     Found, Thing, find_column, find_named_node, plan_rename, plan_rename_file,

@@ -8,13 +8,21 @@ use crate::style::house::{Likeness, compare_in_house_form, read_in_house_form};
 use crate::style::sql::Compiled;
 use crate::{RuleKind, StyleSettings};
 
-fn candidates_in(rule: StyleRule, sql: &str, words: WordCase) -> Vec<Candidate> {
+pub(crate) fn candidates_in(rule: StyleRule, sql: &str, words: WordCase) -> Vec<Candidate> {
+    candidates_with(rule, sql, words, &StyleSettings::default())
+}
+
+pub(crate) fn candidates_with(
+    rule: StyleRule,
+    sql: &str,
+    words: WordCase,
+    settings: &StyleSettings,
+) -> Vec<Candidate> {
     let compiled = Compiled::read(sql).unwrap_or_else(|| panic!("does not read: {sql}"));
-    let settings = StyleSettings::default();
     let find = Find {
         compiled: &compiled,
         words,
-        settings: &settings,
+        settings,
     };
     find_candidates(rule, &find)
 }

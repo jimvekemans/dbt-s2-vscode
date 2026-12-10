@@ -91,11 +91,13 @@ fn find_operand_end(sql: &Sql, start: At) -> Option<At> {
     }
 }
 
-/// Words that start something that is not one operand.
+/// Words that start or end something that is not one operand.
 fn is_clause_word(word: &str) -> bool {
     matches!(
         word.to_lowercase().as_str(),
-        "case" | "not" | "interval" | "select" | "exists" | "distinct" | "null"
+        "case" | "not" | "interval" | "select" | "exists" | "distinct" | "end" | "then"
+            | "else" | "when" | "and" | "or" | "in" | "like" | "between" | "is" | "from"
+            | "where" | "on" | "by" | "as" | "all" | "any" | "union" | "set" | "using"
     )
 }
 

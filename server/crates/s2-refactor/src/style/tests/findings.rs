@@ -1,0 +1,269 @@
+//! The findings of an open model, the count the lens shows, and the fixes the light
+//! bulb offers with their proofs.
+
+use std::collections::BTreeSet;
+use std::path::Path;
+
+use s2_sql::SqlText;
+
+use super::golden::golden;
+use super::pipeline::{refactor, settings_of, style_vault};
+use crate::style::pipeline::StyleOptions;
+use crate::style::report::Connectivity;
+use crate::tests::vault::Vault;
+use crate::{
+    FixRefusal, FixScope, RuleKind, StyleFindings, StyleRule, StyleSettings,
+    find_style_findings, plan_style_fix, apply_edits,
+};
+
+fn findings_of(vault: &Vault, path: &str, settings: &StyleSettings) -> StyleFindings {
+    let switched_off = BTreeSet::new();
+    let options = StyleOptions {
+        settings,
+        switched_off: &switched_off,
+        connectivity: Connectivity::Offline,
+    };
+    let node = vault
+        .project
+        .snapshot
+        .nodes
+        .values()
+        .find(|node| node.file_path.as_deref() == Some(Path::new(path)))
+        .expect("a model");
+    find_style_findings(node, vault.text(path), &options)
+}
+
+/// One finding as the golden writes it: place, kind, rule, message and the fix titles.
+fn describe_findings(vault: &Vault, path: &str, found: &StyleFindings) -> String {
+    let text = SqlText::new(vault.text(path));
+    let file = Path::new(path).file_name().unwrap().to_string_lossy();
+    let mut lines = Vec::new();
+    for finding in &found.findings {
+        let start = text.line_column(finding.span.start);
+        let end = text.line_column(finding.span.end);
+        let kind = match finding.rule.kind() {
+            RuleKind::Decide => "information",
+            _ => "hint",
+        };
+        lines.push(format!(
+            "{file} {}:{}-{}:{} {kind} {} {}",
+            start.line, start.column, end.line, end.column, finding.rule.id(), finding.message
+        ));
+        for (index, title) in finding.fixes.iter().enumerate() {
+            let shown = match finding.rule.kind() {
+                RuleKind::Decide => title.clone(),
+                _ => format!("Fix: {title}"),
+            };
+            let note = match (&finding.fix_unavailable, index) {
+                (Some(reason), _) => format!("  (greyed out: {reason})"),
+                _ => String::new(),
+            };
+            lines.push(format!("  {shown}{note}"));
+        }
+        if finding.rule.kind() != RuleKind::Decide {
+            lines.push(format!("  Fix all {} in this file", finding.rule.id()));
+        }
+        lines.push(format!("  Explain {}", finding.rule.id()));
+    }
+    lines.join("\n")
+}
+
+#[test]
+fn the_findings_of_a_model_with_things_to_decide_are_the_golden_findings() {
+    let vault = style_vault();
+    let found = findings_of(&vault, "models/marts/order_checks.sql", &settings_of(&vault));
+    assert_eq!(
+        describe_findings(&vault, "models/marts/order_checks.sql", &found),
+        golden("findings", 1)
+    );
+}
+
+#[test]
+fn the_lens_counts_the_places_refactor_file_would_change() {
+    let vault = style_vault();
+    let settings = settings_of(&vault);
+    let found = findings_of(&vault, "models/marts/customer_orders.sql", &settings);
+    assert_eq!(found.changes, 16);
+    let refactoring = refactor(&vault, "models/marts/customer_orders.sql", &settings);
+    assert_eq!(found.changes, refactoring.places);
+    let clean = findings_of(&vault, "models/staging/stg_customers.sql", &settings);
+    assert_eq!((clean.changes, clean.findings.len()), (0, 0));
+}
+
+#[test]
+fn a_place_in_a_jinja_block_has_a_finding_whose_fix_is_greyed_out_with_the_reason() {
+    let vault = style_vault();
+    let found = findings_of(&vault, "models/marts/order_updates.sql", &settings_of(&vault));
+    let in_block = found
+        .findings
+        .iter()
+        .find(|finding| finding.rule == StyleRule::NotEqual)
+        .expect("a finding");
+    assert_eq!(
+        in_block.fix_unavailable.as_deref(),
+        Some("`<>` is inside a Jinja block (`{% if … %}`), which can render another text")
+    );
+    assert_eq!(in_block.fixes, ["write `!=`"]);
+    // The place outside the block is one the lens counts; the one inside is not.
+    assert_eq!(found.changes, 1, "{found:?}");
+}
+
+#[test]
+fn a_cast_the_rule_leaves_for_its_type_has_no_finding() {
+    let vault = style_vault();
+    let vault = vault.with_files(&[(
+        "models/marts/casts.sql",
+        "select cast(o.amount as char(10)) as a, cast(o.ordered_at as date) as b from {{ ref('stg_orders') }} as o\n",
+    )]);
+    let found = findings_of(&vault, "models/marts/casts.sql", &settings_of(&vault));
+    let rules: Vec<StyleRule> = found.findings.iter().map(|finding| finding.rule).collect();
+    assert_eq!(rules, [StyleRule::CastOperator], "{found:?}");
+    assert_eq!(found.changes, 1);
+}
+
+fn options_of<'a>(settings: &'a StyleSettings, switched_off: &'a BTreeSet<StyleRule>) -> StyleOptions<'a> {
+    StyleOptions {
+        settings,
+        switched_off,
+        connectivity: Connectivity::Offline,
+    }
+}
+
+#[test]
+fn a_fix_changes_the_one_place_it_is_for_and_is_proven() {
+    let vault = style_vault();
+    let settings = settings_of(&vault);
+    let switched_off = BTreeSet::new();
+    let path = "models/marts/customer_orders.sql";
+    let text = vault.text(path);
+    let at = text.find("nvl(").unwrap();
+    let fix = plan_style_fix(
+        &vault.world(),
+        Path::new(path),
+        StyleRule::Coalesce,
+        FixScope::At { offset: at, fix: 0 },
+        &options_of(&settings, &switched_off),
+    )
+    .expect("a fix");
+    assert_eq!(fix.places, 1);
+    assert_eq!(fix.changes.title, "write `coalesce`");
+    let after = apply_edits(text, &fix.changes.edits);
+    assert_eq!(after, text.replace("nvl(", "coalesce("));
+}
+
+#[test]
+fn fix_all_changes_every_place_of_the_rule_and_nothing_else() {
+    let vault = style_vault();
+    let settings = settings_of(&vault);
+    let switched_off = BTreeSet::new();
+    let path = "models/marts/customer_orders.sql";
+    let fix = plan_style_fix(
+        &vault.world(),
+        Path::new(path),
+        StyleRule::AliasAs,
+        FixScope::EveryPlace,
+        &options_of(&settings, &switched_off),
+    )
+    .expect("a fix");
+    assert_eq!(fix.places, 9);
+    assert_eq!(fix.changes.title, "Fix all alias-as in this file");
+    let after = apply_edits(vault.text(path), &fix.changes.edits);
+    assert!(after.contains("c.name as customer_name"), "{after}");
+    assert!(after.contains("nvl(o.order_count, 0) as order_count"), "{after}");
+    assert!(after.contains("<> 'cancelled'"), "{after}");
+}
+
+#[test]
+fn a_fix_for_a_place_in_a_block_is_refused_with_the_reason() {
+    let vault = style_vault();
+    let settings = settings_of(&vault);
+    let switched_off = BTreeSet::new();
+    let path = "models/marts/order_updates.sql";
+    let at = vault.text(path).find("<>").unwrap();
+    let refusal = plan_style_fix(
+        &vault.world(),
+        Path::new(path),
+        StyleRule::NotEqual,
+        FixScope::At { offset: at, fix: 0 },
+        &options_of(&settings, &switched_off),
+    )
+    .unwrap_err();
+    assert_eq!(
+        refusal,
+        FixRefusal::NotHere("`<>` is inside a Jinja block (`{% if … %}`), which can render another text".to_string())
+    );
+    let nowhere = plan_style_fix(
+        &vault.world(),
+        Path::new(path),
+        StyleRule::NotEqual,
+        FixScope::At { offset: 3, fix: 0 },
+        &options_of(&settings, &switched_off),
+    );
+    assert_eq!(nowhere.unwrap_err(), FixRefusal::NoFixHere);
+}
+
+#[test]
+fn a_fix_of_a_rule_to_decide_is_one_edit_and_says_what_it_changes_in_its_title() {
+    let vault = style_vault();
+    let settings = settings_of(&vault);
+    let switched_off = BTreeSet::new();
+    let path = "models/marts/order_checks.sql";
+    let text = vault.text(path);
+    for (rule, marker, fix, title, replaced) in [
+        (StyleRule::LengthBytes, "length(", 0, "Use char_length (counts characters)", ("length(o.status)", "char_length(o.status)")),
+        (StyleRule::UnionDistinct, "union\n", 1, "union distinct (says what it does)", ("union\n", "union distinct\n")),
+        (StyleRule::UnionDistinct, "union\n", 0, "union all (keeps duplicate rows)", ("union\n", "union all\n")),
+        (StyleRule::CommaJoin, ", {{ ref('stg_customers') }}", 0, "Write cross join", (", {{ ref('stg_customers') }}", " cross join {{ ref('stg_customers') }}")),
+    ] {
+        let at = text.find(marker).unwrap();
+        let at = if rule == StyleRule::UnionDistinct { at } else if rule == StyleRule::CommaJoin { at } else { at };
+        let planned = plan_style_fix(
+            &vault.world(),
+            Path::new(path),
+            rule,
+            FixScope::At { offset: at, fix },
+            &options_of(&settings, &switched_off),
+        )
+        .unwrap_or_else(|refusal| panic!("{}: {}", rule.id(), refusal.describe()));
+        assert_eq!(planned.changes.title, title);
+        assert_eq!(apply_edits(text, &planned.changes.edits), text.replace(replaced.0, replaced.1), "{}", rule.id());
+    }
+}
+
+#[test]
+fn a_fix_that_would_change_what_the_model_returns_is_refused_with_what_differs() {
+    let vault = style_vault();
+    let vault = vault.with_files(&[(
+        "models/marts/everything.sql",
+        "select * from {{ ref('stg_orders') }} as o join {{ ref('stg_customers') }} as c using (customer_id)\n",
+    )]);
+    let settings = settings_of(&vault);
+    let switched_off = BTreeSet::new();
+    let path = "models/marts/everything.sql";
+    let at = vault.text(path).find("using").unwrap();
+    let refusal = plan_style_fix(
+        &vault.world(),
+        Path::new(path),
+        StyleRule::JoinUsing,
+        FixScope::At { offset: at, fix: 0 },
+        &options_of(&settings, &switched_off),
+    )
+    .unwrap_err();
+    let FixRefusal::NotProven(reason) = refusal else {
+        panic!("{refusal:?}");
+    };
+    assert!(reason.starts_with("the model would not return the same columns: "), "{reason}");
+}
+
+#[test]
+fn every_rule_has_an_explanation_that_says_what_why_and_how() {
+    for rule in StyleRule::ALL {
+        let text = crate::explain_style_rule(rule);
+        let first = text.lines().next().unwrap();
+        assert_eq!(first, format!("{} ({})", rule.id(), rule.kind().id()));
+        for part in ["Why it matters: ", "What to do: ", "When it leaves a place: ", "To switch it off: "] {
+            assert!(text.contains(part), "{}: {part}", rule.id());
+        }
+        assert!(text.contains(&format!("[{}]", rule.id())), "{}", rule.id());
+    }
+}

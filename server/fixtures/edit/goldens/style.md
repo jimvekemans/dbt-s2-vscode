@@ -227,10 +227,22 @@ order_checks.sql 3:5-3:11 information length-bytes `length()` counts bytes; `cha
 order_checks.sql 4:5-4:27 information pipes-concat `||` joins text only when `sql_mode` holds `PIPES_AS_CONCAT`; otherwise it is OR
   Write concat(a, b)
   Explain pipes-concat
+order_checks.sql 5:5-5:11 hint coalesce `ifnull` is written `coalesce`
+  Fix: write `coalesce`
+  Fix all coalesce in this file
+  Explain coalesce
+order_checks.sql 6:5-6:16 information avoid-function `str_to_date` is on this project's list of functions to avoid: use `to_date`, because its result is a binary type
+  Explain avoid-function
+order_checks.sql 7:34-7:35 information comma-join tables separated by a comma are a cross join: write `cross join`, or join them with `on`
+  Write cross join
+  Explain comma-join
 order_checks.sql 9:1-9:6 information union-distinct `union` removes duplicate rows: `union all` keeps them, `union distinct` says what `union` does
   union all (keeps duplicate rows)
   union distinct (says what it does)
   Explain union-distinct
+order_checks.sql 17:44-17:49 information join-using `using (customer_id)` returns that column once, and `select *` shows it once; `on` names both sides
+  Write `on`
+  Explain join-using
 ```
 
 ## project file
