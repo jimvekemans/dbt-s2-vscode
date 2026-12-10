@@ -1995,6 +1995,28 @@ fn answer_everything(client: &mut Client, relative: &str, text: &str) -> Vec<Val
     answers
 }
 
+/// What only an open model has: the findings of the house style, and its lens.
+fn without_style_findings(diagnostics: Vec<Value>) -> Vec<Value> {
+    diagnostics
+        .into_iter()
+        .filter(|diagnostic| {
+            let code = diagnostic["code"].as_str().unwrap_or_default();
+            s2_refactor::StyleRule::parse(code).is_none()
+        })
+        .collect()
+}
+
+fn without_style_lens(mut answers: Vec<Value>) -> Vec<Value> {
+    if let Some(lenses) = answers.get_mut(1).and_then(Value::as_array_mut) {
+        lenses.retain(|lens| {
+            !lens["command"]["title"]
+                .as_str()
+                .is_some_and(|title| title.starts_with("House style"))
+        });
+    }
+    answers
+}
+
 fn compare_open_with_saved(client: &mut Client) -> usize {
     let mut compared = 0;
     for relative in gather_model_files(&client.root) {
@@ -2003,9 +2025,17 @@ fn compare_open_with_saved(client: &mut Client) -> usize {
         let saved_answers = answer_everything(client, &relative, &text);
         client.open(&relative, &text);
         let open_diagnostics = client.diagnostics_of_version(&relative, 1);
-        assert_eq!(open_diagnostics, saved_diagnostics, "{relative}");
+        assert_eq!(
+            without_style_findings(open_diagnostics),
+            saved_diagnostics,
+            "{relative}"
+        );
         let open_answers = answer_everything(client, &relative, &text);
-        assert_eq!(open_answers, saved_answers, "{relative}");
+        assert_eq!(
+            without_style_lens(open_answers),
+            saved_answers,
+            "{relative}"
+        );
         client.close(&relative);
         compared += 1;
     }
