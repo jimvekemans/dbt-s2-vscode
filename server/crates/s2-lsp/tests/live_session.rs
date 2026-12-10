@@ -3168,11 +3168,15 @@ fn cancel_stops_the_rest_of_the_run() {
     let results = results_of(&steps_of(&client, "cancelled"));
     let outcomes: Vec<&Value> =
         results.iter().map(|result| &result["outcome"]).collect();
-    assert_eq!(outcomes, ["rows", "cancelled", "notSent", "notSent"]);
+    assert_eq!(outcomes, ["rows", "cancelled", "notRun", "notRun"]);
     assert!(results[0]["page"].is_object(), "the first keeps its rows");
     let reason = golden("run-cancelled").replace("{n}", "2");
     assert_eq!(results[2]["problem"]["message"], reason);
     assert_eq!(results[3]["problem"]["message"], reason);
+    assert_eq!(
+        results[2]["header"],
+        "scratch.sql · line 3 · default · not run"
+    );
     assert_eq!(
         interactive(&connector).len(),
         2,
@@ -3254,7 +3258,7 @@ fn the_run_stops_keeping_results_at_its_size_limit() {
     let results = results_of(&steps);
     assert_eq!(results[0]["outcome"], "rows");
     assert_eq!(results[1]["outcome"], "rows");
-    assert_eq!(results[2]["outcome"], "notSent", "{}", results[2]);
+    assert_eq!(results[2]["outcome"], "notRun", "{}", results[2]);
     assert_eq!(results[2]["problem"]["message"], golden("run-size-limit"));
     assert_eq!(interactive(&connector).len(), 2, "the third was not sent");
     let mebibyte = 1024 * 1024;
@@ -3275,7 +3279,7 @@ fn a_lost_connection_stops_the_run() {
     let results = results_of(&steps);
     let outcomes: Vec<&Value> =
         results.iter().map(|result| &result["outcome"]).collect();
-    assert_eq!(outcomes, ["rows", "connectionLost", "notSent", "notSent"]);
+    assert_eq!(outcomes, ["rows", "connectionLost", "notRun", "notRun"]);
     let reason = golden("run-connection-lost").replace("{n}", "2");
     assert_eq!(results[2]["problem"]["message"], reason);
     assert_eq!(results[3]["problem"]["message"], reason);

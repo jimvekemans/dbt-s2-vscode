@@ -630,6 +630,7 @@ select {
   border-left: 3px solid var(--error);
 }
 
+.entry.state-notSent,
 .entry.state-notRun,
 .entry.state-cancelled {
   border-left: 3px solid var(--warn);

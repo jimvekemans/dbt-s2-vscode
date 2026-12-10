@@ -127,7 +127,7 @@ const CHECKS = {
   ],
   run: [
     ["the header says which statement the run is at", `document.querySelector('.header').textContent`, (v) => v === "checks.sql · statement 5 of 6 · default"],
-    ["each state has its word in the strip", `[...document.querySelectorAll('[role=tab]')].map(t => t.textContent).join('|')`, (v) => v === "1 · 200 rows|2 · 0 rows|3 · failed|4 · not run|5 · running|6 · waiting"],
+    ["each state has its word in the strip", `[...document.querySelectorAll('[role=tab]')].map(t => t.textContent).join('|')`, (v) => v === "1 · 200 rows|2 · 0 rows|3 · failed|4 · not sent|5 · running|6 · waiting"],
     ["an entry's tooltip is its line and its first line", `document.querySelector('[role=tab]').getAttribute('title')`, (v) => v === "line 3: select customer_id, count(*)…"],
     ["the first entry is open: its own header and its grid", `JSON.stringify([document.querySelector('[role=tab][aria-selected=true]').id, document.querySelector('.entry-header').textContent, !!document.querySelector('[role=grid]')])`, (v) => v === JSON.stringify(["entry-0", "checks.sql · line 3 · default · 200 rows, more exist · 0.4 s", true])],
     ["Cancel is offered while it runs", `[...document.querySelectorAll('button')].some(b => b.textContent === 'Cancel')`, (v) => v === true],
@@ -147,11 +147,12 @@ const CHECKS = {
     ["a statement that waits says so", `document.querySelector('.entry-panel').innerText`, (v) => v === "Waiting for the statements before it."],
   ],
   runDone: [
-    ["the done header is the golden's", `document.querySelector('.header').textContent`, (v) => v === "checks.sql · 6 statements · default · 4 returned rows · 1 failed · 1 not run · 2.4 s"],
+    ["the done header is the golden's", `document.querySelector('.header').textContent`, (v) => v === "checks.sql · 6 statements · default · 4 succeeded · 1 failed · 1 not sent · 2.4 s"],
     ["the run that ended offers Rerun and no Cancel", `[...document.querySelectorAll('.toolbar button')].map(b => b.textContent).filter(t => t === 'Rerun' || t === 'Cancel').join(',')`, (v) => v === "Rerun"],
   ],
   run100: [
     ["a hundred entries are a hundred tabs", `document.querySelectorAll('[role=tab]').length`, (v) => v === 100],
+    ["a refused statement is not sent, one the run never reached is not run", `(() => { const t = [...document.querySelectorAll('[role=tab]')]; return t[7].textContent + '|' + t[91].textContent; })()`, (v) => v === "8 · not sent|92 · not run"],
     ["the strip scrolls sideways and stays one row", `(() => { const s = document.querySelector('.strip'); return JSON.stringify([s.scrollWidth > s.clientWidth * 4, s.getBoundingClientRect().height < 50]); })()`, (v) => v === "[true,true]"],
     ["the rows keep room under the strip", `(() => { const g = document.querySelector('.grid, .no-rows, .problem'); return g ? Math.round(g.getBoundingClientRect().height) : 0; })()`, (v) => v > 100],
     ["the open entry is in view in the strip", `(() => { const s = document.querySelector('.strip').getBoundingClientRect(); const t = document.querySelector('[role=tab][aria-selected=true]').getBoundingClientRect(); return t.left >= s.left - 1 && t.right <= s.right + 1; })()`, (v) => v === true],

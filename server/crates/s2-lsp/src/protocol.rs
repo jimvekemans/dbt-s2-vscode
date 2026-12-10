@@ -568,6 +568,8 @@ pub enum PreviewOutcome {
     Rows,
     /// The read-only guard refused the statement. Nothing was sent.
     NotSent,
+    /// The run stopped before the statement was reached. Nothing was sent.
+    NotRun,
     /// A table the statement reads was not found. Nothing was sent.
     TableMissing,
     /// SingleStore rejected the statement.
@@ -802,7 +804,8 @@ pub enum ScratchRunStep {
     /// The statement with this 0-based index is sent.
     Running { index: u32 },
     /// The statement ended, or will not run: its result is the one of a single
-    /// statement, `NotSent` with the reason in its problem when it did not run.
+    /// statement, `NotSent` (refused by the guard) or `NotRun` (the run stopped before
+    /// it) with the reason in its problem when it did not run.
     Done {
         index: u32,
         result: Box<PreviewResult>,

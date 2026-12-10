@@ -447,7 +447,7 @@ fn tell_not_run(
 ) {
     for (index, run) in job.plan.statements.iter().enumerate().skip(from) {
         let step = prepare_step(job, &run.statement, index, 0);
-        let mut result = step.describe_not_sent(halt.describe(stopped_at));
+        let mut result = step.describe_not_run(halt.describe(stopped_at));
         result.sql = None;
         tell(
             job,

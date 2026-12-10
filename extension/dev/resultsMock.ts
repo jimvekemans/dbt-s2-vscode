@@ -217,7 +217,7 @@ function resultOfStatement(index: number, statement: Planned): PreviewResult | n
     case "lost":
       return result({ ...base, outcome: "connectionLost", header: header("connection lost after 0.3 s"), page: null, problem: { message: "The connection to 127.0.0.1:3306 was lost while the statement ran.", code: null, command: null } });
     case "size":
-      return result({ ...base, outcome: "notSent", header: header("not sent"), page: null, problem: { message: "Not run: this run already holds 64 MiB of results.", code: null, command: null } });
+      return result({ ...base, outcome: "notRun", header: header("not run"), page: null, problem: { message: "Not run: this run already holds 64 MiB of results.", code: null, command: null } });
     default:
       return null;
   }

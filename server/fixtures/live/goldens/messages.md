@@ -446,12 +446,13 @@ Not run: this run already holds 64 MiB of results.
 ## run-summary
 
 Above the strip of a run of two statements or more, in the header. Parts are joined by ` · `: the
-file, the statements, the target, how many statements returned rows (shown even when 0), how many
-failed, how many were cancelled, how many were not run (those three only when above 0), and the
-time of the whole run.
+file, the statements, the target, how many statements succeeded (shown even when 0: a statement
+that returned no rows succeeded), how many failed, how many were cancelled, how many were not sent
+(the guard refused them), how many were not run (the run stopped before them), those four only
+when above 0, and the time of the whole run.
 
 ```
-checks.sql · 6 statements · default · 4 returned rows · 1 failed · 1 not run · 2.4 s
+checks.sql · 6 statements · default · 4 succeeded · 1 failed · 1 not sent · 2.4 s
 ```
 
 ## run-summary-running
@@ -465,16 +466,29 @@ checks.sql · statement 3 of 6 · default
 ## run-strip
 
 One entry per statement, in order, numbered from 1: its row count (`1 row`, `1,204 rows`), or
-`failed`, `cancelled`, `not run`, `running`, `waiting`. The first lines of the entries of
-the run above; the word says what the colour says.
+`failed`, `cancelled`, `not sent`, `not run`, `running`, `waiting`. The entries of the run
+above; the word says what the colour says. `not sent` is a statement the guard refused; `not run`
+is one the run never reached because it stopped (`run-strip-stopped`).
 
 ```
 1 · 200 rows
 2 · 0 rows
 3 · failed
-4 · not run
+4 · not sent
 5 · running
 6 · waiting
+```
+
+## run-strip-stopped
+
+The entries of a run that was cancelled at its second statement: the one that was running, then
+the ones the run never reached.
+
+```
+1 · 3 rows
+2 · cancelled
+3 · not run
+4 · not run
 ```
 
 ## run-strip-tooltip

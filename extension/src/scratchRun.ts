@@ -10,7 +10,7 @@ import type { TextRange } from "./generated/TextRange";
 import { elapsedText, rowsWord, type ResultsView } from "./results";
 
 /** What the strip says of a statement. */
-export type EntryState = "waiting" | "running" | "rows" | "failed" | "cancelled" | "notRun";
+export type EntryState = "waiting" | "running" | "rows" | "failed" | "cancelled" | "notSent" | "notRun";
 
 /** One statement of the run, as the strip shows it. */
 export interface RunEntry {
@@ -52,6 +52,8 @@ export function stateWords(entry: Pick<RunEntry, "state" | "rows">): string {
       return "failed";
     case "cancelled":
       return "cancelled";
+    case "notSent":
+      return "not sent";
     case "notRun":
       return "not run";
     case "running":
@@ -78,6 +80,8 @@ export function stateOf(outcome: PreviewOutcome): EntryState {
       return "rows";
     case "notSent":
     case "tableMissing":
+      return "notSent";
+    case "notRun":
       return "notRun";
     case "cancelled":
       return "cancelled";
@@ -89,8 +93,9 @@ export function stateOf(outcome: PreviewOutcome): EntryState {
 const count = (entries: readonly RunEntry[], state: EntryState) => entries.filter((entry) => entry.state === state).length;
 
 /**
- * The run's header. Done: file, statements, target, how many returned rows, then how many failed, were cancelled
- * and were not run (each only above 0), and the time. Running: the statement it is at.
+ * The run's header. Done: file, statements, target, how many succeeded (also when 0), then how many failed, were
+ * cancelled, were not sent (the guard refused them) and were not run (the run stopped before them), each only above
+ * 0, and the time. Running: the statement it is at.
  */
 export function summaryLine(run: Pick<RunView, "file" | "target" | "entries" | "elapsedMs">): string {
   const { entries } = run;
@@ -100,8 +105,8 @@ export function summaryLine(run: Pick<RunView, "file" | "target" | "entries" | "
     const at = running >= 0 ? running + 1 : Math.min(finished + 1, entries.length);
     return [run.file, `statement ${at} of ${entries.length}`, run.target].join(" · ");
   }
-  const parts = [run.file, `${entries.length} statements`, run.target, `${count(entries, "rows")} returned rows`];
-  for (const [state, word] of [["failed", "failed"], ["cancelled", "cancelled"], ["notRun", "not run"]] as const) {
+  const parts = [run.file, `${entries.length} statements`, run.target, `${count(entries, "rows")} succeeded`];
+  for (const [state, word] of [["failed", "failed"], ["cancelled", "cancelled"], ["notSent", "not sent"], ["notRun", "not run"]] as const) {
     const n = count(entries, state);
     if (n > 0) parts.push(`${n} ${word}`);
   }

@@ -9,7 +9,7 @@ import type { PlannedStatement } from "../src/generated/PlannedStatement";
 import type { PreviewOutcome } from "../src/generated/PreviewOutcome";
 import type { PreviewResult } from "../src/generated/PreviewResult";
 import { parseResultsMessage } from "../src/results";
-import { ScratchRun, stateWords, stripLabel, stripSpoken, stripTooltip, summaryLine, type RunEntry } from "../src/scratchRun";
+import { ScratchRun, stateOf, stateWords, stripLabel, stripSpoken, stripTooltip, summaryLine, type RunEntry } from "../src/scratchRun";
 import { Strip } from "../src/webview/results/Strip";
 
 // Runs as out/test/scratchRun.test.mjs.
@@ -35,7 +35,7 @@ const entry = (state: RunEntry["state"], rows?: number, line = 12, excerpt = "se
 });
 
 /** The six states of the strip's golden, in its order. */
-const SIX: RunEntry[] = [entry("rows", 200), entry("rows", 0), entry("failed"), entry("notRun"), entry("running"), entry("waiting")];
+const SIX: RunEntry[] = [entry("rows", 200), entry("rows", 0), entry("failed"), entry("notSent"), entry("running"), entry("waiting")];
 
 interface Binding {
   command: string;
@@ -68,16 +68,18 @@ test("run_selection_or_file_is_a_command_of_the_run_menu_and_the_palette", () =>
 
 test("the_summary_counts_rows_failures_and_not_run", () => {
   const done = (entries: RunEntry[], elapsedMs: number) => summaryLine({ file: "checks.sql", target: "default", entries, elapsedMs });
-  // Six statements: four returned rows, one failed, one was not run.
-  const six = [entry("rows", 3), entry("rows", 0), entry("rows", 7), entry("notRun"), entry("failed"), entry("rows", 1)];
+  // Six statements: four succeeded (one of them returned no rows), one failed, one was refused by the guard.
+  const six = [entry("rows", 3), entry("rows", 0), entry("rows", 7), entry("notSent"), entry("failed"), entry("rows", 1)];
   assert.equal(done(six, 2400), golden("run-summary"));
-  // Two statements, both returned rows; a count of 0 leaves its part out.
-  assert.equal(done([entry("rows", 200), entry("rows", 0)], 600), "checks.sql · 2 statements · default · 2 returned rows · 0.6 s");
-  // The one part that stays at 0 is the returned rows.
-  assert.equal(done([entry("failed"), entry("failed")], 12_000), "checks.sql · 2 statements · default · 0 returned rows · 2 failed · 12 s");
-  // A cancelled statement is not hidden in "not run".
+  // Two statements, both succeeded, one with no rows; a count of 0 leaves its part out.
+  assert.equal(done([entry("rows", 200), entry("rows", 0)], 600), "checks.sql · 2 statements · default · 2 succeeded · 0.6 s");
+  // The one part that stays at 0 is the succeeded.
+  assert.equal(done([entry("failed"), entry("failed")], 12_000), "checks.sql · 2 statements · default · 0 succeeded · 2 failed · 12 s");
+  // A cancelled statement is not hidden in "not run", and a statement the guard refused is not one the run never reached.
   const cancelled = [entry("rows", 1), entry("cancelled"), entry("notRun"), entry("notRun")];
-  assert.equal(done(cancelled, 3200), "checks.sql · 4 statements · default · 1 returned rows · 1 cancelled · 2 not run · 3.2 s");
+  assert.equal(done(cancelled, 3200), "checks.sql · 4 statements · default · 1 succeeded · 1 cancelled · 2 not run · 3.2 s");
+  const everything = [entry("rows", 1), entry("failed"), entry("cancelled"), entry("notSent"), entry("notRun")];
+  assert.equal(done(everything, 900), "checks.sql · 5 statements · default · 1 succeeded · 1 failed · 1 cancelled · 1 not sent · 1 not run · 0.9 s");
   // While it goes on: the statement it is at.
   const running = [entry("rows", 3), entry("rows", 1), entry("running"), entry("waiting"), entry("waiting"), entry("waiting")];
   assert.equal(summaryLine({ file: "checks.sql", target: "default", entries: running, elapsedMs: undefined }), golden("run-summary-running"));
@@ -91,8 +93,16 @@ test("the_strip_names_each_state", () => {
   assert.equal(stripLabel(0, entry("rows", 1)), "1 · 1 row");
   assert.equal(stripLabel(0, entry("rows", 1204)), "1 · 1,204 rows");
   assert.equal(stripLabel(2, entry("cancelled")), "3 · cancelled");
+  // A run that was stopped: the one that ran, then the ones it never reached.
+  const stopped = [entry("rows", 3), entry("cancelled"), entry("notRun"), entry("notRun")];
+  assert.deepEqual(
+    stopped.map((each, index) => stripLabel(index, each)),
+    golden("run-strip-stopped").split("\n"),
+  );
   assert.equal(stripTooltip(entry("rows", 1)), golden("run-strip-tooltip"));
   assert.equal(stripSpoken(2, 6, entry("failed")), "Statement 3 of 6, line 12: failed");
+  assert.equal(stripSpoken(3, 6, entry("notSent")), "Statement 4 of 6, line 12: not sent");
+  assert.equal(stripSpoken(3, 6, entry("notRun")), "Statement 4 of 6, line 12: not run");
   // On screen: one tab per statement, each with its number and its word in the text.
   const markup = renderToStaticMarkup(createElement(Strip, { entries: SIX, open: 0, onOpen: () => undefined }));
   const tabs = [...markup.matchAll(/<button[^>]*role="tab"[^>]*>([^<]*)<\/button>/g)].map((match) => match[1]);
@@ -163,6 +173,7 @@ test("the_first_entry_is_open_and_only_the_user_changes_it", () => {
   run.apply({ kind: "running", index: 1 }, 3);
   run.apply({ kind: "done", index: 1, result: rowsResult(0, "rejected") }, 4);
   run.apply({ kind: "done", index: 2, result: rowsResult(0, "notSent") }, 5);
+  assert.equal(stateOf("notRun"), "notRun");
   run.end({ ended: "finished", elapsedMs: 4 });
   assert.equal(opened(), 0, "a failure does not take the panel to it");
   run.choose(1);
@@ -173,7 +184,7 @@ test("the_first_entry_is_open_and_only_the_user_changes_it", () => {
   assert.ok(view.kind === "run" && view.run.shown?.outcome === "rejected");
   assert.deepEqual(
     view.kind === "run" ? view.run.entries.map((each) => each.state) : [],
-    ["rows", "failed", "notRun"],
+    ["rows", "failed", "notSent"],
   );
 });
 

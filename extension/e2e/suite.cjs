@@ -1735,7 +1735,7 @@ async function liveChecks() {
     check(front?.document.uri.fsPath === file, `the file is not in front: ${front?.document.uri.fsPath}`);
     front.selection = new vscode.Selection(0, 0, 0, 0);
     await runFileKey();
-    const header = await waitForHeader((h) => /^checks\.sql · 2 statements · default · 2 returned rows · [\d.]+ s$/.test(h), 90000, "the header of the run of the whole file");
+    const header = await waitForHeader((h) => /^checks\.sql · 2 statements · default · 2 succeeded · [\d.]+ s$/.test(h), 90000, "the header of the run of the whole file");
     await settled();
     const tabs = await tabsOfRun();
     check(tabs.length === 2 && tabs.every((t, i) => new RegExp(`^${i + 1} · \\d[\\d,]* rows?$`).test(t)), `the strip reads ${JSON.stringify(tabs)}`);
@@ -1757,7 +1757,7 @@ async function liveChecks() {
     // The first two statements, not the third.
     front.selection = new vscode.Selection(0, 0, 3, front.document.lineAt(3).text.length);
     await runFileKey();
-    const header = await waitForHeader((h) => /^pick\.sql · 2 statements · default · 2 returned rows · [\d.]+ s$/.test(h), 90000, "the summary of the selection");
+    const header = await waitForHeader((h) => /^pick\.sql · 2 statements · default · 2 succeeded · [\d.]+ s$/.test(h), 90000, "the summary of the selection");
     await settled();
     const tabs = await tabsOfRun();
     check(tabs.length === 2 && /^1 · \d[\d,]* rows?$/.test(tabs[0]) && /^2 · \d[\d,]* rows?$/.test(tabs[1]), `the strip reads ${JSON.stringify(tabs)}`);
@@ -1796,7 +1796,7 @@ async function liveChecks() {
     const header = await waitForHeader((h) => summary.test(h), 90000, `the summary ${golden("run-summary")}, with this run's time`);
     await settled();
     const tabs = await tabsOfRun();
-    const wanted = [/^1 · \d[\d,]* rows?$/, /^2 · \d[\d,]* rows?$/, /^3 · 1 row$/, /^4 · not run$/, /^5 · failed$/, /^6 · 1 row$/];
+    const wanted = [/^1 · \d[\d,]* rows?$/, /^2 · \d[\d,]* rows?$/, /^3 · 1 row$/, /^4 · not sent$/, /^5 · failed$/, /^6 · 1 row$/];
     check(tabs.length === 6 && wanted.every((re, i) => re.test(tabs[i])), `the strip reads ${JSON.stringify(tabs)}`);
     const sent = interactive((await logOf(server)).slice(before));
     check(!sent.some((e) => e.sql.includes("audit_copy")), "the refused statement was sent");
@@ -1840,7 +1840,7 @@ async function liveChecks() {
     check(took < 2000, `the run took ${took} ms to stop`);
     check(/^1 · \d[\d,]* rows?$/.test(tabs[0]) && tabs[2] === "3 · not run" && tabs[3] === "4 · not run", `the strip reads ${JSON.stringify(tabs)}`);
     const summary = await resultsHeader();
-    check(/^slow\.sql · 4 statements · default · 1 returned rows · 1 (?:cancelled|not run) · /.test(summary) && /2 not run/.test(summary), `the summary reads ${summary}`);
+    check(/^slow\.sql · 4 statements · default · 1 succeeded · 1 cancelled · 2 not run · /.test(summary) && /2 not run/.test(summary), `the summary reads ${summary}`);
     check(await inResults("(d) => { d.querySelectorAll('[role=tab]')[2].click(); return true; }"), "no strip to click");
     await waitFor(async () => /line 3 ·/.test(await openEntryHeader()), 10000, "the third entry");
     const message = await inResults("(d) => d.querySelector('.problem')?.innerText ?? ''");

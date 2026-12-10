@@ -124,6 +124,7 @@ export function outcomeTone(outcome: PreviewOutcome): Tone {
     case "cancelled":
       return "info";
     case "notSent":
+    case "notRun":
     case "tableMissing":
       return "warning";
     default:

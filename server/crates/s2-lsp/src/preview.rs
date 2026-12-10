@@ -417,6 +417,14 @@ impl StatementStep<'_> {
         result.problem = Some(problem(message));
         result
     }
+
+    /// The answer for a statement of a run that stopped before it, and why.
+    pub(crate) fn describe_not_run(&self, message: String) -> PreviewResult {
+        let mut result = self.describe_not_sent(message);
+        result.outcome = PreviewOutcome::NotRun;
+        result.header = render_result_header(&self.facts(), &PreviewEnd::NotRun);
+        result
+    }
 }
 
 /// The file name of a URI, as the header shows it.

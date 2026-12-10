@@ -47,6 +47,8 @@ pub enum PreviewEnd {
         after: Duration,
     },
     NotSent,
+    /// The run it belongs to stopped before it.
+    NotRun,
     ConnectionLost {
         after: Duration,
     },
@@ -151,13 +153,14 @@ pub fn render_result_header(facts: &HeaderFacts, end: &PreviewEnd) -> String {
             segments.push(format!("failed after {}", describe_duration(*after)))
         }
         PreviewEnd::NotSent => segments.push("not sent".to_string()),
+        PreviewEnd::NotRun => segments.push("not run".to_string()),
         PreviewEnd::ConnectionLost { after } => segments.push(format!(
             "connection lost after {}",
             describe_duration(*after)
         )),
     }
     if let Some(substitutions) = &facts.substitutions
-        && !matches!(end, PreviewEnd::NotSent)
+        && !matches!(end, PreviewEnd::NotSent | PreviewEnd::NotRun)
     {
         segments.push(substitutions.clone());
     }
