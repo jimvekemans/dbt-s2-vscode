@@ -1,0 +1,355 @@
+//! `dbt-s2 style` on `fixtures/style_vault`, against the goldens in
+//! `fixtures/edit/goldens/style-terminal.md`.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use serde_json::Value;
+
+fn fixtures() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures")
+}
+
+/// A copy of the fixture (the engine's loader adds a line to `.gitignore`) and a
+/// cache directory beside it.
+fn prepare_copy(name: &str) -> (PathBuf, PathBuf) {
+    let root = std::env::temp_dir()
+        .join(format!("dbt-s2-style-tests-{}", std::process::id()))
+        .join(name);
+    let _ = std::fs::remove_dir_all(&root);
+    copy_directory(&fixtures().join("style_vault"), &root.join("project"));
+    (root.join("project"), root.join("cache"))
+}
+
+fn copy_directory(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for entry in std::fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        let target = to.join(entry.file_name());
+        if entry.file_type().unwrap().is_dir() {
+            copy_directory(&entry.path(), &target);
+        } else {
+            std::fs::copy(entry.path(), &target).unwrap();
+        }
+    }
+}
+
+struct Ran {
+    code: i32,
+    stdout: String,
+    stderr: String,
+}
+
+fn run(arguments: &[&str], environment: &[(&str, &str)]) -> Ran {
+    let output = Command::new(env!("CARGO_BIN_EXE_dbt-s2"))
+        .args(arguments)
+        .env_remove("S2_HOST")
+        .env_remove("S2_USER")
+        .env_remove("S2_PASSWORD")
+        .env_remove("DBT_S2_PROJECT")
+        .env_remove("DBT_S2_FORMAT")
+        .env_remove("DBT_S2_THREADS")
+        .envs(environment.iter().copied())
+        .output()
+        .unwrap();
+    Ran {
+        code: output.status.code().unwrap_or(-1),
+        stdout: String::from_utf8(output.stdout).unwrap(),
+        stderr: String::from_utf8(output.stderr).unwrap(),
+    }
+}
+
+/// `dbt-s2 style --project <copy> --cache-dir <cache> --threads 2 <more>`, the copy
+/// changed first by `prepare`.
+fn run_style_on_copy(
+    name: &str,
+    prepare: impl FnOnce(&Path),
+    more: &[&str],
+) -> (Ran, PathBuf) {
+    let (project, cache) = prepare_copy(name);
+    prepare(&project);
+    let mut arguments = vec![
+        "style",
+        "--project",
+        project.to_str().unwrap(),
+        "--cache-dir",
+        cache.to_str().unwrap(),
+    ];
+    if !more.contains(&"--threads") {
+        arguments.extend(["--threads", "2"]);
+    }
+    arguments.extend(more);
+    (run(&arguments, &[]), project)
+}
+
+fn run_style(name: &str, more: &[&str]) -> Ran {
+    run_style_on_copy(name, |_| {}, more).0
+}
+
+/// The fenced blocks of one section, in order.
+fn golden_blocks(name: &str) -> Vec<String> {
+    let text =
+        std::fs::read_to_string(fixtures().join("edit/goldens/style-terminal.md"))
+            .unwrap();
+    let section = text.split(&format!("\n## {name}\n")).nth(1).unwrap();
+    let section = section.split("\n## ").next().unwrap();
+    section
+        .split("```")
+        .skip(1)
+        .step_by(2)
+        .map(|block| {
+            let (_, body) = block.split_once('\n').unwrap();
+            body.trim_end().to_string()
+        })
+        .collect()
+}
+
+fn golden(name: &str) -> String {
+    golden_blocks(name).remove(0)
+}
+
+/// The two times of the last line are put as `<ms>`.
+fn hide_times(text: &str) -> String {
+    let mut lines: Vec<String> = text.trim_end().lines().map(str::to_string).collect();
+    let last = lines.last_mut().unwrap();
+    assert!(last.starts_with("Time: "), "{last}");
+    *last = "Time: <ms> ms (<ms> ms to read the project)".to_string();
+    lines.join("\n")
+}
+
+/// Every `ms` and `load_ms` of the JSON is 0.
+fn hide_times_in(value: &mut Value) {
+    match value {
+        Value::Object(fields) => {
+            for (name, field) in fields.iter_mut() {
+                match name.as_str() {
+                    "ms" | "load_ms" => *field = Value::from(0),
+                    _ => hide_times_in(field),
+                }
+            }
+        }
+        Value::Array(items) => items.iter_mut().for_each(hide_times_in),
+        _ => {}
+    }
+}
+
+#[test]
+fn style_text_matches_the_golden() {
+    let ran = run_style("text", &[]);
+    assert_eq!(ran.code, 0, "{}", ran.stderr);
+    assert_eq!(hide_times(&ran.stdout), golden("text"));
+}
+
+#[test]
+fn style_json_matches_the_golden() {
+    let ran = run_style("json", &["--format", "json"]);
+    assert_eq!(ran.code, 0, "{}", ran.stderr);
+    let mut output: Value = serde_json::from_str(&ran.stdout).unwrap();
+    hide_times_in(&mut output);
+    let expected: Value = serde_json::from_str(&golden("json")).unwrap();
+    assert_eq!(output, expected, "{}", ran.stdout);
+}
+
+#[test]
+fn style_check_exits_1_when_a_model_would_change_and_0_when_none_would() {
+    let would_change = run_style("check-changes", &["--check"]);
+    assert_eq!(would_change.code, 1, "{}", would_change.stderr);
+    let nothing =
+        run_style("check-nothing", &["--check", "stg_orders", "stg_customers"]);
+    assert_eq!(nothing.code, 0, "{}", nothing.stderr);
+    assert!(
+        hide_times(&nothing.stdout).starts_with("2 models: 2 nothing to change."),
+        "{}",
+        nothing.stdout
+    );
+    let without = run_style("check-without", &[]);
+    assert_eq!(without.code, 0, "{}", without.stderr);
+}
+
+#[test]
+fn style_reads_only_the_models_it_is_given() {
+    let ran = run_style("named", &["order_checks"]);
+    assert_eq!(ran.code, 0, "{}", ran.stderr);
+    assert!(
+        ran.stdout
+            .starts_with("models/marts/order_checks.sql  1 change by 1 rule")
+    );
+    assert!(
+        ran.stdout.contains("\n1 model: 1 changed.\n"),
+        "{}",
+        ran.stdout
+    );
+    assert!(!ran.stdout.contains("customer_orders"), "{}", ran.stdout);
+}
+
+#[test]
+fn a_model_that_is_not_in_the_project_is_an_error_that_names_it() {
+    let ran = run_style("unknown", &["no_such_model"]);
+    assert_eq!(ran.code, 1);
+    assert!(
+        ran.stderr
+            .contains("model \"no_such_model\" is not in the project (or is disabled)"),
+        "{}",
+        ran.stderr
+    );
+    assert_eq!(ran.stdout, "");
+}
+
+/// Every file of the folder with its text, but `.gitignore`, which the engine's loader
+/// adds a line to.
+fn read_files(folder: &Path) -> BTreeMap<PathBuf, String> {
+    let mut files = BTreeMap::new();
+    let mut folders = vec![folder.to_path_buf()];
+    while let Some(folder) = folders.pop() {
+        for entry in std::fs::read_dir(&folder).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                folders.push(path);
+            } else if path.file_name().is_some_and(|name| name != ".gitignore") {
+                files.insert(path.clone(), std::fs::read_to_string(&path).unwrap());
+            }
+        }
+    }
+    files
+}
+
+#[test]
+fn style_writes_nothing() {
+    let (project, _) = prepare_copy("writes-nothing-before");
+    let before = read_files(&project);
+    let (ran, after_project) = run_style_on_copy("writes-nothing", |_| {}, &[]);
+    assert_eq!(ran.code, 0, "{}", ran.stderr);
+    let after: BTreeMap<String, String> = read_files(&after_project)
+        .into_iter()
+        .map(|(path, text)| {
+            let relative = path.strip_prefix(&after_project).unwrap();
+            (relative.display().to_string(), text)
+        })
+        .collect();
+    let before: BTreeMap<String, String> = before
+        .into_iter()
+        .map(|(path, text)| {
+            let relative = path.strip_prefix(&project).unwrap();
+            (relative.display().to_string(), text)
+        })
+        .collect();
+    assert_eq!(after, before);
+}
+
+#[test]
+fn style_prints_no_value_from_the_environment() {
+    let (project, cache) = prepare_copy("environment");
+    let secret = "sentinel-host-that-must-not-be-printed";
+    let arguments = [
+        "style",
+        "--project",
+        project.to_str().unwrap(),
+        "--cache-dir",
+        cache.to_str().unwrap(),
+        "--threads",
+        "2",
+        "--verbose",
+    ];
+    let ran = run(
+        &arguments,
+        &[
+            ("S2_HOST", secret),
+            ("S2_USER", "sentinel-user-that-must-not-be-printed"),
+            ("S2_PASSWORD", "sentinel-password-that-must-not-be-printed"),
+        ],
+    );
+    assert_eq!(ran.code, 0, "{}", ran.stderr);
+    for printed in [&ran.stdout, &ran.stderr] {
+        assert!(!printed.contains("sentinel-"), "{printed}");
+    }
+    assert!(ran.stdout.contains("5 models"), "{}", ran.stdout);
+}
+
+#[test]
+fn the_models_read_on_one_thread_or_four_are_the_same() {
+    let one = run_style("threads-1", &["--threads", "1", "--format", "json"]);
+    let four = run_style("threads-4", &["--threads", "4", "--format", "json"]);
+    let (mut one, mut four): (Value, Value) = (
+        serde_json::from_str(&one.stdout).unwrap(),
+        serde_json::from_str(&four.stdout).unwrap(),
+    );
+    hide_times_in(&mut one);
+    hide_times_in(&mut four);
+    assert_eq!(one, four);
+}
+
+#[test]
+fn a_problem_in_dbt_s2_yml_is_printed_first_and_the_run_goes_on() {
+    let (ran, _) = run_style_on_copy(
+        "bad-file",
+        |project| {
+            let file = project.join("dbt_s2.yml");
+            let text = std::fs::read_to_string(&file).unwrap();
+            let text = text.replacen("style:\n", "style:\n  final_cte_name: x\n", 1);
+            std::fs::write(&file, text).unwrap();
+        },
+        &[],
+    );
+    assert_eq!(ran.code, 0, "{}", ran.stderr);
+    let first: Vec<&str> = ran.stdout.lines().take(5).collect();
+    assert_eq!(
+        first.join("\n"),
+        golden("text with a problem in dbt_s2.yml")
+    );
+    assert!(ran.stdout.contains("5 models: 3 changed"), "{}", ran.stdout);
+}
+
+#[test]
+fn a_model_that_does_not_compile_is_listed_with_its_reason_and_the_run_goes_on() {
+    let (ran, _) = run_style_on_copy(
+        "broken",
+        |project| {
+            std::fs::write(
+                project.join("models/marts/broken.sql"),
+                "select nvl(o.nothing_like_it, 0) x from {{ ref(\"stg_orders\") }} o\n",
+            )
+            .unwrap();
+        },
+        &[],
+    );
+    assert_eq!(ran.code, 0, "{}", ran.stderr);
+    let first: Vec<&str> = ran.stdout.lines().take(2).collect();
+    assert_eq!(
+        first.join("\n"),
+        golden("text with a model that does not compile")
+    );
+    assert!(
+        ran.stdout
+            .contains("6 models: 3 changed, 2 nothing to change, 1 do not compile."),
+        "{}",
+        ran.stdout
+    );
+}
+
+#[test]
+fn a_file_that_does_not_load_is_a_problem_of_the_project_and_the_exit_code_is_1() {
+    let (ran, _) = run_style_on_copy(
+        "lost",
+        |project| {
+            std::fs::write(
+                project.join("models/marts/lost.sql"),
+                "select * from {{ ref(\"no_such_model\") }}\n",
+            )
+            .unwrap();
+        },
+        &["--format", "json"],
+    );
+    assert_eq!(ran.code, 1, "{}", ran.stderr);
+    let output: Value = serde_json::from_str(&ran.stdout).unwrap();
+    assert_eq!(output["load_problems"][0]["file"], "models/marts/lost.sql");
+    assert_eq!(output["totals"]["load_problems"], 1);
+    let lost = output["models"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|model| model["path"] == "models/marts/lost.sql")
+        .expect("the model is listed");
+    assert_eq!(lost["outcome"], "does_not_compile");
+    assert_eq!(output["totals"]["models"]["changed"], 3);
+}

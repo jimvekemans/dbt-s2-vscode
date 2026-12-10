@@ -1,0 +1,961 @@
+//! `dbt-s2 style`: what *Refactor File* would change in each model of a project, what
+//! it would leave and why, and what is the author's to decide. Writes nothing.
+
+use std::cell::RefCell;
+use std::collections::{BTreeMap, BTreeSet};
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
+
+use miette::{IntoDiagnostic, miette};
+use s2_engine::EngineProject;
+use s2_graph::{IndexedProject, index_project};
+use s2_lsp::refactor::{EditorFiles, EngineRenderer};
+use s2_project::{NodeId, NodeKind, ProjectNode, SourceColumns};
+use s2_refactor::{
+    Connectivity, DecidePlace, FileOutcome, FileRefactoring, LeftClass, LeftPlace,
+    PROJECT_FILE_NAME, RenderFailure, RenderModel, RulePlaces, StyleOptions, StyleRule,
+    World, describe_count, read_project_file, refactor_file,
+};
+use s2_sql::SqlText;
+use serde_json::{Map, Value, json};
+
+use crate::cli::{Cli, OutputFormat, StyleArgs, WarehouseColumnsArg};
+use crate::exit::Exit;
+use crate::source::{
+    apply_kept_columns, engine_messages, find_cache_dir, prepare_engine_options,
+};
+
+/// The models read at once when `--threads` says nothing: what tracing uses.
+pub const DEFAULT_THREADS: usize = 8;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum ModelOutcome {
+    Changed,
+    Nothing,
+    NothingProven,
+    DoesNotCompile,
+    Failed,
+}
+
+impl ModelOutcome {
+    const ALL: [ModelOutcome; 5] = [
+        ModelOutcome::Changed,
+        ModelOutcome::Nothing,
+        ModelOutcome::NothingProven,
+        ModelOutcome::DoesNotCompile,
+        ModelOutcome::Failed,
+    ];
+
+    fn id(self) -> &'static str {
+        match self {
+            ModelOutcome::Changed => "changed",
+            ModelOutcome::Nothing => "nothing",
+            ModelOutcome::NothingProven => "nothing_proven",
+            ModelOutcome::DoesNotCompile => "does_not_compile",
+            ModelOutcome::Failed => "failed",
+        }
+    }
+
+    /// As the totals of the text say it.
+    fn describe(self) -> &'static str {
+        match self {
+            ModelOutcome::Changed => "changed",
+            ModelOutcome::Nothing => "nothing to change",
+            ModelOutcome::NothingProven => "nothing proven",
+            ModelOutcome::DoesNotCompile => "do not compile",
+            ModelOutcome::Failed => "failed",
+        }
+    }
+}
+
+/// What *Refactor File* found for one model.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ModelStyle {
+    path: PathBuf,
+    outcome: ModelOutcome,
+    changed: Vec<RulePlaces>,
+    left: Vec<LeftPlace>,
+    decide: Vec<DecidePlace>,
+    /// Why nothing was made of the model, when that is so.
+    reason: Option<String>,
+    millis: u64,
+}
+
+impl ModelStyle {
+    fn of(path: &Path, refactoring: FileRefactoring, taken: Duration) -> ModelStyle {
+        let outcome = match refactoring.outcome {
+            FileOutcome::Changes => ModelOutcome::Changed,
+            FileOutcome::NothingToDo => ModelOutcome::Nothing,
+            FileOutcome::NothingProven => ModelOutcome::NothingProven,
+            FileOutcome::NotCompiling => ModelOutcome::DoesNotCompile,
+            FileOutcome::NotAModel => ModelOutcome::Failed,
+        };
+        let reason = match refactoring.outcome {
+            FileOutcome::NothingProven => refactoring
+                .left_places
+                .first()
+                .map(|place| place.reason.clone()),
+            FileOutcome::NotAModel => Some(refactoring.message.clone()),
+            _ => refactoring.reason.clone(),
+        };
+        ModelStyle {
+            path: path.to_path_buf(),
+            outcome,
+            changed: refactoring.changed_by_rule,
+            left: refactoring.left_places,
+            decide: refactoring.decide_places,
+            reason,
+            millis: u64::try_from(taken.as_millis()).unwrap_or(u64::MAX),
+        }
+    }
+
+    fn failed(path: &Path, reason: String, taken: Duration) -> ModelStyle {
+        ModelStyle {
+            path: path.to_path_buf(),
+            outcome: ModelOutcome::Failed,
+            changed: Vec::new(),
+            left: Vec::new(),
+            decide: Vec::new(),
+            reason: Some(reason),
+            millis: u64::try_from(taken.as_millis()).unwrap_or(u64::MAX),
+        }
+    }
+
+    fn count_places(&self) -> usize {
+        self.changed.iter().map(|rule| rule.places).sum()
+    }
+
+    /// A model with nothing to say is not listed in the text.
+    fn has_something(&self) -> bool {
+        self.outcome != ModelOutcome::Nothing
+            || !self.left.is_empty()
+            || !self.decide.is_empty()
+    }
+}
+
+/// A problem of a file of the project, on its line.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct FileProblem {
+    file: String,
+    line: u64,
+    column: u64,
+    message: String,
+}
+
+/// Everything the command found.
+struct StyleRun {
+    /// Problems of `dbt_s2.yml`, printed first.
+    problems: Vec<FileProblem>,
+    /// Files of the project that did not load.
+    load_problems: Vec<FileProblem>,
+    models: Vec<ModelStyle>,
+    load_time: Duration,
+    time: Duration,
+}
+
+pub fn run_style(cli: &Cli, args: &StyleArgs) -> miette::Result<Exit> {
+    let started = Instant::now();
+    let options = prepare_engine_options(&args.engine, &args.project)
+        .messages(engine_messages(cli));
+    let mut engine = EngineProject::open(options).into_diagnostic()?;
+    let mut indexed =
+        index_project(&mut engine, SourceColumns::Auto).into_diagnostic()?;
+    if args.warehouse_columns == WarehouseColumnsArg::Kept {
+        let cache_dir = find_cache_dir(&args.engine, &args.project);
+        if let Some(note) = apply_kept_columns(&mut indexed, &mut engine, &cache_dir)? {
+            eprintln!("{note}");
+        }
+    }
+    let load_time = started.elapsed();
+    let root = engine.project_dir().to_path_buf();
+    let jobs = choose_models(&indexed, &args.models)?;
+    let style_file = read_style_file(&root);
+    let settings = style_file.file.settings;
+    let switched_off = BTreeSet::new();
+    let options = StyleOptions {
+        settings: &settings,
+        switched_off: &switched_off,
+        connectivity: Connectivity::Offline,
+    };
+    let renderer = EngineRenderer {
+        engine: &engine,
+        project: &indexed,
+        cancel: None,
+    };
+    let folders = engine.gather_project_folders();
+    let one_at_a_time = OneAtATime {
+        renderer: &renderer,
+        turn: Mutex::new(()),
+    };
+    let files_of = || EditorFiles::new(&root, Vec::new(), folders.as_ref());
+    let models = refactor_models(
+        &jobs,
+        args.threads
+            .map_or(DEFAULT_THREADS, |threads| threads as usize),
+        |files: &EditorFiles, job: &Job| {
+            let world = World {
+                project: &indexed,
+                files,
+                render: &one_at_a_time,
+                open: None,
+                unsaved: &[],
+            };
+            refactor_file(&world, &job.path, &options)
+        },
+        files_of,
+    );
+    let models = name_what_the_project_says(models, &jobs, &indexed);
+    let run = StyleRun {
+        problems: style_file.problems,
+        load_problems: describe_load_problems(&indexed),
+        models,
+        load_time,
+        time: started.elapsed().saturating_sub(load_time),
+    };
+    match cli.format {
+        OutputFormat::Text => say!("{}", describe_run(&run)),
+        OutputFormat::Json => sayln!("{:#}", run_to_json(&run)),
+    }
+    Ok(decide_exit(&run, args.check))
+}
+
+/// Exit 1 for a run that could not read everything, and with `--check` for a model that
+/// would change.
+fn decide_exit(run: &StyleRun, check: bool) -> Exit {
+    let count = |outcome: ModelOutcome| {
+        run.models
+            .iter()
+            .filter(|model| model.outcome == outcome)
+            .count()
+    };
+    let unread = count(ModelOutcome::Failed) > 0 || !run.load_problems.is_empty();
+    let would_change = check && count(ModelOutcome::Changed) > 0;
+    match unread || would_change {
+        true => Exit::NotDone,
+        false => Exit::Done,
+    }
+}
+
+// ---- which models --------------------------------------------------------------
+
+/// A model to read: its file, project-relative.
+struct Job {
+    path: PathBuf,
+    node: NodeId,
+}
+
+/// The project's own models by file, or the ones named.
+fn choose_models(
+    indexed: &IndexedProject,
+    named: &[String],
+) -> miette::Result<Vec<Job>> {
+    let snapshot = &indexed.snapshot;
+    let own = |node: &&ProjectNode| {
+        node.kind == NodeKind::Model
+            && node.config.enabled
+            && node.id.0.split('.').nth(1) == Some(snapshot.project_name.as_str())
+    };
+    let chosen: Vec<&ProjectNode> = match named.is_empty() {
+        true => snapshot.nodes.values().filter(own).collect(),
+        false => named
+            .iter()
+            .map(|name| {
+                snapshot.find_node(name).filter(own).ok_or_else(|| {
+                    miette!("model {name:?} is not in the project (or is disabled)")
+                })
+            })
+            .collect::<miette::Result<_>>()?,
+    };
+    let mut jobs: Vec<Job> = chosen
+        .into_iter()
+        .filter_map(|node| {
+            let path = node.file_path.clone()?;
+            Some(Job {
+                path,
+                node: node.id.clone(),
+            })
+        })
+        .collect();
+    jobs.sort_by(|left, right| left.path.cmp(&right.path));
+    jobs.dedup_by(|left, right| left.path == right.path);
+    Ok(jobs)
+}
+
+// ---- dbt_s2.yml -----------------------------------------------------------------
+
+struct StyleFile {
+    file: s2_refactor::ProjectFile,
+    problems: Vec<FileProblem>,
+}
+
+/// `dbt_s2.yml` next to `dbt_project.yml`: none is fine, one that cannot be read is a
+/// problem, and the run goes on with what applies.
+fn read_style_file(root: &Path) -> StyleFile {
+    let text = match std::fs::read_to_string(root.join(PROJECT_FILE_NAME)) {
+        Ok(text) => text,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(error) => {
+            return StyleFile {
+                file: Default::default(),
+                problems: vec![FileProblem {
+                    file: PROJECT_FILE_NAME.to_string(),
+                    line: 1,
+                    column: 1,
+                    message: format!("cannot read {PROJECT_FILE_NAME}: {error}"),
+                }],
+            };
+        }
+    };
+    let file = read_project_file(&text);
+    let lines = SqlText::new(&text);
+    let problems = file
+        .problems
+        .iter()
+        .map(|problem| {
+            let at = lines.line_column(problem.span.start);
+            FileProblem {
+                file: PROJECT_FILE_NAME.to_string(),
+                line: at.line,
+                column: at.column,
+                message: problem.message.clone(),
+            }
+        })
+        .collect();
+    StyleFile { file, problems }
+}
+
+/// A model that does not compile gets the reason the project's own compile gave, when it
+/// gave one.
+fn name_what_the_project_says(
+    models: Vec<ModelStyle>,
+    jobs: &[Job],
+    indexed: &IndexedProject,
+) -> Vec<ModelStyle> {
+    let snapshot = &indexed.snapshot;
+    models
+        .into_iter()
+        .zip(jobs)
+        .map(|(mut model, job)| {
+            if model.outcome == ModelOutcome::DoesNotCompile {
+                let said = snapshot
+                    .problems
+                    .iter()
+                    .find(|problem| problem.node == job.node)
+                    .map(|problem| problem.message.as_str())
+                    .or_else(|| {
+                        let load = snapshot
+                            .load_problems
+                            .iter()
+                            .find(|problem| problem.file == job.path);
+                        load.map(|problem| problem.message.as_str())
+                    });
+                if let Some(message) = said {
+                    model.reason = message.lines().next().map(str::to_string);
+                }
+            }
+            model
+        })
+        .collect()
+}
+
+fn describe_load_problems(indexed: &IndexedProject) -> Vec<FileProblem> {
+    indexed
+        .snapshot
+        .load_problems
+        .iter()
+        .map(|problem| FileProblem {
+            file: problem.file.display().to_string(),
+            line: u64::from(problem.line.max(1)),
+            column: u64::from(problem.column.max(1)),
+            message: problem.message.clone(),
+        })
+        .collect()
+}
+
+// ---- reading the models ----------------------------------------------------------
+
+/// One render at a time: the engine keeps the variant it renders in, so two renders at
+/// once could read each other's.
+struct OneAtATime<'a> {
+    renderer: &'a EngineRenderer<'a>,
+    turn: Mutex<()>,
+}
+
+impl RenderModel for OneAtATime<'_> {
+    fn render_model(
+        &self,
+        model: &NodeId,
+        text: &str,
+    ) -> Result<Vec<s2_project::CompiledRender>, RenderFailure> {
+        let _turn = self
+            .turn
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.renderer.render_model(model, text)
+    }
+}
+
+thread_local! {
+    /// Where the last panic of this thread happened.
+    static PANIC_AT: RefCell<Option<String>> = const { RefCell::new(None) };
+}
+
+type PanicHook = Box<dyn Fn(&std::panic::PanicHookInfo<'_>) + Sync + Send + 'static>;
+
+/// A panic of a model's refactoring is recorded and not printed while this is held.
+struct QuietPanics {
+    previous: Option<PanicHook>,
+}
+
+impl QuietPanics {
+    fn hold() -> QuietPanics {
+        let previous = std::panic::take_hook();
+        std::panic::set_hook(Box::new(|info| {
+            let at = info.location().map_or_else(
+                || "an unknown place".to_string(),
+                |at| format!("{}:{}", at.file(), at.line()),
+            );
+            PANIC_AT.with(|last| *last.borrow_mut() = Some(at));
+        }));
+        QuietPanics {
+            previous: Some(previous),
+        }
+    }
+}
+
+impl Drop for QuietPanics {
+    fn drop(&mut self) {
+        if let Some(previous) = self.previous.take() {
+            std::panic::set_hook(previous);
+        }
+    }
+}
+
+/// Each model once, on up to `threads` threads, in the order of `jobs`. A crash in the
+/// refactoring of one model is that model's failure: the run goes on. `files` makes
+/// what one thread reads the project's files through.
+fn refactor_models<W>(
+    jobs: &[Job],
+    threads: usize,
+    refactor: impl Fn(&W, &Job) -> FileRefactoring + Sync,
+    files: impl Fn() -> W + Sync,
+) -> Vec<ModelStyle> {
+    let _quiet = QuietPanics::hold();
+    let next = AtomicUsize::new(0);
+    let read_next = || -> Vec<(usize, ModelStyle)> {
+        let files = files();
+        let mut read = Vec::new();
+        loop {
+            let at = next.fetch_add(1, Ordering::Relaxed);
+            let Some(job) = jobs.get(at) else {
+                return read;
+            };
+            read.push((at, refactor_without_stopping(&files, job, &refactor)));
+        }
+    };
+    // What a worker read before it stopped is lost with it; the jobs it did not take stay
+    // for the others, and what nobody read is a failure below.
+    let read_what_it_can =
+        || catch_unwind(AssertUnwindSafe(read_next)).unwrap_or_default();
+    let workers = threads.clamp(1, jobs.len().max(1));
+    let read: Vec<(usize, ModelStyle)> = match workers {
+        1 => read_what_it_can(),
+        _ => std::thread::scope(|scope| {
+            let started: Vec<_> = (0..workers)
+                .map(|_| {
+                    std::thread::Builder::new()
+                        .stack_size(s2_sql::WORK_STACK_BYTES)
+                        .spawn_scoped(scope, read_what_it_can)
+                })
+                .collect();
+            started
+                .into_iter()
+                .flat_map(|worker| match worker.map(|worker| worker.join()) {
+                    Ok(Ok(read)) => read,
+                    _ => Vec::new(),
+                })
+                .collect()
+        }),
+    };
+    let mut by_job: Vec<Option<ModelStyle>> = jobs.iter().map(|_| None).collect();
+    for (at, model) in read {
+        by_job[at] = Some(model);
+    }
+    by_job
+        .into_iter()
+        .zip(jobs)
+        .map(|(model, job)| {
+            model.unwrap_or_else(|| {
+                let reason =
+                    "dbt S2 could not read this model: the thread that had it stopped";
+                ModelStyle::failed(&job.path, reason.to_string(), Duration::ZERO)
+            })
+        })
+        .collect()
+}
+
+/// The refactoring of one model; a panic in it is the model's failure.
+fn refactor_without_stopping<W>(
+    files: &W,
+    job: &Job,
+    refactor: &impl Fn(&W, &Job) -> FileRefactoring,
+) -> ModelStyle {
+    let started = Instant::now();
+    let attempt = catch_unwind(AssertUnwindSafe(|| refactor(files, job)));
+    match attempt {
+        Ok(refactoring) => ModelStyle::of(&job.path, refactoring, started.elapsed()),
+        Err(_) => {
+            let at = PANIC_AT
+                .with(|last| last.borrow_mut().take())
+                .unwrap_or_else(|| "an unknown place".to_string());
+            ModelStyle::failed(
+                &job.path,
+                format!("dbt S2 stopped while reading this model (an error at {at})"),
+                started.elapsed(),
+            )
+        }
+    }
+}
+
+// ---- the text ---------------------------------------------------------------------
+
+fn describe_run(run: &StyleRun) -> String {
+    let mut text = String::new();
+    for problem in &run.load_problems {
+        text.push_str(&describe_problem(problem, "error", "load"));
+    }
+    for problem in &run.problems {
+        text.push_str(&describe_problem(problem, "warning", "style-file"));
+    }
+    if !text.is_empty() {
+        text.push('\n');
+    }
+    for model in run.models.iter().filter(|model| model.has_something()) {
+        text.push_str(&describe_model(model));
+    }
+    if run.models.iter().any(ModelStyle::has_something) {
+        text.push('\n');
+    }
+    text.push_str(&describe_totals(run));
+    text
+}
+
+fn describe_problem(problem: &FileProblem, severity: &str, code: &str) -> String {
+    format!(
+        "{}:{}:{}  {severity}  {code}\n    {}\n",
+        problem.file, problem.line, problem.column, problem.message
+    )
+}
+
+fn describe_model(model: &ModelStyle) -> String {
+    let mut text = format!("{}  {}\n", model.path.display(), describe_headline(model));
+    if !model.changed.is_empty() {
+        let per_rule: Vec<String> = model
+            .changed
+            .iter()
+            .map(|rule| format!("{} {}", rule.rule.id(), rule.places))
+            .collect();
+        text.push_str(&format!("    changes  {}\n", per_rule.join(", ")));
+    }
+    for place in &model.left {
+        text.push_str(&format!(
+            "    left     line {:<4} {:<16} {}\n",
+            place.line,
+            place.rule.map_or("(whole model)", StyleRule::id),
+            place.reason
+        ));
+    }
+    for place in &model.decide {
+        text.push_str(&format!(
+            "    decide   line {:<4} {:<16} {}\n",
+            place.line,
+            place.rule.id(),
+            place.what
+        ));
+    }
+    text
+}
+
+fn describe_headline(model: &ModelStyle) -> String {
+    let reason = model.reason.as_deref().unwrap_or("no reason is known");
+    let mut parts = match model.outcome {
+        ModelOutcome::Changed => vec![format!(
+            "{} by {}",
+            describe_count(model.count_places(), "change", "changes"),
+            describe_count(model.changed.len(), "rule", "rules"),
+        )],
+        ModelOutcome::Nothing => vec!["nothing to change".to_string()],
+        ModelOutcome::NothingProven => vec![format!("nothing proven: {reason}")],
+        ModelOutcome::DoesNotCompile => vec![format!("does not compile: {reason}")],
+        ModelOutcome::Failed => vec![format!("failed: {reason}")],
+    };
+    if !model.left.is_empty() {
+        parts.push(format!("{} left", model.left.len()));
+    }
+    if !model.decide.is_empty() {
+        parts.push(format!("{} to decide", model.decide.len()));
+    }
+    parts.join(" · ")
+}
+
+fn describe_totals(run: &StyleRun) -> String {
+    let totals = count_totals(run);
+    let mut lines = vec![describe_models_total(run, &totals)];
+    if !totals.places.is_empty() {
+        let places: usize = totals.places.values().sum();
+        lines.push(format!(
+            "Changes: {} by {} ({})",
+            describe_count(places, "place", "places"),
+            describe_count(totals.places.len(), "rule", "rules"),
+            describe_per_rule(&totals.places),
+        ));
+    }
+    if !totals.left.is_empty() {
+        let left: usize = totals.left.values().sum();
+        let per_class: Vec<String> = totals
+            .left
+            .iter()
+            .map(|(class, count)| format!("{} {count}", class.describe()))
+            .collect();
+        lines.push(format!("Left as it was: {left} ({})", per_class.join(", ")));
+    }
+    if !totals.decide.is_empty() {
+        let decide: usize = totals.decide.values().sum();
+        lines.push(format!(
+            "To decide: {decide} ({})",
+            describe_per_rule(&totals.decide)
+        ));
+    }
+    if !run.load_problems.is_empty() {
+        lines.push(format!(
+            "Files that did not load: {}",
+            run.load_problems.len()
+        ));
+    }
+    lines.push(format!(
+        "Time: {} ms ({} ms to read the project)",
+        run.time.as_millis(),
+        run.load_time.as_millis()
+    ));
+    lines.join("\n") + "\n"
+}
+
+fn describe_models_total(run: &StyleRun, totals: &Totals) -> String {
+    let per_outcome: Vec<String> = ModelOutcome::ALL
+        .iter()
+        .filter_map(|outcome| {
+            let count = totals.outcomes.get(outcome).copied().unwrap_or(0);
+            (count > 0).then(|| format!("{count} {}", outcome.describe()))
+        })
+        .collect();
+    match per_outcome.is_empty() {
+        true => format!("{}.", describe_count(run.models.len(), "model", "models")),
+        false => format!(
+            "{}: {}.",
+            describe_count(run.models.len(), "model", "models"),
+            per_outcome.join(", ")
+        ),
+    }
+}
+
+fn describe_per_rule(counts: &BTreeMap<StyleRule, usize>) -> String {
+    counts
+        .iter()
+        .map(|(rule, count)| format!("{} {count}", rule.id()))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+// ---- the totals ------------------------------------------------------------------
+
+struct Totals {
+    outcomes: BTreeMap<ModelOutcome, usize>,
+    places: BTreeMap<StyleRule, usize>,
+    left: BTreeMap<LeftClass, usize>,
+    decide: BTreeMap<StyleRule, usize>,
+}
+
+fn count_totals(run: &StyleRun) -> Totals {
+    let mut totals = Totals {
+        outcomes: BTreeMap::new(),
+        places: BTreeMap::new(),
+        left: BTreeMap::new(),
+        decide: BTreeMap::new(),
+    };
+    for model in &run.models {
+        *totals.outcomes.entry(model.outcome).or_default() += 1;
+        for rule in &model.changed {
+            *totals.places.entry(rule.rule).or_default() += rule.places;
+        }
+        for place in &model.left {
+            *totals.left.entry(place.class()).or_default() += 1;
+        }
+        for place in &model.decide {
+            *totals.decide.entry(place.rule).or_default() += 1;
+        }
+    }
+    totals
+}
+
+// ---- the JSON --------------------------------------------------------------------
+
+fn run_to_json(run: &StyleRun) -> Value {
+    let models: Vec<Value> = run.models.iter().map(model_to_json).collect();
+    json!({
+        "problems": run.problems.iter().map(problem_to_json).collect::<Vec<_>>(),
+        "load_problems": run.load_problems.iter().map(problem_to_json).collect::<Vec<_>>(),
+        "models": models,
+        "totals": totals_to_json(run),
+    })
+}
+
+fn problem_to_json(problem: &FileProblem) -> Value {
+    json!({
+        "file": problem.file,
+        "line": problem.line,
+        "column": problem.column,
+        "message": problem.message,
+    })
+}
+
+fn model_to_json(model: &ModelStyle) -> Value {
+    let changed: Map<String, Value> = model
+        .changed
+        .iter()
+        .map(|rule| (rule.rule.id().to_string(), json!(rule.places)))
+        .collect();
+    let left: Vec<Value> = model
+        .left
+        .iter()
+        .map(|place| {
+            json!({
+                "rule": place.rule.map(StyleRule::id),
+                "line": place.line,
+                "class": place.class().id(),
+                "reason": place.reason,
+            })
+        })
+        .collect();
+    let decide: Vec<Value> = model
+        .decide
+        .iter()
+        .map(|place| {
+            json!({
+                "rule": place.rule.id(),
+                "line": place.line,
+                "what": place.what,
+            })
+        })
+        .collect();
+    json!({
+        "path": model.path.display().to_string(),
+        "outcome": model.outcome.id(),
+        "changed": changed,
+        "left": left,
+        "decide": decide,
+        "reason": model.reason,
+        "ms": model.millis,
+    })
+}
+
+fn totals_to_json(run: &StyleRun) -> Value {
+    let totals = count_totals(run);
+    let models: Map<String, Value> = ModelOutcome::ALL
+        .iter()
+        .map(|outcome| {
+            let count = totals.outcomes.get(outcome).copied().unwrap_or(0);
+            (outcome.id().to_string(), json!(count))
+        })
+        .collect();
+    let places = count_per_rule_to_json(&totals.places);
+    let decide = count_per_rule_to_json(&totals.decide);
+    let left: Map<String, Value> = LeftClass::ALL
+        .iter()
+        .map(|class| {
+            let count = totals.left.get(class).copied().unwrap_or(0);
+            (class.id().to_string(), json!(count))
+        })
+        .collect();
+    json!({
+        "models": models,
+        "places": places,
+        "left": left,
+        "decide": decide,
+        "load_problems": run.load_problems.len(),
+        "load_ms": u64::try_from(run.load_time.as_millis()).unwrap_or(u64::MAX),
+        "ms": u64::try_from(run.time.as_millis()).unwrap_or(u64::MAX),
+    })
+}
+
+fn count_per_rule_to_json(counts: &BTreeMap<StyleRule, usize>) -> Map<String, Value> {
+    counts
+        .iter()
+        .map(|(rule, count)| (rule.id().to_string(), json!(count)))
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The panic hook belongs to the process: tests that read models take turns.
+    static ONE_RUN_AT_A_TIME: Mutex<()> = Mutex::new(());
+
+    fn take_the_turn() -> std::sync::MutexGuard<'static, ()> {
+        ONE_RUN_AT_A_TIME
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn job(path: &str) -> Job {
+        Job {
+            path: PathBuf::from(path),
+            node: NodeId(format!("model.shop.{path}")),
+        }
+    }
+
+    fn follows_the_style() -> FileRefactoring {
+        FileRefactoring {
+            outcome: FileOutcome::NothingToDo,
+            message: String::new(),
+            report: String::new(),
+            changes: None,
+            places: 0,
+            rules: 0,
+            to_decide: 0,
+            changed_by_rule: Vec::new(),
+            left_places: Vec::new(),
+            decide_places: Vec::new(),
+            reason: None,
+        }
+    }
+
+    fn outcomes_of(models: &[ModelStyle]) -> Vec<ModelOutcome> {
+        models.iter().map(|model| model.outcome).collect()
+    }
+
+    #[test]
+    fn a_crash_in_one_models_refactoring_is_that_models_failure_and_the_others_are_read()
+     {
+        let _turn = take_the_turn();
+        let jobs = [job("a.sql"), job("b.sql"), job("c.sql"), job("d.sql")];
+        for threads in [1, 3] {
+            let models = refactor_models(
+                &jobs,
+                threads,
+                |_: &(), job: &Job| {
+                    if job.path == Path::new("b.sql") {
+                        panic!("a model the rules cannot read");
+                    }
+                    follows_the_style()
+                },
+                || (),
+            );
+            assert_eq!(
+                outcomes_of(&models),
+                [
+                    ModelOutcome::Nothing,
+                    ModelOutcome::Failed,
+                    ModelOutcome::Nothing,
+                    ModelOutcome::Nothing
+                ],
+                "{threads} threads"
+            );
+            let reason = models[1].reason.as_deref().unwrap();
+            assert!(
+                reason.starts_with(
+                    "dbt S2 stopped while reading this model (an error at "
+                ) && reason.contains("style.rs:"),
+                "{reason}"
+            );
+            assert!(
+                !reason.contains("cannot read"),
+                "what the panic said is not repeated: {reason}"
+            );
+            let paths: Vec<&Path> =
+                models.iter().map(|model| model.path.as_path()).collect();
+            assert_eq!(
+                paths,
+                [
+                    Path::new("a.sql"),
+                    Path::new("b.sql"),
+                    Path::new("c.sql"),
+                    Path::new("d.sql")
+                ]
+            );
+        }
+    }
+
+    #[test]
+    fn the_panic_hook_is_the_one_the_process_had_once_the_models_are_read() {
+        let _turn = take_the_turn();
+        let jobs = [job("a.sql")];
+        refactor_models(&jobs, 1, |_: &(), _: &Job| follows_the_style(), || ());
+        PANIC_AT.with(|last| *last.borrow_mut() = None);
+        let _ = catch_unwind(|| panic!("after the run"));
+        assert_eq!(PANIC_AT.with(|last| last.borrow().clone()), None);
+    }
+
+    #[test]
+    fn a_model_nobody_could_read_is_a_failure_that_says_so() {
+        let _turn = take_the_turn();
+        let jobs = [job("a.sql"), job("b.sql")];
+        for threads in [1, 2] {
+            let models = refactor_models(
+                &jobs,
+                threads,
+                |_: &(), _: &Job| follows_the_style(),
+                || -> () { panic!("no files") },
+            );
+            assert_eq!(
+                outcomes_of(&models),
+                [ModelOutcome::Failed, ModelOutcome::Failed],
+                "{threads} threads"
+            );
+            assert_eq!(
+                models[0].reason.as_deref(),
+                Some(
+                    "dbt S2 could not read this model: the thread that had it stopped"
+                )
+            );
+        }
+    }
+
+    fn run_of(models: Vec<ModelStyle>) -> StyleRun {
+        StyleRun {
+            problems: Vec::new(),
+            load_problems: Vec::new(),
+            models,
+            load_time: Duration::ZERO,
+            time: Duration::ZERO,
+        }
+    }
+
+    fn model(outcome: ModelOutcome) -> ModelStyle {
+        ModelStyle {
+            outcome,
+            ..ModelStyle::failed(Path::new("m.sql"), String::new(), Duration::ZERO)
+        }
+    }
+
+    #[test]
+    fn the_exit_code_is_1_for_a_model_that_failed_and_with_check_for_one_that_would_change()
+     {
+        let changes = run_of(vec![model(ModelOutcome::Changed)]);
+        assert_eq!(decide_exit(&changes, false), Exit::Done);
+        assert_eq!(decide_exit(&changes, true), Exit::NotDone);
+        let failed = run_of(vec![model(ModelOutcome::Failed)]);
+        assert_eq!(decide_exit(&failed, false), Exit::NotDone);
+        for outcome in [
+            ModelOutcome::Nothing,
+            ModelOutcome::NothingProven,
+            ModelOutcome::DoesNotCompile,
+        ] {
+            let run = run_of(vec![model(outcome)]);
+            assert_eq!(decide_exit(&run, true), Exit::Done, "{outcome:?}");
+        }
+    }
+}

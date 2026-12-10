@@ -1,0 +1,215 @@
+# House style from a terminal: `dbt-s2 style`
+
+Golden texts for `dbt-s2 style` on `server/fixtures/style_vault` (its `dbt_s2.yml` applies).
+Tests compare against the text inside each fence. The times are not fixed: the test puts
+`<ms>` where they stand (the text) and `0` (the JSON) before it compares.
+
+Nothing is written and nothing is connected. A model with nothing to say is not listed in
+the text; in the JSON every model is listed.
+
+## text
+
+`dbt-s2 style --project <copy of style_vault>`: a line per model that has something, a
+line below it for the places changed per rule, one for each place left and each place to
+decide; then the totals.
+
+```
+models/marts/customer_orders.sql  16 changes by 8 rules
+    changes  case-over-if 1, not-equal 1, alias-as 9, join-type 1, cast-operator 1, coalesce 1, function-names 1, comment-remove 1
+models/marts/order_blocks.sql  2 changes by 2 rules · 2 left
+    changes  not-equal 1, coalesce 1
+    left     line 4    coalesce         `nvl` is inside a Jinja block (`{% if … %}`), which can render another text
+    left     line 8    function-names   `ucase` is written by the macro call `{{ upper_status('o.status') }}`, not in this file
+models/marts/order_checks.sql  1 change by 1 rule · 6 to decide
+    changes  coalesce 1
+    decide   line 3    length-bytes     `length()` counts bytes; `char_length()` counts characters
+    decide   line 4    pipes-concat     `||` joins text only when `sql_mode` holds `PIPES_AS_CONCAT`; otherwise it is OR
+    decide   line 6    avoid-function   `str_to_date` is on this project's list of functions to avoid: use `to_date`, because its result is a binary type
+    decide   line 7    comma-join       tables separated by a comma are a cross join: write `cross join`, or join them with `on`
+    decide   line 9    union-distinct   `union` removes duplicate rows: `union all` keeps them, `union distinct` says what `union` does
+    decide   line 17   join-using       `using (customer_id)` returns that column once, and `select *` shows it once; `on` names both sides
+
+5 models: 3 changed, 2 nothing to change.
+Changes: 19 places by 8 rules (not-equal 2, alias-as 9, join-type 1, cast-operator 1, coalesce 3, function-names 1, comment-remove 1, case-over-if 1)
+Left as it was: 2 (inside a Jinja block 1, written by a macro 1)
+To decide: 6 (length-bytes 1, pipes-concat 1, join-using 1, comma-join 1, union-distinct 1, avoid-function 1)
+Time: <ms> ms (<ms> ms to read the project)
+```
+
+## text with a problem in dbt_s2.yml
+
+The problems of `dbt_s2.yml` come first, as the problems of `dbt-s2 lint` do, then a blank
+line, then the models; they do not stop the run. Here `dbt_s2.yml` has the line
+`  final_cte_name: x` under `style:`. The first lines:
+
+```
+dbt_s2.yml:3:3  warning  style-file
+    `final_cte_name` is not a key under `style`. The keys are: off, final_cte, imports, remove_comments_starting_with, avoid_functions.
+
+models/marts/customer_orders.sql  16 changes by 8 rules
+    changes  case-over-if 1, not-equal 1, alias-as 9, join-type 1, cast-operator 1, coalesce 1, function-names 1, comment-remove 1
+```
+
+## text with a model that does not compile
+
+A model that does not compile is listed, with the reason, and the run goes on. Here
+`models/marts/broken.sql` is `select nvl(o.nothing_like_it, 0) x from {{ ref("stg_orders") }} o`.
+The first lines:
+
+```
+models/marts/broken.sql  does not compile: it reads a column that is not found, at line 1
+models/marts/customer_orders.sql  16 changes by 8 rules
+```
+
+## json
+
+`dbt-s2 style --project <copy of style_vault> --format json`.
+
+```json
+{
+  "load_problems": [],
+  "models": [
+    {
+      "changed": {
+        "alias-as": 9,
+        "case-over-if": 1,
+        "cast-operator": 1,
+        "coalesce": 1,
+        "comment-remove": 1,
+        "function-names": 1,
+        "join-type": 1,
+        "not-equal": 1
+      },
+      "decide": [],
+      "left": [],
+      "ms": 0,
+      "outcome": "changed",
+      "path": "models/marts/customer_orders.sql",
+      "reason": null
+    },
+    {
+      "changed": {
+        "coalesce": 1,
+        "not-equal": 1
+      },
+      "decide": [],
+      "left": [
+        {
+          "class": "jinja_block",
+          "line": 4,
+          "reason": "`nvl` is inside a Jinja block (`{% if … %}`), which can render another text",
+          "rule": "coalesce"
+        },
+        {
+          "class": "macro_call",
+          "line": 8,
+          "reason": "`ucase` is written by the macro call `{{ upper_status('o.status') }}`, not in this file",
+          "rule": "function-names"
+        }
+      ],
+      "ms": 0,
+      "outcome": "changed",
+      "path": "models/marts/order_blocks.sql",
+      "reason": null
+    },
+    {
+      "changed": {
+        "coalesce": 1
+      },
+      "decide": [
+        {
+          "line": 3,
+          "rule": "length-bytes",
+          "what": "`length()` counts bytes; `char_length()` counts characters"
+        },
+        {
+          "line": 4,
+          "rule": "pipes-concat",
+          "what": "`||` joins text only when `sql_mode` holds `PIPES_AS_CONCAT`; otherwise it is OR"
+        },
+        {
+          "line": 6,
+          "rule": "avoid-function",
+          "what": "`str_to_date` is on this project's list of functions to avoid: use `to_date`, because its result is a binary type"
+        },
+        {
+          "line": 7,
+          "rule": "comma-join",
+          "what": "tables separated by a comma are a cross join: write `cross join`, or join them with `on`"
+        },
+        {
+          "line": 9,
+          "rule": "union-distinct",
+          "what": "`union` removes duplicate rows: `union all` keeps them, `union distinct` says what `union` does"
+        },
+        {
+          "line": 17,
+          "rule": "join-using",
+          "what": "`using (customer_id)` returns that column once, and `select *` shows it once; `on` names both sides"
+        }
+      ],
+      "left": [],
+      "ms": 0,
+      "outcome": "changed",
+      "path": "models/marts/order_checks.sql",
+      "reason": null
+    },
+    {
+      "changed": {},
+      "decide": [],
+      "left": [],
+      "ms": 0,
+      "outcome": "nothing",
+      "path": "models/staging/stg_customers.sql",
+      "reason": null
+    },
+    {
+      "changed": {},
+      "decide": [],
+      "left": [],
+      "ms": 0,
+      "outcome": "nothing",
+      "path": "models/staging/stg_orders.sql",
+      "reason": null
+    }
+  ],
+  "problems": [],
+  "totals": {
+    "decide": {
+      "avoid-function": 1,
+      "comma-join": 1,
+      "join-using": 1,
+      "length-bytes": 1,
+      "pipes-concat": 1,
+      "union-distinct": 1
+    },
+    "left": {
+      "jinja_block": 1,
+      "macro_call": 1,
+      "not_in_file": 0,
+      "proof_failed": 0,
+      "rule_refuses": 0
+    },
+    "load_ms": 0,
+    "load_problems": 0,
+    "models": {
+      "changed": 3,
+      "does_not_compile": 0,
+      "failed": 0,
+      "nothing": 2,
+      "nothing_proven": 0
+    },
+    "ms": 0,
+    "places": {
+      "alias-as": 9,
+      "case-over-if": 1,
+      "cast-operator": 1,
+      "coalesce": 3,
+      "comment-remove": 1,
+      "function-names": 1,
+      "join-type": 1,
+      "not-equal": 2
+    }
+  }
+}
+```

@@ -25,6 +25,7 @@ mod rename;
 mod runs;
 mod shadow;
 mod source;
+mod style;
 mod sweep;
 mod sync;
 
@@ -138,6 +139,7 @@ fn run() -> miette::Result<Exit> {
         Command::Compiled(args) => commands::show_compiled(&cli, args),
         Command::Lint(args) => return lint::run_lint(&cli, args),
         Command::Chunks(args) => return lint::show_chunk_plan(&cli, args),
+        Command::Style(args) => return style::run_style(&cli, args),
         Command::Ping(args) => return live::run_ping(&cli, args, &environment),
         Command::Sync(args) => return sync::run_sync(&cli, args),
         Command::Preview(args) => return preview::run_preview(&cli, args),

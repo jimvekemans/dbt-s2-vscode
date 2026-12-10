@@ -121,6 +121,7 @@ fn find_project(cli: &Cli) -> Option<(&EngineArgs, &Path)> {
             Some((&args.engine, args.project.as_path()))
         }
         Command::Rename(args) => Some((&args.engine, args.project.as_path())),
+        Command::Style(args) => Some((&args.engine, args.project.as_path())),
         Command::Sweep(args) => Some((&args.engine, args.project.as_path())),
         Command::Outcome(args) => Some((&args.engine, args.project.as_path())),
         command => {

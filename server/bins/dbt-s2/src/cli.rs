@@ -314,6 +314,47 @@ Exit codes:
      does not compile
   2  usage error (an unknown rule names the rules)";
 
+const STYLE_HELP: &str = "\
+Examples:
+  dbt-s2 style --project .
+  dbt-s2 style --project . customer_orders dim_customer
+  dbt-s2 style --project . --check
+  dbt-s2 style --project . --format json > style.json
+
+Compiles the project offline, then reads each model as dbt S2: Refactor File does in the
+editor, and prints what it would do: the places it would change per rule, the places it
+would leave as they were and why, and the places that are yours to decide. Every change
+is proven first, as in the editor. Nothing is written and no connection is made. The
+rules are the editor's: dbt_s2.yml next to dbt_project.yml (its problems are printed
+first and do not stop the run) and a model's `meta: {dbt_s2: {allow: [...]}}` hold here
+too.
+
+Text: one line per model that has something, with a line below it for the places
+changed per rule, one for each place left (with its reason) and one for each place to
+decide; then the totals: models per outcome, places per rule, places left per kind of
+reason, places to decide, and the time. A model with nothing to say is not listed.
+
+--format json prints one object:
+  problems       the problems of dbt_s2.yml: file, line, column, message
+  load_problems  files of the project that did not load, the same way
+  models         per model: path, outcome (changed, nothing, nothing_proven,
+                 does_not_compile, failed), changed (places per rule), left (rule,
+                 line, class, reason), decide (rule, line, what), reason (why nothing
+                 was made of the model, else null), ms
+  totals         models (per outcome), places (per rule), left (per kind of reason:
+                 jinja_block, macro_call, not_in_file, proof_failed, rule_refuses),
+                 decide (per rule), load_problems, load_ms, ms
+
+--threads reads that many models at once. The engine that turns Jinja into SQL takes
+one model at a time, so more threads help with the rest: finding and proving. A crash
+while reading one model is that model's outcome, failed; the others are still read.
+
+Exit codes:
+  0  every model was read; with --check, none would change
+  1  with --check, a model would change; or a model failed, a file of the project did
+     not load, or the project does not compile
+  2  usage error";
+
 const CHUNKS_HELP: &str = "\
 Examples:
   dbt-s2 chunks --project . customer_orders
@@ -544,7 +585,7 @@ pub struct Cli {
     pub project_dir: PathBuf,
 
     /// Output as human-readable text or as JSON; only trace, impact, corpus, lint,
-    /// chunks and sweep write JSON
+    /// chunks, style and sweep write JSON
     #[arg(long, env = "DBT_S2_FORMAT", global = true, default_value = "text")]
     pub format: OutputFormat,
 
@@ -662,6 +703,10 @@ pub enum Command {
     /// Show what each chunk of a model's chunked rebuild reads
     #[command(after_long_help = CHUNKS_HELP)]
     Chunks(ChunksArgs),
+
+    /// What Refactor File would change in each model, and what it leaves to you
+    #[command(after_long_help = STYLE_HELP)]
+    Style(StyleArgs),
 
     /// What the editor would underline for a file, without saving it
     #[command(after_long_help = DIAGNOSE_HELP)]
@@ -995,6 +1040,33 @@ pub struct ChunksArgs {
 
     /// Model name or unique id, e.g. customer_orders
     pub model: String,
+}
+
+#[derive(Debug, Args)]
+pub struct StyleArgs {
+    /// Models to read, by name or unique id (default: every model of the project)
+    pub models: Vec<String>,
+
+    /// dbt project to read (holds dbt_project.yml)
+    #[arg(long, env = "DBT_S2_PROJECT", default_value = ".")]
+    pub project: PathBuf,
+
+    #[command(flatten)]
+    pub engine: EngineArgs,
+
+    /// Whether to use the warehouse columns kept for this project's connection (by
+    /// dbt-s2 sync or the editor)
+    #[arg(long, env = "DBT_S2_WAREHOUSE_COLUMNS", default_value = "kept")]
+    pub warehouse_columns: WarehouseColumnsArg,
+
+    /// Exit 1 when a model has something to change
+    #[arg(long)]
+    pub check: bool,
+
+    /// How many models to read at once (default: 8, as tracing)
+    #[arg(long, env = "DBT_S2_THREADS",
+          value_parser = clap::value_parser!(u32).range(1..=64))]
+    pub threads: Option<u32>,
 }
 
 #[derive(Debug, Args)]
@@ -1458,6 +1530,7 @@ impl Command {
             | Command::Runs(_)
             | Command::Outcome(_)
             | Command::Sweep(_)
+            | Command::Style(_)
             | Command::Diagnose(_) => None,
             Command::Lineage(args) => Some(&args.source),
             Command::Trace(args) => Some(&args.source),
@@ -1510,7 +1583,7 @@ where
             clap::error::ErrorKind::ArgumentConflict,
             format!(
                 "`dbt-s2 {name}` does not write JSON: it prints {prints}. \
-                 `--format json` is for trace, impact, corpus, lint, chunks and sweep."
+                 `--format json` is for trace, impact, corpus, lint, chunks, style and sweep."
             ),
         ));
     }
@@ -1732,6 +1805,85 @@ mod tests {
     }
 
     #[test]
+    fn style_help_documents_the_flags_the_json_fields_the_outcomes_and_the_exit_codes()
+    {
+        let mut style = Cli::command().find_subcommand("style").unwrap().clone();
+        let help = style.render_long_help().to_string();
+        for expected in [
+            "--check",
+            "--threads",
+            "--project",
+            "--format json",
+            "dbt_s2.yml",
+            "problems ",
+            "load_problems",
+            "models ",
+            "totals ",
+            "changed, nothing, nothing_proven,",
+            "does_not_compile, failed",
+            "jinja_block, macro_call, not_in_file, proof_failed, rule_refuses",
+            "load_ms, ms",
+            "Exit codes:",
+            "0  every model was read; with --check, none would change",
+            "1  with --check, a model would change; or a model failed",
+            "2  usage error",
+        ] {
+            assert!(
+                help.contains(expected),
+                "dbt-s2 style --help lacks {expected}"
+            );
+        }
+        let examples = help
+            .lines()
+            .filter(|line| line.starts_with("  dbt-s2 style"))
+            .count();
+        assert!(examples >= 3, "{help}");
+        for word in ["ADBC", "Arrow", "sidecar", "render", "AST"] {
+            assert!(!help.contains(word), "dbt-s2 style --help says {word}");
+        }
+    }
+
+    #[test]
+    fn style_takes_models_the_project_check_and_threads() {
+        let cli = read_arguments([
+            "dbt-s2",
+            "style",
+            "customer_orders",
+            "dim_customer",
+            "--project",
+            "p",
+            "--check",
+            "--threads",
+            "3",
+            "--format",
+            "json",
+        ])
+        .unwrap();
+        let Command::Style(args) = cli.command else {
+            panic!("not a style");
+        };
+        assert_eq!(args.models, ["customer_orders", "dim_customer"]);
+        assert_eq!(args.project, PathBuf::from("p"));
+        assert!(args.check);
+        assert_eq!(args.threads, Some(3));
+        assert_eq!(cli.format, OutputFormat::Json);
+        for bad in ["0", "many", "65"] {
+            let error =
+                read_arguments(["dbt-s2", "style", "--threads", bad]).unwrap_err();
+            assert_eq!(
+                error.kind(),
+                clap::error::ErrorKind::ValueValidation,
+                "{bad}"
+            );
+        }
+        let plain = read_arguments(["dbt-s2", "style"]).unwrap();
+        let Command::Style(args) = plain.command else {
+            panic!("not a style");
+        };
+        assert!(!args.check && args.models.is_empty() && args.threads.is_none());
+    }
+
+    #[test]
     fn diagnose_help_documents_both_forms_in_plain_words() {
         let mut diagnose = Cli::command().find_subcommand("diagnose").unwrap().clone();
         let help = diagnose.render_long_help().to_string();
@@ -1910,7 +2062,7 @@ mod tests {
         for sub in root.get_subcommands() {
             names.push(vec!["dbt-s2", sub.get_name(), "--help"]);
         }
-        assert_eq!(names.len(), 25);
+        assert_eq!(names.len(), 26);
         for argv in names {
             let error = Cli::try_parse_from(&argv).unwrap_err();
             assert_eq!(
