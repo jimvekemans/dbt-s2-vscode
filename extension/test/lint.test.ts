@@ -20,13 +20,25 @@ function goldenBlocks(name: string): string[] {
 /** `name  severity  text` lines, split where two or more spaces are. */
 const columns = (line: string) => line.split(/\s{2,}/);
 
-test("disabled rules setting lists every rule", () => {
-  const golden = goldenBlocks("rules")[0]
+/** The rules of the house style: `id  kind  summary`. */
+function styleRules(): { label: string; description: string }[] {
+  const text = read("../../../server/fixtures/edit/goldens/style.md");
+  const block = text.split("\n## rules\n")[1].split("```\n")[1];
+  return block
+    .trimEnd()
     .split("\n")
     .map(columns)
     .map(([label, , description]) => ({ label, description }));
-  assert.equal(golden.length, 13);
-  assert.deepEqual(ruleItems(manifest()), golden);
+}
+
+test("disabled rules setting lists every lint rule and every style rule", () => {
+  const lint = goldenBlocks("rules")[0]
+    .split("\n")
+    .map(columns)
+    .map(([label, , description]) => ({ label, description }));
+  assert.equal(lint.length, 13);
+  assert.equal(styleRules().length, 21);
+  assert.deepEqual(ruleItems(manifest()), [...lint, ...styleRules()]);
   const setting = manifest().contributes.configuration.properties["dbtS2.lint.disabledRules"];
   assert.deepEqual(setting.default, []);
   assert.equal(setting.scope, manifest().contributes.configuration.properties["dbtS2.vars"].scope);
@@ -70,7 +82,7 @@ test("explain without a rule asks which one", async () => {
     return items[1];
   };
   assert.equal(await chooseRule(undefined, rules, pickSecond), "chunk-repeat");
-  assert.equal(offered?.length, 13);
+  assert.equal(offered?.length, 34);
   assert.deepEqual(offered?.[0], {
     label: "chunk-join",
     description: "a join between two chunk-filtered inputs that does not match their filter columns",

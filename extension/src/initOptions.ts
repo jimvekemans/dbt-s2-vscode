@@ -18,13 +18,14 @@ export interface StartSettings {
 }
 
 /** The settings that reach a running server without a restart, under `dbtS2.`. */
-export const EDITOR_SETTINGS = ["completion.modelsAsRef", "format.sqlfmtPath", "format.sqlfmtArgs", "inlayHints.starColumns"];
+export const EDITOR_SETTINGS = ["completion.modelsAsRef", "format.sqlfmtPath", "format.sqlfmtArgs", "inlayHints.starColumns", "style.enabled"];
 
 export interface EditorSettings {
   modelsAsRef?: boolean;
   sqlfmtPath?: string;
   sqlfmtArgs?: string[];
   starColumns?: boolean;
+  styleEnabled?: boolean;
 }
 
 export function editorOptions(settings: EditorSettings, workspaceDir: string, home: string): EditorOptions {
@@ -36,6 +37,7 @@ export function editorOptions(settings: EditorSettings, workspaceDir: string, ho
       sqlfmtArgs: (settings.sqlfmtArgs ?? []).filter((arg) => typeof arg === "string"),
     },
     inlayHints: { starColumns: settings.starColumns ?? true },
+    style: { enabled: settings.styleEnabled ?? true },
   };
 }
 

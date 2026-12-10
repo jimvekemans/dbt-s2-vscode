@@ -12,6 +12,7 @@ import { Projects } from "./projects";
 import { ReportDocuments } from "./reportDocuments";
 import { Checks } from "./check";
 import { QueryPlan } from "./plan";
+import { FileRefactorings } from "./refactorFile";
 import { ResultsPanel } from "./resultsPanel";
 import { RunTargets } from "./runTarget";
 import { StatusBar } from "./status";
@@ -24,6 +25,7 @@ export interface DbtS2Api {
   projects: Projects;
   changes: ChangePlaces;
   runs: DbtRuns;
+  refactors: FileRefactorings;
 }
 
 export async function activate(context: vscode.ExtensionContext): Promise<DbtS2Api> {
@@ -36,11 +38,13 @@ export async function activate(context: vscode.ExtensionContext): Promise<DbtS2A
   const trace = new ColumnTrace(projects);
   const changes = new ChangePlaces(projects);
   const runs = new DbtRuns(projects, context.workspaceState);
+  const refactors = new FileRefactorings(projects, reports);
   const runTargets = new RunTargets(projects, context.workspaceState, live);
   context.subscriptions.push(
     binaries,
     changes,
     runs,
+    refactors,
     output,
     projects,
     new JinjaSqlLanguage(projects),
@@ -58,7 +62,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<DbtS2A
     registerLint(context.extension, projects, reports),
   );
   await projects.discover();
-  return { projects, changes, runs };
+  return { projects, changes, runs, refactors };
 }
 
 export async function deactivate(): Promise<void> {

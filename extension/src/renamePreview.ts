@@ -9,8 +9,10 @@ import type { ChangePlacesParams } from "./generated/ChangePlacesParams";
 const isTextDocumentEdit = (change: unknown): change is TextDocumentEdit =>
   typeof change === "object" && change !== null && "textDocument" in change;
 
+const RENAME_NOTE = "This line changes nothing: the checked edits are the rename.";
+
 /** `edit` as VS Code should preview it; unchanged when nothing needs confirmation. */
-export function prepareVsCodePreview(edit: WorkspaceEdit, places: ChangePlacesParams | undefined): WorkspaceEdit {
+export function prepareVsCodePreview(edit: WorkspaceEdit, places: ChangePlacesParams | undefined, note: string = RENAME_NOTE): WorkspaceEdit {
   const annotations = edit.changeAnnotations ?? {};
   const confirmed = Object.entries(annotations).filter(([, annotation]) => annotation.needsConfirmation);
   if (confirmed.length === 0) return edit;
@@ -32,7 +34,7 @@ export function prepareVsCodePreview(edit: WorkspaceEdit, places: ChangePlacesPa
     const first = documentChanges.find(isTextDocumentEdit);
     const start = first?.edits[0]?.range.start;
     if (first && start) {
-      changeAnnotations["dbt-s2-review"] = { label: title, description: "This line changes nothing: the checked edits are the rename.", needsConfirmation: true };
+      changeAnnotations["dbt-s2-review"] = { label: title, description: note, needsConfirmation: true };
       documentChanges.unshift(empty(first.textDocument.uri, start.line, start.character, "dbt-s2-review"));
     }
   }

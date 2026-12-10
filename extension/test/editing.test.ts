@@ -43,6 +43,7 @@ test("editor_options_come_from_the_settings_with_their_defaults", () => {
     completion: { modelsAsRef: true },
     format: { sqlfmtPath: "", sqlfmtArgs: [] },
     inlayHints: { starColumns: true },
+    style: { enabled: true },
   });
   assert.deepEqual(
     editorOptions({ modelsAsRef: false, sqlfmtPath: " ~/bin/sqlfmt ", sqlfmtArgs: ["--line-length", "100"], starColumns: false }, "/w", "/home/me"),
@@ -50,6 +51,7 @@ test("editor_options_come_from_the_settings_with_their_defaults", () => {
       completion: { modelsAsRef: false },
       format: { sqlfmtPath: "/home/me/bin/sqlfmt", sqlfmtArgs: ["--line-length", "100"] },
       inlayHints: { starColumns: false },
+      style: { enabled: true },
     },
   );
   assert.equal(editorOptions({ sqlfmtPath: "tools/sqlfmt" }, "/w", "/home/me").format.sqlfmtPath, "/w/tools/sqlfmt");

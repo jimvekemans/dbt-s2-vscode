@@ -17,6 +17,7 @@ import {
   ResponseError,
   RevealOutputChannelOn,
   type ServerOptions,
+  type WorkspaceEdit,
   State,
   TransportKind,
 } from "vscode-languageclient/node";
@@ -184,6 +185,7 @@ export class ProjectServer implements vscode.Disposable {
         sqlfmtPath: config.get<string>("format.sqlfmtPath"),
         sqlfmtArgs: config.get<string[]>("format.sqlfmtArgs"),
         starColumns: config.get<boolean>("inlayHints.starColumns"),
+        styleEnabled: config.get<boolean>("style.enabled"),
       },
       this.folder.uri.fsPath,
       os.homedir(),
@@ -424,6 +426,11 @@ export class ProjectServer implements vscode.Disposable {
     } finally {
       if (this.downloading === controller) this.downloading = undefined;
     }
+  }
+
+  /** An edit the server planned, as VS Code previews it: its group checked, nothing written until Apply. */
+  async toPreviewEdit(edit: WorkspaceEdit, note: string): Promise<vscode.WorkspaceEdit | undefined> {
+    return this.client?.protocol2CodeConverter.asWorkspaceEdit(prepareVsCodePreview(edit, undefined, note));
   }
 
   /** The server's rename, previewed as VS Code shows it; a refusal is shown in place. */
