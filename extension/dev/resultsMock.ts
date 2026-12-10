@@ -259,6 +259,8 @@ STATES.runRefusedOpen = () => fixtureRun(SIX, undefined, 3);
 STATES.runRunningOpen = () => fixtureRun(SIX, undefined, 4);
 STATES.runWaitingOpen = () => fixtureRun(SIX, undefined, 5);
 STATES.runDone = () => fixtureRun(SIX_DONE, 2400, 0);
+/** A run of a selection that is over, and the file was edited since: its Rerun is disabled. */
+STATES.runSelectionChanged = () => fixtureRun(SIX_DONE, 2400, 0);
 STATES.run100 = () => fixtureRun(HUNDRED, 14_200, 41);
 
 const state = params.get("state") ?? "probe";
@@ -267,7 +269,7 @@ let rowLimit = 200;
 const send = (message: ResultsHostMessage) => window.postMessage(message, "*");
 const show = (view: ResultsView) => {
   current = view;
-  send({ type: "view", view, rowLimit });
+  send({ type: "view", view, rowLimit, fileChanged: state === "runSelectionChanged" });
 };
 
 /** One key at a time: React applies each before the next arrives. */

@@ -7,7 +7,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { pathToFileURL } from "node:url";
 
-const ALL = "probe,narrow,stale,cancelling,incrementalEmpty,traceIcon,detailJson,detailText,selection,zero,incremental,wide50,wide300,sizeLimit,idle,idleLive,offline,running,error,notSent,tableMissing,sourceMissing,rejected,cancelled,timedOut,connectionLost,run,runFailedOpen,runRefusedOpen,runRunningOpen,runWaitingOpen,runDone,run100";
+const ALL = "probe,narrow,stale,cancelling,incrementalEmpty,traceIcon,detailJson,detailText,selection,zero,incremental,wide50,wide300,sizeLimit,idle,idleLive,offline,running,error,notSent,tableMissing,sourceMissing,rejected,cancelled,timedOut,connectionLost,run,runFailedOpen,runRefusedOpen,runRunningOpen,runWaitingOpen,runDone,runSelectionChanged,run100";
 const outDir = path.resolve(process.argv[2] ?? path.join(os.homedir(), ".cache/dbt-s2/reports/results-screens"));
 const states = (process.argv[3] ?? ALL).split(",");
 const themes = (process.argv[4] ?? "light,dark").split(",");
@@ -149,6 +149,10 @@ const CHECKS = {
   runDone: [
     ["the done header is the golden's", `document.querySelector('.header').textContent`, (v) => v === "checks.sql · 6 statements · default · 4 succeeded · 1 failed · 1 not sent · 2.4 s"],
     ["the run that ended offers Rerun and no Cancel", `[...document.querySelectorAll('.toolbar button')].map(b => b.textContent).filter(t => t === 'Rerun' || t === 'Cancel').join(',')`, (v) => v === "Rerun"],
+  ],
+  runSelectionChanged: [
+    ["Rerun is disabled, and says why", `(() => { const b = [...document.querySelectorAll('.toolbar button')].find(b => b.textContent === 'Rerun'); return JSON.stringify([b.disabled, b.title]); })()`, (v) => v === JSON.stringify([true, "The file changed since this run. Press Shift+Enter to run again."])],
+    ["a click on it sends nothing", `(() => { const before = window.posted.length; [...document.querySelectorAll('.toolbar button')].find(b => b.textContent === 'Rerun').click(); return window.posted.length === before; })()`, (v) => v === true],
   ],
   run100: [
     ["a hundred entries are a hundred tabs", `document.querySelectorAll('[role=tab]').length`, (v) => v === 100],

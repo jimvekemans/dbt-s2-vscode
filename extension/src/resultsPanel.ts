@@ -102,6 +102,8 @@ export class ResultsPanel implements vscode.WebviewViewProvider, vscode.TextDocu
   private running: { ticket: number; cancel: vscode.CancellationTokenSource } | undefined;
   /** The run of a selection or a file that the panel shows. */
   private scratchRun: ScratchRun | undefined;
+  /** The file of a run of a selection changed since it ran: its ranges no longer fit, so it is not rerun. */
+  private fileChanged = false;
   /** Marks the statement of the entry that is open, in its editor. */
   private readonly marked = vscode.window.createTextEditorDecorationType({
     backgroundColor: new vscode.ThemeColor("editor.findMatchHighlightBackground"),
@@ -161,7 +163,13 @@ export class ResultsPanel implements vscode.WebviewViewProvider, vscode.TextDocu
       projects.onDidChange(() => this.onServerChange()),
       this.marked,
       vscode.workspace.onDidChangeTextDocument((event) => {
-        if (this.last && event.document.uri.toString() === this.last.uri.toString()) this.clearMark();
+        if (!this.last || event.document.uri.toString() !== this.last.uri.toString()) return;
+        this.clearMark();
+        const selected = this.last.scope.kind === "scratchFile" && this.last.scope.selections.length > 0;
+        if (selected && event.contentChanges.length > 0 && !this.fileChanged) {
+          this.fileChanged = true;
+          this.post(this.state);
+        }
       }),
     );
   }
@@ -224,7 +232,7 @@ export class ResultsPanel implements vscode.WebviewViewProvider, vscode.TextDocu
 
   private post(view: ResultsView): void {
     this.state = view;
-    void this.send({ type: "view", view, rowLimit: this.rowLimit });
+    void this.send({ type: "view", view, rowLimit: this.rowLimit, fileChanged: this.fileChanged });
   }
 
   private send(message: ResultsHostMessage): Thenable<boolean> | undefined {
@@ -316,6 +324,7 @@ export class ResultsPanel implements vscode.WebviewViewProvider, vscode.TextDocu
     this.post({ kind: "running", what: describe(preview, runOn), startedAt: Date.now() });
     this.clearMark();
     this.scratchRun = undefined;
+    this.fileChanged = false;
     if (preview.scope.kind === "scratchFile") return this.runStatements(preview, preview.scope.selections, ticket, cancel, target);
     const document = vscode.workspace.textDocuments.find((doc) => doc.uri.toString() === preview.uri.toString());
     let result: PreviewResult;
@@ -458,7 +467,7 @@ export class ResultsPanel implements vscode.WebviewViewProvider, vscode.TextDocu
         return;
       }
       case "rerun":
-        if (this.last) await this.run(this.last);
+        if (this.last && !this.fileChanged) await this.run(this.last);
         return;
       case "cancel":
         return this.cancel();
@@ -476,7 +485,7 @@ export class ResultsPanel implements vscode.WebviewViewProvider, vscode.TextDocu
         return this.openEntry(message.index);
       case "rowLimit":
         this.rowLimit = message.rowLimit;
-        if (this.last && (this.state.kind === "result" || (this.state.kind === "run" && this.state.run.elapsedMs !== undefined))) await this.run(this.last);
+        if (this.last && !this.fileChanged && (this.state.kind === "result" || (this.state.kind === "run" && this.state.run.elapsedMs !== undefined))) await this.run(this.last);
         else this.post(this.state);
         return;
       case "variant":

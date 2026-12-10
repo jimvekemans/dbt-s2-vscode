@@ -8,8 +8,9 @@ import { renderToStaticMarkup } from "react-dom/server";
 import type { PlannedStatement } from "../src/generated/PlannedStatement";
 import type { PreviewOutcome } from "../src/generated/PreviewOutcome";
 import type { PreviewResult } from "../src/generated/PreviewResult";
-import { parseResultsMessage } from "../src/results";
+import { parseResultsMessage, RERUN_FILE_CHANGED } from "../src/results";
 import { ScratchRun, stateOf, stateWords, stripLabel, stripSpoken, stripTooltip, summaryLine, type RunEntry } from "../src/scratchRun";
+import { RerunButton } from "../src/webview/results/RerunButton";
 import { Strip } from "../src/webview/results/Strip";
 
 // Runs as out/test/scratchRun.test.mjs.
@@ -192,4 +193,15 @@ test("the_panel_takes_the_message_that_opens_an_entry_and_no_other", () => {
   assert.deepEqual(parseResultsMessage({ type: "openEntry", index: 3 }), { type: "openEntry", index: 3 });
   assert.equal(parseResultsMessage({ type: "openEntry", index: -1 }), undefined);
   assert.equal(parseResultsMessage({ type: "openEntry", index: "3" }), undefined);
+});
+
+test("rerun_of_a_selection_is_disabled_once_the_file_changed", () => {
+  const rerun = (fileChanged: boolean) => renderToStaticMarkup(createElement(RerunButton, { fileChanged, onRerun: () => undefined }));
+  const fresh = rerun(false);
+  assert.ok(!/disabled/.test(fresh), fresh);
+  assert.match(fresh, /title="Run this preview again"/);
+  const stale = rerun(true);
+  assert.match(stale, /<button[^>]* disabled=""/);
+  assert.match(stale, /title="The file changed since this run\. Press Shift\+Enter to run again\."/);
+  assert.equal(RERUN_FILE_CHANGED, "The file changed since this run. Press Shift+Enter to run again.");
 });

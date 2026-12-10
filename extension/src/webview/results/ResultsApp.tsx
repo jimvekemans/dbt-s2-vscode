@@ -22,6 +22,7 @@ import {
 import { summaryLine, type RunView } from "../../scratchRun";
 import { vscode, onHostMessage } from "./api";
 import { Grid, rangeOf, type CellPos } from "./Grid";
+import { RerunButton } from "./RerunButton";
 import { Strip } from "./Strip";
 
 type CellTexts = Map<string, { text: string | null; error?: string }>;
@@ -30,6 +31,7 @@ const textKey = (resultId: number, row: number, col: number) => `${resultId}:${r
 export function ResultsApp() {
   const [view, setView] = useState<ResultsView | null>(null);
   const [rowLimit, setRowLimit] = useState(200);
+  const [fileChanged, setFileChanged] = useState(false);
   const [texts, setTexts] = useState<CellTexts>(() => new Map());
   const [cancelling, setCancelling] = useState(false);
   useEffect(
@@ -38,6 +40,7 @@ export function ResultsApp() {
         if (message.type === "view") {
           setView(message.view);
           setRowLimit(message.rowLimit);
+          setFileChanged(message.fileChanged);
           // A run keeps telling its statements while it stops: Cancel stays "Cancelling…" until it has ended.
           setCancelling((was) => was && goesOn(message.view) && message.view.kind === "run");
         } else {
@@ -56,7 +59,7 @@ export function ResultsApp() {
   if (!view) return <div className="results" />;
   return (
     <div className="results">
-      <Toolbar view={view} rowLimit={rowLimit} cancelling={cancelling} onCancel={cancel} />
+      <Toolbar view={view} rowLimit={rowLimit} fileChanged={fileChanged} cancelling={cancelling} onCancel={cancel} />
       <Body view={view} texts={texts} cancelling={cancelling} onCancel={cancel} />
     </div>
   );
@@ -73,7 +76,7 @@ function CancelButton({ cancelling, onCancel }: { cancelling: boolean; onCancel(
 /** A run that still sends statements. */
 const goesOn = (view: ResultsView) => view.kind === "running" || (view.kind === "run" && view.run.elapsedMs === undefined);
 
-function Toolbar({ view, rowLimit, cancelling, onCancel }: { view: ResultsView; rowLimit: number; cancelling: boolean; onCancel(): void }) {
+function Toolbar({ view, rowLimit, fileChanged, cancelling, onCancel }: { view: ResultsView; rowLimit: number; fileChanged: boolean; cancelling: boolean; onCancel(): void }) {
   const result = view.kind === "result" ? view.result : view.kind === "run" ? view.run.shown : null;
   const header = view.kind === "run" ? summaryLine(view.run) : panelHeader(view);
   return (
@@ -86,9 +89,7 @@ function Toolbar({ view, rowLimit, cancelling, onCancel }: { view: ResultsView; 
           <CancelButton cancelling={cancelling} onCancel={onCancel} />
         ) : (
           (view.kind === "result" || view.kind === "run" || view.kind === "error") && (
-            <button className="button" onClick={() => vscode.postMessage({ type: "rerun" })} title="Run this preview again">
-              Rerun
-            </button>
+            <RerunButton fileChanged={fileChanged} onRerun={() => vscode.postMessage({ type: "rerun" })} />
           )
         )}
         <label className="limit">

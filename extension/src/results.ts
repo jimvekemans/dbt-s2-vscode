@@ -12,6 +12,9 @@ import type { RunView } from "./scratchRun";
 
 export const ROW_LIMITS = [50, 200, 1000, 5000] as const;
 
+/** The title of the disabled Rerun of a run of a selection. */
+export const RERUN_FILE_CHANGED = "The file changed since this run. Press Shift+Enter to run again.";
+
 export type ResultsView =
   | { kind: "idle"; live: boolean }
   | { kind: "offline"; message: string }
@@ -22,7 +25,8 @@ export type ResultsView =
   | { kind: "error"; message: string };
 
 export type ResultsHostMessage =
-  | { type: "view"; view: ResultsView; rowLimit: number }
+  /** `fileChanged`: the file of a run of a selection changed since it ran, so it cannot be run again as it was. */
+  | { type: "view"; view: ResultsView; rowLimit: number; fileChanged: boolean }
   | { type: "cellText"; resultId: number; row: number; column: number; text: string | null; error?: string };
 
 export type ResultsWebviewMessage =
