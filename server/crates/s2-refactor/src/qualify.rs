@@ -51,7 +51,7 @@ fn find_unqualified(view: &ModelView, offset: usize) -> Result<Vec<Edit>, Refusa
     Err(nothing("There is no select here."))
 }
 
-fn find_select_around(render: &RenderView, at: usize) -> Option<TextSpan> {
+pub(crate) fn find_select_around(render: &RenderView, at: usize) -> Option<TextSpan> {
     render
         .syntax
         .selects
@@ -66,13 +66,58 @@ fn find_in_select(
     render: &RenderView,
     select: TextSpan,
 ) -> Result<Vec<Edit>, Refusal> {
-    let tables = tables_of(render, select);
-    if tables.len() < 2 {
+    let Some(readings) = read_select(view, render, select) else {
         return Err(nothing(
             "This select reads one table: its columns need no table name.",
         ));
-    }
+    };
     let mut edits = Vec::new();
+    for reading in readings {
+        let Reading::Known { at, table, .. } = reading else {
+            continue;
+        };
+        let start = TextSpan::new(at.start, at.start);
+        let text = format!("{table}.");
+        let edit = Edit::replace(view.path.clone(), &view.template, start, &text, None);
+        if !edits.iter().any(|known: &Edit| known.span == edit.span) {
+            edits.push(edit);
+        }
+    }
+    match edits.is_empty() {
+        true => Err(nothing("Every column here has its table name.")),
+        false => Ok(edits),
+    }
+}
+
+/// A column of a select that reads several inputs, written without its input's name.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Reading {
+    /// One input has it, and the file writes it itself.
+    Known {
+        at: TextSpan,
+        name: String,
+        table: String,
+    },
+    /// More than one input could have it, or none is known to.
+    Unsure {
+        at: TextSpan,
+        name: String,
+        holders: Vec<String>,
+    },
+}
+
+/// The columns of the select that carry no input's name; `None` when it reads fewer
+/// than two inputs.
+pub(crate) fn read_select(
+    view: &ModelView,
+    render: &RenderView,
+    select: TextSpan,
+) -> Option<Vec<Reading>> {
+    let tables = tables_of(render, select);
+    if tables.len() < 2 {
+        return None;
+    }
+    let mut readings: Vec<Reading> = Vec::new();
     for symbol in &render.symbols {
         let inside = select.contains(symbol.at)
             && find_select_around(render, symbol.at.start) == Some(select);
@@ -89,23 +134,36 @@ fn find_in_select(
         {
             continue;
         }
-        let Some(table) = find_table_with(render, &tables, symbol) else {
-            continue;
-        };
+        let holders = find_holders(render, &tables, symbol);
         let Place::Written(at) = view.find_place(render, symbol.at) else {
             continue;
         };
-        let start = TextSpan::new(at.start, at.start);
-        let text = format!("{table}.");
-        let edit = Edit::replace(view.path.clone(), &view.template, start, &text, None);
-        if !edits.iter().any(|known: &Edit| known.span == edit.span) {
-            edits.push(edit);
+        let reading = match holders.as_slice() {
+            [only] => Reading::Known {
+                at,
+                name: symbol.name.clone(),
+                table: only.clone(),
+            },
+            [] if symbol.targets.is_empty() => Reading::Unsure {
+                at,
+                name: symbol.name.clone(),
+                holders,
+            },
+            [] => continue,
+            _ => Reading::Unsure {
+                at,
+                name: symbol.name.clone(),
+                holders,
+            },
+        };
+        let at_of = |reading: &Reading| match reading {
+            Reading::Known { at, .. } | Reading::Unsure { at, .. } => *at,
+        };
+        if !readings.iter().any(|known| at_of(known) == at) {
+            readings.push(reading);
         }
     }
-    match edits.is_empty() {
-        true => Err(nothing("Every column here has its table name.")),
-        false => Ok(edits),
-    }
+    Some(readings)
 }
 
 /// The inputs of the select, by the name that qualifies their columns.
@@ -132,33 +190,30 @@ fn tables_of(
     Vec::new()
 }
 
-/// The one table that has a column of the symbol's name.
-fn find_table_with(
+/// The tables that have a column of the symbol's name.
+fn find_holders(
     render: &RenderView,
     tables: &[(String, s2_lineage::InputSource)],
     symbol: &crate::view::Symbol,
-) -> Option<String> {
+) -> Vec<String> {
     let mut holders = Vec::new();
     for (name, source) in tables {
-        let has = match (source, symbol.targets.as_slice()) {
-            (s2_lineage::InputSource::Relation(key), [Target::Column(base)]) => {
+        let has = symbol.targets.iter().any(|target| match (source, target) {
+            (s2_lineage::InputSource::Relation(key), Target::Column(base)) => {
                 key.table.eq_ignore_ascii_case(&base.relation.table)
                     && key.database.eq_ignore_ascii_case(&base.relation.database)
                     && same_column(&base.column, &symbol.name)
             }
-            (s2_lineage::InputSource::Block(_), [Target::Definition(at)]) => {
+            (s2_lineage::InputSource::Block(_), Target::Definition(at)) => {
                 holds_definition(render, source, *at)
             }
             _ => false,
-        };
-        if has {
+        });
+        if has && !holders.contains(name) {
             holders.push(name.clone());
         }
     }
-    match holders.as_slice() {
-        [only] => Some(only.clone()),
-        _ => None,
-    }
+    holders
 }
 
 /// Whether the item or star a symbol reads is written inside the CTE or the derived

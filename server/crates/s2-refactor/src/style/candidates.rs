@@ -14,6 +14,19 @@ use super::sql::Compiled;
 pub(crate) struct Rewrite {
     pub span: TextSpan,
     pub text: String,
+    /// Several places write into one span (the imports at the top): see [`Chain`].
+    pub chain: Option<Chain>,
+}
+
+/// How the texts of the rewrites of one span are written together, so that a place that
+/// is made alone reads as well as all of them made together: each text once, in the
+/// order of `order`, with `between` between them, after `head` and before `tail`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Chain {
+    pub order: usize,
+    pub head: String,
+    pub between: String,
+    pub tail: String,
 }
 
 impl Rewrite {
@@ -21,6 +34,14 @@ impl Rewrite {
         Rewrite {
             span,
             text: text.into(),
+            chain: None,
+        }
+    }
+
+    pub fn chained(span: TextSpan, text: impl Into<String>, chain: Chain) -> Rewrite {
+        Rewrite {
+            chain: Some(chain),
+            ..Rewrite::replace(span, text)
         }
     }
 
@@ -92,6 +113,7 @@ pub(crate) fn find_candidates(rule: StyleRule, find: &Find) -> Vec<Candidate> {
 /// `text` with the rewrites made; a rewrite that starts inside the one before it is
 /// not made.
 pub(crate) fn apply_rewrites(text: &str, rewrites: &[Rewrite]) -> String {
+    let rewrites = join_chains(rewrites);
     let mut ordered: Vec<&Rewrite> = rewrites.iter().collect();
     ordered.sort_by_key(|rewrite| (rewrite.span.start, rewrite.span.end));
     let mut written = String::with_capacity(text.len());
@@ -109,4 +131,36 @@ pub(crate) fn apply_rewrites(text: &str, rewrites: &[Rewrite]) -> String {
     }
     written.push_str(text.get(copied..).unwrap_or_default());
     written
+}
+
+/// The rewrites with the chained ones of one span written as one.
+fn join_chains(rewrites: &[Rewrite]) -> Vec<Rewrite> {
+    let mut joined: Vec<Rewrite> = Vec::new();
+    let mut chains: Vec<(TextSpan, Vec<&Rewrite>)> = Vec::new();
+    for rewrite in rewrites {
+        if rewrite.chain.is_none() {
+            if !joined.contains(rewrite) {
+                joined.push(rewrite.clone());
+            }
+            continue;
+        }
+        match chains.iter_mut().find(|(span, _)| *span == rewrite.span) {
+            Some((_, group)) => group.push(rewrite),
+            None => chains.push((rewrite.span, vec![rewrite])),
+        }
+    }
+    for (span, mut group) in chains {
+        group.sort_by_key(|rewrite| rewrite.chain.as_ref().map(|chain| chain.order));
+        group.dedup_by(|a, b| a.text == b.text && a.chain == b.chain);
+        let Some(first) = group.first().and_then(|rewrite| rewrite.chain.as_ref())
+        else {
+            continue;
+        };
+        let texts: Vec<&str> =
+            group.iter().map(|rewrite| rewrite.text.as_str()).collect();
+        let text =
+            format!("{}{}{}", first.head, texts.join(&first.between), first.tail);
+        joined.push(Rewrite::replace(span, text));
+    }
+    joined
 }

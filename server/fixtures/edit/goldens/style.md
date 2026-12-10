@@ -42,11 +42,13 @@ avoid-function    decide     a function that the project asks to avoid
 ## the pair
 
 `models/marts/customer_orders.sql` of `style_vault`, as it is, and as Refactor File writes it
-with the wording rules and `case-over-if`, the project file of the vault applying
-(`remove_comments_starting_with: ["Migrated from:"]`). The query keeps its shape: no import,
-no CTE is made (those are the structure rules of the next stage). Text the refactor writes
-follows the file; lines it does not change keep their layout. The first block is the file,
-the second its text after.
+with every rule that is built, the project file of the vault applying
+(`remove_comments_starting_with: ["Migrated from:"]`; the imports are CTEs, which is the
+default). Text the refactor writes follows the file: its indent unit, the case of its SQL
+words, a blank line between CTEs; a block that is moved keeps its layout, every line by the
+same amount. The first block is the file, the second its text after. With
+`imports.style: macro` (`edit/style/dbt_s2_macro.yml`) the top becomes the call of the project's
+macro, as `edit/style/customer_orders.macro.after.sql` has it.
 
 ```
 {# Migrated from: legacy/customer_orders.sql #}
@@ -69,18 +71,32 @@ join (
 ```
 {{ config(materialized='table') }}
 
-select c.customer_id, c.name as customer_name,
-       coalesce(o.order_count, 0) as order_count,
-       o.first_order_at :> date as first_order_date,
-       case when o.order_count > 10 then 'loyal' else 'new' end as segment,
-       current_timestamp() as loaded_at
-from {{ ref('stg_customers') }} as c
-inner join (
+with stg_customers as (
+    select * from {{ ref('stg_customers') }}
+),
+
+stg_orders as (
+    select * from {{ ref('stg_orders') }}
+),
+
+o as (
     select customer_id, count(*) as order_count, min(ordered_at) as first_order_at
-    from {{ ref('stg_orders') }}
+    from stg_orders
     where status != 'cancelled'
     group by customer_id
-) as o on o.customer_id = c.customer_id
+),
+
+final as (
+    select c.customer_id, c.name as customer_name,
+           coalesce(o.order_count, 0) as order_count,
+           o.first_order_at :> date as first_order_date,
+           case when o.order_count > 10 then 'loyal' else 'new' end as segment,
+           current_timestamp() as loaded_at
+    from stg_customers as c
+    inner join o on o.customer_id = c.customer_id
+)
+
+select * from final
 ```
 
 ## report
@@ -95,10 +111,13 @@ places are left: one is inside a Jinja block, one is written by a macro.
 ```
 Refactor File · models/marts/customer_orders.sql
 
-Changed (16 places, 8 rules)
+Changed (19 places, 11 rules)
+  imports-first      2   `ref` and `source` are read in imports at the top
+  subquery-to-cte    1   a subquery became the CTE `o`
+  final-cte          1   the model ends in `select * from final`
   case-over-if       1   `if()` is now `case`
   not-equal          1   `<>` is now `!=`
-  alias-as           9   `as` before an alias
+  alias-as           8   `as` before an alias
   join-type          1   `join` is now `inner join`
   cast-operator      1   `cast(x as t)` is now `x :> t`
   coalesce           1   `nvl` and `ifnull` are now `coalesce`
@@ -113,7 +132,9 @@ Checked
 ```
 Refactor File · models/marts/order_checks.sql
 
-Changed (1 place, 1 rule)
+Changed (6 places, 3 rules)
+  imports-first      4   `ref` and `source` are read in imports at the top
+  final-cte          1   the model ends in `select * from final`
   coalesce           1   `nvl` and `ifnull` are now `coalesce`
 
 Checked
@@ -121,18 +142,20 @@ Checked
   Types were not checked: dbt S2 is offline.
 
 For you to decide (6, also in Problems)
-  line 3    length-bytes      `length()` counts bytes; `char_length()` counts characters
-  line 4    pipes-concat      `||` joins text only when `sql_mode` holds `PIPES_AS_CONCAT`; otherwise it is OR
-  line 6    avoid-function    `str_to_date` is on this project's list of functions to avoid: use `to_date`, because its result is a binary type
-  line 7    comma-join        tables separated by a comma are a cross join: write `cross join`, or join them with `on`
-  line 9    union-distinct    `union` removes duplicate rows: `union all` keeps them, `union distinct` says what `union` does
-  line 17   join-using        `using (customer_id)` returns that column once, and `select *` shows it once; `on` names both sides
+  line 12   length-bytes      `length()` counts bytes; `char_length()` counts characters
+  line 13   pipes-concat      `||` joins text only when `sql_mode` holds `PIPES_AS_CONCAT`; otherwise it is OR
+  line 15   avoid-function    `str_to_date` is on this project's list of functions to avoid: use `to_date`, because its result is a binary type
+  line 16   comma-join        tables separated by a comma are a cross join: write `cross join`, or join them with `on`
+  line 18   union-distinct    `union` removes duplicate rows: `union all` keeps them, `union distinct` says what `union` does
+  line 26   join-using        `using (customer_id)` returns that column once, and `select *` shows it once; `on` names both sides
 ```
 
 ```
 Refactor File · models/marts/order_blocks.sql
 
-Changed (2 places, 2 rules)
+Changed (4 places, 4 rules)
+  imports-first      1   `ref` and `source` are read in imports at the top
+  final-cte          1   the model ends in `select * from final`
   not-equal          1   `<>` is now `!=`
   coalesce           1   `nvl` and `ifnull` are now `coalesce`
 
@@ -141,8 +164,8 @@ Checked
   Types were not checked: dbt S2 is offline.
 
 Left as it was (2)
-  line 4    coalesce          `nvl` is inside a Jinja block (`{% if … %}`), which can render another text
-  line 8    function-names    `ucase` is written by the macro call `{{ upper_status('o.status') }}`, not in this file
+  line 9    coalesce          `nvl` is inside a Jinja block (`{% if … %}`), which can render another text
+  line 13   function-names    `ucase` is written by the macro call `{{ upper_status('o.status') }}`, not in this file
 ```
 
 A step whose proof fails is dropped and named in the same section, as one line at its first
@@ -155,11 +178,11 @@ to decide; nothing to change; nothing could be proven; the file does not compile
 no model.
 
 ```
-Refactored customer_orders.sql: 16 changes by 8 rules. It returns the same 6 columns from the same inputs.
+Refactored customer_orders.sql: 19 changes by 11 rules. It returns the same 6 columns from the same inputs.
 ```
 
 ```
-Refactored customer_orders.sql: 16 changes by 8 rules. It returns the same 6 columns from the same inputs. 3 things are left for you to decide (Problems).
+Refactored customer_orders.sql: 19 changes by 11 rules. It returns the same 6 columns from the same inputs. 3 things are left for you to decide (Problems).
 ```
 
 ```
@@ -190,7 +213,7 @@ The lens above the first line of a model with something to change; nothing when 
 nothing.
 
 ```
-House style · 16 changes
+House style · 19 changes
 ```
 
 ```
@@ -220,6 +243,10 @@ order_blocks.sql 11:16-11:18 hint not-equal `<>` is written `!=`
 ```
 
 ```
+order_checks.sql 1:1-1:7 hint final-cte the last select is written as the CTE `final`
+  Fix: write the last select as the CTE `final`
+  Fix all final-cte in this file
+  Explain final-cte
 order_checks.sql 3:5-3:11 information length-bytes `length()` counts bytes; `char_length()` counts characters
   Use char_length (counts characters)
   Explain length-bytes
@@ -232,13 +259,29 @@ order_checks.sql 5:5-5:11 hint coalesce `ifnull` is written `coalesce`
   Explain coalesce
 order_checks.sql 6:5-6:16 information avoid-function `str_to_date` is on this project's list of functions to avoid: use `to_date`, because its result is a binary type
   Explain avoid-function
+order_checks.sql 7:6-7:29 hint imports-first `ref('stg_orders')` is read in an import at the top
+  Fix: read the import `stg_orders`
+  Fix all imports-first in this file
+  Explain imports-first
 order_checks.sql 7:34-7:35 information comma-join tables separated by a comma are a cross join: write `cross join`, or join them with `on`
   Write cross join
   Explain comma-join
+order_checks.sql 7:36-7:62 hint imports-first `ref('stg_customers')` is read in an import at the top
+  Fix: read the import `stg_customers`
+  Fix all imports-first in this file
+  Explain imports-first
 order_checks.sql 9:1-9:6 information union-distinct `union` removes duplicate rows: `union all` keeps them, `union distinct` says what `union` does
   union all (keeps duplicate rows)
   union distinct (says what it does)
   Explain union-distinct
+order_checks.sql 16:6-16:29 hint imports-first `ref('stg_orders')` is read in an import at the top
+  Fix: read the import `stg_orders`
+  Fix all imports-first in this file
+  Explain imports-first
+order_checks.sql 17:12-17:38 hint imports-first `ref('stg_customers')` is read in an import at the top
+  Fix: read the import `stg_customers`
+  Fix all imports-first in this file
+  Explain imports-first
 order_checks.sql 17:44-17:49 information join-using `using (customer_id)` returns that column once, and `select *` shows it once; `on` names both sides
   Write `on`
   Explain join-using

@@ -3,6 +3,7 @@
 //! Found from the renders the analysis made, without rendering again and without proof;
 //! each fix is proven when it is asked for.
 
+use s2_graph::NodeLineage;
 use s2_project::ProjectNode;
 use s2_sql::TextSpan;
 
@@ -11,6 +12,7 @@ use super::finder::{Reading, Text, find_places_of};
 use super::pipeline::StyleOptions;
 use super::place::{Finding, Place};
 use super::{RuleKind, StyleRule};
+use crate::view::ModelView;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StyleFinding {
@@ -36,12 +38,17 @@ pub struct StyleFindings {
 /// The findings of every rule for the model, in the order of the file.
 pub fn find_style_findings(
     node: &ProjectNode,
+    lineage: &NodeLineage,
     template: &str,
     options: &StyleOptions,
 ) -> StyleFindings {
+    let view = ModelView::from_parts(node, lineage, template);
+    let view = view.as_ref();
     let text = Text {
         template,
         renders: &node.renders,
+        view,
+        rename: None,
     };
     let reading = Reading {
         settings: options.settings,
@@ -53,8 +60,22 @@ pub fn find_style_findings(
         .into_iter()
         .filter(|rule| options.is_wanted(*rule, allowed))
         .collect();
-    for (rule, places) in find_places_of(&wanted, &text, &reading) {
+    let found_places = find_places_of(&wanted, &text, &reading);
+    // The alias of a subquery that becomes a CTE is gone: it needs no `as`.
+    let consumed: Vec<TextSpan> = found_places
+        .iter()
+        .filter(|(rule, _)| *rule == StyleRule::SubqueryToCte)
+        .flat_map(|(_, places)| places.iter())
+        .filter(|place| place.is_rewritten())
+        .filter_map(|place| place.shown_at)
+        .collect();
+    for (rule, places) in found_places {
         for place in places {
+            let alias_that_goes = rule == StyleRule::AliasAs
+                && place.shown_at.is_some_and(|at| consumed.contains(&at));
+            if alias_that_goes {
+                continue;
+            }
             if rule.kind() != RuleKind::Decide && place.is_rewritten() {
                 found.changes += 1;
             }

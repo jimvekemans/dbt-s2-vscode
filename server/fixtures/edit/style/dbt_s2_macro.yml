@@ -1,0 +1,18 @@
+# The house style of a project that imports through a macro.
+style:
+  imports:
+    style: macro
+    macro: import_inputs
+    call: |
+      {{
+          import_inputs(
+              [
+                  {entries}
+              ]
+          )
+      }}
+    entries:
+      ref: '{"input": "{model}"}'
+      source: '{"input": "{table}", "source": "{source}"}'
+  remove_comments_starting_with:
+    - "Migrated from:"

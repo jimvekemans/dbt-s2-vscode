@@ -53,11 +53,13 @@ impl Place {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct JinjaBlock {
     pub body: TextSpan,
+    /// From the opening tag to the end of the closing one.
+    pub whole: TextSpan,
     pub word: String,
 }
 
 pub(crate) fn find_jinja_blocks(template: &str) -> Vec<JinjaBlock> {
-    let mut open: Vec<(String, usize)> = Vec::new();
+    let mut open: Vec<(String, usize, usize)> = Vec::new();
     let mut blocks = Vec::new();
     for tag in scan_jinja(template).tags {
         if tag.kind != TagKind::Statement {
@@ -65,11 +67,12 @@ pub(crate) fn find_jinja_blocks(template: &str) -> Vec<JinjaBlock> {
         }
         let word = tag.block_word.clone().unwrap_or_default();
         match tag.block_role {
-            BlockRole::Opens => open.push((word, tag.span.end)),
+            BlockRole::Opens => open.push((word, tag.span.start, tag.span.end)),
             BlockRole::Closes => {
-                if let Some((word, start)) = open.pop() {
+                if let Some((word, opened, start)) = open.pop() {
                     let body = TextSpan::new(start, tag.span.start.max(start));
-                    blocks.push(JinjaBlock { body, word });
+                    let whole = TextSpan::new(opened, tag.span.end);
+                    blocks.push(JinjaBlock { body, whole, word });
                 }
             }
             BlockRole::None => {}
@@ -85,14 +88,14 @@ pub(crate) struct Placement<'a> {
     pub blocks: &'a [JinjaBlock],
 }
 
-enum Mapped {
+pub(crate) enum Mapped {
     Written(TextSpan),
     ByMacro(TextSpan),
     Nowhere,
 }
 
 impl Placement<'_> {
-    fn map(&self, span: TextSpan) -> Mapped {
+    pub(crate) fn map(&self, span: TextSpan) -> Mapped {
         let Some(map) = &self.render.source_map else {
             return Mapped::Nowhere;
         };
@@ -103,14 +106,14 @@ impl Placement<'_> {
         }
     }
 
-    fn find_block(&self, span: TextSpan) -> Option<&JinjaBlock> {
+    pub(crate) fn find_block(&self, span: TextSpan) -> Option<&JinjaBlock> {
         self.blocks
             .iter()
             .filter(|block| block.body.contains(span))
             .min_by_key(|block| block.body.len())
     }
 
-    fn line_of(&self, offset: usize) -> u64 {
+    pub(crate) fn line_of(&self, offset: usize) -> u64 {
         SqlText::new(self.template).line_column(offset).line
     }
 
@@ -211,14 +214,14 @@ fn shown_word(compiled: &str, at: TextSpan) -> String {
     }
 }
 
-fn in_a_block(word: &str, block: &JinjaBlock) -> String {
+pub(crate) fn in_a_block(word: &str, block: &JinjaBlock) -> String {
     format!(
         "`{word}` is inside a Jinja block (`{{% {} … %}}`), which can render another text",
         plain_line(&block.word)
     )
 }
 
-fn by_a_macro(word: &str, template: &str, call: TextSpan) -> String {
+pub(crate) fn by_a_macro(word: &str, template: &str, call: TextSpan) -> String {
     let written = template.get(call.start..call.end).unwrap_or_default();
     let shown = plain_line(written);
     let shown = match shown.chars().count() > 50 {

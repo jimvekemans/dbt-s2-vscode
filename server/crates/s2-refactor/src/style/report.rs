@@ -113,12 +113,41 @@ fn describe_change(step: &AppliedRule) -> String {
         StyleRule::ImportsFirst => {
             "`ref` and `source` are read in imports at the top".to_string()
         }
-        StyleRule::SubqueryToCte => "a subquery became a CTE".to_string(),
-        StyleRule::FinalCte => "the model ends in `select * from final`".to_string(),
-        StyleRule::QualifyColumns => {
+        StyleRule::SubqueryToCte => describe_new_ctes(&step.places),
+        StyleRule::FinalCte => describe_final(&step.places),
+        StyleRule::QualifyColumns if step.places.len() == 1 => {
             "a column has its input's name before it".to_string()
         }
+        StyleRule::QualifyColumns => {
+            "columns have their input's name before them".to_string()
+        }
         rule => rule.summary().to_string(),
+    }
+}
+
+/// `a subquery became the CTE `o``, or the names of several.
+fn describe_new_ctes(places: &[Place]) -> String {
+    let names: Vec<String> = places
+        .iter()
+        .filter_map(|place| place.change.as_ref())
+        .map(|(_, name)| format!("`{name}`"))
+        .collect();
+    match names.as_slice() {
+        [only] => format!("a subquery became the CTE {only}"),
+        many => format!("subqueries became the CTEs {}", many.join(", ")),
+    }
+}
+
+/// How the model ends now: in `select * from final`, or in the CTE that was renamed.
+fn describe_final(places: &[Place]) -> String {
+    match places.first().and_then(|place| place.change.as_ref()) {
+        Some((old, new)) if !old.is_empty() => {
+            format!(
+                "the CTE `{old}` is now `{new}`, and the model ends in `select * from {new}`"
+            )
+        }
+        Some((_, new)) => format!("the model ends in `select * from {new}`"),
+        None => "the model ends in `select * from final`".to_string(),
     }
 }
 

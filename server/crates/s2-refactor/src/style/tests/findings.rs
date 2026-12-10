@@ -30,7 +30,8 @@ fn findings_of(vault: &Vault, path: &str, settings: &StyleSettings) -> StyleFind
         .values()
         .find(|node| node.file_path.as_deref() == Some(Path::new(path)))
         .expect("a model");
-    find_style_findings(node, vault.text(path), &options)
+    let lineage = vault.project.lineage.find_node(&node.id).expect("traced");
+    find_style_findings(node, lineage, vault.text(path), &options)
 }
 
 /// One finding as the golden writes it: place, kind, rule, message and the fix titles.
@@ -92,10 +93,14 @@ fn the_lens_counts_the_places_refactor_file_would_change() {
     let vault = style_vault();
     let settings = settings_of(&vault);
     let found = findings_of(&vault, "models/marts/customer_orders.sql", &settings);
-    assert_eq!(found.changes, 16);
+    assert_eq!(found.changes, 19);
     let refactoring = refactor(&vault, "models/marts/customer_orders.sql", &settings);
     assert_eq!(found.changes, refactoring.places);
-    let clean = findings_of(&vault, "models/staging/stg_customers.sql", &settings);
+    let vault = vault.with_files(&[(
+        "models/marts/followed.sql",
+        &super::golden::fixture("edit/style/followed.sql"),
+    )]);
+    let clean = findings_of(&vault, "models/marts/followed.sql", &settings);
     assert_eq!((clean.changes, clean.findings.len()), (0, 0));
 }
 
@@ -119,8 +124,9 @@ fn a_place_in_a_jinja_block_has_a_finding_whose_fix_is_greyed_out_with_the_reaso
         )
     );
     assert_eq!(in_block.fixes, ["write `!=`"]);
-    // The place outside the block is one the lens counts; the one inside is not.
-    assert_eq!(found.changes, 1, "{found:?}");
+    // The places outside the block are ones the lens counts (the `nvl`, the import and
+    // the last select); the one inside is not.
+    assert_eq!(found.changes, 3, "{found:?}");
 }
 
 #[test]
@@ -131,10 +137,15 @@ fn a_cast_the_rule_leaves_for_its_type_has_no_finding() {
         "select cast(o.amount as char(10)) as a, cast(o.ordered_at as date) as b from {{ ref('stg_orders') }} as o\n",
     )]);
     let found = findings_of(&vault, "models/marts/casts.sql", &settings_of(&vault));
-    let rules: Vec<StyleRule> =
-        found.findings.iter().map(|finding| finding.rule).collect();
-    assert_eq!(rules, [StyleRule::CastOperator], "{found:?}");
-    assert_eq!(found.changes, 1);
+    let wording: Vec<StyleRule> = found
+        .findings
+        .iter()
+        .filter(|finding| finding.rule.kind() == RuleKind::Wording)
+        .map(|finding| finding.rule)
+        .collect();
+    assert_eq!(wording, [StyleRule::CastOperator], "{found:?}");
+    // The cast to a date, the import and the last select.
+    assert_eq!(found.changes, 3);
 }
 
 fn options_of<'a>(

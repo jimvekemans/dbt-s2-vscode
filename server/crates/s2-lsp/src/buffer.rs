@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use lsp_types::{Diagnostic, NumberOrString};
 use s2_engine::{CannotRender, EngineProject, TemplatePlace};
-use s2_graph::IndexedProject;
+use s2_graph::{IndexedProject, NodeLineage};
 use s2_lint::Rule;
 use s2_project::{
     CompiledRender, Materialization, NodeId, NodeKind, ProblemKind, ProjectNode,
@@ -179,7 +179,7 @@ pub fn analyse_buffer(
     times.lint = started.elapsed();
 
     let started = Instant::now();
-    let style = read_style(context.style, &node, text);
+    let style = read_style(context.style, &node, &lineage, text);
     let index = context.served.project_index();
     let Some(file) = index.build_file_index(&node, text, Some(&lineage)) else {
         return BufferAnalysis {
@@ -219,13 +219,14 @@ pub fn analyse_buffer(
 fn read_style(
     state: &StyleState,
     node: &ProjectNode,
+    lineage: &NodeLineage,
     text: &str,
 ) -> s2_refactor::StyleFindings {
     if !state.enabled {
         return s2_refactor::StyleFindings::default();
     }
     let options = state.options(s2_refactor::Connectivity::Offline);
-    s2_refactor::find_style_findings(node, text, &options)
+    s2_refactor::find_style_findings(node, lineage, text, &options)
 }
 
 /// The saved node with the renders of `text`, and the failures of the variants that

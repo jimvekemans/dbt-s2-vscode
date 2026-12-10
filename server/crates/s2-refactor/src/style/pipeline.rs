@@ -6,6 +6,7 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use s2_project::{CompiledRender, NodeKind};
+use s2_sql::TextSpan;
 
 use super::StyleRule;
 use super::candidates::{Rewrite, apply_rewrites};
@@ -24,9 +25,15 @@ use super::report::{
 };
 use crate::changes::{ChangeSet, Edit, Proof};
 use crate::column::{Ambiguity, find_error_line};
+use crate::inline::plan_name_rename;
+use crate::refusal::describe_refusal;
+use crate::syntax::DefinitionKind;
 use crate::verify::{Difference, DifferenceKind, verify_columns};
 use crate::view::ModelView;
 use crate::{OpenModel, ProjectFiles, World};
+
+/// A subquery in a subquery takes one round for each level.
+const MOST_ROUNDS: usize = 8;
 
 /// What *Refactor File* and the findings are told besides the project.
 #[derive(Debug, Clone, Copy)]
@@ -256,9 +263,7 @@ impl<'a, 'w> Run<'a, 'w> {
     }
 
     /// The model as the text the steps so far left has it, for a rule that reads names
-    /// and columns: its renders traced again, and the file as the pipeline's text. The
-    /// structure rules of the next stage read it; until they do, only a test does.
-    #[allow(dead_code)]
+    /// and columns: its renders traced again, and the file as the pipeline's text.
     pub(super) fn with_view_of<T>(
         &self,
         state: &State,
@@ -287,15 +292,66 @@ impl<'a, 'w> Run<'a, 'w> {
     }
 
     pub(super) fn find(&self, rule: StyleRule, state: &State) -> Vec<Place> {
-        let text = Text {
-            template: &state.text,
-            renders: &state.renders,
-        };
         let reading = Reading {
             settings: self.options.settings,
             words: self.words,
         };
+        if rule == StyleRule::QualifyColumns {
+            return self
+                .with_view_of(state, |_, view| {
+                    let text = Text {
+                        template: &state.text,
+                        renders: &state.renders,
+                        view: Some(view),
+                        rename: None,
+                    };
+                    find_places(rule, &text, &reading)
+                })
+                .unwrap_or_default();
+        }
+        let rename = |defined: TextSpan, old: &str, new: &str| {
+            self.rename_cte(state, defined, old, new)
+        };
+        let text = Text {
+            template: &state.text,
+            renders: &state.renders,
+            view: None,
+            rename: Some(&rename),
+        };
         find_places(rule, &text, &reading)
+    }
+
+    /// The edits that rename a CTE of the pipeline's text, proven as a rename is.
+    fn rename_cte(
+        &self,
+        state: &State,
+        defined: TextSpan,
+        old: &str,
+        new: &str,
+    ) -> Result<Vec<Rewrite>, String> {
+        let planned = self
+            .with_view_of(state, |world, view| {
+                plan_name_rename(
+                    world,
+                    &view.path,
+                    DefinitionKind::Cte,
+                    old,
+                    defined,
+                    new,
+                )
+            })
+            .ok_or_else(|| "the model could not be read again".to_string())?;
+        match planned {
+            Ok(changes) if changes.by_hand.is_empty() => Ok(changes
+                .edits
+                .iter()
+                .map(|edit| Rewrite::replace(edit.span, edit.text.clone()))
+                .collect()),
+            Ok(_) => Err(format!(
+                "a Jinja tag writes the name of the CTE `{old}`: it is renamed by hand"
+            )),
+            Err(refusal) => Err(describe_refusal(&refusal)),
+        }
     }
 
     fn apply_every_rule(&mut self) {
@@ -306,8 +362,23 @@ impl<'a, 'w> Run<'a, 'w> {
         }
     }
 
-    /// The places of one rule that can be changed, as one step; or the reason.
+    /// The places of one rule that can be changed, as one step; or the reason. A rule
+    /// whose places hold each other (a subquery in a subquery) goes on until none is
+    /// left.
     pub(super) fn apply_step(&mut self, rule: StyleRule) {
+        let rounds = match rule {
+            StyleRule::SubqueryToCte => MOST_ROUNDS,
+            _ => 1,
+        };
+        for _ in 0..rounds {
+            if !self.apply_round(rule) {
+                break;
+            }
+        }
+    }
+
+    /// One round of a step; whether it made something.
+    fn apply_round(&mut self, rule: StyleRule) -> bool {
         let places: Vec<Place> = self
             .find(rule, &self.state)
             .into_iter()
@@ -316,11 +387,20 @@ impl<'a, 'w> Run<'a, 'w> {
         #[cfg(test)]
         let places = self.tampered(rule, places);
         if places.is_empty() {
-            return;
+            return false;
         }
         match self.try_places(rule, &places) {
-            Ok(applied) => self.applied.push(applied),
-            Err(reason) => self.drop_step(rule, &places, &reason),
+            Ok(applied) => {
+                match self.applied.iter_mut().find(|step| step.rule == rule) {
+                    Some(step) => step.places.extend(applied.places),
+                    None => self.applied.push(applied),
+                }
+                true
+            }
+            Err(reason) => {
+                self.drop_step(rule, &places, &reason);
+                false
+            }
         }
     }
 
@@ -589,7 +669,11 @@ impl<'a, 'w> Run<'a, 'w> {
     /// The places the rules would change if they could: those that stay, and the steps
     /// that were dropped.
     fn gather_left(&self) -> Vec<LeftPlace> {
-        let mut left = self.dropped.clone();
+        let mut left: Vec<LeftPlace> = self
+            .dropped
+            .iter()
+            .map(|dropped| self.place_in_final_text(dropped))
+            .collect();
         for rule in StyleRule::PIPELINE {
             if !self.options.is_wanted(rule, &self.allowed) {
                 continue;
@@ -608,6 +692,22 @@ impl<'a, 'w> Run<'a, 'w> {
         }
         left.sort_by_key(|place| place.line);
         left
+    }
+
+    /// A dropped step by the line its first place has in the text the steps left.
+    fn place_in_final_text(&self, dropped: &LeftPlace) -> LeftPlace {
+        let line = dropped
+            .rule
+            .and_then(|rule| {
+                self.find(rule, &self.state)
+                    .into_iter()
+                    .find(Place::is_rewritten)
+            })
+            .map_or(dropped.line, |place| place.line);
+        LeftPlace {
+            line,
+            ..dropped.clone()
+        }
     }
 
     fn find_to_decide(&self) -> Vec<DecidePlace> {

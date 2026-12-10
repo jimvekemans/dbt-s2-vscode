@@ -135,7 +135,27 @@ impl<'w> ModelView<'w> {
         lineage: &'w NodeLineage,
     ) -> Option<ModelView<'w>> {
         let path = find_node_file(world, node)?;
-        let template = SqlText::new(&world.files.read_file(&path)?);
+        let text = world.files.read_file(&path)?;
+        Some(ModelView::with_text(node, lineage, path, &text))
+    }
+
+    /// The model of a node whose text is known, without the project's files.
+    pub(crate) fn from_parts(
+        node: &'w ProjectNode,
+        lineage: &'w NodeLineage,
+        text: &str,
+    ) -> Option<ModelView<'w>> {
+        let path = node.file_path.clone()?;
+        Some(ModelView::with_text(node, lineage, path, text))
+    }
+
+    fn with_text(
+        node: &'w ProjectNode,
+        lineage: &'w NodeLineage,
+        path: PathBuf,
+        text: &str,
+    ) -> ModelView<'w> {
+        let template = SqlText::new(text);
         let tags = s2_draft::scan_jinja(template.as_str())
             .tags
             .iter()
@@ -149,14 +169,14 @@ impl<'w> ModelView<'w> {
             };
             renders.push(RenderView::new(render, &variant.lineage, variant.variant));
         }
-        Some(ModelView {
+        ModelView {
             node,
             lineage,
             path,
             template,
             tags,
             renders,
-        })
+        }
     }
 
     /// Where the name at `compiled` is written: a name that the source map links to

@@ -147,17 +147,9 @@ impl StyleRule {
         }
     }
 
-    /// Whether this version of dbt S2 finds and rewrites it; the structure rules that
-    /// need the project's imports and names come with the next stage.
+    /// Whether this version of dbt S2 finds and rewrites it.
     pub fn is_built(self) -> bool {
-        !matches!(
-            self,
-            StyleRule::ImportsFirst
-                | StyleRule::SubqueryToCte
-                | StyleRule::FinalCte
-                | StyleRule::QualifyColumns
-                | StyleRule::CaseOverDecode
-        )
+        !matches!(self, StyleRule::CaseOverDecode)
     }
 
     /// One line of the rules table.

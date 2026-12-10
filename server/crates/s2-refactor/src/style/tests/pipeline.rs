@@ -93,12 +93,12 @@ fn the_message_after_the_change_is_the_golden_message() {
     assert_eq!(refactoring.message, golden("messages", 0));
     assert_eq!(
         (refactoring.places, refactoring.rules, refactoring.to_decide),
-        (16, 8, 0)
+        (19, 11, 0)
     );
     let changes = refactoring.changes.expect("changes");
     assert_eq!(
         changes.title,
-        "Refactor File to the house style: 16 changes by 8 rules"
+        "Refactor File to the house style: 19 changes by 11 rules"
     );
 }
 
@@ -110,7 +110,7 @@ fn a_model_with_things_to_decide_reports_the_change_and_what_is_left_to_the_auth
     assert_eq!(refactoring.report, golden("report", 1));
     assert_eq!(
         refactoring.message,
-        "Refactored order_checks.sql: 1 change by 1 rule. It returns the same 5 columns from the same inputs. 6 things are left for you to decide (Problems)."
+        "Refactored order_checks.sql: 6 changes by 3 rules. It returns the same 5 columns from the same inputs. 6 things are left for you to decide (Problems)."
     );
     let after = apply(&vault, ORDER_CHECKS, &refactoring);
     assert!(after.contains("coalesce(o.amount, 0) as amount"), "{after}");
@@ -118,23 +118,22 @@ fn a_model_with_things_to_decide_reports_the_change_and_what_is_left_to_the_auth
         after.contains("length(o.status)"),
         "a rule to decide changes nothing: {after}"
     );
-    assert!(after.contains(
-        "from {{ ref('stg_orders') }} as o, {{ ref('stg_customers') }} as c"
-    ));
+    assert!(
+        after.contains("from stg_orders as o, stg_customers as c"),
+        "{after}"
+    );
 }
 
 #[test]
 fn a_model_that_already_follows_the_style_says_so() {
     let vault = style_vault();
-    let refactoring = refactor(
-        &vault,
-        "models/staging/stg_customers.sql",
-        &settings_of(&vault),
-    );
+    let (vault, path) =
+        with_model(&vault, "followed", &fixture("edit/style/followed.sql"));
+    let refactoring = refactor(&vault, &path, &settings_of(&vault));
     assert_eq!(refactoring.outcome, FileOutcome::NothingToDo);
     assert_eq!(
         refactoring.message,
-        golden("messages", 2).replace("customer_orders", "stg_customers")
+        golden("messages", 2).replace("customer_orders", "followed")
     );
     assert!(refactoring.changes.is_none());
     assert_eq!(refactoring.report, "");
@@ -176,9 +175,9 @@ fn the_edit_is_the_difference_between_the_file_and_the_last_proven_text() {
     let refactoring = refactor(&vault, CUSTOMER_ORDERS, &settings_of(&vault));
     let changes = refactoring.changes.expect("changes");
     let lines_changed: usize = changes.edits.len();
-    // The comment line, the select lines, the from line and the join lines: lines the
-    // rules did not touch stay out of the edits.
-    assert!((6..=12).contains(&lines_changed), "{lines_changed} edits");
+    // The lines the rules did not touch stay out of the edits: the `config` line, the
+    // blank line after it and what moved without changing.
+    assert!((2..=12).contains(&lines_changed), "{lines_changed} edits");
     assert!(
         changes
             .edits
@@ -208,7 +207,7 @@ fn jinja_around_the_edit_is_untouched() {
         "{after}"
     );
     assert!(after.contains("{# keep #}"), "{after}");
-    assert!(after.contains("{{ ref('stg_orders') }} as o"), "{after}");
+    assert!(after.contains("from stg_orders as o"), "{after}");
 }
 
 #[test]
@@ -232,7 +231,7 @@ fn a_place_in_a_jinja_block_is_left() {
     assert_eq!(left.len(), 2, "{}", refactoring.report);
     assert_eq!(
         left[1].trim(),
-        "line 4    not-equal         `<>` is inside a Jinja block (`{% if … %}`), which can render another text"
+        "line 9    not-equal         `<>` is inside a Jinja block (`{% if … %}`), which can render another text"
     );
 }
 
@@ -260,7 +259,7 @@ fn a_place_in_a_macros_sql_is_left_with_the_reason() {
         .collect();
     assert_eq!(
         left[1].trim(),
-        "line 1    function-names    `ucase` is written by the macro call `{{ upper_status('o.status') }}`, not in this file"
+        "line 6    function-names    `ucase` is written by the macro call `{{ upper_status('o.status') }}`, not in this file"
     );
 }
 
@@ -309,7 +308,7 @@ fn a_rewrite_that_changes_the_tree_is_dropped_and_named() {
         .expect("a line that names the rule");
     assert_eq!(
         named.trim(),
-        "line 5    coalesce          this place was not changed: after the change the SQL did not parse to the same tree"
+        "line 20   coalesce          this place was not changed: after the change the SQL did not parse to the same tree"
     );
 }
 
@@ -395,7 +394,7 @@ fn the_pipeline_goes_on_after_a_dropped_step() {
     );
     assert!(after.contains("inner join"), "{after}");
     assert!(
-        refactoring.report.contains("Changed (15 places, 7 rules)"),
+        refactoring.report.contains("Changed (18 places, 10 rules)"),
         "{}",
         refactoring.report
     );
@@ -419,7 +418,7 @@ fn a_rule_the_project_switches_off_is_not_applied() {
         refactoring.report
     );
     assert!(
-        refactoring.report.contains("Changed (6 places, 6 rules)"),
+        refactoring.report.contains("Changed (10 places, 9 rules)"),
         "{}",
         refactoring.report
     );
@@ -457,7 +456,7 @@ fn a_rule_the_editor_switches_off_is_not_applied() {
         refactor_file(&vault.world(), Path::new(CUSTOMER_ORDERS), &options);
     let after = apply(&vault, CUSTOMER_ORDERS, &refactoring);
     assert!(
-        after.contains("join (") && !after.contains("inner join"),
+        after.contains("join o on") && !after.contains("inner join"),
         "{after}"
     );
     assert!(after.contains("<> 'cancelled'"), "{after}");
@@ -482,7 +481,7 @@ fn comment_remove_removes_a_jinja_comment_on_a_line_of_its_own_and_only_one_that
     let after = apply(&vault, &path, &refactoring);
     assert_eq!(
         after,
-        "{# another comment #}\nselect 1 as one\nfrom {{ ref('stg_orders') }} as o /* keep this */\n"
+        "{# another comment #}\nwith stg_orders as (\n    select * from {{ ref('stg_orders') }}\n),\n\nfinal as (\n    select 1 as one\n    from stg_orders as o /* keep this */\n)\n\nselect * from final\n"
     );
     assert!(
         refactoring.report.contains(

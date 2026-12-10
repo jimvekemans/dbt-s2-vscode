@@ -7,14 +7,24 @@ use super::StyleRule;
 use super::candidates::{Find, find_candidates};
 use super::comments::find_comment_places;
 use super::file_style::WordCase;
+use super::final_cte::{RenameCte, find_final_cte};
+use super::imports::find_imports_first;
+use super::model_text::Model;
 use super::place::{Place, Placement, find_jinja_blocks};
 use super::project_file::StyleSettings;
+use super::qualify_rule::find_qualify_columns;
 use super::sql::Compiled;
+use super::subquery::find_subquery_to_cte;
+use crate::view::ModelView;
 
 /// A model as a rule reads it: the template, and what it renders to.
 pub(crate) struct Text<'a> {
     pub template: &'a str,
     pub renders: &'a [CompiledRender],
+    /// The model traced as the text has it: the rules that read columns need it.
+    pub view: Option<&'a ModelView<'a>>,
+    /// Renames a CTE in every place that reads it.
+    pub rename: Option<RenameCte<'a>>,
 }
 
 pub(crate) struct Reading<'a> {
@@ -60,10 +70,38 @@ pub(crate) fn find_places_of(
             collect_places(*rule, &find, &placement, places);
         }
     }
+    let wants_model = rules.iter().any(|rule| {
+        matches!(
+            rule,
+            StyleRule::ImportsFirst | StyleRule::SubqueryToCte | StyleRule::FinalCte
+        )
+    });
+    let model = match wants_model {
+        true => Model::read(text.template, text.renders, reading.settings),
+        false => None,
+    };
     for (rule, places) in &mut found {
-        if *rule == StyleRule::CommentRemove {
-            *places =
-                find_comment_places(text.template, text.renders, reading.settings);
+        match rule {
+            StyleRule::CommentRemove => {
+                *places =
+                    find_comment_places(text.template, text.renders, reading.settings);
+            }
+            StyleRule::ImportsFirst => {
+                *places = model.as_ref().map(find_imports_first).unwrap_or_default();
+            }
+            StyleRule::SubqueryToCte => {
+                *places = model.as_ref().map(find_subquery_to_cte).unwrap_or_default();
+            }
+            StyleRule::FinalCte => {
+                *places = model
+                    .as_ref()
+                    .map(|model| find_final_cte(model, text.rename))
+                    .unwrap_or_default();
+            }
+            StyleRule::QualifyColumns => {
+                *places = text.view.map(find_qualify_columns).unwrap_or_default();
+            }
+            _ => {}
         }
         places.sort_by_key(|place| (place.line, place.shown_at.map(|at| at.start)));
     }

@@ -397,7 +397,8 @@ impl Reader<'_> {
 
     /// A call that does not name the macro would not be found again.
     fn check_call_names_macro(&mut self, mapping: &Mapping, imports: &ImportSettings) {
-        let (Some(call), Some(macro_name)) = (&imports.call, &imports.macro_name) else {
+        let (Some(call), Some(macro_name)) = (&imports.call, &imports.macro_name)
+        else {
             return;
         };
         if call.contains(&format!("{macro_name}(")) {

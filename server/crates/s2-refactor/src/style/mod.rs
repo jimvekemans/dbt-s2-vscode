@@ -3,22 +3,32 @@
 
 mod candidates;
 mod comments;
+mod dbt_call;
 mod decide;
 mod diff;
 mod explain;
 mod file_style;
+mod final_cte;
 mod finder;
 mod findings;
 mod fix;
 mod house;
+mod import_call;
+mod imports;
 mod messages;
+mod model_text;
+mod outline;
 mod pipeline;
 mod place;
 mod project_file;
+mod qualify_rule;
 mod report;
 mod rules;
+mod shift;
 mod sql;
 mod structure;
+mod subquery;
+mod tree;
 mod wording;
 
 #[cfg(test)]
