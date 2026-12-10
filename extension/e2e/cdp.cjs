@@ -149,6 +149,18 @@ async function hover(x, y) {
   }
 }
 
+/** Clicks a point of the workbench window with the left button, as the mouse would. */
+async function click(x, y) {
+  const s = await session(isWorkbench);
+  try {
+    await s.send("Input.dispatchMouseEvent", { type: "mouseMoved", x, y });
+    for (const type of ["mousePressed", "mouseReleased"])
+      await s.send("Input.dispatchMouseEvent", { type, x, y, button: "left", clickCount: 1 });
+  } finally {
+    s.close();
+  }
+}
+
 /** Console and log messages a target has collected so far. */
 async function messages(pick, waitMs = 800) {
   const s = await session(pick);
@@ -173,4 +185,4 @@ async function messages(pick, waitMs = 800) {
   }
 }
 
-module.exports = { targets, workbench, evaluate, hoverText, press, type, keys, hover, messages, isWorkbench, isLineageView, isDbtS2View, isMarkdownPreview };
+module.exports = { targets, workbench, evaluate, hoverText, press, type, keys, hover, click, messages, isWorkbench, isLineageView, isDbtS2View, isMarkdownPreview };

@@ -544,3 +544,33 @@ fn settings_of_or_default(vault: &Vault) -> StyleSettings {
         false => StyleSettings::default(),
     }
 }
+
+#[test]
+fn a_view_of_the_state_reads_the_text_the_steps_left() {
+    use crate::style::pipeline::{Run, open_model};
+    let vault = style_vault();
+    let world = vault.world();
+    let settings = settings_of(&vault);
+    let switched_off = BTreeSet::new();
+    let options = StyleOptions {
+        settings: &settings,
+        switched_off: &switched_off,
+        connectivity: Connectivity::Offline,
+    };
+    let (view, renders) = open_model(&world, Path::new(CUSTOMER_ORDERS)).unwrap();
+    let mut run = Run::start(&world, &view, &options, renders);
+    let before = run.state.clone();
+    run.apply_step(StyleRule::NotEqual);
+    run.apply_step(StyleRule::AliasAs);
+    let read = |run: &Run, state: &crate::style::pipeline::State| {
+        run.with_view_of(state, |_, seen| {
+            (seen.template.as_str().to_string(), seen.renders.len(), seen.lineage.variants.len())
+        })
+        .unwrap()
+    };
+    let (text, renders, variants) = read(&run, &run.state);
+    assert!(text.contains("status != 'cancelled'") && text.contains("as customer_name"), "{text}");
+    assert_eq!((renders, variants), (1, 1));
+    let (original, _, _) = read(&run, &before);
+    assert!(original.contains("status <> 'cancelled'"));
+}

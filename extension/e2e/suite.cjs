@@ -4352,14 +4352,18 @@ function styleGolden(section, index) {
   return part.split("```\n").filter((_, i) => i % 2 === 1).map((block) => block.trimEnd())[index];
 }
 
-/** Clicks the lens of the editor that has this text. */
-const clickLens = (title) =>
-  cdp.workbench(`(() => {
+/** Clicks the lens of the editor that has this text, with the mouse; false when none is there. */
+async function clickLens(title) {
+  const point = await cdp.workbench(`(() => {
     const lens = [...document.querySelectorAll('.codelens-decoration a')].find(a => a.innerText.trim() === ${JSON.stringify(title)});
-    if (!lens) return false;
-    lens.click();
-    return true;
+    if (!lens) return null;
+    const box = lens.getBoundingClientRect();
+    return { x: box.x + box.width / 2, y: box.y + box.height / 2 };
   })()`);
+  if (!point) return false;
+  await cdp.click(point.x, point.y);
+  return true;
+}
 
 async function styleChecks() {
   const MODEL = "models/marts/customer_orders.sql";

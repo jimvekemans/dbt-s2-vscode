@@ -22,7 +22,7 @@ use super::project_file::StyleSettings;
 use super::report::{
     AppliedRule, Connectivity, DecidePlace, LeftPlace, ReportOf, describe_report, total,
 };
-use crate::World;
+use crate::{OpenModel, ProjectFiles, World};
 use crate::changes::{ChangeSet, Edit, Proof};
 use crate::column::{Ambiguity, find_error_line};
 use crate::verify::{Difference, DifferenceKind, verify_columns};
@@ -247,6 +247,36 @@ impl<'a, 'w> Run<'a, 'w> {
         }
     }
 
+    /// The model as the text the steps so far left has it, for a rule that reads names
+    /// and columns: its renders traced again, and the file as the pipeline's text.
+    #[allow(dead_code)]
+    pub(super) fn with_view_of<T>(
+        &self,
+        state: &State,
+        read: impl FnOnce(&World, &ModelView) -> T,
+    ) -> Option<T> {
+        let mut node = self.view.node.clone();
+        node.renders = state.renders.clone();
+        let lineage = self.world.project.trace_buffer(&node, &[]);
+        let files = StateFiles {
+            base: self.world.files,
+            file: &self.file,
+            text: &state.text,
+        };
+        let world = World {
+            project: self.world.project,
+            files: &files,
+            render: self.world.render,
+            open: Some(OpenModel {
+                node: &node,
+                lineage: &lineage,
+            }),
+            unsaved: &[],
+        };
+        let view = world.find_view(&node.id)?;
+        Some(read(&world, &view))
+    }
+
     pub(super) fn find(&self, rule: StyleRule, state: &State) -> Vec<Place> {
         let text = Text {
             template: &state.text,
@@ -268,7 +298,7 @@ impl<'a, 'w> Run<'a, 'w> {
     }
 
     /// The places of one rule that can be changed, as one step; or the reason.
-    fn apply_step(&mut self, rule: StyleRule) {
+    pub(super) fn apply_step(&mut self, rule: StyleRule) {
         let places: Vec<Place> = self
             .find(rule, &self.state)
             .into_iter()
@@ -622,5 +652,41 @@ fn describe_difference(difference: &Difference) -> String {
         DifferenceKind::DuplicateName { name } => {
             format!("two columns are named `{name}`")
         }
+    }
+}
+
+/// The project's files, with the model's file as the text of the pipeline has it.
+struct StateFiles<'f> {
+    base: &'f dyn ProjectFiles,
+    file: &'f Path,
+    text: &'f str,
+}
+
+impl ProjectFiles for StateFiles<'_> {
+    fn read_file(&self, path: &Path) -> Option<String> {
+        match path == self.file {
+            true => Some(self.text.to_string()),
+            false => self.base.read_file(path),
+        }
+    }
+
+    fn list_files(&self) -> Vec<PathBuf> {
+        self.base.list_files()
+    }
+
+    fn list_script_files(&self) -> Vec<PathBuf> {
+        self.base.list_script_files()
+    }
+
+    fn has_file(&self, path: &Path) -> bool {
+        path == self.file || self.base.has_file(path)
+    }
+
+    fn links_outside(&self, path: &Path) -> bool {
+        self.base.links_outside(path)
+    }
+
+    fn package_folder(&self) -> PathBuf {
+        self.base.package_folder()
     }
 }

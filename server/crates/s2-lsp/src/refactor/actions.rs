@@ -272,6 +272,8 @@ fn prepare_style_actions(
         for offered in
             s2_refactor::offer_style_fixes(world, relative, rule, offset, &options)
         {
+            // The one fix of a finding is what Ctrl+. applies; Explain comes after it.
+            let preferred = offered.title.starts_with("Fix: ");
             let offer = match offered.plan {
                 Ok(planned) => Offer::Changes(Box::new(planned.changes)),
                 Err(refusal) => Offer::Greyed {
@@ -283,7 +285,10 @@ fn prepare_style_actions(
                 true => Ask::Menu,
                 false => Ask::Problem(vec![diagnostic.clone()]),
             };
-            actions.extend(prepare_action(offer, files, ask));
+            for mut action in prepare_action(offer, files, ask) {
+                action.is_preferred = preferred.then_some(true);
+                actions.push(action);
+            }
         }
     }
     actions
