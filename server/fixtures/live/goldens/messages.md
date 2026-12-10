@@ -390,6 +390,102 @@ Shown in the Results panel in place of rows, with the reason from the guard.
 Not sent: this is 2 statements. dbt S2 sends one SELECT at a time.
 ```
 
+## run-selection-none
+
+*Run Selection or File* with a selection that holds no statement (only comments), and nothing
+runs. White space alone is no selection: the whole file runs then. A file without any statement
+answers `run-statement-none`.
+
+```
+There is no SQL statement in the selection.
+```
+
+## run-selection-open-tag
+
+A Jinja tag that the selection opens and does not close.
+
+```
+Not run: a Jinja tag in the selection is not closed. Close it, then run the statements.
+```
+
+## run-too-many-statements
+
+More than 100 statements in the file (`{file}`, `{count}`): nothing runs. For a selection the
+subject is `The selection`.
+
+```
+{file} has {count} statements; one run takes at most 100. Select the part to run.
+```
+
+## run-cancelled
+
+A statement after the one that was running when *Cancel* was chosen (`{n}`), or a statement
+that was not yet sent: it does not run. The one that was running keeps what a single statement
+shows when it is cancelled (`result-header-cancelled`).
+
+```
+Not run: the run was cancelled at statement {n}.
+```
+
+## run-connection-lost
+
+The statements after the one (`{n}`) that the lost connection ended: the run stops there.
+
+```
+Not run: the connection was lost at statement {n}.
+```
+
+## run-size-limit
+
+The statements after the one that brought the results the run holds to 64 MiB.
+
+```
+Not run: this run already holds 64 MiB of results.
+```
+
+## run-summary
+
+Above the strip of a run of two statements or more, in the header. Parts are joined by ` · `: the
+file, the statements, the target, how many statements returned rows (shown even when 0), how many
+failed, how many were cancelled, how many were not run (those three only when above 0), and the
+time of the whole run.
+
+```
+checks.sql · 6 statements · default · 4 returned rows · 1 failed · 1 not run · 2.4 s
+```
+
+## run-summary-running
+
+While the run goes on, in the same place.
+
+```
+checks.sql · statement 3 of 6 · default
+```
+
+## run-strip
+
+One entry per statement, in order, numbered from 1: its row count (`1 row`, `1,204 rows`), or
+`failed`, `cancelled`, `not run`, `running`, `waiting`. The first lines of the entries of
+the run above; the word says what the colour says.
+
+```
+1 · 200 rows
+2 · 0 rows
+3 · failed
+4 · not run
+5 · running
+6 · waiting
+```
+
+## run-strip-tooltip
+
+The statement's line and its first line, cut at 80 characters; `…` when the cut is made or the
+statement goes on after its first line.
+
+```
+line 12: select customer_id, count(*)…
+```
+
 ## diagnostic-unknown-column
 
 On the column reference in the template. Source `dbt S2 (warehouse)`, severity error. A preview

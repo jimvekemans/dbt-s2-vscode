@@ -155,6 +155,8 @@ pub enum WorkerEvent {
     Connection(LiveState),
     /// The answer to a request the main thread handed on.
     Answer(Response),
+    /// A statement of a run started or ended; told to the client before the answer.
+    ScratchProgress(crate::protocol::ScratchRunProgress),
     /// A check of a model ended: its problems to publish, its answer to send.
     Checked(Box<crate::check::CheckDone>),
     /// The answer to a rename or another change, with what the client is told besides.

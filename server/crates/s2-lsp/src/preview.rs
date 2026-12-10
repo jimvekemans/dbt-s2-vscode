@@ -37,6 +37,7 @@ use crate::protocol::{
 };
 use crate::reports::name_of_variant;
 use crate::run_target::{OtherTarget, ReadCount, RunTargets};
+use crate::scratch_file_run::{RunContext, RunPlan, run_statements};
 use crate::scratch_run::ScratchStatement;
 use crate::worker::WorkerEvent;
 use crate::{SharedBuildRequest, WarehouseConnector};
@@ -69,13 +70,50 @@ pub struct LiveConnection {
 
 pub type ConnectionSlot = Arc<Mutex<Option<Arc<LiveConnection>>>>;
 
-/// The rows of the last preview, so a shortened cell can be read whole.
+/// The rows of a preview, so a shortened cell can be read whole.
 pub struct KeptResult {
     pub result_id: u32,
     pub result: QueryResult,
 }
 
-pub type KeptSlot = Arc<Mutex<Option<KeptResult>>>;
+/// The rows of the last preview, or of every statement of the last run.
+#[derive(Default)]
+pub struct KeptResults {
+    results: Vec<KeptResult>,
+}
+
+impl KeptResults {
+    /// Only this one stays: a newer preview replaces what was kept.
+    pub fn keep_alone(&mut self, kept: KeptResult) {
+        self.results = vec![kept];
+    }
+
+    /// Stays beside the others of the run.
+    pub fn keep_with_run(&mut self, kept: KeptResult) {
+        self.results.push(kept);
+    }
+
+    pub fn forget_all(&mut self) {
+        self.results.clear();
+    }
+
+    pub fn find(&self, result_id: u32) -> Option<&KeptResult> {
+        self.results.iter().find(|kept| kept.result_id == result_id)
+    }
+
+    pub fn held_bytes(&self) -> usize {
+        self.results.iter().map(|kept| kept.result.bytes).sum()
+    }
+}
+
+pub type KeptSlot = Arc<Mutex<KeptResults>>;
+
+/// Whether a statement's rows replace what was kept or stay beside it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Keeping {
+    Alone,
+    WithRun,
+}
 
 /// Set by the main thread; watched while the statement runs.
 #[derive(Default)]
@@ -118,6 +156,8 @@ impl CancelToken {
                 self.0.finish();
             }
         }
+        // A run watches one statement after another with the same token.
+        lock(&self.state).finished = false;
         std::thread::scope(|scope| {
             let watcher = scope.spawn(|| self.watch(warehouse));
             let outcome = {
@@ -239,6 +279,7 @@ pub enum LiveCommand {
     Preview(Box<PreviewJob>),
     Check(Box<CheckJob>),
     Scratch(Box<ScratchJob>),
+    ScratchRun(Box<ScratchRunJob>),
     Plan(Box<PlanJob>),
     DescribeTarget(Box<DescribeTargetJob>),
     Shutdown,
@@ -258,8 +299,26 @@ pub struct ScratchJob {
     pub result_id: u32,
     /// The file's name, for the header.
     pub name: String,
+    /// The text the statement was read from, to fill in `ref` and `source` again with
+    /// another target's names.
+    pub text: String,
     /// As the editor's target names the models.
     pub statement: ScratchStatement,
+    pub run_on: RunOn,
+    pub row_limit: u32,
+    pub timeout_seconds: u32,
+    pub token: Arc<CancelToken>,
+}
+
+/// The statements of a selection or a whole scratch file, to run one after another.
+pub struct ScratchRunJob {
+    pub id: RequestId,
+    /// Names the run in the notifications that tell its progress.
+    pub progress_token: String,
+    /// The result of the statement with index `n` is `first_result_id + n`.
+    pub first_result_id: u32,
+    pub name: String,
+    pub plan: RunPlan,
     pub run_on: RunOn,
     pub row_limit: u32,
     pub timeout_seconds: u32,
@@ -285,12 +344,47 @@ impl RunOn {
 }
 
 impl ScratchJob {
+    /// The job's statement, or `statement`: that of another target's names.
+    pub(crate) fn step<'a>(
+        &'a self,
+        statement: &'a ScratchStatement,
+    ) -> StatementStep<'a> {
+        StatementStep {
+            name: &self.name,
+            target: self.run_on.target(),
+            result_id: self.result_id,
+            statement,
+            row_limit: self.row_limit,
+            max_bytes: QueryLimits::preview().max_bytes,
+            keeping: Keeping::Alone,
+            timeout_seconds: self.timeout_seconds,
+            token: &self.token,
+        }
+    }
+}
+
+/// What sending one statement of a scratch file needs, alone or in a run.
+pub(crate) struct StatementStep<'a> {
+    /// The file's name, for the header.
+    pub name: &'a str,
+    pub target: &'a str,
+    pub result_id: u32,
+    pub statement: &'a ScratchStatement,
+    pub row_limit: u32,
+    /// Rows are read up to this size.
+    pub max_bytes: usize,
+    pub keeping: Keeping,
+    pub timeout_seconds: u32,
+    pub token: &'a CancelToken,
+}
+
+impl StatementStep<'_> {
     /// `scratch.sql · line 3 · default`, then how it ended.
     fn facts(&self) -> HeaderFacts {
         HeaderFacts {
             model: format!("{} · line {}", self.name, self.statement.position.line + 1),
             cte: None,
-            target: self.run_on.target().to_string(),
+            target: self.target.to_string(),
             variant: None,
             substitutions: None,
             saved: SavedState::Saved,
@@ -302,10 +396,10 @@ impl ScratchJob {
             result_id: self.result_id,
             outcome: PreviewOutcome::NotSent,
             header: String::new(),
-            model: self.name.clone(),
+            model: self.name.to_string(),
             node: None,
             cte: None,
-            target: self.run_on.target().to_string(),
+            target: self.target.to_string(),
             variant: RenderVariantName::Normal,
             variants: Vec::new(),
             row_limit: self.row_limit,
@@ -314,6 +408,14 @@ impl ScratchJob {
             problem: None,
             sql: Some(self.statement.sql.clone()),
         }
+    }
+
+    /// The answer for a statement that is not sent, and why.
+    pub(crate) fn describe_not_sent(&self, message: String) -> PreviewResult {
+        let mut result = self.empty_result();
+        result.header = render_result_header(&self.facts(), &PreviewEnd::NotSent);
+        result.problem = Some(problem(message));
+        result
     }
 }
 
@@ -329,18 +431,17 @@ pub fn describe_scratch_file(uri: &str) -> String {
 }
 
 /// The answer when the statement is not sent: other Jinja, or the guard refused it.
-pub fn refuse_scratch_statement(job: &ScratchJob) -> Option<PreviewResult> {
-    let message = match prepare_read_only_statement(&job.statement.sql) {
-        _ if job.statement.has_other_jinja => "Not sent: a scratch file fills in only \
+pub(crate) fn refuse_scratch_statement(step: &StatementStep) -> Option<PreviewResult> {
+    let message = match prepare_read_only_statement(&step.statement.sql) {
+        _ if step.statement.has_other_jinja => {
+            "Not sent: a scratch file fills in only \
             ref() and source(); this statement holds other Jinja."
-            .to_string(),
+                .to_string()
+        }
         Ok(_) => return None,
         Err(refusal) => format!("Not sent: {refusal}"),
     };
-    let mut result = job.empty_result();
-    result.header = render_result_header(&job.facts(), &PreviewEnd::NotSent);
-    result.problem = Some(problem(message));
-    Some(result)
+    Some(step.describe_not_sent(message))
 }
 
 pub fn spawn_live_worker(
@@ -382,6 +483,7 @@ impl LiveWorker {
                 LiveCommand::Preview(job) => (job.id.clone(), None),
                 LiveCommand::Check(job) => (job.id.clone(), Some(job.as_ref())),
                 LiveCommand::Scratch(job) => (job.id.clone(), None),
+                LiveCommand::ScratchRun(job) => (job.id.clone(), None),
                 LiveCommand::Plan(job) => (job.id.clone(), None),
                 LiveCommand::DescribeTarget(job) => (job.id.clone(), None),
                 LiveCommand::Shutdown => return,
@@ -390,6 +492,7 @@ impl LiveWorker {
                 LiveCommand::Preview(job) => self.answer_preview(job),
                 LiveCommand::Check(job) => self.answer_check(job),
                 LiveCommand::Scratch(job) => self.answer_scratch(job),
+                LiveCommand::ScratchRun(job) => self.answer_scratch_run(job),
                 LiveCommand::Plan(job) => self.answer_plan(job),
                 LiveCommand::DescribeTarget(job) => self.answer_describe_target(job),
                 LiveCommand::Shutdown => {}
@@ -443,18 +546,34 @@ impl LiveWorker {
         let answer = match (live, &job.run_on) {
             (None, _) => Err(LiveError::Offline),
             (Some(live), RunOn::Editor { .. }) => {
-                run_scratch(job, &live, &job.statement, &self.kept)
+                let step = job.step(&job.statement);
+                run_scratch(&step, &live, &self.kept)
             }
             (Some(_), RunOn::Elsewhere(other)) => {
                 match self.run_targets.prepare(job, other) {
                     Ok((live, statement)) => {
-                        run_scratch(job, &live, &statement, &self.kept)
+                        let step = job.step(&statement);
+                        run_scratch(&step, &live, &self.kept)
                     }
-                    Err(_) if job.token.is_cancelled() => Ok(cancel_scratch(job)),
+                    Err(_) if job.token.is_cancelled() => {
+                        Ok(cancel_scratch(&job.step(&job.statement)))
+                    }
                     Err(error) => Err(error),
                 }
             }
         };
+        let response = prepare_response(job.id.clone(), answer);
+        let _ = self.events.send(WorkerEvent::Answer(response));
+    }
+
+    fn answer_scratch_run(&self, job: &ScratchRunJob) {
+        let context = RunContext {
+            connection: &self.connection,
+            kept: &self.kept,
+            run_targets: &self.run_targets,
+            events: &self.events,
+        };
+        let answer = run_statements(job, &context);
         let response = prepare_response(job.id.clone(), answer);
         let _ = self.events.send(WorkerEvent::Answer(response));
     }
@@ -542,40 +661,40 @@ impl LiveWorker {
 }
 
 /// The answer to a run cancelled before its statement was sent.
-fn cancel_scratch(job: &ScratchJob) -> PreviewResult {
-    let mut result = job.empty_result();
+pub(crate) fn cancel_scratch(step: &StatementStep) -> PreviewResult {
+    let mut result = step.empty_result();
     result.outcome = PreviewOutcome::Cancelled;
     let end = PreviewEnd::Cancelled {
         after: Duration::ZERO,
     };
-    result.header = render_result_header(&job.facts(), &end);
+    result.header = render_result_header(&step.facts(), &end);
     result
 }
 
 /// Sends the statement through the read-only guard, unless the job was cancelled first.
-fn run_scratch(
-    job: &ScratchJob,
+pub(crate) fn run_scratch(
+    step: &StatementStep,
     live: &LiveConnection,
-    scratch: &ScratchStatement,
     kept: &KeptSlot,
 ) -> Result<PreviewResult, LiveError> {
-    if job.token.is_cancelled() {
-        return Ok(cancel_scratch(job));
+    if step.token.is_cancelled() {
+        return Ok(cancel_scratch(step));
     }
-    let mut result = job.empty_result();
-    result.sql = Some(scratch.sql.clone());
-    let statement =
-        prepare_read_only_statement(&scratch.sql).map_err(LiveError::NotReadOnly)?;
-    let row_limit = job.row_limit as usize;
+    let result = step.empty_result();
+    let statement = prepare_read_only_statement(&step.statement.sql)
+        .map_err(LiveError::NotReadOnly)?;
+    let row_limit = step.row_limit as usize;
     let shaped = shape_statement(&statement, row_limit).statement;
     let sending = Sending {
         statement: &shaped,
-        facts: job.facts(),
+        facts: step.facts(),
         row_limit,
-        timeout_seconds: u64::from(job.timeout_seconds),
-        token: &job.token,
-        result_id: job.result_id,
-        filled: &scratch.filled,
+        max_bytes: step.max_bytes,
+        keeping: step.keeping,
+        timeout_seconds: u64::from(step.timeout_seconds),
+        token: step.token,
+        result_id: step.result_id,
+        filled: &step.statement.filled,
     };
     Ok(send_statement(&sending, live, kept, result))
 }
@@ -645,6 +764,8 @@ fn run_preview(
         statement: &statement,
         facts: header_facts(&result, &resolved, &job.params),
         row_limit,
+        max_bytes: QueryLimits::preview().max_bytes,
+        keeping: Keeping::Alone,
         timeout_seconds: timeout_seconds(&job.params),
         token: &job.token,
         result_id: job.result_id,
@@ -658,6 +779,9 @@ pub(crate) struct Sending<'a> {
     pub statement: &'a ReadOnlySql,
     pub facts: HeaderFacts,
     pub row_limit: usize,
+    /// Rows are read up to this size.
+    pub max_bytes: usize,
+    pub keeping: Keeping,
     pub timeout_seconds: u64,
     pub token: &'a CancelToken,
     pub result_id: u32,
@@ -677,6 +801,8 @@ pub(crate) fn send_statement(
         statement,
         facts,
         row_limit,
+        max_bytes,
+        keeping,
         timeout_seconds,
         token,
         result_id,
@@ -686,6 +812,7 @@ pub(crate) fn send_statement(
     result.sql = Some(statement.as_str().to_string());
     let limits = QueryLimits::preview()
         .max_rows(row_limit + 1)
+        .max_bytes(*max_bytes)
         .timeout(Duration::from_secs(*timeout_seconds));
     let sent = Instant::now();
     let outcome = token.run_watched(live.warehouse.as_ref(), || {
@@ -708,10 +835,14 @@ pub(crate) fn send_statement(
             if let PreviewEnd::SizeLimit { max_bytes, .. } = end {
                 result.problem = Some(describe_size_limit(max_bytes));
             }
-            *lock(kept) = Some(KeptResult {
+            let kept_rows = KeptResult {
                 result_id: *result_id,
                 result: rows,
-            });
+            };
+            match keeping {
+                Keeping::Alone => lock(kept).keep_alone(kept_rows),
+                Keeping::WithRun => lock(kept).keep_with_run(kept_rows),
+            }
             result
         }
         Err(_) if token.is_cancelled() => {
@@ -1160,6 +1291,68 @@ mod tests {
             describe_scratch_file("file:///work/my%20query.sql"),
             "my query.sql"
         );
+    }
+
+    /// Counts the cancels it is asked to send.
+    #[derive(Default)]
+    struct CancelCounter {
+        cancels: std::sync::atomic::AtomicUsize,
+    }
+
+    impl Warehouse for CancelCounter {
+        fn query(
+            &self,
+            _statement: &ReadOnlySql,
+            _channel: Channel,
+            _limits: &QueryLimits,
+        ) -> Result<QueryResult, WarehouseError> {
+            Err(WarehouseError::Cancelled)
+        }
+
+        fn describe(
+            &self,
+            _statement: &ReadOnlySql,
+            _channel: Channel,
+        ) -> Result<s2_warehouse::ResultShape, WarehouseError> {
+            Err(WarehouseError::Cancelled)
+        }
+
+        fn cancel_running(
+            &self,
+            _channel: Channel,
+        ) -> Result<s2_warehouse::CancelOutcome, WarehouseError> {
+            self.cancels
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Ok(s2_warehouse::CancelOutcome::Cancelled)
+        }
+
+        fn close(&self) -> Result<(), WarehouseError> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_token_watches_every_statement_of_a_run() {
+        let warehouse = CancelCounter::default();
+        let token = CancelToken::default();
+        token.run_watched(&warehouse, || ());
+        let cancelled_by = std::thread::scope(|scope| {
+            let cancel = scope.spawn(|| {
+                std::thread::sleep(Duration::from_millis(100));
+                token.cancel();
+            });
+            token.run_watched(&warehouse, || {
+                let started = Instant::now();
+                while warehouse.cancels.load(std::sync::atomic::Ordering::SeqCst) == 0
+                    && started.elapsed() < Duration::from_secs(5)
+                {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+            });
+            cancel.join().unwrap();
+            warehouse.cancels.load(std::sync::atomic::Ordering::SeqCst)
+        });
+        assert!(cancelled_by >= 1, "the second statement was not watched");
     }
 
     #[test]

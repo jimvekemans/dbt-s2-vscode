@@ -7,6 +7,7 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
+use s2_draft::ProjectNames;
 use s2_engine::ConnectionStatus;
 use s2_warehouse::{ConnectionDetails, StatementLog};
 
@@ -106,8 +107,6 @@ pub struct ReadCount(pub u64);
 pub struct OtherTarget {
     pub target: String,
     pub accepted: AcceptedTarget,
-    /// The file's text, to fill in `ref` again with the target's names.
-    pub text: String,
     pub analysis: Analysis,
     pub driver_path: Option<PathBuf>,
     pub full_reads: ReadCount,
@@ -185,8 +184,21 @@ impl RunTargets {
         job: &ScratchJob,
         other: &OtherTarget,
     ) -> Result<(Arc<LiveConnection>, ScratchStatement), LiveError> {
+        let (connection, names) = self.prepare_connection(&job.token, other)?;
+        let statement = find_named_statement(&job.text, job.statement.position, &names)
+            .map_err(LiveError::NoStatement)?;
+        Ok((connection, statement))
+    }
+
+    /// The connection to send on, opened when there is none yet for the details the
+    /// person said yes to, and the names `ref` and `source` are filled in with.
+    pub fn prepare_connection(
+        &self,
+        token: &CancelToken,
+        other: &OtherTarget,
+    ) -> Result<(Arc<LiveConnection>, ProjectNames), LiveError> {
         let resolved = self
-            .resolve(&other.target, other.full_reads, &job.token)
+            .resolve(&other.target, other.full_reads, token)
             .map_err(LiveError::TargetNotResolved)?;
         let details = find_accepted_details(
             &other.target,
@@ -194,13 +206,10 @@ impl RunTargets {
             &resolved.connection,
         )?;
         let names = prepare_target_names(&other.analysis, &resolved.build);
-        let statement =
-            find_named_statement(&other.text, job.statement.position, &names)
-                .map_err(LiveError::NoStatement)?;
         let connection = self.pool.get_or_connect(&other.target, details, || {
             self.open_connection(details, other.driver_path.clone())
         })?;
-        Ok((connection, statement))
+        Ok((connection, names))
     }
 
     fn open_connection(

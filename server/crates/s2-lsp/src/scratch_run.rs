@@ -16,6 +16,8 @@ pub struct ScratchStatement {
     pub sql: String,
     /// Where its first word is in the file.
     pub position: Utf16Position,
+    /// Where its last word ends.
+    pub end: Utf16Position,
     /// It holds Jinja other than `ref` and `source`, which a scratch file does not fill in.
     pub has_other_jinja: bool,
     /// Each `ref` and `source` filled in: the relation as SQL, and what it names.
@@ -52,7 +54,8 @@ pub fn gather_scratch_statements(
     read_scratch_statements(text, &names).unwrap_or_default()
 }
 
-fn read_scratch_statements(
+/// Every statement of `text`, in order; positions are in `text`.
+pub(crate) fn read_scratch_statements(
     text: &str,
     names: &ProjectNames,
 ) -> Result<Vec<ScratchStatement>, NoStatement> {
@@ -72,6 +75,13 @@ fn read_scratch_statements(
                     statement.span.start,
                 ))
                 .start;
+            let end = scratch
+                .map
+                .locate_in_original(TextSpan::new(
+                    statement.span.end,
+                    statement.span.end,
+                ))
+                .end;
             let has_other_jinja = scratch.placeholders.iter().any(|placeholder| {
                 placeholder.start < statement.span.end
                     && statement.span.start < placeholder.end
@@ -89,6 +99,7 @@ fn read_scratch_statements(
             ScratchStatement {
                 sql: statement.text,
                 position: original.utf16_position(start),
+                end: original.utf16_position(end),
                 has_other_jinja,
                 filled,
             }

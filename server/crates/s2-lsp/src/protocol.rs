@@ -65,6 +65,16 @@ pub mod method {
     /// Cancelled like a preview; a newer preview or run replaces it. With a `target`
     /// other than the editor's, it runs on a connection of that target's own.
     pub const RUN_SCRATCH: &str = "dbtS2/runScratch";
+    /// [`super::ScratchFileRunParams`] → [`super::ScratchRunEnd`]: the statements of a
+    /// selection or a whole scratch file, one after another, each as `RUN_SCRATCH`
+    /// sends one. Each is told by [`SCRATCH_RUN_PROGRESS`] as it runs and ends; the
+    /// answer says how the run ended. Cancelled like a preview, which stops the
+    /// statements still to run; a newer preview or run replaces it. Fails, with
+    /// nothing run, for a file of more than 100 statements.
+    pub const RUN_SCRATCH_FILE: &str = "dbtS2/runScratchFile";
+    /// Notification, server to client, while a `RUN_SCRATCH_FILE` runs:
+    /// [`super::ScratchRunProgress`].
+    pub const SCRATCH_RUN_PROGRESS: &str = "dbtS2/scratchRunProgress";
     /// [`super::RunTargetParams`] → [`super::ConnectionTarget`]: where a scratch
     /// statement run on that target would connect, for the consent prompt. Resolves the
     /// project under the target in a child process; sends nothing to the warehouse.
@@ -741,6 +751,93 @@ pub struct PlanField {
     /// As the engine names it: `est_table_rows`.
     pub name: String,
     pub value: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "ScratchFileRunParams.ts")]
+pub struct ScratchFileRunParams {
+    pub text_document: DocumentRef,
+    /// The selected text, in the file's positions. Each selection is cut into
+    /// statements on its own, in file order. None, or only white space: the whole
+    /// file.
+    pub selections: Vec<TextRange>,
+    /// As for a preview.
+    pub row_limit: u32,
+    pub timeout_seconds: u32,
+    /// As for `ScratchRunParams`; for the whole run.
+    #[serde(default)]
+    #[ts(optional)]
+    pub target: Option<String>,
+    #[serde(default)]
+    #[ts(optional)]
+    pub accepted: Option<AcceptedTarget>,
+    /// Names this run in its progress.
+    pub progress_token: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "ScratchRunProgress.ts")]
+pub struct ScratchRunProgress {
+    pub progress_token: String,
+    pub step: ScratchRunStep,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+#[ts(export_to = "ScratchRunStep.ts")]
+pub enum ScratchRunStep {
+    /// The run starts: its statements, in order, none of them run yet.
+    Planned {
+        /// The file's name, as the header shows it.
+        file: String,
+        target: String,
+        statements: Vec<PlannedStatement>,
+    },
+    /// The statement with this 0-based index is sent.
+    Running { index: u32 },
+    /// The statement ended, or will not run: its result is the one of a single
+    /// statement, `NotSent` with the reason in its problem when it did not run.
+    Done {
+        index: u32,
+        result: Box<PreviewResult>,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "PlannedStatement.ts")]
+pub struct PlannedStatement {
+    /// From its first word to its last, in the file.
+    pub range: TextRange,
+    /// Its first line, cut at 80 characters; ends in `…` when the cut is made or the
+    /// statement goes on.
+    pub excerpt: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "ScratchRunEnd.ts")]
+pub struct ScratchRunEnd {
+    pub ended: ScratchRunEnded,
+    /// From the first statement sent to the end.
+    pub elapsed_ms: u32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "ScratchRunEnded.ts")]
+pub enum ScratchRunEnded {
+    /// Every statement was sent or refused.
+    Finished,
+    Cancelled,
+    ConnectionLost,
+    /// The results of the run reached the size a run keeps.
+    SizeLimit,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -1508,6 +1605,9 @@ pub fn export_typescript(out_dir: &Path) -> Result<(), ts_rs::ExportError> {
     PreviewResult::export_all(&config)?;
     CheckParams::export_all(&config)?;
     ScratchRunParams::export_all(&config)?;
+    ScratchFileRunParams::export_all(&config)?;
+    ScratchRunProgress::export_all(&config)?;
+    ScratchRunEnd::export_all(&config)?;
     RunTargetParams::export_all(&config)?;
     PlanParams::export_all(&config)?;
     PlanResult::export_all(&config)?;
@@ -1555,6 +1655,8 @@ fn render_method_names() -> String {
         ("PREVIEW_ROWS", method::PREVIEW_ROWS),
         ("CHECK_MODEL", method::CHECK_MODEL),
         ("RUN_SCRATCH", method::RUN_SCRATCH),
+        ("RUN_SCRATCH_FILE", method::RUN_SCRATCH_FILE),
+        ("SCRATCH_RUN_PROGRESS", method::SCRATCH_RUN_PROGRESS),
         ("RUN_TARGET", method::RUN_TARGET),
         ("EXPLAIN_QUERY", method::EXPLAIN_QUERY),
         ("PROFILE_QUERY", method::PROFILE_QUERY),

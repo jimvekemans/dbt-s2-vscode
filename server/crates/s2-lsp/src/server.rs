@@ -85,12 +85,16 @@ use crate::no_lineage::{describe_project_not_ready, find_no_lineage};
 use crate::paths::path_from_uri;
 use crate::plan::{PlanJob, PlanOf, prepare_cancelled_plan};
 use crate::preview::{
-    CancelToken, ConnectionSlot, KeptSlot, LiveCommand, PREVIEW_OFFLINE, PreviewJob,
-    SharedBuilds, prepare_cancelled_before_start, spawn_live_worker,
+    CancelToken, ConnectionSlot, KeptResults, KeptSlot, LiveCommand, PREVIEW_OFFLINE,
+    PreviewJob, SharedBuilds, prepare_cancelled_before_start, spawn_live_worker,
 };
 use crate::preview::{
-    DescribeTargetJob, RunOn, ScratchJob, describe_scratch_file,
+    DescribeTargetJob, RunOn, ScratchJob, ScratchRunJob, describe_scratch_file,
     refuse_scratch_statement,
+};
+use crate::protocol::{
+    AcceptedTarget, PlanKind, PlanParams, RunTargetParams, ScratchFileRunParams,
+    ScratchRunParams,
 };
 use crate::protocol::{
     CellText, CellTextParams, CheckParams, ChunkPlanParams, ChunkPlanView,
@@ -102,7 +106,6 @@ use crate::protocol::{
     StatementLog, StatusParams, StatusPhase, TextAnalysedOutcome, TextAnalysedParams,
     TextPosition, TextRange, TraceLevelParams, command, method,
 };
-use crate::protocol::{PlanKind, PlanParams, RunTargetParams, ScratchRunParams};
 use crate::reading::{
     ModelView, OnScreen, gather_colours, gather_document_links, gather_folding_ranges,
     gather_highlights, gather_macro_symbols, gather_readers, gather_reads,
@@ -117,7 +120,10 @@ use crate::reports::{
 use crate::routine_places::{PlacesAsk, find_places as find_routine_places};
 use crate::routines::RoutineCache;
 use crate::run_target::{OtherTarget, ReadCount, RunTargets, TargetPool};
-use crate::scratch::{FileRole, check_scratch_text, find_file_role};
+use crate::scratch::{
+    FileRole, check_scratch_text, find_file_role, prepare_project_names,
+};
+use crate::scratch_file_run::plan_run;
 use crate::scratch_run::{
     ScratchStatement, find_scratch_statement, gather_scratch_statements,
 };
@@ -362,7 +368,7 @@ pub fn run(
         .map_err(|error| LspError::Io(error.to_string()))?;
     let shared: ConnectionSlot = Arc::new(Mutex::new(None));
     let pool = Arc::new(TargetPool::new(shared.clone()));
-    let kept: KeptSlot = Arc::new(Mutex::new(None));
+    let kept: KeptSlot = Arc::new(Mutex::new(KeptResults::default()));
     let ask = SharedBuildRequest {
         project_dir: root.clone(),
         profiles_dir: profiles_dir.clone(),
@@ -518,6 +524,11 @@ fn handle_message(
         }
         Message::Request(request) if request.method == method::RUN_SCRATCH => {
             if let Some(response) = start_scratch_run(connection, state, request) {
+                send(connection, response);
+            }
+        }
+        Message::Request(request) if request.method == method::RUN_SCRATCH_FILE => {
+            if let Some(response) = start_scratch_file_run(connection, state, request) {
                 send(connection, response);
             }
         }
@@ -1285,6 +1296,10 @@ fn apply_event(connection: &Connection, state: &mut State, event: WorkerEvent) {
         WorkerEvent::Answer(response) => {
             state.running.remove(&response.id);
             send(connection, response)
+        }
+        WorkerEvent::ScratchProgress(progress) => {
+            let method = method::SCRATCH_RUN_PROGRESS.to_string();
+            send(connection, Notification::new(method, progress))
         }
         WorkerEvent::Checked(done) => finish_check(connection, state, *done),
         WorkerEvent::Refactored(outcome) => {
@@ -2092,13 +2107,18 @@ fn start_scratch_run(
             return failed(ErrorCode::RequestFailed, none.describe().to_string());
         }
     };
-    let run_on = match prepare_run_on(state, &params, text) {
+    let asked = TargetAsked {
+        method: method::RUN_SCRATCH,
+        target: params.target.clone(),
+        accepted: params.accepted.clone(),
+    };
+    let run_on = match prepare_run_on(state, asked) {
         Ok(run_on) => run_on,
         Err((code, message)) => return failed(code, message),
     };
     cancel_previews(connection, state);
-    let job = prepare_scratch_job(state, id.clone(), &params, statement, run_on);
-    if let Some(answer) = refuse_scratch_statement(&job) {
+    let job = prepare_scratch_job(state, id.clone(), &params, text, statement, run_on);
+    if let Some(answer) = refuse_scratch_statement(&job.step(&job.statement)) {
         return Some(respond_with(id, answer));
     }
     state.running.insert(id, job.token.clone());
@@ -2106,6 +2126,84 @@ fn start_scratch_run(
         .live_commands
         .send(LiveCommand::Scratch(Box::new(job)));
     None
+}
+
+/// A run of the selection or the whole file: its statements are found and counted here,
+/// and sent one after another by the live worker.
+fn start_scratch_file_run(
+    connection: &Connection,
+    state: &mut State,
+    request: Request,
+) -> Option<Response> {
+    let id = request.id.clone();
+    let failed = |code: ErrorCode, message: String| {
+        Some(Response::new_err(id.clone(), code as i32, message))
+    };
+    let params: ScratchFileRunParams = match read_live_params(state, request) {
+        Ok(params) => params,
+        Err((code, message)) => return failed(code, message),
+    };
+    let uri = &params.text_document.uri;
+    if let Some(refusal) = refuse_scratch_file(state, uri) {
+        return failed(ErrorCode::RequestFailed, refusal);
+    }
+    let text = read_text_on_screen(state, uri);
+    let name = describe_scratch_file(uri);
+    let names = state
+        .analysis
+        .as_ref()
+        .map(prepare_project_names)
+        .unwrap_or_default();
+    let plan = match plan_run(&text, &name, &params.selections, &names) {
+        Ok(plan) => plan,
+        Err(refusal) => return failed(ErrorCode::RequestFailed, refusal.to_string()),
+    };
+    let asked = TargetAsked {
+        method: method::RUN_SCRATCH_FILE,
+        target: params.target.clone(),
+        accepted: params.accepted.clone(),
+    };
+    let run_on = match prepare_run_on(state, asked) {
+        Ok(run_on) => run_on,
+        Err((code, message)) => return failed(code, message),
+    };
+    cancel_previews(connection, state);
+    let first_result_id = state.next_result_id + 1;
+    state.next_result_id += plan.statements.len() as u32;
+    let job = ScratchRunJob {
+        id: id.clone(),
+        progress_token: params.progress_token.clone(),
+        first_result_id,
+        name,
+        plan,
+        run_on,
+        row_limit: params.row_limit.clamp(1, 5_000),
+        timeout_seconds: params.timeout_seconds.clamp(1, 600),
+        token: Arc::new(CancelToken::default()),
+    };
+    state.running.insert(id, job.token.clone());
+    let _ = state
+        .live_commands
+        .send(LiveCommand::ScratchRun(Box::new(job)));
+    None
+}
+
+/// The params of a request that needs the server up and live.
+fn read_live_params<T: serde::de::DeserializeOwned>(
+    state: &State,
+    request: Request,
+) -> Result<T, (ErrorCode, String)> {
+    if state.shutdown_requested {
+        return Err((ErrorCode::InvalidRequest, "shutting down".to_string()));
+    }
+    let params: T = serde_json::from_value(request.params).map_err(|error| {
+        let message = format!("invalid params for {}: {error}", request.method);
+        (ErrorCode::InvalidParams, message)
+    })?;
+    match state.live.phase == ConnectionPhase::Live {
+        true => Ok(params),
+        false => Err((ErrorCode::RequestFailed, PREVIEW_OFFLINE.to_string())),
+    }
 }
 
 /// The params of a run, once the server is up, live, and the file is one to run.
@@ -2130,28 +2228,35 @@ fn read_scratch_run_params(
     }
 }
 
+/// The target a run asks for, and what the person accepted for it.
+struct TargetAsked {
+    /// The request that asks, for its error.
+    method: &'static str,
+    target: Option<String>,
+    accepted: Option<AcceptedTarget>,
+}
+
 /// The editor's live connection, or the other target the run asks for, once the
 /// person has said where it connects.
 fn prepare_run_on(
     state: &State,
-    params: &ScratchRunParams,
-    text: String,
+    asked: TargetAsked,
 ) -> Result<RunOn, (ErrorCode, String)> {
     let editor_target = state
         .connection
         .as_ref()
         .and_then(find_target)
         .unwrap_or_default();
-    let Some(target) = find_other_target(&editor_target, params.target.clone()) else {
+    let Some(target) = find_other_target(&editor_target, asked.target) else {
         return Ok(RunOn::Editor {
             target: editor_target,
         });
     };
-    let Some(accepted) = params.accepted.clone() else {
+    let Some(accepted) = asked.accepted else {
         let message = format!(
             "invalid params for {}: running on target {target} needs the host, port and \
              user the user accepted for it.",
-            method::RUN_SCRATCH
+            asked.method
         );
         return Err((ErrorCode::InvalidParams, message));
     };
@@ -2162,7 +2267,6 @@ fn prepare_run_on(
     Ok(RunOn::Elsewhere(OtherTarget {
         target,
         accepted,
-        text,
         analysis,
         driver_path: state.driver_path.clone(),
         full_reads: ReadCount(state.full_reads),
@@ -2173,6 +2277,7 @@ fn prepare_scratch_job(
     state: &mut State,
     id: RequestId,
     params: &ScratchRunParams,
+    text: String,
     statement: ScratchStatement,
     run_on: RunOn,
 ) -> ScratchJob {
@@ -2181,6 +2286,7 @@ fn prepare_scratch_job(
         id,
         result_id: state.next_result_id,
         name: describe_scratch_file(&params.text_document.uri),
+        text,
         statement,
         run_on,
         row_limit: params.row_limit.clamp(1, 5_000),
@@ -2774,10 +2880,7 @@ fn read_cell(state: &State, params: CellTextParams) -> Answer {
             "A newer preview replaced this result.".to_string(),
         )
     };
-    let kept = kept
-        .as_ref()
-        .filter(|kept| kept.result_id == params.result_id)
-        .ok_or_else(replaced)?;
+    let kept = kept.find(params.result_id).ok_or_else(replaced)?;
     let cell = s2_live::read_cell_text(
         &kept.result,
         params.row as usize,

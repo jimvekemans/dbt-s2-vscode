@@ -36,7 +36,7 @@ const FRESH_PROCESS: &str = "DBT_S2_TEST_FRESH_PROCESS";
 
 type Test = (&'static str, fn());
 
-const TESTS: [Test; 55] = [
+const TESTS: [Test; 65] = [
     (
         "nothing_connects_before_an_explicit_go_live",
         nothing_connects_before_an_explicit_go_live,
@@ -185,6 +185,46 @@ const TESTS: [Test; 55] = [
     (
         "a_scratch_write_is_refused_with_its_reason",
         a_scratch_write_is_refused_with_its_reason,
+    ),
+    (
+        "a_selection_runs_exactly_its_text",
+        a_selection_runs_exactly_its_text,
+    ),
+    (
+        "a_file_runs_its_statements_in_order",
+        a_file_runs_its_statements_in_order,
+    ),
+    (
+        "a_refused_statement_is_not_sent_and_the_run_goes_on",
+        a_refused_statement_is_not_sent_and_the_run_goes_on,
+    ),
+    (
+        "an_engine_error_keeps_its_code_and_the_run_goes_on",
+        an_engine_error_keeps_its_code_and_the_run_goes_on,
+    ),
+    (
+        "cancel_stops_the_rest_of_the_run",
+        cancel_stops_the_rest_of_the_run,
+    ),
+    (
+        "a_new_run_replaces_the_running_one",
+        a_new_run_replaces_the_running_one,
+    ),
+    (
+        "the_101st_statement_stops_the_whole_run_before_it_starts",
+        the_101st_statement_stops_the_whole_run_before_it_starts,
+    ),
+    (
+        "the_run_stops_keeping_results_at_its_size_limit",
+        the_run_stops_keeping_results_at_its_size_limit,
+    ),
+    (
+        "a_lost_connection_stops_the_run",
+        a_lost_connection_stops_the_run,
+    ),
+    (
+        "another_target_is_asked_about_once_per_run",
+        another_target_is_asked_about_once_per_run,
     ),
     (
         "an_explain_or_profile_on_unsaved_changes_says_it_ran_the_saved_file",
@@ -626,7 +666,8 @@ type Run = (Mutex<bool>, Condvar);
 struct ShopWarehouse {
     columns: FakeWarehouse,
     sent: Mutex<Vec<(Channel, String)>>,
-    running: Mutex<Option<Arc<Run>>>,
+    /// Statements that run until cancelled, a check of the same text included.
+    running: Mutex<Vec<Arc<Run>>>,
     /// Statements whose columns were asked for.
     described: Mutex<Vec<String>>,
     /// A table dropped since the lookup said it exists.
@@ -635,6 +676,8 @@ struct ShopWarehouse {
     unreadable: Mutex<Option<String>>,
     /// Whether a description of a statement holding `hold_here` may end.
     gate: Run,
+    /// The size limit each scratch statement was sent with, in order.
+    byte_limits: Mutex<Vec<usize>>,
 }
 
 const BUILT: [&str; 11] = [
@@ -656,11 +699,12 @@ impl ShopWarehouse {
         ShopWarehouse {
             columns: shop_warehouse(),
             sent: Mutex::new(Vec::new()),
-            running: Mutex::new(None),
+            running: Mutex::new(Vec::new()),
             described: Mutex::new(Vec::new()),
             dropped: Mutex::new(None),
             unreadable: Mutex::new(None),
             gate: (Mutex::new(false), Condvar::new()),
+            byte_limits: Mutex::new(Vec::new()),
         }
     }
 
@@ -727,7 +771,7 @@ impl ShopWarehouse {
     /// A statement holding `linger` takes half a second more to end once cancelled.
     fn run_until_cancelled(&self, sql: &str, limits: &QueryLimits) -> WarehouseError {
         let run = Arc::new((Mutex::new(false), Condvar::new()));
-        *self.running.lock().unwrap() = Some(run.clone());
+        self.running.lock().unwrap().push(run.clone());
         let started = Instant::now();
         let mut cancelled = run.0.lock().unwrap();
         while !*cancelled && started.elapsed() < limits.timeout {
@@ -736,7 +780,10 @@ impl ShopWarehouse {
         }
         let was_cancelled = *cancelled;
         drop(cancelled);
-        *self.running.lock().unwrap() = None;
+        self.running
+            .lock()
+            .unwrap()
+            .retain(|running| !Arc::ptr_eq(running, &run));
         if was_cancelled && sql.contains("linger") {
             std::thread::sleep(Duration::from_millis(500));
         }
@@ -775,6 +822,38 @@ impl Warehouse for ShopWarehouse {
             !sql.contains("crash_here"),
             "the fake warehouse crashed on purpose"
         );
+        if sql.contains("nosuch_col") {
+            return Err(WarehouseError::Rejected {
+                code: 1054,
+                sqlstate: "42S22".to_string(),
+                message: "Unknown column 'nosuch_col' in 'field list'".to_string(),
+            });
+        }
+        if sql.contains("drop_connection") {
+            return Err(WarehouseError::Unreachable {
+                address: "127.0.0.1:3306".to_string(),
+                reason: "reset by peer".to_string(),
+            });
+        }
+        if let Some(size) = sql.split("big_result_").nth(1) {
+            // `big_result_50`: a result that holds 50 MiB, whatever the limits say.
+            let mebibytes: usize = size
+                .chars()
+                .take_while(char::is_ascii_digit)
+                .collect::<String>()
+                .parse()
+                .unwrap();
+            self.byte_limits.lock().unwrap().push(limits.max_bytes);
+            let batch = Self::three_rows();
+            return Ok(QueryResult {
+                schema: batch.schema(),
+                rows: batch.num_rows(),
+                bytes: mebibytes * 1024 * 1024,
+                batches: vec![batch],
+                stopped_by: StoppedBy::EndOfResult,
+                elapsed: Duration::from_millis(400),
+            });
+        }
         let batch = match sql {
             _ if sql.contains("information_schema.tables") => Self::table_rows(sql),
             _ if sql.starts_with("explain json ") && sql.contains("deep_plan_") => {
@@ -916,11 +995,14 @@ impl Warehouse for ShopWarehouse {
         if channel != Channel::Interactive {
             return Ok(CancelOutcome::NothingRunning);
         }
-        let Some(run) = self.running.lock().unwrap().clone() else {
+        let running = self.running.lock().unwrap().clone();
+        if running.is_empty() {
             return Ok(CancelOutcome::NothingRunning);
-        };
-        *run.0.lock().unwrap() = true;
-        run.1.notify_all();
+        }
+        for run in running {
+            *run.0.lock().unwrap() = true;
+            run.1.notify_all();
+        }
         Ok(CancelOutcome::Cancelled)
     }
 
@@ -2381,9 +2463,13 @@ fn a_newer_save_cancels_the_older_check() {
 
 /// Opens `scratch.sql` at the project's root, which is no model.
 fn open_scratch(client: &mut Client, text: &str) -> String {
-    let path = client.project.join("scratch.sql");
+    open_scratch_named(client, "scratch.sql", text)
+}
+
+fn open_scratch_named(client: &mut Client, name: &str, text: &str) -> String {
+    let path = client.project.join(name);
     std::fs::write(&path, text).unwrap();
-    let uri = client.uri("scratch.sql");
+    let uri = client.uri(name);
     client.notify(
         "textDocument/didOpen",
         json!({"textDocument": {"uri": uri, "languageId": "sql", "version": 1, "text": text}}),
@@ -2800,6 +2886,442 @@ fn a_scratch_write_is_refused_with_its_reason() {
     client.shutdown();
 }
 
+/// The ranges of `(start line, start column, end line, end column)`.
+fn selected(ranges: &[(u32, u32, u32, u32)]) -> Value {
+    let ranges: Vec<Value> = ranges
+        .iter()
+        .map(|(l1, c1, l2, c2)| {
+            json!({"start": {"line": l1, "character": c1}, "end": {"line": l2, "character": c2}})
+        })
+        .collect();
+    Value::Array(ranges)
+}
+
+/// Starts a run of the scratch file; `selections` null or an array of ranges.
+fn start_run(
+    client: &mut Client,
+    uri: &str,
+    selections: Value,
+    token: &str,
+) -> RequestId {
+    start_run_on(client, uri, selections, token, json!({}))
+}
+
+fn start_run_on(
+    client: &mut Client,
+    uri: &str,
+    selections: Value,
+    token: &str,
+    more: Value,
+) -> RequestId {
+    let mut params = json!({"textDocument": {"uri": uri}, "selections": selections,
+                            "rowLimit": 2, "timeoutSeconds": 60, "progressToken": token});
+    for (key, value) in more.as_object().unwrap() {
+        params[key] = value.clone();
+    }
+    client.send_request("dbtS2/runScratchFile", params)
+}
+
+/// The steps of the run `token` told, in the order they came.
+fn steps_of(client: &Client, token: &str) -> Vec<Value> {
+    client
+        .notifications
+        .iter()
+        .filter(|note| {
+            note.method == "dbtS2/scratchRunProgress"
+                && note.params["progressToken"] == token
+        })
+        .map(|note| note.params["step"].clone())
+        .collect()
+}
+
+/// The result of each statement, by its index.
+fn results_of(steps: &[Value]) -> Vec<Value> {
+    let mut results = Vec::new();
+    for step in steps.iter().filter(|step| step["kind"] == "done") {
+        let index = step["index"].as_u64().unwrap() as usize;
+        assert_eq!(index, results.len(), "results come in order: {steps:?}");
+        results.push(step["result"].clone());
+    }
+    results
+}
+
+fn run_file(
+    client: &mut Client,
+    uri: &str,
+    selections: Value,
+    token: &str,
+) -> (Value, Vec<Value>) {
+    let id = start_run(client, uri, selections, token);
+    let end = client.wait_for_answer(&id).unwrap();
+    (end, steps_of(client, token))
+}
+
+/// What the interactive channel was sent, in order.
+fn interactive(connector: &FakeConnector) -> Vec<String> {
+    connector
+        .warehouse
+        .sent()
+        .into_iter()
+        .filter(|(channel, _)| *channel == Channel::Interactive)
+        .map(|(_, sql)| sql)
+        .collect()
+}
+
+fn a_selection_runs_exactly_its_text() {
+    let (mut client, connector) = start_live_client("run-selection");
+    let text =
+        "select 1 as one;\nselect 2 as two;\nselect 3 as three from t where a = 1;\n";
+    let uri = open_scratch(&mut client, text);
+    // Out of order, the second cut in the middle of its statement.
+    let ranges = selected(&[(2, 0, 2, 24), (1, 0, 1, 15)]);
+    let (end, steps) = run_file(&mut client, &uri, ranges, "selection");
+    assert_eq!(end["ended"], "finished", "{end}");
+    assert_eq!(
+        interactive(&connector),
+        [
+            "select 2 as two limit 3",
+            "select 3 as three from t limit 3"
+        ]
+    );
+    assert_eq!(steps[0]["kind"], "planned", "{steps:?}");
+    assert_eq!(steps[0]["file"], "scratch.sql");
+    let planned = steps[0]["statements"].as_array().unwrap();
+    assert_eq!(planned.len(), 2);
+    assert_eq!(
+        planned[0]["range"]["start"],
+        json!({"line": 1, "character": 0})
+    );
+    assert_eq!(planned[0]["excerpt"], "select 2 as two");
+    assert_eq!(
+        planned[1]["range"]["start"],
+        json!({"line": 2, "character": 0})
+    );
+    let results = results_of(&steps);
+    let header = results[1]["header"].as_str().unwrap();
+    assert!(
+        header.starts_with("scratch.sql · line 3 · default · "),
+        "{header}"
+    );
+
+    // White space is no selection: the whole file runs.
+    let (end, steps) =
+        run_file(&mut client, &uri, selected(&[(0, 16, 0, 16)]), "caret");
+    assert_eq!(end["ended"], "finished");
+    assert_eq!(results_of(&steps).len(), 3, "a caret selects nothing");
+    let before = interactive(&connector).len();
+    let blank = open_scratch(&mut client, "select 4;\n\n\n-- a comment\n");
+    let (_, steps) = run_file(&mut client, &blank, selected(&[(1, 0, 2, 0)]), "blank");
+    assert_eq!(
+        results_of(&steps).len(),
+        1,
+        "white space only: the whole file"
+    );
+
+    // Only a comment: nothing is sent, and the reason is the golden's.
+    let sent = interactive(&connector).len();
+    let id = start_run(&mut client, &blank, selected(&[(3, 0, 3, 12)]), "comment");
+    assert_eq!(
+        client.wait_for_answer(&id).unwrap_err(),
+        golden("run-selection-none")
+    );
+    assert_eq!(interactive(&connector).len(), sent, "nothing was sent");
+    assert!(before < sent);
+    client.shutdown();
+}
+
+fn a_file_runs_its_statements_in_order() {
+    let (mut client, connector) = start_live_client("run-file-order");
+    let text = "select 1 as one;\n\n-- the orders\nselect order_id\nfrom {{ ref('stg_orders') }};\nselect 3 as three\n";
+    let uri = open_scratch(&mut client, text);
+    let (end, steps) = run_file(&mut client, &uri, json!([]), "whole");
+    assert_eq!(end["ended"], "finished", "{end}");
+    assert!(end["elapsedMs"].as_u64().is_some(), "{end}");
+    let kinds: Vec<String> = steps
+        .iter()
+        .map(|step| match step["index"].as_u64() {
+            Some(index) => format!("{} {index}", step["kind"].as_str().unwrap()),
+            None => step["kind"].as_str().unwrap().to_string(),
+        })
+        .collect();
+    assert_eq!(
+        kinds,
+        [
+            "planned",
+            "running 0",
+            "done 0",
+            "running 1",
+            "done 1",
+            "running 2",
+            "done 2"
+        ]
+    );
+    assert_eq!(steps[0]["target"], "default");
+    let lines: Vec<&Value> = steps[0]["statements"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|statement| &statement["range"]["start"]["line"])
+        .collect();
+    assert_eq!(lines, [&json!(0), &json!(3), &json!(5)]);
+    assert_eq!(steps[0]["statements"][1]["excerpt"], "select order_id…");
+    assert_eq!(
+        interactive(&connector),
+        [
+            "select 1 as one limit 3",
+            "select order_id\nfrom `dbt_s2_fixture`.`stg_orders` limit 3",
+            "select 3 as three limit 3",
+        ]
+    );
+    let results = results_of(&steps);
+    let ids: Vec<u64> = results
+        .iter()
+        .map(|result| result["resultId"].as_u64().unwrap())
+        .collect();
+    assert_eq!(ids.len(), 3);
+    assert!(ids[0] < ids[1] && ids[1] < ids[2], "{ids:?}");
+    let header = results[1]["header"].as_str().unwrap();
+    assert!(
+        header.starts_with("scratch.sql · line 4 · default · 2 rows, more exist · "),
+        "{header}"
+    );
+    // Every result of the run keeps its rows for the cell detail.
+    for result in &results {
+        let id = result["resultId"].clone();
+        let cell = client.request(
+            "dbtS2/cellText",
+            json!({"resultId": id, "row": 0, "column": 1}),
+        );
+        assert_eq!(cell["text"].as_str().unwrap().len(), 2_500, "{cell}");
+    }
+    client.shutdown();
+}
+
+fn a_refused_statement_is_not_sent_and_the_run_goes_on() {
+    let (mut client, connector) = start_live_client("run-refused");
+    let text = "select 1 as one;\n\
+                delete from {{ ref('stg_orders') }};\n\
+                select 2 into @x;\n\
+                select 4 as four;\n";
+    let uri = open_scratch(&mut client, text);
+    let (end, steps) = run_file(&mut client, &uri, json!([]), "refused");
+    assert_eq!(end["ended"], "finished", "{end}");
+    let results = results_of(&steps);
+    let outcomes: Vec<&Value> =
+        results.iter().map(|result| &result["outcome"]).collect();
+    assert_eq!(outcomes, ["rows", "notSent", "notSent", "rows"]);
+    assert_eq!(
+        results[1]["problem"]["message"],
+        "Not sent: this statement starts with DELETE. dbt S2 only sends SELECT."
+    );
+    assert_eq!(
+        results[1]["header"],
+        "scratch.sql · line 2 · default · not sent"
+    );
+    assert_eq!(
+        results[2]["problem"]["message"],
+        "Not sent: this SELECT writes its result somewhere (INTO). dbt S2 only sends a \
+         SELECT that returns rows."
+    );
+    assert_eq!(
+        interactive(&connector),
+        ["select 1 as one limit 3", "select 4 as four limit 3"],
+        "only what the guard lets through was sent"
+    );
+    client.shutdown();
+}
+
+fn an_engine_error_keeps_its_code_and_the_run_goes_on() {
+    let (mut client, connector) = start_live_client("run-engine-error");
+    let text = "select 1 as one;\nselect nosuch_col from t;\nselect 3 as three;\n";
+    let uri = open_scratch(&mut client, text);
+    let (end, steps) = run_file(&mut client, &uri, json!([]), "engine");
+    assert_eq!(end["ended"], "finished", "{end}");
+    let results = results_of(&steps);
+    assert_eq!(results[1]["outcome"], "rejected", "{}", results[1]);
+    assert_eq!(
+        results[1]["problem"]["message"],
+        "Unknown column 'nosuch_col' in 'field list' (SingleStore 1054)"
+    );
+    assert_eq!(results[1]["problem"]["code"], 1054);
+    assert_eq!(results[2]["outcome"], "rows", "the run went on");
+    assert_eq!(interactive(&connector).len(), 3);
+    client.shutdown();
+}
+
+fn cancel_stops_the_rest_of_the_run() {
+    let (mut client, connector) = start_live_client("run-cancel");
+    let text =
+        "select 1 as one;\nselect sleep(30);\nselect 3 as three;\nselect 4 as four;\n";
+    let uri = open_scratch(&mut client, text);
+    let id = start_run(&mut client, &uri, json!([]), "cancelled");
+    wait_until_sent(&connector, "sleep(");
+    let asked = Instant::now();
+    client.cancel(&id);
+    let end = client.wait_for_answer(&id).unwrap();
+    assert!(
+        asked.elapsed() < Duration::from_secs(2),
+        "{:?}",
+        asked.elapsed()
+    );
+    assert_eq!(end["ended"], "cancelled", "{end}");
+    let results = results_of(&steps_of(&client, "cancelled"));
+    let outcomes: Vec<&Value> =
+        results.iter().map(|result| &result["outcome"]).collect();
+    assert_eq!(outcomes, ["rows", "cancelled", "notSent", "notSent"]);
+    assert!(results[0]["page"].is_object(), "the first keeps its rows");
+    let reason = golden("run-cancelled").replace("{n}", "2");
+    assert_eq!(results[2]["problem"]["message"], reason);
+    assert_eq!(results[3]["problem"]["message"], reason);
+    assert_eq!(
+        interactive(&connector).len(),
+        2,
+        "the statements after the cancelled one were not sent"
+    );
+    client.shutdown();
+}
+
+fn a_new_run_replaces_the_running_one() {
+    let (mut client, connector) = start_live_client("run-replaced");
+    let text = "select sleep(30);\nselect 2 as two;\n";
+    let uri = open_scratch(&mut client, text);
+    let first = start_run(&mut client, &uri, json!([]), "first");
+    wait_until_sent(&connector, "sleep(");
+    let quick = open_scratch_named(&mut client, "quick.sql", "select 7 as seven;\n");
+    let second = start_run(&mut client, &quick, json!([]), "second");
+    let old = client.wait_for_answer(&first).unwrap();
+    assert_eq!(old["ended"], "cancelled", "{old}");
+    let new = client.wait_for_answer(&second).unwrap();
+    assert_eq!(new["ended"], "finished", "{new}");
+    let old_results = results_of(&steps_of(&client, "first"));
+    assert_eq!(old_results[0]["outcome"], "cancelled");
+    assert_eq!(
+        old_results[1]["problem"]["message"],
+        golden("run-cancelled").replace("{n}", "1")
+    );
+    let new_results = results_of(&steps_of(&client, "second"));
+    assert_eq!(new_results[0]["outcome"], "rows");
+    assert_eq!(
+        interactive(&connector),
+        ["select sleep(30) limit 3", "select 7 as seven limit 3"],
+        "the second statement of the replaced run was never sent"
+    );
+    client.shutdown();
+}
+
+fn the_101st_statement_stops_the_whole_run_before_it_starts() {
+    let (mut client, connector) = start_live_client("run-too-many");
+    let many = |count: usize| -> String {
+        (0..count).map(|n| format!("select {n} as n;\n")).collect()
+    };
+    let uri = open_scratch(&mut client, &many(101));
+    let id = start_run(&mut client, &uri, json!([]), "many");
+    let refused = client.wait_for_answer(&id).unwrap_err();
+    assert_eq!(
+        refused,
+        golden("run-too-many-statements")
+            .replace("{file}", "scratch.sql")
+            .replace("{count}", "101")
+    );
+    assert!(
+        steps_of(&client, "many").is_empty(),
+        "no statement was told"
+    );
+    assert!(interactive(&connector).is_empty(), "nothing was sent");
+    let selected_all = selected(&[(0, 0, 101, 0)]);
+    let id = start_run(&mut client, &uri, selected_all, "selected-many");
+    assert_eq!(
+        client.wait_for_answer(&id).unwrap_err(),
+        golden("run-too-many-statements")
+            .replace("{file}", "The selection")
+            .replace("{count}", "101")
+    );
+    let ok = open_scratch_named(&mut client, "hundred.sql", &many(100));
+    let (end, steps) = run_file(&mut client, &ok, json!([]), "hundred");
+    assert_eq!(end["ended"], "finished", "{end}");
+    assert_eq!(results_of(&steps).len(), 100);
+    assert_eq!(interactive(&connector).len(), 100);
+    client.shutdown();
+}
+
+fn the_run_stops_keeping_results_at_its_size_limit() {
+    let (mut client, connector) = start_live_client("run-size-limit");
+    let text =
+        "select 'big_result_50' as a;\nselect 'big_result_20' as b;\nselect 3 as c;\n";
+    let uri = open_scratch(&mut client, text);
+    let (end, steps) = run_file(&mut client, &uri, json!([]), "size");
+    assert_eq!(end["ended"], "sizeLimit", "{end}");
+    let results = results_of(&steps);
+    assert_eq!(results[0]["outcome"], "rows");
+    assert_eq!(results[1]["outcome"], "rows");
+    assert_eq!(results[2]["outcome"], "notSent", "{}", results[2]);
+    assert_eq!(results[2]["problem"]["message"], golden("run-size-limit"));
+    assert_eq!(interactive(&connector).len(), 2, "the third was not sent");
+    let mebibyte = 1024 * 1024;
+    assert_eq!(
+        *connector.warehouse.byte_limits.lock().unwrap(),
+        [16 * mebibyte, 14 * mebibyte],
+        "a statement is read up to what is left of the 64 MiB"
+    );
+    client.shutdown();
+}
+
+fn a_lost_connection_stops_the_run() {
+    let (mut client, connector) = start_live_client("run-connection-lost");
+    let text = "select 1 as one;\nselect 'drop_connection';\nselect 3 as three;\nselect 4 as four;\n";
+    let uri = open_scratch(&mut client, text);
+    let (end, steps) = run_file(&mut client, &uri, json!([]), "lost");
+    assert_eq!(end["ended"], "connectionLost", "{end}");
+    let results = results_of(&steps);
+    let outcomes: Vec<&Value> =
+        results.iter().map(|result| &result["outcome"]).collect();
+    assert_eq!(outcomes, ["rows", "connectionLost", "notSent", "notSent"]);
+    let reason = golden("run-connection-lost").replace("{n}", "2");
+    assert_eq!(results[2]["problem"]["message"], reason);
+    assert_eq!(results[3]["problem"]["message"], reason);
+    assert_eq!(interactive(&connector).len(), 2);
+    client.shutdown();
+}
+
+fn another_target_is_asked_about_once_per_run() {
+    let (mut client, connector) = start_live_client("run-other-target");
+    let text = "select customer_id\nfrom {{ ref('stg_customers') }};\n\
+                select * from {{ ref('stg_customers') }};\nselect 3 as three;\n";
+    let uri = open_scratch(&mut client, text);
+    wait_for_text_analysed(&mut client, &uri);
+    let nightly = client.request("dbtS2/runTarget", json!({"target": "nightly"}));
+    assert_eq!(nightly["kind"], "ready", "{nightly}");
+    assert_eq!(*connector.resolved.lock().unwrap(), ["nightly"]);
+    let connects = connector.connects();
+    let more = json!({"target": "nightly", "accepted": accepted()["accepted"].clone()});
+    let id = start_run_on(&mut client, &uri, json!([]), "nightly-run", more);
+    let end = client.wait_for_answer(&id).unwrap();
+    assert_eq!(end["ended"], "finished", "{end}");
+    let steps = steps_of(&client, "nightly-run");
+    assert_eq!(steps[0]["target"], "nightly");
+    let results = results_of(&steps);
+    assert_eq!(results.len(), 3);
+    for result in &results {
+        let header = result["header"].as_str().unwrap();
+        assert!(header.contains(" · nightly · "), "{header}");
+    }
+    assert_eq!(
+        results[0]["sql"],
+        "select customer_id\nfrom `dbt_s2_fixture`.`nightly_stg_customers` limit 3"
+    );
+    assert_eq!(
+        *connector.resolved.lock().unwrap(),
+        ["nightly"],
+        "the target was resolved once, for the question and the three statements"
+    );
+    assert_eq!(
+        connector.connects(),
+        connects + 1,
+        "one connection of its own"
+    );
+    client.shutdown();
+}
+
 /// The engine's plan of a repartitioning join, its `orders` table renamed to the
 /// fixture's stg_orders so that the scan links to that model.
 fn plan_fixture(kind: &str) -> String {
@@ -3177,10 +3699,28 @@ fn a_profile_past_the_time_limit_is_stopped() {
 
 fn wait_until_running(connector: &FakeConnector) {
     let started = Instant::now();
-    while connector.warehouse.running.lock().unwrap().is_none() {
+    while connector.warehouse.running.lock().unwrap().is_empty() {
         assert!(started.elapsed() < Duration::from_secs(20), "it never ran");
         std::thread::sleep(Duration::from_millis(20));
     }
+}
+
+/// Waits until the interactive channel was sent a statement holding `text`, and it runs.
+fn wait_until_sent(connector: &FakeConnector, text: &str) {
+    let started = Instant::now();
+    while !connector
+        .warehouse
+        .sent()
+        .iter()
+        .any(|(channel, sql)| *channel == Channel::Interactive && sql.contains(text))
+    {
+        assert!(
+            started.elapsed() < Duration::from_secs(20),
+            "{text} was not sent"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    std::thread::sleep(Duration::from_millis(100));
 }
 
 fn a_crash_while_answering_costs_one_answer() {
@@ -3320,7 +3860,7 @@ fn preview_is_answered_later_while_hover_stays_fast() {
         header.starts_with("slow_orders · default · cancelled after "),
         "{header}"
     );
-    assert!(connector.warehouse.running.lock().unwrap().is_none());
+    assert!(connector.warehouse.running.lock().unwrap().is_empty());
     client.shutdown();
 }
 

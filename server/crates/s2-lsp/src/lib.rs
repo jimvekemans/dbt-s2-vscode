@@ -42,6 +42,7 @@ mod routine_places;
 mod routines;
 mod run_target;
 mod scratch;
+mod scratch_file_run;
 mod scratch_run;
 mod server;
 mod shown_sql;
