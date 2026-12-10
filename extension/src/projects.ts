@@ -67,6 +67,13 @@ export class NotRunning extends Error {
 /** What follows the folder in the pattern of a file filter. */
 const GLOBS = { sql: "**/*.sql", yaml: "**/*.{yml,yaml}", sqlDirectly: "*.sql" } as const;
 
+/** What a server's selector gained and lost since it was started, for the log. */
+function selectorChange(startedWith: string, now: SyncFilter[]): string {
+  const was = (JSON.parse(startedWith) as SyncFilter[]).map((filter) => JSON.stringify(filter));
+  const is = now.map((filter) => JSON.stringify(filter));
+  return `gained ${JSON.stringify(is.filter((filter) => !was.includes(filter)))} and lost ${JSON.stringify(was.filter((filter) => !is.includes(filter)))}.`;
+}
+
 /** The folders directly in `dir`, by path; none when it cannot be read. */
 function readSubfolders(dir: string): string[] {
   try {
@@ -532,7 +539,7 @@ export class Projects implements vscode.Disposable {
   /** The sub-folders of the folders `regionFolders` names, read when the projects were found. */
   private subfolders = new Map<string, string[]>();
   /** Every restart dbt S2 itself made, with its reason: for the end-to-end tests and the log. */
-  readonly restarts: { project: string; why: string }[] = [];
+  readonly restarts: { project: string; why: string; detail?: string }[] = [];
   /** Projects that were live when dbt S2 restarted their server, until they are live again or stay offline. */
   private readonly liveBeforeRestart = new Set<string>();
   private readonly restartedEvent = new vscode.EventEmitter<{ server: ProjectServer; wasLive: boolean }>();
@@ -624,7 +631,8 @@ export class Projects implements vscode.Disposable {
   /** A server restarts when its selector changed: the projects of the window, or a loose file opened in a new folder. */
   private restartWhereSelectorChanged(why: string): void {
     for (const server of this.servers.values()) {
-      if (server.filterKey !== undefined && server.filterKey !== JSON.stringify(this.filtersOf(server))) this.scheduleRestart(server, why);
+      const now = this.filtersOf(server);
+      if (server.filterKey !== undefined && server.filterKey !== JSON.stringify(now)) this.scheduleRestart(server, why, selectorChange(server.filterKey, now));
     }
   }
 
@@ -733,14 +741,14 @@ export class Projects implements vscode.Disposable {
     }
   }
 
-  private scheduleRestart(server: ProjectServer, why: string): void {
+  private scheduleRestart(server: ProjectServer, why: string, detail?: string): void {
     if (!this.started.has(server)) return;
     clearTimeout(this.restartTimers.get(server.projectDir));
     this.restartTimers.set(
       server.projectDir,
       setTimeout(() => {
-        this.restarts.push({ project: server.projectDir, why });
-        this.output.appendLine(`[dbt S2] ${server.name}: restarting, ${why}.`);
+        this.restarts.push({ project: server.projectDir, why, detail });
+        this.output.appendLine(`[dbt S2] ${server.name}: restarting, ${why}.${detail ? ` Its selector ${detail}` : ""}`);
         this.watchEnvFiles();
         if (server.status?.connection.phase === "live") this.liveBeforeRestart.add(server.projectDir);
         void server.restart().then(() => this.restartedEvent.fire({ server, wasLive: this.liveBeforeRestart.has(server.projectDir) }));

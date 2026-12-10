@@ -307,6 +307,8 @@ for scenario in "${SCENARIOS[@]}"; do
       rm -rf "$CACHE/work/editor"
       fresh_copy "$REPO/server/fixtures/mini_vault" "$CACHE/work/editor/ws/one"
       fresh_copy "$REPO/server/fixtures/mini_vault" "$CACHE/work/editor/ws/two"
+      # A folder of loose SQL files that exists when the selectors are built.
+      mkdir -p "$CACHE/work/editor/ws/notes"
       rm -rf "$CACHE/xdg-editor"
       run editor "$CACHE/work/editor/ws" "" "$CACHE/xdg-editor" "${NETWORK_ARGS[@]}" || status=1 ;;
     download)

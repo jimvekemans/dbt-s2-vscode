@@ -743,7 +743,7 @@ async function editorChecks() {
     check(line, "the status bar's tooltip does not name the project");
     // A file inside a workspace folder has its server already; one outside restarts its project's server, once.
     const restarts = api.projects.restarts.slice(restartsBefore);
-    check(restarts.length === expectedRestarts, `${restarts.length} restarts (${JSON.stringify(restarts.map((r) => `${path.basename(r.project)}: ${r.why}`))}), expected ${expectedRestarts}`);
+    check(restarts.length === expectedRestarts, `${restarts.length} restarts (${JSON.stringify(restarts.map((r) => `${path.basename(r.project)}: ${r.why}${r.detail ? ` (${r.detail})` : ""}`))}), expected ${expectedRestarts}`);
     return { servers, restarts: restarts.length, hover: hoverText(hovers).split("\n")[0], problems, tooltip: line, shot: shot(`loose file ${path.basename(path.dirname(file))}`) };
   };
 
@@ -1706,7 +1706,7 @@ async function liveChecks() {
     check(modelRoute?.scratch === false && modelRoute.server.projectDir === projectDir("a"), `a model goes to ${modelRoute?.server.projectDir}, scratch ${modelRoute?.scratch}`);
     await openLoose(file);
     const restarts = api.projects.restarts.slice(restartsBefore);
-    check(restarts.length === 0, `a loose file inside the window restarted ${JSON.stringify(restarts.map((r) => `${path.basename(r.project)}: ${r.why}`))}`);
+    check(restarts.length === 0, `a loose file inside the window restarted ${JSON.stringify(restarts.map((r) => `${path.basename(r.project)}: ${r.why}${r.detail ? ` (${r.detail})` : ""}`))}`);
     await sleep(800);
     const shotName = shot("32 loose file among three projects");
     // Away from the status bar, so that its tooltip does not cover the panel in the screenshots after this one.
@@ -1748,7 +1748,7 @@ async function liveChecks() {
     const tabs = await tabsOfRun();
     check(tabs.length === 2 && tabs.every((t, i) => new RegExp(`^${i + 1} · \\d[\\d,]* rows?$`).test(t)), `the strip reads ${JSON.stringify(tabs)}`);
     const restarts = api.projects.restarts.slice(restartsBefore);
-    return { servers, restarts: restarts.map((r) => `${path.basename(r.project)}: ${r.why}`), lenses, header, tabs, shot: shot("33 file outside the window, run") };
+    return { servers, restarts: restarts.map((r) => `${path.basename(r.project)}: ${r.why}${r.detail ? ` (${r.detail})` : ""}`), lenses, header, tabs, shot: shot("33 file outside the window, run") };
   });
 
   const pointsAtStatement = (ed, line) => ed.visibleRanges.some((r) => r.start.line <= line && line <= r.end.line);
@@ -1859,7 +1859,7 @@ async function liveChecks() {
     const sent = interactive((await logOf(server)).slice(before));
     check(sent.length === 2, `sent: ${JSON.stringify(sent.map((e) => e.sql.slice(0, 40)))}`);
     const restarts = api.projects.restarts.slice(restartsAtSelection);
-    check(restarts.length === 0, `steps 34 to 36, loose files inside the window, restarted ${JSON.stringify(restarts.map((r) => `${path.basename(r.project)}: ${r.why}`))}`);
+    check(restarts.length === 0, `steps 34 to 36, loose files inside the window, restarted ${JSON.stringify(restarts.map((r) => `${path.basename(r.project)}: ${r.why}${r.detail ? ` (${r.detail})` : ""}`))}`);
     return { tabs, tookMs: took, summary, message, restarts: restarts.length, shots: [runningShot, shot("36 cancelled run")] };
   });
 
