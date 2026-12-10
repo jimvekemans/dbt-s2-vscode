@@ -269,11 +269,18 @@ fn make_place(model: &Model, render: &RenderRead, found: &Found) -> Option<Place
     let lead = inner_text.len() - inner_text.trim_start().len();
     let inner_start = found.inner.start + lead;
     let on_its_own_line = inner_text[..lead].contains('\n');
-    let base = match on_its_own_line {
-        true => model.indent_at(inner_start),
-        false => model.indent_at(found.whole.start),
+    // A block that starts on the line of the `(` moves as far as its first token does.
+    let base_width = match on_its_own_line {
+        true => model.indent_at(inner_start).len(),
+        false => inner_start - line_start_of(model.template, inner_start),
     };
-    let written = move_block(trimmed, inner_start, &model.quoted, &base, &body_indent);
+    let written = move_block(
+        trimmed,
+        inner_start,
+        &model.quoted,
+        base_width,
+        &body_indent,
+    );
     let name = model.text(found.alias).to_string();
     let def = model.describe_cte(&name, &written, &slot.indent);
     let chain = model.chain_of(&slot, found.whole.start);
@@ -294,6 +301,11 @@ fn make_place(model: &Model, render: &RenderRead, found: &Found) -> Option<Place
         blocked: None,
         change: Some((String::new(), found.called.clone())),
     })
+}
+
+/// Where the line the offset is on starts.
+fn line_start_of(text: &str, offset: usize) -> usize {
+    text[..offset].rfind('\n').map_or(0, |found| found + 1)
 }
 
 /// Where a CTE that the reader needs is written: before it.

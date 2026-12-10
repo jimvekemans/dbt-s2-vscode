@@ -114,46 +114,37 @@ pub(crate) fn push_in_lines(
         .collect()
 }
 
-/// The text of `block` for another place: its first line starts at `indent`, and the
-/// lines after it move by what separates `base` (where the block was) from `indent`.
-/// `block` has no white space at either end.
+/// The text of `block` for another place: its first line starts at `indent`, and every
+/// line after it moves as far as the first one: it loses `base_width` characters of
+/// white space (as many as it has, up to that) and gets `indent`. `block` has no white
+/// space at either end.
 pub(crate) fn move_block(
     block: &str,
     block_start: usize,
     quoted: &BTreeSet<usize>,
-    base: &str,
+    base_width: usize,
     indent: &str,
 ) -> String {
     let mut written = String::new();
     written.push_str(indent);
+    let mut line_start = block_start;
     for (number, line) in block.split_inclusive('\n').enumerate() {
+        let start = line_start;
+        line_start += line.len();
         if number == 0 {
             written.push_str(line);
             continue;
         }
-        let line_start = block_start + block[..offset_of_line(block, number)].len();
         let blank = line.trim().is_empty();
-        if blank || quoted.contains(&line_start) {
+        if blank || quoted.contains(&start) {
             written.push_str(line);
             continue;
         }
-        match line.strip_prefix(base) {
-            Some(rest) => {
-                written.push_str(indent);
-                written.push_str(rest);
-            }
-            None => {
-                written.push_str(indent);
-                written.push_str(line.trim_start_matches([' ', '\t']));
-            }
-        }
+        let white = line.len() - line.trim_start_matches([' ', '\t']).len();
+        written.push_str(indent);
+        written.push_str(&line[white.min(base_width)..]);
     }
     written
-}
-
-/// The offset in `text` where line number `number` (0-based) starts.
-fn offset_of_line(text: &str, number: usize) -> usize {
-    text.split_inclusive('\n').take(number).map(str::len).sum()
 }
 
 #[cfg(test)]
@@ -171,14 +162,21 @@ mod tests {
     #[test]
     fn lines_move_by_the_same_amount_and_blank_lines_stay_blank() {
         let block = "select a,\n       b\n\nfrom t";
-        let moved = move_block(block, 0, &BTreeSet::new(), "", "    ");
+        let moved = move_block(block, 0, &BTreeSet::new(), 0, "    ");
         assert_eq!(moved, "    select a,\n           b\n\n    from t");
+    }
+
+    #[test]
+    fn a_line_with_less_white_space_than_the_base_loses_what_it_has() {
+        let block = "select a\n    from t\nwhere x";
+        let moved = move_block(block, 0, &BTreeSet::new(), 6, "");
+        assert_eq!(moved, "select a\nfrom t\nwhere x");
     }
 
     #[test]
     fn a_block_moves_out_by_the_amount_it_was_in() {
         let block = "select a\n        from t";
-        let moved = move_block(block, 0, &BTreeSet::new(), "        ", "    ");
+        let moved = move_block(block, 0, &BTreeSet::new(), 8, "    ");
         assert_eq!(moved, "    select a\n    from t");
     }
 }

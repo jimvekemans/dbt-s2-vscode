@@ -4,6 +4,8 @@
 mod decide;
 mod findings;
 mod golden;
+mod imports;
 mod pipeline;
 mod project_file;
+mod structure;
 mod words;

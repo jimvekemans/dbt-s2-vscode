@@ -105,6 +105,7 @@ impl Vault {
             renders: Cell::new(0),
             reads: Default::default(),
             overrides,
+            variables: Default::default(),
         };
         for (path, text) in &files {
             if path.starts_with("macros") {

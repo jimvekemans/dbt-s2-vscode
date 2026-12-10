@@ -180,6 +180,7 @@ fn collect_render(
     existing: &mut Vec<Existing>,
     left: &mut Vec<Left>,
 ) {
+    let macro_name = model.settings.imports.macro_name.as_deref();
     let sql = &render.compiled.sql;
     let mut import_names: Vec<usize> = Vec::new();
     for (index, cte) in render.outline.ctes.iter().enumerate() {
@@ -207,6 +208,9 @@ fn collect_render(
             continue;
         };
         let written = model.text(call).to_string();
+        if is_the_model_itself(&written) || is_a_call_of(&written, macro_name) {
+            continue;
+        }
         let word = table.parts.last().cloned().unwrap_or_default();
         let at = find_token_at(render, table.name.start);
         let container = at.and_then(|at| container_of(render, at));
@@ -224,7 +228,11 @@ fn collect_render(
                     continue;
                 }
                 if let Some(block) = model.find_block(call) {
-                    let spot = Spot::Block(block.whole, block.word.clone());
+                    let spot = Spot::Block {
+                        at: call,
+                        whole: block.whole,
+                        word: block.word.clone(),
+                    };
                     let what = format!("`{}`", plain_line(&written));
                     left.push(Left {
                         shown_at: Some(call),
@@ -264,24 +272,62 @@ fn collect_render(
                 }
             }
             None => {
-                if left.iter().any(|item| item.line_of == call.start) {
-                    continue;
-                }
                 let spot = match model.find_block_whole(call) {
-                    Some(block) => Spot::Block(block.whole, block.word.clone()),
+                    Some(block) => Spot::Block {
+                        at: call,
+                        whole: block.whole,
+                        word: block.word.clone(),
+                    },
                     None => Spot::Macro(call),
                 };
                 let reason = model
                     .why_not_written(&spot, &format!("`{word}`"))
                     .unwrap_or_default();
+                let at = find_read_in(model, call, &word).unwrap_or(call.start);
+                if left.iter().any(|item| item.line_of == at) {
+                    continue;
+                }
                 left.push(Left {
                     shown_at: None,
-                    line_of: call.start,
+                    line_of: at,
                     reason,
                 });
             }
         }
     }
+}
+
+/// Where in the Jinja at `call` a `ref` or a `source` of the name stands.
+fn find_read_in(model: &Model, call: TextSpan, name: &str) -> Option<usize> {
+    s2_draft::scan_jinja(model.text(call))
+        .tags
+        .into_iter()
+        .find_map(|tag| {
+            let at =
+                TextSpan::new(call.start + tag.span.start, call.start + tag.span.end);
+            match read_dbt_tag(model.text(at))?.call {
+                DbtCall::Plain(input) if input.name() == name => Some(at.start),
+                _ => None,
+            }
+        })
+}
+
+/// `{{ this }}`: the relation of the model itself.
+fn is_the_model_itself(tag: &str) -> bool {
+    let inner = tag.trim_start_matches("{{").trim_end_matches("}}");
+    inner.trim_matches(['-', '+', ' ', '\n', '\t']) == "this"
+}
+
+/// A call of the project's import macro: what it writes is the imports themselves.
+fn is_a_call_of(tag: &str, macro_name: Option<&str>) -> bool {
+    let Some(name) = macro_name else {
+        return false;
+    };
+    let inner = tag.trim_start_matches("{{").trim_start_matches(['-', '+']);
+    inner
+        .trim_start()
+        .strip_prefix(name)
+        .is_some_and(|rest| rest.trim_start().starts_with('('))
 }
 
 fn find_token_at(render: &RenderRead, offset: usize) -> Option<At> {
@@ -469,7 +515,7 @@ fn find_cte_head(model: &Model, render: &RenderRead) -> Result<Head, String> {
                 "the model starts with the macro call `{}`: dbt S2 writes no import before it",
                 plain_line(model.text(call))
             )),
-            Spot::Block(..) => Err(
+            Spot::Block { .. } => Err(
                 "the first CTE of the model is inside a Jinja block: dbt S2 writes no import before it"
                     .to_string(),
             ),
@@ -485,7 +531,7 @@ fn find_cte_head(model: &Model, render: &RenderRead) -> Result<Head, String> {
                 "the query of the model is written by the macro call `{}`: dbt S2 writes no import before it",
                 plain_line(model.text(call))
             )),
-            Spot::Block(..) => Err(
+            Spot::Block { .. } => Err(
                 "the query of the model starts inside a Jinja block: dbt S2 writes no import before it"
                     .to_string(),
             ),

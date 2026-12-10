@@ -28,7 +28,16 @@ pub(crate) fn find_final_cte(model: &Model, rename: Option<RenameCte>) -> Vec<Pl
             places.push(place);
         }
     }
-    if places.len() > 1 {
+    let made = places.iter().filter(|place| place.is_rewritten()).count();
+    if made == 0 {
+        // The renders may leave it for the same reason in different places.
+        let mut reasons: Vec<Option<String>> = Vec::new();
+        places.retain(|place| {
+            let fresh = !reasons.contains(&place.blocked);
+            reasons.push(place.blocked.clone());
+            fresh
+        });
+    } else if places.len() > 1 {
         let at = places[0].shown_at.map_or(0, |at| at.start);
         return vec![left_place(
             model,

@@ -4,6 +4,7 @@
 
 use std::collections::BTreeSet;
 
+use s2_draft::{TagKind, scan_jinja};
 use s2_project::CompiledRender;
 use s2_sql::{SqlText, TextSpan};
 
@@ -35,8 +36,13 @@ pub(crate) enum Spot {
     Written(TextSpan),
     /// Written by this `{{ … }}`.
     Macro(TextSpan),
-    /// Inside a Jinja block (the word that opened it).
-    Block(TextSpan, String),
+    /// Inside a Jinja block: where the file writes it, the whole block, the word that
+    /// opened it.
+    Block {
+        at: TextSpan,
+        whole: TextSpan,
+        word: String,
+    },
     /// Written by dbt.
     Nowhere,
 }
@@ -44,6 +50,8 @@ pub(crate) enum Spot {
 pub(crate) struct Model<'a> {
     pub template: &'a str,
     pub blocks: Vec<JinjaBlock>,
+    /// The `{{ }}` and `{% %}` tags of the template.
+    pub tags: Vec<TextSpan>,
     pub reads: Vec<RenderRead<'a>>,
     pub settings: &'a StyleSettings,
     pub file: FileStyle,
@@ -79,6 +87,12 @@ impl<'a> Model<'a> {
         let mut model = Model {
             template,
             blocks: find_jinja_blocks(template),
+            tags: scan_jinja(template)
+                .tags
+                .iter()
+                .filter(|tag| tag.kind != TagKind::Comment)
+                .map(|tag| tag.span)
+                .collect(),
             reads,
             settings,
             file: FileStyle::detect(template),
@@ -107,10 +121,20 @@ impl<'a> Model<'a> {
     /// Where the compiled text at `span` of the render is in the template.
     pub fn locate(&self, read: &RenderRead, span: TextSpan) -> Spot {
         match self.map(read, span) {
-            Mapped::Written(at) => match self.find_block(at) {
-                Some(block) => Spot::Block(block.whole, block.word.clone()),
-                None => Spot::Written(at),
-            },
+            // A name that a tag writes can equal a text in the tag's arguments.
+            Mapped::Written(at) => {
+                match self.tags.iter().find(|tag| tag.contains(at)) {
+                    Some(tag) => Spot::Macro(*tag),
+                    None => match self.find_block(at) {
+                        Some(block) => Spot::Block {
+                            at,
+                            whole: block.whole,
+                            word: block.word.clone(),
+                        },
+                        None => Spot::Written(at),
+                    },
+                }
+            }
             Mapped::ByMacro(call) => Spot::Macro(call),
             Mapped::Nowhere => Spot::Nowhere,
         }
@@ -222,17 +246,10 @@ impl<'a> Model<'a> {
                 "{what} is written by the macro call `{}`, not in this file",
                 self.show_call(*call)
             )),
-            Spot::Block(whole, name) => {
-                let word = self
-                    .blocks
-                    .iter()
-                    .find(|block| block.whole == *whole)
-                    .map_or(name.as_str(), |block| block.word.as_str());
-                Some(format!(
-                    "{what} is inside a Jinja block (`{{% {} … %}}`), which can render another text",
-                    plain_line(word)
-                ))
-            }
+            Spot::Block { word, .. } => Some(format!(
+                "{what} is inside a Jinja block (`{{% {} … %}}`), which can render another text",
+                plain_line(word)
+            )),
             Spot::Nowhere => Some(format!(
                 "{what} is not written in this file: dbt puts it there"
             )),
@@ -244,7 +261,7 @@ impl<'a> Model<'a> {
         match spot {
             Spot::Written(at) => Some(at.start),
             Spot::Macro(call) => Some(call.start),
-            Spot::Block(whole, _) => Some(whole.start),
+            Spot::Block { at, .. } => Some(at.start),
             Spot::Nowhere => None,
         }
     }

@@ -1,12 +1,13 @@
 //! A renderer for the Jinja of `rename_vault`: `ref`, `source`, `this`,
 //! `{% if is_incremental() %}`, comments, `config(...)` (nothing in the SQL), `chunk_where` and `chunk_and` (the dbt
 //! macros the fork brings), and the macros of the project's own files
-//! (`import_chunked`, `without_ghost_customer`), with the white-space control the files
+//! (`import_chunked`, `without_ghost_customer`; `import_inputs` is written out here, its
+//! `for` loop being Jinja the renderer does not know), with the white-space control the files
 //! use. It records spans the way the engine does: one pair per top-level `{{ ... }}`
 //! or `{% if %}` block, and a literal run per line of template text.
 //!
 //! Where it does not write what the engine writes: it knows no other Jinja (a `for`, a
-//! `set`, a filter is a render failure; no file of `fixtures/edit/rename/compiled` has a
+//! `set` of anything but a list, a filter is a render failure; no file of `fixtures/edit/rename/compiled` has a
 //! `config(` call, so what the engine renders for it is not checked), a macro body is text and `{{ name }}` or
 //! `{{ call(...) }}` over its arguments, and `is_incremental()` is the only condition.
 
@@ -50,6 +51,8 @@ pub(crate) struct VaultRenderer {
     pub reads: RefCell<BTreeSet<Read>>,
     /// Renders written by hand, for the Jinja the renderer does not know, by model name.
     pub overrides: BTreeMap<String, (Override, Vec<Read>)>,
+    /// What `{% set name = [...] %}` of the render in hand holds, as text.
+    pub variables: RefCell<Env>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -65,6 +68,7 @@ impl RenderModel for VaultRenderer {
         text: &str,
     ) -> Result<Vec<CompiledRender>, RenderFailure> {
         self.renders.set(self.renders.get() + 1);
+        self.variables.borrow_mut().clear();
         let facts = self.models.get(model).ok_or_else(|| RenderFailure {
             message: format!("no model {}", model.0),
         })?;
@@ -197,6 +201,16 @@ impl VaultRenderer {
                 }
                 Piece::Tag(tag) => {
                     let statement = template[tag.inner.start..tag.inner.end].trim();
+                    if let Some(assignment) = statement.strip_prefix("set ") {
+                        let Some((name, value)) = assignment.split_once('=') else {
+                            return fail(format!("the renderer has no {statement}"));
+                        };
+                        self.variables
+                            .borrow_mut()
+                            .insert(name.trim().to_string(), value.trim().to_string());
+                        index += 1;
+                        continue;
+                    }
                     let Some(condition) = statement.strip_prefix("if ") else {
                         return fail(format!("the renderer has no {statement}"));
                     };
@@ -205,8 +219,16 @@ impl VaultRenderer {
                         return fail("endif is a tag");
                     };
                     let start = out.text.len();
-                    if self.evaluate_condition(condition.trim(), incremental)? {
-                        let body = &pieces[index + 1..end];
+                    let otherwise = find_else(template, pieces, index, end);
+                    let taken =
+                        self.evaluate_condition(condition.trim(), incremental)?;
+                    let body = match (taken, otherwise) {
+                        (true, Some(other)) => Some(&pieces[index + 1..other]),
+                        (true, None) => Some(&pieces[index + 1..end]),
+                        (false, Some(other)) => Some(&pieces[other + 1..end]),
+                        (false, None) => None,
+                    };
+                    if let Some(body) = body {
                         self.render_pieces(
                             facts,
                             template,
@@ -261,21 +283,53 @@ impl VaultRenderer {
         if name.trim() == "config" {
             return Ok(String::new());
         }
+        if name.trim() == "import_inputs" && self.macros.contains_key("import_inputs") {
+            return self.import_inputs(arguments);
+        }
         let mut values = Vec::new();
         for argument in arguments
             .split(',')
             .map(str::trim)
             .filter(|a| !a.is_empty())
         {
+            let keyword = !argument.starts_with(['\'', '"']) && argument.contains('=');
+            if keyword {
+                continue;
+            }
             values.push(unquote(argument, env)?);
         }
         match (name.trim(), values.as_slice()) {
-            ("ref", [model]) => self.reference(model),
+            ("ref", [model]) | ("ref", [_, model]) => self.reference(model),
             ("source", [source, table]) => self.read_source(source, table),
             ("chunk_where", [key]) => Ok(chunk_filter(facts, "where", key)),
             ("chunk_and", [key]) => Ok(chunk_filter(facts, "and", key)),
             (other, values) => self.call_macro(facts, other, values),
         }
+    }
+
+    /// What the project's `import_inputs` writes: `with <name> as (select * from
+    /// <relation>)` for each entry of its list, joined by commas.
+    fn import_inputs(&self, argument: &str) -> Result<String, RenderFailure> {
+        let argument = argument.trim();
+        let list = match argument.starts_with('[') {
+            true => argument.to_string(),
+            false => match self.variables.borrow().get(argument) {
+                Some(list) => list.clone(),
+                None => {
+                    return fail(format!("the renderer has no variable {argument}"));
+                }
+            },
+        };
+        let mut parts = Vec::new();
+        for entry in read_entries(&list)? {
+            let relation = match &entry.source {
+                Some(source) => self.read_source(source, &entry.input)?,
+                None => self.reference(&entry.input)?,
+            };
+            let name = entry.alias.as_deref().unwrap_or(&entry.input);
+            parts.push(format!("{name} as (select * from {relation})"));
+        }
+        Ok(format!("with {}", parts.join(", ")))
     }
 
     /// The body of a macro of a project file, over its arguments.
@@ -366,6 +420,31 @@ fn chunk_filter(facts: &ModelFacts, word: &str, key: &str) -> String {
         ),
         None => String::new(),
     }
+}
+
+/// The `{% else %}` of the `if` at `opening`, when it has one before `end`.
+fn find_else(
+    template: &str,
+    pieces: &[Piece],
+    opening: usize,
+    end: usize,
+) -> Option<usize> {
+    let mut depth = 0;
+    for (index, piece) in pieces.iter().enumerate().take(end).skip(opening) {
+        let Piece::Tag(tag) = piece else { continue };
+        if tag.kind != TagKind::Statement {
+            continue;
+        }
+        let word = template[tag.inner.start..tag.inner.end].trim();
+        if word.starts_with("if ") {
+            depth += 1;
+        } else if word == "endif" {
+            depth -= 1;
+        } else if word == "else" && depth == 1 {
+            return Some(index);
+        }
+    }
+    None
 }
 
 fn find_endif(
@@ -511,4 +590,87 @@ pub(crate) fn read_macros(text: &str) -> Vec<(String, MacroDef)> {
         }
     }
     found
+}
+
+/// An entry of the list that `import_inputs` takes.
+struct Entry {
+    input: String,
+    source: Option<String>,
+    alias: Option<String>,
+}
+
+/// The entries of a list written out: texts, or dictionaries with the keys `input`,
+/// `source` and `alias`.
+fn read_entries(list: &str) -> Result<Vec<Entry>, RenderFailure> {
+    let inner = list
+        .trim()
+        .strip_prefix('[')
+        .and_then(|rest| rest.strip_suffix(']'))
+        .ok_or_else(|| RenderFailure {
+            message: format!("{list} is no list"),
+        })?;
+    let mut entries = Vec::new();
+    let mut rest = inner.trim();
+    while !rest.is_empty() {
+        if let Some(after) = rest.strip_prefix(',') {
+            rest = after.trim_start();
+            continue;
+        }
+        if rest.starts_with('{') {
+            let Some(end) = rest.find('}') else {
+                return fail("a dictionary is never closed");
+            };
+            entries.push(read_dictionary(&rest[1..end])?);
+            rest = rest[end + 1..].trim_start();
+        } else {
+            let (text, after) = read_text(rest)?;
+            entries.push(Entry {
+                input: text,
+                source: None,
+                alias: None,
+            });
+            rest = after.trim_start();
+        }
+    }
+    Ok(entries)
+}
+
+fn read_text(from: &str) -> Result<(String, &str), RenderFailure> {
+    let quote = from.chars().next().filter(|c| *c == '"' || *c == '\'');
+    let Some(quote) = quote else {
+        return fail(format!("{from} is no text"));
+    };
+    let body = &from[1..];
+    let Some(end) = body.find(quote) else {
+        return fail("a text is never closed");
+    };
+    Ok((body[..end].to_string(), &body[end + 1..]))
+}
+
+fn read_dictionary(inner: &str) -> Result<Entry, RenderFailure> {
+    let mut entry = Entry {
+        input: String::new(),
+        source: None,
+        alias: None,
+    };
+    let mut rest = inner.trim();
+    while !rest.is_empty() {
+        if let Some(after) = rest.strip_prefix(',') {
+            rest = after.trim_start();
+            continue;
+        }
+        let (key, after) = read_text(rest)?;
+        let Some(after) = after.trim_start().strip_prefix(':') else {
+            return fail("a key has no value");
+        };
+        let (value, after) = read_text(after.trim_start())?;
+        match key.as_str() {
+            "input" => entry.input = value,
+            "source" => entry.source = Some(value),
+            "alias" => entry.alias = Some(value),
+            _ => {}
+        }
+        rest = after.trim_start();
+    }
+    Ok(entry)
 }

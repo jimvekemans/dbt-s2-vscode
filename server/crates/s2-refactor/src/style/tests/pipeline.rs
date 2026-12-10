@@ -580,3 +580,23 @@ fn a_view_of_the_state_reads_the_text_the_steps_left() {
     let (original, _, _) = read(&run, &before);
     assert!(original.contains("status <> 'cancelled'"));
 }
+
+pub(crate) fn macro_settings() -> StyleSettings {
+    read_project_file(&fixture("edit/style/dbt_s2_macro.yml")).settings
+}
+
+#[test]
+fn refactoring_the_golden_model_in_the_macro_style_writes_the_macro_twin() {
+    let vault = style_vault();
+    let refactoring = refactor(&vault, CUSTOMER_ORDERS, &macro_settings());
+    assert_eq!(
+        refactoring.outcome,
+        FileOutcome::Changes,
+        "{}",
+        refactoring.report
+    );
+    assert_eq!(
+        apply(&vault, CUSTOMER_ORDERS, &refactoring),
+        fixture("edit/style/customer_orders.macro.after.sql")
+    );
+}
