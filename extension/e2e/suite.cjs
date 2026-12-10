@@ -719,7 +719,8 @@ async function editorChecks() {
   };
   const looseText = "select * from {{ ref('no_such_model') }};\nselect upper(customer_bk), count(*) from {{ ref('hub_customer') }};\n";
   /** One server told it analysed the file; the hover on a model name and the problems come once. */
-  const checkOneAnswer = async (file, expectedProject) => {
+  const checkOneAnswer = async (file, expectedProject, expectedRestarts) => {
+    const restartsBefore = api.projects.restarts.length;
     const ed = await openAbs(file);
     const uri = ed.document.uri;
     await waitFor(() => analysedBy.get(uri.toString())?.size >= 1, 120000, `a server to analyse ${path.basename(file)}`);
@@ -740,7 +741,10 @@ async function editorChecks() {
     check(problems.length >= 1 && new Set(problems).size === problems.length, `problems: ${JSON.stringify(problems)}`);
     const line = await statusTooltipLine(`Scratch SQL: names come from the project ${path.basename(expectedProject)}.`);
     check(line, "the status bar's tooltip does not name the project");
-    return { servers, hover: hoverText(hovers).split("\n")[0], problems, tooltip: line, shot: shot(`loose file ${path.basename(path.dirname(file))}`) };
+    // A file inside a workspace folder has its server already; one outside restarts its project's server, once.
+    const restarts = api.projects.restarts.slice(restartsBefore);
+    check(restarts.length === expectedRestarts, `${restarts.length} restarts (${JSON.stringify(restarts.map((r) => `${path.basename(r.project)}: ${r.why}`))}), expected ${expectedRestarts}`);
+    return { servers, restarts: restarts.length, hover: hoverText(hovers).split("\n")[0], problems, tooltip: line, shot: shot(`loose file ${path.basename(path.dirname(file))}`) };
   };
 
   await step("a loose file among two projects goes to the nearest, and one server answers it: one hover card, one set of problems", async () => {
@@ -749,7 +753,7 @@ async function editorChecks() {
     fs.mkdirSync(notes, { recursive: true });
     fs.writeFileSync(path.join(notes, "checks.sql"), looseText);
     // /ws/one and /ws/two are equally near: the first in the window's order.
-    return checkOneAnswer(path.join(notes, "checks.sql"), one);
+    return checkOneAnswer(path.join(notes, "checks.sql"), one, 0);
   });
 
   await step("a file outside every workspace folder goes to the nearest project too", async () => {
@@ -757,7 +761,7 @@ async function editorChecks() {
     fs.mkdirSync(outside, { recursive: true });
     fs.writeFileSync(path.join(outside, "checks.sql"), looseText);
     check(!vscode.workspace.workspaceFolders.some((f) => path.join(outside, "checks.sql").startsWith(f.uri.fsPath + path.sep)), "the file is inside a workspace folder");
-    return checkOneAnswer(path.join(outside, "checks.sql"), one);
+    return checkOneAnswer(path.join(outside, "checks.sql"), one, 1);
   });
 
   await step("close during indexing (checked after exit: no server left running)", async () => {
@@ -1673,6 +1677,7 @@ async function liveChecks() {
       });
     }
     // team/b and team/c are equally near: the first in the window's order.
+    const restartsBefore = api.projects.restarts.length;
     const file = path.join(loose.team, "problems.sql");
     const text = "select * from {{ ref('no_such_model') }};\nselect upper(order_id), count(*) from {{ ref('stg_orders') }};\n";
     fs.writeFileSync(file, text);
@@ -1700,6 +1705,8 @@ async function liveChecks() {
     const modelRoute = api.projects.routeFor(model.document);
     check(modelRoute?.scratch === false && modelRoute.server.projectDir === projectDir("a"), `a model goes to ${modelRoute?.server.projectDir}, scratch ${modelRoute?.scratch}`);
     await openLoose(file);
+    const restarts = api.projects.restarts.slice(restartsBefore);
+    check(restarts.length === 0, `a loose file inside the window restarted ${JSON.stringify(restarts.map((r) => `${path.basename(r.project)}: ${r.why}`))}`);
     await sleep(800);
     const shotName = shot("32 loose file among three projects");
     // Away from the status bar, so that its tooltip does not cover the panel in the screenshots after this one.
@@ -1713,6 +1720,7 @@ async function liveChecks() {
     const file = path.join(loose.outside, "checks.sql");
     fs.writeFileSync(file, "select order_id, amount\nfrom {{ ref('stg_orders') }}\norder by order_id;\nselect * from {{ ref('stg_payments') }} order by order_id;\n");
     check(!vscode.workspace.workspaceFolders.some((f) => file.startsWith(f.uri.fsPath + path.sep)), "the file is inside a workspace folder");
+    const restartsBefore = api.projects.restarts.length;
     const ed = await openLoose(file);
     // Nearest: shares the extra folder with the projects of the repository, and only /work with live_shop; the first of the three is a.
     await waitFor(() => api.projects.routeFor(ed.document), 20000, "a route for the file");
@@ -1739,12 +1747,15 @@ async function liveChecks() {
     await settled();
     const tabs = await tabsOfRun();
     check(tabs.length === 2 && tabs.every((t, i) => new RegExp(`^${i + 1} · \\d[\\d,]* rows?$`).test(t)), `the strip reads ${JSON.stringify(tabs)}`);
-    return { servers, lenses, header, tabs, shot: shot("33 file outside the window, run") };
+    const restarts = api.projects.restarts.slice(restartsBefore);
+    return { servers, restarts: restarts.map((r) => `${path.basename(r.project)}: ${r.why}`), lenses, header, tabs, shot: shot("33 file outside the window, run") };
   });
 
   const pointsAtStatement = (ed, line) => ed.visibleRanges.some((r) => r.start.line <= line && line <= r.end.line);
 
+  let restartsAtSelection = 0;
   await step("34 Shift+Enter on a selection of two statements runs exactly those two: the summary, then 1 and 2, the first open", async () => {
+    restartsAtSelection = api.projects.restarts.length;
     const file = path.join(loose.team, "pick.sql");
     fs.writeFileSync(file, "select order_id, amount\nfrom {{ ref('stg_orders') }}\norder by order_id;\nselect * from {{ ref('stg_payments') }} order by order_id;\nselect 3 as three;\n");
     const ed = await openLoose(file);
@@ -1847,7 +1858,51 @@ async function liveChecks() {
     check(message === golden("run-cancelled").replace("{n}", "2"), `the third entry reads: ${message}`);
     const sent = interactive((await logOf(server)).slice(before));
     check(sent.length === 2, `sent: ${JSON.stringify(sent.map((e) => e.sql.slice(0, 40)))}`);
-    return { tabs, tookMs: took, summary, message, shots: [runningShot, shot("36 cancelled run")] };
+    const restarts = api.projects.restarts.slice(restartsAtSelection);
+    check(restarts.length === 0, `steps 34 to 36, loose files inside the window, restarted ${JSON.stringify(restarts.map((r) => `${path.basename(r.project)}: ${r.why}`))}`);
+    return { tabs, tookMs: took, summary, message, restarts: restarts.length, shots: [runningShot, shot("36 cancelled run")] };
+  });
+
+  await step("37 dbt S2 restarts the server of a live project for a file outside the window: it is live again on the same target, with no question, and Shift+Enter runs", async () => {
+    const a = api.projects.all().find((s) => s.projectDir === projectDir("a"));
+    const c = api.projects.all().find((s) => s.projectDir === projectDir("team/c"));
+    check(a?.status?.connection.phase === "live", `a is ${a?.status?.connection.phase} before`);
+    const folder = path.join(extra, "elsewhere2");
+    fs.mkdirSync(folder, { recursive: true });
+    const file = path.join(folder, "again.sql");
+    fs.writeFileSync(file, "select order_id from {{ ref('stg_orders') }} order by order_id;\nselect * from {{ ref('stg_payments') }} order by order_id;\n");
+    check(!vscode.workspace.workspaceFolders.some((f) => file.startsWith(f.uri.fsPath + path.sep)), "the file is inside a workspace folder");
+    const restartsBefore = api.projects.restarts.length;
+    const ed = await openLoose(file);
+    check(api.projects.routeFor(ed.document).server === a, "the file does not go to a");
+    const asked = Date.now();
+    await waitFor(() => api.projects.restarts.length > restartsBefore, 20000, "the restart of a");
+    const sawOffline = await waitFor(() => (a.status?.connection.phase !== "live" ? a.status?.connection.phase ?? "restarting" : undefined), 20000, "a to be offline while it restarts").catch(() => undefined);
+    // Live again by itself: the same target, and nothing asked.
+    await waitFor(async () => {
+      const dialog = await dialogShown();
+      if (dialog) throw new Error(`asked: ${dialog.title}`);
+      return a.status?.connection.phase === "live" && a.status.connection.target === "default";
+    }, 120000, "a to be live again on target default");
+    const backAfterMs = Date.now() - asked;
+    check(!(await dialogShown()), "a question was asked");
+    check(vscode.window.activeTextEditor?.document.uri.fsPath === file, `a report took the place of the file: ${vscode.window.activeTextEditor?.document.uri.fsPath}`);
+    check(c?.status?.connection.phase !== "live", `team/c came live by itself: ${c?.status?.connection.phase}`);
+    const restarts = api.projects.restarts.slice(restartsBefore);
+    check(restarts.length === 1 && restarts[0].project === a.projectDir, `restarts: ${JSON.stringify(restarts)}`);
+    await sleep(1500);
+    const status = await statusBarText();
+    check(/live \(default\)/.test(status), `the status bar reads ${status}`);
+    const before = (await logOf(a)).length;
+    await waitFor(async () => (await vscode.commands.executeCommand("vscode.executeCodeLensProvider", ed.document.uri, 10))?.some((l) => l.command?.title === "Run"), 60000, "the Run lens after the restart");
+    const front = await openLoose(file);
+    front.selection = new vscode.Selection(0, 0, 0, 0);
+    await runFileKey();
+    const header = await waitForHeader((h) => /^again\.sql · 2 statements · default · 2 succeeded · [\d.]+ s$/.test(h), 90000, "the run after the restart");
+    await settled();
+    const sent = interactive((await logOf(a)).slice(before));
+    check(sent.length === 2, `sent ${sent.length} after the restart`);
+    return { sawOffline, backAfterMs, restart: restarts[0].why, status, header, shot: shot("37 live again after the restart") };
   });
 
   await step("17 closing VS Code (checked after exit: no dbt-s2 server left)", async () => ({ servers: api.projects.all().length }));
