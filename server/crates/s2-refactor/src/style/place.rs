@@ -219,9 +219,15 @@ fn shown_word(compiled: &str, at: TextSpan) -> String {
     }
 }
 
+/// What a reason says when the place is inside a block, written by a macro, or not
+/// written in the file; `LeftPlace::class` reads them back.
+pub(super) const INSIDE_A_BLOCK: &str = "is inside a Jinja block";
+pub(super) const WRITTEN_BY_A_MACRO: &str = "is written by the macro call";
+pub(super) const PUT_THERE_BY_DBT: &str = "dbt puts it there";
+
 pub(crate) fn in_a_block(word: &str, block: &JinjaBlock) -> String {
     format!(
-        "`{word}` is inside a Jinja block (`{{% {} … %}}`), which can render another text",
+        "`{word}` {INSIDE_A_BLOCK} (`{{% {} … %}}`), which can render another text",
         plain_line(&block.word)
     )
 }
@@ -233,9 +239,9 @@ pub(crate) fn by_a_macro(word: &str, template: &str, call: TextSpan) -> String {
         true => format!("{}…", shown.chars().take(50).collect::<String>()),
         false => shown,
     };
-    format!("`{word}` is written by the macro call `{shown}`, not in this file")
+    format!("`{word}` {WRITTEN_BY_A_MACRO} `{shown}`, not in this file")
 }
 
 fn not_written(word: &str) -> String {
-    format!("`{word}` is not written in this file: dbt puts it there")
+    format!("`{word}` is not written in this file: {PUT_THERE_BY_DBT}")
 }

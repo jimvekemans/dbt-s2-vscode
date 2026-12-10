@@ -5,6 +5,7 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
+use s2_lineage::IssueKind;
 use s2_project::{CompiledRender, NodeKind};
 use s2_sql::TextSpan;
 
@@ -21,11 +22,12 @@ use super::messages::{
 use super::place::Place;
 use super::project_file::StyleSettings;
 use super::report::{
-    AppliedRule, Connectivity, DecidePlace, LeftPlace, ReportOf, describe_report, total,
+    AppliedRule, Connectivity, DecidePlace, LeftPlace, NOTHING_CHANGED, ReportOf,
+    RulePlaces, STEP_NOT_CHANGED, STEPS_NOT_CHANGED, describe_report, total,
 };
 use super::undo::{Introduced, compare_once_undone, describe_undone};
 use crate::changes::{ChangeSet, Edit, Proof};
-use crate::column::{Ambiguity, find_error_line};
+use crate::column::{Ambiguity, ModelFault, find_error, find_error_line};
 use crate::inline::plan_name_rename;
 use crate::refusal::describe_refusal;
 use crate::syntax::DefinitionKind;
@@ -81,6 +83,12 @@ pub struct FileRefactoring {
     pub places: usize,
     pub rules: usize,
     pub to_decide: usize,
+    /// Places changed, per rule, in the order the rules ran.
+    pub changed_by_rule: Vec<RulePlaces>,
+    pub left_places: Vec<LeftPlace>,
+    pub decide_places: Vec<DecidePlace>,
+    /// Why the file does not compile.
+    pub reason: Option<String>,
 }
 
 impl FileRefactoring {
@@ -93,6 +101,10 @@ impl FileRefactoring {
             places: 0,
             rules: 0,
             to_decide: 0,
+            changed_by_rule: Vec::new(),
+            left_places: Vec::new(),
+            decide_places: Vec::new(),
+            reason: None,
         }
     }
 }
@@ -101,8 +113,8 @@ impl FileRefactoring {
 struct Facts {
     report: String,
     columns: usize,
-    left: usize,
-    to_decide: usize,
+    left: Vec<LeftPlace>,
+    to_decide: Vec<DecidePlace>,
 }
 
 /// Why a step was not made.
@@ -212,15 +224,39 @@ pub fn refactor_file(
             );
         }
         Err(NotUsable::NotCompiling) => {
-            return FileRefactoring::answer(
-                FileOutcome::NotCompiling,
-                not_compiling_message(&name),
-            );
+            return FileRefactoring {
+                reason: Some(describe_not_compiling(world, file)),
+                ..FileRefactoring::answer(
+                    FileOutcome::NotCompiling,
+                    not_compiling_message(&name),
+                )
+            };
         }
     };
     let mut run = Run::start(world, &view, options, renders);
     run.apply_every_rule();
     run.finish(&name)
+}
+
+/// What stops the model of `file` from being read, in a sentence.
+fn describe_not_compiling(world: &World, file: &Path) -> String {
+    let fault = world
+        .find_node_of_file(file)
+        .and_then(|node| world.find_view(&node.id))
+        .and_then(|view| find_error(&view, Ambiguity::Allowed));
+    match fault {
+        Some((ModelFault::NotTraced, _)) => "it does not render, parse or trace".into(),
+        Some((ModelFault::Issue(IssueKind::UnknownColumn), line)) => {
+            format!("it reads a column that is not found, at line {line}")
+        }
+        Some((ModelFault::Issue(IssueKind::UnknownRelation), line)) => {
+            format!("it reads a table that is not found, at line {line}")
+        }
+        Some((ModelFault::Issue(_), line)) => {
+            format!("it uses SQL that dbt S2 does not read, at line {line}")
+        }
+        None => "its SQL does not parse".into(),
+    }
 }
 
 /// *Refactor File* with the places of each rule changed by `tamper` first.
@@ -424,8 +460,8 @@ impl<'a, 'w> Run<'a, 'w> {
     fn drop_step(&mut self, rule: StyleRule, places: &[Place], reason: &DropReason) {
         let line = places.first().map_or(1, |place| place.line);
         let what = match places.len() {
-            1 => "this place was not changed".to_string(),
-            many => format!("the {many} places of this rule were not changed"),
+            1 => STEP_NOT_CHANGED.to_string(),
+            many => format!("the {many} {STEPS_NOT_CHANGED}"),
         };
         self.dropped.push(LeftPlace {
             rule: Some(rule),
@@ -617,8 +653,8 @@ impl<'a, 'w> Run<'a, 'w> {
         let facts = Facts {
             report,
             columns,
-            left: left.len(),
-            to_decide: to_decide.len(),
+            left,
+            to_decide,
         };
         match changed {
             true => self.answer_changes(name, facts),
@@ -647,7 +683,7 @@ impl<'a, 'w> Run<'a, 'w> {
             changes: places,
             rules,
             columns: facts.columns,
-            to_decide: facts.to_decide,
+            to_decide: facts.to_decide.len(),
         });
         FileRefactoring {
             outcome: FileOutcome::Changes,
@@ -656,7 +692,11 @@ impl<'a, 'w> Run<'a, 'w> {
             changes: Some(changes),
             places,
             rules,
-            to_decide: facts.to_decide,
+            to_decide: facts.to_decide.len(),
+            changed_by_rule: self.count_places_per_rule(),
+            left_places: facts.left,
+            decide_places: facts.to_decide,
+            reason: None,
         }
     }
 
@@ -669,14 +709,16 @@ impl<'a, 'w> Run<'a, 'w> {
             false => (FileOutcome::NothingToDo, nothing_to_do_message(name)),
         };
         let has_something_to_say =
-            facts.left > 0 || facts.to_decide > 0 || dropped_something;
+            !facts.left.is_empty() || !facts.to_decide.is_empty() || dropped_something;
         FileRefactoring {
             report: if has_something_to_say {
                 facts.report
             } else {
                 String::new()
             },
-            to_decide: facts.to_decide,
+            to_decide: facts.to_decide.len(),
+            left_places: facts.left,
+            decide_places: facts.to_decide,
             ..FileRefactoring::answer(outcome, message)
         }
     }
@@ -686,7 +728,7 @@ impl<'a, 'w> Run<'a, 'w> {
         left.push(LeftPlace {
             rule: None,
             line: 1,
-            reason: format!("nothing was changed: {}", reason.describe()),
+            reason: format!("{NOTHING_CHANGED}: {}", reason.describe()),
         });
         let report = describe_report(&ReportOf {
             file: &self.view.path,
@@ -698,11 +740,22 @@ impl<'a, 'w> Run<'a, 'w> {
         });
         FileRefactoring {
             report,
+            left_places: left,
             ..FileRefactoring::answer(
                 FileOutcome::NothingProven,
                 nothing_proven_message(name),
             )
         }
+    }
+
+    fn count_places_per_rule(&self) -> Vec<RulePlaces> {
+        self.applied
+            .iter()
+            .map(|step| RulePlaces {
+                rule: step.rule,
+                places: step.places.len(),
+            })
+            .collect()
     }
 
     /// The columns the model returns, as the file on screen has them.

@@ -7,7 +7,7 @@ use super::StyleRule;
 use super::messages::{
     TYPES_NOT_CHECKED, TYPES_OFFLINE, describe_count as count, same_result,
 };
-use super::place::Place;
+use super::place::{INSIDE_A_BLOCK, PUT_THERE_BY_DBT, Place, WRITTEN_BY_A_MACRO};
 
 /// Whether dbt S2 can ask SingleStore, as far as the types of the result go.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -23,6 +23,19 @@ pub(crate) struct AppliedRule {
     pub places: Vec<Place>,
 }
 
+/// How a dropped step starts its reason, for one place and for several.
+pub(super) const STEP_NOT_CHANGED: &str = "this place was not changed";
+pub(super) const STEPS_NOT_CHANGED: &str = "places of this rule were not changed";
+/// How the reason of a model with nothing proven starts.
+pub(super) const NOTHING_CHANGED: &str = "nothing was changed";
+
+/// How many places a rule changed in a model.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RulePlaces {
+    pub rule: StyleRule,
+    pub places: usize,
+}
+
 /// A place that was not changed, or a step that was dropped, with the reason.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LeftPlace {
@@ -30,6 +43,66 @@ pub struct LeftPlace {
     pub rule: Option<StyleRule>,
     pub line: u64,
     pub reason: String,
+}
+
+/// What kind of reason keeps a place as it was.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum LeftClass {
+    JinjaBlock,
+    MacroCall,
+    NotInFile,
+    ProofFailed,
+    RuleRefuses,
+}
+
+impl LeftClass {
+    pub const ALL: [LeftClass; 5] = [
+        LeftClass::JinjaBlock,
+        LeftClass::MacroCall,
+        LeftClass::NotInFile,
+        LeftClass::ProofFailed,
+        LeftClass::RuleRefuses,
+    ];
+
+    pub fn id(self) -> &'static str {
+        match self {
+            LeftClass::JinjaBlock => "jinja_block",
+            LeftClass::MacroCall => "macro_call",
+            LeftClass::NotInFile => "not_in_file",
+            LeftClass::ProofFailed => "proof_failed",
+            LeftClass::RuleRefuses => "rule_refuses",
+        }
+    }
+
+    /// As the totals of the terminal command say it.
+    pub fn describe(self) -> &'static str {
+        match self {
+            LeftClass::JinjaBlock => "inside a Jinja block",
+            LeftClass::MacroCall => "written by a macro",
+            LeftClass::NotInFile => "not written in the file",
+            LeftClass::ProofFailed => "a step that did not prove",
+            LeftClass::RuleRefuses => "the rule does not apply there",
+        }
+    }
+}
+
+impl LeftPlace {
+    /// What kind of reason keeps the place as it was.
+    pub fn class(&self) -> LeftClass {
+        let reason = self.reason.as_str();
+        match () {
+            () if reason.contains(INSIDE_A_BLOCK) => LeftClass::JinjaBlock,
+            () if reason.contains(WRITTEN_BY_A_MACRO) => LeftClass::MacroCall,
+            () if reason.contains(PUT_THERE_BY_DBT) => LeftClass::NotInFile,
+            () if reason.starts_with(STEP_NOT_CHANGED)
+                || reason.contains(STEPS_NOT_CHANGED)
+                || reason.starts_with(NOTHING_CHANGED) =>
+            {
+                LeftClass::ProofFailed
+            }
+            () => LeftClass::RuleRefuses,
+        }
+    }
 }
 
 /// A place of a rule to decide.

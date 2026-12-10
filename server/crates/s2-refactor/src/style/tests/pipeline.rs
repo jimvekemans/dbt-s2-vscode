@@ -661,4 +661,89 @@ fn refactor_file_never_panics_on_a_fixture_model_with_a_line_taken_out_or_cut_sh
             }
         }
     }
+#[test]
+fn a_refactoring_says_how_many_places_each_rule_changed_in_the_order_the_rules_ran() {
+    let vault = style_vault();
+    let refactoring = refactor(&vault, CUSTOMER_ORDERS, &settings_of(&vault));
+    let changed: Vec<(StyleRule, usize)> = refactoring
+        .changed_by_rule
+        .iter()
+        .map(|rule| (rule.rule, rule.places))
+        .collect();
+    assert_eq!(
+        changed,
+        [
+            (StyleRule::CaseOverIf, 1),
+            (StyleRule::NotEqual, 1),
+            (StyleRule::AliasAs, 9),
+            (StyleRule::JoinType, 1),
+            (StyleRule::CastOperator, 1),
+            (StyleRule::Coalesce, 1),
+            (StyleRule::FunctionNames, 1),
+            (StyleRule::CommentRemove, 1),
+        ]
+    );
+    let nothing = refactor(
+        &vault,
+        "models/staging/stg_customers.sql",
+        &settings_of(&vault),
+    );
+    assert!(nothing.changed_by_rule.is_empty());
+}
+
+#[test]
+fn a_refactoring_lists_what_it_left_with_the_kind_of_reason_and_what_is_to_decide() {
+    use crate::style::report::LeftClass;
+    let vault = style_vault();
+    let settings = settings_of(&vault);
+    let updates = refactor(&vault, ORDER_UPDATES, &settings);
+    let left: Vec<(Option<StyleRule>, u64, LeftClass)> = updates
+        .left_places
+        .iter()
+        .map(|place| (place.rule, place.line, place.class()))
+        .collect();
+    assert_eq!(
+        left,
+        [(Some(StyleRule::NotEqual), 4, LeftClass::JinjaBlock)]
+    );
+    let (vault, path) = with_model(
+        &vault,
+        "macro_text",
+        "select {{ upper_status('o.status') }} as shout\nfrom {{ ref('stg_orders') }} as o\n",
+    );
+    let by_macro = refactor(&vault, &path, &settings);
+    assert_eq!(by_macro.left_places[0].class(), LeftClass::MacroCall);
+    let checks = refactor(&vault, ORDER_CHECKS, &settings);
+    let decide: Vec<(StyleRule, u64)> = checks
+        .decide_places
+        .iter()
+        .map(|place| (place.rule, place.line))
+        .collect();
+    assert_eq!(
+        decide,
+        [
+            (StyleRule::LengthBytes, 3),
+            (StyleRule::PipesConcat, 4),
+            (StyleRule::AvoidFunction, 6),
+            (StyleRule::CommaJoin, 7),
+            (StyleRule::UnionDistinct, 9),
+            (StyleRule::JoinUsing, 17),
+        ]
+    );
+}
+
+#[test]
+fn a_model_that_does_not_compile_says_why() {
+    let vault = style_vault();
+    let (vault, path) = with_model(
+        &vault,
+        "broken",
+        "select nvl(o.nothing_like_it, 0) x from {{ ref('stg_orders') }} o\n",
+    );
+    let refactoring = refactor(&vault, &path, &settings_of(&vault));
+    assert_eq!(refactoring.outcome, FileOutcome::NotCompiling);
+    assert_eq!(
+        refactoring.reason.as_deref(),
+        Some("it reads a column that is not found, at line 1")
+    );
 }

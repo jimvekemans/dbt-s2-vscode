@@ -335,12 +335,22 @@ pub(crate) enum Ambiguity {
     Allowed,
 }
 
-/// The line of the first error of a model: it does not render, parse or trace, or
-/// the lineage found a name it cannot resolve.
-pub(crate) fn find_error_line(view: &ModelView, ambiguity: Ambiguity) -> Option<u64> {
+/// What stops a model from being read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ModelFault {
+    /// It does not render, parse or trace.
+    NotTraced,
+    Issue(s2_lineage::IssueKind),
+}
+
+/// The first error of a model and the line it is on.
+pub(crate) fn find_error(
+    view: &ModelView,
+    ambiguity: Ambiguity,
+) -> Option<(ModelFault, u64)> {
     let traced = view.lineage.status == s2_graph::NodeStatus::Traced;
     if !traced || view.renders.is_empty() {
-        return Some(1);
+        return Some((ModelFault::NotTraced, 1));
     }
     for render in &view.renders {
         let errors = render.lineage.issues.iter().find(|issue| {
@@ -362,10 +372,16 @@ pub(crate) fn find_error_line(view: &ModelView, ambiguity: Ambiguity) -> Option<
                 }
                 TemplateLocation::Injected => 1,
             });
-            return Some(line);
+            return Some((ModelFault::Issue(issue.kind), line));
         }
     }
     None
+}
+
+/// The line of the first error of a model: it does not render, parse or trace, or
+/// the lineage found a name it cannot resolve.
+pub(crate) fn find_error_line(view: &ModelView, ambiguity: Ambiguity) -> Option<u64> {
+    find_error(view, ambiguity).map(|(_, line)| line)
 }
 
 /// A name read through a relation whose columns are not known could be the column.

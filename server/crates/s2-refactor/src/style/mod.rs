@@ -50,4 +50,4 @@ pub use fix::{
 };
 pub use messages::{describe_count, describe_style_lens};
 pub use pipeline::{FileOutcome, FileRefactoring, StyleOptions, refactor_file};
-pub use report::{Connectivity, DecidePlace, LeftPlace};
+pub use report::{Connectivity, DecidePlace, LeftClass, LeftPlace, RulePlaces};

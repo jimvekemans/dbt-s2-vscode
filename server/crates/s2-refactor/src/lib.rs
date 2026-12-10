@@ -50,11 +50,11 @@ pub use star::{count_star_columns, plan_expand_star};
 pub use style::{
     AvoidedFunction, Connectivity, DEFAULT_FINAL_CTE, DecidePlace, FileOutcome,
     FileRefactoring, FixOffer, FixRefusal, FixScope, ImportEntries, ImportSettings,
-    ImportStyle, LeftPlace, PROJECT_FILE_NAME, ProjectFile, ProjectFileProblem,
-    RuleKind, StyleFinding, StyleFindings, StyleFix, StyleOptions, StyleRule,
-    StyleSettings, describe_count, describe_style_lens, explain_style_rule,
-    find_style_findings, offer_style_fixes, plan_style_fix, read_project_file,
-    refactor_file,
+    ImportStyle, LeftClass, LeftPlace, PROJECT_FILE_NAME, ProjectFile,
+    ProjectFileProblem, RuleKind, RulePlaces, StyleFinding, StyleFindings, StyleFix,
+    StyleOptions, StyleRule, StyleSettings, describe_count, describe_style_lens,
+    explain_style_rule, find_style_findings, offer_style_fixes, plan_style_fix,
+    read_project_file, refactor_file,
 };
 pub use thing::{
     Found, Thing, find_column, find_named_node, plan_rename, plan_rename_file,
