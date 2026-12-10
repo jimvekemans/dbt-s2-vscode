@@ -105,7 +105,7 @@ test("a_scratch_file_runs_from_the_run_menu_and_never_builds", () => {
   assert.equal(commands.get("dbtS2.runScratchOnTarget")?.title, "Run Statement on Target…");
   assert.equal(commands.get("dbtS2.chooseRunTarget")?.title, "Choose Target for This SQL File");
   for (const entry of manifest.contributes.menus["editor/title/run"] as { command: string; when: string }[]) {
-    const scratch = entry.command === "dbtS2.runScratch" || entry.command === "dbtS2.runScratchOnTarget";
+    const scratch = ["dbtS2.runScratch", "dbtS2.runScratchFile", "dbtS2.runScratchOnTarget"].includes(entry.command);
     if (scratch) assert.equal(entry.when, "dbtS2.editorScratch", entry.command);
     else assert.ok(entry.when.endsWith("&& !dbtS2.editorScratch"), entry.command);
   }
