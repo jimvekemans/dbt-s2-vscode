@@ -1651,6 +1651,15 @@ async function liveChecks() {
       if (dialog) await clickDialogButton("Go live");
       return server.status?.connection.phase === "live";
     }, 120000, `${server.name} to be live`);
+    // Its report of the columns it read opens in front of the file, a little after it is live.
+    await waitFor(
+      () => vscode.window.tabGroups.all.flatMap((g) => g.tabs).map((t) => t.label).find((l) => l.includes("Warehouse columns") && l.includes(` ${server.name}.`)),
+      60000,
+      `the report of ${server.name}`,
+    );
+    await sleep(1000);
+    // The notice of the columns it read would cover the Results panel in the screenshots.
+    await clearNotifications();
   };
 
   await step("32 a repository of three projects joins the window: a loose file goes to the nearest one, and one server answers it", async () => {
@@ -1692,7 +1701,11 @@ async function liveChecks() {
     check(modelRoute?.scratch === false && modelRoute.server.projectDir === projectDir("a"), `a model goes to ${modelRoute?.server.projectDir}, scratch ${modelRoute?.scratch}`);
     await openLoose(file);
     await sleep(800);
-    return { servers, hover: hoverText(hovers).split("\n")[0], problems, tooltip, shot: shot("32 loose file among three projects") };
+    const shotName = shot("32 loose file among three projects");
+    // Away from the status bar, so that its tooltip does not cover the panel in the screenshots after this one.
+    await cdp.hover(700, 300);
+    await sleep(500);
+    return { servers, hover: hoverText(hovers).split("\n")[0], problems, tooltip, shot: shotName };
   });
 
   await step("33 a file outside the window goes to the nearest project, and runs there with Shift+Enter", async () => {

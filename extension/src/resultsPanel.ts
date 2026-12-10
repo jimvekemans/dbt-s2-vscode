@@ -103,7 +103,11 @@ export class ResultsPanel implements vscode.WebviewViewProvider, vscode.TextDocu
   /** The run of a selection or a file that the panel shows. */
   private scratchRun: ScratchRun | undefined;
   /** Marks the statement of the entry that is open, in its editor. */
-  private readonly marked = vscode.window.createTextEditorDecorationType({ backgroundColor: new vscode.ThemeColor("editor.rangeHighlightBackground"), isWholeLine: false });
+  private readonly marked = vscode.window.createTextEditorDecorationType({
+    backgroundColor: new vscode.ThemeColor("editor.findMatchHighlightBackground"),
+    overviewRulerColor: new vscode.ThemeColor("editorOverviewRuler.findMatchForeground"),
+    overviewRulerLane: vscode.OverviewRulerLane.Center,
+  });
   private readonly sent = new Map<string, string>();
   private readonly disposables: vscode.Disposable[] = [];
 
