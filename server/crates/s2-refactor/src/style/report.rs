@@ -4,7 +4,7 @@
 use std::path::Path;
 
 use super::StyleRule;
-use super::messages::{TYPES_NOT_CHECKED, TYPES_OFFLINE, count, same_result};
+use super::messages::{TYPES_NOT_CHECKED, TYPES_OFFLINE, describe_count as count, same_result};
 use super::place::Place;
 
 /// Whether dbt S2 can ask SingleStore, as far as the types of the result go.

@@ -25,6 +25,7 @@ use crate::diagnostics::{
 };
 use crate::documents::TextChange;
 use crate::lint::lint_buffer;
+use crate::style::{StyleState, describe_style_findings};
 use crate::protocol::{TextPosition, TextRange};
 use s2_draft::{JinjaProblem, check_chains, check_jinja, scan_jinja};
 
@@ -112,6 +113,7 @@ pub struct BufferContext<'a> {
     pub skipped_rules: &'a BTreeSet<Rule>,
     /// This file's lint diagnostics of the last index run, at the saved text.
     pub served_lint: &'a [Diagnostic],
+    pub style: &'a StyleState,
 }
 
 pub fn analyse_buffer(
@@ -177,6 +179,7 @@ pub fn analyse_buffer(
     times.lint = started.elapsed();
 
     let started = Instant::now();
+    let style = read_style(context.style, &node, text);
     let index = context.served.project_index();
     let Some(file) = index.build_file_index(&node, text, Some(&lineage)) else {
         return BufferAnalysis {
@@ -192,11 +195,13 @@ pub fn analyse_buffer(
         column_edges,
         problems,
         chunk_plan,
+        style_changes: style.changes,
     });
     let overlaid = context.served.with_buffer(buffer.clone());
     let mut diagnostics =
         gather_buffer_diagnostics(&overlaid, &buffer.file, &buffer.node.id);
     diagnostics.extend(lint);
+    diagnostics.extend(describe_style_findings(&style.findings, &SqlText::new(text)));
     times.index = started.elapsed();
     BufferAnalysis {
         outcome: BufferOutcome::Analysed {
@@ -205,6 +210,19 @@ pub fn analyse_buffer(
         },
         times,
     }
+}
+
+/// What the house style says of the text on screen: nothing when it is switched off.
+fn read_style(
+    state: &StyleState,
+    node: &ProjectNode,
+    text: &str,
+) -> s2_refactor::StyleFindings {
+    if !state.enabled {
+        return s2_refactor::StyleFindings::default();
+    }
+    let options = state.options(s2_refactor::Connectivity::Offline);
+    s2_refactor::find_style_findings(node, text, &options)
 }
 
 /// The saved node with the renders of `text`, and the failures of the variants that

@@ -28,6 +28,7 @@ export const STATEMENT_LOG = "dbtS2/statementLog";
 export const FORGET_WAREHOUSE_COLUMNS = "dbtS2/forgetWarehouseColumns";
 export const CHUNK_PLAN = "dbtS2/chunkPlan";
 export const EXPLAIN_RULE = "dbtS2/explainRule";
+export const REFACTOR_FILE = "dbtS2/refactorFile";
 export const LINT_OPTIONS = "dbtS2/lintOptions";
 export const EDITOR_OPTIONS = "dbtS2/editorOptions";
 export const FORMAT_DOCUMENT = "dbtS2/formatDocument";
@@ -41,6 +42,7 @@ export const RUN_SCRATCH_COMMAND = "dbtS2.runScratch";
 export const EXPLAIN_COMMAND = "dbtS2.explain";
 export const SHOW_CHUNK_PLAN_COMMAND = "dbtS2.showChunkPlan";
 export const EXPLAIN_RULE_COMMAND = "dbtS2.explainRule";
+export const REFACTOR_FILE_COMMAND = "dbtS2.refactorFile";
 export const BUILD_MODEL_COMMAND = "dbtS2.buildModel";
 export const SHOW_RUNS_COMMAND = "dbtS2.showRuns";
 

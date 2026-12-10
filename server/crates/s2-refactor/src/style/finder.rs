@@ -25,11 +25,19 @@ pub(crate) struct Reading<'a> {
 /// The places of the rule, in the order of the file, each once however many renders
 /// show it. A render whose SQL does not parse shows nothing.
 pub(crate) fn find_places(rule: StyleRule, text: &Text, reading: &Reading) -> Vec<Place> {
+    let mut found = find_places_of(&[rule], text, reading);
+    found.pop().map(|(_, places)| places).unwrap_or_default()
+}
+
+/// The places of each of the rules, reading the SQL of each render once.
+pub(crate) fn find_places_of(
+    rules: &[StyleRule],
+    text: &Text,
+    reading: &Reading,
+) -> Vec<(StyleRule, Vec<Place>)> {
     let blocks = find_jinja_blocks(text.template);
-    if rule == StyleRule::CommentRemove {
-        return find_comment_places(text.template, text.renders, reading.settings, &blocks);
-    }
-    let mut places: Vec<Place> = Vec::new();
+    let mut found: Vec<(StyleRule, Vec<Place>)> =
+        rules.iter().map(|rule| (*rule, Vec::new())).collect();
     for render in text.renders {
         let Some(compiled) = Compiled::read(&render.sql) else {
             continue;
@@ -44,15 +52,25 @@ pub(crate) fn find_places(rule: StyleRule, text: &Text, reading: &Reading) -> Ve
             render,
             blocks: &blocks,
         };
-        for candidate in find_candidates(rule, &find) {
-            let place = placement.place(&candidate, &render.sql);
-            if !places.contains(&place) {
-                places.push(place);
+        for (rule, places) in &mut found {
+            if *rule == StyleRule::CommentRemove {
+                continue;
+            }
+            for candidate in find_candidates(*rule, &find) {
+                let place = placement.place(&candidate, &render.sql);
+                if !places.contains(&place) {
+                    places.push(place);
+                }
             }
         }
     }
-    places.sort_by_key(|place| (place.line, place.shown_at.map(|at| at.start)));
-    places
+    for (rule, places) in &mut found {
+        if *rule == StyleRule::CommentRemove {
+            *places = find_comment_places(text.template, text.renders, reading.settings);
+        }
+        places.sort_by_key(|place| (place.line, place.shown_at.map(|at| at.start)));
+    }
+    found
 }
 
 /// Whether the SQL of every render reads: tokenizes and parses.

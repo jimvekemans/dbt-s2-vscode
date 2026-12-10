@@ -19,6 +19,7 @@ use s2_lint::{
     describe_explain_action,
 };
 use s2_project::{NodeId, NodeKind, ProjectNode, ProjectSnapshot};
+use s2_refactor::StyleRule;
 
 use crate::analysis::ProjectIndex;
 use crate::protocol::{ChunkPlanInputView, ChunkPlanView, command};
@@ -30,14 +31,28 @@ pub fn parse_disabled_rules(names: &[String]) -> (BTreeSet<Rule>, Vec<String>) {
     let mut rules = BTreeSet::new();
     let mut unknown = Vec::new();
     for name in names {
-        match Rule::parse(name) {
-            Some(rule) => {
+        match (Rule::parse(name), StyleRule::parse(name)) {
+            (Some(rule), _) => {
                 rules.insert(rule);
             }
-            None => unknown.push(name.clone()),
+            (None, Some(_)) => {}
+            (None, None) => unknown.push(name.clone()),
         }
     }
     (rules, unknown)
+}
+
+/// The style rules a client turned off.
+pub fn parse_disabled_style_rules(names: &[String]) -> BTreeSet<StyleRule> {
+    names.iter().filter_map(|name| StyleRule::parse(name)).collect()
+}
+
+/// What a model's `allow` may name besides the lint rules.
+fn style_rule_names() -> Vec<String> {
+    StyleRule::ALL
+        .iter()
+        .map(|rule| rule.id().to_string())
+        .collect()
 }
 
 /// One run of the lint over the whole project.
@@ -93,6 +108,7 @@ pub fn run_lint(index: &ProjectIndex, skipped: &BTreeSet<Rule>) -> LintRun {
     let options = LintOptions {
         skipped: skipped.clone(),
         models: None,
+        other_rule_names: style_rule_names(),
     };
     let report =
         check_project(&project.snapshot, &project.lineage, &coverage, &options);
@@ -141,6 +157,7 @@ pub fn lint_buffer(
     let options = LintOptions {
         skipped: buffer_skipped,
         models: Some(BTreeSet::from([node.clone()])),
+        other_rule_names: style_rule_names(),
     };
     let report =
         check_project(&project.snapshot, &project.lineage, &coverage, &options);
@@ -407,8 +424,13 @@ pub fn prepare_explain_actions(diagnostics: &[Diagnostic]) -> Vec<CodeActionOrCo
             let NumberOrString::String(code) = diagnostic.code.as_ref()? else {
                 return None;
             };
-            let rule = Rule::ALL.into_iter().find(|rule| rule.id() == code)?;
-            let title = describe_explain_action(rule);
+            let (id, title) = match Rule::ALL.into_iter().find(|rule| rule.id() == code) {
+                Some(rule) => (rule.id(), describe_explain_action(rule)),
+                None => {
+                    let rule = StyleRule::parse(code)?;
+                    (rule.id(), rule.describe_explain_action())
+                }
+            };
             Some(CodeActionOrCommand::CodeAction(CodeAction {
                 title: title.clone(),
                 kind: Some(CodeActionKind::QUICKFIX),
@@ -416,9 +438,7 @@ pub fn prepare_explain_actions(diagnostics: &[Diagnostic]) -> Vec<CodeActionOrCo
                 command: Some(Command {
                     title,
                     command: command::EXPLAIN_RULE.to_string(),
-                    arguments: Some(vec![serde_json::Value::String(
-                        rule.id().to_string(),
-                    )]),
+                    arguments: Some(vec![serde_json::Value::String(id.to_string())]),
                 }),
                 ..CodeAction::default()
             }))

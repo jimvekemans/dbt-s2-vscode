@@ -1,0 +1,670 @@
+//! Scripted LSP sessions for the house style, against `fixtures/style_vault` and the
+//! texts of `fixtures/edit/goldens/style.md`; the test plays the client.
+//!
+//! A plain `main`, as in `session.rs`: the offline placeholders must be in the
+//! environment before any thread exists, and the sessions run one after another.
+
+use std::io::BufReader;
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+
+use lsp_server::{Message, Notification, Request, RequestId, Response, ResponseError};
+use s2_engine::{EngineOptions, EnvPlaceholder, gather_offline_environment};
+use serde_json::{Value, json};
+
+static PLACEHOLDERS: OnceLock<Vec<EnvPlaceholder>> = OnceLock::new();
+
+type Test = (&'static str, fn());
+
+const TESTS: &[Test] = &[
+    (
+        "refactor_file_answers_with_the_golden_text_report_and_message",
+        refactor_file_answers_with_the_golden_text_report_and_message,
+    ),
+    (
+        "a_place_in_a_block_and_a_place_a_macro_writes_are_left_with_their_reasons",
+        a_place_in_a_block_and_a_place_a_macro_writes_are_left_with_their_reasons,
+    ),
+    (
+        "an_open_model_gets_hints_a_lens_and_the_fixes_of_the_light_bulb",
+        an_open_model_gets_hints_a_lens_and_the_fixes_of_the_light_bulb,
+    ),
+    (
+        "a_greyed_fix_stands_in_the_refactor_menu_with_its_reason",
+        a_greyed_fix_stands_in_the_refactor_menu_with_its_reason,
+    ),
+    (
+        "information_for_the_author_to_decide_is_published_with_its_fixes",
+        information_for_the_author_to_decide_is_published_with_its_fixes,
+    ),
+    (
+        "a_problem_in_dbt_s2_yml_is_on_its_line_and_a_change_of_the_file_applies_on_save",
+        a_problem_in_dbt_s2_yml_is_on_its_line_and_a_change_of_the_file_applies_on_save,
+    ),
+    (
+        "the_setting_turns_off_the_findings_and_the_lens_but_not_refactor_file",
+        the_setting_turns_off_the_findings_and_the_lens_but_not_refactor_file,
+    ),
+    (
+        "explain_answers_for_a_style_rule_and_names_both_kinds_of_rule_when_it_is_unknown",
+        explain_answers_for_a_style_rule_and_names_both_kinds_of_rule_when_it_is_unknown,
+    ),
+    (
+        "a_file_that_is_no_model_is_refused_in_the_golden_words",
+        a_file_that_is_no_model_is_refused_in_the_golden_words,
+    ),
+];
+
+fn main() {
+    let placeholders =
+        gather_offline_environment(&EngineOptions::for_project(&style_vault()))
+            .expect("fixture environment");
+    for placeholder in &placeholders {
+        // SAFETY: no other thread exists yet.
+        #[allow(unsafe_code)]
+        unsafe {
+            std::env::set_var(&placeholder.name, &placeholder.value)
+        };
+    }
+    PLACEHOLDERS.set(placeholders).unwrap();
+    let filter = std::env::args()
+        .skip(1)
+        .find(|argument| !argument.starts_with('-'));
+    let selected: Vec<&Test> = TESTS
+        .iter()
+        .filter(|(name, _)| {
+            filter
+                .as_ref()
+                .is_none_or(|filter| name.contains(filter.as_str()))
+        })
+        .collect();
+    println!("\nrunning {} tests", selected.len());
+    let mut failed = Vec::new();
+    for (name, test) in &selected {
+        let outcome = catch_unwind(AssertUnwindSafe(test));
+        println!(
+            "test {name} ... {}",
+            if outcome.is_ok() { "ok" } else { "FAILED" }
+        );
+        if outcome.is_err() {
+            failed.push(*name);
+        }
+    }
+    let _ = std::fs::remove_dir_all(scratch_root());
+    let passed = selected.len() - failed.len();
+    let verdict = if failed.is_empty() { "ok" } else { "FAILED" };
+    println!(
+        "\ntest result: {verdict}. {passed} passed; {} failed\n",
+        failed.len()
+    );
+    if !failed.is_empty() {
+        println!("failures: {failed:?}");
+        std::process::exit(101);
+    }
+}
+
+struct NeverConnector;
+
+impl s2_lsp::WarehouseConnector for NeverConnector {
+    fn connect(
+        &self,
+        _request: &s2_lsp::ConnectRequest,
+    ) -> Result<std::sync::Arc<dyn s2_warehouse::Warehouse>, s2_warehouse::WarehouseError>
+    {
+        panic!("a session without live mode connected");
+    }
+}
+
+fn fixtures() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures")
+}
+
+fn style_vault() -> PathBuf {
+    fixtures().join("style_vault")
+}
+
+fn scratch_root() -> PathBuf {
+    std::env::temp_dir().join(format!("dbt-s2-style-tests-{}", std::process::id()))
+}
+
+fn copy_directory(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for entry in std::fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        let target = to.join(entry.file_name());
+        if entry.file_type().unwrap().is_dir() {
+            copy_directory(&entry.path(), &target);
+        } else {
+            std::fs::copy(entry.path(), &target).unwrap();
+        }
+    }
+}
+
+// ---- the goldens ----------------------------------------------------------------------
+
+fn golden(section: &str, index: usize) -> String {
+    let text = std::fs::read_to_string(fixtures().join("edit/goldens/style.md")).unwrap();
+    let part = text
+        .split(&format!("\n## {section}\n"))
+        .nth(1)
+        .unwrap_or_else(|| panic!("no section {section}"));
+    let part = part.split("\n## ").next().unwrap();
+    part.split("```\n")
+        .skip(1)
+        .step_by(2)
+        .map(|block| block.trim_end().to_string())
+        .nth(index)
+        .unwrap_or_else(|| panic!("no block {index} in {section}"))
+}
+
+// ---- the client -----------------------------------------------------------------------
+
+fn position_of(text: &str, offset: usize) -> (u32, u32) {
+    let before = &text[..offset];
+    let line = before.matches('\n').count() as u32;
+    let line_start = before.rfind('\n').map_or(0, |found| found + 1);
+    (line, before[line_start..].encode_utf16().count() as u32)
+}
+
+fn offset_of(text: &str, line: u32, character: u32) -> usize {
+    let line_start: usize = text
+        .split_inclusive('\n')
+        .take(line as usize)
+        .map(str::len)
+        .sum();
+    let rest = &text[line_start..];
+    let mut units = 0;
+    for (index, found) in rest.char_indices() {
+        if units >= character as usize {
+            return line_start + index;
+        }
+        units += found.len_utf16();
+    }
+    text.len()
+}
+
+struct Client {
+    root: PathBuf,
+    reader: BufReader<UnixStream>,
+    writer: UnixStream,
+    next_id: i32,
+    notifications: Vec<Notification>,
+    responses: Vec<Response>,
+    server: Option<JoinHandle<()>>,
+}
+
+impl Client {
+    /// A ready session on a fresh copy of `style_vault`, its files changed by `files`.
+    fn start(name: &str, files: &[(&str, &str)], editor: Value) -> Client {
+        let scratch = scratch_root().join(name);
+        let _ = std::fs::remove_dir_all(&scratch);
+        let project = scratch.join("project");
+        copy_directory(&style_vault(), &project);
+        for (path, text) in files {
+            let path = project.join(path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        }
+        let socket = scratch.join("lsp.sock");
+        let listener = UnixListener::bind(&socket).unwrap();
+        let server = std::thread::spawn(move || {
+            let session = s2_lsp::connect_to_pipe(&socket).unwrap();
+            let connector = std::sync::Arc::new(NeverConnector);
+            session
+                .serve(PLACEHOLDERS.get().unwrap(), connector)
+                .unwrap();
+        });
+        let (stream, _) = listener.accept().unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(300)))
+            .unwrap();
+        let mut client = Client {
+            root: project.canonicalize().unwrap(),
+            reader: BufReader::new(stream.try_clone().unwrap()),
+            writer: stream,
+            next_id: 0,
+            notifications: Vec::new(),
+            responses: Vec::new(),
+            server: Some(server),
+        };
+        let initialization = json!({
+            "projectDir": project.display().to_string(),
+            "cacheDir": scratch.join("cache").display().to_string(),
+            "debounceMs": 50,
+            "editor": editor,
+        });
+        client.request(
+            "initialize",
+            json!({"processId": null, "rootUri": null, "capabilities": {},
+                   "initializationOptions": initialization}),
+        );
+        client.notify("initialized", json!({}));
+        client.wait_for_status("ready");
+        client
+    }
+
+    fn uri(&self, relative: &str) -> String {
+        format!("file://{}/{relative}", self.root.display())
+    }
+
+    fn text(&self, relative: &str) -> String {
+        std::fs::read_to_string(self.root.join(relative)).unwrap()
+    }
+
+    fn send(&mut self, message: Message) {
+        message.write(&mut self.writer).unwrap();
+    }
+
+    fn notify(&mut self, method: &str, params: Value) {
+        self.send(Notification::new(method.to_string(), params).into());
+    }
+
+    fn receive(&mut self) {
+        let message = Message::read(&mut self.reader)
+            .unwrap()
+            .expect("the server hung up");
+        match message {
+            Message::Notification(note) => self.notifications.push(note),
+            Message::Request(request) => {
+                let response = Response::new_ok(request.id.clone(), Value::Null);
+                self.send(response.into());
+            }
+            Message::Response(response) => self.responses.push(response),
+        }
+    }
+
+    fn send_request(&mut self, method: &str, params: Value) -> RequestId {
+        self.next_id += 1;
+        let id = RequestId::from(self.next_id);
+        self.send(Request::new(id.clone(), method.to_string(), params).into());
+        id
+    }
+
+    fn response(&mut self, id: &RequestId) -> Result<Value, ResponseError> {
+        loop {
+            if let Some(position) = self.responses.iter().position(|found| found.id == *id) {
+                return self.responses.remove(position).response_result;
+            }
+            self.receive();
+        }
+    }
+
+    fn try_request(&mut self, method: &str, params: Value) -> Result<Value, ResponseError> {
+        let id = self.send_request(method, params);
+        self.response(&id)
+    }
+
+    fn request(&mut self, method: &str, params: Value) -> Value {
+        match self.try_request(method, params) {
+            Ok(result) => result,
+            Err(error) => panic!("{method} failed: {}", error.message),
+        }
+    }
+
+    fn wait_for_status(&mut self, phase: &str) {
+        let deadline = Instant::now() + Duration::from_secs(300);
+        loop {
+            let found = self.notifications.iter().any(|note| {
+                note.method == "dbtS2/status" && note.params["phase"] == phase
+            });
+            if found {
+                self.notifications.retain(|note| note.method != "dbtS2/status");
+                return;
+            }
+            assert!(Instant::now() < deadline, "no `{phase}` status");
+            self.receive();
+        }
+    }
+
+    fn open(&mut self, relative: &str) -> String {
+        let text = self.text(relative);
+        let uri = self.uri(relative);
+        self.notify(
+            "textDocument/didOpen",
+            json!({"textDocument": {"uri": uri, "languageId": "jinja-sql",
+                                    "version": 1, "text": text}}),
+        );
+        text
+    }
+
+    /// The newest diagnostics of a file once `ready` says they are what is wanted.
+    fn wait_for_diagnostics(&mut self, relative: &str, ready: impl Fn(&[Value]) -> bool) -> Vec<Value> {
+        let uri = self.uri(relative);
+        let deadline = Instant::now() + Duration::from_secs(120);
+        loop {
+            let newest = self
+                .notifications
+                .iter()
+                .rev()
+                .find(|note| {
+                    note.method == "textDocument/publishDiagnostics" && note.params["uri"] == uri
+                })
+                .map(|note| note.params["diagnostics"].as_array().cloned().unwrap_or_default());
+            if let Some(found) = newest.filter(|found| ready(found)) {
+                return found;
+            }
+            assert!(Instant::now() < deadline, "no such diagnostics for {relative}");
+            self.receive();
+        }
+    }
+
+    /// The server has read the text on screen of the file.
+    fn wait_for_analysis(&mut self, relative: &str) {
+        let uri = self.uri(relative);
+        let deadline = Instant::now() + Duration::from_secs(120);
+        loop {
+            let done = self.notifications.iter().any(|note| {
+                note.method == "dbtS2/textAnalysed"
+                    && note.params["uri"] == uri
+                    && note.params["outcome"] == "current"
+            });
+            if done {
+                // The diagnostics are published right after.
+                let ping = self.send_request("dbtS2/statementLog", Value::Null);
+                let _ = self.response(&ping);
+                return;
+            }
+            assert!(Instant::now() < deadline, "no analysis of {relative}");
+            self.receive();
+        }
+    }
+
+    fn newest_diagnostics(&self, relative: &str) -> Vec<Value> {
+        let uri = self.uri(relative);
+        self.notifications
+            .iter()
+            .rev()
+            .find(|note| note.method == "textDocument/publishDiagnostics" && note.params["uri"] == uri)
+            .map(|note| note.params["diagnostics"].as_array().cloned().unwrap_or_default())
+            .unwrap_or_default()
+    }
+
+    fn refactor_file(&mut self, relative: &str) -> Value {
+        let uri = self.uri(relative);
+        self.request("dbtS2/refactorFile", json!({"uri": uri}))
+    }
+
+    fn code_actions(&mut self, relative: &str, range: &Value, context: Value) -> Vec<Value> {
+        let found = self.request(
+            "textDocument/codeAction",
+            json!({"textDocument": {"uri": self.uri(relative)}, "range": range, "context": context}),
+        );
+        found.as_array().cloned().unwrap_or_default()
+    }
+
+    fn lenses(&mut self, relative: &str) -> Vec<String> {
+        let found = self.request(
+            "textDocument/codeLens",
+            json!({"textDocument": {"uri": self.uri(relative)}}),
+        );
+        found
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|lens| lens["command"]["title"].as_str().map(str::to_string))
+            .collect()
+    }
+
+    fn shutdown(mut self) {
+        self.request("shutdown", Value::Null);
+        self.notify("exit", Value::Null);
+        self.server.take().unwrap().join().unwrap();
+    }
+}
+
+/// The text with the edits of a workspace edit made, for the one file.
+fn apply_workspace_edit(text: &str, edit: &Value) -> String {
+    let mut edits: Vec<(usize, usize, String)> = Vec::new();
+    for change in edit["documentChanges"].as_array().into_iter().flatten() {
+        for found in change["edits"].as_array().into_iter().flatten() {
+            let range = &found["range"];
+            let at = |end: &Value| {
+                offset_of(
+                    text,
+                    end["line"].as_u64().unwrap() as u32,
+                    end["character"].as_u64().unwrap() as u32,
+                )
+            };
+            edits.push((at(&range["start"]), at(&range["end"]), found["newText"].as_str().unwrap().to_string()));
+        }
+    }
+    edits.sort();
+    let mut written = String::new();
+    let mut copied = 0;
+    for (start, end, new_text) in edits {
+        written.push_str(&text[copied..start]);
+        written.push_str(&new_text);
+        copied = end;
+    }
+    written.push_str(&text[copied..]);
+    written
+}
+
+fn titles(actions: &[Value]) -> Vec<String> {
+    actions
+        .iter()
+        .map(|action| action["title"].as_str().unwrap_or_default().to_string())
+        .collect()
+}
+
+fn sorted(mut titles: Vec<String>) -> Vec<String> {
+    titles.sort();
+    titles
+}
+
+fn has_code(diagnostic: &Value, code: &str) -> bool {
+    diagnostic["code"] == code
+}
+
+// ---- the tests ------------------------------------------------------------------------
+
+fn refactor_file_answers_with_the_golden_text_report_and_message() {
+    let mut client = Client::start("golden", &[], json!({}));
+    client.open("models/marts/customer_orders.sql");
+    let answer = client.refactor_file("models/marts/customer_orders.sql");
+    assert_eq!(answer["outcome"], "changes", "{answer}");
+    assert_eq!(answer["message"], golden("messages", 0));
+    assert_eq!(answer["report"], golden("report", 0));
+    assert_eq!((answer["places"].as_u64(), answer["rules"].as_u64()), (Some(16), Some(8)));
+    let before = client.text("models/marts/customer_orders.sql");
+    let after = apply_workspace_edit(&before, &answer["edit"]);
+    let wanted = std::fs::read_to_string(fixtures().join("edit/style/customer_orders.after.sql")).unwrap();
+    assert_eq!(after, wanted);
+    // The preview: one group, which names the change and counts it.
+    let annotations = answer["edit"]["changeAnnotations"].as_object().unwrap();
+    assert_eq!(annotations.len(), 1);
+    let group = annotations.values().next().unwrap();
+    assert_eq!(group["label"], "Refactor File to the house style: 16 changes by 8 rules");
+    assert_eq!(group["description"], "16 changes by 8 rules");
+    assert_eq!(group["needsConfirmation"], true);
+    // Nothing was written.
+    assert_eq!(client.text("models/marts/customer_orders.sql"), before);
+    client.shutdown();
+}
+
+fn a_place_in_a_block_and_a_place_a_macro_writes_are_left_with_their_reasons() {
+    let mut client = Client::start("left", &[], json!({}));
+    client.open("models/marts/order_blocks.sql");
+    let answer = client.refactor_file("models/marts/order_blocks.sql");
+    assert_eq!(answer["outcome"], "changes", "{answer}");
+    assert_eq!(answer["report"], golden("report", 2));
+    let after = apply_workspace_edit(&client.text("models/marts/order_blocks.sql"), &answer["edit"]);
+    assert!(after.contains("{% if target.name == 'dev' %}\n    nvl(o.amount, 0) as amount,"), "{after}");
+    assert!(after.contains("{{ upper_status('o.status') }} as status_upper"), "{after}");
+    assert!(after.contains("coalesce(o.customer_id, 0) as customer_id") || after.contains("coalesce("), "{after}");
+    assert!(after.contains("o.status != 'cancelled'"), "{after}");
+    client.shutdown();
+}
+
+fn an_open_model_gets_hints_a_lens_and_the_fixes_of_the_light_bulb() {
+    let mut client = Client::start("lens", &[], json!({}));
+    let text = client.open("models/marts/customer_orders.sql");
+    let diagnostics = client.wait_for_diagnostics("models/marts/customer_orders.sql", |found| {
+        found.iter().any(|diagnostic| has_code(diagnostic, "alias-as"))
+    });
+    let style: Vec<&Value> = diagnostics.iter().filter(|d| d["source"] == "dbt S2").collect();
+    assert_eq!(style.len(), 16, "{style:?}");
+    assert!(style.iter().all(|d| d["severity"] == 4), "hints: {style:?}");
+    let lenses = client.lenses("models/marts/customer_orders.sql");
+    assert!(lenses.contains(&"House style · 16 changes".to_string()), "{lenses:?}");
+    let coalesce = style.iter().find(|d| has_code(d, "coalesce")).unwrap();
+    let fixes = client.code_actions(
+        "models/marts/customer_orders.sql",
+        &coalesce["range"],
+        json!({"diagnostics": [coalesce]}),
+    );
+    assert_eq!(
+        sorted(titles(&fixes)),
+        ["Explain coalesce", "Fix all coalesce in this file", "Fix: write `coalesce`"]
+    );
+    let fix = fixes.iter().find(|action| action["title"] == "Fix: write `coalesce`").unwrap();
+    let all = fixes.iter().find(|action| action["title"] == "Fix all coalesce in this file").unwrap();
+    let explain = fixes.iter().find(|action| action["title"] == "Explain coalesce").unwrap();
+    assert_eq!(fix["kind"], "quickfix");
+    let after = apply_workspace_edit(&text, &fix["edit"]);
+    assert_eq!(after, text.replace("nvl(", "coalesce("));
+    let everywhere = apply_workspace_edit(&text, &all["edit"]);
+    assert_eq!(everywhere, text.replace("nvl(", "coalesce("));
+    assert_eq!(explain["command"]["command"], "dbtS2.explainRule");
+    assert_eq!(explain["command"]["arguments"], json!(["coalesce"]));
+    client.shutdown();
+}
+
+fn a_greyed_fix_stands_in_the_refactor_menu_with_its_reason() {
+    let mut client = Client::start("greyed", &[], json!({}));
+    let text = client.open("models/marts/order_blocks.sql");
+    let diagnostics = client.wait_for_diagnostics("models/marts/order_blocks.sql", |found| {
+        found.iter().filter(|d| d["source"] == "dbt S2").count() >= 3
+    });
+    let in_block = diagnostics
+        .iter()
+        .find(|d| has_code(d, "coalesce") && d["range"]["start"]["line"] == 3)
+        .expect("a hint on line 4");
+    let (line, character) = position_of(&text, text.find("nvl").unwrap());
+    assert_eq!((in_block["range"]["start"]["line"].as_u64(), in_block["range"]["start"]["character"].as_u64()), (Some(line as u64), Some(character as u64)));
+    let light_bulb = client.code_actions(
+        "models/marts/order_blocks.sql",
+        &in_block["range"],
+        json!({"diagnostics": [in_block]}),
+    );
+    assert!(
+        !titles(&light_bulb).contains(&"Fix: write `coalesce`".to_string()),
+        "a fix that cannot be made is not on the light bulb: {light_bulb:?}"
+    );
+    let menu = client.code_actions(
+        "models/marts/order_blocks.sql",
+        &in_block["range"],
+        json!({"diagnostics": [in_block], "only": ["refactor"]}),
+    );
+    let fix = menu.iter().find(|action| action["title"] == "Fix: write `coalesce`").expect("the fix in the menu");
+    assert_eq!(
+        fix["disabled"]["reason"],
+        "`nvl` is inside a Jinja block (`{% if … %}`), which can render another text"
+    );
+    assert!(menu.iter().any(|action| action["title"] == "Refactor File to the house style" && action["command"]["command"] == "dbtS2.refactorFile"));
+    client.shutdown();
+}
+
+fn information_for_the_author_to_decide_is_published_with_its_fixes() {
+    let mut client = Client::start("decide", &[], json!({}));
+    client.open("models/marts/order_checks.sql");
+    let diagnostics = client.wait_for_diagnostics("models/marts/order_checks.sql", |found| {
+        found.iter().any(|diagnostic| has_code(diagnostic, "join-using"))
+    });
+    let information: Vec<&Value> = diagnostics
+        .iter()
+        .filter(|d| d["source"] == "dbt S2" && d["severity"] == 3)
+        .collect();
+    let codes: Vec<&str> = information.iter().map(|d| d["code"].as_str().unwrap()).collect();
+    assert_eq!(
+        codes,
+        ["length-bytes", "pipes-concat", "avoid-function", "comma-join", "union-distinct", "join-using"]
+    );
+    let union = information.iter().find(|d| has_code(d, "union-distinct")).unwrap();
+    let fixes = client.code_actions(
+        "models/marts/order_checks.sql",
+        &union["range"],
+        json!({"diagnostics": [union]}),
+    );
+    assert_eq!(
+        sorted(titles(&fixes)),
+        ["Explain union-distinct", "union all (keeps duplicate rows)", "union distinct (says what it does)"]
+    );
+    client.shutdown();
+}
+
+fn a_problem_in_dbt_s2_yml_is_on_its_line_and_a_change_of_the_file_applies_on_save() {
+    let mistakes = std::fs::read_to_string(fixtures().join("edit/style/dbt_s2_mistakes.yml")).unwrap();
+    let mut client = Client::start("project_file", &[("dbt_s2.yml", &mistakes)], json!({}));
+    let problems = client.wait_for_diagnostics("dbt_s2.yml", |found| !found.is_empty());
+    assert_eq!(problems.len(), 13, "{problems:?}");
+    let golden_text = golden("project file", 0);
+    let lines: Vec<String> = problems
+        .iter()
+        .map(|p| {
+            let (s, e) = (&p["range"]["start"], &p["range"]["end"]);
+            format!(
+                "{}:{}-{}:{}  {}",
+                s["line"].as_u64().unwrap() + 1,
+                s["character"].as_u64().unwrap() + 1,
+                e["line"].as_u64().unwrap() + 1,
+                e["character"].as_u64().unwrap() + 1,
+                p["message"].as_str().unwrap()
+            )
+        })
+        .collect();
+    assert_eq!(lines.join("\n"), golden_text);
+    assert!(problems.iter().all(|p| has_code(p, "style-file") && p["severity"] == 2));
+    // A saved file that is right: no problem, and `off` applies without a restart.
+    client.open("models/marts/order_blocks.sql");
+    client.wait_for_diagnostics("models/marts/order_blocks.sql", |found| found.iter().any(|d| has_code(d, "coalesce")));
+    let right = "style:\n  off: [coalesce]\n";
+    std::fs::write(client.root.join("dbt_s2.yml"), right).unwrap();
+    let uri = client.uri("dbt_s2.yml");
+    client.notify(
+        "workspace/didChangeWatchedFiles",
+        json!({"changes": [{"uri": uri, "type": 2}]}),
+    );
+    client.wait_for_diagnostics("dbt_s2.yml", |found| found.is_empty());
+    let now = client.wait_for_diagnostics("models/marts/order_blocks.sql", |found| {
+        !found.iter().any(|d| has_code(d, "coalesce"))
+    });
+    assert!(now.iter().any(|d| has_code(d, "not-equal")), "{now:?}");
+    client.shutdown();
+}
+
+fn the_setting_turns_off_the_findings_and_the_lens_but_not_refactor_file() {
+    let mut client = Client::start("setting", &[], json!({"style": {"enabled": false}}));
+    client.open("models/marts/customer_orders.sql");
+    client.wait_for_analysis("models/marts/customer_orders.sql");
+    let newest = client.newest_diagnostics("models/marts/customer_orders.sql");
+    assert!(!newest.iter().any(|d| d["source"] == "dbt S2" && d["code"] == "alias-as"), "{newest:?}");
+    let lenses = client.lenses("models/marts/customer_orders.sql");
+    assert!(!lenses.iter().any(|title| title.starts_with("House style")), "{lenses:?}");
+    let answer = client.refactor_file("models/marts/customer_orders.sql");
+    assert_eq!(answer["outcome"], "changes");
+    client.shutdown();
+}
+
+fn explain_answers_for_a_style_rule_and_names_both_kinds_of_rule_when_it_is_unknown() {
+    let mut client = Client::start("explain", &[], json!({}));
+    let answer = client.request("dbtS2/explainRule", json!({"rule": "union-distinct"}));
+    assert_eq!(answer["rule"], "union-distinct");
+    assert!(answer["text"].as_str().unwrap().starts_with("union-distinct (decide)\n\n"));
+    let refused = client.try_request("dbtS2/explainRule", json!({"rule": "nothing-like-it"})).unwrap_err();
+    assert!(refused.message.contains("chunk-join") && refused.message.contains("not-equal"), "{}", refused.message);
+    client.shutdown();
+}
+
+fn a_file_that_is_no_model_is_refused_in_the_golden_words() {
+    let mut client = Client::start("not_a_model", &[], json!({}));
+    let answer = client.refactor_file("macros/upper_status.sql");
+    assert_eq!(answer["outcome"], "notAModel");
+    assert_eq!(answer["message"], golden("messages", 5));
+    assert!(answer["edit"].is_null());
+    client.shutdown();
+}

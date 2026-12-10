@@ -441,8 +441,8 @@ impl<'a, 'w> Run<'a, 'w> {
         let mut changes = self.make_change_set(&self.state.text);
         changes.title = format!(
             "Refactor File to the house style: {} by {}",
-            super::messages::count(places, "change", "changes"),
-            super::messages::count(rules, "rule", "rules")
+            super::messages::describe_count(places, "change", "changes"),
+            super::messages::describe_count(rules, "rule", "rules")
         );
         FileRefactoring {
             outcome: FileOutcome::Changes,

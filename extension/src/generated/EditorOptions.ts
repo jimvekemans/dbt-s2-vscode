@@ -2,9 +2,10 @@
 import type { CompletionOptions } from "./CompletionOptions";
 import type { FormatOptions } from "./FormatOptions";
 import type { InlayHintOptions } from "./InlayHintOptions";
+import type { StyleEditorOptions } from "./StyleEditorOptions";
 
 /**
  * `initializationOptions.editor`, and the params of `dbtS2/editorOptions`. A part
  * left out has its default.
  */
-export type EditorOptions = { completion: CompletionOptions, format: FormatOptions, inlayHints: InlayHintOptions, };
+export type EditorOptions = { completion: CompletionOptions, format: FormatOptions, inlayHints: InlayHintOptions, style: StyleEditorOptions, };

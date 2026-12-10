@@ -27,6 +27,7 @@ use s2_sql::SqlText;
 use serde::Serialize;
 
 use crate::analysis::{Analysis, BufferIndex, ProjectIndex};
+use crate::style::StyleState;
 use crate::paths::path_from_uri;
 use crate::protocol::{ChangePlacesParams, PlannedEdit};
 
@@ -46,6 +47,8 @@ pub(crate) struct RefactorJob {
     pub on_screen: Vec<OpenText>,
     /// Set by the main thread when a newer request replaces this one.
     pub cancel: Arc<AtomicBool>,
+    /// Whether dbt S2 can ask the warehouse, for what a report says of the types.
+    pub connectivity: s2_refactor::Connectivity,
 }
 
 /// An open file, with the analysis of its text on screen when that is current.
@@ -66,6 +69,10 @@ pub(crate) enum RefactorAsk {
     },
     /// Files the editor is about to rename.
     RenameFiles(Vec<FileRename>),
+    /// The model file in the house style.
+    File {
+        uri: String,
+    },
     /// `fixes` are the quick fixes the main thread answers itself.
     CodeActions {
         params: CodeActionParams,
@@ -79,6 +86,7 @@ pub(crate) enum RefactorKind {
     Rename,
     RenameFiles,
     CodeActions,
+    File,
 }
 
 impl RefactorAsk {
@@ -89,6 +97,7 @@ impl RefactorAsk {
             RefactorAsk::Rename { .. } => "rename",
             RefactorAsk::RenameFiles(_) => "willRenameFiles",
             RefactorAsk::CodeActions { .. } => "codeAction",
+            RefactorAsk::File { .. } => "refactorFile",
         }
     }
 
@@ -99,6 +108,7 @@ impl RefactorAsk {
             }
             RefactorAsk::RenameFiles(_) => RefactorKind::RenameFiles,
             RefactorAsk::CodeActions { .. } => RefactorKind::CodeActions,
+            RefactorAsk::File { .. } => RefactorKind::File,
         }
     }
 }
@@ -177,6 +187,7 @@ struct ScreenModel {
 pub(crate) fn answer_refactor(
     engine: &EngineProject,
     job: &RefactorJob,
+    style: &StyleState,
 ) -> RefactorOutcome {
     let index = job.analysis.project_index();
     let renderer = EngineRenderer {
@@ -217,6 +228,7 @@ pub(crate) fn answer_refactor(
         RefactorAsk::CodeActions { params, .. } => {
             Some(params.text_document.uri.as_str())
         }
+        RefactorAsk::File { uri } => Some(uri.as_str()),
         RefactorAsk::RenameFiles(_) => None,
     };
     let screen_model = match request_file {
@@ -253,11 +265,18 @@ pub(crate) fn answer_refactor(
             if let Some(relative) =
                 relative_of(index, params.text_document.uri.as_str())
             {
+                let styled = actions::StyleAsk {
+                    state: style,
+                    connectivity: job.connectivity,
+                };
                 answer.extend(actions::gather_refactor_actions(
-                    &world, &files, &relative, params,
+                    &world, &files, &relative, params, &styled,
                 ));
             }
             RefactorOutcome::answer(job.id.clone(), answer)
+        }
+        RefactorAsk::File { uri } => {
+            answer_refactor_file(job, &world, &files, uri, style)
         }
     };
     match renderer.is_cancelled() {
@@ -352,6 +371,59 @@ fn find_offset(
 ) -> Option<usize> {
     let text = files.read_file(relative)?;
     ports::offset_of_editor_position(&text, position)
+}
+
+/// The model file written in the house style: the edit for the preview, and what is
+/// said before and after it is applied.
+fn answer_refactor_file(
+    job: &RefactorJob,
+    world: &World,
+    files: &EditorFiles,
+    uri: &str,
+    style: &StyleState,
+) -> RefactorOutcome {
+    let index = job.analysis.project_index();
+    let Some(relative) = relative_of(index, uri) else {
+        let sentence = describe_refusal(&Refusal::NoName);
+        return RefactorOutcome::refuse_with(job.id.clone(), sentence);
+    };
+    let options = style.options(job.connectivity);
+    let refactoring = s2_refactor::refactor_file(world, &relative, &options);
+    let edit = refactoring.changes.as_ref().map(|changes| {
+        let mut edit = prepare_workspace_edit(changes, files, Confirmation::Preview);
+        let about = format!(
+            "{} by {}",
+            s2_refactor::describe_count(refactoring.places, "change", "changes"),
+            s2_refactor::describe_count(refactoring.rules, "rule", "rules")
+        );
+        for annotation in edit.change_annotations.iter_mut().flat_map(|all| all.values_mut()) {
+            annotation.description = Some(about.clone());
+        }
+        serde_json::to_value(edit).unwrap_or_default()
+    });
+    RefactorOutcome::answer(
+        job.id.clone(),
+        crate::protocol::RefactorFileResult {
+            outcome: describe_file_outcome(refactoring.outcome),
+            message: refactoring.message,
+            report: refactoring.report,
+            edit,
+            places: refactoring.places as u32,
+            rules: refactoring.rules as u32,
+        },
+    )
+}
+
+fn describe_file_outcome(outcome: s2_refactor::FileOutcome) -> crate::protocol::RefactorFileOutcome {
+    use crate::protocol::RefactorFileOutcome as Told;
+    use s2_refactor::FileOutcome as Found;
+    match outcome {
+        Found::Changes => Told::Changes,
+        Found::NothingToDo => Told::NothingToDo,
+        Found::NothingProven => Told::NothingProven,
+        Found::NotCompiling => Told::NotCompiling,
+        Found::NotAModel => Told::NotAModel,
+    }
 }
 
 fn answer_prepare(

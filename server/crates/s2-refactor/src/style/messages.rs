@@ -18,12 +18,13 @@ pub(crate) fn plain_line(text: &str) -> String {
 }
 
 /// `1 change`, `2 changes`.
-pub(crate) fn count(number: usize, one: &str, many: &str) -> String {
+pub fn describe_count(number: usize, one: &str, many: &str) -> String {
     format!("{number} {}", if number == 1 { one } else { many })
 }
 
-pub(crate) fn lens_title(changes: usize) -> String {
-    format!("House style · {}", count(changes, "change", "changes"))
+/// The lens above the first line of a model with something to change.
+pub fn describe_style_lens(changes: usize) -> String {
+    format!("House style · {}", describe_count(changes, "change", "changes"))
 }
 
 /// What *Refactor File* says once the change is applied.
@@ -45,9 +46,9 @@ pub(crate) fn applied_message(applied: &Applied) -> String {
     } = applied;
     let main = format!(
         "Refactored {file}: {} by {}. It returns the same {} from the same inputs.",
-        count(*changes, "change", "changes"),
-        count(*rules, "rule", "rules"),
-        count(*columns, "column", "columns"),
+        describe_count(*changes, "change", "changes"),
+        describe_count(*rules, "rule", "rules"),
+        describe_count(*columns, "column", "columns"),
     );
     match to_decide {
         0 => main,
@@ -78,7 +79,7 @@ pub(crate) fn same_result(columns: usize) -> String {
     format!(
         "The model returns the same {}, in the same order, from the same columns of \
          the same inputs.",
-        count(columns, "column", "columns")
+        describe_count(columns, "column", "columns")
     )
 }
 
@@ -181,8 +182,9 @@ mod tests {
 
     #[test]
     fn counts_are_singular_for_one() {
-        assert_eq!(count(1, "change", "changes"), "1 change");
-        assert_eq!(count(0, "change", "changes"), "0 changes");
-        assert_eq!(lens_title(16), "House style · 16 changes");
+        assert_eq!(describe_count(1, "change", "changes"), "1 change");
+        assert_eq!(describe_count(0, "change", "changes"), "0 changes");
+        assert_eq!(describe_style_lens(16), "House style · 16 changes");
+        assert_eq!(describe_style_lens(1), "House style · 1 change");
     }
 }

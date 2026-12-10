@@ -14,8 +14,10 @@ use s2_refactor::{
     find_model_entry_at, plan_expand_star, plan_qualify, plan_yaml_columns,
 };
 
+use crate::protocol::command;
 use crate::refactor::edits::{Confirmation, prepare_workspace_edit};
 use crate::refactor::ports::{EditorFiles, offset_of_editor_position};
+use crate::style::{StyleState, find_style_rule};
 
 /// Sentences that say a change has nothing to do at the place: no action at all.
 const NOTHING_HERE: [&str; 4] = [
@@ -41,11 +43,18 @@ enum Offer {
     Nothing,
 }
 
+/// What the house style adds to the code actions of a model.
+pub struct StyleAsk<'a> {
+    pub state: &'a StyleState,
+    pub connectivity: s2_refactor::Connectivity,
+}
+
 pub fn gather_refactor_actions(
     world: &World,
     files: &EditorFiles,
     relative: &Path,
     params: &CodeActionParams,
+    styled: &StyleAsk,
 ) -> Vec<CodeActionOrCommand> {
     let Some(text) = files.read_file(relative) else {
         return Vec::new();
@@ -80,6 +89,9 @@ pub fn gather_refactor_actions(
             add(Unasked::WithProblem, yaml_codes, &|| {
                 offer_yaml_columns(world, &model)
             });
+            actions.extend(prepare_style_actions(
+                world, files, relative, params, &text, styled,
+            ));
         }
         Some("yml" | "yaml") => {
             let model = find_model_entry_at(&text, offset)
@@ -230,5 +242,69 @@ fn prepare_action(offer: Offer, files: &EditorFiles, ask: Ask) -> Option<CodeAct
             )),
             ..CodeAction::default()
         }),
+    }
+}
+
+/// *Refactor File* in the Refactor menu, and the fixes of the style findings under the
+/// cursor: each proven, or greyed out in the Refactor menu with its reason.
+fn prepare_style_actions(
+    world: &World,
+    files: &EditorFiles,
+    relative: &Path,
+    params: &CodeActionParams,
+    text: &str,
+    styled: &StyleAsk,
+) -> Vec<CodeAction> {
+    let menu = is_refactor_menu(params);
+    let mut actions = Vec::new();
+    if menu {
+        actions.push(prepare_refactor_file_action(params));
+    }
+    let options = styled.state.options(styled.connectivity);
+    for diagnostic in &params.context.diagnostics {
+        let Some(rule) = find_style_rule(diagnostic) else {
+            continue;
+        };
+        let Some(offset) = offset_of_editor_position(text, diagnostic.range.start) else {
+            continue;
+        };
+        for offered in s2_refactor::offer_style_fixes(world, relative, rule, offset, &options) {
+            let offer = match offered.plan {
+                Ok(planned) => Offer::Changes(Box::new(planned.changes)),
+                Err(refusal) => Offer::Greyed {
+                    title: offered.title,
+                    reason: refusal.describe(),
+                },
+            };
+            let ask = match menu {
+                true => Ask::Menu,
+                false => Ask::Problem(vec![diagnostic.clone()]),
+            };
+            actions.extend(prepare_action(offer, files, ask));
+        }
+    }
+    actions
+}
+
+fn is_refactor_menu(params: &CodeActionParams) -> bool {
+    params.context.only.as_ref().is_some_and(|only| {
+        only.iter()
+            .any(|kind| kind.as_str().starts_with(CodeActionKind::REFACTOR.as_str()))
+    })
+}
+
+fn prepare_refactor_file_action(params: &CodeActionParams) -> CodeAction {
+    let title = "Refactor File to the house style".to_string();
+    CodeAction {
+        title: title.clone(),
+        kind: Some(CodeActionKind::REFACTOR_REWRITE),
+        command: Some(lsp_types::Command {
+            title,
+            command: command::REFACTOR_FILE.to_string(),
+            arguments: Some(vec![serde_json::Value::String(
+                params.text_document.uri.to_string(),
+            )]),
+        }),
+        ..CodeAction::default()
     }
 }

@@ -102,6 +102,10 @@ pub mod method {
     /// [`super::ExplainRuleParams`] → [`super::RuleExplanation`]. Fails for a rule
     /// that does not exist, naming the rules.
     pub const EXPLAIN_RULE: &str = "dbtS2/explainRule";
+    /// [`super::RefactorFileParams`] → [`super::RefactorFileResult`]: the model file
+    /// written in the house style, as the edit the preview shows, with the proof and
+    /// the report. Nothing is written.
+    pub const REFACTOR_FILE: &str = "dbtS2/refactorFile";
     /// Notification, client to server: [`super::LintOptions`]. The lint runs again on
     /// the current project and its diagnostics are published again.
     pub const LINT_OPTIONS: &str = "dbtS2/lintOptions";
@@ -148,6 +152,9 @@ pub mod command {
     pub const SHOW_CHUNK_PLAN: &str = "dbtS2.showChunkPlan";
     /// Arguments: a lint rule's name. The code action on a lint finding.
     pub const EXPLAIN_RULE: &str = "dbtS2.explainRule";
+    /// Arguments: the model file's URI. The lens of a model with something to change in
+    /// its style, and the Refactor File command.
+    pub const REFACTOR_FILE: &str = "dbtS2.refactorFile";
     /// Arguments: the model file's URI. The `Build` lens.
     pub const BUILD_MODEL: &str = "dbtS2.buildModel";
     /// No arguments. The lens of a run's outcome.
@@ -210,6 +217,22 @@ pub struct EditorOptions {
     pub completion: CompletionOptions,
     pub format: FormatOptions,
     pub inlay_hints: InlayHintOptions,
+    pub style: StyleEditorOptions,
+}
+
+/// The house style's findings and its lens; Refactor File works either way.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase", default)]
+#[ts(export_to = "StyleEditorOptions.ts")]
+pub struct StyleEditorOptions {
+    /// Default true.
+    pub enabled: bool,
+}
+
+impl Default for StyleEditorOptions {
+    fn default() -> StyleEditorOptions {
+        StyleEditorOptions { enabled: true }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -1425,6 +1448,41 @@ pub struct RuleExplanation {
     pub text: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "RefactorFileParams.ts")]
+pub struct RefactorFileParams {
+    pub uri: String,
+}
+
+/// What *Refactor File* found.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "RefactorFileOutcome.ts")]
+pub enum RefactorFileOutcome {
+    /// There is an edit to preview.
+    Changes,
+    NothingToDo,
+    NothingProven,
+    NotCompiling,
+    NotAModel,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "RefactorFileResult.ts")]
+pub struct RefactorFileResult {
+    pub outcome: RefactorFileOutcome,
+    /// Said once the edit is applied, or at once when there is none.
+    pub message: String,
+    /// The report, as text; empty when there is none to show.
+    pub report: String,
+    /// The edit, as the editor's `WorkspaceEdit`, with the annotation the preview shows.
+    #[ts(type = "unknown")]
+    pub edit: Option<serde_json::Value>,
+    pub places: u32,
+    pub rules: u32,
+}
+
 /// A change the editor was given, with what it leaves to the user.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
@@ -1624,6 +1682,9 @@ pub fn export_typescript(out_dir: &Path) -> Result<(), ts_rs::ExportError> {
     ChunkPlanView::export_all(&config)?;
     ExplainRuleParams::export_all(&config)?;
     RuleExplanation::export_all(&config)?;
+    RefactorFileParams::export_all(&config)?;
+    RefactorFileResult::export_all(&config)?;
+    StyleEditorOptions::export_all(&config)?;
     EditorOptions::export_all(&config)?;
     FormatDocumentParams::export_all(&config)?;
     FormatDocumentResult::export_all(&config)?;
@@ -1668,6 +1729,7 @@ fn render_method_names() -> String {
         ("FORGET_WAREHOUSE_COLUMNS", method::FORGET_WAREHOUSE_COLUMNS),
         ("CHUNK_PLAN", method::CHUNK_PLAN),
         ("EXPLAIN_RULE", method::EXPLAIN_RULE),
+        ("REFACTOR_FILE", method::REFACTOR_FILE),
         ("LINT_OPTIONS", method::LINT_OPTIONS),
         ("EDITOR_OPTIONS", method::EDITOR_OPTIONS),
         ("FORMAT_DOCUMENT", method::FORMAT_DOCUMENT),
@@ -1681,6 +1743,7 @@ fn render_method_names() -> String {
         ("EXPLAIN_COMMAND", command::EXPLAIN),
         ("SHOW_CHUNK_PLAN_COMMAND", command::SHOW_CHUNK_PLAN),
         ("EXPLAIN_RULE_COMMAND", command::EXPLAIN_RULE),
+        ("REFACTOR_FILE_COMMAND", command::REFACTOR_FILE),
         ("BUILD_MODEL_COMMAND", command::BUILD_MODEL),
         ("SHOW_RUNS_COMMAND", command::SHOW_RUNS),
     ];

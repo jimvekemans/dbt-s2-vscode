@@ -32,6 +32,7 @@ pub use rules::{RuleKind, StyleRule};
 
 pub use explain::explain_style_rule;
 pub use findings::{StyleFinding, StyleFindings, find_style_findings};
-pub use fix::{FixRefusal, FixScope, StyleFix, plan_style_fix};
+pub use fix::{FixOffer, FixRefusal, FixScope, StyleFix, offer_style_fixes, plan_style_fix};
+pub use messages::{describe_count, describe_style_lens};
 pub use pipeline::{FileOutcome, FileRefactoring, StyleOptions, refactor_file};
 pub use report::{Connectivity, DecidePlace, LeftPlace};

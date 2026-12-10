@@ -9,7 +9,7 @@ use s2_project::CompiledRender;
 use super::StyleRule;
 use super::candidates::Rewrite;
 use super::messages::plain_line;
-use super::place::{Finding, JinjaBlock, PlacedFix, Place};
+use super::place::{Finding, PlacedFix, Place};
 use super::project_file::StyleSettings;
 use super::sql::Sql;
 
@@ -61,7 +61,6 @@ pub(crate) fn find_comment_places(
     template: &str,
     renders: &[CompiledRender],
     settings: &StyleSettings,
-    blocks: &[JinjaBlock],
 ) -> Vec<Place> {
     if settings.remove_comments_starting_with.is_empty() {
         return Vec::new();
@@ -90,7 +89,6 @@ pub(crate) fn find_comment_places(
             let Some(found) = locate_exact(render, span) else {
                 continue;
             };
-            let _ = blocks;
             let line = lines.line_column(found.start).line;
             let place = removal(template, found, prefix, line);
             if !places.contains(&place) {

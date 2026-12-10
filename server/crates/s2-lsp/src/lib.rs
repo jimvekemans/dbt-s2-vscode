@@ -47,6 +47,7 @@ mod scratch_run;
 mod server;
 mod shown_sql;
 mod stars;
+mod style;
 mod symbols;
 mod transport;
 mod waiting;

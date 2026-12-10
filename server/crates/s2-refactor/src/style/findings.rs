@@ -7,7 +7,7 @@ use s2_project::ProjectNode;
 use s2_sql::TextSpan;
 
 use super::file_style::FileStyle;
-use super::finder::{Reading, Text, find_places};
+use super::finder::{Reading, Text, find_places_of};
 use super::pipeline::StyleOptions;
 use super::place::{Finding, Place};
 use super::{RuleKind, StyleRule};
@@ -49,11 +49,12 @@ pub fn find_style_findings(
     };
     let allowed = &node.config.allowed_rules;
     let mut found = StyleFindings::default();
-    for rule in StyleRule::ALL {
-        if !options.is_wanted(rule, allowed) {
-            continue;
-        }
-        for place in find_places(rule, &text, &reading) {
+    let wanted: Vec<StyleRule> = StyleRule::ALL
+        .into_iter()
+        .filter(|rule| options.is_wanted(*rule, allowed))
+        .collect();
+    for (rule, places) in find_places_of(&wanted, &text, &reading) {
+        for place in places {
             if rule.kind() != RuleKind::Decide && place.is_rewritten() {
                 found.changes += 1;
             }

@@ -1,0 +1,125 @@
+//! The house style in the editor: `dbt_s2.yml` of the project, the findings of an open
+//! model as diagnostics, and the lens.
+
+use std::collections::BTreeSet;
+
+use lsp_types::{
+    CodeLens, Command, Diagnostic, DiagnosticSeverity, NumberOrString, Position, Range,
+};
+use s2_refactor::{
+    Connectivity, ProjectFile, ProjectFileProblem, RuleKind, StyleFinding, StyleOptions,
+    StyleRule,
+};
+use s2_sql::SqlText;
+
+use crate::analysis::range_of;
+use crate::protocol::{TextRange, command};
+
+const SOURCE: &str = "dbt S2";
+
+/// The code of a problem in `dbt_s2.yml`.
+pub const PROJECT_FILE_CODE: &str = "style-file";
+
+/// What the style rules read: the project's file, the editor's switches.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StyleState {
+    pub file: ProjectFile,
+    /// `dbtS2.style.enabled`: the findings and the lens.
+    pub enabled: bool,
+    /// `dbtS2.lint.disabledRules`, the style rules among them.
+    pub switched_off: BTreeSet<StyleRule>,
+}
+
+impl Default for StyleState {
+    fn default() -> StyleState {
+        StyleState {
+            file: ProjectFile::default(),
+            enabled: true,
+            switched_off: BTreeSet::new(),
+        }
+    }
+}
+
+impl StyleState {
+    pub fn options(&self, connectivity: Connectivity) -> StyleOptions<'_> {
+        StyleOptions {
+            settings: &self.file.settings,
+            switched_off: &self.switched_off,
+            connectivity,
+        }
+    }
+}
+
+fn to_lsp_range(range: TextRange) -> Range {
+    Range::new(
+        Position::new(range.start.line, range.start.character),
+        Position::new(range.end.line, range.end.character),
+    )
+}
+
+/// A finding as a diagnostic: a hint where the style changes, information where the
+/// author decides.
+pub fn describe_style_findings(
+    findings: &[StyleFinding],
+    text: &SqlText,
+) -> Vec<Diagnostic> {
+    findings
+        .iter()
+        .map(|finding| Diagnostic {
+            range: to_lsp_range(range_of(text, finding.span)),
+            severity: Some(match finding.rule.kind() {
+                RuleKind::Decide => DiagnosticSeverity::INFORMATION,
+                _ => DiagnosticSeverity::HINT,
+            }),
+            code: Some(NumberOrString::String(finding.rule.id().to_string())),
+            source: Some(SOURCE.to_string()),
+            message: finding.message.clone(),
+            ..Diagnostic::default()
+        })
+        .collect()
+}
+
+/// The problems of `dbt_s2.yml` as diagnostics in that file.
+pub fn describe_project_file_problems(
+    problems: &[ProjectFileProblem],
+    text: &SqlText,
+) -> Vec<Diagnostic> {
+    problems
+        .iter()
+        .map(|problem| Diagnostic {
+            range: to_lsp_range(range_of(text, problem.span)),
+            severity: Some(DiagnosticSeverity::WARNING),
+            code: Some(NumberOrString::String(PROJECT_FILE_CODE.to_string())),
+            source: Some(SOURCE.to_string()),
+            message: problem.message.clone(),
+            ..Diagnostic::default()
+        })
+        .collect()
+}
+
+/// The lens above the first line of a model with something to change in its style.
+pub fn prepare_style_lens(changes: usize, uri: &str) -> Option<CodeLens> {
+    if changes == 0 {
+        return None;
+    }
+    Some(CodeLens {
+        range: Range::new(Position::new(0, 0), Position::new(0, 0)),
+        command: Some(Command {
+            title: s2_refactor::describe_style_lens(changes),
+            command: command::REFACTOR_FILE.to_string(),
+            arguments: Some(vec![serde_json::Value::String(uri.to_string())]),
+        }),
+        data: None,
+    })
+}
+
+/// The style rule a diagnostic of the style rules is about.
+pub fn find_style_rule(diagnostic: &Diagnostic) -> Option<StyleRule> {
+    if diagnostic.source.as_deref() != Some(SOURCE) {
+        return None;
+    }
+    match diagnostic.code.as_ref()? {
+        NumberOrString::String(code) => StyleRule::parse(code),
+        NumberOrString::Number(_) => None,
+    }
+}

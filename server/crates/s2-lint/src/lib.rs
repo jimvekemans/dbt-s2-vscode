@@ -80,6 +80,8 @@ pub struct LintOptions {
     pub skipped: BTreeSet<Rule>,
     /// Report and count these models only; `None` for every model.
     pub models: Option<BTreeSet<NodeId>>,
+    /// Names of rules that are not lint rules and that `allow` may still name.
+    pub other_rule_names: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -168,8 +170,11 @@ pub fn check_allowed_rule_names(
     snapshot: &ProjectSnapshot,
     options: &LintOptions,
 ) -> Vec<UnknownAllowedRule> {
-    let rule_names: Vec<String> =
-        Rule::ALL.iter().map(|rule| rule.id().to_string()).collect();
+    let rule_names: Vec<String> = Rule::ALL
+        .iter()
+        .map(|rule| rule.id().to_string())
+        .chain(options.other_rule_names.iter().cloned())
+        .collect();
     let mut unknown = Vec::new();
     for node in snapshot.enabled_nodes() {
         if node.kind != NodeKind::Model || !is_selected(options, &node.id) {
@@ -177,7 +182,11 @@ pub fn check_allowed_rule_names(
         }
         for name in &node.config.allowed_rules {
             let name = name.trim();
-            if Rule::parse(name).is_some() {
+            let named_elsewhere = options
+                .other_rule_names
+                .iter()
+                .any(|known| known.eq_ignore_ascii_case(name));
+            if Rule::parse(name).is_some() || named_elsewhere {
                 continue;
             }
             let nearest = s2_sql::find_nearest(name, &rule_names);

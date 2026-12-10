@@ -122,3 +122,56 @@ fn apply_chosen(text: &str, places: &[Place], scope: FixScope) -> String {
         }
     }
 }
+
+/// A fix the light bulb shows: its title, and the proven change or why it cannot be made.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FixOffer {
+    pub title: String,
+    pub plan: Result<StyleFix, FixRefusal>,
+}
+
+/// Every fix of the finding of `rule` at `offset`, proven; and, for a rule that
+/// rewrites, the fix of every place of the rule.
+pub fn offer_style_fixes(
+    world: &World,
+    file: &Path,
+    rule: StyleRule,
+    offset: usize,
+    options: &StyleOptions,
+) -> Vec<FixOffer> {
+    let Ok((view, renders)) = open_model(world, file) else {
+        return Vec::new();
+    };
+    let run = Run::start(world, &view, options, renders);
+    let place = run
+        .find(rule, &run.state)
+        .into_iter()
+        .find(|place| place.shown_at.is_some_and(|at| at.start == offset));
+    let Some(place) = place else {
+        return Vec::new();
+    };
+    let rewrites = rule.kind() != super::RuleKind::Decide;
+    let mut offers: Vec<FixOffer> = place
+        .fixes
+        .iter()
+        .enumerate()
+        .map(|(fix, placed)| {
+            let title = match rewrites {
+                true => format!("Fix: {}", placed.title),
+                false => placed.title.clone(),
+            };
+            let scope = FixScope::At { offset, fix };
+            let plan = plan_style_fix(world, file, rule, scope, options).map(|mut planned| {
+                planned.changes.title = title.clone();
+                planned
+            });
+            FixOffer { title, plan }
+        })
+        .collect();
+    if rewrites && !offers.is_empty() {
+        let title = rule.describe_fix_all_action();
+        let plan = plan_style_fix(world, file, rule, FixScope::EveryPlace, options);
+        offers.push(FixOffer { title, plan });
+    }
+    offers
+}

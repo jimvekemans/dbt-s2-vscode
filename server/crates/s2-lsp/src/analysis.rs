@@ -84,6 +84,8 @@ pub struct BufferIndex {
     pub column_edges: Vec<ColumnEdge>,
     pub problems: Vec<RenderProblem>,
     pub chunk_plan: Option<ChunkPlanView>,
+    /// The places *Refactor File* would change; what the style lens says.
+    pub style_changes: usize,
 }
 
 impl std::ops::Deref for Analysis {
@@ -228,6 +230,11 @@ impl Analysis {
             Some(buffer) => buffer.chunk_plan.as_ref(),
             None => self.index.chunk_plan(node),
         }
+    }
+
+    /// Only a model that is open has its style read.
+    pub fn style_changes(&self, node: &NodeId) -> usize {
+        self.buffer_of(node).map_or(0, |buffer| buffer.style_changes)
     }
 
     /// Why renders of the node failed.

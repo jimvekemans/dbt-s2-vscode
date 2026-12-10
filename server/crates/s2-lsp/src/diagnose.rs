@@ -14,6 +14,7 @@ use s2_lint::Rule;
 use lsp_types::Position;
 
 use crate::analysis::{Analysis, EngineFacts, Staleness};
+use crate::style::StyleState;
 use crate::buffer::{
     BufferContext, BufferOutcome, analyse_buffer_safely, compose_buffer_diagnostics,
 };
@@ -193,12 +194,18 @@ impl Diagnoser {
             .get(&self.served.file_uri(relative))
             .cloned()
             .unwrap_or_default();
+        // `dbt-s2 diagnose` reports problems; the house style is not one.
+        let style = StyleState {
+            enabled: false,
+            ..StyleState::default()
+        };
         let mut context = BufferContext {
             engine: &self.engine,
             project: &mut self.project,
             served: &self.served,
             skipped_rules: &self.skipped_rules,
             served_lint: &served_lint,
+            style: &style,
         };
         let analysed = analyse_buffer_safely(&mut context, &path, text);
         let overlay = match analysed.outcome {
@@ -299,12 +306,18 @@ impl Diagnoser {
         let path = self.served.root.join(relative);
         let uri = self.served.file_uri(relative);
         let served_lint = self.served_lint.get(&uri).cloned().unwrap_or_default();
+        // `dbt-s2 diagnose` reports problems; the house style is not one.
+        let style = StyleState {
+            enabled: false,
+            ..StyleState::default()
+        };
         let mut context = BufferContext {
             engine: &self.engine,
             project: &mut self.project,
             served: &self.served,
             skipped_rules: &self.skipped_rules,
             served_lint: &served_lint,
+            style: &style,
         };
         let analysis = analyse_buffer_safely(&mut context, &path, text);
         let mut typed = Typed {

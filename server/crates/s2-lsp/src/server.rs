@@ -74,6 +74,7 @@ use crate::format::{
 };
 use crate::hover::{HoverInput, Problems, describe_declared_name, find_card};
 use crate::lint::{prepare_chunk_lens, prepare_explain_actions};
+use crate::style::prepare_style_lens;
 use crate::live::{
     LiveState, MetaCommand, describe_connection_target, find_target, prepare_response,
     spawn_meta_worker,
@@ -102,7 +103,8 @@ use crate::protocol::{
     DocumentPosition, EditorOptions, ExplainRuleParams, FileLocation,
     FormatDocumentParams, FormatDocumentResult, GoLiveParams, ImpactReportParams,
     LintOptions, MapDirection, MapRangeParams, MappedRanges, NeighbourhoodParams,
-    NoLineage, NoLineageReason, PlaceholderInfo, PreviewParams, RuleExplanation,
+    NoLineage, NoLineageReason, PlaceholderInfo, PreviewParams, RefactorFileParams,
+    RuleExplanation,
     StatementLog, StatusParams, StatusPhase, TextAnalysedOutcome, TextAnalysedParams,
     TextPosition, TextRange, TraceLevelParams, command, method,
 };
@@ -580,7 +582,7 @@ fn handle_message(
         }
         Message::Notification(note) if note.method == method::EDITOR_OPTIONS => {
             match serde_json::from_value::<EditorOptions>(note.params) {
-                Ok(options) => apply_editor_options(connection, state, options),
+                Ok(options) => apply_editor_options(connection, state, commands, options),
                 Err(error) => {
                     let params = LogMessageParams {
                         typ: MessageType::WARNING,
@@ -640,6 +642,15 @@ fn handle_message(
                 return false;
             }
             if let Some(files) = gather_changed_files(&note) {
+                let (style_files, files): (Vec<_>, Vec<_>) = files
+                    .into_iter()
+                    .partition(|file| is_project_style_file(state, file));
+                if !style_files.is_empty() {
+                    let _ = commands.send(WorkerCommand::StyleFileChanged);
+                }
+                if files.is_empty() {
+                    return false;
+                }
                 if files.iter().any(|file| decides_shared_build(file)) {
                     state.full_reads += 1;
                 }
@@ -653,6 +664,17 @@ fn handle_message(
         Message::Response(_) => {}
     }
     false
+}
+
+/// The project's `dbt_s2.yml`, next to its `dbt_project.yml`: no model reads it, so a
+/// save of it does not read the project again.
+fn is_project_style_file(state: &State, file: &std::path::Path) -> bool {
+    let named = file.file_name().is_some_and(|name| name == s2_refactor::PROJECT_FILE_NAME);
+    named
+        && state
+            .analysis
+            .as_ref()
+            .is_none_or(|analysis| file.parent() == Some(analysis.root.as_path()))
 }
 
 /// Where the fallback target's models live comes from these two files.
@@ -1698,6 +1720,11 @@ fn dispatch(
                 .and_then(|node| analysis.chunk_plan(&node))
                 .and_then(|plan| prepare_chunk_lens(plan, uri));
             lenses.extend(chunk_lens);
+            let style_changes = find_node_of_uri(analysis, uri)
+                .map_or(0, |node| analysis.style_changes(&node));
+            if state.editor.style.enabled {
+                lenses.extend(prepare_style_lens(style_changes, uri));
+            }
             reply(view.lenses_forward(lenses))
         }
         other => Err(Refusal::Plain(
@@ -1708,16 +1735,25 @@ fn dispatch(
 }
 
 fn explain_rule(name: &str) -> Answer {
-    let Some(rule) = Rule::parse(name) else {
-        let known: Vec<&str> = Rule::ALL.iter().map(|rule| rule.id()).collect();
-        let message =
-            format!("unknown rule {name:?}; the rules are: {}", known.join(", "));
-        return Err(Refusal::Plain(ErrorCode::InvalidParams, message));
-    };
-    reply(RuleExplanation {
-        rule: rule.id().to_string(),
-        text: s2_lint::explain_rule(rule).to_string(),
-    })
+    if let Some(rule) = Rule::parse(name) {
+        return reply(RuleExplanation {
+            rule: rule.id().to_string(),
+            text: s2_lint::explain_rule(rule).to_string(),
+        });
+    }
+    if let Some(rule) = s2_refactor::StyleRule::parse(name) {
+        return reply(RuleExplanation {
+            rule: rule.id().to_string(),
+            text: s2_refactor::explain_style_rule(rule),
+        });
+    }
+    let known: Vec<&str> = Rule::ALL
+        .iter()
+        .map(|rule| rule.id())
+        .chain(s2_refactor::StyleRule::ALL.iter().map(|rule| rule.id()))
+        .collect();
+    let message = format!("unknown rule {name:?}; the rules are: {}", known.join(", "));
+    Err(Refusal::Plain(ErrorCode::InvalidParams, message))
 }
 
 fn parse<T: DeserializeOwned>(request: &Request) -> Result<T, Refusal> {
@@ -2860,12 +2896,17 @@ fn ask_to_refresh(connection: &Connection, state: &mut State, method: &str) {
 fn apply_editor_options(
     connection: &Connection,
     state: &mut State,
+    commands: &crossbeam_channel::Sender<WorkerCommand>,
     options: EditorOptions,
 ) {
     let hints_changed = options.inlay_hints != state.editor.inlay_hints;
+    let style_changed = options.style != state.editor.style;
     state.editor = options;
     if hints_changed {
         refresh_inlay_hints(connection, state);
+    }
+    if style_changed {
+        let _ = commands.send(WorkerCommand::StyleEnabled(state.editor.style.enabled));
     }
 }
 
@@ -3762,6 +3803,7 @@ fn is_refactor_request(request: &Request) -> bool {
         Rename::METHOD,
         WillRenameFiles::METHOD,
         CodeActionRequest::METHOD,
+        method::REFACTOR_FILE,
     ]
     .contains(&request.method.as_str())
 }
@@ -3793,12 +3835,17 @@ fn start_refactor(
     }
     let cancel = Arc::new(AtomicBool::new(false));
     state.refactors.insert(id.clone(), (kind, cancel.clone()));
+    let connectivity = match state.live.phase {
+        ConnectionPhase::Live => s2_refactor::Connectivity::Live,
+        _ => s2_refactor::Connectivity::Offline,
+    };
     let job = RefactorJob {
         id,
         ask,
         on_screen: gather_open_texts(state, &analysis),
         analysis,
         cancel,
+        connectivity,
     };
     let _ = commands.send(WorkerCommand::Refactor(Box::new(job)));
 }
@@ -3841,6 +3888,11 @@ fn read_refactor_ask(
                 new_name: rename.new_name,
             }
         }
+        method::REFACTOR_FILE => {
+            let file: RefactorFileParams =
+                serde_json::from_value(params).map_err(invalid)?;
+            RefactorAsk::File { uri: file.uri }
+        }
         WillRenameFiles::METHOD => {
             let renames: RenameFilesParams =
                 serde_json::from_value(params).map_err(invalid)?;
@@ -3867,6 +3919,7 @@ fn read_refactor_ask(
         RefactorAsk::CodeActions { params, .. } => {
             Some(params.text_document.uri.to_string())
         }
+        RefactorAsk::File { uri } => Some(uri.clone()),
         RefactorAsk::RenameFiles(_) => None,
     };
     let renames = matches!(
@@ -3938,7 +3991,9 @@ fn is_planned_edit_made(
 /// Before the project is read, and for scratch SQL: no rename, the quick fixes alone.
 fn answer_without_project(id: RequestId, ask: RefactorAsk, why: String) -> Response {
     match ask {
-        RefactorAsk::PrepareRename { .. } | RefactorAsk::Rename { .. } => {
+        RefactorAsk::PrepareRename { .. }
+        | RefactorAsk::Rename { .. }
+        | RefactorAsk::File { .. } => {
             Response::new_err(id, ErrorCode::RequestFailed as i32, why)
         }
         RefactorAsk::RenameFiles(_) => Response::new_ok(id, Value::Null),
