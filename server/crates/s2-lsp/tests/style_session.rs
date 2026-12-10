@@ -62,6 +62,10 @@ const TESTS: &[Test] = &[
         a_change_of_the_file_applies_on_save,
     ),
     (
+        "the_lens_is_asked_for_again_when_what_the_style_finds_moves",
+        the_lens_is_asked_for_again_when_what_the_style_finds_moves,
+    ),
+    (
         "refactor_file_answers_a_thousand_lines_in_two_seconds_and_the_findings_do_not_wait_for_it",
         refactor_file_answers_a_thousand_lines_in_two_seconds_and_the_findings_do_not_wait_for_it,
     ),
@@ -203,6 +207,8 @@ struct Client {
     next_id: i32,
     notifications: Vec<Notification>,
     responses: Vec<Response>,
+    /// How many times the server asked for the lenses again.
+    lens_refreshes: usize,
     server: Option<JoinHandle<()>>,
 }
 
@@ -238,6 +244,7 @@ impl Client {
             next_id: 0,
             notifications: Vec::new(),
             responses: Vec::new(),
+            lens_refreshes: 0,
             server: Some(server),
         };
         let initialization = json!({
@@ -248,7 +255,8 @@ impl Client {
         });
         client.request(
             "initialize",
-            json!({"processId": null, "rootUri": null, "capabilities": {},
+            json!({"processId": null, "rootUri": null,
+                   "capabilities": {"workspace": {"codeLens": {"refreshSupport": true}}},
                    "initializationOptions": initialization}),
         );
         client.notify("initialized", json!({}));
@@ -279,6 +287,9 @@ impl Client {
         match message {
             Message::Notification(note) => self.notifications.push(note),
             Message::Request(request) => {
+                if request.method == "workspace/codeLens/refresh" {
+                    self.lens_refreshes += 1;
+                }
                 let response = Response::new_ok(request.id.clone(), Value::Null);
                 self.send(response.into());
             }
@@ -900,6 +911,42 @@ fn refactor_file_answers_a_thousand_lines_in_two_seconds_and_the_findings_do_not
     assert!(
         answered < Duration::from_secs(2),
         "Refactor File took {answered:?}"
+    );
+    client.shutdown();
+}
+
+fn the_lens_is_asked_for_again_when_what_the_style_finds_moves() {
+    let mut client = Client::start("refresh", &[], json!({}));
+    let text = client.open("models/marts/customer_orders.sql");
+    client.wait_for_analysis("models/marts/customer_orders.sql");
+    let after_open = client.lens_refreshes;
+    assert!(
+        after_open >= 1,
+        "the first analysis gives the lens its count"
+    );
+    // The text on screen no longer has its `nvl`: one place fewer for the lens to count.
+    let uri = client.uri("models/marts/customer_orders.sql");
+    let changed = text.replacen("nvl(", "coalesce(", 1);
+    client.notify(
+        "textDocument/didChange",
+        json!({"textDocument": {"uri": uri, "version": 2},
+               "contentChanges": [{"text": changed}]}),
+    );
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while client.lens_refreshes == after_open {
+        assert!(
+            Instant::now() < deadline,
+            "the lens was not asked for again"
+        );
+        client.receive();
+    }
+    assert_eq!(
+        client
+            .lenses("models/marts/customer_orders.sql")
+            .iter()
+            .filter(|t| t.starts_with("House style"))
+            .count(),
+        1
     );
     client.shutdown();
 }

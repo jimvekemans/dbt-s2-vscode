@@ -892,6 +892,15 @@ fn apply_buffer_report(
     }
     let uri = report.uri.clone();
     let outcome = describe_text_outcome(&report.outcome);
+    let style_before = state
+        .buffers
+        .get(&uri)
+        .and_then(|buffer| buffer.analysed.as_ref())
+        .map(|analysed| analysed.buffer.style_changes);
+    let style_after = match &report.outcome {
+        BufferOutcome::Analysed { buffer, .. } => Some(buffer.style_changes),
+        _ => None,
+    };
     let buffer = state.buffers.entry(uri.clone()).or_default();
     match report.outcome {
         BufferOutcome::Analysed {
@@ -956,6 +965,10 @@ fn apply_buffer_report(
         scratch: is_scratch_sql(state, &uri),
     };
     send_text_analysed(connection, analysed);
+    // The style lens follows the analysis: it is asked for again when its count moved.
+    if style_after.is_some() && style_before != style_after {
+        refresh_code_lenses(connection, state);
+    }
     match state.buffers.contains_key(&uri) {
         true => publish_buffer_diagnostics(
             connection,
