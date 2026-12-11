@@ -26,6 +26,14 @@ const TESTS: &[Test] = &[
         refactor_file_answers_with_the_golden_text_report_and_message,
     ),
     (
+        "refactor_file_writes_the_golden_pair_in_the_macro_style",
+        refactor_file_writes_the_golden_pair_in_the_macro_style,
+    ),
+    (
+        "a_model_in_the_macro_style_gets_its_entries_added",
+        a_model_in_the_macro_style_gets_its_entries_added,
+    ),
+    (
         "a_place_in_a_block_and_a_place_a_macro_writes_are_left_with_their_reasons",
         a_place_in_a_block_and_a_place_a_macro_writes_are_left_with_their_reasons,
     ),
@@ -528,7 +536,7 @@ fn refactor_file_answers_with_the_golden_text_report_and_message() {
     assert_eq!(answer["report"], golden("report", 0));
     assert_eq!(
         (answer["places"].as_u64(), answer["rules"].as_u64()),
-        (Some(16), Some(8))
+        (Some(19), Some(11))
     );
     let before = client.text("models/marts/customer_orders.sql");
     let after = apply_workspace_edit(&before, &answer["edit"]);
@@ -543,12 +551,71 @@ fn refactor_file_answers_with_the_golden_text_report_and_message() {
     let group = annotations.values().next().unwrap();
     assert_eq!(
         group["label"],
-        "Refactor File to the house style: 16 changes by 8 rules"
+        "Refactor File to the house style: 19 changes by 11 rules"
     );
-    assert_eq!(group["description"], "16 changes by 8 rules");
+    assert_eq!(group["description"], "19 changes by 11 rules");
     assert_eq!(group["needsConfirmation"], true);
     // Nothing was written.
     assert_eq!(client.text("models/marts/customer_orders.sql"), before);
+    client.shutdown();
+}
+
+fn fixture_text(relative: &str) -> String {
+    std::fs::read_to_string(fixtures().join(relative)).unwrap()
+}
+
+fn refactor_file_writes_the_golden_pair_in_the_macro_style() {
+    let project_file = fixture_text("edit/style/dbt_s2_macro.yml");
+    let mut client =
+        Client::start("golden_macro", &[("dbt_s2.yml", &project_file)], json!({}));
+    let model = "models/marts/customer_orders.sql";
+    client.open(model);
+    client.wait_for_analysis(model);
+    let lenses = client.lenses(model);
+    let answer = client.refactor_file(model);
+    assert_eq!(answer["outcome"], "changes", "{answer}");
+    let after = apply_workspace_edit(&client.text(model), &answer["edit"]);
+    assert_eq!(
+        after,
+        fixture_text("edit/style/customer_orders.macro.after.sql")
+    );
+    assert_eq!(
+        (answer["places"].as_u64(), answer["rules"].as_u64()),
+        (Some(19), Some(11))
+    );
+    assert!(
+        lenses.contains(&"House style · 19 changes".to_string()),
+        "{lenses:?}"
+    );
+    client.shutdown();
+}
+
+fn a_model_in_the_macro_style_gets_its_entries_added() {
+    let project_file = fixture_text("edit/style/dbt_s2_macro.yml");
+    let model = "models/marts/macro_many_lines.sql";
+    let before = fixture_text("edit/style/imports/macro_many_lines.before.sql");
+    let mut client = Client::start(
+        "entries",
+        &[("dbt_s2.yml", &project_file), (model, &before)],
+        json!({}),
+    );
+    client.open(model);
+    let answer = client.refactor_file(model);
+    assert_eq!(answer["outcome"], "changes", "{answer}");
+    let after = apply_workspace_edit(&before, &answer["edit"]);
+    assert_eq!(
+        after,
+        fixture_text("edit/style/imports/macro_many_lines.after.sql"),
+        "{}",
+        answer["report"]
+    );
+    assert!(
+        answer["report"].as_str().unwrap().contains(
+            "imports-first      2   `ref` and `source` are read in imports at the top"
+        ),
+        "{}",
+        answer["report"]
+    );
     client.shutdown();
 }
 
@@ -562,9 +629,11 @@ fn a_place_in_a_block_and_a_place_a_macro_writes_are_left_with_their_reasons() {
         &client.text("models/marts/order_blocks.sql"),
         &answer["edit"],
     );
+    // The block moved into the CTE `final` as it is, every line by one indent.
     assert!(
-        after
-            .contains("{% if target.name == 'dev' %}\n    nvl(o.amount, 0) as amount,"),
+        after.contains(
+            "        {% if target.name == 'dev' %}\n        nvl(o.amount, 0) as amount,"
+        ),
         "{after}"
     );
     assert!(
@@ -593,11 +662,11 @@ fn an_open_model_gets_hints_a_lens_and_the_fixes_of_the_light_bulb() {
         .iter()
         .filter(|d| d["source"] == "dbt S2")
         .collect();
-    assert_eq!(style.len(), 16, "{style:?}");
+    assert_eq!(style.len(), 19, "{style:?}");
     assert!(style.iter().all(|d| d["severity"] == 4), "hints: {style:?}");
     let lenses = client.lenses("models/marts/customer_orders.sql");
     assert!(
-        lenses.contains(&"House style · 16 changes".to_string()),
+        lenses.contains(&"House style · 19 changes".to_string()),
         "{lenses:?}"
     );
     let coalesce = style.iter().find(|d| has_code(d, "coalesce")).unwrap();
@@ -866,7 +935,7 @@ fn a_change_of_the_file_applies_on_save() {
     let report = after["report"].as_str().unwrap();
     assert!(!report.contains("comment-remove"), "{report}");
     assert!(!report.contains("alias-as"), "{report}");
-    assert!(report.contains("Changed (6 places, 6 rules)"), "{report}");
+    assert!(report.contains("Changed (10 places, 9 rules)"), "{report}");
     client.shutdown();
 }
 
@@ -907,7 +976,7 @@ fn refactor_file_answers_a_thousand_lines_in_two_seconds_and_the_findings_do_not
         found.len()
     );
     assert_eq!(answer["outcome"], "changes", "{}", answer["report"]);
-    assert_eq!(answer["places"], 1992);
+    assert_eq!(answer["places"], 1994);
     assert!(
         answered < Duration::from_secs(2),
         "Refactor File took {answered:?}"
