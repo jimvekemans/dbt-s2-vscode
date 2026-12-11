@@ -4497,7 +4497,14 @@ async function styleChecks() {
     const actions = await vscode.commands.executeCommand("vscode.executeCodeActionProvider", ed.document.uri, hint.range);
     const titles = actions.map((a) => a.title).sort();
     check(
-      JSON.stringify(titles.filter((t) => /coalesce/.test(t))) === JSON.stringify(["Explain coalesce", "Fix all coalesce in this file", "Fix: write `coalesce`"]),
+      JSON.stringify(titles.filter((t) => /coalesce/.test(t))) ===
+        JSON.stringify([
+          "Explain coalesce",
+          "Fix all coalesce in this file",
+          "Fix: write `coalesce`",
+          "Turn off coalesce for this project (dbt_s2.yml)",
+          "Turn off coalesce in this workspace's settings",
+        ]),
       `actions ${JSON.stringify(titles)}`,
     );
     await vscode.commands.executeCommand("editor.action.quickFix");
@@ -4546,10 +4553,10 @@ async function styleChecks() {
     const problems = await waitFor(
       () => {
         const found = vscode.languages.getDiagnostics(vscode.Uri.file(file)).filter((d) => d.source === "dbt S2");
-        return found.length === 15 ? found : undefined;
+        return found.length === 14 ? found : undefined;
       },
       30000,
-      "15 problems in dbt_s2.yml",
+      "14 problems in dbt_s2.yml",
     );
     const doc = await vscode.workspace.openTextDocument(file);
     await vscode.window.showTextDocument(doc, { viewColumn: vscode.ViewColumn.One, preview: false });
@@ -4563,7 +4570,7 @@ async function styleChecks() {
     // A saved file that is right: no problem, and `off` applies to the open model.
     await open(CHECKS);
     await waitFor(() => styleProblems(CHECKS).some((d) => d.code === "coalesce"), 30000, "the coalesce hint");
-    fs.writeFileSync(file, "style:\n  off: [coalesce]\n");
+    fs.writeFileSync(file, "rules:\n  coalesce: off\n");
     await waitFor(() => vscode.languages.getDiagnostics(vscode.Uri.file(file)).length === 0, 30000, "no problem in dbt_s2.yml");
     await waitFor(() => !styleProblems(CHECKS).some((d) => d.code === "coalesce"), 30000, "no coalesce hint after the save");
     fs.writeFileSync(file, saved);
@@ -4649,10 +4656,10 @@ async function styleChecks() {
     const settingsFile = path.join(root(), "dbt_s2.yml");
     const saved = fs.readFileSync(settingsFile, "utf8");
     const checksText = fs.readFileSync(path.join(root(), CHECKS), "utf8");
-    // The settings of the golden "report of a project's decision": the structure rules off, three rules decided.
+    // The settings of the golden "report of a project's decision": the structure rules off, three rules on `fix`.
     fs.writeFileSync(
       settingsFile,
-      `${saved.trimEnd()}\n  off: [imports-first, subquery-to-cte, final-cte, qualify-columns]\n  decided: [length-bytes, pipes-concat, comma-join]\n`,
+      `${saved.trimEnd()}\nrules:\n  imports-first: off\n  subquery-to-cte: off\n  final-cte: off\n  qualify-columns: off\n  length-bytes: fix\n  pipes-concat: fix\n  comma-join: fix\n`,
     );
     let decided;
     try {
@@ -4722,6 +4729,304 @@ async function styleChecks() {
     check(labels.includes("dbt S2: Explain Rule") && !labels.some((l) => /Explain Lint Rule/.test(l)), `palette rows ${JSON.stringify(labels)}`);
     fs.rmSync(path.join(root(), ONLY));
     return { decidedShot: decided, nothingShot, nothingReportShot, paletteShot, message, labels };
+  });
+
+  // ---- the rules of a project: the places, their order, and the commands that show and change them ----
+
+  const FILE = () => path.join(root(), "dbt_s2.yml");
+  const rules = () => vscode.workspace.getConfiguration("dbtS2");
+  const aliasHints = (file) => styleProblems(file).filter((d) => d.code === "alias-as");
+  const showRulesText = async () => (await server().request("dbtS2/showRules")).markdown;
+  /** The rule's row of Show Rules: its state, the place that named it, what it says. */
+  const ruleRow = async (rule) => (await showRulesText()).split("\n").find((line) => line.startsWith(`| ${rule} |`));
+  /** Every setting of the rules put back, whatever a step did to them. */
+  async function putRulesBack(saved) {
+    await rules().update("rules", undefined, vscode.ConfigurationTarget.Workspace);
+    await rules().update("rules", undefined, vscode.ConfigurationTarget.Global);
+    fs.writeFileSync(FILE(), saved);
+    await waitFor(() => aliasHints(MODEL).length === 8, 30000, "the eight hints of alias-as again");
+  }
+
+  await step("style 12: Show Rules opens a document that says which place named each rule", async () => {
+    await open(MODEL);
+    const shown = await server().request("dbtS2/showRules");
+    check(shown.title === "Rules of style_vault", `title ${shown.title}`);
+    for (const row of [
+      "| join-type | on | built in | `join` is written `inner join` |",
+      "| remove_comments_starting_with | `Migrated from:` | dbt_s2.yml, line 3 |",
+      "| avoid_functions | `str_to_date` | dbt_s2.yml, line 5 |",
+    ]) check(shown.markdown.includes(row), `Show Rules lacks ${row}`);
+    await vscode.commands.executeCommand("dbtS2.showRules");
+    const text = await waitFor(
+      async () =>
+        cdp.evaluate(
+          cdp.isMarkdownPreview,
+          "(() => { const f = document.getElementById('active-frame'); return (f && f.contentDocument && f.contentDocument.body) ? f.contentDocument.body.innerText : ''; })()",
+        ).then((found) => (/Rules of style_vault/.test(found ?? "") ? found : undefined), () => undefined),
+      30000,
+      "the Show Rules preview",
+    );
+    await sleep(1000);
+    const shotName = shot("style 12 Show Rules");
+    check(/join-type/.test(text) && /built in/.test(text) && /dbt_s2\.yml, line 3/.test(text), "the preview lacks the rows");
+    // The preview stays open: step 13 asks for Show Rules again, and the open one must show the new text.
+    return { title: shown.title, lines: shown.markdown.split("\n").length, previewLines: text.split("\n").length, shot: shotName };
+  });
+
+  await step("style 13: a rule turned off in the workspace's settings: its hints and its place in the lens are gone within 2 s, nothing restarts", async () => {
+    await open(MODEL);
+    await waitFor(() => aliasHints(MODEL).length === 8, 30000, "the eight hints of alias-as");
+    const restartsBefore = api.projects.restarts.length;
+    const started = Date.now();
+    await rules().update("rules", { "alias-as": "off" }, vscode.ConfigurationTarget.Workspace);
+    const written = Date.now() - started;
+    await waitFor(() => aliasHints(MODEL).length === 0, 10000, "no hint of alias-as");
+    const took = Date.now() - started;
+    await waitFor(async () => (await lensTitles(MODEL)).includes(styleGolden("lens", 0).replace("19", "11")), 10000, "the lens without alias-as");
+    const lensOnScreen = async () =>
+      (await cdp.workbench("[...document.querySelectorAll('.codelens-decoration a')].map(a => a.innerText.trim())")) ?? [];
+    await waitFor(async () => (await lensOnScreen()).includes(styleGolden("lens", 0).replace("19", "11")), 15000, "the lens on the screen without alias-as");
+    await sleep(500);
+    const shotName = shot("style 13 alias-as off in the workspace's settings");
+    check(took < 2000, `the hints went ${took} ms after the setting changed`);
+    const answer = await server().request("dbtS2/refactorFile", { uri: fileUri(MODEL).toString() });
+    check(!answer.report.includes("alias-as"), "Refactor File still writes alias-as");
+    check(api.projects.restarts.length === restartsBefore, "the server was restarted");
+    const row = await ruleRow("alias-as");
+    check(/^\| alias-as \| off \| the workspace's settings \|/.test(row), `Show Rules: ${row}`);
+    await rules().update("rules", undefined, vscode.ConfigurationTarget.Workspace);
+    await waitFor(() => aliasHints(MODEL).length === 8, 10000, "the hints of alias-as again");
+    return { settingWrittenAfterMs: written, hintsGoneAfterMs: took, row, shot: shotName };
+  });
+
+  await step("style 14: dbt_s2.yml says the opposite of your user settings, and the file wins, and a message says so once", async () => {
+    const saved = fs.readFileSync(FILE(), "utf8");
+    await open(MODEL);
+    try {
+      fs.writeFileSync(FILE(), `rules:\n  alias-as: on\n${saved}`);
+      await sleep(1500);
+      await clearNotifications();
+      const started = Date.now();
+      await rules().update("rules", { "alias-as": "off" }, vscode.ConfigurationTarget.Global);
+      const said = await waitFor(
+        async () => (await notifications()).find((text) => text.startsWith("`alias-as` stays on in style_vault")),
+        15000,
+        "the message that the setting changes nothing",
+      );
+      const sayingAfterMs = Date.now() - started;
+      check(
+        said.includes("dbt_s2.yml names it, and the project file wins over your user settings."),
+        `the message: ${said}`,
+      );
+      // The list draws a new notification twice for a moment; the second reading is the settled one.
+      await notifications();
+      const listed = await notifications();
+      const copies = listed.filter((text) => text === said).length;
+      check(copies === 1, `the message stands ${copies} times in the notification centre: ${JSON.stringify(listed)}`);
+      await vscode.commands.executeCommand("notifications.showList");
+      await sleep(800);
+      const messageShot = shot("style 14 the message: the file wins over your user settings");
+      await vscode.commands.executeCommand("notifications.hideList");
+      check(aliasHints(MODEL).length === 8, "the user's setting took the hints away, though the file names the rule");
+      const row = await ruleRow("alias-as");
+      check(/^\| alias-as \| on \| dbt_s2\.yml, line 2 \|.*Your user settings say off\./.test(row), `Show Rules: ${row}`);
+      // The message offers Show Rules; the setting is read again without a change: nothing more is said.
+      await clearNotifications();
+      await rules().update("rules", { "alias-as": "off", "coalesce": "on" }, vscode.ConfigurationTarget.Global);
+      await sleep(1500);
+      check(!(await notifications()).some((text) => text.startsWith("`alias-as` stays")), "the same sentence was said twice");
+      // The file without the line: your own setting names the rule, and wins over the built-in state.
+      fs.writeFileSync(FILE(), saved);
+      await waitFor(() => aliasHints(MODEL).length === 0, 15000, "no hint of alias-as once the file does not name it");
+      const afterShot = shot("style 14 the file without the line: the user setting holds");
+      return { sayingAfterMs, said, row, messageShot, afterShot };
+    } finally {
+      await putRulesBack(saved);
+    }
+  });
+
+  await step("style 15: the workspace's settings win over dbt_s2.yml", async () => {
+    const saved = fs.readFileSync(FILE(), "utf8");
+    await open(MODEL);
+    try {
+      fs.writeFileSync(FILE(), `rules:\n  alias-as: on\n${saved}`);
+      await sleep(1500);
+      check(aliasHints(MODEL).length === 8, "the file names alias-as on");
+      await rules().update("rules", { "alias-as": "off" }, vscode.ConfigurationTarget.Workspace);
+      await waitFor(() => aliasHints(MODEL).length === 0, 10000, "no hint of alias-as: the workspace wins");
+      const row = await ruleRow("alias-as");
+      check(/^\| alias-as \| off \| the workspace's settings \|.*dbt_s2\.yml, line 2, says on\./.test(row), `Show Rules: ${row}`);
+      await vscode.commands.executeCommand("dbtS2.showRules");
+      const previewRow = await waitFor(
+        () =>
+          cdp
+            .evaluate(
+              cdp.isMarkdownPreview,
+              `(() => { const f = document.getElementById('active-frame'); const d = f && f.contentDocument;
+                const row = d && [...d.querySelectorAll('tr')].find((tr) => tr.innerText.trim().startsWith('alias-as'));
+                return row ? row.innerText.replace(/\\s+/g, ' ').trim() : ''; })()`,
+            )
+            .then((text) => (/ off the workspace's settings/.test(text ?? "") ? text : undefined), () => undefined),
+        20000,
+        "the open preview to show alias-as off",
+      );
+      const shotName = shot("style 15 Show Rules: the workspace's settings win over dbt_s2.yml");
+      await vscode.commands.executeCommand("workbench.action.closeActiveEditor");
+      return { row, previewRow, shot: shotName };
+    } finally {
+      await putRulesBack(saved);
+    }
+  });
+
+  await step("style 16: the Settings editor on dbtS2.rules", async () => {
+    await vscode.commands.executeCommand("workbench.action.openSettings", "@id:dbtS2.rules");
+    const listed = await waitFor(
+      async () => {
+        const text = await cdp.workbench("document.querySelector('.settings-editor') ? document.querySelector('.settings-editor').innerText : ''");
+        return /dbt S2/.test(text ?? "") && /rules/i.test(text ?? "") ? text : undefined;
+      },
+      30000,
+      "dbtS2.rules in the Settings editor",
+    );
+    await sleep(1000);
+    const listShot = shot("style 16 the Settings editor on dbtS2.rules");
+    // What a click on Add Item offers: the rules, with their descriptions? A real click, then typing.
+    const button = await cdp.workbench(`(() => {
+      const found = [...document.querySelectorAll('.settings-editor .monaco-button')].find((b) => /add item/i.test(b.innerText));
+      if (!found) return null;
+      const box = found.getBoundingClientRect();
+      return { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+    })()`);
+    let offered = "";
+    let addShot = "no Add Item button";
+    let typedShot = "";
+    let valueOptions = {};
+    let valueShot = "";
+    if (button) {
+      await cdp.click(button.x, button.y);
+      await sleep(1000);
+      addShot = shot("style 16 Add Item on dbtS2.rules, before typing");
+      await cdp.type("join");
+      await sleep(1500);
+      typedShot = shot("style 16 Add Item on dbtS2.rules, after typing join");
+      offered = (await cdp.workbench(`(() => {
+        const rows = [...document.querySelectorAll('.suggest-widget .monaco-list-row, .settings-editor .setting-list-object-row .monaco-select-box, .settings-editor input')]
+          .map((e) => (e.innerText || e.value || '').trim()).filter(Boolean);
+        return rows.slice(0, 20).join(' | ');
+      })()`)) ?? "";
+      // A rule to decide with one fix is offered the state `fix` too; the other rules are not.
+      const choose = (rule) =>
+        cdp.workbench(`(() => {
+          const item = document.querySelector('.settings-editor select');
+          if (!item) return false;
+          item.value = ${JSON.stringify(rule)};
+          item.dispatchEvent(new Event('change', { bubbles: true }));
+          return true;
+        })()`);
+      const statesOffered = () =>
+        cdp.workbench(`(() => {
+          const value = [...document.querySelectorAll('.settings-editor select')][1];
+          return value ? [...value.options].map((o) => o.value || o.text).join(', ') : 'no select';
+        })()`);
+      valueOptions = {};
+      for (const rule of ["length-bytes", "union-distinct"]) {
+        await choose(rule);
+        await sleep(800);
+        valueOptions[rule] = await statesOffered();
+      }
+      valueShot = shot("style 16 Add Item on dbtS2.rules, union-distinct chosen");
+      await escape();
+    }
+    await vscode.commands.executeCommand("workbench.action.closeActiveEditor");
+    return { listed: listed.split("\n").filter(Boolean).slice(0, 12).join(" / "), listShot, clicked: button !== null, offered, valueOptions, addShot, typedShot, valueShot };
+  });
+
+  await step("style 17: Create dbt_s2.yml in a project without one writes the rules as they are, and never overwrites", async () => {
+    const saved = fs.readFileSync(FILE(), "utf8");
+    const kept = `${FILE()}.kept`;
+    await open(MODEL);
+    try {
+      fs.renameSync(FILE(), kept);
+      await rules().update("rules", { "join-type": "off" }, vscode.ConfigurationTarget.Workspace);
+      await waitFor(() => styleProblems(MODEL).every((d) => d.code !== "join-type"), 15000, "the hint of join-type gone");
+      await clearNotifications();
+      await vscode.commands.executeCommand("dbtS2.createProjectFile");
+      await waitFor(() => fs.existsSync(FILE()), 15000, "the file");
+      const text = fs.readFileSync(FILE(), "utf8");
+      check(text.startsWith("# dbt S2: the checks and the house style of this project.\n"), "the header");
+      check(text.includes("  join-type: off            # `join` is written `inner join` (was off in the workspace's settings)\n"), "the rule off in the workspace");
+      check(text.includes("  alias-as: on              # an alias is introduced with `as`\n"), "alias-as");
+      check(/\nstyle:\n  final_cte: final /.test(text), "the values");
+      const editor = await waitFor(() => vscode.window.visibleTextEditors.find((e) => e.document.uri.fsPath === FILE()), 15000, "the file open");
+      await sleep(1200);
+      const createdShot = shot("style 17 Create dbt_s2.yml in a project without one");
+      const said = await waitFor(async () => (await notifications()).find((t) => t.startsWith("Created dbt_s2.yml")), 15000, "the message");
+      await clearNotifications();
+      fs.writeFileSync(FILE(), `${text}# mine\n`);
+      await vscode.commands.executeCommand("dbtS2.createProjectFile");
+      const again = await waitFor(async () => (await notifications()).find((t) => t.startsWith("dbt_s2.yml is already there")), 15000, "the message that it is there");
+      check(fs.readFileSync(FILE(), "utf8") === `${text}# mine\n`, "the file was written over");
+      const againShot = shot("style 17 Create dbt_s2.yml again: it is already there");
+      check(editor.document.uri.fsPath === FILE(), "the file is open");
+      return { lines: text.split("\n").length, said, again, createdShot, againShot };
+    } finally {
+      await rules().update("rules", undefined, vscode.ConfigurationTarget.Workspace);
+      const created = vscode.workspace.textDocuments.find((d) => d.uri.fsPath === FILE());
+      if (created) {
+        await vscode.window.showTextDocument(created, { preview: false });
+        await vscode.commands.executeCommand("workbench.action.revertAndCloseActiveEditor");
+      }
+      fs.rmSync(kept, { force: true });
+      fs.writeFileSync(FILE(), saved);
+      await waitFor(() => aliasHints(MODEL).length === 8 && styleProblems(MODEL).some((d) => d.code === "join-type"), 30000, "the hints as they were");
+    }
+  });
+
+  await step("style 18: the light bulb turns a rule off for the project, and in the workspace's settings", async () => {
+    const saved = fs.readFileSync(FILE(), "utf8");
+    try {
+      const ed = await open(CHECKS);
+      const hint = await waitFor(() => styleProblems(CHECKS).find((d) => d.code === "coalesce"), 60000, "the hint on ifnull");
+      ed.selection = new vscode.Selection(hint.range.start, hint.range.start);
+      ed.revealRange(hint.range, vscode.TextEditorRevealType.InCenter);
+      await focusEditor();
+      const actions = await vscode.commands.executeCommand("vscode.executeCodeActionProvider", ed.document.uri, hint.range);
+      const titles = actions.map((a) => a.title).filter((t) => /coalesce/.test(t));
+      check(titles.includes("Turn off coalesce for this project (dbt_s2.yml)"), `actions ${JSON.stringify(titles)}`);
+      check(titles.includes("Turn off coalesce in this workspace's settings"), `actions ${JSON.stringify(titles)}`);
+      await vscode.commands.executeCommand("editor.action.quickFix");
+      await sleep(1500);
+      const menuShot = shot("style 18 the light bulb: Turn off for this project, and in the workspace's settings");
+      await escape();
+      // For this project: one line in the file, saved, and the hints go.
+      const project = actions.find((a) => a.title === "Turn off coalesce for this project (dbt_s2.yml)");
+      const started = Date.now();
+      await vscode.commands.executeCommand(project.command.command, ...project.command.arguments);
+      await waitFor(() => !styleProblems(CHECKS).some((d) => d.code === "coalesce"), 15000, "no hint of coalesce");
+      const projectMs = Date.now() - started;
+      const written = fs.readFileSync(FILE(), "utf8");
+      check(written === `${saved}\nrules:\n  coalesce: off\n`, `the file reads\n${written}`);
+      check(written.split("\n").length === saved.split("\n").length + 3, "one line under rules:, and rules: itself");
+      await open("dbt_s2.yml");
+      await sleep(800);
+      const fileShot = shot("style 18 dbt_s2.yml after Turn off for this project");
+      await open(CHECKS);
+      fs.writeFileSync(FILE(), saved);
+      await waitFor(() => styleProblems(CHECKS).some((d) => d.code === "coalesce"), 15000, "the hint again");
+      // In the workspace's settings.
+      const workspace = actions.find((a) => a.title === "Turn off coalesce in this workspace's settings");
+      const startedAgain = Date.now();
+      await vscode.commands.executeCommand(workspace.command.command, ...workspace.command.arguments);
+      await waitFor(() => !styleProblems(CHECKS).some((d) => d.code === "coalesce"), 15000, "no hint of coalesce");
+      const workspaceMs = Date.now() - startedAgain;
+      const value = rules().inspect("rules")?.workspaceValue;
+      check(JSON.stringify(value) === JSON.stringify({ coalesce: "off" }), `dbtS2.rules of the workspace: ${JSON.stringify(value)}`);
+      return { titles, projectMs, workspaceMs, written, menuShot, fileShot };
+    } finally {
+      await rules().update("rules", undefined, vscode.ConfigurationTarget.Workspace);
+      fs.writeFileSync(FILE(), saved);
+      await waitFor(() => styleProblems(CHECKS).some((d) => d.code === "coalesce"), 30000, "the hint as it was");
+    }
   });
 }
 

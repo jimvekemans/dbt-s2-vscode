@@ -46,6 +46,8 @@ export class ReportDocuments implements vscode.TextDocumentContentProvider, vsco
     const file = path.join(dir, `${title.replace(/\s*[\\/:*?"<>|]+\s*/g, " ")}.md`);
     await fs.promises.writeFile(file, options.openLinks ? openableLinks(markdown, projectDir, dir) : markdown);
     await vscode.commands.executeCommand("markdown.showPreview", vscode.Uri.file(file));
+    // A preview that is open already shows the text it had, though the file changed.
+    await vscode.commands.executeCommand("markdown.preview.refresh");
   }
 
   dispose(): void {

@@ -18,7 +18,9 @@
 #   scripts/e2e.sh rename          # F2, the preview, file renames and the light bulb of changes.md,
 #                                  # on a copy of rename_vault
 #   scripts/e2e.sh style           # the house style: the lens, Refactor File and its preview, the report,
-#                                  # the findings and their fixes, dbt_s2.yml, on a copy of style_vault
+#                                  # the findings and their fixes, dbt_s2.yml, the rules of a project (Show Rules,
+#                                  # the places and their order, Create dbt_s2.yml, the light bulb's Turn off),
+#                                  # on a copy of style_vault
 #   E2E_CORPUS=/path/to/project E2E_CORPUS_SCENES=/a.json:/b.json scripts/e2e.sh corpus
 #                                  # a real project, mounted read-only, cold then warm start
 #   server/scripts/fixture-warehouse.sh run --as ro -- scripts/e2e.sh live
