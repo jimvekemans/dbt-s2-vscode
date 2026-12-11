@@ -176,14 +176,6 @@ fn describe_found(found: &Disagreements) -> String {
     text
 }
 
-fn spell_cast(value: &str, target: &str) -> [String; 3] {
-    [
-        format!("cast({value} as {target})"),
-        format!("convert({value}, {target})"),
-        format!("({value} :> {target})"),
-    ]
-}
-
 #[test]
 #[ignore = "needs the local warehouse: server/scripts/fixture-warehouse.sh run"]
 fn nvl_ifnull_and_coalesce_return_the_same_type_and_value_for_every_pair_of_the_matrix()
@@ -807,6 +799,113 @@ fn if_and_case_return_the_same_type_except_for_the_precision_of_a_decimal_and_an
         "{}",
         describe_found(&found)
     );
+}
+
+#[test]
+#[ignore = "needs the local warehouse: server/scripts/fixture-warehouse.sh run"]
+fn decode_matches_null_with_null_where_case_does_not() {
+    let warehouse = connect_live();
+    let mut found = Disagreements::new();
+    for (value, search) in [("null", "null"), ("null", "'a'"), ("'a'", "null")] {
+        let spellings = [
+            format!("decode({value}, {search}, 'matched', 'other')"),
+            format!("case {value} when {search} then 'matched' else 'other' end"),
+        ];
+        compare(
+            &warehouse,
+            Compare::TypeAndValue,
+            format!("decode: {value}, {search}"),
+            &spellings,
+            &mut found,
+        );
+    }
+    let _ = warehouse.close();
+    assert_eq!(
+        names_of(&found),
+        ["decode: null, null"],
+        "{}",
+        describe_found(&found)
+    );
+    let answers = &found["decode: null, null"];
+    assert!(
+        matches!(&answers[0].1, Answer::Returns { value, .. } if value == "matched"),
+        "{answers:?}"
+    );
+    assert!(
+        matches!(&answers[1].1, Answer::Returns { value, .. } if value == "other"),
+        "{answers:?}"
+    );
+}
+
+/// `decode(x, s, r, d)` and `case x when s then r else d end`, for every pair of results
+/// of the matrix, once matched and once not.
+#[test]
+#[ignore = "needs the local warehouse: server/scripts/fixture-warehouse.sh run"]
+fn decode_and_case_return_the_same_type_and_value_for_every_pair_of_results() {
+    let warehouse = connect_live();
+    let mut found = Disagreements::new();
+    let results: Vec<(&str, &str)> =
+        MATRIX.iter().chain(MORE_TYPES.iter()).copied().collect();
+    for (left, a) in &results {
+        for (right, b) in &results {
+            for value in ["1", "2"] {
+                let spellings = [
+                    format!("decode({value}, 1, {a}, {b})"),
+                    format!("case {value} when 1 then {a} else {b} end"),
+                ];
+                let case = format!("decode {value}: {left}, {right}");
+                compare(
+                    &warehouse,
+                    Compare::TypeAndValue,
+                    case,
+                    &spellings,
+                    &mut found,
+                );
+            }
+        }
+    }
+    let _ = warehouse.close();
+    assert!(found.is_empty(), "{}", describe_found(&found));
+}
+
+/// The value compared with each search literal: does `decode` match where `=` does?
+#[test]
+#[ignore = "needs the local warehouse: server/scripts/fixture-warehouse.sh run"]
+fn decode_matches_a_literal_where_case_does_for_every_value_of_the_matrix() {
+    let warehouse = connect_live();
+    let mut found = Disagreements::new();
+    let searches = [
+        "'abc'",
+        "'ABC'",
+        "'abc  '",
+        "1",
+        "-5",
+        "1.5",
+        "'1'",
+        "'1.5'",
+        "1e0",
+        "'2024-01-02'",
+        "'2024-01-02 03:04:05'",
+        "'03:04:05'",
+        "''",
+    ];
+    for (kind, value) in cast_values() {
+        for search in searches {
+            let spellings = [
+                format!("decode({value}, {search}, 'matched', 'other')"),
+                format!("case {value} when {search} then 'matched' else 'other' end"),
+            ];
+            compare(
+                &warehouse,
+                Compare::TypeAndValue,
+                format!("decode: {kind} against {search}"),
+                &spellings,
+                &mut found,
+            );
+        }
+    }
+    let _ = warehouse.close();
+    assert!(found.is_empty(), "{}", describe_found(&found));
 }
 
 #[test]
