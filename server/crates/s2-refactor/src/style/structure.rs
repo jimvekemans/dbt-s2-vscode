@@ -216,7 +216,7 @@ fn decode_candidate(
 }
 
 /// A number, a text, `true` or `false`, or a number with a minus.
-fn is_literal_other_than_null(written: &str) -> bool {
+pub(super) fn is_literal_other_than_null(written: &str) -> bool {
     match parse_expression(written) {
         Some(Expr::Value(literal)) => !matches!(literal.value, Value::Null),
         Some(Expr::UnaryOp {

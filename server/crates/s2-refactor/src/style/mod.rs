@@ -15,6 +15,7 @@ mod findings;
 mod fix;
 mod hand_imports;
 mod house;
+mod house_expressions;
 mod import_call;
 mod imports;
 mod messages;

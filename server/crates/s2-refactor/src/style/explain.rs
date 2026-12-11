@@ -44,15 +44,19 @@ pub fn explain_style_rule(rule: StyleRule) -> String {
              else is not made, and the report names it."
         }
         super::RuleKind::Structure => {
-            "How it is proven: the model is rendered and traced again with the change. It \
-             must return the same columns, in the same order, each read from the same \
-             columns of the same inputs. Types are checked against SingleStore only when \
-             dbt S2 is live."
+            "How it is proven: first on the tree, the compiled SQL before and after must be \
+             the same query once the call is written as its `case`, so swapped results, a \
+             lost pair or another condition is caught; then the model is rendered and traced \
+             again and must return the same columns, in the same order, each read from the \
+             same columns of the same inputs. Its result type must stay: offline when the \
+             type of every result is known and of a type SingleStore was asked about; live, \
+             SingleStore gives the types of the model before and after."
         }
         super::RuleKind::Decide if StyleRule::DECIDABLE.contains(&rule) => &format!(
             "Refactor File changes it only when the project has decided so: `style: \
              {{decided: [{}]}}` in dbt_s2.yml. It then makes the fix as a step of its own, \
-             proven as the light bulb's fix is (the same columns from the same inputs), and \
+             proven as the light bulb's fix is (the same query once both spellings are \
+             written one way, then the same columns from the same inputs), and \
              the report lists it apart, with the case in which it changes what the model \
              returns. Otherwise the finding says what differs, and the light bulb offers \
              the edit with a title that says what changes.",

@@ -454,3 +454,249 @@ fn a_cast_whose_type_jinja_writes_is_left_and_no_text_shows_what_jinja_wrote() {
     );
     assert_eq!(refactoring.decide_places, []);
 }
+
+// ---- the tree proof of the steps that rewrite an expression -----------------------------
+
+use crate::style::house::{Likeness, compare_in_house_form};
+use crate::style::place::Place;
+use s2_sql::TextSpan;
+
+/// Each rule's two spellings, as its rewrite writes them.
+const BOTH_SPELLINGS: [(StyleRule, &str, &str); 7] = [
+    (
+        StyleRule::CaseOverIf,
+        "select if(a > 1, b, c) from t",
+        "select case when a > 1 then b else c end from t",
+    ),
+    (
+        StyleRule::CaseOverDecode,
+        "select decode(a, 'x', 1, 'y', -2, 0), decode(b, 1, 'one') from t",
+        "select case a when 'x' then 1 when 'y' then -2 else 0 end, case b when 1 then 'one' end from t",
+    ),
+    (
+        StyleRule::LengthBytes,
+        "select length(a) from t",
+        "select char_length(a) from t",
+    ),
+    (
+        StyleRule::PipesConcat,
+        "select a || 'x' || b from t",
+        "select concat(a, 'x', b) from t",
+    ),
+    (
+        StyleRule::CastFunction,
+        "select cast(a as decimal(10, 2)), convert(b, signed), cast((c) as char(5)) from t",
+        "select a :> decimal(10, 2), b :> bigint, c :> varchar(5) from t",
+    ),
+    (
+        StyleRule::CommaJoin,
+        "select 1 from a, b inner join c on b.x = c.x",
+        "select 1 from a cross join b inner join c on b.x = c.x",
+    ),
+    (
+        StyleRule::JoinUsing,
+        "select 1 from a as l inner join b as r using (x, y)",
+        "select 1 from a as l inner join b as r on l.x = r.x and l.y = r.y",
+    ),
+];
+
+#[test]
+fn the_house_form_of_each_rewritten_expression_writes_both_spellings_one_way() {
+    for (rule, before, after) in BOTH_SPELLINGS {
+        assert_eq!(
+            compare_in_house_form(rule, before, after),
+            Likeness::Same,
+            "{}: {before} | {after}",
+            rule.id()
+        );
+    }
+}
+
+/// What a wrong rewrite could write in place of each rule's other spelling.
+const OTHER_THINGS: [(StyleRule, &str, &str); 9] = [
+    (
+        StyleRule::CaseOverIf,
+        "select if(a > 1, b, c) from t",
+        "select case when a > 1 then c else b end from t",
+    ),
+    (
+        StyleRule::CaseOverDecode,
+        "select decode(a, 'x', 1, 'y', 2, 0) from t",
+        "select case a when 'x' then 1 else 0 end from t",
+    ),
+    (
+        StyleRule::CaseOverDecode,
+        "select decode(a, null, 1, 0) from t",
+        "select case a when null then 1 else 0 end from t",
+    ),
+    (
+        StyleRule::LengthBytes,
+        "select length(a) from t",
+        "select char_length(b) from t",
+    ),
+    (
+        StyleRule::PipesConcat,
+        "select a || b from t",
+        "select concat(b, a) from t",
+    ),
+    (
+        StyleRule::CastFunction,
+        "select cast(a as decimal(10, 2)) from t",
+        "select a :> decimal(10, 3) from t",
+    ),
+    (
+        StyleRule::CastFunction,
+        "select cast(a as char) from t",
+        "select a :> varchar(255) from t",
+    ),
+    (
+        StyleRule::CommaJoin,
+        "select 1 from a, b where a.x = b.x",
+        "select 1 from a cross join b where a.x = b.y",
+    ),
+    (
+        StyleRule::JoinUsing,
+        "select 1 from a as l inner join b as r using (x)",
+        "select 1 from a as l inner join b as r on l.x >= r.x",
+    ),
+];
+
+#[test]
+fn the_house_form_of_a_rewritten_expression_keeps_apart_what_the_rewrite_changed() {
+    for (rule, before, after) in OTHER_THINGS {
+        assert_eq!(
+            compare_in_house_form(rule, before, after),
+            Likeness::Differs,
+            "{}: {before} | {after}",
+            rule.id()
+        );
+    }
+}
+
+/// The edits of each place of `rule`, changed by `change`.
+fn tamper_with(
+    rule: StyleRule,
+    places: &mut [Place],
+    wanted: StyleRule,
+    change: fn(&mut Vec<crate::style::candidates::Rewrite>),
+) {
+    if rule == wanted {
+        for place in places {
+            change(&mut place.fixes[0].edits);
+        }
+    }
+}
+
+/// `if(c, 'loyal', 'new')` written `case when c then 'new' else 'loyal' end`.
+fn swap_the_results(rule: StyleRule, places: &mut [Place]) {
+    tamper_with(rule, places, StyleRule::CaseOverIf, |edits| {
+        let end = edits[3].span.end;
+        edits[1].span = TextSpan::new(edits[1].span.start, end);
+        edits[1].text = " then 'new' else 'loyal' end".to_string();
+        edits.truncate(2);
+    });
+}
+
+/// `decode(x, 'new', 1, 'paid', 2, 0)` written without its second pair.
+fn drop_a_pair(rule: StyleRule, places: &mut [Place]) {
+    tamper_with(rule, places, StyleRule::CaseOverDecode, |edits| {
+        let end = edits[5].span.end;
+        edits[3].span = TextSpan::new(edits[3].span.start, end);
+        edits[3].text = " else ".to_string();
+        edits.drain(4..6);
+    });
+}
+
+/// `using (customer_id)` written `on r.customer_id >= d.customer_id`.
+fn change_the_condition(rule: StyleRule, places: &mut [Place]) {
+    tamper_with(rule, places, StyleRule::JoinUsing, |edits| {
+        edits[0].text = edits[0].text.replace(" = ", " >= ");
+    });
+}
+
+/// Refactor File on the model with `tamper` changing what the rules found.
+fn refactor_tampered(
+    vault: &Vault,
+    path: &str,
+    settings: &StyleSettings,
+    tamper: crate::style::pipeline::Tamper,
+) -> (String, FileRefactoring) {
+    let switched_off = BTreeSet::new();
+    let options = StyleOptions {
+        settings,
+        switched_off: &switched_off,
+        connectivity: Connectivity::Offline,
+    };
+    let refactoring = crate::style::pipeline::refactor_file_tampered(
+        &vault.world(),
+        Path::new(path),
+        &options,
+        tamper,
+    );
+    let text = match refactoring.changes {
+        Some(_) => apply(vault, path, &refactoring),
+        None => vault.text(path).to_string(),
+    };
+    (text, refactoring)
+}
+
+const NOT_THE_SAME_TREE: &str = "this place was not changed: after the change the SQL did not parse to the same tree";
+
+fn reasons_of(refactoring: &FileRefactoring) -> Vec<(Option<StyleRule>, &str)> {
+    refactoring
+        .left_places
+        .iter()
+        .map(|place| (place.rule, place.reason.as_str()))
+        .collect()
+}
+
+#[test]
+fn a_rewrite_that_swaps_the_results_is_dropped_and_named() {
+    let model = "select if(o.amount > 10, 'loyal', 'new') as segment\nfrom {{ ref('stg_orders') }} as o\n";
+    let (vault, path) = with_model(&style_vault(), "swapped", model);
+    let (text, refactoring) =
+        refactor_tampered(&vault, &path, &one_rule_settings(&vault), swap_the_results);
+    assert_eq!(text, model, "{}", refactoring.report);
+    assert_eq!(
+        reasons_of(&refactoring),
+        [(Some(StyleRule::CaseOverIf), NOT_THE_SAME_TREE)]
+    );
+}
+
+#[test]
+fn a_rewrite_that_drops_a_decode_pair_is_dropped_and_named() {
+    let model = "select decode(o.status, 'new', 1, 'paid', 2, 0) as s\nfrom {{ ref('stg_orders') }} as o\n";
+    let (vault, path) = with_model(&style_vault(), "lost_pair", model);
+    let (text, refactoring) =
+        refactor_tampered(&vault, &path, &one_rule_settings(&vault), drop_a_pair);
+    assert_eq!(text, model, "{}", refactoring.report);
+    assert_eq!(
+        reasons_of(&refactoring),
+        [(Some(StyleRule::CaseOverDecode), NOT_THE_SAME_TREE)]
+    );
+}
+
+#[test]
+fn a_rewrite_that_changes_a_join_condition_is_dropped_and_named() {
+    let vault = style_vault();
+    let path = "models/marts/order_checks.sql";
+    let mut settings = one_rule_settings(&vault);
+    settings.decided = [StyleRule::JoinUsing].into();
+    let made = refactor(&vault, path, &settings);
+    assert!(
+        apply(&vault, path, &made).contains("on r.customer_id = d.customer_id"),
+        "untampered, the decided fix is made: {}",
+        made.report
+    );
+    let (text, refactoring) =
+        refactor_tampered(&vault, path, &settings, change_the_condition);
+    assert!(text.contains("using (customer_id)"), "{text}");
+    let join_using: Vec<(Option<StyleRule>, &str)> = reasons_of(&refactoring)
+        .into_iter()
+        .filter(|(rule, _)| *rule == Some(StyleRule::JoinUsing))
+        .collect();
+    assert_eq!(
+        join_using,
+        [(Some(StyleRule::JoinUsing), NOT_THE_SAME_TREE)]
+    );
+}

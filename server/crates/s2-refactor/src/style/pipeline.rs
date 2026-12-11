@@ -18,6 +18,7 @@ use super::diff::diff_lines;
 use super::file_style::{FileStyle, WordCase};
 use super::finder::{Reading, Text, find_places, is_readable};
 use super::house::{Likeness, compare_apart_from_comments, compare_in_house_form};
+use super::house_expressions::has_a_house_form;
 use super::messages::{
     Applied, NOT_A_MODEL_MESSAGE, applied_message, describe_count,
     not_compiling_message, nothing_proven_message, nothing_to_do_message,
@@ -792,20 +793,36 @@ impl<'a, 'w> Run<'a, 'w> {
             .render
             .render_model(&self.view.node.id, text)
             .map_err(|failure| DropReason::NotRendered(failure.message))?;
+        self.prove_on_the_tree(rule, introduced, &renders)?;
+        if rule.kind() != super::RuleKind::Wording {
+            self.prove_result(text)?;
+        }
+        Ok(renders)
+    }
+
+    /// The tree proof of a step, before its columns are proven: a wording rule's and a
+    /// rewritten expression's in the rule's house form (the columns alone cannot see
+    /// swapped branches or another condition), a structure rule's with what it introduced
+    /// undone. A rule to decide without one fix written one way (`union-distinct`) has
+    /// none.
+    fn prove_on_the_tree(
+        &self,
+        rule: StyleRule,
+        introduced: &[Introduced],
+        renders: &[CompiledRender],
+    ) -> Result<(), DropReason> {
         match rule {
-            _ if rule.kind() == super::RuleKind::Wording => {
-                self.prove_tree(rule, &renders)?
-            }
             StyleRule::ImportsFirst
             | StyleRule::SubqueryToCte
             | StyleRule::FinalCte
             | StyleRule::QualifyColumns => {
-                self.prove_same_query(rule, introduced, &renders)?;
-                self.prove_result(text)?
+                self.prove_same_query(rule, introduced, renders)
             }
-            _ => self.prove_result(text)?,
+            _ if rule.kind() == super::RuleKind::Wording || has_a_house_form(rule) => {
+                self.prove_tree(rule, renders)
+            }
+            _ => Ok(()),
         }
-        Ok(renders)
     }
 
     /// Each render after the step, with what the step introduced undone, is the query

@@ -282,6 +282,18 @@ fn read_char_target(
     }
 }
 
+/// The type after `:>` that the fix of a cast writes, or the cast's own where the two are
+/// alike; `None` where no fix is offered. The value is taken to be no float or double.
+pub(super) fn find_operator_type(type_text: &str) -> Option<String> {
+    let operand = TypeAnswer::Known(SqlType::LongText);
+    match read_cast_target(type_text, &operand, WordCase::Lower) {
+        CastTarget::Alike => Some(type_text.to_string()),
+        CastTarget::AlikeAs(written) => Some(written),
+        CastTarget::Differs(Difference { fix: Some(fix), .. }) => Some(fix.written),
+        CastTarget::Differs(_) | CastTarget::NotMeasured => None,
+    }
+}
+
 /// What the matrix says of the value of `cast(… as char(n))`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum CharOperand {

@@ -352,9 +352,10 @@ fn a_change_that_alters_a_column_is_dropped_and_named() {
         .lines()
         .find(|line| line.contains("case-over-if"))
         .expect("named");
+    // The tree proof comes before the column proof and sees the other column first.
     assert!(
         named.contains(
-            "this place was not changed: the model would not return the same columns: "
+            "this place was not changed: after the change the SQL did not parse to the same tree"
         ),
         "{named}"
     );

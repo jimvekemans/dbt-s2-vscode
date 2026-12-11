@@ -12,6 +12,7 @@ use s2_sql::sqlparser::ast::{
 use s2_sql::{ParsedSql, parse_statements};
 
 use super::StyleRule;
+use super::house_expressions::{put_expression_in_form, put_select_in_form};
 use super::sql::Sql;
 
 /// The statements of the SQL in the house form of the rule; `None` when the SQL does
@@ -86,12 +87,13 @@ impl VisitorMut for HouseForm {
             StyleRule::Coalesce => put_coalesce_in_form(expr),
             StyleRule::FunctionNames => put_function_name_in_form(expr),
             StyleRule::TypeNames => put_type_name_in_form(expr),
-            _ => {}
+            rule => put_expression_in_form(rule, expr),
         }
         ControlFlow::Continue(())
     }
 
     fn pre_visit_select(&mut self, select: &mut Select) -> ControlFlow<()> {
+        put_select_in_form(self.rule, select);
         if self.rule == StyleRule::JoinType {
             for from in &mut select.from {
                 for join in &mut from.joins {
@@ -209,14 +211,14 @@ fn is_alike_after_the_operator(data_type: &DataType) -> bool {
     )
 }
 
-fn unwrap_parentheses(expr: &mut Box<Expr>) {
+pub(super) fn unwrap_parentheses(expr: &mut Box<Expr>) {
     while let Expr::Nested(inner) = expr.as_mut() {
         *expr = inner.clone();
     }
 }
 
 /// The one name of a call, in lower case.
-fn plain_name(name: &ObjectName) -> Option<String> {
+pub(super) fn plain_name(name: &ObjectName) -> Option<String> {
     match name.0.as_slice() {
         [ObjectNamePart::Identifier(only)] if only.quote_style.is_none() => {
             Some(only.value.to_lowercase())
@@ -225,7 +227,7 @@ fn plain_name(name: &ObjectName) -> Option<String> {
     }
 }
 
-fn rename(name: &mut ObjectName, new: &str) {
+pub(super) fn rename(name: &mut ObjectName, new: &str) {
     name.0 = vec![ObjectNamePart::Identifier(Ident::new(new))];
 }
 
