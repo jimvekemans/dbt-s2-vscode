@@ -4602,6 +4602,41 @@ async function styleChecks() {
     check(Math.max(...times) < 2000, `Refactor File took ${times.join(", ")} ms`);
     return { milliseconds: times, places: answer.places };
   });
+
+  await step("style 10: in the macro style, import CTEs written by hand become entries of the call", async () => {
+    const HAND = "models/marts/hand_imports.sql";
+    const file = path.join(root(), "dbt_s2.yml");
+    const saved = fs.readFileSync(file, "utf8");
+    const handBefore = fs.readFileSync(path.join(root(), HAND), "utf8");
+    const handAfter = fs.readFileSync(path.join(__dirname, "../../server/fixtures/edit/style/imports/hand_another_name.after.sql"), "utf8");
+    fs.writeFileSync(file, fs.readFileSync(path.join(__dirname, "../../server/fixtures/edit/style/dbt_s2_macro.yml"), "utf8"));
+    try {
+      await open(HAND);
+      await waitFor(async () => (await lensTitles(HAND)).some((t) => t.startsWith("House style")), 60000, "the style lens in the macro style");
+      await focusEditor();
+      api.refactors.lastMessage = undefined;
+      void vscode.commands.executeCommand("dbtS2.refactorFile", fileUri(HAND));
+      await waitFor(async () => /refactor preview/i.test((await bodyText()) ?? ""), 30000, "the preview");
+      check(await clickPreviewFile("hand_imports.sql"), "no row of the file in the preview");
+      await waitFor(() => cdp.workbench("!!document.querySelector('.monaco-diff-editor, .multiDiffEditor')"), 15000, "the file before and after");
+      await vscode.commands.executeCommand("workbench.action.togglePanel");
+      await sleep(1200);
+      const diffShot = shot("style 10 hand-written imports before and after");
+      await vscode.commands.executeCommand("workbench.action.togglePanel");
+      await waitFor(() => cdp.workbench("[...document.querySelectorAll('.monaco-button')].some(b => b.innerText.trim() === 'Apply')"), 15000, "the preview again");
+      check(await clickButton("Apply"), "no Apply button");
+      const message = await waitFor(() => api.refactors.lastMessage, 20000, "the message after the change");
+      const doc = vscode.workspace.textDocuments.find((d) => d.uri.fsPath === path.join(root(), HAND));
+      await waitFor(() => doc.getText() === handAfter, 10000, "the import CTEs as entries of the call");
+      await open(HAND);
+      await sleep(800);
+      const shotName = shot("style 10 hand-written imports applied");
+      return { message, shot: shotName, diffShot };
+    } finally {
+      await restoreFile(HAND, handBefore);
+      fs.writeFileSync(file, saved);
+    }
+  });
 }
 
 async function run() {
