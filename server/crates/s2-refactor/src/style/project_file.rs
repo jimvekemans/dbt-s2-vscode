@@ -384,7 +384,8 @@ impl Reader<'_> {
             let Some(name) = self.key_text(key) else {
                 continue;
             };
-            let value_name = ValueName::ALL.into_iter().find(|known| known.id() == name);
+            let value_name =
+                ValueName::ALL.into_iter().find(|known| known.id() == name);
             match (name.as_str(), value_name) {
                 (_, Some(value_name)) => {
                     self.read_value(value_name, key.span(), value, rules)
@@ -544,9 +545,8 @@ impl Reader<'_> {
                     .map(|value| Said { value, place });
             }
             ValueName::Imports => {
-                rules.imports = self
-                    .read_imports(value)
-                    .map(|value| Said { value, place });
+                rules.imports =
+                    self.read_imports(value).map(|value| Said { value, place });
             }
             ValueName::RemoveCommentsStartingWith => {
                 rules.remove_comments_starting_with = self
@@ -805,16 +805,15 @@ impl Reader<'_> {
             }
         }
         let Some(name) = name else {
-            let names_a_name = entry
-                .iter()
-                .any(|(key, _)| matches!(key, Value::String(word, _) if word == "name"));
+            let names_a_name = entry.iter().any(
+                |(key, _)| matches!(key, Value::String(word, _) if word == "name"),
+            );
             if !names_a_name {
                 let entry = match self.origin {
                     Origin::File { .. } => "An `avoid_functions` entry".to_string(),
-                    Origin::Settings { .. } => format!(
-                        "An entry of `{}`",
-                        ValueName::AvoidFunctions.setting()
-                    ),
+                    Origin::Settings { .. } => {
+                        format!("An entry of `{}`", ValueName::AvoidFunctions.setting())
+                    }
                 };
                 self.problem(item.span(), messages::avoid_entry_needs_a_name(&entry));
             }

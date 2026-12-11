@@ -53,8 +53,8 @@ pub use findings::{ShownAs, StyleFinding, StyleFindings, find_style_findings};
 pub use fix::{
     FixOffer, FixRefusal, FixScope, StyleFix, offer_style_fixes, plan_style_fix,
 };
-pub use messages::{describe_count, describe_style_lens};
 pub(crate) use messages::plain_line;
+pub use messages::{describe_count, describe_style_lens};
 pub use pipeline::{
     FileOutcome, FileRefactoring, StyleOptions, refactor_file,
     refactor_file_on_warehouse,

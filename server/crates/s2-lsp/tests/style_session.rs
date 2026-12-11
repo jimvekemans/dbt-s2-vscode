@@ -287,7 +287,11 @@ impl Client {
     }
 
     /// `options` go into `initializationOptions` beside the project's.
-    fn start_with_options(name: &str, files: &[(&str, &str)], options: Value) -> Client {
+    fn start_with_options(
+        name: &str,
+        files: &[(&str, &str)],
+        options: Value,
+    ) -> Client {
         Client::start_session(name, files, options, false, None)
     }
 
@@ -1048,11 +1052,8 @@ fn a_change_of_the_file_applies_on_save() {
         "{before}"
     );
     // The project stops asking for the comment to go, and the next answer follows at once.
-    std::fs::write(
-        client.root.join("dbt_s2.yml"),
-        "rules:\n  alias-as: off\n",
-    )
-    .unwrap();
+    std::fs::write(client.root.join("dbt_s2.yml"), "rules:\n  alias-as: off\n")
+        .unwrap();
     let uri = client.uri("dbt_s2.yml");
     client.notify(
         "workspace/didChangeWatchedFiles",
@@ -1239,7 +1240,8 @@ fn rules_golden(section: &str, index: usize) -> String {
 /// The scopes of the settings of shop, as the extension sends them.
 fn shop_settings() -> Value {
     let user: Value =
-        serde_json::from_str(&fixture_text("edit/rules/shop_user_settings.json")).unwrap();
+        serde_json::from_str(&fixture_text("edit/rules/shop_user_settings.json"))
+            .unwrap();
     let workspace = s2_refactor::read_settings_json(
         &fixtures().join("edit/rules/shop_workspace_settings.json"),
     )
@@ -1298,9 +1300,15 @@ fn a_change_of_a_rule_setting_is_in_force_without_a_restart() {
             && found.iter().any(|d| has_code(d, "coalesce"))
     });
     let taken = started.elapsed();
-    println!("    the hints of alias-as went {} ms after the setting changed", taken.as_millis());
+    println!(
+        "    the hints of alias-as went {} ms after the setting changed",
+        taken.as_millis()
+    );
     assert!(taken < Duration::from_secs(2), "{} ms", taken.as_millis());
-    assert!(has_style_lens(&client.lenses(CUSTOMER_ORDERS), 11), "19 less 8");
+    assert!(
+        has_style_lens(&client.lenses(CUSTOMER_ORDERS), 11),
+        "19 less 8"
+    );
     let report = wait_for_report(&mut client, |report| !report.contains("alias-as"));
     assert!(report.contains("coalesce"), "{report}");
     assert!(!was_read_again(&client, seen), "nothing is compiled again");
@@ -1327,11 +1335,17 @@ fn a_change_of_the_project_file_is_in_force_without_a_restart() {
             && found.iter().any(|d| has_code(d, "alias-as"))
     });
     let taken = started.elapsed();
-    println!("    the hint of join-type went {} ms after the file was saved", taken.as_millis());
+    println!(
+        "    the hint of join-type went {} ms after the file was saved",
+        taken.as_millis()
+    );
     assert!(taken < Duration::from_secs(2), "{} ms", taken.as_millis());
     assert!(has_style_lens(&client.lenses(CUSTOMER_ORDERS), 18));
     let report = wait_for_report(&mut client, |report| !report.contains("join-type"));
-    assert!(report.contains("comment-remove"), "the rest of the file applies: {report}");
+    assert!(
+        report.contains("comment-remove"),
+        "the rest of the file applies: {report}"
+    );
     assert!(!was_read_again(&client, seen), "nothing is compiled again");
     client.shutdown();
 }
@@ -1351,8 +1365,14 @@ fn refactor_file_leaves_out_a_rule_that_is_off_where_it_counts() {
         .as_str()
         .unwrap()
         .to_string();
-    assert!(report.contains("join-type"), "the file wins over the user: {report}");
-    assert!(!report.contains("coalesce"), "the user's deprecated list holds: {report}");
+    assert!(
+        report.contains("join-type"),
+        "the file wins over the user: {report}"
+    );
+    assert!(
+        !report.contains("coalesce"),
+        "the user's deprecated list holds: {report}"
+    );
     client.notify(
         "dbtS2/rulesOptions",
         json!({"user": user, "workspace": {"dbtS2.rules": {"join-type": "off"}}}),
@@ -1386,10 +1406,7 @@ fn explain_ends_with_the_state_and_its_place() {
         let answer = client.request("dbtS2/explainRule", json!({"rule": rule}));
         let text = answer["text"].as_str().unwrap();
         let ending = rules_golden("explain", index);
-        assert!(
-            text.ends_with(&format!("\n\n{ending}")),
-            "{rule}: {text}"
-        );
+        assert!(text.ends_with(&format!("\n\n{ending}")), "{rule}: {text}");
     }
     client.shutdown();
 }

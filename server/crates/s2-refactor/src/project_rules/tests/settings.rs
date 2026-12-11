@@ -5,13 +5,13 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Map, Value as Json, json};
 
+use crate::StyleRule;
 use crate::project_rules::{
     Place, PlaceKind, ProjectRule, RuleState, RulesInForce, SettingsFileError,
     find_settings_json, read_settings_json, read_settings_scope,
 };
 use crate::style::read_project_file;
 use crate::tests::vault::fixtures;
-use crate::StyleRule;
 
 fn scope(value: Json) -> Map<String, Json> {
     match value {
@@ -25,7 +25,11 @@ fn style(rule: StyleRule) -> ProjectRule {
 }
 
 fn messages_of(rules: &crate::project_rules::PlaceRules) -> Vec<String> {
-    rules.problems.iter().map(|problem| problem.describe()).collect()
+    rules
+        .problems
+        .iter()
+        .map(|problem| problem.describe())
+        .collect()
 }
 
 #[test]
@@ -36,7 +40,10 @@ fn each_scope_is_a_place_of_its_own() {
     let in_force = RulesInForce::built_in()
         .then(&read_settings_scope(&user, PlaceKind::UserSettings))
         .then(&read_project_file("").rules)
-        .then(&read_settings_scope(&workspace, PlaceKind::WorkspaceSettings))
+        .then(&read_settings_scope(
+            &workspace,
+            PlaceKind::WorkspaceSettings,
+        ))
         .then(&read_settings_scope(&folder, PlaceKind::FolderSettings));
     let join_type = in_force.rule(style(StyleRule::JoinType));
     assert_eq!(
@@ -53,7 +60,8 @@ fn each_scope_is_a_place_of_its_own() {
 
 #[test]
 fn disabled_rules_still_turn_rules_off_at_their_scope() {
-    let user = scope(json!({"dbtS2.lint.disabledRules": ["chunk-join", "union-distinct"]}));
+    let user =
+        scope(json!({"dbtS2.lint.disabledRules": ["chunk-join", "union-distinct"]}));
     let workspace = scope(json!({
         "dbtS2.lint.disabledRules": ["shard-key", "coalesce"],
         "dbtS2.rules": {"coalesce": "on"}
@@ -72,7 +80,9 @@ fn disabled_rules_still_turn_rules_off_at_their_scope() {
         "dbtS2.rules of the same scope names it"
     );
     assert_eq!(
-        in_force.rule(ProjectRule::Check(s2_lint::Rule::ShardKey)).place(),
+        in_force
+            .rule(ProjectRule::Check(s2_lint::Rule::ShardKey))
+            .place(),
         Place::WorkspaceSettings
     );
     assert_eq!(
@@ -82,7 +92,9 @@ fn disabled_rules_still_turn_rules_off_at_their_scope() {
     let unknown = scope(json!({"dbtS2.lint.disabledRules": ["no-such-rule"]}));
     assert_eq!(
         messages_of(&read_settings_scope(&unknown, PlaceKind::UserSettings)),
-        ["Your user settings: no rule is named `no-such-rule`. The rules are listed by dbt S2: Show Rules."]
+        [
+            "Your user settings: no rule is named `no-such-rule`. The rules are listed by dbt S2: Show Rules."
+        ]
     );
 }
 
@@ -113,8 +125,11 @@ fn a_value_from_the_settings_is_checked_like_the_same_value_from_the_file() {
             "An `avoid_functions` entry needs a `name`.",
         ]
     );
-    let mut from_settings: Vec<String> =
-        place.problems.iter().map(|problem| problem.describe()).collect();
+    let mut from_settings: Vec<String> = place
+        .problems
+        .iter()
+        .map(|problem| problem.describe())
+        .collect();
     from_settings.sort();
     let mut expected = vec![
         "The workspace's settings: `select-star` has no fix to decide: write `on` or `off`.",
@@ -160,9 +175,15 @@ fn settings_json_with_comments_and_trailing_commas_is_read() {
         read.get("dbtS2.rules"),
         Some(&json!({"alias-as": "off", "select-star": "fix"}))
     );
-    write(&file, "{\n  \"dbtS2.style.finalCte\": \"a//b /* c */\", // the name\n}\n");
+    write(
+        &file,
+        "{\n  \"dbtS2.style.finalCte\": \"a//b /* c */\", // the name\n}\n",
+    );
     let read = read_settings_json(&file).expect("read");
-    assert_eq!(read.get("dbtS2.style.finalCte"), Some(&json!("a//b /* c */")));
+    assert_eq!(
+        read.get("dbtS2.style.finalCte"),
+        Some(&json!("a//b /* c */"))
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -216,7 +237,11 @@ fn settings_json_is_found_in_the_project_or_above_it_up_to_the_repository() {
 
     let above_the_repository = root.join(".vscode/settings.json");
     write(&above_the_repository, "{}");
-    assert_eq!(find_settings_json(&project), None, "not above the repository");
+    assert_eq!(
+        find_settings_json(&project),
+        None,
+        "not above the repository"
+    );
 
     let at_the_repository = repository.join(".vscode/settings.json");
     write(&at_the_repository, "{}");
@@ -251,8 +276,12 @@ fn settings_json_is_found_in_the_project_or_above_it_up_to_the_repository() {
 fn a_settings_file_that_is_not_json_says_its_line() {
     let dir = scratch("broken");
     let file = dir.join("settings.json");
-    write(&file, "{\n  // fine\n  \"dbtS2.rules\": {\n    \"join-type\" \"off\"\n  }\n}\n");
-    let Err(SettingsFileError::NotJson { line, reason, .. }) = read_settings_json(&file)
+    write(
+        &file,
+        "{\n  // fine\n  \"dbtS2.rules\": {\n    \"join-type\" \"off\"\n  }\n}\n",
+    );
+    let Err(SettingsFileError::NotJson { line, reason, .. }) =
+        read_settings_json(&file)
     else {
         panic!("not JSON");
     };

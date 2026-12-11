@@ -4,12 +4,14 @@
 use std::path::{Path, PathBuf};
 
 use super::golden::{fixture, golden};
+use crate::project_rules::{
+    PlaceKind, PlaceRules, ProjectRule, RuleState, RulesInForce,
+};
 use crate::style::pipeline::{
     FileOutcome, FileRefactoring, StyleOptions, refactor_file,
 };
 use crate::style::report::Connectivity;
 use crate::tests::vault::{Vault, read_fixture_files};
-use crate::project_rules::{PlaceKind, PlaceRules, ProjectRule, RuleState, RulesInForce};
 use crate::{RenderModel, StyleRule, StyleSettings, apply_edits, read_project_file};
 
 /// The vault's files, without the model whose Jinja the test renderer does not know
@@ -43,11 +45,10 @@ pub(crate) fn with_states(
     rules: RulesInForce,
     states: impl IntoIterator<Item = (StyleRule, RuleState)>,
 ) -> RulesInForce {
-    let place = states
-        .into_iter()
-        .fold(PlaceRules::of(PlaceKind::CommandLine), |place, (rule, state)| {
-            place.name(ProjectRule::Style(rule), state)
-        });
+    let place = states.into_iter().fold(
+        PlaceRules::of(PlaceKind::CommandLine),
+        |place, (rule, state)| place.name(ProjectRule::Style(rule), state),
+    );
     rules.then(&place)
 }
 

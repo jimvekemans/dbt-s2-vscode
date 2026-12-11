@@ -5,10 +5,10 @@ use super::golden::fixture;
 use super::pipeline::{
     apply, macro_settings, refactor, settings_of, style_vault, with_states, with_values,
 };
-use crate::style::pipeline::{FileOutcome, FileRefactoring};
-use crate::tests::vault::Vault;
 use crate::StyleRule;
 use crate::project_rules::{RuleState, RulesInForce};
+use crate::style::pipeline::{FileOutcome, FileRefactoring};
+use crate::tests::vault::Vault;
 
 /// The settings with every rule off but one.
 pub(crate) fn only(rule: StyleRule, settings: &RulesInForce) -> RulesInForce {

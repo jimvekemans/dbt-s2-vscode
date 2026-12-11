@@ -3,10 +3,10 @@
 
 use super::imports::only;
 use super::pipeline::{apply, refactor, settings_of, style_vault, with_values};
-use crate::style::pipeline::{FileOutcome, FileRefactoring};
-use crate::tests::vault::Vault;
 use crate::StyleRule;
 use crate::project_rules::RulesInForce;
+use crate::style::pipeline::{FileOutcome, FileRefactoring};
+use crate::tests::vault::Vault;
 
 const STG_ORDERS: &str =
     "with stg_orders as (\n    select * from {{ ref('stg_orders') }}\n)\n\n";

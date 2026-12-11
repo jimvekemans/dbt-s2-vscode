@@ -3,7 +3,8 @@
 //! is one plain line inside backticks, and a `|` cannot end a cell.
 
 use super::model::{
-    InForce, Place, PlaceKind, ProjectRule, RuleGroup, RuleState, RulesInForce, ValueName,
+    InForce, Place, PlaceKind, ProjectRule, RuleGroup, RuleState, RulesInForce,
+    ValueName,
 };
 use crate::style::{AvoidedFunction, ImportSettings, ImportStyle, plain_line};
 
@@ -61,7 +62,11 @@ pub fn describe_show_rules(rules: &RulesInForce, project: &str) -> String {
 /// `dbt-s2 rules`: the content of *Show Rules* as plain columns, after the line that says
 /// what was read.
 pub fn describe_rules_plainly(rules: &RulesInForce, rules_from: &[String]) -> String {
-    let mut text = format!("{}\n\n{}\n", describe_rules_from(rules_from), describe_order(rules));
+    let mut text = format!(
+        "{}\n\n{}\n",
+        describe_rules_from(rules_from),
+        describe_order(rules)
+    );
     for group in RuleGroup::ALL {
         text.push_str(&format!("\n{}\n", group.title()));
         for rule in ProjectRule::all().filter(|rule| rule.group() == group) {
@@ -102,13 +107,20 @@ pub fn describe_rules_from(rules_from: &[String]) -> String {
 }
 
 /// The end of *Explain Rule*: the rule's state in the project, and who says so.
-pub fn describe_rule_in_force(rules: &RulesInForce, rule: ProjectRule, project: &str) -> String {
+pub fn describe_rule_in_force(
+    rules: &RulesInForce,
+    rule: ProjectRule,
+    project: &str,
+) -> String {
     let in_force = rules.rule(rule);
     let state = in_force.value().id();
     let project = plain_line(project);
     let first = match in_force.place() {
         Place::BuiltIn => {
-            format!("In {project}, `{}` is {state}, as built in: no place names it.", rule.id())
+            format!(
+                "In {project}, `{}` is {state}, as built in: no place names it.",
+                rule.id()
+            )
         }
         place => format!(
             "In {project}, `{}` is {state}: {}.",
@@ -150,7 +162,8 @@ struct RuleRow {
 impl RuleRow {
     fn of(rules: &RulesInForce, rule: ProjectRule) -> RuleRow {
         let in_force = rules.rule(rule);
-        let others = describe_overruled(in_force, |state: &RuleState| state.id().to_string());
+        let others =
+            describe_overruled(in_force, |state: &RuleState| state.id().to_string());
         let what = match others.is_empty() {
             true => rule.summary().to_string(),
             false => format!("{}. {others}", rule.summary()),
@@ -182,11 +195,14 @@ impl ValueRow {
                     describe_texts(texts.iter().map(String::as_str))
                 })
             }
-            ValueName::AvoidFunctions => {
-                ValueRow::from(rules.avoid_functions(), |functions: &Vec<AvoidedFunction>| {
-                    describe_texts(functions.iter().map(|function| function.name.as_str()))
-                })
-            }
+            ValueName::AvoidFunctions => ValueRow::from(
+                rules.avoid_functions(),
+                |functions: &Vec<AvoidedFunction>| {
+                    describe_texts(
+                        functions.iter().map(|function| function.name.as_str()),
+                    )
+                },
+            ),
         }
     }
 
@@ -228,7 +244,9 @@ pub(crate) fn describe_imports(imports: &ImportSettings) -> String {
 }
 
 fn describe_texts<'a>(texts: impl Iterator<Item = &'a str>) -> String {
-    let quoted: Vec<String> = texts.map(|text| format!("`{}`", plain_line(text))).collect();
+    let quoted: Vec<String> = texts
+        .map(|text| format!("`{}`", plain_line(text)))
+        .collect();
     match quoted.is_empty() {
         true => "none".to_string(),
         false => quoted.join(", "),

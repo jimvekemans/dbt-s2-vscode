@@ -142,7 +142,13 @@ fn the_four_file_names_are_read_and_a_second_file_is_a_problem() {
         let read = read_project_file_in(&dir);
         assert_eq!(read.name, Some(name));
         let said = &read.file.rules.states[&ProjectRule::Style(StyleRule::Coalesce)];
-        assert_eq!(said.place, Place::ProjectFile { file: name, line: 2 });
+        assert_eq!(
+            said.place,
+            Place::ProjectFile {
+                file: name,
+                line: 2
+            }
+        );
         assert!(read.not_read.is_empty());
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -157,7 +163,10 @@ fn the_four_file_names_are_read_and_a_second_file_is_a_problem() {
     assert_eq!(read.not_read.len(), 1);
     let other = &read.not_read[0];
     assert_eq!(other.name, ProjectFileName::DashedYaml);
-    assert_eq!(other.problem.message, rules_golden("a second project file", 0));
+    assert_eq!(
+        other.problem.message,
+        rules_golden("a second project file", 0)
+    );
     assert_eq!(
         (other.problem.span.start, other.problem.span.end),
         (0, "rules:".len()),
@@ -206,7 +215,10 @@ fn a_broken_file_still_applies_what_it_can() {
     // `style.off` is not read: it is a problem that says the new form.
     assert_eq!(in_force.style_state(StyleRule::CommaJoin), RuleState::On);
     let settings = in_force.settings();
-    assert_eq!(settings.final_cte, "final", "5 is no name: the default stays");
+    assert_eq!(
+        settings.final_cte, "final",
+        "5 is no name: the default stays"
+    );
     assert_eq!(settings.imports.style, ImportStyle::Cte);
     assert_eq!(settings.avoid_functions.len(), 1);
     assert_eq!(settings.avoid_functions[0].name, "str_to_date");

@@ -39,6 +39,7 @@ use crate::errors::LiveError;
 use crate::lint::{merge_diagnostics, run_lint};
 use crate::live::{LiveState, prepare_response};
 use crate::paths::shorten_paths;
+use crate::protocol::RulesOptions;
 use crate::protocol::{
     ConnectionState, GoLiveResult, PlaceholderInfo, StatusParams, StatusPhase,
     SyncCatalogResult,
@@ -49,7 +50,6 @@ use crate::scratch::{
     FileRole, check_macro_text, check_scratch_text, check_turned_off_text,
     find_file_role,
 };
-use crate::protocol::RulesOptions;
 use crate::style::{RulesShown, StyleState, describe_project_file_problems};
 
 pub enum WorkerCommand {
@@ -866,14 +866,18 @@ impl Worker {
     fn apply_rules(&mut self) {
         let settings = &self.options.rules;
         let mut in_force = RulesInForce::built_in()
-            .then(&read_settings_scope(&settings.user, PlaceKind::UserSettings))
+            .then(&read_settings_scope(
+                &settings.user,
+                PlaceKind::UserSettings,
+            ))
             .then(&self.project_file.file.rules)
             .then(&read_settings_scope(
                 &settings.workspace,
                 PlaceKind::WorkspaceSettings,
             ));
         if let Some(folder) = &settings.folder {
-            in_force = in_force.then(&read_settings_scope(folder, PlaceKind::FolderSettings));
+            in_force =
+                in_force.then(&read_settings_scope(folder, PlaceKind::FolderSettings));
         }
         let settings_problems: Vec<String> = in_force
             .problems()

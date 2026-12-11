@@ -4,8 +4,8 @@ use s2_lint::Rule;
 
 use crate::StyleRule;
 use crate::project_rules::{
-    Place, PlaceKind, PlaceRules, ProjectFileName, ProjectRule, RuleState, RulesInForce,
-    Said,
+    Place, PlaceKind, PlaceRules, ProjectFileName, ProjectRule, RuleState,
+    RulesInForce, Said,
 };
 
 const FILE: ProjectFileName = ProjectFileName::DbtS2Yml;
@@ -34,8 +34,17 @@ fn folder() -> PlaceRules {
 fn file_says(states: &[(ProjectRule, RuleState, u32)]) -> PlaceRules {
     let mut file = PlaceRules::of(PlaceKind::ProjectFile(FILE));
     for (rule, state, line) in states {
-        let place = Place::ProjectFile { file: FILE, line: *line };
-        file.states.insert(*rule, Said { value: *state, place });
+        let place = Place::ProjectFile {
+            file: FILE,
+            line: *line,
+        };
+        file.states.insert(
+            *rule,
+            Said {
+                value: *state,
+                place,
+            },
+        );
     }
     file
 }
@@ -130,7 +139,11 @@ fn a_state_in_force_knows_its_place_and_what_less_specific_places_said() {
     let select_star = check(Rule::SelectStar);
     let join_type = style(StyleRule::JoinType);
     let in_force = RulesInForce::built_in()
-        .then(&user().name(select_star, RuleState::Off).name(join_type, RuleState::Off))
+        .then(
+            &user()
+                .name(select_star, RuleState::Off)
+                .name(join_type, RuleState::Off),
+        )
         .then(&file_says(&[
             (select_star, RuleState::Off, 7),
             (join_type, RuleState::Off, 3),
@@ -146,13 +159,18 @@ fn a_state_in_force_knows_its_place_and_what_less_specific_places_said() {
         .collect();
     assert_eq!(
         said,
-        [(Place::UserSettings, RuleState::Off), (line(7), RuleState::Off)]
+        [
+            (Place::UserSettings, RuleState::Off),
+            (line(7), RuleState::Off)
+        ]
     );
     let join = in_force.rule(join_type);
     assert_eq!(join.place(), line(3));
     assert!(join.overruled().is_empty(), "the user said the same");
     assert_eq!(
-        star.overruled()[1].place.describe_saying(star.overruled()[1].value.id()),
+        star.overruled()[1]
+            .place
+            .describe_saying(star.overruled()[1].value.id()),
         "dbt_s2.yml, line 7, says off."
     );
     assert_eq!(

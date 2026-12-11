@@ -93,7 +93,9 @@ impl ProjectRule {
 
     /// Every id, for the nearest name of a misspelt one.
     pub fn ids() -> Vec<String> {
-        ProjectRule::all().map(|rule| rule.id().to_string()).collect()
+        ProjectRule::all()
+            .map(|rule| rule.id().to_string())
+            .collect()
     }
 }
 
@@ -257,7 +259,9 @@ impl Place {
     /// `built in`, `dbt_s2.yml, line 3`, `the workspace's settings`.
     pub fn describe(self) -> String {
         match self {
-            Place::ProjectFile { file, line } => format!("{}, line {line}", file.as_str()),
+            Place::ProjectFile { file, line } => {
+                format!("{}, line {line}", file.as_str())
+            }
             other => other.kind().describe().to_string(),
         }
     }
@@ -323,9 +327,7 @@ impl<T: Clone + PartialEq> InForce<T> {
     }
 
     pub fn value(&self) -> &T {
-        self.said
-            .last()
-            .map_or(&self.built_in, |said| &said.value)
+        self.said.last().map_or(&self.built_in, |said| &said.value)
     }
 
     pub fn place(&self) -> Place {
@@ -401,7 +403,13 @@ impl PlaceRules {
     /// The place names `rule` with `state`; for a scope or the command line.
     pub fn name(mut self, rule: ProjectRule, state: RuleState) -> PlaceRules {
         let place = Place::of_kind(self.kind).unwrap_or(Place::BuiltIn);
-        self.states.insert(rule, Said { value: state, place });
+        self.states.insert(
+            rule,
+            Said {
+                value: state,
+                place,
+            },
+        );
         self
     }
 

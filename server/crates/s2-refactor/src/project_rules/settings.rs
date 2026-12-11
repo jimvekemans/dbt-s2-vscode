@@ -10,8 +10,14 @@ use crate::style::{SettingName, read_settings_value};
 /// `dbtS2.rules` before the deprecated list, which does not change what it names.
 const SETTINGS: [(&str, SettingName); 6] = [
     ("dbtS2.rules", SettingName::Rules),
-    ("dbtS2.style.finalCte", SettingName::Value(ValueName::FinalCte)),
-    ("dbtS2.style.imports", SettingName::Value(ValueName::Imports)),
+    (
+        "dbtS2.style.finalCte",
+        SettingName::Value(ValueName::FinalCte),
+    ),
+    (
+        "dbtS2.style.imports",
+        SettingName::Value(ValueName::Imports),
+    ),
     (
         "dbtS2.style.removeCommentsStartingWith",
         SettingName::Value(ValueName::RemoveCommentsStartingWith),

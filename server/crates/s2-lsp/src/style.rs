@@ -6,8 +6,8 @@ use lsp_types::{
 };
 use s2_catalog::ConversionLevel;
 use s2_refactor::{
-    Connectivity, ProjectFileProblem, RulesInForce, ShownAs, StyleFinding, StyleOptions,
-    StyleRule,
+    Connectivity, ProjectFileProblem, RulesInForce, ShownAs, StyleFinding,
+    StyleOptions, StyleRule,
 };
 use s2_sql::SqlText;
 

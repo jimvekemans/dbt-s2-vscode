@@ -4,13 +4,14 @@
 use serde_json::{Map, Value as Json, json};
 
 use super::rules_golden;
+use crate::StyleRule;
 use crate::project_rules::{
-    PlaceKind, ProjectRule, RulesInForce, describe_rule_in_force, describe_rules_plainly,
-    describe_show_rules, read_settings_json, read_settings_scope, write_project_file,
+    PlaceKind, ProjectRule, RulesInForce, describe_rule_in_force,
+    describe_rules_plainly, describe_show_rules, read_settings_json,
+    read_settings_scope, write_project_file,
 };
 use crate::style::read_project_file;
 use crate::tests::vault::fixtures;
-use crate::StyleRule;
 
 fn object(value: Json) -> Map<String, Json> {
     match value {
@@ -20,25 +21,31 @@ fn object(value: Json) -> Map<String, Json> {
 }
 
 fn shop_file() -> RulesInForce {
-    let text = std::fs::read_to_string(fixtures().join("edit/rules/shop_dbt_s2.yml")).unwrap();
+    let text =
+        std::fs::read_to_string(fixtures().join("edit/rules/shop_dbt_s2.yml")).unwrap();
     RulesInForce::built_in().then(&read_project_file(&text).rules)
 }
 
 fn shop_workspace() -> Map<String, Json> {
-    read_settings_json(&fixtures().join("edit/rules/shop_workspace_settings.json")).unwrap()
+    read_settings_json(&fixtures().join("edit/rules/shop_workspace_settings.json"))
+        .unwrap()
 }
 
 /// The places of shop as the editor reads them.
 fn shop_in_the_editor() -> RulesInForce {
     let user_text =
-        std::fs::read_to_string(fixtures().join("edit/rules/shop_user_settings.json")).unwrap();
+        std::fs::read_to_string(fixtures().join("edit/rules/shop_user_settings.json"))
+            .unwrap();
     let user = object(serde_json::from_str(&user_text).unwrap());
     let file_text =
         std::fs::read_to_string(fixtures().join("edit/rules/shop_dbt_s2.yml")).unwrap();
     RulesInForce::built_in()
         .then(&read_settings_scope(&user, PlaceKind::UserSettings))
         .then(&read_project_file(&file_text).rules)
-        .then(&read_settings_scope(&shop_workspace(), PlaceKind::WorkspaceSettings))
+        .then(&read_settings_scope(
+            &shop_workspace(),
+            PlaceKind::WorkspaceSettings,
+        ))
 }
 
 #[test]
@@ -49,9 +56,12 @@ fn show_rules_of_the_places_of_shop_matches_its_golden() {
 
 #[test]
 fn the_plain_columns_of_dbt_s2_rules_match_their_golden() {
-    let in_force =
-        shop_file().then(&read_settings_scope(&shop_workspace(), PlaceKind::WorkspaceSettings));
-    let rules_from = ["built in", "dbt_s2.yml", ".vscode/settings.json"].map(String::from);
+    let in_force = shop_file().then(&read_settings_scope(
+        &shop_workspace(),
+        PlaceKind::WorkspaceSettings,
+    ));
+    let rules_from =
+        ["built in", "dbt_s2.yml", ".vscode/settings.json"].map(String::from);
     let shown = describe_rules_plainly(&in_force, &rules_from);
     assert_eq!(shown.trim_end(), rules_golden("dbt-s2 rules", 0));
 }
@@ -64,8 +74,14 @@ fn explain_ends_with_the_state_and_the_place_that_named_it() {
         ending(ProjectRule::Check(s2_lint::Rule::SelectStar)),
         rules_golden("explain", 0)
     );
-    assert_eq!(ending(ProjectRule::Style(StyleRule::AliasAs)), rules_golden("explain", 1));
-    assert_eq!(ending(ProjectRule::Style(StyleRule::NotEqual)), rules_golden("explain", 2));
+    assert_eq!(
+        ending(ProjectRule::Style(StyleRule::AliasAs)),
+        rules_golden("explain", 1)
+    );
+    assert_eq!(
+        ending(ProjectRule::Style(StyleRule::NotEqual)),
+        rules_golden("explain", 2)
+    );
 }
 
 fn workspace_with_join_type_off() -> RulesInForce {
@@ -105,7 +121,10 @@ fn the_file_create_writes_with_values_matches_its_golden() {
     let in_force = RulesInForce::built_in()
         .then(&read_settings_scope(&user, PlaceKind::UserSettings))
         .then(&read_project_file("").rules)
-        .then(&read_settings_scope(&workspace, PlaceKind::WorkspaceSettings));
+        .then(&read_settings_scope(
+            &workspace,
+            PlaceKind::WorkspaceSettings,
+        ));
     let written = write_project_file(&in_force);
     let style = written.split("\nstyle:\n").nth(1).expect("a style part");
     assert_eq!(

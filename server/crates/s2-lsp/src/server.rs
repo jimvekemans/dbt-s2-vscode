@@ -106,8 +106,8 @@ use crate::protocol::{
     MapDirection, MapRangeParams, MappedRanges, NeighbourhoodParams, NoLineage,
     NoLineageReason, PlaceholderInfo, PreviewParams, ProjectFileStarter,
     RefactorFileParams, RuleExplanation, RulesOptions, ShowRulesResult, StatementLog,
-    StatusParams, StatusPhase, TextAnalysedOutcome,
-    TextAnalysedParams, TextPosition, TextRange, TraceLevelParams, command, method,
+    StatusParams, StatusPhase, TextAnalysedOutcome, TextAnalysedParams, TextPosition,
+    TextRange, TraceLevelParams, command, method,
 };
 use crate::reading::{
     ModelView, OnScreen, gather_colours, gather_document_links, gather_folding_ranges,
@@ -1771,7 +1771,8 @@ fn explain_rule(name: &str, rules: Option<&crate::style::RulesShown>) -> Answer 
         Some(ProjectRule::Style(rule)) => Some(s2_refactor::explain_style_rule(rule)),
         None => None,
     };
-    if let (Some(text), Some(rule)) = (explained, s2_refactor::ProjectRule::parse(name)) {
+    if let (Some(text), Some(rule)) = (explained, s2_refactor::ProjectRule::parse(name))
+    {
         let ending = rules.map(|shown| {
             s2_refactor::describe_rule_in_force(&shown.in_force, rule, &shown.project)
         });

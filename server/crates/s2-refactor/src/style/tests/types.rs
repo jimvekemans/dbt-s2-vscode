@@ -4,11 +4,11 @@
 use super::pipeline::{
     apply, macro_settings, refactor, settings_of, style_vault, with_model, with_states,
 };
+use crate::StyleRule;
+use crate::project_rules::{RuleState, RulesInForce};
 use crate::style::pipeline::FileOutcome;
 use crate::style::types::RenderTypes;
 use crate::tests::vault::Vault;
-use crate::project_rules::{RuleState, RulesInForce};
-use crate::StyleRule;
 use s2_lineage::SymbolKind;
 use s2_types::{TypeAnswer, WhyNot};
 

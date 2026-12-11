@@ -37,11 +37,11 @@ use super::warehouse_types::{Asker, ChangedType, ResultTypes, TypesChecked};
 use crate::changes::{ChangeSet, Edit, Proof};
 use crate::column::{Ambiguity, ModelFault, find_error, find_error_line};
 use crate::inline::plan_name_rename;
+use crate::project_rules::{RuleState, RulesInForce};
 use crate::refusal::describe_refusal;
 use crate::syntax::DefinitionKind;
 use crate::verify::{Difference, DifferenceKind, verify_columns};
 use crate::view::ModelView;
-use crate::project_rules::{RuleState, RulesInForce};
 use crate::{OpenModel, ProjectFiles, World};
 
 /// A subquery in a subquery takes one round for each level.

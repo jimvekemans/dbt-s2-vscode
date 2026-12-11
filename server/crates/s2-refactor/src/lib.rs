@@ -47,9 +47,10 @@ pub use project_rules::{
     InForce, NotRead, Place, PlaceKind, PlaceRules, ProjectFileName, ProjectFileRead,
     ProjectRule, RuleGroup, RuleState, RulesInForce, RulesProblem, Said,
     SettingsFileError, ValueName, ValuePlaces, describe_rule_in_force,
-    describe_rules_from, describe_rules_plainly, describe_show_rules, find_project_files,
-    find_settings_json, is_rule_setting, read_project_file_in, read_project_name,
-    read_settings_json, read_settings_scope, select_rule_settings, write_project_file,
+    describe_rules_from, describe_rules_plainly, describe_show_rules,
+    find_project_files, find_settings_json, is_rule_setting, read_project_file_in,
+    read_project_name, read_settings_json, read_settings_scope, select_rule_settings,
+    write_project_file,
 };
 pub use qualify::plan_qualify;
 pub use refusal::{FileLine, Refusal, describe_refusal};
@@ -64,8 +65,7 @@ pub use style::{
     StyleFinding, StyleFindings, StyleFix, StyleOptions, StyleRule, StyleSettings,
     TypesNotChecked, describe_count, describe_style_lens, explain_style_rule,
     find_style_findings, offer_style_fixes, plan_style_fix, read_project_file,
-    read_project_file_named,
-    refactor_file, refactor_file_on_warehouse,
+    read_project_file_named, refactor_file, refactor_file_on_warehouse,
 };
 pub use thing::{
     Found, Thing, find_column, find_named_node, plan_rename, plan_rename_file,
