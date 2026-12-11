@@ -123,28 +123,28 @@ const IMPORTS_FIRST: Parts = (
     "Every `ref` and `source` is read in an import at the top, and the body reads the import's name.",
     "The inputs of a model are then listed in one place.",
     "Run Refactor File.",
-    "a `ref` inside a Jinja block or inside the SQL of a macro call, or a name that another CTE has.",
+    "a `ref` inside a Jinja block or inside the SQL of a macro call; a `ref` with a package or a version; two inputs that would get one name, or a name that another CTE or table has; `{{ this }}`, which is the model itself. In the macro style, a call of the project's macro that is not a list written out, that something stands before, that neither `,` nor `select` follows, that trims white space or that the model has twice is left alone, and so are that model's `ref`s.",
 );
 
 const SUBQUERY_TO_CTE: Parts = (
     "A subquery in `from` or `join` that reads nothing from outside itself becomes a CTE named as its alias.",
     "A CTE has a name, and the model reads from top to bottom.",
     "Run Refactor File.",
-    "a subquery that reads from outside itself, a name that is taken, or SQL that a macro call writes.",
+    "a subquery that reads from outside itself (also `lateral`), one without an alias or whose alias names its columns, a name that is taken, SQL that a macro call writes, or a subquery inside a Jinja block.",
 );
 
 const FINAL_CTE: Parts = (
-    "The last select becomes the CTE `final` (the project may name it) and the model ends in `select * from final`.",
+    "The last select becomes the CTE `final` (the project may name it) and the model ends in `select * from final`; a model that ends in `select * from <another CTE>` gets that CTE renamed.",
     "Every model then ends the same way, and any CTE can be previewed.",
     "Run Refactor File.",
-    "an `order by` without `limit` on the last select (the order would no longer be promised), a name that is taken, or SQL that one macro call writes.",
+    "an `order by` without `limit` on the last select (the order would no longer be promised), a name that is taken, SQL that one macro call writes, or a last select that starts or ends inside a Jinja block.",
 );
 
 const QUALIFY_COLUMNS: Parts = (
     "In a select that reads more than one input, every column carries the name or alias of its input.",
     "A reader sees where each column comes from, and a column added to one input cannot make another ambiguous.",
     "Run Refactor File.",
-    "a column whose input is not known for certain.",
+    "a column whose input is not known for certain, a column inside a Jinja block, or one that a macro call writes.",
 );
 
 const CASE_OVER_IF: Parts = (
