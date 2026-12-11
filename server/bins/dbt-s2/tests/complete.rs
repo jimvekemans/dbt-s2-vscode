@@ -279,7 +279,7 @@ fn json_is_refused_on_the_command_line_and_not_when_only_the_environment_says_it
         stderr.contains(
             "`dbt-s2 functions` does not write JSON: it prints one line per function, \
              or the card of one as Markdown. `--format json` is for trace, impact, \
-             corpus, lint, chunks, style and sweep."
+             corpus, lint, chunks, style, rules and sweep."
         ),
         "{stderr}"
     );

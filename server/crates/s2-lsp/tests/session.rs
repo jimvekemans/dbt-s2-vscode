@@ -1722,7 +1722,12 @@ fn explain_rule_answers_the_golden_text() {
     let mut client = start_lint_vault("lint-explain", &[], json!({}));
     let explained = client.request("dbtS2/explainRule", json!({"rule": "chunk-join"}));
     assert_eq!(explained["rule"], "chunk-join");
-    assert_eq!(explained["text"], lint_golden_blocks("explain")[0].as_str());
+    // The explanation of the rule, then its state in the project and the place that named it.
+    let ending = "In lint_vault, `chunk-join` is on, as built in: no place names it.";
+    assert_eq!(
+        explained["text"],
+        format!("{}\n\n{ending}", lint_golden_blocks("explain")[0])
+    );
     let error =
         client.request_error("dbtS2/explainRule", json!({"rule": "chunk-joins"}));
     assert!(

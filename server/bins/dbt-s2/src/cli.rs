@@ -18,6 +18,7 @@ Examples:
   dbt-s2 format --project . models/marts/dim_customer.sql --check
   dbt-s2 rename --project . hub_customer.hub_customer_hkey customer_hkey --dry-run
   dbt-s2 runs --project .
+  dbt-s2 rules --project .
 
 Where the project comes from:
   --project <dir>    compile the project offline, in-process, with the embedded dbt
@@ -308,9 +309,17 @@ wrong. To accept a finding on a model, allow its rule in the model's YAML:
     meta: {dbt_s2: {allow: [chunk-group]}}
 The summary counts the findings a model allows.
 
+Which rules are on: a rule takes its state from the most specific place that names it:
+built in, then `rules:` in dbt_s2.yml next to dbt_project.yml (its problems are
+printed first and do not stop the run), then `dbtS2.rules` in .vscode/settings.json
+(--settings names another file, or `none`), then --skip and --only. The first line says
+which places were read, `Rules: built in, dbt_s2.yml`; with --format json they are
+`rules_from`. `dbt-s2 rules` lists every rule with its state and its place.
+
 Exit codes:
   0  nothing at or above --fail-on (default: error)
-  1  a finding at or above --fail-on, a load error of the project, or the project
+  1  a finding at or above --fail-on, a load error of the project, a settings file
+     that cannot be read (the message names the file and the line), or the project
      does not compile
   2  usage error (an unknown rule names the rules)";
 
@@ -326,11 +335,14 @@ Compiles the project offline, then reads each model as dbt S2: Refactor File doe
 editor, and prints what it would do: the places it would change per rule, the places it
 would leave as they were and why, and the places that are yours to decide. Every change
 is proven first, as in the editor. No connection is made, and nothing is written but
-what --out asks for. The rules are the editor's: dbt_s2.yml next to dbt_project.yml (its
-problems are printed first and do not stop the run) and a model's
-`meta: {dbt_s2: {allow: [...]}}` hold here too. How the warehouse converts values is read
-from the columns kept by dbt-s2 sync or the editor (--warehouse-columns kept); without
-them a cast to a date or a time is left to you.
+what --out asks for. The rules are the editor's, except the user's own settings: `rules:`
+and `style:` in dbt_s2.yml next to dbt_project.yml (its problems are printed first and do
+not stop the run), the six rule settings of .vscode/settings.json (--settings names another
+file, or `none`; the more specific place wins, and `dbt-s2 rules` says which named what), and
+a model's `meta: {dbt_s2: {allow: [...]}}` hold here too. The first line says which places
+were read: `Rules: built in, dbt_s2.yml`. How the warehouse converts values is read from the
+columns kept by dbt-s2 sync or the editor (--warehouse-columns kept); without them a cast to
+a date or a time is left to you.
 
 Text: one line per model that has something, with a line below it for the places
 changed per rule, one for each place left (with its reason) and one for each place to
@@ -341,7 +353,9 @@ line of a place left or to decide is a line of the model after its changes (the 
 that changes lists such a place.
 
 --format json prints one object:
-  problems       the problems of dbt_s2.yml: file, line, column, message
+  rules_from     the places read, as the first line of the text says them
+  problems       the problems of dbt_s2.yml and of the settings: file, line, column,
+                 message
   load_problems  files of the project that did not load, the same way
   models         per model: path, outcome (changed, nothing, nothing_proven,
                  does_not_compile, failed), changed (places per rule), left (rule,
@@ -366,9 +380,43 @@ while reading one model is that model's outcome, failed; the others are still re
 Exit codes:
   0  every model was read; with --check, none would change
   1  with --check, a model would change; or a model failed, a file of the project did
-     not load, the project does not compile, or --out could not write a model
+     not load, a settings file cannot be read (the message names the file and the
+     line), the project does not compile, or --out could not write a model
   2  usage error, or --out names a folder inside the project, or one dbt S2 cannot
      follow";
+
+const RULES_HELP: &str = "\
+Examples:
+  dbt-s2 rules --project .
+  dbt-s2 rules --project . --format json
+  dbt-s2 rules --project . --settings none
+
+Prints what is in force for a project: every check and style rule with its state (on,
+off, or fix for a rule to decide that has one fix) and the place that named it, what a
+less specific place said instead, the values of the house style with their places, and
+the problems of dbt_s2.yml and of the settings. The project need not compile; nothing
+is connected and nothing is written.
+
+A rule takes its state from the most specific place that names it, and so does each
+value, whole: built in, then `rules:` and `style:` in dbt_s2.yml (or dbt_s2.yaml,
+dbt-s2.yml, dbt-s2.yaml: the first that is there), then the six rule settings of
+.vscode/settings.json in the project, else in the first folder above it, up to the
+one that holds .git (--settings <file> names another file, `none` reads none). The
+settings are dbtS2.rules, dbtS2.style.finalCte, dbtS2.style.imports,
+dbtS2.style.removeCommentsStartingWith, dbtS2.style.avoidFunctions and the deprecated
+dbtS2.lint.disabledRules; nothing else is taken from the file. Your user settings in
+VS Code are not read here, so the editor can differ from this by them alone.
+
+The first line says which places were read, `Rules: built in, dbt_s2.yml`. With
+--format json one object: rules_from, rules (rule, group, state, named_by, others),
+values (value, in_force, named_by, others) and problems (place, file, line, message);
+`others` are the less specific places that said something else, `line` is the line in
+dbt_s2.yml, else null.
+
+Exit codes:
+  0  printed
+  1  a settings file that cannot be read (the message names the file and the line)
+  2  usage error";
 
 const CHUNKS_HELP: &str = "\
 Examples:
@@ -600,7 +648,7 @@ pub struct Cli {
     pub project_dir: PathBuf,
 
     /// Output as human-readable text or as JSON; only trace, impact, corpus, lint,
-    /// chunks, style and sweep write JSON
+    /// chunks, style, rules and sweep write JSON
     #[arg(long, env = "DBT_S2_FORMAT", global = true, default_value = "text")]
     pub format: OutputFormat,
 
@@ -722,6 +770,10 @@ pub enum Command {
     /// What Refactor File would change in each model, and what it leaves to you
     #[command(after_long_help = STYLE_HELP)]
     Style(StyleArgs),
+
+    /// Every check and style rule of a project with its state and the place that named it
+    #[command(after_long_help = RULES_HELP)]
+    Rules(RulesArgs),
 
     /// What the editor would underline for a file, without saving it
     #[command(after_long_help = DIAGNOSE_HELP)]
@@ -1033,6 +1085,9 @@ pub struct LintArgs {
     #[arg(long = "only", value_parser = parse_rule)]
     pub only: Vec<s2_lint::Rule>,
 
+    #[command(flatten)]
+    pub settings: SettingsArgs,
+
     /// The least severe finding that makes the exit code 1
     #[arg(long, env = "DBT_S2_FAIL_ON", default_value = "error")]
     pub fail_on: FailOnArg,
@@ -1088,6 +1143,45 @@ pub struct StyleArgs {
     /// project, made when missing
     #[arg(long, value_name = "DIR")]
     pub out: Option<PathBuf>,
+
+    #[command(flatten)]
+    pub settings: SettingsArgs,
+}
+
+/// The settings file the workspace's rules are read from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SettingsArg {
+    /// `none`.
+    NoFile,
+    File(PathBuf),
+}
+
+fn parse_settings(value: &str) -> Result<SettingsArg, String> {
+    match value {
+        "" => Err("give a settings file, or `none`".to_string()),
+        "none" => Ok(SettingsArg::NoFile),
+        file => Ok(SettingsArg::File(PathBuf::from(file))),
+    }
+}
+
+#[derive(Debug, Args)]
+pub struct SettingsArgs {
+    /// The settings file the workspace's rules are read from, or `none` for no file
+    /// (default: .vscode/settings.json of the project, else the first one in a folder
+    /// above it, up to the folder that holds .git). Only the six rule settings are
+    /// taken from it
+    #[arg(long, value_name = "FILE|none", value_parser = parse_settings)]
+    pub settings: Option<SettingsArg>,
+}
+
+#[derive(Debug, Args)]
+pub struct RulesArgs {
+    /// dbt project whose rules to print (holds dbt_project.yml); it need not compile
+    #[arg(long, env = "DBT_S2_PROJECT", default_value = ".")]
+    pub project: PathBuf,
+
+    #[command(flatten)]
+    pub settings: SettingsArgs,
 }
 
 #[derive(Debug, Args)]
@@ -1552,6 +1646,7 @@ impl Command {
             | Command::Outcome(_)
             | Command::Sweep(_)
             | Command::Style(_)
+            | Command::Rules(_)
             | Command::Diagnose(_) => None,
             Command::Lineage(args) => Some(&args.source),
             Command::Trace(args) => Some(&args.source),
@@ -1604,7 +1699,7 @@ where
             clap::error::ErrorKind::ArgumentConflict,
             format!(
                 "`dbt-s2 {name}` does not write JSON: it prints {prints}. \
-                 `--format json` is for trace, impact, corpus, lint, chunks, style and sweep."
+                 `--format json` is for trace, impact, corpus, lint, chunks, style, rules and sweep."
             ),
         ));
     }
@@ -1809,7 +1904,10 @@ mod tests {
             "--fail-on",
             "--skip",
             "--only",
+            "--settings <FILE|none>",
             "meta: {dbt_s2: {allow: [chunk-group]}}",
+            "Rules: built in, dbt_s2.yml",
+            "rules_from",
             "0  nothing at or above --fail-on",
             "2  usage error",
         ] {
@@ -1835,8 +1933,11 @@ mod tests {
             "--threads",
             "--out <DIR>",
             "--project",
+            "--settings <FILE|none>",
             "--format json",
             "dbt_s2.yml",
+            "Rules: built in, dbt_s2.yml",
+            "rules_from ",
             "problems ",
             "load_problems",
             "models ",
@@ -1862,6 +1963,84 @@ mod tests {
         assert!(examples >= 3, "{help}");
         for word in ["ADBC", "Arrow", "sidecar", "render", "AST"] {
             assert!(!help.contains(word), "dbt-s2 style --help says {word}");
+        }
+    }
+
+    #[test]
+    fn rules_help_documents_the_places_the_json_fields_and_the_exit_codes() {
+        let mut rules = Cli::command().find_subcommand("rules").unwrap().clone();
+        let help = rules.render_long_help().to_string();
+        for expected in [
+            "--project",
+            "--settings <FILE|none>",
+            "--format json",
+            "dbt_s2.yml",
+            "dbt_s2.yaml",
+            ".vscode/settings.json",
+            "dbtS2.rules",
+            "dbtS2.lint.disabledRules",
+            "Your user settings in",
+            "rules_from, rules (rule, group, state, named_by, others)",
+            "values (value, in_force, named_by, others)",
+            "problems (place, file, line, message)",
+            "Exit codes:",
+            "0  printed",
+            "1  a settings file that cannot be read",
+            "2  usage error",
+        ] {
+            assert!(
+                help.contains(expected),
+                "dbt-s2 rules --help lacks {expected}"
+            );
+        }
+        let examples = help
+            .lines()
+            .filter(|line| line.starts_with("  dbt-s2 rules"))
+            .count();
+        assert!(examples >= 3, "{help}");
+        let root = Cli::command().render_long_help().to_string();
+        assert!(root.contains("dbt-s2 rules --project ."), "{root}");
+    }
+
+    #[test]
+    fn settings_names_a_file_or_none_and_nothing_else() {
+        let settings = |given: &[&str]| {
+            let mut arguments = vec!["dbt-s2", "rules"];
+            arguments.extend(given);
+            let cli = read_arguments(arguments).unwrap();
+            let Command::Rules(args) = cli.command else {
+                panic!("not rules");
+            };
+            args.settings.settings
+        };
+        assert_eq!(settings(&[]), None);
+        assert_eq!(settings(&["--settings", "none"]), Some(SettingsArg::NoFile));
+        assert_eq!(
+            settings(&["--settings", "team/settings.json"]),
+            Some(SettingsArg::File(PathBuf::from("team/settings.json")))
+        );
+        assert_eq!(
+            settings(&["--settings", "./none"]),
+            Some(SettingsArg::File(PathBuf::from("./none")))
+        );
+        let refused =
+            read_arguments(["dbt-s2", "rules", "--settings", ""]).unwrap_err();
+        assert!(
+            refused
+                .to_string()
+                .contains("give a settings file, or `none`"),
+            "{refused}"
+        );
+        for command in ["lint", "style"] {
+            let read = read_arguments([
+                "dbt-s2",
+                command,
+                "--project",
+                "p",
+                "--settings",
+                "none",
+            ]);
+            assert!(read.is_ok(), "{command} takes --settings");
         }
     }
 
@@ -2084,7 +2263,7 @@ mod tests {
         for sub in root.get_subcommands() {
             names.push(vec!["dbt-s2", sub.get_name(), "--help"]);
         }
-        assert_eq!(names.len(), 26);
+        assert_eq!(names.len(), 27);
         for argv in names {
             let error = Cli::try_parse_from(&argv).unwrap_err();
             assert_eq!(

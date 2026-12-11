@@ -9,13 +9,14 @@ use serde_json::{Value, json};
 
 use s2_lint::{
     ChunkPlan, ChunkSetup, FilePlace, Finding, LintOptions, LintReport, Locator,
-    NotChunkedReason, Place, ResultSplit, Rule, SETTING_ELSEWHERE, Severity, Swap,
-    Written, check_allowed_rule_names, check_project, describe_chunk_plan,
+    NotChunkedReason, Place, ResultSplit, SETTING_ELSEWHERE, Severity, Swap, Written,
+    check_allowed_rule_names, check_project, describe_chunk_plan,
     describe_chunk_plan_text, explain_rule,
 };
 use s2_project::{NodeKind, ProjectNode, ProjectSnapshot};
 
 use crate::cli::{ChunksArgs, Cli, FailOnArg, LintArgs, OutputFormat};
+use crate::rules::{RulesRead, name_checks_on_the_command_line, read_rules};
 use crate::source::{engine_output_of, load_project};
 
 /// A place in a file the user edits, 1-based.
@@ -174,8 +175,15 @@ fn render_lint(
     snapshot: &ProjectSnapshot,
     shown: &[Shown],
     report: &LintReport,
+    rules: &RulesRead,
 ) -> String {
-    let mut text = String::new();
+    let mut text = rules.describe_places_read();
+    let problems = rules.describe_problems();
+    if !problems.is_empty() {
+        text.push_str(&problems);
+        text.push('\n');
+    }
+    let findings_at = text.len();
     for problem in &snapshot.load_problems {
         text.push_str(&format!(
             "{}:{}:{}  error  load\n    {}\n",
@@ -197,7 +205,7 @@ fn render_lint(
             text.push_str(&format!("      {}  {message}\n", render_position(position)));
         }
     }
-    if !text.is_empty() {
+    if text.len() > findings_at {
         text.push('\n');
     }
     text.push_str(&describe_summary(shown, report));
@@ -213,6 +221,7 @@ fn lint_to_json(
     snapshot: &ProjectSnapshot,
     shown: &[Shown],
     report: &LintReport,
+    rules: &RulesRead,
 ) -> Value {
     let findings: Vec<Value> = shown
         .iter()
@@ -241,6 +250,7 @@ fn lint_to_json(
     let models: BTreeSet<&str> =
         shown.iter().map(|finding| finding.model.as_str()).collect();
     let mut output = json!({
+        "rules_from": rules.rules_from,
         "findings": findings,
         "summary": {
             "findings": shown.len(),
@@ -253,6 +263,9 @@ fn lint_to_json(
             "not_checked": report.not_checked,
         },
     });
+    if !rules.problems.is_empty() {
+        output["problems"] = Value::Array(rules.problems_to_json());
+    }
     if !snapshot.load_problems.is_empty() {
         output["load_problems"] = snapshot
             .load_problems
@@ -308,6 +321,14 @@ pub fn run_lint(cli: &Cli, args: &LintArgs) -> miette::Result<Exit> {
             "give --project <dir> or --artifacts <dir>, or --explain <rule>",
         )));
     }
+    let rules = read_rules(
+        args.source
+            .project
+            .as_deref()
+            .or_else(|| project_beside_artifacts(cli)),
+        args.settings.settings.as_ref(),
+        &name_checks_on_the_command_line(&args.skip, &args.only),
+    )?;
     let project = load_project(
         cli,
         &args.source,
@@ -325,17 +346,13 @@ pub fn run_lint(cli: &Cli, args: &LintArgs) -> miette::Result<Exit> {
                 .collect::<miette::Result<BTreeSet<_>>>()?,
         ),
     };
-    let mut skipped: BTreeSet<Rule> = args.skip.iter().copied().collect();
-    if !args.only.is_empty() {
-        skipped.extend(Rule::ALL.iter().filter(|rule| !args.only.contains(rule)));
-    }
     // A model's `allow` may name a rule of the house style too.
     let other_rule_names = s2_refactor::StyleRule::ALL
         .iter()
         .map(|rule| rule.id().to_string())
         .collect();
     let options = LintOptions {
-        skipped,
+        skipped: rules.in_force.checks_off(),
         models,
         other_rule_names,
     };
@@ -348,13 +365,25 @@ pub fn run_lint(cli: &Cli, args: &LintArgs) -> miette::Result<Exit> {
         (&left.position, left.code).cmp(&(&right.position, right.code))
     });
     match cli.format {
-        OutputFormat::Text => say!("{}", render_lint(snapshot, &shown, &report)),
-        OutputFormat::Json => sayln!("{:#}", lint_to_json(snapshot, &shown, &report)),
+        OutputFormat::Text => {
+            say!("{}", render_lint(snapshot, &shown, &report, &rules))
+        }
+        OutputFormat::Json => {
+            sayln!("{:#}", lint_to_json(snapshot, &shown, &report, &rules))
+        }
     }
     Ok(match fails(&shown, snapshot, args.fail_on) {
         true => Exit::NotDone,
         false => Exit::Done,
     })
+}
+
+/// The project folder that goes with `--artifacts`, when `--project-dir` names one.
+fn project_beside_artifacts(cli: &Cli) -> Option<&Path> {
+    cli.project_dir
+        .join("dbt_project.yml")
+        .is_file()
+        .then_some(cli.project_dir.as_path())
 }
 
 pub fn show_chunk_plan(cli: &Cli, args: &ChunksArgs) -> miette::Result<Exit> {
@@ -460,6 +489,7 @@ fn plan_to_json(locator: &Locator, node: &ProjectNode, plan: &ChunkPlan) -> Valu
 #[cfg(test)]
 mod tests {
     use super::*;
+    use s2_lint::Rule;
 
     fn shown(severity: Severity, model: &str) -> Shown {
         Shown {

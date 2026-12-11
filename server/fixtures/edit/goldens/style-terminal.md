@@ -9,12 +9,15 @@ the text; in the JSON every model is listed.
 
 ## text
 
-`dbt-s2 style --project <copy of style_vault>`: a line per model that has something, a
-line below it for the places changed per rule, one for each place left and each place to
-decide; then the totals, and, when a model that changes lists a place, a line that says that
-the lines are those of the model after its changes.
+`dbt-s2 style --project <copy of style_vault>`: the places the rules were read from, a
+blank line, a line per model that has something, a line below it for the places changed
+per rule, one for each place left and each place to decide; then the totals, and, when a
+model that changes lists a place, a line that says that the lines are those of the model
+after its changes.
 
 ```
+Rules: built in, dbt_s2.yml
+
 models/marts/customer_orders.sql  18 changes by 10 rules · 1 to decide
     changes  imports-first 2, subquery-to-cte 1, final-cte 1, case-over-if 1, not-equal 1, alias-as 8, join-type 1, coalesce 1, function-names 1, comment-remove 1
     decide   line 21   cast-function    whether `cast(… as date)` and `… :> date` are the same thing depends on how the warehouse converts a value that is no date, and dbt S2 has not read that from the warehouse yet: go live once
@@ -45,13 +48,15 @@ Lines are those of each model after its changes: the text --out writes.
 
 ## text with a problem in dbt_s2.yml
 
-The problems of `dbt_s2.yml` come first, as the problems of `dbt-s2 lint` do, then a blank
-line, then the models; they do not stop the run. Here `dbt_s2.yml` has the line
-`  final_cte_name: x` under `style:`. The first lines:
+The problems of `dbt_s2.yml` come after the places read, as the problems of `dbt-s2 lint`
+do, then a blank line, then the models; they do not stop the run. Here `dbt_s2.yml` has the
+line `  final_cte_name: x` under `style:`. The first lines:
 
 ```
+Rules: built in, dbt_s2.yml
+
 dbt_s2.yml:3:3  warning  style-file
-    `final_cte_name` is not a key under `style`. The keys are: off, decided, final_cte, imports, remove_comments_starting_with, avoid_functions.
+    `final_cte_name` is not a key under `style`. The keys are: final_cte, imports, remove_comments_starting_with, avoid_functions.
 
 models/marts/customer_orders.sql  18 changes by 10 rules · 1 to decide
     changes  imports-first 2, subquery-to-cte 1, final-cte 1, case-over-if 1, not-equal 1, alias-as 8, join-type 1, coalesce 1, function-names 1, comment-remove 1
@@ -62,7 +67,7 @@ models/marts/customer_orders.sql  18 changes by 10 rules · 1 to decide
 
 A model that does not compile is listed, with the reason, and the run goes on. Here
 `models/marts/broken.sql` is `select nvl(o.nothing_like_it, 0) x from {{ ref("stg_orders") }} o`.
-The first lines:
+The first lines after the places read:
 
 ```
 models/marts/broken.sql  does not compile: it reads a column that is not found, at line 1
@@ -209,6 +214,7 @@ models/marts/customer_orders.sql  18 changes by 10 rules · 1 to decide
     }
   ],
   "problems": [],
+  "rules_from": ["built in", "dbt_s2.yml"],
   "totals": {
     "decide": {
       "avoid-function": 1,

@@ -284,9 +284,12 @@ on a `chunk_and` call that follows none.
 ## lint-output
 
 `dbt-s2 lint --project server/fixtures/lint_vault`, exit code 1. Sorted by file, then position.
-Under a finding: the places it refers to.
+Under a finding: the places it refers to. The first line says which places the rules were read
+from (here none but the built in ones), then a blank line.
 
 ```
+Rules: built in
+
 models/marts/_marts.yml:31:7  error  chunk-no-key
     `chunks: 4` on `order_facts` has nothing to split on: the SQL has no chunk filter, and there is no `chunk_output_by` or single-column `unique_key`. The rebuild fails when it runs.
 models/marts/_marts.yml:36:7  warning  chunk-output
@@ -338,6 +341,8 @@ models/staging/stg_orders_stream.sql:1:8  hint  select-star
 `dbt-s2 lint customer_orders --project server/fixtures/lint_vault`, exit code 0.
 
 ```
+Rules: built in
+
 No findings. 1 model checked.
 ```
 

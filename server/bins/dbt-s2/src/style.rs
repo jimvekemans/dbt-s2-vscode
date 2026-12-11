@@ -17,14 +17,14 @@ use s2_lsp::refactor::{EditorFiles, EngineRenderer};
 use s2_project::{NodeId, NodeKind, ProjectNode, SourceColumns};
 use s2_refactor::{
     ChangeSet, Connectivity, DecidePlace, FileOutcome, FileRefactoring, LeftClass,
-    LeftPlace, PROJECT_FILE_NAME, RenderFailure, RenderModel, RulePlaces, StyleOptions,
-    StyleRule, World, apply_edits, describe_count, read_project_file, refactor_file,
+    LeftPlace, PlaceKind, PlaceRules, RenderFailure, RenderModel, RulePlaces,
+    StyleOptions, StyleRule, World, apply_edits, describe_count, refactor_file,
 };
-use s2_sql::SqlText;
 use serde_json::{Map, Value, json};
 
 use crate::cli::{Cli, OutputFormat, StyleArgs, WarehouseColumnsArg};
 use crate::exit::Exit;
+use crate::rules::{RulesRead, read_rules};
 use crate::source::{
     apply_kept_columns, engine_messages, find_cache_dir, prepare_engine_options,
     read_kept_conversion_level,
@@ -163,8 +163,9 @@ struct FileProblem {
 
 /// Everything the command found.
 struct StyleRun {
-    /// Problems of `dbt_s2.yml`, printed first.
-    problems: Vec<FileProblem>,
+    /// The rules that were read, with the problems of `dbt_s2.yml` and of the settings,
+    /// printed first.
+    rules: RulesRead,
     /// Files of the project that did not load.
     load_problems: Vec<FileProblem>,
     models: Vec<ModelStyle>,
@@ -180,6 +181,11 @@ pub fn run_style(cli: &Cli, args: &StyleArgs) -> miette::Result<Exit> {
         return Ok(Exit::Usage);
     }
     let started = Instant::now();
+    let read = read_rules(
+        Some(&args.project),
+        args.settings.settings.as_ref(),
+        &PlaceRules::of(PlaceKind::CommandLine),
+    )?;
     let options = prepare_engine_options(&args.engine, &args.project)
         .messages(engine_messages(cli));
     let mut engine = EngineProject::open(options).into_diagnostic()?;
@@ -206,11 +212,8 @@ pub fn run_style(cli: &Cli, args: &StyleArgs) -> miette::Result<Exit> {
         None => None,
     };
     let jobs = choose_models(&indexed, &args.models)?;
-    let style_file = read_style_file(&root);
-    // WIP (C3): places 1 and 3 only; the workspace's settings and `Rules:` are open.
-    let rules = s2_refactor::RulesInForce::built_in().then(&style_file.file.rules);
     let options = StyleOptions {
-        rules: &rules,
+        rules: &read.in_force,
         connectivity: Connectivity::Offline,
         conversion_level,
     };
@@ -250,7 +253,7 @@ pub fn run_style(cli: &Cli, args: &StyleArgs) -> miette::Result<Exit> {
         eprintln!("{}", describe_not_written(path));
     }
     let run = StyleRun {
-        problems: style_file.problems,
+        rules: read,
         load_problems: describe_load_problems(&indexed),
         models,
         load_time,
@@ -324,49 +327,6 @@ fn choose_models(
     jobs.sort_by(|left, right| left.path.cmp(&right.path));
     jobs.dedup_by(|left, right| left.path == right.path);
     Ok(jobs)
-}
-
-// ---- dbt_s2.yml -----------------------------------------------------------------
-
-struct StyleFile {
-    file: s2_refactor::ProjectFile,
-    problems: Vec<FileProblem>,
-}
-
-/// `dbt_s2.yml` next to `dbt_project.yml`: none is fine, one that cannot be read is a
-/// problem, and the run goes on with what applies.
-fn read_style_file(root: &Path) -> StyleFile {
-    let text = match std::fs::read_to_string(root.join(PROJECT_FILE_NAME)) {
-        Ok(text) => text,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
-        Err(error) => {
-            return StyleFile {
-                file: Default::default(),
-                problems: vec![FileProblem {
-                    file: PROJECT_FILE_NAME.to_string(),
-                    line: 1,
-                    column: 1,
-                    message: format!("cannot read {PROJECT_FILE_NAME}: {error}"),
-                }],
-            };
-        }
-    };
-    let file = read_project_file(&text);
-    let lines = SqlText::new(&text);
-    let problems = file
-        .problems
-        .iter()
-        .map(|problem| {
-            let at = lines.line_column(problem.span.start);
-            FileProblem {
-                file: PROJECT_FILE_NAME.to_string(),
-                line: at.line,
-                column: at.column,
-                message: problem.message.clone(),
-            }
-        })
-        .collect();
-    StyleFile { file, problems }
 }
 
 /// A model that does not compile gets the reason the project's own compile gave, when it
@@ -680,14 +640,13 @@ fn refactor_without_stopping<W>(
 // ---- the text ---------------------------------------------------------------------
 
 fn describe_run(run: &StyleRun) -> String {
-    let mut text = String::new();
+    let mut text = run.rules.describe_places_read();
+    let problems_at = text.len();
     for problem in &run.load_problems {
         text.push_str(&describe_problem(problem, "error", "load"));
     }
-    for problem in &run.problems {
-        text.push_str(&describe_problem(problem, "warning", "style-file"));
-    }
-    if !text.is_empty() {
+    text.push_str(&run.rules.describe_problems());
+    if text.len() > problems_at {
         text.push('\n');
     }
     for model in run.models.iter().filter(|model| model.has_something()) {
@@ -869,7 +828,8 @@ fn count_totals(run: &StyleRun) -> Totals {
 fn run_to_json(run: &StyleRun) -> Value {
     let models: Vec<Value> = run.models.iter().map(model_to_json).collect();
     json!({
-        "problems": run.problems.iter().map(problem_to_json).collect::<Vec<_>>(),
+        "rules_from": run.rules.rules_from,
+        "problems": run.rules.problems_to_json(),
         "load_problems": run.load_problems.iter().map(problem_to_json).collect::<Vec<_>>(),
         "models": models,
         "totals": totals_to_json(run),
@@ -1090,7 +1050,7 @@ mod tests {
 
     fn run_of(models: Vec<ModelStyle>) -> StyleRun {
         StyleRun {
-            problems: Vec::new(),
+            rules: RulesRead::only_built_in(),
             load_problems: Vec::new(),
             models,
             load_time: Duration::ZERO,
@@ -1200,7 +1160,10 @@ mod tests {
         let decided = decided.iter().fold(
             s2_refactor::PlaceRules::of(s2_refactor::PlaceKind::CommandLine),
             |place, rule| {
-                place.name(s2_refactor::ProjectRule::Style(*rule), s2_refactor::RuleState::Fix)
+                place.name(
+                    s2_refactor::ProjectRule::Style(*rule),
+                    s2_refactor::RuleState::Fix,
+                )
             },
         );
         let rules = s2_refactor::RulesInForce::built_in().then(&decided);

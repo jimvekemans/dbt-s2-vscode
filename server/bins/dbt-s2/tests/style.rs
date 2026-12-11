@@ -167,7 +167,9 @@ fn style_check_exits_1_when_a_model_would_change_and_0_when_none_would() {
     );
     assert_eq!(nothing.code, 0, "{}", nothing.stderr);
     assert!(
-        hide_times(&nothing.stdout).starts_with("1 model: 1 nothing to change."),
+        hide_times(&nothing.stdout).starts_with(
+            "Rules: built in, dbt_s2.yml\n\n1 model: 1 nothing to change."
+        ),
         "{}",
         nothing.stdout
     );
@@ -179,10 +181,9 @@ fn style_check_exits_1_when_a_model_would_change_and_0_when_none_would() {
 fn style_reads_only_the_models_it_is_given() {
     let ran = run_style("named", &["order_checks"]);
     assert_eq!(ran.code, 0, "{}", ran.stderr);
-    assert!(
-        ran.stdout
-            .starts_with("models/marts/order_checks.sql  6 changes by 3 rules")
-    );
+    assert!(ran.stdout.starts_with(
+        "Rules: built in, dbt_s2.yml\n\nmodels/marts/order_checks.sql  6 changes by 3 rules"
+    ));
     assert!(
         ran.stdout.contains("\n1 model: 1 changed.\n"),
         "{}",
@@ -300,7 +301,7 @@ fn a_problem_in_dbt_s2_yml_is_printed_first_and_the_run_goes_on() {
         &[],
     );
     assert_eq!(ran.code, 0, "{}", ran.stderr);
-    let first: Vec<&str> = ran.stdout.lines().take(6).collect();
+    let first: Vec<&str> = ran.stdout.lines().take(8).collect();
     assert_eq!(
         first.join("\n"),
         golden("text with a problem in dbt_s2.yml")
@@ -327,7 +328,7 @@ fn a_model_that_does_not_compile_is_listed_with_its_reason_and_the_run_goes_on()
         &[],
     );
     assert_eq!(ran.code, 0, "{}", ran.stderr);
-    let first: Vec<&str> = ran.stdout.lines().take(2).collect();
+    let first: Vec<&str> = ran.stdout.lines().skip(2).take(2).collect();
     assert_eq!(
         first.join("\n"),
         golden("text with a model that does not compile")

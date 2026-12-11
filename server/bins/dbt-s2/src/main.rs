@@ -22,6 +22,7 @@ mod plan;
 mod preview;
 mod relations;
 mod rename;
+mod rules;
 mod runs;
 mod shadow;
 mod source;
@@ -140,6 +141,7 @@ fn run() -> miette::Result<Exit> {
         Command::Lint(args) => return lint::run_lint(&cli, args),
         Command::Chunks(args) => return lint::show_chunk_plan(&cli, args),
         Command::Style(args) => return style::run_style(&cli, args),
+        Command::Rules(args) => return rules::run_rules(&cli, args),
         Command::Ping(args) => return live::run_ping(&cli, args, &environment),
         Command::Sync(args) => return sync::run_sync(&cli, args),
         Command::Preview(args) => return preview::run_preview(&cli, args),
