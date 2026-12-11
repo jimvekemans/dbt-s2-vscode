@@ -5,7 +5,7 @@
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
@@ -29,6 +29,10 @@ use crate::source::{
     apply_kept_columns, engine_messages, find_cache_dir, prepare_engine_options,
     read_kept_conversion_level,
 };
+
+/// Said under the totals when a model that changes lists a place.
+const LINES_AFTER_THE_CHANGES: &str =
+    "Lines are those of each model after its changes: the text --out writes.";
 
 /// The models read at once when `--threads` says nothing: what tracing uses.
 pub const DEFAULT_THREADS: usize = 8;
@@ -134,6 +138,12 @@ impl ModelStyle {
         self.changed.iter().map(|rule| rule.places).sum()
     }
 
+    /// Whether a place it lists has the line it has in the text the changes leave.
+    fn lists_a_place_after_its_changes(&self) -> bool {
+        self.outcome == ModelOutcome::Changed
+            && (!self.left.is_empty() || !self.decide.is_empty())
+    }
+
     /// A model with nothing to say is not listed in the text.
     fn has_something(&self) -> bool {
         self.outcome != ModelOutcome::Nothing
@@ -164,12 +174,9 @@ struct StyleRun {
 
 pub fn run_style(cli: &Cli, args: &StyleArgs) -> miette::Result<Exit> {
     if let Some(out) = &args.out
-        && is_inside(out, &args.project)
+        && let Err(refused) = check_out(out, &[&args.project])
     {
-        eprintln!(
-            "Error: --out names a folder inside the project; the refactored models would \
-             be read as models of the project. Give a folder outside it."
-        );
+        eprintln!("{}", refused.describe(out));
         return Ok(Exit::Usage);
     }
     let started = Instant::now();
@@ -188,6 +195,16 @@ pub fn run_style(cli: &Cli, args: &StyleArgs) -> miette::Result<Exit> {
     }
     let load_time = started.elapsed();
     let root = engine.project_dir().to_path_buf();
+    let out = match &args.out {
+        Some(out) => match check_out(out, &[&args.project, &root]) {
+            Ok(resolved) => Some(resolved),
+            Err(refused) => {
+                eprintln!("{}", refused.describe(out));
+                return Ok(Exit::Usage);
+            }
+        },
+        None => None,
+    };
     let jobs = choose_models(&indexed, &args.models)?;
     let style_file = read_style_file(&root);
     let settings = style_file.file.settings;
@@ -226,8 +243,12 @@ pub fn run_style(cli: &Cli, args: &StyleArgs) -> miette::Result<Exit> {
         files_of,
     );
     let models = name_what_the_project_says(models, &jobs, &indexed);
-    if let Some(out) = &args.out {
-        write_refactored(&models, &root, out)?;
+    let mut not_written = Vec::new();
+    if let Some(out) = &out {
+        not_written = write_refactored(&models, &root, out)?;
+    }
+    for path in &not_written {
+        eprintln!("{}", describe_not_written(path));
     }
     let run = StyleRun {
         problems: style_file.problems,
@@ -240,19 +261,20 @@ pub fn run_style(cli: &Cli, args: &StyleArgs) -> miette::Result<Exit> {
         OutputFormat::Text => say!("{}", describe_run(&run)),
         OutputFormat::Json => sayln!("{:#}", run_to_json(&run)),
     }
-    Ok(decide_exit(&run, args.check))
+    Ok(decide_exit(&run, args.check, !not_written.is_empty()))
 }
 
-/// Exit 1 for a run that could not read everything, and with `--check` for a model that
-/// would change.
-fn decide_exit(run: &StyleRun, check: bool) -> Exit {
+/// Exit 1 for a run that could not read everything or write what `--out` asked for, and
+/// with `--check` for a model that would change.
+fn decide_exit(run: &StyleRun, check: bool, not_written: bool) -> Exit {
     let count = |outcome: ModelOutcome| {
         run.models
             .iter()
             .filter(|model| model.outcome == outcome)
             .count()
     };
-    let unread = count(ModelOutcome::Failed) > 0 || !run.load_problems.is_empty();
+    let unread =
+        count(ModelOutcome::Failed) > 0 || !run.load_problems.is_empty() || not_written;
     let would_change = check && count(ModelOutcome::Changed) > 0;
     match unread || would_change {
         true => Exit::NotDone,
@@ -398,49 +420,79 @@ fn describe_load_problems(indexed: &IndexedProject) -> Vec<FileProblem> {
 
 // ---- --out ----------------------------------------------------------------------
 
-/// Whether `folder` is the project's folder or lies in it, once both are absolute and
-/// the links of the part that exists are followed.
-fn is_inside(folder: &Path, project: &Path) -> bool {
-    let project = std::fs::canonicalize(project)
-        .or_else(|_| std::path::absolute(project))
-        .unwrap_or_else(|_| project.to_path_buf());
-    resolve_folder(folder).starts_with(project)
+/// Why `--out` may not be used.
+enum OutRefused {
+    /// It is the project's folder or lies in it.
+    InsideTheProject,
+    /// Some part of it cannot be followed.
+    NotResolved,
 }
 
-/// The folder as an absolute path: its longest existing part with links followed, and
-/// the rest as written, `..` taken back.
-fn resolve_folder(folder: &Path) -> PathBuf {
-    let absolute = std::path::absolute(folder).unwrap_or_else(|_| folder.to_path_buf());
-    let mut existing = absolute.clone();
-    let mut rest = Vec::new();
-    while !existing.exists() {
-        match (existing.file_name(), existing.parent()) {
-            _ => break,
-            (Some(name), Some(parent)) => {
-                rest.push(name.to_os_string());
-                existing = parent.to_path_buf();
+impl OutRefused {
+    fn describe(&self, out: &Path) -> String {
+        match self {
+            OutRefused::InsideTheProject => "Error: --out names a folder inside the \
+                 project; the refactored models would be read as models of the project. \
+                 Give a folder outside it."
+                .to_string(),
+            OutRefused::NotResolved => {
+                format!("Error: dbt S2 cannot tell where --out lies: {}", out.display())
             }
         }
     }
-    let mut resolved = std::fs::canonicalize(&existing).unwrap_or(existing);
-    for part in rest.iter().rev() {
-        match part.to_str() {
-            Some("..") => {
+}
+
+/// The folder `--out` names, resolved, unless it is or leads into one of the project's
+/// folders; nothing is made on disk. The project is given as written and as the engine
+/// opened it.
+fn check_out(out: &Path, projects: &[&Path]) -> Result<PathBuf, OutRefused> {
+    let resolved = resolve_folder(out).ok_or(OutRefused::NotResolved)?;
+    for project in projects {
+        let project = resolve_folder(project).ok_or(OutRefused::NotResolved)?;
+        if resolved.starts_with(&project) {
+            return Err(OutRefused::InsideTheProject);
+        }
+    }
+    Ok(resolved)
+}
+
+/// The folder as an absolute path, read part by part from the root: the links of a part
+/// that exists are followed before the next part is read, and a `..` takes the last part
+/// back, whether that part exists or not. `None` when a part cannot be read.
+fn resolve_folder(folder: &Path) -> Option<PathBuf> {
+    let absolute = std::path::absolute(folder).ok()?;
+    let mut resolved = PathBuf::new();
+    for part in absolute.components() {
+        match part {
+            Component::Prefix(_) | Component::RootDir => resolved.push(part),
+            Component::CurDir => {}
+            Component::ParentDir => {
                 resolved.pop();
             }
-            Some(".") => {}
-            _ => resolved.push(part),
+            Component::Normal(name) => {
+                resolved.push(name);
+                match std::fs::symlink_metadata(&resolved) {
+                    Ok(found) if found.file_type().is_symlink() => {
+                        resolved = std::fs::canonicalize(&resolved).ok()?;
+                    }
+                    Ok(_) => {}
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(_) => return None,
+                }
+            }
         }
     }
-    resolved
+    Some(resolved)
 }
 
-/// The text Refactor File would leave, for each model that changes, under `out`.
+/// The text Refactor File would leave, for each model that changes, under `out`; the
+/// models that were not written because their path leaves the project's folders.
 fn write_refactored(
     models: &[ModelStyle],
     root: &Path,
     out: &Path,
-) -> miette::Result<()> {
+) -> miette::Result<Vec<PathBuf>> {
+    let mut not_written = Vec::new();
     for model in models {
         let Some(changes) = model
             .changes
@@ -449,6 +501,15 @@ fn write_refactored(
         else {
             continue;
         };
+        let leaves_the_project = model.path.is_absolute()
+            || model
+                .path
+                .components()
+                .any(|part| matches!(part, Component::ParentDir));
+        if leaves_the_project {
+            not_written.push(model.path.clone());
+            continue;
+        }
         let original =
             std::fs::read_to_string(root.join(&model.path)).map_err(|error| {
                 miette!("cannot read {}: {error}", model.path.display())
@@ -462,7 +523,14 @@ fn write_refactored(
         std::fs::write(&target, apply_edits(&original, &changes.edits))
             .map_err(|error| miette!("cannot write {}: {error}", target.display()))?;
     }
-    Ok(())
+    Ok(not_written)
+}
+
+fn describe_not_written(path: &Path) -> String {
+    format!(
+        "not written under --out: {} lies outside the project's folders",
+        path.display()
+    )
 }
 
 // ---- reading the models ----------------------------------------------------------
@@ -730,6 +798,13 @@ fn describe_totals(run: &StyleRun) -> String {
         run.time.as_millis(),
         run.load_time.as_millis()
     ));
+    if run
+        .models
+        .iter()
+        .any(ModelStyle::lists_a_place_after_its_changes)
+    {
+        lines.push(LINES_AFTER_THE_CHANGES.to_string());
+    }
     lines.join("\n") + "\n"
 }
 
@@ -1035,17 +1110,18 @@ mod tests {
     fn the_exit_code_is_1_for_a_model_that_failed_and_with_check_for_one_that_would_change()
      {
         let changes = run_of(vec![model(ModelOutcome::Changed)]);
-        assert_eq!(decide_exit(&changes, false), Exit::Done);
-        assert_eq!(decide_exit(&changes, true), Exit::NotDone);
+        assert_eq!(decide_exit(&changes, false, false), Exit::Done);
+        assert_eq!(decide_exit(&changes, true, false), Exit::NotDone);
+        assert_eq!(decide_exit(&changes, false, true), Exit::NotDone);
         let failed = run_of(vec![model(ModelOutcome::Failed)]);
-        assert_eq!(decide_exit(&failed, false), Exit::NotDone);
+        assert_eq!(decide_exit(&failed, false, false), Exit::NotDone);
         for outcome in [
             ModelOutcome::Nothing,
             ModelOutcome::NothingProven,
             ModelOutcome::DoesNotCompile,
         ] {
             let run = run_of(vec![model(outcome)]);
-            assert_eq!(decide_exit(&run, true), Exit::Done, "{outcome:?}");
+            assert_eq!(decide_exit(&run, true, false), Exit::Done, "{outcome:?}");
         }
     }
 
@@ -1215,5 +1291,109 @@ mod tests {
             "{}",
             refactoring.report
         );
+    }
+
+    fn changed_model(path: &str) -> ModelStyle {
+        let mut changes =
+            ChangeSet::new("a change".to_string(), s2_refactor::Proof::SameResult);
+        changes.edits.push(s2_refactor::Edit {
+            file: PathBuf::from(path),
+            span: s2_sql::TextSpan::new(0, 0),
+            at: s2_sql::LineColumn { line: 1, column: 1 },
+            old: String::new(),
+            text: "-- changed\n".to_string(),
+            reason: None,
+        });
+        ModelStyle {
+            path: PathBuf::from(path),
+            outcome: ModelOutcome::Changed,
+            changed: Vec::new(),
+            left: Vec::new(),
+            decide: Vec::new(),
+            reason: None,
+            millis: 0,
+            changes: Some(changes),
+        }
+    }
+
+    #[test]
+    fn a_model_whose_path_leaves_the_project_is_not_written_under_out() {
+        let root = std::env::temp_dir()
+            .join(format!("dbt-s2-style-unit-{}-leaves", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("project/models")).unwrap();
+        std::fs::write(root.join("project/models/a.sql"), "select 1\n").unwrap();
+        std::fs::write(root.join("outside.sql"), "select 2\n").unwrap();
+        let absolute = root.join("outside.sql");
+        let models = [
+            changed_model("models/a.sql"),
+            changed_model("../outside.sql"),
+            changed_model("models/../../outside.sql"),
+            changed_model(absolute.to_str().unwrap()),
+        ];
+        let out = root.join("out");
+        let not_written =
+            write_refactored(&models, &root.join("project"), &out).unwrap();
+        assert_eq!(
+            not_written,
+            [
+                PathBuf::from("../outside.sql"),
+                PathBuf::from("models/../../outside.sql"),
+                absolute.clone(),
+            ]
+        );
+        assert_eq!(
+            describe_not_written(&not_written[0]),
+            "not written under --out: ../outside.sql lies outside the project's folders"
+        );
+        assert_eq!(
+            std::fs::read_to_string(out.join("models/a.sql")).unwrap(),
+            "-- changed\nselect 1\n"
+        );
+        assert!(!root.join("outside.sql.sql").exists());
+        assert_eq!(
+            std::fs::read_to_string(root.join("outside.sql")).unwrap(),
+            "select 2\n",
+            "nothing outside --out was written"
+        );
+        let written: Vec<_> = std::fs::read_dir(&out).unwrap().collect();
+        assert_eq!(written.len(), 1, "only the one model's folder was made");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_folder_is_read_part_by_part_from_the_root() {
+        let root = std::env::temp_dir()
+            .join(format!("dbt-s2-style-unit-{}-parts", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("project/models")).unwrap();
+        std::fs::create_dir_all(root.join("outside")).unwrap();
+        std::os::unix::fs::symlink(root.join("project"), root.join("outside/link"))
+            .unwrap();
+        let real = std::fs::canonicalize(&root).unwrap();
+        let project = real.join("project");
+        for (written, resolved) in [
+            ("outside/missing/../../project/x", "project/x"),
+            ("outside/link/x", "project/x"),
+            ("outside/link/../outside/y", "outside/y"),
+            ("outside/./a//b", "outside/a/b"),
+            ("outside/a/b/../../../project", "project"),
+        ] {
+            assert_eq!(
+                resolve_folder(&root.join(written)),
+                Some(real.join(resolved)),
+                "{written}"
+            );
+        }
+        assert!(
+            check_out(&root.join("outside/missing/../../project/x"), &[&project])
+                .is_err()
+        );
+        assert!(check_out(&root.join("outside/gone"), &[&project]).is_ok());
+        assert!(
+            !root.join("outside/missing").exists(),
+            "the check makes nothing"
+        );
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

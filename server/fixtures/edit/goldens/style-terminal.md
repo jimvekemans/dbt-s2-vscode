@@ -11,7 +11,8 @@ the text; in the JSON every model is listed.
 
 `dbt-s2 style --project <copy of style_vault>`: a line per model that has something, a
 line below it for the places changed per rule, one for each place left and each place to
-decide; then the totals.
+decide; then the totals, and, when a model that changes lists a place, a line that says that
+the lines are those of the model after its changes.
 
 ```
 models/marts/customer_orders.sql  18 changes by 10 rules · 1 to decide
@@ -39,6 +40,7 @@ Changes: 32 places by 10 rules (not-equal 2, alias-as 8, join-type 1, coalesce 3
 Left as it was: 2 (inside a Jinja block 1, written by a macro 1)
 To decide: 7 (length-bytes 1, pipes-concat 1, join-using 1, comma-join 1, union-distinct 1, avoid-function 1, cast-function 1)
 Time: <ms> ms (<ms> ms to read the project)
+Lines are those of each model after its changes: the text --out writes.
 ```
 
 ## text with a problem in dbt_s2.yml

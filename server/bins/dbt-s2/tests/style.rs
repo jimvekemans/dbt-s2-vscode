@@ -109,12 +109,14 @@ fn golden(name: &str) -> String {
     golden_blocks(name).remove(0)
 }
 
-/// The two times of the last line are put as `<ms>`.
+/// The two times of the `Time:` line are put as `<ms>`.
 fn hide_times(text: &str) -> String {
     let mut lines: Vec<String> = text.trim_end().lines().map(str::to_string).collect();
-    let last = lines.last_mut().unwrap();
-    assert!(last.starts_with("Time: "), "{last}");
-    *last = "Time: <ms> ms (<ms> ms to read the project)".to_string();
+    let time = lines
+        .iter_mut()
+        .find(|line| line.starts_with("Time: "))
+        .expect("a Time line");
+    *time = "Time: <ms> ms (<ms> ms to read the project)".to_string();
     lines.join("\n")
 }
 
@@ -523,6 +525,195 @@ fn a_model_of_one_expression_of_five_thousand_parts_ends_with_a_result_within_a_
         assert_eq!(models.len(), 1, "{name}: {}", ran.stdout);
         assert!(models[0]["outcome"].is_string(), "{name}: {}", ran.stdout);
     }
+}
+
+// ---- --out through `..` and links ---------------------------------------------------------
+
+/// `--out <out>` on a copy of the vault; `out` is made from the folder that holds the
+/// project and a folder `outside` beside it.
+fn run_with_out(name: &str, out: impl Fn(&Path) -> PathBuf) -> (Ran, PathBuf) {
+    let (project, cache) = prepare_copy(name);
+    let root = project.parent().unwrap().to_path_buf();
+    std::fs::create_dir_all(root.join("outside")).unwrap();
+    let out = out(&root);
+    let ran = run(
+        &[
+            "style",
+            "--project",
+            project.to_str().unwrap(),
+            "--cache-dir",
+            cache.to_str().unwrap(),
+            "--threads",
+            "2",
+            "--out",
+            out.to_str().unwrap(),
+        ],
+        &[],
+    );
+    (ran, project)
+}
+
+/// The run was refused with exit 2, and no folder was made at `made`.
+fn assert_refused(ran: &Ran, made: &[PathBuf]) {
+    assert_eq!(ran.code, 2, "{}{}", ran.stdout, ran.stderr);
+    assert!(
+        ran.stderr
+            .contains("--out names a folder inside the project"),
+        "{}",
+        ran.stderr
+    );
+    for path in made {
+        assert!(!path.exists(), "{} was made", path.display());
+    }
+}
+
+#[test]
+fn out_through_dot_dot_after_a_missing_folder_is_refused_and_nothing_is_made() {
+    let name = "out-dot-dot";
+    let before = {
+        let (project, _) = prepare_copy(name);
+        read_files(&project)
+    };
+    let (ran, project) =
+        run_with_out(name, |root| root.join("outside/missing/../../project/out3"));
+    let root = project.parent().unwrap();
+    assert_refused(&ran, &[root.join("outside/missing"), project.join("out3")]);
+    assert_eq!(
+        read_files(&project),
+        before,
+        "no file of the project changed"
+    );
+    // The project itself, written so.
+    let (ran, project) =
+        run_with_out(name, |root| root.join("outside/missing/../../project"));
+    assert_refused(&ran, &[project.parent().unwrap().join("outside/missing")]);
+    assert_eq!(
+        read_files(&project),
+        before,
+        "the models were not written over"
+    );
+}
+
+#[test]
+fn out_through_a_link_into_the_project_is_refused() {
+    let name = "out-link";
+    let before = {
+        let (project, _) = prepare_copy(name);
+        read_files(&project)
+    };
+    let (ran, project) = run_with_out(name, |root| {
+        std::os::unix::fs::symlink(root.join("project"), root.join("outside/link"))
+            .unwrap();
+        root.join("outside/link/out4")
+    });
+    assert_refused(&ran, &[project.join("out4")]);
+    assert_eq!(read_files(&project), before);
+    let (ran, project) = run_with_out(name, |root| {
+        std::os::unix::fs::symlink(root.join("project"), root.join("outside/link"))
+            .unwrap();
+        root.join("outside/link/../project/models")
+    });
+    assert_refused(&ran, &[]);
+    assert_eq!(read_files(&project), before, "no model was written over");
+}
+
+#[test]
+fn out_naming_the_project_itself_another_way_is_refused() {
+    let name = "out-itself";
+    let before = {
+        let (project, _) = prepare_copy(name);
+        read_files(&project)
+    };
+    for way in [
+        "project/.",
+        "project/../project",
+        "outside/../project/",
+        "project//",
+    ] {
+        let (ran, project) = run_with_out(name, |root| root.join(way));
+        assert_refused(&ran, &[]);
+        assert_eq!(
+            read_files(&project),
+            before,
+            "{way}: no model was written over"
+        );
+    }
+    let (ran, project) = run_with_out(name, |root| {
+        std::os::unix::fs::symlink(root.join("project"), root.join("outside/itself"))
+            .unwrap();
+        root.join("outside/itself")
+    });
+    assert_refused(&ran, &[]);
+    assert_eq!(read_files(&project), before);
+}
+
+#[test]
+fn out_outside_the_project_is_made_and_written() {
+    let (ran, project) = run_with_out("out-outside", |root| root.join("outside/a/b"));
+    assert_eq!(ran.code, 0, "{}", ran.stderr);
+    let root = project.parent().unwrap();
+    assert!(
+        root.join("outside/a/b/models/marts/customer_orders.sql")
+            .is_file()
+    );
+    // Through `..` the folder is the one the path leads to, and no part that is taken
+    // back is made.
+    let (ran, project) = run_with_out("out-outside-dot-dot", |root| {
+        root.join("outside/gone/../kept")
+    });
+    assert_eq!(ran.code, 0, "{}", ran.stderr);
+    let root = project.parent().unwrap();
+    assert!(
+        root.join("outside/kept/models/staging/stg_orders.sql")
+            .is_file()
+    );
+    assert!(!root.join("outside/gone").exists());
+    // Through a link that leads outside.
+    let (ran, project) = run_with_out("out-outside-link", |root| {
+        std::fs::create_dir_all(root.join("elsewhere")).unwrap();
+        std::os::unix::fs::symlink(root.join("elsewhere"), root.join("outside/link"))
+            .unwrap();
+        root.join("outside/link/written")
+    });
+    assert_eq!(ran.code, 0, "{}", ran.stderr);
+    let root = project.parent().unwrap();
+    assert!(
+        root.join("elsewhere/written/models/marts/order_checks.sql")
+            .is_file()
+    );
+}
+
+#[test]
+fn the_terminal_output_says_which_text_its_lines_belong_to() {
+    let note =
+        "Lines are those of each model after its changes: the text --out writes.";
+    let ran = run_style("lines-note", &[]);
+    assert_eq!(ran.code, 0, "{}", ran.stderr);
+    assert_eq!(
+        ran.stdout.trim_end().lines().last(),
+        Some(note),
+        "{}",
+        ran.stdout
+    );
+    assert_eq!(ran.stdout.matches(note).count(), 1);
+    let none = run_style("lines-no-note", &["stg_orders"]);
+    assert_eq!(none.code, 0, "{}", none.stderr);
+    assert!(!none.stdout.contains("Lines are those"), "{}", none.stdout);
+    let json = run_style("lines-json", &["--format", "json"]);
+    assert!(!json.stdout.contains("Lines are those"), "{}", json.stdout);
+    let help = run(&["style", "--help"], &[]);
+    let help = help.stdout.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(
+        help.contains(
+            "is a line of the model after its changes (the text --out writes)"
+        ),
+        "{help}"
+    );
+    assert!(help.contains("also through `..` or a link"), "{help}");
+    assert!(
+        help.contains("what --out asks for. The rules are the editor's"),
+        "{help}"
+    );
 }
 
 // ---- a cast to a date and what is kept of the warehouse -----------------------------------

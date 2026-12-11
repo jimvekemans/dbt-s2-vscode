@@ -326,15 +326,19 @@ Compiles the project offline, then reads each model as dbt S2: Refactor File doe
 editor, and prints what it would do: the places it would change per rule, the places it
 would leave as they were and why, and the places that are yours to decide. Every change
 is proven first, as in the editor. No connection is made, and nothing is written but
-what --out asks for. The
-rules are the editor's: dbt_s2.yml next to dbt_project.yml (its problems are printed
-first and do not stop the run) and a model's `meta: {dbt_s2: {allow: [...]}}` hold here
-too.
+what --out asks for. The rules are the editor's: dbt_s2.yml next to dbt_project.yml (its
+problems are printed first and do not stop the run) and a model's
+`meta: {dbt_s2: {allow: [...]}}` hold here too. How the warehouse converts values is read
+from the columns kept by dbt-s2 sync or the editor (--warehouse-columns kept); without
+them a cast to a date or a time is left to you.
 
 Text: one line per model that has something, with a line below it for the places
 changed per rule, one for each place left (with its reason) and one for each place to
 decide; then the totals: models per outcome, places per rule, places left per kind of
-reason, places to decide, and the time. A model with nothing to say is not listed.
+reason, places to decide, and the time. A model with nothing to say is not listed. The
+line of a place left or to decide is a line of the model after its changes (the text
+--out writes), not of the file on disk; a line under the totals says so whenever a model
+that changes lists such a place.
 
 --format json prints one object:
   problems       the problems of dbt_s2.yml: file, line, column, message
@@ -346,11 +350,14 @@ reason, places to decide, and the time. A model with nothing to say is not liste
   totals         models (per outcome), places (per rule), left (per kind of reason:
                  jinja_block, macro_call, not_in_file, proof_failed, rule_refuses),
                  decide (per rule), load_problems, load_ms, ms
+  The line of a place in left and decide is a line of the model after its changes (the
+  text --out writes), not of the file on disk.
 
 --out <dir> writes, for each model that changes, the text Refactor File would leave to
 <dir>/<the model's path in the project>, and nothing else. The folder must lie outside
-the project (inside it, the models written there would be read as the project's own);
-it is made when missing. Without --out nothing is written.
+the project, also through `..` or a link (inside it, the models written there would be
+read as the project's own); it is made when missing. A model whose path leaves the
+project's folders is not written, and a line says so. Without --out nothing is written.
 
 --threads reads that many models at once. The engine that turns Jinja into SQL takes
 one model at a time, so more threads help with the rest: finding and proving. A crash
@@ -359,8 +366,9 @@ while reading one model is that model's outcome, failed; the others are still re
 Exit codes:
   0  every model was read; with --check, none would change
   1  with --check, a model would change; or a model failed, a file of the project did
-     not load, or the project does not compile
-  2  usage error, or --out names a folder inside the project";
+     not load, the project does not compile, or --out could not write a model
+  2  usage error, or --out names a folder inside the project, or one dbt S2 cannot
+     follow";
 
 const CHUNKS_HELP: &str = "\
 Examples:
