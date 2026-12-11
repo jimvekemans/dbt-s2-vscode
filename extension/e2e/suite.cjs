@@ -1973,6 +1973,36 @@ async function liveChecks() {
     return { whenOffline, phases: [...phases], status, restarts: api.projects.restarts.length - restartsBefore, shot: shotName };
   });
 
+  await step("40 a file in a new folder outside the window while a run of the project goes on: the restart waits for the run, then comes", async () => {
+    const a = api.projects.all().find((s) => s.projectDir === projectDir("a"));
+    check(a?.status?.connection.phase === "live", `a is ${a?.status?.connection.phase} before`);
+    // A folder a already serves (step 33): opening this file restarts nothing.
+    const runFile = path.join(loose.outside, "slow1.sql");
+    fs.writeFileSync(runFile, "select sleep(4) as waited;\nselect 2 as two;\n");
+    const ed = await openLoose(runFile);
+    check(api.projects.routeFor(ed.document).server === a, "the file does not go to a");
+    const restartsBefore = api.projects.restarts.length;
+    ed.selection = new vscode.Selection(0, 0, 0, 0);
+    await runFileKey();
+    await waitFor(async () => /^1 · running$/.test((await tabsOfRun())?.[0] ?? ""), 60000, "the first statement to run");
+    const folder = path.join(extra, "elsewhere4");
+    fs.mkdirSync(folder, { recursive: true });
+    const later = path.join(folder, "later.sql");
+    fs.writeFileSync(later, "select 1 as one;\n");
+    await openLoose(later);
+    // The restart's own wait is half a second.
+    await sleep(1500);
+    const whileRunning = api.projects.restarts.length - restartsBefore;
+    check(whileRunning === 0, `a restarted while its run went on: ${JSON.stringify(api.projects.restarts.slice(restartsBefore))}`);
+    const header = await waitForHeader((h) => /^slow1\.sql · 2 statements · default · 2 succeeded · [\d.]+ s$/.test(h), 60000, "the run to end with its rows");
+    await waitFor(() => api.projects.restarts.length > restartsBefore, 20000, "the restart of a after the run");
+    const restarts = api.projects.restarts.slice(restartsBefore);
+    check(restarts.length === 1 && restarts[0].project === a.projectDir, `restarts: ${JSON.stringify(restarts)}`);
+    await waitFor(() => a.status?.connection.phase === "live", 120000, "a to be live again after the restart");
+    await sleep(500);
+    return { whileRunning, header, restart: restarts[0].why, shot: shot("40 the run ended before the restart") };
+  });
+
   await step("17 closing VS Code (checked after exit: no dbt-s2 server left)", async () => ({ servers: api.projects.all().length }));
 }
 

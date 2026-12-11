@@ -18,7 +18,7 @@ import {
   syncNotice,
   withConsent,
 } from "../src/liveText";
-import { LiveBeforeRestart } from "../src/restarts";
+import { LiveBeforeRestart, RunsInProgress } from "../src/restarts";
 
 // Runs as out/test/live.test.mjs.
 const MESSAGES = fileURLToPath(new URL("../../../server/fixtures/live/goldens/messages.md", import.meta.url));
@@ -255,4 +255,29 @@ test("a_restart_that_fails_leaves_no_note", () => {
   const next = notes.restartBegins("/w/shop", undefined);
   assert.equal(next, undefined);
   assert.equal(notes.take("/w/shop", failed!), undefined);
+});
+
+test("a_restart_for_routing_waits_for_the_run_and_happens_when_it_ended", async () => {
+  const runs = new RunsInProgress();
+  const restarted: string[] = [];
+  let endRun!: () => void;
+  let failStatement!: (error: Error) => void;
+  const run = runs.around("/w/shop", () => new Promise<void>((resolve) => (endRun = resolve)));
+  const statement = runs.around("/w/shop", () => new Promise<void>((_, reject) => (failStatement = reject)));
+  // Two selector changes while it runs: the later one is the restart that waits.
+  runs.afterRuns("/w/shop", () => restarted.push("shop, first change"));
+  runs.afterRuns("/w/shop", () => restarted.push("shop"));
+  // Nothing of the other project runs: its restart happens now.
+  runs.afterRuns("/w/stock", () => restarted.push("stock"));
+  assert.deepEqual(restarted, ["stock"]);
+  endRun();
+  await run;
+  assert.deepEqual(restarted, ["stock"], "a statement of the project still runs");
+  // A statement that fails has ended too.
+  failStatement(new Error("The dbt S2 server is not running."));
+  await assert.rejects(statement);
+  assert.deepEqual(restarted, ["stock", "shop"]);
+  // Once, and the next one is not held.
+  runs.afterRuns("/w/shop", () => restarted.push("shop again"));
+  assert.deepEqual(restarted, ["stock", "shop", "shop again"]);
 });

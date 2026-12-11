@@ -51,7 +51,7 @@ import {
   type SyncFilter,
 } from "./scratch";
 import { prepareVsCodePreview } from "./renamePreview";
-import { LiveBeforeRestart } from "./restarts";
+import { LiveBeforeRestart, RunsInProgress } from "./restarts";
 import { chooseServerPath } from "./serverPath";
 import { isProjectFolderEvent } from "./watch";
 
@@ -558,6 +558,8 @@ export class Projects implements vscode.Disposable {
   /** Projects whose pending restart is for their selector: it is dropped when the selector is as it was started with. */
   private readonly selectorPending = new Set<string>();
   private readonly liveBeforeRestart = new LiveBeforeRestart();
+  /** What the Results panel runs on each project. */
+  readonly runs = new RunsInProgress();
   /** `restart`: the number its resume takes the "was live" note with. */
   private readonly restartedEvent = new vscode.EventEmitter<{ server: ProjectServer; restart: number }>();
   /** dbt S2 restarted the server of a live project by itself (not the user's Restart Server, not a crash); it is started again. */
@@ -776,22 +778,31 @@ export class Projects implements vscode.Disposable {
       server.projectDir,
       setTimeout(() => {
         this.selectorPending.delete(server.projectDir);
-        if (detail !== undefined && server.filterKey === JSON.stringify(this.filtersOf(server))) return;
-        this.restarts.push({ project: server.projectDir, why, detail });
-        this.output.appendLine(`[dbt S2] ${server.name}: restarting, ${why}.${detail ? ` Its selector ${detail}` : ""}`);
-        this.watchEnvFiles();
-        const connection = server.status?.connection;
-        const restart = this.liveBeforeRestart.restartBegins(server.projectDir, connection?.phase === "live" ? connection.target : undefined);
-        void server.restart().then(
-          () => {
-            if (restart !== undefined) this.restartedEvent.fire({ server, restart });
-          },
-          (error) => {
-            if (restart !== undefined) this.liveBeforeRestart.take(server.projectDir, restart);
-            this.output.appendLine(`[dbt S2] ${server.name}: the server could not restart: ${(error as Error)?.message ?? String(error)}`);
-          },
-        );
+        const selectorAsStarted = () => server.filterKey === JSON.stringify(this.filtersOf(server));
+        if (detail === undefined) return this.restartNow(server, why);
+        if (selectorAsStarted()) return;
+        // A restart for routing would end the project's run in the Results panel: it waits until that has ended.
+        this.runs.afterRuns(server.projectDir, () => {
+          if (!selectorAsStarted()) this.restartNow(server, why, detail);
+        });
       }, 500),
+    );
+  }
+
+  private restartNow(server: ProjectServer, why: string, detail?: string): void {
+    this.restarts.push({ project: server.projectDir, why, detail });
+    this.output.appendLine(`[dbt S2] ${server.name}: restarting, ${why}.${detail ? ` Its selector ${detail}` : ""}`);
+    this.watchEnvFiles();
+    const connection = server.status?.connection;
+    const restart = this.liveBeforeRestart.restartBegins(server.projectDir, connection?.phase === "live" ? connection.target : undefined);
+    void server.restart().then(
+      () => {
+        if (restart !== undefined) this.restartedEvent.fire({ server, restart });
+      },
+      (error) => {
+        if (restart !== undefined) this.liveBeforeRestart.take(server.projectDir, restart);
+        this.output.appendLine(`[dbt S2] ${server.name}: the server could not restart: ${(error as Error)?.message ?? String(error)}`);
+      },
     );
   }
 

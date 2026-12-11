@@ -29,3 +29,34 @@ export class LiveBeforeRestart {
     this.notes.delete(project);
   }
 }
+
+/** The runs and statements of the Results panel in progress, per project: a restart for routing waits until none is. */
+export class RunsInProgress {
+  private readonly counts = new Map<string, number>();
+  private readonly waiting = new Map<string, () => void>();
+
+  /** `send` counts as in progress for the project until it settles. */
+  async around<R>(project: string, send: () => Promise<R>): Promise<R> {
+    this.counts.set(project, (this.counts.get(project) ?? 0) + 1);
+    try {
+      return await send();
+    } finally {
+      const left = (this.counts.get(project) ?? 1) - 1;
+      if (left > 0) this.counts.set(project, left);
+      else this.release(project);
+    }
+  }
+
+  /** `then` now when nothing of the project is in progress, else once the last of it has ended; a later one replaces it. */
+  afterRuns(project: string, then: () => void): void {
+    if (this.counts.has(project)) this.waiting.set(project, then);
+    else then();
+  }
+
+  private release(project: string): void {
+    const then = this.waiting.get(project);
+    this.counts.delete(project);
+    this.waiting.delete(project);
+    then?.();
+  }
+}

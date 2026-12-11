@@ -330,7 +330,7 @@ export class ResultsPanel implements vscode.WebviewViewProvider, vscode.TextDocu
     const document = vscode.workspace.textDocuments.find((doc) => doc.uri.toString() === preview.uri.toString());
     let result: PreviewResult;
     try {
-      result = await this.ask(preview, document, cancel.token, target);
+      result = await this.projects.runs.around(server.projectDir, () => this.ask(preview, document, cancel.token, target));
     } catch (error) {
       if (!this.latest.isCurrent(ticket)) return;
       return this.showFailure(preview, error);
@@ -366,7 +366,7 @@ export class ResultsPanel implements vscode.WebviewViewProvider, vscode.TextDocu
         params.target = runOn.name;
         params.accepted = runOn.accepted;
       }
-      const end = await server.request<ScratchRunEnd>(RUN_SCRATCH_FILE, params, cancel.token);
+      const end = await this.projects.runs.around(server.projectDir, () => server.request<ScratchRunEnd>(RUN_SCRATCH_FILE, params, cancel.token));
       if (!this.latest.isCurrent(ticket)) return;
       this.scratchRun?.end(end);
       this.showRun(server);
