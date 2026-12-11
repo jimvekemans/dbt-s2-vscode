@@ -2820,9 +2820,16 @@ fn broken_sql_keeps_the_last_answers_outside_the_change() {
     assert!(!outline_before.as_array().unwrap().is_empty());
     let typed = format!("{}\nwhere", saved.trim_end());
     client.change(cte_model, 2, &typed);
-    let found =
-        client.wait_for_diagnostics_of_version(cte_model, 2, |found| !found.is_empty());
-    assert_eq!(codes(&found), ["sql-syntax"], "{found:#?}");
+    let found = client.wait_for_diagnostics_of_version(cte_model, 2, |found| {
+        codes(found).contains(&"sql-syntax".to_string())
+    });
+    // The house style's hints of the text before stay, as every last answer outside
+    // the change does.
+    assert_eq!(
+        codes(&found),
+        ["imports-first", "final-cte", "sql-syntax"],
+        "{found:#?}"
+    );
     let hover = client
         .hover_text(client.at_text(cte_model, &typed, "t.customer_bk", 2))
         .unwrap();
