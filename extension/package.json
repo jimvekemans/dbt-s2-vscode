@@ -800,7 +800,7 @@
       {
         "command": "dbtS2.runScratchFile",
         "key": "shift+enter",
-        "when": "editorTextFocus && dbtS2.editorScratch && !findWidgetVisible"
+        "when": "editorTextFocus && dbtS2.editorScratch && !findWidgetVisible && !suggestWidgetVisible"
       },
       {
         "command": "dbtS2.previewCteAtCursor",

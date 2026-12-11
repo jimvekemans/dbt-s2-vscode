@@ -51,10 +51,12 @@ test("shift_enter_runs_the_selection_or_the_file_in_scratch_sql_only", () => {
     shiftEnter.map((b) => b.command),
     ["dbtS2.runScratchFile"],
   );
-  assert.equal(shiftEnter[0].when, "editorTextFocus && dbtS2.editorScratch && !findWidgetVisible");
-  // The keys of one statement stay as they were, with the same condition.
+  // In an open suggestion list Shift+Enter keeps its meaning there.
+  assert.equal(shiftEnter[0].when, "editorTextFocus && dbtS2.editorScratch && !findWidgetVisible && !suggestWidgetVisible");
+  // The keys of one statement stay as they were.
   const sameWhen = bindings.filter((b) => b.command === "dbtS2.runScratch").map((b) => b.when);
-  assert.deepEqual(sameWhen, [shiftEnter[0].when, shiftEnter[0].when]);
+  const scratchKeys = "editorTextFocus && dbtS2.editorScratch && !findWidgetVisible";
+  assert.deepEqual(sameWhen, [scratchKeys, scratchKeys]);
 });
 
 test("run_selection_or_file_is_a_command_of_the_run_menu_and_the_palette", () => {
