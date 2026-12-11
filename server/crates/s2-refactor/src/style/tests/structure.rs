@@ -176,6 +176,34 @@ fn subquery_to_cte_leaves_a_subquery_without_an_alias() {
 }
 
 #[test]
+fn subquery_to_cte_leaves_a_lateral_subquery() {
+    let before = format!(
+        "{STG_ORDERS}select o.order_id, t.n\nfrom stg_orders as o\ninner join lateral (select count(*) as n from stg_orders as s where s.customer_id = o.customer_id) as t on true\n"
+    );
+    let (after, refactoring) = rule_of(StyleRule::SubqueryToCte, "lateral", &before);
+    assert_eq!(after, before);
+    assert_eq!(
+        left_lines(&refactoring),
+        ["line 7    subquery-to-cte   the subquery `t` is `lateral`: it reads from the inputs before it"]
+            .map(String::from)
+    );
+}
+
+#[test]
+fn subquery_to_cte_leaves_an_alias_that_names_the_columns() {
+    let before = format!(
+        "{STG_ORDERS}select t.a\nfrom (select order_id from stg_orders) as t(a)\n"
+    );
+    let (after, refactoring) = rule_of(StyleRule::SubqueryToCte, "named", &before);
+    assert_eq!(after, before);
+    assert_eq!(
+        left_lines(&refactoring),
+        ["line 6    subquery-to-cte   the alias `t` also names the columns of the subquery: dbt S2 keeps it"]
+            .map(String::from)
+    );
+}
+
+#[test]
 fn subquery_to_cte_leaves_a_name_that_is_taken() {
     let before = "with stg_orders as (\n    select * from {{ ref('stg_orders') }}\n),\n\nt as (\n    select order_id from stg_orders\n)\n\nselect t.order_id, u.order_id as again\nfrom t\ninner join (select order_id from stg_orders) as t on t.order_id = 1\ninner join (select order_id from stg_orders) as u on u.order_id = t.order_id\n";
     let (_, refactoring) = rule_of(StyleRule::SubqueryToCte, "taken", before);

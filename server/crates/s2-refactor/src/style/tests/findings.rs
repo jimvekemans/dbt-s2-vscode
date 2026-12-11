@@ -105,6 +105,57 @@ fn the_lens_counts_the_places_refactor_file_would_change() {
 }
 
 #[test]
+fn the_lens_counts_the_places_refactor_file_would_change_in_the_macro_style() {
+    let vault = style_vault();
+    let settings = super::pipeline::macro_settings();
+    let path = "models/marts/customer_orders.sql";
+    let found = findings_of(&vault, path, &settings);
+    let refactoring = refactor(&vault, path, &settings);
+    assert_eq!((found.changes, refactoring.places), (19, 19));
+}
+
+#[test]
+fn a_model_that_follows_the_style_has_no_finding_in_either_import_style() {
+    use super::golden::fixture;
+    let cte = settings_of(&style_vault());
+    let macro_style = super::pipeline::macro_settings();
+    let followed = [
+        ("edit/style/customer_orders.after.sql", &cte),
+        ("edit/style/followed.sql", &cte),
+        ("edit/style/customer_orders.macro.after.sql", &macro_style),
+        (
+            "edit/style/imports/macro_many_lines.after.sql",
+            &macro_style,
+        ),
+        ("edit/style/imports/macro_one_line.after.sql", &macro_style),
+        (
+            "edit/style/imports/macro_unknown_key.after.sql",
+            &macro_style,
+        ),
+        (
+            "edit/style/imports/macro_already_imports.after.sql",
+            &macro_style,
+        ),
+        (
+            "edit/style/imports/macro_new_call_then_final.after.sql",
+            &macro_style,
+        ),
+    ];
+    for (fixture_path, settings) in followed {
+        let path = "models/marts/followed.sql";
+        let vault = style_vault().with_files(&[(path, &fixture(fixture_path))]);
+        let found = findings_of(&vault, path, settings);
+        assert_eq!(
+            (found.changes, found.findings.len()),
+            (0, 0),
+            "{fixture_path}: {found:?}"
+        );
+        let refactoring = refactor(&vault, path, settings);
+        assert!(refactoring.changes.is_none(), "{fixture_path}");
+    }
+}
+
+#[test]
 fn a_place_in_a_jinja_block_has_a_finding_whose_fix_is_greyed_out_with_the_reason() {
     let vault = style_vault();
     let found = findings_of(
