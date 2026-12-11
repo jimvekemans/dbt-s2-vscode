@@ -320,11 +320,13 @@ Examples:
   dbt-s2 style --project . customer_orders dim_customer
   dbt-s2 style --project . --check
   dbt-s2 style --project . --format json > style.json
+  dbt-s2 style --project . --out ../refactored
 
 Compiles the project offline, then reads each model as dbt S2: Refactor File does in the
 editor, and prints what it would do: the places it would change per rule, the places it
 would leave as they were and why, and the places that are yours to decide. Every change
-is proven first, as in the editor. Nothing is written and no connection is made. The
+is proven first, as in the editor. No connection is made, and nothing is written but
+what --out asks for. The
 rules are the editor's: dbt_s2.yml next to dbt_project.yml (its problems are printed
 first and do not stop the run) and a model's `meta: {dbt_s2: {allow: [...]}}` hold here
 too.
@@ -345,6 +347,11 @@ reason, places to decide, and the time. A model with nothing to say is not liste
                  jinja_block, macro_call, not_in_file, proof_failed, rule_refuses),
                  decide (per rule), load_problems, load_ms, ms
 
+--out <dir> writes, for each model that changes, the text Refactor File would leave to
+<dir>/<the model's path in the project>, and nothing else. The folder must lie outside
+the project (inside it, the models written there would be read as the project's own);
+it is made when missing. Without --out nothing is written.
+
 --threads reads that many models at once. The engine that turns Jinja into SQL takes
 one model at a time, so more threads help with the rest: finding and proving. A crash
 while reading one model is that model's outcome, failed; the others are still read.
@@ -353,7 +360,7 @@ Exit codes:
   0  every model was read; with --check, none would change
   1  with --check, a model would change; or a model failed, a file of the project did
      not load, or the project does not compile
-  2  usage error";
+  2  usage error, or --out names a folder inside the project";
 
 const CHUNKS_HELP: &str = "\
 Examples:
@@ -1067,6 +1074,12 @@ pub struct StyleArgs {
     #[arg(long, env = "DBT_S2_THREADS",
           value_parser = clap::value_parser!(u32).range(1..=64))]
     pub threads: Option<u32>,
+
+    /// Write the text Refactor File would leave for each model that changes to
+    /// <DIR>/<the model's path in the project>, and nothing else; a folder outside the
+    /// project, made when missing
+    #[arg(long, value_name = "DIR")]
+    pub out: Option<PathBuf>,
 }
 
 #[derive(Debug, Args)]
@@ -1812,6 +1825,7 @@ mod tests {
         for expected in [
             "--check",
             "--threads",
+            "--out <DIR>",
             "--project",
             "--format json",
             "dbt_s2.yml",

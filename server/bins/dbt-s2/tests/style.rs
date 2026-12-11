@@ -359,3 +359,76 @@ fn a_file_that_does_not_load_is_a_problem_of_the_project_and_the_exit_code_is_1(
     assert_eq!(lost["outcome"], "does_not_compile");
     assert_eq!(output["totals"]["models"]["changed"], 5);
 }
+
+#[test]
+fn style_out_writes_the_text_refactor_file_leaves_for_each_model_that_changes_and_nothing_else()
+ {
+    let (project, cache) = prepare_copy("out");
+    let before = read_files(&project);
+    let out = project.parent().unwrap().join("refactored/nested");
+    let arguments = [
+        "style",
+        "--project",
+        project.to_str().unwrap(),
+        "--cache-dir",
+        cache.to_str().unwrap(),
+        "--threads",
+        "2",
+        "--out",
+        out.to_str().unwrap(),
+    ];
+    let ran = run(&arguments, &[]);
+    assert_eq!(ran.code, 0, "{}", ran.stderr);
+    let written: BTreeMap<String, String> = read_files(&out)
+        .into_iter()
+        .map(|(path, text)| {
+            let relative = path.strip_prefix(&out).unwrap();
+            (relative.display().to_string(), text)
+        })
+        .collect();
+    let names: Vec<&str> = written.keys().map(String::as_str).collect();
+    assert_eq!(
+        names,
+        [
+            "models/marts/customer_orders.sql",
+            "models/marts/order_blocks.sql",
+            "models/marts/order_checks.sql",
+            "models/staging/stg_customers.sql",
+            "models/staging/stg_orders.sql"
+        ]
+    );
+    let golden = std::fs::read_to_string(
+        fixtures().join("edit/style/customer_orders.after.sql"),
+    )
+    .unwrap();
+    assert_eq!(written["models/marts/customer_orders.sql"], golden);
+    assert_eq!(read_files(&project), before, "the project is not written");
+}
+
+#[test]
+fn style_out_refuses_a_folder_inside_the_project() {
+    let (project, cache) = prepare_copy("out-inside");
+    let inside = project.join("target/refactored");
+    let ran = run(
+        &[
+            "style",
+            "--project",
+            project.to_str().unwrap(),
+            "--cache-dir",
+            cache.to_str().unwrap(),
+            "--out",
+            inside.to_str().unwrap(),
+        ],
+        &[],
+    );
+    assert_eq!(ran.code, 2, "{}", ran.stderr);
+    assert!(
+        ran.stderr.contains(
+            "--out names a folder inside the project; the refactored models would be read \
+             as models of the project. Give a folder outside it."
+        ),
+        "{}",
+        ran.stderr
+    );
+    assert!(!inside.exists());
+}

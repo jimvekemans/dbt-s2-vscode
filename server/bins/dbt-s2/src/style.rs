@@ -1,5 +1,6 @@
 //! `dbt-s2 style`: what *Refactor File* would change in each model of a project, what
-//! it would leave and why, and what is the author's to decide. Writes nothing.
+//! it would leave and why, and what is the author's to decide. Writes nothing, but the
+//! refactored models under `--out`.
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
@@ -15,9 +16,9 @@ use s2_graph::{IndexedProject, index_project};
 use s2_lsp::refactor::{EditorFiles, EngineRenderer};
 use s2_project::{NodeId, NodeKind, ProjectNode, SourceColumns};
 use s2_refactor::{
-    Connectivity, DecidePlace, FileOutcome, FileRefactoring, LeftClass, LeftPlace,
-    PROJECT_FILE_NAME, RenderFailure, RenderModel, RulePlaces, StyleOptions, StyleRule,
-    World, describe_count, read_project_file, refactor_file,
+    ChangeSet, Connectivity, DecidePlace, FileOutcome, FileRefactoring, LeftClass,
+    LeftPlace, PROJECT_FILE_NAME, RenderFailure, RenderModel, RulePlaces, StyleOptions,
+    StyleRule, World, apply_edits, describe_count, read_project_file, refactor_file,
 };
 use s2_sql::SqlText;
 use serde_json::{Map, Value, json};
@@ -82,6 +83,8 @@ struct ModelStyle {
     /// Why nothing was made of the model, when that is so.
     reason: Option<String>,
     millis: u64,
+    /// The edits of the file, for `--out`.
+    changes: Option<ChangeSet>,
 }
 
 impl ModelStyle {
@@ -109,6 +112,7 @@ impl ModelStyle {
             decide: refactoring.decide_places,
             reason,
             millis: u64::try_from(taken.as_millis()).unwrap_or(u64::MAX),
+            changes: refactoring.changes,
         }
     }
 
@@ -121,6 +125,7 @@ impl ModelStyle {
             decide: Vec::new(),
             reason: Some(reason),
             millis: u64::try_from(taken.as_millis()).unwrap_or(u64::MAX),
+            changes: None,
         }
     }
 
@@ -157,6 +162,15 @@ struct StyleRun {
 }
 
 pub fn run_style(cli: &Cli, args: &StyleArgs) -> miette::Result<Exit> {
+    if let Some(out) = &args.out
+        && is_inside(out, &args.project)
+    {
+        eprintln!(
+            "Error: --out names a folder inside the project; the refactored models would \
+             be read as models of the project. Give a folder outside it."
+        );
+        return Ok(Exit::Usage);
+    }
     let started = Instant::now();
     let options = prepare_engine_options(&args.engine, &args.project)
         .messages(engine_messages(cli));
@@ -208,6 +222,9 @@ pub fn run_style(cli: &Cli, args: &StyleArgs) -> miette::Result<Exit> {
         files_of,
     );
     let models = name_what_the_project_says(models, &jobs, &indexed);
+    if let Some(out) = &args.out {
+        write_refactored(&models, &root, out)?;
+    }
     let run = StyleRun {
         problems: style_file.problems,
         load_problems: describe_load_problems(&indexed),
@@ -373,6 +390,75 @@ fn describe_load_problems(indexed: &IndexedProject) -> Vec<FileProblem> {
             message: problem.message.clone(),
         })
         .collect()
+}
+
+// ---- --out ----------------------------------------------------------------------
+
+/// Whether `folder` is the project's folder or lies in it, once both are absolute and
+/// the links of the part that exists are followed.
+fn is_inside(folder: &Path, project: &Path) -> bool {
+    let project = std::fs::canonicalize(project)
+        .or_else(|_| std::path::absolute(project))
+        .unwrap_or_else(|_| project.to_path_buf());
+    resolve_folder(folder).starts_with(project)
+}
+
+/// The folder as an absolute path: its longest existing part with links followed, and
+/// the rest as written, `..` taken back.
+fn resolve_folder(folder: &Path) -> PathBuf {
+    let absolute = std::path::absolute(folder).unwrap_or_else(|_| folder.to_path_buf());
+    let mut existing = absolute.clone();
+    let mut rest = Vec::new();
+    while !existing.exists() {
+        match (existing.file_name(), existing.parent()) {
+            (Some(name), Some(parent)) => {
+                rest.push(name.to_os_string());
+                existing = parent.to_path_buf();
+            }
+            _ => break,
+        }
+    }
+    let mut resolved = std::fs::canonicalize(&existing).unwrap_or(existing);
+    for part in rest.iter().rev() {
+        match part.to_str() {
+            Some("..") => {
+                resolved.pop();
+            }
+            Some(".") => {}
+            _ => resolved.push(part),
+        }
+    }
+    resolved
+}
+
+/// The text Refactor File would leave, for each model that changes, under `out`.
+fn write_refactored(
+    models: &[ModelStyle],
+    root: &Path,
+    out: &Path,
+) -> miette::Result<()> {
+    for model in models {
+        let Some(changes) = model
+            .changes
+            .as_ref()
+            .filter(|_| model.outcome == ModelOutcome::Changed)
+        else {
+            continue;
+        };
+        let original =
+            std::fs::read_to_string(root.join(&model.path)).map_err(|error| {
+                miette!("cannot read {}: {error}", model.path.display())
+            })?;
+        let target = out.join(&model.path);
+        if let Some(folder) = target.parent() {
+            std::fs::create_dir_all(folder).map_err(|error| {
+                miette!("cannot make {}: {error}", folder.display())
+            })?;
+        }
+        std::fs::write(&target, apply_edits(&original, &changes.edits))
+            .map_err(|error| miette!("cannot write {}: {error}", target.display()))?;
+    }
+    Ok(())
 }
 
 // ---- reading the models ----------------------------------------------------------
