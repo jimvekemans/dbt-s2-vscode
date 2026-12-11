@@ -52,7 +52,7 @@ Screenshots of the editor on the fixture projects that the end-to-end run opens.
 
 ![The refactor preview of renaming hub_customer_hkey](docs/images/tour-rename.png)
 
-**House style.** The lens above `customer_orders.sql` says `House style · 16 changes`; a click opens the preview with the file before and after, and nothing is written until *Apply*.
+**House style.** The lens above `customer_orders.sql` says `House style · 19 changes`; a click opens the preview with the file before and after, and nothing is written until *Apply*.
 
 ![The refactor preview of Refactor File on customer_orders.sql](docs/images/tour-house-style.png)
 
@@ -118,12 +118,12 @@ Renaming a model file in the explorer updates every `ref` to it. The light bulb 
 
 ## House style
 
-A model that came over from another system has `nvl`, `cast( as )`, `<>` and aliases without `as`. Above its first line a lens says `House style · 16 changes`; **Refactor File** (*dbt S2: Refactor File*, from the lens, the editor's context menu of a model, the Command Palette, or the *Refactor* menu of the light bulb) shows VS Code's Refactor Preview with the file before and after, writes nothing before *Apply*, and one undo takes it back. A message then says what was done, `Refactored customer_orders.sql: 16 changes by 8 rules. It returns the same 6 columns from the same inputs.`, and *Show Report* lists what changed per rule, what was left as it was and why, and what is left for you to decide.
+A model that came over from another system has `nvl`, `cast( as )`, `<>` and aliases without `as`. Above its first line a lens says `House style · 19 changes`; **Refactor File** (*dbt S2: Refactor File*, from the lens, the editor's context menu of a model, the Command Palette, or the *Refactor* menu of the light bulb) shows VS Code's Refactor Preview with the file before and after, writes nothing before *Apply*, and one undo takes it back. A message then says what was done, `Refactored customer_orders.sql: 19 changes by 11 rules. It returns the same 6 columns from the same inputs.`, and *Show Report* lists what changed per rule, what was left as it was and why, and what is left for you to decide.
 
 **A change that cannot be proven to keep the model's meaning is not made; it is named, with the reason.** The rules are of three kinds, and *Explain <rule>* (the light bulb on a finding, or *dbt S2: Explain Lint Rule*) says what each one does, why, and when it leaves a place.
 
 - **Wording rules** write one of two spellings of the same thing in the other. Each step is proven on the tree: the compiled SQL before and after must be the same query once both spellings are written one way, and a step that differs in anything else is dropped and named. Before a pair was made a rule, SingleStore was asked (`server/crates/s2-live/tests/style_spellings.rs`): the two returned the same type and the same value for every pair of types of the matrix.
-- **Structure rules** change the shape of the query. Each step renders the model again with the change and traces it: it must return the same columns, in the same order, each read from the same columns of the same inputs. Types are not checked against SingleStore yet, and the report says so (`Types were not checked: dbt S2 is offline.`).
+- **Structure rules** change the shape of the query. Each step renders the model again with the change and traces it, against the file as it is: it must return the same columns, in the same order, each read from the same columns of the same inputs, in every render of the model (an incremental model has two). Types are not checked against SingleStore yet, and the report says so (`Types were not checked: dbt S2 is offline.`). They run first, in this order: `imports-first`, `subquery-to-cte`, `final-cte`, `qualify-columns`, `case-over-if`; then the wording rules; then `comment-remove`.
 - **Rules to decide** only find: the other spelling may mean something else. They are information in *Problems*, the light bulb offers the one-edit fix with a title that says what changes in meaning, and Refactor File never makes it.
 
 | Rule | Rewrites | Leaves |
@@ -136,6 +136,10 @@ A model that came over from another system has `nvl`, `cast( as )`, `<>` and ali
 | `function-names` | `lcase`, `ucase` to `lower`, `upper`; `character_length` to `char_length`; `now()`, `curdate()`, `curtime()` to `current_timestamp()`, `current_date()`, `current_time()` (an argument is kept: `now(6)`); a bare `current_timestamp`, `current_date`, `current_time` gets `()` | |
 | `type-names` | in a cast: `dec` to `decimal`, `real` to `double`; after `:>` also `numeric` and `fixed` | `numeric` and `fixed` inside `cast` and `convert`: SingleStore refuses them there |
 | `comment-remove` | a comment, in SQL or in Jinja (`{# … #}`), that starts with a text of `remove_comments_starting_with`, with its line when nothing else is on it | everything when the project names no text |
+| `imports-first` (structure) | every `ref` and `source` is read in an import at the top, and the body reads the import's name: one CTE per input, `<name> as (select * from {{ ref('<name>') }})`, in the order of first use (`imports.style: cte`, the default); or one call of the project's macro, `{{ import_inputs([…]) }}`, with an entry for each input (`macro`). An alias in the body stays an alias: `from stg_customers as c`. What a call of the macro already imports is read from the rendered model | a `ref` inside a Jinja block or in the SQL of a macro call; a `ref` with a package or a version; two inputs that would get one name; a name that another CTE or table has; `{{ this }}` (the model itself, never an import); with the macro style, a call that is not a list written out, that has something before it, that neither a `,` nor a `select` follows, that trims white space with `-` or that the model has twice: the call is left alone, and so are that model's `ref`s |
+| `subquery-to-cte` (structure) | a subquery in `from` or `join` that reads nothing from outside itself becomes a CTE named as its alias, written after the imports and before the CTE or the select that reads it; the lines of the subquery move by the same amount | a subquery that reads from outside itself (also `lateral`), that has no alias or an alias with columns, whose name is taken, that is written by a macro call or stands inside a Jinja block |
+| `final-cte` (structure) | the last select (a whole `union` too) becomes the CTE `final` (`final_cte` in the project file names it) and the model ends in `select * from final`; a model that ends in `select * from <another CTE>` gets that CTE renamed, with every read of it. A last select that holds a Jinja block is wrapped with the block inside, when both ends of the wrapped text are the file's own text outside a block | `order by` without `limit` on the last select (the order would no longer be promised); a name that is taken; SQL that one macro call writes; a last select that starts inside a Jinja block |
+| `qualify-columns` (structure) | in a select that reads more than one input, every column carries the name or the alias of its input | a column whose input is not known for certain (`status` could come from `orders` or `payments`); a column inside a Jinja block or written by a macro call |
 | `case-over-if` (structure) | `if(c, a, b)` to `case when c then a else b end` | |
 | `length-bytes` (decide) | finds `length(x)`: it counts bytes, `char_length(x)` counts characters | fix: *Use char_length (counts characters)* |
 | `pipes-concat` (decide) | finds `a \|\| b`: it joins text only when the session's `sql_mode` holds `PIPES_AS_CONCAT`, otherwise it is OR | fix: *Write concat(a, b)* |
@@ -144,7 +148,7 @@ A model that came over from another system has `nvl`, `cast( as )`, `<>` and ali
 | `union-distinct` (decide) | finds `union` with neither `all` nor `distinct` | fixes: *union all (keeps duplicate rows)*, *union distinct (says what it does)* |
 | `avoid-function` (decide) | finds a function of the project's `avoid_functions`, with the project's own reason and replacement | none |
 
-A place that is written by a macro, or inside a Jinja block (`{% if %}`), is left with the reason, and so are places the file does not write. Text the refactor writes follows the file: the case of its SQL words (lower when it has none). The rules `imports-first`, `subquery-to-cte`, `final-cte`, `qualify-columns`, `relation-to-ref` and `case-over-decode` are named in the rules table and in `dbt_s2.yml`, and come in the next version.
+A place that is written by a macro, or inside a Jinja block (`{% if %}`), is left with the reason, and so are places the file does not write. Text the refactor writes follows the file: the case of its SQL words (lower when it has none), its indent unit (four spaces when it has none), leading or trailing commas between CTEs, and a blank line between CTEs. A block of text that is moved or wrapped moves as it is, every line by the same amount; laying it out is the formatter's work. A model that reads an ephemeral model is left as it is by the structure rules: dbt puts that model's SQL into it. The rule `case-over-decode` is named in the rules table and in `dbt_s2.yml`, and comes in the next version.
 
 **The findings.** A model that is open gets a hint where a wording or structure rule would change something, and information where the author decides. The light bulb on a finding offers *Fix: …*, *Fix all <rule> in this file* and *Explain <rule>*; a fix that cannot be made here (inside a Jinja block, for instance) is greyed out in the *Refactor* menu with its reason. Every fix is proven as the file refactor is. The setting `dbtS2.style.enabled` (default true) turns the findings and the lens off; *Refactor File* works either way. A rule is switched off for your editor in `dbtS2.lint.disabledRules`, for one model with `meta: {dbt_s2: {allow: [coalesce]}}`, and for everyone in the project file.
 
@@ -158,11 +162,17 @@ style:
   imports:
     style: macro                   # cte (the default) or macro
     macro: import_inputs           # the macro to call; its one argument is a list
+    call: |                        # a call that is not there yet; one line is {entries}
+      {{
+          import_inputs(
+              [
+                  {entries}
+              ]
+          )
+      }}
     entries:                       # how one input is written in that list
-      ref: '"{model}"'
-      ref_as: '{"input": "{model}", "alias": "{alias}"}'
+      ref: '{"input": "{model}"}'
       source: '{"input": "{table}", "source": "{source}"}'
-      source_as: '{"input": "{table}", "source": "{source}", "alias": "{alias}"}'
   remove_comments_starting_with:
     - "Migrated from:"
   avoid_functions:
@@ -171,7 +181,9 @@ style:
       because: its result is a binary type
 ```
 
-An unknown key, an unknown rule or a value of the wrong kind is a problem on its own line of the file, with what is allowed and the nearest name, and the rest of the file applies. There are no regular expressions and no paths in it: it comes from a repository, and what it says is shown as plain text. `final_cte` and `imports` are read and checked now and used by the structure rules of the next version.
+An unknown key, an unknown rule or a value of the wrong kind is a problem on its own line of the file, with what is allowed and the nearest name, and the rest of the file applies. There are no regular expressions and no paths in it: it comes from a repository, and what it says is shown as plain text.
+
+`imports` in the macro style, as built: `entries` has two texts, `ref` (with `{model}`) and `source` (with `{table}` and `{source}`); they are what the example shows when the file names none. An alias stays in the body, so an entry never needs one (`ref_as` and `source_as` are unknown keys). `call` is the layout of a call that does not exist yet, a text with one line `{entries}` that names the macro; every entry goes on a line of its own at that line's indent and ends in a comma, and without `call` the call is `{{ import_inputs([` / `    {entries}` / `]) }}`. A new call goes after `config(...)` and the leading comments and before the SQL; when the model has CTEs its `with` goes away and a comma is written right after the call's `}}`, and when it has none the `select` follows the call after an empty line. A call that is there gets the new entries after its last entry, at the indent of the entries that are there and with the commas the list already uses; a one-line list stays one line. What a call already imports is read from the rendered model (the CTEs that come out of it and the relation each reads), so an entry with a key dbt S2 does not know needs no understanding.
 
 ## Running dbt
 
