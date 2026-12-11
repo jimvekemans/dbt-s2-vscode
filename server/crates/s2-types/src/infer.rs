@@ -240,7 +240,19 @@ fn infer_call(
     if function.over.is_some() {
         call.window = Window::Over;
     }
-    rules::apply_rule(&name, &call, infer_argument)
+    rules::apply_rule(name_for_rules(&name), &call, infer_argument)
+}
+
+/// A synonym by the name its rule has: the live matrix of `s2-live` showed that each
+/// returns the same type and value as that name.
+fn name_for_rules(name: &str) -> &str {
+    match name {
+        "nvl" => "ifnull",
+        "lcase" => "lower",
+        "ucase" => "upper",
+        "character_length" => "char_length",
+        other => other,
+    }
 }
 
 /// Every branch, the `else` included, has the same type, of a kind the probes covered.

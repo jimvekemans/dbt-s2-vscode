@@ -90,3 +90,122 @@ fn the_type_of_a_value_is_read_through_an_import_cte_and_its_star() {
         refactoring.report
     );
 }
+
+// ---- if and decode become case where the type of the result stays ------------------
+
+/// The model with the one select `items`, from `stg_orders` as `o`, refactored offline.
+fn refactor_items(items: &str) -> (String, crate::FileRefactoring) {
+    let (vault, path) = with_model(
+        &style_vault(),
+        "cases",
+        &format!("select {items}\nfrom {{{{ ref('stg_orders') }}}} as o\n"),
+    );
+    let refactoring = refactor(&vault, &path, &settings_of(&vault));
+    let text = match refactoring.changes {
+        Some(_) => apply(&vault, &path, &refactoring),
+        None => vault.text(&path).to_string(),
+    };
+    (text, refactoring)
+}
+
+fn left_of(refactoring: &crate::FileRefactoring) -> Vec<(Option<StyleRule>, &str)> {
+    refactoring
+        .left_places
+        .iter()
+        .map(|place| (place.rule, place.reason.as_str()))
+        .collect()
+}
+
+#[test]
+fn case_over_if_is_made_offline_when_its_results_are_of_measured_types_that_keep_the_type()
+ {
+    let (text, refactoring) =
+        refactor_items("if(o.status = 'x', o.status, 'none') as s");
+    assert_eq!(
+        text,
+        "select case when o.status = 'x' then o.status else 'none' end as s\nfrom {{ ref('stg_orders') }} as o\n",
+        "{}",
+        refactoring.report
+    );
+}
+
+#[test]
+fn case_over_if_leaves_a_decimal_beside_an_integer_whose_precision_case_changes() {
+    let (text, refactoring) =
+        refactor_items("if(o.amount > 0, o.amount, o.order_id) as a");
+    assert!(text.starts_with("select if("), "{text}");
+    assert_eq!(
+        left_of(&refactoring),
+        [(
+            Some(StyleRule::CaseOverIf),
+            "for a decimal beside an integer `case` returns a decimal of another \
+             precision than `if` does"
+        )]
+    );
+}
+
+#[test]
+fn case_over_if_leaves_results_whose_types_are_not_known_offline_and_says_to_go_live() {
+    let (text, refactoring) =
+        refactor_items("if(o.amount > 0, coalesce(o.status, o.order_id), 'n') as a");
+    assert!(text.starts_with("select if("), "{text}");
+    assert_eq!(
+        left_of(&refactoring),
+        [(
+            Some(StyleRule::CaseOverIf),
+            "its result types are not known offline; go live and SingleStore checks it"
+        )]
+    );
+}
+
+#[test]
+fn case_over_decode_writes_decode_with_literal_search_values_as_case() {
+    let (text, refactoring) = refactor_items(
+        "decode(o.status, 'new', 1, 'paid', 2, 0) as s,\n       decode(o.status, 'new', 'N') as n",
+    );
+    assert_eq!(
+        text,
+        "select case o.status when 'new' then 1 when 'paid' then 2 else 0 end as s,\n       case o.status when 'new' then 'N' end as n\nfrom {{ ref('stg_orders') }} as o\n",
+        "{}",
+        refactoring.report
+    );
+    assert!(
+        refactoring
+            .report
+            .contains("case-over-decode    2   `decode()` is now `case`"),
+        "{}",
+        refactoring.report
+    );
+}
+
+#[test]
+fn case_over_decode_leaves_a_search_value_that_is_null_or_no_literal() {
+    let (text, refactoring) = refactor_items(
+        "decode(o.status, null, 'none', o.status) as s,\n       decode(o.order_id, o.customer_id, 1, 0) as c",
+    );
+    assert!(text.starts_with("select decode("), "{text}");
+    let reason = "a search value is no literal other than NULL: `decode` matches NULL \
+                  with NULL, `case` does not";
+    assert_eq!(
+        left_of(&refactoring),
+        [
+            (Some(StyleRule::CaseOverDecode), reason),
+            (Some(StyleRule::CaseOverDecode), reason)
+        ]
+    );
+}
+
+#[test]
+fn case_over_decode_leaves_results_whose_types_are_not_known_offline() {
+    let (text, refactoring) = refactor_items(
+        "decode(o.status, 'new', coalesce(o.status, o.order_id), 'n') as s",
+    );
+    assert!(text.starts_with("select decode("), "{text}");
+    assert_eq!(
+        left_of(&refactoring),
+        [(
+            Some(StyleRule::CaseOverDecode),
+            "its result types are not known offline; go live and SingleStore checks it"
+        )]
+    );
+}

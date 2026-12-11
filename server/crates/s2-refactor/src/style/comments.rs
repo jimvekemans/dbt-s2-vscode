@@ -54,6 +54,7 @@ fn removal(template: &str, at: TextSpan, prefix: &str, line: u64) -> Place {
         }],
         blocked: None,
         change: None,
+        needs_engine: None,
     }
 }
 

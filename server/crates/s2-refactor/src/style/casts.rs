@@ -461,6 +461,7 @@ pub(crate) fn find_cast_operator(find: &Find) -> Vec<Candidate> {
             }],
             change: None,
             refused: None,
+            needs_engine: None,
         };
         match target {
             CastTarget::Alike | CastTarget::AlikeAs(_) => {}
@@ -508,6 +509,7 @@ pub(crate) fn find_cast_function(find: &Find) -> Vec<Candidate> {
             fixes,
             change,
             refused: None,
+            needs_engine: None,
         });
     }
     found

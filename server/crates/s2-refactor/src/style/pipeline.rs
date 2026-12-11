@@ -523,7 +523,7 @@ impl<'a, 'w> Run<'a, 'w> {
         let places: Vec<Place> = self
             .find(rule, &self.state)
             .into_iter()
-            .filter(Place::is_rewritten)
+            .filter(|place| place.is_rewritten() && self.can_prove_types(place))
             .collect();
         #[cfg(test)]
         let places = self.tampered(rule, places);
@@ -543,6 +543,12 @@ impl<'a, 'w> Run<'a, 'w> {
                 false
             }
         }
+    }
+
+    /// Whether the type of the place's result can be proven: offline by the place's own
+    /// finder, live by SingleStore's check of the whole model.
+    fn can_prove_types(&self, place: &Place) -> bool {
+        place.needs_engine.is_none() || self.options.connectivity == Connectivity::Live
     }
 
     #[cfg(test)]
@@ -874,16 +880,18 @@ impl<'a, 'w> Run<'a, 'w> {
             if !self.options.is_wanted(rule, &self.allowed) {
                 continue;
             }
-            let blocked = self
-                .find(rule, &self.state)
-                .into_iter()
-                .filter(|place| place.blocked.is_some());
-            for place in blocked {
-                left.push(LeftPlace {
-                    rule: Some(rule),
-                    line: place.line,
-                    reason: place.blocked.unwrap_or_default(),
-                });
+            for place in self.find(rule, &self.state) {
+                let reason = match self.can_prove_types(&place) {
+                    true => place.blocked,
+                    false => place.blocked.or(place.needs_engine),
+                };
+                if let Some(reason) = reason {
+                    left.push(LeftPlace {
+                        rule: Some(rule),
+                        line: place.line,
+                        reason,
+                    });
+                }
             }
         }
         left.sort_by_key(|place| place.line);

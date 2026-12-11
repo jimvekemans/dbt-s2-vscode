@@ -59,6 +59,7 @@ fn left_place(model: &Model, offset: usize, reason: String) -> Place {
         fixes: Vec::new(),
         blocked: Some(reason),
         change: None,
+        needs_engine: None,
     }
 }
 
@@ -146,6 +147,7 @@ fn rename_place(
         }],
         blocked: None,
         change: Some((old.to_string(), new.to_string())),
+        needs_engine: None,
     }
 }
 
@@ -253,6 +255,7 @@ fn wrap_place(model: &Model, render: &RenderRead, new: &str) -> Place {
         }],
         blocked: None,
         change: Some((String::new(), new.to_string())),
+        needs_engine: None,
     }
 }
 

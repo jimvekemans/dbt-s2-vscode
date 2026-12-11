@@ -55,6 +55,7 @@ fn describe_reading(
         fixes: Vec::new(),
         blocked: Some(reason),
         change: None,
+        needs_engine: None,
     };
     let block_of = |at: TextSpan| {
         blocks
@@ -92,6 +93,7 @@ fn describe_reading(
             }],
             blocked: None,
             change: None,
+            needs_engine: None,
         },
         Reading::Unsure { at, name, holders } => {
             let reason = match holders.as_slice() {

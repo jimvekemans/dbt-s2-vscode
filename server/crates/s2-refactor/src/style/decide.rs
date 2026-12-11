@@ -27,6 +27,7 @@ fn finding(
         fixes,
         change: None,
         refused: None,
+        needs_engine: None,
     }
 }
 

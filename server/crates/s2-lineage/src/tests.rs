@@ -808,3 +808,37 @@ fn a_convert_to_a_type_is_a_cast_of_its_column_as_cast_and_the_operator_are() {
         ]
     );
 }
+
+#[test]
+fn decode_reads_its_value_and_search_values_as_conditions_as_case_does() {
+    let lineage = trace(
+        "select decode(a, b, c, 'x', d, e) as by_decode, \
+         case a when b then c when 'x' then d else e end as by_case, \
+         decode(a, 'x', c, d) as no_default from raw.t",
+        &[("raw.t", &["a", "b", "c", "d", "e"])],
+    );
+    let inputs = |name: &str| -> Vec<String> {
+        let mut inputs: Vec<String> = output(&lineage, name)
+            .inputs
+            .iter()
+            .map(render_input)
+            .collect();
+        inputs.sort();
+        inputs
+    };
+    assert_eq!(
+        inputs("by_decode"),
+        [
+            "raw.t.a (condition)",
+            "raw.t.b (condition)",
+            "raw.t.c",
+            "raw.t.d",
+            "raw.t.e"
+        ]
+    );
+    assert_eq!(inputs("by_decode"), inputs("by_case"));
+    assert_eq!(
+        inputs("no_default"),
+        ["raw.t.a (condition)", "raw.t.c", "raw.t.d"]
+    );
+}

@@ -27,6 +27,7 @@ fn candidate(
         fixes: vec![fix],
         change,
         refused: None,
+        needs_engine: None,
     }
 }
 

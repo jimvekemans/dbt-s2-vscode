@@ -801,6 +801,53 @@ fn if_and_case_return_the_same_type_except_for_the_precision_of_a_decimal_and_an
     );
 }
 
+/// The kinds of `MATRIX` and `MORE_TYPES` that the precision of `if` and `case` tells apart.
+fn is_decimal_kind(kind: &str) -> bool {
+    kind.starts_with("decimal")
+}
+
+fn is_integer_kind(kind: &str) -> bool {
+    ["integer", "tinyint", "smallint", "int", "bigint unsigned"].contains(&kind)
+}
+
+/// Over every pair of the 22 types: the pairs that differ are a decimal and an integer.
+#[test]
+#[ignore = "needs the local warehouse: server/scripts/fixture-warehouse.sh run"]
+fn if_and_case_differ_only_for_a_decimal_and_an_integer_over_every_pair_of_the_more_types()
+ {
+    let warehouse = connect_live();
+    let mut found = Disagreements::new();
+    let results: Vec<(&str, &str)> =
+        MATRIX.iter().chain(MORE_TYPES.iter()).copied().collect();
+    for (left, a) in &results {
+        for (right, b) in &results {
+            let spellings = [
+                format!("if({a} is null, {b}, {a})"),
+                format!("case when {a} is null then {b} else {a} end"),
+            ];
+            compare(
+                &warehouse,
+                Compare::TypeAndValue,
+                format!("{left}|{right}"),
+                &spellings,
+                &mut found,
+            );
+        }
+    }
+    let _ = warehouse.close();
+    let others: Vec<&String> = found
+        .keys()
+        .filter(|case| {
+            let (left, right) = case.split_once('|').unwrap();
+            let mixed = (is_decimal_kind(left) && is_integer_kind(right))
+                || (is_integer_kind(left) && is_decimal_kind(right));
+            !mixed
+        })
+        .collect();
+    assert!(others.is_empty(), "{others:?}\n{}", describe_found(&found));
+    assert!(found.contains_key("decimal|integer"));
+}
+
 #[test]
 #[ignore = "needs the local warehouse: server/scripts/fixture-warehouse.sh run"]
 fn decode_matches_null_with_null_where_case_does_not() {

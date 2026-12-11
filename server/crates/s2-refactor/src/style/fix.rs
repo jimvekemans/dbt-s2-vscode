@@ -98,8 +98,10 @@ fn select_places(
     let found = run.find(rule, &run.state);
     match scope {
         FixScope::EveryPlace => {
-            let places: Vec<Place> =
-                found.into_iter().filter(Place::is_rewritten).collect();
+            let places: Vec<Place> = found
+                .into_iter()
+                .filter(|place| place.is_rewritten() && place.needs_engine.is_none())
+                .collect();
             match places.is_empty() {
                 true => Err(FixRefusal::NoFixHere),
                 false => Ok((places, rule.describe_fix_all_action())),
@@ -110,7 +112,9 @@ fn select_places(
                 .into_iter()
                 .find(|place| place.shown_at.is_some_and(|at| at.start == offset))
                 .ok_or(FixRefusal::NoFixHere)?;
-            if let Some(reason) = &place.blocked {
+            // A fix is proven without SingleStore: a type only it can check stays.
+            if let Some(reason) = place.blocked.as_ref().or(place.needs_engine.as_ref())
+            {
                 return Err(FixRefusal::NotHere(reason.clone()));
             }
             let title = place

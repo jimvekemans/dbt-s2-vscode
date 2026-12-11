@@ -43,6 +43,8 @@ pub(crate) struct Place {
     /// Why no fix can be made in this file.
     pub blocked: Option<String>,
     pub change: Option<(String, String)>,
+    /// Why only SingleStore can prove that the type of the result stays.
+    pub needs_engine: Option<String>,
 }
 
 impl Place {
@@ -170,6 +172,7 @@ impl Placement<'_> {
             fixes,
             blocked,
             change: candidate.change.clone(),
+            needs_engine: candidate.needs_engine.clone(),
         }
     }
 

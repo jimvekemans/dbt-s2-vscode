@@ -93,7 +93,7 @@ pub fn find_style_findings(
             if alias_that_goes {
                 continue;
             }
-            if made && place.is_rewritten() {
+            if made && place.is_rewritten() && place.needs_engine.is_none() {
                 found.changes += 1;
             }
             let shown_as = match made && !place.fixes.is_empty() {
@@ -117,7 +117,7 @@ fn describe_finding(place: Place, shown_as: ShownAs) -> Option<StyleFinding> {
         span,
         message: place.what,
         fixes: place.fixes.into_iter().map(|fix| fix.title).collect(),
-        fix_unavailable: place.blocked,
+        fix_unavailable: place.blocked.or(place.needs_engine),
         shown_as,
     })
 }

@@ -344,3 +344,27 @@ fn every_kind_of_type_has_a_card() {
         assert!(card.what.is_some(), "{}", probe.arguments[0]);
     }
 }
+
+/// The live matrix of `s2-live/tests/style_spellings.rs` showed each pair returns the same
+/// type and value.
+#[test]
+fn nvl_lcase_ucase_and_character_length_have_the_types_of_the_names_they_are_synonyms_of()
+ {
+    for (synonym, name) in [
+        ("nvl(amount, amount)", "ifnull(amount, amount)"),
+        (
+            "nvl(customer_bk, customer_bk)",
+            "ifnull(customer_bk, customer_bk)",
+        ),
+        ("lcase(customer_bk)", "lower(customer_bk)"),
+        ("ucase(country_code)", "upper(country_code)"),
+        ("character_length(customer_bk)", "char_length(customer_bk)"),
+    ] {
+        let expected = infer_text(name);
+        assert!(
+            matches!(expected, TypeAnswer::Known(_)),
+            "{name}: {expected:?}"
+        );
+        assert_eq!(infer_text(synonym), expected, "{synonym}");
+    }
+}

@@ -176,7 +176,7 @@ impl StyleRule {
 
     /// Whether this version of dbt S2 finds and rewrites it.
     pub fn is_built(self) -> bool {
-        !matches!(self, StyleRule::CaseOverDecode)
+        true
     }
 
     /// One line of the rules table.

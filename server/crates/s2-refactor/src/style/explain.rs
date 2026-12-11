@@ -170,14 +170,14 @@ const CASE_OVER_IF: Parts = (
     "`if(c, a, b)` is written `case when c then a else b end`.",
     "`case` is the form every database reads, and `if` is not.",
     "Write `case`.",
-    "never, apart from a place that Jinja or a macro writes. On SingleStore the two return the same columns, but a `decimal` and an integer in the two branches give a decimal that is one digit wider with `case`: the type check against the warehouse, when dbt S2 is live, says so.",
+    "a `decimal` beside an integer in the two branches: SingleStore gives the decimal of `case` another precision. Branches whose types dbt S2 does not know offline, unless it is live: SingleStore then checks the types of the model before and after, and a step that changes one is not made. Also a place that Jinja or a macro writes.",
 );
 
 const CASE_OVER_DECODE: Parts = (
     "`decode(x, s1, r1, …[, d])` is written `case x when s1 then r1 … [else d] end`, when every search value is a literal other than NULL.",
     "`case` is the form every database reads.",
     "Run Refactor File.",
-    "a search value that is no such literal: `decode` and `case` may differ on NULL.",
+    "a search value that is no literal other than NULL: `decode(null, null, …)` matches where `case null when null` does not. Results whose types dbt S2 does not know offline, unless it is live: SingleStore then checks the types of the model before and after. Also a place that Jinja or a macro writes. For every pair of the types measured, SingleStore returns the same type and value from `decode` and from `case`.",
 );
 
 const LENGTH_BYTES: Parts = (

@@ -75,6 +75,9 @@ pub(crate) struct Candidate {
     /// Why the rule does not rewrite this place, when it is not the spelling of
     /// another thing here. Such a place is named in the report and gets no finding.
     pub refused: Option<String>,
+    /// Why the type of the result is not proven the same offline: only SingleStore's
+    /// check can prove it, so the place is changed only when dbt S2 is live.
+    pub needs_engine: Option<String>,
 }
 
 /// What a finder reads.
@@ -98,6 +101,7 @@ pub(crate) fn find_candidates(rule: StyleRule, find: &Find) -> Vec<Candidate> {
         StyleRule::FunctionNames => wording::find_function_names(find),
         StyleRule::TypeNames => wording::find_type_names(find),
         StyleRule::CaseOverIf => structure::find_case_over_if(find),
+        StyleRule::CaseOverDecode => structure::find_case_over_decode(find),
         StyleRule::LengthBytes => decide::find_length_bytes(find),
         StyleRule::PipesConcat => decide::find_pipes_concat(find),
         StyleRule::JoinUsing => decide::find_join_using(find),
@@ -109,8 +113,7 @@ pub(crate) fn find_candidates(rule: StyleRule, find: &Find) -> Vec<Candidate> {
         | StyleRule::ImportsFirst
         | StyleRule::SubqueryToCte
         | StyleRule::FinalCte
-        | StyleRule::QualifyColumns
-        | StyleRule::CaseOverDecode => Vec::new(),
+        | StyleRule::QualifyColumns => Vec::new(),
     }
 }
 

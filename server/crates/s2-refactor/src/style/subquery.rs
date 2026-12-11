@@ -98,6 +98,7 @@ fn left_place(model: &Model, offset: usize, reason: &str) -> Place {
         fixes: Vec::new(),
         blocked: Some(reason.to_string()),
         change: None,
+        needs_engine: None,
     }
 }
 
@@ -311,6 +312,7 @@ fn make_place(model: &Model, render: &RenderRead, found: &Found) -> Option<Place
         }],
         blocked: None,
         change: Some((String::new(), found.called.clone())),
+        needs_engine: None,
     })
 }
 

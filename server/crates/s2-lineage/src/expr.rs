@@ -147,6 +147,13 @@ pub(crate) fn function_name(function: &Function) -> String {
         .unwrap_or_default()
 }
 
+/// `decode(x, s1, r1, …[, d])` compares `x` with each search value and returns a result:
+/// `x` and the search values are conditions, as in `case x when s1 then r1 … end`.
+fn is_decode_comparison(position: usize, arguments: usize) -> bool {
+    let pairs = arguments.saturating_sub(1) / 2;
+    pairs > 0 && (position == 0 || (position % 2 == 1 && position < 2 * pairs))
+}
+
 fn argument_expr(argument: &FunctionArg) -> Option<&Expr> {
     let argument = match argument {
         FunctionArg::Named { arg, .. } => arg,
@@ -351,13 +358,16 @@ impl Tracer<'_> {
         match &function.args {
             FunctionArguments::List(list) => {
                 let skips_unit = UNIT_FIRST_FUNCTIONS.contains(&name.as_str());
+                let count = list.args.len();
                 for (position, argument) in list.args.iter().enumerate() {
                     if position == 0 && skips_unit {
                         continue;
                     }
                     let is_if_condition =
                         position == 0 && (name == "if" || name == "iff");
-                    let argument_role = match is_if_condition {
+                    let is_compared_by_decode =
+                        name == "decode" && is_decode_comparison(position, count);
+                    let argument_role = match is_if_condition || is_compared_by_decode {
                         true => InputRole::Condition,
                         false => role,
                     };

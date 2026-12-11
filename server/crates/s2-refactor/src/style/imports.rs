@@ -229,6 +229,7 @@ fn left_place(model: &Model, offset: usize, reason: String) -> Place {
         fixes: Vec::new(),
         blocked: Some(reason),
         change: None,
+        needs_engine: None,
     }
 }
 
@@ -259,6 +260,7 @@ fn made_place(
         }],
         blocked: None,
         change: None,
+        needs_engine: None,
     }
 }
 
