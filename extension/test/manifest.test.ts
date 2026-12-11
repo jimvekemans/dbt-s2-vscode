@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 // Runs as out/test/manifest.test.mjs: the extension's folder is two up.
 const dir = (file: string) => fileURLToPath(new URL(`../../${file}`, import.meta.url));
 const manifest = JSON.parse(fs.readFileSync(dir("package.json"), "utf8"));
-const REPO = "https://github.com/jimvekemans/dbt-s2";
+const REPO = "https://github.com/jimvekemans/dbt-s2-vscode";
 
 test("the package says who publishes it, under what licence, and where to find it", () => {
   assert.equal(manifest.name, "dbt-s2");
