@@ -295,7 +295,10 @@ order_checks.sql 17:44-17:49 information join-using `using (customer_id)` return
 What `cast-function` finds for a cast that has no spelling after `:>` that returns the same
 type and the same value, as the live matrix measured it (`s2-live/tests/style_spellings.rs`),
 and the edit the light bulb offers, with what changes in its title. `cast-operator` writes
-`:>` for `date`, `datetime` and `time`; it is the same thing for every value.
+`:>` for `date`, `datetime` and `time` from conversion level 7.0 (a `time`: 8.0), for a value
+of a type that was measured and is no decimal with a fraction, float, double or bit; the
+other casts to those types are `cast-function`'s, and what they say depends on the level and
+on the value, which a column of `t`, whose type nobody knows, does not tell.
 `cast(x as char(n))` is `x :> varchar(n)` for every value but a float or a double: `cast` cuts
 the text of a number, the operator rounds it. So `cast-operator` writes it when the type of
 `x` is known offline and is neither; here `a` is a column of `t`, whose type nobody knows,
