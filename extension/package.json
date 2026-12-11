@@ -2,7 +2,7 @@
   "name": "dbt-s2",
   "displayName": "dbt S2",
   "description": "Column-level lineage for dbt projects on SingleStore, offline, and rows from the warehouse when you go live.",
-  "version": "0.9.5",
+  "version": "0.10.0",
   "publisher": "jimvekemans",
   "license": "SEE LICENSE IN LICENSE.txt",
   "icon": "media/icon.png",
