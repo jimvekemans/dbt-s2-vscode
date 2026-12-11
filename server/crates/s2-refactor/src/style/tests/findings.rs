@@ -32,7 +32,14 @@ fn findings_of(vault: &Vault, path: &str, settings: &StyleSettings) -> StyleFind
         .expect("a model");
     let lineage = vault.project.lineage.find_node(&node.id).expect("traced");
     let catalog = &vault.project.catalog;
-    find_style_findings(node, lineage, catalog, vault.text(path), &options)
+    find_style_findings(
+        node,
+        lineage,
+        catalog,
+        &vault.project.lineage,
+        vault.text(path),
+        &options,
+    )
 }
 
 /// One finding as the golden writes it: place, kind, rule, message and the fix titles.
@@ -186,25 +193,34 @@ fn a_cast_with_no_alike_spelling_is_a_finding_to_decide_that_the_lens_does_not_c
     let vault = style_vault();
     let vault = vault.with_files(&[(
         "models/marts/casts.sql",
-        "select cast(o.amount as char(10)) as a, cast(o.ordered_at as date) as b from {{ ref('stg_orders') }} as o\n",
+        "select cast(o.amount as char(10)) as a, cast(o.ordered_at as date) as b, cast(1e3 as char(10)) as c from {{ ref('stg_orders') }} as o\n",
     )]);
     let found = findings_of(&vault, "models/marts/casts.sql", &settings_of(&vault));
-    let wording: Vec<StyleRule> = found
+    let wording: Vec<&crate::StyleFinding> = found
         .findings
         .iter()
         .filter(|finding| finding.rule.kind() == RuleKind::Wording)
-        .map(|finding| finding.rule)
         .collect();
-    assert_eq!(wording, [StyleRule::CastOperator], "{found:?}");
-    let decide: Vec<StyleRule> = found
+    let rules: Vec<StyleRule> = wording.iter().map(|finding| finding.rule).collect();
+    assert_eq!(
+        rules,
+        [StyleRule::CastOperator, StyleRule::CastOperator],
+        "{found:?}"
+    );
+    assert_eq!(wording[0].fixes, ["write `:> varchar(10)`"]);
+    let decide: Vec<&crate::StyleFinding> = found
         .findings
         .iter()
         .filter(|finding| finding.rule.kind() == RuleKind::Decide)
-        .map(|finding| finding.rule)
         .collect();
-    assert_eq!(decide, [StyleRule::CastFunction], "{found:?}");
-    // The cast to a date, the import and the last select.
-    assert_eq!(found.changes, 3);
+    assert_eq!(decide.len(), 1, "{found:?}");
+    assert_eq!(decide[0].rule, StyleRule::CastFunction);
+    assert_eq!(
+        decide[0].message,
+        "`cast(… as char(10))` and `… :> varchar(10)` write a double as two different texts"
+    );
+    // The two casts, the import and the last select.
+    assert_eq!(found.changes, 4);
 }
 
 fn options_of<'a>(

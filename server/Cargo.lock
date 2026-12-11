@@ -7992,6 +7992,7 @@ dependencies = [
  "s2-project",
  "s2-sourcemap",
  "s2-sql",
+ "s2-types",
 ]
 
 [[package]]

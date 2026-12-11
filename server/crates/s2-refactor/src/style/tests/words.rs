@@ -28,6 +28,7 @@ pub(crate) fn candidates_with(
         compiled: &compiled,
         words,
         settings,
+        types: None,
     };
     find_candidates(rule, &find)
 }
@@ -435,9 +436,10 @@ const DIFFERENT_THINGS: [(StyleRule, &str, &str); 7] = [
 ];
 
 /// A cast and the operator that return something else.
-const OTHER_THINGS_AFTER_THE_OPERATOR: [(&str, &str); 6] = [
+const OTHER_THINGS_AFTER_THE_OPERATOR: [(&str, &str); 7] = [
     ("cast(a as char(10))", "a :> char(10)"),
-    ("cast(a as char(10))", "a :> varchar(10)"),
+    ("cast(a as char(10))", "a :> varchar(20)"),
+    ("cast(a as char(10000))", "a :> varchar(10000)"),
     ("cast(a as decimal(10, 2))", "a :> decimal(10, 2)"),
     ("convert(a, binary(5))", "a :> binary(5)"),
     ("cast(a as signed)", "a :> bigint"),
@@ -457,11 +459,14 @@ fn the_house_form_keeps_a_cast_apart_from_the_operator_when_the_types_differ() {
             "{call} and {operator}"
         );
     }
-    // The pairs the matrix proves are one tree, whatever the case and the layout.
+    // The pairs the matrix proves are one tree, whatever the case and the layout; a
+    // `char(n)` only for a value that is no float or double, which the finder checks.
     for (call, operator) in [
         ("cast(a as date)", "a :> date"),
         ("convert(a, DATETIME(6))", "a :> datetime(6)"),
         ("cast((a) as time)", "a :> time"),
+        ("cast(a as char(10))", "a :> varchar(10)"),
+        ("convert(a, CHAR(8192))", "a :> varchar(8192)"),
     ] {
         assert_eq!(
             compare_in_house_form(

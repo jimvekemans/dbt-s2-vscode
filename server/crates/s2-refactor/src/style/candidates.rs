@@ -7,6 +7,7 @@ use super::StyleRule;
 use super::file_style::WordCase;
 use super::project_file::StyleSettings;
 use super::sql::Compiled;
+use super::types::RenderTypes;
 
 /// The text in `span` of the compiled SQL replaced by `text`; an empty span is an
 /// insertion.
@@ -81,6 +82,8 @@ pub(crate) struct Find<'a> {
     pub compiled: &'a Compiled,
     pub words: WordCase,
     pub settings: &'a StyleSettings,
+    /// The offline types of the render's expressions, when it was traced.
+    pub types: Option<RenderTypes<'a>>,
 }
 
 /// Every place of the rule in the compiled SQL.

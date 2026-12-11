@@ -81,7 +81,7 @@ const ORDER_CHECKS: &str = "models/marts/order_checks.sql";
 const ORDER_UPDATES: &str = "models/marts/order_updates.sql";
 
 /// The vault with one more model.
-fn with_model(vault: &Vault, name: &str, sql: &str) -> (Vault, String) {
+pub(crate) fn with_model(vault: &Vault, name: &str, sql: &str) -> (Vault, String) {
     let path = format!("models/marts/{name}.sql");
     (vault.with_files(&[(&path, sql)]), path)
 }
@@ -661,6 +661,8 @@ fn refactor_file_never_panics_on_a_fixture_model_with_a_line_taken_out_or_cut_sh
             }
         }
     }
+}
+
 #[test]
 fn a_refactoring_says_how_many_places_each_rule_changed_in_the_order_the_rules_ran() {
     let vault = style_vault();

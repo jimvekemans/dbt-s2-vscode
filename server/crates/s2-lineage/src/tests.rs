@@ -786,3 +786,25 @@ fn lookups_name_the_inputs_a_column_could_come_from() {
         .collect();
     assert_eq!(names, ["a", "b"]);
 }
+
+#[test]
+fn a_convert_to_a_type_is_a_cast_of_its_column_as_cast_and_the_operator_are() {
+    let lineage = trace(
+        "select convert(a, char(10)) as a, cast(b as date) as b, c :> date as c, \
+         convert(d using utf8mb4) as d from raw.t",
+        &[("raw.t", &["a", "b", "c", "d"])],
+    );
+    let transforms: Vec<Transform> = ["a", "b", "c", "d"]
+        .iter()
+        .map(|name| output(&lineage, name).transform)
+        .collect();
+    assert_eq!(
+        transforms,
+        [
+            Transform::Cast,
+            Transform::Cast,
+            Transform::Cast,
+            Transform::Computed
+        ]
+    );
+}

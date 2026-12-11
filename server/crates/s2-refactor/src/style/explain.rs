@@ -95,10 +95,10 @@ const JOIN_TYPE: Parts = (
 );
 
 const CAST_OPERATOR: Parts = (
-    "`cast(x as t)` and `convert(x, t)` are written `x :> t`, with parentheses around `x` unless it is a name, a literal, a call or already in parentheses. SingleStore returns the same type and the same value for both, for every value, when `t` is `date`, `datetime` (with or without a fraction) or `time`.",
+    "`cast(x as t)` and `convert(x, t)` are written with SingleStore's operator `:>`, with parentheses around `x` unless it is a name, a literal, a call or already in parentheses. Only the pairs for which SingleStore returns the same type and the same value: `date`, `datetime` (with or without a fraction) and `time` become `x :> date`, `x :> datetime`, `x :> time`, for every value; `char(n)` (up to 8192) becomes `x :> varchar(n)` when dbt S2 knows the type of `x` offline and it is no float or double, which the two write as different texts.",
     "SingleStore's own cast operator reads from left to right and needs no closing parenthesis.",
-    "Write `x :> t`. Every other type is the rule `cast-function`'s: no type after `:>` returns what the cast returns.",
-    "any other type, and `convert(x using charset)`; a type that was not measured is left with that reason. Also a place that Jinja or a macro writes.",
+    "Write `x :> t`. Every other cast is the rule `cast-function`'s: no type after `:>` returns what the cast returns, or it is not known to.",
+    "any other type, `convert(x using charset)`, and a `char(n)` of a value whose type is not known offline or is a float or a double (`cast-function` names those); a type that was not measured is left with that reason. Also a place that Jinja or a macro writes.",
 );
 
 const COALESCE: Parts = (
@@ -225,7 +225,7 @@ fn has_tree_proof(rule: StyleRule) -> bool {
 }
 
 const CAST_FUNCTION: Parts = (
-    "a `cast(x as t)` or `convert(x, t)` for which no type after `:>` returns the same type and the same value. The finding says what differs: `cast(x as char(10))` and `x :> varchar(10)` return the same but for a float or a double, which the operator writes as another text; `signed` and `unsigned` wrap a value that does not fit around where `bigint` and `bigint unsigned` stop at the largest value; `decimal(p, s)` keeps the largest value that fits where `:>` is an error; `binary(n)` is padded to n bytes; `char` and `binary` without a length return a longtext and a longblob. SingleStore refuses the other types in a cast (`double`, `float`, `json`, `int`, `varchar(n)`, `numeric`, …), so a model that has them does not run.",
+    "a `cast(x as t)` or `convert(x, t)` for which no type after `:>` returns the same type and the same value. The finding says what differs: `cast(x as char(10))` and `x :> varchar(10)` return the same but for a float or a double, which the operator writes as another text (when the type of `x` is known offline and is neither, the cast is `cast-operator`'s); `signed` and `unsigned` wrap a value that does not fit around where `bigint` and `bigint unsigned` stop at the largest value; `decimal(p, s)` keeps the largest value that fits where `:>` is an error; `binary(n)` is padded to n bytes; `char` and `binary` without a length return a longtext and a longblob. SingleStore refuses the other types in a cast (`double`, `float`, `json`, `int`, `varchar(n)`, `numeric`, …), so a model that has them does not run.",
     "The two spellings can return another value for the same input, and a model that moves to the operator changes without anyone having decided it.",
     "Write `x :> t'` where the finding offers it and the difference does not matter for your data, or leave the cast. A project that has decided to accept the difference lists the rule under `style: {decided: [cast-function]}` in dbt_s2.yml, and Refactor File then writes it.",
     "this rule only finds; where no type after `:>` is worth offering, the finding says why and there is no edit.",

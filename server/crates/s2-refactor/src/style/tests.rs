@@ -10,4 +10,5 @@ mod pipeline;
 mod project_file;
 mod structure;
 mod tree_proof;
+mod types;
 mod words;

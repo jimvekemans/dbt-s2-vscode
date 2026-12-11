@@ -2,11 +2,14 @@
 //! each step proven before the next. A step whose proof fails is dropped with its
 //! reason, and the pipeline goes on from the text before it.
 
+use std::cell::RefCell;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 
+use s2_graph::NodeLineage;
 use s2_lineage::IssueKind;
-use s2_project::{CompiledRender, NodeKind};
+use s2_project::{CompiledRender, NodeKind, ProjectNode};
 use s2_sql::TextSpan;
 
 use super::StyleRule;
@@ -25,6 +28,7 @@ use super::report::{
     AppliedRule, Connectivity, DecidePlace, LeftPlace, NOTHING_CHANGED, ReportOf,
     RulePlaces, STEP_NOT_CHANGED, STEPS_NOT_CHANGED, describe_report, total,
 };
+use super::sql::Sql;
 use super::undo::{Introduced, compare_once_undone, describe_undone};
 use crate::changes::{ChangeSet, Edit, Proof};
 use crate::column::{Ambiguity, ModelFault, find_error, find_error_line};
@@ -171,10 +175,48 @@ pub(super) struct Run<'a, 'w> {
     dropped: Vec<LeftPlace>,
     /// The text `verify_change_set` last proved to return what the file returns.
     proven_text: Option<String>,
+    /// The last text traced, for the rules that read names, columns and types.
+    traced: RefCell<Option<Rc<Traced>>>,
     /// For the tests that a wrong rewrite is dropped: what a rule found is changed
     /// before it is made.
     #[cfg(test)]
     tamper: Option<Tamper>,
+}
+
+/// A text of the pipeline, with its renders traced.
+pub(super) struct Traced {
+    text: String,
+    node: ProjectNode,
+    lineage: NodeLineage,
+}
+
+/// The rules whose places depend on the offline type of an expression.
+fn reads_types(rule: StyleRule) -> bool {
+    matches!(
+        rule,
+        StyleRule::CastOperator
+            | StyleRule::CastFunction
+            | StyleRule::CaseOverIf
+            | StyleRule::CaseOverDecode
+    )
+}
+
+/// Whether a render's SQL calls a function whose places the rule reads types for.
+fn calls_any(renders: &[CompiledRender], rule: StyleRule) -> bool {
+    let names: &[&str] = match rule {
+        StyleRule::CastOperator | StyleRule::CastFunction => &["cast", "convert"],
+        StyleRule::CaseOverIf => &["if"],
+        StyleRule::CaseOverDecode => &["decode"],
+        _ => &[],
+    };
+    renders.iter().any(|render| {
+        Sql::read(&render.sql).is_some_and(|sql| {
+            (0..sql.len()).any(|at| {
+                names.iter().any(|name| sql.is_word(at, name))
+                    && sql.call_at(at).is_some()
+            })
+        })
+    })
 }
 
 #[cfg(test)]
@@ -302,6 +344,7 @@ impl<'a, 'w> Run<'a, 'w> {
             applied: Vec::new(),
             dropped: Vec::new(),
             proven_text: None,
+            traced: RefCell::new(None),
         }
     }
 
@@ -312,9 +355,7 @@ impl<'a, 'w> Run<'a, 'w> {
         state: &State,
         read: impl FnOnce(&World, &ModelView) -> T,
     ) -> Option<T> {
-        let mut node = self.view.node.clone();
-        node.renders = state.renders.clone();
-        let lineage = self.world.project.trace_buffer(&node, &[]);
+        let traced = self.trace_state(state);
         let files = StateFiles {
             base: self.world.files,
             file: &self.file,
@@ -325,13 +366,31 @@ impl<'a, 'w> Run<'a, 'w> {
             files: &files,
             render: self.world.render,
             open: Some(OpenModel {
-                node: &node,
-                lineage: &lineage,
+                node: &traced.node,
+                lineage: &traced.lineage,
             }),
             unsaved: &[],
         };
-        let view = world.find_view(&node.id)?;
+        let view = world.find_view(&traced.node.id)?;
         Some(read(&world, &view))
+    }
+
+    /// The renders of the state traced; once per text, as several rules read each text.
+    fn trace_state(&self, state: &State) -> Rc<Traced> {
+        let kept = self.traced.borrow().clone();
+        if let Some(traced) = kept.filter(|traced| traced.text == state.text) {
+            return traced;
+        }
+        let mut node = self.view.node.clone();
+        node.renders = state.renders.clone();
+        let lineage = self.world.project.trace_buffer(&node, &[]);
+        let traced = Rc::new(Traced {
+            text: state.text.clone(),
+            node,
+            lineage,
+        });
+        *self.traced.borrow_mut() = Some(traced.clone());
+        traced
     }
 
     pub(super) fn find(&self, rule: StyleRule, state: &State) -> Vec<Place> {
@@ -348,10 +407,27 @@ impl<'a, 'w> Run<'a, 'w> {
                         view: Some(view),
                         rename: None,
                         catalog: Some(&world.project.catalog),
+                        project: None,
                     };
                     find_places(rule, &text, &reading)
                 })
                 .unwrap_or_default();
+        }
+        if reads_types(rule) && calls_any(&state.renders, rule) {
+            let typed = self.with_view_of(state, |world, view| {
+                let text = Text {
+                    template: &state.text,
+                    renders: &state.renders,
+                    view: Some(view),
+                    rename: None,
+                    catalog: Some(&world.project.catalog),
+                    project: Some(&world.project.lineage),
+                };
+                find_places(rule, &text, &reading)
+            });
+            if let Some(places) = typed {
+                return places;
+            }
         }
         let rename = |defined: TextSpan, old: &str, new: &str| {
             self.rename_cte(state, defined, old, new)
@@ -362,6 +438,7 @@ impl<'a, 'w> Run<'a, 'w> {
             view: None,
             rename: Some(&rename),
             catalog: None,
+            project: None,
         };
         find_places(rule, &text, &reading)
     }

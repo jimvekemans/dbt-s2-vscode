@@ -20,7 +20,7 @@ kind, summary. The kind is `wording`, `structure` or `decide`.
 not-equal         wording    `<>` is written `!=`
 alias-as          wording    an alias is introduced with `as`
 join-type         wording    `join` is written `inner join`
-cast-operator     wording    `cast(x as t)` and `convert(x, t)` are written `x :> t` where `t` is `date`, `datetime` or `time`
+cast-operator     wording    `cast(x as t)` and `convert(x, t)` are written `x :> t` where `t` is `date`, `datetime` or `time`, and `x :> varchar(n)` where `t` is `char(n)` and `x` is known to be no float or double
 coalesce          wording    `nvl` and `ifnull` are written `coalesce`
 function-names    wording    `lcase`, `ucase`, `character_length`, `now()`, `curdate()` and `curtime()` are written `lower`, `upper`, `char_length`, `current_timestamp()`, `current_date()` and `current_time()`
 type-names        wording    `dec`, `fixed`, `numeric` and `real` in a cast are written `decimal` and `double`
@@ -293,14 +293,16 @@ order_checks.sql 17:44-17:49 information join-using `using (customer_id)` return
 What `cast-function` finds for a cast that has no spelling after `:>` that returns the same
 type and the same value, as the live matrix measured it (`s2-live/tests/style_spellings.rs`),
 and the edit the light bulb offers, with what changes in its title. `cast-operator` writes
-`:>` for `date`, `datetime` and `time` only; it is the same thing for every value.
+`:>` for `date`, `datetime` and `time`; it is the same thing for every value.
 `cast(x as char(n))` is `x :> varchar(n)` for every value but a float or a double: `cast` cuts
-the text of a number, the operator rounds it. Where no `:>` type is worth offering the finding
-says why and has no fix. `convert(x, t)` is found as `cast(x as t)` is.
+the text of a number, the operator rounds it. So `cast-operator` writes it when the type of
+`x` is known offline and is neither; here `a` is a column of `t`, whose type nobody knows,
+so the cast is `cast-function`'s. Where no `:>` type is worth offering the finding says why
+and has no fix. `convert(x, t)` is found as `cast(x as t)` is.
 
 ```
 cast(a as char(10))
-  `cast(… as char(10))` and `… :> varchar(10)` return the same type and the same value, except for a float or a double, which the operator writes as another text
+  `cast(… as char(10))` is `… :> varchar(10)` but for a float or a double, and the type of this value is not known offline
   Write `:> varchar(10)` (a float or a double is written as another text)
 cast(a as char)
   `cast(… as char)` returns a longtext for a text and a varchar for any other value; no type after `:>` does the same

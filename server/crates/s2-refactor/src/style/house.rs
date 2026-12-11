@@ -5,9 +5,9 @@
 use std::ops::ControlFlow;
 
 use s2_sql::sqlparser::ast::{
-    CastKind, DataType, ExactNumberInfo, Expr, FunctionArgumentList, FunctionArguments,
-    Ident, JoinOperator, ObjectName, ObjectNamePart, Select, Statement, TableAlias,
-    TableFactor, TypeModifier, VisitMut, VisitorMut,
+    CastKind, CharacterLength, DataType, ExactNumberInfo, Expr, FunctionArgumentList,
+    FunctionArguments, Ident, JoinOperator, ObjectName, ObjectNamePart, Select,
+    Statement, TableAlias, TableFactor, TypeModifier, VisitMut, VisitorMut,
 };
 use s2_sql::{ParsedSql, parse_statements};
 
@@ -131,9 +131,10 @@ fn put_join_in_form(operator: &mut JoinOperator) {
 }
 
 /// `cast(x as t)`, `convert(x, t)` and `x :> t` where the live matrix says they are the
-/// same thing (`date`, `datetime` and `time`); the parentheses around the `x` group
-/// nothing, so they are not part of the form. Any other cast stays a cast, and so stays
-/// apart from the operator.
+/// same thing (`date`, `datetime` and `time`; `char(n)` and `:> varchar(n)` for every
+/// value but a float or a double, which the finder rules out by the value's offline
+/// type); the parentheses around the `x` group nothing, so they are not part of the
+/// form. Any other cast stays a cast, and so stays apart from the operator.
 fn put_cast_in_form(expr: &mut Expr) {
     match expr {
         Expr::Cast {
@@ -143,7 +144,10 @@ fn put_cast_in_form(expr: &mut Expr) {
             ..
         } => {
             unwrap_parentheses(inner);
-            if is_alike_after_the_operator(data_type) {
+            if let Some(varchar) = read_char_as_varchar(data_type) {
+                *data_type = varchar;
+                *kind = CastKind::ColonGt;
+            } else if is_alike_after_the_operator(data_type) {
                 *kind = CastKind::ColonGt;
             }
         }
@@ -162,18 +166,37 @@ fn put_cast_in_form(expr: &mut Expr) {
         } if styles.is_empty() => {
             let mut value = inner.clone();
             unwrap_parentheses(&mut value);
-            let kind = match is_alike_after_the_operator(data_type) {
-                true => CastKind::ColonGt,
-                false => CastKind::Cast,
+            let (kind, data_type) = match read_char_as_varchar(data_type) {
+                Some(varchar) => (CastKind::ColonGt, varchar),
+                None if is_alike_after_the_operator(data_type) => {
+                    (CastKind::ColonGt, data_type.clone())
+                }
+                None => (CastKind::Cast, data_type.clone()),
             };
             *expr = Expr::Cast {
                 kind,
                 expr: value,
-                data_type: data_type.clone(),
+                data_type,
                 format: None,
             };
         }
         _ => {}
+    }
+}
+
+/// `varchar(n)` for the `char(n)` of a cast, up to the length a cast takes.
+fn read_char_as_varchar(data_type: &DataType) -> Option<DataType> {
+    const LARGEST_CAST_CHAR: u64 = 8192;
+    match data_type {
+        DataType::Char(Some(CharacterLength::IntegerLength { length, unit: None }))
+            if *length <= LARGEST_CAST_CHAR =>
+        {
+            Some(DataType::Varchar(Some(CharacterLength::IntegerLength {
+                length: *length,
+                unit: None,
+            })))
+        }
+        _ => None,
     }
 }
 

@@ -2,6 +2,7 @@
 //! and placed in the template.
 
 use s2_catalog::SchemaLookup;
+use s2_graph::ProjectLineage;
 use s2_project::CompiledRender;
 
 use super::StyleRule;
@@ -16,6 +17,7 @@ use super::project_file::StyleSettings;
 use super::qualify_rule::find_qualify_columns;
 use super::sql::Compiled;
 use super::subquery::find_subquery_to_cte;
+use super::types::RenderTypes;
 use crate::view::ModelView;
 
 /// A model as a rule reads it: the template, and what it renders to.
@@ -28,6 +30,21 @@ pub(crate) struct Text<'a> {
     pub rename: Option<RenameCte<'a>>,
     /// The columns of the relations the model reads, for the rules that read columns.
     pub catalog: Option<&'a dyn SchemaLookup>,
+    /// The columns of the other models and the sources, with their offline types.
+    pub project: Option<&'a ProjectLineage>,
+}
+
+impl Text<'_> {
+    /// The offline types of a render's expressions, when the text was traced.
+    fn find_render_types(&self, render: &CompiledRender) -> Option<RenderTypes<'_>> {
+        let traced = self.view?.renders.iter().find(|traced| {
+            traced.variant == render.variant && traced.render.sql == render.sql
+        })?;
+        Some(RenderTypes {
+            render: traced,
+            project: self.project?,
+        })
+    }
 }
 
 pub(crate) struct Reading<'a> {
@@ -63,6 +80,7 @@ pub(crate) fn find_places_of(
             compiled: &compiled,
             words: reading.words,
             settings: reading.settings,
+            types: text.find_render_types(render),
         };
         let placement = Placement {
             template: text.template,

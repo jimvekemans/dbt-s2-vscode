@@ -4,7 +4,7 @@
 //! each fix is proven when it is asked for.
 
 use s2_catalog::SchemaLookup;
-use s2_graph::NodeLineage;
+use s2_graph::{NodeLineage, ProjectLineage};
 use s2_project::ProjectNode;
 use s2_sql::TextSpan;
 
@@ -36,11 +36,13 @@ pub struct StyleFindings {
     pub changes: usize,
 }
 
-/// The findings of every rule for the model, in the order of the file.
+/// The findings of every rule for the model, in the order of the file. `project` gives
+/// the offline types of the columns the model reads.
 pub fn find_style_findings(
     node: &ProjectNode,
     lineage: &NodeLineage,
     catalog: &dyn SchemaLookup,
+    project: &ProjectLineage,
     template: &str,
     options: &StyleOptions,
 ) -> StyleFindings {
@@ -52,6 +54,7 @@ pub fn find_style_findings(
         view,
         rename: None,
         catalog: Some(catalog),
+        project: Some(project),
     };
     let reading = Reading {
         settings: options.settings,

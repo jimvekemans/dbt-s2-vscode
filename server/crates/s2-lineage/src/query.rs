@@ -1145,8 +1145,12 @@ impl<'c> Tracer<'c> {
                 Lineage { transform, ..found }
             }
             Expr::Cast { expr: inner, .. }
-                if is_column_reference(strip_nested(inner)) =>
-            {
+            | Expr::Convert {
+                expr: inner,
+                data_type: Some(_),
+                charset: None,
+                ..
+            } if is_column_reference(strip_nested(inner)) => {
                 let found = self.reference_column(strip_nested(inner), scope);
                 Lineage {
                     transform: compose(Transform::Cast, &found, name),

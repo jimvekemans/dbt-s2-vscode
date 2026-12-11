@@ -164,7 +164,8 @@ impl StyleRule {
             StyleRule::JoinType => "`join` is written `inner join`",
             StyleRule::CastOperator => {
                 "`cast(x as t)` and `convert(x, t)` are written `x :> t` where `t` is \
-                 `date`, `datetime` or `time`"
+                 `date`, `datetime` or `time`, and `x :> varchar(n)` where `t` is \
+                 `char(n)` and `x` is known to be no float or double"
             }
             StyleRule::Coalesce => "`nvl` and `ifnull` are written `coalesce`",
             StyleRule::FunctionNames => {

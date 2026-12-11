@@ -5,6 +5,7 @@
 
 use s2_sql::TextSpan;
 use s2_sql::sqlparser::ast::Expr;
+use s2_types::{SqlType, TypeAnswer};
 
 use super::StyleRule;
 use super::candidates::{Candidate, Find, FixOffer, Rewrite};
@@ -41,6 +42,8 @@ const REFUSED_IN_A_CAST: [&str; 14] = [
 enum CastTarget {
     /// `x :> t` returns the same type and the same value, for every value.
     Alike,
+    /// `x :> <written>` returns the same type and the same value for this operand.
+    AlikeAs(String),
     /// No type after the operator returns the same.
     Differs(Difference),
     /// A type the matrix did not measure.
@@ -128,8 +131,13 @@ fn refused(shown: &str, written: String, above: &str) -> CastTarget {
     )
 }
 
-/// What the matrix says of `cast(… as <type_text>)` against `… :> t'` for every t'.
-fn read_cast_target(type_text: &str, words: WordCase) -> CastTarget {
+/// What the matrix says of `cast(… as <type_text>)` of a value of type `operand` against
+/// `… :> t'` for every t'.
+fn read_cast_target(
+    type_text: &str,
+    operand: &TypeAnswer,
+    words: WordCase,
+) -> CastTarget {
     let shown = plain_line(type_text);
     let wanted = read_type_words(type_text);
     let first = wanted.first.as_str();
@@ -143,7 +151,7 @@ fn read_cast_target(type_text: &str, words: WordCase) -> CastTarget {
         {
             CastTarget::Alike
         }
-        "char" if second.is_none() => read_char_target(&wanted, &shown, words),
+        "char" if second.is_none() => read_char_target(&wanted, &shown, operand, words),
         "binary" if second.is_none() => differs(
             match wanted.read_length() {
                 Some(n) => format!(
@@ -218,21 +226,46 @@ fn read_cast_target(type_text: &str, words: WordCase) -> CastTarget {
     }
 }
 
-/// `cast(… as char(n))`, which `:> varchar(n)` matches but for a float or a double.
-fn read_char_target(wanted: &TypeWords, shown: &str, words: WordCase) -> CastTarget {
+/// `cast(… as char(n))`, which `:> varchar(n)` matches for every operand the matrix
+/// measured but a float or a double.
+fn read_char_target(
+    wanted: &TypeWords,
+    shown: &str,
+    operand: &TypeAnswer,
+    words: WordCase,
+) -> CastTarget {
     let varchar = format!("{}{}", words.write("varchar"), wanted.size);
+    let fix = || {
+        Some((
+            varchar.clone(),
+            "a float or a double is written as another text".to_string(),
+        ))
+    };
     match wanted.read_length() {
-        Some(n) if n <= LARGEST_CAST_CHAR => differs(
-            format!(
-                "`cast(… as {shown})` and `… :> {varchar}` return the same type and the \
-                 same value, except for a float or a double, which the operator writes \
-                 as another text"
+        Some(n) if n <= LARGEST_CAST_CHAR => match read_char_operand(operand) {
+            CharOperand::Alike => CastTarget::AlikeAs(varchar),
+            CharOperand::Floating(kind) => differs(
+                format!(
+                    "`cast(… as {shown})` and `… :> {varchar}` write a {kind} as two \
+                     different texts"
+                ),
+                fix(),
             ),
-            Some((
-                varchar,
-                "a float or a double is written as another text".to_string(),
-            )),
-        ),
+            CharOperand::NotMeasured(kind) => differs(
+                format!(
+                    "`cast(… as {shown})` and `… :> {varchar}` were not compared for a \
+                     value of type {kind}"
+                ),
+                fix(),
+            ),
+            CharOperand::NotKnown => differs(
+                format!(
+                    "`cast(… as {shown})` is `… :> {varchar}` but for a float or a \
+                     double, and the type of this value is not known offline"
+                ),
+                fix(),
+            ),
+        },
         Some(_) => refused(
             shown,
             varchar,
@@ -246,6 +279,46 @@ fn read_char_target(wanted: &TypeWords, shown: &str, words: WordCase) -> CastTar
             ),
             None,
         ),
+    }
+}
+
+/// What the matrix says of the value of `cast(… as char(n))`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum CharOperand {
+    Alike,
+    /// A float or a double, as the type is written.
+    Floating(String),
+    NotMeasured(String),
+    NotKnown,
+}
+
+/// The operand types of `cast_as_char_n_and_the_cast_operator_to_varchar_n_…` in
+/// `s2-live/tests/style_spellings.rs`: every one but a float and a double answered alike.
+fn read_char_operand(operand: &TypeAnswer) -> CharOperand {
+    let TypeAnswer::Known(sql_type) = operand else {
+        return CharOperand::NotKnown;
+    };
+    match sql_type {
+        SqlType::Float | SqlType::Double => CharOperand::Floating(sql_type.to_string()),
+        SqlType::Integer { .. }
+        | SqlType::Decimal { .. }
+        | SqlType::Char(_)
+        | SqlType::VarChar(_)
+        | SqlType::Text
+        | SqlType::LongText
+        | SqlType::Binary(_)
+        | SqlType::Blob
+        | SqlType::Json
+        | SqlType::Date
+        | SqlType::Time(_)
+        | SqlType::DateTime(_)
+        | SqlType::Year => CharOperand::Alike,
+        SqlType::Timestamp(_)
+        | SqlType::VarBinary(_)
+        | SqlType::Bit(_)
+        | SqlType::Other(_) => {
+            CharOperand::NotMeasured(plain_line(&sql_type.to_string()))
+        }
     }
 }
 
@@ -355,26 +428,42 @@ fn type_text<'s>(sql: &'s Sql, cast: &CastCall) -> &'s str {
     sql.slice(sql.span_between(cast.type_first, cast.type_last))
 }
 
+/// The offline type of the value a cast converts; not known without a traced render.
+fn infer_operand(find: &Find, sql: &Sql, cast: &CastCall) -> TypeAnswer {
+    match &find.types {
+        Some(types) => {
+            types.infer_at(sql.span_between(cast.value.first, cast.value.last))
+        }
+        None => TypeAnswer::NotKnown(s2_types::WhyNot::ColumnTypeNotKnown),
+    }
+}
+
 pub(crate) fn find_cast_operator(find: &Find) -> Vec<Candidate> {
     let sql = &find.compiled.sql;
     let mut found = Vec::new();
     for cast in find_casts(sql) {
         let type_text = type_text(sql, &cast).to_string();
-        let shown = plain_line(&type_text);
         let name = sql.written(cast.name).to_lowercase();
+        let target =
+            read_cast_target(&type_text, &infer_operand(find, sql, &cast), find.words);
+        let written = match &target {
+            CastTarget::AlikeAs(written) => Some(written.as_str()),
+            _ => None,
+        };
+        let shown = plain_line(written.unwrap_or(&type_text));
         let mut place = Candidate {
             rule: StyleRule::CastOperator,
             shown_at: sql.span(cast.name),
             what: format!("`{name}(…)` is written `… :> {shown}`"),
             fixes: vec![FixOffer {
                 title: format!("write `:> {shown}`"),
-                edits: write_with_operator(sql, &cast, None),
+                edits: write_with_operator(sql, &cast, written),
             }],
             change: None,
             refused: None,
         };
-        match read_cast_target(&type_text, find.words) {
-            CastTarget::Alike => {}
+        match target {
+            CastTarget::Alike | CastTarget::AlikeAs(_) => {}
             CastTarget::Differs(_) => continue,
             CastTarget::NotMeasured => {
                 place.fixes.clear();
@@ -394,7 +483,9 @@ pub(crate) fn find_cast_function(find: &Find) -> Vec<Candidate> {
     let mut found = Vec::new();
     for cast in find_casts(sql) {
         let type_text = type_text(sql, &cast).to_string();
-        let CastTarget::Differs(difference) = read_cast_target(&type_text, find.words)
+        let operand = infer_operand(find, sql, &cast);
+        let CastTarget::Differs(difference) =
+            read_cast_target(&type_text, &operand, find.words)
         else {
             continue;
         };

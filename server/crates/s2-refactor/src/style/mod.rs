@@ -31,6 +31,7 @@ mod sql;
 mod structure;
 mod subquery;
 mod tree;
+mod types;
 mod undo;
 mod wording;
 
