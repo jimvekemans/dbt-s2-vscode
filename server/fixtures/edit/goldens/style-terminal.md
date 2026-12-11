@@ -33,7 +33,7 @@ models/staging/stg_customers.sql  2 changes by 2 rules
 models/staging/stg_orders.sql  2 changes by 2 rules
     changes  imports-first 1, final-cte 1
 
-5 models: 5 changed.
+6 models: 5 changed, 1 nothing to change.
 Changes: 33 places by 11 rules (not-equal 2, alias-as 8, join-type 1, cast-operator 1, coalesce 3, function-names 1, comment-remove 1, imports-first 9, subquery-to-cte 1, final-cte 5, case-over-if 1)
 Left as it was: 2 (inside a Jinja block 1, written by a macro 1)
 To decide: 6 (length-bytes 1, pipes-concat 1, join-using 1, comma-join 1, union-distinct 1, avoid-function 1)
@@ -92,6 +92,15 @@ models/marts/customer_orders.sql  19 changes by 11 rules
       "ms": 0,
       "outcome": "changed",
       "path": "models/marts/customer_orders.sql",
+      "reason": null
+    },
+    {
+      "changed": {},
+      "decide": [],
+      "left": [],
+      "ms": 0,
+      "outcome": "nothing",
+      "path": "models/marts/hand_imports.sql",
       "reason": null
     },
     {
@@ -213,7 +222,7 @@ models/marts/customer_orders.sql  19 changes by 11 rules
       "changed": 5,
       "does_not_compile": 0,
       "failed": 0,
-      "nothing": 0,
+      "nothing": 1,
       "nothing_proven": 0
     },
     "ms": 0,

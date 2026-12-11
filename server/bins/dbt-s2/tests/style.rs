@@ -269,7 +269,7 @@ fn style_prints_no_value_from_the_environment() {
     for printed in [&ran.stdout, &ran.stderr] {
         assert!(!printed.contains("sentinel-"), "{printed}");
     }
-    assert!(ran.stdout.contains("5 models"), "{}", ran.stdout);
+    assert!(ran.stdout.contains("6 models"), "{}", ran.stdout);
 }
 
 #[test]
@@ -303,7 +303,12 @@ fn a_problem_in_dbt_s2_yml_is_printed_first_and_the_run_goes_on() {
         first.join("\n"),
         golden("text with a problem in dbt_s2.yml")
     );
-    assert!(ran.stdout.contains("5 models: 5 changed"), "{}", ran.stdout);
+    assert!(
+        ran.stdout
+            .contains("6 models: 5 changed, 1 nothing to change."),
+        "{}",
+        ran.stdout
+    );
 }
 
 #[test]
@@ -327,7 +332,7 @@ fn a_model_that_does_not_compile_is_listed_with_its_reason_and_the_run_goes_on()
     );
     assert!(
         ran.stdout
-            .contains("6 models: 5 changed, 1 do not compile."),
+            .contains("7 models: 5 changed, 1 nothing to change, 1 do not compile."),
         "{}",
         ran.stdout
     );
