@@ -35,7 +35,7 @@ built in, then your user settings, then dbt_s2.yml, then the workspace's setting
 | not-equal | on | built in | `<>` is written `!=` |
 | alias-as | off | the workspace's settings | an alias is introduced with `as`. dbt_s2.yml, line 4, says on. |
 | join-type | off | dbt_s2.yml, line 3 | `join` is written `inner join` |
-| cast-operator | on | built in | `cast(x as t)` and `convert(x, t)` are written `x :> t` where `t` is `date`, `datetime` or `time`, and `x :> varchar(n)` where `t` is `char(n)` and `x` is known to be no float or double |
+| cast-operator | on | built in | `cast(x as t)` and `convert(x, t)` are written `x :> t` where `t` is `date`, `datetime` or `time`, from conversion level 7.0 (a `time`: 8.0) and for a value whose type is known and is no decimal with a fraction, float, double or bit, and `x :> varchar(n)` where `t` is `char(n)` and `x` is known to be no float or double |
 | coalesce | on | built in | `nvl` and `ifnull` are written `coalesce` |
 | function-names | on | built in | `lcase`, `ucase`, `character_length`, `now()`, `curdate()` and `curtime()` are written `lower`, `upper`, `char_length`, `current_timestamp()`, `current_date()` and `current_time()` |
 | type-names | on | built in | `dec`, `fixed`, `numeric` and `real` in a cast are written `decimal` and `double` |
@@ -197,7 +197,7 @@ Style rules that Refactor File writes
   not-equal         on   built in                  `<>` is written `!=`
   alias-as          off  the workspace's settings  an alias is introduced with `as`. dbt_s2.yml, line 4, says on.
   join-type         off  dbt_s2.yml, line 3        `join` is written `inner join`
-  cast-operator     on   built in                  `cast(x as t)` and `convert(x, t)` are written `x :> t` where `t` is `date`, `datetime` or `time`, and `x :> varchar(n)` where `t` is `char(n)` and `x` is known to be no float or double
+  cast-operator     on   built in                  `cast(x as t)` and `convert(x, t)` are written `x :> t` where `t` is `date`, `datetime` or `time`, from conversion level 7.0 (a `time`: 8.0) and for a value whose type is known and is no decimal with a fraction, float, double or bit, and `x :> varchar(n)` where `t` is `char(n)` and `x` is known to be no float or double
   coalesce          on   built in                  `nvl` and `ifnull` are written `coalesce`
   function-names    on   built in                  `lcase`, `ucase`, `character_length`, `now()`, `curdate()` and `curtime()` are written `lower`, `upper`, `char_length`, `current_timestamp()`, `current_date()` and `current_time()`
   type-names        on   built in                  `dec`, `fixed`, `numeric` and `real` in a cast are written `decimal` and `double`

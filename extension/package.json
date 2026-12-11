@@ -797,7 +797,7 @@
                 "on",
                 "off"
               ],
-              "markdownDescription": "`cast(x as t)` and `convert(x, t)` are written `x :> t` where `t` is `date`, `datetime` or `time`, and `x :> varchar(n)` where `t` is `char(n)` and `x` is known to be no float or double"
+              "markdownDescription": "`cast(x as t)` and `convert(x, t)` are written `x :> t` where `t` is `date`, `datetime` or `time`, from conversion level 7.0 (a `time`: 8.0) and for a value whose type is known and is no decimal with a fraction, float, double or bit, and `x :> varchar(n)` where `t` is `char(n)` and `x` is known to be no float or double"
             },
             "coalesce": {
               "type": "string",
