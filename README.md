@@ -258,6 +258,8 @@ dbt-s2 rules --project .                                    # every rule with it
 dbt-s2 sweep --project . --positions 300                    # every request of the editor at 300 places: answers and times counted, a panic located by source line and kind of place, no name printed (--format json)
 ```
 
+`dbt-s2 style` connects to nothing. How the warehouse converts values comes from the columns kept by `dbt-s2 sync` or the editor (`--warehouse-columns kept`, the default; `ignore` uses none), and without that a cast to a date or a time is left to you, as in an editor that was never live.
+
 Every command ends with one of five exit codes, listed by `dbt-s2 --help`: `0` done, `1` not done (an error, or a check that found something), `2` usage error, `3` cannot connect to SingleStore, `130` interrupted with Ctrl-C.
 
 ## Settings
