@@ -266,7 +266,7 @@ fn a_place_in_a_macros_sql_is_left_with_the_reason() {
 /// A rewrite of `nvl` that is not the same function.
 fn rename_to_another_function(
     rule: StyleRule,
-    places: &mut Vec<crate::style::place::Place>,
+    places: &mut [crate::style::place::Place],
 ) {
     if rule == StyleRule::Coalesce {
         for place in places {
@@ -313,7 +313,7 @@ fn a_rewrite_that_changes_the_tree_is_dropped_and_named() {
 }
 
 /// An `if` written as a `case` that reads another column.
-fn read_another_column(rule: StyleRule, places: &mut Vec<crate::style::place::Place>) {
+fn read_another_column(rule: StyleRule, places: &mut [crate::style::place::Place]) {
     if rule == StyleRule::CaseOverIf {
         for place in places {
             place.fixes[0].edits[0].text = "case when c.customer_id > 10 ".to_string();

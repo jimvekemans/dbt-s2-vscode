@@ -6,7 +6,8 @@ use std::path::Path;
 use super::StyleRule;
 use super::candidates::Rewrite;
 use super::pipeline::{
-    DropReason, NotUsable, Run, StyleOptions, apply_places, open_model,
+    DropReason, NotUsable, Run, StyleOptions, apply_places, gather_introduced,
+    open_model,
 };
 use super::place::Place;
 use crate::World;
@@ -70,7 +71,15 @@ pub fn plan_style_fix(
     let run = Run::start(world, &view, options, renders);
     let (places, title) = select_places(&run, rule, scope)?;
     let text = apply_chosen(&run.state.text, &places, scope);
-    run.prove_step(rule, &text)
+    let introduced = match scope {
+        FixScope::EveryPlace => gather_introduced(&places),
+        FixScope::At { fix, .. } => places
+            .iter()
+            .filter_map(|place| place.fixes.get(fix))
+            .flat_map(|chosen| chosen.introduced.iter().cloned())
+            .collect(),
+    };
+    run.prove_step(rule, &introduced, &text)
         .map_err(|reason: DropReason| FixRefusal::NotProven(reason.describe()))?;
     let mut changes = run.make_change_set(&text);
     changes.title = title;

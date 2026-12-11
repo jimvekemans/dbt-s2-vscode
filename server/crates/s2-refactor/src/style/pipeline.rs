@@ -23,6 +23,7 @@ use super::project_file::StyleSettings;
 use super::report::{
     AppliedRule, Connectivity, DecidePlace, LeftPlace, ReportOf, describe_report, total,
 };
+use super::undo::{Introduced, compare_once_undone, describe_undone};
 use crate::changes::{ChangeSet, Edit, Proof};
 use crate::column::{Ambiguity, find_error_line};
 use crate::inline::plan_name_rename;
@@ -111,6 +112,8 @@ pub(super) enum DropReason {
     OtherTree,
     Unreadable,
     OtherResult(String),
+    /// The tree proof of a structure rule failed.
+    NotTheSameQuery(StyleRule),
 }
 
 impl DropReason {
@@ -129,6 +132,10 @@ impl DropReason {
             DropReason::OtherResult(what) => {
                 format!("the model would not return the same columns: {what}")
             }
+            DropReason::NotTheSameQuery(rule) => format!(
+                "after the change the SQL is not the same query once {}",
+                describe_undone(*rule)
+            ),
         }
     }
 }
@@ -159,7 +166,7 @@ pub(super) struct Run<'a, 'w> {
 }
 
 #[cfg(test)]
-pub(crate) type Tamper = fn(StyleRule, &mut Vec<Place>);
+pub(crate) type Tamper = fn(StyleRule, &mut [Place]);
 
 /// Why a file cannot be refactored at all.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -451,7 +458,8 @@ impl<'a, 'w> Run<'a, 'w> {
 
     fn can_prove(&self, rule: StyleRule, places: &[Place]) -> bool {
         let text = apply_places(&self.state.text, places);
-        self.prove_step(rule, &text).is_ok()
+        self.prove_step(rule, &gather_introduced(places), &text)
+            .is_ok()
     }
 
     fn try_together(
@@ -460,7 +468,7 @@ impl<'a, 'w> Run<'a, 'w> {
         places: &[Place],
     ) -> Result<AppliedRule, DropReason> {
         let text = apply_places(&self.state.text, places);
-        let renders = self.prove_step(rule, &text)?;
+        let renders = self.prove_step(rule, &gather_introduced(places), &text)?;
         if rule.kind() == super::RuleKind::Structure {
             self.proven_text = Some(text.clone());
         }
@@ -475,6 +483,7 @@ impl<'a, 'w> Run<'a, 'w> {
     pub(super) fn prove_step(
         &self,
         rule: StyleRule,
+        introduced: &[Introduced],
         text: &str,
     ) -> Result<Vec<CompiledRender>, DropReason> {
         let renders = self
@@ -482,11 +491,47 @@ impl<'a, 'w> Run<'a, 'w> {
             .render
             .render_model(&self.view.node.id, text)
             .map_err(|failure| DropReason::NotRendered(failure.message))?;
-        match rule.kind() {
-            super::RuleKind::Wording => self.prove_tree(rule, &renders)?,
+        match rule {
+            _ if rule.kind() == super::RuleKind::Wording => {
+                self.prove_tree(rule, &renders)?
+            }
+            StyleRule::ImportsFirst
+            | StyleRule::SubqueryToCte
+            | StyleRule::FinalCte
+            | StyleRule::QualifyColumns => {
+                self.prove_same_query(rule, introduced, &renders)?;
+                self.prove_result(text)?
+            }
             _ => self.prove_result(text)?,
         }
         Ok(renders)
+    }
+
+    /// Each render after the step, with what the step introduced undone, is the query
+    /// the render before it was.
+    fn prove_same_query(
+        &self,
+        rule: StyleRule,
+        introduced: &[Introduced],
+        renders: &[CompiledRender],
+    ) -> Result<(), DropReason> {
+        let before = &self.state.renders;
+        let same_variants = before.len() == renders.len()
+            && before
+                .iter()
+                .zip(renders)
+                .all(|(old, new)| old.variant == new.variant);
+        if !same_variants {
+            return Err(DropReason::NotTheSameQuery(rule));
+        }
+        for (old, new) in before.iter().zip(renders) {
+            match compare_once_undone(rule, introduced, old, new) {
+                Likeness::Same => {}
+                Likeness::Differs => return Err(DropReason::NotTheSameQuery(rule)),
+                Likeness::Unreadable => return Err(DropReason::Unreadable),
+            }
+        }
+        Ok(())
     }
 
     /// Each render of the text reads as the one before it, in the form of the rule.
@@ -730,6 +775,21 @@ impl<'a, 'w> Run<'a, 'w> {
         found.sort_by_key(|place| place.line);
         found
     }
+}
+
+/// What the first fix of each place says it introduces.
+pub(crate) fn gather_introduced(places: &[Place]) -> Vec<Introduced> {
+    let mut introduced: Vec<Introduced> = Vec::new();
+    for item in places
+        .iter()
+        .filter_map(|place| place.fixes.first())
+        .flat_map(|fix| fix.introduced.iter())
+    {
+        if !introduced.contains(item) {
+            introduced.push(item.clone());
+        }
+    }
+    introduced
 }
 
 /// The text with every edit of the places made.

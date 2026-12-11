@@ -8,4 +8,5 @@ mod imports;
 mod pipeline;
 mod project_file;
 mod structure;
+mod tree_proof;
 mod words;

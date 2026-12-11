@@ -8,6 +8,7 @@ use super::candidates::Rewrite;
 use super::place::{
     Finding, JinjaBlock, Place, PlacedFix, by_a_macro, find_jinja_blocks, in_a_block,
 };
+use super::undo::Introduced;
 use crate::qualify::{Reading, read_select};
 use crate::view::ModelView;
 
@@ -72,6 +73,10 @@ fn describe_reading(
             fixes: vec![PlacedFix {
                 title: format!("write `{table}.{name}`"),
                 edits: vec![Rewrite::insert(at.start, format!("{table}."))],
+                introduced: vec![Introduced::Qualifier {
+                    at: at.start,
+                    qualifier: table,
+                }],
             }],
             blocked: None,
             change: None,

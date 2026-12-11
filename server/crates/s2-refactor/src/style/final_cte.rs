@@ -10,6 +10,7 @@ use super::model_text::{Model, RenderRead, Spot};
 use super::outline::{find_import_relation, find_star_from_name};
 use super::place::{Finding, Place, PlacedFix};
 use super::shift::push_in_lines;
+use super::undo::Introduced;
 
 /// Renames the CTE defined at the span to the name, in every place that reads it.
 pub(crate) type RenameCte<'a> =
@@ -138,6 +139,10 @@ fn rename_place(
         fixes: vec![PlacedFix {
             title: format!("rename the CTE `{old}` to `{new}`"),
             edits,
+            introduced: vec![Introduced::FinalRename {
+                old: old.to_string(),
+                new: new.to_string(),
+            }],
         }],
         blocked: None,
         change: Some((old.to_string(), new.to_string())),
@@ -242,6 +247,9 @@ fn wrap_place(model: &Model, render: &RenderRead, new: &str) -> Place {
         fixes: vec![PlacedFix {
             title: format!("write the last select as the CTE `{new}`"),
             edits,
+            introduced: vec![Introduced::FinalWrap {
+                name: new.to_string(),
+            }],
         }],
         blocked: None,
         change: Some((String::new(), new.to_string())),

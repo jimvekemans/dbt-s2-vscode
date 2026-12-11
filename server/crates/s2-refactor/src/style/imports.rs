@@ -17,6 +17,7 @@ use super::outline::{describe_relation, find_import_relation};
 use super::place::{Finding, Place, PlacedFix};
 use super::project_file::ImportStyle;
 use super::sql::At;
+use super::undo::Introduced;
 use crate::names::is_plain_name;
 
 /// A `ref` or a `source` that a table of the query reads.
@@ -105,7 +106,10 @@ pub(crate) fn find_imports_first(model: &Model) -> Vec<Place> {
         let place = match plan {
             Plan::Existing(called) => {
                 let edit = Rewrite::replace(read.tag, called.clone());
-                made_place(model, read, called, vec![edit])
+                let through = Introduced::ReadThrough {
+                    name: called.clone(),
+                };
+                made_place(model, read, called, vec![edit], through)
             }
             Plan::Refused(reason) => left_place(model, read.tag.start, reason.clone()),
             Plan::New { name, relation } => match &head {
@@ -114,7 +118,8 @@ pub(crate) fn find_imports_first(model: &Model) -> Vec<Place> {
                         order_of.iter().position(|r| r == relation).unwrap_or(0);
                     let mut edits = vec![Rewrite::replace(read.tag, name.clone())];
                     edits.extend(write_import(model, head, &reads, relation, order));
-                    made_place(model, read, name, edits)
+                    let import = Introduced::Import { name: name.clone() };
+                    made_place(model, read, name, edits, import)
                 }
                 Some(Err(reason)) => left_place(model, read.tag.start, reason.clone()),
                 None => left_place(model, read.tag.start, String::new()),
@@ -153,7 +158,13 @@ fn blocked_model(model: &Model, tag: TextSpan) -> Place {
     left_place(model, tag.start, model.describe_dbt_text().to_string())
 }
 
-fn made_place(model: &Model, read: &Read, name: &str, edits: Vec<Rewrite>) -> Place {
+fn made_place(
+    model: &Model,
+    read: &Read,
+    name: &str,
+    edits: Vec<Rewrite>,
+    introduced: Introduced,
+) -> Place {
     Place {
         finding: Finding::Hint,
         rule: StyleRule::ImportsFirst,
@@ -166,6 +177,7 @@ fn made_place(model: &Model, read: &Read, name: &str, edits: Vec<Rewrite>) -> Pl
         fixes: vec![PlacedFix {
             title: format!("read the import `{name}`"),
             edits,
+            introduced: vec![introduced],
         }],
         blocked: None,
         change: None,

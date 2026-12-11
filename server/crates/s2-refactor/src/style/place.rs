@@ -10,12 +10,15 @@ use s2_sql::{SqlText, TextSpan};
 use super::StyleRule;
 use super::candidates::{Candidate, Rewrite};
 use super::messages::plain_line;
+use super::undo::Introduced;
 
 /// A fix, in the template's own text.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct PlacedFix {
     pub title: String,
     pub edits: Vec<Rewrite>,
+    /// What a structure rule writes that the query did not have, for the tree proof.
+    pub introduced: Vec<Introduced>,
 }
 
 /// Whether the editor shows a finding at a place.
@@ -143,11 +146,13 @@ impl Placement<'_> {
                 Ok(edits) => fixes.push(PlacedFix {
                     title: fix.title.clone(),
                     edits,
+                    introduced: Vec::new(),
                 }),
                 Err(reason) => {
                     fixes.push(PlacedFix {
                         title: fix.title.clone(),
                         edits: Vec::new(),
+                        introduced: Vec::new(),
                     });
                     blocked = blocked.or(Some(reason));
                 }

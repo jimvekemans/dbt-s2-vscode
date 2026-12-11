@@ -11,12 +11,14 @@ use super::place::{Finding, Place, PlacedFix};
 use super::shift::move_block;
 use super::sql::At;
 use super::tree::DerivedTable;
+use super::undo::{AliasWord, Introduced};
 use crate::names::is_plain_name;
 
 /// A derived table found in the compiled SQL, in the template.
 struct Found {
     /// From the `(` to the end of the alias.
     whole: TextSpan,
+    alias_word: AliasWord,
     alias: TextSpan,
     called: String,
     inner: TextSpan,
@@ -196,8 +198,13 @@ fn judge(
         };
     }
     let reader = find_reader(render, open);
+    let alias_word = match sql.is_word(alias_at - 1, "as") {
+        true => AliasWord::As,
+        false => AliasWord::Bare,
+    };
     Verdict::Move(Found {
         whole,
+        alias_word,
         alias: *alias_at_text,
         called: name,
         inner: TextSpan::new(open_at.end, close_at.start),
@@ -297,6 +304,10 @@ fn make_place(model: &Model, render: &RenderRead, found: &Found) -> Option<Place
         fixes: vec![PlacedFix {
             title: format!("write the CTE `{}`", found.called),
             edits,
+            introduced: vec![Introduced::SubqueryCte {
+                name: found.called.clone(),
+                alias: found.alias_word,
+            }],
         }],
         blocked: None,
         change: Some((String::new(), found.called.clone())),

@@ -29,6 +29,7 @@ mod sql;
 mod structure;
 mod subquery;
 mod tree;
+mod undo;
 mod wording;
 
 #[cfg(test)]

@@ -50,6 +50,7 @@ fn removal(template: &str, at: TextSpan, prefix: &str, line: u64) -> Place {
         fixes: vec![PlacedFix {
             title: "remove the comment".to_string(),
             edits: vec![Rewrite::delete(removed)],
+            introduced: Vec::new(),
         }],
         blocked: None,
         change: None,
