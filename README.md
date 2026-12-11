@@ -125,7 +125,7 @@ A model that came over from another system has `nvl`, `cast( as )`, `<>` and ali
 - **Wording rules** write one of two spellings of the same thing in the other. Each step is proven on the tree: the compiled SQL before and after must be the same query once both spellings are written one way, and a step that differs in anything else is dropped and named. Before a pair was made a rule, SingleStore was asked (`server/crates/s2-live/tests/style_spellings.rs`): the two returned the same type and the same value for every pair of types of the matrix.
 - **Structure rules** change the shape of the query. For `imports-first`, `subquery-to-cte`, `final-cte` and `qualify-columns` the first proof is on the tree: each step says what it introduced (an import, a CTE made of a subquery, the CTE `final` or a rename to it, a qualifier), and the compiled SQL after it, with that undone, must be the query it was, so a step that loses a `where`, a `distinct` or a `limit`, or changes a join, is dropped (`after the change the SQL is not the same query once the new CTEs are put back`). Then each step renders the model again with the change and traces it, against the file as it is: it must return the same columns, in the same order, each read from the same columns of the same inputs, in every render of the model (an incremental model has two). They run first, in this order: `imports-first`, `subquery-to-cte`, `final-cte`, `qualify-columns`, `case-over-if`, `case-over-decode`; then the fixes the project has decided; then the wording rules; then `comment-remove`.
 - **A step that rewrites an expression** (`case-over-if`, `case-over-decode`, a fix of a rule to decide) is proven on the tree first, as a wording rule is (`if` and `decode` written as their `case`, `length` as `char_length`, `a || b` as `concat(a, b)`, a cast as its `:>`, a comma join as `cross join`, `using` as its `on`), and then by its columns: the columns alone would not see swapped results, a lost `decode` pair or another join condition. Such a step can change the type of a column, so `case-over-if` and `case-over-decode` are made offline only when every result's type is known and of a type SingleStore was asked about, and `if` never for a decimal beside an integer (`case` gives the decimal another precision); otherwise the place is left with `its result types are not known offline; go live and SingleStore checks it`.
-- **Rules to decide** only find: the other spelling may mean something else. They are information in *Problems*, and the light bulb offers the one-edit fix with a title that says what changes in meaning. Refactor File makes such a fix only for a rule the project has decided (`style: {decided: [length-bytes, pipes-concat]}` in `dbt_s2.yml`; a rule with one fix: `cast-function`, `length-bytes`, `pipes-concat`, `join-using`, `comma-join`): its places are hints then, and the report lists them apart, `By the project's decision (these change what the model returns in the cases named)`, each with its case (`length-bytes  2  counts characters, not bytes`).
+- **Rules to decide** only find: the other spelling may mean something else. They are information in *Problems*, and the light bulb offers the one-edit fix with a title that says what changes in meaning. Refactor File makes such a fix only for a rule the project has decided (`length-bytes: fix` under `rules:` in `dbt_s2.yml`; a rule with one fix: `cast-function`, `length-bytes`, `pipes-concat`, `join-using`, `comma-join`): its places are hints then, and the report lists them apart, `By the project's decision (these change what the model returns in the cases named)`, each with its case (`length-bytes  2  counts characters, not bytes`).
 
 **Types on SingleStore.** When dbt S2 is live, Refactor File asks SingleStore for the names and types of the model's columns before and after, with the check dbt S2 already sends (a guarded `select`, inputs that are not built read on the fly), and waits 10 seconds at most. A column whose type changed drops the step of `case-over-if`, `case-over-decode` or a decided rule that did it, with the column and both types (`SingleStore gives the column a the type longtext where it gave bigint`), and the refactor runs again without it. The report says `SingleStore gives every column the same type as before.`, `Types were not checked: dbt S2 is offline.`, or why the check could not run (`Types were not checked: an input is not built on this target.`); a check that cannot run never blocks the refactor, it only leaves the steps that waited for it. Offline nothing is asked.
 
@@ -155,14 +155,16 @@ A model that came over from another system has `nvl`, `cast( as )`, `<>` and ali
 
 A place that is written by a macro, or inside a Jinja block (`{% if %}`), is left with the reason, and so are places the file does not write. Text the refactor writes follows the file: the case of its SQL words (lower when it has none), its indent unit (four spaces when it has none), leading or trailing commas between CTEs, and a blank line between CTEs. A block of text that is moved or wrapped moves as it is, every line by the same amount; laying it out is the formatter's work. A model that reads an ephemeral model is left as it is by the structure rules: dbt puts that model's SQL into it.
 
-**The findings.** A model that is open gets a hint where a wording or structure rule would change something, and information where the author decides. The light bulb on a finding offers *Fix: …*, *Fix all <rule> in this file* and *Explain <rule>*; a fix that cannot be made here (inside a Jinja block, for instance) is greyed out in the *Refactor* menu with its reason. Every fix is proven as the file refactor is. The setting `dbtS2.style.enabled` (default true) turns the findings and the lens off; *Refactor File* works either way. A rule is switched off for your editor in `dbtS2.lint.disabledRules`, for one model with `meta: {dbt_s2: {allow: [coalesce]}}`, and for everyone in the project file.
+**The findings.** A model that is open gets a hint where a wording or structure rule would change something, and information where the author decides. The light bulb on a finding offers *Fix: …*, *Fix all <rule> in this file*, *Explain <rule>*, *Turn off <rule> for this project (dbt_s2.yml)* and *Turn off <rule> in this workspace's settings*; a fix that cannot be made here (inside a Jinja block, for instance) is greyed out in the *Refactor* menu with its reason. Every fix is proven as the file refactor is. The setting `dbtS2.style.enabled` (default true) turns the findings and the lens off; *Refactor File* works either way. A rule is switched off for the project in `dbt_s2.yml`, for you in `dbtS2.rules` (see [The rules of a project](#the-rules-of-a-project)), and for one model with `meta: {dbt_s2: {allow: [coalesce]}}`.
 
-**The project file** `dbt_s2.yml`, next to `dbt_project.yml`, holds what the project's own style asks for; everything in it is optional, and a change takes effect on save, without a restart.
+**The project file** `dbt_s2.yml`, next to `dbt_project.yml`, holds what the project's own style asks for: the state of its rules under `rules:` and the values of the house style under `style:`. Everything in it is optional, and a change takes effect on save, without a restart.
 
 ```yaml
-# The house style of this project for dbt S2: Refactor File and the style findings.
+# The checks and the house style of this project for dbt S2.
+rules:
+  union-distinct: off              # a rule this project does not want
+  length-bytes: fix                # a rule to decide: Refactor File writes char_length
 style:
-  off: [union-distinct]            # rules this project does not want
   final_cte: final                 # the name of the last CTE
   imports:
     style: macro                   # cte (the default) or macro
@@ -186,9 +188,54 @@ style:
       because: its result is a binary type
 ```
 
-An unknown key, an unknown rule or a value of the wrong kind is a problem on its own line of the file, with what is allowed and the nearest name, and the rest of the file applies. There are no regular expressions and no paths in it: it comes from a repository, and what it says is shown as plain text.
+An unknown key, an unknown rule, a state that is none of `on`, `off` and `fix`, `fix` for a rule without one fix to decide, a rule named twice, `style.off` and `style.decided` (they are written under `rules:` now) or a value of the wrong kind is a problem on its own line of the file, with what is allowed and the nearest name, and the rest of the file applies. There are no regular expressions and no paths in it: it comes from a repository, and what it says is shown as plain text.
 
 `imports` in the macro style, as built: `entries` has two texts, `ref` (with `{model}`) and `source` (with `{table}` and `{source}`); they are what the example shows when the file names none. An alias stays in the body, so an entry never needs one (`ref_as` and `source_as` are unknown keys). `call` is the layout of a call that does not exist yet, a text with one line `{entries}` that names the macro; every entry goes on a line of its own at that line's indent and ends in a comma, and without `call` the call is `{{ import_inputs([` / `    {entries}` / `]) }}`. A new call goes after `config(...)` and the leading comments and before the SQL; when the model has CTEs its `with` goes away and a comma is written right after the call's `}}`, and when it has none the `select` follows the call after an empty line. A call that is there gets the new entries after its last entry, at the indent of the entries that are there and with the commas the list already uses; a one-line list stays one line. What a call already imports is read from the rendered model (the CTEs that come out of it and the relation each reads), so an entry with a key dbt S2 does not know needs no understanding.
+
+## The rules of a project
+
+Every check and every style rule has one state: `on` (the rule as it is built), `off` (it finds nothing, and *Refactor File* does not apply it) or, for a rule to decide that has one fix, `fix` (*Refactor File* makes the fix and reports it under the project's decision). The state, and each value of the house style, comes from the most specific place that names it, and every state and value knows the place it came from:
+
+| # | Place | Read by |
+|---|---|---|
+| 1 | built in | the editor, the command line |
+| 2 | your user settings in VS Code | the editor |
+| 3 | `dbt_s2.yml` next to `dbt_project.yml` (`dbt_s2.yaml`, `dbt-s2.yml` and `dbt-s2.yaml` are read as well; the first that is there) | the editor, the command line |
+| 4 | the workspace's settings: `.vscode/settings.json` of the open folder, or the `.code-workspace` file | the editor; the command line reads `.vscode/settings.json` |
+| 5 | the settings of a folder in a workspace of several folders | the editor |
+| 6 | `dbt-s2 lint --skip` and `--only` | the command line |
+
+The more specific place wins, as in VS Code: your own settings hold for all your projects, so the team's file wins over them and one developer's habit cannot change what *Refactor File* writes in a team's project; the workspace's settings are about this checkout, so they win over the file. Nothing is merged inside a value: `imports` and each list are taken whole from one place.
+
+| Setting | The file's key | Shape |
+|---|---|---|
+| `dbtS2.rules` | `rules` | an object: a rule's id to `"on"`, `"off"` or `"fix"` (the file also reads `true` and `false`) |
+| `dbtS2.style.finalCte` | `style.final_cte` | a name of letters, digits and `_` |
+| `dbtS2.style.imports` | `style.imports` | an object with `style`, `macro`, `call`, `entries.ref`, `entries.source` |
+| `dbtS2.style.removeCommentsStartingWith` | `style.remove_comments_starting_with` | a list of texts |
+| `dbtS2.style.avoidFunctions` | `style.avoid_functions` | a list of `{name, use, because}` |
+| `dbtS2.lint.disabledRules` | none | deprecated, still read: at each scope every rule in it is `off` unless `dbtS2.rules` of the same scope names it |
+
+A value from the settings is checked exactly as the same value from the file. The Settings editor lists every rule under `dbtS2.rules` with its summary and the states to choose from, and `settings.json` completes them.
+
+```yaml
+# dbt_s2.yml: the team's rules
+rules:
+  join-type: off            # this team keeps `join` as it is
+  select-star: on           # named here, so nobody's own settings turn it off in this project
+```
+
+```jsonc
+// .vscode/settings.json: this checkout only
+{
+  "dbtS2.rules": { "alias-as": "off", "length-bytes": "fix" },
+  "dbtS2.style.removeCommentsStartingWith": ["Migrated from:"]
+}
+```
+
+**See it, change it.** *dbt S2: Show Rules* opens a document for the project of the active editor: every rule with its state, the place that named it and what a less specific place said, the values with their places, and the problems of the file and the settings. *dbt S2: Create dbt_s2.yml* writes the file with every rule and value as it is in force now, so that what applied until then stands in the file; when one of its four names is there it opens that file and never overwrites. The light bulb on a finding offers *Turn off <rule> for this project (dbt_s2.yml)* (one line under `rules:`, every other line stays) and *Turn off <rule> in this workspace's settings*. When you set a rule or a value in a place and a more specific place names it, a message says so once, with *Show Rules*. A change of a setting or of the file is in force within two seconds, without a restart.
+
+**From a terminal.** `dbt-s2 lint` and `dbt-s2 style` take their rules from places 1, 3 and 4 (and `lint` from 6), so the command line differs from the editor of a person without user settings in nothing. The settings file is `<project>/.vscode/settings.json`, else the first one in a folder above the project, up to the folder that holds `.git`; `--settings <file>` names another and `--settings none` reads none. **Only the six settings of the table are taken from it, never a path or a connection setting.** The file may hold comments and trailing commas, as VS Code allows; a file that cannot be read stops the command (exit 1) with its name and line. The first line of the output says which places were read, `Rules: built in, dbt_s2.yml, .vscode/settings.json` (`rules_from` in JSON). `dbt-s2 rules [--project <dir>] [--settings <file|none>] [--format json]` prints every rule with its state and place, the values, and the problems.
 
 ## Running dbt
 
@@ -207,6 +254,7 @@ dbt-s2 functions [<name>]                                     # SingleStore's fu
 dbt-s2 format --project . models/marts/*.sql --check        # exit 1 when a file would change
 dbt-s2 style --project .                                    # what Refactor File would change in each model, what it leaves and why, what is to decide (--format json, --check)
 dbt-s2 style --project . --out ../refactored                # and the text it would leave, for each model that changes, under ../refactored
+dbt-s2 rules --project .                                    # every rule with its state and the place that named it, the values and the problems (--format json, --settings <file|none>)
 dbt-s2 sweep --project . --positions 300                    # every request of the editor at 300 places: answers and times counted, a panic located by source line and kind of place, no name printed (--format json)
 ```
 
@@ -232,7 +280,9 @@ All settings are optional; a fresh checkout works with none.
 | `dbtS2.dbt.path` | `dbt` on `PATH` | The `dbt` the run commands start. |
 | `dbtS2.dbt.buildArgs` | none | Extra arguments for every run, after the ones dbt S2 gives; a flag here wins over dbt S2's (`["--defer", "--state", "prod-artifacts"]`). When a workspace sets a target here (`--target` or `-t`), dbt S2 asks before the first dbt command in that folder, and again for another target. |
 | `dbtS2.lineage.depth` | 1 | Models shown on each side of the centre when the Lineage panel opens. |
-| `dbtS2.lint.disabledRules` | none | Lint rules and style rules that are not reported in this workspace, by id: `["shard-key", "select-star", "union-distinct"]`. A style rule that is off is not applied by Refactor File either. Takes effect at once. |
+| `dbtS2.rules` | none | The state of a check or a style rule, by id: `{"shard-key": "off", "length-bytes": "fix"}`. The more specific place wins; see [The rules of a project](#the-rules-of-a-project). Takes effect at once. |
+| `dbtS2.style.finalCte`, `dbtS2.style.imports`, `dbtS2.style.removeCommentsStartingWith`, `dbtS2.style.avoidFunctions` | none | The values of the house style, as `style:` of `dbt_s2.yml` has them; each is taken whole from the most specific place that names it. Take effect at once. |
+| `dbtS2.lint.disabledRules` | none | Deprecated, replaced by `dbtS2.rules`: rules that are off in this workspace, by id. Still read. Takes effect at once. |
 | `dbtS2.style.enabled` | true | The house style's findings (hints and information on a model, with their light bulb fixes) and the *House style* lens. *Refactor File* works either way. Takes effect at once. |
 | `dbtS2.server.path` | bundled or downloaded binary | Path to another `dbt-s2` binary; else the bundled one, else the one dbt S2 downloaded, else `dbt-s2` on `PATH`. |
 | `dbtS2.server.autoDownload` | true | Download the server when it first starts, and the SingleStore driver when you first go live. Off: only *dbt S2: Download Server and SingleStore Driver* downloads them. |
@@ -384,7 +434,7 @@ Checked: 4 joins, 1 GROUP BY, 1 window. No findings.
 
 An error is something dbt or SingleStore refuses. A warning builds and may be wrong. A hint is advice.
 
-**Switching a rule off.** For the workspace: `dbtS2.lint.disabledRules`. For one model, where you know better than the rule: `meta: {dbt_s2: {allow: [chunk-join]}}` in its config; `dbt-s2 lint` then counts the finding as allowed instead of listing it.
+**Switching a rule off.** For the project: `join-type: off` under `rules:` in `dbt_s2.yml`; for you or this workspace: `dbtS2.rules` (see [The rules of a project](#the-rules-of-a-project)). For one model, where you know better than the rule: `meta: {dbt_s2: {allow: [chunk-join]}}` in its config; `dbt-s2 lint` then counts the finding as allowed instead of listing it.
 
 **What the chunk rules follow, and what they do not.** They follow a chunk filter (`chunk_where`, `chunk_and`) from the input it filters through CTEs, joins, GROUP BY, DISTINCT, windows, UNION and LIMIT, in the SQL of the model's first build. They do not follow a filter inside a subquery in a WHERE (`where id in (select …)`), a filter on an expression, a filter inside an ON or an OR, a table function, a recursive CTE, an EXCEPT or INTERSECT of filtered and unfiltered parts, or what happens to rows after a select list left their chunk key out. What was not followed is never reported as fine: the chunk plan ends with `Not checked: …` and the line it is on. Two columns that always go together (a business key and its hash key) look different to dbt S2; that is what the allow list is for.
 
@@ -395,6 +445,7 @@ dbt-s2 lint --project .                                  every model; exit 1 whe
 dbt-s2 lint --project . customer_orders dim_customer     some models
 dbt-s2 lint --project . --only chunk-join --fail-on warning --format json
 dbt-s2 lint --explain chunk-join                         the rule in full; needs no project
+dbt-s2 lint --project . --skip shard-key --settings none  the command line's own place, and no settings file
 dbt-s2 chunks customer_orders --project . [--format json]
 ```
 
