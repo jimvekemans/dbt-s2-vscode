@@ -424,7 +424,7 @@ fn a_decided_rules_finding_is_a_hint_that_the_lens_counts_and_one_without_a_fix_
         "models/marts/lengths.sql",
         "select length(o.status) as l, cast(o.status as binary(5)) as b from {{ ref('stg_orders') }} as o\n",
     )]);
-    let mut settings = settings_of(&vault);
+    let mut settings = super::types::one_rule_settings(&vault);
     let path = "models/marts/lengths.sql";
     let undecided = findings_of(&vault, path, &settings);
     settings.decided = [StyleRule::LengthBytes, StyleRule::CastFunction].into();

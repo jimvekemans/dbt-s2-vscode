@@ -2,8 +2,21 @@
 //! `cast-operator` writes, and which are for the author to decide.
 
 use super::pipeline::{apply, refactor, settings_of, style_vault, with_model};
-use crate::StyleRule;
 use crate::style::pipeline::FileOutcome;
+use crate::tests::vault::Vault;
+use crate::{StyleRule, StyleSettings};
+
+/// The vault's settings with the structure rules off: a test of one rule reads its text.
+pub(crate) fn one_rule_settings(vault: &Vault) -> StyleSettings {
+    let mut settings = settings_of(vault);
+    settings.off.extend([
+        StyleRule::ImportsFirst,
+        StyleRule::SubqueryToCte,
+        StyleRule::FinalCte,
+        StyleRule::QualifyColumns,
+    ]);
+    settings
+}
 
 #[test]
 fn cast_operator_writes_a_char_cast_as_varchar_when_the_value_is_known_to_be_no_float_or_double()
@@ -14,7 +27,7 @@ fn cast_operator_writes_a_char_cast_as_varchar_when_the_value_is_known_to_be_no_
         "casts",
         "select cast(o.status as char(10)) as s,\n       convert(o.order_id, char(20)) as i\nfrom {{ ref('stg_orders') }} as o\n",
     );
-    let refactoring = refactor(&vault, &path, &settings_of(&vault));
+    let refactoring = refactor(&vault, &path, &one_rule_settings(&vault));
     assert_eq!(
         apply(&vault, &path, &refactoring),
         "select o.status :> varchar(10) as s,\n       o.order_id :> varchar(20) as i\nfrom {{ ref('stg_orders') }} as o\n",
@@ -40,7 +53,7 @@ fn a_char_cast_of_a_double_or_of_a_value_whose_type_is_not_known_is_for_you_to_d
         "casts",
         "select cast(1e3 as char(10)) as d,\n       cast(coalesce(o.status, o.order_id) as char(10)) as u,\n       cast(o.amount as decimal(10, 2)) as a\nfrom {{ ref('stg_orders') }} as o\n",
     );
-    let refactoring = refactor(&vault, &path, &settings_of(&vault));
+    let refactoring = refactor(&vault, &path, &one_rule_settings(&vault));
     assert_eq!(refactoring.outcome, FileOutcome::NothingToDo);
     let decide: Vec<(StyleRule, u64, &str)> = refactoring
         .decide_places
@@ -100,7 +113,7 @@ fn refactor_items(items: &str) -> (String, crate::FileRefactoring) {
         "cases",
         &format!("select {items}\nfrom {{{{ ref('stg_orders') }}}} as o\n"),
     );
-    let refactoring = refactor(&vault, &path, &settings_of(&vault));
+    let refactoring = refactor(&vault, &path, &one_rule_settings(&vault));
     let text = match refactoring.changes {
         Some(_) => apply(&vault, &path, &refactoring),
         None => vault.text(&path).to_string(),
@@ -256,7 +269,7 @@ fn refactor_live(
     connectivity: Connectivity,
 ) -> (String, FileRefactoring) {
     let (vault, path) = with_model(&style_vault(), "checked", sql);
-    let settings = settings_of(&vault);
+    let settings = one_rule_settings(&vault);
     let switched_off = BTreeSet::new();
     let options = StyleOptions {
         settings: &settings,
@@ -408,7 +421,8 @@ fn a_cast_whose_type_jinja_writes_is_left_and_no_text_shows_what_jinja_wrote() {
         ("macros/day.sql", "{% macro day() %}date{% endmacro %}\n"),
         ("models/marts/typed.sql", model),
     ]);
-    let refactoring = refactor(&vault, "models/marts/typed.sql", &settings_of(&vault));
+    let refactoring =
+        refactor(&vault, "models/marts/typed.sql", &one_rule_settings(&vault));
     assert!(refactoring.changes.is_none(), "{}", refactoring.report);
     let said: Vec<&str> = refactoring
         .left_places

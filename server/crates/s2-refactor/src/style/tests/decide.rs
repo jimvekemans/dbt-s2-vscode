@@ -314,7 +314,7 @@ fn cast_function_finds_nothing_where_the_cast_operator_writes_the_same_thing() {
 
 fn decided_settings(rules: &[StyleRule]) -> StyleSettings {
     let vault = super::pipeline::style_vault();
-    let mut settings = super::pipeline::settings_of(&vault);
+    let mut settings = super::types::one_rule_settings(&vault);
     settings.decided = rules.iter().copied().collect();
     settings
 }

@@ -155,11 +155,17 @@ fn style_json_matches_the_golden() {
 fn style_check_exits_1_when_a_model_would_change_and_0_when_none_would() {
     let would_change = run_style("check-changes", &["--check"]);
     assert_eq!(would_change.code, 1, "{}", would_change.stderr);
-    let nothing =
-        run_style("check-nothing", &["--check", "stg_orders", "stg_customers"]);
+    let (nothing, _) = run_style_on_copy(
+        "check-nothing",
+        |project| {
+            let followed = fixtures().join("edit/style/followed.sql");
+            std::fs::copy(followed, project.join("models/marts/followed.sql")).unwrap();
+        },
+        &["--check", "followed"],
+    );
     assert_eq!(nothing.code, 0, "{}", nothing.stderr);
     assert!(
-        hide_times(&nothing.stdout).starts_with("2 models: 2 nothing to change."),
+        hide_times(&nothing.stdout).starts_with("1 model: 1 nothing to change."),
         "{}",
         nothing.stdout
     );
@@ -173,7 +179,7 @@ fn style_reads_only_the_models_it_is_given() {
     assert_eq!(ran.code, 0, "{}", ran.stderr);
     assert!(
         ran.stdout
-            .starts_with("models/marts/order_checks.sql  1 change by 1 rule")
+            .starts_with("models/marts/order_checks.sql  6 changes by 3 rules")
     );
     assert!(
         ran.stdout.contains("\n1 model: 1 changed.\n"),
@@ -297,7 +303,7 @@ fn a_problem_in_dbt_s2_yml_is_printed_first_and_the_run_goes_on() {
         first.join("\n"),
         golden("text with a problem in dbt_s2.yml")
     );
-    assert!(ran.stdout.contains("5 models: 3 changed"), "{}", ran.stdout);
+    assert!(ran.stdout.contains("5 models: 5 changed"), "{}", ran.stdout);
 }
 
 #[test]
@@ -321,7 +327,7 @@ fn a_model_that_does_not_compile_is_listed_with_its_reason_and_the_run_goes_on()
     );
     assert!(
         ran.stdout
-            .contains("6 models: 3 changed, 2 nothing to change, 1 do not compile."),
+            .contains("6 models: 5 changed, 1 do not compile."),
         "{}",
         ran.stdout
     );
@@ -351,5 +357,5 @@ fn a_file_that_does_not_load_is_a_problem_of_the_project_and_the_exit_code_is_1(
         .find(|model| model["path"] == "models/marts/lost.sql")
         .expect("the model is listed");
     assert_eq!(lost["outcome"], "does_not_compile");
-    assert_eq!(output["totals"]["models"]["changed"], 3);
+    assert_eq!(output["totals"]["models"]["changed"], 5);
 }

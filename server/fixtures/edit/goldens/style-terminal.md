@@ -14,23 +14,27 @@ line below it for the places changed per rule, one for each place left and each 
 decide; then the totals.
 
 ```
-models/marts/customer_orders.sql  16 changes by 8 rules
-    changes  case-over-if 1, not-equal 1, alias-as 9, join-type 1, cast-operator 1, coalesce 1, function-names 1, comment-remove 1
-models/marts/order_blocks.sql  2 changes by 2 rules · 2 left
-    changes  not-equal 1, coalesce 1
-    left     line 4    coalesce         `nvl` is inside a Jinja block (`{% if … %}`), which can render another text
-    left     line 8    function-names   `ucase` is written by the macro call `{{ upper_status('o.status') }}`, not in this file
-models/marts/order_checks.sql  1 change by 1 rule · 6 to decide
-    changes  coalesce 1
-    decide   line 3    length-bytes     `length()` counts bytes; `char_length()` counts characters
-    decide   line 4    pipes-concat     `||` joins text only when `sql_mode` holds `PIPES_AS_CONCAT`; otherwise it is OR
-    decide   line 6    avoid-function   `str_to_date` is on this project's list of functions to avoid: use `to_date`, because its result is a binary type
-    decide   line 7    comma-join       tables separated by a comma are a cross join: write `cross join`, or join them with `on`
-    decide   line 9    union-distinct   `union` removes duplicate rows: `union all` keeps them, `union distinct` says what `union` does
-    decide   line 17   join-using       `using (customer_id)` returns that column once, and `select *` shows it once; `on` names both sides
+models/marts/customer_orders.sql  19 changes by 11 rules
+    changes  imports-first 2, subquery-to-cte 1, final-cte 1, case-over-if 1, not-equal 1, alias-as 8, join-type 1, cast-operator 1, coalesce 1, function-names 1, comment-remove 1
+models/marts/order_blocks.sql  4 changes by 4 rules · 2 left
+    changes  imports-first 1, final-cte 1, not-equal 1, coalesce 1
+    left     line 9    coalesce         `nvl` is inside a Jinja block (`{% if … %}`), which can render another text
+    left     line 13   function-names   `ucase` is written by the macro call `{{ upper_status('o.status') }}`, not in this file
+models/marts/order_checks.sql  6 changes by 3 rules · 6 to decide
+    changes  imports-first 4, final-cte 1, coalesce 1
+    decide   line 12   length-bytes     `length()` counts bytes; `char_length()` counts characters
+    decide   line 13   pipes-concat     `||` joins text only when `sql_mode` holds `PIPES_AS_CONCAT`; otherwise it is OR
+    decide   line 15   avoid-function   `str_to_date` is on this project's list of functions to avoid: use `to_date`, because its result is a binary type
+    decide   line 16   comma-join       tables separated by a comma are a cross join: write `cross join`, or join them with `on`
+    decide   line 18   union-distinct   `union` removes duplicate rows: `union all` keeps them, `union distinct` says what `union` does
+    decide   line 26   join-using       `using (customer_id)` returns that column once, and `select *` shows it once; `on` names both sides
+models/staging/stg_customers.sql  2 changes by 2 rules
+    changes  imports-first 1, final-cte 1
+models/staging/stg_orders.sql  2 changes by 2 rules
+    changes  imports-first 1, final-cte 1
 
-5 models: 3 changed, 2 nothing to change.
-Changes: 19 places by 8 rules (not-equal 2, alias-as 9, join-type 1, cast-operator 1, coalesce 3, function-names 1, comment-remove 1, case-over-if 1)
+5 models: 5 changed.
+Changes: 33 places by 11 rules (not-equal 2, alias-as 8, join-type 1, cast-operator 1, coalesce 3, function-names 1, comment-remove 1, imports-first 9, subquery-to-cte 1, final-cte 5, case-over-if 1)
 Left as it was: 2 (inside a Jinja block 1, written by a macro 1)
 To decide: 6 (length-bytes 1, pipes-concat 1, join-using 1, comma-join 1, union-distinct 1, avoid-function 1)
 Time: <ms> ms (<ms> ms to read the project)
@@ -46,8 +50,8 @@ line, then the models; they do not stop the run. Here `dbt_s2.yml` has the line
 dbt_s2.yml:3:3  warning  style-file
     `final_cte_name` is not a key under `style`. The keys are: off, decided, final_cte, imports, remove_comments_starting_with, avoid_functions.
 
-models/marts/customer_orders.sql  16 changes by 8 rules
-    changes  case-over-if 1, not-equal 1, alias-as 9, join-type 1, cast-operator 1, coalesce 1, function-names 1, comment-remove 1
+models/marts/customer_orders.sql  19 changes by 11 rules
+    changes  imports-first 2, subquery-to-cte 1, final-cte 1, case-over-if 1, not-equal 1, alias-as 8, join-type 1, cast-operator 1, coalesce 1, function-names 1, comment-remove 1
 ```
 
 ## text with a model that does not compile
@@ -58,7 +62,7 @@ The first lines:
 
 ```
 models/marts/broken.sql  does not compile: it reads a column that is not found, at line 1
-models/marts/customer_orders.sql  16 changes by 8 rules
+models/marts/customer_orders.sql  19 changes by 11 rules
 ```
 
 ## json
@@ -71,14 +75,17 @@ models/marts/customer_orders.sql  16 changes by 8 rules
   "models": [
     {
       "changed": {
-        "alias-as": 9,
+        "alias-as": 8,
         "case-over-if": 1,
         "cast-operator": 1,
         "coalesce": 1,
         "comment-remove": 1,
+        "final-cte": 1,
         "function-names": 1,
+        "imports-first": 2,
         "join-type": 1,
-        "not-equal": 1
+        "not-equal": 1,
+        "subquery-to-cte": 1
       },
       "decide": [],
       "left": [],
@@ -90,19 +97,21 @@ models/marts/customer_orders.sql  16 changes by 8 rules
     {
       "changed": {
         "coalesce": 1,
+        "final-cte": 1,
+        "imports-first": 1,
         "not-equal": 1
       },
       "decide": [],
       "left": [
         {
           "class": "jinja_block",
-          "line": 4,
+          "line": 9,
           "reason": "`nvl` is inside a Jinja block (`{% if … %}`), which can render another text",
           "rule": "coalesce"
         },
         {
           "class": "macro_call",
-          "line": 8,
+          "line": 13,
           "reason": "`ucase` is written by the macro call `{{ upper_status('o.status') }}`, not in this file",
           "rule": "function-names"
         }
@@ -114,36 +123,38 @@ models/marts/customer_orders.sql  16 changes by 8 rules
     },
     {
       "changed": {
-        "coalesce": 1
+        "coalesce": 1,
+        "final-cte": 1,
+        "imports-first": 4
       },
       "decide": [
         {
-          "line": 3,
+          "line": 12,
           "rule": "length-bytes",
           "what": "`length()` counts bytes; `char_length()` counts characters"
         },
         {
-          "line": 4,
+          "line": 13,
           "rule": "pipes-concat",
           "what": "`||` joins text only when `sql_mode` holds `PIPES_AS_CONCAT`; otherwise it is OR"
         },
         {
-          "line": 6,
+          "line": 15,
           "rule": "avoid-function",
           "what": "`str_to_date` is on this project's list of functions to avoid: use `to_date`, because its result is a binary type"
         },
         {
-          "line": 7,
+          "line": 16,
           "rule": "comma-join",
           "what": "tables separated by a comma are a cross join: write `cross join`, or join them with `on`"
         },
         {
-          "line": 9,
+          "line": 18,
           "rule": "union-distinct",
           "what": "`union` removes duplicate rows: `union all` keeps them, `union distinct` says what `union` does"
         },
         {
-          "line": 17,
+          "line": 26,
           "rule": "join-using",
           "what": "`using (customer_id)` returns that column once, and `select *` shows it once; `on` names both sides"
         }
@@ -155,20 +166,26 @@ models/marts/customer_orders.sql  16 changes by 8 rules
       "reason": null
     },
     {
-      "changed": {},
+      "changed": {
+        "final-cte": 1,
+        "imports-first": 1
+      },
       "decide": [],
       "left": [],
       "ms": 0,
-      "outcome": "nothing",
+      "outcome": "changed",
       "path": "models/staging/stg_customers.sql",
       "reason": null
     },
     {
-      "changed": {},
+      "changed": {
+        "final-cte": 1,
+        "imports-first": 1
+      },
       "decide": [],
       "left": [],
       "ms": 0,
-      "outcome": "nothing",
+      "outcome": "changed",
       "path": "models/staging/stg_orders.sql",
       "reason": null
     }
@@ -193,22 +210,25 @@ models/marts/customer_orders.sql  16 changes by 8 rules
     "load_ms": 0,
     "load_problems": 0,
     "models": {
-      "changed": 3,
+      "changed": 5,
       "does_not_compile": 0,
       "failed": 0,
-      "nothing": 2,
+      "nothing": 0,
       "nothing_proven": 0
     },
     "ms": 0,
     "places": {
-      "alias-as": 9,
+      "alias-as": 8,
       "case-over-if": 1,
       "cast-operator": 1,
       "coalesce": 3,
       "comment-remove": 1,
+      "final-cte": 5,
       "function-names": 1,
+      "imports-first": 9,
       "join-type": 1,
-      "not-equal": 2
+      "not-equal": 2,
+      "subquery-to-cte": 1
     }
   }
 }

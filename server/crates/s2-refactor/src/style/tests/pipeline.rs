@@ -675,9 +675,12 @@ fn a_refactoring_says_how_many_places_each_rule_changed_in_the_order_the_rules_r
     assert_eq!(
         changed,
         [
+            (StyleRule::ImportsFirst, 2),
+            (StyleRule::SubqueryToCte, 1),
+            (StyleRule::FinalCte, 1),
             (StyleRule::CaseOverIf, 1),
             (StyleRule::NotEqual, 1),
-            (StyleRule::AliasAs, 9),
+            (StyleRule::AliasAs, 8),
             (StyleRule::JoinType, 1),
             (StyleRule::CastOperator, 1),
             (StyleRule::Coalesce, 1),
@@ -685,12 +688,13 @@ fn a_refactoring_says_how_many_places_each_rule_changed_in_the_order_the_rules_r
             (StyleRule::CommentRemove, 1),
         ]
     );
-    let nothing = refactor(
-        &vault,
-        "models/staging/stg_customers.sql",
-        &settings_of(&vault),
-    );
-    assert!(nothing.changed_by_rule.is_empty());
+    let followed = vault.with_files(&[(
+        "models/marts/followed.sql",
+        &fixture("edit/style/followed.sql"),
+    )]);
+    let nothing =
+        refactor(&followed, "models/marts/followed.sql", &settings_of(&vault));
+    assert!(nothing.changed_by_rule.is_empty(), "{}", nothing.report);
 }
 
 #[test]
@@ -706,7 +710,8 @@ fn a_refactoring_lists_what_it_left_with_the_kind_of_reason_and_what_is_to_decid
         .collect();
     assert_eq!(
         left,
-        [(Some(StyleRule::NotEqual), 4, LeftClass::JinjaBlock)]
+        [(Some(StyleRule::NotEqual), 9, LeftClass::JinjaBlock)],
+        "the line in the text after the refactor"
     );
     let (vault, path) = with_model(
         &vault,
@@ -724,12 +729,12 @@ fn a_refactoring_lists_what_it_left_with_the_kind_of_reason_and_what_is_to_decid
     assert_eq!(
         decide,
         [
-            (StyleRule::LengthBytes, 3),
-            (StyleRule::PipesConcat, 4),
-            (StyleRule::AvoidFunction, 6),
-            (StyleRule::CommaJoin, 7),
-            (StyleRule::UnionDistinct, 9),
-            (StyleRule::JoinUsing, 17),
+            (StyleRule::LengthBytes, 12),
+            (StyleRule::PipesConcat, 13),
+            (StyleRule::AvoidFunction, 15),
+            (StyleRule::CommaJoin, 16),
+            (StyleRule::UnionDistinct, 18),
+            (StyleRule::JoinUsing, 26),
         ]
     );
 }
