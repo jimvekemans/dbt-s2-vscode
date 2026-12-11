@@ -9,7 +9,7 @@ use super::candidates::{Chain, Rewrite};
 use super::dbt_call::{DbtCall, Input, read_dbt_tag};
 use super::hand_imports::{
     CtesBegin, HandImport, HandVerdict, find_hand_imports, find_written_ctes,
-    plan_removals,
+    plan_removals, settle_gaps,
 };
 use super::import_call::{
     After, Call, ListShape, NewCall, NotKnown, add_entries, find_call_tags, read_call,
@@ -98,6 +98,10 @@ pub(crate) fn find_imports_first(model: &Model) -> Vec<Place> {
         _ => None,
     };
     let call_imports = find_call_imports(model, known_call);
+    let written = model
+        .reads
+        .first()
+        .and_then(|render| find_written_ctes(model, render));
     let mut hand: Vec<HandImport> = Vec::new();
     if let Some(name) = macro_name {
         match find_hand_imports(model, name) {
@@ -105,6 +109,10 @@ pub(crate) fn find_imports_first(model: &Model) -> Vec<Place> {
             Err(reason) => places.push(left_place(model, 0, reason)),
         }
         settle_names(model, &mut hand, &call_imports, name);
+        if let Some(ctes) = &written {
+            let first_gap_at = find_first_gap_at(model, known_call);
+            settle_gaps(model, &mut hand, ctes, first_gap_at, name);
+        }
     }
     let moving: Vec<&HandImport> = hand
         .iter()
@@ -133,10 +141,6 @@ pub(crate) fn find_imports_first(model: &Model) -> Vec<Place> {
         }
     }
     let entries = gather_new_entries(&reads, &plans, &moving, &call_imports);
-    let written = model
-        .reads
-        .first()
-        .and_then(|render| find_written_ctes(model, render));
     let moved: Vec<usize> = match &written {
         Some(ctes) => moving
             .iter()
@@ -903,6 +907,19 @@ fn gather_new_entries(
     entries
 }
 
+/// Where the text before the first CTE begins: after the comma that follows the call,
+/// else after the `with`.
+fn find_first_gap_at(model: &Model, call: Option<&Call>) -> Option<usize> {
+    if let Some(comma) = call.and_then(|call| call.comma) {
+        return Some(comma + 1);
+    }
+    let render = model.reads.first()?;
+    match model.locate_token(render, render.outline.with?) {
+        Spot::Written(at) => Some(at.end),
+        _ => None,
+    }
+}
+
 /// What the import CTEs that become entries need.
 struct Conversion<'c> {
     moving: &'c [&'c HandImport],
@@ -935,10 +952,11 @@ fn convert_hand_imports(model: &Model, conversion: &Conversion) -> Vec<Place> {
         Some(comma) => CtesBegin::AfterCallComma(comma),
         None => CtesBegin::AfterWith,
     };
-    let mut edits: Vec<Rewrite> = plan_removals(written, conversion.moved, begin)
-        .into_iter()
-        .map(Rewrite::delete)
-        .collect();
+    let mut edits: Vec<Rewrite> =
+        plan_removals(model.template, written, conversion.moved, begin)
+            .into_iter()
+            .map(Rewrite::delete)
+            .collect();
     let mut introduced: Vec<Introduced> = Vec::new();
     for import in conversion.moving {
         let name = target_name(import, conversion.call_imports);

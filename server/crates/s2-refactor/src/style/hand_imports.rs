@@ -311,9 +311,140 @@ pub(crate) fn find_written_ctes(
     Some(written)
 }
 
+/// What stands in the file between two CTEs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum GapHolds {
+    /// White space and the comma that joins them.
+    Nothing,
+    /// A comment, which describes the CTE after it.
+    Comment,
+    Jinja,
+}
+
+fn read_gap(model: &Model, gap: TextSpan) -> GapHolds {
+    let jinja = model
+        .tags
+        .iter()
+        .any(|tag| tag.start < gap.end && gap.start < tag.end);
+    if jinja {
+        return GapHolds::Jinja;
+    }
+    // SQL allows nothing but white space, a comma and comments between two CTEs.
+    match model
+        .text(gap)
+        .chars()
+        .all(|character| character.is_whitespace() || character == ',')
+    {
+        true => GapHolds::Nothing,
+        false => GapHolds::Comment,
+    }
+}
+
+/// The gaps before each CTE: from the end of the one before it, or from `first_gap_at`
+/// (after the `with` or the comma that follows the call) for the first.
+fn find_gaps(
+    ctes: &[WrittenCte],
+    first_gap_at: Option<usize>,
+) -> Vec<Option<TextSpan>> {
+    let mut gaps = vec![first_gap_at.map(|at| TextSpan::new(at, ctes[0].start))];
+    gaps.extend(
+        ctes.windows(2)
+            .map(|pair| Some(TextSpan::new(pair[0].end, pair[1].start))),
+    );
+    gaps
+}
+
+/// Leaves an import CTE with a comment above it, which a removal would take with the text
+/// that joins it, and one beside which Jinja writes.
+pub(crate) fn settle_gaps(
+    model: &Model,
+    hand: &mut [HandImport],
+    ctes: &[WrittenCte],
+    first_gap_at: Option<usize>,
+    macro_name: &str,
+) {
+    if ctes.is_empty() {
+        return;
+    }
+    let gaps = find_gaps(ctes, first_gap_at);
+    let read = |at: usize| {
+        gaps.get(at)
+            .copied()
+            .flatten()
+            .map(|gap| read_gap(model, gap))
+    };
+    for import in hand.iter_mut() {
+        if import.verdict != HandVerdict::Moves {
+            continue;
+        }
+        let Some(at) = ctes.iter().position(|cte| cte.start == import.def.start) else {
+            continue;
+        };
+        let shown = plain_line(&import.name);
+        let reason = match (read(at), read(at + 1)) {
+            (Some(GapHolds::Comment), _) => Some(format!(
+                "a comment stands above the CTE `{shown}`, which would be lost if it became an entry of {macro_name}: dbt S2 leaves it"
+            )),
+            (Some(GapHolds::Jinja), _) | (_, Some(GapHolds::Jinja)) => Some(format!(
+                "Jinja writes between the CTEs: dbt S2 leaves the CTE `{shown}`"
+            )),
+            _ => None,
+        };
+        if let Some(reason) = reason {
+            import.verdict = HandVerdict::Left(reason);
+        }
+    }
+}
+
+/// What a removal of the CTEs before a gap leaves of it.
+struct Joint {
+    /// Where what stays with the CTE after the gap begins: its first comment, else the
+    /// CTE.
+    kept_from: usize,
+    /// The comma, when a comment stands before it.
+    comma_after_comment: Option<TextSpan>,
+}
+
+fn find_joint(template: &str, gap: TextSpan) -> Joint {
+    let text = &template[gap.start..gap.end];
+    let joined = text
+        .find(|character: char| !character.is_whitespace() && character != ',')
+        .unwrap_or(text.len());
+    let comma_after_comment = match text[..joined].contains(',') {
+        true => None,
+        false => find_comma_after_comments(text, joined)
+            .map(|at| TextSpan::new(gap.start + at, gap.start + at + 1)),
+    };
+    Joint {
+        kept_from: gap.start + joined,
+        comma_after_comment,
+    }
+}
+
+/// The comma that follows `text[from..]`'s comments and white space, as an offset.
+fn find_comma_after_comments(text: &str, from: usize) -> Option<usize> {
+    let mut rest = &text[from..];
+    loop {
+        rest = rest.trim_start();
+        if let Some(after) = rest.strip_prefix("--").or_else(|| rest.strip_prefix('#'))
+        {
+            rest = after.split_once('\n').map_or("", |(_, tail)| tail);
+        } else if let Some(after) = rest.strip_prefix("/*") {
+            rest = after.split_once("*/").map_or("", |(_, tail)| tail);
+        } else if let Some(after) = rest.strip_prefix("{#") {
+            rest = after.split_once("#}").map_or("", |(_, tail)| tail);
+        } else {
+            break;
+        }
+    }
+    rest.starts_with(',').then(|| text.len() - rest.len())
+}
+
 /// The spans to delete so that the CTEs at `moved` (indexes into `ctes`) are gone with
-/// the commas and blank lines that joined them to the others.
+/// the commas and blank lines that joined them to the others. What stands after a CTE
+/// that goes, before the next that stays, stays with that one.
 pub(crate) fn plan_removals(
+    template: &str,
     ctes: &[WrittenCte],
     moved: &[usize],
     begin: CtesBegin,
@@ -339,12 +470,16 @@ pub(crate) fn plan_removals(
         while at + 1 < ctes.len() && moved.contains(&(at + 1)) {
             at += 1;
         }
-        let span = match first {
+        match first {
             // A run at the start takes the joint after it; any other, the one before.
-            0 => TextSpan::new(ctes[0].start, ctes[at + 1].start),
-            _ => TextSpan::new(ctes[first - 1].end, ctes[at].end),
-        };
-        removals.push(span);
+            0 => {
+                let after = TextSpan::new(ctes[at].end, ctes[at + 1].start);
+                let joint = find_joint(template, after);
+                removals.push(TextSpan::new(ctes[0].start, joint.kept_from));
+                removals.extend(joint.comma_after_comment);
+            }
+            _ => removals.push(TextSpan::new(ctes[first - 1].end, ctes[at].end)),
+        }
         at += 1;
     }
     removals
