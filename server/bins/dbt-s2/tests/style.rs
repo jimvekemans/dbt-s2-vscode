@@ -798,3 +798,78 @@ fn style_uses_the_conversion_level_kept_for_the_connection() {
         "{ignored}"
     );
 }
+
+// ---- imports through a macro that writes `with (materialize = off)` -----------------------
+
+#[test]
+fn style_converts_imports_through_a_macro_that_writes_materialize_off() {
+    let (project, cache) = prepare_copy("materialize-off");
+    let styles = fixtures().join("edit/style");
+    std::fs::copy(
+        styles.join("import_inputs_materialize_off.sql"),
+        project.join("macros/import_inputs.sql"),
+    )
+    .unwrap();
+    std::fs::copy(styles.join("dbt_s2_macro.yml"), project.join("dbt_s2.yml")).unwrap();
+    let hand = "with o as (\n    select * from {{ ref('stg_orders') }}\n)\n\nselect o.order_id from o\n";
+    let models = [
+        (
+            "read",
+            "select * from {{ ref(\"stg_orders\") }}\n".to_string(),
+        ),
+        ("hand_plain", hand.to_string()),
+        (
+            "hand_off",
+            hand.replace("select *", "select with (materialize = off) *"),
+        ),
+    ];
+    for (name, text) in &models {
+        let path = project.join(format!("models/marts/materialize_{name}.sql"));
+        std::fs::write(path, text).unwrap();
+    }
+    let out = project.parent().unwrap().join("refactored");
+    let ran = run(
+        &[
+            "style",
+            "--project",
+            project.to_str().unwrap(),
+            "--cache-dir",
+            cache.to_str().unwrap(),
+            "--threads",
+            "2",
+            "--format",
+            "json",
+            "--out",
+            out.to_str().unwrap(),
+            "materialize_read",
+            "materialize_hand_plain",
+            "materialize_hand_off",
+        ],
+        &[],
+    );
+    assert_eq!(ran.code, 0, "{}{}", ran.stdout, ran.stderr);
+    let output: Value = serde_json::from_str(&ran.stdout).unwrap();
+    let reported = output["models"].as_array().unwrap();
+    assert_eq!(reported.len(), 3, "{}", ran.stdout);
+    for model in reported {
+        assert_eq!(model["changed"]["imports-first"], 1, "{model}");
+        let left: Vec<&Value> = model["left"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|place| place["rule"] == "imports-first")
+            .collect();
+        assert!(left.is_empty(), "{model}");
+    }
+    for (name, _) in &models {
+        let written = std::fs::read_to_string(
+            out.join(format!("models/marts/materialize_{name}.sql")),
+        )
+        .unwrap();
+        assert!(
+            written.contains("{\"input\": \"stg_orders\"}"),
+            "{name}: {written}"
+        );
+        assert!(!written.contains("ref("), "{name}: {written}");
+    }
+}
