@@ -14,3 +14,8 @@ export function reportName(report: string): string {
   const base = (file ?? "").split("/").pop() ?? "";
   return base === "" ? `dbt S2: ${what || "Refactor File"}` : `dbt S2: ${what} · ${base}`;
 }
+
+/** The report *Show Report* opens with an answer that changed nothing; empty for none. */
+export function reportToOffer(result: { outcome: string; report: string }): string {
+  return result.report;
+}

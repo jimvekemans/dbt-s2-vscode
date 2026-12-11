@@ -1,4 +1,4 @@
-// dbt S2: Show Chunk Plan (the chunk lens) and dbt S2: Explain Lint Rule (the light bulb).
+// dbt S2: Show Chunk Plan (the chunk lens) and dbt S2: Explain Rule (the light bulb).
 
 import * as vscode from "vscode";
 import type { ChunkPlanParams } from "./generated/ChunkPlanParams";

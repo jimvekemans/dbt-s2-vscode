@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import * as fs from "node:fs";
 import { test } from "node:test";
 import { editorOptions } from "../src/initOptions";
-import { NOT_A_MODEL, reportName, SHOW_REPORT } from "../src/refactorFileText";
+import { NOT_A_MODEL, reportName, reportToOffer, SHOW_REPORT } from "../src/refactorFileText";
 
 const read = (relative: string) => fs.readFileSync(new URL(relative, import.meta.url), "utf8");
 const manifest = () => JSON.parse(read("../../package.json"));
@@ -53,3 +53,17 @@ test("the lens and the light bulb title the style rules by the golden's words", 
   assert.equal(rules.length, 21);
   assert.deepEqual(goldenBlocks("lens"), ["House style · 19 changes", "House style · 1 change"]);
 });
+
+test("the command that explains a rule is titled for lint and style rules alike, under the same id", () => {
+  const command = manifest().contributes.commands.find((c: { command: string }) => c.command === "dbtS2.explainRule");
+  assert.deepEqual(command, { command: "dbtS2.explainRule", title: "Explain Rule", category: "dbt S2" });
+});
+
+test("Show Report is offered with any answer that brings a report, a model with nothing changed included", () => {
+  const report = "Refactor File · models/marts/m.sql\n\nFor you to decide (1, also in Problems)";
+  assert.equal(reportToOffer({ outcome: "nothingToDo", report }), report);
+  assert.equal(reportToOffer({ outcome: "nothingProven", report }), report);
+  assert.equal(reportToOffer({ outcome: "nothingToDo", report: "" }), "");
+  assert.equal(reportToOffer({ outcome: "notCompiling", report: "" }), "");
+});
+

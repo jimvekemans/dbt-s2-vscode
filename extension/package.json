@@ -249,7 +249,7 @@
       },
       {
         "command": "dbtS2.explainRule",
-        "title": "Explain Lint Rule",
+        "title": "Explain Rule",
         "category": "dbt S2"
       },
       {
@@ -719,7 +719,7 @@
               "`<>` is written `!=`",
               "an alias is introduced with `as`",
               "`join` is written `inner join`",
-              "`cast(x as t)` and `convert(x, t)` are written `x :> t` where `t` is `date`, `datetime` or `time`",
+              "`cast(x as t)` and `convert(x, t)` are written `x :> t` where `t` is `date`, `datetime` or `time`, and `x :> varchar(n)` where `t` is `char(n)` and `x` is known to be no float or double",
               "`nvl` and `ifnull` are written `coalesce`",
               "`lcase`, `ucase`, `character_length`, `now()`, `curdate()` and `curtime()` are written `lower`, `upper`, `char_length`, `current_timestamp()`, `current_date()` and `current_time()`",
               "`dec`, `fixed`, `numeric` and `real` in a cast are written `decimal` and `double`",
@@ -741,7 +741,7 @@
           },
           "uniqueItems": true,
           "default": [],
-          "markdownDescription": "Lint and style rules whose findings are not shown, by id. `dbt-s2 lint --explain <rule>` and *dbt S2: Explain Lint Rule* say what each one finds; the style rules are the ones of *dbt S2: Refactor File*, and a style rule that is off is not applied by it either. A model can allow a rule for itself with `meta: {dbt_s2: {allow: [<rule>]}}`; a project can switch style rules off for everyone in `dbt_s2.yml`.",
+          "markdownDescription": "Lint and style rules whose findings are not shown, by id. `dbt-s2 lint --explain <rule>` and *dbt S2: Explain Rule* say what each one finds; the style rules are the ones of *dbt S2: Refactor File*, and a style rule that is off is not applied by it either. A model can allow a rule for itself with `meta: {dbt_s2: {allow: [<rule>]}}`; a project can switch style rules off for everyone in `dbt_s2.yml`.",
           "scope": "resource"
         },
         "dbtS2.server.path": {

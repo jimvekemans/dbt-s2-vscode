@@ -5,7 +5,7 @@ import type { RefactorFileParams } from "./generated/RefactorFileParams";
 import type { RefactorFileResult } from "./generated/RefactorFileResult";
 import { REFACTOR_FILE, REFACTOR_FILE_COMMAND } from "./generated/methods";
 import type { Projects } from "./projects";
-import { NOT_A_MODEL, PREVIEW_NOTE, reportName, SHOW_REPORT } from "./refactorFileText";
+import { NOT_A_MODEL, PREVIEW_NOTE, reportName, reportToOffer, SHOW_REPORT } from "./refactorFileText";
 import { errorText, type ReportDocuments } from "./reportDocuments";
 
 function uriOf(arg: unknown): vscode.Uri | undefined {
@@ -40,7 +40,7 @@ export class FileRefactorings implements vscode.Disposable {
     const params: RefactorFileParams = { uri: uri.toString() };
     const result = await server.request<RefactorFileResult>(REFACTOR_FILE, params);
     this.projects.output.appendLine(`[dbt S2] ${server.name}: Refactor File ${uri.fsPath}: ${result.outcome}, ${result.places} places by ${result.rules} rules`);
-    if (result.outcome !== "changes") return this.say(result.message, result.outcome === "nothingProven" ? result.report : "", result.outcome === "notCompiling");
+    if (result.outcome !== "changes") return this.say(result.message, reportToOffer(result), result.outcome === "notCompiling");
     const edit = await server.toPreviewEdit(result.edit as Parameters<typeof server.toPreviewEdit>[0], PREVIEW_NOTE);
     if (!edit) return;
     // Resolves once the preview is applied; false when it is discarded.
