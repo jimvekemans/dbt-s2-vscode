@@ -39,8 +39,27 @@ function isInside(file: string, dir: string): boolean {
   return relative !== "" && !relative.startsWith("..") && !path.isAbsolute(relative);
 }
 
-/** The statement log (`<cache>/dbt-s2/projects/<project>/live/statements.sql`) is dbt S2's own output, no one's SQL to run. */
-const STATEMENT_LOG = /[\\/]dbt-s2[\\/]projects[\\/][^\\/]+[\\/]live[\\/]statements\.sql$/;
+/** Where a server started with this environment keeps its statement logs, as it finds its cache: `$XDG_CACHE_HOME`, else `~/.cache`. */
+export function statementLogsFolder(env: { XDG_CACHE_HOME?: string; HOME?: string }, tempDir: string): string {
+  const cache = env.XDG_CACHE_HOME ?? (env.HOME !== undefined ? path.join(env.HOME, ".cache") : tempDir);
+  return path.join(cache, "dbt-s2", "projects");
+}
+
+/** The statement log (`<logs folder>/<project>/live/statements.sql`) is dbt S2's own output, no one's SQL to run. */
+function isStatementLog(file: string, logsFolders: readonly string[]): boolean {
+  return logsFolders.some((folder) => {
+    const parts = path.relative(folder, file).split(path.sep);
+    return isInside(file, folder) && parts.length === 3 && parts[1] === "live" && parts[2] === "statements.sql";
+  });
+}
+
+/** What `routeOf` needs besides the document and the projects. */
+export interface RouteRules {
+  /** The project's YAML goes to its server; default `PROJECT_YAML_TO_SERVER`. */
+  yaml?: boolean;
+  /** The folders the servers keep their statement logs in (`statementLogsFolder`). */
+  statementLogsIn?: readonly string[];
+}
 
 const isSqlFile = (doc: DocumentPlace) => doc.scheme === "file" && doc.file.endsWith(".sql");
 const isYamlFile = (doc: DocumentPlace) => doc.scheme === "file" && (doc.file.endsWith(".yml") || doc.file.endsWith(".yaml"));
@@ -83,21 +102,20 @@ function nearestProject(file: string, projects: readonly ProjectPlace[]): Projec
 }
 
 /** The one project server a document goes to, or none. */
-export function routeOf(doc: DocumentPlace, projects: readonly ProjectPlace[], yaml = PROJECT_YAML_TO_SERVER): Route | undefined {
+export function routeOf(doc: DocumentPlace, projects: readonly ProjectPlace[], rules: RouteRules = {}): Route | undefined {
   if (doc.scheme === "untitled") {
     const first = inWindowOrder(projects)[0];
     return first && SCRATCH_LANGUAGES.includes(doc.languageId) ? { projectDir: first.projectDir, scratch: true } : undefined;
   }
   const sql = isSqlFile(doc);
-  if (!sql && !(yaml && isYamlFile(doc))) return undefined;
-  if (STATEMENT_LOG.test(doc.file)) return undefined;
+  if (!sql && !((rules.yaml ?? PROJECT_YAML_TO_SERVER) && isYamlFile(doc))) return undefined;
   let deepest: ProjectPlace | undefined;
   for (const p of projects) {
     if (isInside(doc.file, p.projectDir) && (!deepest || p.projectDir.length > deepest.projectDir.length)) deepest = p;
   }
   if (deepest) return { projectDir: deepest.projectDir, scratch: false };
   // YAML outside every project is no one's.
-  if (!sql) return undefined;
+  if (!sql || isStatementLog(doc.file, rules.statementLogsIn ?? [])) return undefined;
   const nearest = nearestProject(doc.file, projects);
   return nearest ? { projectDir: nearest.projectDir, scratch: true } : undefined;
 }
@@ -145,7 +163,7 @@ export function syncFilters(
   if (yaml) filters.push({ scheme: "file", under: projectDir, files: "yaml" });
   for (const folder of folders.filter((f) => looseOwner(f, projects) === projectDir)) filters.push({ scheme: "file", under: folder, files: "sql" });
   const mine = (directory: string) => {
-    const route = routeOf({ scheme: "file", file: path.join(directory, "x.sql"), languageId: "sql" }, projects, yaml);
+    const route = routeOf({ scheme: "file", file: path.join(directory, "x.sql"), languageId: "sql" }, projects, { yaml });
     return route?.scratch === true && route.projectDir === projectDir;
   };
   const given = (directory: string) => filters.some((f) => filterMatches(f, { scheme: "file", file: path.join(directory, "x.sql"), languageId: "sql" }));

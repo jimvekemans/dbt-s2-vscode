@@ -38,7 +38,18 @@ import { formatReaction, SaveWindow } from "./format";
 import { EDITOR_SETTINGS, editorOptions, initializationOptions } from "./initOptions";
 import { DISABLED_RULES_SETTING } from "./lintText";
 import { PanelTabs } from "./panelTabs";
-import { PROJECT_YAML_TO_SERVER, regionFolders, routeOf, syncFilters, type DocumentPlace, type ProjectPlace, type Route, type SyncFilter } from "./scratch";
+import {
+  PROJECT_YAML_TO_SERVER,
+  regionFolders,
+  routeOf,
+  statementLogsFolder,
+  syncFilters,
+  type DocumentPlace,
+  type ProjectPlace,
+  type Route,
+  type RouteRules,
+  type SyncFilter,
+} from "./scratch";
 import { prepareVsCodePreview } from "./renamePreview";
 import { LiveBeforeRestart } from "./restarts";
 import { chooseServerPath } from "./serverPath";
@@ -128,6 +139,8 @@ export class ProjectServer implements vscode.Disposable {
   private downloading: AbortController | undefined;
   /** The server that was started; going live looks for the driver beside it. */
   serverPath: string | undefined;
+  /** Where the server keeps its statement log, from the environment it was started with. */
+  statementLogs: string | undefined;
 
   constructor(
     readonly projectDir: string,
@@ -248,6 +261,7 @@ export class ProjectServer implements vscode.Disposable {
 
     const config = vscode.workspace.getConfiguration("dbtS2", this.folder.uri);
     const { env, names } = this.readEnv();
+    this.statementLogs = statementLogsFolder(env, os.tmpdir());
     const choice = chooseServerPath({
       setting: config.get<string>("server.path"),
       extensionDir: this.extensionDir,
@@ -624,11 +638,17 @@ export class Projects implements vscode.Disposable {
     return syncFilters(server.projectDir, this.places(), this.folderDirs(), PROJECT_YAML_TO_SERVER, [...this.openedDirs], (dir) => this.subfolders.get(dir) ?? []);
   }
 
+  /** The statement logs are where this window's environment and each server's put them. */
+  private routeRules(): RouteRules {
+    const folders = [statementLogsFolder(process.env, os.tmpdir()), ...this.all().map((s) => s.statementLogs)];
+    return { statementLogsIn: folders.filter((folder) => folder !== undefined) };
+  }
+
   /** The folder of a loose file; no other file names a folder. */
   private noteOpened(doc: vscode.TextDocument): void {
     if (doc.uri.scheme !== "file") return;
     const place: DocumentPlace = { scheme: "file", file: doc.uri.fsPath, languageId: doc.languageId };
-    if (doc.uri.fsPath.endsWith(".sql") && routeOf(place, this.places())?.scratch) this.openedDirs.add(path.dirname(doc.uri.fsPath));
+    if (doc.uri.fsPath.endsWith(".sql") && routeOf(place, this.places(), this.routeRules())?.scratch) this.openedDirs.add(path.dirname(doc.uri.fsPath));
   }
 
   /** A server restarts when its selector changed: the projects of the window, or a loose file opened in a new folder. */
@@ -649,7 +669,7 @@ export class Projects implements vscode.Disposable {
   routeFor(doc: vscode.TextDocument | undefined): { server: ProjectServer; scratch: boolean } | undefined {
     if (!doc) return undefined;
     const place: DocumentPlace = { scheme: doc.uri.scheme, file: doc.uri.scheme === "file" ? doc.uri.fsPath : "", languageId: doc.languageId };
-    const route: Route | undefined = routeOf(place, this.places());
+    const route: Route | undefined = routeOf(place, this.places(), this.routeRules());
     const server = route && this.servers.get(route.projectDir);
     return server && route ? { server, scratch: route.scratch || this.analysed.isScratch(doc.uri.toString()) } : undefined;
   }

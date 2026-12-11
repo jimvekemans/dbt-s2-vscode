@@ -5,7 +5,7 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { AnalysedTexts, compiledViewsToRefresh, outcomeLine } from "../src/analysed";
 import { editorOptions, initializationOptions } from "../src/initOptions";
-import { filterMatches, PROJECT_YAML_TO_SERVER, routeOf, scratchLine, syncFilters, type DocumentPlace, type ProjectPlace } from "../src/scratch";
+import { filterMatches, PROJECT_YAML_TO_SERVER, routeOf, scratchLine, statementLogsFolder, syncFilters, type DocumentPlace, type ProjectPlace } from "../src/scratch";
 
 // Runs as out/test/typing.test.mjs.
 const extensionDir = fileURLToPath(new URL("../../", import.meta.url));
@@ -99,12 +99,36 @@ test("a_file_of_a_project_is_not_scratch", () => {
 test("the_statement_log_is_no_scratch_sql", () => {
   const folders = ["/home/me/repo"];
   const projects = layout(folders, ["/home/me/repo/shop"]);
+  const rules = { statementLogsIn: ["/home/me/.cache/dbt-s2/projects"] };
   // It is a .sql file outside every folder, and the nearest project must not take it: opening it would restart the server.
   const log = "/home/me/.cache/dbt-s2/projects/shop-3f9a1c/live/statements.sql";
-  assert.equal(routeOf(file(log), projects), undefined);
-  assert.equal(routeOf(file(log.replace("/home/me/.cache", "/tmp/xdg")), projects), undefined);
-  assert.deepEqual(routeOf(file("/home/me/.cache/dbt-s2/projects/shop-3f9a1c/live/other.sql"), projects), { projectDir: "/home/me/repo/shop", scratch: true });
-  assert.deepEqual(routeOf(file("/home/me/queries/statements.sql"), projects), { projectDir: "/home/me/repo/shop", scratch: true });
+  assert.equal(routeOf(file(log), projects, rules), undefined);
+  const xdg = { statementLogsIn: ["/tmp/xdg/dbt-s2/projects"] };
+  assert.equal(routeOf(file(log.replace("/home/me/.cache", "/tmp/xdg")), projects, xdg), undefined);
+  assert.deepEqual(routeOf(file("/home/me/.cache/dbt-s2/projects/shop-3f9a1c/live/other.sql"), projects, rules), { projectDir: "/home/me/repo/shop", scratch: true });
+  assert.deepEqual(routeOf(file("/home/me/.cache/dbt-s2/projects/shop-3f9a1c/statements.sql"), projects, rules), { projectDir: "/home/me/repo/shop", scratch: true });
+  assert.deepEqual(routeOf(file("/home/me/queries/statements.sql"), projects, rules), { projectDir: "/home/me/repo/shop", scratch: true });
+});
+
+test("a_file_inside_a_project_shaped_like_the_statement_log_is_the_projects", () => {
+  const projects = [{ projectDir: "/a/shop", folderDir: "/a", folderIndex: 0 }];
+  assert.deepEqual(routeOf(file("/a/shop/dbt-s2/projects/x/live/statements.sql"), projects), { projectDir: "/a/shop", scratch: false });
+  // Even where the cache is inside the project: the project's own file comes first.
+  const rules = { statementLogsIn: ["/a/shop/dbt-s2/projects"] };
+  assert.deepEqual(routeOf(file("/a/shop/dbt-s2/projects/x/live/statements.sql"), projects, rules), { projectDir: "/a/shop", scratch: false });
+});
+
+test("a_file_shaped_like_the_statement_log_outside_the_cache_is_scratch", () => {
+  const projects = [{ projectDir: "/a/shop", folderDir: "/a", folderIndex: 0 }];
+  assert.equal(routeOf(file("/home/me/dbt-s2/projects/mine/live/statements.sql"), projects)?.scratch, true);
+  const rules = { statementLogsIn: ["/home/me/.cache/dbt-s2/projects"] };
+  assert.equal(routeOf(file("/home/me/dbt-s2/projects/mine/live/statements.sql"), projects, rules)?.scratch, true);
+});
+
+test("the_statement_logs_are_where_the_server_keeps_its_cache", () => {
+  assert.equal(statementLogsFolder({ XDG_CACHE_HOME: "/tmp/xdg", HOME: "/home/me" }, "/tmp"), "/tmp/xdg/dbt-s2/projects");
+  assert.equal(statementLogsFolder({ HOME: "/home/me" }, "/tmp"), "/home/me/.cache/dbt-s2/projects");
+  assert.equal(statementLogsFolder({}, "/var/tmp"), "/var/tmp/dbt-s2/projects");
 });
 
 test("a_model_is_never_scratch", () => {
@@ -152,7 +176,7 @@ test("no_document_goes_to_two_servers", () => {
       const projects = layout(folders, dirsChosen);
       layouts++;
       for (const [doc, yaml] of docs.flatMap((d) => [[d, false], [d, true]] as const)) {
-        const route = routeOf(doc, projects, yaml);
+        const route = routeOf(doc, projects, { yaml });
         const where = `${JSON.stringify(doc)} with folders ${folders} and projects ${dirsChosen}, YAML ${yaml}`;
         const matchingWith = (opened: string[], read: (dir: string) => readonly string[]) =>
           projects.filter((p) => syncFilters(p.projectDir, projects, folders, yaml, opened, read).some((f) => filterMatches(f, doc))).map((p) => p.projectDir);
@@ -181,7 +205,7 @@ test("project_yaml_goes_to_its_server", () => {
   assert.equal(routeOf(file("/w/ci.yml", "yaml"), projects), undefined);
   assert.ok(syncFilters("/w/shop", projects, ["/w"]).some((f) => f.scheme === "file" && f.files === "yaml" && f.under === "/w/shop"));
   // Switched off, as the flag can be: the YAML stays with the editor.
-  assert.equal(routeOf(yml, projects, false), undefined);
+  assert.equal(routeOf(yml, projects, { yaml: false }), undefined);
   assert.ok(!syncFilters("/w/shop", projects, ["/w"], false).some((f) => f.scheme === "file" && f.files === "yaml"));
 });
 
