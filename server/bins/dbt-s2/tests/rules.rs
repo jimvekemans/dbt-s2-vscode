@@ -411,3 +411,49 @@ fn a_settings_file_above_the_project_is_found_and_named_by_where_it_is() {
         "Rules: built in, ../../.vscode/settings.json"
     );
 }
+
+#[test]
+fn diagnose_leaves_out_the_checks_the_project_turns_off() {
+    let (project, cache) = prepare_copy("lint_vault", "diagnose-rules");
+    let file = "models/marts/orders_per_country.sql";
+    let with = run_in("diagnose", &project, &cache, &["--settings", "none", file]);
+    assert!(
+        with.stdout.contains(" warning chunk-limit "),
+        "{}",
+        with.stdout
+    );
+    assert!(
+        with.stdout.contains(" warning chunk-window "),
+        "{}",
+        with.stdout
+    );
+    std::fs::write(project.join("dbt_s2.yml"), "rules:\n  chunk-limit: off\n").unwrap();
+    let without = run_in("diagnose", &project, &cache, &["--settings", "none", file]);
+    assert!(
+        !without.stdout.contains(" chunk-limit "),
+        "{}",
+        without.stdout
+    );
+    assert!(
+        without.stdout.contains(" warning chunk-window "),
+        "{}",
+        without.stdout
+    );
+    std::fs::create_dir_all(project.join(".vscode")).unwrap();
+    std::fs::write(
+        project.join(".vscode/settings.json"),
+        "{\"dbtS2.rules\": {\"chunk-limit\": \"on\", \"chunk-window\": \"off\"}}\n",
+    )
+    .unwrap();
+    let settings = run_in("diagnose", &project, &cache, &[file]);
+    assert!(
+        settings.stdout.contains(" warning chunk-limit "),
+        "{}",
+        settings.stdout
+    );
+    assert!(
+        !settings.stdout.contains(" chunk-window "),
+        "{}",
+        settings.stdout
+    );
+}

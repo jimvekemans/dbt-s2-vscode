@@ -20,6 +20,14 @@ use crate::project_rules::{
 
 pub const PROJECT_FILE_NAME: &str = "dbt_s2.yml";
 
+/// A project file is a few dozen lines; a bigger one is not read.
+pub const MAX_FILE_BYTES: usize = 256 * 1024;
+/// How deep lists and mappings may nest in flow style (`[[[…]]]`); the parser's time
+/// grows with the square of the depth.
+const MAX_FLOW_DEPTH: usize = 64;
+/// More problems than this are not listed one by one.
+pub(crate) const MAX_PROBLEMS: usize = 100;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ImportStyle {
     /// One CTE per input, `select * from {{ ref('…') }}`.
@@ -147,6 +155,10 @@ pub fn read_project_file_named(file: ProjectFileName, text: &str) -> ProjectFile
         problems: Vec::new(),
     };
     let mut rules = PlaceRules::of(PlaceKind::ProjectFile(file));
+    if let Some(unreadable) = find_what_is_not_read(file, text) {
+        reader.problems.push(unreadable);
+        return reader.finish_file(rules);
+    }
     let mut repeated = Vec::new();
     let parsed = Value::from_str(&text[bom..], |_, again: &Value, first: &Value| {
         repeated.push((again.clone(), first.span().start.index));
@@ -167,6 +179,37 @@ pub fn read_project_file_named(file: ProjectFileName, text: &str) -> ProjectFile
     }
     reader.problems.sort_by_key(|problem| problem.span);
     reader.finish_file(rules)
+}
+
+/// A reason to read none of the text, on the line it is found on: the file is too big,
+/// or nests so deep that reading it would take long.
+fn find_what_is_not_read(file: ProjectFileName, text: &str) -> Option<Found> {
+    let first_line = TextSpan::new(0, text.find('\n').unwrap_or(text.len()));
+    if text.len() > MAX_FILE_BYTES {
+        let message = messages::too_big(file.as_str(), text.len(), MAX_FILE_BYTES);
+        return Some(Found {
+            span: Some(first_line),
+            message,
+        });
+    }
+    let mut depth = 0usize;
+    let mut line_start = 0;
+    for (at, byte) in text.bytes().enumerate() {
+        match byte {
+            b'[' | b'{' => depth += 1,
+            b']' | b'}' => depth = depth.saturating_sub(1),
+            b'\n' => line_start = at + 1,
+            _ => {}
+        }
+        if depth > MAX_FLOW_DEPTH {
+            let line_end = text[at..].find('\n').map_or(text.len(), |end| at + end);
+            return Some(Found {
+                span: Some(TextSpan::new(line_start, line_end)),
+                message: messages::too_deep(file.as_str(), MAX_FLOW_DEPTH),
+            });
+        }
+    }
+    None
 }
 
 /// The six settings of `package.json` that name rules and values.
@@ -321,7 +364,16 @@ impl Reader<'_> {
             unreachable!("only a file is finished as a file");
         };
         let mut problems = Vec::new();
-        for found in self.problems {
+        let hidden = self.problems.len().saturating_sub(MAX_PROBLEMS);
+        let mut listed = self.problems;
+        let more = listed.split_off(listed.len() - hidden);
+        if let Some(last) = more.first().filter(|_| hidden > 0) {
+            listed.push(Found {
+                span: last.span,
+                message: messages::more_problems(hidden),
+            });
+        }
+        for found in listed {
             let span = found.span.unwrap_or_default();
             let line = line_at(text, span.start);
             rules.problems.push(RulesProblem {
@@ -467,7 +519,11 @@ impl Reader<'_> {
         let rule = ProjectRule::parse(name);
         if rule.is_none() {
             let known = ProjectRule::ids();
-            let message = messages::no_rule_named(name, find_nearest(name, &known));
+            // No id is longer than this, and a longer name is nobody's near miss.
+            let nearest = (name.chars().count() <= 40)
+                .then(|| find_nearest(name, &known))
+                .flatten();
+            let message = messages::no_rule_named(name, nearest);
             self.problem(at.span(), message);
         }
         rule

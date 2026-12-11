@@ -152,6 +152,17 @@ impl Diagnoser {
         }
     }
 
+    /// The checks in `skipped_rules` are left out of every answer from here on, as the
+    /// editor leaves out the checks a project turns off.
+    pub fn skipping(mut self, skipped_rules: BTreeSet<Rule>) -> Diagnoser {
+        let lint = run_lint(self.served.project_index(), &skipped_rules);
+        self.served_lint = lint.diagnostics.clone();
+        self.saved =
+            merge_diagnostics(gather_diagnostics(&self.served), lint.diagnostics);
+        self.skipped_rules = skipped_rules;
+        self
+    }
+
     /// Project-relative template paths of the models, sorted.
     pub fn model_files(&self) -> Vec<PathBuf> {
         let mut files: Vec<PathBuf> = self

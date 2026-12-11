@@ -45,7 +45,9 @@ pub use project_file::{
     PROJECT_FILE_NAME, ProjectFile, ProjectFileProblem, StyleSettings,
     read_project_file, read_project_file_named,
 };
-pub(crate) use project_file::{SettingName, read_settings_value};
+pub(crate) use project_file::{
+    MAX_FILE_BYTES, MAX_PROBLEMS, SettingName, read_settings_value,
+};
 pub use rules::{RuleKind, StyleRule};
 
 pub use explain::explain_style_rule;
@@ -53,8 +55,8 @@ pub use findings::{ShownAs, StyleFinding, StyleFindings, find_style_findings};
 pub use fix::{
     FixOffer, FixRefusal, FixScope, StyleFix, offer_style_fixes, plan_style_fix,
 };
-pub(crate) use messages::plain_line;
 pub use messages::{describe_count, describe_style_lens};
+pub(crate) use messages::{more_problems, plain_line, too_big};
 pub use pipeline::{
     FileOutcome, FileRefactoring, StyleOptions, refactor_file,
     refactor_file_on_warehouse,

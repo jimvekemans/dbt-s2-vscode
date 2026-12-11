@@ -219,9 +219,29 @@ pub(crate) fn call_not_found_again(call: &str, macro_name: &str) -> String {
 
 pub(crate) fn not_yaml(file: &str, reason: &str) -> String {
     format!(
-        "{file} is not YAML that dbt S2 can read, so none of it applies: {}",
+        "{file} is not YAML that dbt S2 can read, so none of it applies: `{}`",
         plain_line(reason)
     )
+}
+
+pub(crate) fn too_big(file: &str, bytes: usize, most: usize) -> String {
+    format!(
+        "{file} is {} KB; dbt S2 reads a project file of up to {} KB, so none of it applies.",
+        bytes.div_ceil(1024),
+        most / 1024
+    )
+}
+
+pub(crate) fn too_deep(file: &str, most: usize) -> String {
+    format!(
+        "{file} nests lists or mappings more than {most} levels deep, so none of it applies."
+    )
+}
+
+/// The last problem of a list that is cut.
+pub(crate) fn more_problems(hidden: usize) -> String {
+    let noun = if hidden == 1 { "problem" } else { "problems" };
+    format!("{hidden} more {noun} are not listed: fix the ones above first.")
 }
 
 #[cfg(test)]

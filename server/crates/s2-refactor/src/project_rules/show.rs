@@ -114,7 +114,7 @@ pub fn describe_rule_in_force(
 ) -> String {
     let in_force = rules.rule(rule);
     let state = in_force.value().id();
-    let project = plain_line(project);
+    let project = name_the_project(project);
     let first = match in_force.place() {
         Place::BuiltIn => {
             format!(
@@ -134,6 +134,16 @@ pub fn describe_rule_in_force(
         .filter(|part| !part.is_empty())
         .collect::<Vec<_>>()
         .join(" ")
+}
+
+/// The project's name in a sentence: a name of letters, digits and `_` as it is, any other
+/// (a folder's) as one line of plain text inside a code span.
+fn name_the_project(project: &str) -> String {
+    let plain = plain_line(project);
+    match crate::names::is_plain_name(&plain) {
+        true => plain,
+        false => format!("`{plain}`"),
+    }
 }
 
 /// `Each rule takes its state …: built in, then your user settings, then dbt_s2.yml.`

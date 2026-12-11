@@ -14,8 +14,10 @@ use s2_engine::EngineProject;
 use s2_graph::index_project;
 use s2_lsp::diagnose::{Blocked, Diagnoser, StepTimes, Typed, TypedOutcome};
 use s2_project::SourceColumns;
+use s2_refactor::{PlaceKind, PlaceRules};
 
 use crate::cli::{Cli, DiagnoseArgs, EngineArgs, WarehouseColumnsArg};
+use crate::rules::read_rules;
 use crate::source::{
     apply_kept_columns, engine_messages, find_cache_dir, prepare_engine_options,
 };
@@ -23,7 +25,16 @@ use crate::source::{
 const LARGEST_TEMPLATES: usize = 10;
 
 pub fn run_diagnose(cli: &Cli, args: &DiagnoseArgs) -> miette::Result<Exit> {
+    let read = read_rules(
+        Some(&args.project),
+        args.settings.settings.as_ref(),
+        &PlaceRules::of(PlaceKind::CommandLine),
+    )?;
     let mut opened = open_project(cli, args)?;
+    let skipped = read.in_force.checks_off();
+    if !skipped.is_empty() {
+        opened.diagnoser = opened.diagnoser.skipping(skipped);
+    }
     match args.all {
         true => compare_every_model(&mut opened, args.details.as_deref()),
         false => diagnose_files(&mut opened, args),

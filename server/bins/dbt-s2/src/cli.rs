@@ -49,7 +49,9 @@ Examples:
   dbt-s2 diagnose --project . --all --details diagnose-details.txt
 
 Compiles the project offline and reads each file as the editor reads the text on
-screen, without saving it.
+screen, without saving it. The checks the project turns off (`rules:` in dbt_s2.yml,
+`dbtS2.rules` in .vscode/settings.json, see `dbt-s2 rules`; --settings names another
+file, or `none`) are left out, as in the editor.
 
 With files: one line per problem the editor would underline,
   <file>:<line>:<column>-<line>:<column> <severity> <code> <message>
@@ -1213,6 +1215,9 @@ pub struct DiagnoseArgs {
     /// dbt-s2 sync or the editor)
     #[arg(long, env = "DBT_S2_WAREHOUSE_COLUMNS", default_value = "kept")]
     pub warehouse_columns: WarehouseColumnsArg,
+
+    #[command(flatten)]
+    pub settings: SettingsArgs,
 }
 
 #[derive(Debug, Args)]

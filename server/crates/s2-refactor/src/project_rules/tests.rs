@@ -1,6 +1,8 @@
 //! The model, the project file's `rules:`, the settings as places, and the texts.
 
+mod manifest;
 mod model;
+mod robust;
 mod settings;
 mod texts;
 

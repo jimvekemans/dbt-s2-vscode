@@ -21,6 +21,8 @@ pub use model::{
     InForce, Place, PlaceKind, PlaceRules, ProjectFileName, ProjectRule, RuleGroup,
     RuleState, RulesInForce, RulesProblem, Said, ValueName, ValuePlaces,
 };
+#[cfg(test)]
+pub(crate) use settings::rule_setting_names;
 pub use settings::{is_rule_setting, read_settings_scope, select_rule_settings};
 pub use settings_json::{SettingsFileError, find_settings_json, read_settings_json};
 pub use show::{

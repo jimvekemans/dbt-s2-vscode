@@ -1,12 +1,15 @@
 //! The project file under its four names: the first that is there is read, and each
 //! other one gets a problem on its first line.
 
+use std::io::{BufRead, BufReader, Read};
 use std::path::Path;
 
 use s2_sql::TextSpan;
 
 use super::model::{Place, ProjectFileName, RulesProblem};
-use crate::style::{ProjectFile, ProjectFileProblem, read_project_file_named};
+use crate::style::{
+    MAX_FILE_BYTES, ProjectFile, ProjectFileProblem, read_project_file_named, too_big,
+};
 
 /// The project file of a folder as it is on disk.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -60,14 +63,22 @@ pub fn read_project_file_in(dir: &Path) -> ProjectFileRead {
     let Some((first, others)) = found.split_first() else {
         return ProjectFileRead::default();
     };
-    let (text, mut file) = match std::fs::read_to_string(dir.join(first.as_str())) {
-        Ok(text) => {
-            let file = read_project_file_named(*first, &text);
-            (text, file)
-        }
-        Err(error) => {
-            let message = format!("cannot read {}: {error}", first.as_str());
-            (String::new(), file_with_one_problem(*first, message))
+    let path = dir.join(first.as_str());
+    let size = std::fs::metadata(&path).map_or(0, |found| found.len());
+    // The size is known before the text is read: a file too big is not read at all.
+    let (text, mut file) = if size > MAX_FILE_BYTES as u64 {
+        let message = too_big(first.as_str(), size as usize, MAX_FILE_BYTES);
+        (String::new(), file_with_one_problem(*first, message))
+    } else {
+        match std::fs::read_to_string(&path) {
+            Ok(text) => {
+                let file = read_project_file_named(*first, &text);
+                (text, file)
+            }
+            Err(error) => {
+                let message = format!("cannot read {}: {error}", first.as_str());
+                (String::new(), file_with_one_problem(*first, message))
+            }
         }
     };
     let not_read = describe_not_read(dir, *first, others);
@@ -109,9 +120,15 @@ fn describe_not_read(
     read: ProjectFileName,
     others: &[ProjectFileName],
 ) -> Vec<NotRead> {
+    // Only the first line is needed, and a file may be anything: read a bounded part.
     let first_line_of = |name: ProjectFileName| {
-        let text = std::fs::read_to_string(dir.join(name.as_str())).unwrap_or_default();
-        text.lines().next().map_or(0, str::len)
+        let Ok(file) = std::fs::File::open(dir.join(name.as_str())) else {
+            return 0;
+        };
+        let mut line = String::new();
+        let mut start = BufReader::new(file.take(MAX_FILE_BYTES as u64));
+        let _ = start.read_line(&mut line);
+        line.trim_end_matches(['\n', '\r']).len()
     };
     others
         .iter()
