@@ -214,17 +214,17 @@ test("a_scratch_file_names_its_project_in_the_tooltip", () => {
 });
 
 test("as_you_type_off_is_sent_to_the_server", () => {
-  const lint = { disabledRules: [] };
+  const rules = { user: {}, workspace: {} };
   const editor = editorOptions({}, "/w", "/home/me");
-  const start = (asYouType?: boolean) => initializationOptions("/w/shop", lint, { asYouType }, editor, "/w", "/home/me");
+  const start = (asYouType?: boolean) => initializationOptions("/w/shop", rules, { asYouType }, editor, "/w", "/home/me");
   assert.deepEqual(start(false).diagnostics, { asYouType: false });
   assert.deepEqual(start(true).diagnostics, { asYouType: true });
   assert.deepEqual(start(undefined).diagnostics, { asYouType: true });
   assert.ok(!("diagnosticsAsYouType" in start(false)));
   // The other settings as before.
-  assert.deepEqual(initializationOptions("/w/shop", lint, { profilesDir: " ~/.dbt ", target: " ", vars: "{a: 1}" }, editor, "/w", "/home/me"), {
+  assert.deepEqual(initializationOptions("/w/shop", rules, { profilesDir: " ~/.dbt ", target: " ", vars: "{a: 1}" }, editor, "/w", "/home/me"), {
     projectDir: "/w/shop",
-    lint,
+    rules,
     diagnostics: { asYouType: true },
     editor,
     profilesDir: "/home/me/.dbt",
@@ -233,9 +233,9 @@ test("as_you_type_off_is_sent_to_the_server", () => {
 });
 
 test("the_names_of_the_variables_the_extension_set_are_sent_to_the_server", () => {
-  const lint = { disabledRules: [] };
+  const rules = { user: {}, workspace: {} };
   const editor = editorOptions({}, "/w", "/home/me");
-  const start = (environmentNames?: string[]) => initializationOptions("/w/shop", lint, { environmentNames }, editor, "/w", "/home/me");
+  const start = (environmentNames?: string[]) => initializationOptions("/w/shop", rules, { environmentNames }, editor, "/w", "/home/me");
   assert.deepEqual(start(["A_TOKEN", "B_HOST"]).environmentNames, ["A_TOKEN", "B_HOST"]);
   // None set is a list of none; only a client that does not know leaves the option out.
   assert.deepEqual(start([]).environmentNames, []);

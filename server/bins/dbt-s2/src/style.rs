@@ -3,7 +3,7 @@
 //! refactored models under `--out`.
 
 use std::cell::RefCell;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Component, Path, PathBuf};
 use std::sync::Mutex;
@@ -207,11 +207,10 @@ pub fn run_style(cli: &Cli, args: &StyleArgs) -> miette::Result<Exit> {
     };
     let jobs = choose_models(&indexed, &args.models)?;
     let style_file = read_style_file(&root);
-    let settings = style_file.file.settings;
-    let switched_off = BTreeSet::new();
+    // WIP (C3): places 1 and 3 only; the workspace's settings and `Rules:` are open.
+    let rules = s2_refactor::RulesInForce::built_in().then(&style_file.file.rules);
     let options = StyleOptions {
-        settings: &settings,
-        switched_off: &switched_off,
+        rules: &rules,
         connectivity: Connectivity::Offline,
         conversion_level,
     };
@@ -1154,7 +1153,7 @@ mod tests {
         use s2_adbc::{AdbcWarehouse, locate_driver};
         use s2_engine::ConnectionStatus;
         use s2_lsp::refactor::WarehouseTypes;
-        use s2_refactor::{StyleSettings, refactor_file_on_warehouse};
+        use s2_refactor::refactor_file_on_warehouse;
         use s2_warehouse::{SessionSetup, Warehouse};
 
         assert_eq!(std::env::var("DBT_S2_LIVE_TESTS").as_deref(), Ok("1"));
@@ -1198,14 +1197,15 @@ mod tests {
             open: None,
             unsaved: &[],
         };
-        let settings = StyleSettings {
-            decided: decided.iter().copied().collect(),
-            ..StyleSettings::default()
-        };
-        let switched_off = BTreeSet::new();
+        let decided = decided.iter().fold(
+            s2_refactor::PlaceRules::of(s2_refactor::PlaceKind::CommandLine),
+            |place, rule| {
+                place.name(s2_refactor::ProjectRule::Style(*rule), s2_refactor::RuleState::Fix)
+            },
+        );
+        let rules = s2_refactor::RulesInForce::built_in().then(&decided);
         let options = StyleOptions {
-            settings: &settings,
-            switched_off: &switched_off,
+            rules: &rules,
             connectivity: Connectivity::Live,
             conversion_level: warehouse.conversion_level(),
         };

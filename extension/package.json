@@ -742,6 +742,370 @@
           "uniqueItems": true,
           "default": [],
           "markdownDescription": "Lint and style rules whose findings are not shown, by id. `dbt-s2 lint --explain <rule>` and *dbt S2: Explain Rule* say what each one finds; the style rules are the ones of *dbt S2: Refactor File*, and a style rule that is off is not applied by it either. A model can allow a rule for itself with `meta: {dbt_s2: {allow: [<rule>]}}`; a project can switch style rules off for everyone in `dbt_s2.yml`.",
+          "markdownDeprecationMessage": "Replaced by `#dbtS2.rules#`: `{\"chunk-join\": \"off\"}`. Still read: a rule listed here is off in the same scope unless `#dbtS2.rules#` of that scope names it.",
+          "scope": "resource"
+        },
+        "dbtS2.rules": {
+          "type": "object",
+          "default": {},
+          "properties": {
+            "not-equal": {
+              "type": "string",
+              "enum": [
+                "on",
+                "off"
+              ],
+              "markdownDescription": "`<>` is written `!=`"
+            },
+            "alias-as": {
+              "type": "string",
+              "enum": [
+                "on",
+                "off"
+              ],
+              "markdownDescription": "an alias is introduced with `as`"
+            },
+            "join-type": {
+              "type": "string",
+              "enum": [
+                "on",
+                "off"
+              ],
+              "markdownDescription": "`join` is written `inner join`"
+            },
+            "cast-operator": {
+              "type": "string",
+              "enum": [
+                "on",
+                "off"
+              ],
+              "markdownDescription": "`cast(x as t)` and `convert(x, t)` are written `x :> t` where `t` is `date`, `datetime` or `time`, and `x :> varchar(n)` where `t` is `char(n)` and `x` is known to be no float or double"
+            },
+            "coalesce": {
+              "type": "string",
+              "enum": [
+                "on",
+                "off"
+              ],
+              "markdownDescription": "`nvl` and `ifnull` are written `coalesce`"
+            },
+            "function-names": {
+              "type": "string",
+              "enum": [
+                "on",
+                "off"
+              ],
+              "markdownDescription": "`lcase`, `ucase`, `character_length`, `now()`, `curdate()` and `curtime()` are written `lower`, `upper`, `char_length`, `current_timestamp()`, `current_date()` and `current_time()`"
+            },
+            "type-names": {
+              "type": "string",
+              "enum": [
+                "on",
+                "off"
+              ],
+              "markdownDescription": "`dec`, `fixed`, `numeric` and `real` in a cast are written `decimal` and `double`"
+            },
+            "comment-remove": {
+              "type": "string",
+              "enum": [
+                "on",
+                "off"
+              ],
+              "markdownDescription": "comments that the project asks to remove are removed"
+            },
+            "imports-first": {
+              "type": "string",
+              "enum": [
+                "on",
+                "off"
+              ],
+              "markdownDescription": "every `ref` and `source` is read in an import at the top"
+            },
+            "subquery-to-cte": {
+              "type": "string",
+              "enum": [
+                "on",
+                "off"
+              ],
+              "markdownDescription": "a subquery in `from` or `join` becomes a CTE"
+            },
+            "final-cte": {
+              "type": "string",
+              "enum": [
+                "on",
+                "off"
+              ],
+              "markdownDescription": "the model ends in `select * from final`"
+            },
+            "qualify-columns": {
+              "type": "string",
+              "enum": [
+                "on",
+                "off"
+              ],
+              "markdownDescription": "the columns of a select that reads several inputs carry the name of their input"
+            },
+            "case-over-if": {
+              "type": "string",
+              "enum": [
+                "on",
+                "off"
+              ],
+              "markdownDescription": "`if(c, a, b)` is written `case when c then a else b end`"
+            },
+            "case-over-decode": {
+              "type": "string",
+              "enum": [
+                "on",
+                "off"
+              ],
+              "markdownDescription": "`decode(x, s1, r1, …)` is written `case x when s1 then r1 … end`"
+            },
+            "cast-function": {
+              "type": "string",
+              "enum": [
+                "on",
+                "off",
+                "fix"
+              ],
+              "markdownDescription": "`cast(x as t)` and `convert(x, t)` for which no type after `:>` returns the same"
+            },
+            "length-bytes": {
+              "type": "string",
+              "enum": [
+                "on",
+                "off",
+                "fix"
+              ],
+              "markdownDescription": "`length(x)` counts bytes, where `char_length(x)` counts characters"
+            },
+            "pipes-concat": {
+              "type": "string",
+              "enum": [
+                "on",
+                "off",
+                "fix"
+              ],
+              "markdownDescription": "`a || b` joins text only under `PIPES_AS_CONCAT`, and is OR otherwise"
+            },
+            "join-using": {
+              "type": "string",
+              "enum": [
+                "on",
+                "off",
+                "fix"
+              ],
+              "markdownDescription": "`using (…)` returns the joined columns once, where `on` keeps both"
+            },
+            "comma-join": {
+              "type": "string",
+              "enum": [
+                "on",
+                "off",
+                "fix"
+              ],
+              "markdownDescription": "tables separated by a comma"
+            },
+            "union-distinct": {
+              "type": "string",
+              "enum": [
+                "on",
+                "off"
+              ],
+              "markdownDescription": "`union` with neither `all` nor `distinct`"
+            },
+            "avoid-function": {
+              "type": "string",
+              "enum": [
+                "on",
+                "off"
+              ],
+              "markdownDescription": "a function that the project asks to avoid"
+            },
+            "chunk-join": {
+              "type": "string",
+              "enum": [
+                "on",
+                "off"
+              ],
+              "markdownDescription": "a join between two chunk-filtered inputs that does not match their filter columns"
+            },
+            "chunk-repeat": {
+              "type": "string",
+              "enum": [
+                "on",
+                "off"
+              ],
+              "markdownDescription": "rows that every chunk of a rebuild returns again"
+            },
+            "chunk-group": {
+              "type": "string",
+              "enum": [
+                "on",
+                "off"
+              ],
+              "markdownDescription": "a GROUP BY, DISTINCT or aggregate that leaves out the chunk key"
+            },
+            "chunk-window": {
+              "type": "string",
+              "enum": [
+                "on",
+                "off"
+              ],
+              "markdownDescription": "a window that is not partitioned by the chunk key"
+            },
+            "chunk-limit": {
+              "type": "string",
+              "enum": [
+                "on",
+                "off"
+              ],
+              "markdownDescription": "a LIMIT in a chunked rebuild"
+            },
+            "chunk-no-key": {
+              "type": "string",
+              "enum": [
+                "on",
+                "off"
+              ],
+              "markdownDescription": "chunks with nothing to split on"
+            },
+            "chunk-output": {
+              "type": "string",
+              "enum": [
+                "on",
+                "off"
+              ],
+              "markdownDescription": "chunks that split the result instead of the inputs"
+            },
+            "key-column": {
+              "type": "string",
+              "enum": [
+                "on",
+                "off"
+              ],
+              "markdownDescription": "a key setting that names a column the model does not return"
+            },
+            "table-keys": {
+              "type": "string",
+              "enum": [
+                "on",
+                "off"
+              ],
+              "markdownDescription": "key settings that SingleStore refuses together"
+            },
+            "shard-key": {
+              "type": "string",
+              "enum": [
+                "on",
+                "off"
+              ],
+              "markdownDescription": "a shard key that the joins on the table do not use"
+            },
+            "yaml-column": {
+              "type": "string",
+              "enum": [
+                "on",
+                "off"
+              ],
+              "markdownDescription": "a column the YAML lists and the SQL does not return"
+            },
+            "contract-column": {
+              "type": "string",
+              "enum": [
+                "on",
+                "off"
+              ],
+              "markdownDescription": "an enforced contract whose columns differ from the SQL"
+            },
+            "select-star": {
+              "type": "string",
+              "enum": [
+                "on",
+                "off"
+              ],
+              "markdownDescription": "a star over a table whose columns are not known"
+            }
+          },
+          "additionalProperties": false,
+          "markdownDescription": "The state of a check or a style rule: `on`, `off`, or `fix` for a rule to decide that has one fix (*Refactor File* then makes it). The more specific place wins: built in, your user settings, the project's `dbt_s2.yml`, the workspace's settings, a folder's settings. *dbt S2: Show Rules* says what is in force and which place named it.",
+          "scope": "resource"
+        },
+        "dbtS2.style.finalCte": {
+          "type": "string",
+          "markdownDescription": "The name of the last CTE that *Refactor File* writes (`final` when no place names it). The same as `style.final_cte` in `dbt_s2.yml`; the more specific place wins, as for `#dbtS2.rules#`.",
+          "scope": "resource"
+        },
+        "dbtS2.style.imports": {
+          "type": "object",
+          "properties": {
+            "style": {
+              "type": "string",
+              "enum": [
+                "cte",
+                "macro"
+              ],
+              "markdownDescription": "`cte`: one CTE per input; `macro`: one call of the project's import macro."
+            },
+            "macro": {
+              "type": "string",
+              "markdownDescription": "The import macro to call; its one argument is a list."
+            },
+            "call": {
+              "type": "string",
+              "markdownDescription": "The layout of a call that is not there yet: a text with one line `{entries}`."
+            },
+            "entries": {
+              "type": "object",
+              "properties": {
+                "ref": {
+                  "type": "string",
+                  "markdownDescription": "How a `ref` is written in the list, with `{model}`."
+                },
+                "source": {
+                  "type": "string",
+                  "markdownDescription": "How a `source` is written in the list, with `{table}` and `{source}`."
+                }
+              },
+              "additionalProperties": false
+            }
+          },
+          "additionalProperties": false,
+          "markdownDescription": "How *Refactor File* reads every `ref` and `source` in an import at the top: the same as `style.imports` in `dbt_s2.yml`, taken whole from the most specific place that names it.",
+          "scope": "resource"
+        },
+        "dbtS2.style.removeCommentsStartingWith": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "markdownDescription": "Comments that *Refactor File* removes, by how they start. The same as `style.remove_comments_starting_with` in `dbt_s2.yml`, taken whole from the most specific place that names it.",
+          "scope": "resource"
+        },
+        "dbtS2.style.avoidFunctions": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "name": {
+                "type": "string",
+                "markdownDescription": "The function to avoid."
+              },
+              "use": {
+                "type": "string",
+                "markdownDescription": "The function to use instead."
+              },
+              "because": {
+                "type": "string",
+                "markdownDescription": "Why, as the finding says it."
+              }
+            },
+            "required": [
+              "name"
+            ],
+            "additionalProperties": false
+          },
+          "markdownDescription": "Functions the project asks to avoid (`avoid-function` finds them). The same as `style.avoid_functions` in `dbt_s2.yml`, taken whole from the most specific place that names it.",
           "scope": "resource"
         },
         "dbtS2.server.path": {

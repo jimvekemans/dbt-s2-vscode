@@ -1,7 +1,7 @@
 // The `initializationOptions` a server starts with, from the settings. No `vscode` import: unit-tested.
 
 import type { InitializationOptions } from "./generated/InitializationOptions";
-import type { LintOptions } from "./generated/LintOptions";
+import type { RulesOptions } from "./generated/RulesOptions";
 import type { EditorOptions } from "./generated/EditorOptions";
 import { expandPath } from "./serverPath";
 
@@ -43,13 +43,13 @@ export function editorOptions(settings: EditorSettings, workspaceDir: string, ho
 
 export function initializationOptions(
   projectDir: string,
-  lint: LintOptions,
+  rules: RulesOptions,
   settings: StartSettings,
   editor: EditorOptions,
   workspaceDir: string,
   home: string,
 ): StartOptions {
-  const options: StartOptions = { projectDir, lint, diagnostics: { asYouType: settings.asYouType ?? true }, editor };
+  const options: StartOptions = { projectDir, rules, diagnostics: { asYouType: settings.asYouType ?? true }, editor };
   const profilesDir = settings.profilesDir?.trim();
   if (profilesDir) options.profilesDir = expandPath(profilesDir, workspaceDir, home);
   const target = settings.target?.trim();

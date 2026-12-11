@@ -27,17 +27,17 @@ import { downloadPercent, serverDownloadProblem } from "./binaryText";
 import type { TextAnalysedParams } from "./generated/TextAnalysedParams";
 import { CARD_COMMANDS } from "./cardCommands";
 import { appliedNames, assembleEnv, envFileCandidates, ignoredNote, readEnvFiles, withoutShellOnly, type Env } from "./env";
-import type { LintOptions } from "./generated/LintOptions";
+import type { RulesOptions } from "./generated/RulesOptions";
 import type { EditorOptions } from "./generated/EditorOptions";
 import type { FormatDocumentParams } from "./generated/FormatDocumentParams";
 import type { FormatDocumentResult } from "./generated/FormatDocumentResult";
 import type { ChangePlacesParams } from "./generated/ChangePlacesParams";
-import { CHANGE_PLACES, EDITOR_OPTIONS, FORMAT_DOCUMENT, INSTALL_PACKAGES, LINT_OPTIONS, SCRATCH_RUN_PROGRESS, STATUS, TEXT_ANALYSED } from "./generated/methods";
+import { CHANGE_PLACES, EDITOR_OPTIONS, FORMAT_DOCUMENT, INSTALL_PACKAGES, RULES_OPTIONS, SCRATCH_RUN_PROGRESS, STATUS, TEXT_ANALYSED } from "./generated/methods";
 import type { ScratchRunProgress } from "./generated/ScratchRunProgress";
 import type { StatusParams } from "./generated/StatusParams";
 import { formatReaction, SaveWindow } from "./format";
 import { EDITOR_SETTINGS, editorOptions, initializationOptions } from "./initOptions";
-import { DISABLED_RULES_SETTING } from "./lintText";
+import { RULE_SETTINGS, rulesOptions } from "./rulesText";
 import { PanelTabs } from "./panelTabs";
 import {
   PROJECT_YAML_TO_SERVER,
@@ -170,10 +170,10 @@ export class ProjectServer implements vscode.Disposable {
     return params === undefined ? this.client.sendRequest<R>(method) : this.client.sendRequest<R>(method, params);
   }
 
-  /** The lint options of the settings, sent without a restart when they change. */
-  lintOptions(): LintOptions {
-    const disabledRules = vscode.workspace.getConfiguration(undefined, this.folder.uri).get<string[]>(DISABLED_RULES_SETTING);
-    return { disabledRules: disabledRules ?? [] };
+  /** What each scope of the settings names of the rules and values, sent without a restart when one changes. */
+  rulesOptions(): RulesOptions {
+    const config = vscode.workspace.getConfiguration(undefined, this.folder.uri);
+    return rulesOptions((setting) => config.inspect(setting), vscode.workspace.workspaceFile !== undefined);
   }
 
   /** The editor options of the settings, sent without a restart when they change. */
@@ -216,9 +216,9 @@ export class ProjectServer implements vscode.Disposable {
     return this.client.protocol2CodeConverter.asTextEdits(result.edits);
   }
 
-  async sendLintOptions(): Promise<void> {
+  async sendRulesOptions(): Promise<void> {
     if (!this.client || !this.running) return;
-    await this.client.sendNotification(LINT_OPTIONS, this.lintOptions());
+    await this.client.sendNotification(RULES_OPTIONS, this.rulesOptions());
   }
 
   /** Env files this server reads, for the restart watcher. */
@@ -296,7 +296,7 @@ export class ProjectServer implements vscode.Disposable {
 
     const options = initializationOptions(
       this.projectDir,
-      this.lintOptions(),
+      this.rulesOptions(),
       {
         profilesDir: config.get<string>("profilesDir"),
         target: config.get<string>("target"),
@@ -584,7 +584,7 @@ export class Projects implements vscode.Disposable {
             this.scheduleRestart(server, "the download settings changed");
           }
           if (affectsServer(event, server.folder.uri)) this.scheduleRestart(server, "settings changed");
-          else if (event.affectsConfiguration(DISABLED_RULES_SETTING, server.folder.uri)) void server.sendLintOptions();
+          else if (RULE_SETTINGS.some((key) => event.affectsConfiguration(key, server.folder.uri))) void server.sendRulesOptions();
           if (EDITOR_SETTINGS.some((key) => event.affectsConfiguration(`dbtS2.${key}`, server.folder.uri))) void server.sendEditorOptions();
         }
       }),

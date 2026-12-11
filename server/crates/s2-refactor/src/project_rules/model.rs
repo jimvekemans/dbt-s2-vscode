@@ -200,14 +200,6 @@ impl PlaceKind {
         }
     }
 
-    /// The place as a subject that wins over another: "the project file".
-    pub(crate) fn describe_as_winner(self) -> &'static str {
-        match self {
-            PlaceKind::ProjectFile(_) => "the project file",
-            other => other.describe(),
-        }
-    }
-
     /// Whether texts say "say" of it rather than "says".
     pub(crate) fn is_plural(self) -> bool {
         matches!(
