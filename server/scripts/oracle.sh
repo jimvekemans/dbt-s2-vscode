@@ -7,7 +7,7 @@
 # Env: SINGLESTORE_HOST (127.0.0.1), SINGLESTORE_PORT (3306), SINGLESTORE_USER (root),
 #      SINGLESTORE_PASSWORD (required), DBT_S2_ORACLE_DATABASE (dbt_s2_fixture),
 #      SINGLESTORE_CONTAINER (singlestore; empty uses SINGLESTORE_CLIENT directly): its client creates, seeds, dumps and drops
-#      the database, DBT (the dbt binary; auto-detected if unset),
+#      the database, DBT (the dbt binary; if unset the build of scripts/build-dbt.sh, else dbt on PATH),
 #      DBT_S2 (the dbt-s2 binary; auto-detected if unset).
 #
 # Steps: create the database, run the project's seed/sources.sql in it, `dbt run`, dump
@@ -16,6 +16,7 @@
 set -uo pipefail
 
 server="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+source "$server/../scripts/common.sh"
 project="$server/fixtures/oracle_probe"
 keep=0
 while [ $# -gt 0 ]; do
@@ -29,11 +30,7 @@ done
 : "${SINGLESTORE_HOST:=127.0.0.1}" "${SINGLESTORE_PORT:=3306}" "${SINGLESTORE_USER:=root}"
 : "${DBT_S2_ORACLE_DATABASE:=dbt_s2_fixture}"
 SINGLESTORE_CONTAINER="${SINGLESTORE_CONTAINER-singlestore}"
-if [ -z "${DBT:-}" ]; then
-  if [ -x /opt/dbt/target/release/dbt ]; then DBT=/opt/dbt/target/release/dbt
-  else DBT="$(command -v dbt 2>/dev/null || true)"
-  fi
-fi
+DBT="$(resolve_dbt)"
 if [ -z "${DBT_S2:-}" ]; then
   if [ -x "$server/target/debug/dbt-s2" ]; then DBT_S2="$server/target/debug/dbt-s2"
   elif [ -x "$server/target/release/dbt-s2" ]; then DBT_S2="$server/target/release/dbt-s2"
@@ -41,7 +38,7 @@ if [ -z "${DBT_S2:-}" ]; then
   fi
 fi
 if [ -z "${SINGLESTORE_PASSWORD:-}" ]; then echo "set SINGLESTORE_PASSWORD" >&2; exit 2; fi
-if [ -z "$DBT" ] || [ ! -x "$DBT" ]; then echo "no executable dbt found (set DBT)" >&2; exit 2; fi
+if [ -z "$DBT" ] || [ ! -x "$DBT" ]; then echo "no executable dbt found: run scripts/build-dbt.sh (it prints the export DBT=... line) or set DBT" >&2; exit 2; fi
 if [ -z "$DBT_S2" ] || [ ! -x "$DBT_S2" ]; then echo "no dbt-s2 found (run: cargo build -p dbt-s2, or set DBT_S2)" >&2; exit 2; fi
 export SINGLESTORE_HOST SINGLESTORE_PORT SINGLESTORE_USER SINGLESTORE_PASSWORD
 export DBT_S2_ORACLE_DATABASE DBT_ALLOW_EXPERIMENTAL_ADAPTERS=true

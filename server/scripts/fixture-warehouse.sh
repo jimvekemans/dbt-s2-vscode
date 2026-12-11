@@ -23,11 +23,16 @@
 # (target run, full refresh). stg_customers and customer_orders stay unbuilt on purpose:
 # they are the fixture's missing upstream.
 #
+# Without a SingleStore of your own: eval "$(server/scripts/singlestore-dev.sh up)" starts one in a container
+# of its own and exports SINGLESTORE_CONTAINER and SINGLESTORE_PORT for it; eval "$(scripts/build-dbt.sh)"
+# builds the dbt fork this script needs and exports DBT.
+#
 # Env: SINGLESTORE_ADMIN_PASSWORD (up, down and status), SINGLESTORE_ADMIN_USER (root),
 #      SINGLESTORE_HOST (127.0.0.1), SINGLESTORE_PORT (3306),
 #      SINGLESTORE_CONTAINER (singlestore; empty uses SINGLESTORE_CLIENT directly),
-#      DBT (the dbt binary; auto-detected if unset),
-#      DBT_S2_DRIVER (the driver file tests load; auto-detected if unset),
+#      DBT (the dbt binary; if unset the build of scripts/build-dbt.sh, else dbt on PATH),
+#      DBT_S2_DRIVER (the driver file tests load; if unset the pinned build in the cache, the one
+#      beside dbt, or the one scripts/build-driver.sh left in extension/server/lib/dbt),
 #      DBT_S2_CACHE / DBT_S2_LIVE_STATE / DBT_S2_LIVE_ENV.
 # `run` sets for the command: DBT_S2_LIVE_TESTS=1, SINGLESTORE_HOST, SINGLESTORE_PORT,
 #      SINGLESTORE_USER, SINGLESTORE_PASS, SINGLESTORE_DB, DBT_S2_SCALE_DB, DBT_S2_DRIVER.
@@ -35,10 +40,11 @@
 set -euo pipefail
 
 server="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+source "$server/../scripts/common.sh"
 warehouse="$server/fixtures/live/warehouse"
 shop="$server/fixtures/live_shop"
 unbuilt="stg_customers+"
-cache_root="${DBT_S2_CACHE:-${XDG_CACHE_HOME:-$HOME/.cache}/dbt-s2}"
+cache_root="$(dbt_s2_cache_root)"
 state="${DBT_S2_LIVE_STATE:-$cache_root/live}"
 record="$state/created.txt"
 fixture_db="${DBT_S2_FIXTURE_DB:-dbt_s2_fixture}"
@@ -49,29 +55,22 @@ scale_tables=1000
 : "${SINGLESTORE_HOST:=127.0.0.1}" "${SINGLESTORE_PORT:=3306}" "${SINGLESTORE_ADMIN_USER:=root}"
 SINGLESTORE_CONTAINER="${SINGLESTORE_CONTAINER-singlestore}"
 
-resolve_dbt() {
-  if [ -n "${DBT:-}" ]; then
-    printf '%s\n' "$DBT"
-  elif [ -x /opt/dbt/target/release/dbt ]; then
-    printf '%s\n' /opt/dbt/target/release/dbt
-  else
-    command -v dbt 2>/dev/null || true
-  fi
-}
-
 resolve_driver() {
-  local candidate
+  local candidate dbt_dir lib=libadbc_driver_singlestore.so
   if [ -n "${DBT_S2_DRIVER:-}" ]; then
     printf '%s\n' "$DBT_S2_DRIVER"
     return 0
   fi
-  for candidate in \
-    "$cache_root/driver/acde89b/libadbc_driver_singlestore.so" \
-    "$cache_root"/driver/*/libadbc_driver_singlestore.so \
-    "$server/../extension/server/lib/dbt/libadbc_driver_singlestore.so"; do
+  local candidates=("$cache_root/driver/$DRIVER_PINNED_SHORT/$lib" "$cache_root"/driver/*/"$lib")
+  if [ -n "$DBT" ]; then # the lib/dbt/ that dbt itself looks in: up to two folders above its own
+    dbt_dir="$(dirname "$DBT")"
+    candidates+=("$dbt_dir/lib/dbt/$lib" "$dbt_dir/../lib/dbt/$lib" "$dbt_dir/../../lib/dbt/$lib")
+  fi
+  candidates+=("$server/../extension/server/lib/dbt/$lib")
+  for candidate in "${candidates[@]}"; do
     [ -f "$candidate" ] && { printf '%s\n' "$candidate"; return 0; }
   done
-  printf '%s\n' "$cache_root/driver/acde89b/libadbc_driver_singlestore.so"
+  printf '%s\n' "$cache_root/driver/$DRIVER_PINNED_SHORT/$lib"
 }
 
 DBT="$(resolve_dbt)"
@@ -133,7 +132,7 @@ create_user() { # create_user <name> <grant statements...>
 }
 
 build_models() { # the live_shop models, as $dev_user builds them with the dbt fork
-  [ -n "$DBT" ] && [ -x "$DBT" ] || die "no executable dbt found (set DBT)"
+  [ -n "$DBT" ] && [ -x "$DBT" ] || die "no executable dbt found: run scripts/build-dbt.sh (it prints the export DBT=... line) or set DBT"
   local password work log
   user_password "$dev_user"
   work="$(mktemp -d -t dbt-s2-live-shop.XXXXXX)"
@@ -334,6 +333,6 @@ case "${1:-}" in
   fingerprint) cmd_fingerprint ;;
   run) shift; cmd_run "$@" ;;
   workspace) shift; cmd_workspace "$@" ;;
-  -h|--help|"") sed -n '2,32p' "$0" ;;
+  -h|--help|"") sed -n '2,39p' "$0" ;;
   *) die "unknown command: $1 (see --help)" ;;
 esac

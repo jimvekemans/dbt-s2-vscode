@@ -5,7 +5,9 @@
 # missing modules from the pinned commit if run standalone). When scripts/driver-patches/ holds
 # patches, the file names them and ends with their text: the Apache licence asks for the
 # changes to be stated.
-# Run by scripts/build-driver.sh (or standalone); fails when a module has no licence file.
+# Run by scripts/build-driver.sh (or standalone); fails when a module has no licence file. The folder
+# holding the library and the file is extension/server/lib/dbt, or DBT_S2_DRIVER_OUT. The pinned commit
+# is named once, in scripts/common.sh.
 set -euo pipefail
 
 for tool in docker git; do
@@ -13,12 +15,15 @@ for tool in docker git; do
 done
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-PINNED="acde89ba4cc520aeb048846e894419c54f2bf6a0"
-UPSTREAM="https://github.com/singlestore-labs/singlestore-adbc-connector"
+source "$REPO/scripts/common.sh"
+PINNED="$DRIVER_PINNED"
+UPSTREAM="$DRIVER_UPSTREAM"
 IMAGE="${DBT_S2_GO_IMAGE:-golang:1.26-bookworm}"
 CACHE="${DBT_S2_CACHE:-$HOME/.cache/dbt-s2}/driver"
-LIB="$REPO/extension/server/lib/dbt/libadbc_driver_singlestore.so"
-OUT="$REPO/extension/server/lib/dbt/LICENSES.txt"
+# DBT_S2_DRIVER_OUT names the folder holding the library, as for scripts/build-driver.sh.
+DRIVER_DIR="${DBT_S2_DRIVER_OUT:-$REPO/extension/server/lib/dbt}"
+LIB="$DRIVER_DIR/libadbc_driver_singlestore.so"
+OUT="$DRIVER_DIR/LICENSES.txt"
 PATCHES="$REPO/scripts/driver-patches"
 
 PLATFORM_ARGS=()

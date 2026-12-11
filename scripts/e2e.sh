@@ -41,19 +41,26 @@
 #                                  # offline scenarios with no network at all (VS Code pinned to the
 #                                  # cached version: E2E_VSCODE_VERSION, default the newest cached)
 #
+# live and running join the network of the database container (SINGLESTORE_CONTAINER, default singlestore), where
+# the server listens on E2E_SINGLESTORE_PORT (default 3306) whatever host port the container publishes it on, and
+# the workspace's .env and the scenario get that port, not SINGLESTORE_PORT. E2E_DOCKER_NETWORK=<network> joins
+# another network instead: SINGLESTORE_HOST and SINGLESTORE_PORT are then used as they are.
+# E2E_VSIX=/path/to/package.vsix runs that package instead of extension/dbt-s2-linux-x64-<version>.vsix, for
+# example one built with PACKAGE_OUT=/scratch/dbt-s2.vsix scripts/package.sh.
 # Screenshots and results.json land in $E2E_REPORT_DIR/<scenario>/ (default ${XDG_CACHE_HOME:-$HOME/.cache}/dbt-s2/reports/e2e).
 set -euo pipefail
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+source "$REPO/scripts/common.sh"
 EXT="$REPO/extension"
-CACHE_ROOT="${DBT_S2_CACHE:-${XDG_CACHE_HOME:-$HOME/.cache}/dbt-s2}"
+CACHE_ROOT="$(dbt_s2_cache_root)"
 CACHE="${E2E_CACHE_DIR:-$CACHE_ROOT/e2e}"
 REPORTS="${E2E_REPORT_DIR:-${E2E_REPORTS:-$CACHE_ROOT/reports/e2e}}"
 IMAGE="dbt-s2-e2e:bookworm"
 VERSION="$(sed -n 's/^  "version": "\(.*\)",$/\1/p' "$EXT/package.json")"
-VSIX="$EXT/dbt-s2-linux-x64-$VERSION.vsix"
+VSIX="${E2E_VSIX:-$EXT/dbt-s2-linux-x64-$VERSION.vsix}"
 if [ "${1:-}" = "-h" ] || [ "${1:-}" = "--help" ]; then
-  sed -n '2,44p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+  sed -n '2,50p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
   exit 0
 fi
 SCENARIOS=("$@")
@@ -187,6 +194,29 @@ download() {
   return $code
 }
 
+# The network that a scenario talking to the database joins: the database container's own, where the server
+# listens on E2E_SINGLESTORE_PORT (3306) whatever host port the container publishes it on. E2E_DOCKER_NETWORK
+# names another network; SINGLESTORE_HOST and SINGLESTORE_PORT then hold for it as they are.
+db_network() { printf '%s\n' "${E2E_DOCKER_NETWORK:-container:${SINGLESTORE_CONTAINER:-singlestore}}"; }
+db_port() {
+  case "$(db_network)" in
+    container:*) printf '%s\n' "${E2E_SINGLESTORE_PORT:-3306}" ;;
+    *) printf '%s\n' "$SINGLESTORE_PORT" ;;
+  esac
+}
+
+# write_env <file>: the connection of the fixture warehouse as a workspace's .env (mode 600), with the port
+# that the scenario's container reaches the server on.
+write_env() {
+  local name value
+  (umask 077
+   for name in SINGLESTORE_HOST SINGLESTORE_PORT SINGLESTORE_USER SINGLESTORE_PASS SINGLESTORE_DB; do
+     value="${!name}"
+     [ "$name" != SINGLESTORE_PORT ] || value="$(db_port)"
+     printf '%s=%s\n' "$name" "$value"
+   done > "$1")
+}
+
 # add_target <profiles.yml> <name> <host> <database> [password variable]: one more output, as the user of the fixture warehouse.
 add_target() {
   cat >> "$1" <<YAML
@@ -227,10 +257,7 @@ live() {
   add_target "$ws/profiles.yml" elsewhere "{{ env_var('SINGLESTORE_HOST') }}" "$scale"
   add_target "$ws/profiles.yml" loopback "$loopback" "{{ env_var('SINGLESTORE_DB') }}"
   add_target "$ws/profiles.yml" locked "{{ env_var('SINGLESTORE_HOST') }}" "{{ env_var('SINGLESTORE_DB') }}" E2E_LOCKED_PASS
-  (umask 077
-   for name in SINGLESTORE_HOST SINGLESTORE_PORT SINGLESTORE_USER SINGLESTORE_PASS SINGLESTORE_DB; do
-     printf '%s=%s\n' "$name" "${!name}"
-   done > "$ws/.env")
+  write_env "$ws/.env"
   # Run Selection or File: a repository of three projects, which the steps add to the window, and a window
   # that is a workspace (a window of one folder reloads when it gains a second one).
   local extra="$CACHE/work/live/extra" project
@@ -240,12 +267,11 @@ live() {
     cp "$ws/.env" "$extra/repo/$project/.env"
   done
   printf '{"folders":[{"path":"live_shop"}]}\n' > "$CACHE/work/live/live.code-workspace"
-  local net="${E2E_DOCKER_NETWORK:-container:${SINGLESTORE_CONTAINER:-singlestore}}"
   rm -rf "$CACHE/xdg-live" "$CACHE/home/.cache/dbt-s2"
   run live "$CACHE/work/live/live.code-workspace" "" "$CACHE/xdg-live" \
-    --network "$net" \
+    --network "$(db_network)" \
     -e E2E_SETTINGS='{"window.dialogStyle":"custom"}' -e E2E_DRIVER=1 \
-    -e E2E_LIVE_HOST="$SINGLESTORE_HOST" -e E2E_LIVE_PORT="$SINGLESTORE_PORT" -e E2E_LIVE_USER="$SINGLESTORE_USER" \
+    -e E2E_LIVE_HOST="$SINGLESTORE_HOST" -e E2E_LIVE_PORT="$(db_port)" -e E2E_LIVE_USER="$SINGLESTORE_USER" \
     -e E2E_LIVE_DB="$SINGLESTORE_DB" -e E2E_LIVE_ALIAS_HOST="$loopback" -e E2E_LIVE_SCALE_DB="$scale" -e E2E_LIVE_EXTRA="$extra" || code=$?
 
   # Everything the run wrote, except the .env it was given: the password must be in none of it.
@@ -286,16 +312,6 @@ probe_drop() {
   return 1
 }
 
-resolve_dbt() {
-  if [ -n "${DBT:-}" ]; then
-    printf '%s\n' "$DBT"
-  elif [ -x /opt/dbt/target/release/dbt ]; then
-    printf '%s\n' /opt/dbt/target/release/dbt
-  else
-    command -v dbt 2>/dev/null || true
-  fi
-}
-
 resolve_dbt_drivers() {
   local dbt="$1" dir dbt_dir
   if [ -n "${DBT_DRIVERS:-}" ]; then
@@ -308,7 +324,7 @@ resolve_dbt_drivers() {
     "$dbt_dir/../lib/dbt" \
     "$dbt_dir/../../lib/dbt" \
     "${DBT_S2_DRIVER:+$(dirname "$DBT_S2_DRIVER")}" \
-    "$CACHE_ROOT/driver/acde89b" \
+    "$CACHE_ROOT/driver/$DRIVER_PINNED_SHORT" \
     "$REPO/extension/server/lib/dbt"; do
     [ -n "$dir" ] && [ -d "$dir" ] && { printf '%s\n' "$dir"; return 0; }
   done
@@ -329,7 +345,7 @@ running() {
   fi
   local dbt drivers
   dbt="$(resolve_dbt)"
-  [ -n "$dbt" ] && [ -x "$dbt" ] || { echo "running needs an executable dbt (set DBT=/path/to/dbt)" >&2; return 1; }
+  [ -n "$dbt" ] && [ -x "$dbt" ] || { echo "running needs an executable dbt: run scripts/build-dbt.sh (it prints the export DBT=... line) or set DBT=/path/to/dbt" >&2; return 1; }
   dbt="$(readlink -f "$dbt")"
   drivers="$(resolve_dbt_drivers "$dbt" || true)"
   [ -n "$drivers" ] && [ -d "$drivers" ] || { echo "running needs dbt drivers directory (set DBT_DRIVERS=/path/to/lib/dbt)" >&2; return 1; }
@@ -342,10 +358,7 @@ running() {
   fi
   local ws="$CACHE/work/running/shop" bin="$CACHE/work/running/bin" code=0
   fresh_copy "$REPO/server/fixtures/edit/running/shop" "$ws"
-  (umask 077
-   for name in SINGLESTORE_HOST SINGLESTORE_PORT SINGLESTORE_USER SINGLESTORE_PASS SINGLESTORE_DB; do
-     printf '%s=%s\n' "$name" "${!name}"
-   done > "$ws/.env")
+  write_env "$ws/.env"
   rm -rf "$bin" && mkdir -p "$bin"
   # Discover the host loader and shared libraries needed by dbt and its drivers.
   local loader="" candidate loader_name libs=() lib real_lib base seen_libs=" "
@@ -377,10 +390,9 @@ running() {
   # No VS Code download through the warehouse's network: the newest one already cached.
   local version="${E2E_VSCODE_VERSION:-$(ls -d "$CACHE"/vscode/vscode-linux-x64-* 2>/dev/null | sed 's/.*-//' | sort -V | tail -n 1 || true)}"
   [ -n "$version" ] || { echo "running needs a cached VS Code in $CACHE/vscode or E2E_VSCODE_VERSION" >&2; return 1; }
-  local net="${E2E_DOCKER_NETWORK:-container:${SINGLESTORE_CONTAINER:-singlestore}}"
   rm -rf "$CACHE/xdg-running"
   E2E_VSCODE_VERSION="$version" run running "$ws" "" "$CACHE/xdg-running" \
-    --network "$net" \
+    --network "$(db_network)" \
     -v "$dbt:/opt/hostlib/dbt:ro" -v "$drivers:/opt/hostlib/lib/dbt:ro" "${libs[@]}" \
     -e E2E_SETTINGS="{\"dbtS2.dbt.path\":\"$bin/dbt\",\"window.dialogStyle\":\"custom\"}" -e E2E_DRIVER=1 || code=$?
 

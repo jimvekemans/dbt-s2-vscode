@@ -8,9 +8,13 @@
 # extension/server/lib/dbt/LICENSES.txt (via scripts/driver-licenses.sh). Neither is
 # committed (extension/.gitignore); scripts/package.sh puts both in the .vsix.
 #
+# The pinned commit is named once, in scripts/common.sh.
+#
 # Env:
 #   DBT_S2_CACHE       cache root for source/Go caches (default: $HOME/.cache/dbt-s2)
-#   DBT_S2_DRIVER_SRC  optional local checkout of singlestore-adbc-connector at PINNED
+#   DBT_S2_DRIVER_SRC  optional local checkout of singlestore-adbc-connector at the pinned commit
+#   DBT_S2_DRIVER_OUT  folder for the library and LICENSES.txt (default: extension/server/lib/dbt);
+#                      scripts/build-dbt.sh builds into the folder it caches
 #   DBT_S2_GO_IMAGE    Go build container image (default: golang:1.26-bookworm)
 set -euo pipefail
 
@@ -19,11 +23,17 @@ for tool in docker git; do
 done
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-PINNED="acde89ba4cc520aeb048846e894419c54f2bf6a0"
-UPSTREAM="https://github.com/singlestore-labs/singlestore-adbc-connector"
+source "$REPO/scripts/common.sh"
+PINNED="$DRIVER_PINNED"
+UPSTREAM="$DRIVER_UPSTREAM"
 IMAGE="${DBT_S2_GO_IMAGE:-golang:1.26-bookworm}"
 CACHE="${DBT_S2_CACHE:-$HOME/.cache/dbt-s2}/driver"
-BUNDLED="$REPO/extension/server/lib/dbt/libadbc_driver_singlestore.so"
+# driver-licenses.sh, run at the end, reads the same variable.
+DBT_S2_DRIVER_OUT="${DBT_S2_DRIVER_OUT:-$REPO/extension/server/lib/dbt}"
+mkdir -p "$DBT_S2_DRIVER_OUT"
+DBT_S2_DRIVER_OUT="$(cd "$DBT_S2_DRIVER_OUT" && pwd)"
+export DBT_S2_DRIVER_OUT
+BUNDLED="$DBT_S2_DRIVER_OUT/libadbc_driver_singlestore.so"
 PATCHES="$REPO/scripts/driver-patches"
 
 PLATFORM_ARGS=()

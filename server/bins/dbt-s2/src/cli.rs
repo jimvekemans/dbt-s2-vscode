@@ -561,7 +561,7 @@ Examples:
   dbt-s2 ping --project .
   dbt-s2 ping --project . --target run --verbose
   dbt-s2 ping --project . --print-sql
-  DBT_S2_DRIVER=/opt/dbt/lib/libadbc_driver_singlestore.so dbt-s2 ping --project .
+  DBT_S2_DRIVER=/path/to/libadbc_driver_singlestore.so dbt-s2 ping --project .
 
 Connects to SingleStore with the target's resolved profile, the way dbt does, and
 sends two read-only statements: who am I, which version, which sql_mode; then a fixed
