@@ -1,19 +1,19 @@
 //! The casts against `fixtures/style_vault`: which `cast(x as t)` become `x :> t` at which
 //! conversion level and for which type of value, and what `cast-function` says of the rest.
 
-use std::collections::BTreeSet;
 use std::path::Path;
 
 use s2_catalog::ConversionLevel;
 
-use super::pipeline::{apply, settings_of, style_vault, with_model};
+use super::pipeline::{apply, settings_of, style_vault, with_model, with_states};
 use super::types::one_rule_settings;
+use crate::project_rules::{RuleState, RulesInForce};
 use crate::style::pipeline::{
     FileOutcome, FileRefactoring, StyleOptions, refactor_file,
 };
 use crate::style::report::Connectivity;
 use crate::tests::vault::Vault;
-use crate::{StyleRule, StyleSettings, offer_style_fixes};
+use crate::{StyleRule, offer_style_fixes};
 
 const fn level(major: u16, minor: u16) -> Option<ConversionLevel> {
     Some(ConversionLevel::new(major, minor))
@@ -84,13 +84,11 @@ fn kinds_vault() -> Vault {
 }
 
 fn options_at<'a>(
-    settings: &'a StyleSettings,
-    switched_off: &'a BTreeSet<StyleRule>,
+    rules: &'a RulesInForce,
     level: Option<ConversionLevel>,
 ) -> StyleOptions<'a> {
     StyleOptions {
-        settings,
-        switched_off,
+        rules,
         connectivity: Connectivity::Offline,
         conversion_level: level,
     }
@@ -99,11 +97,10 @@ fn options_at<'a>(
 fn refactor_at(
     vault: &Vault,
     path: &str,
-    settings: &StyleSettings,
+    settings: &RulesInForce,
     level: Option<ConversionLevel>,
 ) -> FileRefactoring {
-    let switched_off = BTreeSet::new();
-    let options = options_at(settings, &switched_off, level);
+    let options = options_at(settings, level);
     refactor_file(&vault.world(), Path::new(path), &options)
 }
 
@@ -138,8 +135,7 @@ fn said(lines: &[(u64, &str)]) -> Vec<(u64, String)> {
 fn offers_at(model: &str, marker: &str, level: Option<ConversionLevel>) -> Vec<String> {
     let (vault, path) = with_model(&kinds_vault(), "casts_at_a_level", model);
     let settings = one_rule_settings(&vault);
-    let switched_off = BTreeSet::new();
-    let options = options_at(&settings, &switched_off, level);
+    let options = options_at(&settings, level);
     let offset = model.find(marker).expect("the marker is in the model");
     offer_style_fixes(
         &vault.world(),
@@ -326,8 +322,10 @@ fn a_cast_to_a_date_with_no_level_known_is_a_finding_that_says_go_live_once_and_
         Vec::<String>::new()
     );
     let (vault, path) = with_model(&kinds_vault(), "casts_at_a_level", &model);
-    let mut settings = one_rule_settings(&vault);
-    settings.decided.insert(StyleRule::CastFunction);
+    let settings = with_states(
+        one_rule_settings(&vault),
+        [(StyleRule::CastFunction, RuleState::Fix)],
+    );
     let refactoring = refactor_at(&vault, &path, &settings, None);
     let after = apply(&vault, &path, &refactoring);
     assert!(
@@ -404,8 +402,10 @@ fn a_cast_of_a_value_of_unknown_type_to_a_date_is_a_finding_with_the_fix_as_a_de
         ["Write `:> date` (a number with a fraction is cut off, not rounded)"]
     );
     let (vault, path) = with_model(&kinds_vault(), "casts_at_a_level", &model);
-    let mut settings = one_rule_settings(&vault);
-    settings.decided.insert(StyleRule::CastFunction);
+    let settings = with_states(
+        one_rule_settings(&vault),
+        [(StyleRule::CastFunction, RuleState::Fix)],
+    );
     let refactoring = refactor_at(&vault, &path, &settings, level(8, 0));
     assert_eq!(
         apply(&vault, &path, &refactoring),

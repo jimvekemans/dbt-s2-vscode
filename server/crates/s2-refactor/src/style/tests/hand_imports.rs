@@ -2,19 +2,19 @@
 //! the project's call, and what keeps one where it is.
 
 use std::cell::RefCell;
-use std::collections::BTreeSet;
 use std::path::Path;
 
 use super::golden::fixture;
 use super::imports::only;
 use super::pipeline::{apply, macro_settings, refactor, settings_of, style_vault};
+use crate::StyleRule;
+use crate::project_rules::RulesInForce;
 use crate::style::pipeline::{
     FileOutcome, FileRefactoring, StyleOptions, refactor_file_tampered,
 };
 use crate::style::place::Place;
 use crate::style::report::Connectivity;
 use crate::tests::vault::Vault;
-use crate::{StyleRule, StyleSettings};
 use s2_sql::TextSpan;
 
 fn shape(name: &str, part: &str) -> String {
@@ -26,7 +26,7 @@ fn imports_of(
     vault: &Vault,
     name: &str,
     text: &str,
-    settings: &StyleSettings,
+    settings: &RulesInForce,
 ) -> (String, FileRefactoring) {
     let path = format!("models/marts/{name}.sql");
     let vault = vault.with_files(&[(&path, text)]);
@@ -210,10 +210,8 @@ fn an_import_cte_whose_entry_would_read_another_relation_is_dropped_and_named() 
         ),
     ]);
     let settings = only(StyleRule::ImportsFirst, &macro_settings());
-    let switched_off = BTreeSet::new();
     let options = StyleOptions {
-        settings: &settings,
-        switched_off: &switched_off,
+        rules: &settings,
         connectivity: Connectivity::Offline,
         conversion_level: Some(s2_catalog::ConversionLevel::new(8, 0)),
     };
@@ -554,10 +552,8 @@ fn note_the_removals(rule: StyleRule, places: &mut [Place]) {
 fn a_removal_takes_only_white_space_the_cte_and_its_comma() {
     let vault = style_vault();
     let settings = only(StyleRule::ImportsFirst, &macro_settings());
-    let switched_off = BTreeSet::new();
     let options = StyleOptions {
-        settings: &settings,
-        switched_off: &switched_off,
+        rules: &settings,
         connectivity: Connectivity::Offline,
         conversion_level: Some(s2_catalog::ConversionLevel::new(8, 0)),
     };

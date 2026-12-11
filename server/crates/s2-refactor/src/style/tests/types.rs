@@ -1049,8 +1049,10 @@ fn a_concat_of_five_thousand_arguments_is_left_and_does_not_crash() {
         "select {long_chain} as long_chain,\n       o.status || '!' as short_chain,\n       concat({wide}) as wide\nfrom {{{{ ref('stg_orders') }}}} as o\n"
     );
     let (vault, path) = with_model(&style_vault(), "wide_concat", &model);
-    let mut settings = one_rule_settings(&vault);
-    settings.decided = [StyleRule::PipesConcat].into();
+    let settings = with_states(
+        one_rule_settings(&vault),
+        [(StyleRule::PipesConcat, RuleState::Fix)],
+    );
     let refactoring = refactor(&vault, &path, &settings);
     let after = apply(&vault, &path, &refactoring);
     assert!(

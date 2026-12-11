@@ -817,10 +817,8 @@ fn a_place_that_fails_alone_is_named_when_the_others_of_its_rule_are_made() {
         "untampered, both are made: {}",
         made.report
     );
-    let switched_off = BTreeSet::new();
     let options = StyleOptions {
-        settings: &settings,
-        switched_off: &switched_off,
+        rules: &settings,
         connectivity: Connectivity::Offline,
         conversion_level: Some(s2_catalog::ConversionLevel::new(8, 0)),
     };

@@ -2,7 +2,6 @@
 //! compiled SQL must be the query it was. Each test changes what a step writes, as a
 //! wrong rule would, in a way that keeps the same columns from the same inputs.
 
-use std::collections::BTreeSet;
 use std::path::Path;
 
 use super::imports::only;
@@ -29,10 +28,8 @@ fn refactor_tampered(
     tamper: Tamper,
 ) -> FileRefactoring {
     let settings = only(rule, &settings_of(vault));
-    let switched_off = BTreeSet::new();
     let options = StyleOptions {
-        settings: &settings,
-        switched_off: &switched_off,
+        rules: &settings,
         connectivity: Connectivity::Offline,
         conversion_level: Some(s2_catalog::ConversionLevel::new(8, 0)),
     };

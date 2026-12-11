@@ -152,7 +152,7 @@ impl StyleRule {
     }
 
     /// The rules to decide that have one fix, which a project may decide for its models
-    /// (`style.decided`).
+    /// (`fix` under `rules:`).
     pub const DECIDABLE: [StyleRule; 5] = [
         StyleRule::CastFunction,
         StyleRule::LengthBytes,
