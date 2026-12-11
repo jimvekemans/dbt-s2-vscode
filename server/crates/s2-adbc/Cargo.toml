@@ -3,6 +3,7 @@ name = "s2-adbc"
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
+license.workspace = true
 
 [lints]
 workspace = true

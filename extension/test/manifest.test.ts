@@ -12,7 +12,7 @@ test("the package says who publishes it, under what licence, and where to find i
   assert.equal(manifest.name, "dbt-s2");
   assert.equal(manifest.publisher, "jimvekemans");
   assert.equal("private" in manifest, false, "vsce refuses a private package");
-  assert.equal(manifest.license, "SEE LICENSE IN LICENSE.txt");
+  assert.equal(manifest.license, "Apache-2.0");
   assert.equal(manifest.repository.type, "git");
   assert.equal(manifest.repository.url, `${REPO}.git`);
   assert.equal(manifest.homepage, REPO);

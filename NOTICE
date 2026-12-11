@@ -1,0 +1,8 @@
+dbt S2
+Copyright 2026 Jim Vekemans
+
+Licensed under the Apache License, Version 2.0; see LICENSE.txt.
+
+The extension and its language server are built from the Rust crates listed in
+THIRD-PARTY-NOTICES.txt, each under its own licence. The SingleStore driver is downloaded
+separately; the licences of everything built into it are in its LICENSES.txt.

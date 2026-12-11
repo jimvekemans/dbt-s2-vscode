@@ -4,7 +4,7 @@
   "description": "Column-level lineage for dbt projects on SingleStore, offline, and rows from the warehouse when you go live.",
   "version": "0.10.0",
   "publisher": "jimvekemans",
-  "license": "SEE LICENSE IN LICENSE.txt",
+  "license": "Apache-2.0",
   "icon": "media/icon.png",
   "repository": {
     "type": "git",
