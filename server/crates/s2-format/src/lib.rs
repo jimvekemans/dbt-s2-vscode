@@ -1,4 +1,4 @@
-//! Formatting through the team's `sqlfmt`, applied only when the result differs from
+//! Formatting through the project's `sqlfmt`, applied only when the result differs from
 //! the text in layout alone (golden: `fixtures/edit/goldens/format.md`).
 
 mod comments;

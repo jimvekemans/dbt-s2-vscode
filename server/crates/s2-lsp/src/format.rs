@@ -1,4 +1,4 @@
-//! Format Document through the team's `sqlfmt`: the command the options describe and
+//! Format Document through the project's `sqlfmt`: the command the options describe and
 //! the verdict on one text, for the editor's request and for `dbt-s2 format` alike.
 
 use std::path::Path;

@@ -7,7 +7,7 @@ fn fixtures() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures")
 }
 
-/// `before.sql` and what the team's `sqlfmt` wrote for it.
+/// `before.sql` and what sqlfmt 0.30.0 wrote for it.
 fn golden_pair() -> (String, String) {
     let read = |name: &str| {
         std::fs::read_to_string(fixtures().join("edit/format").join(name)).unwrap()
@@ -786,10 +786,21 @@ fn a_program_that_cannot_start_says_so() {
     ));
 }
 
-/// The team's `sqlfmt` through docker; `DBT_S2_SQLFMT_IMAGE` names the image.
+/// The real `sqlfmt`: the program `DBT_S2_SQLFMT` names, else the one in the docker
+/// image `DBT_S2_SQLFMT_IMAGE` names. Either must be sqlfmt 0.30.0 with its Jinja
+/// formatting, which wrote the goldens; `scripts/sqlfmt-image.sh` builds such an image.
 fn real_sqlfmt() -> SqlfmtCommand {
-    let image = std::env::var("DBT_S2_SQLFMT_IMAGE")
-        .expect("set DBT_S2_SQLFMT_IMAGE to the sqlfmt image");
+    std::env::var_os("DBT_S2_SQLFMT")
+        .filter(|program| !program.is_empty())
+        .map(SqlfmtCommand::new)
+        .unwrap_or_else(sqlfmt_in_docker)
+}
+
+fn sqlfmt_in_docker() -> SqlfmtCommand {
+    let image = std::env::var("DBT_S2_SQLFMT_IMAGE").expect(
+        "set DBT_S2_SQLFMT to a sqlfmt program, or DBT_S2_SQLFMT_IMAGE to a sqlfmt \
+         image (scripts/sqlfmt-image.sh builds one)",
+    );
     let id = |flag: &str| {
         let output = std::process::Command::new("id").arg(flag).output().unwrap();
         String::from_utf8(output.stdout).unwrap().trim().to_string()
@@ -811,17 +822,17 @@ fn real_sqlfmt() -> SqlfmtCommand {
 }
 
 #[test]
-#[ignore = "needs docker and DBT_S2_SQLFMT_IMAGE"]
+#[ignore = "needs DBT_S2_SQLFMT, or docker and DBT_S2_SQLFMT_IMAGE"]
 fn the_real_sqlfmt_writes_the_golden_after() {
     let (before, after) = golden_pair();
     let started = Instant::now();
     let outcome = format_text(&before, &real_sqlfmt());
-    eprintln!("one call through docker: {:?}", started.elapsed());
+    eprintln!("one call to the real sqlfmt: {:?}", started.elapsed());
     assert_eq!(outcome, FormatOutcome::Formatted(after));
 }
 
 #[test]
-#[ignore = "needs docker and DBT_S2_SQLFMT_IMAGE"]
+#[ignore = "needs DBT_S2_SQLFMT, or docker and DBT_S2_SQLFMT_IMAGE"]
 fn the_real_sqlfmt_leaves_the_golden_after_unchanged() {
     let (_, after) = golden_pair();
     assert_eq!(
@@ -831,7 +842,7 @@ fn the_real_sqlfmt_leaves_the_golden_after_unchanged() {
 }
 
 #[test]
-#[ignore = "needs docker and DBT_S2_SQLFMT_IMAGE"]
+#[ignore = "needs DBT_S2_SQLFMT, or docker and DBT_S2_SQLFMT_IMAGE"]
 fn the_real_sqlfmt_refusal_is_reported() {
     let outcome = format_text("select a)\n", &real_sqlfmt());
     let FormatOutcome::NotFormatted(reason) = outcome else {
@@ -844,7 +855,7 @@ fn the_real_sqlfmt_refusal_is_reported() {
 }
 
 #[test]
-#[ignore = "needs docker and DBT_S2_SQLFMT_IMAGE"]
+#[ignore = "needs DBT_S2_SQLFMT, or docker and DBT_S2_SQLFMT_IMAGE"]
 fn the_real_sqlfmt_raw_errors_get_a_reason_of_ours_first() {
     let deep = format!("select {}1{}\n", "(".repeat(3_000), ")".repeat(3_000));
     let FormatOutcome::NotFormatted(reason) = format_text(&deep, &real_sqlfmt()) else {
