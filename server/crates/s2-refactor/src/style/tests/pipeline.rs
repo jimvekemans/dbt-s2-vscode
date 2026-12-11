@@ -10,7 +10,7 @@ use crate::style::pipeline::{
 };
 use crate::style::report::Connectivity;
 use crate::tests::vault::{Vault, read_fixture_files};
-use crate::{StyleRule, StyleSettings, apply_edits, read_project_file};
+use crate::{RenderModel, StyleRule, StyleSettings, apply_edits, read_project_file};
 
 /// The vault's files, without the model whose Jinja the test renderer does not know
 /// (`target.name`: the session tests render it with the engine), and with one that
@@ -599,4 +599,66 @@ fn refactoring_the_golden_model_in_the_macro_style_writes_the_macro_twin() {
         apply(&vault, CUSTOMER_ORDERS, &refactoring),
         fixture("edit/style/customer_orders.macro.after.sql")
     );
+}
+
+/// The texts of the fixture models of the style rules, and of the vault's own.
+fn fixture_models(vault: &Vault) -> Vec<String> {
+    let folder =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/edit/style");
+    let mut paths: Vec<PathBuf> = std::fs::read_dir(folder.join("imports"))
+        .expect("the import fixtures")
+        .filter_map(|entry| entry.ok().map(|entry| entry.path()))
+        .collect();
+    paths.sort();
+    paths.extend(
+        [
+            "customer_orders.after.sql",
+            "customer_orders.macro.after.sql",
+            "followed.sql",
+        ]
+        .map(|name| folder.join(name)),
+    );
+    let mut texts: Vec<String> = paths
+        .iter()
+        .map(|path| std::fs::read_to_string(path).expect("a fixture"))
+        .collect();
+    texts.extend(
+        [CUSTOMER_ORDERS, ORDER_CHECKS, ORDER_UPDATES]
+            .map(|path| vault.text(path).to_string()),
+    );
+    texts
+}
+
+#[test]
+fn refactor_file_never_panics_on_a_fixture_model_with_a_line_taken_out_or_cut_short() {
+    let vault = style_vault();
+    let mut variants: Vec<String> = Vec::new();
+    for text in fixture_models(&vault) {
+        let lines: Vec<&str> = text.lines().collect();
+        for at in 0..lines.len() {
+            let mut kept = lines.clone();
+            kept.remove(at);
+            variants.push(kept.join("\n"));
+            variants.push(lines[..at].join("\n"));
+        }
+    }
+    let model = crate::tests::vault::model_id("customer_orders");
+    let renderable: Vec<&String> = variants
+        .iter()
+        .filter(|text| vault.renderer.render_model(&model, text).is_ok())
+        .collect();
+    assert!(
+        renderable.len() > 500,
+        "{} variants render",
+        renderable.len()
+    );
+    for text in renderable {
+        let changed = vault.with_files(&[(CUSTOMER_ORDERS, text)]);
+        for settings in [settings_of(&vault), macro_settings()] {
+            let refactoring = refactor(&changed, CUSTOMER_ORDERS, &settings);
+            if refactoring.changes.is_some() {
+                apply(&changed, CUSTOMER_ORDERS, &refactoring);
+            }
+        }
+    }
 }
