@@ -1205,6 +1205,17 @@
         }
       }
     },
+    "yamlValidation": [
+      {
+        "fileMatch": [
+          "dbt_s2.yml",
+          "dbt_s2.yaml",
+          "dbt-s2.yml",
+          "dbt-s2.yaml"
+        ],
+        "url": "./schemas/dbt_s2.schema.json"
+      }
+    ],
     "configurationDefaults": {
       "[jinja-sql]": {
         "editor.defaultFormatter": "jimvekemans.dbt-s2",

@@ -4,6 +4,7 @@
 !language/**
 !syntaxes/**
 !snippets/**
+!schemas/**
 !out/extension.js
 !out/webview/main.js
 !out/webview/main.css

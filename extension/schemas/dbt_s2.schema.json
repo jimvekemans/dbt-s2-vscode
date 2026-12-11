@@ -1,0 +1,618 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "dbt S2 project file",
+  "description": "The checks and the house style of a dbt project for dbt S2. The more specific place wins: built in, then your user settings, then this file, then the workspace's settings.",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "rules": {
+      "description": "The state of a check or a style rule: on, off, or fix for a rule to decide that has one fix.",
+      "type": [
+        "object",
+        "null"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "not-equal": {
+          "description": "`<>` is written `!=`",
+          "oneOf": [
+            {
+              "enum": [
+                "on",
+                "off"
+              ]
+            },
+            {
+              "type": "boolean",
+              "description": "true is on, false is off"
+            }
+          ]
+        },
+        "alias-as": {
+          "description": "an alias is introduced with `as`",
+          "oneOf": [
+            {
+              "enum": [
+                "on",
+                "off"
+              ]
+            },
+            {
+              "type": "boolean",
+              "description": "true is on, false is off"
+            }
+          ]
+        },
+        "join-type": {
+          "description": "`join` is written `inner join`",
+          "oneOf": [
+            {
+              "enum": [
+                "on",
+                "off"
+              ]
+            },
+            {
+              "type": "boolean",
+              "description": "true is on, false is off"
+            }
+          ]
+        },
+        "cast-operator": {
+          "description": "`cast(x as t)` and `convert(x, t)` are written `x :> t` where `t` is `date`, `datetime` or `time`, and `x :> varchar(n)` where `t` is `char(n)` and `x` is known to be no float or double",
+          "oneOf": [
+            {
+              "enum": [
+                "on",
+                "off"
+              ]
+            },
+            {
+              "type": "boolean",
+              "description": "true is on, false is off"
+            }
+          ]
+        },
+        "coalesce": {
+          "description": "`nvl` and `ifnull` are written `coalesce`",
+          "oneOf": [
+            {
+              "enum": [
+                "on",
+                "off"
+              ]
+            },
+            {
+              "type": "boolean",
+              "description": "true is on, false is off"
+            }
+          ]
+        },
+        "function-names": {
+          "description": "`lcase`, `ucase`, `character_length`, `now()`, `curdate()` and `curtime()` are written `lower`, `upper`, `char_length`, `current_timestamp()`, `current_date()` and `current_time()`",
+          "oneOf": [
+            {
+              "enum": [
+                "on",
+                "off"
+              ]
+            },
+            {
+              "type": "boolean",
+              "description": "true is on, false is off"
+            }
+          ]
+        },
+        "type-names": {
+          "description": "`dec`, `fixed`, `numeric` and `real` in a cast are written `decimal` and `double`",
+          "oneOf": [
+            {
+              "enum": [
+                "on",
+                "off"
+              ]
+            },
+            {
+              "type": "boolean",
+              "description": "true is on, false is off"
+            }
+          ]
+        },
+        "comment-remove": {
+          "description": "comments that the project asks to remove are removed",
+          "oneOf": [
+            {
+              "enum": [
+                "on",
+                "off"
+              ]
+            },
+            {
+              "type": "boolean",
+              "description": "true is on, false is off"
+            }
+          ]
+        },
+        "imports-first": {
+          "description": "every `ref` and `source` is read in an import at the top",
+          "oneOf": [
+            {
+              "enum": [
+                "on",
+                "off"
+              ]
+            },
+            {
+              "type": "boolean",
+              "description": "true is on, false is off"
+            }
+          ]
+        },
+        "subquery-to-cte": {
+          "description": "a subquery in `from` or `join` becomes a CTE",
+          "oneOf": [
+            {
+              "enum": [
+                "on",
+                "off"
+              ]
+            },
+            {
+              "type": "boolean",
+              "description": "true is on, false is off"
+            }
+          ]
+        },
+        "final-cte": {
+          "description": "the model ends in `select * from final`",
+          "oneOf": [
+            {
+              "enum": [
+                "on",
+                "off"
+              ]
+            },
+            {
+              "type": "boolean",
+              "description": "true is on, false is off"
+            }
+          ]
+        },
+        "qualify-columns": {
+          "description": "the columns of a select that reads several inputs carry the name of their input",
+          "oneOf": [
+            {
+              "enum": [
+                "on",
+                "off"
+              ]
+            },
+            {
+              "type": "boolean",
+              "description": "true is on, false is off"
+            }
+          ]
+        },
+        "case-over-if": {
+          "description": "`if(c, a, b)` is written `case when c then a else b end`",
+          "oneOf": [
+            {
+              "enum": [
+                "on",
+                "off"
+              ]
+            },
+            {
+              "type": "boolean",
+              "description": "true is on, false is off"
+            }
+          ]
+        },
+        "case-over-decode": {
+          "description": "`decode(x, s1, r1, …)` is written `case x when s1 then r1 … end`",
+          "oneOf": [
+            {
+              "enum": [
+                "on",
+                "off"
+              ]
+            },
+            {
+              "type": "boolean",
+              "description": "true is on, false is off"
+            }
+          ]
+        },
+        "cast-function": {
+          "description": "`cast(x as t)` and `convert(x, t)` for which no type after `:>` returns the same",
+          "oneOf": [
+            {
+              "enum": [
+                "on",
+                "off",
+                "fix"
+              ]
+            },
+            {
+              "type": "boolean",
+              "description": "true is on, false is off"
+            }
+          ]
+        },
+        "length-bytes": {
+          "description": "`length(x)` counts bytes, where `char_length(x)` counts characters",
+          "oneOf": [
+            {
+              "enum": [
+                "on",
+                "off",
+                "fix"
+              ]
+            },
+            {
+              "type": "boolean",
+              "description": "true is on, false is off"
+            }
+          ]
+        },
+        "pipes-concat": {
+          "description": "`a || b` joins text only under `PIPES_AS_CONCAT`, and is OR otherwise",
+          "oneOf": [
+            {
+              "enum": [
+                "on",
+                "off",
+                "fix"
+              ]
+            },
+            {
+              "type": "boolean",
+              "description": "true is on, false is off"
+            }
+          ]
+        },
+        "join-using": {
+          "description": "`using (…)` returns the joined columns once, where `on` keeps both",
+          "oneOf": [
+            {
+              "enum": [
+                "on",
+                "off",
+                "fix"
+              ]
+            },
+            {
+              "type": "boolean",
+              "description": "true is on, false is off"
+            }
+          ]
+        },
+        "comma-join": {
+          "description": "tables separated by a comma",
+          "oneOf": [
+            {
+              "enum": [
+                "on",
+                "off",
+                "fix"
+              ]
+            },
+            {
+              "type": "boolean",
+              "description": "true is on, false is off"
+            }
+          ]
+        },
+        "union-distinct": {
+          "description": "`union` with neither `all` nor `distinct`",
+          "oneOf": [
+            {
+              "enum": [
+                "on",
+                "off"
+              ]
+            },
+            {
+              "type": "boolean",
+              "description": "true is on, false is off"
+            }
+          ]
+        },
+        "avoid-function": {
+          "description": "a function that the project asks to avoid",
+          "oneOf": [
+            {
+              "enum": [
+                "on",
+                "off"
+              ]
+            },
+            {
+              "type": "boolean",
+              "description": "true is on, false is off"
+            }
+          ]
+        },
+        "chunk-join": {
+          "description": "a join between two chunk-filtered inputs that does not match their filter columns",
+          "oneOf": [
+            {
+              "enum": [
+                "on",
+                "off"
+              ]
+            },
+            {
+              "type": "boolean",
+              "description": "true is on, false is off"
+            }
+          ]
+        },
+        "chunk-repeat": {
+          "description": "rows that every chunk of a rebuild returns again",
+          "oneOf": [
+            {
+              "enum": [
+                "on",
+                "off"
+              ]
+            },
+            {
+              "type": "boolean",
+              "description": "true is on, false is off"
+            }
+          ]
+        },
+        "chunk-group": {
+          "description": "a GROUP BY, DISTINCT or aggregate that leaves out the chunk key",
+          "oneOf": [
+            {
+              "enum": [
+                "on",
+                "off"
+              ]
+            },
+            {
+              "type": "boolean",
+              "description": "true is on, false is off"
+            }
+          ]
+        },
+        "chunk-window": {
+          "description": "a window that is not partitioned by the chunk key",
+          "oneOf": [
+            {
+              "enum": [
+                "on",
+                "off"
+              ]
+            },
+            {
+              "type": "boolean",
+              "description": "true is on, false is off"
+            }
+          ]
+        },
+        "chunk-limit": {
+          "description": "a LIMIT in a chunked rebuild",
+          "oneOf": [
+            {
+              "enum": [
+                "on",
+                "off"
+              ]
+            },
+            {
+              "type": "boolean",
+              "description": "true is on, false is off"
+            }
+          ]
+        },
+        "chunk-no-key": {
+          "description": "chunks with nothing to split on",
+          "oneOf": [
+            {
+              "enum": [
+                "on",
+                "off"
+              ]
+            },
+            {
+              "type": "boolean",
+              "description": "true is on, false is off"
+            }
+          ]
+        },
+        "chunk-output": {
+          "description": "chunks that split the result instead of the inputs",
+          "oneOf": [
+            {
+              "enum": [
+                "on",
+                "off"
+              ]
+            },
+            {
+              "type": "boolean",
+              "description": "true is on, false is off"
+            }
+          ]
+        },
+        "key-column": {
+          "description": "a key setting that names a column the model does not return",
+          "oneOf": [
+            {
+              "enum": [
+                "on",
+                "off"
+              ]
+            },
+            {
+              "type": "boolean",
+              "description": "true is on, false is off"
+            }
+          ]
+        },
+        "table-keys": {
+          "description": "key settings that SingleStore refuses together",
+          "oneOf": [
+            {
+              "enum": [
+                "on",
+                "off"
+              ]
+            },
+            {
+              "type": "boolean",
+              "description": "true is on, false is off"
+            }
+          ]
+        },
+        "shard-key": {
+          "description": "a shard key that the joins on the table do not use",
+          "oneOf": [
+            {
+              "enum": [
+                "on",
+                "off"
+              ]
+            },
+            {
+              "type": "boolean",
+              "description": "true is on, false is off"
+            }
+          ]
+        },
+        "yaml-column": {
+          "description": "a column the YAML lists and the SQL does not return",
+          "oneOf": [
+            {
+              "enum": [
+                "on",
+                "off"
+              ]
+            },
+            {
+              "type": "boolean",
+              "description": "true is on, false is off"
+            }
+          ]
+        },
+        "contract-column": {
+          "description": "an enforced contract whose columns differ from the SQL",
+          "oneOf": [
+            {
+              "enum": [
+                "on",
+                "off"
+              ]
+            },
+            {
+              "type": "boolean",
+              "description": "true is on, false is off"
+            }
+          ]
+        },
+        "select-star": {
+          "description": "a star over a table whose columns are not known",
+          "oneOf": [
+            {
+              "enum": [
+                "on",
+                "off"
+              ]
+            },
+            {
+              "type": "boolean",
+              "description": "true is on, false is off"
+            }
+          ]
+        }
+      }
+    },
+    "style": {
+      "description": "The values of the house style that Refactor File writes.",
+      "type": [
+        "object",
+        "null"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "final_cte": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_]+$",
+          "description": "The name of the last CTE (final when none is named)."
+        },
+        "imports": {
+          "type": "object",
+          "properties": {
+            "style": {
+              "type": "string",
+              "enum": [
+                "cte",
+                "macro"
+              ],
+              "description": "`cte`: one CTE per input; `macro`: one call of the project's import macro."
+            },
+            "macro": {
+              "type": "string",
+              "description": "The import macro to call; its one argument is a list."
+            },
+            "call": {
+              "type": "string",
+              "description": "The layout of a call that is not there yet: a text with one line `{entries}`."
+            },
+            "entries": {
+              "type": "object",
+              "properties": {
+                "ref": {
+                  "type": "string",
+                  "description": "How a `ref` is written in the list, with `{model}`."
+                },
+                "source": {
+                  "type": "string",
+                  "description": "How a `source` is written in the list, with `{table}` and `{source}`."
+                }
+              },
+              "additionalProperties": false
+            }
+          },
+          "additionalProperties": false,
+          "description": "How *Refactor File* reads every `ref` and `source` in an import at the top. The same as `dbtS2.style.imports` in the settings."
+        },
+        "remove_comments_starting_with": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Comments that *Refactor File* removes, by how they start. The same as `dbtS2.style.removeCommentsStartingWith` in the settings."
+        },
+        "avoid_functions": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "name": {
+                "type": "string",
+                "description": "The function to avoid."
+              },
+              "use": {
+                "type": "string",
+                "description": "The function to use instead."
+              },
+              "because": {
+                "type": "string",
+                "description": "Why, as the finding says it."
+              }
+            },
+            "required": [
+              "name"
+            ],
+            "additionalProperties": false
+          },
+          "description": "Functions the project asks to avoid (`avoid-function` finds them). The same as `dbtS2.style.avoidFunctions` in the settings."
+        }
+      }
+    }
+  }
+}
