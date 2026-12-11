@@ -140,6 +140,16 @@ pub(crate) struct Check<'w> {
     /// returns and reads, not on its symbols.
     pub written_out: BTreeSet<PathBuf>,
     pub types: TypeCheck,
+    pub selects: SelectOrder,
+}
+
+/// Whether the selects of a model stand in the same order after the change.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SelectOrder {
+    Kept,
+    /// A structure rule moves a subquery or wraps a select: their heads are compared
+    /// as a count, each kind of head as often as before.
+    MayMove,
 }
 
 /// Whether the types dbt S2 reads in the columns of a model are compared.
@@ -168,6 +178,7 @@ pub fn verify_change_set(world: &World, changes: &ChangeSet) -> Verdict {
 pub(crate) fn verify_columns(world: &World, changes: &ChangeSet) -> Verdict {
     let mut check = prepare_check(world, changes);
     check.types = TypeCheck::Ignored;
+    check.selects = SelectOrder::MayMove;
     verify_with(check)
 }
 
@@ -219,6 +230,7 @@ pub(crate) fn prepare_check<'w>(world: &World<'w>, changes: &ChangeSet) -> Check
         },
         written_out,
         types: TypeCheck::Compared,
+        selects: SelectOrder::Kept,
     }
 }
 
@@ -662,6 +674,9 @@ impl Sides<'_> {
         if old.len() != new.len() {
             return;
         }
+        if self.check.selects == SelectOrder::MayMove {
+            return self.compare_modifier_counts(found);
+        }
         for (before, after) in old.iter().zip(new) {
             if before.modifiers == after.modifiers {
                 continue;
@@ -674,6 +689,37 @@ impl Sides<'_> {
                 TextSpan::new(after.span.start, after.span.start + "select".len());
             found.push(self.report(Some(keyword), DifferenceKind::Outputs { what }));
         }
+    }
+
+    /// Each head (`select`, `select distinct`, …) stands as often as before.
+    fn compare_modifier_counts(&self, found: &mut Vec<Difference>) {
+        let count = |selects: &[crate::syntax::SelectInfo], head: &str| {
+            selects
+                .iter()
+                .filter(|select| select.modifiers == head)
+                .count()
+        };
+        let (old, new) = (&self.old.syntax.selects, &self.new.syntax.selects);
+        let mut heads: Vec<&str> = old
+            .iter()
+            .chain(new.iter())
+            .map(|select| select.modifiers.as_str())
+            .collect();
+        // The selects are as many as before: a head with words differs too, and says more.
+        heads.sort_by_key(|head| (head.is_empty(), *head));
+        heads.dedup();
+        let Some(head) = heads
+            .into_iter()
+            .find(|head| count(old, head) != count(new, head))
+        else {
+            return;
+        };
+        let what = format!(
+            "the model had {} and has {}",
+            describe_selects(count(old, head), head),
+            describe_selects(count(new, head), head)
+        );
+        found.push(self.report(None, DifferenceKind::Outputs { what }));
     }
 
     fn compare_schema(&self, found: &mut Vec<Difference>) {
@@ -1208,5 +1254,14 @@ pub(crate) fn refuse_difference(difference: &Difference) -> Refusal {
         | DifferenceKind::RelationsRead { .. }
         | DifferenceKind::Issues { .. }
         | DifferenceKind::Symbols { .. } => Refusal::NotWhatItWas { model, at },
+    }
+}
+
+/// `2 selects with `select distinct``, `no `select distinct``.
+fn describe_selects(count: usize, head: &str) -> String {
+    match count {
+        0 => format!("no `select{head}`"),
+        1 => format!("one `select{head}`"),
+        many => format!("{many} `select{head}`"),
     }
 }

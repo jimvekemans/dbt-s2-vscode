@@ -143,6 +143,30 @@ fn subquery_to_cte_moves_the_lines_of_a_subquery_by_the_same_amount() {
 }
 
 #[test]
+fn a_subquery_with_select_distinct_becomes_a_cte_before_its_reader() {
+    let read = |part: &str| {
+        super::golden::fixture(&format!(
+            "edit/style/subquery/distinct_in_a_join.{part}.sql"
+        ))
+    };
+    let path = "models/marts/call_join_probe.sql";
+    let vault = style_vault().with_files(&[(path, &read("before"))]);
+    let refactoring = refactor(&vault, path, &super::pipeline::macro_settings());
+    assert_eq!(
+        refactoring.outcome,
+        FileOutcome::Changes,
+        "{}",
+        refactoring.report
+    );
+    assert_eq!(
+        apply(&vault, path, &refactoring),
+        read("after"),
+        "{}",
+        refactoring.report
+    );
+}
+
+#[test]
 fn subquery_to_cte_leaves_a_subquery_that_reads_from_outside_itself() {
     let before = format!(
         "{STG_ORDERS}select o.customer_id,\n       (select max(t.amount) from (select amount from stg_orders as s where s.customer_id = o.customer_id) as t) as biggest\nfrom stg_orders as o\n"

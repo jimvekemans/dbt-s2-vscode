@@ -100,8 +100,8 @@ pub(crate) struct SelectInfo {
     pub inputs: usize,
     /// Where its `group by` and `having` begin, which may read an alias of the select.
     pub grouping_from: Option<usize>,
-    /// What stands after `select` and changes the rows or the plan, as written back:
-    /// ` DISTINCT STRAIGHT_JOIN`.
+    /// What stands after `select` and changes the rows or the plan, in lower case:
+    /// ` distinct straight_join`.
     pub modifiers: String,
 }
 
@@ -394,6 +394,7 @@ impl Collector<'_> {
             .iter()
             .map(ToString::to_string)
             .chain(select.select_modifiers.iter().map(ToString::to_string))
+            .map(|words| format!(" {}", words.trim().to_lowercase()))
             .collect::<String>();
         let grouping_from = self.find_grouping_start(select);
         self.syntax.selects.push(SelectInfo {

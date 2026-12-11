@@ -313,3 +313,65 @@ fn every_step_of_the_golden_pair_holds_the_tree_proof() {
         super::golden::fixture("edit/style/customer_orders.after.sql")
     );
 }
+
+// ---- select heads where selects move ---------------------------------------------------
+
+const DISTINCT_MODEL: &str = "models/marts/call_join_probe.sql";
+
+fn distinct_vault() -> Vault {
+    let before =
+        super::golden::fixture("edit/style/subquery/distinct_in_a_join.before.sql");
+    style_vault().with_files(&[(DISTINCT_MODEL, &before)])
+}
+
+fn lose_the_distinct(rule: StyleRule, places: &mut [Place]) {
+    if rule == StyleRule::SubqueryToCte {
+        for text in chained_texts(places) {
+            *text = text.replace("select distinct", "select");
+        }
+    }
+}
+
+#[test]
+fn a_moved_subquery_that_loses_its_distinct_is_dropped_and_named() {
+    let vault = distinct_vault();
+    let refactoring = refactor_tampered(
+        &vault,
+        DISTINCT_MODEL,
+        StyleRule::SubqueryToCte,
+        lose_the_distinct,
+    );
+    assert_dropped(&refactoring, StyleRule::SubqueryToCte, NOT_THE_SAME_QUERY);
+}
+
+#[test]
+fn the_columns_proof_counts_the_heads_of_selects_and_names_them_in_words() {
+    let vault = distinct_vault();
+    let world = vault.world();
+    let view = world
+        .find_view_of_file(Path::new(DISTINCT_MODEL))
+        .expect("the model");
+    let text = vault.text(DISTINCT_MODEL);
+    let start = text.find("select distinct").expect("the head") + "select".len();
+    let mut changes =
+        crate::changes::ChangeSet::new("t".into(), crate::changes::Proof::SameResult);
+    changes.edits = vec![crate::changes::Edit::replace(
+        std::path::PathBuf::from(DISTINCT_MODEL),
+        &view.template,
+        s2_sql::TextSpan::new(start, start + " distinct".len()),
+        "",
+        None,
+    )];
+    let verdict = crate::verify::verify_columns(&world, &changes);
+    let found: Vec<String> = verdict
+        .differences
+        .iter()
+        .map(|difference| format!("{:?}", difference.kind))
+        .collect();
+    assert!(
+        found.iter().any(|kind| kind.contains(
+            "the model had one `select distinct` and has no `select distinct`"
+        )),
+        "{found:?}"
+    );
+}
