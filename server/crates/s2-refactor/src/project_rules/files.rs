@@ -120,3 +120,21 @@ fn describe_not_read(
         })
         .collect()
 }
+
+/// The project's `name` in `dbt_project.yml` when it is a plain name, else the folder's
+/// name: what the texts call the project.
+pub fn read_project_name(dir: &Path) -> String {
+    let named = std::fs::read_to_string(dir.join("dbt_project.yml"))
+        .ok()
+        .and_then(|text| dbt_yaml::from_str::<dbt_yaml::Value>(&text).ok())
+        .and_then(|value| match value.get("name") {
+            Some(dbt_yaml::Value::String(name, _)) => Some(name.clone()),
+            _ => None,
+        })
+        .filter(|name| crate::names::is_plain_name(name));
+    named.unwrap_or_else(|| {
+        dir.file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "this project".to_string())
+    })
+}

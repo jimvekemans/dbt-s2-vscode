@@ -46,9 +46,10 @@ pub use ports::{OpenModel, ProjectFiles, RenderFailure, RenderModel, World};
 pub use project_rules::{
     InForce, NotRead, Place, PlaceKind, PlaceRules, ProjectFileName, ProjectFileRead,
     ProjectRule, RuleGroup, RuleState, RulesInForce, RulesProblem, Said,
-    SettingsFileError, ValueName, ValuePlaces, find_project_files, find_settings_json,
-    is_rule_setting, read_project_file_in, read_settings_json, read_settings_scope,
-    select_rule_settings,
+    SettingsFileError, ValueName, ValuePlaces, describe_rule_in_force,
+    describe_rules_from, describe_rules_plainly, describe_show_rules, find_project_files,
+    find_settings_json, is_rule_setting, read_project_file_in, read_project_name,
+    read_settings_json, read_settings_scope, select_rule_settings, write_project_file,
 };
 pub use qualify::plan_qualify;
 pub use refusal::{FileLine, Refusal, describe_refusal};

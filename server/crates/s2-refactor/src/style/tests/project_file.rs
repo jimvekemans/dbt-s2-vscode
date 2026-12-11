@@ -4,6 +4,7 @@ use s2_sql::SqlText;
 
 use super::golden::{fixture, golden};
 use super::pipeline::rules_of_file;
+use crate::project_rules::tests::rules_golden;
 use crate::project_rules::{
     Place, ProjectFileName, ProjectRule, RuleState, read_project_file_in,
 };
@@ -36,24 +37,6 @@ fn line(line: u32) -> Place {
         file: ProjectFileName::DbtS2Yml,
         line,
     }
-}
-
-/// A block of `fixtures/edit/goldens/rules.md`.
-pub(crate) fn rules_golden(section: &str, index: usize) -> String {
-    let text = fixture("edit/goldens/rules.md");
-    let section = text
-        .split(&format!("\n## {section}\n"))
-        .nth(1)
-        .unwrap_or_else(|| panic!("no section {section}"));
-    let section = section.split("\n## ").next().unwrap();
-    section
-        .split("```\n")
-        .skip(1)
-        .step_by(2)
-        .nth(index)
-        .unwrap_or_else(|| panic!("no block {index} in {section}"))
-        .trim_end()
-        .to_string()
 }
 
 #[test]
