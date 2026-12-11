@@ -8,7 +8,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import type { PlannedStatement } from "../src/generated/PlannedStatement";
 import type { PreviewOutcome } from "../src/generated/PreviewOutcome";
 import type { PreviewResult } from "../src/generated/PreviewResult";
-import { parseResultsMessage, RERUN_FILE_CHANGED } from "../src/results";
+import { isCancelling, parseResultsMessage, RERUN_FILE_CHANGED, type ResultsView } from "../src/results";
 import { ScratchRun, stateOf, stateWords, stripLabel, stripSpoken, stripTooltip, summaryLine, type RunEntry } from "../src/scratchRun";
 import { RerunButton } from "../src/webview/results/RerunButton";
 import { RowLimitSelect } from "../src/webview/results/RowLimitSelect";
@@ -230,4 +230,23 @@ test("an_entry_opened_after_the_file_changed_shows_no_place_in_it", () => {
   run.apply({ kind: "done", index: 1, result: rowsResult(2) }, 1);
   run.choose(1);
   assert.equal(run.resultOf(1)?.page?.rows.length, 2);
+});
+
+test("cancel_says_cancelling_until_the_run_it_was_chosen_in_has_ended", () => {
+  // A run of one statement is shown as a single statement: the server's next step is another running view of it.
+  const running = (startedAt: number): ResultsView => ({ kind: "running", what: "Running line 1 of checks.sql…", startedAt });
+  assert.equal(isCancelling(4, { view: running(10), run: 4 }), true);
+  assert.equal(isCancelling(4, { view: running(11), run: 4 }), true, "the statement started: still cancelling");
+  assert.equal(isCancelling(4, { view: { kind: "result", result: rowsResult(0, "cancelled") }, run: 4 }), false);
+  // A run of several statements keeps telling its statements while it stops.
+  const strip = (elapsedMs: number | undefined): ResultsView => {
+    const view = new ScratchRun("checks.sql", "default", planned(3)).view(0);
+    assert.ok(view.kind === "run");
+    return { kind: "run", run: { ...view.run, elapsedMs } };
+  };
+  assert.equal(isCancelling(7, { view: strip(undefined), run: 7 }), true);
+  assert.equal(isCancelling(7, { view: strip(900), run: 7 }), false);
+  // A newer run starts with Cancel; so does a run nobody cancelled.
+  assert.equal(isCancelling(4, { view: running(12), run: 5 }), false);
+  assert.equal(isCancelling(undefined, { view: running(12), run: 5 }), false);
 });

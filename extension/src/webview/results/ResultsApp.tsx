@@ -3,7 +3,9 @@ import type { PreviewResult } from "../../generated/PreviewResult";
 import type { ResultPage } from "../../generated/ResultPage";
 import {
   cellPlain,
+  goesOn,
   incrementalEmptyText,
+  isCancelling,
   isEmptyIncremental,
   LIVE_HINT,
   outcomeTone,
@@ -33,7 +35,8 @@ export function ResultsApp() {
   const [rowLimit, setRowLimit] = useState(200);
   const [fileChanged, setFileChanged] = useState(false);
   const [texts, setTexts] = useState<CellTexts>(() => new Map());
-  const [cancelling, setCancelling] = useState(false);
+  const [run, setRun] = useState(0);
+  const [cancelledRun, setCancelledRun] = useState<number | undefined>(undefined);
   useEffect(
     () =>
       onHostMessage((message) => {
@@ -41,8 +44,7 @@ export function ResultsApp() {
           setView(message.view);
           setRowLimit(message.rowLimit);
           setFileChanged(message.fileChanged);
-          // A run keeps telling its statements while it stops: Cancel stays "Cancelling…" until it has ended.
-          setCancelling((was) => was && goesOn(message.view) && message.view.kind === "run");
+          setRun(message.run);
         } else {
           setTexts((old) => new Map(old).set(textKey(message.resultId, message.row, message.column), { text: message.text, error: message.error }));
         }
@@ -52,11 +54,12 @@ export function ResultsApp() {
   useEffect(() => vscode.postMessage({ type: "ready" }), []);
 
   const cancel = useCallback(() => {
-    setCancelling(true);
+    setCancelledRun(run);
     vscode.postMessage({ type: "cancel" });
-  }, []);
+  }, [run]);
 
   if (!view) return <div className="results" />;
+  const cancelling = isCancelling(cancelledRun, { view, run });
   return (
     <div className="results">
       <Toolbar view={view} rowLimit={rowLimit} fileChanged={fileChanged} cancelling={cancelling} onCancel={cancel} />
@@ -72,9 +75,6 @@ function CancelButton({ cancelling, onCancel }: { cancelling: boolean; onCancel(
     </button>
   );
 }
-
-/** A run that still sends statements. */
-const goesOn = (view: ResultsView) => view.kind === "running" || (view.kind === "run" && view.run.elapsedMs === undefined);
 
 function Toolbar({ view, rowLimit, fileChanged, cancelling, onCancel }: { view: ResultsView; rowLimit: number; fileChanged: boolean; cancelling: boolean; onCancel(): void }) {
   const result = view.kind === "result" ? view.result : view.kind === "run" ? view.run.shown : null;

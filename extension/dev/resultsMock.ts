@@ -269,7 +269,7 @@ let rowLimit = 200;
 const send = (message: ResultsHostMessage) => window.postMessage(message, "*");
 const show = (view: ResultsView) => {
   current = view;
-  send({ type: "view", view, rowLimit, fileChanged: state === "runSelectionChanged" });
+  send({ type: "view", view, rowLimit, fileChanged: state === "runSelectionChanged", run: 1 });
 };
 
 /** One key at a time: React applies each before the next arrives. */

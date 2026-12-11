@@ -233,7 +233,7 @@ export class ResultsPanel implements vscode.WebviewViewProvider, vscode.TextDocu
 
   private post(view: ResultsView): void {
     this.state = view;
-    void this.send({ type: "view", view, rowLimit: this.rowLimit, fileChanged: this.fileChanged });
+    void this.send({ type: "view", view, rowLimit: this.rowLimit, fileChanged: this.fileChanged, run: this.running?.ticket ?? 0 });
   }
 
   private send(message: ResultsHostMessage): Thenable<boolean> | undefined {

@@ -25,9 +25,20 @@ export type ResultsView =
   | { kind: "error"; message: string };
 
 export type ResultsHostMessage =
-  /** `fileChanged`: the file of a run of a selection changed since it ran, so it cannot be run again as it was. */
-  | { type: "view"; view: ResultsView; rowLimit: number; fileChanged: boolean }
+  /**
+   * `fileChanged`: the file of a run of a selection changed since it ran, so it cannot be run again as it was. `run`: the
+   * run the view belongs to, so that Cancel knows the run it was chosen in.
+   */
+  | { type: "view"; view: ResultsView; rowLimit: number; fileChanged: boolean; run: number }
   | { type: "cellText"; resultId: number; row: number; column: number; text: string | null; error?: string };
+
+/** A view of a run or statement that still goes on. */
+export const goesOn = (view: ResultsView) => view.kind === "running" || (view.kind === "run" && view.run.elapsedMs === undefined);
+
+/** Cancel reads "Cancelling…" from the click until the run it was chosen in has ended; a newer run starts with Cancel. */
+export function isCancelling(cancelledRun: number | undefined, shown: { view: ResultsView; run: number }): boolean {
+  return cancelledRun === shown.run && goesOn(shown.view);
+}
 
 export type ResultsWebviewMessage =
   | { type: "ready" }
