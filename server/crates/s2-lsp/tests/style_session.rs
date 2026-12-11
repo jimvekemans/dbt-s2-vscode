@@ -34,6 +34,14 @@ const TESTS: &[Test] = &[
         a_model_in_the_macro_style_gets_its_entries_added,
     ),
     (
+        "a_subquery_with_select_distinct_becomes_a_cte",
+        a_subquery_with_select_distinct_becomes_a_cte,
+    ),
+    (
+        "hand_written_import_ctes_become_entries_of_the_call",
+        hand_written_import_ctes_become_entries_of_the_call,
+    ),
+    (
         "a_place_in_a_block_and_a_place_a_macro_writes_are_left_with_their_reasons",
         a_place_in_a_block_and_a_place_a_macro_writes_are_left_with_their_reasons,
     ),
@@ -613,6 +621,50 @@ fn a_model_in_the_macro_style_gets_its_entries_added() {
         answer["report"].as_str().unwrap().contains(
             "imports-first      2   `ref` and `source` are read in imports at the top"
         ),
+        "{}",
+        answer["report"]
+    );
+    client.shutdown();
+}
+
+fn a_subquery_with_select_distinct_becomes_a_cte() {
+    let project_file = fixture_text("edit/style/dbt_s2_macro.yml");
+    let model = "models/marts/call_join_probe.sql";
+    let before = fixture_text("edit/style/subquery/distinct_in_a_join.before.sql");
+    let mut client = Client::start(
+        "distinct",
+        &[("dbt_s2.yml", &project_file), (model, &before)],
+        json!({}),
+    );
+    client.open(model);
+    let answer = client.refactor_file(model);
+    assert_eq!(answer["outcome"], "changes", "{answer}");
+    let after = apply_workspace_edit(&before, &answer["edit"]);
+    assert_eq!(
+        after,
+        fixture_text("edit/style/subquery/distinct_in_a_join.after.sql"),
+        "{}",
+        answer["report"]
+    );
+    client.shutdown();
+}
+
+fn hand_written_import_ctes_become_entries_of_the_call() {
+    let project_file = fixture_text("edit/style/dbt_s2_macro.yml");
+    let model = "models/marts/hand_another_name.sql";
+    let before = fixture_text("edit/style/imports/hand_another_name.before.sql");
+    let mut client = Client::start(
+        "hand_imports",
+        &[("dbt_s2.yml", &project_file), (model, &before)],
+        json!({}),
+    );
+    client.open(model);
+    let answer = client.refactor_file(model);
+    assert_eq!(answer["outcome"], "changes", "{answer}");
+    let after = apply_workspace_edit(&before, &answer["edit"]);
+    assert_eq!(
+        after,
+        fixture_text("edit/style/imports/hand_another_name.after.sql"),
         "{}",
         answer["report"]
     );
