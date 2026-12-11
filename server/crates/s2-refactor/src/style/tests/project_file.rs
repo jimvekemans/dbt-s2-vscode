@@ -182,10 +182,36 @@ fn a_call_that_does_not_name_the_macro_is_a_problem_on_its_line() {
     assert_eq!(file.problems.len(), 1, "{:?}", file.problems);
     assert_eq!(
         file.problems[0].message,
-        "`style.imports.call` must call `import_inputs`, or the call it writes is not found again."
+        "`style.imports.call` must be one `{{ import_inputs([…]) }}` with its list written out, or the call it writes is not found again."
     );
     let line = &text[file.problems[0].span.start..file.problems[0].span.end];
     assert_eq!(line, "|");
+    assert_eq!(file.settings.imports.call, None);
+}
+
+#[test]
+fn a_call_that_would_not_be_found_again_is_a_problem_and_is_not_used() {
+    for call in [
+        "{{ import_inputs(inputs=[\n    {entries}\n]) }}",
+        "{{- import_inputs([\n    {entries}\n]) -}}",
+        "import_inputs([\n    {entries}\n])",
+    ] {
+        let indented: Vec<String> =
+            call.lines().map(|line| format!("      {line}")).collect();
+        let text = format!(
+            "style:\n  imports:\n    style: macro\n    macro: import_inputs\n    call: |\n{}\n",
+            indented.join("\n")
+        );
+        let file = read_project_file(&text);
+        assert_eq!(file.problems.len(), 1, "{call}: {:?}", file.problems);
+        assert!(
+            file.problems[0]
+                .message
+                .contains("or the call it writes is not found again"),
+            "{call}"
+        );
+        assert_eq!(file.settings.imports.call, None, "{call}");
+    }
 }
 
 #[test]

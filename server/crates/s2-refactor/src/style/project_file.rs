@@ -8,6 +8,7 @@ use dbt_yaml::{Mapping, Value};
 use s2_sql::{TextSpan, find_nearest};
 
 use super::StyleRule;
+use super::import_call::{find_call_tags, read_call};
 use super::messages::{self, Under};
 use crate::names::is_plain_name;
 
@@ -359,7 +360,7 @@ impl Reader<'_> {
                 _ => self.unknown_key(key, &name, Under::Imports, &IMPORT_KEYS),
             }
         }
-        self.check_call_names_macro(mapping, imports);
+        self.check_call_is_found_again(mapping, imports);
         if imports.style == ImportStyle::Macro && imports.macro_name.is_none() {
             let at = mapping.iter().find(
                 |(key, _)| matches!(key, Value::String(name, _) if name == "style"),
@@ -395,20 +396,32 @@ impl Reader<'_> {
         Some(text.clone())
     }
 
-    /// A call that does not name the macro would not be found again.
-    fn check_call_names_macro(&mut self, mapping: &Mapping, imports: &ImportSettings) {
+    /// The call, written with one entry, must be a call that the next refactor reads
+    /// again and adds to; one that is not is not used.
+    fn check_call_is_found_again(
+        &mut self,
+        mapping: &Mapping,
+        imports: &mut ImportSettings,
+    ) {
         let (Some(call), Some(macro_name)) = (&imports.call, &imports.macro_name)
         else {
             return;
         };
-        if call.contains(&format!("{macro_name}(")) {
+        let written = call.replace(ENTRIES_PLACE, "\"a\",");
+        let found_again = match find_call_tags(&written, macro_name).as_slice() {
+            [tag] => read_call(&written, *tag, macro_name).is_ok(),
+            _ => false,
+        };
+        if found_again {
             return;
         }
+        let message = messages::call_not_found_again(macro_name);
+        imports.call = None;
         let at = mapping
             .iter()
             .find(|(key, _)| matches!(key, Value::String(name, _) if name == "call"));
         if let Some((_, value)) = at {
-            self.problem(value.span(), messages::call_names_no_macro(macro_name));
+            self.problem(value.span(), message);
         }
     }
 

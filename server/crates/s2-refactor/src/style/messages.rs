@@ -178,9 +178,9 @@ pub(crate) fn call_needs_one_entries_line(found: &str) -> String {
     )
 }
 
-pub(crate) fn call_names_no_macro(macro_name: &str) -> String {
+pub(crate) fn call_not_found_again(macro_name: &str) -> String {
     format!(
-        "`style.imports.call` must call `{}`, or the call it writes is not found again.",
+        "`style.imports.call` must be one `{{{{ {}([…]) }}}}` with its list written out, or the call it writes is not found again.",
         plain_line(macro_name)
     )
 }
