@@ -2,6 +2,11 @@
 
 ## 0.10.0
 
+Packaging and driver lookup:
+
+- Removed the hardcoded `/usr/local/lib/dbt` SingleStore driver fallback; configure custom drivers explicitly with `dbtS2.live.driverPath` or `--driver`.
+- Removed throwaway spike crates and host-coupled assumptions from build, test, and E2E scripts.
+
 Running a whole SQL file, one statement after another:
 
 - **Shift+Enter in a scratch SQL file runs the selection, or the whole file when only the caret is there, one statement after another** (also *Run Selection or File* in the run button's menu and the Command Palette); in an open suggestion list Shift+Enter keeps its meaning. The Results panel shows a summary line (`4 succeeded · 1 failed · 1 not sent`) and a strip with one entry per statement (rows, failed, cancelled, not sent, not run, running, waiting); a click, or Enter or Space, opens a statement's rows or message and shows the statement in the editor. A selection of only white space or a comment, or one the file no longer holds, runs nothing and says why. *Rerun* and the *Rows* selector of a run of a selection are disabled once the file changed.
