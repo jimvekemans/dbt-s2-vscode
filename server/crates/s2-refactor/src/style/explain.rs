@@ -28,6 +28,15 @@ pub fn explain_style_rule(rule: StyleRule) -> String {
         StyleRule::AvoidFunction => AVOID_FUNCTION,
     };
     let proof = match rule.kind() {
+        super::RuleKind::Structure if has_tree_proof(rule) => {
+            "How it is proven: first on the tree, the compiled SQL after the change with \
+             what it introduced undone (an import read as its relation again, a CTE as the \
+             subquery it was, `final` unwrapped, a qualifier taken off) must be the query \
+             it was, so a lost `where`, `distinct` or `limit` or another join is caught; then \
+             the model is rendered and traced again and must return the same columns, in \
+             the same order, each read from the same columns of the same inputs. Types are \
+             checked against SingleStore only when dbt S2 is live."
+        }
         super::RuleKind::Wording => {
             "How it is proven: the compiled SQL before and after is read as the same query \
              once both spellings are written one way. A change that differs in anything \
@@ -144,7 +153,7 @@ const QUALIFY_COLUMNS: Parts = (
     "In a select that reads more than one input, every column carries the name or alias of its input.",
     "A reader sees where each column comes from, and a column added to one input cannot make another ambiguous.",
     "Run Refactor File.",
-    "a column whose input is not known for certain, a column inside a Jinja block, or one that a macro call writes.",
+    "a column whose input is not known for certain; a name beside an input whose columns are not all known (a source without declared columns), or read in a subquery where it may belong to the query around it; a name in `group by` or `having` that is also an alias of the select; a column inside a Jinja block, or one that a macro call writes. Names in `order by` are not qualified.",
 );
 
 const CASE_OVER_IF: Parts = (
@@ -202,3 +211,14 @@ const AVOID_FUNCTION: Parts = (
     "Use what the project names instead.",
     "this rule only finds; there is no edit.",
 );
+
+/// The structure rules whose steps say what they introduce.
+fn has_tree_proof(rule: StyleRule) -> bool {
+    matches!(
+        rule,
+        StyleRule::ImportsFirst
+            | StyleRule::SubqueryToCte
+            | StyleRule::FinalCte
+            | StyleRule::QualifyColumns
+    )
+}
