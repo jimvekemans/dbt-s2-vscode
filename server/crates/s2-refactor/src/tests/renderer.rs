@@ -2,7 +2,9 @@
 //! `{% if is_incremental() %}`, comments, `config(...)` (nothing in the SQL), `chunk_where` and `chunk_and` (the dbt
 //! macros the fork brings), and the macros of the project's own files
 //! (`import_chunked`, `without_ghost_customer`; `import_inputs` is written out here, its
-//! `for` loop being Jinja the renderer does not know), with the white-space control the files
+//! `for` loop being Jinja the renderer does not know; it follows two things its text says:
+//! `with (materialize = off) ` writes that option, which an entry with `"inline": false`
+//! turns off, and a line `where …` is written after the relation), with the white-space control the files
 //! use. It records spans the way the engine does: one pair per top-level `{{ ... }}`
 //! or `{% if %}` block, and a literal run per line of template text.
 //!
@@ -308,7 +310,8 @@ impl VaultRenderer {
     }
 
     /// What the project's `import_inputs` writes: `with <name> as (select * from
-    /// <relation>)` for each entry of its list, joined by commas.
+    /// <relation>)` for each entry of its list, joined by commas, the select as the
+    /// macro's text says.
     fn import_inputs(&self, argument: &str) -> Result<String, RenderFailure> {
         let argument = argument.trim();
         let list = match argument.starts_with('[') {
@@ -320,6 +323,17 @@ impl VaultRenderer {
                 }
             },
         };
+        let text = self
+            .macros
+            .get("import_inputs")
+            .map_or("", |m| m.text.as_str());
+        let writes_option = text.contains("with (materialize = off) ");
+        let filter = text
+            .lines()
+            .map(str::trim)
+            .find(|line| line.starts_with("where "))
+            .map(|line| format!(" {line}"))
+            .unwrap_or_default();
         let mut parts = Vec::new();
         for entry in read_entries(&list)? {
             let relation = match &entry.source {
@@ -327,7 +341,13 @@ impl VaultRenderer {
                 None => self.reference(&entry.input)?,
             };
             let name = entry.alias.as_deref().unwrap_or(&entry.input);
-            parts.push(format!("{name} as (select * from {relation})"));
+            let option = match writes_option && entry.inline {
+                true => "with (materialize = off) ",
+                false => "",
+            };
+            parts.push(format!(
+                "{name} as (select {option}* from {relation}{filter})"
+            ));
         }
         Ok(format!("with {}", parts.join(", ")))
     }
@@ -597,10 +617,12 @@ struct Entry {
     input: String,
     source: Option<String>,
     alias: Option<String>,
+    /// `false` when the entry says `"inline": false`.
+    inline: bool,
 }
 
 /// The entries of a list written out: texts, or dictionaries with the keys `input`,
-/// `source` and `alias`.
+/// `source`, `alias` and `inline`.
 fn read_entries(list: &str) -> Result<Vec<Entry>, RenderFailure> {
     let inner = list
         .trim()
@@ -628,6 +650,7 @@ fn read_entries(list: &str) -> Result<Vec<Entry>, RenderFailure> {
                 input: text,
                 source: None,
                 alias: None,
+                inline: true,
             });
             rest = after.trim_start();
         }
@@ -652,6 +675,7 @@ fn read_dictionary(inner: &str) -> Result<Entry, RenderFailure> {
         input: String::new(),
         source: None,
         alias: None,
+        inline: true,
     };
     let mut rest = inner.trim();
     while !rest.is_empty() {
@@ -663,7 +687,15 @@ fn read_dictionary(inner: &str) -> Result<Entry, RenderFailure> {
         let Some(after) = after.trim_start().strip_prefix(':') else {
             return fail("a key has no value");
         };
-        let (value, after) = read_text(after.trim_start())?;
+        let after = after.trim_start();
+        if let Some(later) = after.strip_prefix("false") {
+            if key == "inline" {
+                entry.inline = false;
+            }
+            rest = later.trim_start();
+            continue;
+        }
+        let (value, after) = read_text(after)?;
         match key.as_str() {
             "input" => entry.input = value,
             "source" => entry.source = Some(value),

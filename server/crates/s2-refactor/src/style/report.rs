@@ -27,6 +27,9 @@ pub(crate) struct AppliedRule {
 /// How a dropped step starts its reason, for one place and for several.
 pub(super) const STEP_NOT_CHANGED: &str = "this place was not changed";
 pub(super) const STEPS_NOT_CHANGED: &str = "places of this rule were not changed";
+/// What the reason says of a CTE that the import macro writes and that is no import.
+pub(super) const READ_THROUGH_NOT_PROVEN: &str =
+    "so reading through it is not proven the same";
 /// How the reason of a model with nothing proven starts.
 pub(super) const NOTHING_CHANGED: &str = "nothing was changed";
 
@@ -97,6 +100,7 @@ impl LeftPlace {
             () if reason.contains(PUT_THERE_BY_DBT) => LeftClass::NotInFile,
             () if reason.starts_with(STEP_NOT_CHANGED)
                 || reason.contains(STEPS_NOT_CHANGED)
+                || reason.contains(READ_THROUGH_NOT_PROVEN)
                 || reason.starts_with(NOTHING_CHANGED) =>
             {
                 LeftClass::ProofFailed

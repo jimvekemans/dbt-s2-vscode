@@ -6,7 +6,9 @@ use std::path::Path;
 
 use super::golden::fixture;
 use super::imports::only;
-use super::pipeline::{apply, macro_settings, refactor, settings_of, style_vault};
+use super::pipeline::{
+    apply, macro_settings, materialize_vault, refactor, settings_of, style_vault,
+};
 use crate::StyleRule;
 use crate::project_rules::RulesInForce;
 use crate::style::pipeline::{
@@ -697,6 +699,101 @@ fn an_import_cte_whose_call_trims_is_left_and_says_so() {
             ["line 1    imports-first     the call of `ref` trims the text around it: dbt S2 leaves the CTE `o`"]
                 .map(String::from),
             "{call}"
+        );
+    }
+}
+
+// ---- a macro that writes `with (materialize = off)` into its CTEs ---------------------------
+
+const HAND_ORDERS_PLAIN: &str = "with o as (\n    select * from {{ ref('stg_orders') }}\n)\n\nselect o.order_id from o\n";
+const HAND_ORDERS_OFF: &str = "with o as (\n    select with (materialize = off) * from {{ ref('stg_orders') }}\n)\n\nselect o.order_id from o\n";
+const CALL_OF_ORDERS: &str = "{{\n    import_inputs(\n        [\n            {\"input\": \"stg_orders\"},\n        ]\n    )\n}}\n\nselect o.order_id from stg_orders as o\n";
+
+#[test]
+fn a_hand_written_import_with_materialize_off_becomes_an_entry() {
+    for (name, text) in [("plain", HAND_ORDERS_PLAIN), ("off", HAND_ORDERS_OFF)] {
+        let (after, refactoring) =
+            imports_of(&materialize_vault(), name, text, &macro_settings());
+        assert_eq!(after, CALL_OF_ORDERS, "{name}: {}", refactoring.report);
+        assert_eq!(left_lines(&refactoring), Vec::<String>::new(), "{name}");
+    }
+}
+
+#[test]
+fn a_hand_written_import_with_materialize_on_is_left_and_says_the_call_cannot_write_it()
+{
+    for option in [
+        "materialize = on",
+        "materialize = off, force_random_reshuffle = 1",
+    ] {
+        let text = HAND_ORDERS_OFF.replace("materialize = off", option);
+        let (after, refactoring) =
+            imports_of(&materialize_vault(), "optioned", &text, &macro_settings());
+        assert_eq!(after, text, "{option}: {}", refactoring.report);
+        assert_eq!(
+            left_lines(&refactoring),
+            ["line 2    imports-first     the CTE `o` reads `ref('stg_orders')` with an option of its `select`, which a call of import_inputs cannot write: dbt S2 leaves it"]
+                .map(String::from),
+            "{option}"
+        );
+    }
+}
+
+/// The macro of the team, with a filter after the relation of each CTE.
+fn filtering_vault() -> Vault {
+    let macro_text = fixture("edit/style/import_inputs_materialize_off.sql").replace(
+        "            {%- endif %}\n    )",
+        "            {%- endif %}\n        where is_deleted = 0\n    )",
+    );
+    style_vault().with_files(&[("macros/import_inputs.sql", &macro_text)])
+}
+
+#[test]
+fn a_macro_whose_cte_filters_rows_is_not_proven_and_the_reason_says_what_it_writes() {
+    let vault = filtering_vault();
+    for (name, text, leaves) in [
+        (
+            "read",
+            "select * from {{ ref('stg_orders') }}\n",
+            "the read",
+        ),
+        ("hand", HAND_ORDERS_PLAIN, "the CTE `o`"),
+    ] {
+        let (after, refactoring) = imports_of(&vault, name, text, &macro_settings());
+        assert_eq!(after, text, "{name}: {}", refactoring.report);
+        assert_eq!(refactoring.outcome, FileOutcome::NothingProven, "{name}");
+        let reasons: Vec<&str> = refactoring
+            .left_places
+            .iter()
+            .map(|place| place.reason.as_str())
+            .collect();
+        assert_eq!(
+            reasons,
+            [format!(
+                "the CTE that import_inputs writes for `ref('stg_orders')` is not `select * from` it, so reading through it is not proven the same: dbt S2 leaves {leaves}"
+            )],
+            "{name}"
+        );
+        assert_eq!(
+            refactoring.left_places[0].class(),
+            crate::style::report::LeftClass::ProofFailed
+        );
+    }
+}
+
+#[test]
+fn the_converted_model_of_the_materialize_macro_refactored_again_changes_nothing() {
+    for (name, text) in [("plain", HAND_ORDERS_PLAIN), ("off", HAND_ORDERS_OFF)] {
+        let vault = materialize_vault();
+        let (after, first) = imports_of(&vault, name, text, &macro_settings());
+        assert_eq!(after, CALL_OF_ORDERS, "{name}: {}", first.report);
+        let (again, second) = imports_of(&vault, name, &after, &macro_settings());
+        assert_eq!(again, after, "{name}");
+        assert_eq!(
+            second.outcome,
+            FileOutcome::NothingToDo,
+            "{name}: {}",
+            second.report
         );
     }
 }

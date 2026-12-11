@@ -120,17 +120,19 @@ pub(crate) fn name_of(sql: &Sql, at: At) -> Option<String> {
 }
 
 /// `select * from name` between the parentheses of a CTE, and nothing else: the
-/// relation it reads.
+/// relation it reads. The option `with (materialize = off)` after `select` is no
+/// difference: it only says the CTE is not kept.
 pub(crate) fn find_import_relation(sql: &Sql, cte: &Cte) -> Option<Relation> {
     let first = cte.open + 1;
     let last = cte.close.checked_sub(1)?;
-    if !(sql.is_word(first, "select")
-        && sql.is_token(first + 1, &Token::Mul)
-        && sql.is_word(first + 2, "from"))
-    {
+    if !sql.is_word(first, "select") {
         return None;
     }
-    let name = first + 3;
+    let star = skip_materialize_off(sql, first + 1).unwrap_or(first + 1);
+    if !(sql.is_token(star, &Token::Mul) && sql.is_word(star + 1, "from")) {
+        return None;
+    }
+    let name = star + 2;
     let mut at = name;
     name_of(sql, at)?;
     while sql.is_token(at + 1, &Token::Period) {
@@ -141,6 +143,17 @@ pub(crate) fn find_import_relation(sql: &Sql, cte: &Cte) -> Option<Relation> {
         first: name,
         last: at,
     })
+}
+
+/// The token after `with (materialize = off)` at `at`.
+fn skip_materialize_off(sql: &Sql, at: At) -> Option<At> {
+    (sql.is_word(at, "with")
+        && sql.is_token(at + 1, &Token::LParen)
+        && sql.is_word(at + 2, "materialize")
+        && sql.is_token(at + 3, &Token::Eq)
+        && sql.is_word(at + 4, "off")
+        && sql.is_token(at + 5, &Token::RParen))
+    .then_some(at + 6)
 }
 
 /// A relation's name in one lower-case text: `analytics.stg_orders`.

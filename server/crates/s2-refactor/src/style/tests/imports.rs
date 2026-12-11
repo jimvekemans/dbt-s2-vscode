@@ -3,7 +3,8 @@
 
 use super::golden::fixture;
 use super::pipeline::{
-    apply, macro_settings, refactor, settings_of, style_vault, with_states, with_values,
+    apply, macro_settings, materialize_vault, refactor, settings_of, style_vault,
+    with_states, with_values,
 };
 use crate::StyleRule;
 use crate::project_rules::{RuleState, RulesInForce};
@@ -518,4 +519,54 @@ fn refactoring_twice_changes_nothing_the_second_time_in_both_import_styles() {
             assert!(second.changes.is_none(), "{style_name}: {path}");
         }
     }
+}
+
+/// Refactors `text` as a model of `vault` with only `imports-first`, in the macro style.
+fn imports_in_macro_style(
+    vault: &Vault,
+    name: &str,
+    text: &str,
+) -> (String, FileRefactoring) {
+    let path = format!("models/marts/{name}.sql");
+    let vault = vault.with_files(&[(&path, text)]);
+    let refactoring = refactor(
+        &vault,
+        &path,
+        &only(StyleRule::ImportsFirst, &macro_settings()),
+    );
+    let written = match refactoring.changes {
+        Some(_) => apply(&vault, &path, &refactoring),
+        None => text.to_string(),
+    };
+    (written, refactoring)
+}
+
+#[test]
+fn a_macro_that_writes_materialize_off_still_proves_its_imports() {
+    let text = "{{ import_inputs([\"stg_orders\"]) }},\n\npaid as (\n    select order_id from {{ ref('stg_orders') }}\n)\n\nselect p.order_id\nfrom paid as p\ninner join {{ ref('stg_customers') }} as c on c.customer_id = p.order_id\n";
+    let (after, refactoring) =
+        imports_in_macro_style(&materialize_vault(), "options", text);
+    assert_eq!(
+        after,
+        "{{ import_inputs([\"stg_orders\", {\"input\": \"stg_customers\"}]) }},\n\npaid as (\n    select order_id from stg_orders\n)\n\nselect p.order_id\nfrom paid as p\ninner join stg_customers as c on c.customer_id = p.order_id\n",
+        "{}",
+        refactoring.report
+    );
+    assert_eq!(left_lines(&refactoring), Vec::<String>::new());
+}
+
+#[test]
+fn a_ref_read_becomes_an_entry_of_a_macro_that_writes_materialize_off() {
+    let (after, refactoring) = imports_in_macro_style(
+        &materialize_vault(),
+        "plain_read",
+        "select * from {{ ref(\"stg_orders\") }}\n",
+    );
+    assert_eq!(
+        after,
+        "{{\n    import_inputs(\n        [\n            {\"input\": \"stg_orders\"},\n        ]\n    )\n}}\n\nselect * from stg_orders\n",
+        "{}",
+        refactoring.report
+    );
+    assert_eq!(left_lines(&refactoring), Vec::<String>::new());
 }

@@ -22,7 +22,7 @@ use super::place::{Finding, Place, PlacedFix};
 use super::project_file::ImportStyle;
 use super::sql::At;
 use super::tree::AliasOfRead;
-use super::undo::{HandAlias, Introduced};
+use super::undo::{HandAlias, ImportFor, Introduced, LeftAs};
 use crate::names::is_plain_name;
 
 /// A `ref` or a `source` that a table of the query reads.
@@ -201,7 +201,13 @@ pub(crate) fn find_imports_first(model: &Model) -> Vec<Place> {
                         &read.tag_text,
                         order,
                     ));
-                    let import = Introduced::Import { name: name.clone() };
+                    let import = Introduced::Import {
+                        name: name.clone(),
+                        entry: ImportFor {
+                            input: read.input.describe(),
+                            left: LeftAs::Read,
+                        },
+                    };
                     made_place(model, read, name, edits, import)
                 }
                 Some(Err(reason)) => left_place(model, read.tag.start, reason.clone()),
@@ -985,9 +991,17 @@ fn convert_hand_imports(model: &Model, conversion: &Conversion) -> Vec<Place> {
             .any(|(_, relation)| *relation == import.relation);
         let entry = match in_call {
             true => Introduced::ReadThrough { name: name.clone() },
-            false => Introduced::Import { name: name.clone() },
+            false => Introduced::Import {
+                name: name.clone(),
+                entry: ImportFor {
+                    input: import.input.describe(),
+                    left: LeftAs::Cte {
+                        name: import.name.clone(),
+                    },
+                },
+            },
         };
-        if !introduced.contains(&entry) {
+        if !introduced.iter().any(|known| known.is_same_as(&entry)) {
             introduced.push(entry);
         }
         if in_call {

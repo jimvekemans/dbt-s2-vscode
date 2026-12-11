@@ -23,16 +23,19 @@ use super::house_expressions::has_a_house_form;
 use super::messages::{
     Applied, NOT_A_MODEL_MESSAGE, applied_message, describe_count,
     not_compiling_message, nothing_changed_message, nothing_proven_message,
-    nothing_to_do_message,
+    nothing_to_do_message, plain_line,
 };
 use super::place::Place;
-use super::project_file::StyleSettings;
+use super::project_file::{ImportStyle, StyleSettings};
 use super::report::{
-    AppliedRule, Connectivity, DecidePlace, LeftPlace, NOTHING_CHANGED, ReportOf,
-    RulePlaces, STEP_NOT_CHANGED, STEPS_NOT_CHANGED, describe_report, total,
+    AppliedRule, Connectivity, DecidePlace, LeftPlace, NOTHING_CHANGED,
+    READ_THROUGH_NOT_PROVEN, ReportOf, RulePlaces, STEP_NOT_CHANGED, STEPS_NOT_CHANGED,
+    describe_report, total,
 };
 use super::sql::Sql;
-use super::undo::{Introduced, compare_once_undone, describe_undone};
+use super::undo::{
+    ImportFor, Introduced, LeftAs, Undone, compare_once_undone, describe_undone,
+};
 use super::warehouse_types::{Asker, ChangedType, ResultTypes, TypesChecked};
 use crate::changes::{ChangeSet, Edit, Proof};
 use crate::column::{Ambiguity, ModelFault, find_error, find_error_line};
@@ -159,6 +162,11 @@ pub(super) enum DropReason {
     OtherResult(String),
     /// The tree proof of a structure rule failed.
     NotTheSameQuery(StyleRule),
+    /// The CTE that the import macro writes is no import of its input.
+    NoImport {
+        macro_name: String,
+        entry: ImportFor,
+    },
     OtherType(ChangedType),
 }
 
@@ -182,7 +190,29 @@ impl DropReason {
                 "after the change the SQL is not the same query once {}",
                 describe_undone(*rule)
             ),
+            DropReason::NoImport { macro_name, entry } => {
+                let left = match &entry.left {
+                    LeftAs::Read => "the read".to_string(),
+                    LeftAs::Cte { name } => format!("the CTE `{}`", plain_line(name)),
+                };
+                format!(
+                    "the CTE that {macro_name} writes for `{}` is not `select * from` it, {READ_THROUGH_NOT_PROVEN}: dbt S2 leaves {left}",
+                    plain_line(&entry.input)
+                )
+            }
             DropReason::OtherType(changed) => changed.describe(),
+        }
+    }
+
+    /// How a step of `places` places is left with this reason; the reason of an import
+    /// that is no import says all of it for one place.
+    fn describe_left(&self, places: usize) -> String {
+        match (self, places) {
+            (DropReason::NoImport { .. }, 1) => self.describe(),
+            (_, 1) => format!("{STEP_NOT_CHANGED}: {}", self.describe()),
+            (_, many) => {
+                format!("the {many} {STEPS_NOT_CHANGED}: {}", self.describe())
+            }
         }
     }
 }
@@ -752,14 +782,10 @@ impl<'a, 'w> Run<'a, 'w> {
 
     fn drop_step(&mut self, rule: StyleRule, places: &[Place], reason: &DropReason) {
         let line = places.first().map_or(1, |place| place.line);
-        let what = match places.len() {
-            1 => STEP_NOT_CHANGED.to_string(),
-            many => format!("the {many} {STEPS_NOT_CHANGED}"),
-        };
         self.dropped.push(LeftPlace {
             rule: Some(rule),
             line,
-            reason: format!("{what}: {}", reason.describe()),
+            reason: reason.describe_left(places.len()),
         });
     }
 
@@ -786,7 +812,7 @@ impl<'a, 'w> Run<'a, 'w> {
                     rule,
                     nth: unproven.len(),
                     line: place.line,
-                    reason: format!("{STEP_NOT_CHANGED}: {}", why.describe()),
+                    reason: why.describe_left(1),
                 }),
             }
         }
@@ -885,12 +911,28 @@ impl<'a, 'w> Run<'a, 'w> {
         }
         for (old, new) in before.iter().zip(renders) {
             match compare_once_undone(rule, introduced, old, new) {
-                Likeness::Same => {}
-                Likeness::Differs => return Err(DropReason::NotTheSameQuery(rule)),
-                Likeness::Unreadable => return Err(DropReason::Unreadable),
+                Undone::Same => {}
+                Undone::Differs => return Err(DropReason::NotTheSameQuery(rule)),
+                Undone::NoImport(entry) => {
+                    return Err(self.judge_no_import(rule, entry));
+                }
+                Undone::Unreadable => return Err(DropReason::Unreadable),
             }
         }
         Ok(())
+    }
+
+    /// The reason of an import that the macro of the project writes as no import: the
+    /// general one when the project writes its imports as CTEs.
+    fn judge_no_import(&self, rule: StyleRule, entry: ImportFor) -> DropReason {
+        let imports = &self.options.settings().imports;
+        match (&imports.style, &imports.macro_name) {
+            (ImportStyle::Macro, Some(macro_name)) => DropReason::NoImport {
+                macro_name: macro_name.clone(),
+                entry,
+            },
+            _ => DropReason::NotTheSameQuery(rule),
+        }
     }
 
     /// Each render of the text reads as the one before it, in the form of the rule.
@@ -1191,7 +1233,7 @@ pub(crate) fn gather_introduced(places: &[Place]) -> Vec<Introduced> {
         .filter_map(|place| place.fixes.first())
         .flat_map(|fix| fix.introduced.iter())
     {
-        if !introduced.contains(item) {
+        if !introduced.iter().any(|known| known.is_same_as(item)) {
             introduced.push(item.clone());
         }
     }

@@ -170,7 +170,8 @@ pub(crate) fn is_defined_twice(model: &Model, name: &str) -> bool {
     })
 }
 
-/// Whether a `select` has an option between `select` and `*`.
+/// Whether a `select` has an option between `select` and `*`: any but `with (materialize
+/// = off)` alone, which `find_import_relation` reads past.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum SelectHead {
     Plain,

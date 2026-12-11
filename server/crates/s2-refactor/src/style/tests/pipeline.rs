@@ -621,6 +621,15 @@ pub(crate) fn macro_settings() -> RulesInForce {
     rules_of_file(&fixture("edit/style/dbt_s2_macro.yml"))
 }
 
+/// The vault of a project whose import macro writes `with (materialize = off)` into each
+/// CTE.
+pub(crate) fn materialize_vault() -> Vault {
+    style_vault().with_files(&[(
+        "macros/import_inputs.sql",
+        &fixture("edit/style/import_inputs_materialize_off.sql"),
+    )])
+}
+
 #[test]
 fn refactoring_the_golden_model_in_the_macro_style_writes_the_macro_twin() {
     let vault = style_vault();
