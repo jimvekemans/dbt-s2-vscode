@@ -1,0 +1,4 @@
+# Made-up values in tests that check a secret value never reaches a hover or a diagnostic.
+# server/crates/s2-lsp/src/hidden.rs (24e6a061) and server/crates/s2-lsp/tests/hover_session.rs (606b1fce).
+606b1fce1b3b12c967f7cd650e8fb7cb503f6d53:server/crates/s2-lsp/tests/hover_session.rs:generic-api-key:2996
+24e6a0610200fb4f32780e78fc539e3b1c1deb89:server/crates/s2-lsp/src/hidden.rs:generic-api-key:80
