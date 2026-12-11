@@ -12,6 +12,7 @@ mod final_cte;
 mod finder;
 mod findings;
 mod fix;
+mod hand_imports;
 mod house;
 mod import_call;
 mod imports;

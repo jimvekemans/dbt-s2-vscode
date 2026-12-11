@@ -31,6 +31,16 @@ pub(crate) enum Introduced {
     FinalRename { old: String, new: String },
     /// `qualifier.` written at `at` of the text before the step.
     Qualifier { at: usize, qualifier: String },
+    /// An import CTE `name` that the file wrote and the step made an entry of the call:
+    /// put back on the tree before the step as the entry's reads have it.
+    HandImport { name: String, alias: HandAlias },
+}
+
+/// Whether the reads of a hand-written import that moved keep its name as an alias.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum HandAlias {
+    Added,
+    Kept,
 }
 
 /// Whether an alias was written after `as`.
@@ -93,6 +103,10 @@ fn undo_trees(
             }
             Introduced::FinalWrap { name } => unwrap_final(new, name)?,
             Introduced::FinalRename { old: was, new: now } => rename_cte(new, now, was),
+            Introduced::HandImport { name, alias } => {
+                let relation = take_import(old, name, Keep::Drop)?;
+                read_relation_as(old, name, &relation, *alias);
+            }
             Introduced::Qualifier { .. } => {}
         }
     }
@@ -205,6 +219,55 @@ fn rename_reads(statements: &mut [Statement], name: &str, relation: &ObjectName)
     }
     for statement in statements {
         let _ = statement.visit(&mut Reads { name, relation });
+    }
+}
+
+/// Every read of the table `name` reads `relation`; a read without an alias of its own
+/// gets `name` as its alias when the step wrote it so.
+fn read_relation_as(
+    statements: &mut [Statement],
+    name: &str,
+    relation: &ObjectName,
+    alias: HandAlias,
+) {
+    struct Reads<'a> {
+        name: &'a str,
+        relation: &'a ObjectName,
+        alias: HandAlias,
+    }
+    impl VisitorMut for Reads<'_> {
+        type Break = ();
+        fn pre_visit_table_factor(
+            &mut self,
+            factor: &mut TableFactor,
+        ) -> ControlFlow<()> {
+            let TableFactor::Table { name, alias, .. } = factor else {
+                return ControlFlow::Continue(());
+            };
+            let Some(ident) =
+                single_name(name).filter(|ident| is_name(ident, self.name))
+            else {
+                return ControlFlow::Continue(());
+            };
+            let ident = ident.clone();
+            *name = self.relation.clone();
+            if self.alias == HandAlias::Added && alias.is_none() {
+                *alias = Some(TableAlias {
+                    explicit: true,
+                    name: ident,
+                    columns: Vec::new(),
+                    at: None,
+                });
+            }
+            ControlFlow::Continue(())
+        }
+    }
+    for statement in statements {
+        let _ = statement.visit(&mut Reads {
+            name,
+            relation,
+            alias,
+        });
     }
 }
 

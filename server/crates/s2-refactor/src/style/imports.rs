@@ -7,6 +7,10 @@ use s2_sql::TextSpan;
 use super::StyleRule;
 use super::candidates::{Chain, Rewrite};
 use super::dbt_call::{DbtCall, Input, read_dbt_tag};
+use super::hand_imports::{
+    CtesBegin, HandImport, HandVerdict, find_hand_imports, find_written_ctes,
+    plan_removals,
+};
 use super::import_call::{
     After, Call, ListShape, NewCall, NotKnown, add_entries, find_call_tags, read_call,
     write_entry,
@@ -17,7 +21,8 @@ use super::outline::{describe_relation, find_import_relation};
 use super::place::{Finding, Place, PlacedFix};
 use super::project_file::ImportStyle;
 use super::sql::At;
-use super::undo::Introduced;
+use super::tree::AliasOfRead;
+use super::undo::{HandAlias, Introduced};
 use crate::names::is_plain_name;
 
 /// A `ref` or a `source` that a table of the query reads.
@@ -88,18 +93,85 @@ pub(crate) fn find_imports_first(model: &Model) -> Vec<Place> {
         places.extend(left.into_iter().map(|item| to_place(model, item)));
         return sorted(places);
     }
-    let plans = plan_reads(model, &reads, &existing);
-    let new_inputs: Vec<&Plan> = plans.iter().filter(|plan| plan.is_new()).collect();
-    let head = match new_inputs.is_empty() {
-        true => None,
-        false => Some(find_head(model, macro_name, &call)),
+    let known_call = match &call {
+        Some((_, Ok(Some(known)))) => Some(known),
+        _ => None,
     };
-    let mut order_of: Vec<String> = Vec::new();
-    for plan in &plans {
-        if let Plan::New { relation, .. } = plan
-            && !order_of.contains(relation)
-        {
-            order_of.push(relation.clone());
+    let call_imports = find_call_imports(model, known_call);
+    let mut hand: Vec<HandImport> = Vec::new();
+    if let Some(name) = macro_name {
+        match find_hand_imports(model, name) {
+            Ok(found) => hand = found,
+            Err(reason) => places.push(left_place(model, 0, reason)),
+        }
+        settle_names(model, &mut hand, &call_imports, name);
+    }
+    let moving: Vec<&HandImport> = hand
+        .iter()
+        .filter(|import| import.verdict == HandVerdict::Moves)
+        .collect();
+    let freed: Vec<(String, String)> = moving
+        .iter()
+        .map(|import| (import.name.to_lowercase(), import.relation.clone()))
+        .collect();
+    let existing: Vec<Existing> = existing
+        .into_iter()
+        .filter(|import| {
+            !freed.contains(&(import.called.to_lowercase(), import.relation.clone()))
+        })
+        .collect();
+    let mut plans = plan_reads(model, &reads, &existing, &freed);
+    for (read, plan) in reads.iter().zip(plans.iter_mut()) {
+        let optioned = hand.iter().find_map(|import| match &import.verdict {
+            HandVerdict::HasOption(reason) if import.def.contains(read.tag) => {
+                Some(reason.clone())
+            }
+            _ => None,
+        });
+        if let Some(reason) = optioned {
+            *plan = Plan::Refused(reason);
+        }
+    }
+    let entries = gather_new_entries(&reads, &plans, &moving, &call_imports);
+    let written = model
+        .reads
+        .first()
+        .and_then(|render| find_written_ctes(model, render));
+    let moved: Vec<usize> = match &written {
+        Some(ctes) => moving
+            .iter()
+            .filter_map(|import| {
+                ctes.iter().position(|cte| cte.start == import.def.start)
+            })
+            .collect(),
+        None => Vec::new(),
+    };
+    let ctes_left = match &written {
+        Some(ctes) if ctes.len() == moved.len() => CtesLeft::None,
+        _ => CtesLeft::Some,
+    };
+    let head = match entries.is_empty() {
+        true => None,
+        false => Some(find_head(model, macro_name, &call, ctes_left)),
+    };
+    let order_of: Vec<String> =
+        entries.iter().map(|entry| entry.relation.clone()).collect();
+    if !moving.is_empty() {
+        let conversion = Conversion {
+            moving: &moving,
+            written: written.as_deref(),
+            moved: &moved,
+            call: known_call,
+            call_imports: &call_imports,
+            head: head.as_ref(),
+            order_of: &order_of,
+            macro_name: macro_name.unwrap_or_default(),
+        };
+        places.extend(convert_hand_imports(model, &conversion));
+    }
+    for import in &hand {
+        if let HandVerdict::Left(reason) = &import.verdict {
+            places.push(left_place(model, import.name_at.start, reason.clone()));
         }
     }
     for (read, plan) in reads.iter().zip(&plans) {
@@ -117,7 +189,13 @@ pub(crate) fn find_imports_first(model: &Model) -> Vec<Place> {
                     let order =
                         order_of.iter().position(|r| r == relation).unwrap_or(0);
                     let mut edits = vec![Rewrite::replace(read.tag, name.clone())];
-                    edits.extend(write_import(model, head, &reads, relation, order));
+                    edits.extend(write_import(
+                        model,
+                        head,
+                        &read.input,
+                        &read.tag_text,
+                        order,
+                    ));
                     let import = Introduced::Import { name: name.clone() };
                     made_place(model, read, name, edits, import)
                 }
@@ -367,13 +445,14 @@ enum Plan {
     Refused(String),
 }
 
-impl Plan {
-    fn is_new(&self) -> bool {
-        matches!(self, Plan::New { .. })
-    }
-}
-
-fn plan_reads(model: &Model, reads: &[Read], existing: &[Existing]) -> Vec<Plan> {
+/// `freed`: the names (in lower case) and relations of the import CTEs that become
+/// entries of the call; such a name is not taken for an import of that relation.
+fn plan_reads(
+    model: &Model,
+    reads: &[Read],
+    existing: &[Existing],
+    freed: &[(String, String)],
+) -> Vec<Plan> {
     let mut plans: Vec<Plan> = Vec::new();
     for read in reads {
         let usable = existing.iter().find(|import| {
@@ -394,10 +473,12 @@ fn plan_reads(model: &Model, reads: &[Read], existing: &[Existing]) -> Vec<Plan>
             )));
             continue;
         }
-        let taken = model
-            .reads
-            .iter()
-            .any(|render| render.tree.takes_name(&name));
+        let freed_here = freed.contains(&(name.to_lowercase(), read.relation.clone()));
+        let taken = !freed_here
+            && model
+                .reads
+                .iter()
+                .any(|render| render.tree.takes_name(&name));
         if taken {
             plans.push(Plan::Refused(format!(
                 "the name `{name}` is taken by another CTE or table of this model: dbt S2 does not write an import with it"
@@ -470,6 +551,7 @@ fn find_head(
     model: &Model,
     macro_name: Option<&str>,
     call: &Option<(&str, Result<Option<Call>, NotKnown>)>,
+    ctes_left: CtesLeft,
 ) -> Result<Head, String> {
     let mut found: Option<Head> = None;
     for render in &model.reads {
@@ -478,7 +560,7 @@ fn find_head(
                 list: known.list.clone(),
                 indent_at: known.tag.start,
             }),
-            (Some(name), _) => find_new_call_head(model, render, name),
+            (Some(name), _) => find_new_call_head(model, render, name, ctes_left),
             (None, _) => find_cte_head(model, render),
         }?;
         match &found {
@@ -557,6 +639,7 @@ fn find_new_call_head(
     model: &Model,
     render: &RenderRead,
     macro_name: &str,
+    ctes_left: CtesLeft,
 ) -> Result<Head, String> {
     let outline = &render.outline;
     let plan = NewCall::plan(&model.settings.imports, macro_name);
@@ -592,10 +675,15 @@ fn find_new_call_head(
                 true => model.indent_at(first_at.start),
                 false => String::new(),
             };
+            let then = match ctes_left {
+                CtesLeft::Some => format!(",\n\n{indent}"),
+                // Every CTE of the model becomes an entry: what stood after them follows.
+                CtesLeft::None => String::new(),
+            };
             Ok(Head::NewCall {
                 plan,
                 span: between,
-                then: format!(",\n\n{indent}"),
+                then,
             })
         }
         _ => match model.locate_token(render, outline.start) {
@@ -612,17 +700,14 @@ fn find_new_call_head(
     }
 }
 
-/// The edits that write the import of the input that `relation` names.
+/// The edits that write the import of `input`, as `tag_text` reads it.
 fn write_import(
     model: &Model,
     head: &Head,
-    reads: &[Read],
-    relation: &str,
+    input: &Input,
+    tag_text: &str,
     order: usize,
 ) -> Vec<Rewrite> {
-    let Some(first) = reads.iter().find(|read| read.relation == relation) else {
-        return Vec::new();
-    };
     match head {
         Head::Ctes(slot) => {
             let unit = &model.file.indent;
@@ -631,9 +716,9 @@ fn write_import(
                 slot.indent,
                 model.word("select"),
                 model.word("from"),
-                first.tag_text
+                tag_text
             );
-            let text = model.describe_cte(first.input.name(), &body, &slot.indent);
+            let text = model.describe_cte(input.name(), &body, &slot.indent);
             let chain = model.chain_of(slot, order);
             vec![Rewrite::chained(
                 TextSpan::new(slot.at, slot.at),
@@ -642,17 +727,294 @@ fn write_import(
             )]
         }
         Head::Entries { list, indent_at } => {
-            let entry = write_entry(&model.settings.imports, &first.input);
+            let entry = write_entry(&model.settings.imports, input);
             let _ = indent_at;
             add_entries(model.template, list, &[(order, entry)], |at| {
                 model.indent_at(at)
             })
         }
         Head::NewCall { plan, span, then } => {
-            let entry = plan
-                .write_entry_line(&write_entry(&model.settings.imports, &first.input));
+            let entry =
+                plan.write_entry_line(&write_entry(&model.settings.imports, input));
             let chain: Chain = plan.chain(order, then);
             vec![Rewrite::chained(*span, entry, chain)]
         }
     }
+}
+
+/// Whether CTEs of the model's own stay once the hand-written imports are entries.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CtesLeft {
+    Some,
+    None,
+}
+
+/// What the call of the import macro already imports: its CTEs, by name and relation.
+fn find_call_imports(model: &Model, call: Option<&Call>) -> Vec<(String, String)> {
+    let Some(call) = call else {
+        return Vec::new();
+    };
+    let mut found: Vec<(String, String)> = Vec::new();
+    for render in &model.reads {
+        let sql = &render.compiled.sql;
+        for cte in &render.outline.ctes {
+            let Spot::Macro(tag) = model.locate_token(render, cte.name) else {
+                continue;
+            };
+            let Some(relation) = find_import_relation(sql, cte) else {
+                continue;
+            };
+            let known = (cte.called.clone(), describe_relation(sql, relation));
+            if tag == call.tag && !found.contains(&known) {
+                found.push(known);
+            }
+        }
+    }
+    found
+}
+
+/// The name an import CTE that moves is read by: the CTE of the call that imports its
+/// relation already, else the name the call gives its input.
+fn target_name(import: &HandImport, call_imports: &[(String, String)]) -> String {
+    call_imports
+        .iter()
+        .find(|(_, relation)| *relation == import.relation)
+        .map(|(called, _)| called.clone())
+        .unwrap_or_else(|| import.input.name().to_string())
+}
+
+/// Leaves an import CTE whose call name another CTE or table of the model has, or that
+/// another moving one of another input would get too; until nothing changes.
+fn settle_names(
+    model: &Model,
+    hand: &mut [HandImport],
+    call_imports: &[(String, String)],
+    macro_name: &str,
+) {
+    loop {
+        let mut changed = false;
+        for at in 0..hand.len() {
+            if hand[at].verdict != HandVerdict::Moves
+                || call_imports
+                    .iter()
+                    .any(|(_, relation)| *relation == hand[at].relation)
+            {
+                continue;
+            }
+            let wanted = hand[at].input.name().to_lowercase();
+            let same_input = hand
+                .iter()
+                .filter(|other| {
+                    other.verdict == HandVerdict::Moves
+                        && other.relation == hand[at].relation
+                        && other.name.eq_ignore_ascii_case(&wanted)
+                })
+                .count();
+            let taken = model.reads.iter().any(|render| {
+                let ctes = render
+                    .tree
+                    .cte_names
+                    .iter()
+                    .filter(|name| **name == wanted)
+                    .count();
+                let table = render.tree.tables.iter().any(|table| {
+                    matches!(table.parts.as_slice(), [only] if only.to_lowercase() == wanted)
+                });
+                ctes > same_input || (ctes == 0 && table)
+            });
+            let twin = hand.iter().find(|other| {
+                other.verdict == HandVerdict::Moves
+                    && other.relation != hand[at].relation
+                    && other.input.name().eq_ignore_ascii_case(&wanted)
+            });
+            let reason = match (taken, twin) {
+                (true, _) => Some(format!(
+                    "the name `{}` that {macro_name} would give `{}` is taken by another CTE or table of this model: dbt S2 leaves the CTE `{}`",
+                    plain_line(hand[at].input.name()),
+                    hand[at].input.describe(),
+                    plain_line(&hand[at].name)
+                )),
+                (false, Some(other)) => Some(format!(
+                    "`{}` and `{}` would both be imported as `{}`: dbt S2 leaves the CTEs `{}` and `{}`",
+                    hand[at].input.describe(),
+                    other.input.describe(),
+                    plain_line(hand[at].input.name()),
+                    plain_line(&hand[at].name),
+                    plain_line(&other.name)
+                )),
+                (false, None) => None,
+            };
+            if let Some(reason) = reason {
+                hand[at].verdict = HandVerdict::Left(reason);
+                changed = true;
+            }
+        }
+        if !changed {
+            return;
+        }
+    }
+}
+
+/// An input that the call does not import yet.
+struct NewEntry {
+    relation: String,
+    position: usize,
+}
+
+/// The inputs the call gets, in the order they stand in the file: the import CTEs that
+/// move, and the `ref`s of the body that get an import.
+fn gather_new_entries(
+    reads: &[Read],
+    plans: &[Plan],
+    moving: &[&HandImport],
+    call_imports: &[(String, String)],
+) -> Vec<NewEntry> {
+    let mut entries: Vec<NewEntry> = Vec::new();
+    let from_reads = reads
+        .iter()
+        .zip(plans)
+        .filter_map(|(read, plan)| match plan {
+            Plan::New { relation, .. } => Some(NewEntry {
+                relation: relation.clone(),
+                position: read.tag.start,
+            }),
+            _ => None,
+        });
+    let from_ctes = moving
+        .iter()
+        .filter(|import| {
+            !call_imports
+                .iter()
+                .any(|(_, relation)| *relation == import.relation)
+        })
+        .map(|import| NewEntry {
+            relation: import.relation.clone(),
+            position: import.def.start,
+        });
+    let mut all: Vec<NewEntry> = from_reads.chain(from_ctes).collect();
+    all.sort_by_key(|entry| entry.position);
+    for entry in all {
+        if !entries.iter().any(|known| known.relation == entry.relation) {
+            entries.push(entry);
+        }
+    }
+    entries
+}
+
+/// What the import CTEs that become entries need.
+struct Conversion<'c> {
+    moving: &'c [&'c HandImport],
+    written: Option<&'c [super::hand_imports::WrittenCte]>,
+    moved: &'c [usize],
+    call: Option<&'c Call>,
+    call_imports: &'c [(String, String)],
+    head: Option<&'c Result<Head, String>>,
+    order_of: &'c [String],
+    macro_name: &'c str,
+}
+
+/// One place for every import CTE that becomes an entry: they go together, because
+/// what joins them to the other CTEs depends on which of them go.
+fn convert_hand_imports(model: &Model, conversion: &Conversion) -> Vec<Place> {
+    let first = conversion.moving[0];
+    let leave_all = |reason: &str| -> Vec<Place> {
+        conversion
+            .moving
+            .iter()
+            .map(|import| left_place(model, import.name_at.start, reason.to_string()))
+            .collect()
+    };
+    let Some(written) = conversion.written else {
+        return leave_all(
+            "a CTE of this model is not written in this file: dbt S2 does not make its imports entries of the call",
+        );
+    };
+    let begin = match conversion.call.and_then(|call| call.comma) {
+        Some(comma) => CtesBegin::AfterCallComma(comma),
+        None => CtesBegin::AfterWith,
+    };
+    let mut edits: Vec<Rewrite> = plan_removals(written, conversion.moved, begin)
+        .into_iter()
+        .map(Rewrite::delete)
+        .collect();
+    let mut introduced: Vec<Introduced> = Vec::new();
+    for import in conversion.moving {
+        let name = target_name(import, conversion.call_imports);
+        let renamed = name != import.name;
+        for read in &import.reads {
+            let text = match (renamed, read.alias) {
+                (false, _) => continue,
+                (true, AliasOfRead::Aliased) => name.clone(),
+                (true, AliasOfRead::Bare) => {
+                    format!("{name} {} {}", model.word("as"), import.name)
+                }
+            };
+            edits.push(Rewrite::replace(read.at, text));
+        }
+        introduced.push(Introduced::HandImport {
+            name: import.name.clone(),
+            alias: match renamed {
+                true => HandAlias::Added,
+                false => HandAlias::Kept,
+            },
+        });
+        let in_call = conversion
+            .call_imports
+            .iter()
+            .any(|(_, relation)| *relation == import.relation);
+        let entry = match in_call {
+            true => Introduced::ReadThrough { name: name.clone() },
+            false => Introduced::Import { name: name.clone() },
+        };
+        if !introduced.contains(&entry) {
+            introduced.push(entry);
+        }
+        if in_call {
+            continue;
+        }
+        match conversion.head {
+            Some(Ok(head)) => {
+                let order = conversion
+                    .order_of
+                    .iter()
+                    .position(|relation| *relation == import.relation)
+                    .unwrap_or(0);
+                for rewrite in
+                    write_import(model, head, &import.input, &import.tag_text, order)
+                {
+                    if !edits.contains(&rewrite) {
+                        edits.push(rewrite);
+                    }
+                }
+            }
+            Some(Err(reason)) => return leave_all(reason),
+            None => return leave_all("dbt S2 found no place for the call"),
+        }
+    }
+    let names: Vec<String> = conversion
+        .moving
+        .iter()
+        .map(|import| format!("`{}`", plain_line(&import.name)))
+        .collect();
+    vec![Place {
+        finding: Finding::Hint,
+        rule: StyleRule::ImportsFirst,
+        shown_at: Some(first.name_at),
+        line: model.line_of(first.name_at.start),
+        what: format!(
+            "the import CTEs {} are entries of {}",
+            names.join(", "),
+            conversion.macro_name
+        ),
+        fixes: vec![PlacedFix {
+            title: format!(
+                "write the import CTEs as entries of {}",
+                conversion.macro_name
+            ),
+            edits,
+            introduced,
+        }],
+        blocked: None,
+        change: None,
+    }]
 }

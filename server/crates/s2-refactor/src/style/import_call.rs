@@ -67,6 +67,8 @@ pub(crate) struct Call {
     pub tag: TextSpan,
     pub list: ListShape,
     pub after: After,
+    /// The `,` after the call, when one follows it.
+    pub comma: Option<usize>,
 }
 
 /// The `{{ … }}` tags of the template that call the macro.
@@ -109,8 +111,14 @@ pub(crate) fn read_call(
         + after_name
         + inner[after_name..].find('(').ok_or(NotKnown::NotAList)?;
     let list = read_list(template, open_paren + 1, inner_end)?;
-    let after = read_after(template, tag.end);
-    Ok(Call { tag, list, after })
+    let (after, at) = read_after(template, tag.end);
+    let comma = (after == After::Comma).then_some(at);
+    Ok(Call {
+        tag,
+        list,
+        after,
+        comma,
+    })
 }
 
 /// The list in `template[from..to]` that is the whole of what stands between the
@@ -200,8 +208,9 @@ fn find_commas(template: &str, from: usize, to: usize) -> Vec<usize> {
     commas
 }
 
-/// What the file writes after the end of the tag, past white space and comments.
-fn read_after(template: &str, from: usize) -> After {
+/// What the file writes after the end of the tag, past white space and comments, and
+/// where.
+fn read_after(template: &str, from: usize) -> (After, usize) {
     let mut rest = &template[from..];
     loop {
         rest = rest.trim_start();
@@ -215,8 +224,9 @@ fn read_after(template: &str, from: usize) -> After {
             break;
         }
     }
+    let at = template.len() - rest.len();
     let lower = rest.get(..6).unwrap_or(rest).to_ascii_lowercase();
-    if rest.starts_with(',') {
+    let after = if rest.starts_with(',') {
         After::Comma
     } else if lower.starts_with("select")
         && !rest[6..].starts_with(|character: char| {
@@ -226,7 +236,8 @@ fn read_after(template: &str, from: usize) -> After {
         After::Select
     } else {
         After::Other
-    }
+    };
+    (after, at)
 }
 
 /// How one input is written as an entry of the list.

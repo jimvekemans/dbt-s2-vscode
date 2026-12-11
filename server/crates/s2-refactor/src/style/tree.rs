@@ -16,6 +16,14 @@ pub(crate) struct TableRead {
     pub name: TextSpan,
     /// The parts of the name, without quotes.
     pub parts: Vec<String>,
+    pub alias: AliasOfRead,
+}
+
+/// Whether a read of a table gives it an alias of its own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum AliasOfRead {
+    Aliased,
+    Bare,
 }
 
 /// What a derived table (a subquery in `from` or `join`) is and what it reads.
@@ -92,7 +100,7 @@ impl Visitor for Reader<'_> {
 
     fn pre_visit_table_factor(&mut self, factor: &TableFactor) -> ControlFlow<()> {
         match factor {
-            TableFactor::Table { name, .. } => {
+            TableFactor::Table { name, alias, .. } => {
                 let parts: Vec<String> = name
                     .0
                     .iter()
@@ -104,7 +112,15 @@ impl Visitor for Reader<'_> {
                 if parts.len() == name.0.len()
                     && let Some(at) = self.locate(name.span())
                 {
-                    self.tree.tables.push(TableRead { name: at, parts });
+                    let alias = match alias {
+                        Some(_) => AliasOfRead::Aliased,
+                        None => AliasOfRead::Bare,
+                    };
+                    self.tree.tables.push(TableRead {
+                        name: at,
+                        parts,
+                        alias,
+                    });
                 }
             }
             TableFactor::Derived {

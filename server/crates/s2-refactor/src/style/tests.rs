@@ -4,6 +4,7 @@
 mod decide;
 mod findings;
 mod golden;
+mod hand_imports;
 mod imports;
 mod pipeline;
 mod project_file;
