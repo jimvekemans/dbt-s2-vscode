@@ -50,7 +50,11 @@ export class LiveMode implements vscode.Disposable {
   ) {
     this.disposables.push(
       vscode.commands.registerCommand("dbtS2.goLive", () => this.withServer((s) => this.goLive(s))),
-      vscode.commands.registerCommand("dbtS2.goOffline", () => this.withServer((s) => this.goOffline(s))),
+      // Not held back by a live action that goes on: the server goes offline after a go-live it is still answering.
+      vscode.commands.registerCommand("dbtS2.goOffline", async () => {
+        const server = await this.projects.choose();
+        if (server) await this.goOffline(server);
+      }),
       vscode.commands.registerCommand("dbtS2.syncCatalog", () => this.withServer((s) => this.syncCatalog(s))),
       projects.onDidRestart(({ server, restart }) => void this.resumeLive(server, restart)),
     );
@@ -102,15 +106,17 @@ export class LiveMode implements vscode.Disposable {
    */
   private async resumeLive(server: ProjectServer, restart: number): Promise<void> {
     // No live action is held while the project is read: the user's Go live, Go offline or Sync go ahead, and the first two cancel this.
-    const read = await this.waitUntilRead(server);
-    const owed = this.projects.takeLiveBeforeRestart(server, restart);
-    if (!owed) return;
-    if (!read) return this.log(server, "stays offline after the restart: the project was not read.");
-    // Busy means the user is acting on the connection: the note is taken, so nothing resumes it later.
+    if (!(await this.waitUntilRead(server))) {
+      if (this.projects.takeLiveBeforeRestart(server, restart)) this.log(server, "stays offline after the restart: the project was not read.");
+      return;
+    }
     await this.once(server, async () => {
       try {
         if (server.status?.connection.phase === "live") return;
         const target = await server.request<ConnectionTarget>(CONNECTION_TARGET);
+        // Taken after the last wait, just before connecting: the user's choice until here wins.
+        const owed = this.projects.takeLiveBeforeRestart(server, restart);
+        if (!owed) return;
         const decision = resumeDecision(this.globalState.get<string[]>(CONSENTS, []), target, server.name, owed.liveOn, server.status?.connection.target ?? null);
         if (decision.kind === "other-target") return;
         if (decision.kind === "stay-offline") {
@@ -123,6 +129,8 @@ export class LiveMode implements vscode.Disposable {
         this.log(server, `stays offline after the restart: ${messageOf(error)}`);
       }
     });
+    // Busy, or it stopped early: nothing is owed to this restart any more.
+    this.projects.takeLiveBeforeRestart(server, restart);
   }
 
   /** True once the server has read the project; false when it could not, or not in five minutes. */
