@@ -1,0 +1,182 @@
+name: ci
+
+# What a change has to pass before it is merged: four lanes that run side by side, no secrets.
+#   extension  the TypeScript client: build, typecheck, unit tests
+#   rust-fast  rustfmt, matching versions, current third-party notices, shellcheck
+#   rust       clippy, the workspace tests, then the dbt-s2 binary on the CLI smoke and break-it suites
+#   dco        every commit of the pull request carries a Signed-off-by line (git commit -s)
+# Each lane runs the commands CONTRIBUTING.md lists, so a red lane reproduces on a laptop.
+# Left out on purpose: scripts/e2e.sh, which needs the packaged server (about an hour).
+on:
+  pull_request:
+    branches: [master]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  extension:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - name: Install
+        working-directory: extension
+        run: npm ci
+
+      - name: Build
+        working-directory: extension
+        run: npm run build
+
+      - name: Typecheck
+        working-directory: extension
+        run: npx tsc --noEmit
+
+      - name: Unit tests
+        working-directory: extension
+        run: npm test
+
+  rust-fast:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      CARGO_NET_GIT_FETCH_WITH_CLI: "true"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      # rustup does not install the toolchain that server/rust-toolchain.toml names by itself.
+      - name: Rust toolchain
+        run: (cd server && rustup toolchain install --profile minimal)
+
+      # The checks do not depend on each other: one run shows every one that fails.
+      - name: rustfmt
+        if: ${{ !cancelled() }}
+        working-directory: server
+        run: cargo fmt --all -- --check
+
+      - name: Versions match
+        if: ${{ !cancelled() }}
+        run: scripts/check-versions.sh
+
+      - name: shellcheck, errors only
+        if: ${{ !cancelled() }}
+        run: shellcheck -S error scripts/*.sh server/scripts/*.sh
+
+      - name: The third-party notices are current
+        if: ${{ !cancelled() }}
+        run: scripts/third-party-notices.py --check
+
+  rust:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      CARGO_NET_GIT_FETCH_WITH_CLI: "true"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Free disk space for the build
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup
+          df -h /
+
+      - name: Native build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends protobuf-compiler libprotobuf-dev
+
+      # Before the cache step: the pinned toolchain is part of the cache key.
+      - name: Rust toolchain
+        run: (cd server && rustup toolchain install --profile minimal)
+
+      # Only master saves the cache. A pull request reads it; a cache saved under a pull request's own
+      # ref is no use to any other pull request.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: server
+          cache-on-failure: true
+          save-if: ${{ github.ref == 'refs/heads/master' }}
+
+      - name: clippy
+        working-directory: server
+        run: env -u TMPDIR cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Workspace tests
+        working-directory: server
+        env:
+          DBT_ALLOW_EXPERIMENTAL_ADAPTERS: "true"
+        run: env -u TMPDIR cargo test --workspace
+
+      - name: The dbt-s2 binary
+        working-directory: server
+        run: env -u TMPDIR cargo build -p dbt-s2
+
+      - name: CLI smoke suite
+        env:
+          DBT_S2_BIN: server/target/debug/dbt-s2
+        run: .claude/skills/run-dbt-s2-vscode/smoke-cli.sh
+
+      - name: CLI break-it suite
+        run: server/scripts/breakit.sh
+
+  dco:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      # The whole history, so that the pull request's own commits can be listed: the checkout of a
+      # pull request is GitHub's merge commit, which nobody signed.
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Every commit is signed off
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          # Outside a pull request there is no base in the event: the commits master does not have.
+          base="${BASE_SHA:-$(git merge-base origin/master HEAD)}"
+          head="${HEAD_SHA:-HEAD}"
+          commits="$(git log --no-merges --format='%H%x09%an <%ae>' "$base..$head")"
+          checked=0 unsigned=0
+          while IFS=$'\t' read -r sha author; do
+            [ -n "$sha" ] || continue
+            case "$author" in *"[bot]"*) continue ;; esac # dependabot and the like
+            checked=$((checked + 1))
+            message="$(git log -1 --format=%B "$sha")"
+            if ! grep -Eq '^Signed-off-by: .+ <[^<>]+>[[:space:]]*$' <<<"$message"; then
+              [ "$unsigned" -gt 0 ] || echo "These commits have no Signed-off-by line:"
+              git log -1 --format='  %h  %s' "$sha"
+              unsigned=$((unsigned + 1))
+            fi
+          done <<<"$commits"
+          if [ "$unsigned" -gt 0 ]; then
+            echo
+            echo "Sign off the last commit with 'git commit --amend -s', or every commit of the branch with"
+            echo "'git rebase --signoff origin/master', and push again (git push --force-with-lease)."
+            exit 1
+          fi
+          echo "$checked commit(s) checked, all signed off."

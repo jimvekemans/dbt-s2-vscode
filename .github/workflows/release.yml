@@ -70,13 +70,15 @@ jobs:
           (cd server && rustup toolchain install --profile minimal)
           scripts/third-party-notices.py --check
 
-      - uses: actions/cache@v4
+      # Restore only. A tag run saves under its own ref, which no later run can read: each save cost
+      # about 70 s and 1.5 GB of the repository's 10 GB cache cap, and nothing ever restored it.
+      - uses: actions/cache/restore@v4
         with:
           path: ~/.cache/dbt-s2/bookworm/cargo
           key: cargo-${{ hashFiles('server/Cargo.lock') }}
           restore-keys: cargo-
 
-      - uses: actions/cache@v4
+      - uses: actions/cache/restore@v4
         with:
           path: |
             ~/.cache/dbt-s2/driver/gomodcache
