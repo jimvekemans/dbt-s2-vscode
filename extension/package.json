@@ -297,6 +297,16 @@
         "command": "dbtS2.refactorFile",
         "title": "Refactor File",
         "category": "dbt S2"
+      },
+      {
+        "command": "dbtS2.showRules",
+        "title": "Show Rules",
+        "category": "dbt S2"
+      },
+      {
+        "command": "dbtS2.createProjectFile",
+        "title": "Create dbt_s2.yml",
+        "category": "dbt S2"
       }
     ],
     "menus": {
@@ -392,6 +402,14 @@
         {
           "command": "dbtS2.refactorFile",
           "when": "dbtS2.editorInProject && resourceExtname == .sql && !dbtS2.editorScratch"
+        },
+        {
+          "command": "dbtS2.showRules",
+          "when": "dbtS2.active"
+        },
+        {
+          "command": "dbtS2.createProjectFile",
+          "when": "dbtS2.active"
         }
       ],
       "editor/context": [

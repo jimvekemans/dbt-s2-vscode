@@ -1,5 +1,7 @@
-// The six settings that name rules and values, sent to the server scope by scope. No `vscode` import: unit-tested.
+// The six settings that name rules and values, sent to the server scope by scope, and the file that Create dbt_s2.yml
+// writes. No `vscode` import: unit-tested.
 
+import * as fs from "node:fs";
 import type { RulesOptions } from "./generated/RulesOptions";
 
 /** The settings the server reads as places; every other setting stays with the editor. */
@@ -35,4 +37,38 @@ export function rulesOptions(inspect: (setting: string) => ScopedValues | undefi
     if (values?.workspaceFolderValue !== undefined) folder[setting] = values.workspaceFolderValue;
   }
   return workspaceFile ? { user, workspace, folder } : { user, workspace };
+}
+
+/** What *Create dbt_s2.yml* did, and the message that says so. */
+export interface CreateOutcome {
+  /** The file to open: the one written, or the one that was there. */
+  open: string;
+  message: string;
+}
+
+const baseName = (file: string): string => file.slice(Math.max(file.lastIndexOf("/"), file.lastIndexOf("\\")) + 1);
+
+/**
+ * Writes the starter file where the server says, and never over a file: a project file under
+ * any of its four names is opened instead, and so is one that appeared since the server looked.
+ * `writeNew` returns false when the file is there.
+ */
+export async function createProjectFile(
+  starter: { path: string; existing: string | null; text: string },
+  writeNew: (path: string, text: string) => Promise<boolean>,
+): Promise<CreateOutcome> {
+  if (starter.existing !== null) return { open: starter.existing, message: `${baseName(starter.existing)} is already there.` };
+  if (!(await writeNew(starter.path, starter.text))) return { open: starter.path, message: `${baseName(starter.path)} is already there.` };
+  return { open: starter.path, message: `Created ${baseName(starter.path)}: every rule and value as it is in force now.` };
+}
+
+/** Writes `text` to `path` unless a file is there: false then. */
+export async function writeNewFile(path: string, text: string): Promise<boolean> {
+  try {
+    await fs.promises.writeFile(path, text, { flag: "wx" });
+    return true;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "EEXIST") return false;
+    throw error;
+  }
 }

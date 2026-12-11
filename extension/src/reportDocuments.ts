@@ -36,12 +36,15 @@ export class ReportDocuments implements vscode.TextDocumentContentProvider, vsco
     return this.texts.get(uri.toString()) ?? "";
   }
 
-  /** `projectDir`: where the report's project-relative and `file:` links point. */
-  async show(title: string, markdown: string, projectDir: string): Promise<void> {
+  /**
+   * `projectDir`: where the report's project-relative and `file:` links point. A document with
+   * texts of the project in it (`openLinks: false`) is shown as it is: no text of it is a link.
+   */
+  async show(title: string, markdown: string, projectDir: string, options: { openLinks: boolean } = { openLinks: true }): Promise<void> {
     const dir = path.join(this.storageDir, "reports");
     await fs.promises.mkdir(dir, { recursive: true });
     const file = path.join(dir, `${title.replace(/\s*[\\/:*?"<>|]+\s*/g, " ")}.md`);
-    await fs.promises.writeFile(file, openableLinks(markdown, projectDir, dir));
+    await fs.promises.writeFile(file, options.openLinks ? openableLinks(markdown, projectDir, dir) : markdown);
     await vscode.commands.executeCommand("markdown.showPreview", vscode.Uri.file(file));
   }
 

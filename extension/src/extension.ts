@@ -13,6 +13,7 @@ import { ReportDocuments } from "./reportDocuments";
 import { Checks } from "./check";
 import { QueryPlan } from "./plan";
 import { FileRefactorings } from "./refactorFile";
+import { registerRules } from "./rules";
 import { ResultsPanel } from "./resultsPanel";
 import { RunTargets } from "./runTarget";
 import { StatusBar } from "./status";
@@ -60,6 +61,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<DbtS2A
     new CompiledSqlViews(projects),
     registerImpact(projects, reports),
     registerLint(context.extension, projects, reports),
+    registerRules(projects, reports),
   );
   await projects.discover();
   return { projects, changes, runs, refactors };
