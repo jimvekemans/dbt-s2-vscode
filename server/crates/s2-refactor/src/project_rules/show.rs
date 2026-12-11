@@ -146,6 +146,100 @@ fn name_the_project(project: &str) -> String {
     }
 }
 
+/// What someone set in a place since `before`, though a more specific place names it:
+/// one sentence for each rule or value, that says so and who wins.
+pub fn describe_what_changes_nothing(
+    before: &RulesInForce,
+    now: &RulesInForce,
+    project: &str,
+) -> Vec<String> {
+    let project = name_the_project(project);
+    let mut sentences = Vec::new();
+    for rule in ProjectRule::all() {
+        let is = now.rule(rule);
+        let stays = format!("stays {}", is.value().id());
+        sentences.extend(describe_overruled_changes(
+            rule.id(),
+            &stays,
+            &project,
+            before.rule(rule),
+            is,
+        ));
+    }
+    let stays = "stays as it is";
+    sentences.extend(describe_overruled_changes(
+        ValueName::FinalCte.id(),
+        stays,
+        &project,
+        before.final_cte(),
+        now.final_cte(),
+    ));
+    sentences.extend(describe_overruled_changes(
+        ValueName::Imports.id(),
+        stays,
+        &project,
+        before.imports(),
+        now.imports(),
+    ));
+    sentences.extend(describe_overruled_changes(
+        ValueName::RemoveCommentsStartingWith.id(),
+        stays,
+        &project,
+        before.remove_comments_starting_with(),
+        now.remove_comments_starting_with(),
+    ));
+    sentences.extend(describe_overruled_changes(
+        ValueName::AvoidFunctions.id(),
+        stays,
+        &project,
+        before.avoid_functions(),
+        now.avoid_functions(),
+    ));
+    sentences
+}
+
+/// A sentence for each place that names `what` differently than before and is not the
+/// one in force.
+fn describe_overruled_changes<T: Clone + PartialEq>(
+    what: &str,
+    stays: &str,
+    project: &str,
+    was: &InForce<T>,
+    is: &InForce<T>,
+) -> Vec<String> {
+    let winner = is.place().kind();
+    let (names, wins) = match winner.is_plural() {
+        true => (
+            format!("{} name it", winner.describe()),
+            "they win".to_string(),
+        ),
+        false => (
+            format!("{} names it", winner.describe()),
+            format!("{} wins", describe_as_winner(winner)),
+        ),
+    };
+    let overruled = is.said().len().saturating_sub(1);
+    is.said()[..overruled]
+        .iter()
+        .filter(|said| {
+            was.said_by(said.place.kind())
+                .is_none_or(|before| before.value != said.value)
+        })
+        .map(|said| {
+            let place = said.place.kind().describe();
+            format!("`{what}` {stays} in {project}: {names}, and {wins} over {place}.")
+        })
+        .collect()
+}
+
+/// How a sentence names the place that wins, where the place was named just before.
+fn describe_as_winner(kind: PlaceKind) -> String {
+    match kind {
+        PlaceKind::ProjectFile(_) => "the project file".to_string(),
+        other => other.describe().to_string(),
+    }
+}
+
 /// `Each rule takes its state …: built in, then your user settings, then dbt_s2.yml.`
 fn describe_order(rules: &RulesInForce) -> String {
     let mut places: Vec<PlaceKind> = Vec::new();

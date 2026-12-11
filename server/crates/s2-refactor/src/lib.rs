@@ -45,10 +45,11 @@ pub use find::find_thing;
 pub use ports::{OpenModel, ProjectFiles, RenderFailure, RenderModel, World};
 pub use project_rules::{
     InForce, NotRead, Place, PlaceKind, PlaceRules, ProjectFileName, ProjectFileRead,
-    ProjectRule, RuleGroup, RuleState, RulesInForce, RulesProblem, Said,
-    SettingsFileError, ValueName, ValuePlaces, describe_rule_in_force,
-    describe_rules_from, describe_rules_plainly, describe_show_rules,
-    find_project_files, find_settings_json, is_rule_setting, read_project_file_in,
+    ProjectFileTurnOff, ProjectRule, RuleGroup, RuleState, RulesInForce, RulesProblem,
+    Said, SettingsFileError, TurnOffRefusal, ValueName, ValuePlaces,
+    describe_rule_in_force, describe_rules_from, describe_rules_plainly,
+    describe_show_rules, describe_what_changes_nothing, find_project_files,
+    find_settings_json, is_rule_setting, plan_turn_off, read_project_file_in,
     read_project_name, read_settings_json, read_settings_scope, select_rule_settings,
     write_project_file,
 };

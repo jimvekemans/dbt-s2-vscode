@@ -57,6 +57,9 @@ pub struct RulesShown {
     pub in_force: RulesInForce,
     /// What the texts call the project.
     pub project: String,
+    /// What someone set that a more specific place overrules, since the rules were read
+    /// before: told to the client once, and not kept.
+    pub changes_nothing: Vec<String>,
 }
 
 fn to_lsp_range(range: TextRange) -> Range {

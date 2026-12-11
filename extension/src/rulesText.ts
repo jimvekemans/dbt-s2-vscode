@@ -72,3 +72,30 @@ export async function writeNewFile(path: string, text: string): Promise<boolean>
     throw error;
   }
 }
+
+/** Where *Turn off* writes the rule: the project file, or the workspace's `dbtS2.rules`. */
+export type TurnOffPlace = "projectFile" | "workspace";
+
+export function readTurnOffPlace(argument: unknown): TurnOffPlace | undefined {
+  return argument === "projectFile" || argument === "workspace" ? argument : undefined;
+}
+
+/**
+ * `dbtS2.rules` of the workspace with `rule` off, and every other rule as it was. What the
+ * workspace holds that is no object of states is replaced: it was no setting to keep.
+ */
+export function withRuleOff(workspaceValue: unknown, rule: string): Record<string, unknown> {
+  const current = typeof workspaceValue === "object" && workspaceValue !== null && !Array.isArray(workspaceValue) ? workspaceValue : {};
+  return { ...current, [rule]: "off" };
+}
+
+export const SHOW_RULES_BUTTON = "Show Rules";
+
+/** The server's sentence about a setting that changes nothing, once, with *Show Rules* to say who wins. */
+export async function sayThatNothingChanges(
+  message: string,
+  show: (message: string, ...buttons: string[]) => PromiseLike<string | undefined>,
+  showRules: () => PromiseLike<unknown> | void,
+): Promise<void> {
+  if ((await show(message, SHOW_RULES_BUTTON)) === SHOW_RULES_BUTTON) await showRules();
+}

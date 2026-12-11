@@ -106,6 +106,13 @@ pub mod method {
     /// written in the house style, as the edit the preview shows, with the proof and
     /// the report. Nothing is written.
     pub const REFACTOR_FILE: &str = "dbtS2/refactorFile";
+    /// Notification, server to client: [`super::SettingChangesNothing`], when someone set
+    /// a rule or a value in a place and a more specific place names it. Once per change.
+    pub const SETTING_CHANGES_NOTHING: &str = "dbtS2/settingChangesNothing";
+    /// [`super::TurnOffRuleParams`] → [`super::TurnOffRuleResult`]: the edit of the
+    /// project file that makes it say `<rule>: off`, against the text that is saved.
+    /// Fails for a rule that does not exist, and for a file it does not edit.
+    pub const TURN_OFF_RULE: &str = "dbtS2/turnOffRule";
     /// Notification, client to server: [`super::RulesOptions`], at every change of one
     /// of the six settings that name rules and values. The rules in force are read
     /// again: the lint runs again, open files are analysed again.
@@ -162,6 +169,9 @@ pub mod command {
     /// Arguments: the model file's URI. The lens of a model with something to change in
     /// its style, and the Refactor File command.
     pub const REFACTOR_FILE: &str = "dbtS2.refactorFile";
+    /// Arguments: a rule's name, and `projectFile` or `workspace`. The code actions that
+    /// turn the rule of a finding off for the project or in the workspace's settings.
+    pub const TURN_OFF_RULE: &str = "dbtS2.turnOffRule";
     /// No arguments: the project of the active editor. The Command Palette.
     pub const SHOW_RULES: &str = "dbtS2.showRules";
     /// No arguments: the project of the active editor. The Command Palette.
@@ -1491,6 +1501,29 @@ pub struct RuleExplanation {
     pub text: String,
 }
 
+/// A setting that changes nothing, said in a sentence; the client offers *Show Rules*.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "SettingChangesNothing.ts")]
+pub struct SettingChangesNothing {
+    pub message: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "TurnOffRuleParams.ts")]
+pub struct TurnOffRuleParams {
+    pub rule: String,
+}
+
+/// The edit of the project file that turns a rule off.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "TurnOffRuleResult.ts")]
+pub struct TurnOffRuleResult {
+    /// The file is not there yet: it is created first, and the edit is its text.
+    pub creates_the_file: bool,
+    pub edit: PlannedEdit,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export_to = "RefactorFileParams.ts")]
 pub struct RefactorFileParams {
@@ -1722,6 +1755,9 @@ pub fn export_typescript(out_dir: &Path) -> Result<(), ts_rs::ExportError> {
     RulesOptions::export_all(&config)?;
     ShowRulesResult::export_all(&config)?;
     ProjectFileStarter::export_all(&config)?;
+    SettingChangesNothing::export_all(&config)?;
+    TurnOffRuleParams::export_all(&config)?;
+    TurnOffRuleResult::export_all(&config)?;
     TextAnalysedParams::export_all(&config)?;
     ChunkPlanParams::export_all(&config)?;
     ChunkPlanView::export_all(&config)?;
@@ -1775,6 +1811,8 @@ fn render_method_names() -> String {
         ("CHUNK_PLAN", method::CHUNK_PLAN),
         ("EXPLAIN_RULE", method::EXPLAIN_RULE),
         ("REFACTOR_FILE", method::REFACTOR_FILE),
+        ("SETTING_CHANGES_NOTHING", method::SETTING_CHANGES_NOTHING),
+        ("TURN_OFF_RULE", method::TURN_OFF_RULE),
         ("RULES_OPTIONS", method::RULES_OPTIONS),
         ("SHOW_RULES", method::SHOW_RULES),
         ("PROJECT_FILE_STARTER", method::PROJECT_FILE_STARTER),
@@ -1791,6 +1829,7 @@ fn render_method_names() -> String {
         ("SHOW_CHUNK_PLAN_COMMAND", command::SHOW_CHUNK_PLAN),
         ("EXPLAIN_RULE_COMMAND", command::EXPLAIN_RULE),
         ("REFACTOR_FILE_COMMAND", command::REFACTOR_FILE),
+        ("TURN_OFF_RULE_COMMAND", command::TURN_OFF_RULE),
         ("SHOW_RULES_COMMAND", command::SHOW_RULES),
         ("CREATE_PROJECT_FILE_COMMAND", command::CREATE_PROJECT_FILE),
         ("BUILD_MODEL_COMMAND", command::BUILD_MODEL),

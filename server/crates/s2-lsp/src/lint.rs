@@ -394,8 +394,51 @@ pub fn prepare_chunk_lens(
     })
 }
 
-/// One action per lint finding among the diagnostics: open its rule's explanation.
+/// One action per finding among the diagnostics: open its rule's explanation.
 pub fn prepare_explain_actions(diagnostics: &[Diagnostic]) -> Vec<CodeActionOrCommand> {
+    find_rules_of(diagnostics)
+        .map(|(diagnostic, id, title)| {
+            prepare_rule_action(diagnostic, title, command::EXPLAIN_RULE, vec![id])
+        })
+        .collect()
+}
+
+/// Two actions per finding, the last of the light bulb: turn its rule off for the project
+/// (its file, `project_file` as it is read, `dbt_s2.yml` when there is none) or in the
+/// workspace's settings.
+pub fn prepare_turn_off_actions(
+    diagnostics: &[Diagnostic],
+    project_file: &str,
+) -> Vec<CodeActionOrCommand> {
+    let mut actions = Vec::new();
+    for (diagnostic, id, _) in find_rules_of(diagnostics) {
+        let places = [
+            (
+                format!("Turn off {id} for this project ({project_file})"),
+                "projectFile",
+            ),
+            (
+                format!("Turn off {id} in this workspace's settings"),
+                "workspace",
+            ),
+        ];
+        for (title, place) in places {
+            actions.push(prepare_rule_action(
+                diagnostic,
+                title,
+                command::TURN_OFF_RULE,
+                vec![id, place],
+            ));
+        }
+    }
+    actions
+}
+
+/// The findings of a rule among the diagnostics, with the rule's id and the title of its
+/// explanation.
+fn find_rules_of(
+    diagnostics: &[Diagnostic],
+) -> impl Iterator<Item = (&Diagnostic, &'static str, String)> {
     diagnostics
         .iter()
         .filter(|diagnostic| diagnostic.source.as_deref() == Some(SOURCE))
@@ -403,25 +446,38 @@ pub fn prepare_explain_actions(diagnostics: &[Diagnostic]) -> Vec<CodeActionOrCo
             let NumberOrString::String(code) = diagnostic.code.as_ref()? else {
                 return None;
             };
-            let (id, title) = match Rule::ALL.into_iter().find(|rule| rule.id() == code)
-            {
-                Some(rule) => (rule.id(), describe_explain_action(rule)),
+            match Rule::ALL.into_iter().find(|rule| rule.id() == code) {
+                Some(rule) => {
+                    Some((diagnostic, rule.id(), describe_explain_action(rule)))
+                }
                 None => {
                     let rule = StyleRule::parse(code)?;
-                    (rule.id(), rule.describe_explain_action())
+                    Some((diagnostic, rule.id(), rule.describe_explain_action()))
                 }
-            };
-            Some(CodeActionOrCommand::CodeAction(CodeAction {
-                title: title.clone(),
-                kind: Some(CodeActionKind::QUICKFIX),
-                diagnostics: Some(vec![diagnostic.clone()]),
-                command: Some(Command {
-                    title,
-                    command: command::EXPLAIN_RULE.to_string(),
-                    arguments: Some(vec![serde_json::Value::String(id.to_string())]),
-                }),
-                ..CodeAction::default()
-            }))
+            }
         })
-        .collect()
+}
+
+fn prepare_rule_action(
+    diagnostic: &Diagnostic,
+    title: String,
+    command_name: &str,
+    arguments: Vec<&str>,
+) -> CodeActionOrCommand {
+    CodeActionOrCommand::CodeAction(CodeAction {
+        title: title.clone(),
+        kind: Some(CodeActionKind::QUICKFIX),
+        diagnostics: Some(vec![diagnostic.clone()]),
+        command: Some(Command {
+            title,
+            command: command_name.to_string(),
+            arguments: Some(
+                arguments
+                    .into_iter()
+                    .map(|argument| serde_json::Value::String(argument.to_string()))
+                    .collect(),
+            ),
+        }),
+        ..CodeAction::default()
+    })
 }

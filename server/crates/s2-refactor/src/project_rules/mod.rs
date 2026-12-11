@@ -9,6 +9,7 @@ mod settings;
 mod settings_json;
 mod show;
 mod starter;
+mod turn_off;
 
 #[cfg(test)]
 pub(crate) mod tests;
@@ -27,6 +28,7 @@ pub use settings::{is_rule_setting, read_settings_scope, select_rule_settings};
 pub use settings_json::{SettingsFileError, find_settings_json, read_settings_json};
 pub use show::{
     describe_rule_in_force, describe_rules_from, describe_rules_plainly,
-    describe_show_rules,
+    describe_show_rules, describe_what_changes_nothing,
 };
 pub use starter::write_project_file;
+pub use turn_off::{ProjectFileTurnOff, TurnOffRefusal, plan_turn_off};

@@ -23,8 +23,8 @@ use s2_project::{
     NodeId, ProjectError, ProjectSource, SourceColumns, gather_declared_schemas,
 };
 use s2_refactor::{
-    PlaceKind, ProjectFileRead, RulesInForce, read_project_file_in, read_project_name,
-    read_settings_scope,
+    PlaceKind, ProjectFileRead, RulesInForce, describe_what_changes_nothing,
+    read_project_file_in, read_project_name, read_settings_scope,
 };
 use s2_warehouse::ConnectionDetails;
 
@@ -200,6 +200,7 @@ pub fn spawn_worker(
                 style: StyleState::default(),
                 project_file: ProjectFileRead::default(),
                 problems_logged: BTreeSet::new(),
+                rules_loaded: false,
                 lint_base: None,
                 buffers: BTreeMap::new(),
                 served_lint: std::sync::Mutex::new(BTreeMap::new()),
@@ -233,6 +234,8 @@ struct Worker {
     project_file: ProjectFileRead,
     /// Problems of the settings already written to the log.
     problems_logged: BTreeSet<String>,
+    /// The project file was read once: what changes from now on is somebody's change.
+    rules_loaded: bool,
     /// The last index run: what was linted, and the diagnostics besides the lint's.
     lint_base: Option<(Analysis, BTreeMap<String, Vec<Diagnostic>>)>,
     /// Open files by URI: the newest text, and whether it still waits for analysis.
@@ -891,10 +894,19 @@ impl Worker {
             }
         }
         self.skipped_rules = in_force.checks_off();
+        let project = read_project_name(&self.options.project_root());
+        // Only once the project file was read, the changes that follow are somebody's.
+        let changes_nothing = match self.rules_loaded {
+            true => {
+                describe_what_changes_nothing(&self.style.rules, &in_force, &project)
+            }
+            false => Vec::new(),
+        };
         self.style.rules = in_force.clone();
         let shown = RulesShown {
             in_force,
-            project: read_project_name(&self.options.project_root()),
+            project,
+            changes_nothing,
         };
         let _ = self.events.send(WorkerEvent::Rules(Box::new(shown)));
     }
@@ -938,6 +950,7 @@ impl Worker {
     fn reload_style_file(&mut self) {
         self.project_file = read_project_file_in(&self.options.project_root());
         self.apply_rules();
+        self.rules_loaded = true;
     }
 
     /// The lint again on the last index run, without compiling anything.

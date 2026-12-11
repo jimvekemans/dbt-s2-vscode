@@ -5,6 +5,7 @@ mod model;
 mod robust;
 mod settings;
 mod texts;
+mod turn_off;
 
 use crate::tests::vault::fixtures;
 

@@ -76,10 +76,12 @@ pub(crate) enum RefactorAsk {
     File {
         uri: String,
     },
-    /// `fixes` are the quick fixes the main thread answers itself.
+    /// `fixes` are the quick fixes the main thread answers itself, `turn_offs` the actions
+    /// that turn a rule off: the last of the answer.
     CodeActions {
         params: CodeActionParams,
         fixes: Vec<CodeActionOrCommand>,
+        turn_offs: Vec<CodeActionOrCommand>,
     },
 }
 
@@ -263,7 +265,11 @@ pub(crate) fn answer_refactor(
         RefactorAsk::RenameFiles(renames) => {
             answer_file_renames(job, &world, &files, renames)
         }
-        RefactorAsk::CodeActions { params, fixes } => {
+        RefactorAsk::CodeActions {
+            params,
+            fixes,
+            turn_offs,
+        } => {
             let mut answer = fixes.clone();
             if let Some(relative) =
                 relative_of(index, params.text_document.uri.as_str())
@@ -276,6 +282,7 @@ pub(crate) fn answer_refactor(
                     &world, &files, &relative, params, &styled,
                 ));
             }
+            answer.extend(turn_offs.iter().cloned());
             RefactorOutcome::answer(job.id.clone(), answer)
         }
         RefactorAsk::File { uri } => {
@@ -308,8 +315,11 @@ fn find_unread_save(
 /// quick fixes alone.
 fn answer_unreadable(job: &RefactorJob, refusal: &Refusal) -> RefactorOutcome {
     match &job.ask {
-        RefactorAsk::CodeActions { fixes, .. } => {
-            RefactorOutcome::answer(job.id.clone(), fixes)
+        RefactorAsk::CodeActions {
+            fixes, turn_offs, ..
+        } => {
+            let all: Vec<_> = fixes.iter().chain(turn_offs).cloned().collect();
+            RefactorOutcome::answer(job.id.clone(), all)
         }
         _ => RefactorOutcome::refuse(job.id.clone(), refusal),
     }

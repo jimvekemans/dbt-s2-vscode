@@ -32,12 +32,13 @@ import type { EditorOptions } from "./generated/EditorOptions";
 import type { FormatDocumentParams } from "./generated/FormatDocumentParams";
 import type { FormatDocumentResult } from "./generated/FormatDocumentResult";
 import type { ChangePlacesParams } from "./generated/ChangePlacesParams";
-import { CHANGE_PLACES, EDITOR_OPTIONS, FORMAT_DOCUMENT, INSTALL_PACKAGES, RULES_OPTIONS, SCRATCH_RUN_PROGRESS, STATUS, TEXT_ANALYSED } from "./generated/methods";
+import { CHANGE_PLACES, EDITOR_OPTIONS, FORMAT_DOCUMENT, INSTALL_PACKAGES, RULES_OPTIONS, SCRATCH_RUN_PROGRESS, SETTING_CHANGES_NOTHING, SHOW_RULES_COMMAND, STATUS, TEXT_ANALYSED } from "./generated/methods";
+import type { SettingChangesNothing } from "./generated/SettingChangesNothing";
 import type { ScratchRunProgress } from "./generated/ScratchRunProgress";
 import type { StatusParams } from "./generated/StatusParams";
 import { formatReaction, SaveWindow } from "./format";
 import { EDITOR_SETTINGS, editorOptions, initializationOptions } from "./initOptions";
-import { RULE_SETTINGS, rulesOptions } from "./rulesText";
+import { RULE_SETTINGS, rulesOptions, sayThatNothingChanges } from "./rulesText";
 import { PanelTabs } from "./panelTabs";
 import {
   PROJECT_YAML_TO_SERVER,
@@ -380,6 +381,12 @@ export class ProjectServer implements vscode.Disposable {
     });
     client.onNotification(SCRATCH_RUN_PROGRESS, (params: ScratchRunProgress) => {
       if (generation === this.generation) this.progressed.fire(params);
+    });
+    client.onNotification(SETTING_CHANGES_NOTHING, (params: SettingChangesNothing) => {
+      if (generation !== this.generation) return;
+      this.output.appendLine(`[dbt S2] ${this.name}: ${params.message}`);
+      const show = (message: string, ...buttons: string[]) => vscode.window.showInformationMessage(message, ...buttons);
+      void sayThatNothingChanges(params.message, show, () => vscode.commands.executeCommand(SHOW_RULES_COMMAND, this.projectDir));
     });
     client.onNotification(CHANGE_PLACES, (params: ChangePlacesParams) => {
       if (generation !== this.generation) return;

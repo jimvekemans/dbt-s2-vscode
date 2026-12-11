@@ -74,7 +74,9 @@ use crate::format::{
     prepare_sqlfmt_command,
 };
 use crate::hover::{HoverInput, Problems, describe_declared_name, find_card};
-use crate::lint::{prepare_chunk_lens, prepare_explain_actions};
+use crate::lint::{
+    prepare_chunk_lens, prepare_explain_actions, prepare_turn_off_actions,
+};
 use crate::live::{
     LiveState, MetaCommand, describe_connection_target, find_target, prepare_response,
     spawn_meta_worker,
@@ -104,10 +106,11 @@ use crate::protocol::{
     DocumentPosition, EditorOptions, ExplainRuleParams, FileLocation,
     FormatDocumentParams, FormatDocumentResult, GoLiveParams, ImpactReportParams,
     MapDirection, MapRangeParams, MappedRanges, NeighbourhoodParams, NoLineage,
-    NoLineageReason, PlaceholderInfo, PreviewParams, ProjectFileStarter,
-    RefactorFileParams, RuleExplanation, RulesOptions, ShowRulesResult, StatementLog,
-    StatusParams, StatusPhase, TextAnalysedOutcome, TextAnalysedParams, TextPosition,
-    TextRange, TraceLevelParams, command, method,
+    NoLineageReason, PlaceholderInfo, PlannedEdit, PreviewParams, ProjectFileStarter,
+    RefactorFileParams, RuleExplanation, RulesOptions, SettingChangesNothing,
+    ShowRulesResult, StatementLog, StatusParams, StatusPhase, TextAnalysedOutcome,
+    TextAnalysedParams, TextPosition, TextRange, TraceLevelParams, TurnOffRuleParams,
+    TurnOffRuleResult, command, method,
 };
 use crate::reading::{
     ModelView, OnScreen, gather_colours, gather_document_links, gather_folding_ranges,
@@ -1354,7 +1357,16 @@ fn apply_event(connection: &Connection, state: &mut State, event: WorkerEvent) {
         WorkerEvent::Refactored(outcome) => {
             apply_refactored(connection, state, *outcome)
         }
-        WorkerEvent::Rules(shown) => state.rules = Some(shown),
+        WorkerEvent::Rules(mut shown) => {
+            for message in std::mem::take(&mut shown.changes_nothing) {
+                let method = method::SETTING_CHANGES_NOTHING.to_string();
+                send(
+                    connection,
+                    Notification::new(method, SettingChangesNothing { message }),
+                );
+            }
+            state.rules = Some(shown);
+        }
         WorkerEvent::Published {
             analysis,
             diagnostics,
@@ -1553,6 +1565,10 @@ fn dispatch(
         method::EXPLAIN_RULE => {
             let params: ExplainRuleParams = parse(request)?;
             return explain_rule(&params.rule, state.rules.as_deref());
+        }
+        method::TURN_OFF_RULE => {
+            let params: TurnOffRuleParams = parse(request)?;
+            return turn_off_rule(state, &params.rule);
         }
         method::SHOW_RULES => return show_rules(state),
         method::PROJECT_FILE_STARTER => return prepare_project_file_starter(state),
@@ -1792,6 +1808,30 @@ fn explain_rule(name: &str, rules: Option<&crate::style::RulesShown>) -> Answer 
         .collect();
     let message = format!("unknown rule {name:?}; the rules are: {}", known.join(", "));
     Err(Refusal::Plain(ErrorCode::InvalidParams, message))
+}
+
+/// The edit of the project file that turns the rule off, against the saved text.
+fn turn_off_rule(state: &State, name: &str) -> Answer {
+    let shown = rules_read(state)?;
+    let Some(rule) = s2_refactor::ProjectRule::parse(name) else {
+        let known = s2_refactor::ProjectRule::ids().join(", ");
+        let message = format!("unknown rule {name:?}; the rules are: {known}");
+        return Err(Refusal::Plain(ErrorCode::InvalidParams, message));
+    };
+    let read = s2_refactor::read_project_file_in(&state.root);
+    let planned = s2_refactor::plan_turn_off(&read, &shown.in_force, rule).map_err(
+        |refusal| Refusal::Plain(ErrorCode::InvalidParams, refusal.to_string()),
+    )?;
+    let path = state.root.join(planned.file.as_str());
+    let range = crate::analysis::range_of(&SqlText::new(&read.text), planned.replaces);
+    reply(TurnOffRuleResult {
+        creates_the_file: planned.creates_the_file,
+        edit: PlannedEdit {
+            uri: crate::paths::uri_from_path(&path),
+            range,
+            new_text: planned.text,
+        },
+    })
 }
 
 /// *Show Rules* of the project, as the worker read the rules last.
@@ -3986,8 +4026,19 @@ fn read_refactor_ask(
             let uri = &params.text_document.uri;
             let mut fixes =
                 prepare_fix_actions(state, uri, &params.context.diagnostics);
+            let project_file = state
+                .rules
+                .as_deref()
+                .and_then(|shown| shown.in_force.project_file_name())
+                .map_or(s2_refactor::PROJECT_FILE_NAME, |name| name.as_str());
             fixes.extend(prepare_explain_actions(&params.context.diagnostics));
-            RefactorAsk::CodeActions { params, fixes }
+            let turn_offs =
+                prepare_turn_off_actions(&params.context.diagnostics, project_file);
+            RefactorAsk::CodeActions {
+                params,
+                fixes,
+                turn_offs,
+            }
         }
     };
     let uri = match &ask {
@@ -4075,8 +4126,11 @@ fn answer_without_project(id: RequestId, ask: RefactorAsk, why: String) -> Respo
             Response::new_err(id, ErrorCode::RequestFailed as i32, why)
         }
         RefactorAsk::RenameFiles(_) => Response::new_ok(id, Value::Null),
-        RefactorAsk::CodeActions { fixes, .. } => {
-            Response::new_ok(id, serde_json::to_value(fixes).unwrap_or_default())
+        RefactorAsk::CodeActions {
+            fixes, turn_offs, ..
+        } => {
+            let all: Vec<_> = fixes.into_iter().chain(turn_offs).collect();
+            Response::new_ok(id, serde_json::to_value(all).unwrap_or_default())
         }
     }
 }

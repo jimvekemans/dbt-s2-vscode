@@ -3,7 +3,16 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { test } from "node:test";
-import { createProjectFile, rulesOptions, RULE_SETTINGS, writeNewFile, type ScopedValues } from "../src/rulesText";
+import {
+  createProjectFile,
+  readTurnOffPlace,
+  rulesOptions,
+  RULE_SETTINGS,
+  sayThatNothingChanges,
+  withRuleOff,
+  writeNewFile,
+  type ScopedValues,
+} from "../src/rulesText";
 
 const read = (relative: string) => fs.readFileSync(new URL(relative, import.meta.url), "utf8");
 const manifest = () => JSON.parse(read("../../package.json"));
@@ -121,4 +130,55 @@ test("create_never_overwrites_a_project_file", async () => {
   assert.deepEqual(second, { open: dashed, message: "dbt-s2.yaml is already there." });
   assert.deepEqual(fs.readdirSync(other), ["dbt-s2.yaml"]);
   assert.equal(fs.readFileSync(dashed, "utf8"), "# theirs\n");
+});
+
+test("turning_a_rule_off_in_the_workspace_keeps_the_other_rules", () => {
+  assert.deepEqual(withRuleOff({ "alias-as": "on", "join-type": "on" }, "join-type"), { "alias-as": "on", "join-type": "off" });
+  assert.deepEqual(withRuleOff(undefined, "select-star"), { "select-star": "off" });
+  // What is no object of states is no setting to keep.
+  assert.deepEqual(withRuleOff(["join-type"], "select-star"), { "select-star": "off" });
+  assert.deepEqual(withRuleOff("off", "select-star"), { "select-star": "off" });
+  const kept = { coalesce: "fix" };
+  withRuleOff(kept, "join-type");
+  assert.deepEqual(kept, { coalesce: "fix" }, "the setting that was read is not changed");
+  assert.equal(readTurnOffPlace("projectFile"), "projectFile");
+  assert.equal(readTurnOffPlace("workspace"), "workspace");
+  assert.equal(readTurnOffPlace("user"), undefined);
+  assert.equal(readTurnOffPlace(undefined), undefined);
+});
+
+test("a_setting_that_changes_nothing_is_said_once", async () => {
+  const sentence = "`select-star` stays on in shop: dbt_s2.yml names it, and the project file wins over your user settings.";
+  const shown: { message: string; buttons: string[] }[] = [];
+  let opened = 0;
+  const answering = (answer: string | undefined) => async (message: string, ...buttons: string[]) => {
+    shown.push({ message, buttons });
+    return answer;
+  };
+  await sayThatNothingChanges(sentence, answering("Show Rules"), () => void opened++);
+  assert.deepEqual(shown, [{ message: sentence, buttons: ["Show Rules"] }], "one message, with Show Rules");
+  assert.equal(opened, 1, "Show Rules was asked for");
+  await sayThatNothingChanges(sentence, answering(undefined), () => void opened++);
+  assert.equal(shown.length, 2, "one message for each notice");
+  assert.equal(opened, 1, "a dismissed message opens nothing");
+});
+
+test("the_project_file_schema_names_every_rule_and_every_file_name", () => {
+  const loaded = manifest();
+  const validation = loaded.contributes.yamlValidation;
+  assert.deepEqual(validation, [
+    { fileMatch: ["dbt_s2.yml", "dbt_s2.yaml", "dbt-s2.yml", "dbt-s2.yaml"], url: "./schemas/dbt_s2.schema.json" },
+  ]);
+  const schema = JSON.parse(read("../../schemas/dbt_s2.schema.json"));
+  const setting = loaded.contributes.configuration.properties["dbtS2.rules"].properties;
+  assert.deepEqual(Object.keys(schema.properties.rules.properties), Object.keys(setting), "every rule, in the registry's order");
+  for (const [id, property] of Object.entries<{ enum: string[]; markdownDescription: string }>(setting)) {
+    const named = schema.properties.rules.properties[id];
+    assert.deepEqual(named.oneOf[0].enum, property.enum, `${id}: fix only where the setting has it`);
+    assert.equal(named.description, property.markdownDescription, id);
+  }
+  assert.deepEqual(Object.keys(schema.properties.style.properties), ["final_cte", "imports", "remove_comments_starting_with", "avoid_functions"]);
+  assert.equal(schema.additionalProperties, false);
+  // The package carries it.
+  assert.match(read("../../.vscodeignore"), /^!schemas\/\*\*$/m);
 });

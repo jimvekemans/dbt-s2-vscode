@@ -106,6 +106,14 @@ const TESTS: &[Test] = &[
         "explain_ends_with_the_state_and_its_place",
         explain_ends_with_the_state_and_its_place,
     ),
+    (
+        "a_setting_that_a_more_specific_place_overrules_is_said_once",
+        a_setting_that_a_more_specific_place_overrules_is_said_once,
+    ),
+    (
+        "turn_off_for_this_project_writes_one_line_and_keeps_the_rest",
+        turn_off_for_this_project_writes_one_line_and_keeps_the_rest,
+    ),
 ];
 
 fn main() {
@@ -818,7 +826,9 @@ fn an_open_model_gets_hints_a_lens_and_the_fixes_of_the_light_bulb() {
         [
             "Explain coalesce",
             "Fix all coalesce in this file",
-            "Fix: write `coalesce`"
+            "Fix: write `coalesce`",
+            "Turn off coalesce for this project (dbt_s2.yml)",
+            "Turn off coalesce in this workspace's settings"
         ]
     );
     let fix = fixes
@@ -840,6 +850,27 @@ fn an_open_model_gets_hints_a_lens_and_the_fixes_of_the_light_bulb() {
     assert_eq!(everywhere, text.replace("nvl(", "coalesce("));
     assert_eq!(explain["command"]["command"], "dbtS2.explainRule");
     assert_eq!(explain["command"]["arguments"], json!(["coalesce"]));
+    let turn_offs: Vec<(&str, &Value)> = fixes
+        .iter()
+        .filter(|action| action["title"].as_str().unwrap().starts_with("Turn off"))
+        .map(|action| {
+            (
+                action["command"]["command"].as_str().unwrap(),
+                &action["command"]["arguments"],
+            )
+        })
+        .collect();
+    assert_eq!(
+        turn_offs,
+        [
+            ("dbtS2.turnOffRule", &json!(["coalesce", "projectFile"])),
+            ("dbtS2.turnOffRule", &json!(["coalesce", "workspace"])),
+        ],
+        "after the fixes and Explain, in this order"
+    );
+    let order = titles(&fixes);
+    assert!(order[order.len() - 2].starts_with("Turn off"), "{order:?}");
+    assert!(order[order.len() - 1].starts_with("Turn off"), "{order:?}");
     client.shutdown();
 }
 
@@ -931,6 +962,8 @@ fn information_for_the_author_to_decide_is_published_with_its_fixes() {
         sorted(titles(&fixes)),
         [
             "Explain union-distinct",
+            "Turn off union-distinct for this project (dbt_s2.yml)",
+            "Turn off union-distinct in this workspace's settings",
             "union all (keeps duplicate rows)",
             "union distinct (says what it does)"
         ]
@@ -1397,6 +1430,145 @@ fn show_rules_matches_its_golden() {
     let starter = client.request("dbtS2/projectFileStarter", json!(null));
     let existing = starter["existing"].as_str().expect("the file is there");
     assert!(existing.ends_with("/dbt_s2.yml"), "{existing}");
+    client.shutdown();
+}
+
+/// The edit `dbtS2/turnOffRule` answers, made on the saved file.
+fn apply_turn_off(client: &mut Client, rule: &str) -> (String, String) {
+    let answer = client.request("dbtS2/turnOffRule", json!({"rule": rule}));
+    let edit = &answer["edit"];
+    assert!(
+        edit["uri"].as_str().unwrap().ends_with("/dbt_s2.yml"),
+        "{edit}"
+    );
+    let created = answer["createsTheFile"].as_bool().unwrap();
+    let before = match created {
+        true => String::new(),
+        false => client.text("dbt_s2.yml"),
+    };
+    let at = |end: &Value| {
+        offset_of(
+            &before,
+            end["line"].as_u64().unwrap() as u32,
+            end["character"].as_u64().unwrap() as u32,
+        )
+    };
+    let (start, end) = (at(&edit["range"]["start"]), at(&edit["range"]["end"]));
+    let after = format!(
+        "{}{}{}",
+        &before[..start],
+        edit["newText"].as_str().unwrap(),
+        &before[end..]
+    );
+    (before, after)
+}
+
+fn turn_off_for_this_project_writes_one_line_and_keeps_the_rest() {
+    let mut client = Client::start("turn_off", &[], json!({}));
+    client.open(CUSTOMER_ORDERS);
+    client.wait_for_diagnostics(CUSTOMER_ORDERS, |found| {
+        found.iter().any(|d| has_code(d, "join-type"))
+    });
+    // The file has no `rules:`: it gets them at its end, and every line stays.
+    let (before, after) = apply_turn_off(&mut client, "join-type");
+    assert_eq!(after, format!("{before}\nrules:\n  join-type: off\n"));
+    std::fs::write(client.root.join("dbt_s2.yml"), &after).unwrap();
+    let uri = client.uri("dbt_s2.yml");
+    let seen = client.notifications.len();
+    let started = Instant::now();
+    client.notify(
+        "workspace/didChangeWatchedFiles",
+        json!({"changes": [{"uri": uri, "type": 2}]}),
+    );
+    client.wait_for_diagnostics(CUSTOMER_ORDERS, |found| {
+        !found.iter().any(|d| has_code(d, "join-type"))
+            && found.iter().any(|d| has_code(d, "alias-as"))
+    });
+    println!(
+        "    the hint of join-type went {} ms after the file was saved",
+        started.elapsed().as_millis()
+    );
+    assert!(!was_read_again(&client, seen), "nothing is compiled again");
+    // A second rule: one line under `rules:`, in the indent of the first.
+    let (before, after) = apply_turn_off(&mut client, "coalesce");
+    assert_eq!(
+        after,
+        before.replacen("rules:\n", "rules:\n  coalesce: off\n", 1)
+    );
+    assert_eq!(after.lines().count(), before.lines().count() + 1);
+    // A rule the file names already changes its word.
+    std::fs::write(
+        client.root.join("dbt_s2.yml"),
+        "rules:\n  alias-as: on # the team's\n",
+    )
+    .unwrap();
+    let (_, after) = apply_turn_off(&mut client, "alias-as");
+    assert_eq!(after, "rules:\n  alias-as: off # the team's\n");
+    // Without the file, the edit is the file.
+    std::fs::remove_file(client.root.join("dbt_s2.yml")).unwrap();
+    let answer = client.request("dbtS2/turnOffRule", json!({"rule": "join-type"}));
+    assert_eq!(answer["createsTheFile"], true);
+    assert_eq!(
+        answer["edit"]["newText"],
+        "# dbt S2: the checks and the house style of this project.\nrules:\n  join-type: off\n"
+    );
+    let error = client
+        .try_request("dbtS2/turnOffRule", json!({"rule": "join-typo"}))
+        .unwrap_err();
+    assert!(error.message.contains("unknown rule"), "{}", error.message);
+    client.shutdown();
+}
+
+/// The sentences of `dbtS2/settingChangesNothing` told so far.
+fn said_that_nothing_changes(client: &Client) -> Vec<String> {
+    client
+        .notifications
+        .iter()
+        .filter(|note| note.method == "dbtS2/settingChangesNothing")
+        .map(|note| note.params["message"].as_str().unwrap().to_string())
+        .collect()
+}
+
+fn a_setting_that_a_more_specific_place_overrules_is_said_once() {
+    let mut client = Client::start_with_options(
+        "changes_nothing",
+        &[("dbt_s2.yml", "rules:\n  coalesce: on\n")],
+        json!({}),
+    );
+    client.open(CUSTOMER_ORDERS);
+    client.wait_for_diagnostics(CUSTOMER_ORDERS, |found| {
+        found.iter().any(|d| has_code(d, "coalesce"))
+    });
+    assert_eq!(
+        said_that_nothing_changes(&client),
+        Vec::<String>::new(),
+        "reading the project is nobody's change"
+    );
+    let user = json!({"dbtS2.rules": {"coalesce": "off"}});
+    client.notify("dbtS2/rulesOptions", json!({"user": user, "workspace": {}}));
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while said_that_nothing_changes(&client).is_empty() {
+        assert!(Instant::now() < deadline, "nothing was said");
+        client.receive();
+    }
+    let said = said_that_nothing_changes(&client);
+    assert_eq!(
+        said,
+        [
+            "`coalesce` stays on in style_vault: dbt_s2.yml names it, and the project file wins over your user settings."
+        ]
+    );
+    // The same settings again are no change.
+    client.notify("dbtS2/rulesOptions", json!({"user": user, "workspace": {}}));
+    // A change of the winner's own place changes something: nothing is said of it.
+    client.notify(
+        "dbtS2/rulesOptions",
+        json!({"user": user, "workspace": {"dbtS2.rules": {"coalesce": "off"}}}),
+    );
+    client.wait_for_diagnostics(CUSTOMER_ORDERS, |found| {
+        !found.iter().any(|d| has_code(d, "coalesce"))
+    });
+    assert_eq!(said_that_nothing_changes(&client), said);
     client.shutdown();
 }
 

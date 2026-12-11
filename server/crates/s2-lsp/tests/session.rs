@@ -1705,12 +1705,21 @@ fn code_action_offers_the_explanation_of_a_lint_rule() {
                "context": {"diagnostics": [join, syntax]}}),
     );
     let actions = actions.as_array().unwrap();
-    assert_eq!(actions.len(), 1, "{actions:#?}");
-    let action = &actions[0];
+    // The explanation, then the two ways to turn the rule off.
+    let titles: Vec<&str> = actions
+        .iter()
+        .map(|action| action["title"].as_str().unwrap())
+        .collect();
     assert_eq!(
-        action["title"],
-        lint_golden_blocks("explain-action")[0].as_str()
+        titles,
+        [
+            lint_golden_blocks("explain-action")[0].as_str(),
+            "Turn off chunk-join for this project (dbt_s2.yml)",
+            "Turn off chunk-join in this workspace's settings"
+        ],
+        "{actions:#?}"
     );
+    let action = &actions[0];
     assert_eq!(action["kind"], "quickfix");
     assert_eq!(action["command"]["command"], "dbtS2.explainRule");
     assert_eq!(action["command"]["arguments"], json!(["chunk-join"]));

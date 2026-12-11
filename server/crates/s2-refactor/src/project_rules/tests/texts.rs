@@ -7,8 +7,8 @@ use super::rules_golden;
 use crate::StyleRule;
 use crate::project_rules::{
     PlaceKind, ProjectRule, RulesInForce, describe_rule_in_force,
-    describe_rules_plainly, describe_show_rules, read_settings_json,
-    read_settings_scope, write_project_file,
+    describe_rules_plainly, describe_show_rules, describe_what_changes_nothing,
+    read_settings_json, read_settings_scope, write_project_file,
 };
 use crate::style::read_project_file;
 use crate::tests::vault::fixtures;
@@ -145,4 +145,81 @@ fn the_file_create_writes_reads_back_without_a_problem_and_changes_nothing() {
         }
         assert_eq!(after.settings(), before.settings());
     }
+}
+
+/// The places in order: built in, the user's settings, the file, the workspace's settings.
+fn places_of(user: Json, file: &str, workspace: Json) -> RulesInForce {
+    RulesInForce::built_in()
+        .then(&read_settings_scope(&object(user), PlaceKind::UserSettings))
+        .then(&read_project_file(file).rules)
+        .then(&read_settings_scope(
+            &object(workspace),
+            PlaceKind::WorkspaceSettings,
+        ))
+}
+
+#[test]
+fn a_setting_that_a_more_specific_place_overrules_is_said_once() {
+    let file = "rules:\n  select-star: on\n";
+    let before = places_of(json!({}), file, json!({}));
+    let now = places_of(
+        json!({"dbtS2.rules": {"select-star": "off"}}),
+        file,
+        json!({}),
+    );
+    assert_eq!(
+        describe_what_changes_nothing(&before, &now, "style_vault"),
+        [rules_golden("a setting that changes nothing", 0)]
+    );
+    assert_eq!(
+        describe_what_changes_nothing(&now, &now, "style_vault"),
+        Vec::<String>::new(),
+        "said once: the same state, the same words, no sentence"
+    );
+}
+
+#[test]
+fn a_value_that_a_more_specific_place_overrules_is_said_in_the_same_words() {
+    let workspace = json!({"dbtS2.style.finalCte": "last"});
+    let before =
+        places_of(json!({}), "style:\n  final_cte: first\n", workspace.clone());
+    let now = places_of(json!({}), "style:\n  final_cte: second\n", workspace);
+    assert_eq!(
+        describe_what_changes_nothing(&before, &now, "style_vault"),
+        [rules_golden("a setting that changes nothing", 1)]
+    );
+}
+
+#[test]
+fn what_changes_something_or_was_there_before_is_not_said() {
+    let file = "rules:\n  join-type: off\n";
+    // The place that wins is the one that changed: it changes what is in force.
+    let before = places_of(json!({}), "", json!({}));
+    let now = places_of(json!({}), file, json!({}));
+    assert_eq!(
+        describe_what_changes_nothing(&before, &now, "shop"),
+        Vec::<String>::new()
+    );
+    // The overruled place was named before, in the same words: no news.
+    let workspace = json!({"dbtS2.rules": {"join-type": "on"}});
+    let user = json!({"dbtS2.rules": {"join-type": "off"}});
+    let before = places_of(user.clone(), file, workspace.clone());
+    let now = places_of(user, "rules:\n  join-type: off # again\n", workspace);
+    assert_eq!(
+        describe_what_changes_nothing(&before, &now, "shop"),
+        Vec::<String>::new()
+    );
+    // A project named by a folder is one line of plain text inside a code span.
+    let user = json!({"dbtS2.rules": {"join-type": "on"}});
+    let said = describe_what_changes_nothing(
+        &places_of(json!({}), file, json!({})),
+        &places_of(user, file, json!({})),
+        "shop](https://example.com)",
+    );
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert!(
+        said[0].contains("in `shop](https://example.com)`:"),
+        "{}",
+        said[0]
+    );
 }

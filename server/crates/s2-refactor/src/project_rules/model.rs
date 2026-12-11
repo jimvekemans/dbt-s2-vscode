@@ -203,7 +203,7 @@ impl PlaceKind {
     }
 
     /// Whether texts say "say" of it rather than "says".
-    pub(crate) fn is_plural(self) -> bool {
+    pub fn is_plural(self) -> bool {
         matches!(
             self,
             PlaceKind::UserSettings
@@ -342,6 +342,11 @@ impl<T: Clone + PartialEq> InForce<T> {
             .iter()
             .filter(|said| &said.value != in_force)
             .collect()
+    }
+
+    /// Every place that names it, the least specific first; the last one is in force.
+    pub fn said(&self) -> &[Said<T>] {
+        &self.said
     }
 
     /// What a kind of place says of it, when it names it.
