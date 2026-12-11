@@ -15,8 +15,6 @@ import {
 import type { Projects } from "./projects";
 import { chooseDriver, type DriverChoice, type Managed } from "./serverPath";
 
-const SYSTEM_DRIVER_DIR = "/usr/local/lib/dbt";
-
 export function downloadError(error: unknown): DownloadError {
   return error instanceof DownloadError ? error : new DownloadError("network", (error as Error)?.message ?? String(error));
 }
@@ -73,7 +71,6 @@ export class Binaries implements vscode.Disposable {
     return chooseDriver({
       setting,
       serverPath,
-      systemDir: SYSTEM_DRIVER_DIR,
       managed: this.manager && { path: this.manager.paths.driver, autoDownload: this.autoDownload() },
       isFile,
     });

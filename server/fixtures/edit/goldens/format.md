@@ -1,7 +1,7 @@
 # Format: `sqlfmt` writes the layout, dbt S2 proves nothing else changed
 
 Golden files and texts for formatting (L3). dbt S2 has no formatter of its own. It hands the text
-on screen to the `sqlfmt` the team already runs before every commit, and puts the result back as
+on screen to the project's `sqlfmt`, and puts the result back as
 one edit, but only after checking that the result differs from the text in layout alone. A result
 that fails the check is never applied.
 
@@ -129,8 +129,7 @@ Not formatted: sqlfmt cannot read some of the text in this file. The file is unc
 Not formatted: dbt S2 formats with sqlfmt and found none (tried: sqlfmt on your PATH). Install it, or set dbtS2.format.sqlfmtPath.
 ```
 
-`sqlfmt` did not finish. By hand it gets 10 seconds, on save 3 (the team's largest file takes
-under half a second):
+`sqlfmt` did not finish. By hand it gets 10 seconds, on save 3:
 
 ```
 Not formatted: sqlfmt did not answer within 10 seconds.
@@ -159,8 +158,8 @@ Not formatted: dbt S2 cannot read sqlfmt's result, so it cannot check it. The fi
 - **Format Document** (Shift+Alt+F), asked for by hand: a notification with the message.
 - **Format on save:** no notification, the save goes through with the text as typed. The status
   bar entry shows a warning sign and its tooltip holds the message until the file is formatted
-  or closed. VS Code itself waits for a formatter as long as it takes (seen in 1.149: no limit,
-  a notice with Skip after five seconds), so the limit is dbt S2's own: after 3 seconds the
+  or closed. VS Code itself waits for a formatter as long as it takes (no built-in limit;
+  a notice with Skip appears after five seconds), so the limit is dbt S2's own: after 3 seconds the
   save goes through unformatted.
 - The command line (`dbt-s2 format <file> --check`) prints the message after the file's path and
   exits 1.

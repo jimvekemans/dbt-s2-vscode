@@ -7,18 +7,23 @@
 # Output: extension/dbt-s2-linux-x64-<version>.vsix, or the file named in PACKAGE_OUT
 set -euo pipefail
 
-REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-EXT="$REPO/extension"
-BIN="$EXT/server/bin/dbt-s2"
-MAX_THIN_BYTES=$((5 * 1024 * 1024))
-
 usage() { echo "usage: $0 [--mode bundled|thin]" >&2; exit 2; }
 MODE=bundled
 if [ "${1:-}" = --mode ] && [ $# -eq 2 ]; then MODE="$2"; elif [ $# -ne 0 ]; then usage; fi
 [ "$MODE" = bundled ] || [ "$MODE" = thin ] || usage
+
+for tool in node npm npx unzip awk; do
+  command -v "$tool" >/dev/null || { echo "$tool is needed and is not on PATH" >&2; exit 1; }
+done
+
+REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+EXT="$REPO/extension"
+BIN="$EXT/server/bin/dbt-s2"
+MAX_THIN_BYTES=$((5 * 1024 * 1024))
 cd "$EXT"
 
 fail() { echo "package check failed: $*" >&2; exit 1; }
+[ -s "$REPO/README.md" ] || { echo "Missing: $REPO/README.md" >&2; exit 1; }
 if [ "$MODE" = bundled ]; then
   [ -x "$BIN" ] || { echo "The server binary is missing: $BIN. Run scripts/build-server.sh first." >&2; exit 1; }
   for file in libadbc_driver_singlestore.so LICENSES.txt; do
@@ -52,15 +57,19 @@ rm -rf out "$VSIX"
 # the package, and vsce refuses a relative image when no repository is known.
 awk '/^## /{ skip = ($0 == "## A tour") } !skip' "$REPO/README.md" > README.md
 
+work="$(mktemp -d)"
+copied=()
+trap 'rm -rf "$work"; [ ${#copied[@]} -eq 0 ] || rm -f "${copied[@]}"' EXIT
+
 if [ "$MODE" = bundled ]; then
+  # Keep binaries.json out of bundled packages even if an earlier release-assets run left one in extension/.
+  grep -v '^!binaries\.json$' .vscodeignore > "$work/vscodeignore"
   # vsce runs the vscode:prepublish script: the production bundles.
   npx --no-install vsce package --target linux-x64 --no-dependencies --skip-license \
-    --allow-missing-repository --out "$VSIX"
+    --allow-missing-repository --ignoreFile "$work/vscodeignore" --out "$VSIX"
 else
   # The licence and the notices travel with the package; vsce reads the licence from LICENSE*.
-  work="$(mktemp -d)"
   copied=(LICENSE.txt CHANGELOG.md THIRD-PARTY-NOTICES.txt)
-  trap 'rm -rf "$work"; rm -f "${copied[@]}"' EXIT
   cp "${copied[@]/#/$REPO/}" .
   # .vscodeignore without what it lets in of server/, and with what the thin package carries.
   { grep -v '^!server/' .vscodeignore; printf '%s\n' '!LICENSE*' '!CHANGELOG.md' '!THIRD-PARTY-NOTICES.txt' '!binaries.json'; } > "$work/vscodeignore"
@@ -75,13 +84,14 @@ if [ "$MODE" = bundled ]; then
   unzip -Z "$VSIX" extension/server/bin/dbt-s2 | grep -q '^-rwx' || fail "server binary is not executable"
   grep -qx 'extension/server/lib/dbt/libadbc_driver_singlestore.so' <<<"$LIST" || fail "SingleStore driver not in the package"
   grep -qx 'extension/server/lib/dbt/LICENSES.txt' <<<"$LIST" || fail "the driver's licence texts are not in the package"
+  ! grep -qx 'extension/binaries.json' <<<"$LIST" || fail "binaries.json should not be in the bundled package"
 else
   ! grep -q '^extension/server/' <<<"$LIST" || fail "server/ is in the thin package"
   for file in binaries.json LICENSE.txt THIRD-PARTY-NOTICES.txt; do
     grep -qx "extension/$file" <<<"$LIST" || fail "$file not in the package"
   done
   grep -qix 'extension/changelog.md' <<<"$LIST" || fail "CHANGELOG.md not in the package"
-  size="$(stat -c %s "$VSIX")"
+  size="$(wc -c < "$VSIX" | tr -d '[:space:]')"
   [ "$size" -le "$MAX_THIN_BYTES" ] || fail "the thin package is $size bytes, over the $MAX_THIN_BYTES allowed"
 fi
 for file in language/jinja-sql.language-configuration.json syntaxes/jinja-sql.tmLanguage.json snippets/jinja-sql.json; do

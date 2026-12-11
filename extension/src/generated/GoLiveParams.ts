@@ -4,7 +4,7 @@ import type { AcceptedTarget } from "./AcceptedTarget";
 export type GoLiveParams = { 
 /**
  * The SingleStore driver file, from the machine-scope setting
- * `dbtS2.live.driverPath`; searched before the bundled and the system location.
+ * `dbtS2.live.driverPath`; searched before the bundled location.
  */
 driverPath?: string, 
 /**

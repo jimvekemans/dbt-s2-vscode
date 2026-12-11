@@ -232,7 +232,7 @@ pub struct SharedBuildRequest {
 
 pub struct ConnectRequest {
     pub details: ConnectionDetails,
-    /// From the client; searched before the bundled and the system location.
+    /// From the client; searched before the bundled location.
     pub driver_path: Option<PathBuf>,
     /// Every statement sent is appended here.
     pub statement_log: Arc<StatementLog>,

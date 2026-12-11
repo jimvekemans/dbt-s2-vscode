@@ -258,7 +258,7 @@ Examples:
   dbt-s2 format --project . models/marts/dim_customer.sql --sqlfmt ~/.local/bin/sqlfmt \\
     --sqlfmt-arg=--line-length --sqlfmt-arg=100
 
-Hands each file to the sqlfmt the team runs (started in the project folder, so it
+Hands each file to sqlfmt (started in the project folder, so it
 reads the project's pyproject.toml) and writes its result only when it differs from
 the file in layout alone: white space, line breaks, the case of SQL words, wrapped
 comments. A result that changes anything else is never written. The editor's Format
@@ -577,8 +577,8 @@ for and the tls= value it became, the session's connection and aggregator ids an
 zone, every driver path tried, and the driver file's size and sha256.
 
 The driver (libadbc_driver_singlestore.so) is searched in this order, absolute paths
-only: --driver (DBT_S2_DRIVER), <folder of dbt-s2>/../lib/dbt/,
-/usr/local/lib/dbt/. It is loaded once per process.
+only: --driver (DBT_S2_DRIVER), <folder of dbt-s2>/../lib/dbt/. It is loaded once
+per process.
 
 Environment:
   DBT_S2_PROJECT, DBT_S2_PROFILES_DIR, DBT_S2_TARGET, DBT_S2_VARS, DBT_S2_CACHE_DIR,
@@ -810,7 +810,7 @@ pub enum Command {
     #[command(after_long_help = SWEEP_HELP)]
     Sweep(SweepArgs),
 
-    /// Format SQL files with the team's sqlfmt, changing nothing but the layout
+    /// Format SQL files with sqlfmt, changing nothing but the layout
     #[command(after_long_help = FORMAT_HELP)]
     Format(FormatArgs),
 
@@ -1014,7 +1014,7 @@ pub struct CorpusArgs {
     pub explain_previews: bool,
 
     /// The SingleStore driver file (libadbc_driver_singlestore.so), an absolute path,
-    /// for --explain-previews; searched before the bundled and the system location
+    /// for --explain-previews; searched before the bundled location
     #[arg(long, env = "DBT_S2_DRIVER")]
     pub driver: Option<PathBuf>,
 }
@@ -1401,7 +1401,7 @@ pub struct PingArgs {
     pub engine: EngineArgs,
 
     /// The SingleStore driver file (libadbc_driver_singlestore.so), an absolute path;
-    /// searched before the bundled and the system location
+    /// searched before the bundled location
     #[arg(long, env = "DBT_S2_DRIVER")]
     pub driver: Option<PathBuf>,
 
@@ -1421,7 +1421,7 @@ pub struct SyncArgs {
     pub engine: EngineArgs,
 
     /// The SingleStore driver file (libadbc_driver_singlestore.so), an absolute path;
-    /// searched before the bundled and the system location
+    /// searched before the bundled location
     #[arg(long, env = "DBT_S2_DRIVER")]
     pub driver: Option<PathBuf>,
 
@@ -1490,7 +1490,7 @@ pub struct PreviewArgs {
     pub output: PreviewOutputArg,
 
     /// The SingleStore driver file (libadbc_driver_singlestore.so), an absolute path;
-    /// searched before the bundled and the system location
+    /// searched before the bundled location
     #[arg(long, env = "DBT_S2_DRIVER")]
     pub driver: Option<PathBuf>,
 
@@ -1499,8 +1499,8 @@ pub struct PreviewArgs {
     #[arg(long, env = "DBT_S2_PRINT_SQL")]
     pub print_sql: bool,
 
-    /// Read a missing upstream model from its table under this target (the team's
-    /// shared build), when that table exists
+    /// Read a missing upstream model from its table under this target (a shared
+    /// build), when that table exists
     #[arg(long, env = "DBT_S2_FALLBACK_TARGET")]
     pub fallback_target: Option<String>,
 
@@ -1537,7 +1537,7 @@ pub struct ExplainArgs {
     pub output: PlanOutputArg,
 
     /// The SingleStore driver file (libadbc_driver_singlestore.so), an absolute path;
-    /// searched before the bundled and the system location
+    /// searched before the bundled location
     #[arg(long, env = "DBT_S2_DRIVER")]
     pub driver: Option<PathBuf>,
 
@@ -1546,8 +1546,8 @@ pub struct ExplainArgs {
     #[arg(long, env = "DBT_S2_PRINT_SQL")]
     pub print_sql: bool,
 
-    /// Read a missing upstream model from its table under this target (the team's
-    /// shared build), when that table exists
+    /// Read a missing upstream model from its table under this target (a shared
+    /// build), when that table exists
     #[arg(long, env = "DBT_S2_FALLBACK_TARGET")]
     pub fallback_target: Option<String>,
 }
@@ -1589,7 +1589,7 @@ pub struct CheckArgs {
     pub engine: EngineArgs,
 
     /// The SingleStore driver file (libadbc_driver_singlestore.so), an absolute path;
-    /// searched before the bundled and the system location
+    /// searched before the bundled location
     #[arg(long, env = "DBT_S2_DRIVER")]
     pub driver: Option<PathBuf>,
 
@@ -1598,8 +1598,8 @@ pub struct CheckArgs {
     #[arg(long, env = "DBT_S2_PRINT_SQL")]
     pub print_sql: bool,
 
-    /// Read a missing upstream model from its table under this target (the team's
-    /// shared build), when that table exists
+    /// Read a missing upstream model from its table under this target (a shared
+    /// build), when that table exists
     #[arg(long, env = "DBT_S2_FALLBACK_TARGET")]
     pub fallback_target: Option<String>,
 }
@@ -1834,13 +1834,17 @@ mod tests {
             "--verbose",
             "3  cannot connect",
             "1  cannot go live",
-            "/usr/local/lib/dbt/",
+            "<folder of dbt-s2>/../lib/dbt/",
         ] {
             assert!(
                 help.contains(expected),
                 "dbt-s2 ping --help lacks {expected}"
             );
         }
+        assert!(
+            !help.contains("/usr/local/lib/dbt"),
+            "dbt-s2 ping --help still names /usr/local/lib/dbt"
+        );
     }
 
     #[test]

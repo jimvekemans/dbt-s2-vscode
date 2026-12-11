@@ -4,6 +4,9 @@
 #   scripts/check-versions.sh [<version>]     without an argument, the extension's version is the one
 set -euo pipefail
 
+[ $# -le 1 ] || { echo "usage: $0 [<version>]" >&2; exit 2; }
+command -v jq >/dev/null || { echo "jq is needed and is not on PATH" >&2; exit 1; }
+
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 extension="$(jq -r .version "$REPO/extension/package.json")"
 server="$(sed -n '/^\[workspace\.package\]/,/^\[/s/^version = "\(.*\)"$/\1/p' "$REPO/server/Cargo.toml")"

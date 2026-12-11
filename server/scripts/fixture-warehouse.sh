@@ -17,16 +17,18 @@
 # Creates: database dbt_s2_fixture (fixtures/live/warehouse/*.sql), database dbt_s2_scale
 # (1,000 empty tables), user dbt_s2_dev (all privileges on dbt_s2_fixture, select on
 # dbt_s2_scale) and user dbt_s2_ro (select on both). Their random passwords are kept in
-# ~/.cache/dbt-s2/live/<user>.env (mode 600) and never printed.
+# ${DBT_S2_LIVE_STATE:-${XDG_CACHE_HOME:-$HOME/.cache}/dbt-s2/live}/<user>.env (mode 600)
+# and never printed.
 # Then the dbt fork builds the models of fixtures/live_shop in dbt_s2_fixture as dbt_s2_dev
 # (target run, full refresh). stg_customers and customer_orders stay unbuilt on purpose:
 # they are the fixture's missing upstream.
 #
 # Env: SINGLESTORE_ADMIN_PASSWORD (up, down and status), SINGLESTORE_ADMIN_USER (root),
 #      SINGLESTORE_HOST (127.0.0.1), SINGLESTORE_PORT (3306),
-#      SINGLESTORE_CONTAINER (singlestore): its own client runs every statement of this script,
-#      DBT (/opt/dbt/target/release/dbt): the dbt fork that builds the models,
-#      DBT_S2_DRIVER (the driver file tests load).
+#      SINGLESTORE_CONTAINER (singlestore; empty uses SINGLESTORE_CLIENT directly),
+#      DBT (the dbt binary; auto-detected if unset),
+#      DBT_S2_DRIVER (the driver file tests load; auto-detected if unset),
+#      DBT_S2_CACHE / DBT_S2_LIVE_STATE / DBT_S2_LIVE_ENV.
 # `run` sets for the command: DBT_S2_LIVE_TESTS=1, SINGLESTORE_HOST, SINGLESTORE_PORT,
 #      SINGLESTORE_USER, SINGLESTORE_PASS, SINGLESTORE_DB, DBT_S2_SCALE_DB, DBT_S2_DRIVER.
 #      The admin password is not passed on.
@@ -36,23 +38,56 @@ server="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 warehouse="$server/fixtures/live/warehouse"
 shop="$server/fixtures/live_shop"
 unbuilt="stg_customers+"
-state="${DBT_S2_CACHE:-$HOME/.cache/dbt-s2}/live"
+cache_root="${DBT_S2_CACHE:-${XDG_CACHE_HOME:-$HOME/.cache}/dbt-s2}"
+state="${DBT_S2_LIVE_STATE:-$cache_root/live}"
 record="$state/created.txt"
-fixture_db=dbt_s2_fixture
-scale_db=dbt_s2_scale
-dev_user=dbt_s2_dev
-ro_user=dbt_s2_ro
+fixture_db="${DBT_S2_FIXTURE_DB:-dbt_s2_fixture}"
+scale_db="${DBT_S2_SCALE_DB:-dbt_s2_scale}"
+dev_user="${DBT_S2_DEV_USER:-dbt_s2_dev}"
+ro_user="${DBT_S2_RO_USER:-dbt_s2_ro}"
 scale_tables=1000
 : "${SINGLESTORE_HOST:=127.0.0.1}" "${SINGLESTORE_PORT:=3306}" "${SINGLESTORE_ADMIN_USER:=root}"
-: "${SINGLESTORE_CONTAINER:=singlestore}" "${DBT:=/opt/dbt/target/release/dbt}"
-: "${DBT_S2_DRIVER:=${DBT_S2_CACHE:-$HOME/.cache/dbt-s2}/driver/acde89b/libadbc_driver_singlestore.so}"
+SINGLESTORE_CONTAINER="${SINGLESTORE_CONTAINER-singlestore}"
+
+resolve_dbt() {
+  if [ -n "${DBT:-}" ]; then
+    printf '%s\n' "$DBT"
+  elif [ -x /opt/dbt/target/release/dbt ]; then
+    printf '%s\n' /opt/dbt/target/release/dbt
+  else
+    command -v dbt 2>/dev/null || true
+  fi
+}
+
+resolve_driver() {
+  local candidate
+  if [ -n "${DBT_S2_DRIVER:-}" ]; then
+    printf '%s\n' "$DBT_S2_DRIVER"
+    return 0
+  fi
+  for candidate in \
+    "$cache_root/driver/acde89b/libadbc_driver_singlestore.so" \
+    "$cache_root"/driver/*/libadbc_driver_singlestore.so \
+    "$server/../extension/server/lib/dbt/libadbc_driver_singlestore.so"; do
+    [ -f "$candidate" ] && { printf '%s\n' "$candidate"; return 0; }
+  done
+  printf '%s\n' "$cache_root/driver/acde89b/libadbc_driver_singlestore.so"
+}
+
+DBT="$(resolve_dbt)"
+DBT_S2_DRIVER="$(resolve_driver)"
 
 die() { echo "fixture-warehouse: $*" >&2; exit 2; }
 
 client() { # client <user> [client options...] < statements; the password travels as MYSQL_PWD
   local user="$1"; shift
-  docker exec -i -e MYSQL_PWD "$SINGLESTORE_CONTAINER" singlestore -u"$user" "$@" \
-    2> >(grep -v -e getopt -e 'Using a password' >&2)
+  if [ -n "$SINGLESTORE_CONTAINER" ]; then
+    docker exec -i -e MYSQL_PWD "$SINGLESTORE_CONTAINER" singlestore -u"$user" "$@" \
+      2> >(grep -v -e getopt -e 'Using a password' >&2)
+  else
+    "${SINGLESTORE_CLIENT:-singlestore}" -h"$SINGLESTORE_HOST" -P"$SINGLESTORE_PORT" -u"$user" "$@" \
+      2> >(grep -v -e getopt -e 'Using a password' >&2)
+  fi
 }
 admin_sql() {
   [ -n "${SINGLESTORE_ADMIN_PASSWORD:-}" ] || die "set SINGLESTORE_ADMIN_PASSWORD"
@@ -60,6 +95,9 @@ admin_sql() {
 }
 user_password() { # user_password <user>: prints nothing, sets $password
   local file="$state/$1.env"
+  if [ ! -s "$file" ] && [ -n "${DBT_S2_LIVE_ENV:-}" ] && [ -s "${DBT_S2_LIVE_ENV:-}" ]; then
+    file="$DBT_S2_LIVE_ENV"
+  fi
   [ -s "$file" ] || die "no credentials for $1 ($file); run: fixture-warehouse.sh up"
   password="$(sed -n 's/^SINGLESTORE_PASS=//p' "$file")"
 }
@@ -95,7 +133,7 @@ create_user() { # create_user <name> <grant statements...>
 }
 
 build_models() { # the live_shop models, as $dev_user builds them with the dbt fork
-  [ -x "$DBT" ] || die "no dbt fork at $DBT (set DBT)"
+  [ -n "$DBT" ] && [ -x "$DBT" ] || die "no executable dbt found (set DBT)"
   local password work log
   user_password "$dev_user"
   work="$(mktemp -d -t dbt-s2-live-shop.XXXXXX)"
@@ -179,7 +217,17 @@ cmd_status() {
   done
 }
 
-fingerprint_user() { [ -s "$state/$dev_user.env" ] && echo "$dev_user" || echo "$ro_user"; }
+fingerprint_user() {
+  if [ -s "$state/$dev_user.env" ]; then
+    echo "$dev_user"
+  elif [ -s "$state/$ro_user.env" ]; then
+    echo "$ro_user"
+  elif [ -n "${DBT_S2_LIVE_ENV:-}" ] && [ -s "${DBT_S2_LIVE_ENV:-}" ]; then
+    sed -n 's/^SINGLESTORE_USER=//p' "$DBT_S2_LIVE_ENV"
+  else
+    echo "$ro_user"
+  fi
+}
 
 cmd_fingerprint() {
   local user table; user="$(fingerprint_user)"
@@ -221,7 +269,14 @@ cmd_run() {
   [ $# -gt 0 ] || die "run: no command given"
   [ -f "$DBT_S2_DRIVER" ] || die "no driver at $DBT_S2_DRIVER (set DBT_S2_DRIVER)"
   local password before after started status=0 writes
-  user_password "$as"
+  if [ -n "${DBT_S2_LIVE_ENV:-}" ]; then
+    [ -s "$DBT_S2_LIVE_ENV" ] || die "no credential file at $DBT_S2_LIVE_ENV"
+    as="$(sed -n 's/^SINGLESTORE_USER=//p' "$DBT_S2_LIVE_ENV")"
+    password="$(sed -n 's/^SINGLESTORE_PASS=//p' "$DBT_S2_LIVE_ENV")"
+    [ -n "$as" ] && [ -n "$password" ] || die "$DBT_S2_LIVE_ENV must set SINGLESTORE_USER and SINGLESTORE_PASS"
+  else
+    user_password "$as"
+  fi
   before="$(cmd_fingerprint)"
   # The plan cache keeps last_executed to the second, so the window opens at a whole second.
   started="$(echo 'select now()' | user_sql "$(fingerprint_user)" -N)"
@@ -258,7 +313,14 @@ cmd_workspace() {
   done
   [ -n "$dir" ] || die "usage: workspace <dir> [--as dev|ro]"
   [ ! -e "$dir" ] || die "$dir exists; name a folder that does not"
-  user_password "$as"
+  if [ -n "${DBT_S2_LIVE_ENV:-}" ]; then
+    [ -s "$DBT_S2_LIVE_ENV" ] || die "no credential file at $DBT_S2_LIVE_ENV"
+    as="$(sed -n 's/^SINGLESTORE_USER=//p' "$DBT_S2_LIVE_ENV")"
+    password="$(sed -n 's/^SINGLESTORE_PASS=//p' "$DBT_S2_LIVE_ENV")"
+    [ -n "$as" ] && [ -n "$password" ] || die "$DBT_S2_LIVE_ENV must set SINGLESTORE_USER and SINGLESTORE_PASS"
+  else
+    user_password "$as"
+  fi
   cp -r "$shop" "$dir"
   (umask 077; printf 'SINGLESTORE_HOST=%s\nSINGLESTORE_PORT=%s\nSINGLESTORE_USER=%s\nSINGLESTORE_PASS=%s\nSINGLESTORE_DB=%s\n' \
     "$SINGLESTORE_HOST" "$SINGLESTORE_PORT" "$as" "$password" "$fixture_db" > "$dir/.env")

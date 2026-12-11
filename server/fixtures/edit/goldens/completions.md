@@ -12,13 +12,13 @@ Rules that hold for every list:
 
 1. **Groups come in a fixed order; inside a group, the likeliest first.** CTEs: the ones the text
    above the cursor has not read yet, in the order they are defined, then the ones already read,
-   nearest first. (In the real project that puts the wanted CTE first after `join` twice as
+   nearest first. (In large projects that puts the wanted CTE first after `join` twice as
    often as nearest-first did.) Inputs: in the order of the FROM. Everything else: most used
    first, counting the other models of the project, not the file being edited. Ties go by name.
    One thing goes before every group: where a table is typed inside a CTE, a model or source
    table **named like that CTE**: the same name first, then a name whose words contain the
    CTE's words in a row or the other way round (`customer` and `hub_customer`, not `cust`).
-   Models before sources, then by use. In the real project two import CTEs in three are named
+   Models before sources, then by use. In large projects two import CTEs in three are named
    exactly like the model they read, and one in six in the second way.
 2. **A name is offered only where it can be written.** A CTE defined below the cursor is not
    offered. The model being edited is not offered to itself. A keyword is offered only when the

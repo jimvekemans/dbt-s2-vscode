@@ -42,7 +42,7 @@ impl WarehouseConnector for AdbcConnector {
         &self,
         request: &ConnectRequest,
     ) -> Result<Arc<dyn Warehouse>, WarehouseError> {
-        // Without its own path, only the setting and the system location are tried.
+        // Searches the requested path (if any) and `<executable>/../lib/dbt/`.
         let executable = std::env::current_exe().unwrap_or_default();
         let driver = locate_driver(request.driver_path.as_deref(), &executable)?;
         let setup =

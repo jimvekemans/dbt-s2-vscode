@@ -10,7 +10,6 @@ use s2_warehouse::WarehouseError;
 use crate::errors::strip_prefixes;
 
 pub const DRIVER_FILE_NAME: &str = "libadbc_driver_singlestore.so";
-const SYSTEM_DRIVER_DIR: &str = "/usr/local/lib/dbt";
 
 /// The fork caches its first load per process, failures included, and ignores the
 /// path after that: whichever path loads first is the only one.
@@ -24,26 +23,17 @@ pub struct DriverLocation {
 }
 
 /// The first absolute path that is a file, of: the setting, `<executable's
-/// folder>/../lib/dbt/`, `/usr/local/lib/dbt/`. A bare name is never searched for:
+/// folder>/../lib/dbt/`. A bare name is never searched for:
 /// the system loader could find another copy.
 pub fn locate_driver(
     setting: Option<&Path>,
     executable: &Path,
-) -> Result<DriverLocation, WarehouseError> {
-    locate_driver_in(setting, executable, Path::new(SYSTEM_DRIVER_DIR))
-}
-
-pub(crate) fn locate_driver_in(
-    setting: Option<&Path>,
-    executable: &Path,
-    system_dir: &Path,
 ) -> Result<DriverLocation, WarehouseError> {
     let mut candidates: Vec<PathBuf> =
         setting.map(Path::to_path_buf).into_iter().collect();
     if let Some(install_dir) = executable.parent().and_then(Path::parent) {
         candidates.push(install_dir.join("lib/dbt").join(DRIVER_FILE_NAME));
     }
-    candidates.push(system_dir.join(DRIVER_FILE_NAME));
     for (index, candidate) in candidates.iter().enumerate() {
         if candidate.is_absolute() && candidate.is_file() {
             return Ok(DriverLocation {

@@ -2,10 +2,12 @@
 // Usage: node dev/screens.mjs [outDir] [state,state,...] [theme,theme,...]
 import { execFileSync, spawnSync } from "node:child_process";
 import * as fs from "node:fs";
+import * as os from "node:os";
 import * as path from "node:path";
 import { pathToFileURL } from "node:url";
 
-const outDir = process.argv[2] ?? path.join(process.env.HOME ?? ".", ".cache/dbt-s2/reports/screens");
+const cacheRoot = process.env.DBT_S2_CACHE ?? path.join(process.env.XDG_CACHE_HOME || path.join(os.homedir(), ".cache"), "dbt-s2");
+const outDir = process.argv[2] ?? process.env.SCREENS_OUT ?? path.join(cacheRoot, "reports", "screens");
 const states = (process.argv[3] ?? "model,column,indexing,orphan,packages,serverError").split(",");
 const themes = (process.argv[4] ?? "light,dark,hc").split(",");
 const size = process.env.SCREEN_SIZE ?? "1280,440";

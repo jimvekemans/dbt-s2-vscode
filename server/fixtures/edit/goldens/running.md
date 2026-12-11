@@ -5,7 +5,7 @@ Golden texts for running dbt from the editor (L4). The project is
 that names every relation `l4probe__<model>`, a test of `severity: warn`, and `slow_table`, a
 table that takes 15 seconds. Each folder beside it (`built`, `refused`, `test_warned`, …) holds
 the `run_results.json` and the `manifest.json` (cut down to the project's own nodes) that dbt
-2.0.11, the fork, wrote for one real run on the local SingleStore 10.10. Their names say what
+2.0.11, the fork, wrote for one run against SingleStore 10.10. Their names say what
 happened.
 
 The rules, in the order they decide a doubtful case:

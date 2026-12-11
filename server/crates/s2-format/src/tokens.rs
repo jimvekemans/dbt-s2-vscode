@@ -1,5 +1,5 @@
-//! The tokens of a dbt template: SQL tokens, comments and Jinja tags, in order (lifted
-//! from `spikes/typing-spike`, tags found by `s2_draft::scan_jinja`).
+//! The tokens of a dbt template: SQL tokens, comments and Jinja tags, in order
+//! (tags found by `s2_draft::scan_jinja`).
 
 use s2_draft::{Closing, JinjaTag, scan_jinja};
 use s2_sql::sqlparser::keywords::Keyword;

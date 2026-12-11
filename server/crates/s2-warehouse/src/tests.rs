@@ -747,12 +747,9 @@ fn errors_display_the_golden_texts() {
     };
     assert_eq!(denied.to_string(), golden("access-denied"));
     let not_found = WarehouseError::DriverNotFound {
-        tried: vec![
-            PathBuf::from(
-                "/home/dev/.vscode-server/extensions/dbt-s2/server/lib/dbt/libadbc_driver_singlestore.so",
-            ),
-            PathBuf::from("/usr/local/lib/dbt/libadbc_driver_singlestore.so"),
-        ],
+        tried: vec![PathBuf::from(
+            "/path/to/extensions/dbt-s2/server/lib/dbt/libadbc_driver_singlestore.so",
+        )],
     };
     assert_eq!(not_found.to_string(), golden("driver-not-found"));
     let rejected = WarehouseError::Rejected {

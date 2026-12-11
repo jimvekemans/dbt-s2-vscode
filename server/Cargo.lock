@@ -3694,18 +3694,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1aaf95b3e5c8f23aa320147307562d361db0ae0d51242340f558153b4eb2439b"
 
 [[package]]
-name = "draft-spike"
-version = "0.10.0"
-dependencies = [
- "clap",
- "s2-engine",
- "s2-graph",
- "s2-project",
- "s2-sourcemap",
- "s2-sql",
-]
-
-[[package]]
 name = "dunce"
 version = "1.0.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3775,35 +3763,6 @@ dependencies = [
  "rustversion",
  "scopeguard",
  "simdutf8",
-]
-
-[[package]]
-name = "engine-spike"
-version = "0.10.0"
-dependencies = [
- "arrow",
- "dbt-adapter",
- "dbt-adapter-engine",
- "dbt-adbc",
- "dbt-clap-core",
- "dbt-common",
- "dbt-compilation",
- "dbt-dag",
- "dbt-features",
- "dbt-frontend-common",
- "dbt-jinja-utils",
- "dbt-main",
- "dbt-runtime",
- "dbt-schema-store",
- "dbt-schemas",
- "dbt-schemas-core",
- "dbt-tasks-core",
- "dbt-yaml",
- "minijinja",
- "sha2 0.10.9",
- "tokio",
- "tracing",
- "walkdir",
 ]
 
 [[package]]
@@ -5855,19 +5814,6 @@ name = "litrs"
 version = "1.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4744e383959f0db86ede514b809b1c53251889093803c05267acc7d4e7030d70"
-
-[[package]]
-name = "live-spike"
-version = "0.10.0"
-dependencies = [
- "adbc_core",
- "arrow",
- "clap",
- "dbt-adbc",
- "dbt-auth",
- "dbt-yaml",
- "serde_json",
-]
 
 [[package]]
 name = "lock_api"
@@ -9409,21 +9355,6 @@ name = "typenum"
 version = "1.20.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b6f5e870be6c3b371b77fe0ee0bafb859fa4964b4404c27de1d380043c4dda20"
-
-[[package]]
-name = "typing-spike"
-version = "0.10.0"
-dependencies = [
- "clap",
- "s2-catalog",
- "s2-complete",
- "s2-graph",
- "s2-lineage",
- "s2-project",
- "s2-sql",
- "s2-types",
- "serde_json",
-]
 
 [[package]]
 name = "unicase"

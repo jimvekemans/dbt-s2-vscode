@@ -81,7 +81,7 @@ jobs:
           path: |
             ~/.cache/dbt-s2/driver/gomodcache
             ~/.cache/dbt-s2/driver/gocache
-          key: go-${{ hashFiles('scripts/build-driver.sh') }}
+          key: go-${{ hashFiles('scripts/build-driver.sh', 'scripts/driver-patches/*') }}
 
       - name: Server, built in bookworm and run in UBI 10
         run: scripts/build-server.sh

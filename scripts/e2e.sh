@@ -41,18 +41,52 @@
 #                                  # offline scenarios with no network at all (VS Code pinned to the
 #                                  # cached version: E2E_VSCODE_VERSION, default the newest cached)
 #
-# Screenshots and results.json land in $E2E_REPORTS/<scenario>/ (default ~/.cache/dbt-s2/reports/e2e).
+# Screenshots and results.json land in $E2E_REPORT_DIR/<scenario>/ (default ${XDG_CACHE_HOME:-$HOME/.cache}/dbt-s2/reports/e2e).
 set -euo pipefail
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 EXT="$REPO/extension"
-CACHE="${DBT_S2_CACHE:-$HOME/.cache/dbt-s2}/e2e"
-REPORTS="${E2E_REPORTS:-${DBT_S2_CACHE:-$HOME/.cache/dbt-s2}/reports/e2e}"
+CACHE_ROOT="${DBT_S2_CACHE:-${XDG_CACHE_HOME:-$HOME/.cache}/dbt-s2}"
+CACHE="${E2E_CACHE_DIR:-$CACHE_ROOT/e2e}"
+REPORTS="${E2E_REPORT_DIR:-${E2E_REPORTS:-$CACHE_ROOT/reports/e2e}}"
 IMAGE="dbt-s2-e2e:bookworm"
 VERSION="$(sed -n 's/^  "version": "\(.*\)",$/\1/p' "$EXT/package.json")"
 VSIX="$EXT/dbt-s2-linux-x64-$VERSION.vsix"
+if [ "${1:-}" = "-h" ] || [ "${1:-}" = "--help" ]; then
+  sed -n '2,44p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+  exit 0
+fi
 SCENARIOS=("$@")
 [ ${#SCENARIOS[@]} -gt 0 ] || SCENARIOS=(mini packages)
+
+usage_corpus() {
+  cat >&2 <<'EOF'
+corpus requires E2E_CORPUS to point to an existing dbt project directory.
+Usage:
+  E2E_CORPUS=/path/to/dbt-project scripts/e2e.sh corpus
+  E2E_CORPUS=/path/to/dbt-project E2E_CORPUS_SCENES=/path/to/scene.json[:/path/to/other.json] scripts/e2e.sh corpus
+EOF
+}
+
+for scenario in "${SCENARIOS[@]}"; do
+  case "$scenario" in
+    mini|packages|download|editor|corpus|live|running|lint|language|typing|completion|reading|format|rename|style) ;;
+    *) echo "unknown scenario $scenario (mini, packages, download, editor, corpus, live, running, lint, language, typing, completion, reading, format, rename, style)" >&2; exit 2 ;;
+  esac
+  if [ "$scenario" = corpus ]; then
+    if [ -z "${E2E_CORPUS:-}" ] || [ ! -d "$E2E_CORPUS" ]; then
+      usage_corpus
+      exit 2
+    fi
+    if [ -n "${E2E_CORPUS_SCENES:-}" ]; then
+      IFS=':' read -r -a _corpus_scenes <<< "$E2E_CORPUS_SCENES"
+      for _scene in "${_corpus_scenes[@]}"; do
+        [ -n "$_scene" ] || continue
+        [ -f "$_scene" ] || { echo "corpus scene file not found: $_scene" >&2; exit 2; }
+      done
+    fi
+  fi
+done
 
 # Every scenario but download runs the bundled package; download makes its own thin one.
 BUNDLED=0
@@ -60,6 +94,8 @@ for scenario in "${SCENARIOS[@]}"; do [ "$scenario" = download ] || BUNDLED=1; d
 [ "$BUNDLED" = 0 ] || [ -f "$VSIX" ] || { echo "No package at $VSIX. Run scripts/build-server.sh and scripts/package.sh first." >&2; exit 1; }
 [ -d "$EXT/node_modules/@vscode/test-electron" ] || { echo "Run npm ci in extension/ first (scripts/package.sh does)." >&2; exit 1; }
 mkdir -p "$CACHE" "$REPORTS"
+CACHE="$(cd "$CACHE" && pwd)"
+REPORTS="$(cd "$REPORTS" && pwd)"
 
 # A node_modules that is a link, as in a worktree that shares one, must be there in the container too.
 LINK_ARGS=()
@@ -70,7 +106,7 @@ NETWORK_ARGS=()
 if [ "${E2E_NETWORK:-}" = none ]; then
   NETWORK_ARGS=(--network none)
   if [ -z "${E2E_VSCODE_VERSION:-}" ]; then
-    E2E_VSCODE_VERSION="$(ls -d "$CACHE"/vscode/vscode-linux-x64-* 2>/dev/null | sed 's/.*-//' | sort -V | tail -n 1)"
+    E2E_VSCODE_VERSION="$(ls -d "$CACHE"/vscode/vscode-linux-x64-* 2>/dev/null | sed 's/.*-//' | sort -V | tail -n 1 || true)"
     [ -n "$E2E_VSCODE_VERSION" ] || { echo "E2E_NETWORK=none needs a VS Code in $CACHE/vscode; run once with the network." >&2; exit 1; }
   fi
 fi
@@ -204,12 +240,13 @@ live() {
     cp "$ws/.env" "$extra/repo/$project/.env"
   done
   printf '{"folders":[{"path":"live_shop"}]}\n' > "$CACHE/work/live/live.code-workspace"
+  local net="${E2E_DOCKER_NETWORK:-container:${SINGLESTORE_CONTAINER:-singlestore}}"
   rm -rf "$CACHE/xdg-live" "$CACHE/home/.cache/dbt-s2"
   run live "$CACHE/work/live/live.code-workspace" "" "$CACHE/xdg-live" \
-    --network "container:${SINGLESTORE_CONTAINER:-singlestore}" \
+    --network "$net" \
     -e E2E_SETTINGS='{"window.dialogStyle":"custom"}' -e E2E_DRIVER=1 \
     -e E2E_LIVE_HOST="$SINGLESTORE_HOST" -e E2E_LIVE_PORT="$SINGLESTORE_PORT" -e E2E_LIVE_USER="$SINGLESTORE_USER" \
-    -e E2E_LIVE_ALIAS_HOST="$loopback" -e E2E_LIVE_SCALE_DB="$scale" -e E2E_LIVE_EXTRA="$extra" || code=$?
+    -e E2E_LIVE_DB="$SINGLESTORE_DB" -e E2E_LIVE_ALIAS_HOST="$loopback" -e E2E_LIVE_SCALE_DB="$scale" -e E2E_LIVE_EXTRA="$extra" || code=$?
 
   # Everything the run wrote, except the .env it was given: the password must be in none of it.
   local hits
@@ -223,8 +260,17 @@ live() {
 }
 
 # The relations the running scenario builds, by their prefix, in the fixture database.
-probe_sql() { MYSQL_PWD="$SINGLESTORE_PASS" docker exec -i -e MYSQL_PWD "${SINGLESTORE_CONTAINER:-singlestore}" \
-  singlestore -u"$SINGLESTORE_USER" "$@" 2> >(grep -v -e getopt -e 'Using a password' >&2); }
+probe_sql() {
+  local container="${SINGLESTORE_CONTAINER-singlestore}"
+  if [ -n "$container" ]; then
+    MYSQL_PWD="$SINGLESTORE_PASS" docker exec -i -e MYSQL_PWD "$container" \
+      singlestore -u"$SINGLESTORE_USER" "$@" 2> >(grep -v -e getopt -e 'Using a password' >&2)
+  else
+    MYSQL_PWD="$SINGLESTORE_PASS" "${SINGLESTORE_CLIENT:-singlestore}" \
+      -h"$SINGLESTORE_HOST" -P"$SINGLESTORE_PORT" -u"$SINGLESTORE_USER" "$@" \
+      2> >(grep -v -e getopt -e 'Using a password' >&2)
+  fi
+}
 probe_list() {
   echo "select table_name, table_type from information_schema.tables where table_schema = '$SINGLESTORE_DB' and table_name like 'l4probe\\_\\_%' order by 1" | probe_sql -N
 }
@@ -240,9 +286,38 @@ probe_drop() {
   return 1
 }
 
-# dbt from the editor against the fixture warehouse, as the dev user. The fork needs glibc 2.39 and
-# the image has 2.36: dbt runs through the host's loader and C library, mounted read-only beside the
-# driver folder it looks for next to its executable.
+resolve_dbt() {
+  if [ -n "${DBT:-}" ]; then
+    printf '%s\n' "$DBT"
+  elif [ -x /opt/dbt/target/release/dbt ]; then
+    printf '%s\n' /opt/dbt/target/release/dbt
+  else
+    command -v dbt 2>/dev/null || true
+  fi
+}
+
+resolve_dbt_drivers() {
+  local dbt="$1" dir dbt_dir
+  if [ -n "${DBT_DRIVERS:-}" ]; then
+    printf '%s\n' "$DBT_DRIVERS"
+    return 0
+  fi
+  dbt_dir="$(dirname "$dbt")"
+  for dir in \
+    "$dbt_dir/lib/dbt" \
+    "$dbt_dir/../lib/dbt" \
+    "$dbt_dir/../../lib/dbt" \
+    "${DBT_S2_DRIVER:+$(dirname "$DBT_S2_DRIVER")}" \
+    "$CACHE_ROOT/driver/acde89b" \
+    "$REPO/extension/server/lib/dbt"; do
+    [ -n "$dir" ] && [ -d "$dir" ] && { printf '%s\n' "$dir"; return 0; }
+  done
+  return 1
+}
+
+# dbt from the editor against the fixture warehouse, as the dev user. When dbt needs a newer
+# glibc than the bookworm image provides, run it through the host's dynamic loader and libraries,
+# mounted read-only beside the driver folder it looks for next to its executable.
 running() {
   local missing=() name
   for name in SINGLESTORE_HOST SINGLESTORE_PORT SINGLESTORE_USER SINGLESTORE_PASS SINGLESTORE_DB; do
@@ -252,8 +327,13 @@ running() {
     echo "running needs ${missing[*]}: run it as server/scripts/fixture-warehouse.sh run --as dev -- scripts/e2e.sh running" >&2
     return 1
   fi
-  local dbt="${DBT:-/opt/dbt/target/release/dbt}" drivers="${DBT_DRIVERS:-/opt/dbt/lib/dbt}"
-  [ -x "$dbt" ] && [ -d "$drivers" ] || { echo "running needs dbt at $dbt and its drivers in $drivers" >&2; return 1; }
+  local dbt drivers
+  dbt="$(resolve_dbt)"
+  [ -n "$dbt" ] && [ -x "$dbt" ] || { echo "running needs an executable dbt (set DBT=/path/to/dbt)" >&2; return 1; }
+  dbt="$(readlink -f "$dbt")"
+  drivers="$(resolve_dbt_drivers "$dbt" || true)"
+  [ -n "$drivers" ] && [ -d "$drivers" ] || { echo "running needs dbt drivers directory (set DBT_DRIVERS=/path/to/lib/dbt)" >&2; return 1; }
+  drivers="$(readlink -f "$drivers")"
   local before; before="$(probe_list)"
   if [ -n "$before" ]; then
     echo "relations with the prefix l4probe__ exist already; nothing was run:" >&2
@@ -267,20 +347,41 @@ running() {
      printf '%s=%s\n' "$name" "${!name}"
    done > "$ws/.env")
   rm -rf "$bin" && mkdir -p "$bin"
-  printf '#!/bin/sh\nexec /opt/hostlib/ld-linux-x86-64.so.2 --library-path /opt/hostlib %s "$@"\n' "$dbt" > "$bin/dbt"
+  # Discover the host loader and shared libraries needed by dbt and its drivers.
+  local loader="" candidate loader_name libs=() lib real_lib base seen_libs=" "
+  loader="$(ldd "$dbt" 2>/dev/null | sed -n 's|^[[:space:]]*\(/[^ ]*ld-linux[^ ]*\) (0x.*$|\1|p' | head -n 1 || true)"
+  if [ -z "$loader" ] || [ ! -e "$loader" ]; then
+    for candidate in /lib64/ld-linux-x86-64.so.2 /lib/x86_64-linux-gnu/ld-linux-x86-64.so.2 /usr/lib64/ld-linux-x86-64.so.2; do
+      [ -e "$candidate" ] && { loader="$candidate"; break; }
+    done
+  fi
+  if [ -n "$loader" ] && [ -e "$loader" ]; then
+    loader_name="$(basename "$loader")"
+    libs+=(-v "$(readlink -f "$loader"):/opt/hostlib/$loader_name:ro")
+    seen_libs+="$loader_name "
+    printf '#!/bin/sh\nexec /opt/hostlib/%s --library-path /opt/hostlib /opt/hostlib/dbt "$@"\n' "$loader_name" > "$bin/dbt"
+  else
+    printf '#!/bin/sh\nexec /opt/hostlib/dbt "$@"\n' > "$bin/dbt"
+  fi
   chmod +x "$bin/dbt"
-  # The libraries are those that ldd names for dbt and its drivers, so that a dbt built to link
-  # one more does not end every step in exit 127, "dbt not found".
-  local libs=() lib
   while read -r lib; do
-    libs+=(-v "$lib:/opt/hostlib/$(basename "$lib"):ro")
-  done < <({ echo /usr/lib64/ld-linux-x86-64.so.2; ldd "$dbt" "$drivers"/*.so 2>/dev/null | sed -n 's|^.*=> \(/[^ ]*\) (0x.*$|\1|p'; } | sort -u)
+    [ -n "$lib" ] && [ -e "$lib" ] || continue
+    real_lib="$(readlink -f "$lib")"
+    base="$(basename "$lib")"
+    case "$seen_libs" in
+      *" $base "*) continue ;;
+    esac
+    seen_libs+="$base "
+    libs+=(-v "$real_lib:/opt/hostlib/$base:ro")
+  done < <(ldd "$dbt" "$drivers"/*.so 2>/dev/null | sed -n 's|^.*=> \(/[^ ]*\) (0x.*$|\1|p' | sort -u)
   # No VS Code download through the warehouse's network: the newest one already cached.
-  local version="${E2E_VSCODE_VERSION:-$(ls -d "$CACHE"/vscode/vscode-linux-x64-* 2>/dev/null | sed 's/.*-//' | sort -V | tail -n 1)}"
+  local version="${E2E_VSCODE_VERSION:-$(ls -d "$CACHE"/vscode/vscode-linux-x64-* 2>/dev/null | sed 's/.*-//' | sort -V | tail -n 1 || true)}"
+  [ -n "$version" ] || { echo "running needs a cached VS Code in $CACHE/vscode or E2E_VSCODE_VERSION" >&2; return 1; }
+  local net="${E2E_DOCKER_NETWORK:-container:${SINGLESTORE_CONTAINER:-singlestore}}"
   rm -rf "$CACHE/xdg-running"
   E2E_VSCODE_VERSION="$version" run running "$ws" "" "$CACHE/xdg-running" \
-    --network "container:${SINGLESTORE_CONTAINER:-singlestore}" \
-    -v "$dbt:$dbt:ro" -v "$drivers:/opt/hostlib/lib/dbt:ro" "${libs[@]}" \
+    --network "$net" \
+    -v "$dbt:/opt/hostlib/dbt:ro" -v "$drivers:/opt/hostlib/lib/dbt:ro" "${libs[@]}" \
     -e E2E_SETTINGS="{\"dbtS2.dbt.path\":\"$bin/dbt\",\"window.dialogStyle\":\"custom\"}" -e E2E_DRIVER=1 || code=$?
 
   echo "    built by the run: $(probe_list | tr '\n' ' ')"
@@ -293,6 +394,30 @@ running() {
   echo "    password search: $hits of $searched files written by the run contain it"
   [ "$hits" = 0 ] || code=1
   return $code
+}
+
+corpus_run() {
+  local corpus_dir scene scenes_joined=""
+  local -a raw_scenes=() resolved_scenes=() mount_args=()
+  corpus_dir="$(cd "$E2E_CORPUS" && pwd)"
+  mount_args+=(-v "$corpus_dir:$corpus_dir:ro")
+  if [ -n "${E2E_CORPUS_SCENES:-}" ]; then
+    IFS=':' read -r -a raw_scenes <<< "$E2E_CORPUS_SCENES"
+    for scene in "${raw_scenes[@]}"; do
+      [ -n "$scene" ] || continue
+      scene="$(cd "$(dirname "$scene")" && pwd)/$(basename "$scene")"
+      resolved_scenes+=("$scene")
+      case "$scene" in
+        "$REPO"/*|"$corpus_dir"/*) ;;
+        *) mount_args+=(-v "$scene:$scene:ro") ;;
+      esac
+    done
+    local IFS=:
+    scenes_joined="${resolved_scenes[*]}"
+  fi
+  rm -rf "$CACHE/xdg-corpus"
+  run corpus-cold "$corpus_dir" "$scenes_joined" "$CACHE/xdg-corpus" "${NETWORK_ARGS[@]}" "${mount_args[@]}" || return 1
+  run corpus-warm "$corpus_dir" "$scenes_joined" "$CACHE/xdg-corpus" "${NETWORK_ARGS[@]}" "${mount_args[@]}" || return 1
 }
 
 status=0
@@ -372,10 +497,7 @@ for scenario in "${SCENARIOS[@]}"; do
       rm -rf "$CACHE/xdg-style"
       run style "$CACHE/work/style/style_vault" "" "$CACHE/xdg-style" "${NETWORK_ARGS[@]}" || status=1 ;;
     corpus)
-      : "${E2E_CORPUS:?set E2E_CORPUS to a dbt project to mount read-only}"
-      rm -rf "$CACHE/xdg-corpus"
-      run corpus-cold "$E2E_CORPUS" "${E2E_CORPUS_SCENES:-}" "$CACHE/xdg-corpus" -v "$E2E_CORPUS:$E2E_CORPUS:ro" || status=1
-      run corpus-warm "$E2E_CORPUS" "${E2E_CORPUS_SCENES:-}" "$CACHE/xdg-corpus" -v "$E2E_CORPUS:$E2E_CORPUS:ro" || status=1 ;;
+      corpus_run || status=1 ;;
     *) echo "unknown scenario $scenario (mini, packages, download, editor, corpus, live, running, lint, language, typing, completion, reading, format, rename, style)" >&2; exit 2 ;;
   esac
 done

@@ -5,11 +5,15 @@
 # Output: dist/release/v<version>/ and extension/binaries.json (neither is committed).
 set -euo pipefail
 
+VERSION="${1:-}"
+[[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] && [ $# -eq 1 ] || { echo "usage: $0 <version>, for example 0.9.1" >&2; exit 2; }
+
+for tool in jq gzip sha256sum; do
+  command -v "$tool" > /dev/null || { echo "$tool is needed and is not on PATH" >&2; exit 1; }
+done
+
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 EXT="$REPO/extension"
-VERSION="${1:-}"
-[[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "usage: $0 <version>, for example 0.9.1" >&2; exit 2; }
-command -v jq > /dev/null || { echo "jq is needed to write binaries.json" >&2; exit 1; }
 
 BASE_URL="https://github.com/jimvekemans/dbt-s2/releases/download"
 TARGET="linux-x64"
@@ -26,7 +30,16 @@ LICENSES_GZ="driver-LICENSES-$TARGET.txt.gz"
 for file in "$DRIVER" "$LICENSES"; do
   [ -s "$file" ] || { echo "Missing: $file. Run scripts/build-driver.sh first." >&2; exit 1; }
 done
-built="$("$SERVER" --version)"
+
+if [ "$(uname -s)" = "Linux" ] && [ "$(uname -m)" = "x86_64" ] && built="$("$SERVER" --version 2>/dev/null)"; then
+  :
+elif command -v docker > /dev/null; then
+  PLATFORM_ARGS=()
+  [ "$(uname -m)" = "x86_64" ] || PLATFORM_ARGS=(--platform "${DBT_S2_DOCKER_PLATFORM:-linux/amd64}")
+  built="$(docker run --rm --user "$(id -u):$(id -g)" "${PLATFORM_ARGS[@]}" -v "$SERVER:/dbt-s2:ro" "${DBT_S2_CHECK_IMAGE:-redhat/ubi10-minimal:10.2}" /dbt-s2 --version)"
+else
+  built="$("$SERVER" --version)"
+fi
 [ "$built" = "dbt-s2 $VERSION" ] || { echo "$SERVER says \"$built\", not \"dbt-s2 $VERSION\": rebuild it with scripts/build-server.sh" >&2; exit 1; }
 
 rm -rf "$OUT"
@@ -45,7 +58,7 @@ entry() {
   jq -n --arg file "$file" \
     --arg sha256Gz "$(sha256sum "$OUT/$file" | cut -d' ' -f1)" \
     --arg sha256 "$(sha256sum "$source" | cut -d' ' -f1)" \
-    --argjson size "$(stat -c %s "$source")" \
+    --argjson size "$(wc -c < "$source" | tr -d '[:space:]')" \
     '{file: $file, sha256Gz: $sha256Gz, sha256: $sha256, size: $size}'
 }
 jq -n --arg version "$VERSION" --arg baseUrl "$BASE_URL" --arg target "$TARGET" \
@@ -59,7 +72,7 @@ echo "==> check: each asset unpacks to the bytes and the size binaries.json name
 for kind in server driver driverLicenses; do
   read -r file sha256 size < <(jq -r ".targets[\"$TARGET\"].$kind | [.file, .sha256, .size] | @tsv" "$EXT/binaries.json")
   [ "$(gzip -dc "$OUT/$file" | sha256sum | cut -d' ' -f1)" = "$sha256" ] \
-    && [ "$(gzip -dc "$OUT/$file" | wc -c)" = "$size" ] \
+    && [ "$(gzip -dc "$OUT/$file" | wc -c | tr -d '[:space:]')" = "$size" ] \
     || { echo "$file does not unpack to what binaries.json says" >&2; exit 1; }
 done
 

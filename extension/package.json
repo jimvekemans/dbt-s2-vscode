@@ -1162,7 +1162,7 @@
         "dbtS2.live.driverPath": {
           "type": "string",
           "default": "",
-          "markdownDescription": "The SingleStore driver file on this computer, used when going live. Empty: the one bundled with the extension, else the one in `/usr/local/lib/dbt`, else the one dbt S2 downloaded. Only your user settings can set this, not a workspace.",
+          "markdownDescription": "The SingleStore driver file on this computer, used when going live. Empty: the one bundled with the extension, else the one dbt S2 downloaded. Only your user settings can set this, not a workspace.",
           "scope": "machine"
         },
         "dbtS2.live.rowLimit": {
@@ -1188,7 +1188,7 @@
         "dbtS2.live.fallbackTarget": {
           "type": "string",
           "default": "",
-          "markdownDescription": "A target of your dbt profile whose tables a preview reads when an upstream model is not built on the active target, for example the team's nightly build `run`. Empty: none; a missing upstream model is then computed on the fly, at most 20. Does not switch live mode on.",
+          "markdownDescription": "A target of your dbt profile whose tables a preview reads when an upstream model is not built on the active target, for example a shared build target such as `run`. Empty: none; a missing upstream model is then computed on the fly, at most 20. Does not switch live mode on.",
           "scope": "resource"
         },
         "dbtS2.live.checkOnSave": {

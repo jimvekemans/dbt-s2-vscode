@@ -14,14 +14,14 @@ Put the cursor on a column in a model and:
 
 Diagnostics appear where dbt or the SQL parser fails: Jinja errors at the template location, SQL errors at the mapped location or on the macro call that produced them. They appear while you type, before you save (see [Writing models](#writing-models)).
 
-While you write (see [Writing models](#writing-models)): completion of tables, columns, CTEs, functions and `ref`/`source`/macro names, signature help, a card under the mouse on everything, colours that tell a CTE from a column from a function, folding, Expand Selection by what the SQL means, Go to Symbol across the project, the model graph as a call hierarchy, and Format Document with your team's `sqlfmt`, checked so that it changes nothing but the layout.
+While you write (see [Writing models](#writing-models)): completion of tables, columns, CTEs, functions and `ref`/`source`/macro names, signature help, a card under the mouse on everything, colours that tell a CTE from a column from a function, folding, Expand Selection by what the SQL means, Go to Symbol across the project, the model graph as a call hierarchy, and Format Document with your project's `sqlfmt`, checked so that it changes nothing but the layout.
 
 **Lints** (see [Lints](#lints)) find what a build would only tell you later, or never: key settings SingleStore refuses, chunked rebuilds that lose or repeat rows, YAML columns the SQL no longer returns. A model that is rebuilt in chunks says above its first line what each chunk reads.
 
 While live (see [Live mode](#live-mode)):
 
 - **Sync Catalog from Warehouse** reads the real columns of your sources, so columns the YAML does not list are traced too, and reports where YAML and warehouse differ.
-- **Alt+Enter** previews the model, **Alt+Shift+Enter** the CTE at the cursor: the first rows in the Results panel, with the engine's types, a Cancel that stops the query on the warehouse, and *Open SQL* for exactly what was sent. A model whose upstream models are not built is previewed all the same: dbt S2 reads them from the team's shared build or computes them on the fly.
+- **Alt+Enter** previews the model, **Alt+Shift+Enter** the CTE at the cursor: the first rows in the Results panel, with the engine's types, a Cancel that stops the query on the warehouse, and *Open SQL* for exactly what was sent. A model whose upstream models are not built is previewed all the same: dbt S2 reads them from a shared build or computes them on the fly.
 - **Check on save** asks SingleStore whether it accepts the model's SQL. When it does not, its own error appears on the line of the template, for example `Unknown column 'o.statuss' in 'field list' (SingleStore 1054)`.
 - **Alt+Enter** or **Ctrl+Enter** in a scratch SQL file runs the statement at the cursor, with `ref` and `source` filled in, on the editor's target or another target of your profile, chosen per file. **Shift+Enter** runs the selection, or the whole file when nothing is selected, one statement after another, and the Results panel reports each statement.
 - **Explain** draws SingleStore's plan as a diagram of cards beside the code, the answer at the top and the tables it reads at the bottom, with the steps that move rows between leaves standing out, and lists it as an outline in the **Query Plan** view; **Profile** runs the query once, after asking, and adds the rows and the time of each step to the cards.
@@ -70,7 +70,7 @@ Screenshots of the editor on the fixture projects that the end-to-end run opens.
 
 ## Install
 
-The package is built for Linux on x86-64 (glibc 2.34 or newer: Debian 12, Ubuntu 22.04, RHEL/UBI 9 and 10, and the team's devcontainer). It also works in a dev container, in WSL and over Remote-SSH, from a desktop of any system: the extension runs on the Linux side.
+The package is built for Linux on x86-64 (glibc 2.34 or newer: Debian 12, Ubuntu 22.04, RHEL/UBI 9 and 10). It also works in a dev container, in WSL and over Remote-SSH, from a desktop of any system: the extension runs on the Linux side.
 
 Install it from the Visual Studio Code Marketplace: search for *dbt S2* in the Extensions view, or run
 
@@ -105,7 +105,7 @@ dbt S2 brings the `jinja-sql` language: the `.sql` files of a project's models, 
 - **Reading aids.** Colours for CTEs, columns, functions, models and macros; folding of CTEs, `config()` calls and Jinja blocks; Expand Selection (Shift+Alt+Right) by what the SQL means: the name, the qualified name, the condition, the join, the clause, the CTE, the statement; every place of the name under the cursor; `ref( )` and `source( )` open what they name; after a `*` how many columns it stands for (`dbtS2.inlayHints.starColumns`); the outline and breadcrumbs by CTE and column.
 - **Go to Symbol in Workspace** (Ctrl+T) finds models, sources, seeds, snapshots and macros by any part of their name, and a column as `model.column`.
 - **Show Call Hierarchy** on a model (or on its name in `ref( )`) lists the models that read it and the ones it reads.
-- **Format Document** and format on save run your team's `sqlfmt` (from `PATH`, or `dbtS2.format.sqlfmtPath` with `dbtS2.format.sqlfmtArgs`) and write its result only when it changes nothing but the layout: white space, line breaks, the case of SQL words, wrapped comments. A result that would change a name is refused with the reason, as a notification when you format by hand and in the status bar when you save; a save never waits longer than 3 seconds for it.
+- **Format Document** and format on save run your project's `sqlfmt` (from `PATH`, or `dbtS2.format.sqlfmtPath` with `dbtS2.format.sqlfmtArgs`) and write its result only when it changes nothing but the layout: white space, line breaks, the case of SQL words, wrapped comments. A result that would change a name is refused with the reason, as a notification when you format by hand and in the status bar when you save; a save never waits longer than 3 seconds for it.
 - **Scratch SQL.** An untitled SQL editor, a `.sql` file of the project that is no model, or any other `.sql` file (beside a project, among several projects, or outside the workspace folders) gets completion, hover and errors against the project's tables, with `ref` and `source` filled in. The tables are those of one project: the one whose folder the file shares the longest path with, and the first in the window when two are equally near. The status bar's tooltip names it: `Scratch SQL: names come from the project shop.` While live it also runs (see [Live mode](#live-mode)).
 
 ## Changing code safely
@@ -291,8 +291,8 @@ All settings are optional; a fresh checkout works with none.
 | `dbtS2.server.downloadBaseUrl` | the releases of `jimvekemans/dbt-s2` on GitHub | Where the downloads come from, for a mirror: an https address of the folder that holds the `v<version>` folders of the release files (`http` only to this computer). |
 | `dbtS2.live.rowLimit` | 200 | Rows a preview shows at most: 50, 200, 1,000 or 5,000. The Results panel can change it for the session. |
 | `dbtS2.live.timeoutSeconds` | 60 | Seconds (1 to 600) after which a preview is stopped, on the warehouse too. |
-| `dbtS2.live.driverPath` | bundled or downloaded driver | The SingleStore driver file used when going live; else the bundled one, else the one in `/usr/local/lib/dbt`, else the one dbt S2 downloaded. |
-| `dbtS2.live.fallbackTarget` | none | A target of your dbt profile whose tables a preview, check, explain or profile reads when an upstream model is not built on the active target, for example the team's nightly build `run`. Empty: a missing upstream model is computed on the fly, at most 20. Does not switch live mode on. |
+| `dbtS2.live.driverPath` | bundled or downloaded driver | The SingleStore driver file used when going live; else the bundled one, else the one dbt S2 downloaded. |
+| `dbtS2.live.fallbackTarget` | none | A target of your dbt profile whose tables a preview, check, explain or profile reads when an upstream model is not built on the active target, for example a shared nightly build target such as `run`. Empty: a missing upstream model is computed on the fly, at most 20. Does not switch live mode on. |
 | `dbtS2.live.checkOnSave` | true | While live, ask SingleStore after each save of a model whether it accepts the model's SQL, and with which columns: its problems appear on the template, its types in hover. Does not switch live mode on. |
 
 `dbtS2.server.path`, `dbtS2.live.driverPath`, `dbtS2.format.sqlfmtPath` and `dbtS2.dbt.path` name code that dbt S2 runs, and `dbtS2.server.autoDownload` and `dbtS2.server.downloadBaseUrl` decide where it comes from, so only your user settings can set them; a workspace, and so a cloned repository, cannot. For the same reason `PATH` and the names that start with `LD_` come from your shell only: dbt S2 leaves them out of the `.env` files and of `dbtS2.env`, and the output channel names each one it left out, never its value.
@@ -392,7 +392,7 @@ dbt-s2 relations --project .                  # where each model lives under the
 
 Exit codes of the live commands: 0 rows or report; 1 nothing sent, rejected or stopped at the time limit; 3 cannot connect.
 
-The driver is the SingleStore ADBC driver, built from `singlestore-labs/singlestore-adbc-connector` at a pinned commit with one change: it keeps no idle connections, so that *Go offline* ends dbt S2's sessions on the warehouse (the change is in `scripts/driver-patches/`). It is downloaded the first time you go live, or bundled in the offline package as `server/lib/dbt/libadbc_driver_singlestore.so`, with the licence texts of everything in it and the text of the change (`LICENSES.txt` beside it). A driver you name in `dbtS2.live.driverPath`, or one found in `/usr/local/lib/dbt`, is used as it is: unless it has the same change, its sessions stay open on the warehouse, idle, until the window is closed or reloaded.
+The driver is the SingleStore ADBC driver, built from `singlestore-labs/singlestore-adbc-connector` at a pinned commit with one change: it keeps no idle connections, so that *Go offline* ends dbt S2's sessions on the warehouse (the change is in `scripts/driver-patches/`). It is downloaded the first time you go live, or bundled in the offline package as `server/lib/dbt/libadbc_driver_singlestore.so`, with the licence texts of everything in it and the text of the change (`LICENSES.txt` beside it). A driver you name in `dbtS2.live.driverPath` is used as it is: unless it has the same change, its sessions stay open on the warehouse, idle, until the window is closed or reloaded.
 
 ## Lints
 
@@ -470,8 +470,8 @@ dbt-s2 chunks customer_orders --project . [--format json]
 - **A run keeps at most 64 MiB of results and takes at most 100 statements.** It runs queries only, like every statement dbt S2 sends: `show`, `describe`, DDL and DML are refused as one statement is. The project of a loose file is chosen by its place, and there is no picker for another one.
 - **One project per window** is the supported setup. A workspace with several `dbt_project.yml` files starts one server per project as you open its files; that works, at the cost of one server process and index per project.
 - **Linux x86-64 only** for the server.
-- **Second visits re-read the project.** On a project of about 1,900 models the status bar reaches ready about 5 seconds after opening, the first time and later ones alike.
-- **Types offline come from what the project declares.** A column copied from a source has a type only when the source's YAML gives its `data_type`; a computed one when SingleStore's result was measured for that function and those argument types. On a real project of 1,881 models that is 30% of model columns offline; *Sync Catalog from Warehouse* gives the rest their warehouse type. A card says "Type not known offline" rather than guess.
+- **Second visits re-read the project.** On a large project (~2,000 models), the status bar reaches ready in a few seconds after opening, on first and later visits alike.
+- **Types offline come from what the project declares.** A column copied from a source has a type only when the source's YAML gives its `data_type`; a computed one when SingleStore's result was measured for that function and those argument types. On large projects, roughly 30% of model columns typically have known types offline; *Sync Catalog from Warehouse* gives the rest their warehouse type. A card says "Type not known offline" rather than guess.
 - **Where a file reads the environment, cards say less than they could.** There, a setting that is not written as a literal (one that a macro sets, too) shows as "not shown", and the lint rules that need it say nothing for that model; a model that comes from a package is treated the same way. Not caught: a value that a macro of the project puts into an error message it raises, and a setting passed through a `**dict` whose value equals the default.
 - **A value from the environment is looked for, not followed everywhere.** Names are always shown (a relation, schema, database or alias, and `target.*`), wherever they come from. A setting that is not written as a literal is not shown when it contains the value of an environment variable the project reads (four characters or more), even where it did not come from that variable. When the project names a variable by a computed name, the variables looked for are those it names by a literal, those set in `.env` files and `dbtS2.env`, and those of your shell whose name contains PASS, PWD, TOKEN, SECRET, KEY, CREDENTIAL, AUTH or CERT; another variable set only in your shell is not. A value that a macro changes on its way (cut, joined, re-cased, hashed) and sets by a look-up dbt S2 does not follow can still show. The compiled SQL (*Open Compiled SQL*) and dbt's own log in dbt S2's cache folder hold what dbt wrote, values from the environment included, as a dbt run in the project would.
 - **A table card shows no row count yet.** The warehouse's row count, after a sync, is not read in this version.
@@ -483,13 +483,17 @@ dbt-s2 chunks customer_orders --project . [--format json]
 
 ## Build, test and package
 
-Everything that needs a toolchain beyond Node runs in Docker; nothing is installed on the host.
+Building the Linux server binary and SingleStore driver, and running the VS Code end-to-end suite, uses Docker alongside Node.
 
 ```sh
 scripts/build-server.sh   # release build of dbt-s2 in Debian bookworm (Rust 1.96),
-                          # stripped to extension/server/bin/dbt-s2, then checked in
-                          # redhat/ubi10-minimal and on the host
-scripts/build-driver.sh   # the SingleStore driver, built in Debian bookworm from the connector's pinned commit
+                          # stripped to extension/server/bin/dbt-s2, smoke-tested in
+                          # redhat/ubi10-minimal:10.2 (RUN_UBI_CHECK=0 skips;
+                          # RUN_HOST_CHECK=1 opts into a host check)
+scripts/build-driver.sh   # builds extension/server/lib/dbt/libadbc_driver_singlestore.so
+                          # (and LICENSES.txt) in golang:1.26-bookworm from a shallow clone
+                          # of the pinned singlestore-adbc-connector commit with
+                          # scripts/driver-patches/*.patch applied
 scripts/package.sh        # production bundles and extension/dbt-s2-linux-x64-<version>.vsix, with the
                           # server and the driver in it; --mode thin leaves both out (the Marketplace package)
 scripts/e2e.sh            # the .vsix in a real VS Code under xvfb, in a container
@@ -497,7 +501,7 @@ scripts/e2e.sh            # the .vsix in a real VS Code under xvfb, in a contain
 
 A release is `scripts/release.sh <version>` once `extension/package.json`, `server/Cargo.toml` and `CHANGELOG.md` say that version. It builds the server and the driver, writes `dist/release/v<version>/` and `extension/binaries.json` (`scripts/release-assets.sh`), creates the GitHub release of `jimvekemans/dbt-s2` as a draft, checks that each asset downloads with its sha256, cuts the thin package and prints the commands that publish; it never publishes to the Marketplace itself. `.github/workflows/release.yml` does the same build on a runner and keeps the results as artifacts; it releases and publishes only for a `v*` tag, or a manual run with `publish`, when the secrets `VSCE_PAT` and `RELEASES_TOKEN` exist. `THIRD-PARTY-NOTICES.txt` is written by `scripts/third-party-notices.py` from `cargo metadata`; run it after `Cargo.lock` changes (the release checks that it is current).
 
-`scripts/e2e.sh` downloads VS Code with `@vscode/test-electron`, loads the extension from the unpacked `.vsix`, and drives it from an extension-host script (`extension/e2e/suite.cjs`), taking a screenshot at each step. Scenarios: `mini` (the synthetic `mini_vault` project: F12, Shift+F12, hover, Column Trace, Lineage panel, impact report, compiled SQL, diagnostics, killing the server), `packages` (missing `dbt_packages`), `download` (the thin package installed into a fresh profile: a server whose checksum is wrong is refused, the right one is downloaded from a release folder served on 127.0.0.1 and used, a restart downloads nothing; it builds its own release folder and package), `editor` (two projects, rapid saves, renames, target switch, a git branch switch of 300 files), `lint` (the lints on a copy of `lint_vault`: the chunk lens, a warning with the places it refers to, the explanation, the chunk plan, the YAML findings, a rule switched off, a fix that clears the warning), `language` (Jinja SQL without `files.associations`), `typing` (errors while you type, fixes, scratch SQL), `completion` (the lists and signatures of `completions.md`), `reading` (colours in two themes, folds, selection, symbols, links, hints, the model graph and every card of `hovers.md`), `format` (`format.md` with stand-ins for `sqlfmt`) and `corpus` (any project you name in `E2E_CORPUS`, mounted read-only, cold then warm: time to ready, symbol search, colours and hovers on its largest model, counts and times only). Results and screenshots go to `~/.cache/dbt-s2/reports/e2e/<scenario>/`.
+`scripts/e2e.sh` downloads VS Code with `@vscode/test-electron`, loads the extension from the unpacked `.vsix`, and drives it from an extension-host script (`extension/e2e/suite.cjs`), taking a screenshot at each step. Scenarios: `mini` (the synthetic `mini_vault` project: F12, Shift+F12, hover, Column Trace, Lineage panel, impact report, compiled SQL, diagnostics, killing the server), `packages` (missing `dbt_packages`), `download` (the thin package installed into a fresh profile: a server whose checksum is wrong is refused, the right one is downloaded from a release folder served on 127.0.0.1 and used, a restart downloads nothing; it builds its own release folder and package), `editor` (two projects, rapid saves, renames, target switch, a git branch switch of 300 files), `lint` (the lints on a copy of `lint_vault`: the chunk lens, a warning with the places it refers to, the explanation, the chunk plan, the YAML findings, a rule switched off, a fix that clears the warning), `language` (Jinja SQL without `files.associations`), `typing` (errors while you type, fixes, scratch SQL), `completion` (the lists and signatures of `completions.md`), `reading` (colours in two themes, folds, selection, symbols, links, hints, the model graph and every card of `hovers.md`), `format` (`format.md` with stand-ins for `sqlfmt`) and `corpus` (any project you name in `E2E_CORPUS`, mounted read-only, cold then warm: time to ready, symbol search, colours and hovers on its largest model, counts and times only). Results and screenshots go to `$E2E_REPORT_DIR/<scenario>/` (default `${XDG_CACHE_HOME:-~/.cache}/dbt-s2/reports/e2e/<scenario>/`).
 
 Unit and integration tests:
 
@@ -507,4 +511,4 @@ cd extension && npm ci && npm run build && npx tsc --noEmit && npm test
 server/scripts/breakit.sh   # command-line break-it runs on broken copies of mini_vault
 ```
 
-Repository layout: `server/` is the Rust workspace (`bins/dbt-s2` and the `s2-*` crates), `extension/` the TypeScript client and the Lineage webview, `scripts/` the build, package and end-to-end scripts.
+Repository layout: `server/` is the Rust workspace (`bins/dbt-s2` and the `s2-*` crates), `extension/` the TypeScript client and the Lineage webview, `scripts/` the build, package and end-to-end scripts. See `CONTRIBUTING.md` in the repository for development setup, test loops, and release steps.

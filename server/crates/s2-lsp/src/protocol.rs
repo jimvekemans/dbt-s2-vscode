@@ -537,7 +537,7 @@ pub enum ConnectionTarget {
 #[ts(export_to = "GoLiveParams.ts")]
 pub struct GoLiveParams {
     /// The SingleStore driver file, from the machine-scope setting
-    /// `dbtS2.live.driverPath`; searched before the bundled and the system location.
+    /// `dbtS2.live.driverPath`; searched before the bundled location.
     #[serde(default)]
     #[ts(optional)]
     pub driver_path: Option<String>,

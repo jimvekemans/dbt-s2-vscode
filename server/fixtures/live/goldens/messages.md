@@ -87,8 +87,7 @@ SingleStore at 127.0.0.1:3306 reads comments or strings differently from dbt S2 
 
 ```
 Cannot go live: the SingleStore driver was not found. Tried:
-  /home/dev/.vscode-server/extensions/dbt-s2/server/lib/dbt/libadbc_driver_singlestore.so
-  /usr/local/lib/dbt/libadbc_driver_singlestore.so
+  /path/to/extensions/dbt-s2/server/lib/dbt/libadbc_driver_singlestore.so
 Set dbtS2.live.driverPath to the file, then restart the dbt S2 server.
 ```
 

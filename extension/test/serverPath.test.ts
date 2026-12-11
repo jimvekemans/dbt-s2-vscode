@@ -79,16 +79,16 @@ test("a server that is not downloaded yet is fetched, unless downloads are off",
   assert.deepEqual(chooseServerPath({ ...inputs }), { ok: true, path: "/usr/bin/dbt-s2", from: "path" }, "no list of downloads: as before");
 });
 
-const driverBase = { systemDir: "/usr/local/lib/dbt", serverPath: "/ext/server/bin/dbt-s2", setting: "", managed: undefined };
+const driverBase = { serverPath: "/ext/server/bin/dbt-s2", setting: "", managed: undefined };
 const DRIVER = "libadbc_driver_singlestore.so";
 
-test("which driver goes live uses: the setting, one beside the server, the system one, the downloaded one", () => {
+test("which driver goes live uses: the setting, one beside the server, the downloaded one", () => {
   const files = (...found: string[]) => (p: string) => found.includes(p);
   assert.deepEqual(chooseDriver({ ...driverBase, setting: "/mine/driver.so", managed, isFile: files() }), { kind: "given", path: "/mine/driver.so" });
   assert.deepEqual(chooseDriver({ ...driverBase, managed, isFile: files(`/ext/server/lib/dbt/${DRIVER}`) }), { kind: "found" });
-  assert.deepEqual(chooseDriver({ ...driverBase, managed, isFile: files(`/usr/local/lib/dbt/${DRIVER}`) }), { kind: "found" });
   const there = `/store/runtime/v0.9.1/lib/dbt/${DRIVER}`;
   const driver = { path: there, autoDownload: true };
+  assert.deepEqual(chooseDriver({ ...driverBase, managed: driver, isFile: files(`/usr/local/lib/dbt/${DRIVER}`, there) }), { kind: "managed", path: there, download: false });
   assert.deepEqual(chooseDriver({ ...driverBase, managed: driver, isFile: files(there) }), { kind: "managed", path: there, download: false });
   assert.deepEqual(chooseDriver({ ...driverBase, managed: driver, isFile: files() }), { kind: "managed", path: there, download: true });
   assert.deepEqual(chooseDriver({ ...driverBase, serverPath: undefined, managed: driver, isFile: files() }), { kind: "managed", path: there, download: true });

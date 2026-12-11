@@ -18,6 +18,10 @@ shift 2
 PUBLISH=false
 if [ "$COMMAND" = create ] && [ "${1:-}" = --publish ]; then PUBLISH=true; shift; fi
 [ $# -eq 0 ] || usage
+
+for tool in gh jq sha256sum curl; do
+  command -v "$tool" > /dev/null || { echo "$tool is needed and is not on PATH" >&2; exit 1; }
+done
 TAG="v$VERSION"
 OUT="$REPO/dist/release/$TAG"
 
@@ -40,6 +44,8 @@ case "$COMMAND" in
     echo "$SLUG can take release $TAG"
     ;;
   create)
+    [ -d "$OUT" ] || { echo "Missing release assets directory: $OUT. Run scripts/release-assets.sh $VERSION first." >&2; exit 1; }
+    [ -s "$REPO/extension/binaries.json" ] || { echo "Missing: $REPO/extension/binaries.json. Run scripts/release-assets.sh $VERSION first." >&2; exit 1; }
     echo "==> GitHub release $TAG in $SLUG ($("$PUBLISH" && echo published || echo draft))"
     flags=(--repo "$SLUG" --title "dbt S2 $VERSION" --notes-file "$notes")
     "$PUBLISH" || flags+=(--draft)
@@ -47,7 +53,7 @@ case "$COMMAND" in
 
     echo "==> check: every asset downloads with the sha256 it should have"
     gh release download "$TAG" --repo "$SLUG" --dir "$check"
-    [ "$(cd "$check" && ls | sort)" = "$(cd "$OUT" && ls | sort)" ] || { echo "the release holds other files than $OUT" >&2; exit 1; }
+    [ "$(cd "$check" && ls -1 | LC_ALL=C sort)" = "$(cd "$OUT" && ls -1 | LC_ALL=C sort)" ] || { echo "the release holds other files than $OUT" >&2; exit 1; }
     (cd "$check" && sha256sum --check --strict SHA256SUMS.txt)
     for kind in server driver driverLicenses; do
       read -r file sha256Gz < <(jq -r ".targets[\"linux-x64\"].$kind | [.file, .sha256Gz] | @tsv" "$REPO/extension/binaries.json")

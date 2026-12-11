@@ -784,7 +784,9 @@ function golden(name) {
 const LIVE_HOST = process.env.E2E_LIVE_HOST ?? "127.0.0.1";
 const LIVE_PORT = process.env.E2E_LIVE_PORT ?? "3306";
 const LIVE_USER = process.env.E2E_LIVE_USER ?? "dbt_s2_dev";
-const asRun = (text) => text.replaceAll("dbt_s2_dev", LIVE_USER).replaceAll("127.0.0.1:3306", `${LIVE_HOST}:${LIVE_PORT}`);
+const LIVE_DB = process.env.E2E_LIVE_DB ?? "dbt_s2_fixture";
+const asRun = (text) =>
+  text.replaceAll("dbt_s2_dev", LIVE_USER).replaceAll("127.0.0.1:3306", `${LIVE_HOST}:${LIVE_PORT}`).replaceAll("dbt_s2_fixture", LIVE_DB);
 const oneSpace = (text) => String(text ?? "").replace(/\s+/g, " ").trim();
 
 /** Runs `fn(document)` (source text) in the Results webview; undefined when it is not open. */
@@ -1250,7 +1252,7 @@ async function liveChecks() {
     }, 30000, "the plan in Query Plan");
     check(shown.rows[0] === "2 steps move rows between leaves", `first row: ${shown.rows[0]}`);
     check(shown.rows.some((r) => r.startsWith("Broadcast")), `rows: ${shown.rows.join(" | ")}`);
-    check(shown.rows.some((r) => r.startsWith("ColumnStoreScan dbt_s2_fixture.raw_orders")), `rows: ${shown.rows.join(" | ")}`);
+    check(shown.rows.some((r) => r.startsWith(`ColumnStoreScan ${LIVE_DB}.raw_orders`)), `rows: ${shown.rows.join(" | ")}`);
     check(/^customer_orders · default · plan · [\d.]+ s · 1 computed on the fly$/.test(shown.message), `the plan's header: ${shown.message}`);
     await sleep(800);
     const treeShot = shot("15 query plan");
@@ -1265,7 +1267,7 @@ async function liveChecks() {
     check(cards.length >= 8, `${cards.length} cards for the plan: ${cards.join(" | ")}`);
     for (const words of ["Read a columnstore table", "Copy rows to every leaf", "Regroup rows across leaves", "Gather rows from the leaves"])
       check(cards.some((card) => card.includes(words)), `no card says "${words}"; cards: ${cards.join(" | ")}`);
-    check(cards.some((card) => card.includes("dbt_s2_fixture.raw_orders") && /[\d,]+ rows \(estimated\)/.test(card)), `no scan card names raw_orders with its estimate: ${cards.join(" | ")}`);
+    check(cards.some((card) => card.includes(`${LIVE_DB}.raw_orders`) && /[\d,]+ rows \(estimated\)/.test(card)), `no scan card names raw_orders with its estimate: ${cards.join(" | ")}`);
     check(cards.filter((card) => card.includes("Moves rows between leaves")).length === 2, "the two flagged steps carry their banner");
     // The Results panel from the steps before takes the diagram's height.
     await vscode.commands.executeCommand("workbench.action.closePanel");
@@ -1440,14 +1442,14 @@ async function liveChecks() {
     await settled();
     const heads = await inResults("(d) => [...d.querySelectorAll('.head-cell .head-name')].map(h => h.innerText)");
     check(["order_id", "amount"].every((column) => heads.includes(column)), `the grid's columns: ${JSON.stringify(heads)}`);
-    const sent = await sentSince(before, "`dbt_s2_fixture`.`stg_orders`");
+    const sent = await sentSince(before, `\`${LIVE_DB}\`.\`stg_orders\``);
     return { header, heads, sent: sent.length, shot: shot("21 run on loopback") };
   });
 
   await step("22 a second run on that target is not asked about again", async () => {
     const before = (await statementLog()).length;
     await runScratchFile(SCRATCH_ORDERS);
-    const sent = await sentSince(before, "`dbt_s2_fixture`.`stg_orders`", true);
+    const sent = await sentSince(before, `\`${LIVE_DB}\`.\`stg_orders\``, true);
     const header = await headerUnasked((h) => new RegExp(`^orders\\.sql · line 1 · loopback · ${capped} · [\\d.]+ s$`).test(h), "the header of the second run");
     await settled();
     return { header, sent: sent.length, shot: shot("22 second run, not asked") };
@@ -1458,7 +1460,7 @@ async function liveChecks() {
     await chooseFromStatusBar("run");
     const before = (await statementLog()).length;
     await runScratchFile(SCRATCH_ORDERS);
-    const sent = await sentSince(before, "`dbt_s2_fixture`.`stg_orders`", true);
+    const sent = await sentSince(before, `\`${LIVE_DB}\`.\`stg_orders\``, true);
     const header = await headerUnasked((h) => h.startsWith("orders.sql · line 1 · run · "), "the header of the run on run");
     check(new RegExp(`^orders\\.sql · line 1 · run · ${capped} · [\\d.]+ s$`).test(header), `header: ${header}`);
     await settled();
@@ -1481,7 +1483,7 @@ async function liveChecks() {
       .replace("model stg_customers", "model stg_orders")
       .replace("target default", "target elsewhere");
     check(oneSpace(problem) === oneSpace(expected), `the problem reads:\n${problem}\n--- expected:\n${expected}`);
-    check(!sent.some((e) => e.sql.includes("`dbt_s2_fixture`")), `a statement named the editor's database: ${JSON.stringify(sent)}`);
+    check(!sent.some((e) => e.sql.includes(`\`${LIVE_DB}\``)), `a statement named the editor's database: ${JSON.stringify(sent)}`);
     check(/live \(default\)/.test(await statusBarText()), `the editor's target changed: ${await statusBarText()}`);
     return { header, problem: oneSpace(problem), sent: sent.map((e) => e.sql), shot: shotName };
   });
@@ -1492,7 +1494,7 @@ async function liveChecks() {
     check(label === "dbt S2 SQL target: default", `the status bar item of payments.sql: ${label}`);
     const before = (await statementLog()).length;
     await runScratchFile(SCRATCH_PAYMENTS);
-    const sent = await sentSince(before, "`dbt_s2_fixture`.`stg_payments`", true);
+    const sent = await sentSince(before, `\`${LIVE_DB}\`.\`stg_payments\``, true);
     const header = await headerUnasked((h) => h.startsWith("payments.sql · line 1 · default · "), "the header of payments.sql");
     check(new RegExp(`^payments\\.sql · line 1 · default · ${someRows} · [\\d.]+ s$`).test(header), `header: ${header}`);
     await settled();
@@ -1519,7 +1521,7 @@ async function liveChecks() {
     await waitFor(async () => ((await targetLabel()) === "dbt S2 SQL target: default" ? true : undefined), 10000, "the status bar to name default");
     const before = (await statementLog()).length;
     await runScratchFile(SCRATCH_ORDERS);
-    const sent = await sentSince(before, "`dbt_s2_fixture`.`stg_orders`", true);
+    const sent = await sentSince(before, `\`${LIVE_DB}\`.\`stg_orders\``, true);
     const header = await headerUnasked((h) => h.startsWith("orders.sql · line 1 · default · "), "the header of the run on the editor's target");
     check(new RegExp(`^orders\\.sql · line 1 · default · ${capped} · [\\d.]+ s$`).test(header), `header: ${header}`);
     await settled();
@@ -1539,7 +1541,7 @@ async function liveChecks() {
     const pickShot = shot("27 picker from the run menu");
     const before = (await statementLog()).length;
     await pickQuick("run");
-    const sent = await sentSince(before, "`dbt_s2_fixture`.`stg_payments`", true);
+    const sent = await sentSince(before, `\`${LIVE_DB}\`.\`stg_payments\``, true);
     const header = await headerUnasked((h) => h.startsWith("payments.sql · line 1 · run · "), "the header of the run on run");
     check(new RegExp(`^payments\\.sql · line 1 · run · ${someRows} · [\\d.]+ s$`).test(header), `header: ${header}`);
     check((await targetLabel()) === "dbt S2 SQL target: run", `the status bar item: ${await targetLabel()}`);
@@ -1579,7 +1581,7 @@ async function liveChecks() {
       return h && /^payments\.sql · line 1 · run · /.test(h) ? h : undefined;
     }, 90000, "the header of the run on run after going live");
     check(new RegExp(`^payments\\.sql · line 1 · run · ${someRows} · [\\d.]+ s$`).test(header), `header: ${header}`);
-    const sent = await sentSince(before, "`dbt_s2_fixture`.`stg_payments`", true);
+    const sent = await sentSince(before, `\`${LIVE_DB}\`.\`stg_payments\``, true);
     await settled();
     return { header, sent: sent.length, shot: shot("29 live again, statement run") };
   });
@@ -3376,8 +3378,11 @@ async function corpusChecks() {
         else if (entry.name.endsWith(".sql")) models.push({ full, bytes: fs.statSync(full).size });
       }
     };
-    walk(path.join(root(), "models"));
+    const modelsDir = path.join(root(), "models");
+    check(fs.existsSync(modelsDir), `no models directory in ${root()}`);
+    walk(modelsDir);
     models.sort((a, b) => b.bytes - a.bytes);
+    check(models.length > 0, `no .sql models found under ${modelsDir}`);
     const largest = models[0];
     const doc = await vscode.workspace.openTextDocument(largest.full);
     await vscode.window.showTextDocument(doc, { preview: false });

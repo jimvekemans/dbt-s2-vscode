@@ -173,11 +173,11 @@ fn missing_driver_names_every_path_it_tried() {
         "Cannot go live: the SingleStore driver was not found. Tried:",
         "/nonexistent/libadbc_driver_singlestore.so",
         "/lib/dbt/libadbc_driver_singlestore.so",
-        "/usr/local/lib/dbt/libadbc_driver_singlestore.so",
         "Set dbtS2.live.driverPath to the file, then restart the dbt S2 server.",
     ] {
         assert!(run.stderr.contains(expected), "{expected}: {}", run.stderr);
     }
+    assert!(!run.stderr.contains("/usr/local/lib/dbt"), "{}", run.stderr);
     assert!(!cache.join("live/statements.sql").exists());
 }
 

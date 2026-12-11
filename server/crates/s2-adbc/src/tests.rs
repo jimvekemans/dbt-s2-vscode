@@ -13,7 +13,7 @@ use s2_warehouse::{
     check_port_contract, prepare_read_only_statement,
 };
 
-use crate::driver::{locate_driver_in, remember_first_load};
+use crate::driver::remember_first_load;
 use crate::errors::{
     Failure, classify_connect_failure, classify_statement_failure, parse_error_text,
     scrub_secrets,
@@ -64,10 +64,10 @@ fn connection_details_become_the_uri_dbt_builds() {
             format!("mysql://127.0.0.1:3306/dbt%5Fs2%5Ffixture?{query}")
         );
     }
-    let team = with(details("x"), "ssl_mode", "required")
+    let cleartext_tls = with(details("x"), "ssl_mode", "required")
         .with_setting("allow_cleartext_plugin", SettingValue::Flag(true));
     assert_eq!(
-        prepare_connection(&team).unwrap().shown_uri,
+        prepare_connection(&cleartext_tls).unwrap().shown_uri,
         "mysql://127.0.0.1:3306/dbt%5Fs2%5Ffixture?tls=skip-verify&allowCleartextPasswords=true"
     );
     let verify_ca = with(
@@ -159,12 +159,10 @@ fn driver_is_loaded_once_from_the_first_file_that_exists() {
     let root = scratch("locate");
     let executable = root.join("server/bin/dbt-s2");
     let bundled = root.join("server/lib/dbt").join(DRIVER_FILE_NAME);
-    let system = root.join("system");
     let setting = root.join("chosen").join(DRIVER_FILE_NAME);
     touch(&bundled);
-    touch(&system.join(DRIVER_FILE_NAME));
 
-    let found = locate_driver_in(Some(&setting), &executable, &system).unwrap();
+    let found = locate_driver(Some(&setting), &executable).unwrap();
     assert_eq!(
         found.path, bundled,
         "a missing setting falls through to the bundled file"
@@ -172,11 +170,11 @@ fn driver_is_loaded_once_from_the_first_file_that_exists() {
     assert_eq!(found.tried, [setting.clone(), bundled.clone()]);
 
     touch(&setting);
-    let found = locate_driver_in(Some(&setting), &executable, &system).unwrap();
+    let found = locate_driver(Some(&setting), &executable).unwrap();
     assert_eq!((found.path, found.tried.len()), (setting.clone(), 1));
 
     let relative = Path::new("lib").join(DRIVER_FILE_NAME);
-    let found = locate_driver_in(Some(&relative), &executable, &system).unwrap();
+    let found = locate_driver(Some(&relative), &executable).unwrap();
     assert_eq!(found.path, bundled, "a relative setting is never loaded");
 
     let mut first = None;
@@ -198,12 +196,10 @@ fn missing_driver_file_names_every_path_it_tried() {
     let root = scratch("missing");
     let setting = root.join("nowhere").join(DRIVER_FILE_NAME);
     let executable = root.join("server/bin/dbt-s2");
-    let system = root.join("system");
-    let error = locate_driver_in(Some(&setting), &executable, &system).unwrap_err();
+    let error = locate_driver(Some(&setting), &executable).unwrap_err();
     let expected = vec![
         setting.clone(),
         root.join("server/lib/dbt").join(DRIVER_FILE_NAME),
-        system.join(DRIVER_FILE_NAME),
     ];
     assert_eq!(
         error,
@@ -218,6 +214,7 @@ fn missing_driver_file_names_every_path_it_tried() {
             "{message}"
         );
     }
+    assert!(!message.contains("/usr/local/lib/dbt"), "{message}");
     assert!(
         message.starts_with("Cannot go live: the SingleStore driver was not found.")
     );

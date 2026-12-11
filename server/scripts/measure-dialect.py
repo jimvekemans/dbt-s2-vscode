@@ -354,11 +354,12 @@ def one_line(message):
 def worker():
     jobs = json.load(sys.stdin)
     host, port = os.environ["SINGLESTORE_HOST"], os.environ["SINGLESTORE_HTTP_PORT"]
+    db = os.environ.get("SINGLESTORE_DB", DATABASE)
     login = f'{os.environ["SINGLESTORE_USER"]}:{os.environ["SINGLESTORE_PASS"]}'
     authorization = "Basic " + base64.b64encode(login.encode()).decode()
 
     def send(sql):
-        body = json.dumps({"sql": sql, "database": os.environ["SINGLESTORE_DB"]}).encode()
+        body = json.dumps({"sql": sql, "database": db}).encode()
         request = urllib.request.Request(
             f"http://{host}:{port}/api/v2/query/rows", data=body,
             headers={"Authorization": authorization, "Content-Type": "application/json"})
@@ -380,13 +381,13 @@ def worker():
     def empty():
         names = rows(
             "select table_name as n, table_type as k from information_schema.tables "
-            f"where table_schema = '{DATABASE}'")
+            f"where table_schema = '{db}'")
         for row in sorted(names, key=lambda row: row["k"] != "VIEW"):
             kind = "view" if row["k"] == "VIEW" else "table"
             rows(f"drop {kind} if exists `{row['n']}`")
         for row in rows(
                 "select routine_name as n, routine_type as k from information_schema.routines "
-                f"where routine_schema = '{DATABASE}'"):
+                f"where routine_schema = '{db}'"):
             rows(f"drop {row['k'].lower()} if exists `{row['n']}`")
         for row in rows("show aggregates"):
             rows(f"drop aggregate if exists `{list(row.values())[0]}`")

@@ -63,8 +63,6 @@ export interface DriverInputs {
   setting: string | undefined;
   /** The server that runs, when known. */
   serverPath: string | undefined;
-  /** Where the server looks last. */
-  systemDir: string;
   managed: Managed | undefined;
   isFile: (path: string) => boolean;
 }
@@ -72,7 +70,7 @@ export interface DriverInputs {
 export type DriverChoice =
   /** The setting: the server says so itself when it is not a file. */
   | { kind: "given"; path: string }
-  /** Beside the server or in the system folder: the server finds it itself. */
+  /** Beside the server: the server finds it itself. */
   | { kind: "found" }
   | { kind: "managed"; path: string; download: boolean }
   | { kind: "off"; problem: string }
@@ -87,7 +85,6 @@ export function chooseDriver(inputs: DriverInputs): DriverChoice {
   if (setting) return { kind: "given", path: setting };
   const beside = inputs.serverPath ? `${dirname(dirname(inputs.serverPath))}/lib/dbt/${DRIVER_FILE}` : undefined;
   if (beside && inputs.isFile(beside)) return { kind: "found" };
-  if (inputs.isFile(`${inputs.systemDir.replace(/\/+$/, "")}/${DRIVER_FILE}`)) return { kind: "found" };
   const { managed } = inputs;
   if (!managed) return { kind: "none" };
   if (inputs.isFile(managed.path)) return { kind: "managed", path: managed.path, download: false };

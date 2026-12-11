@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/*", "bins/*", "spikes/engine-spike", "spikes/live-spike", "spikes/typing-spike", "spikes/draft-spike"]
+members = ["crates/*", "bins/*"]
 
 [workspace.package]
 edition = "2024"
@@ -38,7 +38,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"
 
-# The dbt v2 fork, linked in-process by s2-engine only (see spikes/engine-spike/FINDINGS.md).
+# The dbt v2 fork, linked in-process by s2-engine only.
 dbt-adapter = { git = "https://github.com/jimvekemans/dbt", rev = "13fc76140a07d236fb3b5b9d449db01d111b7b29" }
 dbt-adapter-engine = { git = "https://github.com/jimvekemans/dbt", rev = "13fc76140a07d236fb3b5b9d449db01d111b7b29" }
 dbt-adbc = { git = "https://github.com/jimvekemans/dbt", rev = "13fc76140a07d236fb3b5b9d449db01d111b7b29" }

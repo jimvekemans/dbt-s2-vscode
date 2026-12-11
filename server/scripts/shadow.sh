@@ -20,24 +20,32 @@
 # client's own messages go to <cache>/shadow/apply.log (mode 600), which stays on this machine.
 #
 # Env: SINGLESTORE_ADMIN_PASSWORD (required), SINGLESTORE_ADMIN_USER (root),
-#      SINGLESTORE_CONTAINER (singlestore): its own client runs every statement,
+#      SINGLESTORE_CONTAINER (singlestore; empty uses SINGLESTORE_CLIENT directly),
+#      DBT_S2_CACHE / DBT_S2_SHADOW_STATE,
 #      DBT_S2_SHADOW_READERS ("dbt_s2_ro dbt_s2_dev"): users that may select from the shadow.
 set -euo pipefail
 
-state="${DBT_S2_CACHE:-$HOME/.cache/dbt-s2}/shadow"
+cache_root="${DBT_S2_CACHE:-${XDG_CACHE_HOME:-$HOME/.cache}/dbt-s2}"
+state="${DBT_S2_SHADOW_STATE:-$cache_root/shadow}"
 record="$state/created.txt"
 log="$state/apply.log"
 delimiter='//s2-shadow//'
 reserved=" information_schema memsql cluster dbt_s2_fixture dbt_s2_scale "
-: "${SINGLESTORE_ADMIN_USER:=root}" "${SINGLESTORE_CONTAINER:=singlestore}"
-: "${DBT_S2_SHADOW_READERS:=dbt_s2_ro dbt_s2_dev}"
+: "${SINGLESTORE_ADMIN_USER:=root}" "${DBT_S2_SHADOW_READERS:=dbt_s2_ro dbt_s2_dev}"
+SINGLESTORE_CONTAINER="${SINGLESTORE_CONTAINER-singlestore}"
 
 die() { echo "shadow: $*" >&2; exit 2; }
 
 admin_sql() { # admin_sql [client options...] < statements; the password travels as MYSQL_PWD
   [ -n "${SINGLESTORE_ADMIN_PASSWORD:-}" ] || die "set SINGLESTORE_ADMIN_PASSWORD"
-  MYSQL_PWD="$SINGLESTORE_ADMIN_PASSWORD" docker exec -i -e MYSQL_PWD "$SINGLESTORE_CONTAINER" \
-    singlestore -u"$SINGLESTORE_ADMIN_USER" "$@" 2> >(grep -v -e getopt -e 'Using a password' >&2)
+  if [ -n "$SINGLESTORE_CONTAINER" ]; then
+    MYSQL_PWD="$SINGLESTORE_ADMIN_PASSWORD" docker exec -i -e MYSQL_PWD "$SINGLESTORE_CONTAINER" \
+      singlestore -u"$SINGLESTORE_ADMIN_USER" "$@" 2> >(grep -v -e getopt -e 'Using a password' >&2)
+  else
+    MYSQL_PWD="$SINGLESTORE_ADMIN_PASSWORD" "${SINGLESTORE_CLIENT:-singlestore}" \
+      -h"${SINGLESTORE_HOST:-127.0.0.1}" -P"${SINGLESTORE_PORT:-3306}" -u"$SINGLESTORE_ADMIN_USER" "$@" \
+      2> >(grep -v -e getopt -e 'Using a password' >&2)
+  fi
 }
 count() { echo "$1" | admin_sql -N; }
 quoted_list() { sed "s/.*/'&'/" "$1" | paste -sd, -; }

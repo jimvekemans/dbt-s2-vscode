@@ -8,7 +8,8 @@ import * as path from "node:path";
 import { pathToFileURL } from "node:url";
 
 const ALL = "probe,narrow,stale,cancelling,incrementalEmpty,traceIcon,detailJson,detailText,selection,zero,incremental,wide50,wide300,sizeLimit,idle,idleLive,offline,running,error,notSent,tableMissing,sourceMissing,rejected,cancelled,timedOut,connectionLost,run,runFailedOpen,runRefusedOpen,runRunningOpen,runWaitingOpen,runDone,runSelectionChanged,run100";
-const outDir = path.resolve(process.argv[2] ?? path.join(os.homedir(), ".cache/dbt-s2/reports/results-screens"));
+const cacheRoot = process.env.DBT_S2_CACHE ?? path.join(process.env.XDG_CACHE_HOME || path.join(os.homedir(), ".cache"), "dbt-s2");
+const outDir = path.resolve(process.argv[2] ?? process.env.RESULTS_SCREENS_OUT ?? path.join(cacheRoot, "reports", "results-screens"));
 const states = (process.argv[3] ?? ALL).split(",");
 const themes = (process.argv[4] ?? "light,dark").split(",");
 const [width, height] = (process.env.SCREEN_SIZE ?? "1280,420").split(",").map(Number);

@@ -8,7 +8,16 @@
 set -uo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-BIN="${1:-$HERE/../target/release/dbt-s2}"
+if [ -n "${1:-}" ]; then
+  BIN="$1"
+elif [ -x "$HERE/../target/release/dbt-s2" ]; then
+  BIN="$HERE/../target/release/dbt-s2"
+elif [ -x "$HERE/../target/debug/dbt-s2" ]; then
+  BIN="$HERE/../target/debug/dbt-s2"
+else
+  BIN="$(command -v dbt-s2 2>/dev/null || true)"
+fi
+[ -n "$BIN" ] && [ -x "$BIN" ] || { echo "breakit: no executable dbt-s2 found (pass path as arg 1 or build server/)" >&2; exit 2; }
 OUT="${2:-${TMPDIR:-/tmp}/dbt-s2-breakit}"
 FIXTURE="$HERE/../fixtures/mini_vault"
 rm -rf "$OUT" && mkdir -p "$OUT"

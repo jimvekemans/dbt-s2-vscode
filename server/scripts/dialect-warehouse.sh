@@ -17,36 +17,46 @@
 # Creates: database dbt_s2_dialect and user dbt_s2_dialect. The user may read and change rows
 # and create, alter and drop tables, views, procedures and functions in that database. It has
 # no right to pipelines, files, links, connections out, other databases or anything
-# cluster-wide. The random password is kept in ~/.cache/dbt-s2/live/dbt_s2_dialect.env
-# (mode 600) and never printed.
+# cluster-wide. The random password is kept in $env_file (default
+# ${DBT_S2_LIVE_STATE:-${XDG_CACHE_HOME:-$HOME/.cache}/dbt-s2/live}/dbt_s2_dialect.env,
+# mode 600) and never printed.
 #
-# `sql` and `run` work only while ~/.cache/dbt-s2/live/dialect-sending holds the word `open`
+# `sql` and `run` work only while $state/dialect-sending holds the word `open`
 # (`resume` writes it, `pause` writes `paused`): the live tests of fixture-warehouse.sh fail
 # when a data-changing statement runs anywhere meanwhile. Both hold
-# ~/.cache/dbt-s2/live/dialect.lock while they work, and `pause` waits for that lock.
+# $state/dialect.lock while they work, and `pause` waits for that lock.
 #
 # Env: SINGLESTORE_ADMIN_PASSWORD (up, down and status), SINGLESTORE_ADMIN_USER (root),
 #      SINGLESTORE_HOST (127.0.0.1), SINGLESTORE_PORT (3306), SINGLESTORE_HTTP_PORT (9000),
-#      SINGLESTORE_CONTAINER (singlestore): its own client runs every statement of `sql`.
+#      SINGLESTORE_CONTAINER (singlestore; empty uses SINGLESTORE_CLIENT directly),
+#      DBT_S2_CACHE / DBT_S2_LIVE_STATE / DBT_S2_DIALECT_ENV / DBT_S2_DIALECT_DB.
 # `run` sets for the command: SINGLESTORE_HOST, SINGLESTORE_PORT, SINGLESTORE_HTTP_PORT,
 #      SINGLESTORE_USER, SINGLESTORE_PASS, SINGLESTORE_DB. The admin password is not passed on.
 set -euo pipefail
 
-state="$HOME/.cache/dbt-s2/live"
+cache_root="${DBT_S2_CACHE:-${XDG_CACHE_HOME:-$HOME/.cache}/dbt-s2}"
+state="${DBT_S2_LIVE_STATE:-$cache_root/live}"
 record="$state/dialect-created.txt"
 sending="$state/dialect-sending"
 lock="$state/dialect.lock"
-name=dbt_s2_dialect # the database and the user
+name="${DBT_S2_DIALECT_DB:-dbt_s2_dialect}" # the database and the user
+env_file="${DBT_S2_DIALECT_ENV:-$state/$name.env}"
 
 : "${SINGLESTORE_HOST:=127.0.0.1}" "${SINGLESTORE_PORT:=3306}" "${SINGLESTORE_HTTP_PORT:=9000}"
-: "${SINGLESTORE_ADMIN_USER:=root}" "${SINGLESTORE_CONTAINER:=singlestore}"
+: "${SINGLESTORE_ADMIN_USER:=root}"
+SINGLESTORE_CONTAINER="${SINGLESTORE_CONTAINER-singlestore}"
 
 die() { echo "dialect-warehouse: $*" >&2; exit 2; }
 
 client() { # client <user> [client options...] < statements; the password travels as MYSQL_PWD
   local user="$1" status=0; shift
-  { docker exec -i -e MYSQL_PWD "$SINGLESTORE_CONTAINER" singlestore -u"$user" "$@" 2>&1 1>&3 3>&- \
-      | { grep -v -e getopt -e 'Using a password' >&2 || true; }; } 3>&1 || status=$?
+  if [ -n "$SINGLESTORE_CONTAINER" ]; then
+    { docker exec -i -e MYSQL_PWD "$SINGLESTORE_CONTAINER" singlestore -u"$user" "$@" 2>&1 1>&3 3>&- \
+        | { grep -v -e getopt -e 'Using a password' >&2 || true; }; } 3>&1 || status=$?
+  else
+    { "${SINGLESTORE_CLIENT:-singlestore}" -h"$SINGLESTORE_HOST" -P"$SINGLESTORE_PORT" -u"$user" "$@" 2>&1 1>&3 3>&- \
+        | { grep -v -e getopt -e 'Using a password' >&2 || true; }; } 3>&1 || status=$?
+  fi
   return "$status"
 }
 admin_sql() {
@@ -54,8 +64,8 @@ admin_sql() {
   MYSQL_PWD="$SINGLESTORE_ADMIN_PASSWORD" client "$SINGLESTORE_ADMIN_USER" "$@"
 }
 scratch_password() { # prints nothing, sets $password
-  [ -s "$state/$name.env" ] || die "the scratch database is not up yet (no $state/$name.env)"
-  password="$(sed -n 's/^SINGLESTORE_PASS=//p' "$state/$name.env")"
+  [ -s "$env_file" ] || die "the scratch database is not up yet (no $env_file)"
+  password="$(sed -n 's/^SINGLESTORE_PASS=//p' "$env_file")"
 }
 
 recorded() { [ -f "$record" ] && grep -qxF "$1 $name" "$record"; }
@@ -73,11 +83,11 @@ cmd_up() {
   done
   echo "create database if not exists $name partitions 2" | admin_sql
   remember database
-  if user_exists && [ ! -s "$state/$name.env" ]; then
+  if user_exists && [ ! -s "$env_file" ]; then
     echo "drop user '$name'@'%'" | admin_sql
   fi
   if ! user_exists; then
-    (umask 077; printf 'SINGLESTORE_USER=%s\nSINGLESTORE_PASS=%s\n' "$name" "$(openssl rand -hex 24)" > "$state/$name.env")
+    (umask 077; printf 'SINGLESTORE_USER=%s\nSINGLESTORE_PASS=%s\n' "$name" "$(openssl rand -hex 24)" > "$env_file")
     scratch_password
     printf "create user '%s'@'%%' identified by '%s';\n" "$name" "$password" | admin_sql
     remember user
@@ -102,7 +112,7 @@ cmd_down() {
   if recorded user; then
     echo "drop user $name"
     echo "drop user if exists '$name'@'%'" | admin_sql
-    rm -f "$state/$name.env"
+    rm -f "$env_file"
   fi
   rm -f "$record"
 }

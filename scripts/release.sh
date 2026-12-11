@@ -28,13 +28,29 @@ VSIX="$REPO/extension/dbt-s2-linux-x64-$VERSION.vsix"
 cd "$REPO"
 
 echo "==> checks before anything is built"
-for tool in gh jq docker node npx git; do
+for tool in gh jq docker node npx git curl gzip unzip sha256sum; do
   command -v "$tool" > /dev/null || { echo "$tool is needed and is not on PATH" >&2; exit 1; }
 done
 "$DIRTY" || git diff --quiet HEAD || { echo "tracked files have uncommitted changes; commit them, or pass --allow-dirty" >&2; exit 1; }
 scripts/check-versions.sh "$VERSION" > /dev/null
 scripts/github-release.sh check "$VERSION"
-scripts/third-party-notices.py --check
+if command -v cargo > /dev/null && command -v python3 > /dev/null; then
+  scripts/third-party-notices.py --check
+else
+  scripts/build-server.sh --image-only
+  CACHE="${DBT_S2_CACHE:-$HOME/.cache/dbt-s2}/bookworm"
+  mkdir -p "$CACHE/cargo" "$CACHE/home"
+  CACHE="$(cd "$CACHE" && pwd)"
+  PLATFORM_ARGS=()
+  if [ "$(uname -m)" != "x86_64" ]; then
+    PLATFORM_ARGS=(--platform "${DBT_S2_DOCKER_PLATFORM:-linux/amd64}")
+  fi
+  docker run --rm --user "$(id -u):$(id -g)" "${PLATFORM_ARGS[@]}" \
+    -v "$REPO:/repo" -v "$CACHE/cargo:/cargo" -v "$CACHE/home:/tmp/home" \
+    -e HOME=/tmp/home -e CARGO_HOME=/cargo -e CARGO_NET_GIT_FETCH_WITH_CLI=true \
+    -w /repo "${DBT_S2_BUILD_IMAGE:-dbt-s2-build:bookworm-1.96}" \
+    python3 scripts/third-party-notices.py --check
+fi
 
 echo "==> build"
 scripts/build-server.sh
@@ -53,4 +69,4 @@ if ! "$PUBLISH"; then
   echo "  $step. gh release edit $TAG --repo $SLUG --draft=false     (the extension downloads from the release, so this comes first)"
   step=2
 fi
-echo "  $step. (cd $REPO/extension && npx --no-install vsce publish --packagePath $VSIX)"
+printf '  %s. (cd %q && npx --no-install vsce publish --packagePath %q)\n' "$step" "$REPO/extension" "$VSIX"

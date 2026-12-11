@@ -41,10 +41,15 @@ LICENSES.txt next to the library, and in the release asset driver-LICENSES-linux
 
 
 def cargo_metadata():
-    out = subprocess.run(
-        ["cargo", "metadata", "--locked", "--format-version", "1", "--filter-platform", PLATFORM],
-        cwd=REPO / "server", stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
-    )
+    env = os.environ.copy()
+    env.setdefault("CARGO_NET_GIT_FETCH_WITH_CLI", "true")
+    try:
+        out = subprocess.run(
+            ["cargo", "metadata", "--locked", "--format-version", "1", "--filter-platform", PLATFORM],
+            cwd=REPO / "server", env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+        )
+    except FileNotFoundError:
+        sys.exit("cargo is needed and is not on PATH")
     if out.returncode != 0:
         sys.exit(out.stderr)
     return json.loads(out.stdout)
@@ -143,11 +148,11 @@ def main():
     if without:
         print(f"{len(without)} crates carry no licence file in their source; THIRD-PARTY-NOTICES.txt lists them", file=sys.stderr)
     if check:
-        if not OUT.is_file() or OUT.read_text() != notices:
+        if not OUT.is_file() or OUT.read_text(encoding="utf-8") != notices:
             sys.exit(f"{OUT.name} is not current: run scripts/third-party-notices.py")
         print(f"{OUT.name} is current ({crates} crates, {texts} distinct licence texts)")
         return
-    OUT.write_text(notices)
+    OUT.write_text(notices, encoding="utf-8")
     print(f"==> {OUT}: {crates} crates, {texts} distinct licence texts, {len(notices.splitlines())} lines")
 
 

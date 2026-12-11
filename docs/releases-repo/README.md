@@ -28,7 +28,7 @@ Release `v<version>` holds four files:
 
 | File | What it is |
 | --- | --- |
-| `dbt-s2-linux-x64.gz` | the language server, built in Debian 12 |
+| `dbt-s2-linux-x64.gz` | the language server, Linux x86-64 (glibc 2.34+) |
 | `libadbc_driver_singlestore-linux-x64.so.gz` | the SingleStore driver, built from [singlestore-labs/singlestore-adbc-connector](https://github.com/singlestore-labs/singlestore-adbc-connector) at a pinned commit with one change (it keeps no idle connections), stated in the licence file |
 | `driver-LICENSES-linux-x64.txt.gz` | the licence texts of everything built into that driver, and the text of that change |
 | `SHA256SUMS.txt` | the sha256 of the three files above |

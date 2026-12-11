@@ -19,7 +19,9 @@ const child = spawn(binary, ["lsp", `--pipe=${pipe}`], {
   env: { ...process.env, DBT_ALLOW_EXPERIMENTAL_ADAPTERS: "true" },
   stdio: ["ignore", "pipe", "pipe"],
 });
-const log = fs.createWriteStream(path.join(process.env.SMOKE_LOG_DIR ?? ".", "smoke-server.log"));
+const logDir = process.env.SMOKE_LOG_DIR ?? ".";
+fs.mkdirSync(logDir, { recursive: true });
+const log = fs.createWriteStream(path.join(logDir, "smoke-server.log"));
 child.stdout.pipe(log);
 child.stderr.pipe(log);
 const [reader, writer] = await transport.onConnected();

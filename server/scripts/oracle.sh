@@ -6,9 +6,9 @@
 #
 # Env: SINGLESTORE_HOST (127.0.0.1), SINGLESTORE_PORT (3306), SINGLESTORE_USER (root),
 #      SINGLESTORE_PASSWORD (required), DBT_S2_ORACLE_DATABASE (dbt_s2_fixture),
-#      SINGLESTORE_CONTAINER (singlestore): its client creates, seeds, dumps and drops
-#      the database, DBT (/opt/dbt/target/release/dbt): the dbt fork,
-#      DBT_S2 (server/target/debug/dbt-s2).
+#      SINGLESTORE_CONTAINER (singlestore; empty uses SINGLESTORE_CLIENT directly): its client creates, seeds, dumps and drops
+#      the database, DBT (the dbt binary; auto-detected if unset),
+#      DBT_S2 (the dbt-s2 binary; auto-detected if unset).
 #
 # Steps: create the database, run the project's seed/sources.sql in it, `dbt run`, dump
 # information_schema.columns, then `dbt-s2 corpus --actual-columns` on that dump.
@@ -27,11 +27,22 @@ while [ $# -gt 0 ]; do
   esac
 done
 : "${SINGLESTORE_HOST:=127.0.0.1}" "${SINGLESTORE_PORT:=3306}" "${SINGLESTORE_USER:=root}"
-: "${DBT_S2_ORACLE_DATABASE:=dbt_s2_fixture}" "${SINGLESTORE_CONTAINER:=singlestore}"
-: "${DBT:=/opt/dbt/target/release/dbt}" "${DBT_S2:=$server/target/debug/dbt-s2}"
+: "${DBT_S2_ORACLE_DATABASE:=dbt_s2_fixture}"
+SINGLESTORE_CONTAINER="${SINGLESTORE_CONTAINER-singlestore}"
+if [ -z "${DBT:-}" ]; then
+  if [ -x /opt/dbt/target/release/dbt ]; then DBT=/opt/dbt/target/release/dbt
+  else DBT="$(command -v dbt 2>/dev/null || true)"
+  fi
+fi
+if [ -z "${DBT_S2:-}" ]; then
+  if [ -x "$server/target/debug/dbt-s2" ]; then DBT_S2="$server/target/debug/dbt-s2"
+  elif [ -x "$server/target/release/dbt-s2" ]; then DBT_S2="$server/target/release/dbt-s2"
+  else DBT_S2="$(command -v dbt-s2 2>/dev/null || true)"
+  fi
+fi
 if [ -z "${SINGLESTORE_PASSWORD:-}" ]; then echo "set SINGLESTORE_PASSWORD" >&2; exit 2; fi
-if [ ! -x "$DBT" ]; then echo "no dbt fork at $DBT (set DBT)" >&2; exit 2; fi
-if [ ! -x "$DBT_S2" ]; then echo "no dbt-s2 at $DBT_S2; run: cargo build -p dbt-s2" >&2; exit 2; fi
+if [ -z "$DBT" ] || [ ! -x "$DBT" ]; then echo "no executable dbt found (set DBT)" >&2; exit 2; fi
+if [ -z "$DBT_S2" ] || [ ! -x "$DBT_S2" ]; then echo "no dbt-s2 found (run: cargo build -p dbt-s2, or set DBT_S2)" >&2; exit 2; fi
 export SINGLESTORE_HOST SINGLESTORE_PORT SINGLESTORE_USER SINGLESTORE_PASSWORD
 export DBT_S2_ORACLE_DATABASE DBT_ALLOW_EXPERIMENTAL_ADAPTERS=true
 database="$DBT_S2_ORACLE_DATABASE"
@@ -39,8 +50,14 @@ database="$DBT_S2_ORACLE_DATABASE"
 work="$(mktemp -d -t dbt-s2-oracle.XXXXXX)"
 log="$work/oracle.log"
 sql() { # sql [client options...] < statements; the password travels as MYSQL_PWD
-  MYSQL_PWD="$SINGLESTORE_PASSWORD" docker exec -i -e MYSQL_PWD "$SINGLESTORE_CONTAINER" \
-    singlestore -u"$SINGLESTORE_USER" "$@" 2> >(grep -v -e getopt >&2)
+  if [ -n "$SINGLESTORE_CONTAINER" ]; then
+    MYSQL_PWD="$SINGLESTORE_PASSWORD" docker exec -i -e MYSQL_PWD "$SINGLESTORE_CONTAINER" \
+      singlestore -u"$SINGLESTORE_USER" "$@" 2> >(grep -v -e getopt -e 'Using a password' >&2)
+  else
+    MYSQL_PWD="$SINGLESTORE_PASSWORD" "${SINGLESTORE_CLIENT:-singlestore}" \
+      -h"$SINGLESTORE_HOST" -P"$SINGLESTORE_PORT" -u"$SINGLESTORE_USER" "$@" \
+      2> >(grep -v -e getopt -e 'Using a password' >&2)
+  fi
 }
 
 echo "project:  $project"
