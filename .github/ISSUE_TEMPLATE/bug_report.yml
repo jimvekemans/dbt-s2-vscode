@@ -1,0 +1,47 @@
+name: Bug report
+description: Something dbt S2 does wrongly, or does not do
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Leave out passwords, tokens and customer data. When it is about a failure, attach the log from the
+        status bar menu.
+  - type: input
+    id: version
+    attributes:
+      label: dbt S2 version
+      description: The Extensions view shows the extension's; add the server's if you know it.
+      placeholder: "0.10.0"
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: VS Code, operating system and how it runs
+      placeholder: "VS Code 1.95 on Ubuntu 24.04, over Remote-SSH"
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: What you did
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What you expected
+  - type: textarea
+    id: actual
+    attributes:
+      label: What you saw
+      description: The text of an error, or a description of the screen.
+    validations:
+      required: true
+  - type: textarea
+    id: log
+    attributes:
+      label: Log
+      description: From the status bar menu. Leave out passwords and tokens.
+      render: text
