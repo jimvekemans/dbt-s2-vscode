@@ -1125,8 +1125,7 @@ const DATED_MODEL: &str = "models/marts/dated.sql";
 fn refactor_file_makes_a_cast_to_a_date_once_the_level_is_known_and_leaves_it_before() {
     let model =
         "select cast(o.ordered_at as date) as d\nfrom {{ ref('stg_orders') }} as o\n";
-    let project_file =
-        "style:\n  off: [imports-first, subquery-to-cte, final-cte, qualify-columns]\n";
+    let project_file = "rules:\n  imports-first: off\n  subquery-to-cte: off\n  final-cte: off\n  qualify-columns: off\n";
     let mut client = Client::start_with_profile(
         "dated",
         &[(DATED_MODEL, model), ("dbt_s2.yml", project_file)],
