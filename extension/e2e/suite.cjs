@@ -4353,6 +4353,13 @@ async function downloadChecks() {
 const STYLE_VAULT = path.join(__dirname, "../../server/fixtures/style_vault");
 
 /** The fenced blocks of one section of the style goldens. */
+/** The report of `customer_orders.sql` in an editor that has not read the warehouse's conversion level: the cast is left, with the sentence to go live once. */
+function reportWithoutConversionLevel() {
+  const goLiveOnce =
+    "whether `cast(… as date)` and `… :> date` are the same thing depends on how the warehouse converts a value that is no date, and dbt S2 has not read that from the warehouse yet: go live once";
+  return styleGolden("report", 0).replace(/^(  line 21   cast-function     ).*$/m, `$1${goLiveOnce}`);
+}
+
 function styleGolden(section, index) {
   const text = fs.readFileSync(path.join(__dirname, "../../server/fixtures/edit/goldens/style.md"), "utf8");
   const part = text.split(`\n## ${section}\n`)[1].split("\n## ")[0];
@@ -4395,16 +4402,17 @@ async function styleChecks() {
   const styleProblems = (file) =>
     vscode.languages.getDiagnostics(fileUri(file)).filter((d) => d.source === "dbt S2");
 
-  await step("style 1: a model with something to change has the lens `House style · 19 changes`", async () => {
+  await step("style 1: a model with something to change has the lens `House style · 18 changes`", async () => {
     await open(MODEL);
     const titles = await waitFor(async () => {
       const found = await lensTitles(MODEL);
       return found.includes(styleGolden("lens", 0)) ? found : undefined;
     }, 60000, "the style lens");
-    const hints = await waitFor(() => (styleProblems(MODEL).length === 19 ? styleProblems(MODEL) : undefined), 30000, "19 hints");
+    const hints = await waitFor(() => (styleProblems(MODEL).length === 19 ? styleProblems(MODEL) : undefined), 30000, "18 hints and one place to decide");
     await sleep(800);
     const shotName = shot("style 1 the lens above customer_orders");
-    check(hints.every((d) => d.severity === vscode.DiagnosticSeverity.Hint), "every finding of the model is a hint");
+    check(hints.filter((d) => d.severity === vscode.DiagnosticSeverity.Hint).length === 18, "18 findings of the model are hints");
+    check(hints.filter((d) => d.severity === vscode.DiagnosticSeverity.Information).length === 1, "one place is the author's to decide");
     return { titles, hints: hints.length, shot: shotName };
   });
 
@@ -4419,7 +4427,7 @@ async function styleChecks() {
     shot("style 2 four seconds after the click");
     await waitFor(async () => /refactor preview/i.test((await bodyText()) ?? ""), 30000, "the preview");
     await vscode.commands.executeCommand("refactorPreview.groupByType");
-    const title = "Refactor File to the house style: 19 changes by 11 rules";
+    const title = "Refactor File to the house style: 18 changes by 10 rules";
     await waitFor(async () => (await bodyText())?.includes(title), 15000, "the group of the change in the preview");
     await sleep(800);
     const shotName = shot("style 2 the refactor preview");
@@ -4469,7 +4477,7 @@ async function styleChecks() {
     await waitFor(async () => /refactor preview/i.test((await bodyText()) ?? ""), 30000, "the preview again");
     check(await clickButton("Apply"), "no Apply button");
     await waitFor(() => api.refactors.lastReport, 20000, "the report");
-    check(api.refactors.lastReport === styleGolden("report", 0), `report:\n${api.refactors.lastReport}`);
+    check(api.refactors.lastReport === reportWithoutConversionLevel(), `report:\n${api.refactors.lastReport}`);
     const shown = await clickNotificationButton("Show Report");
     check(shown, "no Show Report button");
     const doc = await waitFor(
@@ -4477,7 +4485,7 @@ async function styleChecks() {
       15000,
       "the report document",
     );
-    check(doc.getText() === styleGolden("report", 0), "the report document is not the golden");
+    check(doc.getText() === reportWithoutConversionLevel(), "the report document is not the golden");
     await sleep(800);
     const shotName = shot("style 4 the report");
     await restoreFile(MODEL, original);
@@ -4782,10 +4790,10 @@ async function styleChecks() {
     const written = Date.now() - started;
     await waitFor(() => aliasHints(MODEL).length === 0, 10000, "no hint of alias-as");
     const took = Date.now() - started;
-    await waitFor(async () => (await lensTitles(MODEL)).includes(styleGolden("lens", 0).replace("19", "11")), 10000, "the lens without alias-as");
+    await waitFor(async () => (await lensTitles(MODEL)).includes(styleGolden("lens", 0).replace("18", "10")), 10000, "the lens without alias-as");
     const lensOnScreen = async () =>
       (await cdp.workbench("[...document.querySelectorAll('.codelens-decoration a')].map(a => a.innerText.trim())")) ?? [];
-    await waitFor(async () => (await lensOnScreen()).includes(styleGolden("lens", 0).replace("19", "11")), 15000, "the lens on the screen without alias-as");
+    await waitFor(async () => (await lensOnScreen()).includes(styleGolden("lens", 0).replace("18", "10")), 15000, "the lens on the screen without alias-as");
     await sleep(500);
     const shotName = shot("style 13 alias-as off in the workspace's settings");
     check(took < 2000, `the hints went ${took} ms after the setting changed`);
