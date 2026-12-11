@@ -56,6 +56,8 @@ pub struct SqlText {
     text: String,
     /// Byte offset where each line starts; the parser counts lines at `\n` only.
     line_starts: Vec<usize>,
+    /// A column is a byte offset in the line of a text of one-byte characters.
+    is_ascii: bool,
 }
 
 impl SqlText {
@@ -66,6 +68,7 @@ impl SqlText {
         SqlText {
             text: sql.to_string(),
             line_starts,
+            is_ascii: sql.is_ascii(),
         }
     }
 
@@ -83,6 +86,10 @@ impl SqlText {
         let line_index = usize::try_from(at.line).ok()?.checked_sub(1)?;
         let chars_before = usize::try_from(at.column).ok()?.checked_sub(1)?;
         let line = self.line_text(line_index)?;
+        if self.is_ascii {
+            return (chars_before <= line.len())
+                .then(|| self.line_starts[line_index] + chars_before);
+        }
         let mut boundaries = line
             .char_indices()
             .map(|(offset, _)| offset)
@@ -204,6 +211,29 @@ mod tests {
         let text = SqlText::new("ab\ncd");
         assert_eq!(locate_span(&text, span((1, 1), (1, 5))), None);
         assert_eq!(locate_span(&text, span((3, 1), (3, 2))), None);
+    }
+
+    #[test]
+    fn a_column_of_a_long_line_of_ascii_text_is_found_without_counting_the_line() {
+        let text = SqlText::new(&format!("select {} 1", "1 + ".repeat(60_000)));
+        let started = std::time::Instant::now();
+        let mut found = 0;
+        for column in (1..240_000u64).step_by(12) {
+            let at = LineColumn { line: 1, column };
+            assert_eq!(text.byte_offset(at), Some(column as usize - 1));
+            found += 1;
+        }
+        assert_eq!(found, 20_000);
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(5),
+            "{:?}",
+            started.elapsed()
+        );
+        let end = LineColumn {
+            line: 1,
+            column: text.as_str().len() as u64 + 2,
+        };
+        assert_eq!(text.byte_offset(end), None);
     }
 
     #[test]

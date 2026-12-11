@@ -1034,3 +1034,107 @@ from b
     let answer = types.infer_at(TextSpan::new(start, start + written.len()));
     assert_eq!(answer, TypeAnswer::NotKnown(WhyNot::ColumnTypeNotKnown));
 }
+
+// ---- an expression of thousands of parts --------------------------------------------------
+
+use crate::style::house_expressions::{LONGEST_FOLD, TOO_LONG};
+
+#[test]
+fn a_concat_of_five_thousand_arguments_is_left_and_does_not_crash() {
+    let wide = vec!["o.status"; 5000].join(", ");
+    let long_chain = vec!["o.status"; LONGEST_FOLD + 50].join(" || ");
+    let model = format!(
+        "select {long_chain} as long_chain,\n       o.status || '!' as short_chain,\n       concat({wide}) as wide\nfrom {{{{ ref('stg_orders') }}}} as o\n"
+    );
+    let (vault, path) = with_model(&style_vault(), "wide_concat", &model);
+    let mut settings = one_rule_settings(&vault);
+    settings.decided = [StyleRule::PipesConcat].into();
+    let refactoring = refactor(&vault, &path, &settings);
+    let after = apply(&vault, &path, &refactoring);
+    assert!(
+        after.contains("concat(o.status, '!') as short_chain"),
+        "the short chain is made: {}",
+        refactoring.report
+    );
+    assert!(
+        after.starts_with(&format!("select {long_chain} as long_chain,")),
+        "the chain that would be a concat of {} arguments is left",
+        LONGEST_FOLD + 50
+    );
+    assert!(
+        after.contains(&format!("concat({wide}) as wide")),
+        "the call stays"
+    );
+    assert_eq!(
+        reasons_of(&refactoring),
+        [(Some(StyleRule::PipesConcat), TOO_LONG)]
+    );
+    assert_eq!(refactoring.left_places[0].line, 1);
+}
+
+#[test]
+fn a_concat_or_a_using_of_more_than_the_bound_is_not_folded_into_a_chain() {
+    let wide = vec!["a"; 5000].join(", ");
+    let concat = format!("select concat({wide}) from t");
+    assert_eq!(
+        compare_in_house_form(StyleRule::PipesConcat, &concat, &concat),
+        Likeness::Same
+    );
+    let chain = format!("select {} from t", vec!["a"; 5000].join(" || "));
+    assert_eq!(
+        compare_in_house_form(StyleRule::PipesConcat, &concat, &chain),
+        Likeness::Differs,
+        "past the bound the call is not read as the chain"
+    );
+    let within = |count: usize| {
+        (
+            format!("select concat({}) from t", vec!["a"; count].join(", ")),
+            format!("select {} from t", vec!["a"; count].join(" || ")),
+        )
+    };
+    let (call, chain) = within(LONGEST_FOLD);
+    assert_eq!(
+        compare_in_house_form(StyleRule::PipesConcat, &call, &chain),
+        Likeness::Same
+    );
+    let (call, chain) = within(LONGEST_FOLD + 1);
+    assert_eq!(
+        compare_in_house_form(StyleRule::PipesConcat, &call, &chain),
+        Likeness::Differs
+    );
+    let using = |count: usize| {
+        let columns: Vec<String> = (0..count).map(|at| format!("c{at}")).collect();
+        let on: Vec<String> = columns
+            .iter()
+            .map(|column| format!("l.{column} = r.{column}"))
+            .collect();
+        (
+            format!(
+                "select 1 from a as l inner join b as r using ({})",
+                columns.join(", ")
+            ),
+            format!(
+                "select 1 from a as l inner join b as r on {}",
+                on.join(" and ")
+            ),
+        )
+    };
+    let (using_list, on) = using(LONGEST_FOLD);
+    assert_eq!(
+        compare_in_house_form(StyleRule::JoinUsing, &using_list, &on),
+        Likeness::Same
+    );
+    let (using_list, on) = using(LONGEST_FOLD + 1);
+    assert_eq!(
+        compare_in_house_form(StyleRule::JoinUsing, &using_list, &on),
+        Likeness::Differs
+    );
+}
+
+#[test]
+fn an_expression_that_chains_more_operators_than_a_statement_may_is_not_read() {
+    use crate::style::sql::parse_expression;
+    let chain = |operators: usize| vec!["a"; operators + 1].join(" + ");
+    assert!(parse_expression(&chain(s2_sql::MAX_CHAIN)).is_some());
+    assert!(parse_expression(&chain(s2_sql::MAX_CHAIN + 1)).is_none());
+}

@@ -474,3 +474,53 @@ fn a_star_cte_that_reads_a_star_cte_gets_an_answer_and_not_a_crash() {
     assert_eq!(run_case_over_if_of("star_plain_probe", false), named);
     assert_eq!(run_case_over_if_of("star_call_probe", true), named);
 }
+
+#[test]
+fn a_model_of_one_expression_of_five_thousand_parts_ends_with_a_result_within_a_minute()
+{
+    let many_ors = (0..5000)
+        .map(|at| format!("o.status = 's{at}'"))
+        .collect::<Vec<_>>()
+        .join(" or ");
+    let many_plusses = vec!["o.order_id"; 5000].join(" + ");
+    let models = [
+        (
+            "five_thousand_ors",
+            format!(
+                "select o.order_id\nfrom {{{{ ref('stg_orders') }}}} as o\nwhere {many_ors}\n"
+            ),
+        ),
+        (
+            "five_thousand_plusses",
+            format!(
+                "select {many_plusses} as total\nfrom {{{{ ref('stg_orders') }}}} as o\n"
+            ),
+        ),
+    ];
+    for (name, text) in models {
+        let started = std::time::Instant::now();
+        let (ran, _) = run_style_on_copy(
+            name,
+            |project| {
+                std::fs::write(project.join(format!("models/marts/{name}.sql")), &text)
+                    .unwrap();
+            },
+            &["--format", "json", name],
+        );
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(60),
+            "{name}: {:?}",
+            started.elapsed()
+        );
+        assert!(
+            ran.code == 0 || ran.code == 1,
+            "{name}: {}{}",
+            ran.stdout,
+            ran.stderr
+        );
+        let output: Value = serde_json::from_str(&ran.stdout).unwrap();
+        let models = output["models"].as_array().unwrap();
+        assert_eq!(models.len(), 1, "{name}: {}", ran.stdout);
+        assert!(models[0]["outcome"].is_string(), "{name}: {}", ran.stdout);
+    }
+}

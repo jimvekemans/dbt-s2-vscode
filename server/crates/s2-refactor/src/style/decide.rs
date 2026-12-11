@@ -11,6 +11,7 @@ use s2_sql::sqlparser::tokenizer::Token;
 
 use super::StyleRule;
 use super::candidates::{Candidate, Find, FixOffer, Rewrite};
+use super::house_expressions::{LONGEST_FOLD, TOO_LONG};
 use super::messages::plain_line;
 use super::sql::{At, Sql};
 
@@ -183,6 +184,12 @@ fn describe_pipes_chain(sql: &Sql, first: At, find: &Find) -> (Candidate, At) {
         return alone(end + 1);
     }
     let span = sql.span_between(start, end);
+    if operators.len() >= LONGEST_FOLD {
+        let mut too_long =
+            finding(StyleRule::PipesConcat, span, PIPES_CONCAT, Vec::new());
+        too_long.refused = Some(TOO_LONG.to_string());
+        return (too_long, end + 1);
+    }
     let mut edits = vec![Rewrite::insert(
         span.start,
         format!("{}(", find.words.write("concat")),
@@ -463,12 +470,16 @@ pub(crate) fn find_join_using(find: &Find) -> Vec<Candidate> {
                     sides: Some((left, right)),
                 }),
                 Some(close),
-            ) => {
+            ) if columns.len() <= LONGEST_FOLD => {
                 vec![write_on(sql, find, (*at, close), (left, right), columns)]
             }
             _ => Vec::new(),
         };
-        found.push(finding(StyleRule::JoinUsing, sql.span(*at), &what, fixes));
+        let mut candidate = finding(StyleRule::JoinUsing, sql.span(*at), &what, fixes);
+        if join.is_some_and(|join| join.columns.len() > LONGEST_FOLD) {
+            candidate.refused = Some(TOO_LONG.to_string());
+        }
+        found.push(candidate);
     }
     found
 }

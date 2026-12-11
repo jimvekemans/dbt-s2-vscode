@@ -4,9 +4,10 @@
 use s2_sql::sqlparser::ast::Expr;
 use s2_sql::sqlparser::dialect::SingleStoreDialect;
 use s2_sql::sqlparser::parser::Parser;
-use s2_sql::sqlparser::tokenizer::{Token, Whitespace, Word};
+use s2_sql::sqlparser::tokenizer::{Token, Tokenizer, Whitespace, Word};
 use s2_sql::{
-    LocatedToken, ParsedSql, RECURSION_LIMIT, TextSpan, locate_tokens, parse_statements,
+    LocatedToken, ParsedSql, RECURSION_LIMIT, Reading, TextSpan, find_overlong_chain,
+    locate_tokens, parse_statements,
 };
 
 /// A position among the tokens that are neither white space nor comments.
@@ -226,10 +227,19 @@ impl Sql {
 /// A parsed expression, when the whole text is one.
 pub(crate) fn parse_expression(text: &str) -> Option<Expr> {
     let dialect = SingleStoreDialect {};
+    let tokens = Tokenizer::new(&dialect, text)
+        .tokenize_with_location()
+        .ok()?;
+    // As `parse_statements` does: a chain of more operators makes a tree that is as
+    // deep, and the walks of the tree recurse as deep.
+    if find_overlong_chain(tokens.iter().map(|token| &token.token), Reading::Sql)
+        .is_some()
+    {
+        return None;
+    }
     let mut parser = Parser::new(&dialect)
         .with_recursion_limit(RECURSION_LIMIT)
-        .try_with_sql(text)
-        .ok()?;
+        .with_tokens_with_locations(tokens);
     let expression = parser.parse_expr().ok()?;
     (parser.peek_token().token == Token::EOF).then_some(expression)
 }

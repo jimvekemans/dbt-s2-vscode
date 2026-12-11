@@ -18,6 +18,15 @@ use super::casts::find_operator_type;
 use super::house::{plain_name, rename, unwrap_parentheses};
 use super::structure::is_literal_other_than_null;
 
+/// The most operands of a `concat` or columns of a `using` that a house form folds into
+/// a chain: the tree of a chain is as deep as the list is long, and what compares,
+/// copies and drops it recurses as deep.
+pub(crate) const LONGEST_FOLD: usize = 200;
+
+/// Why a place that a longer fold would prove is left.
+pub(crate) const TOO_LONG: &str =
+    "the expression is too long for dbt S2 to prove the change";
+
 /// The rules whose steps are proven on the tree before their columns are.
 pub(crate) fn has_a_house_form(rule: StyleRule) -> bool {
     matches!(
@@ -139,9 +148,12 @@ fn put_length_in_form(expr: &mut Expr) {
     }
 }
 
-/// `concat(a, b, c)` as `a || b || c`, which the parser reads as `(a || b) || c`.
+/// `concat(a, b, c)` as `a || b || c`, which the parser reads as `(a || b) || c`; a call of
+/// more than [`LONGEST_FOLD`] arguments stays as it is, on both sides of a proof.
 fn put_concat_in_form(expr: &mut Expr) {
-    let Some(arguments) = read_call(expr, "concat").filter(|a| a.len() >= 2) else {
+    let Some(arguments) =
+        read_call(expr, "concat").filter(|a| a.len() >= 2 && a.len() <= LONGEST_FOLD)
+    else {
         return;
     };
     let mut operands = arguments.into_iter();
@@ -253,6 +265,9 @@ fn put_using_in_form(select: &mut Select) {
     let JoinConstraint::Using(columns) = constraint else {
         return;
     };
+    if columns.len() > LONGEST_FOLD {
+        return;
+    }
     let equals: Option<Vec<Expr>> = columns
         .iter()
         .map(|column| {
