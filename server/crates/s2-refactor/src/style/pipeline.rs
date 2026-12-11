@@ -1160,10 +1160,12 @@ impl<'a, 'w> Run<'a, 'w> {
             if !wanted || !self.options.is_wanted(rule, &self.allowed) {
                 continue;
             }
-            // A decided rule's place with a fix is a change, or left with its reason.
+            // A decided rule's place with a fix is a change, or left with its reason;
+            // one that is blocked is left with it too.
             let decided = self.options.is_decided(rule);
             for place in self.find(rule, &self.state) {
-                let made_by_decision = decided && !place.fixes.is_empty();
+                let made_by_decision =
+                    decided && (!place.fixes.is_empty() || place.blocked.is_some());
                 if place.shown_at.is_some() && !made_by_decision {
                     found.push(DecidePlace {
                         rule,

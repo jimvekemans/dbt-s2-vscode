@@ -3,11 +3,12 @@
 
 use std::ops::ControlFlow;
 
-use s2_sql::TextSpan;
 use s2_sql::sqlparser::ast::{
-    JoinConstraint, JoinOperator, Select, TableFactor, Visit, Visitor,
+    JoinConstraint, JoinOperator, Select, SetExpr, Statement, TableFactor,
+    TableWithJoins, Visit, Visitor,
 };
 use s2_sql::sqlparser::tokenizer::Token;
+use s2_sql::{TextSpan, parse_statements};
 
 use super::StyleRule;
 use super::candidates::{Candidate, Find, FixOffer, Rewrite};
@@ -280,25 +281,59 @@ pub(crate) fn find_comma_join(find: &Find) -> Vec<Candidate> {
         {
             continue;
         }
-        for comma in find_commas_of_from(sql, from) {
+        let clause = find_clause_of_from(sql, from);
+        if clause.commas.is_empty() {
+            continue;
+        }
+        let regrouped = match read_tables_of_from(sql, from, &clause) {
+            Some(tables) => find_regrouping_join(&tables).map(|words| {
+                format!(
+                    "a `{words}` follows this comma: `cross join` would group the \
+                     tables another way and return other rows"
+                )
+            }),
+            None => Some(
+                "dbt S2 could not read the tables that follow this comma: `cross join` \
+                 could group them another way and return other rows"
+                    .to_string(),
+            ),
+        };
+        for comma in clause.commas {
             let span = sql.span(comma);
-            let fix = FixOffer {
-                title: "Write cross join".to_string(),
-                edits: vec![Rewrite::replace(
-                    span,
-                    format!(" {}", find.words.write("cross join")),
-                )],
+            let candidate = match &regrouped {
+                None => {
+                    let fix = FixOffer {
+                        title: "Write cross join".to_string(),
+                        edits: vec![Rewrite::replace(
+                            span,
+                            format!(" {}", find.words.write("cross join")),
+                        )],
+                    };
+                    finding(StyleRule::CommaJoin, span, COMMA_JOIN, vec![fix])
+                }
+                Some(reason) => Candidate {
+                    refused: Some(reason.clone()),
+                    ..finding(StyleRule::CommaJoin, span, reason, Vec::new())
+                },
             };
-            found.push(finding(StyleRule::CommaJoin, span, COMMA_JOIN, vec![fix]));
+            found.push(candidate);
         }
     }
     found
 }
 
-/// The commas that separate the tables of the `from` at `from`.
-fn find_commas_of_from(sql: &Sql, from: At) -> Vec<At> {
+/// What stands between the `from` and the end of its tables.
+struct FromClause {
+    /// The commas that separate the tables.
+    commas: Vec<At>,
+    /// The last token of the tables.
+    last: At,
+}
+
+fn find_clause_of_from(sql: &Sql, from: At) -> FromClause {
     let mut commas = Vec::new();
     let mut depth = 0usize;
+    let mut last = from;
     for at in from + 1..sql.len() {
         match sql.token(at) {
             Token::LParen => depth += 1,
@@ -311,8 +346,63 @@ fn find_commas_of_from(sql: &Sql, from: At) -> Vec<At> {
             }
             _ => {}
         }
+        last = at;
     }
-    commas
+    FromClause { commas, last }
+}
+
+/// The tables of the `from` as the parser reads them: one entry for each table before
+/// a comma, the joins of each in its `joins`.
+fn read_tables_of_from(
+    sql: &Sql,
+    from: At,
+    clause: &FromClause,
+) -> Option<Vec<TableWithJoins>> {
+    let tables = sql.slice(TextSpan::new(
+        sql.span(from + 1).start,
+        sql.span(clause.last).end,
+    ));
+    let parsed = parse_statements(&format!("select 1 from {tables}"));
+    let [statement] = parsed.statements.as_slice() else {
+        return None;
+    };
+    let Statement::Query(query) = &statement.statement else {
+        return None;
+    };
+    let SetExpr::Select(select) = query.body.as_ref() else {
+        return None;
+    };
+    let read_right =
+        parsed.problems.is_empty() && select.from.len() == clause.commas.len() + 1;
+    read_right.then(|| select.from.clone())
+}
+
+/// The first join after a comma that `cross join` in its place would group another way: a
+/// comma groups after the joins of the tables behind it, a `cross join` with them, so
+/// before a `right join`, a `full join`, a `natural join` or a join with `using` the
+/// rows differ. Its words, as the finding says them.
+pub(super) fn find_regrouping_join(tables: &[TableWithJoins]) -> Option<&'static str> {
+    let constraint_words = |constraint: &JoinConstraint| match constraint {
+        JoinConstraint::On(_) | JoinConstraint::None => None,
+        JoinConstraint::Natural => Some("natural join"),
+        JoinConstraint::Using(_) | JoinConstraint::UsingAlias(..) => {
+            Some("join … using")
+        }
+    };
+    tables
+        .iter()
+        .skip(1)
+        .flat_map(|table| &table.joins)
+        .find_map(|join| match &join.join_operator {
+            JoinOperator::Right(_) | JoinOperator::RightOuter(_) => Some("right join"),
+            JoinOperator::FullOuter(_) => Some("full join"),
+            JoinOperator::Join(constraint)
+            | JoinOperator::Inner(constraint)
+            | JoinOperator::Left(constraint)
+            | JoinOperator::LeftOuter(constraint)
+            | JoinOperator::CrossJoin(constraint) => constraint_words(constraint),
+            _ => Some("join of another kind"),
+        })
 }
 
 pub(crate) fn find_union_distinct(find: &Find) -> Vec<Candidate> {

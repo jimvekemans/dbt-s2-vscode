@@ -149,7 +149,7 @@ A model that came over from another system has `nvl`, `cast( as )`, `<>` and ali
 | `length-bytes` (decide) | finds `length(x)`: it counts bytes, `char_length(x)` counts characters | fix: *Use char_length (counts characters)* |
 | `pipes-concat` (decide) | finds `a \|\| b`: it joins text only when the session's `sql_mode` holds `PIPES_AS_CONCAT`, otherwise it is OR | fix: *Write concat(a, b)* |
 | `join-using` (decide) | finds `using (…)` | fix: *Write `on`*, when the model still returns the same columns |
-| `comma-join` (decide) | finds tables separated by a comma | fix: *Write cross join* |
+| `comma-join` (decide) | finds tables separated by a comma | fix: *Write cross join*, offered where the rows stay the same: no `right join`, `full join`, `natural join` or join with `using` follows a comma of the `from` (there the finding says why and has no fix) |
 | `union-distinct` (decide) | finds `union` with neither `all` nor `distinct` | fixes: *union all (keeps duplicate rows)*, *union distinct (says what it does)* |
 | `avoid-function` (decide) | finds a function of the project's `avoid_functions`, with the project's own reason and replacement | none |
 

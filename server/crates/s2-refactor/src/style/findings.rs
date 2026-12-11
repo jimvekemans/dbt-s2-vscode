@@ -112,13 +112,14 @@ pub fn find_style_findings(
 
 fn describe_finding(place: Place, shown_as: ShownAs) -> Option<StyleFinding> {
     let span = place.shown_at.filter(|_| place.finding == Finding::Hint)?;
+    let has_fixes = !place.fixes.is_empty();
     Some(StyleFinding {
         rule: place.rule,
         line: place.line,
         span,
         message: place.what,
         fixes: place.fixes.into_iter().map(|fix| fix.title).collect(),
-        fix_unavailable: place.blocked.or(place.needs_engine),
+        fix_unavailable: place.blocked.or(place.needs_engine).filter(|_| has_fixes),
         shown_as,
     })
 }

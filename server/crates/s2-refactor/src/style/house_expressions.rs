@@ -15,6 +15,7 @@ use s2_sql::sqlparser::tokenizer::Token;
 
 use super::StyleRule;
 use super::casts::find_operator_type;
+use super::decide::find_regrouping_join;
 use super::house::{plain_name, rename, unwrap_parentheses};
 use super::structure::is_literal_other_than_null;
 
@@ -221,7 +222,7 @@ fn find_partner(data_type: &DataType) -> Option<DataType> {
 
 /// `from a, b` as `from a cross join b`.
 fn put_comma_join_in_form(select: &mut Select) {
-    if select.from.len() < 2 {
+    if select.from.len() < 2 || find_regrouping_join(&select.from).is_some() {
         return;
     }
     let later = select.from.split_off(1);

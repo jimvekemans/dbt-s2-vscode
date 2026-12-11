@@ -208,7 +208,7 @@ const JOIN_USING: Parts = (
 const COMMA_JOIN: Parts = (
     "Tables separated by a comma are a cross join that the `where` narrows down.",
     "A forgotten condition returns every row of one table against every row of the other, and a comma binds looser than `join`.",
-    "Write `cross join`, or join the tables with `on`.",
+    "Write `cross join`, or join the tables with `on`. The fix is offered where the rows stay the same: no `right join`, `full join`, `natural join` or join with `using` follows a comma of the `from`, because `cross join` would group the tables another way there.",
     "this rule only finds; it never changes anything by itself.",
 );
 

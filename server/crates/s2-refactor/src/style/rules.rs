@@ -169,7 +169,10 @@ impl StyleRule {
                 "joins text also where `sql_mode` lacks `PIPES_AS_CONCAT`"
             }
             StyleRule::JoinUsing => "`on` names the joined column of both sides",
-            StyleRule::CommaJoin => "`cross join` binds as tightly as the other joins",
+            StyleRule::CommaJoin => {
+                "the same rows: no right, full or natural join, and no `using`, \
+                 follows the comma"
+            }
             _ => "",
         }
     }

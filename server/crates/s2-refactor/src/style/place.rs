@@ -7,10 +7,10 @@ use s2_project::CompiledRender;
 use s2_sourcemap::{SourceMap, TemplateLocation};
 use s2_sql::{SqlText, TextSpan};
 
-use super::StyleRule;
 use super::candidates::{Candidate, Rewrite};
 use super::messages::plain_line;
 use super::undo::Introduced;
+use super::{RuleKind, StyleRule};
 
 /// A fix, in the template's own text.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -126,9 +126,10 @@ impl Placement<'_> {
     pub fn place(&self, candidate: &Candidate, compiled: &str) -> Place {
         let word = shown_word(compiled, candidate.shown_at);
         let shown = self.map(candidate.shown_at);
-        let finding = match candidate.refused {
-            Some(_) => Finding::NoHint,
-            None => Finding::Hint,
+        // A rule to decide shows why it has no fix; the others show nothing there.
+        let finding = match (&candidate.refused, candidate.rule.kind()) {
+            (Some(_), RuleKind::Decide) | (None, _) => Finding::Hint,
+            (Some(_), _) => Finding::NoHint,
         };
         let (shown_at, line, mut blocked) = match &shown {
             Mapped::Written(at) => {

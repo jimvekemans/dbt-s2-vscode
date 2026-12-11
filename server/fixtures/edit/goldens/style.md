@@ -408,7 +408,7 @@ Changed (1 place, 1 rule)
 By the project's decision (these change what the model returns in the cases named)
   length-bytes       1   counts characters, not bytes
   pipes-concat       1   joins text also where `sql_mode` lacks `PIPES_AS_CONCAT`
-  comma-join         1   `cross join` binds as tightly as the other joins
+  comma-join         1   the same rows: no right, full or natural join, and no `using`, follows the comma
 
 Checked
   The model returns the same 5 columns, in the same order, from the same columns of the same inputs.

@@ -397,3 +397,181 @@ fn a_decided_step_whose_proof_fails_is_dropped_with_its_reason() {
     );
     assert_eq!(refactoring.decide_places, []);
 }
+
+// ---- a comma and the joins that follow it -----------------------------------------------
+
+const REGROUPED: &str =
+    "`cross join` would group the tables another way and return other rows";
+
+#[test]
+fn a_comma_before_a_right_join_has_no_fix_and_says_the_tables_would_group_another_way()
+{
+    for kind in ["right join", "right outer join"] {
+        let sql = format!("select 1 from a, b {kind} c on b.k = c.k");
+        let found = find(CommaJoin, &sql);
+        assert_eq!(found.len(), 1, "{sql}");
+        assert!(found[0].fixes.is_empty(), "{sql}: {:?}", found[0].fixes);
+        assert_eq!(
+            found[0].what,
+            format!("a `right join` follows this comma: {REGROUPED}")
+        );
+    }
+    let sql = "select 1 from a, b, c right join d on c.k = d.k";
+    let found = find(CommaJoin, sql);
+    assert_eq!(found.len(), 2);
+    for place in &found {
+        assert!(place.fixes.is_empty(), "every comma of the from: {place:?}");
+    }
+    let sql = "select 1 from a, b right join c on b.k = c.k where a.k = 1";
+    assert_eq!(find(CommaJoin, sql).len(), 1);
+}
+
+#[test]
+fn a_comma_before_a_full_join_a_natural_join_or_a_join_with_using_has_no_fix() {
+    for (sql, words) in [
+        (
+            "select 1 from a, b full outer join c on b.k = c.k",
+            "full join",
+        ),
+        ("select 1 from a, b natural join c", "natural join"),
+        ("select 1 from a, b natural left join c", "natural join"),
+        ("select 1 from a, b join c using (k)", "join … using"),
+        ("select 1 from a, b left join c using (k)", "join … using"),
+        ("select 1 from a, b inner join c using (k)", "join … using"),
+    ] {
+        let found = find(CommaJoin, sql);
+        assert_eq!(found.len(), 1, "{sql}");
+        assert!(found[0].fixes.is_empty(), "{sql}: {:?}", found[0].fixes);
+        assert_eq!(
+            found[0].what,
+            format!("a `{words}` follows this comma: {REGROUPED}"),
+            "{sql}"
+        );
+    }
+}
+
+#[test]
+fn a_comma_before_inner_left_and_cross_joins_is_written_cross_join() {
+    for sql in [
+        "select 1 from a, b join c on b.k = c.k",
+        "select 1 from a, b inner join c on b.k = c.k",
+        "select 1 from a, b left join c on b.k = c.k",
+        "select 1 from a, b left outer join c on b.k = c.k",
+        "select 1 from a, b cross join c",
+        "select 1 from a, b",
+        "select 1 from a, (b right join c on b.k = c.k)",
+        "select 1 from a right join z on a.k = z.k, b",
+    ] {
+        let found = find(CommaJoin, sql);
+        assert_eq!(found.len(), 1, "{sql}");
+        assert_eq!(found[0].what, COMMA_JOIN_TEXT, "{sql}");
+        assert_eq!(
+            fixed(sql, &found[0], 0),
+            sql.replacen(", ", " cross join ", 1),
+            "{sql}"
+        );
+    }
+}
+
+const COMMA_JOIN_TEXT: &str = "tables separated by a comma are a cross join: write `cross join`, or join them with `on`";
+
+/// `from a, b right join c` on the vault, the structure rules off, `comma-join` decided.
+const RIGHT_AFTER_THE_COMMA: &str = "select o.order_id, c.name, o2.amount\nfrom {{ ref('stg_orders') }} as o, {{ ref('stg_customers') }} as c\nright join {{ ref('stg_orders') }} as o2\n    on c.customer_id = o2.customer_id\n";
+
+#[test]
+fn a_decided_comma_join_before_a_right_join_is_left_and_named() {
+    use super::pipeline::{refactor, style_vault, with_model};
+    use crate::style::pipeline::FileOutcome;
+    let (vault, path) = with_model(&style_vault(), "grouped", RIGHT_AFTER_THE_COMMA);
+    let refactoring = refactor(&vault, &path, &decided_settings(&[CommaJoin]));
+    assert_eq!(
+        refactoring.outcome,
+        FileOutcome::NothingToDo,
+        "{}",
+        refactoring.report
+    );
+    assert!(refactoring.changes.is_none());
+    let left: Vec<(Option<StyleRule>, u64, &str)> = refactoring
+        .left_places
+        .iter()
+        .map(|place| (place.rule, place.line, place.reason.as_str()))
+        .collect();
+    assert_eq!(
+        left,
+        [(
+            Some(CommaJoin),
+            2,
+            "a `right join` follows this comma: `cross join` would group the tables another way and return other rows"
+        )]
+    );
+    assert_eq!(
+        refactoring.decide_places,
+        [],
+        "left, and not also to decide"
+    );
+    assert!(
+        refactoring.report.contains("Left as it was"),
+        "{}",
+        refactoring.report
+    );
+    // Not decided: the finding stays, without a fix.
+    let undecided = refactor(&vault, &path, &decided_settings(&[]));
+    let said: Vec<&str> = undecided
+        .decide_places
+        .iter()
+        .map(|place| place.what.as_str())
+        .collect();
+    assert_eq!(
+        said,
+        [
+            "a `right join` follows this comma: `cross join` would group the tables another way and return other rows"
+        ]
+    );
+}
+
+#[test]
+fn a_decided_comma_join_still_writes_the_three_safe_kinds() {
+    use super::pipeline::{apply, refactor, style_vault, with_model};
+    for kind in ["inner join", "left join", "cross join"] {
+        let on = if kind == "cross join" {
+            ""
+        } else {
+            " on c.customer_id = o2.customer_id"
+        };
+        let model = format!(
+            "select o.order_id, c.name, o2.amount\nfrom {{{{ ref('stg_orders') }}}} as o, {{{{ ref('stg_customers') }}}} as c\n{kind} {{{{ ref('stg_orders') }}}} as o2{on}\n"
+        );
+        let (vault, path) = with_model(&style_vault(), "grouped_safely", &model);
+        let refactoring = refactor(&vault, &path, &decided_settings(&[CommaJoin]));
+        assert_eq!(refactoring.left_places, [], "{kind}");
+        assert_eq!(
+            apply(&vault, &path, &refactoring),
+            model.replacen("as o, ", "as o cross join ", 1),
+            "{kind}: {}",
+            refactoring.report
+        );
+    }
+}
+
+#[test]
+fn the_report_of_a_decided_comma_join_says_the_rows_stay() {
+    use super::pipeline::{refactor, style_vault};
+    let vault = style_vault();
+    let refactoring = refactor(
+        &vault,
+        "models/marts/order_checks.sql",
+        &decided_settings(&[CommaJoin]),
+    );
+    assert!(
+        refactoring.report.contains(
+            "the same rows: no right, full or natural join, and no `using`, follows the comma"
+        ),
+        "{}",
+        refactoring.report
+    );
+    assert!(
+        !refactoring.report.contains("binds as tightly"),
+        "{}",
+        refactoring.report
+    );
+}
