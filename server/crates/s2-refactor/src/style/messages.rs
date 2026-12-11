@@ -117,33 +117,12 @@ pub(crate) fn same_result(columns: usize) -> String {
     )
 }
 
-// ---- the project file -----------------------------------------------------------
+// ---- the project file and the settings -------------------------------------------
 
-/// Where a key stands in `dbt_s2.yml`, as a problem names it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Under {
-    Top,
-    Style,
-    Imports,
-    Entries,
-    AvoidEntry,
-}
-
-impl Under {
-    fn describe(self) -> &'static str {
-        match self {
-            Under::Top => "of dbt_s2.yml",
-            Under::Style => "under `style`",
-            Under::Imports => "under `style.imports`",
-            Under::Entries => "under `style.imports.entries`",
-            Under::AvoidEntry => "of an `avoid_functions` entry",
-        }
-    }
-}
-
+/// `under` says where the key stands: `under `style``, `of dbt_s2.yml`.
 pub(crate) fn unknown_key(
     key: &str,
-    under: Under,
+    under: &str,
     keys: &[&str],
     nearest: Option<&str>,
 ) -> String {
@@ -152,9 +131,8 @@ pub(crate) fn unknown_key(
         None => String::new(),
     };
     format!(
-        "`{}` is not a key {}. The keys are: {}.{near}",
+        "`{}` is not a key {under}. The keys are: {}.{near}",
         plain_line(key),
-        under.describe(),
         keys.join(", "),
     )
 }
@@ -163,12 +141,42 @@ pub(crate) fn wrong_kind(path: &str, wanted: &str, found: &str) -> String {
     format!("`{path}` must be {wanted}; here it is {found}.")
 }
 
-pub(crate) fn unknown_rule(name: &str, nearest: Option<&str>) -> String {
-    let first = format!("`{}` is not a style rule.", plain_line(name));
+pub(crate) fn no_rule_named(name: &str, nearest: Option<&str>) -> String {
+    let first = format!("no rule is named `{}`.", plain_line(name));
     match nearest {
         Some(rule) => format!("{first} Did you mean `{rule}`?"),
-        None => format!("{first} See \"dbt S2: Explain Lint Rule\" for the names."),
+        None => format!("{first} The rules are listed by dbt S2: Show Rules."),
     }
+}
+
+/// `fix` for a rule that has no one fix to decide.
+pub(crate) fn no_fix_to_decide(rule: crate::project_rules::ProjectRule) -> String {
+    use super::StyleRule;
+    use crate::project_rules::ProjectRule;
+    match rule {
+        ProjectRule::Style(StyleRule::UnionDistinct) => {
+            "`union-distinct` has two fixes (`union all` keeps duplicate rows, `union \
+             distinct` removes them), and the choice is each place's: write `on` or `off`."
+                .to_string()
+        }
+        other => format!(
+            "`{}` has no fix to decide: write `on` or `off`.",
+            other.id()
+        ),
+    }
+}
+
+/// A key the file has twice in one mapping.
+pub(crate) fn named_a_second_time(key: &str, first_line: u32) -> String {
+    format!(
+        "`{}` is named a second time: dbt S2 reads line {first_line}.",
+        plain_line(key)
+    )
+}
+
+/// `style.off` and `style.decided`, which went: how the same is written now.
+pub(crate) fn written_under_rules(key: &str, rule: &str, state: &str) -> String {
+    format!("`{key}` is written under `rules:`, one line per rule: `{rule}: {state}`.")
 }
 
 pub(crate) fn unknown_place(place: &str, path: &str, places: &[&str]) -> String {
@@ -188,54 +196,30 @@ pub(crate) fn unknown_place(place: &str, path: &str, places: &[&str]) -> String 
     )
 }
 
-/// A rule in `style.decided` that a project cannot decide, and why.
-pub(crate) fn not_decidable(rule: super::StyleRule) -> String {
-    use super::StyleRule;
-    let why = match rule {
-        StyleRule::UnionDistinct => {
-            "it has two fixes (`union all` keeps duplicate rows, `union distinct` removes \
-             them), and the choice is each place's"
-        }
-        StyleRule::AvoidFunction => {
-            "it has no fix: the function the project names in its place may take other \
-             arguments"
-        }
-        _ => "it is not a rule to decide: Refactor File makes it without being told",
-    };
-    let decidable: Vec<&str> =
-        StyleRule::DECIDABLE.iter().map(|rule| rule.id()).collect();
+/// `entry`: `An `avoid_functions` entry`, or an entry of the setting.
+pub(crate) fn avoid_entry_needs_a_name(entry: &str) -> String {
+    format!("{entry} needs a `name`.")
+}
+
+/// `imports`: the path of the imports, `style.imports` or the setting.
+pub(crate) fn macro_style_needs_a_macro(imports: &str) -> String {
+    format!("`{imports}.style` is `macro`, but `{imports}.macro` names no macro.")
+}
+
+pub(crate) fn call_needs_one_entries_line(call: &str, found: &str) -> String {
+    format!("`{call}` must have one line that is `{{entries}}`; here it has {found}.")
+}
+
+pub(crate) fn call_not_found_again(call: &str, macro_name: &str) -> String {
     format!(
-        "`{}` cannot be decided: {why}. The rules a project can decide are: {}.",
-        rule.id(),
-        decidable.join(", ")
-    )
-}
-
-pub(crate) fn avoid_entry_needs_a_name() -> String {
-    "An `avoid_functions` entry needs a `name`.".to_string()
-}
-
-pub(crate) fn macro_style_needs_a_macro() -> String {
-    "`style.imports.style` is `macro`, but `style.imports.macro` names no macro."
-        .to_string()
-}
-
-pub(crate) fn call_needs_one_entries_line(found: &str) -> String {
-    format!(
-        "`style.imports.call` must have one line that is `{{entries}}`; here it has {found}."
-    )
-}
-
-pub(crate) fn call_not_found_again(macro_name: &str) -> String {
-    format!(
-        "`style.imports.call` must be one `{{{{ {}([…]) }}}}` with its list written out, or the call it writes is not found again.",
+        "`{call}` must be one `{{{{ {}([…]) }}}}` with its list written out, or the call it writes is not found again.",
         plain_line(macro_name)
     )
 }
 
-pub(crate) fn not_yaml(reason: &str) -> String {
+pub(crate) fn not_yaml(file: &str, reason: &str) -> String {
     format!(
-        "dbt_s2.yml is not YAML that dbt S2 can read, so none of it applies: {}",
+        "{file} is not YAML that dbt S2 can read, so none of it applies: {}",
         plain_line(reason)
     )
 }

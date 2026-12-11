@@ -20,3 +20,5 @@ s2-outline = { path = "../s2-outline" }
 s2-functions.workspace = true
 s2-types.workspace = true
 dbt-yaml.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true

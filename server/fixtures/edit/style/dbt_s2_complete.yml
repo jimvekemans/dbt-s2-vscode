@@ -1,6 +1,7 @@
 # The house style of this project for dbt S2: Refactor File and the style findings.
+rules:
+  union-distinct: off              # a rule this project does not want
 style:
-  off: [union-distinct]            # rules this project does not want
   final_cte: final                 # the name of the last CTE
   imports:
     style: macro                   # cte (the default) or macro

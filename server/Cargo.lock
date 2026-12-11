@@ -7993,6 +7993,8 @@ dependencies = [
  "s2-sourcemap",
  "s2-sql",
  "s2-types",
+ "serde_json",
+ "thiserror 2.0.21",
 ]
 
 [[package]]

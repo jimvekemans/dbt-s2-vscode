@@ -1,22 +1,22 @@
 //! `imports-first`: the imports as CTEs and as entries of the project's macro, and each
 //! place the rule leaves with its reason.
 
-use std::collections::BTreeSet;
-
 use super::golden::fixture;
-use super::pipeline::{apply, macro_settings, refactor, settings_of, style_vault};
+use super::pipeline::{
+    apply, macro_settings, refactor, settings_of, style_vault, with_states, with_values,
+};
 use crate::style::pipeline::{FileOutcome, FileRefactoring};
 use crate::tests::vault::Vault;
-use crate::{StyleRule, StyleSettings};
+use crate::StyleRule;
+use crate::project_rules::{RuleState, RulesInForce};
 
 /// The settings with every rule off but one.
-pub(crate) fn only(rule: StyleRule, settings: &StyleSettings) -> StyleSettings {
-    let mut only = settings.clone();
-    only.off = StyleRule::ALL
+pub(crate) fn only(rule: StyleRule, settings: &RulesInForce) -> RulesInForce {
+    let others = StyleRule::ALL
         .into_iter()
         .filter(|other| *other != rule)
-        .collect::<BTreeSet<_>>();
-    only
+        .map(|other| (other, RuleState::Off));
+    with_states(settings.clone(), others)
 }
 
 fn shape(name: &str, part: &str) -> String {
@@ -30,7 +30,7 @@ fn with_shape(vault: &Vault, name: &str) -> (Vault, String) {
 }
 
 /// Refactors a fixture with only `imports-first` and compares with its `after`.
-fn check_shape(name: &str, settings: &StyleSettings) {
+fn check_shape(name: &str, settings: &RulesInForce) {
     let vault = style_vault();
     let (vault, path) = with_shape(&vault, name);
     let refactoring = refactor(&vault, &path, &only(StyleRule::ImportsFirst, settings));
@@ -213,9 +213,10 @@ fn imports_first_writes_the_projects_macro_call() {
 fn a_call_without_the_projects_layout_is_written_on_one_line() {
     let vault = style_vault();
     let (vault, path) = with_shape(&vault, "cte_with_ctes");
-    let mut settings = macro_settings();
-    settings.imports.call = None;
-    settings.imports.entries.reference = None;
+    let settings = with_values(macro_settings(), |values| {
+        values.imports.call = None;
+        values.imports.entries.reference = None;
+    });
     let refactoring =
         refactor(&vault, &path, &only(StyleRule::ImportsFirst, &settings));
     assert!(
@@ -276,7 +277,7 @@ fn refactor_text(
     vault: &Vault,
     name: &str,
     text: &str,
-    settings: &StyleSettings,
+    settings: &RulesInForce,
 ) -> (Vault, String, FileRefactoring) {
     let path = format!("models/marts/{name}.sql");
     let vault = vault.with_files(&[(&path, text)]);

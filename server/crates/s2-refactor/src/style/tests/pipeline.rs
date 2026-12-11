@@ -1,7 +1,6 @@
 //! *Refactor File* on the models of `style_vault`: what it writes, what it leaves,
 //! and that each step is proven.
 
-use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use super::golden::{fixture, golden};
@@ -10,6 +9,7 @@ use crate::style::pipeline::{
 };
 use crate::style::report::Connectivity;
 use crate::tests::vault::{Vault, read_fixture_files};
+use crate::project_rules::{PlaceKind, PlaceRules, ProjectRule, RuleState, RulesInForce};
 use crate::{RenderModel, StyleRule, StyleSettings, apply_edits, read_project_file};
 
 /// The vault's files, without the model whose Jinja the test renderer does not know
@@ -29,19 +29,45 @@ pub(crate) fn style_vault() -> Vault {
     Vault::from_files(files)
 }
 
-pub(crate) fn settings_of(vault: &Vault) -> StyleSettings {
-    read_project_file(vault.text("dbt_s2.yml")).settings
+/// The rules in force by the vault's project file.
+pub(crate) fn settings_of(vault: &Vault) -> RulesInForce {
+    rules_of_file(vault.text("dbt_s2.yml"))
+}
+
+pub(crate) fn rules_of_file(text: &str) -> RulesInForce {
+    RulesInForce::built_in().then(&read_project_file(text).rules)
+}
+
+/// The rules with these states, named by the most specific place.
+pub(crate) fn with_states(
+    rules: RulesInForce,
+    states: impl IntoIterator<Item = (StyleRule, RuleState)>,
+) -> RulesInForce {
+    let place = states
+        .into_iter()
+        .fold(PlaceRules::of(PlaceKind::CommandLine), |place, (rule, state)| {
+            place.name(ProjectRule::Style(rule), state)
+        });
+    rules.then(&place)
+}
+
+/// The rules with the values `change` makes, named by the most specific place.
+pub(crate) fn with_values(
+    rules: RulesInForce,
+    change: impl FnOnce(&mut StyleSettings),
+) -> RulesInForce {
+    let mut values = rules.settings().clone();
+    change(&mut values);
+    rules.then(&PlaceRules::of(PlaceKind::CommandLine).name_values(values))
 }
 
 pub(crate) fn refactor(
     vault: &Vault,
     path: &str,
-    settings: &StyleSettings,
+    settings: &RulesInForce,
 ) -> FileRefactoring {
-    let switched_off = BTreeSet::new();
     let options = StyleOptions {
-        settings,
-        switched_off: &switched_off,
+        rules: settings,
         connectivity: Connectivity::Offline,
         conversion_level: Some(s2_catalog::ConversionLevel::new(8, 0)),
     };
@@ -281,10 +307,8 @@ fn a_rewrite_that_changes_the_tree_is_dropped_and_named() {
     let vault = style_vault();
     let world = vault.world();
     let settings = settings_of(&vault);
-    let switched_off = BTreeSet::new();
     let options = StyleOptions {
-        settings: &settings,
-        switched_off: &switched_off,
+        rules: &settings,
         connectivity: Connectivity::Offline,
         conversion_level: Some(s2_catalog::ConversionLevel::new(8, 0)),
     };
@@ -329,10 +353,8 @@ fn a_change_that_alters_a_column_is_dropped_and_named() {
     let vault = style_vault();
     let world = vault.world();
     let settings = settings_of(&vault);
-    let switched_off = BTreeSet::new();
     let options = StyleOptions {
-        settings: &settings,
-        switched_off: &switched_off,
+        rules: &settings,
         connectivity: Connectivity::Offline,
         conversion_level: Some(s2_catalog::ConversionLevel::new(8, 0)),
     };
@@ -369,10 +391,8 @@ fn the_pipeline_goes_on_after_a_dropped_step() {
     let vault = style_vault();
     let world = vault.world();
     let settings = settings_of(&vault);
-    let switched_off = BTreeSet::new();
     let options = StyleOptions {
-        settings: &settings,
-        switched_off: &switched_off,
+        rules: &settings,
         connectivity: Connectivity::Offline,
         conversion_level: Some(s2_catalog::ConversionLevel::new(8, 0)),
     };
@@ -408,9 +428,13 @@ fn the_pipeline_goes_on_after_a_dropped_step() {
 #[test]
 fn a_rule_the_project_switches_off_is_not_applied() {
     let vault = style_vault();
-    let mut settings = settings_of(&vault);
-    settings.off.insert(StyleRule::Coalesce);
-    settings.off.insert(StyleRule::AliasAs);
+    let settings = with_states(
+        settings_of(&vault),
+        [
+            (StyleRule::Coalesce, RuleState::Off),
+            (StyleRule::AliasAs, RuleState::Off),
+        ],
+    );
     let refactoring = refactor(&vault, CUSTOMER_ORDERS, &settings);
     let after = apply(&vault, CUSTOMER_ORDERS, &refactoring);
     assert!(
@@ -451,10 +475,15 @@ fn a_rule_the_model_allows_is_not_applied() {
 fn a_rule_the_editor_switches_off_is_not_applied() {
     let vault = style_vault();
     let settings = settings_of(&vault);
-    let switched_off = BTreeSet::from([StyleRule::JoinType, StyleRule::NotEqual]);
+    let settings = with_states(
+        settings,
+        [
+            (StyleRule::JoinType, RuleState::Off),
+            (StyleRule::NotEqual, RuleState::Off),
+        ],
+    );
     let options = StyleOptions {
-        settings: &settings,
-        switched_off: &switched_off,
+        rules: &settings,
         connectivity: Connectivity::Offline,
         conversion_level: Some(s2_catalog::ConversionLevel::new(8, 0)),
     };
@@ -501,8 +530,9 @@ fn comment_remove_removes_a_jinja_comment_on_a_line_of_its_own_and_only_one_that
 #[test]
 fn comment_remove_leaves_everything_when_the_project_names_no_text() {
     let vault = style_vault();
-    let mut settings = settings_of(&vault);
-    settings.remove_comments_starting_with.clear();
+    let settings = with_values(settings_of(&vault), |values| {
+        values.remove_comments_starting_with.clear()
+    });
     let refactoring = refactor(&vault, CUSTOMER_ORDERS, &settings);
     let after = apply(&vault, CUSTOMER_ORDERS, &refactoring);
     assert!(
@@ -543,10 +573,10 @@ fn refactoring_twice_changes_nothing_the_second_time() {
     }
 }
 
-fn settings_of_or_default(vault: &Vault) -> StyleSettings {
+fn settings_of_or_default(vault: &Vault) -> RulesInForce {
     match vault.files.contains_key(Path::new("dbt_s2.yml")) {
         true => settings_of(vault),
-        false => StyleSettings::default(),
+        false => RulesInForce::built_in(),
     }
 }
 
@@ -556,10 +586,8 @@ fn a_view_of_the_state_reads_the_text_the_steps_left() {
     let vault = style_vault();
     let world = vault.world();
     let settings = settings_of(&vault);
-    let switched_off = BTreeSet::new();
     let options = StyleOptions {
-        settings: &settings,
-        switched_off: &switched_off,
+        rules: &settings,
         connectivity: Connectivity::Offline,
         conversion_level: Some(s2_catalog::ConversionLevel::new(8, 0)),
     };
@@ -588,8 +616,8 @@ fn a_view_of_the_state_reads_the_text_the_steps_left() {
     assert!(original.contains("status <> 'cancelled'"));
 }
 
-pub(crate) fn macro_settings() -> StyleSettings {
-    read_project_file(&fixture("edit/style/dbt_s2_macro.yml")).settings
+pub(crate) fn macro_settings() -> RulesInForce {
+    rules_of_file(&fixture("edit/style/dbt_s2_macro.yml"))
 }
 
 #[test]

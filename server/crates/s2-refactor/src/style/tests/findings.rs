@@ -1,26 +1,23 @@
 //! The findings of an open model, the count the lens shows, and the fixes the light
 //! bulb offers with their proofs.
 
-use std::collections::BTreeSet;
 use std::path::Path;
 
 use s2_sql::SqlText;
 
 use super::golden::golden;
-use super::pipeline::{refactor, settings_of, style_vault};
+use super::pipeline::{refactor, settings_of, style_vault, with_states};
 use crate::style::pipeline::StyleOptions;
 use crate::style::report::Connectivity;
 use crate::tests::vault::Vault;
 use crate::{
-    FixRefusal, FixScope, RuleKind, StyleFindings, StyleRule, StyleSettings,
+    FixRefusal, FixScope, RuleKind, RuleState, RulesInForce, StyleFindings, StyleRule,
     apply_edits, find_style_findings, plan_style_fix,
 };
 
-fn findings_of(vault: &Vault, path: &str, settings: &StyleSettings) -> StyleFindings {
-    let switched_off = BTreeSet::new();
+fn findings_of(vault: &Vault, path: &str, settings: &RulesInForce) -> StyleFindings {
     let options = StyleOptions {
-        settings,
-        switched_off: &switched_off,
+        rules: settings,
         connectivity: Connectivity::Offline,
         conversion_level: Some(s2_catalog::ConversionLevel::new(8, 0)),
     };
@@ -227,13 +224,9 @@ fn a_cast_with_no_alike_spelling_is_a_finding_to_decide_that_the_lens_does_not_c
     assert_eq!(found.changes, 4);
 }
 
-fn options_of<'a>(
-    settings: &'a StyleSettings,
-    switched_off: &'a BTreeSet<StyleRule>,
-) -> StyleOptions<'a> {
+fn options_of(settings: &RulesInForce) -> StyleOptions<'_> {
     StyleOptions {
-        settings,
-        switched_off,
+        rules: settings,
         connectivity: Connectivity::Offline,
         conversion_level: Some(s2_catalog::ConversionLevel::new(8, 0)),
     }
@@ -243,7 +236,6 @@ fn options_of<'a>(
 fn a_fix_changes_the_one_place_it_is_for_and_is_proven() {
     let vault = style_vault();
     let settings = settings_of(&vault);
-    let switched_off = BTreeSet::new();
     let path = "models/marts/customer_orders.sql";
     let text = vault.text(path);
     let at = text.find("nvl(").unwrap();
@@ -252,7 +244,7 @@ fn a_fix_changes_the_one_place_it_is_for_and_is_proven() {
         Path::new(path),
         StyleRule::Coalesce,
         FixScope::At { offset: at, fix: 0 },
-        &options_of(&settings, &switched_off),
+        &options_of(&settings),
     )
     .expect("a fix");
     assert_eq!(fix.places, 1);
@@ -265,14 +257,13 @@ fn a_fix_changes_the_one_place_it_is_for_and_is_proven() {
 fn fix_all_changes_every_place_of_the_rule_and_nothing_else() {
     let vault = style_vault();
     let settings = settings_of(&vault);
-    let switched_off = BTreeSet::new();
     let path = "models/marts/customer_orders.sql";
     let fix = plan_style_fix(
         &vault.world(),
         Path::new(path),
         StyleRule::AliasAs,
         FixScope::EveryPlace,
-        &options_of(&settings, &switched_off),
+        &options_of(&settings),
     )
     .expect("a fix");
     assert_eq!(fix.places, 9);
@@ -290,7 +281,6 @@ fn fix_all_changes_every_place_of_the_rule_and_nothing_else() {
 fn a_fix_for_a_place_in_a_block_is_refused_with_the_reason() {
     let vault = style_vault();
     let settings = settings_of(&vault);
-    let switched_off = BTreeSet::new();
     let path = "models/marts/order_updates.sql";
     let at = vault.text(path).find("<>").unwrap();
     let refusal = plan_style_fix(
@@ -298,7 +288,7 @@ fn a_fix_for_a_place_in_a_block_is_refused_with_the_reason() {
         Path::new(path),
         StyleRule::NotEqual,
         FixScope::At { offset: at, fix: 0 },
-        &options_of(&settings, &switched_off),
+        &options_of(&settings),
     )
     .unwrap_err();
     assert_eq!(
@@ -310,7 +300,7 @@ fn a_fix_for_a_place_in_a_block_is_refused_with_the_reason() {
         Path::new(path),
         StyleRule::NotEqual,
         FixScope::At { offset: 3, fix: 0 },
-        &options_of(&settings, &switched_off),
+        &options_of(&settings),
     );
     assert_eq!(nowhere.unwrap_err(), FixRefusal::NoFixHere);
 }
@@ -319,7 +309,6 @@ fn a_fix_for_a_place_in_a_block_is_refused_with_the_reason() {
 fn a_fix_of_a_rule_to_decide_is_one_edit_and_says_what_it_changes_in_its_title() {
     let vault = style_vault();
     let settings = settings_of(&vault);
-    let switched_off = BTreeSet::new();
     let path = "models/marts/order_checks.sql";
     let text = vault.text(path);
     for (rule, marker, fix, title, replaced) in [
@@ -361,7 +350,7 @@ fn a_fix_of_a_rule_to_decide_is_one_edit_and_says_what_it_changes_in_its_title()
             Path::new(path),
             rule,
             FixScope::At { offset: at, fix },
-            &options_of(&settings, &switched_off),
+            &options_of(&settings),
         )
         .unwrap_or_else(|refusal| panic!("{}: {}", rule.id(), refusal.describe()));
         assert_eq!(planned.changes.title, title);
@@ -382,7 +371,6 @@ fn a_fix_that_would_change_what_the_model_returns_is_refused_with_what_differs()
         "select * from {{ ref('stg_orders') }} as o join {{ ref('stg_customers') }} as c using (customer_id)\n",
     )]);
     let settings = settings_of(&vault);
-    let switched_off = BTreeSet::new();
     let path = "models/marts/everything.sql";
     let at = vault.text(path).find("using").unwrap();
     let refusal = plan_style_fix(
@@ -390,7 +378,7 @@ fn a_fix_that_would_change_what_the_model_returns_is_refused_with_what_differs()
         Path::new(path),
         StyleRule::JoinUsing,
         FixScope::At { offset: at, fix: 0 },
-        &options_of(&settings, &switched_off),
+        &options_of(&settings),
     )
     .unwrap_err();
     let FixRefusal::NotProven(reason) = refusal else {
@@ -429,10 +417,16 @@ fn a_decided_rules_finding_is_a_hint_that_the_lens_counts_and_one_without_a_fix_
         "models/marts/lengths.sql",
         "select length(o.status) as l, cast(o.status as binary(5)) as b from {{ ref('stg_orders') }} as o\n",
     )]);
-    let mut settings = super::types::one_rule_settings(&vault);
+    let settings = super::types::one_rule_settings(&vault);
     let path = "models/marts/lengths.sql";
     let undecided = findings_of(&vault, path, &settings);
-    settings.decided = [StyleRule::LengthBytes, StyleRule::CastFunction].into();
+    let settings = with_states(
+        settings,
+        [
+            (StyleRule::LengthBytes, RuleState::Fix),
+            (StyleRule::CastFunction, RuleState::Fix),
+        ],
+    );
     let decided = findings_of(&vault, path, &settings);
     let shown = |found: &StyleFindings| -> Vec<(StyleRule, ShownAs)> {
         found

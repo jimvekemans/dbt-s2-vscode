@@ -19,6 +19,7 @@ mod model;
 mod names;
 mod origin;
 mod ports;
+mod project_rules;
 mod qualify;
 mod reach;
 mod refusal;
@@ -42,6 +43,13 @@ pub use changes::{
 };
 pub use find::find_thing;
 pub use ports::{OpenModel, ProjectFiles, RenderFailure, RenderModel, World};
+pub use project_rules::{
+    InForce, NotRead, Place, PlaceKind, PlaceRules, ProjectFileName, ProjectFileRead,
+    ProjectRule, RuleGroup, RuleState, RulesInForce, RulesProblem, Said,
+    SettingsFileError, ValueName, ValuePlaces, find_project_files, find_settings_json,
+    is_rule_setting, read_project_file_in, read_settings_json, read_settings_scope,
+    select_rule_settings,
+};
 pub use qualify::plan_qualify;
 pub use refusal::{FileLine, Refusal, describe_refusal};
 pub use report::describe_change_set;
@@ -55,6 +63,7 @@ pub use style::{
     StyleFinding, StyleFindings, StyleFix, StyleOptions, StyleRule, StyleSettings,
     TypesNotChecked, describe_count, describe_style_lens, explain_style_rule,
     find_style_findings, offer_style_fixes, plan_style_fix, read_project_file,
+    read_project_file_named,
     refactor_file, refactor_file_on_warehouse,
 };
 pub use thing::{

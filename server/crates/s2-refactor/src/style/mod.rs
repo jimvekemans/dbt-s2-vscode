@@ -43,8 +43,9 @@ mod tests;
 pub use project_file::{
     AvoidedFunction, DEFAULT_FINAL_CTE, ImportEntries, ImportSettings, ImportStyle,
     PROJECT_FILE_NAME, ProjectFile, ProjectFileProblem, StyleSettings,
-    read_project_file,
+    read_project_file, read_project_file_named,
 };
+pub(crate) use project_file::{SettingName, read_settings_value};
 pub use rules::{RuleKind, StyleRule};
 
 pub use explain::explain_style_rule;

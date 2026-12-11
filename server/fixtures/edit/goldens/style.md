@@ -355,9 +355,8 @@ block lists them as `line:column-column  text`; the second is the file that is r
 (`dbt_s2_complete.yml`) with the settings it reads.
 
 ```
-2:1-2:5  `styl` is not a key of dbt_s2.yml. The keys are: style. Did you mean `style`?
-5:9-5:22  `union-distint` is not a style rule. Did you mean `union-distinct`?
-5:36-5:48  `no-such-rule` is not a style rule. See "dbt S2: Explain Lint Rule" for the names.
+2:1-2:5  `styl` is not a key of dbt_s2.yml. The keys are: rules, style. Did you mean `style`?
+5:3-5:6  `off` is written under `rules:`, one line per rule: `comma-join: off`.
 6:14-6:15  `style.final_cte` must be a name of letters, digits and `_`; here it is a number.
 8:12-8:16  `style.imports.style` must be `cte` or `macro`; here it is `view`.
 9:12-9:27  `style.imports.macro` must be a name of letters, digits and `_`; here it is a list.
@@ -369,13 +368,13 @@ block lists them as `line:column-column  text`; the second is the file that is r
 16:34-16:50  `style.remove_comments_starting_with` must be a list of texts; here it is a text.
 20:7-20:13  `reason` is not a key of an `avoid_functions` entry. The keys are: name, use, because.
 21:7-21:19  An `avoid_functions` entry needs a `name`.
-22:3-22:14  `unknown_key` is not a key under `style`. The keys are: off, decided, final_cte, imports, remove_comments_starting_with, avoid_functions.
+22:3-22:14  `unknown_key` is not a key under `style`. The keys are: final_cte, imports, remove_comments_starting_with, avoid_functions.
 ```
 
 What the right file reads:
 
 ```
-off: union-distinct
+rules: union-distinct off
 final_cte: final
 imports.style: macro
 imports.macro: import_inputs
@@ -395,8 +394,8 @@ left or are for you to decide (section "nothing changed, left or to decide").
 
 ## report of a project's decision
 
-`order_checks.sql` when the project file says `style: {decided: [length-bytes, pipes-concat,
-comma-join]}`: Refactor File makes the fix of each decided rule, as a step after the
+`order_checks.sql` when the project file says `rules: {length-bytes: fix, pipes-concat: fix,
+comma-join: fix}`: Refactor File makes the fix of each decided rule, as a step after the
 structure rules and before the wording rules, proven as the light bulb's fix is. The report
 lists them apart from the other changes, each with the case in which it changes what the
 model returns; the message counts them as changes. What the project has not decided is

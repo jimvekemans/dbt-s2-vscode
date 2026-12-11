@@ -41,6 +41,7 @@ use crate::refusal::describe_refusal;
 use crate::syntax::DefinitionKind;
 use crate::verify::{Difference, DifferenceKind, verify_columns};
 use crate::view::ModelView;
+use crate::project_rules::{RuleState, RulesInForce};
 use crate::{OpenModel, ProjectFiles, World};
 
 /// A subquery in a subquery takes one round for each level.
@@ -49,9 +50,8 @@ const MOST_ROUNDS: usize = 8;
 /// What *Refactor File* and the findings are told besides the project.
 #[derive(Debug, Clone, Copy)]
 pub struct StyleOptions<'a> {
-    pub settings: &'a StyleSettings,
-    /// The rules the editor's `dbtS2.lint.disabledRules` names.
-    pub switched_off: &'a BTreeSet<StyleRule>,
+    /// The states of the rules and the values of the house style in force.
+    pub rules: &'a RulesInForce,
     pub connectivity: Connectivity,
     /// How the warehouse converts values, when it is known: a cast to a date or a time
     /// is the operator's only where it converts as `:>` does.
@@ -59,12 +59,15 @@ pub struct StyleOptions<'a> {
 }
 
 impl StyleOptions<'_> {
-    /// Whether the rule is wanted for a model: built, not off in the project or the
-    /// editor, and not allowed away by the model.
+    pub(crate) fn settings(&self) -> &StyleSettings {
+        self.rules.settings()
+    }
+
+    /// Whether the rule is wanted for a model: built, not off where it counts, and not
+    /// allowed away by the model.
     pub(crate) fn is_wanted(&self, rule: StyleRule, allowed: &[String]) -> bool {
         rule.is_built()
-            && !self.settings.off.contains(&rule)
-            && !self.switched_off.contains(&rule)
+            && self.rules.style_state(rule) != RuleState::Off
             && !allowed
                 .iter()
                 .any(|name| name.trim().eq_ignore_ascii_case(rule.id()))
@@ -72,7 +75,7 @@ impl StyleOptions<'_> {
 
     /// A rule to decide whose fix the project has decided to make.
     pub(crate) fn is_decided(&self, rule: StyleRule) -> bool {
-        self.settings.decided.contains(&rule)
+        self.rules.style_state(rule) == RuleState::Fix
     }
 
     /// The steps of *Refactor File*, in order: the structure rules, the rules the project
@@ -565,7 +568,7 @@ impl<'a, 'w> Run<'a, 'w> {
 
     pub(super) fn find(&self, rule: StyleRule, state: &State) -> Vec<Place> {
         let reading = Reading {
-            settings: self.options.settings,
+            settings: self.options.settings(),
             words: self.words,
             conversion_level: self.options.conversion_level,
         };

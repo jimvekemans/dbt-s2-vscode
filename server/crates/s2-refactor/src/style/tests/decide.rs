@@ -311,11 +311,10 @@ fn cast_function_finds_nothing_where_the_cast_operator_writes_the_same_thing() {
 
 // ---- the rules the project has decided ----------------------------------------------
 
-fn decided_settings(rules: &[StyleRule]) -> StyleSettings {
+fn decided_settings(rules: &[StyleRule]) -> crate::RulesInForce {
     let vault = super::pipeline::style_vault();
-    let mut settings = super::types::one_rule_settings(&vault);
-    settings.decided = rules.iter().copied().collect();
-    settings
+    let decided = rules.iter().map(|rule| (*rule, crate::RuleState::Fix));
+    super::pipeline::with_states(super::types::one_rule_settings(&vault), decided)
 }
 
 #[test]

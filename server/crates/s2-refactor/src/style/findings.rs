@@ -67,7 +67,7 @@ pub fn find_style_findings(
         project: Some(project),
     };
     let reading = Reading {
-        settings: options.settings,
+        settings: options.settings(),
         words: FileStyle::detect(template).words,
         conversion_level: options.conversion_level,
     };

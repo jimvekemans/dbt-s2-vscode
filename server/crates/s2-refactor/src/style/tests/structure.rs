@@ -2,10 +2,11 @@
 //! a rule leaves with its reason.
 
 use super::imports::only;
-use super::pipeline::{apply, refactor, settings_of, style_vault};
+use super::pipeline::{apply, refactor, settings_of, style_vault, with_values};
 use crate::style::pipeline::{FileOutcome, FileRefactoring};
 use crate::tests::vault::Vault;
-use crate::{StyleRule, StyleSettings};
+use crate::StyleRule;
+use crate::project_rules::RulesInForce;
 
 const STG_ORDERS: &str =
     "with stg_orders as (\n    select * from {{ ref('stg_orders') }}\n)\n\n";
@@ -36,7 +37,7 @@ fn run_rule(
     rule: StyleRule,
     name: &str,
     text: &str,
-    settings: &StyleSettings,
+    settings: &RulesInForce,
 ) -> (String, FileRefactoring) {
     let vault = vault_with_cases();
     let path = format!("models/marts/{name}.sql");
@@ -352,8 +353,9 @@ fn final_cte_renames_the_last_cte() {
 
 #[test]
 fn the_project_may_name_the_last_cte() {
-    let mut settings = settings_of(&style_vault());
-    settings.final_cte = "result".to_string();
+    let settings = with_values(settings_of(&style_vault()), |values| {
+        values.final_cte = "result".to_string()
+    });
     let before = format!("{STG_ORDERS}select o.order_id from stg_orders as o\n");
     let (after, _) = run_rule(StyleRule::FinalCte, "named", &before, &settings);
     assert!(after.contains("result as (\n    select o.order_id from stg_orders as o\n)\n\nselect * from result\n"), "{after}");

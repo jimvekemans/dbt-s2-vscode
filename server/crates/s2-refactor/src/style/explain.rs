@@ -53,8 +53,9 @@ pub fn explain_style_rule(rule: StyleRule) -> String {
              SingleStore gives the types of the model before and after."
         }
         super::RuleKind::Decide if StyleRule::DECIDABLE.contains(&rule) => &format!(
-            "Refactor File changes it only when the project has decided so: `style: \
-             {{decided: [{}]}}` in dbt_s2.yml. It then makes the fix as a step of its own, \
+            "Refactor File changes it only when the project has decided so: `{}: fix` \
+             under `rules:` in dbt_s2.yml, or in the setting `dbtS2.rules`. It then makes \
+             the fix as a step of its own, \
              proven as the light bulb's fix is (the same query once both spellings are \
              written one way, then the same columns from the same inputs), and \
              the report lists it apart, with the case in which it changes what the model \
@@ -69,9 +70,10 @@ pub fn explain_style_rule(rule: StyleRule) -> String {
         }
     };
     let switch = format!(
-        "To switch it off: `style: {{off: [{}]}}` in dbt_s2.yml for the project, \
-         `dbtS2.lint.disabledRules` for your editor, or `meta: {{dbt_s2: {{allow: [{}]}}}}` \
-         on one model.",
+        "To switch it off: `{}: off` under `rules:` in dbt_s2.yml for the project, \
+         `\"{}\": \"off\"` in the setting `dbtS2.rules` for your editor, or \
+         `meta: {{dbt_s2: {{allow: [{}]}}}}` on one model.",
+        rule.id(),
         rule.id(),
         rule.id()
     );
@@ -240,6 +242,6 @@ fn has_tree_proof(rule: StyleRule) -> bool {
 const CAST_FUNCTION: Parts = (
     "a `cast(x as t)` or `convert(x, t)` for which no type after `:>` returns the same type and the same value. The finding says what differs: `cast(x as char(10))` and `x :> varchar(10)` return the same but for a float or a double, which the operator writes as another text (when the type of `x` is known offline and is neither, the cast is `cast-operator`'s); `signed` wraps a value that does not fit around where `bigint` stops at the largest value; `decimal(p, s)` keeps the largest value that fits where `:>` does the same below conversion level 8.0 and is an error from 8.0 on; `unsigned` wraps a negative number around and cuts a float or a double of 2^63 or more off at 2^63 - 1, where `bigint unsigned` gives 0 and keeps it; `date`, `datetime` and `time` read a value that is no date or time as `:>` does only from conversion level 7.0 (a `time`: 8.0) and for a value whose type is known and is no decimal with a fraction, float, double or bit (`select @@data_conversion_compatibility_level` shows the level; dbt S2 reads it when it is live), so a cast below that level, or of another value, is found here; `binary(n)` is padded to n bytes; `char` and `binary` without a length return a longtext and a longblob. SingleStore refuses the other types in a cast (`double`, `float`, `json`, `int`, `varchar(n)`, `numeric`, …), so a model that has them does not run.",
     "The two spellings can return another value for the same input, and a model that moves to the operator changes without anyone having decided it.",
-    "Write `x :> t'` where the finding offers it and the difference does not matter for your data, or leave the cast. A project that has decided to accept the difference lists the rule under `style: {decided: [cast-function]}` in dbt_s2.yml, and Refactor File then writes it.",
+    "Write `x :> t'` where the finding offers it and the difference does not matter for your data, or leave the cast. A project that has decided to accept the difference writes `cast-function: fix` under `rules:` in dbt_s2.yml, and Refactor File then writes it.",
     "this rule only finds; where no type after `:>` is worth offering, the finding says why and there is no edit.",
 );

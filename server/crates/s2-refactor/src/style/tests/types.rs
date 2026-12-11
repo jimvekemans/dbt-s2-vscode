@@ -2,25 +2,28 @@
 //! `cast-operator` writes, and which are for the author to decide.
 
 use super::pipeline::{
-    apply, macro_settings, refactor, settings_of, style_vault, with_model,
+    apply, macro_settings, refactor, settings_of, style_vault, with_model, with_states,
 };
 use crate::style::pipeline::FileOutcome;
 use crate::style::types::RenderTypes;
 use crate::tests::vault::Vault;
-use crate::{StyleRule, StyleSettings};
+use crate::project_rules::{RuleState, RulesInForce};
+use crate::StyleRule;
 use s2_lineage::SymbolKind;
 use s2_types::{TypeAnswer, WhyNot};
 
 /// The vault's settings with the structure rules off: a test of one rule reads its text.
-pub(crate) fn one_rule_settings(vault: &Vault) -> StyleSettings {
-    let mut settings = settings_of(vault);
-    settings.off.extend([
+pub(crate) fn one_rule_settings(vault: &Vault) -> RulesInForce {
+    let structure = [
         StyleRule::ImportsFirst,
         StyleRule::SubqueryToCte,
         StyleRule::FinalCte,
         StyleRule::QualifyColumns,
-    ]);
-    settings
+    ];
+    with_states(
+        settings_of(vault),
+        structure.map(|rule| (rule, RuleState::Off)),
+    )
 }
 
 #[test]
@@ -231,7 +234,6 @@ fn case_over_decode_leaves_results_whose_types_are_not_known_offline() {
 // ---- the type check on the warehouse ------------------------------------------------
 
 use std::cell::Cell;
-use std::collections::BTreeSet;
 use std::path::Path;
 
 use crate::style::pipeline::StyleOptions;
@@ -275,10 +277,8 @@ fn refactor_live(
 ) -> (String, FileRefactoring) {
     let (vault, path) = with_model(&style_vault(), "checked", sql);
     let settings = one_rule_settings(&vault);
-    let switched_off = BTreeSet::new();
     let options = StyleOptions {
-        settings: &settings,
-        switched_off: &switched_off,
+        rules: &settings,
         connectivity,
         conversion_level: Some(s2_catalog::ConversionLevel::new(8, 0)),
     };
@@ -624,13 +624,11 @@ fn change_the_condition(rule: StyleRule, places: &mut [Place]) {
 fn refactor_tampered(
     vault: &Vault,
     path: &str,
-    settings: &StyleSettings,
+    settings: &RulesInForce,
     tamper: crate::style::pipeline::Tamper,
 ) -> (String, FileRefactoring) {
-    let switched_off = BTreeSet::new();
     let options = StyleOptions {
-        settings,
-        switched_off: &switched_off,
+        rules: settings,
         connectivity: Connectivity::Offline,
         conversion_level: Some(s2_catalog::ConversionLevel::new(8, 0)),
     };
@@ -687,8 +685,10 @@ fn a_rewrite_that_drops_a_decode_pair_is_dropped_and_named() {
 fn a_rewrite_that_changes_a_join_condition_is_dropped_and_named() {
     let vault = style_vault();
     let path = "models/marts/order_checks.sql";
-    let mut settings = one_rule_settings(&vault);
-    settings.decided = [StyleRule::JoinUsing].into();
+    let settings = with_states(
+        one_rule_settings(&vault),
+        [(StyleRule::JoinUsing, RuleState::Fix)],
+    );
     let made = refactor(&vault, path, &settings);
     assert!(
         apply(&vault, path, &made).contains("on r.customer_id = d.customer_id"),
