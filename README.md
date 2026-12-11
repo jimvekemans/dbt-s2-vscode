@@ -512,3 +512,7 @@ server/scripts/breakit.sh   # command-line break-it runs on broken copies of min
 ```
 
 Repository layout: `server/` is the Rust workspace (`bins/dbt-s2` and the `s2-*` crates), `extension/` the TypeScript client and the Lineage webview, `scripts/` the build, package and end-to-end scripts. See `CONTRIBUTING.md` in the repository for development setup, test loops, and release steps.
+
+## Licence
+
+dbt S2 is licensed under the [Apache License 2.0](https://github.com/jimvekemans/dbt-s2-vscode/blob/master/LICENSE.txt); the notices of the third-party components are in `THIRD-PARTY-NOTICES.txt`, inside the extension. It is an independent project, not affiliated with or endorsed by dbt Labs or SingleStore; dbt and SingleStore are trademarks of their respective owners.

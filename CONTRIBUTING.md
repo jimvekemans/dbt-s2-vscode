@@ -1,6 +1,12 @@
 # Contributing to dbt S2
 
-This guide covers setting up the repository, running local build and test loops, following project conventions, and cutting releases.
+dbt S2 is a Visual Studio Code extension and a Rust language server for dbt v2 projects on SingleStore, licensed under the [Apache License 2.0](LICENSE.txt). This guide covers setting up the repository, the build and test loops, how to send a change, and how a release is made.
+
+## Ways to help
+
+- **A bug or an idea:** open an issue. For a bug, say which version you run, what you did and what you saw, and attach the log from the status bar menu; leave out passwords, tokens and customer data.
+- **A vulnerability:** report it privately, as [SECURITY.md](SECURITY.md) says.
+- **A change:** for anything beyond a small fix, open an issue first so that we agree on its shape. Then see [Sending a change](#sending-a-change).
 
 ## Repository layout
 
@@ -10,13 +16,16 @@ This guide covers setting up the repository, running local build and test loops,
 - `extension/` — VS Code extension (TypeScript client + esbuild webviews for Lineage, Query Plan, and Results) and unit/E2E harnesses (`test/`, `e2e/`, `dev/`).
 - `scripts/` — Docker build, SingleStore ADBC driver build, packaging, E2E, and release scripts.
 - `server/fixtures/` — synthetic dbt projects (`mini_vault`, `lint_vault`, `style_vault`, `live_shop`, etc.) and golden test files (`edit/goldens/`, `lint/goldens/`, `live/goldens/`).
+- `.github/` — the CI workflow (`workflows/ci.yml`), the release workflow, the issue forms and the pull request template.
 - `DECISIONS.md` — architecture decisions, intentional exceptions to house style, and planned migrations.
+- `docs/releases-repo/README.md` — the README of `jimvekemans/dbt-s2`, the repository that holds the release assets.
 
 ## Prerequisites
 
-- **Rust `1.96`** (`rustup` with `rustfmt` and `clippy`, matching `server/rust-toolchain.toml`) plus native build dependencies (`protobuf-compiler`, `libprotobuf-dev`, `cmake`, `pkg-config`, `clang`, `build-essential`, `perl`, `git`) for running Rust builds/tests directly on Linux. On a cold git fetch of the forked crates, set `CARGO_NET_GIT_FETCH_WITH_CLI=true` if `cargo` struggles with libgit2.
-- **Node.js 24** (`npm ci` inside `extension/`).
-- **Docker**, `unzip`, `jq`, `curl`, `gzip`, and `sha256sum` for Linux release builds, SingleStore ADBC driver builds, and containerized VS Code E2E tests.
+- **Rust `1.96`** (`rustup` with `rustfmt` and `clippy`, matching `server/rust-toolchain.toml`) plus native build dependencies (`protobuf-compiler`, `libprotobuf-dev`, `cmake`, `pkg-config`, `clang`, `build-essential`, `perl`, `git`) for running Rust builds/tests directly on Linux. Run cargo from `server/`: the toolchain file lives there, and from the repository root rustup would pick your default toolchain instead. On a cold git fetch of the forked crates, set `CARGO_NET_GIT_FETCH_WITH_CLI=true` if `cargo` struggles with libgit2.
+- **Node.js 24** (`npm ci` inside `extension/`). `scripts/package.sh` also needs `npx`, `unzip` and `awk` on `PATH`.
+- **Docker**, `jq`, `curl`, `gzip`, and `sha256sum` for Linux release builds, SingleStore ADBC driver builds, the live-test helpers, and containerized VS Code E2E tests.
+- Optional: `shellcheck`, to run the same check as CI on the scripts.
 
 ## Upstream dependencies
 
@@ -26,6 +35,12 @@ The Rust workspace links against pinned git revisions of public repositories (de
 - `https://github.com/jimvekemans/sqlparser-rs` — SingleStore dialect fork.
 - `https://github.com/singlestore-labs/singlestore-adbc-connector` — built in Go via `scripts/build-driver.sh` with `scripts/driver-patches/*.patch`.
 
+Every revision of the two forks that a release pins is tagged on its fork as `dbt-s2/v<version>`, `<version>` being the newest release that pins it, so that a rebase of a fork's branch cannot orphan it. `scripts/check-pins.sh` checks this, and `scripts/release.sh` runs it. A change that needs a different revision of a fork goes through a maintainer, who owns the forks and creates the tag:
+
+```sh
+gh api repos/jimvekemans/<fork>/git/refs -f ref=refs/tags/dbt-s2/v<version> -f sha=<revision>
+```
+
 ## Local development loops
 
 ### Fast Rust loop
@@ -34,6 +49,8 @@ The Rust workspace links against pinned git revisions of public repositories (de
 (cd server && cargo build -p dbt-s2)
 DBT_S2_BIN=server/target/debug/dbt-s2 .claude/skills/run-dbt-s2-vscode/smoke-cli.sh
 ```
+
+The scripts under `.claude/skills/run-dbt-s2-vscode/` are plain shell; you do not need Claude Code to use them.
 
 > [!NOTE]
 > Always run `dbt-s2` against a **copy** of a fixture (for example in `mktemp -d`), never directly against `server/fixtures/*` — dbt appends `dbt_internal_packages/` to `.gitignore` during compilation.
@@ -54,7 +71,7 @@ scripts/build-driver.sh   # outputs extension/server/lib/dbt/libadbc_driver_sing
 scripts/package.sh        # outputs extension/dbt-s2-linux-x64-<version>.vsix (bundled server + driver)
 ```
 
-Shared caches live under `${DBT_S2_CACHE:-$HOME/.cache/dbt-s2}`, and `CARGO_BUILD_JOBS` overrides parallel build jobs in `scripts/build-server.sh`.
+Shared caches live under `${DBT_S2_CACHE:-$HOME/.cache/dbt-s2}`, and `CARGO_BUILD_JOBS` overrides parallel build jobs in `scripts/build-server.sh`. `PACKAGE_OUT=<file>` makes `scripts/package.sh` write the package elsewhere.
 
 ### Driving the packaged extension interactively
 
@@ -92,17 +109,63 @@ Run these checks before opening a pull request:
    scripts/e2e.sh mini
    ```
 
-   Other offline scenarios: `packages`, `download`, `editor`, `lint`, `language`, `typing`, `completion`, `reading`, `format`, `rename`, `style` (plus `corpus` when `E2E_CORPUS=/path/to/dbt-project` is set). Once VS Code has been cached by a prior run, pass `E2E_NETWORK=none` to run offline. Reports and screenshots are written to `${E2E_REPORT_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/dbt-s2/reports/e2e}/<scenario>/`.
+   Other offline scenarios: `packages`, `download`, `editor`, `lint`, `language`, `typing`, `completion`, `reading`, `format`, `rename`, `style` (plus `corpus` when `E2E_CORPUS=/path/to/dbt-project` is set). Once VS Code has been cached by a prior run, pass `E2E_NETWORK=none` to run offline. Reports and screenshots are written to `${E2E_REPORT_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/dbt-s2/reports/e2e}/<scenario>/`. `E2E_VSIX=<file>` runs a package other than `extension/dbt-s2-linux-x64-<version>.vsix`.
 
-### Optional live SingleStore tests
+### Continuous integration
 
-Tests marked `#[ignore]` in `s2-adbc`, `s2-live`, and `dbt-s2` (plus `scripts/e2e.sh live` and `scripts/e2e.sh running`) require a local SingleStore instance (default container `singlestore`, or `SINGLESTORE_CONTAINER=""` for a direct client):
+A pull request to `master` runs four lanes of `.github/workflows/ci.yml`. Each is a set of commands you can run first:
+
+| Lane | Run it yourself |
+|---|---|
+| `extension` | `(cd extension && npm ci && npm run build && npx tsc --noEmit && npm test)` |
+| `rust-fast` | `(cd server && cargo fmt --all -- --check)`, `scripts/check-versions.sh`, `scripts/third-party-notices.py --check`, `shellcheck -S error scripts/*.sh server/scripts/*.sh` |
+| `rust` | the Rust line of the checklist above, then `(cd server && cargo build -p dbt-s2)`, `DBT_S2_BIN=server/target/debug/dbt-s2 .claude/skills/run-dbt-s2-vscode/smoke-cli.sh` and `server/scripts/breakit.sh` |
+| `dco` | every commit needs a `Signed-off-by:` line: `git commit -s`, or for a whole branch `git rebase --signoff origin/master` |
+
+`scripts/e2e.sh` is not part of CI (it needs the packaged server and takes about an hour). The workflows use no secrets, and only `master` saves the Rust build cache.
+
+### Optional: tests against a live SingleStore
+
+Tests marked `#[ignore]` in `s2-adbc`, `s2-live`, and `dbt-s2` (plus `scripts/e2e.sh live` and `scripts/e2e.sh running`) need a SingleStore and, to build the fixture's models, the dbt fork's binary. Docker is all you need: two scripts provide both.
 
 ```sh
-SINGLESTORE_ADMIN_PASSWORD=<pw> server/scripts/fixture-warehouse.sh up
-server/scripts/fixture-warehouse.sh run --as ro -- cargo test --manifest-path server/Cargo.toml -p s2-live -- --ignored
-SINGLESTORE_ADMIN_PASSWORD=<pw> server/scripts/fixture-warehouse.sh down
+# Port 3306 is often taken, so this uses 13306. Run cargo from server/.
+export SINGLESTORE_ADMIN_PASSWORD="$(openssl rand -hex 16)" SINGLESTORE_PORT=13306
+eval "$(scripts/build-dbt.sh)"                 # the dbt fork at the pinned revision + the driver, cached; a cold run takes about 8 minutes
+eval "$(server/scripts/singlestore-dev.sh up)" # container dbt-s2-singlestore (SingleStore 10.10, no licence key needed)
+server/scripts/fixture-warehouse.sh up         # two synthetic databases and two test users; the models of live_shop are built
+(cd server && scripts/fixture-warehouse.sh run --as ro -- cargo test -p s2-live -- --ignored)
+# e2e `running` and `live` need the bundled .vsix (build-server.sh, build-driver.sh, package.sh) and a cached VS Code (run scripts/e2e.sh mini once):
+server/scripts/fixture-warehouse.sh run --as dev -- scripts/e2e.sh running
+server/scripts/fixture-warehouse.sh down && server/scripts/singlestore-dev.sh down
 ```
+
+`singlestore-dev.sh` only ever touches the container `dbt-s2-singlestore` and its volume, and refuses names it did not create. If you already run a SingleStore, skip it and point the scripts at yours: `SINGLESTORE_HOST`, `SINGLESTORE_PORT`, and `SINGLESTORE_CONTAINER` (the container whose `singlestore` client is used; empty uses `SINGLESTORE_CLIENT` directly). `DBT=/path/to/dbt` points the scripts at a dbt binary you built yourself.
+
+### Optional: the real sqlfmt tests
+
+Four `#[ignore]` tests in `s2-format` (`the_real_sqlfmt_*`) check the real sqlfmt against the goldens. They need sqlfmt **0.30.0 with its Jinja formatting**, the version that wrote `server/fixtures/edit/format/after.sql`. With Docker, build the image; without it, install sqlfmt in a venv and pass its absolute path (the tests run in the crate folder). `DBT_S2_SQLFMT` wins when both are set, and `dbt-s2 format` reads it too.
+
+```sh
+eval "$(scripts/sqlfmt-image.sh)"   # builds dbt-s2-sqlfmt:0.30.0 and sets DBT_S2_SQLFMT_IMAGE
+# no Docker: python3 -m venv ~/sqlfmt-venv && ~/sqlfmt-venv/bin/pip install "shandy-sqlfmt[jinjafmt]==0.30.0"
+#            export DBT_S2_SQLFMT=~/sqlfmt-venv/bin/sqlfmt
+(cd server && cargo test -p s2-format -- --ignored)
+```
+
+Use `-p s2-format` with `--ignored`: a workspace-wide `--ignored` also runs the live tests above.
+
+### Scale checks without a private project
+
+`scripts/gen-project.py <n-models> <dir> [--seed N]` writes a synthetic dbt project for SingleStore (sources, staging, intermediate, marts, macros, seeds). The same size and seed give the same files. It reads `SINGLESTORE_*` like `server/fixtures/live_shop` and needs no warehouse.
+
+```sh
+scripts/gen-project.py 2000 /tmp/synthetic
+server/target/debug/dbt-s2 corpus --project /tmp/synthetic
+E2E_CORPUS=/tmp/synthetic scripts/e2e.sh corpus
+```
+
+A clean run says `2000 models, 2000 compiled, 2000 parsed, 2000 traced`, no untraced columns, and "Documented columns inferred" at 100% (lower means the tracer and the generator disagree). On a 20-core machine with a debug build, `corpus` takes about 0.6 s for 200 models, 1.4 s for 1,000, 2.7 s for 2,000 and 9.4 s for 5,000 (160 to 890 MiB; a second run is no faster). Compare on the same machine to spot a slowdown; they are not limits.
 
 ## Keeping generated files & goldens in sync
 
@@ -121,6 +184,8 @@ SINGLESTORE_ADMIN_PASSWORD=<pw> server/scripts/fixture-warehouse.sh down
 
 - **Golden files (`server/fixtures/{edit,lint,live}/goldens/*.md`):** Fenced blocks inside golden Markdown files are asserted verbatim by tests; inspect failing diffs carefully rather than editing goldens blindly.
 
+- **The README:** it is also the extension's page on the Marketplace, without its `## A tour` section. Links in it must be absolute (`https://github.com/jimvekemans/dbt-s2-vscode/...`): `scripts/package.sh` fails on a relative one.
+
 ## Code style & architecture
 
 Review `DECISIONS.md` before making structural changes. Key invariants:
@@ -130,19 +195,34 @@ Review `DECISIONS.md` before making structural changes. Key invariants:
 - **CLI exit codes:** Preserve the five exit codes (`0` done, `1` finding/error, `2` usage error, `3` cannot connect, `130` interrupted).
 - **Lints:** `server/Cargo.toml` enforces `unsafe_code = "warn"`, `clippy::all`, `fn_params_excessive_bools`, `dbg_macro`, and `todo` under `-D warnings`.
 
+## Sending a change
+
+1. Fork the repository and branch from `master`. Keep the change focused, with tests; a change in behavior comes with the golden or the test that shows it.
+2. Run the checklist above, or let the CI lanes tell you what to fix.
+3. Sign off every commit with `git commit -s`. That adds a `Signed-off-by:` line, by which you certify the [Developer Certificate of Origin](https://developercertificate.org/). `git rebase --signoff origin/master` signs a whole branch.
+4. Open a pull request to `master`; the template lists what to tick. Add a line to `CHANGELOG.md` when users will notice the change.
+5. Your contribution is licensed under the Apache License 2.0, as section 5 of the licence says; there is no separate contributor agreement.
+
 ## Release process (maintainers)
+
+A release is made on the maintainer's machine. The workflow that a tag starts only checks that a clean checkout builds.
 
 1. Bump the version consistently across `extension/package.json`, `server/Cargo.toml`, and `CHANGELOG.md` (with a `## <version>` heading), then verify:
 
    ```sh
    scripts/check-versions.sh <version>
    python3 scripts/third-party-notices.py --check
+   scripts/check-pins.sh
    ```
 
-2. Ensure `docs/releases-repo/README.md` is up to date (and synced to `jimvekemans/dbt-s2` `README.md`).
-3. Run `scripts/release.sh <version> [--publish]` (or push a `v<version>` tag for `.github/workflows/release.yml`, which requires `VSCE_PAT` and `RELEASES_TOKEN` repository secrets to publish automatically).
-4. Publish the resulting thin Marketplace `.vsix` once the public GitHub release assets are live (no longer draft):
+   `scripts/check-pins.sh` fails while a pinned fork revision has no `dbt-s2/v<version>` tag; it prints the command that creates it.
+
+2. Ensure `docs/releases-repo/README.md` is up to date, and synced to `jimvekemans/dbt-s2` as its `README.md`.
+3. Run `scripts/release.sh <version> [--publish]`. It builds the server and the driver, creates the GitHub release in `jimvekemans/dbt-s2` (a draft unless `--publish`), checks that every asset downloads with the checksum `binaries.json` names, and cuts the thin Marketplace `.vsix`.
+4. Publish that `.vsix` once the release assets are live (not a draft):
 
    ```sh
    (cd extension && npx --no-install vsce publish --packagePath dbt-s2-linux-x64-<version>.vsix)
    ```
+
+5. Push the tag `v<version>`. `.github/workflows/release.yml` rebuilds from a clean checkout (about an hour) and keeps the artifacts. It publishes only when the repository secrets `VSCE_PAT` and `RELEASES_TOKEN` exist (they do not today). If you ever set them, release through the tag alone: a tag run after a local release of the same version stops at the existing release.

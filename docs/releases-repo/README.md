@@ -8,7 +8,7 @@ dbt S2 is a Visual Studio Code extension for dbt v2 projects on SingleStore.
 - An opt-in, read-only live mode reads the warehouse's real columns, previews rows, and asks SingleStore whether it accepts a model's SQL.
 - Linux on x86-64 (glibc 2.34 or newer), also in dev containers, WSL and Remote-SSH.
 
-The source is private. This repository holds the releases and the issue tracker.
+The source is at <https://github.com/jimvekemans/dbt-s2-vscode>, under the Apache License 2.0. This repository holds the release assets that the extension downloads.
 
 ## Install
 
@@ -42,8 +42,8 @@ sha256sum --check SHA256SUMS.txt
 gunzip -k dbt-s2-linux-x64.gz
 ```
 
-The licence of dbt S2 is in `LICENSE.txt` and the notices of the third-party components in `THIRD-PARTY-NOTICES.txt`, both inside the extension.
+The licence of dbt S2 is the Apache License 2.0 (`LICENSE.txt`), and the notices of the third-party components are in `THIRD-PARTY-NOTICES.txt`; both are inside the extension and in the source repository. dbt S2 is an independent project, not affiliated with or endorsed by dbt Labs or SingleStore.
 
 ## Issues
 
-Report a problem or ask for something at <https://github.com/jimvekemans/dbt-s2/issues>. Say the extension version, what you did and what you saw, and attach the log from the status bar menu when it is about a failure. Leave out passwords and tokens.
+Report a problem or ask for something at <https://github.com/jimvekemans/dbt-s2-vscode/issues>. Say the extension version, what you did and what you saw, and attach the log from the status bar menu when it is about a failure. Leave out passwords and tokens. A security problem goes to the source repository's private vulnerability reporting, not to an issue: see its `SECURITY.md`.
