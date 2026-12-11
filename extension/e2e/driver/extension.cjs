@@ -1,5 +1,6 @@
 // Runs the end-to-end suite once the window is up, then quits VS Code. Loaded by e2e/launch.mjs
 // for scenarios that click modal dialogs: VS Code refuses dialogs under --extensionTestsPath.
+// With E2E_CONTROL_PORT it runs no suite but takes steps one at a time (control.cjs).
 
 const fs = require("node:fs");
 const path = require("node:path");
@@ -9,6 +10,7 @@ function activate() {
   const out = process.env.E2E_OUT;
   if (process.env.E2E_DRIVER !== "1" || !out) return;
   fs.mkdirSync(out, { recursive: true });
+  if (process.env.E2E_CONTROL_PORT) return require("./control.cjs").start();
   setTimeout(async () => {
     let code = 0;
     try {
