@@ -375,3 +375,45 @@ fn the_columns_proof_counts_the_heads_of_selects_and_names_them_in_words() {
         "{found:?}"
     );
 }
+
+#[test]
+fn the_columns_proof_names_the_relations_read_before_and_not_after() {
+    let path = "models/marts/reads_orders.sql";
+    let vault = style_vault().with_files(&[
+        (path, READS_ORDERS),
+        (
+            "models/staging/stg_orders_copy.sql",
+            "select order_id, customer_id, status, amount, ordered_at\nfrom {{ source('shop', 'orders') }}\n",
+        ),
+        (
+            "macros/the_orders.sql",
+            "{% macro the_orders() %}{{ ref('stg_orders_copy') }}{% endmacro %}\n",
+        ),
+    ]);
+    let world = vault.world();
+    let view = world.find_view_of_file(Path::new(path)).expect("the model");
+    let start = READS_ORDERS
+        .find("{{ ref('stg_orders') }}")
+        .expect("the ref");
+    let mut changes =
+        crate::changes::ChangeSet::new("t".into(), crate::changes::Proof::SameResult);
+    changes.edits = vec![crate::changes::Edit::replace(
+        std::path::PathBuf::from(path),
+        &view.template,
+        s2_sql::TextSpan::new(start, start + "{{ ref('stg_orders') }}".len()),
+        "{{ the_orders() }}",
+        None,
+    )];
+    let verdict = crate::verify::verify_columns(&world, &changes);
+    let found: Vec<String> = verdict
+        .differences
+        .iter()
+        .map(|difference| format!("{:?}", difference.kind))
+        .collect();
+    assert!(
+        found.iter().any(|kind| kind.contains(
+            "it read `analytics.stg_orders` and no longer does, and reads `analytics.stg_orders_copy`, which it did not"
+        )),
+        "{found:?}"
+    );
+}

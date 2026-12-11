@@ -803,10 +803,30 @@ impl Sides<'_> {
                 })
                 .collect()
         };
-        if reads(self.old) != reads(self.new) {
-            let what = "it reads other relations".to_string();
-            found.push(self.report(None, DifferenceKind::RelationsRead { what }));
+        let (old, new) = (reads(self.old), reads(self.new));
+        if old == new {
+            return;
         }
+        let gone: Vec<&(RelationKey, u8)> =
+            old.iter().filter(|read| !new.contains(read)).collect();
+        let came: Vec<&(RelationKey, u8)> =
+            new.iter().filter(|read| !old.contains(read)).collect();
+        let what = match (gone.is_empty(), came.is_empty()) {
+            (true, true) if self.check.selects == SelectOrder::MayMove => return,
+            (true, true) => "it reads the same relations in another order".to_string(),
+            (false, true) => {
+                format!("it read {} and no longer does", describe_reads(&gone))
+            }
+            (true, false) => {
+                format!("it reads {}, which it did not", describe_reads(&came))
+            }
+            (false, false) => format!(
+                "it read {} and no longer does, and reads {}, which it did not",
+                describe_reads(&gone),
+                describe_reads(&came)
+            ),
+        };
+        found.push(self.report(None, DifferenceKind::RelationsRead { what }));
     }
 
     fn compare_issues(&self, found: &mut Vec<Difference>) {
@@ -1263,5 +1283,61 @@ fn describe_selects(count: usize, head: &str) -> String {
         0 => format!("no `select{head}`"),
         1 => format!("one `select{head}`"),
         many => format!("{many} `select{head}`"),
+    }
+}
+
+/// The relations, at most three by name: `` `db.a`, `db.b` and 2 more ``. A name is
+/// shown on one line without backticks, as every text from a repository is.
+fn describe_reads(reads: &[&(RelationKey, u8)]) -> String {
+    const MOST_NAMED: usize = 3;
+    let mut seen: Vec<String> = Vec::new();
+    for (key, own) in reads {
+        let name = format!("{}.{}", key.database, key.table);
+        let name: String = name
+            .chars()
+            .filter(|character| *character != '`' && !character.is_control())
+            .take(120)
+            .collect();
+        let shown = match own {
+            1 => format!("`{name}` (itself)"),
+            _ => format!("`{name}`"),
+        };
+        if !seen.contains(&shown) {
+            seen.push(shown);
+        }
+    }
+    let named: Vec<String> = seen.iter().take(MOST_NAMED).cloned().collect();
+    let more = seen.len().saturating_sub(MOST_NAMED);
+    let list = match named.as_slice() {
+        [only] => only.clone(),
+        [first @ .., last] => format!("{} and {last}", first.join(", ")),
+        [] => String::new(),
+    };
+    match more {
+        0 => list,
+        _ => format!("{} and {more} more", named.join(", ")),
+    }
+}
+
+#[cfg(test)]
+mod reads_tests {
+    use super::*;
+
+    fn key(table: &str) -> (RelationKey, u8) {
+        (RelationKey::new("analytics", table), 0)
+    }
+
+    #[test]
+    fn at_most_three_relations_are_named_and_the_rest_counted() {
+        let reads = [key("a"), key("b"), key("c"), key("d"), key("e")];
+        let all: Vec<&(RelationKey, u8)> = reads.iter().collect();
+        assert_eq!(
+            describe_reads(&all),
+            "`analytics.a`, `analytics.b`, `analytics.c` and 2 more"
+        );
+        assert_eq!(describe_reads(&all[..2]), "`analytics.a` and `analytics.b`");
+        let odd = [(RelationKey::new("analytics", "x`y\nz"), 1)];
+        let odd: Vec<&(RelationKey, u8)> = odd.iter().collect();
+        assert_eq!(describe_reads(&odd), "`analytics.xyz` (itself)");
     }
 }
