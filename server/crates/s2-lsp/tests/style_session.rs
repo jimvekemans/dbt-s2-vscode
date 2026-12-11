@@ -89,6 +89,23 @@ const TESTS: &[Test] = &[
         "refactor_file_answers_a_thousand_lines_in_two_seconds_and_the_findings_do_not_wait_for_it",
         refactor_file_answers_a_thousand_lines_in_two_seconds_and_the_findings_do_not_wait_for_it,
     ),
+    (
+        "a_change_of_a_rule_setting_is_in_force_without_a_restart",
+        a_change_of_a_rule_setting_is_in_force_without_a_restart,
+    ),
+    (
+        "a_change_of_the_project_file_is_in_force_without_a_restart",
+        a_change_of_the_project_file_is_in_force_without_a_restart,
+    ),
+    (
+        "refactor_file_leaves_out_a_rule_that_is_off_where_it_counts",
+        refactor_file_leaves_out_a_rule_that_is_off_where_it_counts,
+    ),
+    ("show_rules_matches_its_golden", show_rules_matches_its_golden),
+    (
+        "explain_ends_with_the_state_and_its_place",
+        explain_ends_with_the_state_and_its_place,
+    ),
 ];
 
 fn main() {
@@ -260,6 +277,27 @@ impl Client {
         literal_profile: bool,
         level: Option<&str>,
     ) -> Client {
+        Client::start_session(
+            name,
+            files,
+            json!({ "editor": editor }),
+            literal_profile,
+            level,
+        )
+    }
+
+    /// `options` go into `initializationOptions` beside the project's.
+    fn start_with_options(name: &str, files: &[(&str, &str)], options: Value) -> Client {
+        Client::start_session(name, files, options, false, None)
+    }
+
+    fn start_session(
+        name: &str,
+        files: &[(&str, &str)],
+        options: Value,
+        literal_profile: bool,
+        level: Option<&str>,
+    ) -> Client {
         let scratch = scratch_root().join(name);
         let _ = std::fs::remove_dir_all(&scratch);
         let project = scratch.join("project");
@@ -298,12 +336,14 @@ impl Client {
             lens_refreshes: 0,
             server: Some(server),
         };
-        let initialization = json!({
+        let mut initialization = json!({
             "projectDir": project.display().to_string(),
             "cacheDir": scratch.join("cache").display().to_string(),
             "debounceMs": 50,
-            "editor": editor,
         });
+        for (key, value) in options.as_object().into_iter().flatten() {
+            initialization[key] = value.clone();
+        }
         client.request(
             "initialize",
             json!({"processId": null, "rootUri": null,
@@ -901,7 +941,8 @@ fn a_problem_in_dbt_s2_yml_is_on_its_line_and_a_change_of_the_file_applies_on_sa
     let mut client =
         Client::start("project_file", &[("dbt_s2.yml", &mistakes)], json!({}));
     let problems = client.wait_for_diagnostics("dbt_s2.yml", |found| !found.is_empty());
-    assert_eq!(problems.len(), 15, "{problems:?}");
+    // Line 5's `off:` is one problem now, which says how it is written under `rules:`.
+    assert_eq!(problems.len(), 14, "{problems:?}");
     let golden_text = golden("project file", 0);
     let lines: Vec<String> = problems
         .iter()
@@ -928,7 +969,7 @@ fn a_problem_in_dbt_s2_yml_is_on_its_line_and_a_change_of_the_file_applies_on_sa
     client.wait_for_diagnostics("models/marts/order_blocks.sql", |found| {
         found.iter().any(|d| has_code(d, "coalesce"))
     });
-    let right = "style:\n  off: [coalesce]\n";
+    let right = "rules:\n  coalesce: off\n";
     std::fs::write(client.root.join("dbt_s2.yml"), right).unwrap();
     let uri = client.uri("dbt_s2.yml");
     client.notify(
@@ -1009,7 +1050,7 @@ fn a_change_of_the_file_applies_on_save() {
     // The project stops asking for the comment to go, and the next answer follows at once.
     std::fs::write(
         client.root.join("dbt_s2.yml"),
-        "style:\n  off: [alias-as]\n",
+        "rules:\n  alias-as: off\n",
     )
     .unwrap();
     let uri = client.uri("dbt_s2.yml");
@@ -1165,5 +1206,190 @@ fn the_lens_is_asked_for_again_when_what_the_style_finds_moves() {
             .count(),
         1
     );
+    client.shutdown();
+}
+
+// ---- the rules of a project: the settings and the project file as places ------------
+
+const CUSTOMER_ORDERS: &str = "models/marts/customer_orders.sql";
+
+/// A fenced block of a section of `fixtures/edit/goldens/rules.md`; a `## ` line inside a
+/// fence is part of the block.
+fn rules_golden(section: &str, index: usize) -> String {
+    let text = fixture_text("edit/goldens/rules.md");
+    let heading = format!("## {section}");
+    let mut blocks: Vec<String> = Vec::new();
+    let mut in_section = false;
+    let mut block: Option<String> = None;
+    for line in text.lines() {
+        match (&mut block, line.starts_with("```")) {
+            (Some(lines), false) => {
+                lines.push_str(line);
+                lines.push('\n');
+            }
+            (Some(_), true) => blocks.extend(block.take()),
+            (None, true) if in_section => block = Some(String::new()),
+            (None, _) if line.starts_with("## ") => in_section = line == heading,
+            (None, _) => {}
+        }
+    }
+    blocks.remove(index).trim_end().to_string()
+}
+
+/// The scopes of the settings of shop, as the extension sends them.
+fn shop_settings() -> Value {
+    let user: Value =
+        serde_json::from_str(&fixture_text("edit/rules/shop_user_settings.json")).unwrap();
+    let workspace = s2_refactor::read_settings_json(
+        &fixtures().join("edit/rules/shop_workspace_settings.json"),
+    )
+    .unwrap();
+    json!({"user": user, "workspace": workspace})
+}
+
+fn start_shop(name: &str) -> Client {
+    let file = fixture_text("edit/rules/shop_dbt_s2.yml");
+    Client::start_with_options(
+        name,
+        &[("dbt_s2.yml", &file)],
+        json!({ "rules": shop_settings() }),
+    )
+}
+
+fn has_style_lens(lenses: &[String], count: usize) -> bool {
+    lenses.contains(&s2_refactor::describe_style_lens(count))
+}
+
+/// Refactor File's report, asked again until `wanted` holds or a minute passed.
+fn wait_for_report(client: &mut Client, wanted: impl Fn(&str) -> bool) -> String {
+    let deadline = Instant::now() + Duration::from_secs(60);
+    loop {
+        let answer = client.refactor_file(CUSTOMER_ORDERS);
+        let report = answer["report"].as_str().unwrap_or_default().to_string();
+        if wanted(&report) {
+            return report;
+        }
+        assert!(Instant::now() < deadline, "not in force: {report}");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+fn was_read_again(client: &Client, after: usize) -> bool {
+    client.notifications[after..]
+        .iter()
+        .any(|note| note.method == "dbtS2/status" && note.params["phase"] == "indexing")
+}
+
+fn a_change_of_a_rule_setting_is_in_force_without_a_restart() {
+    let mut client = Client::start("rule_setting", &[], json!({}));
+    client.open(CUSTOMER_ORDERS);
+    client.wait_for_diagnostics(CUSTOMER_ORDERS, |found| {
+        found.iter().any(|d| has_code(d, "alias-as"))
+    });
+    assert!(has_style_lens(&client.lenses(CUSTOMER_ORDERS), 19));
+    let seen = client.notifications.len();
+    let started = Instant::now();
+    client.notify(
+        "dbtS2/rulesOptions",
+        json!({"user": {}, "workspace": {"dbtS2.rules": {"alias-as": "off"}}}),
+    );
+    client.wait_for_diagnostics(CUSTOMER_ORDERS, |found| {
+        !found.iter().any(|d| has_code(d, "alias-as"))
+            && found.iter().any(|d| has_code(d, "coalesce"))
+    });
+    let taken = started.elapsed();
+    println!("    the hints of alias-as went {} ms after the setting changed", taken.as_millis());
+    assert!(taken < Duration::from_secs(2), "{} ms", taken.as_millis());
+    assert!(has_style_lens(&client.lenses(CUSTOMER_ORDERS), 11), "19 less 8");
+    let report = wait_for_report(&mut client, |report| !report.contains("alias-as"));
+    assert!(report.contains("coalesce"), "{report}");
+    assert!(!was_read_again(&client, seen), "nothing is compiled again");
+    client.shutdown();
+}
+
+fn a_change_of_the_project_file_is_in_force_without_a_restart() {
+    let mut client = Client::start("rule_file", &[], json!({}));
+    client.open(CUSTOMER_ORDERS);
+    client.wait_for_diagnostics(CUSTOMER_ORDERS, |found| {
+        found.iter().any(|d| has_code(d, "join-type"))
+    });
+    let seen = client.notifications.len();
+    let file = format!("{}rules:\n  join-type: off\n", client.text("dbt_s2.yml"));
+    std::fs::write(client.root.join("dbt_s2.yml"), file).unwrap();
+    let uri = client.uri("dbt_s2.yml");
+    let started = Instant::now();
+    client.notify(
+        "workspace/didChangeWatchedFiles",
+        json!({"changes": [{"uri": uri, "type": 2}]}),
+    );
+    client.wait_for_diagnostics(CUSTOMER_ORDERS, |found| {
+        !found.iter().any(|d| has_code(d, "join-type"))
+            && found.iter().any(|d| has_code(d, "alias-as"))
+    });
+    let taken = started.elapsed();
+    println!("    the hint of join-type went {} ms after the file was saved", taken.as_millis());
+    assert!(taken < Duration::from_secs(2), "{} ms", taken.as_millis());
+    assert!(has_style_lens(&client.lenses(CUSTOMER_ORDERS), 18));
+    let report = wait_for_report(&mut client, |report| !report.contains("join-type"));
+    assert!(report.contains("comment-remove"), "the rest of the file applies: {report}");
+    assert!(!was_read_again(&client, seen), "nothing is compiled again");
+    client.shutdown();
+}
+
+fn refactor_file_leaves_out_a_rule_that_is_off_where_it_counts() {
+    let file = "rules:\n  join-type: on\n";
+    let user = json!({
+        "dbtS2.rules": {"join-type": "off"},
+        "dbtS2.lint.disabledRules": ["coalesce"]
+    });
+    let mut client = Client::start_with_options(
+        "where_it_counts",
+        &[("dbt_s2.yml", file)],
+        json!({"rules": {"user": user, "workspace": {}}}),
+    );
+    let report = client.refactor_file(CUSTOMER_ORDERS)["report"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert!(report.contains("join-type"), "the file wins over the user: {report}");
+    assert!(!report.contains("coalesce"), "the user's deprecated list holds: {report}");
+    client.notify(
+        "dbtS2/rulesOptions",
+        json!({"user": user, "workspace": {"dbtS2.rules": {"join-type": "off"}}}),
+    );
+    let report = wait_for_report(&mut client, |report| !report.contains("join-type"));
+    assert!(!report.contains("coalesce"), "{report}");
+    let after = client.refactor_file(CUSTOMER_ORDERS);
+    let text = apply_workspace_edit(&client.text(CUSTOMER_ORDERS), &after["edit"]);
+    assert!(!text.contains("inner join"), "{text}");
+    assert!(text.contains("nvl("), "{text}");
+    client.shutdown();
+}
+
+fn show_rules_matches_its_golden() {
+    let mut client = start_shop("show_rules");
+    let shown = client.request("dbtS2/showRules", json!(null));
+    assert_eq!(shown["title"], "Rules of style_vault");
+    assert_eq!(
+        shown["markdown"].as_str().unwrap().trim_end(),
+        rules_golden("show rules", 0)
+    );
+    let starter = client.request("dbtS2/projectFileStarter", json!(null));
+    let existing = starter["existing"].as_str().expect("the file is there");
+    assert!(existing.ends_with("/dbt_s2.yml"), "{existing}");
+    client.shutdown();
+}
+
+fn explain_ends_with_the_state_and_its_place() {
+    let mut client = start_shop("explain_state");
+    for (rule, index) in [("select-star", 0), ("alias-as", 1), ("not-equal", 2)] {
+        let answer = client.request("dbtS2/explainRule", json!({"rule": rule}));
+        let text = answer["text"].as_str().unwrap();
+        let ending = rules_golden("explain", index);
+        assert!(
+            text.ends_with(&format!("\n\n{ending}")),
+            "{rule}: {text}"
+        );
+    }
     client.shutdown();
 }

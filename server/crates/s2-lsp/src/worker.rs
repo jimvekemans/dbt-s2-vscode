@@ -22,7 +22,10 @@ use s2_live::{
 use s2_project::{
     NodeId, ProjectError, ProjectSource, SourceColumns, gather_declared_schemas,
 };
-use s2_refactor::{PROJECT_FILE_NAME, read_project_file};
+use s2_refactor::{
+    PlaceKind, ProjectFileRead, RulesInForce, read_project_file_in, read_project_name,
+    read_settings_scope,
+};
 use s2_warehouse::ConnectionDetails;
 
 use crate::ServerOptions;
@@ -33,9 +36,7 @@ use crate::buffer::{
 };
 use crate::diagnostics::{gather_diagnostics, gather_load_diagnostics};
 use crate::errors::LiveError;
-use crate::lint::{
-    merge_diagnostics, parse_disabled_rules, parse_disabled_style_rules, run_lint,
-};
+use crate::lint::{merge_diagnostics, run_lint};
 use crate::live::{LiveState, prepare_response};
 use crate::paths::shorten_paths;
 use crate::protocol::{
@@ -48,7 +49,8 @@ use crate::scratch::{
     FileRole, check_macro_text, check_scratch_text, check_turned_off_text,
     find_file_role,
 };
-use crate::style::{StyleState, describe_project_file_problems};
+use crate::protocol::RulesOptions;
+use crate::style::{RulesShown, StyleState, describe_project_file_problems};
 
 pub enum WorkerCommand {
     FilesChanged(Vec<PathBuf>),
@@ -62,9 +64,9 @@ pub enum WorkerCommand {
     /// Deletes the kept warehouse columns of this connection and reads the project
     /// again from YAML alone.
     ForgetWarehouseColumns,
-    /// The lint rules the client turned off, by name.
-    LintOptions(Vec<String>),
-    /// `dbt_s2.yml` was saved, created or deleted.
+    /// What each scope of the settings names of the rules and values, after a change.
+    RulesSettings(RulesOptions),
+    /// The project file was saved, created or deleted.
     StyleFileChanged,
     /// `dbtS2.style.enabled`.
     StyleEnabled(bool),
@@ -169,6 +171,8 @@ pub enum WorkerEvent {
     Checked(Box<crate::check::CheckDone>),
     /// The answer to a rename or another change, with what the client is told besides.
     Refactored(Box<RefactorOutcome>),
+    /// The rules in force, read again.
+    Rules(Box<RulesShown>),
 }
 
 pub fn spawn_worker(
@@ -194,8 +198,8 @@ pub fn spawn_worker(
                 named_without_columns: BTreeSet::new(),
                 skipped_rules: BTreeSet::new(),
                 style: StyleState::default(),
-                style_file_text: String::new(),
-                unknown_rules_logged: BTreeSet::new(),
+                project_file: ProjectFileRead::default(),
+                problems_logged: BTreeSet::new(),
                 lint_base: None,
                 buffers: BTreeMap::new(),
                 served_lint: std::sync::Mutex::new(BTreeMap::new()),
@@ -221,12 +225,14 @@ struct Worker {
     from_yaml: Option<CertainShare>,
     /// Relations already named in the log as having no known columns.
     named_without_columns: BTreeSet<s2_catalog::RelationKey>,
+    /// The checks that are off where it counts: `style.rules.checks_off()`.
     skipped_rules: BTreeSet<Rule>,
-    /// What the house style reads: the project's `dbt_s2.yml` and the editor's switches.
+    /// The rules in force, and whether this editor shows the style's findings.
     style: StyleState,
-    /// The text of `dbt_s2.yml` that `style` was read from.
-    style_file_text: String,
-    unknown_rules_logged: BTreeSet<String>,
+    /// The project file as it is saved, under the name it was read by.
+    project_file: ProjectFileRead,
+    /// Problems of the settings already written to the log.
+    problems_logged: BTreeSet<String>,
     /// The last index run: what was linted, and the diagnostics besides the lint's.
     lint_base: Option<(Analysis, BTreeMap<String, Vec<Diagnostic>>)>,
     /// Open files by URI: the newest text, and whether it still waits for analysis.
@@ -245,7 +251,7 @@ struct OpenBuffer {
 impl Worker {
     fn run(&mut self, commands: &Receiver<WorkerCommand>) {
         self.style.enabled = self.options.editor.style.enabled;
-        self.apply_disabled_rules(&self.options.disabled_rules.clone());
+        self.apply_rules();
         self.guard(|worker| worker.load(PackageInstall::Never));
         let mut pending: Option<WorkerCommand> = None;
         loop {
@@ -285,8 +291,9 @@ impl Worker {
                 WorkerCommand::ForgetWarehouseColumns => {
                     self.guard(|worker| worker.forget_warehouse_columns())
                 }
-                WorkerCommand::LintOptions(rules) => {
-                    self.apply_disabled_rules(&rules);
+                WorkerCommand::RulesSettings(settings) => {
+                    self.options.rules = settings;
+                    self.apply_rules();
                     self.guard(|worker| worker.relint());
                 }
                 WorkerCommand::StyleFileChanged => {
@@ -854,18 +861,38 @@ impl Worker {
         self.mark_buffers_due();
     }
 
-    /// Unknown names are logged once each.
-    fn apply_disabled_rules(&mut self, names: &[String]) {
-        let (rules, unknown) = parse_disabled_rules(names);
-        self.skipped_rules = rules;
-        self.style.switched_off = parse_disabled_style_rules(names);
-        for name in unknown {
-            if self.unknown_rules_logged.insert(name.clone()) {
-                let message =
-                    format!("dbtS2.lint.disabledRules: no rule is named {name:?}");
-                self.log(MessageType::WARNING, message);
+    /// The rules in force from the settings and the project file, the least specific
+    /// place first; a problem of the settings is logged once.
+    fn apply_rules(&mut self) {
+        let settings = &self.options.rules;
+        let mut in_force = RulesInForce::built_in()
+            .then(&read_settings_scope(&settings.user, PlaceKind::UserSettings))
+            .then(&self.project_file.file.rules)
+            .then(&read_settings_scope(
+                &settings.workspace,
+                PlaceKind::WorkspaceSettings,
+            ));
+        if let Some(folder) = &settings.folder {
+            in_force = in_force.then(&read_settings_scope(folder, PlaceKind::FolderSettings));
+        }
+        let settings_problems: Vec<String> = in_force
+            .problems()
+            .iter()
+            .filter(|problem| problem.place.line().is_none())
+            .map(|problem| problem.describe())
+            .collect();
+        for problem in settings_problems {
+            if self.problems_logged.insert(problem.clone()) {
+                self.log(MessageType::WARNING, problem);
             }
         }
+        self.skipped_rules = in_force.checks_off();
+        self.style.rules = in_force.clone();
+        let shown = RulesShown {
+            in_force,
+            project: read_project_name(&self.options.project_root()),
+        };
+        let _ = self.events.send(WorkerEvent::Rules(Box::new(shown)));
     }
 
     fn add_lint_diagnostics(
@@ -880,21 +907,33 @@ impl Worker {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner()) = run.diagnostics.clone();
         let mut merged = merge_diagnostics(diagnostics, run.diagnostics);
-        let problems = &self.style.file.problems;
-        if !problems.is_empty() {
-            let uri = analysis.file_uri(std::path::Path::new(PROJECT_FILE_NAME));
-            let text = s2_sql::SqlText::new(&self.style_file_text);
-            let found = describe_project_file_problems(problems, &text);
+        let read = &self.project_file;
+        if let Some(name) = read.name.filter(|_| !read.file.problems.is_empty()) {
+            let uri = analysis.file_uri(std::path::Path::new(name.as_str()));
+            let text = s2_sql::SqlText::new(&read.text);
+            let found = describe_project_file_problems(&read.file.problems, &text);
+            merged.entry(uri).or_default().extend(found);
+        }
+        for other in &read.not_read {
+            let uri = analysis.file_uri(std::path::Path::new(other.name.as_str()));
+            let text = std::fs::read_to_string(
+                self.options.project_root().join(other.name.as_str()),
+            )
+            .unwrap_or_default();
+            let found = describe_project_file_problems(
+                std::slice::from_ref(&other.problem),
+                &s2_sql::SqlText::new(&text),
+            );
             merged.entry(uri).or_default().extend(found);
         }
         merged
     }
 
-    /// The project's `dbt_s2.yml`, as it is saved; no file is no settings.
+    /// The project file as it is saved, under the first of its four names; no file
+    /// names nothing.
     fn reload_style_file(&mut self) {
-        let path = self.options.project_root().join(PROJECT_FILE_NAME);
-        self.style_file_text = std::fs::read_to_string(path).unwrap_or_default();
-        self.style.file = read_project_file(&self.style_file_text);
+        self.project_file = read_project_file_in(&self.options.project_root());
+        self.apply_rules();
     }
 
     /// The lint again on the last index run, without compiling anything.

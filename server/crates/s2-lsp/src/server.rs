@@ -49,6 +49,7 @@ use lsp_types::{
 };
 use s2_cards::{Stale, add_stale_line, render_card};
 use s2_lint::Rule;
+use s2_refactor::ProjectRule;
 use s2_sql::{SqlText, Utf16Position};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -102,9 +103,10 @@ use crate::protocol::{
     CompiledSqlParams, ConnectionPhase, DbtCommandParams, DbtRunEndedParams,
     DocumentPosition, EditorOptions, ExplainRuleParams, FileLocation,
     FormatDocumentParams, FormatDocumentResult, GoLiveParams, ImpactReportParams,
-    LintOptions, MapDirection, MapRangeParams, MappedRanges, NeighbourhoodParams,
-    NoLineage, NoLineageReason, PlaceholderInfo, PreviewParams, RefactorFileParams,
-    RuleExplanation, StatementLog, StatusParams, StatusPhase, TextAnalysedOutcome,
+    MapDirection, MapRangeParams, MappedRanges, NeighbourhoodParams, NoLineage,
+    NoLineageReason, PlaceholderInfo, PreviewParams, ProjectFileStarter,
+    RefactorFileParams, RuleExplanation, RulesOptions, ShowRulesResult, StatementLog,
+    StatusParams, StatusPhase, TextAnalysedOutcome,
     TextAnalysedParams, TextPosition, TextRange, TraceLevelParams, command, method,
 };
 use crate::reading::{
@@ -222,6 +224,8 @@ struct State {
     /// Explains and profiles waiting for a save of their model to be read, until the
     /// deadline.
     waiting_plans: Vec<(Instant, PlanJob)>,
+    /// The rules in force the worker read last; `None` until it has.
+    rules: Option<Box<crate::style::RulesShown>>,
 }
 
 #[derive(Default)]
@@ -437,6 +441,7 @@ pub fn run(
         full_reads: 0,
         checks: CheckState::default(),
         waiting_plans: Vec::new(),
+        rules: None,
         published_versions: BTreeMap::new(),
         macros_before_project: OnceLock::new(),
         routines: RoutineCache::default(),
@@ -601,11 +606,10 @@ fn handle_message(
                 }
             }
         }
-        Message::Notification(note) if note.method == method::LINT_OPTIONS => {
-            match serde_json::from_value::<LintOptions>(note.params) {
+        Message::Notification(note) if note.method == method::RULES_OPTIONS => {
+            match serde_json::from_value::<RulesOptions>(note.params) {
                 Ok(options) => {
-                    let _ = commands
-                        .send(WorkerCommand::LintOptions(options.disabled_rules));
+                    let _ = commands.send(WorkerCommand::RulesSettings(options));
                 }
                 Err(error) => {
                     let message =
@@ -675,9 +679,11 @@ fn handle_message(
 /// The project's `dbt_s2.yml`, next to its `dbt_project.yml`: no model reads it, so a
 /// save of it does not read the project again.
 fn is_project_style_file(state: &State, file: &std::path::Path) -> bool {
-    let named = file
-        .file_name()
-        .is_some_and(|name| name == s2_refactor::PROJECT_FILE_NAME);
+    let named = file.file_name().is_some_and(|name| {
+        s2_refactor::ProjectFileName::ALL
+            .iter()
+            .any(|known| name == known.as_str())
+    });
     named
         && state
             .analysis
@@ -1348,6 +1354,7 @@ fn apply_event(connection: &Connection, state: &mut State, event: WorkerEvent) {
         WorkerEvent::Refactored(outcome) => {
             apply_refactored(connection, state, *outcome)
         }
+        WorkerEvent::Rules(shown) => state.rules = Some(shown),
         WorkerEvent::Published {
             analysis,
             diagnostics,
@@ -1545,8 +1552,10 @@ fn dispatch(
         }
         method::EXPLAIN_RULE => {
             let params: ExplainRuleParams = parse(request)?;
-            return explain_rule(&params.rule);
+            return explain_rule(&params.rule, state.rules.as_deref());
         }
+        method::SHOW_RULES => return show_rules(state),
+        method::PROJECT_FILE_STARTER => return prepare_project_file_starter(state),
         method::DBT_COMMAND => {
             let params: DbtCommandParams = parse(request)?;
             let profile_target = state.connection.as_ref().and_then(find_target);
@@ -1755,17 +1764,24 @@ fn dispatch(
     }
 }
 
-fn explain_rule(name: &str) -> Answer {
-    if let Some(rule) = Rule::parse(name) {
-        return reply(RuleExplanation {
-            rule: rule.id().to_string(),
-            text: s2_lint::explain_rule(rule).to_string(),
+/// What the rule does, ending with its state in the project and who says so.
+fn explain_rule(name: &str, rules: Option<&crate::style::RulesShown>) -> Answer {
+    let explained = match s2_refactor::ProjectRule::parse(name) {
+        Some(ProjectRule::Check(rule)) => Some(s2_lint::explain_rule(rule).to_string()),
+        Some(ProjectRule::Style(rule)) => Some(s2_refactor::explain_style_rule(rule)),
+        None => None,
+    };
+    if let (Some(text), Some(rule)) = (explained, s2_refactor::ProjectRule::parse(name)) {
+        let ending = rules.map(|shown| {
+            s2_refactor::describe_rule_in_force(&shown.in_force, rule, &shown.project)
         });
-    }
-    if let Some(rule) = s2_refactor::StyleRule::parse(name) {
+        let text = match ending {
+            Some(ending) => format!("{}\n\n{ending}", text.trim_end()),
+            None => text,
+        };
         return reply(RuleExplanation {
             rule: rule.id().to_string(),
-            text: s2_refactor::explain_style_rule(rule),
+            text,
         });
     }
     let known: Vec<&str> = Rule::ALL
@@ -1775,6 +1791,41 @@ fn explain_rule(name: &str) -> Answer {
         .collect();
     let message = format!("unknown rule {name:?}; the rules are: {}", known.join(", "));
     Err(Refusal::Plain(ErrorCode::InvalidParams, message))
+}
+
+/// *Show Rules* of the project, as the worker read the rules last.
+fn show_rules(state: &State) -> Answer {
+    let shown = rules_read(state)?;
+    reply(ShowRulesResult {
+        title: format!("Rules of {}", shown.project),
+        markdown: s2_refactor::describe_show_rules(&shown.in_force, &shown.project),
+    })
+}
+
+/// What *Create dbt_s2.yml* writes, and the project file that is there already.
+fn prepare_project_file_starter(state: &State) -> Answer {
+    let shown = rules_read(state)?;
+    let existing = s2_refactor::find_project_files(&state.root)
+        .first()
+        .map(|name| state.root.join(name.as_str()).display().to_string());
+    reply(ProjectFileStarter {
+        path: state
+            .root
+            .join(s2_refactor::PROJECT_FILE_NAME)
+            .display()
+            .to_string(),
+        existing,
+        text: s2_refactor::write_project_file(&shown.in_force),
+    })
+}
+
+fn rules_read(state: &State) -> Result<&crate::style::RulesShown, Refusal> {
+    state.rules.as_deref().ok_or_else(|| {
+        let message = "dbt S2 is still reading the project's rules; try again when it \
+                       is ready."
+            .to_string();
+        Refusal::Plain(ErrorCode::ContentModified, message)
+    })
 }
 
 fn parse<T: DeserializeOwned>(request: &Request) -> Result<T, Refusal> {

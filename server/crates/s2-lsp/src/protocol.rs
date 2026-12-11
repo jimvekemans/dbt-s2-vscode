@@ -106,9 +106,16 @@ pub mod method {
     /// written in the house style, as the edit the preview shows, with the proof and
     /// the report. Nothing is written.
     pub const REFACTOR_FILE: &str = "dbtS2/refactorFile";
-    /// Notification, client to server: [`super::LintOptions`]. The lint runs again on
-    /// the current project and its diagnostics are published again.
-    pub const LINT_OPTIONS: &str = "dbtS2/lintOptions";
+    /// Notification, client to server: [`super::RulesOptions`], at every change of one
+    /// of the six settings that name rules and values. The rules in force are read
+    /// again: the lint runs again, open files are analysed again.
+    pub const RULES_OPTIONS: &str = "dbtS2/rulesOptions";
+    /// No params → [`super::ShowRulesResult`]: every rule with its state and the place
+    /// that named it, the values, the problems of the places.
+    pub const SHOW_RULES: &str = "dbtS2/showRules";
+    /// No params → [`super::ProjectFileStarter`]: the project file with every rule and
+    /// value as in force, and the project file that is there already, if one is.
+    pub const PROJECT_FILE_STARTER: &str = "dbtS2/projectFileStarter";
     /// Notification, client to server: [`super::EditorOptions`], whenever a setting
     /// of the editor changes.
     pub const EDITOR_OPTIONS: &str = "dbtS2/editorOptions";
@@ -155,6 +162,10 @@ pub mod command {
     /// Arguments: the model file's URI. The lens of a model with something to change in
     /// its style, and the Refactor File command.
     pub const REFACTOR_FILE: &str = "dbtS2.refactorFile";
+    /// No arguments: the project of the active editor. The Command Palette.
+    pub const SHOW_RULES: &str = "dbtS2.showRules";
+    /// No arguments: the project of the active editor. The Command Palette.
+    pub const CREATE_PROJECT_FILE: &str = "dbtS2.createProjectFile";
     /// Arguments: the model file's URI. The `Build` lens.
     pub const BUILD_MODEL: &str = "dbtS2.buildModel";
     /// No arguments. The lens of a run's outcome.
@@ -199,7 +210,7 @@ pub struct InitializationOptions {
     pub environment_names: Option<Vec<String>>,
     #[serde(default)]
     #[ts(optional)]
-    pub lint: Option<LintOptions>,
+    pub rules: Option<RulesOptions>,
     #[serde(default)]
     #[ts(optional)]
     pub diagnostics: Option<DiagnosticsOptions>,
@@ -359,14 +370,42 @@ pub struct DiagnosticsOptions {
     pub as_you_type: Option<bool>,
 }
 
-/// Which lint findings are published.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+/// What each scope of VS Code's settings holds of the six settings that name rules and
+/// values (`dbtS2.rules`, `dbtS2.style.*`, `dbtS2.lint.disabledRules`), by the setting's
+/// name: `inspect()`'s value of that scope, never the merged one.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
-#[ts(export_to = "LintOptions.ts")]
-pub struct LintOptions {
-    /// Rule names, such as `chunk-join`; unknown names are ignored.
+#[ts(export_to = "RulesOptions.ts")]
+pub struct RulesOptions {
     #[serde(default)]
-    pub disabled_rules: Vec<String>,
+    #[ts(type = "Record<string, unknown>")]
+    pub user: serde_json::Map<String, serde_json::Value>,
+    #[serde(default)]
+    #[ts(type = "Record<string, unknown>")]
+    pub workspace: serde_json::Map<String, serde_json::Value>,
+    /// The folder's settings, in a workspace of several folders only.
+    #[serde(default)]
+    #[ts(optional, type = "Record<string, unknown>")]
+    pub folder: Option<serde_json::Map<String, serde_json::Value>>,
+}
+
+/// *Show Rules*: a Markdown document.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "ShowRulesResult.ts")]
+pub struct ShowRulesResult {
+    pub title: String,
+    pub markdown: String,
+}
+
+/// What *Create dbt_s2.yml* writes, and where.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "ProjectFileStarter.ts")]
+pub struct ProjectFileStarter {
+    /// The file to write: `dbt_s2.yml` next to `dbt_project.yml`.
+    pub path: String,
+    /// The project file that is there already, under one of its four names.
+    pub existing: Option<String>,
+    pub text: String,
 }
 
 /// How far to trust the columns a source's YAML lists.
@@ -1680,7 +1719,9 @@ pub fn export_typescript(out_dir: &Path) -> Result<(), ts_rs::ExportError> {
     CellTextParams::export_all(&config)?;
     CellText::export_all(&config)?;
     StatementLog::export_all(&config)?;
-    LintOptions::export_all(&config)?;
+    RulesOptions::export_all(&config)?;
+    ShowRulesResult::export_all(&config)?;
+    ProjectFileStarter::export_all(&config)?;
     TextAnalysedParams::export_all(&config)?;
     ChunkPlanParams::export_all(&config)?;
     ChunkPlanView::export_all(&config)?;
@@ -1734,7 +1775,9 @@ fn render_method_names() -> String {
         ("CHUNK_PLAN", method::CHUNK_PLAN),
         ("EXPLAIN_RULE", method::EXPLAIN_RULE),
         ("REFACTOR_FILE", method::REFACTOR_FILE),
-        ("LINT_OPTIONS", method::LINT_OPTIONS),
+        ("RULES_OPTIONS", method::RULES_OPTIONS),
+        ("SHOW_RULES", method::SHOW_RULES),
+        ("PROJECT_FILE_STARTER", method::PROJECT_FILE_STARTER),
         ("EDITOR_OPTIONS", method::EDITOR_OPTIONS),
         ("FORMAT_DOCUMENT", method::FORMAT_DOCUMENT),
         ("CHANGE_PLACES", method::CHANGE_PLACES),
@@ -1748,6 +1791,8 @@ fn render_method_names() -> String {
         ("SHOW_CHUNK_PLAN_COMMAND", command::SHOW_CHUNK_PLAN),
         ("EXPLAIN_RULE_COMMAND", command::EXPLAIN_RULE),
         ("REFACTOR_FILE_COMMAND", command::REFACTOR_FILE),
+        ("SHOW_RULES_COMMAND", command::SHOW_RULES),
+        ("CREATE_PROJECT_FILE_COMMAND", command::CREATE_PROJECT_FILE),
         ("BUILD_MODEL_COMMAND", command::BUILD_MODEL),
         ("SHOW_RUNS_COMMAND", command::SHOW_RUNS),
     ];

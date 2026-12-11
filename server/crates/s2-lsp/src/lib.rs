@@ -82,13 +82,14 @@ use serde_json::Value;
 
 use crate::paths::{path_from_uri, shorten_paths};
 use crate::protocol::{
-    EditorOptions, InitializationOptions, PlaceholderInfo, SourceColumnPolicy,
+    EditorOptions, InitializationOptions, PlaceholderInfo, RulesOptions,
+    SourceColumnPolicy,
 };
 
 const DEFAULT_DEBOUNCE: Duration = Duration::from_millis(300);
 
 /// What the client's `initializationOptions` ask for.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct ServerOptions {
     pub project_dir: PathBuf,
     pub profiles_dir: Option<PathBuf>,
@@ -99,8 +100,8 @@ pub struct ServerOptions {
     pub debounce: Duration,
     /// The variables the client set; none when it does not say.
     pub environment_names: Option<Vec<String>>,
-    /// Lint rule names, as the client gave them.
-    pub disabled_rules: Vec<String>,
+    /// What each scope of the settings names of the rules and values.
+    pub rules: RulesOptions,
     pub as_you_type: AsYouType,
     pub editor: EditorOptions,
 }
@@ -130,10 +131,7 @@ impl ServerOptions {
                 .debounce_ms
                 .map_or(DEFAULT_DEBOUNCE, |ms| Duration::from_millis(ms.into())),
             environment_names: options.environment_names,
-            disabled_rules: options
-                .lint
-                .map(|lint| lint.disabled_rules)
-                .unwrap_or_default(),
+            rules: options.rules.unwrap_or_default(),
             as_you_type: match options.diagnostics.and_then(|found| found.as_you_type) {
                 Some(false) => AsYouType::OnSave,
                 _ => AsYouType::Diagnostics,

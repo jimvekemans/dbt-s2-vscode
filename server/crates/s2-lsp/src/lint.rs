@@ -26,30 +26,6 @@ use crate::protocol::{ChunkPlanInputView, ChunkPlanView, command};
 
 const SOURCE: &str = "dbt S2";
 
-/// The rules a client turned off, and the names it gave that are no rule.
-pub fn parse_disabled_rules(names: &[String]) -> (BTreeSet<Rule>, Vec<String>) {
-    let mut rules = BTreeSet::new();
-    let mut unknown = Vec::new();
-    for name in names {
-        match (Rule::parse(name), StyleRule::parse(name)) {
-            (Some(rule), _) => {
-                rules.insert(rule);
-            }
-            (None, Some(_)) => {}
-            (None, None) => unknown.push(name.clone()),
-        }
-    }
-    (rules, unknown)
-}
-
-/// The style rules a client turned off.
-pub fn parse_disabled_style_rules(names: &[String]) -> BTreeSet<StyleRule> {
-    names
-        .iter()
-        .filter_map(|name| StyleRule::parse(name))
-        .collect()
-}
-
 /// What a model's `allow` may name besides the lint rules.
 fn style_rule_names() -> Vec<String> {
     StyleRule::ALL

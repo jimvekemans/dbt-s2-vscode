@@ -1,14 +1,12 @@
-//! The house style in the editor: `dbt_s2.yml` of the project, the findings of an open
-//! model as diagnostics, and the lens.
-
-use std::collections::BTreeSet;
+//! The house style in the editor: the rules in force, the findings of an open model as
+//! diagnostics, and the lens.
 
 use lsp_types::{
     CodeLens, Command, Diagnostic, DiagnosticSeverity, NumberOrString, Position, Range,
 };
 use s2_catalog::ConversionLevel;
 use s2_refactor::{
-    Connectivity, ProjectFile, ProjectFileProblem, ShownAs, StyleFinding, StyleOptions,
+    Connectivity, ProjectFileProblem, RulesInForce, ShownAs, StyleFinding, StyleOptions,
     StyleRule,
 };
 use s2_sql::SqlText;
@@ -21,14 +19,13 @@ const SOURCE: &str = "dbt S2";
 /// The code of a problem in `dbt_s2.yml`.
 pub const PROJECT_FILE_CODE: &str = "style-file";
 
-/// What the style rules read: the project's file, the editor's switches.
+/// What the style rules read: the rules in force, and whether this editor shows the
+/// findings.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StyleState {
-    pub file: ProjectFile,
+    pub rules: RulesInForce,
     /// `dbtS2.style.enabled`: the findings and the lens.
     pub enabled: bool,
-    /// `dbtS2.lint.disabledRules`, the style rules among them.
-    pub switched_off: BTreeSet<StyleRule>,
     /// How the warehouse converts values, as the kept warehouse columns say.
     pub conversion_level: Option<ConversionLevel>,
 }
@@ -36,9 +33,8 @@ pub struct StyleState {
 impl Default for StyleState {
     fn default() -> StyleState {
         StyleState {
-            file: ProjectFile::default(),
+            rules: RulesInForce::built_in(),
             enabled: true,
-            switched_off: BTreeSet::new(),
             conversion_level: None,
         }
     }
@@ -47,12 +43,20 @@ impl Default for StyleState {
 impl StyleState {
     pub fn options(&self, connectivity: Connectivity) -> StyleOptions<'_> {
         StyleOptions {
-            settings: &self.file.settings,
-            switched_off: &self.switched_off,
+            rules: &self.rules,
             connectivity,
             conversion_level: self.conversion_level,
         }
     }
+}
+
+/// The rules the worker read last, for *Show Rules*, *Explain Rule* and *Create
+/// dbt_s2.yml* on the main thread.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RulesShown {
+    pub in_force: RulesInForce,
+    /// What the texts call the project.
+    pub project: String,
 }
 
 fn to_lsp_range(range: TextRange) -> Range {

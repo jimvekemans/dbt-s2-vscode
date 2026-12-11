@@ -26,6 +26,18 @@ pub struct NotRead {
     pub problem: ProjectFileProblem,
 }
 
+impl Default for ProjectFileRead {
+    /// No project file.
+    fn default() -> ProjectFileRead {
+        ProjectFileRead {
+            name: None,
+            text: String::new(),
+            file: ProjectFile::default(),
+            not_read: Vec::new(),
+        }
+    }
+}
+
 impl ProjectFileRead {
     /// The name texts give the project file: the one read, else `dbt_s2.yml`.
     pub fn name_or_default(&self) -> ProjectFileName {
@@ -46,12 +58,7 @@ pub fn find_project_files(dir: &Path) -> Vec<ProjectFileName> {
 pub fn read_project_file_in(dir: &Path) -> ProjectFileRead {
     let found = find_project_files(dir);
     let Some((first, others)) = found.split_first() else {
-        return ProjectFileRead {
-            name: None,
-            text: String::new(),
-            file: ProjectFile::default(),
-            not_read: Vec::new(),
-        };
+        return ProjectFileRead::default();
     };
     let (text, mut file) = match std::fs::read_to_string(dir.join(first.as_str())) {
         Ok(text) => {

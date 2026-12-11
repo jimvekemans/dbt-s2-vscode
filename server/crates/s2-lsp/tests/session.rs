@@ -1543,7 +1543,8 @@ fn yaml_load_problems_and_lint_findings_share_a_file() {
 }
 
 fn disabled_rules_are_not_published() {
-    let options = json!({"lint": {"disabledRules": ["chunk-join", "no-such-rule"]}});
+    let disabled = json!({"dbtS2.lint.disabledRules": ["chunk-join", "no-such-rule"]});
+    let options = json!({"rules": {"user": disabled, "workspace": {}}});
     let mut client = start_lint_vault("lint-disabled", &[], options);
     assert_eq!(lint_diagnostics(&mut client, MARTS_YAML).len(), 6);
     let lost = client.uri(LOST);
@@ -1572,12 +1573,12 @@ fn lint_options_change_without_a_restart() {
     assert!(find_rule(&lint_diagnostics(&mut client, LOST), "chunk-join").is_some());
     client.forget_diagnostics(LOST);
     client.notify(
-        "dbtS2/lintOptions",
-        json!({"disabledRules": ["chunk-join"]}),
+        "dbtS2/rulesOptions",
+        json!({"user": {}, "workspace": {"dbtS2.lint.disabledRules": ["chunk-join"]}}),
     );
     assert!(lint_diagnostics(&mut client, LOST).is_empty());
     client.forget_diagnostics(LOST);
-    client.notify("dbtS2/lintOptions", json!({"disabledRules": []}));
+    client.notify("dbtS2/rulesOptions", json!({"user": {}, "workspace": {}}));
     assert!(find_rule(&lint_diagnostics(&mut client, LOST), "chunk-join").is_some());
     let reindexed = client.notifications.iter().any(|note| {
         note.method == "dbtS2/status" && note.params["phase"] == "indexing"
