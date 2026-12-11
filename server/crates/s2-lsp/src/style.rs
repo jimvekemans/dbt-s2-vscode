@@ -6,6 +6,7 @@ use std::collections::BTreeSet;
 use lsp_types::{
     CodeLens, Command, Diagnostic, DiagnosticSeverity, NumberOrString, Position, Range,
 };
+use s2_catalog::ConversionLevel;
 use s2_refactor::{
     Connectivity, ProjectFile, ProjectFileProblem, ShownAs, StyleFinding, StyleOptions,
     StyleRule,
@@ -28,6 +29,8 @@ pub struct StyleState {
     pub enabled: bool,
     /// `dbtS2.lint.disabledRules`, the style rules among them.
     pub switched_off: BTreeSet<StyleRule>,
+    /// How the warehouse converts values, as the kept warehouse columns say.
+    pub conversion_level: Option<ConversionLevel>,
 }
 
 impl Default for StyleState {
@@ -36,6 +39,7 @@ impl Default for StyleState {
             file: ProjectFile::default(),
             enabled: true,
             switched_off: BTreeSet::new(),
+            conversion_level: None,
         }
     }
 }
@@ -46,6 +50,7 @@ impl StyleState {
             settings: &self.file.settings,
             switched_off: &self.switched_off,
             connectivity,
+            conversion_level: self.conversion_level,
         }
     }
 }

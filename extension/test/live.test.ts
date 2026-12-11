@@ -72,7 +72,7 @@ test("missing variables are named as the goldens say", () => {
   assert.equal(refusalText(ready), undefined);
 });
 
-const offline: ConnectionState = { phase: "offline", target: "default", message: null, columnsReadAt: null, columnsAgeSeconds: null };
+const offline: ConnectionState = { phase: "offline", target: "default", message: null, columnsReadAt: null, columnsAgeSeconds: null, conversionLevel: null };
 
 function status(connection: Partial<ConnectionState>, certainShare = 0.988): StatusParams {
   return {
@@ -115,6 +115,15 @@ test("status live: the target, and when the columns were read", () => {
   assert.equal(view.text, "$(check) dbt S2 · 1,881 models · 100.0% certain · live (default)");
   assert.deepEqual(view.paragraphs.slice(1), ["100.0% of columns are traced with certainty.", live, "Source columns as of Monday 09:12."]);
   assert.equal(describeStatus(status({ phase: "live", target: null })).text.endsWith("· live"), true);
+});
+
+test("status says how the warehouse converts values once it is known, live or kept", () => {
+  const live = "Live on 127.0.0.1:3306 as dbt_s2_dev. dbt S2 only sends read-only statements.";
+  const view = describeStatus(status({ phase: "live", message: live, columnsReadAt: "2026-12-07 09:12", columnsAgeSeconds: 4, conversionLevel: "8.0" }, 1));
+  assert.deepEqual(view.paragraphs.slice(1), ["100.0% of columns are traced with certainty.", live, "Source columns as of Monday 09:12.", "The warehouse converts at level 8.0."]);
+  const kept = describeStatus(status({ columnsReadAt: "2026-12-07 09:12", columnsAgeSeconds: 9 * 3600, conversionLevel: "6.5" }, 1));
+  assert.equal(kept.paragraphs.at(-1), "The warehouse converts at level 6.5.");
+  assert.ok(!describeStatus(status({}, 1)).paragraphs.some((paragraph) => paragraph.includes("converts")));
 });
 
 test("status failed: a warning icon and the server's message in the tooltip", () => {

@@ -298,7 +298,7 @@ fn a_problem_in_dbt_s2_yml_is_printed_first_and_the_run_goes_on() {
         &[],
     );
     assert_eq!(ran.code, 0, "{}", ran.stderr);
-    let first: Vec<&str> = ran.stdout.lines().take(5).collect();
+    let first: Vec<&str> = ran.stdout.lines().take(6).collect();
     assert_eq!(
         first.join("\n"),
         golden("text with a problem in dbt_s2.yml")
@@ -523,4 +523,86 @@ fn a_model_of_one_expression_of_five_thousand_parts_ends_with_a_result_within_a_
         assert_eq!(models.len(), 1, "{name}: {}", ran.stdout);
         assert!(models[0]["outcome"].is_string(), "{name}: {}", ran.stdout);
     }
+}
+
+// ---- a cast to a date and what is kept of the warehouse -----------------------------------
+
+const DATED: &str =
+    "select cast(o.ordered_at as date) as d\nfrom {{ ref('stg_orders') }} as o\n";
+
+fn style_dated(name: &str, level: Option<&str>, more: &[&str]) -> Value {
+    let (project, cache) = prepare_copy(name);
+    std::fs::write(project.join("models/marts/dated.sql"), DATED).unwrap();
+    if let Some(level) = level {
+        let kept = cache.join("warehouse/dbt_s2_dev@127.0.0.1-3306-analytics.json");
+        std::fs::create_dir_all(kept.parent().unwrap()).unwrap();
+        let text = format!(
+            "{{\"version\": 1, \"host\": \"127.0.0.1\", \"port\": \"3306\", \"user\": \
+             \"dbt_s2_dev\", \"database\": \"analytics\", \"read_at\": 1796634720, \
+             \"conversion_level\": \"{level}\", \"relations\": []}}"
+        );
+        std::fs::write(kept, text).unwrap();
+    }
+    let mut arguments = vec![
+        "style",
+        "--project",
+        project.to_str().unwrap(),
+        "--cache-dir",
+        cache.to_str().unwrap(),
+        "--threads",
+        "2",
+        "--format",
+        "json",
+    ];
+    arguments.extend(more);
+    arguments.push("dated");
+    let environment = [
+        ("S2_HOST", "127.0.0.1"),
+        ("S2_USER", "dbt_s2_dev"),
+        ("S2_PASSWORD", "not-used"),
+    ];
+    let ran = run(&arguments, &environment);
+    assert_eq!(ran.code, 0, "{}{}", ran.stdout, ran.stderr);
+    let output: Value = serde_json::from_str(&ran.stdout).unwrap();
+    output["models"][0].clone()
+}
+
+#[test]
+fn style_leaves_a_cast_to_a_date_without_kept_warehouse_facts_and_says_go_live_once() {
+    let model = style_dated("dated-unknown", None, &[]);
+    assert_eq!(model["changed"].get("cast-operator"), None, "{model}");
+    let decide = model["decide"].as_array().unwrap();
+    assert_eq!(decide.len(), 1, "{model}");
+    assert_eq!(decide[0]["rule"], "cast-function");
+    assert_eq!(
+        decide[0]["what"],
+        "whether `cast(… as date)` and `… :> date` are the same thing depends on how the warehouse converts a value that is no date, and dbt S2 has not read that from the warehouse yet: go live once"
+    );
+}
+
+#[test]
+fn style_uses_the_conversion_level_kept_for_the_connection() {
+    let model = style_dated("dated-kept", Some("8.0"), &[]);
+    assert_eq!(model["changed"]["cast-operator"], 1, "{model}");
+    assert_eq!(model["decide"], serde_json::json!([]));
+    let older = style_dated("dated-kept-65", Some("6.5"), &[]);
+    assert_eq!(older["changed"].get("cast-operator"), None, "{older}");
+    assert_eq!(
+        older["decide"][0]["what"],
+        "at this warehouse's conversion level (6.5) `cast(… as date)` gives NULL for a value that is no date, and `… :> date` gives the zero date"
+    );
+    // Not read: the other value of --warehouse-columns.
+    let ignored = style_dated(
+        "dated-ignored",
+        Some("8.0"),
+        &["--warehouse-columns", "ignore"],
+    );
+    assert_eq!(ignored["changed"].get("cast-operator"), None, "{ignored}");
+    assert!(
+        ignored["decide"][0]["what"]
+            .as_str()
+            .unwrap()
+            .ends_with("go live once"),
+        "{ignored}"
+    );
 }

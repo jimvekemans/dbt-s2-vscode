@@ -22,6 +22,7 @@ fn findings_of(vault: &Vault, path: &str, settings: &StyleSettings) -> StyleFind
         settings,
         switched_off: &switched_off,
         connectivity: Connectivity::Offline,
+        conversion_level: Some(s2_catalog::ConversionLevel::new(8, 0)),
     };
     let node = vault
         .project
@@ -101,7 +102,7 @@ fn the_lens_counts_the_places_refactor_file_would_change() {
     let vault = style_vault();
     let settings = settings_of(&vault);
     let found = findings_of(&vault, "models/marts/customer_orders.sql", &settings);
-    assert_eq!(found.changes, 19);
+    assert_eq!(found.changes, 18);
     let refactoring = refactor(&vault, "models/marts/customer_orders.sql", &settings);
     assert_eq!(found.changes, refactoring.places);
     let vault = vault.with_files(&[(
@@ -119,7 +120,7 @@ fn the_lens_counts_the_places_refactor_file_would_change_in_the_macro_style() {
     let path = "models/marts/customer_orders.sql";
     let found = findings_of(&vault, path, &settings);
     let refactoring = refactor(&vault, path, &settings);
-    assert_eq!((found.changes, refactoring.places), (19, 19));
+    assert_eq!((found.changes, refactoring.places), (18, 18));
 }
 
 #[test]
@@ -153,9 +154,12 @@ fn a_model_that_follows_the_style_has_no_finding_in_either_import_style() {
         let path = "models/marts/followed.sql";
         let vault = style_vault().with_files(&[(path, &fixture(fixture_path))]);
         let found = findings_of(&vault, path, settings);
+        // The golden pair keeps `cast(o.first_order_at as date)`: the type of that value
+        // is not known offline, so the cast is for its author to decide.
+        let to_decide = usize::from(fixture_path.contains("customer_orders."));
         assert_eq!(
             (found.changes, found.findings.len()),
-            (0, 0),
+            (0, to_decide),
             "{fixture_path}: {found:?}"
         );
         let refactoring = refactor(&vault, path, settings);
@@ -231,6 +235,7 @@ fn options_of<'a>(
         settings,
         switched_off,
         connectivity: Connectivity::Offline,
+        conversion_level: Some(s2_catalog::ConversionLevel::new(8, 0)),
     }
 }
 

@@ -7,7 +7,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, UNIX_EPOCH};
 
-use s2_catalog::RelationKey;
+use s2_catalog::{ConversionLevel, RelationKey};
 use s2_warehouse::ConnectionDetails;
 use serde::{Deserialize, Serialize};
 
@@ -133,6 +133,9 @@ struct SnapshotFile {
     database: String,
     /// Seconds since 1970-01-01 UTC.
     read_at: u64,
+    /// Absent in files written before it was kept, and when it was not known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    conversion_level: Option<String>,
     relations: Vec<RelationEntry>,
 }
 
@@ -197,6 +200,7 @@ fn prepare_file(
             .duration_since(UNIX_EPOCH)
             .map(|since| since.as_secs())
             .unwrap_or_default(),
+        conversion_level: snapshot.conversion_level.map(|level| level.to_string()),
         relations,
     }
 }
@@ -251,6 +255,10 @@ impl SnapshotFile {
         WarehouseSnapshot {
             read_at: UNIX_EPOCH + Duration::from_secs(self.read_at),
             relations,
+            conversion_level: self
+                .conversion_level
+                .as_deref()
+                .and_then(ConversionLevel::read),
         }
     }
 }

@@ -34,6 +34,7 @@ fn refactor_tampered(
         settings: &settings,
         switched_off: &switched_off,
         connectivity: Connectivity::Offline,
+        conversion_level: Some(s2_catalog::ConversionLevel::new(8, 0)),
     };
     refactor_file_tampered(&vault.world(), Path::new(path), &options, tamper)
 }

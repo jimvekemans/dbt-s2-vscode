@@ -10,7 +10,7 @@ use std::time::{Duration, SystemTime};
 use crossbeam_channel::{Receiver, Sender};
 use lsp_server::{ErrorCode, RequestId, Response};
 use lsp_types::MessageType;
-use s2_catalog::RelationKey;
+use s2_catalog::{ConversionLevel, RelationKey};
 use s2_engine::ConnectionStatus;
 use s2_live::{
     RelationToSync, WarehouseAddress, prepare_snapshot_path, read_warehouse_snapshot,
@@ -177,7 +177,11 @@ impl MetaWorker {
             details: details.clone(),
         }));
         self.warehouse = Some(warehouse);
-        let refresh = is_refresh_due(&self.cache_dir, &details);
+        let level = self
+            .warehouse
+            .as_ref()
+            .and_then(|warehouse| warehouse.conversion_level());
+        let refresh = is_refresh_due(&self.cache_dir, &details, level);
         self.details = Some(details);
         let live = format!(
             "Live on {address} as {user}. dbt S2 only sends read-only statements."
@@ -266,6 +270,7 @@ impl MetaWorker {
             message: state.message,
             columns_read_at: None,
             columns_age_seconds: None,
+            conversion_level: None,
         }
     }
 
@@ -301,7 +306,13 @@ pub fn prepare_response<T: Serialize>(
     }
 }
 
-fn is_refresh_due(cache_dir: &Path, details: &ConnectionDetails) -> bool {
+/// Due when none are kept, they are old, or the warehouse converts as the kept columns
+/// do not say.
+fn is_refresh_due(
+    cache_dir: &Path,
+    details: &ConnectionDetails,
+    live_level: Option<ConversionLevel>,
+) -> bool {
     let address = WarehouseAddress::of(details);
     let path = prepare_snapshot_path(cache_dir, &address);
     let Ok(kept) = read_warehouse_snapshot(&path, &address) else {
@@ -310,7 +321,8 @@ fn is_refresh_due(cache_dir: &Path, details: &ConnectionDetails) -> bool {
     let age = SystemTime::now()
         .duration_since(kept.read_at)
         .unwrap_or_default();
-    age > REFRESH_AFTER
+    let level_changed = live_level.is_some() && kept.conversion_level != live_level;
+    age > REFRESH_AFTER || level_changed
 }
 
 fn is_connection_gone(error: &WarehouseError) -> bool {

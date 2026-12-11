@@ -3,6 +3,7 @@
 //! (`cast-function` finds them and says what differs). What each target does is what
 //! the live matrix measured in `s2-live/tests/style_spellings.rs`.
 
+use s2_catalog::ConversionLevel;
 use s2_sql::TextSpan;
 use s2_sql::sqlparser::ast::Expr;
 use s2_types::{SqlType, TypeAnswer};
@@ -36,6 +37,14 @@ const REFUSED_IN_A_CAST: [&str; 14] = [
     "blob",
     "year",
 ];
+
+/// From this conversion level on, `cast(x as date)` and `x :> date` read a value that is
+/// no date alike; below it `cast` gives NULL where `:>` gives the zero date.
+const DATE_ALIKE_FROM: ConversionLevel = ConversionLevel::new(7, 0);
+
+/// As [`DATE_ALIKE_FROM`], for a time: at 7.0 and 7.5 `cast` is an error where `:>` gives
+/// `00:00:00`.
+const TIME_ALIKE_FROM: ConversionLevel = ConversionLevel::new(8, 0);
 
 /// What the matrix says of a target.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -131,11 +140,12 @@ fn refused(shown: &str, written: String, above: &str) -> CastTarget {
     )
 }
 
-/// What the matrix says of `cast(… as <type_text>)` of a value of type `operand` against
-/// `… :> t'` for every t'.
+/// What the matrix says of `cast(… as <type_text>)` of a value of type `operand`, at the
+/// warehouse's conversion `level`, against `… :> t'` for every t'.
 fn read_cast_target(
     type_text: &str,
     operand: &TypeAnswer,
+    level: Option<ConversionLevel>,
     words: WordCase,
 ) -> CastTarget {
     let shown = plain_line(type_text);
@@ -144,12 +154,18 @@ fn read_cast_target(
     let second = wanted.second.as_deref();
     let integer = matches!(second, None | Some("integer"));
     match first {
-        "date" if second.is_none() && !wanted.has_size() => CastTarget::Alike,
+        "date" if second.is_none() && !wanted.has_size() => {
+            read_temporal_target(Temporal::Date, type_text, &shown, operand, level)
+        }
         "datetime" | "time"
             if second.is_none()
                 && (!wanted.has_size() || wanted.read_length().is_some()) =>
         {
-            CastTarget::Alike
+            let kind = match first {
+                "time" => Temporal::Time,
+                _ => Temporal::Date,
+            };
+            read_temporal_target(kind, type_text, &shown, operand, level)
         }
         "char" if second.is_none() => read_char_target(&wanted, &shown, operand, words),
         "binary" if second.is_none() => differs(
@@ -185,10 +201,17 @@ fn read_cast_target(
             let written = words.write("bigint unsigned");
             differs(
                 format!(
-                    "`cast(… as {shown})` wraps a negative number around to a huge one; \
-                     `… :> {written}` gives 0"
+                    "`cast(… as {shown})` wraps a negative number around to a huge one \
+                     and cuts a float or a double of 2^63 or more off at 2^63 - 1; \
+                     `… :> {written}` gives 0 for a negative number and keeps a float or \
+                     a double of 2^63 or more"
                 ),
-                Some((written, "a negative number gives 0".to_string())),
+                Some((
+                    written,
+                    "a negative number gives 0, and a float or a double of 2^63 or more \
+                     is no longer cut off at 2^63 - 1"
+                        .to_string(),
+                )),
             )
         }
         "decimal" | "dec" if second.is_none() => {
@@ -196,9 +219,14 @@ fn read_cast_target(
             differs(
                 format!(
                     "`cast(… as {shown})` keeps the largest value that fits when a value \
-                     is too large; `… :> {written}` is an error (SingleStore 2312)"
+                     is too large; `… :> {written}` does the same below conversion level \
+                     8.0 and is an error (SingleStore 2312) from 8.0 on"
                 ),
-                Some((written, "a value that is too large is an error".to_string())),
+                Some((
+                    written,
+                    "from conversion level 8.0 on, a value that is too large is an error"
+                        .to_string(),
+                )),
             )
         }
         "numeric" | "fixed" if second.is_none() => {
@@ -223,6 +251,156 @@ fn read_cast_target(
             refused(&shown, words.write(first), "")
         }
         _ => CastTarget::NotMeasured,
+    }
+}
+
+/// What a target reads: the words of a finding follow it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Temporal {
+    /// `date`, `datetime`, `datetime(n)`.
+    Date,
+    /// `time`, `time(n)`.
+    Time,
+}
+
+impl Temporal {
+    fn read_from(self) -> ConversionLevel {
+        match self {
+            Temporal::Date => DATE_ALIKE_FROM,
+            Temporal::Time => TIME_ALIKE_FROM,
+        }
+    }
+
+    /// What a value that cannot be read as one is.
+    fn name(self) -> &'static str {
+        match self {
+            Temporal::Date => "date",
+            Temporal::Time => "time",
+        }
+    }
+}
+
+/// `cast(… as date)` and its likes against `… :> date`: alike at a conversion level the
+/// warehouse is known to have reached, for the values of the types the matrix measured.
+fn read_temporal_target(
+    kind: Temporal,
+    type_text: &str,
+    shown: &str,
+    operand: &TypeAnswer,
+    level: Option<ConversionLevel>,
+) -> CastTarget {
+    let name = kind.name();
+    let cut_off = || {
+        Some((
+            type_text.to_string(),
+            "a number with a fraction is cut off, not rounded".to_string(),
+        ))
+    };
+    let Some(level) = level else {
+        return differs(
+            format!(
+                "whether `cast(… as {shown})` and `… :> {shown}` are the same thing \
+                 depends on how the warehouse converts a value that is no {name}, and \
+                 dbt S2 has not read that from the warehouse yet: go live once"
+            ),
+            None,
+        );
+    };
+    if level < kind.read_from() {
+        let (cast_gives, operator_gives, change) = match (kind, level < DATE_ALIKE_FROM)
+        {
+            (Temporal::Date, _) => (
+                "gives NULL",
+                "gives the zero date",
+                "the zero date, not NULL",
+            ),
+            (Temporal::Time, true) => {
+                ("gives NULL", "gives `00:00:00`", "`00:00:00`, not NULL")
+            }
+            (Temporal::Time, false) => (
+                "is an error",
+                "gives `00:00:00`",
+                "`00:00:00`, not an error",
+            ),
+        };
+        let level = plain_line(&level.to_string());
+        return differs(
+            format!(
+                "at this warehouse's conversion level ({level}) `cast(… as {shown})` \
+                 {cast_gives} for a value that is no {name}, and `… :> {shown}` \
+                 {operator_gives}"
+            ),
+            Some((
+                type_text.to_string(),
+                format!("a value that is no {name} gives {change}"),
+            )),
+        );
+    }
+    match read_temporal_operand(operand) {
+        TemporalOperand::Alike => CastTarget::Alike,
+        TemporalOperand::Rounded => differs(
+            format!(
+                "`cast(… as {shown})` rounds a number with a fraction before it reads \
+                 it as a {name}; `… :> {shown}` cuts the fraction off"
+            ),
+            cut_off(),
+        ),
+        TemporalOperand::NotCompared(kind) => differs(
+            format!(
+                "`cast(… as {shown})` and `… :> {shown}` were not compared for a value \
+                 of type {kind}"
+            ),
+            None,
+        ),
+        TemporalOperand::NotKnown => differs(
+            format!(
+                "`cast(… as {shown})` is `… :> {shown}` but for a decimal with a \
+                 fraction, a float, a double or a bit, and the type of this value is \
+                 not known offline"
+            ),
+            cut_off(),
+        ),
+    }
+}
+
+/// What the matrix says of the value of `cast(… as date)`, `datetime` and `time`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum TemporalOperand {
+    Alike,
+    /// A decimal with a scale, a float or a double.
+    Rounded,
+    /// A type the matrix did not measure, as it is shown.
+    NotCompared(String),
+    NotKnown,
+}
+
+/// The operand types of the date, datetime and time matrices in
+/// `s2-live/tests/style_spellings.rs` that answered alike at levels 8.0 and 8.1.
+fn read_temporal_operand(operand: &TypeAnswer) -> TemporalOperand {
+    let TypeAnswer::Known(sql_type) = operand else {
+        return TemporalOperand::NotKnown;
+    };
+    match sql_type {
+        SqlType::Decimal { scale: 0, .. }
+        | SqlType::Integer { .. }
+        | SqlType::Char(_)
+        | SqlType::VarChar(_)
+        | SqlType::Text
+        | SqlType::LongText
+        | SqlType::Binary(_)
+        | SqlType::VarBinary(_)
+        | SqlType::Blob
+        | SqlType::Json
+        | SqlType::Date
+        | SqlType::Time(_)
+        | SqlType::DateTime(_)
+        | SqlType::Timestamp(_)
+        | SqlType::Year => TemporalOperand::Alike,
+        SqlType::Decimal { .. } | SqlType::Float | SqlType::Double => {
+            TemporalOperand::Rounded
+        }
+        SqlType::Bit(_) => TemporalOperand::NotCompared("bit".to_string()),
+        SqlType::Other(text) => TemporalOperand::NotCompared(plain_line(text)),
     }
 }
 
@@ -286,7 +464,8 @@ fn read_char_target(
 /// alike; `None` where no fix is offered. The value is taken to be no float or double.
 pub(super) fn find_operator_type(type_text: &str) -> Option<String> {
     let operand = TypeAnswer::Known(SqlType::LongText);
-    match read_cast_target(type_text, &operand, WordCase::Lower) {
+    let level = Some(TIME_ALIKE_FROM);
+    match read_cast_target(type_text, &operand, level, WordCase::Lower) {
         CastTarget::Alike => Some(type_text.to_string()),
         CastTarget::AlikeAs(written) => Some(written),
         CastTarget::Differs(Difference { fix: Some(fix), .. }) => Some(fix.written),
@@ -475,8 +654,9 @@ pub(crate) fn find_cast_operator(find: &Find) -> Vec<Candidate> {
         }
         let type_text = type_text(sql, &cast).to_string();
         let name = sql.written(cast.name).to_lowercase();
+        let operand = infer_operand(find, sql, &cast);
         let target =
-            read_cast_target(&type_text, &infer_operand(find, sql, &cast), find.words);
+            read_cast_target(&type_text, &operand, find.conversion_level, find.words);
         let written = match &target {
             CastTarget::AlikeAs(written) => Some(written.as_str()),
             _ => None,
@@ -520,7 +700,7 @@ pub(crate) fn find_cast_function(find: &Find) -> Vec<Candidate> {
         let type_text = type_text(sql, &cast).to_string();
         let operand = infer_operand(find, sql, &cast);
         let CastTarget::Differs(difference) =
-            read_cast_target(&type_text, &operand, find.words)
+            read_cast_target(&type_text, &operand, find.conversion_level, find.words)
         else {
             continue;
         };

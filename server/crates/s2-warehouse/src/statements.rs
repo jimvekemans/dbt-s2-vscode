@@ -99,10 +99,13 @@ pub fn list_tables_statement(relations: &[RelationKey]) -> Vec<ReadOnlySql> {
         .collect()
 }
 
-/// Sent on every new session: who we are, the engine, and its string rules.
+/// Sent on every new session: who we are, the engine, its string rules and how it
+/// converts values.
 pub fn identify_statement() -> ReadOnlySql {
     ReadOnlySql::new(
-        "select current_user(), @@memsql_version, @@sql_mode".to_string(),
+        "select current_user(), @@memsql_version, @@sql_mode, \
+         @@data_conversion_compatibility_level"
+            .to_string(),
         StatementKind::Identify,
     )
 }

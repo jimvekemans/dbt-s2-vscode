@@ -27,6 +27,7 @@ use crate::cli::{Cli, OutputFormat, StyleArgs, WarehouseColumnsArg};
 use crate::exit::Exit;
 use crate::source::{
     apply_kept_columns, engine_messages, find_cache_dir, prepare_engine_options,
+    read_kept_conversion_level,
 };
 
 /// The models read at once when `--threads` says nothing: what tracing uses.
@@ -177,11 +178,13 @@ pub fn run_style(cli: &Cli, args: &StyleArgs) -> miette::Result<Exit> {
     let mut engine = EngineProject::open(options).into_diagnostic()?;
     let mut indexed =
         index_project(&mut engine, SourceColumns::Auto).into_diagnostic()?;
+    let mut conversion_level = None;
     if args.warehouse_columns == WarehouseColumnsArg::Kept {
         let cache_dir = find_cache_dir(&args.engine, &args.project);
         if let Some(note) = apply_kept_columns(&mut indexed, &mut engine, &cache_dir)? {
             eprintln!("{note}");
         }
+        conversion_level = read_kept_conversion_level(&engine, &cache_dir);
     }
     let load_time = started.elapsed();
     let root = engine.project_dir().to_path_buf();
@@ -193,6 +196,7 @@ pub fn run_style(cli: &Cli, args: &StyleArgs) -> miette::Result<Exit> {
         settings: &settings,
         switched_off: &switched_off,
         connectivity: Connectivity::Offline,
+        conversion_level,
     };
     let renderer = EngineRenderer {
         engine: &engine,
@@ -411,11 +415,11 @@ fn resolve_folder(folder: &Path) -> PathBuf {
     let mut rest = Vec::new();
     while !existing.exists() {
         match (existing.file_name(), existing.parent()) {
+            _ => break,
             (Some(name), Some(parent)) => {
                 rest.push(name.to_os_string());
                 existing = parent.to_path_buf();
             }
-            _ => break,
         }
     }
     let mut resolved = std::fs::canonicalize(&existing).unwrap_or(existing);
@@ -1127,6 +1131,7 @@ mod tests {
             settings: &settings,
             switched_off: &switched_off,
             connectivity: Connectivity::Live,
+            conversion_level: warehouse.conversion_level(),
         };
         let types = WarehouseTypes {
             project: &indexed,

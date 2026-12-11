@@ -7,6 +7,7 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
+use s2_catalog::ConversionLevel;
 use s2_graph::NodeLineage;
 use s2_lineage::IssueKind;
 use s2_project::{CompiledRender, NodeKind, ProjectNode};
@@ -52,6 +53,9 @@ pub struct StyleOptions<'a> {
     /// The rules the editor's `dbtS2.lint.disabledRules` names.
     pub switched_off: &'a BTreeSet<StyleRule>,
     pub connectivity: Connectivity,
+    /// How the warehouse converts values, when it is known: a cast to a date or a time
+    /// is the operator's only where it converts as `:>` does.
+    pub conversion_level: Option<ConversionLevel>,
 }
 
 impl StyleOptions<'_> {
@@ -563,6 +567,7 @@ impl<'a, 'w> Run<'a, 'w> {
         let reading = Reading {
             settings: self.options.settings,
             words: self.words,
+            conversion_level: self.options.conversion_level,
         };
         if rule == StyleRule::QualifyColumns {
             return self

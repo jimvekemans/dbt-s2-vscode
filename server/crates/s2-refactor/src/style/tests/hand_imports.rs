@@ -215,6 +215,7 @@ fn an_import_cte_whose_entry_would_read_another_relation_is_dropped_and_named() 
         settings: &settings,
         switched_off: &switched_off,
         connectivity: Connectivity::Offline,
+        conversion_level: Some(s2_catalog::ConversionLevel::new(8, 0)),
     };
     let refactoring = refactor_file_tampered(
         &vault.world(),
@@ -558,6 +559,7 @@ fn a_removal_takes_only_white_space_the_cte_and_its_comma() {
         settings: &settings,
         switched_off: &switched_off,
         connectivity: Connectivity::Offline,
+        conversion_level: Some(s2_catalog::ConversionLevel::new(8, 0)),
     };
     let mut removals = 0;
     for (name, before) in models_of_the_hand_imports() {

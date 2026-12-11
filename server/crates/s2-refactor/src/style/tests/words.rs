@@ -28,6 +28,7 @@ pub(crate) fn candidates_with(
         compiled: &compiled,
         words,
         settings,
+        conversion_level: Some(s2_catalog::ConversionLevel::new(8, 0)),
         types: None,
         source_map: None,
     };
@@ -133,39 +134,6 @@ fn join_type_leaves_the_other_kinds_of_join() {
         );
     }
     leaves(JoinType, "select 1 from a natural join b");
-}
-
-#[test]
-fn cast_operator_rewrites_cast_and_convert() {
-    assert_eq!(
-        rewrite(
-            CastOperator,
-            "select cast(a as date), convert(b, datetime(6)), cast( c.d  as  time ) from t"
-        ),
-        "select a :> date, b :> datetime(6), c.d :> time from t"
-    );
-}
-
-#[test]
-fn cast_of_an_expression_gets_parentheses() {
-    assert_eq!(
-        rewrite(
-            CastOperator,
-            "select cast(a + b as date), cast(-1 as date), cast((a) as date), cast(f(x) as date), cast('2024-01-01' as date), cast(case when a then 1 end as date), cast(t.a as date) from t"
-        ),
-        "select (a + b) :> date, (-1) :> date, (a) :> date, f(x) :> date, '2024-01-01' :> date, (case when a then 1 end) :> date, t.a :> date from t"
-    );
-}
-
-#[test]
-fn cast_of_a_cast_is_written_with_parentheses_around_the_inner_one() {
-    assert_eq!(
-        rewrite(
-            CastOperator,
-            "select cast(cast(a as date) as datetime) from t"
-        ),
-        "select (a :> date) :> datetime from t"
-    );
 }
 
 #[test]

@@ -20,7 +20,7 @@ kind, summary. The kind is `wording`, `structure` or `decide`.
 not-equal         wording    `<>` is written `!=`
 alias-as          wording    an alias is introduced with `as`
 join-type         wording    `join` is written `inner join`
-cast-operator     wording    `cast(x as t)` and `convert(x, t)` are written `x :> t` where `t` is `date`, `datetime` or `time`, and `x :> varchar(n)` where `t` is `char(n)` and `x` is known to be no float or double
+cast-operator     wording    `cast(x as t)` and `convert(x, t)` are written `x :> t` where `t` is `date`, `datetime` or `time`, from conversion level 7.0 (a `time`: 8.0) and for a value whose type is known and is no decimal with a fraction, float, double or bit, and `x :> varchar(n)` where `t` is `char(n)` and `x` is known to be no float or double
 coalesce          wording    `nvl` and `ifnull` are written `coalesce`
 function-names    wording    `lcase`, `ucase`, `character_length`, `now()`, `curdate()` and `curtime()` are written `lower`, `upper`, `char_length`, `current_timestamp()`, `current_date()` and `current_time()`
 type-names        wording    `dec`, `fixed`, `numeric` and `real` in a cast are written `decimal` and `double`
@@ -90,7 +90,7 @@ o as (
 final as (
     select c.customer_id, c.name as customer_name,
            coalesce(o.order_count, 0) as order_count,
-           o.first_order_at :> date as first_order_date,
+           cast(o.first_order_at as date) as first_order_date,
            case when o.order_count > 10 then 'loyal' else 'new' end as segment,
            current_timestamp() as loaded_at
     from stg_customers as c
@@ -112,7 +112,7 @@ places are left: one is inside a Jinja block, one is written by a macro.
 ```
 Refactor File · models/marts/customer_orders.sql
 
-Changed (19 places, 11 rules)
+Changed (18 places, 10 rules)
   imports-first      2   `ref` and `source` are read in imports at the top
   subquery-to-cte    1   a subquery became the CTE `o`
   final-cte          1   the model ends in `select * from final`
@@ -120,7 +120,6 @@ Changed (19 places, 11 rules)
   not-equal          1   `<>` is now `!=`
   alias-as           8   `as` before an alias
   join-type          1   `join` is now `inner join`
-  cast-operator      1   `cast(x as t)` is now `x :> t`
   coalesce           1   `nvl` and `ifnull` are now `coalesce`
   function-names     1   `now()` is now `current_timestamp()`
   comment-remove     1   a comment that the project asks to remove is gone
@@ -128,6 +127,9 @@ Changed (19 places, 11 rules)
 Checked
   The model returns the same 6 columns, in the same order, from the same columns of the same inputs.
   Types were not checked: dbt S2 is offline.
+
+For you to decide (1, also in Problems)
+  line 21   cast-function     `cast(… as date)` is `… :> date` but for a decimal with a fraction, a float, a double or a bit, and the type of this value is not known offline
 ```
 
 ```
@@ -179,7 +181,7 @@ to decide; nothing to change; nothing could be proven; the file does not compile
 no model.
 
 ```
-Refactored customer_orders.sql: 19 changes by 11 rules. It returns the same 6 columns from the same inputs.
+Refactored customer_orders.sql: 18 changes by 10 rules. It returns the same 6 columns from the same inputs. 1 thing is left for you to decide (Problems).
 ```
 
 ```
@@ -214,7 +216,7 @@ The lens above the first line of a model with something to change; nothing when 
 nothing.
 
 ```
-House style · 19 changes
+House style · 18 changes
 ```
 
 ```
@@ -317,11 +319,11 @@ cast(a as signed)
   `cast(… as signed)` wraps a text or an unsigned number of 2^63 or more around to a negative number; `… :> bigint` gives the largest bigint
   Write `:> bigint` (a value of 2^63 or more gives the largest bigint)
 cast(a as unsigned integer)
-  `cast(… as unsigned integer)` wraps a negative number around to a huge one; `… :> bigint unsigned` gives 0
-  Write `:> bigint unsigned` (a negative number gives 0)
+  `cast(… as unsigned integer)` wraps a negative number around to a huge one and cuts a float or a double of 2^63 or more off at 2^63 - 1; `… :> bigint unsigned` gives 0 for a negative number and keeps a float or a double of 2^63 or more
+  Write `:> bigint unsigned` (a negative number gives 0, and a float or a double of 2^63 or more is no longer cut off at 2^63 - 1)
 cast(a as decimal(10, 2))
-  `cast(… as decimal(10, 2))` keeps the largest value that fits when a value is too large; `… :> decimal(10, 2)` is an error (SingleStore 2312)
-  Write `:> decimal(10, 2)` (a value that is too large is an error)
+  `cast(… as decimal(10, 2))` keeps the largest value that fits when a value is too large; `… :> decimal(10, 2)` does the same below conversion level 8.0 and is an error (SingleStore 2312) from 8.0 on
+  Write `:> decimal(10, 2)` (from conversion level 8.0 on, a value that is too large is an error)
 cast(a as numeric(10, 2))
   SingleStore refuses `cast(… as numeric(10, 2))`, so the model does not run as it is; `… :> decimal(10, 2)` is what it takes
   Write `:> decimal(10, 2)` (SingleStore refuses `cast(… as numeric(10, 2))`)

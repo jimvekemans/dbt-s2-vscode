@@ -390,7 +390,12 @@ fn answer_refactor_file(
         let sentence = describe_refusal(&Refusal::NoName);
         return RefactorOutcome::refuse_with(job.id.clone(), sentence);
     };
-    let options = style.options(job.connectivity);
+    let mut options = style.options(job.connectivity);
+    let live_level = job
+        .live
+        .as_deref()
+        .and_then(|live| live.warehouse.conversion_level());
+    options.conversion_level = live_level.or(options.conversion_level);
     // Live without a connection, the report says that the types were not checked.
     let refactoring = match job.live.as_deref() {
         Some(live) => {

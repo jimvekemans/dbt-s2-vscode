@@ -288,7 +288,7 @@ fn ping_reports_the_golden_lines() {
     );
     let log = std::fs::read_to_string(cache.join("live/statements.sql")).unwrap();
     assert!(
-        log.contains("select current_user(), @@memsql_version, @@sql_mode;"),
+        log.contains("select current_user(), @@memsql_version, @@sql_mode, @@data_conversion_compatibility_level;"),
         "{log}"
     );
     assert_no_password(&run, &cache);

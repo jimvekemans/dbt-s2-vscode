@@ -81,7 +81,7 @@ fn a_char_cast_of_a_double_or_of_a_value_whose_type_is_not_known_is_for_you_to_d
             (
                 StyleRule::CastFunction,
                 3,
-                "`cast(… as decimal(10, 2))` keeps the largest value that fits when a value is too large; `… :> decimal(10, 2)` is an error (SingleStore 2312)"
+                "`cast(… as decimal(10, 2))` keeps the largest value that fits when a value is too large; `… :> decimal(10, 2)` does the same below conversion level 8.0 and is an error (SingleStore 2312) from 8.0 on"
             ),
         ]
     );
@@ -280,6 +280,7 @@ fn refactor_live(
         settings: &settings,
         switched_off: &switched_off,
         connectivity,
+        conversion_level: Some(s2_catalog::ConversionLevel::new(8, 0)),
     };
     let refactoring = refactor_file_on_warehouse(
         &vault.world(),
@@ -631,6 +632,7 @@ fn refactor_tampered(
         settings,
         switched_off: &switched_off,
         connectivity: Connectivity::Offline,
+        conversion_level: Some(s2_catalog::ConversionLevel::new(8, 0)),
     };
     let refactoring = crate::style::pipeline::refactor_file_tampered(
         &vault.world(),

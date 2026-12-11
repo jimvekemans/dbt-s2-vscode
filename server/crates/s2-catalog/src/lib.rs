@@ -4,6 +4,10 @@ use std::collections::{BTreeMap, HashMap};
 
 use s2_sql::sqlparser::ast::Ident;
 
+mod conversion;
+
+pub use conversion::ConversionLevel;
+
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct DatabaseName(pub String);
 

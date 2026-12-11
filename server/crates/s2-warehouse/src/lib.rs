@@ -29,6 +29,7 @@ pub use guard::{NotReadOnly, ReadOnlySql, RefusalReason, prepare_read_only_state
 pub use identity::{
     SessionDetails, WarehouseIdentity, check_reading_answer, check_string_rules,
 };
+pub use s2_catalog::ConversionLevel;
 pub use statements::{
     MAX_NAMES_PER_STATEMENT, StatementKind, explain_statement, identify_statement,
     list_columns_statement, list_tables_statement, profile_statement,
@@ -58,6 +59,12 @@ pub trait Warehouse: Send + Sync {
     -> Result<CancelOutcome, WarehouseError>;
 
     fn close(&self) -> Result<(), WarehouseError>;
+
+    /// How the server converts values, as its session reported when it opened;
+    /// `None` when that is not known.
+    fn conversion_level(&self) -> Option<ConversionLevel> {
+        None
+    }
 }
 
 /// Each channel is its own session: the user's statement does not wait for

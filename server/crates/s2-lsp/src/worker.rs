@@ -555,6 +555,7 @@ impl Worker {
         self.current = None;
         self.lint_base = None;
         self.columns_read_at = None;
+        self.style.conversion_level = None;
         self.from_yaml = None;
         self.send_status(StatusPhase::Indexing, "Reading the project…".to_string());
         let options = self
@@ -643,7 +644,10 @@ impl Worker {
             return;
         };
         match apply_snapshot_to_project(current, engine, &snapshot) {
-            Ok(_) => self.columns_read_at = Some(snapshot.read_at),
+            Ok(_) => {
+                self.columns_read_at = Some(snapshot.read_at);
+                self.style.conversion_level = snapshot.conversion_level;
+            }
             Err(error) => self.log(
                 MessageType::WARNING,
                 format!("The kept warehouse columns could not be used: {error}"),
@@ -739,6 +743,7 @@ impl Worker {
             certain_with_warehouse: share_of(now),
         };
         self.columns_read_at = Some(request.snapshot.read_at);
+        self.style.conversion_level = request.snapshot.conversion_level;
         self.log(
             MessageType::INFO,
             format!(
@@ -1009,6 +1014,8 @@ impl Worker {
                 .unwrap_or_default();
             state.columns_age_seconds = Some(age.as_secs_f64().floor());
         }
+        state.conversion_level =
+            self.style.conversion_level.map(|level| level.to_string());
         state
     }
 

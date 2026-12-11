@@ -438,6 +438,9 @@ pub struct ConnectionState {
     /// null when none are in use.
     pub columns_read_at: Option<String>,
     pub columns_age_seconds: Option<f64>,
+    /// How the warehouse converts values (`8.0`), as the kept columns say; null when
+    /// that is not known.
+    pub conversion_level: Option<String>,
 }
 
 impl ConnectionState {
@@ -448,6 +451,7 @@ impl ConnectionState {
             message: None,
             columns_read_at: None,
             columns_age_seconds: None,
+            conversion_level: None,
         }
     }
 }

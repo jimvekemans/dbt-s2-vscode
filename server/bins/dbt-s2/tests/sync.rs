@@ -120,7 +120,7 @@ fn sync_print_sql_opens_no_connection() {
     );
     assert_eq!(
         lines.next().unwrap(),
-        "select current_user(), @@memsql_version, @@sql_mode;"
+        "select current_user(), @@memsql_version, @@sql_mode, @@data_conversion_compatibility_level;"
     );
     let reading = s2_warehouse::reading_check_statement();
     let reading_lines = reading.as_str().lines().count();

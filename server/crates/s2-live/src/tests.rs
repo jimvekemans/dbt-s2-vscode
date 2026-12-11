@@ -11,8 +11,8 @@ use arrow::datatypes::{DataType, Field, Schema};
 use arrow::record_batch::RecordBatch;
 use chrono::{FixedOffset, TimeZone};
 use s2_catalog::{
-    Catalog, ColumnOrder, Completeness, DatabaseName, RelationKey, RelationSchema,
-    SchemaLookup, SchemaOrigin,
+    Catalog, ColumnOrder, Completeness, ConversionLevel, DatabaseName, RelationKey,
+    RelationSchema, SchemaLookup, SchemaOrigin,
 };
 use s2_graph::{ProjectLineage, build_project_lineage, index_project};
 use s2_project::{
@@ -397,6 +397,7 @@ fn inferred_model_schemas_are_never_replaced() {
                 nullable: true,
             }]),
         )]),
+        conversion_level: None,
     };
     let changes = apply_warehouse_snapshot(&mut catalog, &snapshot);
     assert_eq!(changes.kept_inferred, std::slice::from_ref(&model));
@@ -735,4 +736,71 @@ fn the_goldens_keep_the_words_their_header_promises() {
         ["run-statement-model"],
         "the word snapshot is for a dbt snapshot only"
     );
+}
+
+fn address_of_the_shop() -> WarehouseAddress {
+    WarehouseAddress {
+        host: "127.0.0.1".to_string(),
+        port: "3306".to_string(),
+        user: "dbt_s2_dev".to_string(),
+        database: DATABASE.to_string(),
+    }
+}
+
+#[test]
+fn the_level_is_kept_with_the_columns_and_read_back() {
+    let (_, _, snapshot) = synced_shop();
+    assert_eq!(snapshot.conversion_level, Some(ConversionLevel::new(8, 0)));
+    let snapshot = WarehouseSnapshot {
+        read_at: UNIX_EPOCH + Duration::from_secs(1_796_634_720),
+        ..snapshot
+    };
+    let cache = scratch("level-kept");
+    let address = address_of_the_shop();
+    let path = prepare_snapshot_path(&cache, &address);
+    write_warehouse_snapshot(&path, &address, &snapshot).unwrap();
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert!(text.contains(r#""conversion_level": "8.0""#), "{text}");
+    let kept = read_warehouse_snapshot(&path, &address).unwrap();
+    assert_eq!(kept.conversion_level, Some(ConversionLevel::new(8, 0)));
+    assert_eq!(kept, snapshot);
+
+    let older = WarehouseSnapshot {
+        conversion_level: Some(ConversionLevel::new(6, 5)),
+        ..snapshot
+    };
+    write_warehouse_snapshot(&path, &address, &older).unwrap();
+    let again = read_warehouse_snapshot(&path, &address).unwrap();
+    assert_eq!(again.conversion_level, Some(ConversionLevel::new(6, 5)));
+    let _ = std::fs::remove_dir_all(&cache);
+}
+
+#[test]
+fn a_kept_snapshot_without_a_level_still_loads() {
+    let (_, _, snapshot) = synced_shop();
+    let cache = scratch("level-absent");
+    let address = address_of_the_shop();
+    let path = prepare_snapshot_path(&cache, &address);
+    let unknown = WarehouseSnapshot {
+        conversion_level: None,
+        ..snapshot.clone()
+    };
+    write_warehouse_snapshot(&path, &address, &unknown).unwrap();
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert!(!text.contains("conversion_level"), "{text}");
+    let kept = read_warehouse_snapshot(&path, &address).unwrap();
+    assert_eq!(kept.conversion_level, None);
+    assert_eq!(kept.relations, snapshot.relations);
+
+    let unreadable = text.replacen(
+        "\"read_at\"",
+        "\"conversion_level\": \"high\",\n  \"read_at\"",
+        1,
+    );
+    assert_ne!(unreadable, text);
+    std::fs::write(&path, unreadable).unwrap();
+    let kept = read_warehouse_snapshot(&path, &address).unwrap();
+    assert_eq!(kept.conversion_level, None);
+    assert_eq!(kept.relations, snapshot.relations);
+    let _ = std::fs::remove_dir_all(&cache);
 }

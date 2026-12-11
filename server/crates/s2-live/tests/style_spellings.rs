@@ -11,8 +11,8 @@ use std::path::{Path, PathBuf};
 use arrow::util::display::{ArrayFormatter, FormatOptions};
 use s2_adbc::{AdbcWarehouse, locate_driver};
 use s2_warehouse::{
-    Channel, ConnectionDetails, QueryLimits, SessionSetup, SettingValue, Warehouse,
-    prepare_read_only_statement,
+    Channel, ConnectionDetails, ConversionLevel, QueryLimits, SessionSetup,
+    SettingValue, Warehouse, WarehouseError, prepare_read_only_statement,
 };
 
 fn live_env(name: &str) -> String {
@@ -40,8 +40,11 @@ fn connect_live() -> AdbcWarehouse {
 /// What the engine says to a constant select of one column.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Answer {
-    /// It refuses; the first words of why.
+    /// The engine refuses; its error number is in the first words of why.
     Refused(String),
+    /// The engine answers and the driver cannot read the value (a date such as
+    /// `2010-00-00`): its type from the plain expression, and its value asked as text.
+    Unreadable { kind: String, text: String },
     Returns {
         /// The Arrow type and the driver's `sql.*` facts: name, precision, scale.
         kind: String,
@@ -53,6 +56,23 @@ impl Answer {
     fn is_refused(&self) -> bool {
         matches!(self, Answer::Refused(_))
     }
+}
+
+/// The Arrow type and the driver's `sql.*` facts of a column.
+fn describe_kind(field: &arrow::datatypes::Field) -> String {
+    let mut facts: Vec<String> = field
+        .metadata()
+        .iter()
+        .filter(|(key, _)| key.starts_with("sql.") && *key != "sql.column_name")
+        .map(|(key, value)| format!("{key}={value}"))
+        .collect();
+    facts.sort();
+    format!("{} {}", field.data_type(), facts.join(" "))
+}
+
+/// A driver that fails to read an answer says no engine error number (`code` 0).
+fn is_unreadable(error: &WarehouseError) -> bool {
+    matches!(error, WarehouseError::Rejected { code: 0, .. })
 }
 
 fn ask(warehouse: &AdbcWarehouse, expression: &str) -> Answer {
@@ -67,18 +87,13 @@ fn ask(warehouse: &AdbcWarehouse, expression: &str) -> Answer {
     let limits = QueryLimits::preview().max_rows(2);
     let result = match warehouse.query(&statement, Channel::Interactive, &limits) {
         Ok(result) => result,
+        Err(error) if is_unreadable(&error) => {
+            return ask_as_text(warehouse, expression, &statement);
+        }
         Err(error) => {
             return Answer::Refused(error.to_string().chars().take(70).collect());
         }
     };
-    let field = result.schema.field(0);
-    let mut facts: Vec<String> = field
-        .metadata()
-        .iter()
-        .filter(|(key, _)| key.starts_with("sql.") && *key != "sql.column_name")
-        .map(|(key, value)| format!("{key}={value}"))
-        .collect();
-    facts.sort();
     let value = result
         .batches
         .first()
@@ -90,9 +105,39 @@ fn ask(warehouse: &AdbcWarehouse, expression: &str) -> Answer {
         })
         .unwrap_or_default();
     Answer::Returns {
-        kind: format!("{} {}", field.data_type(), facts.join(" ")),
+        kind: describe_kind(result.schema.field(0)),
         value,
     }
+}
+
+/// The type from the plain expression, as the driver describes it, and the value
+/// as the text `concat` makes of it.
+fn ask_as_text(
+    warehouse: &AdbcWarehouse,
+    expression: &str,
+    plain: &s2_warehouse::ReadOnlySql,
+) -> Answer {
+    let kind = match warehouse.describe(plain, Channel::Interactive) {
+        Ok(shape) => describe_kind(shape.schema.field(0)),
+        Err(error) => format!("not described: {error}"),
+    };
+    let as_text = format!("select concat('', {expression}) as v");
+    let text = prepare_read_only_statement(&as_text)
+        .ok()
+        .and_then(|statement| {
+            let limits = QueryLimits::preview().max_rows(2);
+            warehouse
+                .query(&statement, Channel::Interactive, &limits)
+                .ok()
+        })
+        .and_then(|result| {
+            let batch = result.batches.into_iter().find(|b| b.num_rows() > 0)?;
+            let options = FormatOptions::default();
+            let formatter = ArrayFormatter::try_new(batch.column(0), &options).ok()?;
+            Some(formatter.value(0).to_string())
+        })
+        .unwrap_or_else(|| "(not read as text either)".to_string());
+    Answer::Unreadable { kind, text }
 }
 
 /// Whether the values are compared too: a clock gives another value each time.
@@ -425,16 +470,179 @@ fn returns_type(answer: &Answer, database_type: &str) -> bool {
         if kind.ends_with(&named) || kind.contains(&format!("{named} sql.")))
 }
 
+/// The conversion level of the local engine, which the tests below are about: how a
+/// cast reads a value that is no date or time depends on it.
+fn assert_local_level(warehouse: &AdbcWarehouse) {
+    assert_eq!(
+        warehouse.conversion_level(),
+        Some(ConversionLevel::new(8, 0)),
+        "these cases pin what the local engine does at conversion level 8.0"
+    );
+}
+
+fn value_of(answer: &Answer) -> String {
+    match answer {
+        Answer::Returns { value, .. } => value.replace('T', " "),
+        other => panic!("not a value: {other:?}"),
+    }
+}
+
 #[test]
 #[ignore = "needs the local warehouse: server/scripts/fixture-warehouse.sh run"]
 fn cast_convert_and_the_cast_operator_are_the_same_thing_for_date_datetime_and_time() {
     let warehouse = connect_live();
+    assert_local_level(&warehouse);
     for target in ["date", "datetime", "datetime(6)", "time", "time(6)"] {
         let (found, returned) = compare_cast_with_operator(&warehouse, target, target);
-        assert!(found.is_empty(), "{target}:\n{}", describe_found(&found));
+        // At level 8.0 only a decimal that no date can hold differs: `cast` makes a date
+        // that does not exist, which the driver cannot read, where `:>` is refused.
+        let differs: &[&str] = match target.starts_with("time") {
+            true => &[],
+            false => &["99999999999.5"],
+        };
+        assert_eq!(
+            names_of(&found),
+            differs,
+            "{target}:\n{}",
+            describe_found(&found)
+        );
         assert!(returned >= 3, "{target} answered {returned} values");
     }
+    let spellings = ["cast(99999999999.5 as date)", "(99999999999.5 :> date)"];
+    let cast = ask(&warehouse, spellings[0]);
+    assert!(
+        matches!(&cast, Answer::Unreadable { text, .. } if text == "2010-00-00"),
+        "{cast:?}"
+    );
+    let operator = ask(&warehouse, spellings[1]);
+    assert!(
+        matches!(&operator, Answer::Refused(why) if why.contains("2827")),
+        "{operator:?}"
+    );
     let _ = warehouse.close();
+}
+
+#[test]
+#[ignore = "needs the local warehouse: server/scripts/fixture-warehouse.sh run"]
+fn at_the_local_level_a_cast_rounds_a_number_with_a_fraction_before_it_reads_a_date_and_the_operator_cuts_it_off()
+ {
+    let warehouse = connect_live();
+    assert_local_level(&warehouse);
+    for (cast, operator, rounded, cut_off) in [
+        (
+            "cast((20240102.5 :> decimal(12,1)) as date)",
+            "((20240102.5 :> decimal(12,1)) :> date)",
+            "2024-01-03",
+            "2024-01-02",
+        ),
+        (
+            "cast((20240102030405.5 :> double) as datetime)",
+            "((20240102030405.5 :> double) :> datetime)",
+            "2024-01-02 03:04:06",
+            "2024-01-02 03:04:05",
+        ),
+        (
+            "cast((20240102030405.5 :> double) as datetime(6))",
+            "((20240102030405.5 :> double) :> datetime(6))",
+            "2024-01-02 03:04:06",
+            "2024-01-02 03:04:05.500",
+        ),
+    ] {
+        assert_eq!(value_of(&ask(&warehouse, cast)), rounded, "{cast}");
+        assert_eq!(value_of(&ask(&warehouse, operator)), cut_off, "{operator}");
+    }
+    let _ = warehouse.close();
+}
+
+#[test]
+#[ignore = "needs the local warehouse: server/scripts/fixture-warehouse.sh run"]
+fn at_the_local_level_a_bit_to_a_time_is_an_error_with_cast_and_a_time_with_the_operator()
+ {
+    let warehouse = connect_live();
+    assert_local_level(&warehouse);
+    for (target, value, time) in [
+        ("time", 1, "00:00:01"),
+        ("time", 12, "00:00:12"),
+        ("time(6)", 12, "00:00:12"),
+    ] {
+        let cast = ask(
+            &warehouse,
+            &format!("cast(({value} :> bit(8)) as {target})"),
+        );
+        assert!(
+            matches!(&cast, Answer::Refused(why) if why.contains("2827")),
+            "{target} {value}: {cast:?}"
+        );
+        let operator = ask(&warehouse, &format!("(({value} :> bit(8)) :> {target})"));
+        assert_eq!(value_of(&operator), time, "{target} {value}");
+    }
+    let _ = warehouse.close();
+}
+
+#[test]
+#[ignore = "needs the local warehouse: server/scripts/fixture-warehouse.sh run"]
+fn at_the_local_level_the_types_of_the_list_answer_alike_for_a_date_a_datetime_and_a_time()
+ {
+    let warehouse = connect_live();
+    assert_local_level(&warehouse);
+    let texts = [
+        "'2024-01-02'",
+        "'2024-01-02 03:04:05.5'",
+        "'03:04:05'",
+        "'abc'",
+    ];
+    let numbers = ["1", "12", "20240102", "20240102030405", "30405"];
+    let list: [(&str, &[&str]); 21] = [
+        ("char(32)", &texts),
+        ("varchar(64)", &texts),
+        ("text", &texts),
+        ("longtext", &texts),
+        ("binary(32)", &texts),
+        ("varbinary(32)", &texts),
+        ("blob", &texts),
+        ("tinyint", &numbers),
+        ("smallint", &numbers),
+        ("int", &numbers),
+        ("bigint", &numbers),
+        ("bigint unsigned", &numbers),
+        ("decimal(14,0)", &numbers),
+        ("year", &["'2024'", "'1999'"]),
+        ("date", &["'2024-01-02'"]),
+        ("datetime", &["'2024-01-02 03:04:05'"]),
+        ("timestamp", &["'2024-01-02 03:04:05'"]),
+        ("timestamp(6)", &["'2024-01-02 03:04:05.123456'"]),
+        ("time", &["'03:04:05'", "'838:59:59'"]),
+        ("time(6)", &["'03:04:05.123456'"]),
+        ("json", &["'\"2024-01-02\"'", "'12'"]),
+    ];
+    let mut found = Disagreements::new();
+    let mut returned = 0;
+    for (kind, values) in list {
+        for value in values {
+            let operand = format!("({value} :> {kind})");
+            for target in ["date", "datetime", "datetime(6)", "time", "time(6)"] {
+                let spellings = [
+                    format!("cast({operand} as {target})"),
+                    format!("convert({operand}, {target})"),
+                    format!("({operand} :> {target})"),
+                ];
+                if !ask(&warehouse, &spellings[0]).is_refused() {
+                    returned += 1;
+                }
+                let case = format!("{kind} {value} to {target}");
+                compare(
+                    &warehouse,
+                    Compare::TypeAndValue,
+                    case,
+                    &spellings,
+                    &mut found,
+                );
+            }
+        }
+    }
+    let _ = warehouse.close();
+    assert!(found.is_empty(), "{}", describe_found(&found));
+    assert!(returned >= 60, "only {returned} values were answered");
 }
 
 /// The cases of `compare_cast_with_operator` with a floating-point operand: a `double`
@@ -1030,4 +1238,47 @@ fn join_and_inner_join_return_the_same_and_so_does_an_alias_with_as() {
     );
     let _ = warehouse.close();
     assert!(found.is_empty(), "{}", describe_found(&found));
+}
+
+#[test]
+#[ignore = "needs the local warehouse: server/scripts/fixture-warehouse.sh run"]
+fn a_comma_and_a_cross_join_before_a_right_join_do_not_return_the_same_rows() {
+    let warehouse = connect_live();
+    // A comma groups after the joins of the tables behind it, `cross join` with them:
+    // `a, b right join c` is `a x (b right join c)`, `a cross join b right join c` is
+    // `(a x b) right join c`.
+    let none = "(select k from (select 1 as k) t where 1 = 0) as a";
+    let two = "(select 1 as k union all select 2 as k) as a";
+    let b = "(select 1 as k) as b";
+    let matched = "(select 1 as k) as c";
+    let unmatched = "(select 2 as k) as c";
+    let count = |a: &str, c: &str, between: &str, kind: &str| {
+        let sql = format!(
+            "(select count(*) from {a}{between}{b} {kind} join {c} on b.k = c.k)"
+        );
+        value_of(&ask(&warehouse, &sql))
+    };
+    for (a, c, comma, cross) in [(none, matched, "0", "1"), (two, unmatched, "2", "1")]
+    {
+        assert_eq!(count(a, c, ", ", "right"), comma, "{a}, {c}");
+        assert_eq!(count(a, c, " cross join ", "right"), cross, "{a}, {c}");
+    }
+    // After the comma, `inner … on`, `left … on` and `cross` give the same rows either way.
+    for (a, c) in [(none, matched), (two, unmatched), (two, matched)] {
+        for kind in ["inner", "left"] {
+            assert_eq!(
+                count(a, c, ", ", kind),
+                count(a, c, " cross join ", kind),
+                "{a}, {kind} join {c}"
+            );
+        }
+        let commas = format!("(select count(*) from {a}, {b} cross join {c})");
+        let crosses =
+            format!("(select count(*) from {a} cross join {b} cross join {c})");
+        assert_eq!(
+            value_of(&ask(&warehouse, &commas)),
+            value_of(&ask(&warehouse, &crosses))
+        );
+    }
+    let _ = warehouse.close();
 }

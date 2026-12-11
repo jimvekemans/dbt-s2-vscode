@@ -7,13 +7,14 @@ use std::time::{Duration, Instant};
 use arrow::array::{Int64Array, StringArray};
 use arrow::datatypes::{DataType, Field, Schema};
 use arrow::record_batch::RecordBatch;
+use s2_catalog::ConversionLevel;
 
 use crate::collect::{Collected, ResultCollector};
 use crate::contract::{CONTRACT_SLOW, CONTRACT_THREE_ROWS, CONTRACT_UNKNOWN_COLUMN};
 use crate::statements::identify_statement;
 use crate::{
     CancelOutcome, Channel, QueryLimits, QueryResult, ReadOnlySql, ResultShape,
-    StoppedBy, Warehouse, WarehouseError,
+    StoppedBy, Warehouse, WarehouseError, WarehouseIdentity,
 };
 
 const DESCRIBE_TIMEOUT: Duration = Duration::from_secs(60);
@@ -197,6 +198,24 @@ impl Warehouse for FakeWarehouse {
         }
         Ok(())
     }
+
+    fn conversion_level(&self) -> Option<ConversionLevel> {
+        let answer = lock(&self.answers)
+            .get(identify_statement().as_str())
+            .cloned();
+        let Some(FakeAnswer::Rows(batches)) = answer else {
+            return None;
+        };
+        let result = QueryResult {
+            schema: batches.first()?.schema(),
+            rows: batches.iter().map(RecordBatch::num_rows).sum(),
+            batches,
+            bytes: 0,
+            stopped_by: StoppedBy::EndOfResult,
+            elapsed: Duration::ZERO,
+        };
+        WarehouseIdentity::read(&result).ok()?.conversion_level
+    }
 }
 
 fn slot(channel: Channel) -> usize {
@@ -218,6 +237,7 @@ fn identity_batch() -> RecordBatch {
         text("current_user()"),
         text("@@memsql_version"),
         text("@@sql_mode"),
+        text("@@data_conversion_compatibility_level"),
     ]);
     RecordBatch::try_new(
         Arc::new(schema),
@@ -227,6 +247,7 @@ fn identity_batch() -> RecordBatch {
             Arc::new(StringArray::from(vec![
                 "STRICT_ALL_TABLES,NO_AUTO_CREATE_USER",
             ])),
+            Arc::new(StringArray::from(vec!["8.0"])),
         ],
     )
     .expect("a fixed batch")

@@ -1,7 +1,7 @@
 //! Every place of a rule in a model: found in the compiled SQL of each of its renders,
 //! and placed in the template.
 
-use s2_catalog::SchemaLookup;
+use s2_catalog::{ConversionLevel, SchemaLookup};
 use s2_graph::ProjectLineage;
 use s2_project::CompiledRender;
 
@@ -50,6 +50,7 @@ impl Text<'_> {
 pub(crate) struct Reading<'a> {
     pub settings: &'a StyleSettings,
     pub words: WordCase,
+    pub conversion_level: Option<ConversionLevel>,
 }
 
 /// The places of the rule, in the order of the file, each once however many renders
@@ -80,6 +81,7 @@ pub(crate) fn find_places_of(
             compiled: &compiled,
             words: reading.words,
             settings: reading.settings,
+            conversion_level: reading.conversion_level,
             types: text.find_render_types(render),
             source_map: render.source_map.as_ref(),
         };

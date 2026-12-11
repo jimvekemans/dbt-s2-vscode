@@ -19,7 +19,7 @@ o as (
 final as (
     select c.customer_id, c.name as customer_name,
            coalesce(o.order_count, 0) as order_count,
-           o.first_order_at :> date as first_order_date,
+           cast(o.first_order_at as date) as first_order_date,
            case when o.order_count > 10 then 'loyal' else 'new' end as segment,
            current_timestamp() as loaded_at
     from stg_customers as c

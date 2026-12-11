@@ -69,6 +69,7 @@ pub fn find_style_findings(
     let reading = Reading {
         settings: options.settings,
         words: FileStyle::detect(template).words,
+        conversion_level: options.conversion_level,
     };
     let allowed = &node.config.allowed_rules;
     let mut found = StyleFindings::default();

@@ -179,6 +179,7 @@ export function describeStatus(status: StatusParams): StatusView {
   if (connection.phase === "offline") paragraphs.push("Offline: no warehouse connection is used.");
   else if (connection.message) paragraphs.push(connection.message);
   if (connection.columnsReadAt) paragraphs.push(columnsAsOf(connection.columnsReadAt, connection.columnsAgeSeconds));
+  if (connection.conversionLevel) paragraphs.push(`The warehouse converts at level ${connection.conversionLevel}.`);
   return { text, background, paragraphs };
 }
 

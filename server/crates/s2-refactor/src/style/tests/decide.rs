@@ -301,7 +301,6 @@ fn cast_function_puts_parentheses_around_an_operand_that_needs_them_and_follows_
 #[test]
 fn cast_function_finds_nothing_where_the_cast_operator_writes_the_same_thing() {
     for sql in [
-        "select cast(a as date), convert(b, datetime(6)), cast(c as time) from t",
         "select a :> char(10), b :> decimal(10, 2) from t",
         "select convert(a using utf8mb4), convert(a, char(10) character set utf8mb4) from t",
         "select cast(a as foo) from t",

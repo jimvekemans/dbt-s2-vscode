@@ -3,6 +3,7 @@
 use arrow::array::{Array, AsArray};
 use arrow::compute::cast;
 use arrow::datatypes::DataType;
+use s2_catalog::ConversionLevel;
 
 use crate::{QueryResult, WarehouseError};
 
@@ -13,6 +14,8 @@ pub struct WarehouseIdentity {
     pub current_user: String,
     pub version: String,
     pub sql_mode: String,
+    /// `None` when the server's answer is no level.
+    pub conversion_level: Option<ConversionLevel>,
 }
 
 /// The answer to [`crate::session_details_statement`].
@@ -26,10 +29,14 @@ pub struct SessionDetails {
 impl WarehouseIdentity {
     pub fn read(result: &QueryResult) -> Result<WarehouseIdentity, WarehouseError> {
         let [current_user, version, sql_mode] = read_first_row(result, "identify")?;
+        let conversion_level = read_first_row::<4>(result, "identify")
+            .ok()
+            .and_then(|[.., level]| ConversionLevel::read(&level));
         Ok(WarehouseIdentity {
             current_user,
             version,
             sql_mode,
+            conversion_level,
         })
     }
 }

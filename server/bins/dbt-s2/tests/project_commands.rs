@@ -337,6 +337,7 @@ fn live_shop_with_kept_columns(name: &str, kept: bool) -> (PathBuf, PathBuf) {
         let snapshot = WarehouseSnapshot {
             read_at: std::time::SystemTime::now(),
             relations,
+            conversion_level: None,
         };
         let address = WarehouseAddress {
             host: "127.0.0.1".to_string(),

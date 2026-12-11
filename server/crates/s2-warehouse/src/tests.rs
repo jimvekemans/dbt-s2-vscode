@@ -5,7 +5,7 @@ use std::time::Duration;
 use arrow::array::Int64Array;
 use arrow::datatypes::{DataType, Field, Schema};
 use arrow::record_batch::RecordBatch;
-use s2_catalog::RelationKey;
+use s2_catalog::{ConversionLevel, RelationKey};
 
 use crate::*;
 
@@ -694,6 +694,7 @@ fn string_rules_are_refused_under_ansi_quotes_and_no_backslash_escapes() {
         current_user: "u@%".to_string(),
         version: "10.10.0".to_string(),
         sql_mode: sql_mode.to_string(),
+        conversion_level: None,
     };
     assert!(
         check_string_rules(&identity("STRICT_ALL_TABLES,NO_AUTO_CREATE_USER")).is_ok()
@@ -717,6 +718,7 @@ fn string_rules_are_refused_under_ansi_which_implies_ansi_quotes() {
         current_user: "u@%".to_string(),
         version: "10.10.0".to_string(),
         sql_mode: "STRICT_ALL_TABLES,ansi".to_string(),
+        conversion_level: None,
     };
     assert_eq!(
         check_string_rules(&identity).unwrap_err(),
@@ -912,7 +914,7 @@ fn statement_log_holds_plain_sql_with_a_header_per_statement() {
     );
     assert_eq!(
         lines[4],
-        "select current_user(), @@memsql_version, @@sql_mode;"
+        "select current_user(), @@memsql_version, @@sql_mode, @@data_conversion_compatibility_level;"
     );
     #[cfg(unix)]
     {
@@ -942,7 +944,7 @@ fn print_sql_writes_each_statement_and_answers_empty() {
     let printed = String::from_utf8(printer.into_inner()).unwrap();
     assert_eq!(
         printed,
-        "select current_user(), @@memsql_version, @@sql_mode;\nselect\n  1;\n"
+        "select current_user(), @@memsql_version, @@sql_mode, @@data_conversion_compatibility_level;\nselect\n  1;\n"
     );
 }
 
@@ -1031,4 +1033,69 @@ fn reading_check_refuses_a_server_that_reads_a_comment_differently() {
             .contains("(column 7 is named a`b, expected a`b\\)"),
         "{refused}"
     );
+}
+
+fn identity_answer(level: Option<&str>) -> RecordBatch {
+    use arrow::array::StringArray;
+    let text = |name: &str| Field::new(name, DataType::Utf8, true);
+    let schema = Schema::new(vec![
+        text("current_user()"),
+        text("@@memsql_version"),
+        text("@@sql_mode"),
+        text("@@data_conversion_compatibility_level"),
+    ]);
+    let one = |value: Option<&str>| {
+        Arc::new(StringArray::from(vec![value])) as Arc<dyn arrow::array::Array>
+    };
+    RecordBatch::try_new(
+        Arc::new(schema),
+        vec![
+            one(Some("u@%")),
+            one(Some("10.10.0")),
+            one(Some("STRICT_ALL_TABLES,NO_AUTO_CREATE_USER")),
+            one(level),
+        ],
+    )
+    .unwrap()
+}
+
+fn identify_with(level: Option<&str>) -> Result<WarehouseIdentity, WarehouseError> {
+    let fake = FakeWarehouse::new().answer(
+        identify_statement().as_str(),
+        FakeAnswer::Rows(vec![identity_answer(level)]),
+    );
+    let result = fake
+        .query(
+            &identify_statement(),
+            Channel::Interactive,
+            &QueryLimits::preview(),
+        )
+        .unwrap();
+    WarehouseIdentity::read(&result)
+}
+
+#[test]
+fn identify_reads_the_conversion_level() {
+    let identity = identify_with(Some("8.0")).unwrap();
+    assert_eq!(identity.conversion_level, Some(ConversionLevel::new(8, 0)));
+    assert_eq!(identity.version, "10.10.0");
+    let older = identify_with(Some("6.5")).unwrap();
+    assert_eq!(older.conversion_level, Some(ConversionLevel::new(6, 5)));
+    let fake = FakeWarehouse::new();
+    assert_eq!(fake.conversion_level(), Some(ConversionLevel::new(8, 0)));
+}
+
+#[test]
+fn identify_with_a_level_it_cannot_read_still_connects() {
+    for level in [Some("high"), Some(""), Some("8"), None] {
+        let identity = identify_with(level).expect("the identity is read");
+        assert_eq!(identity.conversion_level, None, "{level:?}");
+        check_string_rules(&identity).expect("the string rules are still checked");
+    }
+    let fake = FakeWarehouse::new().answer(
+        identify_statement().as_str(),
+        FakeAnswer::Rows(vec![identity_answer(Some("high"))]),
+    );
+    check_port_contract(&fake);
+    assert_eq!(fake.conversion_level(), None);
 }

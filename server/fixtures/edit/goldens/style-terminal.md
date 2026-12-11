@@ -14,8 +14,9 @@ line below it for the places changed per rule, one for each place left and each 
 decide; then the totals.
 
 ```
-models/marts/customer_orders.sql  19 changes by 11 rules
-    changes  imports-first 2, subquery-to-cte 1, final-cte 1, case-over-if 1, not-equal 1, alias-as 8, join-type 1, cast-operator 1, coalesce 1, function-names 1, comment-remove 1
+models/marts/customer_orders.sql  18 changes by 10 rules · 1 to decide
+    changes  imports-first 2, subquery-to-cte 1, final-cte 1, case-over-if 1, not-equal 1, alias-as 8, join-type 1, coalesce 1, function-names 1, comment-remove 1
+    decide   line 21   cast-function    whether `cast(… as date)` and `… :> date` are the same thing depends on how the warehouse converts a value that is no date, and dbt S2 has not read that from the warehouse yet: go live once
 models/marts/order_blocks.sql  4 changes by 4 rules · 2 left
     changes  imports-first 1, final-cte 1, not-equal 1, coalesce 1
     left     line 9    coalesce         `nvl` is inside a Jinja block (`{% if … %}`), which can render another text
@@ -34,9 +35,9 @@ models/staging/stg_orders.sql  2 changes by 2 rules
     changes  imports-first 1, final-cte 1
 
 6 models: 5 changed, 1 nothing to change.
-Changes: 33 places by 11 rules (not-equal 2, alias-as 8, join-type 1, cast-operator 1, coalesce 3, function-names 1, comment-remove 1, imports-first 9, subquery-to-cte 1, final-cte 5, case-over-if 1)
+Changes: 32 places by 10 rules (not-equal 2, alias-as 8, join-type 1, coalesce 3, function-names 1, comment-remove 1, imports-first 9, subquery-to-cte 1, final-cte 5, case-over-if 1)
 Left as it was: 2 (inside a Jinja block 1, written by a macro 1)
-To decide: 6 (length-bytes 1, pipes-concat 1, join-using 1, comma-join 1, union-distinct 1, avoid-function 1)
+To decide: 7 (length-bytes 1, pipes-concat 1, join-using 1, comma-join 1, union-distinct 1, avoid-function 1, cast-function 1)
 Time: <ms> ms (<ms> ms to read the project)
 ```
 
@@ -50,8 +51,9 @@ line, then the models; they do not stop the run. Here `dbt_s2.yml` has the line
 dbt_s2.yml:3:3  warning  style-file
     `final_cte_name` is not a key under `style`. The keys are: off, decided, final_cte, imports, remove_comments_starting_with, avoid_functions.
 
-models/marts/customer_orders.sql  19 changes by 11 rules
-    changes  imports-first 2, subquery-to-cte 1, final-cte 1, case-over-if 1, not-equal 1, alias-as 8, join-type 1, cast-operator 1, coalesce 1, function-names 1, comment-remove 1
+models/marts/customer_orders.sql  18 changes by 10 rules · 1 to decide
+    changes  imports-first 2, subquery-to-cte 1, final-cte 1, case-over-if 1, not-equal 1, alias-as 8, join-type 1, coalesce 1, function-names 1, comment-remove 1
+    decide   line 21   cast-function    whether `cast(… as date)` and `… :> date` are the same thing depends on how the warehouse converts a value that is no date, and dbt S2 has not read that from the warehouse yet: go live once
 ```
 
 ## text with a model that does not compile
@@ -62,7 +64,7 @@ The first lines:
 
 ```
 models/marts/broken.sql  does not compile: it reads a column that is not found, at line 1
-models/marts/customer_orders.sql  19 changes by 11 rules
+models/marts/customer_orders.sql  18 changes by 10 rules · 1 to decide
 ```
 
 ## json
@@ -77,7 +79,6 @@ models/marts/customer_orders.sql  19 changes by 11 rules
       "changed": {
         "alias-as": 8,
         "case-over-if": 1,
-        "cast-operator": 1,
         "coalesce": 1,
         "comment-remove": 1,
         "final-cte": 1,
@@ -87,7 +88,13 @@ models/marts/customer_orders.sql  19 changes by 11 rules
         "not-equal": 1,
         "subquery-to-cte": 1
       },
-      "decide": [],
+      "decide": [
+        {
+          "line": 21,
+          "rule": "cast-function",
+          "what": "whether `cast(… as date)` and `… :> date` are the same thing depends on how the warehouse converts a value that is no date, and dbt S2 has not read that from the warehouse yet: go live once"
+        }
+      ],
       "left": [],
       "ms": 0,
       "outcome": "changed",
@@ -203,6 +210,7 @@ models/marts/customer_orders.sql  19 changes by 11 rules
   "totals": {
     "decide": {
       "avoid-function": 1,
+      "cast-function": 1,
       "comma-join": 1,
       "join-using": 1,
       "length-bytes": 1,
@@ -229,7 +237,6 @@ models/marts/customer_orders.sql  19 changes by 11 rules
     "places": {
       "alias-as": 8,
       "case-over-if": 1,
-      "cast-operator": 1,
       "coalesce": 3,
       "comment-remove": 1,
       "final-cte": 5,

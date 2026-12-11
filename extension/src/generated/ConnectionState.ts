@@ -17,4 +17,9 @@ message: string | null,
  * When the warehouse columns in use were read (local time, `2026-12-07 09:12`);
  * null when none are in use.
  */
-columnsReadAt: string | null, columnsAgeSeconds: number | null, };
+columnsReadAt: string | null, columnsAgeSeconds: number | null, 
+/**
+ * How the warehouse converts values (`8.0`), as the kept columns say; null when
+ * that is not known.
+ */
+conversionLevel: string | null, };

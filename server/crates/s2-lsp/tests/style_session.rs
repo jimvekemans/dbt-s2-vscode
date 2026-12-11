@@ -82,6 +82,10 @@ const TESTS: &[Test] = &[
         the_lens_is_asked_for_again_when_what_the_style_finds_moves,
     ),
     (
+        "refactor_file_makes_a_cast_to_a_date_once_the_level_is_known_and_leaves_it_before",
+        refactor_file_makes_a_cast_to_a_date_once_the_level_is_known_and_leaves_it_before,
+    ),
+    (
         "refactor_file_answers_a_thousand_lines_in_two_seconds_and_the_findings_do_not_wait_for_it",
         refactor_file_answers_a_thousand_lines_in_two_seconds_and_the_findings_do_not_wait_for_it,
     ),
@@ -190,6 +194,19 @@ fn golden(section: &str, index: usize) -> String {
         .unwrap_or_else(|| panic!("no block {index} in {section}"))
 }
 
+/// The profile of the vault with the connection written out.
+const LITERAL_PROFILE: &str = "style_vault:\n  target: dev\n  outputs:\n    dev:\n      type: singlestore\n      host: 127.0.0.1\n      port: 3306\n      user: dbt_s2_dev\n      password: not-used\n      database: analytics\n      schema: analytics\n      threads: 4\n";
+
+/// What a sync of the connection of `LITERAL_PROFILE` keeps besides its columns.
+fn keep_conversion_level(cache: &Path, level: &str) {
+    let kept = cache.join("warehouse/dbt_s2_dev@127.0.0.1-3306-analytics.json");
+    std::fs::create_dir_all(kept.parent().unwrap()).unwrap();
+    let text = format!(
+        "{{\"version\": 1, \"host\": \"127.0.0.1\", \"port\": \"3306\", \"user\": \"dbt_s2_dev\", \"database\": \"analytics\", \"read_at\": 1796634720, \"conversion_level\": \"{level}\", \"relations\": []}}"
+    );
+    std::fs::write(kept, text).unwrap();
+}
+
 // ---- the client -----------------------------------------------------------------------
 
 fn position_of(text: &str, offset: usize) -> (u32, u32) {
@@ -231,10 +248,28 @@ struct Client {
 impl Client {
     /// A ready session on a fresh copy of `style_vault`, its files changed by `files`.
     fn start(name: &str, files: &[(&str, &str)], editor: Value) -> Client {
+        Client::start_with_profile(name, files, editor, false, None)
+    }
+
+    /// As `start`, with a profile whose connection is written out, so that warehouse
+    /// columns kept for it can be told apart, and, with a `level`, kept before the start.
+    fn start_with_profile(
+        name: &str,
+        files: &[(&str, &str)],
+        editor: Value,
+        literal_profile: bool,
+        level: Option<&str>,
+    ) -> Client {
         let scratch = scratch_root().join(name);
         let _ = std::fs::remove_dir_all(&scratch);
         let project = scratch.join("project");
         copy_directory(&style_vault(), &project);
+        if literal_profile {
+            std::fs::write(project.join("profiles.yml"), LITERAL_PROFILE).unwrap();
+        }
+        if let Some(level) = level {
+            keep_conversion_level(&scratch.join("cache"), level);
+        }
         for (path, text) in files {
             let path = project.join(path);
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -347,16 +382,18 @@ impl Client {
         }
     }
 
-    fn wait_for_status(&mut self, phase: &str) {
+    /// The status of that phase, once the server has sent one.
+    fn wait_for_status(&mut self, phase: &str) -> Value {
         let deadline = Instant::now() + Duration::from_secs(300);
         loop {
-            let found = self.notifications.iter().any(|note| {
+            let found = self.notifications.iter().find(|note| {
                 note.method == "dbtS2/status" && note.params["phase"] == phase
             });
-            if found {
+            if let Some(found) = found {
+                let status = found.params.clone();
                 self.notifications
                     .retain(|note| note.method != "dbtS2/status");
-                return;
+                return status;
             }
             assert!(Instant::now() < deadline, "no `{phase}` status");
             self.receive();
@@ -536,7 +573,8 @@ fn has_code(diagnostic: &Value, code: &str) -> bool {
 // ---- the tests ------------------------------------------------------------------------
 
 fn refactor_file_answers_with_the_golden_text_report_and_message() {
-    let mut client = Client::start("golden", &[], json!({}));
+    let mut client =
+        Client::start_with_profile("golden", &[], json!({}), true, Some("8.0"));
     client.open("models/marts/customer_orders.sql");
     let answer = client.refactor_file("models/marts/customer_orders.sql");
     assert_eq!(answer["outcome"], "changes", "{answer}");
@@ -544,7 +582,7 @@ fn refactor_file_answers_with_the_golden_text_report_and_message() {
     assert_eq!(answer["report"], golden("report", 0));
     assert_eq!(
         (answer["places"].as_u64(), answer["rules"].as_u64()),
-        (Some(19), Some(11))
+        (Some(18), Some(10))
     );
     let before = client.text("models/marts/customer_orders.sql");
     let after = apply_workspace_edit(&before, &answer["edit"]);
@@ -559,9 +597,9 @@ fn refactor_file_answers_with_the_golden_text_report_and_message() {
     let group = annotations.values().next().unwrap();
     assert_eq!(
         group["label"],
-        "Refactor File to the house style: 19 changes by 11 rules"
+        "Refactor File to the house style: 18 changes by 10 rules"
     );
-    assert_eq!(group["description"], "19 changes by 11 rules");
+    assert_eq!(group["description"], "18 changes by 10 rules");
     assert_eq!(group["needsConfirmation"], true);
     // Nothing was written.
     assert_eq!(client.text("models/marts/customer_orders.sql"), before);
@@ -589,10 +627,10 @@ fn refactor_file_writes_the_golden_pair_in_the_macro_style() {
     );
     assert_eq!(
         (answer["places"].as_u64(), answer["rules"].as_u64()),
-        (Some(19), Some(11))
+        (Some(18), Some(10))
     );
     assert!(
-        lenses.contains(&"House style · 19 changes".to_string()),
+        lenses.contains(&"House style · 18 changes".to_string()),
         "{lenses:?}"
     );
     client.shutdown();
@@ -714,11 +752,15 @@ fn an_open_model_gets_hints_a_lens_and_the_fixes_of_the_light_bulb() {
         .iter()
         .filter(|d| d["source"] == "dbt S2")
         .collect();
-    assert_eq!(style.len(), 19, "{style:?}");
-    assert!(style.iter().all(|d| d["severity"] == 4), "hints: {style:?}");
+    // The cast to a date is for its author to decide: information, not a hint.
+    let (hints, information): (Vec<&Value>, Vec<&Value>) =
+        style.iter().partition(|d| d["severity"] == 4);
+    assert_eq!(hints.len(), 18, "{style:?}");
+    assert_eq!(information.len(), 1, "{style:?}");
+    assert!(has_code(information[0], "cast-function"), "{information:?}");
     let lenses = client.lenses("models/marts/customer_orders.sql");
     assert!(
-        lenses.contains(&"House style · 19 changes".to_string()),
+        lenses.contains(&"House style · 18 changes".to_string()),
         "{lenses:?}"
     );
     let coalesce = style.iter().find(|d| has_code(d, "coalesce")).unwrap();
@@ -987,7 +1029,7 @@ fn a_change_of_the_file_applies_on_save() {
     let report = after["report"].as_str().unwrap();
     assert!(!report.contains("comment-remove"), "{report}");
     assert!(!report.contains("alias-as"), "{report}");
-    assert!(report.contains("Changed (10 places, 9 rules)"), "{report}");
+    assert!(report.contains("Changed (9 places, 8 rules)"), "{report}");
     client.shutdown();
 }
 
@@ -1001,6 +1043,60 @@ fn thousand_lines() -> String {
         "    o.status\nfrom {{ ref('stg_orders') }} o\nwhere o.status <> 'x'\n",
     );
     text
+}
+
+const DATED_MODEL: &str = "models/marts/dated.sql";
+
+fn refactor_file_makes_a_cast_to_a_date_once_the_level_is_known_and_leaves_it_before() {
+    let model =
+        "select cast(o.ordered_at as date) as d\nfrom {{ ref('stg_orders') }} as o\n";
+    let project_file =
+        "style:\n  off: [imports-first, subquery-to-cte, final-cte, qualify-columns]\n";
+    let mut client = Client::start_with_profile(
+        "dated",
+        &[(DATED_MODEL, model), ("dbt_s2.yml", project_file)],
+        json!({}),
+        true,
+        None,
+    );
+    client.open(DATED_MODEL);
+    // No level is known yet: the cast stays, and the report says to go live once.
+    let before = client.refactor_file(DATED_MODEL);
+    assert_eq!(before["outcome"], "nothingToDo", "{before}");
+    let report = before["report"].as_str().unwrap();
+    assert!(report.contains("go live once"), "{report}");
+    assert!(!report.contains("cast-operator"), "{report}");
+    client.wait_for_analysis(DATED_MODEL);
+    let diagnostics = client.wait_for_diagnostics(DATED_MODEL, |found| {
+        found
+            .iter()
+            .any(|diagnostic| has_code(diagnostic, "cast-function"))
+    });
+    let said = diagnostics
+        .iter()
+        .find(|diagnostic| has_code(diagnostic, "cast-function"))
+        .unwrap();
+    assert!(
+        said["message"].as_str().unwrap().ends_with("go live once"),
+        "{said}"
+    );
+    // A sync keeps the level with the columns; the project is read again with it.
+    keep_conversion_level(&client.root.parent().unwrap().join("cache"), "8.0");
+    assert_eq!(client.request("dbtS2/reindex", Value::Null), Value::Null);
+    client.wait_for_status("indexing");
+    let ready = client.wait_for_status("ready");
+    assert_eq!(ready["connection"]["conversionLevel"], "8.0", "{ready}");
+    let after = client.refactor_file(DATED_MODEL);
+    assert_eq!(after["outcome"], "changes", "{after}");
+    let text = client.text(DATED_MODEL);
+    assert_eq!(
+        apply_workspace_edit(&text, &after["edit"]),
+        "select o.ordered_at :> date as d\nfrom {{ ref('stg_orders') }} as o\n"
+    );
+    let report = after["report"].as_str().unwrap();
+    assert!(report.contains("cast-operator"), "{report}");
+    assert!(!report.contains("go live once"), "{report}");
+    client.shutdown();
 }
 
 fn refactor_file_answers_a_thousand_lines_in_two_seconds_and_the_findings_do_not_wait_for_it()

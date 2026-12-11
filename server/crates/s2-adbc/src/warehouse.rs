@@ -7,10 +7,10 @@ use arrow::datatypes::SchemaRef;
 use dbt_adbc::{Connection, Database, Statement};
 
 use s2_warehouse::{
-    CancelOutcome, Channel, Collected, ConnectionDetails, QueryLimits, QueryResult,
-    ReadOnlySql, ResultCollector, ResultShape, SessionSetup, StoppedBy, Warehouse,
-    WarehouseError, WarehouseIdentity, check_reading_answer, check_string_rules,
-    identify_statement, reading_check_statement,
+    CancelOutcome, Channel, Collected, ConnectionDetails, ConversionLevel, QueryLimits,
+    QueryResult, ReadOnlySql, ResultCollector, ResultShape, SessionSetup, StoppedBy,
+    Warehouse, WarehouseError, WarehouseIdentity, check_reading_answer,
+    check_string_rules, identify_statement, reading_check_statement,
 };
 
 use crate::driver::{DriverLocation, load_driver};
@@ -222,7 +222,14 @@ impl AdbcWarehouse {
 
     /// The interactive session's identity, as it reported itself when it opened.
     pub fn identify(&self) -> Result<WarehouseIdentity, WarehouseError> {
-        let slot = self.slot(Channel::Interactive);
+        self.identify_on(Channel::Interactive)
+    }
+
+    fn identify_on(
+        &self,
+        channel: Channel,
+    ) -> Result<WarehouseIdentity, WarehouseError> {
+        let slot = self.slot(channel);
         let mut session = lock(&slot.session);
         let session = self.ensure_session(slot, &mut session)?;
         Ok(session.identity.clone())
@@ -482,6 +489,12 @@ impl Warehouse for AdbcWarehouse {
             *lock(&slot.session) = None;
         }
         Ok(())
+    }
+
+    fn conversion_level(&self) -> Option<ConversionLevel> {
+        self.identify_on(Channel::Metadata)
+            .ok()
+            .and_then(|identity| identity.conversion_level)
     }
 }
 

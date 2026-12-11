@@ -1,6 +1,7 @@
 //! The style rules against `fixtures/style_vault` and the texts of
 //! `fixtures/edit/goldens/style.md`.
 
+mod casts;
 mod decide;
 mod findings;
 mod golden;

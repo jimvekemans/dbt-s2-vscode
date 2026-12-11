@@ -801,7 +801,7 @@ The `encryption` line follows the profile's `ssl_mode`: `off` (absent or `disabl
 
 ```
 -- dbt-s2 ping: what would be sent to 127.0.0.1:3306 as dbt_s2_dev. No connection was opened.
-select current_user(), @@memsql_version, @@sql_mode;
+select current_user(), @@memsql_version, @@sql_mode, @@data_conversion_compatibility_level;
 select 5 -- 7
  as dash_comment, 5 --	7
  as tab_comment, 5 # 7

@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use miette::{IntoDiagnostic, miette};
-use s2_catalog::Catalog;
+use s2_catalog::{Catalog, ConversionLevel};
 use s2_engine::{
     COLUMNS_UNKNOWN_CODE, ConnectionStatus, EXPERIMENTAL_ADAPTERS_VARIABLE,
     EngineMessages, EngineOptions, EngineProject, EngineStats, EnvPlaceholder,
@@ -299,6 +299,22 @@ pub fn apply_kept_columns(
         address.user,
         details.address()
     )))
+}
+
+/// How the warehouse converts values, as the kept warehouse columns of the resolved
+/// connection say; `None` when none are kept or they do not say.
+pub fn read_kept_conversion_level(
+    engine: &EngineProject,
+    cache_dir: &Path,
+) -> Option<ConversionLevel> {
+    let Ok(ConnectionStatus::Ready(details)) = engine.connection_details() else {
+        return None;
+    };
+    let address = WarehouseAddress::of(&details);
+    let path = prepare_snapshot_path(cache_dir, &address);
+    read_warehouse_snapshot(&path, &address)
+        .ok()?
+        .conversion_level
 }
 
 fn index_timed(

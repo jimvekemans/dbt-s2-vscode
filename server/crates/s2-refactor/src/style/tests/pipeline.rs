@@ -43,6 +43,7 @@ pub(crate) fn refactor(
         settings,
         switched_off: &switched_off,
         connectivity: Connectivity::Offline,
+        conversion_level: Some(s2_catalog::ConversionLevel::new(8, 0)),
     };
     refactor_file(&vault.world(), Path::new(path), &options)
 }
@@ -93,12 +94,12 @@ fn the_message_after_the_change_is_the_golden_message() {
     assert_eq!(refactoring.message, golden("messages", 0));
     assert_eq!(
         (refactoring.places, refactoring.rules, refactoring.to_decide),
-        (19, 11, 0)
+        (18, 10, 1)
     );
     let changes = refactoring.changes.expect("changes");
     assert_eq!(
         changes.title,
-        "Refactor File to the house style: 19 changes by 11 rules"
+        "Refactor File to the house style: 18 changes by 10 rules"
     );
 }
 
@@ -285,6 +286,7 @@ fn a_rewrite_that_changes_the_tree_is_dropped_and_named() {
         settings: &settings,
         switched_off: &switched_off,
         connectivity: Connectivity::Offline,
+        conversion_level: Some(s2_catalog::ConversionLevel::new(8, 0)),
     };
     let refactoring = crate::style::pipeline::refactor_file_tampered(
         &world,
@@ -332,6 +334,7 @@ fn a_change_that_alters_a_column_is_dropped_and_named() {
         settings: &settings,
         switched_off: &switched_off,
         connectivity: Connectivity::Offline,
+        conversion_level: Some(s2_catalog::ConversionLevel::new(8, 0)),
     };
     let refactoring = crate::style::pipeline::refactor_file_tampered(
         &world,
@@ -371,6 +374,7 @@ fn the_pipeline_goes_on_after_a_dropped_step() {
         settings: &settings,
         switched_off: &switched_off,
         connectivity: Connectivity::Offline,
+        conversion_level: Some(s2_catalog::ConversionLevel::new(8, 0)),
     };
     let refactoring = crate::style::pipeline::refactor_file_tampered(
         &world,
@@ -395,7 +399,7 @@ fn the_pipeline_goes_on_after_a_dropped_step() {
     );
     assert!(after.contains("inner join"), "{after}");
     assert!(
-        refactoring.report.contains("Changed (18 places, 10 rules)"),
+        refactoring.report.contains("Changed (17 places, 9 rules)"),
         "{}",
         refactoring.report
     );
@@ -419,7 +423,7 @@ fn a_rule_the_project_switches_off_is_not_applied() {
         refactoring.report
     );
     assert!(
-        refactoring.report.contains("Changed (10 places, 9 rules)"),
+        refactoring.report.contains("Changed (9 places, 8 rules)"),
         "{}",
         refactoring.report
     );
@@ -452,6 +456,7 @@ fn a_rule_the_editor_switches_off_is_not_applied() {
         settings: &settings,
         switched_off: &switched_off,
         connectivity: Connectivity::Offline,
+        conversion_level: Some(s2_catalog::ConversionLevel::new(8, 0)),
     };
     let refactoring =
         refactor_file(&vault.world(), Path::new(CUSTOMER_ORDERS), &options);
@@ -556,6 +561,7 @@ fn a_view_of_the_state_reads_the_text_the_steps_left() {
         settings: &settings,
         switched_off: &switched_off,
         connectivity: Connectivity::Offline,
+        conversion_level: Some(s2_catalog::ConversionLevel::new(8, 0)),
     };
     let (view, renders) = open_model(&world, Path::new(CUSTOMER_ORDERS)).unwrap();
     let mut run = Run::start(&world, &view, &options, renders);
@@ -683,7 +689,6 @@ fn a_refactoring_says_how_many_places_each_rule_changed_in_the_order_the_rules_r
             (StyleRule::NotEqual, 1),
             (StyleRule::AliasAs, 8),
             (StyleRule::JoinType, 1),
-            (StyleRule::CastOperator, 1),
             (StyleRule::Coalesce, 1),
             (StyleRule::FunctionNames, 1),
             (StyleRule::CommentRemove, 1),
@@ -788,6 +793,7 @@ fn a_place_that_fails_alone_is_named_when_the_others_of_its_rule_are_made() {
         settings: &settings,
         switched_off: &switched_off,
         connectivity: Connectivity::Offline,
+        conversion_level: Some(s2_catalog::ConversionLevel::new(8, 0)),
     };
     let refactoring = crate::style::pipeline::refactor_file_tampered(
         &vault.world(),

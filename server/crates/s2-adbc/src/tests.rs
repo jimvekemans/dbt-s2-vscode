@@ -8,9 +8,9 @@ use arrow::compute::cast;
 use arrow::datatypes::DataType;
 
 use s2_warehouse::{
-    CancelOutcome, Channel, ConnectionDetails, QueryLimits, QueryResult, SessionSetup,
-    SettingValue, StoppedBy, Warehouse, WarehouseError, check_port_contract,
-    prepare_read_only_statement,
+    CancelOutcome, Channel, ConnectionDetails, ConversionLevel, QueryLimits,
+    QueryResult, SessionSetup, SettingValue, StoppedBy, Warehouse, WarehouseError,
+    check_port_contract, prepare_read_only_statement,
 };
 
 use crate::driver::{locate_driver_in, remember_first_load};
@@ -409,6 +409,26 @@ fn adbc_warehouse_passes_the_port_contract() {
             .current_user
             .starts_with(&live_env("SINGLESTORE_USER"))
     );
+}
+
+#[test]
+#[ignore = "needs the local warehouse: server/scripts/fixture-warehouse.sh run"]
+fn the_session_reports_a_conversion_level() {
+    let warehouse = connect_live();
+    let identity = warehouse.identify().unwrap();
+    let asked = first_cell(&query(
+        &warehouse,
+        "select @@data_conversion_compatibility_level",
+        Channel::Interactive,
+    ))
+    .unwrap();
+    assert_eq!(
+        identity.conversion_level,
+        ConversionLevel::read(&asked),
+        "{asked}"
+    );
+    assert_eq!(identity.conversion_level, Some(ConversionLevel::new(8, 0)));
+    assert_eq!(warehouse.conversion_level(), identity.conversion_level);
 }
 
 #[test]

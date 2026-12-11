@@ -7,6 +7,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use arrow::datatypes::Schema;
+use s2_catalog::ConversionLevel;
 
 use crate::{
     CancelOutcome, Channel, QueryLimits, QueryResult, ReadOnlySql, ResultShape,
@@ -103,6 +104,10 @@ impl<W: Warehouse> Warehouse for LoggedWarehouse<W> {
 
     fn close(&self) -> Result<(), WarehouseError> {
         self.inner.close()
+    }
+
+    fn conversion_level(&self) -> Option<ConversionLevel> {
+        self.inner.conversion_level()
     }
 }
 

@@ -28,7 +28,7 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::time::SystemTime;
 
-use s2_catalog::RelationKey;
+use s2_catalog::{ConversionLevel, RelationKey};
 use s2_project::NodeId;
 
 pub use apply::{
@@ -136,6 +136,9 @@ pub enum WarehouseRelation {
 pub struct WarehouseSnapshot {
     pub read_at: SystemTime,
     pub relations: BTreeMap<RelationKey, WarehouseRelation>,
+    /// How the warehouse converted values when this was read; `None` when it was not
+    /// known, or the file that kept it did not say.
+    pub conversion_level: Option<ConversionLevel>,
 }
 
 impl WarehouseSnapshot {

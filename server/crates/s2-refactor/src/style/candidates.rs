@@ -1,6 +1,7 @@
 //! What a rule finds in the compiled SQL of a render, as edits of that SQL. A place is
 //! a candidate until it is placed in the template and proven.
 
+use s2_catalog::ConversionLevel;
 use s2_sourcemap::{SourceMap, TemplateLocation};
 use s2_sql::TextSpan;
 
@@ -86,6 +87,8 @@ pub(crate) struct Find<'a> {
     pub compiled: &'a Compiled,
     pub words: WordCase,
     pub settings: &'a StyleSettings,
+    /// How the warehouse converts values; `None` when that is not known.
+    pub conversion_level: Option<ConversionLevel>,
     /// The offline types of the render's expressions, when it was traced.
     pub types: Option<RenderTypes<'a>>,
     /// Where the render's text comes from; `None` reads every text as the file's own.

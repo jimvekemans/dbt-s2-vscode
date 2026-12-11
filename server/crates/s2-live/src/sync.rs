@@ -53,6 +53,7 @@ pub fn sync_catalog(
     let mut snapshot = WarehouseSnapshot {
         read_at,
         relations: BTreeMap::new(),
+        conversion_level: warehouse.conversion_level(),
     };
     for relation in sendable {
         let columns = found.remove(&fold(&relation)).map(|mut columns| {
