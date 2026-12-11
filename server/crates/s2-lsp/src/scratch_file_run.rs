@@ -14,7 +14,7 @@ use thiserror::Error;
 use crate::errors::LiveError;
 use crate::locks::lock;
 use crate::preview::{
-    ConnectionSlot, Keeping, KeptSlot, LiveConnection, RunOn, ScratchRunJob,
+    ConnectionSlot, Keeping, KeptSlot, LiveConnection, RunOn, ScratchRunJob, SizeLimit,
     StatementStep, refuse_scratch_statement, run_scratch,
 };
 use crate::protocol::{
@@ -459,6 +459,11 @@ fn prepare_step<'a>(
         statement,
         row_limit: job.row_limit,
         max_bytes,
+        // Below a statement's own limit, what stops its rows is what is left of the run's.
+        size_limit: match max_bytes < QueryLimits::preview().max_bytes {
+            true => SizeLimit::Run,
+            false => SizeLimit::Own,
+        },
         keeping: Keeping::WithRun,
         timeout_seconds: job.timeout_seconds,
         token: &job.token,

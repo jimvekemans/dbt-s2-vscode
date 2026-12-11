@@ -115,6 +115,13 @@ pub(crate) enum Keeping {
     WithRun,
 }
 
+/// Whose limit `max_bytes` is: the statement's own, or what is left of its run's 64 MiB.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SizeLimit {
+    Own,
+    Run,
+}
+
 /// Set by the main thread; watched while the statement runs.
 #[derive(Default)]
 pub struct CancelToken {
@@ -356,6 +363,7 @@ impl ScratchJob {
             statement,
             row_limit: self.row_limit,
             max_bytes: QueryLimits::preview().max_bytes,
+            size_limit: SizeLimit::Own,
             keeping: Keeping::Alone,
             timeout_seconds: self.timeout_seconds,
             token: &self.token,
@@ -373,6 +381,7 @@ pub(crate) struct StatementStep<'a> {
     pub row_limit: u32,
     /// Rows are read up to this size.
     pub max_bytes: usize,
+    pub size_limit: SizeLimit,
     pub keeping: Keeping,
     pub timeout_seconds: u32,
     pub token: &'a CancelToken,
@@ -698,6 +707,7 @@ pub(crate) fn run_scratch(
         facts: step.facts(),
         row_limit,
         max_bytes: step.max_bytes,
+        size_limit: step.size_limit,
         keeping: step.keeping,
         timeout_seconds: u64::from(step.timeout_seconds),
         token: step.token,
@@ -773,6 +783,7 @@ fn run_preview(
         facts: header_facts(&result, &resolved, &job.params),
         row_limit,
         max_bytes: QueryLimits::preview().max_bytes,
+        size_limit: SizeLimit::Own,
         keeping: Keeping::Alone,
         timeout_seconds: timeout_seconds(&job.params),
         token: &job.token,
@@ -789,6 +800,7 @@ pub(crate) struct Sending<'a> {
     pub row_limit: usize,
     /// Rows are read up to this size.
     pub max_bytes: usize,
+    pub size_limit: SizeLimit,
     pub keeping: Keeping,
     pub timeout_seconds: u64,
     pub token: &'a CancelToken,
@@ -810,6 +822,7 @@ pub(crate) fn send_statement(
         facts,
         row_limit,
         max_bytes,
+        size_limit,
         keeping,
         timeout_seconds,
         token,
@@ -841,7 +854,7 @@ pub(crate) fn send_statement(
                 } | PreviewEnd::SizeLimit { .. }
             );
             if let PreviewEnd::SizeLimit { max_bytes, .. } = end {
-                result.problem = Some(describe_size_limit(max_bytes));
+                result.problem = Some(describe_size_limit(max_bytes, *size_limit));
             }
             let kept_rows = KeptResult {
                 result_id: *result_id,
@@ -897,11 +910,17 @@ pub(crate) fn send_statement(
     }
 }
 
-fn describe_size_limit(max_bytes: usize) -> PreviewProblem {
-    problem(format!(
-        "Stopped at {} of rows: the page shows the rows read until then.",
-        s2_live::describe_size(max_bytes)
-    ))
+fn describe_size_limit(max_bytes: usize, size_limit: SizeLimit) -> PreviewProblem {
+    match size_limit {
+        SizeLimit::Own => problem(format!(
+            "Stopped at {} of rows: the page shows the rows read until then.",
+            s2_live::describe_size(max_bytes)
+        )),
+        SizeLimit::Run => problem(
+            "This run holds 64 MiB of results: this statement's rows stop here."
+                .to_string(),
+        ),
+    }
 }
 
 fn describe_time_limit(timeout_seconds: u64) -> PreviewProblem {
@@ -1276,8 +1295,12 @@ mod tests {
             golden("preview-time-limit")
         );
         assert_eq!(
-            describe_size_limit(16 * 1024 * 1024).message,
+            describe_size_limit(16 * 1024 * 1024, SizeLimit::Own).message,
             golden("preview-size-limit")
+        );
+        assert_eq!(
+            describe_size_limit(8 * 1024 * 1024, SizeLimit::Run).message,
+            golden("run-size-limit-statement")
         );
         let details = ConnectionDetails::for_target("live_shop", "default")
             .with_setting("host", s2_warehouse::SettingValue::Text("127.0.0.1".into()))

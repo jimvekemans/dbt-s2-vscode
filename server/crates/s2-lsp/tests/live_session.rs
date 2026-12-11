@@ -36,7 +36,7 @@ const FRESH_PROCESS: &str = "DBT_S2_TEST_FRESH_PROCESS";
 
 type Test = (&'static str, fn());
 
-const TESTS: [Test; 65] = [
+const TESTS: [Test; 66] = [
     (
         "nothing_connects_before_an_explicit_go_live",
         nothing_connects_before_an_explicit_go_live,
@@ -217,6 +217,10 @@ const TESTS: [Test; 65] = [
     (
         "the_run_stops_keeping_results_at_its_size_limit",
         the_run_stops_keeping_results_at_its_size_limit,
+    ),
+    (
+        "a_statement_cut_by_what_is_left_of_the_run_names_the_runs_limit",
+        a_statement_cut_by_what_is_left_of_the_run_names_the_runs_limit,
     ),
     (
         "a_lost_connection_stops_the_run",
@@ -836,7 +840,8 @@ impl Warehouse for ShopWarehouse {
             });
         }
         if let Some(size) = sql.split("big_result_").nth(1) {
-            // `big_result_50`: a result that holds 50 MiB, whatever the limits say.
+            // `big_result_50`: a result that holds 50 MiB, whatever the limits say;
+            // `big_result_50_cut`: one of 50 MiB that is read up to the byte limit.
             let mebibytes: usize = size
                 .chars()
                 .take_while(char::is_ascii_digit)
@@ -844,13 +849,19 @@ impl Warehouse for ShopWarehouse {
                 .parse()
                 .unwrap();
             self.byte_limits.lock().unwrap().push(limits.max_bytes);
+            let whole = mebibytes * 1024 * 1024;
+            let (bytes, stopped_by) =
+                match size.contains("_cut") && whole > limits.max_bytes {
+                    true => (limits.max_bytes, StoppedBy::ByteCap),
+                    false => (whole, StoppedBy::EndOfResult),
+                };
             let batch = Self::three_rows();
             return Ok(QueryResult {
                 schema: batch.schema(),
                 rows: batch.num_rows(),
-                bytes: mebibytes * 1024 * 1024,
+                bytes,
                 batches: vec![batch],
-                stopped_by: StoppedBy::EndOfResult,
+                stopped_by,
                 elapsed: Duration::from_millis(400),
             });
         }
@@ -3269,6 +3280,37 @@ fn the_run_stops_keeping_results_at_its_size_limit() {
         [16 * mebibyte, 14 * mebibyte],
         "a statement is read up to what is left of the 64 MiB"
     );
+    client.shutdown();
+}
+
+fn a_statement_cut_by_what_is_left_of_the_run_names_the_runs_limit() {
+    let (mut client, connector) = start_live_client("run-size-limit-statement");
+    let text = "select 'big_result_30_cut' as a;\nselect 'big_result_40' as b;\n\
+                select 'big_result_30_cut' as c;\nselect 4 as d;\n";
+    let uri = open_scratch(&mut client, text);
+    let (end, steps) = run_file(&mut client, &uri, json!([]), "cut");
+    assert_eq!(end["ended"], "sizeLimit", "{end}");
+    let mebibyte = 1024 * 1024;
+    assert_eq!(
+        *connector.warehouse.byte_limits.lock().unwrap(),
+        [16 * mebibyte, 16 * mebibyte, 8 * mebibyte]
+    );
+    let results = results_of(&steps);
+    // Cut at its own 16 MB, as a single statement says it.
+    assert_eq!(
+        results[0]["problem"]["message"],
+        "Stopped at 16 MB of rows: the page shows the rows read until then."
+    );
+    assert_eq!(results[1]["problem"], Value::Null, "{}", results[1]);
+    // Cut at the 8 MiB the run had left: the run's limit, not 8 MB of its own.
+    assert_eq!(results[2]["outcome"], "rows", "{}", results[2]);
+    assert_eq!(
+        results[2]["problem"]["message"],
+        golden("run-size-limit-statement"),
+        "{}",
+        results[2]
+    );
+    assert_eq!(results[3]["problem"]["message"], golden("run-size-limit"));
     client.shutdown();
 }
 

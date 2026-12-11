@@ -452,6 +452,15 @@ The statements after the one that brought the results the run holds to 64 MiB.
 Not run: this run already holds 64 MiB of results.
 ```
 
+## run-size-limit-statement
+
+The problem of the statement whose rows were read up to what was left of the run's 64 MiB, and
+stopped there. A statement that stops at its own limit says `preview-size-limit`.
+
+```
+This run holds 64 MiB of results: this statement's rows stop here.
+```
+
 ## run-summary
 
 Above the strip of a run of two statements or more, in the header. Parts are joined by ` · `: the
