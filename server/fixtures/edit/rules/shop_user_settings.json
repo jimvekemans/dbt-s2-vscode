@@ -1,0 +1,3 @@
+{
+  "dbtS2.rules": { "select-star": "off" }
+}

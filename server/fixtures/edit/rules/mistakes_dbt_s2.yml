@@ -1,0 +1,11 @@
+rules:
+  join-type: off
+  union-distint: off
+  nothing-like-it: on
+  not-equal: maybe
+  select-star: fix
+  coalesce: fix
+  join-type: on
+style:
+  off: [union-distinct]
+  decided: [length-bytes]

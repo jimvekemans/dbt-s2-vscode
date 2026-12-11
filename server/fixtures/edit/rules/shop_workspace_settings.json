@@ -1,0 +1,12 @@
+// The workspace's settings of shop, as VS Code writes them: comments and a trailing comma.
+{
+  "editor.tabSize": 4,
+  "dbtS2.target": "dev",
+  "dbtS2.profilesDir": "/somewhere/else",
+  "dbtS2.rules": {
+    "alias-as": "off", // the team writes aliases without `as`
+    "select-star": "fix",
+  },
+  /* not one of the six settings: never taken */
+  "dbtS2.style.enabled": false,
+}
