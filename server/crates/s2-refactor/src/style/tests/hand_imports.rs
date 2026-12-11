@@ -670,3 +670,35 @@ fn the_report_of_a_second_run_names_the_same_places_left() {
     assert_eq!(left_lines(&first).len(), 1, "{}", first.report);
     assert_eq!(left_lines(&second), left_lines(&first));
 }
+
+#[test]
+fn an_import_cte_with_a_hash_comment_is_left_and_says_the_comment_would_be_lost() {
+    let text = "with o as (\n    # the orders of the shop\n    select * from {{ ref('stg_orders') }}\n)\n\nselect x.order_id from o as x\n";
+    let (after, refactoring) =
+        imports_of(&style_vault(), "hash_commented", text, &macro_settings());
+    assert_eq!(after, text, "{}", refactoring.report);
+    assert_eq!(
+        left_lines(&refactoring),
+        ["line 1    imports-first     the CTE `o` holds a comment, which would be lost if it became an entry of import_inputs: dbt S2 leaves it"]
+            .map(String::from)
+    );
+}
+
+#[test]
+fn an_import_cte_whose_call_trims_is_left_and_says_so() {
+    let vault = style_vault();
+    for call in ["{{- ref('stg_orders') }}", "{{ ref('stg_orders') -}}"] {
+        let text = format!(
+            "with o as (\n    select * from {call}\n)\n\nselect x.order_id from o as x\n"
+        );
+        let (after, refactoring) =
+            imports_of(&vault, "trimmed", &text, &macro_settings());
+        assert_eq!(after, text, "{call}: {}", refactoring.report);
+        assert_eq!(
+            left_lines(&refactoring),
+            ["line 1    imports-first     the call of `ref` trims the text around it: dbt S2 leaves the CTE `o`"]
+                .map(String::from),
+            "{call}"
+        );
+    }
+}

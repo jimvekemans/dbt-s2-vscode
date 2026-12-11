@@ -16,6 +16,14 @@ impl Input {
         }
     }
 
+    /// The name of the call.
+    pub fn function(&self) -> &'static str {
+        match self {
+            Input::Ref(_) => "ref",
+            Input::Source { .. } => "source",
+        }
+    }
+
     /// As the file writes it, for the sentences of the report.
     pub fn describe(&self) -> String {
         match self {

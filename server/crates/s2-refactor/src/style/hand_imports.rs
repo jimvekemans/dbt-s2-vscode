@@ -107,7 +107,7 @@ fn find_in_render(
         let tag_text = model.text(tag).to_string();
         let Some(DbtTag {
             call: DbtCall::Plain(input),
-            trims: false,
+            trims,
         }) = read_dbt_tag(&tag_text)
         else {
             continue;
@@ -127,7 +127,14 @@ fn find_in_render(
             close: &close,
             head,
         };
-        let mut verdict = judge(model, &seen, macro_name);
+        let mut verdict = match trims {
+            true => HandVerdict::Left(format!(
+                "the call of `{}` trims the text around it: dbt S2 leaves the CTE `{}`",
+                input.function(),
+                plain_line(&name)
+            )),
+            false => judge(model, &seen, macro_name),
+        };
         if verdict == HandVerdict::Moves && is_defined_twice(model, &name) {
             let shown = plain_line(&name);
             verdict = HandVerdict::Left(format!(
@@ -229,10 +236,25 @@ fn holds_a_comment(model: &Model, def: TextSpan, tag: TextSpan) -> bool {
         TextSpan::new(tag.end, def.end),
     ]
     .iter()
-    .any(|part| {
-        let text = model.text(*part);
-        text.contains("--") || text.contains("/*") || text.contains("{#")
-    })
+    .any(|part| has_a_comment(model.text(*part)))
+}
+
+/// Whether the text has a comment outside quotes: `--`, `#`, `/* */` or `{# #}`.
+fn has_a_comment(text: &str) -> bool {
+    let mut quote: Option<char> = None;
+    let mut characters = text.chars().peekable();
+    while let Some(character) = characters.next() {
+        match (quote, character) {
+            (Some(open), found) if found == open => quote = None,
+            (Some(_), _) => {}
+            (None, '\'' | '"' | '`') => quote = Some(character),
+            (None, '#') => return true,
+            (None, '-') if characters.peek() == Some(&'-') => return true,
+            (None, '/') if characters.peek() == Some(&'*') => return true,
+            _ => {}
+        }
+    }
+    false
 }
 
 /// `select with (…) * from name` as the whole body of the CTE: the relation.
