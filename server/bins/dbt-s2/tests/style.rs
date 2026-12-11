@@ -432,3 +432,40 @@ fn style_out_refuses_a_folder_inside_the_project() {
     );
     assert!(!inside.exists());
 }
+
+/// What `case-over-if` made of the one model `name` of `edit/style/<name>.sql`, run
+/// through the binary on a copy of the vault in its cte style or in its macro style.
+fn run_case_over_if_of(name: &str, macro_style: bool) -> Vec<(String, Value)> {
+    let (ran, _) = run_style_on_copy(
+        name,
+        |project| {
+            let model = fixtures().join(format!("edit/style/{name}.sql"));
+            std::fs::copy(model, project.join(format!("models/marts/{name}.sql")))
+                .unwrap();
+            if macro_style {
+                let style = fixtures().join("edit/style/dbt_s2_macro.yml");
+                std::fs::copy(style, project.join("dbt_s2.yml")).unwrap();
+            }
+        },
+        &["--format", "json", name],
+    );
+    assert_eq!(ran.code, 0, "{}{}", ran.stdout, ran.stderr);
+    let output: Value = serde_json::from_str(&ran.stdout).unwrap();
+    let models = output["models"].as_array().unwrap();
+    assert_eq!(models.len(), 1, "{}", ran.stdout);
+    models[0]["left"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|place| place["rule"] == "case-over-if")
+        .map(|place| (place["rule"].to_string(), place["reason"].clone()))
+        .collect()
+}
+
+#[test]
+fn a_star_cte_that_reads_a_star_cte_gets_an_answer_and_not_a_crash() {
+    let named = run_case_over_if_of("star_named_probe", false);
+    assert_eq!(named.len(), 1, "{named:?}");
+    assert_eq!(run_case_over_if_of("star_plain_probe", false), named);
+    assert_eq!(run_case_over_if_of("star_call_probe", true), named);
+}

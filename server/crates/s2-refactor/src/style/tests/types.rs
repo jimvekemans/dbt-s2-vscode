@@ -1,10 +1,15 @@
 //! What the offline types of a model's values decide: which `char(n)` casts
 //! `cast-operator` writes, and which are for the author to decide.
 
-use super::pipeline::{apply, refactor, settings_of, style_vault, with_model};
+use super::pipeline::{
+    apply, macro_settings, refactor, settings_of, style_vault, with_model,
+};
 use crate::style::pipeline::FileOutcome;
+use crate::style::types::RenderTypes;
 use crate::tests::vault::Vault;
 use crate::{StyleRule, StyleSettings};
+use s2_lineage::SymbolKind;
+use s2_types::{TypeAnswer, WhyNot};
 
 /// The vault's settings with the structure rules off: a test of one rule reads its text.
 pub(crate) fn one_rule_settings(vault: &Vault) -> StyleSettings {
@@ -749,4 +754,283 @@ fn a_model_with_nothing_to_change_but_places_left_or_to_decide_says_so_and_has_a
         "{}",
         refactoring.report
     );
+}
+
+// ---- a column read through stars: bounded, and only from the select's own `from` -----------
+
+/// An import CTE, a star CTE that reads it, and `final`.
+const STAR_PROBE: &str = r#"with stg_orders as (
+    select * from {{ ref('stg_orders') }}
+),
+
+recent as (
+    select *
+    from stg_orders
+    where order_id >= 10
+),
+
+final as (
+    select
+        customer_id,
+        sum(if(status = 'open', amount, 0)) as open_amount
+    from recent
+    group by customer_id
+)
+
+select * from final
+"#;
+
+/// The same model in the macro style: the import call in place of the first CTE.
+const STAR_PROBE_IN_THE_MACRO_STYLE: &str = r#"{{
+    import_inputs(
+        [
+            {"input": "stg_customers"},
+            {"input": "stg_orders"},
+        ]
+    )
+}},
+
+recent as (
+    select *
+    from stg_orders
+    where order_id >= 10
+),
+
+final as (
+    select
+        customer_id,
+        sum(if(status = 'open', amount, 0)) as open_amount
+    from recent
+    group by customer_id
+)
+
+select * from final
+"#;
+
+const DECIMAL_BESIDE_AN_INTEGER: &str = "for a decimal beside an integer `case` returns a decimal of another precision than `if` does";
+
+/// What `case-over-if` made of a model: its places changed, and why it left the others.
+fn case_over_if_of(refactoring: &crate::FileRefactoring) -> (usize, Vec<String>) {
+    let made = refactoring
+        .changed_by_rule
+        .iter()
+        .filter(|rule| rule.rule == StyleRule::CaseOverIf)
+        .map(|rule| rule.places)
+        .sum();
+    let left = refactoring
+        .left_places
+        .iter()
+        .filter(|place| place.rule == Some(StyleRule::CaseOverIf))
+        .map(|place| place.reason.clone())
+        .collect();
+    (made, left)
+}
+
+/// `recent` with its columns named instead of the star.
+fn with_named_columns(model: &str) -> String {
+    model.replace(
+        "recent as (\n    select *\n",
+        "recent as (\n    select customer_id, status, amount, order_id\n",
+    )
+}
+
+#[test]
+fn a_star_cte_read_by_a_star_cte_gives_the_column_its_type() {
+    let vault = style_vault();
+    let settings = one_rule_settings(&vault);
+    let (starred, path) = with_model(&vault, "star_plain_probe", STAR_PROBE);
+    let (named, _) =
+        with_model(&vault, "star_plain_probe", &with_named_columns(STAR_PROBE));
+    let through_stars = case_over_if_of(&refactor(&starred, &path, &settings));
+    // `amount` is a decimal and `0` an integer: known through both stars, so the step is
+    // left for that reason, as it is when `recent` names its columns.
+    assert_eq!(
+        through_stars,
+        (0, vec![DECIMAL_BESIDE_AN_INTEGER.to_string()])
+    );
+    assert_eq!(
+        through_stars,
+        case_over_if_of(&refactor(&named, &path, &settings))
+    );
+}
+
+#[test]
+fn a_star_reads_only_the_relations_of_its_own_from() {
+    // `customers` comes after `orders`, and has no `status`: it is no source of `orders.*`.
+    let model = r#"with orders as (
+    select * from {{ ref('stg_orders') }}
+),
+
+customers as (
+    select * from {{ ref('stg_customers') }}
+)
+
+select cast(orders.status as char(10)) as s
+from orders
+"#;
+    let (vault, path) = with_model(&style_vault(), "own_from", model);
+    let refactoring = refactor(&vault, &path, &one_rule_settings(&vault));
+    assert!(
+        apply(&vault, &path, &refactoring)
+            .contains("orders.status :> varchar(10) as s"),
+        "{}",
+        refactoring.report
+    );
+}
+
+#[test]
+fn an_import_cte_followed_by_a_star_cte_does_not_loop() {
+    let vault = style_vault();
+    for (model, settings) in [
+        (STAR_PROBE, settings_of(&vault)),
+        (STAR_PROBE_IN_THE_MACRO_STYLE, macro_settings()),
+    ] {
+        let (starred, path) = with_model(&vault, "star_probe", model);
+        let (named, _) = with_model(&vault, "star_probe", &with_named_columns(model));
+        let through_stars = case_over_if_of(&refactor(&starred, &path, &settings));
+        assert_eq!(
+            through_stars,
+            (0, vec![DECIMAL_BESIDE_AN_INTEGER.to_string()]),
+            "{model}"
+        );
+        assert_eq!(
+            through_stars,
+            case_over_if_of(&refactor(&named, &path, &settings)),
+            "{model}"
+        );
+    }
+}
+
+#[test]
+fn a_cte_named_like_the_table_it_reads_does_not_loop() {
+    // `stg_customers` is a CTE named like a model of the project, and reads the CTE
+    // `stg_orders`, which is named like the table it reads.
+    let model = r#"with stg_orders as (
+    select * from {{ ref('stg_orders') }}
+),
+
+stg_customers as (
+    select * from stg_orders
+)
+
+select if(stg_customers.status = 'x', stg_customers.status, 'none') as s
+from stg_customers
+"#;
+    let (vault, path) = with_model(&style_vault(), "named_like", model);
+    let refactoring = refactor(&vault, &path, &one_rule_settings(&vault));
+    assert_eq!(
+        case_over_if_of(&refactoring),
+        (1, Vec::new()),
+        "{}",
+        refactoring.report
+    );
+}
+
+#[test]
+fn a_chain_of_star_ctes_longer_than_the_bound_is_not_known_and_does_not_crash() {
+    let mut model =
+        "with c0 as (\n    select * from {{ ref('stg_orders') }}\n)".to_string();
+    for link in 1..=60 {
+        model.push_str(&format!(
+            ",\n\nc{link} as (\n    select * from c{}\n)",
+            link - 1
+        ));
+    }
+    model.push_str("\n\nselect cast(c60.status as char(10)) as s\nfrom c60\n");
+    let (vault, path) = with_model(&style_vault(), "long_chain", &model);
+    let refactoring = refactor(&vault, &path, &one_rule_settings(&vault));
+    let decide: Vec<&str> = refactoring
+        .decide_places
+        .iter()
+        .map(|place| place.what.as_str())
+        .collect();
+    assert_eq!(
+        decide,
+        [
+            "`cast(… as char(10))` is `… :> varchar(10)` but for a float or a double, and the type of this value is not known offline"
+        ],
+        "{}",
+        refactoring.report
+    );
+    // A chain within the bound is followed to its end.
+    let short = model.split(",\n\nc11 as").next().unwrap().to_string()
+        + "\n\nselect cast(c10.status as char(10)) as s\nfrom c10\n";
+    let (vault, path) = with_model(&style_vault(), "short_chain", &short);
+    let refactoring = refactor(&vault, &path, &one_rule_settings(&vault));
+    assert!(
+        apply(&vault, &path, &refactoring).contains("c10.status :> varchar(10) as s"),
+        "{}",
+        refactoring.report
+    );
+}
+
+#[test]
+fn a_recursive_cte_that_reads_itself_does_not_loop() {
+    let model = r#"with recursive r as (
+    select * from r
+)
+
+select cast(r.status as char(10)) as s
+from r
+"#;
+    let (vault, path) = with_model(&style_vault(), "reads_itself", model);
+    let refactoring = refactor(&vault, &path, &one_rule_settings(&vault));
+    let decide: Vec<&str> = refactoring
+        .decide_places
+        .iter()
+        .map(|place| place.what.as_str())
+        .collect();
+    assert_eq!(
+        decide,
+        [
+            "`cast(… as char(10))` is `… :> varchar(10)` but for a float or a double, and the type of this value is not known offline"
+        ],
+        "{}",
+        refactoring.report
+    );
+}
+
+#[test]
+fn two_ctes_that_name_each_other_do_not_loop() {
+    // The trace never reads a CTE defined after the one that reads it, so the cycle is
+    // made by hand: the read of `stg_orders` in `a` becomes a read of `b`, which reads `a`.
+    let model = r#"with a as (
+    select * from {{ ref('stg_orders') }}
+),
+
+b as (
+    select * from a
+)
+
+select cast(b.status as char(10)) as s
+from b
+"#;
+    let (vault, path) = with_model(&style_vault(), "each_other", model);
+    let world = vault.world();
+    let mut view = world.find_view_of_file(Path::new(&path)).expect("a view");
+    let render = &mut view.renders[0];
+    let defined_at = render
+        .symbols
+        .iter()
+        .find_map(|symbol| match (symbol.kind, symbol.name.as_str()) {
+            (SymbolKind::Cte, "b") => symbol.targets.first().cloned(),
+            _ => None,
+        })
+        .expect("the read of b");
+    let read_of_the_table = render
+        .symbols
+        .iter_mut()
+        .find(|symbol| symbol.kind == SymbolKind::Relation)
+        .expect("the read of the table");
+    read_of_the_table.kind = SymbolKind::Cte;
+    read_of_the_table.name = "b".to_string();
+    read_of_the_table.targets = vec![defined_at];
+    let types = RenderTypes {
+        render,
+        project: &world.project.lineage,
+    };
+    let written = "b.status";
+    let start = render.compiled.as_str().find(written).expect("the cast");
+    let answer = types.infer_at(TextSpan::new(start, start + written.len()));
+    assert_eq!(answer, TypeAnswer::NotKnown(WhyNot::ColumnTypeNotKnown));
 }
