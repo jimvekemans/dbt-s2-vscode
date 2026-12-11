@@ -26,7 +26,8 @@
 #                                  # changes), offline; then scratch SQL on other targets of the
 #                                  # profile (the question, ref per target, per file, offline); then Shift+Enter on
 #                                  # a file outside the window, a selection, a file with a refused and a failing
-#                                  # statement, and a cancel, in a repository of three projects: 39 steps.
+#                                  # statement, and a cancel, in a repository of three projects; a restart that resumes
+#                                  # live, Go Offline during a restart, a restart that waits for a run: 43 steps.
 #   server/scripts/fixture-warehouse.sh run --as dev -- scripts/e2e.sh running
 #                                  # running dbt from the editor on a copy of fixtures/edit/running/shop:
 #                                  # a failing build, test problems, Ctrl+C, Show Runs, the question

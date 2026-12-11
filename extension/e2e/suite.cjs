@@ -1966,9 +1966,14 @@ async function liveChecks() {
     check(notices.length === 0, `notices: ${JSON.stringify(notices)}`);
     await sleep(500);
     const shotName = shot("39 offline after the restart");
-    // The user's own Go Live works as before: the yes was kept, so nothing is asked.
+    // The user's own Go Live works as before: the yes was kept, so nothing is asked. The columns were read in step 33,
+    // so no report opens.
     await openLoose(file);
-    await goLiveHere(a);
+    void vscode.commands.executeCommand("dbtS2.goLive");
+    await waitFor(async () => {
+      if (await dialogShown()) throw new Error("Go Live asked again");
+      return a.status?.connection.phase === "live";
+    }, 120000, "a to be live after Go Live");
     check(a.status.connection.target === "default", `live on ${a.status.connection.target}`);
     return { whenOffline, phases: [...phases], status, restarts: api.projects.restarts.length - restartsBefore, shot: shotName };
   });
