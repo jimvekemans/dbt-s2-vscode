@@ -760,3 +760,63 @@ fn a_model_that_does_not_compile_says_why() {
 fn the_rules_table_is_the_table_of_the_golden_texts() {
     assert_eq!(StyleRule::describe_table(), golden("rules", 0));
 }
+
+/// The first of two `<>` written as `=`: another condition.
+fn change_the_first_condition(
+    rule: StyleRule,
+    places: &mut [crate::style::place::Place],
+) {
+    if rule == StyleRule::NotEqual && places.len() > 1 {
+        places[0].fixes[0].edits[0].text = "=".to_string();
+    }
+}
+
+#[test]
+fn a_place_that_fails_alone_is_named_when_the_others_of_its_rule_are_made() {
+    let model = "select o.order_id\nfrom {{ ref('stg_orders') }} as o\nwhere o.status <> 'cancelled'\n  and o.order_id <> 3\n";
+    let (vault, path) = with_model(&style_vault(), "two_conditions", model);
+    let settings = super::types::one_rule_settings(&vault);
+    let made = refactor(&vault, &path, &settings);
+    assert_eq!(
+        apply(&vault, &path, &made),
+        model.replace("<>", "!="),
+        "untampered, both are made: {}",
+        made.report
+    );
+    let switched_off = BTreeSet::new();
+    let options = StyleOptions {
+        settings: &settings,
+        switched_off: &switched_off,
+        connectivity: Connectivity::Offline,
+    };
+    let refactoring = crate::style::pipeline::refactor_file_tampered(
+        &vault.world(),
+        Path::new(&path),
+        &options,
+        change_the_first_condition,
+    );
+    assert_eq!(
+        apply(&vault, &path, &refactoring),
+        "select o.order_id\nfrom {{ ref('stg_orders') }} as o\nwhere o.status <> 'cancelled'\n  and o.order_id != 3\n",
+        "{}",
+        refactoring.report
+    );
+    let left: Vec<(Option<StyleRule>, u64, &str)> = refactoring
+        .left_places
+        .iter()
+        .map(|place| (place.rule, place.line, place.reason.as_str()))
+        .collect();
+    assert_eq!(
+        left,
+        [(
+            Some(StyleRule::NotEqual),
+            3,
+            "this place was not changed: after the change the SQL did not parse to the same tree"
+        )]
+    );
+    assert!(
+        refactoring.report.contains("Left as it was (1)"),
+        "{}",
+        refactoring.report
+    );
+}

@@ -127,7 +127,13 @@ fn find_in_render(
             close: &close,
             head,
         };
-        let verdict = judge(model, &seen, macro_name);
+        let mut verdict = judge(model, &seen, macro_name);
+        if verdict == HandVerdict::Moves && is_defined_twice(model, &name) {
+            let shown = plain_line(&name);
+            verdict = HandVerdict::Left(format!(
+                "the name `{shown}` is defined a second time inside this model: dbt S2 leaves the CTE `{shown}`"
+            ));
+        }
         imports.push(HandImport {
             name,
             name_at,
@@ -140,6 +146,21 @@ fn find_in_render(
         });
     }
     imports
+}
+
+/// Whether a CTE of the name is defined more than once in the model, at any depth: a read
+/// of the name can then be a read of the other.
+pub(crate) fn is_defined_twice(model: &Model, name: &str) -> bool {
+    let name = name.to_lowercase();
+    model.reads.iter().any(|render| {
+        render
+            .tree
+            .cte_names
+            .iter()
+            .filter(|defined| **defined == name)
+            .count()
+            > 1
+    })
 }
 
 /// Whether a `select` has an option between `select` and `*`.

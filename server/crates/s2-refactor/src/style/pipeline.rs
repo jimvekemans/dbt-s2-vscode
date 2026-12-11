@@ -187,6 +187,16 @@ pub(super) struct State {
     pub(super) renders: Vec<CompiledRender>,
 }
 
+/// A place that failed its own proof while others of its rule were made.
+struct Unproven {
+    rule: StyleRule,
+    /// Which of the places of the rule that are left and could be made, counted in the
+    /// order of the file.
+    nth: usize,
+    line: u64,
+    reason: String,
+}
+
 pub(super) struct Run<'a, 'w> {
     pub(super) world: &'a World<'w>,
     pub(super) view: &'a ModelView<'w>,
@@ -197,6 +207,9 @@ pub(super) struct Run<'a, 'w> {
     pub(super) state: State,
     applied: Vec<AppliedRule>,
     dropped: Vec<LeftPlace>,
+    /// Places of a step that others of the step were made without: they failed their
+    /// own proof.
+    unproven: Vec<Unproven>,
     /// The text `verify_change_set` last proved to return what the file returns.
     proven_text: Option<String>,
     /// The last text traced, for the rules that read names, columns and types.
@@ -490,6 +503,7 @@ impl<'a, 'w> Run<'a, 'w> {
             state: State { text, renders },
             applied: Vec::new(),
             dropped: Vec::new(),
+            unproven: Vec::new(),
             proven_text: None,
             traced: RefCell::new(None),
             excluded: BTreeSet::new(),
@@ -655,11 +669,9 @@ impl<'a, 'w> Run<'a, 'w> {
 
     /// One round of a step; whether it made something.
     fn apply_round(&mut self, rule: StyleRule) -> bool {
-        let places: Vec<Place> = self
-            .find(rule, &self.state)
-            .into_iter()
-            .filter(|place| place.is_rewritten() && self.can_prove_types(place))
-            .collect();
+        // Each round finds again the places that are left.
+        self.unproven.retain(|left| left.rule != rule);
+        let places = self.find_makeable(rule, &self.state);
         #[cfg(test)]
         let places = self.tampered(rule, places);
         if places.is_empty() {
@@ -678,6 +690,14 @@ impl<'a, 'w> Run<'a, 'w> {
                 false
             }
         }
+    }
+
+    /// The places of the rule in `state` that a step can make.
+    fn find_makeable(&self, rule: StyleRule, state: &State) -> Vec<Place> {
+        self.find(rule, state)
+            .into_iter()
+            .filter(|place| place.is_rewritten() && self.can_prove_types(place))
+            .collect()
     }
 
     /// Whether the type of the place's result can be proven: offline by the place's own
@@ -735,7 +755,8 @@ impl<'a, 'w> Run<'a, 'w> {
         });
     }
 
-    /// Makes the places, or the ones among them that prove, as one change of the text.
+    /// Makes the places, or the ones among them that prove, as one change of the text; the
+    /// others are named with the reason of their own proof.
     fn try_places(
         &mut self,
         rule: StyleRule,
@@ -748,21 +769,32 @@ impl<'a, 'w> Run<'a, 'w> {
         if places.len() < 2 {
             return Err(reason);
         }
-        let proven: Vec<Place> = places
-            .iter()
-            .filter(|place| self.can_prove(rule, std::slice::from_ref(place)))
-            .cloned()
-            .collect();
-        match proven.is_empty() {
-            true => Err(reason),
-            false => self.try_together(rule, &proven),
+        let mut proven: Vec<Place> = Vec::new();
+        let mut unproven: Vec<Unproven> = Vec::new();
+        for place in places {
+            match self.prove_alone(rule, place) {
+                Ok(()) => proven.push(place.clone()),
+                Err(why) => unproven.push(Unproven {
+                    rule,
+                    nth: unproven.len(),
+                    line: place.line,
+                    reason: format!("{STEP_NOT_CHANGED}: {}", why.describe()),
+                }),
+            }
         }
+        if proven.is_empty() {
+            return Err(reason);
+        }
+        let applied = self.try_together(rule, &proven)?;
+        self.unproven.extend(unproven);
+        Ok(applied)
     }
 
-    fn can_prove(&self, rule: StyleRule, places: &[Place]) -> bool {
+    fn prove_alone(&self, rule: StyleRule, place: &Place) -> Result<(), DropReason> {
+        let places = std::slice::from_ref(place);
         let text = apply_places(&self.state.text, places);
         self.prove_step(rule, &gather_introduced(places), &text)
-            .is_ok()
+            .map(|_| ())
     }
 
     fn try_together(
@@ -1060,6 +1092,11 @@ impl<'a, 'w> Run<'a, 'w> {
             .iter()
             .map(|dropped| self.place_in_final_text(dropped))
             .collect();
+        left.extend(
+            self.unproven
+                .iter()
+                .map(|unproven| self.place_of_unproven(unproven)),
+        );
         for rule in self.options.order_steps() {
             if !self.options.is_wanted(rule, &self.allowed) {
                 continue;
@@ -1080,6 +1117,19 @@ impl<'a, 'w> Run<'a, 'w> {
         }
         left.sort_by_key(|place| place.line);
         left
+    }
+
+    /// A place that failed its own proof, by the line it has in the text the steps left.
+    fn place_of_unproven(&self, unproven: &Unproven) -> LeftPlace {
+        let line = self
+            .find_makeable(unproven.rule, &self.state)
+            .get(unproven.nth)
+            .map_or(unproven.line, |place| place.line);
+        LeftPlace {
+            rule: Some(unproven.rule),
+            line,
+            reason: unproven.reason.clone(),
+        }
     }
 
     /// A dropped step by the line its first place has in the text the steps left.

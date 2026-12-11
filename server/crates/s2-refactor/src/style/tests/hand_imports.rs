@@ -583,3 +583,90 @@ fn a_removal_takes_only_white_space_the_cte_and_its_comma() {
     }
     assert!(removals >= 10, "{removals} removals were looked at");
 }
+
+/// An import CTE `o`, and a nested `with` that defines `o` again.
+const NESTED_SAME_NAME: &str = r#"with o as (
+    select * from {{ ref('stg_orders') }}
+),
+
+final as (
+    select o.customer_id, count(*) as order_count
+    from o
+    where o.order_id in (
+        with o as (
+            select order_id from {{ ref('stg_orders') }} where status = 'open'
+        )
+        select order_id from o
+    )
+    group by o.customer_id
+)
+
+select * from final
+"#;
+
+#[test]
+fn an_import_cte_whose_name_is_defined_again_inside_the_model_is_left_and_named() {
+    let (after, refactoring) = imports_of(
+        &style_vault(),
+        "nested_same_name",
+        NESTED_SAME_NAME,
+        &macro_settings(),
+    );
+    // The inner `ref` still reads the call; the CTE `o` and the reads of it stay.
+    let expected = r#"{{
+    import_inputs(
+        [
+            {"input": "stg_orders"},
+        ]
+    )
+}},
+
+o as (
+    select * from {{ ref('stg_orders') }}
+),
+
+final as (
+    select o.customer_id, count(*) as order_count
+    from o
+    where o.order_id in (
+        with o as (
+            select order_id from stg_orders where status = 'open'
+        )
+        select order_id from o
+    )
+    group by o.customer_id
+)
+
+select * from final
+"#;
+    assert_eq!(after, expected, "{}", refactoring.report);
+    let line = line_of(&after, "o as (");
+    assert_eq!(
+        left_lines(&refactoring),
+        [format!(
+            "line {line:<4} imports-first     the name `o` is defined a second time inside this model: dbt S2 leaves the CTE `o`"
+        )]
+    );
+}
+
+#[test]
+fn the_report_of_a_second_run_names_the_same_places_left() {
+    let vault = style_vault();
+    let (after, first) = imports_of(
+        &vault,
+        "nested_same_name",
+        NESTED_SAME_NAME,
+        &macro_settings(),
+    );
+    let (again, second) =
+        imports_of(&vault, "nested_same_name", &after, &macro_settings());
+    assert_eq!(again, after);
+    assert_eq!(
+        second.outcome,
+        FileOutcome::NothingToDo,
+        "{}",
+        second.report
+    );
+    assert_eq!(left_lines(&first).len(), 1, "{}", first.report);
+    assert_eq!(left_lines(&second), left_lines(&first));
+}

@@ -9,7 +9,7 @@ use super::candidates::{Chain, Rewrite};
 use super::dbt_call::{DbtCall, Input, read_dbt_tag};
 use super::hand_imports::{
     CtesBegin, HandImport, HandVerdict, find_hand_imports, find_written_ctes,
-    plan_removals, settle_gaps,
+    is_defined_twice, plan_removals, settle_gaps,
 };
 use super::import_call::{
     After, Call, ListShape, NewCall, NotKnown, add_entries, find_call_tags, read_call,
@@ -126,6 +126,7 @@ pub(crate) fn find_imports_first(model: &Model) -> Vec<Place> {
         .into_iter()
         .filter(|import| {
             !freed.contains(&(import.called.to_lowercase(), import.relation.clone()))
+                && !is_defined_twice(model, &import.called)
         })
         .collect();
     let mut plans = plan_reads(model, &reads, &existing, &freed);
