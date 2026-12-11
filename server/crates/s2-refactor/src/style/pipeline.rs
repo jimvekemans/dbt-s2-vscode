@@ -21,7 +21,8 @@ use super::house::{Likeness, compare_apart_from_comments, compare_in_house_form}
 use super::house_expressions::has_a_house_form;
 use super::messages::{
     Applied, NOT_A_MODEL_MESSAGE, applied_message, describe_count,
-    not_compiling_message, nothing_proven_message, nothing_to_do_message,
+    not_compiling_message, nothing_changed_message, nothing_proven_message,
+    nothing_to_do_message,
 };
 use super::place::Place;
 use super::project_file::StyleSettings;
@@ -984,8 +985,13 @@ impl<'a, 'w> Run<'a, 'w> {
     /// were dropped.
     fn answer_without_changes(&self, name: &str, facts: Facts) -> FileRefactoring {
         let dropped_something = !self.dropped.is_empty();
+        let (left, to_decide) = (facts.left.len(), facts.to_decide.len());
         let (outcome, message) = match dropped_something {
             true => (FileOutcome::NothingProven, nothing_proven_message(name)),
+            false if left + to_decide > 0 => (
+                FileOutcome::NothingToDo,
+                nothing_changed_message(name, left, to_decide),
+            ),
             false => (FileOutcome::NothingToDo, nothing_to_do_message(name)),
         };
         let has_something_to_say =

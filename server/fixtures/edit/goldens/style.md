@@ -385,7 +385,8 @@ avoid_functions: str_to_date use to_date because its result is a binary type
 
 A model that already follows the style, a file that is no model, and a model the project does
 not compile are answered with the messages above and no report. *Show Report* is offered
-with `Nothing was changed … no change could be proven safe.` only.
+with `Nothing was changed …`: when no change could be proven safe, and when places were
+left or are for you to decide (section "nothing changed, left or to decide").
 
 ## report of a project's decision
 
@@ -419,4 +420,22 @@ For you to decide (3, also in Problems)
 
 ```
 Refactored order_checks.sql: 4 changes by 4 rules. It returns the same 5 columns from the same inputs. 3 things are left for you to decide (Problems).
+```
+
+## nothing changed, left or to decide
+
+What *Refactor File* says when it changes nothing but places were left as they were or are for
+you to decide, with *Show Report*: three left and two to decide; one of each; only to decide.
+A part that is 0 is left out; with neither, the model already follows the house style.
+
+```
+Nothing was changed in customer_orders.sql: 3 places are left as they were, 2 are for you to decide.
+```
+
+```
+Nothing was changed in customer_orders.sql: 1 place is left as it was, 1 is for you to decide.
+```
+
+```
+Nothing was changed in customer_orders.sql: 2 places are for you to decide.
 ```

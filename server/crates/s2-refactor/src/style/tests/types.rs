@@ -700,3 +700,53 @@ fn a_rewrite_that_changes_a_join_condition_is_dropped_and_named() {
         [(Some(StyleRule::JoinUsing), NOT_THE_SAME_TREE)]
     );
 }
+
+// ---- nothing changed, but places left or to decide --------------------------------------
+
+#[test]
+fn nothing_changed_says_how_many_places_were_left_and_are_to_decide_in_the_golden_words()
+ {
+    use super::golden::golden;
+    use crate::style::messages::nothing_changed_message;
+    let section = "nothing changed, left or to decide";
+    assert_eq!(
+        nothing_changed_message("customer_orders.sql", 3, 2),
+        golden(section, 0)
+    );
+    assert_eq!(
+        nothing_changed_message("customer_orders.sql", 1, 1),
+        golden(section, 1)
+    );
+    assert_eq!(
+        nothing_changed_message("customer_orders.sql", 0, 2),
+        golden(section, 2)
+    );
+}
+
+#[test]
+fn a_model_with_nothing_to_change_but_places_left_or_to_decide_says_so_and_has_a_report()
+ {
+    let (vault, path) = with_model(
+        &style_vault(),
+        "nothing_made",
+        "select {{ upper_status('o.status') }} as shout,\n       length(o.status) as l\nfrom {{ ref('stg_orders') }} as o\n",
+    );
+    let refactoring = refactor(&vault, &path, &one_rule_settings(&vault));
+    assert_eq!(refactoring.outcome, FileOutcome::NothingToDo);
+    assert_eq!(
+        refactoring.message,
+        "Nothing was changed in nothing_made.sql: 1 place is left as it was, 1 is for you to decide."
+    );
+    assert!(
+        refactoring.report.contains("Left as it was (1)"),
+        "{}",
+        refactoring.report
+    );
+    assert!(
+        refactoring
+            .report
+            .contains("For you to decide (1, also in Problems)"),
+        "{}",
+        refactoring.report
+    );
+}

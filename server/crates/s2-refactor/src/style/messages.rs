@@ -70,6 +70,29 @@ pub(crate) fn nothing_to_do_message(file: &str) -> String {
     format!("{file} already follows the house style.")
 }
 
+/// Nothing was changed, but places were left as they were or are for the author to decide;
+/// a part that is 0 is left out.
+pub(crate) fn nothing_changed_message(
+    file: &str,
+    left: usize,
+    to_decide: usize,
+) -> String {
+    let left_part = match left {
+        0 => None,
+        1 => Some("1 place is left as it was".to_string()),
+        many => Some(format!("{many} places are left as they were")),
+    };
+    let decide_part = match (to_decide, left_part.is_some()) {
+        (0, _) => None,
+        (1, true) => Some("1 is for you to decide".to_string()),
+        (many, true) => Some(format!("{many} are for you to decide")),
+        (1, false) => Some("1 place is for you to decide".to_string()),
+        (many, false) => Some(format!("{many} places are for you to decide")),
+    };
+    let parts: Vec<String> = left_part.into_iter().chain(decide_part).collect();
+    format!("Nothing was changed in {file}: {}.", parts.join(", "))
+}
+
 pub(crate) fn nothing_proven_message(file: &str) -> String {
     format!("Nothing was changed in {file}: no change could be proven safe.")
 }
