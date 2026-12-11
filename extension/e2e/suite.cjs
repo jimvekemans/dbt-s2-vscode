@@ -1935,6 +1935,44 @@ async function liveChecks() {
     return { before: fresh, after: stale, header, rerunAgain: again, shot: staleShot };
   });
 
+  await step("39 Go Offline while dbt S2 restarts the server of a live project: it stays offline, and Go Live afterwards goes live", async () => {
+    const a = api.projects.all().find((s) => s.projectDir === projectDir("a"));
+    check(a?.status?.connection.phase === "live", `a is ${a?.status?.connection.phase} before`);
+    const folder = path.join(extra, "elsewhere3");
+    fs.mkdirSync(folder, { recursive: true });
+    const file = path.join(folder, "offline.sql");
+    fs.writeFileSync(file, "select order_id from {{ ref('stg_orders') }} order by order_id;\n");
+    await clearNotifications();
+    const restartsBefore = api.projects.restarts.length;
+    const ed = await openLoose(file);
+    check(api.projects.routeFor(ed.document).server === a, "the file does not go to a");
+    await waitFor(() => api.projects.restarts.length > restartsBefore, 20000, "the restart of a");
+    // Before the restarted server has read the project: the resume waits for that read.
+    const whenOffline = { serverRunning: a.running, phase: a.status?.phase ?? "not started yet" };
+    check(whenOffline.phase !== "ready", "a was read before Go Offline");
+    await vscode.commands.executeCommand("dbtS2.goOffline");
+    await waitFor(() => a.status?.phase === "ready", 120000, "a to be read again");
+    // Step 37 is live again within a second of the read; five seconds without it.
+    const phases = new Set();
+    for (const until = Date.now() + 5000; Date.now() < until; ) {
+      phases.add(a.status?.connection.phase);
+      if (await dialogShown()) throw new Error("a question was asked");
+      await sleep(100);
+    }
+    check(!phases.has("live") && !phases.has("connecting"), `a came live by itself: ${JSON.stringify([...phases])}`);
+    const status = await statusBarText();
+    check(/offline/.test(status), `the status bar reads ${status}`);
+    const notices = await notifications();
+    check(notices.length === 0, `notices: ${JSON.stringify(notices)}`);
+    await sleep(500);
+    const shotName = shot("39 offline after the restart");
+    // The user's own Go Live works as before: the yes was kept, so nothing is asked.
+    await openLoose(file);
+    await goLiveHere(a);
+    check(a.status.connection.target === "default", `live on ${a.status.connection.target}`);
+    return { whenOffline, phases: [...phases], status, restarts: api.projects.restarts.length - restartsBefore, shot: shotName };
+  });
+
   await step("17 closing VS Code (checked after exit: no dbt-s2 server left)", async () => ({ servers: api.projects.all().length }));
 }
 

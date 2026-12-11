@@ -18,6 +18,7 @@ import {
   syncNotice,
   withConsent,
 } from "../src/liveText";
+import { LiveBeforeRestart } from "../src/restarts";
 
 // Runs as out/test/live.test.mjs.
 const MESSAGES = fileURLToPath(new URL("../../../server/fixtures/live/goldens/messages.md", import.meta.url));
@@ -202,4 +203,56 @@ test("a_restart_goes_live_again_only_where_the_user_said_yes", () => {
   assert.deepEqual(resumeDecision([], { ...ready, target: "nightly" }, "shop", "default", "nightly"), { kind: "other-target" });
   // The target it was live on is unknown: it is not resumed.
   assert.deepEqual(resumeDecision(accepted, ready, "shop", null, "default"), { kind: "other-target" });
+});
+
+test("a_was_live_note_is_taken_once_by_the_restart_that_set_it", () => {
+  const notes = new LiveBeforeRestart();
+  const restart = notes.restartBegins("/w/shop", "default");
+  assert.notEqual(restart, undefined);
+  const other = notes.restartBegins("/w/stock", "nightly");
+  assert.deepEqual(notes.take("/w/shop", restart!), { liveOn: "default" });
+  assert.equal(notes.take("/w/shop", restart!), undefined, "taken a second time");
+  // Another project's restart cannot take it either.
+  assert.equal(notes.take("/w/shop", other!), undefined);
+  assert.deepEqual(notes.take("/w/stock", other!), { liveOn: "nightly" });
+});
+
+test("a_restart_after_the_user_went_offline_does_not_bring_the_project_live", () => {
+  const notes = new LiveBeforeRestart();
+  // Live on default; dbt S2 restarts the server, and its resume cannot start (Sync Catalog held the project).
+  const first = notes.restartBegins("/w/shop", "default");
+  notes.take("/w/shop", first!);
+  // The user goes offline. Later dbt S2 restarts the server again, for a file in a new folder.
+  const second = notes.restartBegins("/w/shop", undefined);
+  assert.equal(second, undefined, "a restart of a project that is offline owes it no connection");
+  assert.equal(notes.take("/w/shop", first!), undefined);
+  // A restart that began while live, then one while offline: the second cannot read the note of the first.
+  const live = notes.restartBegins("/w/shop", "default");
+  const offline = notes.restartBegins("/w/shop", undefined);
+  assert.equal(offline, undefined);
+  assert.deepEqual(notes.take("/w/shop", live!), { liveOn: "default" });
+});
+
+test("going_live_going_offline_or_restarting_by_hand_cancels_a_pending_resume", () => {
+  const notes = new LiveBeforeRestart();
+  const restart = notes.restartBegins("/w/shop", "default");
+  // While the restarted server reads the project, the user acts on the connection.
+  notes.userActed("/w/shop");
+  assert.equal(notes.take("/w/shop", restart!), undefined, "the resume still found its note");
+  // Only that project's resume is cancelled.
+  const shop = notes.restartBegins("/w/shop", "default");
+  const stock = notes.restartBegins("/w/stock", "default");
+  notes.userActed("/w/stock");
+  assert.deepEqual(notes.take("/w/shop", shop!), { liveOn: "default" });
+  assert.equal(notes.take("/w/stock", stock!), undefined);
+});
+
+test("a_restart_that_fails_leaves_no_note", () => {
+  const notes = new LiveBeforeRestart();
+  const failed = notes.restartBegins("/w/shop", "default");
+  // The restart rejected: its note is taken and dropped, so the next restart finds none.
+  notes.take("/w/shop", failed!);
+  const next = notes.restartBegins("/w/shop", undefined);
+  assert.equal(next, undefined);
+  assert.equal(notes.take("/w/shop", failed!), undefined);
 });

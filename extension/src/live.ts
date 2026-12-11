@@ -52,9 +52,7 @@ export class LiveMode implements vscode.Disposable {
       vscode.commands.registerCommand("dbtS2.goLive", () => this.withServer((s) => this.goLive(s))),
       vscode.commands.registerCommand("dbtS2.goOffline", () => this.withServer((s) => this.goOffline(s))),
       vscode.commands.registerCommand("dbtS2.syncCatalog", () => this.withServer((s) => this.syncCatalog(s))),
-      projects.onDidRestart(({ server, liveOn }) => {
-        if (liveOn !== undefined) void this.resumeLive(server, liveOn);
-      }),
+      projects.onDidRestart(({ server, restart }) => void this.resumeLive(server, restart)),
     );
   }
 
@@ -81,6 +79,7 @@ export class LiveMode implements vscode.Disposable {
   }
 
   private async goLive(server: ProjectServer): Promise<void> {
+    this.projects.userActedOnConnection(server);
     let target: ConnectionTarget;
     try {
       target = await server.request<ConnectionTarget>(CONNECTION_TARGET);
@@ -97,14 +96,22 @@ export class LiveMode implements vscode.Disposable {
     await this.connect(server, target, Report.Show);
   }
 
-  /** A project that was live on `liveOn` when dbt S2 restarted its server is live again on it where the user said yes to; nothing else comes live. */
-  private async resumeLive(server: ProjectServer, liveOn: string | null): Promise<void> {
+  /**
+   * A project that was live when dbt S2 restarted its server (`restart`) is live again on the same target where the user
+   * said yes to; nothing else comes live.
+   */
+  private async resumeLive(server: ProjectServer, restart: number): Promise<void> {
+    // No live action is held while the project is read: the user's Go live, Go offline or Sync go ahead, and the first two cancel this.
+    const read = await this.waitUntilRead(server);
+    const owed = this.projects.takeLiveBeforeRestart(server, restart);
+    if (!owed) return;
+    if (!read) return this.log(server, "stays offline after the restart: the project was not read.");
+    // Busy means the user is acting on the connection: the note is taken, so nothing resumes it later.
     await this.once(server, async () => {
       try {
-        if (!(await this.waitUntilRead(server))) return this.log(server, "stays offline after the restart: the project was not read.");
         if (server.status?.connection.phase === "live") return;
         const target = await server.request<ConnectionTarget>(CONNECTION_TARGET);
-        const decision = resumeDecision(this.globalState.get<string[]>(CONSENTS, []), target, server.name, liveOn, server.status?.connection.target ?? null);
+        const decision = resumeDecision(this.globalState.get<string[]>(CONSENTS, []), target, server.name, owed.liveOn, server.status?.connection.target ?? null);
         if (decision.kind === "other-target") return;
         if (decision.kind === "stay-offline") {
           this.log(server, decision.message);
@@ -114,8 +121,6 @@ export class LiveMode implements vscode.Disposable {
         if (target.kind === "ready") await this.connect(server, target, Report.Quiet);
       } catch (error) {
         this.log(server, `stays offline after the restart: ${messageOf(error)}`);
-      } finally {
-        this.projects.forgetLiveBeforeRestart(server);
       }
     });
   }
@@ -217,6 +222,9 @@ export class LiveMode implements vscode.Disposable {
   }
 
   private async goOffline(server: ProjectServer): Promise<void> {
+    this.projects.userActedOnConnection(server);
+    // While dbt S2 restarts it, a server holds no connection: going offline is done.
+    if (!server.running) return this.log(server, "offline.");
     try {
       await server.request(GO_OFFLINE);
       this.log(server, "offline.");

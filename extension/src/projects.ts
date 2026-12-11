@@ -40,6 +40,7 @@ import { DISABLED_RULES_SETTING } from "./lintText";
 import { PanelTabs } from "./panelTabs";
 import { PROJECT_YAML_TO_SERVER, regionFolders, routeOf, syncFilters, type DocumentPlace, type ProjectPlace, type Route, type SyncFilter } from "./scratch";
 import { prepareVsCodePreview } from "./renamePreview";
+import { LiveBeforeRestart } from "./restarts";
 import { chooseServerPath } from "./serverPath";
 import { isProjectFolderEvent } from "./watch";
 
@@ -542,11 +543,10 @@ export class Projects implements vscode.Disposable {
   readonly restarts: { project: string; why: string; detail?: string }[] = [];
   /** Projects whose pending restart is for their selector: it is dropped when the selector is as it was started with. */
   private readonly selectorPending = new Set<string>();
-  /** Projects that were live when dbt S2 restarted their server, until they are live again or stay offline. */
-  private readonly liveBeforeRestart = new Map<string, string | null>();
-  /** `liveOn`: the target the project was live on before the restart; undefined when it was not live. */
-  private readonly restartedEvent = new vscode.EventEmitter<{ server: ProjectServer; liveOn: string | null | undefined }>();
-  /** dbt S2 restarted a server by itself (not the user's Restart Server, not a crash); it is started again. */
+  private readonly liveBeforeRestart = new LiveBeforeRestart();
+  /** `restart`: the number its resume takes the "was live" note with. */
+  private readonly restartedEvent = new vscode.EventEmitter<{ server: ProjectServer; restart: number }>();
+  /** dbt S2 restarted the server of a live project by itself (not the user's Restart Server, not a crash); it is started again. */
   readonly onDidRestart = this.restartedEvent.event;
 
   constructor(
@@ -760,18 +760,33 @@ export class Projects implements vscode.Disposable {
         this.restarts.push({ project: server.projectDir, why, detail });
         this.output.appendLine(`[dbt S2] ${server.name}: restarting, ${why}.${detail ? ` Its selector ${detail}` : ""}`);
         this.watchEnvFiles();
-        if (server.status?.connection.phase === "live") this.liveBeforeRestart.set(server.projectDir, server.status.connection.target);
-        void server.restart().then(() => this.restartedEvent.fire({ server, liveOn: this.liveBeforeRestart.get(server.projectDir) }));
+        const connection = server.status?.connection;
+        const restart = this.liveBeforeRestart.restartBegins(server.projectDir, connection?.phase === "live" ? connection.target : undefined);
+        void server.restart().then(
+          () => {
+            if (restart !== undefined) this.restartedEvent.fire({ server, restart });
+          },
+          (error) => {
+            if (restart !== undefined) this.liveBeforeRestart.take(server.projectDir, restart);
+            this.output.appendLine(`[dbt S2] ${server.name}: the server could not restart: ${(error as Error)?.message ?? String(error)}`);
+          },
+        );
       }, 500),
     );
   }
 
-  /** The project is live again, or stays offline: it is no longer owed a connection. */
-  forgetLiveBeforeRestart(server: ProjectServer): void {
-    this.liveBeforeRestart.delete(server.projectDir);
+  /** The target the project was live on before this restart, once: undefined when the user acted on the connection since. */
+  takeLiveBeforeRestart(server: ProjectServer, restart: number): { liveOn: string | null } | undefined {
+    return this.liveBeforeRestart.take(server.projectDir, restart);
+  }
+
+  /** The user went live or offline: a restart dbt S2 made does not resume the project after that. */
+  userActedOnConnection(server: ProjectServer): void {
+    this.liveBeforeRestart.userActed(server.projectDir);
   }
 
   async restart(server: ProjectServer): Promise<void> {
+    this.liveBeforeRestart.userActed(server.projectDir);
     this.started.add(server);
     await server.restart();
   }
