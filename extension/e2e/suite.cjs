@@ -2570,8 +2570,15 @@ async function typingChecks() {
       e.that(newProblems(uri, baseline).length === 1, `new problems: ${JSON.stringify(newProblems(uri, baseline).map(problemKey))}`);
     }
     const now = problemKeys(uri);
-    const gone = baseline.filter((k) => !now.includes(k));
+    // The house style's hint on the tag whose }} is cut lies inside the change, and goes with it.
+    const insideTheCut = (k) => {
+      const at = /^(\d+):(\d+)-(\d+):(\d+) /.exec(k);
+      return !!at && +at[1] <= 2 && +at[3] >= 2 && +at[2] <= close + 2 && +at[4] >= close + 1;
+    };
+    const gone = baseline.filter((k) => !now.includes(k) && !insideTheCut(k));
     e.that(gone.length === 0, `problems of the saved file gone: ${JSON.stringify(gone)}`);
+    const goneInside = baseline.filter((k) => !now.includes(k) && insideTheCut(k));
+    e.that(goneInside.every((k) => / hint /.test(k)), `problems inside the cut gone: ${JSON.stringify(goneInside)}`);
     const wanted = jinjaWaits;
     await e.wait(() => api.projects.analysed.line(uri.toString()) === wanted, 3000, "the tooltip line");
     const hovered = await statusTooltipLine(wanted);
@@ -4636,6 +4643,85 @@ async function styleChecks() {
       await restoreFile(HAND, handBefore);
       fs.writeFileSync(file, saved);
     }
+  });
+
+  await step("style 11: a decided rule is a hint and a step of its own, nothing changed still offers the report, and the palette says Explain Rule", async () => {
+    const settingsFile = path.join(root(), "dbt_s2.yml");
+    const saved = fs.readFileSync(settingsFile, "utf8");
+    const checksText = fs.readFileSync(path.join(root(), CHECKS), "utf8");
+    // The settings of the golden "report of a project's decision": the structure rules off, three rules decided.
+    fs.writeFileSync(
+      settingsFile,
+      `${saved.trimEnd()}\n  off: [imports-first, subquery-to-cte, final-cte, qualify-columns]\n  decided: [length-bytes, pipes-concat, comma-join]\n`,
+    );
+    let decided;
+    try {
+      await open(CHECKS);
+      const hint = await waitFor(
+        () => styleProblems(CHECKS).find((d) => d.code === "length-bytes" && d.severity === vscode.DiagnosticSeverity.Hint),
+        60000,
+        "length-bytes as a hint",
+      );
+      check(!!hint, "no hint for the decided rule");
+      api.refactors.lastReport = undefined;
+      void vscode.commands.executeCommand("dbtS2.refactorFile", fileUri(CHECKS));
+      await waitFor(async () => /refactor preview/i.test((await bodyText()) ?? ""), 30000, "the preview of order_checks");
+      check(await clickButton("Apply"), "no Apply button");
+      await waitFor(() => api.refactors.lastReport, 20000, "the report of order_checks");
+      check(api.refactors.lastReport === styleGolden("report of a project's decision", 0), `report:\n${api.refactors.lastReport}`);
+      check(api.refactors.lastMessage === styleGolden("report of a project's decision", 1), `message "${api.refactors.lastMessage}"`);
+      check(await clickNotificationButton("Show Report"), "no Show Report button");
+      await waitFor(
+        () => vscode.workspace.textDocuments.find((d) => d.uri.scheme === "dbt-s2-text" && d.getText().includes("By the project's decision")),
+        15000,
+        "the report document",
+      );
+      await sleep(800);
+      decided = shot("style 11 the report of a project's decision");
+    } finally {
+      await restoreFile(CHECKS, checksText);
+      fs.writeFileSync(settingsFile, saved);
+    }
+    // A model that follows the style but for a length(): nothing to change, one place to decide.
+    const ONLY = "models/marts/only_decide.sql";
+    const followed = fs.readFileSync(path.join(__dirname, "../../server/fixtures/edit/style/followed.sql"), "utf8");
+    fs.writeFileSync(path.join(root(), ONLY), followed.replace("o.order_id, o.amount", "o.order_id, length(o.status) as status_length"));
+    const ask = () => server().request("dbtS2/refactorFile", { uri: fileUri(ONLY).toString() });
+    await waitFor(async () => (await ask()).outcome === "nothingToDo", 120000, "the new model read by the server");
+    await open(ONLY);
+    api.refactors.lastMessage = undefined;
+    await vscode.commands.executeCommand("dbtS2.refactorFile", fileUri(ONLY));
+    const message = await waitFor(() => api.refactors.lastMessage, 20000, "the message");
+    check(message === "Nothing was changed in only_decide.sql: 1 place is for you to decide.", `message "${message}"`);
+    await vscode.commands.executeCommand("notifications.showList");
+    await sleep(800);
+    const nothingShot = shot("style 11 nothing changed, one place to decide");
+    await vscode.commands.executeCommand("notifications.hideList");
+    check(await clickNotificationButton("Show Report"), "no Show Report with the message");
+    await waitFor(
+      () => vscode.workspace.textDocuments.find((d) => d.uri.scheme === "dbt-s2-text" && d.getText().startsWith("Refactor File · models/marts/only_decide.sql")),
+      15000,
+      "the report of the model with nothing changed",
+    );
+    await sleep(1000);
+    const nothingReportShot = shot("style 11 the report of a model with nothing changed");
+    // The report takes the focus when it opens; the palette is opened once it is closed.
+    await vscode.commands.executeCommand("workbench.action.closeActiveEditor");
+    await sleep(500);
+    await vscode.commands.executeCommand("workbench.action.showCommands");
+    await waitFor(async () => ((await quickPickShown())?.rows.length ? true : undefined), 10000, "the command palette");
+    await cdp.type("dbt S2: Explain");
+    const rows = await waitFor(async () => {
+      const shown = await quickPickShown();
+      return shown?.rows.some((r) => /Explain/.test(r.label)) ? shown.rows : undefined;
+    }, 10000, "the explain command in the palette");
+    await sleep(500);
+    const paletteShot = shot("style 11 the palette names Explain Rule");
+    await escape();
+    const labels = rows.map((r) => r.label);
+    check(labels.includes("dbt S2: Explain Rule") && !labels.some((l) => /Explain Lint Rule/.test(l)), `palette rows ${JSON.stringify(labels)}`);
+    fs.rmSync(path.join(root(), ONLY));
+    return { decidedShot: decided, nothingShot, nothingReportShot, paletteShot, message, labels };
   });
 }
 
