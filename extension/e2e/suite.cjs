@@ -4365,6 +4365,21 @@ async function clickLens(title) {
   return true;
 }
 
+/** Clicks the row of a file in the Refactor Preview, which opens the file before and after. */
+async function clickPreviewFile(name) {
+  const point = await cdp.workbench(`(() => {
+    const row = [...document.querySelectorAll('.monaco-list-row')]
+      .find(r => r.innerText.includes(${JSON.stringify(name)}) && r.innerText.includes('models/marts'));
+    const label = row && row.querySelector('.monaco-icon-label');
+    if (!label) return null;
+    const box = label.getBoundingClientRect();
+    return { x: box.x + Math.min(box.width / 2, 60), y: box.y + box.height / 2 };
+  })()`);
+  if (!point) return false;
+  await cdp.click(point.x, point.y);
+  return true;
+}
+
 async function styleChecks() {
   const MODEL = "models/marts/customer_orders.sql";
   const CHECKS = "models/marts/order_checks.sql";
@@ -4373,13 +4388,13 @@ async function styleChecks() {
   const styleProblems = (file) =>
     vscode.languages.getDiagnostics(fileUri(file)).filter((d) => d.source === "dbt S2");
 
-  await step("style 1: a model with something to change has the lens `House style · 16 changes`", async () => {
+  await step("style 1: a model with something to change has the lens `House style · 19 changes`", async () => {
     await open(MODEL);
     const titles = await waitFor(async () => {
       const found = await lensTitles(MODEL);
       return found.includes(styleGolden("lens", 0)) ? found : undefined;
     }, 60000, "the style lens");
-    const hints = await waitFor(() => (styleProblems(MODEL).length === 16 ? styleProblems(MODEL) : undefined), 30000, "16 hints");
+    const hints = await waitFor(() => (styleProblems(MODEL).length === 19 ? styleProblems(MODEL) : undefined), 30000, "19 hints");
     await sleep(800);
     const shotName = shot("style 1 the lens above customer_orders");
     check(hints.every((d) => d.severity === vscode.DiagnosticSeverity.Hint), "every finding of the model is a hint");
@@ -4397,13 +4412,26 @@ async function styleChecks() {
     shot("style 2 four seconds after the click");
     await waitFor(async () => /refactor preview/i.test((await bodyText()) ?? ""), 30000, "the preview");
     await vscode.commands.executeCommand("refactorPreview.groupByType");
-    const title = "Refactor File to the house style: 16 changes by 8 rules";
+    const title = "Refactor File to the house style: 19 changes by 11 rules";
     await waitFor(async () => (await bodyText())?.includes(title), 15000, "the group of the change in the preview");
     await sleep(800);
     const shotName = shot("style 2 the refactor preview");
+    // The model gains imports and a CTE `final`: the reader looks at the file before and after.
+    check(await clickPreviewFile("customer_orders.sql"), "no row of the file in the preview");
+    await waitFor(
+      () => cdp.workbench("!!document.querySelector('.monaco-diff-editor, .multiDiffEditor')"),
+      15000,
+      "the file before and after",
+    );
+    // The panel is hidden for the picture, so that the editor has the height of the window.
+    await vscode.commands.executeCommand("workbench.action.togglePanel");
+    await sleep(1200);
+    const diffShot = shot("style 2 the file before and after in the preview");
+    await vscode.commands.executeCommand("workbench.action.togglePanel");
+    await waitFor(() => cdp.workbench("[...document.querySelectorAll('.monaco-button')].some(b => b.innerText.trim() === 'Apply')"), 15000, "the preview again");
     check(api.refactors.lastMessage === undefined, "the message came before the change was made");
     check(fs.readFileSync(path.join(root(), MODEL), "utf8") === original, "the file was written before Apply");
-    return { clickedTheLens: clicked, shot: shotName };
+    return { clickedTheLens: clicked, shot: shotName, diffShot };
   });
 
   await step("style 3: Apply writes the golden text, the message counts it, one undo takes it back", async () => {
@@ -4413,6 +4441,8 @@ async function styleChecks() {
     const doc = vscode.workspace.textDocuments.find((d) => d.uri.fsPath === path.join(root(), MODEL));
     await waitFor(() => doc.getText() === after, 10000, "the golden text in the editor");
     check(doc.isDirty || fs.readFileSync(path.join(root(), MODEL), "utf8") === after, "applied");
+    await open(MODEL);
+    await waitFor(async () => !(await lensTitles(MODEL)).some((t) => t.startsWith("House style")), 30000, "no style lens once applied");
     await sleep(800);
     const shotName = shot("style 3 applied: the model and the message");
     await open(MODEL);
@@ -4509,10 +4539,10 @@ async function styleChecks() {
     const problems = await waitFor(
       () => {
         const found = vscode.languages.getDiagnostics(vscode.Uri.file(file)).filter((d) => d.source === "dbt S2");
-        return found.length === 13 ? found : undefined;
+        return found.length === 15 ? found : undefined;
       },
       30000,
-      "13 problems in dbt_s2.yml",
+      "15 problems in dbt_s2.yml",
     );
     const doc = await vscode.workspace.openTextDocument(file);
     await vscode.window.showTextDocument(doc, { viewColumn: vscode.ViewColumn.One, preview: false });
@@ -4549,6 +4579,28 @@ async function styleChecks() {
     }
     await waitFor(async () => (await lensTitles(MODEL)).some((t) => t.startsWith("House style")), 30000, "the lens again");
     return {};
+  });
+
+  await step("style 9: the packaged server answers Refactor File on a model of 1,000 lines within 2 s", async () => {
+    const LONG = "models/marts/thousand.sql";
+    // The model of the session test of the same name: 995 `nvl` columns with an alias without `as`.
+    const columns = Array.from({ length: 995 }, (_, n) => `    nvl(o.amount, ${n}) c${String(n).padStart(4, "0")},\n`).join("");
+    const text = `select\n    o.order_id,\n${columns}    o.status\nfrom {{ ref('stg_orders') }} o\nwhere o.status <> 'x'\n`;
+    check(text.split("\n").length - 1 === 1000, "the model has 1,000 lines");
+    fs.writeFileSync(path.join(root(), LONG), text);
+    const ask = () => server().request("dbtS2/refactorFile", { uri: fileUri(LONG).toString() });
+    await waitFor(async () => (await ask()).outcome === "changes", 120000, "the new model read by the server");
+    const times = [];
+    let answer;
+    for (let round = 0; round < 3; round++) {
+      const started = Date.now();
+      answer = await ask();
+      times.push(Date.now() - started);
+    }
+    fs.rmSync(path.join(root(), LONG));
+    check(answer.places === 1994, `places ${answer.places}`);
+    check(Math.max(...times) < 2000, `Refactor File took ${times.join(", ")} ms`);
+    return { milliseconds: times, places: answer.places };
   });
 }
 
