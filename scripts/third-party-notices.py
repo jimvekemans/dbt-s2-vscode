@@ -22,14 +22,21 @@ PLATFORM = "x86_64-unknown-linux-gnu"
 ROOT_CRATE = "dbt-s2"
 LICENCE_FILE = re.compile(r"^(licen[cs]e|copying|unlicense|notice)", re.IGNORECASE)
 CHECKOUT_ROOT = re.compile(r"^(.*/git/checkouts/[^/]+/[^/]+)/")
+# Crates whose manifest declares no licence, with the licence at the root of their repository
+# (astral-sh/ruff is MIT; the dbt fork is Apache-2.0). The list says that it is the repository's.
+REPOSITORY_LICENCE = {
+    "minijinja-typecheck-builtins": "Apache-2.0",
+    "ruff_text_size": "MIT",
+}
 
 HEADER = """\
 THIRD-PARTY NOTICES
 
 dbt S2 (the Visual Studio Code extension and its language server, dbt-s2) is built from its own
 code and the Rust crates listed below. Each crate is used under the licence its manifest declares;
-where the manifest offers a choice ("OR"), under any one of them. The text of every distinct
-licence file found in those crates follows the list, with the crates it came from.
+where the manifest offers a choice ("OR"), under any one of them, and where it declares none,
+under the licence of the crate's repository, as the list says. The text of every distinct licence
+file found in those crates follows the list, with the crates it came from.
 
 The source of each crate is at the address given for it in the list. This includes the crates
 under the Mozilla Public License 2.0.
@@ -124,7 +131,12 @@ def render(crates):
     out = [HEADER, f"RUST CRATES ({len(ordered)})\n"]
     for p in ordered:
         out.append(f"{p['name']} {p['version']}")
-        out.append(f"    licence: {p['license'] or '(none declared in the manifest)'}")
+        if p["license"]:
+            out.append(f"    licence: {p['license']}")
+        elif p["name"] in REPOSITORY_LICENCE:
+            out.append(f"    licence: {REPOSITORY_LICENCE[p['name']]} (the manifest declares none; the licence of its repository)")
+        else:
+            out.append("    licence: (none declared in the manifest)")
         out.append(f"    source:  {where(p)}")
         if p["repository"]:
             out.append(f"    repository: {p['repository']}")

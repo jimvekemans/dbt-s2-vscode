@@ -2,8 +2,9 @@ THIRD-PARTY NOTICES
 
 dbt S2 (the Visual Studio Code extension and its language server, dbt-s2) is built from its own
 code and the Rust crates listed below. Each crate is used under the licence its manifest declares;
-where the manifest offers a choice ("OR"), under any one of them. The text of every distinct
-licence file found in those crates follows the list, with the crates it came from.
+where the manifest offers a choice ("OR"), under any one of them, and where it declares none,
+under the licence of the crate's repository, as the list says. The text of every distinct licence
+file found in those crates follows the list, with the crates it came from.
 
 The source of each crate is at the address given for it in the list. This includes the crates
 under the Mozilla Public License 2.0.
@@ -1818,7 +1819,7 @@ minijinja-contrib 2.5.0
     source:  https://github.com/jimvekemans/dbt at 13fc76140a07
     repository: https://github.com/mitsuhiko/minijinja
 minijinja-typecheck-builtins 0.0.0
-    licence: (none declared in the manifest)
+    licence: Apache-2.0 (the manifest declares none; the licence of its repository)
     source:  https://github.com/jimvekemans/dbt at 13fc76140a07
 miniz_oxide 0.9.1
     licence: MIT OR Zlib OR Apache-2.0
@@ -2285,7 +2286,7 @@ ruff_source_file 0.0.0
     source:  https://github.com/astral-sh/ruff at 3bb0dac23569
     repository: https://github.com/astral-sh/ruff
 ruff_text_size 0.0.0
-    licence: (none declared in the manifest)
+    licence: MIT (the manifest declares none; the licence of its repository)
     source:  https://github.com/astral-sh/ruff at 3bb0dac23569
 rusqlite 0.38.0
     licence: MIT
