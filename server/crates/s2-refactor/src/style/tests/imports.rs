@@ -181,6 +181,20 @@ fn the_macro_style_writes_a_call_in_the_layout_of_the_project_and_the_models_wit
 }
 
 #[test]
+fn the_cte_final_joins_the_models_ctes_after_a_new_call_with_the_comma_the_call_has() {
+    let vault = style_vault();
+    let name = "macro_new_call_then_final";
+    let (vault, path) = with_shape(&vault, name);
+    let refactoring = refactor(&vault, &path, &macro_settings());
+    assert_eq!(
+        apply(&vault, &path, &refactoring),
+        shape(name, "after"),
+        "{}",
+        refactoring.report
+    );
+}
+
+#[test]
 fn imports_first_writes_the_projects_macro_call() {
     let vault = style_vault();
     let (vault, path) = with_shape(&vault, "cte_without_ctes");
@@ -470,6 +484,7 @@ fn refactoring_twice_changes_nothing_the_second_time_in_both_import_styles() {
         "macro_already_imports",
         "macro_without_ctes",
         "macro_new_call_with_ctes",
+        "macro_new_call_then_final",
     ];
     let mut models: Vec<(String, String)> = shapes
         .iter()

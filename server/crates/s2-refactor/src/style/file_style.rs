@@ -45,21 +45,36 @@ const SQL_WORDS: [&str; 24] = [
 
 impl FileStyle {
     pub fn detect(template: &str) -> FileStyle {
-        let sql = blank_jinja_and_strings(template);
+        let sql = blank_jinja_and_strings(template, TagEnd::Blank);
         FileStyle {
             words: detect_word_case(&sql),
             indent: detect_indent(&sql),
-            comma: detect_comma_position(&sql),
+            comma: detect_comma_position(&blank_jinja_and_strings(
+                template,
+                TagEnd::Marked,
+            )),
         }
     }
 }
 
+/// What a blanked tag leaves of its last character.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TagEnd {
+    Blank,
+    /// A mark, so that the comma in `}},` ends a line instead of starting one.
+    Marked,
+}
+
 /// The template with its tags and its text values replaced by spaces, so that what
 /// is left is the SQL the file writes itself.
-fn blank_jinja_and_strings(template: &str) -> String {
+fn blank_jinja_and_strings(template: &str, tag_end: TagEnd) -> String {
     let mut bytes = template.as_bytes().to_vec();
     for tag in scan_jinja(template).tags {
-        bytes[tag.span.start..tag.span.end.min(template.len())].fill(b' ');
+        let end = tag.span.end.min(template.len());
+        bytes[tag.span.start..end].fill(b' ');
+        if tag_end == TagEnd::Marked && end > tag.span.start {
+            bytes[end - 1] = b'x';
+        }
     }
     let mut quote: Option<u8> = None;
     for byte in &mut bytes {
@@ -182,6 +197,14 @@ mod tests {
         let trailing = "with a as (\n    select 1\n),\nb as (\n    select 2\n),\nc as (\n    select 3\n)";
         assert_eq!(FileStyle::detect(trailing).comma, CommaPosition::Trailing);
         assert_eq!(FileStyle::detect("select 1").comma, CommaPosition::Trailing);
+    }
+
+    #[test]
+    fn the_comma_right_after_a_call_is_a_trailing_comma() {
+        let call = "{{\n    import_inputs(\n        [\n            {\"input\": \"a\"},\n        ]\n    )\n}},\n\npaid as (\n    select 1\n)\n\nselect * from paid";
+        assert_eq!(FileStyle::detect(call).comma, CommaPosition::Trailing);
+        let one_line = "{{ import_inputs([\"a\"]) }},\n\npaid as (\n    select 1\n)";
+        assert_eq!(FileStyle::detect(one_line).comma, CommaPosition::Trailing);
     }
 
     #[test]
