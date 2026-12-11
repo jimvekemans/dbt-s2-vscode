@@ -1,6 +1,7 @@
 //! A selection or a whole scratch file as the statements of one run: which they are, where
 //! they sit in the file, why a run is refused before the first is sent, and the run itself.
 
+use std::cmp::Ordering;
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -139,6 +140,8 @@ pub enum RunRefusal {
     NoneInFile,
     #[error("There is no SQL statement in the selection.")]
     NoneInSelection,
+    #[error("The selection could not be read. Select again and press Shift+Enter.")]
+    SelectionUnreadable,
     #[error(
         "Not run: a Jinja tag in this file is not closed. Close it, then run the \
          statement."
@@ -156,15 +159,15 @@ pub enum RunRefusal {
     TooMany { subject: String, count: usize },
 }
 
-/// The statements of the selections, each cut on its own, in file order; with none that
-/// holds more than white space, those of the whole file.
+/// The statements of the selections, each cut on its own, in file order; with nothing
+/// selected, those of the whole file.
 pub fn plan_run(
     text: &str,
     file: &str,
     selections: &[TextRange],
     names: &ProjectNames,
 ) -> Result<RunPlan, RunRefusal> {
-    let (scope, segments) = cut_segments(text, selections);
+    let (scope, segments) = cut_segments(text, selections)?;
     let mut statements = Vec::new();
     for (index, part) in segments.iter().enumerate() {
         let read = read_scratch_statements(&part.text, names);
@@ -210,30 +213,25 @@ fn refuse_to_read(scope: Scope, reason: NoStatement) -> RunRefusal {
     }
 }
 
-/// Each selection with more than white space in it, in file order, overlaps merged; else
-/// the file as one part.
-fn cut_segments(text: &str, selections: &[TextRange]) -> (Scope, Vec<Segment>) {
+/// Each selection with more than white space in it, in file order, overlaps merged; the
+/// file as one part when nothing is selected.
+fn cut_segments(
+    text: &str,
+    selections: &[TextRange],
+) -> Result<(Scope, Vec<Segment>), RunRefusal> {
     let source = SqlText::new(text);
-    let offset_of = |at: TextPosition| {
-        source.byte_offset_of_utf16(Utf16Position {
-            line: at.line,
-            character: at.character,
-        })
-    };
-    let mut spans: Vec<(usize, usize)> = selections
-        .iter()
-        .filter_map(|range| Some((offset_of(range.start)?, offset_of(range.end)?)))
-        .filter(|(start, end)| start < end)
-        .collect();
-    spans.sort_unstable();
-    let mut merged: Vec<(usize, usize)> = Vec::new();
-    for (start, end) in spans {
-        match merged.last_mut() {
-            Some(last) if start <= last.1 => last.1 = last.1.max(end),
-            _ => merged.push((start, end)),
-        }
+    let spans = read_selected_spans(&source, selections)?;
+    if spans.is_empty() {
+        let whole = Segment {
+            text: text.to_string(),
+            origin: Utf16Position {
+                line: 0,
+                character: 0,
+            },
+        };
+        return Ok((Scope::File, vec![whole]));
     }
-    let segments: Vec<Segment> = merged
+    let segments: Vec<Segment> = merge_overlaps(spans)
         .into_iter()
         .filter(|(start, end)| !text[*start..*end].trim().is_empty())
         .map(|(start, end)| Segment {
@@ -242,18 +240,49 @@ fn cut_segments(text: &str, selections: &[TextRange]) -> (Scope, Vec<Segment>) {
         })
         .collect();
     match segments.is_empty() {
-        true => (
-            Scope::File,
-            vec![Segment {
-                text: text.to_string(),
-                origin: Utf16Position {
-                    line: 0,
-                    character: 0,
-                },
-            }],
-        ),
-        false => (Scope::Selection, segments),
+        true => Err(RunRefusal::NoneInSelection),
+        false => Ok((Scope::Selection, segments)),
     }
+}
+
+/// The byte spans of the selections that select something; a caret selects nothing. A
+/// selection the text does not hold refuses the run, so that it never falls back to the
+/// whole file.
+fn read_selected_spans(
+    source: &SqlText,
+    selections: &[TextRange],
+) -> Result<Vec<(usize, usize)>, RunRefusal> {
+    let offset_of = |at: TextPosition| {
+        source.byte_offset_of_utf16(Utf16Position {
+            line: at.line,
+            character: at.character,
+        })
+    };
+    let mut spans = Vec::new();
+    for range in selections {
+        let (Some(start), Some(end)) = (offset_of(range.start), offset_of(range.end))
+        else {
+            return Err(RunRefusal::SelectionUnreadable);
+        };
+        match start.cmp(&end) {
+            Ordering::Less => spans.push((start, end)),
+            Ordering::Equal => {}
+            Ordering::Greater => return Err(RunRefusal::SelectionUnreadable),
+        }
+    }
+    Ok(spans)
+}
+
+fn merge_overlaps(mut spans: Vec<(usize, usize)>) -> Vec<(usize, usize)> {
+    spans.sort_unstable();
+    let mut merged: Vec<(usize, usize)> = Vec::new();
+    for (start, end) in spans {
+        match merged.last_mut() {
+            Some(last) if start <= last.1 => last.1 = last.1.max(end),
+            _ => merged.push((start, end)),
+        }
+    }
+    merged
 }
 
 /// What a run reaches out to: the connections, the rows it keeps, the client.
@@ -589,13 +618,45 @@ mod tests {
     }
 
     #[test]
-    fn white_space_is_no_selection() {
+    fn a_selection_of_white_space_only_runs_nothing() {
         let text = "select 1;\n\n\nselect 2;\n";
-        let run = plan(text, &[range((1, 0), (2, 0))]).unwrap();
-        assert_eq!(run.scope, Scope::File);
-        assert_eq!(sent(&run), ["select 1", "select 2"]);
+        let blank = plan(text, &[range((1, 0), (2, 0))]);
+        assert_eq!(blank.unwrap_err(), RunRefusal::NoneInSelection);
+        // Only a caret, nothing selected: the whole file.
         let caret_only = plan(text, &[range((0, 3), (0, 3))]).unwrap();
         assert_eq!(caret_only.scope, Scope::File);
+        assert_eq!(sent(&caret_only), ["select 1", "select 2"]);
+        // A blank selection beside one that holds a statement: that statement.
+        let beside = [range((1, 0), (2, 0)), range((3, 0), (3, 8))];
+        assert_eq!(sent(&plan(text, &beside).unwrap()), ["select 2"]);
+    }
+
+    #[test]
+    fn a_selection_that_cannot_be_read_does_not_run_the_file() {
+        let text = "select 1;\nselect 2;\n";
+        let run = plan(text, &[range((0, 0), (0, 400))]);
+        assert_ne!(run.map(|r| r.scope), Ok(Scope::File));
+        let past_the_line = plan(text, &[range((0, 0), (0, 400))]);
+        assert_eq!(past_the_line.unwrap_err(), RunRefusal::SelectionUnreadable);
+        // One that cannot be read among ones that can: nothing runs.
+        let mixed = [range((0, 0), (0, 8)), range((7, 0), (7, 3))];
+        assert_eq!(
+            plan(text, &mixed).unwrap_err(),
+            RunRefusal::SelectionUnreadable
+        );
+        assert_eq!(
+            RunRefusal::SelectionUnreadable.to_string(),
+            "The selection could not be read. Select again and press Shift+Enter."
+        );
+    }
+
+    #[test]
+    fn a_selection_in_the_middle_of_a_surrogate_pair_does_not_run_the_file() {
+        let text = "select '😀';\nselect 2;\n";
+        let run = plan(text, &[range((0, 9), (0, 10))]);
+        assert_ne!(run.map(|r| r.scope), Ok(Scope::File));
+        let inside = plan(text, &[range((0, 9), (0, 10))]);
+        assert_eq!(inside.unwrap_err(), RunRefusal::SelectionUnreadable);
     }
 
     #[test]
@@ -634,6 +695,62 @@ mod tests {
         );
         let hundred: String = (0..100).map(|n| format!("select {n};\n")).collect();
         assert_eq!(plan(&hundred, &[]).unwrap().statements.len(), 100);
+        let one_more: String = (0..101).map(|n| format!("select {n};\n")).collect();
+        assert_eq!(
+            plan(&one_more, &[]).unwrap_err(),
+            RunRefusal::TooMany {
+                subject: "checks.sql".to_string(),
+                count: 101
+            }
+        );
+    }
+
+    #[test]
+    fn a_file_with_crlf_line_ends_is_cut_and_placed_as_with_lf() {
+        let text = "select 1;\r\nselect 2;\r\n";
+        let at_utf16 = |line, character| Utf16Position { line, character };
+        let whole = plan(text, &[]).unwrap();
+        assert_eq!(sent(&whole), ["select 1", "select 2"]);
+        let second = &whole.statements[1].statement;
+        assert_eq!(
+            (second.position, second.end),
+            (at_utf16(1, 0), at_utf16(1, 8))
+        );
+        let line_two = plan(text, &[range((1, 0), (1, 9))]).unwrap();
+        assert_eq!(sent(&line_two), ["select 2"]);
+        assert_eq!(line_two.statements[0].statement.position, at_utf16(1, 0));
+    }
+
+    #[test]
+    fn empty_statements_between_semicolons_are_skipped() {
+        let run = plan("select 1;;\n;\nselect 2", &[]).unwrap();
+        assert_eq!(
+            sent(&run),
+            ["select 1", "select 2"],
+            "the last needs no `;`"
+        );
+    }
+
+    #[test]
+    fn a_character_of_two_utf16_units_before_a_statement_keeps_its_place() {
+        let text = "select '日本😀';select 2;";
+        let run = plan(text, &[]).unwrap();
+        assert_eq!(sent(&run), ["select '日本😀'", "select 2"]);
+        let second = &run.statements[1].statement;
+        assert_eq!(
+            second.position,
+            Utf16Position {
+                line: 0,
+                character: 14
+            }
+        );
+        let source = SqlText::new(&run.segments[0].text);
+        let excerpts: Vec<String> = run
+            .statements
+            .iter()
+            .map(|statement| statement.describe_plan(&run.segments[0], &source).excerpt)
+            .collect();
+        assert_eq!(excerpts, ["select '日本😀'", "select 2"]);
     }
 
     #[test]

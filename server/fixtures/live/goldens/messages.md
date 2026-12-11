@@ -392,12 +392,21 @@ Not sent: this is 2 statements. dbt S2 sends one SELECT at a time.
 
 ## run-selection-none
 
-*Run Selection or File* with a selection that holds no statement (only comments), and nothing
-runs. White space alone is no selection: the whole file runs then. A file without any statement
-answers `run-statement-none`.
+*Run Selection or File* with a selection that holds no statement (only comments, or only white
+space), and nothing runs. Only a caret, with nothing selected, runs the whole file. A file without
+any statement answers `run-statement-none`.
 
 ```
 There is no SQL statement in the selection.
+```
+
+## run-selection-unreadable
+
+*Run Selection or File* with a selection whose start or end is not in the text (past the end of its
+line, inside a character), as when the file changed under it: nothing runs, not the file either.
+
+```
+The selection could not be read. Select again and press Shift+Enter.
 ```
 
 ## run-selection-open-tag

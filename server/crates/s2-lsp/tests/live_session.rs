@@ -3004,29 +3004,31 @@ fn a_selection_runs_exactly_its_text() {
         "{header}"
     );
 
-    // White space is no selection: the whole file runs.
+    // A caret selects nothing: the whole file runs.
     let (end, steps) =
         run_file(&mut client, &uri, selected(&[(0, 16, 0, 16)]), "caret");
     assert_eq!(end["ended"], "finished");
     assert_eq!(results_of(&steps).len(), 3, "a caret selects nothing");
-    let before = interactive(&connector).len();
-    let blank = open_scratch(&mut client, "select 4;\n\n\n-- a comment\n");
-    let (_, steps) = run_file(&mut client, &blank, selected(&[(1, 0, 2, 0)]), "blank");
-    assert_eq!(
-        results_of(&steps).len(),
-        1,
-        "white space only: the whole file"
-    );
 
-    // Only a comment: nothing is sent, and the reason is the golden's.
+    // White space alone, or only a comment: nothing is sent, and the reason is the golden's.
     let sent = interactive(&connector).len();
-    let id = start_run(&mut client, &blank, selected(&[(3, 0, 3, 12)]), "comment");
+    let blank = open_scratch(&mut client, "select 4;\n\n\n-- a comment\n");
+    for (selection, token) in [((1, 0, 2, 0), "blank"), ((3, 0, 3, 12), "comment")] {
+        let id = start_run(&mut client, &blank, selected(&[selection]), token);
+        assert_eq!(
+            client.wait_for_answer(&id).unwrap_err(),
+            golden("run-selection-none"),
+            "{token}"
+        );
+    }
+    // A selection the text does not hold, past the end of its line: nothing runs, not
+    // the whole file either.
+    let id = start_run(&mut client, &blank, selected(&[(0, 0, 0, 400)]), "unread");
     assert_eq!(
         client.wait_for_answer(&id).unwrap_err(),
-        golden("run-selection-none")
+        golden("run-selection-unreadable")
     );
     assert_eq!(interactive(&connector).len(), sent, "nothing was sent");
-    assert!(before < sent);
     client.shutdown();
 }
 
