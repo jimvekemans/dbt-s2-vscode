@@ -3,23 +3,28 @@
 //! engine's.
 
 use std::sync::Arc;
+use std::sync::mpsc::RecvTimeoutError;
+use std::time::Duration;
 
 use lsp_server::RequestId;
 use lsp_types::{Diagnostic, DiagnosticSeverity, NumberOrString, Position, Range};
 use s2_catalog::Completeness;
+use s2_graph::IndexedProject;
 use s2_live::{
     CannotResolve, CheckOutcome, ErrorTarget, ResolvedStatement, StatementRequest,
     StatementScope, UpstreamPolicy, VariantChoice, WarehouseTables,
     check_against_warehouse, find_near_text, locate_warehouse_error, resolve_statement,
 };
-use s2_project::NodeId;
+use s2_project::{CompiledRender, NodeId};
+use s2_refactor::ResultColumn;
 use s2_sourcemap::TextSpan;
+use s2_warehouse::{ConnectionDetails, Warehouse};
 
 use crate::analysis::{
     Analysis, CheckedColumns, FileIndex, RenderIndex, hash_compiled_sql,
 };
 use crate::errors::LiveError;
-use crate::preview::{CancelToken, LiveConnection};
+use crate::preview::{CancelToken, LiveConnection, prepare_upstream};
 use crate::protocol::{CheckOutcomeName, CheckParams, CheckResult, ResultColumnType};
 use s2_sql::sqlparser::tokenizer::Token;
 
@@ -180,6 +185,96 @@ pub fn run_check(
         CheckOutcome::Rejected { .. } => CheckOutcomeName::Rejected,
     };
     done(Ok(result), Some(diagnostics), engine)
+}
+
+/// How long *Refactor File* waits for SingleStore's types before it goes on without them.
+const TYPE_CHECK_LIMIT: Duration = Duration::from_secs(10);
+
+/// The names and types of the columns of `model` rendered as `renders`, asked as a check
+/// asks them (the guarded SELECT of the compiled model, its inputs that are not built read
+/// on the fly), within ten seconds; or why not, in words for the report.
+pub(crate) fn ask_result_types(
+    indexed: &IndexedProject,
+    warehouse: &dyn Warehouse,
+    details: &ConnectionDetails,
+    model: &NodeId,
+    renders: &[CompiledRender],
+) -> Result<Vec<ResultColumn>, String> {
+    let mut project = indexed.snapshot.clone();
+    let node = project
+        .nodes
+        .get_mut(model)
+        .ok_or_else(|| "the model is no longer in the project".to_string())?;
+    node.renders = renders.to_vec();
+    let request = StatementRequest {
+        project: &project,
+        model: model.clone(),
+        variant: VariantChoice::Auto,
+        scope: StatementScope::Model,
+        session_database: Some(details.database()),
+        target: details.target().to_string(),
+        user: details.user(),
+        upstream: prepare_upstream(None, None),
+    };
+    let tables = WarehouseTables { warehouse };
+    let resolved = resolve_statement(&request, &indexed.lineage, &tables)
+        .map_err(|refused| describe_unresolved(&refused))?;
+    let token = CancelToken::default();
+    let outcome = run_within(TYPE_CHECK_LIMIT, &token, || {
+        token.run_watched(warehouse, || {
+            check_against_warehouse(warehouse, &resolved, &[])
+        })
+    });
+    match outcome {
+        Ok(CheckOutcome::Clean { columns } | CheckOutcome::Differs { columns, .. }) => {
+            Ok(columns
+                .into_iter()
+                .map(|column| ResultColumn {
+                    name: column.name,
+                    type_name: column.engine_type,
+                })
+                .collect())
+        }
+        Ok(CheckOutcome::Rejected { code, .. }) => {
+            Err(format!("SingleStore refused the model (error {code})"))
+        }
+        Err(_) if token.is_cancelled() => {
+            Err("SingleStore did not answer in 10 s".to_string())
+        }
+        Err(_) => Err("SingleStore answered with an error".to_string()),
+    }
+}
+
+/// Why a statement was not sent, without the warehouse's own words (they can name a
+/// host).
+fn describe_unresolved(refused: &CannotResolve) -> String {
+    match refused {
+        CannotResolve::TableMissing(_) => "an input is not built on this target",
+        CannotResolve::Lookup(_) => "the tables the model reads could not be looked up",
+        CannotResolve::NotReadOnly { .. } => {
+            "the compiled model is not a statement dbt S2 sends"
+        }
+        CannotResolve::UnknownModel { .. }
+        | CannotResolve::NotCompiled { .. }
+        | CannotResolve::NoSuchCte { .. }
+        | CannotResolve::NoAnchor { .. } => "the compiled model could not be read",
+    }
+    .to_string()
+}
+
+/// `work`, cancelled through `token` when it runs longer than `limit`.
+fn run_within<T>(limit: Duration, token: &CancelToken, work: impl FnOnce() -> T) -> T {
+    let (done, waited) = std::sync::mpsc::channel::<()>();
+    std::thread::scope(|scope| {
+        scope.spawn(move || {
+            if let Err(RecvTimeoutError::Timeout) = waited.recv_timeout(limit) {
+                token.cancel();
+            }
+        });
+        let outcome = work();
+        drop(done);
+        outcome
+    })
 }
 
 /// What engine types are tied to besides the SQL: they go when it changes.

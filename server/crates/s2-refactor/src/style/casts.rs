@@ -438,10 +438,29 @@ fn infer_operand(find: &Find, sql: &Sql, cast: &CastCall) -> TypeAnswer {
     }
 }
 
+/// Why a cast whose type Jinja writes is left: its type is not the file's to judge.
+const TYPE_BY_JINJA: &str = "Jinja writes the type of this cast, and can write another";
+
+fn has_its_type_written_in_the_file(find: &Find, sql: &Sql, cast: &CastCall) -> bool {
+    find.is_written_in_the_file(sql.span_between(cast.type_first, cast.type_last))
+}
+
 pub(crate) fn find_cast_operator(find: &Find) -> Vec<Candidate> {
     let sql = &find.compiled.sql;
     let mut found = Vec::new();
     for cast in find_casts(sql) {
+        if !has_its_type_written_in_the_file(find, sql, &cast) {
+            found.push(Candidate {
+                rule: StyleRule::CastOperator,
+                shown_at: sql.span(cast.name),
+                what: "`cast(…)` is written with `:>`".to_string(),
+                fixes: Vec::new(),
+                change: None,
+                refused: Some(TYPE_BY_JINJA.to_string()),
+                needs_engine: None,
+            });
+            continue;
+        }
         let type_text = type_text(sql, &cast).to_string();
         let name = sql.written(cast.name).to_lowercase();
         let target =
@@ -483,6 +502,9 @@ pub(crate) fn find_cast_function(find: &Find) -> Vec<Candidate> {
     let sql = &find.compiled.sql;
     let mut found = Vec::new();
     for cast in find_casts(sql) {
+        if !has_its_type_written_in_the_file(find, sql, &cast) {
+            continue;
+        }
         let type_text = type_text(sql, &cast).to_string();
         let operand = infer_operand(find, sql, &cast);
         let CastTarget::Differs(difference) =

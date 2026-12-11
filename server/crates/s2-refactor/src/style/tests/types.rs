@@ -209,3 +209,234 @@ fn case_over_decode_leaves_results_whose_types_are_not_known_offline() {
         )]
     );
 }
+
+// ---- the type check on the warehouse ------------------------------------------------
+
+use std::cell::Cell;
+use std::collections::BTreeSet;
+use std::path::Path;
+
+use crate::style::pipeline::StyleOptions;
+use crate::style::report::Connectivity;
+use crate::{
+    FileRefactoring, ResultColumn, ResultTypes, TypesNotChecked,
+    refactor_file_on_warehouse,
+};
+
+/// Answers from the compiled SQL of the first render, and counts the questions.
+struct FakeWarehouse {
+    answer: fn(&str) -> Result<Vec<ResultColumn>, TypesNotChecked>,
+    asked: Cell<usize>,
+}
+
+impl ResultTypes for FakeWarehouse {
+    fn ask_result_types(
+        &self,
+        _model: &s2_project::NodeId,
+        renders: &[s2_project::CompiledRender],
+    ) -> Result<Vec<ResultColumn>, TypesNotChecked> {
+        self.asked.set(self.asked.get() + 1);
+        (self.answer)(&renders[0].sql)
+    }
+}
+
+fn column(name: &str, type_name: &str) -> ResultColumn {
+    ResultColumn {
+        name: name.to_string(),
+        type_name: type_name.to_string(),
+    }
+}
+
+/// `if` with results whose types are not known offline, and a `<>`.
+const WAITS_FOR_THE_CHECK: &str = "select if(o.amount > 0, coalesce(o.status, o.order_id), 'n') as s,\n       o.status <> 'x' as t\nfrom {{ ref('stg_orders') }} as o\n";
+
+fn refactor_live(
+    sql: &str,
+    warehouse: &FakeWarehouse,
+    connectivity: Connectivity,
+) -> (String, FileRefactoring) {
+    let (vault, path) = with_model(&style_vault(), "checked", sql);
+    let settings = settings_of(&vault);
+    let switched_off = BTreeSet::new();
+    let options = StyleOptions {
+        settings: &settings,
+        switched_off: &switched_off,
+        connectivity,
+    };
+    let refactoring = refactor_file_on_warehouse(
+        &vault.world(),
+        Path::new(&path),
+        &options,
+        warehouse,
+    );
+    let text = match refactoring.changes {
+        Some(_) => apply(&vault, &path, &refactoring),
+        None => vault.text(&path).to_string(),
+    };
+    (text, refactoring)
+}
+
+#[test]
+fn live_the_engine_is_asked_before_and_after_and_the_report_says_every_type_stayed() {
+    let warehouse = FakeWarehouse {
+        answer: |_| Ok(vec![column("s", "longtext"), column("t", "bigint")]),
+        asked: Cell::new(0),
+    };
+    let (text, refactoring) =
+        refactor_live(WAITS_FOR_THE_CHECK, &warehouse, Connectivity::Live);
+    assert!(text.starts_with("select case when o.amount > 0"), "{text}");
+    assert!(
+        refactoring
+            .report
+            .contains("\n  SingleStore gives every column the same type as before."),
+        "{}",
+        refactoring.report
+    );
+    assert_eq!(warehouse.asked.get(), 2);
+}
+
+#[test]
+fn live_a_step_that_gives_a_column_another_type_is_dropped_naming_the_column_and_both_types()
+ {
+    let warehouse = FakeWarehouse {
+        answer: |sql| {
+            let s = match sql.contains("case when") {
+                true => "varchar(20)",
+                false => "longtext",
+            };
+            Ok(vec![column("s", s), column("t", "bigint")])
+        },
+        asked: Cell::new(0),
+    };
+    let (text, refactoring) =
+        refactor_live(WAITS_FOR_THE_CHECK, &warehouse, Connectivity::Live);
+    assert!(text.starts_with("select if("), "{text}");
+    assert!(text.contains("o.status != 'x'"), "{text}");
+    let left: Vec<(Option<StyleRule>, &str)> = refactoring
+        .left_places
+        .iter()
+        .map(|place| (place.rule, place.reason.as_str()))
+        .collect();
+    assert_eq!(
+        left,
+        [(
+            Some(StyleRule::CaseOverIf),
+            "this place was not changed: SingleStore gives the column `s` the type \
+             `varchar(20)` where it gave `longtext`"
+        )]
+    );
+    assert!(
+        refactoring
+            .report
+            .contains("\n  SingleStore gives every column the same type as before."),
+        "{}",
+        refactoring.report
+    );
+}
+
+#[test]
+fn live_a_check_that_cannot_run_does_not_block_the_refactor_and_leaves_what_waited_for_it()
+ {
+    let warehouse = FakeWarehouse {
+        answer: |_| {
+            Err(TypesNotChecked(
+                "an input is not built on this target".into(),
+            ))
+        },
+        asked: Cell::new(0),
+    };
+    let (text, refactoring) =
+        refactor_live(WAITS_FOR_THE_CHECK, &warehouse, Connectivity::Live);
+    assert!(text.starts_with("select if("), "{text}");
+    assert!(text.contains("o.status != 'x'"), "{text}");
+    let left: Vec<&str> = refactoring
+        .left_places
+        .iter()
+        .map(|place| place.reason.as_str())
+        .collect();
+    assert_eq!(
+        left,
+        [
+            "this place was not changed: its result types could not be checked: an input \
+          is not built on this target"
+        ]
+    );
+    assert!(
+        refactoring.report.contains(
+            "\n  Types were not checked: an input is not built on this target.\n"
+        ),
+        "{}",
+        refactoring.report
+    );
+    assert_eq!(
+        warehouse.asked.get(),
+        1,
+        "a check that failed is not asked again"
+    );
+}
+
+#[test]
+fn offline_the_engine_is_never_asked() {
+    let warehouse = FakeWarehouse {
+        answer: |_| panic!("asked while offline"),
+        asked: Cell::new(0),
+    };
+    let (text, refactoring) =
+        refactor_live(WAITS_FOR_THE_CHECK, &warehouse, Connectivity::Offline);
+    assert!(text.contains("o.status != 'x'"), "{text}");
+    assert_eq!(warehouse.asked.get(), 0);
+    assert!(
+        refactoring
+            .report
+            .contains("Types were not checked: dbt S2 is offline."),
+        "{}",
+        refactoring.report
+    );
+}
+
+// ---- a type that Jinja writes ----------------------------------------------------------
+
+/// What Jinja writes can come from the environment: no text of the style may show it.
+#[test]
+fn a_cast_whose_type_jinja_writes_is_left_and_no_text_shows_what_jinja_wrote() {
+    let model = "select cast(o.status as varchar({{ width() }})) as c,\n       cast(o.ordered_at as {{ day() }}) as d\nfrom {{ ref('stg_orders') }} as o\n";
+    let vault = style_vault().with_files(&[
+        (
+            "macros/width.sql",
+            "{% macro width() %}51080{% endmacro %}\n",
+        ),
+        ("macros/day.sql", "{% macro day() %}date{% endmacro %}\n"),
+        ("models/marts/typed.sql", model),
+    ]);
+    let refactoring = refactor(&vault, "models/marts/typed.sql", &settings_of(&vault));
+    assert!(refactoring.changes.is_none(), "{}", refactoring.report);
+    let said: Vec<&str> = refactoring
+        .left_places
+        .iter()
+        .map(|place| place.reason.as_str())
+        .chain(
+            refactoring
+                .decide_places
+                .iter()
+                .map(|place| place.what.as_str()),
+        )
+        .chain([refactoring.report.as_str(), refactoring.message.as_str()])
+        .collect();
+    for text in &said {
+        assert!(!text.contains("51080"), "{text}");
+    }
+    let left: Vec<(Option<StyleRule>, &str)> = refactoring
+        .left_places
+        .iter()
+        .map(|place| (place.rule, place.reason.as_str()))
+        .collect();
+    let reason = "Jinja writes the type of this cast, and can write another";
+    assert_eq!(
+        left,
+        [
+            (Some(StyleRule::CastOperator), reason),
+            (Some(StyleRule::CastOperator), reason)
+        ]
+    );
+    assert_eq!(refactoring.decide_places, []);
+}

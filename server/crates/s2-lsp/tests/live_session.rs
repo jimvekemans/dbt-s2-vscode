@@ -36,7 +36,7 @@ const FRESH_PROCESS: &str = "DBT_S2_TEST_FRESH_PROCESS";
 
 type Test = (&'static str, fn());
 
-const TESTS: [Test; 66] = [
+const TESTS: [Test; 67] = [
     (
         "nothing_connects_before_an_explicit_go_live",
         nothing_connects_before_an_explicit_go_live,
@@ -297,6 +297,10 @@ const TESTS: [Test; 66] = [
     (
         "going_offline_closes_the_editors_warehouse_and_that_of_every_other_target",
         going_offline_closes_the_editors_warehouse_and_that_of_every_other_target,
+    ),
+    (
+        "refactor_file_while_live_asks_singlestore_and_a_check_it_refuses_does_not_block_it",
+        refactor_file_while_live_asks_singlestore_and_a_check_it_refuses_does_not_block_it,
     ),
 ];
 
@@ -4111,4 +4115,35 @@ fn going_offline_closes_the_editors_warehouse_and_that_of_every_other_target() {
         [true, true, true],
         "shutting down closes it"
     );
+}
+
+/// The fake describes only statements that name a raw table; this model's compiled
+/// statement reads the built `stg_orders`, so SingleStore's check refuses it.
+fn refactor_file_while_live_asks_singlestore_and_a_check_it_refuses_does_not_block_it()
+{
+    let (mut client, connector) = start_live_client("refactor-types");
+    let file = "models/marts/order_payments.sql";
+    let described = connector.warehouse.described.lock().unwrap().len();
+    let uri = client.uri(file);
+    let answer = client.request("dbtS2/refactorFile", json!({"uri": uri}));
+    assert_eq!(answer["outcome"], "changes", "{answer}");
+    let report = answer["report"].as_str().unwrap_or_default();
+    assert!(
+        report.ends_with(
+            "\n  Types were not checked: SingleStore refused the model (error 1064).",
+        ),
+        "{answer}"
+    );
+    let asked: Vec<String> =
+        connector.warehouse.described.lock().unwrap()[described..].to_vec();
+    assert_eq!(
+        asked.len(),
+        1,
+        "a check that failed is not asked again: {asked:?}"
+    );
+    assert!(
+        asked[0].trim_start().starts_with("with orders as ("),
+        "{asked:?}"
+    );
+    client.shutdown();
 }

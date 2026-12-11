@@ -28,6 +28,7 @@ use serde::Serialize;
 
 use crate::analysis::{Analysis, BufferIndex, ProjectIndex};
 use crate::paths::path_from_uri;
+use crate::preview::LiveConnection;
 use crate::protocol::{ChangePlacesParams, PlannedEdit};
 use crate::style::StyleState;
 
@@ -49,6 +50,8 @@ pub(crate) struct RefactorJob {
     pub cancel: Arc<AtomicBool>,
     /// Whether dbt S2 can ask the warehouse, for what a report says of the types.
     pub connectivity: s2_refactor::Connectivity,
+    /// The editor's connection when live: *Refactor File* asks it for the types.
+    pub live: Option<Arc<LiveConnection>>,
 }
 
 /// An open file, with the analysis of its text on screen when that is current.
@@ -388,7 +391,20 @@ fn answer_refactor_file(
         return RefactorOutcome::refuse_with(job.id.clone(), sentence);
     };
     let options = style.options(job.connectivity);
-    let refactoring = s2_refactor::refactor_file(world, &relative, &options);
+    // Live without a connection, the report says that the types were not checked.
+    let refactoring = match job.live.as_deref() {
+        Some(live) => {
+            let warehouse = WarehouseTypes {
+                project: &index.project,
+                warehouse: live.warehouse.as_ref(),
+                details: &live.details,
+            };
+            s2_refactor::refactor_file_on_warehouse(
+                world, &relative, &options, &warehouse,
+            )
+        }
+        None => s2_refactor::refactor_file(world, &relative, &options),
+    };
     let edit = refactoring.changes.as_ref().map(|changes| {
         let mut edit = prepare_workspace_edit(changes, files, Confirmation::Preview);
         let about = format!(
@@ -607,4 +623,30 @@ fn merge_changes(mut earlier: ChangeSet, later: ChangeSet) -> ChangeSet {
     earlier.look_at.extend(later.look_at);
     earlier.notes.extend(later.notes);
     earlier
+}
+
+/// SingleStore's types of a model's columns, asked as a check asks them: the guarded
+/// SELECT of the compiled model, its inputs that are not built read on the fly, within
+/// ten seconds.
+pub struct WarehouseTypes<'a> {
+    pub project: &'a s2_graph::IndexedProject,
+    pub warehouse: &'a dyn s2_warehouse::Warehouse,
+    pub details: &'a s2_warehouse::ConnectionDetails,
+}
+
+impl s2_refactor::ResultTypes for WarehouseTypes<'_> {
+    fn ask_result_types(
+        &self,
+        model: &s2_project::NodeId,
+        renders: &[s2_project::CompiledRender],
+    ) -> Result<Vec<s2_refactor::ResultColumn>, s2_refactor::TypesNotChecked> {
+        crate::check::ask_result_types(
+            self.project,
+            self.warehouse,
+            self.details,
+            model,
+            renders,
+        )
+        .map_err(s2_refactor::TypesNotChecked)
+    }
 }

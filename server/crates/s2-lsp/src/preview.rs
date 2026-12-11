@@ -717,7 +717,7 @@ pub(crate) fn run_scratch(
     Ok(send_statement(&sending, live, kept, result))
 }
 
-fn prepare_upstream(
+pub(crate) fn prepare_upstream(
     inline_limit: Option<u32>,
     shared: Option<SharedBuild>,
 ) -> UpstreamPolicy {

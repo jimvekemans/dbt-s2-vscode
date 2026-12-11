@@ -33,6 +33,7 @@ mod subquery;
 mod tree;
 mod types;
 mod undo;
+mod warehouse_types;
 mod wording;
 
 #[cfg(test)]
@@ -51,5 +52,9 @@ pub use fix::{
     FixOffer, FixRefusal, FixScope, StyleFix, offer_style_fixes, plan_style_fix,
 };
 pub use messages::{describe_count, describe_style_lens};
-pub use pipeline::{FileOutcome, FileRefactoring, StyleOptions, refactor_file};
+pub use pipeline::{
+    FileOutcome, FileRefactoring, StyleOptions, refactor_file,
+    refactor_file_on_warehouse,
+};
 pub use report::{Connectivity, DecidePlace, LeftClass, LeftPlace, RulePlaces};
+pub use warehouse_types::{ResultColumn, ResultTypes, TypesNotChecked};

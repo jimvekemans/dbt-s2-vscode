@@ -958,4 +958,171 @@ mod tests {
             assert_eq!(decide_exit(&run, true), Exit::Done, "{outcome:?}");
         }
     }
+
+    // ---- the type check on the local warehouse ----------------------------------------
+
+    /// The engine opens one project at a time in a process.
+    static ONE_PROJECT_AT_A_TIME: Mutex<()> = Mutex::new(());
+
+    fn copy_directory(from: &Path, to: &Path) {
+        std::fs::create_dir_all(to).unwrap();
+        for entry in std::fs::read_dir(from).unwrap() {
+            let entry = entry.unwrap();
+            let target = to.join(entry.file_name());
+            match entry.file_type().unwrap().is_dir() {
+                true => copy_directory(&entry.path(), &target),
+                false => {
+                    std::fs::copy(entry.path(), &target).unwrap();
+                }
+            }
+        }
+    }
+
+    /// *Refactor File*, live, on one more model of `live_shop`, asking the local
+    /// warehouse as the profile's user (`ro` through the wrapper).
+    fn refactor_on_the_warehouse(
+        name: &str,
+        model: &str,
+        decided: &[StyleRule],
+    ) -> FileRefactoring {
+        use s2_adbc::{AdbcWarehouse, locate_driver};
+        use s2_engine::ConnectionStatus;
+        use s2_lsp::refactor::WarehouseTypes;
+        use s2_refactor::{StyleSettings, refactor_file_on_warehouse};
+        use s2_warehouse::{SessionSetup, Warehouse};
+
+        assert_eq!(std::env::var("DBT_S2_LIVE_TESTS").as_deref(), Ok("1"));
+        let _one = ONE_PROJECT_AT_A_TIME
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let root = std::env::temp_dir()
+            .join(format!("dbt-s2-style-live-{}-{name}", std::process::id()));
+        let fixture =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/live_shop");
+        let project = root.join("project");
+        copy_directory(&fixture, &project);
+        let path = Path::new("models/marts/style_types.sql");
+        std::fs::write(project.join(path), model).unwrap();
+        let options = s2_engine::EngineOptions::for_project(&project)
+            .cache_in(&root.join("cache"));
+        let mut engine = EngineProject::open(options).unwrap();
+        let ConnectionStatus::Ready(details) = engine.connection_details().unwrap()
+        else {
+            panic!("the profile does not resolve");
+        };
+        let indexed = index_project(&mut engine, SourceColumns::Auto).unwrap();
+        let driver_path = PathBuf::from(std::env::var("DBT_S2_DRIVER").unwrap());
+        let driver =
+            locate_driver(Some(&driver_path), Path::new("/nonexistent/x")).unwrap();
+        let warehouse =
+            AdbcWarehouse::connect(&details, &driver, &SessionSetup::default())
+                .unwrap();
+        let renderer = EngineRenderer {
+            engine: &engine,
+            project: &indexed,
+            cancel: None,
+        };
+        let folders = engine.gather_project_folders();
+        let files =
+            EditorFiles::new(engine.project_dir(), Vec::new(), folders.as_ref());
+        let world = World {
+            project: &indexed,
+            files: &files,
+            render: &renderer,
+            open: None,
+            unsaved: &[],
+        };
+        let settings = StyleSettings {
+            decided: decided.iter().copied().collect(),
+            ..StyleSettings::default()
+        };
+        let switched_off = BTreeSet::new();
+        let options = StyleOptions {
+            settings: &settings,
+            switched_off: &switched_off,
+            connectivity: Connectivity::Live,
+        };
+        let types = WarehouseTypes {
+            project: &indexed,
+            warehouse: &warehouse,
+            details: &details,
+        };
+        let refactoring = refactor_file_on_warehouse(&world, path, &options, &types);
+        let _ = warehouse.close();
+        refactoring
+    }
+
+    fn changed_rules(refactoring: &FileRefactoring) -> Vec<(StyleRule, usize)> {
+        refactoring
+            .changed_by_rule
+            .iter()
+            .map(|rule| (rule.rule, rule.places))
+            .collect()
+    }
+
+    /// `live_shop` declares no types, so offline the `if` waits for SingleStore.
+    #[test]
+    #[ignore = "needs the local warehouse: server/scripts/fixture-warehouse.sh run"]
+    fn the_engine_gives_the_same_types_after_the_refactor() {
+        let refactoring = refactor_on_the_warehouse(
+            "same",
+            "select o.order_id,\n       if(o.status = 'x', o.status, 'none') as s\nfrom {{ ref('stg_orders') }} o\n",
+            &[],
+        );
+        assert_eq!(
+            refactoring.outcome,
+            FileOutcome::Changes,
+            "{}",
+            refactoring.report
+        );
+        assert_eq!(
+            changed_rules(&refactoring),
+            [(StyleRule::CaseOverIf, 1), (StyleRule::AliasAs, 1)],
+            "{}",
+            refactoring.report
+        );
+        assert!(
+            refactoring.report.ends_with(
+                "\n  SingleStore gives every column the same type as before."
+            ),
+            "{}",
+            refactoring.report
+        );
+    }
+
+    /// The project decided `pipes-concat`, but the fixture's `sql_mode` lacks
+    /// `PIPES_AS_CONCAT`: there `||` is OR, a number, and `concat` a text.
+    #[test]
+    #[ignore = "needs the local warehouse: server/scripts/fixture-warehouse.sh run"]
+    fn a_step_is_dropped_when_the_engine_gives_its_column_another_type() {
+        let refactoring = refactor_on_the_warehouse(
+            "other",
+            "select o.order_id,\n       o.status || 'x' as a\nfrom {{ ref('stg_orders') }} o\n",
+            &[StyleRule::PipesConcat],
+        );
+        assert_eq!(
+            changed_rules(&refactoring),
+            [(StyleRule::AliasAs, 1)],
+            "{}",
+            refactoring.report
+        );
+        let [left] = refactoring.left_places.as_slice() else {
+            panic!("{}", refactoring.report);
+        };
+        assert_eq!(left.rule, Some(StyleRule::PipesConcat));
+        assert!(
+            left.reason.starts_with(
+                "this place was not changed: SingleStore gives the column `a` the type `"
+            ),
+            "{}",
+            left.reason
+        );
+        assert!(
+            refactoring.report.contains(
+                "\n  SingleStore gives every column the same type as before."
+            ),
+            "{}",
+            refactoring.report
+        );
+    }
 }

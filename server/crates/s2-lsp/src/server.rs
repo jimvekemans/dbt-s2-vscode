@@ -78,6 +78,7 @@ use crate::live::{
     LiveState, MetaCommand, describe_connection_target, find_target, prepare_response,
     spawn_meta_worker,
 };
+use crate::locks::lock;
 use crate::navigate::{
     describe_column_at, find_definitions, find_references, find_spot,
 };
@@ -181,6 +182,8 @@ struct State {
     running: HashMap<RequestId, Arc<CancelToken>>,
     next_result_id: u32,
     kept: KeptSlot,
+    /// The editor's live connection, read by *Refactor File* for its type check.
+    live_slot: ConnectionSlot,
     live_commands: Sender<LiveCommand>,
     documents: DocumentStore,
     /// By URI, for open files.
@@ -379,6 +382,7 @@ pub fn run(
     };
     let shared_builds = SharedBuilds::new(connector.clone(), ask.clone());
     let run_targets = RunTargets::new(connector.clone(), ask, pool.clone());
+    let live_slot = shared.clone();
     let (live_commands, live_worker) = spawn_live_worker(
         shared,
         kept.clone(),
@@ -423,6 +427,7 @@ pub fn run(
         running: HashMap::new(),
         next_result_id: 0,
         kept,
+        live_slot,
         live_commands,
         documents: DocumentStore::default(),
         buffers: BTreeMap::new(),
@@ -3855,6 +3860,10 @@ fn start_refactor(
         ConnectionPhase::Live => s2_refactor::Connectivity::Live,
         _ => s2_refactor::Connectivity::Offline,
     };
+    let live = match connectivity {
+        s2_refactor::Connectivity::Live => lock(&state.live_slot).clone(),
+        s2_refactor::Connectivity::Offline => None,
+    };
     let job = RefactorJob {
         id,
         ask,
@@ -3862,6 +3871,7 @@ fn start_refactor(
         analysis,
         cancel,
         connectivity,
+        live,
     };
     let _ = commands.send(WorkerCommand::Refactor(Box::new(job)));
 }

@@ -83,6 +83,8 @@ pub(crate) const NOT_A_MODEL_MESSAGE: &str =
 
 pub(crate) const TYPES_OFFLINE: &str = "Types were not checked: dbt S2 is offline.";
 pub(crate) const TYPES_NOT_CHECKED: &str = "Types were not checked.";
+pub(crate) const TYPES_SAME: &str =
+    "SingleStore gives every column the same type as before.";
 
 pub(crate) fn same_result(columns: usize) -> String {
     format!(

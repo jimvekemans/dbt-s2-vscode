@@ -30,6 +30,7 @@ use super::report::{
 };
 use super::sql::Sql;
 use super::undo::{Introduced, compare_once_undone, describe_undone};
+use super::warehouse_types::{Asker, ChangedType, ResultTypes, TypesChecked};
 use crate::changes::{ChangeSet, Edit, Proof};
 use crate::column::{Ambiguity, ModelFault, find_error, find_error_line};
 use crate::inline::plan_name_rename;
@@ -149,6 +150,7 @@ pub(super) enum DropReason {
     OtherResult(String),
     /// The tree proof of a structure rule failed.
     NotTheSameQuery(StyleRule),
+    OtherType(ChangedType),
 }
 
 impl DropReason {
@@ -171,6 +173,7 @@ impl DropReason {
                 "after the change the SQL is not the same query once {}",
                 describe_undone(*rule)
             ),
+            DropReason::OtherType(changed) => changed.describe(),
         }
     }
 }
@@ -196,6 +199,10 @@ pub(super) struct Run<'a, 'w> {
     proven_text: Option<String>,
     /// The last text traced, for the rules that read names, columns and types.
     traced: RefCell<Option<Rc<Traced>>>,
+    /// The rules whose steps the type check on the warehouse took out.
+    excluded: BTreeSet<StyleRule>,
+    /// What the report says of the types.
+    types: TypesChecked,
     /// For the tests that a wrong rewrite is dropped: what a rule found is changed
     /// before it is made.
     #[cfg(test)]
@@ -275,6 +282,15 @@ pub fn refactor_file(
     file: &Path,
     options: &StyleOptions,
 ) -> FileRefactoring {
+    refactor_with(world, file, options, None)
+}
+
+fn refactor_with(
+    world: &World,
+    file: &Path,
+    options: &StyleOptions,
+    warehouse: Option<&dyn ResultTypes>,
+) -> FileRefactoring {
     let name = file_name_of(file);
     let (view, renders) = match open_model(world, file) {
         Ok(opened) => opened,
@@ -294,9 +310,119 @@ pub fn refactor_file(
             };
         }
     };
-    let mut run = Run::start(world, &view, options, renders);
+    let mut excluded = BTreeSet::new();
+    let mut dropped_by_check = Vec::new();
+    let mut asker = Asker::new(warehouse, &view.node.id, &renders);
+    loop {
+        let mut run = run_without(world, &view, options, &renders, &excluded);
+        let checked = match options.connectivity {
+            Connectivity::Offline => TypesChecked::Offline,
+            Connectivity::Live if !run.has_changed() => TypesChecked::Same,
+            Connectivity::Live => match asker.compare(&run.state.renders) {
+                Ok(None) => TypesChecked::Same,
+                Ok(Some(changed)) => {
+                    let steps = find_steps_that_change(&run, &changed, |trial| {
+                        let trial = run_without(world, &view, options, &renders, trial);
+                        asker.compare(&trial.state.renders)
+                    });
+                    if steps.is_empty() {
+                        return run
+                            .answer_unproven(&name, &DropReason::OtherType(changed));
+                    }
+                    for rule in steps {
+                        dropped_by_check
+                            .extend(run.describe_dropped(rule, &changed.describe()));
+                        excluded.insert(rule);
+                    }
+                    continue;
+                }
+                Err(why) => {
+                    let waiting = run.find_steps_waiting_for_the_check();
+                    if waiting.is_empty() {
+                        TypesChecked::NotChecked(why)
+                    } else {
+                        let reason =
+                            format!("its result types could not be checked: {why}");
+                        for rule in waiting {
+                            dropped_by_check
+                                .extend(run.describe_dropped(rule, &reason));
+                            excluded.insert(rule);
+                        }
+                        continue;
+                    }
+                }
+            },
+        };
+        run.types = checked;
+        run.dropped.extend(dropped_by_check);
+        return run.finish(&name);
+    }
+}
+
+/// *Refactor File* on `file`; when dbt S2 is live, SingleStore is asked for the types
+/// of the model's columns before and after, and a step that changes one is not made.
+pub fn refactor_file_on_warehouse(
+    world: &World,
+    file: &Path,
+    options: &StyleOptions,
+    warehouse: &dyn ResultTypes,
+) -> FileRefactoring {
+    refactor_with(world, file, options, Some(warehouse))
+}
+
+/// The pipeline without the steps of the rules `excluded`.
+fn run_without<'a, 'w>(
+    world: &'a World<'w>,
+    view: &'a ModelView<'w>,
+    options: &'a StyleOptions<'a>,
+    renders: &[CompiledRender],
+    excluded: &BTreeSet<StyleRule>,
+) -> Run<'a, 'w> {
+    let mut run = Run::start(world, view, options, renders.to_vec());
+    run.excluded = excluded.clone();
     run.apply_every_rule();
-    run.finish(&name)
+    run
+}
+
+/// The most steps tried one by one to find the one that changed a type; with more,
+/// all of them go.
+const MOST_STEPS_TRIED: usize = 3;
+
+/// The steps to drop for a column whose type changed: the one whose absence gives the
+/// column its type back, else every step that can change a type.
+fn find_steps_that_change(
+    run: &Run,
+    changed: &ChangedType,
+    mut compare_without: impl FnMut(
+        &BTreeSet<StyleRule>,
+    ) -> Result<Option<ChangedType>, String>,
+) -> Vec<StyleRule> {
+    let suspects: Vec<StyleRule> = run
+        .applied
+        .iter()
+        .map(|step| step.rule)
+        .filter(|rule| can_change_a_type(*rule))
+        .collect();
+    if suspects.len() <= 1 || suspects.len() > MOST_STEPS_TRIED {
+        return suspects;
+    }
+    for suspect in &suspects {
+        let mut trial = run.excluded.clone();
+        trial.insert(*suspect);
+        let still = compare_without(&trial);
+        let gone = matches!(&still, Ok(found) if found.as_ref().is_none_or(|other| other.column != changed.column));
+        if gone {
+            return vec![*suspect];
+        }
+    }
+    suspects
+}
+
+/// Only these rewrite an expression; every other step is proven on the tree or does not
+/// touch one.
+fn can_change_a_type(rule: StyleRule) -> bool {
+    matches!(rule, StyleRule::CaseOverIf | StyleRule::CaseOverDecode)
+        || rule.kind() == super::RuleKind::Decide
 }
 
 /// What stops the model of `file` from being read, in a sentence.
@@ -364,6 +490,11 @@ impl<'a, 'w> Run<'a, 'w> {
             dropped: Vec::new(),
             proven_text: None,
             traced: RefCell::new(None),
+            excluded: BTreeSet::new(),
+            types: match options.connectivity {
+                Connectivity::Offline => TypesChecked::Offline,
+                Connectivity::Live => TypesChecked::NotChecked(String::new()),
+            },
         }
     }
 
@@ -497,7 +628,9 @@ impl<'a, 'w> Run<'a, 'w> {
 
     fn apply_every_rule(&mut self) {
         for rule in self.options.order_steps() {
-            if self.options.is_wanted(rule, &self.allowed) {
+            if self.options.is_wanted(rule, &self.allowed)
+                && !self.excluded.contains(&rule)
+            {
                 self.apply_step(rule);
             }
         }
@@ -557,6 +690,34 @@ impl<'a, 'w> Run<'a, 'w> {
             tamper(rule, &mut places);
         }
         places
+    }
+
+    fn has_changed(&self) -> bool {
+        self.state.text != self.view.template.as_str()
+    }
+
+    /// The rules of the steps made because dbt S2 is live, whose types only the check
+    /// on the warehouse proves.
+    fn find_steps_waiting_for_the_check(&self) -> Vec<StyleRule> {
+        self.applied
+            .iter()
+            .filter(|step| step.places.iter().any(|place| place.needs_engine.is_some()))
+            .map(|step| step.rule)
+            .collect()
+    }
+
+    /// The step of `rule` as left, with the reason the check gives.
+    fn describe_dropped(&self, rule: StyleRule, reason: &str) -> Option<LeftPlace> {
+        let step = self.applied.iter().find(|step| step.rule == rule)?;
+        let what = match step.places.len() {
+            1 => STEP_NOT_CHANGED.to_string(),
+            many => format!("the {many} {STEPS_NOT_CHANGED}"),
+        };
+        Some(LeftPlace {
+            rule: Some(rule),
+            line: step.places.first().map_or(1, |place| place.line),
+            reason: format!("{what}: {reason}"),
+        })
     }
 
     fn drop_step(&mut self, rule: StyleRule, places: &[Place], reason: &DropReason) {
@@ -748,7 +909,7 @@ impl<'a, 'w> Run<'a, 'w> {
             file: &self.view.path,
             applied: &self.applied,
             columns: Some(columns),
-            connectivity: self.options.connectivity,
+            types: &self.types,
             left: &left,
             to_decide: &to_decide,
         });
@@ -836,7 +997,7 @@ impl<'a, 'w> Run<'a, 'w> {
             file: &self.view.path,
             applied: &[],
             columns: None,
-            connectivity: self.options.connectivity,
+            types: &self.types,
             left: &left,
             to_decide: &[],
         });

@@ -81,6 +81,7 @@ pub(crate) fn find_places_of(
             words: reading.words,
             settings: reading.settings,
             types: text.find_render_types(render),
+            source_map: render.source_map.as_ref(),
         };
         let placement = Placement {
             template: text.template,

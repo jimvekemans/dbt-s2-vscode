@@ -5,9 +5,10 @@ use std::path::Path;
 
 use super::StyleRule;
 use super::messages::{
-    TYPES_NOT_CHECKED, TYPES_OFFLINE, describe_count as count, same_result,
+    TYPES_NOT_CHECKED, TYPES_OFFLINE, TYPES_SAME, describe_count as count, same_result,
 };
 use super::place::{INSIDE_A_BLOCK, PUT_THERE_BY_DBT, Place, WRITTEN_BY_A_MACRO};
+use super::warehouse_types::TypesChecked;
 
 /// Whether dbt S2 can ask SingleStore, as far as the types of the result go.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -118,7 +119,7 @@ pub(crate) struct ReportOf<'a> {
     pub applied: &'a [AppliedRule],
     /// The columns the model returns; known when something was changed and proven.
     pub columns: Option<usize>,
-    pub connectivity: Connectivity,
+    pub types: &'a TypesChecked,
     pub left: &'a [LeftPlace],
     pub to_decide: &'a [DecidePlace],
 }
@@ -139,7 +140,7 @@ pub(crate) fn describe_report(report: &ReportOf) -> String {
     sections.extend(describe_changed(&worded));
     sections.extend(describe_decided(&decided));
     if let (false, Some(columns)) = (report.applied.is_empty(), report.columns) {
-        sections.push(describe_checked(columns, report.connectivity));
+        sections.push(describe_checked(columns, report.types));
     }
     sections.extend(describe_left(report.left));
     sections.extend(describe_to_decide(report.to_decide));
@@ -283,10 +284,14 @@ fn list_renamed(places: &[Place]) -> String {
         .join(", ")
 }
 
-fn describe_checked(columns: usize, connectivity: Connectivity) -> String {
-    let types = match connectivity {
-        Connectivity::Offline => TYPES_OFFLINE,
-        Connectivity::Live => TYPES_NOT_CHECKED,
+fn describe_checked(columns: usize, types: &TypesChecked) -> String {
+    let types = match types {
+        TypesChecked::Offline => TYPES_OFFLINE.to_string(),
+        TypesChecked::Same => TYPES_SAME.to_string(),
+        TypesChecked::NotChecked(why) if why.is_empty() => {
+            TYPES_NOT_CHECKED.to_string()
+        }
+        TypesChecked::NotChecked(why) => format!("Types were not checked: {why}."),
     };
     format!("Checked\n  {}\n  {types}", same_result(columns))
 }

@@ -29,6 +29,7 @@ pub(crate) fn candidates_with(
         words,
         settings,
         types: None,
+        source_map: None,
     };
     find_candidates(rule, &find)
 }

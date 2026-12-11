@@ -1,6 +1,7 @@
 //! What a rule finds in the compiled SQL of a render, as edits of that SQL. A place is
 //! a candidate until it is placed in the template and proven.
 
+use s2_sourcemap::{SourceMap, TemplateLocation};
 use s2_sql::TextSpan;
 
 use super::StyleRule;
@@ -87,6 +88,18 @@ pub(crate) struct Find<'a> {
     pub settings: &'a StyleSettings,
     /// The offline types of the render's expressions, when it was traced.
     pub types: Option<RenderTypes<'a>>,
+    /// Where the render's text comes from; `None` reads every text as the file's own.
+    pub source_map: Option<&'a SourceMap>,
+}
+
+impl Find<'_> {
+    /// Whether the file writes the compiled text at `span` as it stands, not Jinja: what
+    /// Jinja writes can come from the environment, and a finding never quotes it.
+    pub fn is_written_in_the_file(&self, span: TextSpan) -> bool {
+        self.source_map.is_none_or(|map| {
+            matches!(map.locate_in_template(span), TemplateLocation::Exact(_))
+        })
+    }
 }
 
 /// Every place of the rule in the compiled SQL.
