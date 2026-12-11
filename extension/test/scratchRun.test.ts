@@ -11,6 +11,7 @@ import type { PreviewResult } from "../src/generated/PreviewResult";
 import { parseResultsMessage, RERUN_FILE_CHANGED } from "../src/results";
 import { ScratchRun, stateOf, stateWords, stripLabel, stripSpoken, stripTooltip, summaryLine, type RunEntry } from "../src/scratchRun";
 import { RerunButton } from "../src/webview/results/RerunButton";
+import { RowLimitSelect } from "../src/webview/results/RowLimitSelect";
 import { Strip } from "../src/webview/results/Strip";
 
 // Runs as out/test/scratchRun.test.mjs.
@@ -206,4 +207,27 @@ test("rerun_of_a_selection_is_disabled_once_the_file_changed", () => {
   assert.match(stale, /<button[^>]* disabled=""/);
   assert.match(stale, /title="The file changed since this run\. Press Shift\+Enter to run again\."/);
   assert.equal(RERUN_FILE_CHANGED, "The file changed since this run. Press Shift+Enter to run again.");
+});
+
+test("the_rows_selector_is_disabled_with_rerun_once_the_file_changed", () => {
+  const rows = (fileChanged: boolean) => renderToStaticMarkup(createElement(RowLimitSelect, { rowLimit: 200, fileChanged, onRowLimit: () => undefined }));
+  const fresh = rows(false);
+  assert.ok(!/disabled|title=/.test(fresh), fresh);
+  const stale = rows(true);
+  assert.match(stale, /<select[^>]* disabled=""/);
+  // The same words as Rerun: changing the rows would run the old ranges again.
+  assert.match(stale, /<label[^>]* title="The file changed since this run\. Press Shift\+Enter to run again\."/);
+});
+
+test("an_entry_opened_after_the_file_changed_shows_no_place_in_it", () => {
+  const run = new ScratchRun("checks.sql", "default", planned(3));
+  assert.deepEqual(run.rangeOf(1), planned(3)[1].range);
+  run.fileChanged();
+  // The editor is not shown an old range: nothing is marked or revealed.
+  assert.equal(run.rangeOf(0), undefined);
+  assert.equal(run.rangeOf(1), undefined);
+  // The entries and their results stay.
+  run.apply({ kind: "done", index: 1, result: rowsResult(2) }, 1);
+  run.choose(1);
+  assert.equal(run.resultOf(1)?.page?.rows.length, 2);
 });

@@ -118,7 +118,7 @@ export function summaryLine(run: Pick<RunView, "file" | "target" | "entries" | "
 export class ScratchRun {
   private readonly results = new Map<number, PreviewResult>();
   private readonly entries: RunEntry[];
-  private readonly ranges: TextRange[];
+  private ranges: TextRange[];
   private opened = 0;
   private elapsedMs: number | undefined;
 
@@ -145,9 +145,14 @@ export class ScratchRun {
     return this.elapsedMs !== undefined;
   }
 
-  /** The statement's place in the file, to show it in the editor. */
+  /** The statement's place in the file, to show it in the editor; none once the file changed. */
   rangeOf(index: number): TextRange | undefined {
     return this.ranges[index];
+  }
+
+  /** The file was edited: the places of its statements no longer fit. */
+  fileChanged(): void {
+    this.ranges = [];
   }
 
   resultOf(index: number): PreviewResult | undefined {

@@ -165,6 +165,7 @@ export class ResultsPanel implements vscode.WebviewViewProvider, vscode.TextDocu
       vscode.workspace.onDidChangeTextDocument((event) => {
         if (!this.last || event.document.uri.toString() !== this.last.uri.toString()) return;
         this.clearMark();
+        if (event.contentChanges.length > 0) this.scratchRun?.fileChanged();
         const selected = this.last.scope.kind === "scratchFile" && this.last.scope.selections.length > 0;
         if (selected && event.contentChanges.length > 0 && !this.fileChanged) {
           this.fileChanged = true;

@@ -152,6 +152,11 @@ select {
   border-radius: 2px;
 }
 
+.limit select:disabled {
+  opacity: 0.7;
+  cursor: default;
+}
+
 /* States without rows */
 
 .state {

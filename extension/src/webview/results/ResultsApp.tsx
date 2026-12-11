@@ -10,7 +10,6 @@ import {
   panelHeader,
   prettyJson,
   previewHint,
-  ROW_LIMITS,
   rowsWord,
   runningText,
   toMarkdown,
@@ -23,6 +22,7 @@ import { summaryLine, type RunView } from "../../scratchRun";
 import { vscode, onHostMessage } from "./api";
 import { Grid, rangeOf, type CellPos } from "./Grid";
 import { RerunButton } from "./RerunButton";
+import { RowLimitSelect } from "./RowLimitSelect";
 import { Strip } from "./Strip";
 
 type CellTexts = Map<string, { text: string | null; error?: string }>;
@@ -92,16 +92,7 @@ function Toolbar({ view, rowLimit, fileChanged, cancelling, onCancel }: { view: 
             <RerunButton fileChanged={fileChanged} onRerun={() => vscode.postMessage({ type: "rerun" })} />
           )
         )}
-        <label className="limit">
-          <span>Rows</span>
-          <select value={rowLimit} onChange={(e) => vscode.postMessage({ type: "rowLimit", rowLimit: Number(e.target.value) })}>
-            {ROW_LIMITS.map((n) => (
-              <option key={n} value={n}>
-                {n.toLocaleString("en-US")}
-              </option>
-            ))}
-          </select>
-        </label>
+        <RowLimitSelect rowLimit={rowLimit} fileChanged={fileChanged} onRowLimit={(limit) => vscode.postMessage({ type: "rowLimit", rowLimit: limit })} />
         {result && result.variants.length > 1 && (
           <div className="segmented" role="group" aria-label="Version">
             {result.variants.map((variant) => (

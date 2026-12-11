@@ -153,6 +153,7 @@ const CHECKS = {
   runSelectionChanged: [
     ["Rerun is disabled, and says why", `(() => { const b = [...document.querySelectorAll('.toolbar button')].find(b => b.textContent === 'Rerun'); return JSON.stringify([b.disabled, b.title]); })()`, (v) => v === JSON.stringify([true, "The file changed since this run. Press Shift+Enter to run again."])],
     ["a click on it sends nothing", `(() => { const before = window.posted.length; [...document.querySelectorAll('.toolbar button')].find(b => b.textContent === 'Rerun').click(); return window.posted.length === before; })()`, (v) => v === true],
+    ["the Rows selector is disabled with the same words", `(() => { const l = document.querySelector('.toolbar .limit'); return JSON.stringify([l.querySelector('select').disabled, l.title]); })()`, (v) => v === JSON.stringify([true, "The file changed since this run. Press Shift+Enter to run again."])],
   ],
   run100: [
     ["a hundred entries are a hundred tabs", `document.querySelectorAll('[role=tab]').length`, (v) => v === 100],
