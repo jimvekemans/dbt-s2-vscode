@@ -305,12 +305,13 @@ impl<'a, 'w> Run<'a, 'w> {
         };
         if rule == StyleRule::QualifyColumns {
             return self
-                .with_view_of(state, |_, view| {
+                .with_view_of(state, |world, view| {
                     let text = Text {
                         template: &state.text,
                         renders: &state.renders,
                         view: Some(view),
                         rename: None,
+                        catalog: Some(&world.project.catalog),
                     };
                     find_places(rule, &text, &reading)
                 })
@@ -324,6 +325,7 @@ impl<'a, 'w> Run<'a, 'w> {
             renders: &state.renders,
             view: None,
             rename: Some(&rename),
+            catalog: None,
         };
         find_places(rule, &text, &reading)
     }

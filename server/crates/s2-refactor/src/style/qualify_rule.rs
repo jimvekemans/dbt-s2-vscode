@@ -9,10 +9,15 @@ use super::place::{
     Finding, JinjaBlock, Place, PlacedFix, by_a_macro, find_jinja_blocks, in_a_block,
 };
 use super::undo::Introduced;
+use s2_catalog::SchemaLookup;
+
 use crate::qualify::{Reading, read_select};
 use crate::view::ModelView;
 
-pub(crate) fn find_qualify_columns(view: &ModelView) -> Vec<Place> {
+pub(crate) fn find_qualify_columns(
+    view: &ModelView,
+    catalog: &dyn SchemaLookup,
+) -> Vec<Place> {
     let blocks = find_jinja_blocks(view.template.as_str());
     let mut places: Vec<Place> = Vec::new();
     for render in &view.renders {
@@ -20,7 +25,7 @@ pub(crate) fn find_qualify_columns(view: &ModelView) -> Vec<Place> {
             if select.inputs < 2 {
                 continue;
             }
-            let Some(readings) = read_select(view, render, select.span) else {
+            let Some(readings) = read_select(view, render, catalog, select.span) else {
                 continue;
             };
             for reading in readings {
@@ -64,6 +69,13 @@ fn describe_reading(
         Reading::Known { at, name, .. } if let Some(block) = block_of(at) => {
             left(at, in_a_block(&name, block))
         }
+        Reading::Open { at, input, .. } => {
+            left(at, format!("the columns of `{input}` are not all known"))
+        }
+        Reading::AliasToo { at, name } => left(
+            at,
+            format!("`{name}` is also a name this select gives a column"),
+        ),
         Reading::Known { at, name, table } => Place {
             finding: Finding::Hint,
             rule: StyleRule::QualifyColumns,

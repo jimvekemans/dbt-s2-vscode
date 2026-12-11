@@ -2,6 +2,7 @@
 
 use std::path::Path;
 
+use s2_catalog::{Completeness, SchemaLookup};
 use s2_lineage::{Block, SymbolKind};
 use s2_sql::TextSpan;
 
@@ -27,7 +28,7 @@ pub fn plan_qualify(
             line,
         });
     }
-    let edits = find_unqualified(&view, offset)?;
+    let edits = find_unqualified(&view, &world.project.catalog, offset)?;
     let count = edits.len();
     let noun = if count == 1 { "column" } else { "columns" };
     let mut changes = ChangeSet::new(
@@ -39,13 +40,17 @@ pub fn plan_qualify(
     Ok(changes)
 }
 
-fn find_unqualified(view: &ModelView, offset: usize) -> Result<Vec<Edit>, Refusal> {
+fn find_unqualified(
+    view: &ModelView,
+    catalog: &dyn SchemaLookup,
+    offset: usize,
+) -> Result<Vec<Edit>, Refusal> {
     for render in &view.renders {
         for copy in render.gather_compiled_copies(TextSpan::new(offset, offset)) {
             let Some(select) = find_select_around(render, copy.start) else {
                 continue;
             };
-            return find_in_select(view, render, select);
+            return find_in_select(view, render, catalog, select);
         }
     }
     Err(nothing("There is no select here."))
@@ -64,9 +69,10 @@ pub(crate) fn find_select_around(render: &RenderView, at: usize) -> Option<TextS
 fn find_in_select(
     view: &ModelView,
     render: &RenderView,
+    catalog: &dyn SchemaLookup,
     select: TextSpan,
 ) -> Result<Vec<Edit>, Refusal> {
-    let Some(readings) = read_select(view, render, select) else {
+    let Some(readings) = read_select(view, render, catalog, select) else {
         return Err(nothing(
             "This select reads one table: its columns need no table name.",
         ));
@@ -106,15 +112,24 @@ pub(crate) enum Reading {
     },
     /// A Jinja tag of the file writes it: the tag.
     ByJinja { call: TextSpan, name: String },
+    /// An input of the select (`input`) may have columns that are not known.
+    Open {
+        at: TextSpan,
+        name: String,
+        input: String,
+    },
+    /// In `group by` or `having`, where the name may stand for an alias of the select.
+    AliasToo { at: TextSpan, name: String },
 }
 
 impl Reading {
     /// Where it is in the template, and its name.
     fn spot(&self) -> (TextSpan, &str) {
         match self {
-            Reading::Known { at, name, .. } | Reading::Unsure { at, name, .. } => {
-                (*at, name)
-            }
+            Reading::Known { at, name, .. }
+            | Reading::Unsure { at, name, .. }
+            | Reading::Open { at, name, .. }
+            | Reading::AliasToo { at, name } => (*at, name),
             Reading::ByJinja { call, name } => (*call, name),
         }
     }
@@ -125,17 +140,40 @@ impl Reading {
 pub(crate) fn read_select(
     view: &ModelView,
     render: &RenderView,
+    catalog: &dyn SchemaLookup,
     select: TextSpan,
 ) -> Option<Vec<Reading>> {
     let tables = tables_of(render, select);
     if tables.len() < 2 {
         return None;
     }
+    let columns: Vec<InputColumns> = tables
+        .iter()
+        .map(|(_, source)| read_input_columns(render, catalog, source, 0))
+        .collect();
+    let aliases = gather_aliases(render, select);
+    let grouping_from = render
+        .syntax
+        .selects
+        .iter()
+        .find(|info| info.span == select)
+        .and_then(|info| info.grouping_from);
     let mut readings: Vec<Reading> = Vec::new();
     for symbol in &render.symbols {
         let inside = select.contains(symbol.at)
             && find_select_around(render, symbol.at.start) == Some(select);
-        if !inside || symbol.kind != SymbolKind::Column {
+        let grouping = grouping_from.is_some_and(|from| symbol.at.start >= from);
+        // An alias read in `group by` or `having` is named when an input has a column
+        // of that name too: the reader cannot tell which one it is.
+        let alias_read = symbol.kind == SymbolKind::ColumnAlias
+            && grouping
+            && columns.iter().any(|known| {
+                known
+                    .names
+                    .iter()
+                    .any(|column| same_column(column, &symbol.name))
+            });
+        if !inside || (symbol.kind != SymbolKind::Column && !alias_read) {
             continue;
         }
         let before = render.compiled.as_str()[..symbol.at.start].trim_end();
@@ -149,18 +187,52 @@ pub(crate) fn read_select(
             continue;
         }
         let holders = find_holders(render, &tables, symbol);
-        // Read from something that is no input: an alias of the select, say.
-        if holders.is_empty() && !symbol.targets.is_empty() {
-            continue;
-        }
-        let name = symbol.name.clone();
-        let reading = match (view.find_place(render, symbol.at), holders.as_slice()) {
-            (Place::Written(at), [only]) => Reading::Known {
-                at,
-                name,
-                table: only.clone(),
+        let alias_too =
+            grouping && aliases.iter().any(|alias| same_column(alias, &symbol.name));
+        let open = |except: Option<&String>| {
+            tables
+                .iter()
+                .zip(&columns)
+                .find(|((name, _), known)| Some(name) != except && !known.complete)
+                .map(|((name, _), _)| name.clone())
+        };
+        let knows = |holder: &String| {
+            tables.iter().zip(&columns).any(|((name, _), known)| {
+                name == holder
+                    && known
+                        .names
+                        .iter()
+                        .any(|column| same_column(column, &symbol.name))
+            })
+        };
+        let judged = match holders.as_slice() {
+            _ if alias_too => Judged::AliasToo,
+            [only] if !knows(only) => Judged::Open(only.clone()),
+            [only] => match open(Some(only)) {
+                Some(other) => Judged::Open(other),
+                None => Judged::Known(only.clone()),
             },
-            (Place::Written(at), _) => Reading::Unsure { at, name, holders },
+            [] if symbol.targets.is_empty() => Judged::Unsure,
+            // Read from no input of this select: one that may have it, an alias of the
+            // select, or the query around it.
+            [] => match open(None) {
+                Some(input) => Judged::Open(input),
+                None => continue,
+            },
+            _ => Judged::Unsure,
+        };
+        let name = symbol.name.clone();
+        let reading = match (view.find_place(render, symbol.at), judged) {
+            (Place::Written(at), Judged::Known(table)) => {
+                Reading::Known { at, name, table }
+            }
+            (Place::Written(at), Judged::Unsure) => {
+                Reading::Unsure { at, name, holders }
+            }
+            (Place::Written(at), Judged::Open(input)) => {
+                Reading::Open { at, name, input }
+            }
+            (Place::Written(at), Judged::AliasToo) => Reading::AliasToo { at, name },
             (Place::Jinja(call), _) => Reading::ByJinja { call, name },
             (Place::Nowhere, _) => continue,
         };
@@ -169,6 +241,128 @@ pub(crate) fn read_select(
         }
     }
     Some(readings)
+}
+
+/// What a column reference of the select is, before where it is written is known.
+enum Judged {
+    Known(String),
+    Unsure,
+    Open(String),
+    AliasToo,
+}
+
+/// The columns dbt S2 knows an input to have, and whether it has no others.
+struct InputColumns {
+    names: Vec<String>,
+    complete: bool,
+}
+
+impl InputColumns {
+    fn unknown() -> InputColumns {
+        InputColumns {
+            names: Vec::new(),
+            complete: false,
+        }
+    }
+}
+
+/// A CTE in a CTE in … is read this deep at most; deeper counts as not known.
+const MOST_BLOCK_DEPTH: usize = 32;
+
+fn read_input_columns(
+    render: &RenderView,
+    catalog: &dyn SchemaLookup,
+    source: &s2_lineage::InputSource,
+    depth: usize,
+) -> InputColumns {
+    match source {
+        s2_lineage::InputSource::Relation(key) => match catalog.find_relation(key) {
+            Some((_, schema)) => InputColumns {
+                names: schema
+                    .columns
+                    .iter()
+                    .map(|column| column.name.clone())
+                    .collect(),
+                complete: schema.completeness == Completeness::Closed,
+            },
+            None => InputColumns::unknown(),
+        },
+        s2_lineage::InputSource::Block(id) if depth < MOST_BLOCK_DEPTH => {
+            read_block_columns(render, catalog, *id, depth + 1)
+        }
+        _ => InputColumns::unknown(),
+    }
+}
+
+fn read_block_columns(
+    render: &RenderView,
+    catalog: &dyn SchemaLookup,
+    id: s2_lineage::BlockId,
+    depth: usize,
+) -> InputColumns {
+    match render.lineage.shape.block(id) {
+        Some(Block::Select(select)) => {
+            let mut columns = InputColumns {
+                names: Vec::new(),
+                complete: true,
+            };
+            for output in &select.outputs {
+                match output {
+                    s2_lineage::BlockOutput::Column { name, .. } => {
+                        columns.names.push(name.clone())
+                    }
+                    s2_lineage::BlockOutput::Star { input, .. } => {
+                        let read = match select.inputs.get(*input) {
+                            Some(input) => read_input_columns(
+                                render,
+                                catalog,
+                                &input.source,
+                                depth,
+                            ),
+                            None => InputColumns::unknown(),
+                        };
+                        columns.names.extend(read.names);
+                        columns.complete &= read.complete;
+                    }
+                }
+            }
+            columns
+        }
+        Some(Block::SetOperation(operation)) => {
+            let mut branches = operation.branches.iter();
+            let Some(first) = branches.next() else {
+                return InputColumns::unknown();
+            };
+            let mut columns = read_block_columns(render, catalog, *first, depth + 1);
+            for branch in branches {
+                columns.complete &=
+                    read_block_columns(render, catalog, *branch, depth + 1).complete;
+            }
+            columns
+        }
+        _ => InputColumns::unknown(),
+    }
+}
+
+/// The aliases the select list of the select gives its columns.
+fn gather_aliases(render: &RenderView, select: TextSpan) -> Vec<String> {
+    render
+        .syntax
+        .items
+        .iter()
+        .filter(|item| {
+            select.contains(item.span)
+                && find_select_around(render, item.span.start) == Some(select)
+        })
+        .filter_map(|item| match &item.shape {
+            crate::syntax::ItemShape::Aliased { alias, .. } => render
+                .compiled
+                .as_str()
+                .get(alias.start..alias.end)
+                .map(|text| text.trim_matches(['`', '"']).to_string()),
+            _ => None,
+        })
+        .collect()
 }
 
 /// The inputs of the select, by the name that qualifies their columns.

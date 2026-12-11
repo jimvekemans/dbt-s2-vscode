@@ -486,3 +486,101 @@ fn qualify_columns_has_nothing_to_do_in_a_select_that_reads_one_input() {
     assert_eq!(after, before);
     assert_eq!(refactoring.outcome, FileOutcome::NothingToDo);
 }
+
+// ---- qualify-columns: names it cannot place for certain ----------------------------------
+
+const BOTH_IMPORTS: &str = "with stg_orders as (\n    select * from {{ ref('stg_orders') }}\n),\n\nstg_customers as (\n    select * from {{ ref('stg_customers') }}\n)";
+
+#[test]
+fn a_name_that_is_also_a_select_alias_is_left_in_order_by_group_by_and_having() {
+    let before = format!(
+        "{BOTH_IMPORTS}\n\nselect o.status as name, c.customer_id\nfrom stg_orders as o\ninner join stg_customers as c on c.customer_id = o.customer_id\ngroup by name, c.customer_id\nhaving name <> 'x'\norder by name\n"
+    );
+    let (after, refactoring) = rule_of(StyleRule::QualifyColumns, "alias_too", &before);
+    assert_eq!(after, before);
+    assert_eq!(
+        left_lines(&refactoring),
+        [
+            "line 12   qualify-columns   `name` is also a name this select gives a column",
+            "line 13   qualify-columns   `name` is also a name this select gives a column",
+        ]
+        .map(String::from)
+    );
+}
+
+/// A source whose columns are not declared: dbt S2 does not know all its columns.
+fn vault_with_events() -> Vault {
+    vault_with_cases().with_files(&[(
+        "models/raw.yml",
+        "version: 2\n\nsources:\n  - name: raw\n    database: raw_events\n    schema: raw_events\n    tables:\n      - name: events\n",
+    )])
+}
+
+const EVENTS: &str = "events as (\n    select * from {{ source('raw', 'events') }}\n)";
+
+#[test]
+fn a_name_is_left_when_an_input_beside_it_has_columns_that_are_not_all_known() {
+    let before = format!(
+        "{BOTH_IMPORTS},\n\n{EVENTS}\n\nselect o.order_id, status\nfrom stg_orders as o\ninner join events as e on e.order_id = o.order_id\n"
+    );
+    let vault = vault_with_events();
+    let path = "models/marts/beside_events.sql";
+    let vault = vault.with_files(&[(path, &before)]);
+    let refactoring = refactor(
+        &vault,
+        path,
+        &only(StyleRule::QualifyColumns, &settings_of(&style_vault())),
+    );
+    assert_eq!(refactoring.changes, None, "{}", refactoring.report);
+    assert_eq!(
+        left_lines(&refactoring),
+        ["line 13   qualify-columns   the columns of `e` are not all known"]
+            .map(String::from)
+    );
+}
+
+#[test]
+fn a_name_in_a_subquery_that_may_belong_to_the_query_around_it_is_left() {
+    let before = format!(
+        "{BOTH_IMPORTS},\n\n{EVENTS}\n\nselect o.order_id\nfrom stg_orders as o\nwhere exists (\n    select 1\n    from stg_customers as c\n    inner join events as e on e.order_id = c.customer_id\n    where status = 'x'\n)\nand exists (\n    select 1\n    from stg_customers as c\n    inner join stg_customers as d on d.customer_id = c.customer_id\n    where amount > 0\n)\n"
+    );
+    let vault = vault_with_events();
+    let path = "models/marts/around_it.sql";
+    let vault = vault.with_files(&[(path, &before)]);
+    let refactoring = refactor(
+        &vault,
+        path,
+        &only(StyleRule::QualifyColumns, &settings_of(&style_vault())),
+    );
+    assert_eq!(refactoring.changes, None, "{}", refactoring.report);
+    assert_eq!(
+        left_lines(&refactoring),
+        ["line 19   qualify-columns   the columns of `e` are not all known"]
+            .map(String::from)
+    );
+}
+
+#[test]
+fn the_light_bulbs_table_names_leave_the_names_qualify_columns_leaves() {
+    let alias = format!(
+        "{BOTH_IMPORTS}\n\nselect o.status as name, c.customer_id\nfrom stg_orders as o\ninner join stg_customers as c on c.customer_id = o.customer_id\ngroup by name, c.customer_id\nhaving name <> 'x'\norder by name\n"
+    );
+    let beside = format!(
+        "{BOTH_IMPORTS},\n\n{EVENTS}\n\nselect o.order_id, status\nfrom stg_orders as o\ninner join events as e on e.order_id = o.order_id\n"
+    );
+    let around = format!(
+        "{BOTH_IMPORTS},\n\n{EVENTS}\n\nselect o.order_id\nfrom stg_orders as o\nwhere exists (\n    select 1\n    from stg_customers as c\n    inner join events as e on e.order_id = c.customer_id\n    where status = 'x'\n)\n"
+    );
+    for (name, text, at) in [
+        ("alias_bulb", &alias, "group by name"),
+        ("beside_bulb", &beside, "status\nfrom"),
+        ("around_bulb", &around, "status = 'x'"),
+    ] {
+        let path = format!("models/marts/{name}.sql");
+        let vault = vault_with_events().with_files(&[(&path, text)]);
+        let offset = text.find(at).expect("the place");
+        let planned =
+            crate::plan_qualify(&vault.world(), std::path::Path::new(&path), offset);
+        assert!(planned.is_err(), "{name}: {planned:?}");
+    }
+}

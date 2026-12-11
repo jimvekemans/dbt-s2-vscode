@@ -3,6 +3,7 @@
 //! Found from the renders the analysis made, without rendering again and without proof;
 //! each fix is proven when it is asked for.
 
+use s2_catalog::SchemaLookup;
 use s2_graph::NodeLineage;
 use s2_project::ProjectNode;
 use s2_sql::TextSpan;
@@ -39,6 +40,7 @@ pub struct StyleFindings {
 pub fn find_style_findings(
     node: &ProjectNode,
     lineage: &NodeLineage,
+    catalog: &dyn SchemaLookup,
     template: &str,
     options: &StyleOptions,
 ) -> StyleFindings {
@@ -49,6 +51,7 @@ pub fn find_style_findings(
         renders: &node.renders,
         view,
         rename: None,
+        catalog: Some(catalog),
     };
     let reading = Reading {
         settings: options.settings,

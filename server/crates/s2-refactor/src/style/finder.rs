@@ -1,6 +1,7 @@
 //! Every place of a rule in a model: found in the compiled SQL of each of its renders,
 //! and placed in the template.
 
+use s2_catalog::SchemaLookup;
 use s2_project::CompiledRender;
 
 use super::StyleRule;
@@ -25,6 +26,8 @@ pub(crate) struct Text<'a> {
     pub view: Option<&'a ModelView<'a>>,
     /// Renames a CTE in every place that reads it.
     pub rename: Option<RenameCte<'a>>,
+    /// The columns of the relations the model reads, for the rules that read columns.
+    pub catalog: Option<&'a dyn SchemaLookup>,
 }
 
 pub(crate) struct Reading<'a> {
@@ -99,7 +102,11 @@ pub(crate) fn find_places_of(
                     .unwrap_or_default();
             }
             StyleRule::QualifyColumns => {
-                *places = text.view.map(find_qualify_columns).unwrap_or_default();
+                *places = text
+                    .view
+                    .zip(text.catalog)
+                    .map(|(view, catalog)| find_qualify_columns(view, catalog))
+                    .unwrap_or_default();
             }
             _ => {}
         }

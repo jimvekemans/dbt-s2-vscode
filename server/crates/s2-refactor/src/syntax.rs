@@ -6,8 +6,8 @@ use std::collections::HashMap;
 use std::ops::ControlFlow;
 
 use s2_sql::sqlparser::ast::{
-    Expr, Ident, InTarget, JoinConstraint, JoinOperator, ObjectNamePart, Query, Select,
-    SelectItem, SetExpr, Spanned, TableFactor, Visit, Visitor,
+    Expr, GroupByExpr, Ident, InTarget, JoinConstraint, JoinOperator, ObjectNamePart,
+    Query, Select, SelectItem, SetExpr, Spanned, TableFactor, Visit, Visitor,
 };
 use s2_sql::sqlparser::tokenizer::Span;
 use s2_sql::{
@@ -98,6 +98,8 @@ pub(crate) struct Syntax {
 pub(crate) struct SelectInfo {
     pub span: TextSpan,
     pub inputs: usize,
+    /// Where its `group by` and `having` begin, which may read an alias of the select.
+    pub grouping_from: Option<usize>,
     /// What stands after `select` and changes the rows or the plan, as written back:
     /// ` DISTINCT STRAIGHT_JOIN`.
     pub modifiers: String,
@@ -393,11 +395,28 @@ impl Collector<'_> {
             .map(ToString::to_string)
             .chain(select.select_modifiers.iter().map(ToString::to_string))
             .collect::<String>();
+        let grouping_from = self.find_grouping_start(select);
         self.syntax.selects.push(SelectInfo {
             span: scope,
             inputs,
+            grouping_from,
             modifiers,
         });
+    }
+
+    fn find_grouping_start(&self, select: &Select) -> Option<usize> {
+        let grouped: Vec<Span> = match &select.group_by {
+            GroupByExpr::Expressions(exprs, _) => {
+                exprs.iter().map(Spanned::span).collect()
+            }
+            GroupByExpr::All(_) => Vec::new(),
+        };
+        grouped
+            .into_iter()
+            .chain(select.having.iter().map(Spanned::span))
+            .filter_map(|span| self.locate(span))
+            .map(|at| at.start)
+            .min()
     }
 
     fn read_shape(&self, expr: &Expr) -> ItemShape {

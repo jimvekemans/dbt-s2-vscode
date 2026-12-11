@@ -31,7 +31,8 @@ fn findings_of(vault: &Vault, path: &str, settings: &StyleSettings) -> StyleFind
         .find(|node| node.file_path.as_deref() == Some(Path::new(path)))
         .expect("a model");
     let lineage = vault.project.lineage.find_node(&node.id).expect("traced");
-    find_style_findings(node, lineage, vault.text(path), &options)
+    let catalog = &vault.project.catalog;
+    find_style_findings(node, lineage, catalog, vault.text(path), &options)
 }
 
 /// One finding as the golden writes it: place, kind, rule, message and the fix titles.
