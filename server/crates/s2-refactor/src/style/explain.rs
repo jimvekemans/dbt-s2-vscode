@@ -49,6 +49,15 @@ pub fn explain_style_rule(rule: StyleRule) -> String {
              columns of the same inputs. Types are checked against SingleStore only when \
              dbt S2 is live."
         }
+        super::RuleKind::Decide if StyleRule::DECIDABLE.contains(&rule) => &format!(
+            "Refactor File changes it only when the project has decided so: `style: \
+             {{decided: [{}]}}` in dbt_s2.yml. It then makes the fix as a step of its own, \
+             proven as the light bulb's fix is (the same columns from the same inputs), and \
+             the report lists it apart, with the case in which it changes what the model \
+             returns. Otherwise the finding says what differs, and the light bulb offers \
+             the edit with a title that says what changes.",
+            rule.id()
+        ),
         super::RuleKind::Decide => {
             "Refactor File never changes it: the other spelling may mean something else, \
              so the finding says what differs, and the light bulb offers the edit with a \

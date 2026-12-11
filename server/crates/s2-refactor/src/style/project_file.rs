@@ -50,6 +50,8 @@ pub struct AvoidedFunction {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StyleSettings {
     pub off: BTreeSet<StyleRule>,
+    /// Rules to decide that the project has decided: *Refactor File* makes their fix.
+    pub decided: BTreeSet<StyleRule>,
     /// The name of the last CTE.
     pub final_cte: String,
     pub imports: ImportSettings,
@@ -63,6 +65,7 @@ impl Default for StyleSettings {
     fn default() -> StyleSettings {
         StyleSettings {
             off: BTreeSet::new(),
+            decided: BTreeSet::new(),
             final_cte: DEFAULT_FINAL_CTE.to_string(),
             imports: ImportSettings {
                 style: ImportStyle::Cte,
@@ -89,8 +92,9 @@ pub struct ProjectFile {
     pub problems: Vec<ProjectFileProblem>,
 }
 
-const STYLE_KEYS: [&str; 5] = [
+const STYLE_KEYS: [&str; 6] = [
     "off",
+    "decided",
     "final_cte",
     "imports",
     "remove_comments_starting_with",
@@ -227,6 +231,7 @@ impl Reader<'_> {
             };
             match name.as_str() {
                 "off" => self.read_off(value, settings),
+                "decided" => self.read_decided(value, settings),
                 "final_cte" => self.read_final_cte(value, settings),
                 "imports" => self.read_imports(value, &mut settings.imports),
                 "remove_comments_starting_with" => {
@@ -259,24 +264,44 @@ impl Reader<'_> {
     }
 
     fn read_off(&mut self, value: &Value, settings: &mut StyleSettings) {
+        for (rule, _) in self.read_rule_names(value, "style.off") {
+            settings.off.insert(rule);
+        }
+    }
+
+    /// Rules to decide with one fix; any other rule is a problem that says why.
+    fn read_decided(&mut self, value: &Value, settings: &mut StyleSettings) {
+        for (rule, item) in self.read_rule_names(value, "style.decided") {
+            match StyleRule::DECIDABLE.contains(&rule) {
+                true => {
+                    settings.decided.insert(rule);
+                }
+                false => self.problem(item.span(), messages::not_decidable(rule)),
+            }
+        }
+    }
+
+    /// The rules a list names, each with its item; a name that is no rule is a problem.
+    fn read_rule_names<'v>(
+        &mut self,
+        value: &'v Value,
+        path: &str,
+    ) -> Vec<(StyleRule, &'v Value)> {
         let known: Vec<String> =
             StyleRule::ALL.iter().map(|r| r.id().to_string()).collect();
-        let Some(items) = self.list_of(value, "style.off", "a list of rule names")
-        else {
-            return;
+        let Some(items) = self.list_of(value, path, "a list of rule names") else {
+            return Vec::new();
         };
+        let mut rules = Vec::new();
         for (position, item) in items.iter().enumerate() {
             let Value::String(name, _) = item else {
-                let path = format!("style.off[{}]", position + 1);
-                let message =
-                    messages::wrong_kind(&path, "a rule name", &describe(item));
+                let at = format!("{path}[{}]", position + 1);
+                let message = messages::wrong_kind(&at, "a rule name", &describe(item));
                 self.problem(item.span(), message);
                 continue;
             };
             match StyleRule::parse(name) {
-                Some(rule) => {
-                    settings.off.insert(rule);
-                }
+                Some(rule) => rules.push((rule, item)),
                 None => {
                     let message =
                         messages::unknown_rule(name, find_nearest(name, &known));
@@ -284,6 +309,7 @@ impl Reader<'_> {
                 }
             }
         }
+        rules
     }
 
     fn list_of<'v>(

@@ -309,3 +309,92 @@ fn cast_function_finds_nothing_where_the_cast_operator_writes_the_same_thing() {
         assert_eq!(find(CastFunction, sql), [], "{sql}");
     }
 }
+
+// ---- the rules the project has decided ----------------------------------------------
+
+fn decided_settings(rules: &[StyleRule]) -> StyleSettings {
+    let vault = super::pipeline::style_vault();
+    let mut settings = super::pipeline::settings_of(&vault);
+    settings.decided = rules.iter().copied().collect();
+    settings
+}
+
+#[test]
+fn a_decided_rule_is_made_after_the_structure_rules_and_before_the_wording_rules() {
+    use super::pipeline::{apply, refactor, style_vault};
+    let vault = style_vault();
+    let settings = decided_settings(&[LengthBytes, PipesConcat, CommaJoin]);
+    let path = "models/marts/order_checks.sql";
+    let refactoring = refactor(&vault, path, &settings);
+    let steps: Vec<(StyleRule, usize)> = refactoring
+        .changed_by_rule
+        .iter()
+        .map(|rule| (rule.rule, rule.places))
+        .collect();
+    assert_eq!(
+        steps,
+        [
+            (LengthBytes, 1),
+            (PipesConcat, 1),
+            (CommaJoin, 1),
+            (Coalesce, 1)
+        ],
+        "{}",
+        refactoring.report
+    );
+    let after = apply(&vault, path, &refactoring);
+    assert!(
+        after.contains("char_length(o.status) as status_length"),
+        "{after}"
+    );
+    assert!(
+        after.contains("concat(o.status, '_checked') as status_tag"),
+        "{after}"
+    );
+    assert!(
+        after.contains("as o cross join {{ ref('stg_customers') }} as c"),
+        "{after}"
+    );
+    assert_eq!(
+        refactoring.report,
+        golden("report of a project's decision", 0)
+    );
+    assert_eq!(
+        refactoring.message,
+        golden("report of a project's decision", 1)
+    );
+    let decide: Vec<StyleRule> = refactoring
+        .decide_places
+        .iter()
+        .map(|place| place.rule)
+        .collect();
+    assert_eq!(decide, [AvoidFunction, UnionDistinct, JoinUsing]);
+}
+
+#[test]
+fn a_decided_step_whose_proof_fails_is_dropped_with_its_reason() {
+    use super::pipeline::{refactor, style_vault, with_model};
+    use crate::style::pipeline::FileOutcome;
+    let (vault, path) = with_model(
+        &style_vault(),
+        "joined",
+        "select *\nfrom {{ ref('stg_orders') }} as o\ninner join {{ ref('stg_customers') }} as c using (customer_id)\n",
+    );
+    let refactoring = refactor(&vault, &path, &decided_settings(&[JoinUsing]));
+    assert_eq!(refactoring.outcome, FileOutcome::NothingProven);
+    let left: Vec<(Option<StyleRule>, u64, &str)> = refactoring
+        .left_places
+        .iter()
+        .map(|place| (place.rule, place.line, place.reason.as_str()))
+        .collect();
+    assert_eq!(
+        left,
+        [(
+            Some(JoinUsing),
+            3,
+            "this place was not changed: the model would not return the same columns: \
+             two columns are named `customer_id`"
+        )]
+    );
+    assert_eq!(refactoring.decide_places, []);
+}

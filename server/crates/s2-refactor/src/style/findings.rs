@@ -26,6 +26,16 @@ pub struct StyleFinding {
     pub fixes: Vec<String>,
     /// Why no fix can be made in this file, when none can.
     pub fix_unavailable: Option<String>,
+    pub shown_as: ShownAs,
+}
+
+/// How the editor shows a finding.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ShownAs {
+    /// Something *Refactor File* changes.
+    Hint,
+    /// Something the author decides: listed in Problems.
+    Information,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -76,16 +86,21 @@ pub fn find_style_findings(
         .filter_map(|place| place.shown_at)
         .collect();
     for (rule, places) in found_places {
+        let made = rule.kind() != RuleKind::Decide || options.is_decided(rule);
         for place in places {
             let alias_that_goes = rule == StyleRule::AliasAs
                 && place.shown_at.is_some_and(|at| consumed.contains(&at));
             if alias_that_goes {
                 continue;
             }
-            if rule.kind() != RuleKind::Decide && place.is_rewritten() {
+            if made && place.is_rewritten() {
                 found.changes += 1;
             }
-            found.findings.extend(describe_finding(place));
+            let shown_as = match made && !place.fixes.is_empty() {
+                true => ShownAs::Hint,
+                false => ShownAs::Information,
+            };
+            found.findings.extend(describe_finding(place, shown_as));
         }
     }
     found
@@ -94,7 +109,7 @@ pub fn find_style_findings(
     found
 }
 
-fn describe_finding(place: Place) -> Option<StyleFinding> {
+fn describe_finding(place: Place, shown_as: ShownAs) -> Option<StyleFinding> {
     let span = place.shown_at.filter(|_| place.finding == Finding::Hint)?;
     Some(StyleFinding {
         rule: place.rule,
@@ -103,5 +118,6 @@ fn describe_finding(place: Place) -> Option<StyleFinding> {
         message: place.what,
         fixes: place.fixes.into_iter().map(|fix| fix.title).collect(),
         fix_unavailable: place.blocked,
+        shown_as,
     })
 }

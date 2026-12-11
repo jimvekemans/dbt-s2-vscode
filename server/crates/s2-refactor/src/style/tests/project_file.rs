@@ -31,7 +31,7 @@ fn an_unknown_key_is_a_problem_on_its_line() {
     assert_eq!(&text[found.span.start..found.span.end], "finalcte");
     assert_eq!(
         found.message,
-        "`finalcte` is not a key under `style`. The keys are: off, final_cte, imports, \
+        "`finalcte` is not a key under `style`. The keys are: off, decided, final_cte, imports, \
          remove_comments_starting_with, avoid_functions. Did you mean `final_cte`?"
     );
 }
@@ -223,4 +223,47 @@ fn a_call_with_two_entries_lines_is_a_problem() {
         file.problems[0].message,
         "`style.imports.call` must have one line that is `{entries}`; here it has 2."
     );
+}
+
+#[test]
+fn decided_takes_the_rules_to_decide_that_have_one_fix() {
+    let file = read_project_file(
+        "style:\n  decided: [cast-function, length-bytes, pipes-concat, join-using, comma-join]\n",
+    );
+    assert_eq!(describe_problems("", &file), "");
+    let decided: Vec<StyleRule> = file.settings.decided.iter().copied().collect();
+    let mut expected = StyleRule::DECIDABLE.to_vec();
+    expected.sort();
+    assert_eq!(decided, expected);
+}
+
+#[test]
+fn a_rule_that_cannot_be_decided_is_a_problem_on_its_line_that_says_why() {
+    let text = "style:\n  decided:\n    - union-distinct\n    - avoid-function\n    - coalesce\n    - length-bites\n    - length-bytes\n";
+    let file = read_project_file(text);
+    let decidable = "The rules a project can decide are: cast-function, length-bytes, \
+                     pipes-concat, join-using, comma-join.";
+    assert_eq!(
+        describe_problems(text, &file),
+        [
+            format!(
+                "3:7-3:21  `union-distinct` cannot be decided: it has two fixes (`union all` \
+                 keeps duplicate rows, `union distinct` removes them), and the choice is each \
+                 place's. {decidable}"
+            ),
+            format!(
+                "4:7-4:21  `avoid-function` cannot be decided: it has no fix: the function the \
+                 project names in its place may take other arguments. {decidable}"
+            ),
+            format!(
+                "5:7-5:15  `coalesce` cannot be decided: it is not a rule to decide: Refactor \
+                 File makes it without being told. {decidable}"
+            ),
+            "6:7-6:19  `length-bites` is not a style rule. Did you mean `length-bytes`?"
+                .to_string(),
+        ]
+        .join("\n")
+    );
+    let decided: Vec<StyleRule> = file.settings.decided.iter().copied().collect();
+    assert_eq!(decided, [StyleRule::LengthBytes]);
 }

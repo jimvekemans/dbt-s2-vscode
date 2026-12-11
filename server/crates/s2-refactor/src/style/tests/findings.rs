@@ -414,3 +414,41 @@ fn every_rule_has_an_explanation_that_says_what_why_and_how() {
         assert!(text.contains(&format!("[{}]", rule.id())), "{}", rule.id());
     }
 }
+
+#[test]
+fn a_decided_rules_finding_is_a_hint_that_the_lens_counts_and_one_without_a_fix_stays_information()
+ {
+    use crate::ShownAs;
+    let vault = style_vault();
+    let vault = vault.with_files(&[(
+        "models/marts/lengths.sql",
+        "select length(o.status) as l, cast(o.status as binary(5)) as b from {{ ref('stg_orders') }} as o\n",
+    )]);
+    let mut settings = settings_of(&vault);
+    let path = "models/marts/lengths.sql";
+    let undecided = findings_of(&vault, path, &settings);
+    settings.decided = [StyleRule::LengthBytes, StyleRule::CastFunction].into();
+    let decided = findings_of(&vault, path, &settings);
+    let shown = |found: &StyleFindings| -> Vec<(StyleRule, ShownAs)> {
+        found
+            .findings
+            .iter()
+            .map(|finding| (finding.rule, finding.shown_as))
+            .collect()
+    };
+    assert_eq!(
+        shown(&undecided),
+        [
+            (StyleRule::LengthBytes, ShownAs::Information),
+            (StyleRule::CastFunction, ShownAs::Information)
+        ]
+    );
+    assert_eq!(
+        shown(&decided),
+        [
+            (StyleRule::LengthBytes, ShownAs::Hint),
+            (StyleRule::CastFunction, ShownAs::Information)
+        ]
+    );
+    assert_eq!((undecided.changes, decided.changes), (0, 1));
+}

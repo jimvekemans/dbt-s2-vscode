@@ -151,6 +151,29 @@ impl StyleRule {
         }
     }
 
+    /// The rules to decide that have one fix, which a project may decide for its models
+    /// (`style.decided`).
+    pub const DECIDABLE: [StyleRule; 5] = [
+        StyleRule::CastFunction,
+        StyleRule::LengthBytes,
+        StyleRule::PipesConcat,
+        StyleRule::JoinUsing,
+        StyleRule::CommaJoin,
+    ];
+
+    /// What changes in meaning when a decided rule's fix is made, for the report.
+    pub fn describe_decided_case(self) -> &'static str {
+        match self {
+            StyleRule::LengthBytes => "counts characters, not bytes",
+            StyleRule::PipesConcat => {
+                "joins text also where `sql_mode` lacks `PIPES_AS_CONCAT`"
+            }
+            StyleRule::JoinUsing => "`on` names the joined column of both sides",
+            StyleRule::CommaJoin => "`cross join` binds as tightly as the other joins",
+            _ => "",
+        }
+    }
+
     /// Whether this version of dbt S2 finds and rewrites it.
     pub fn is_built(self) -> bool {
         !matches!(self, StyleRule::CaseOverDecode)

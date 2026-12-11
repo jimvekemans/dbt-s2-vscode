@@ -62,6 +62,25 @@ impl StyleOptions<'_> {
                 .iter()
                 .any(|name| name.trim().eq_ignore_ascii_case(rule.id()))
     }
+
+    /// A rule to decide whose fix the project has decided to make.
+    pub(crate) fn is_decided(&self, rule: StyleRule) -> bool {
+        self.settings.decided.contains(&rule)
+    }
+
+    /// The steps of *Refactor File*, in order: the structure rules, the rules the project
+    /// has decided, the wording rules, `comment-remove`.
+    pub(crate) fn order_steps(&self) -> Vec<StyleRule> {
+        let is_structure = |rule: &StyleRule| rule.kind() == super::RuleKind::Structure;
+        let structure = StyleRule::PIPELINE.into_iter().filter(is_structure);
+        let decided = StyleRule::ALL
+            .into_iter()
+            .filter(|rule| self.is_decided(*rule));
+        let rest = StyleRule::PIPELINE
+            .into_iter()
+            .filter(|rule| !is_structure(rule));
+        structure.chain(decided).chain(rest).collect()
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -477,7 +496,7 @@ impl<'a, 'w> Run<'a, 'w> {
     }
 
     fn apply_every_rule(&mut self) {
-        for rule in StyleRule::PIPELINE {
+        for rule in self.options.order_steps() {
             if self.options.is_wanted(rule, &self.allowed) {
                 self.apply_step(rule);
             }
@@ -851,7 +870,7 @@ impl<'a, 'w> Run<'a, 'w> {
             .iter()
             .map(|dropped| self.place_in_final_text(dropped))
             .collect();
-        for rule in StyleRule::PIPELINE {
+        for rule in self.options.order_steps() {
             if !self.options.is_wanted(rule, &self.allowed) {
                 continue;
             }
@@ -894,8 +913,11 @@ impl<'a, 'w> Run<'a, 'w> {
             if !wanted || !self.options.is_wanted(rule, &self.allowed) {
                 continue;
             }
+            // A decided rule's place with a fix is a change, or left with its reason.
+            let decided = self.options.is_decided(rule);
             for place in self.find(rule, &self.state) {
-                if place.shown_at.is_some() {
+                let made_by_decision = decided && !place.fixes.is_empty();
+                if place.shown_at.is_some() && !made_by_decision {
                     found.push(DecidePlace {
                         rule,
                         line: place.line,

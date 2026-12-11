@@ -364,7 +364,7 @@ block lists them as `line:column-column  text`; the second is the file that is r
 16:34-16:50  `style.remove_comments_starting_with` must be a list of texts; here it is a text.
 20:7-20:13  `reason` is not a key of an `avoid_functions` entry. The keys are: name, use, because.
 21:7-21:19  An `avoid_functions` entry needs a `name`.
-22:3-22:14  `unknown_key` is not a key under `style`. The keys are: off, final_cte, imports, remove_comments_starting_with, avoid_functions.
+22:3-22:14  `unknown_key` is not a key under `style`. The keys are: off, decided, final_cte, imports, remove_comments_starting_with, avoid_functions.
 ```
 
 What the right file reads:
@@ -386,3 +386,37 @@ avoid_functions: str_to_date use to_date because its result is a binary type
 A model that already follows the style, a file that is no model, and a model the project does
 not compile are answered with the messages above and no report. *Show Report* is offered
 with `Nothing was changed … no change could be proven safe.` only.
+
+## report of a project's decision
+
+`order_checks.sql` when the project file says `style: {decided: [length-bytes, pipes-concat,
+comma-join]}`: Refactor File makes the fix of each decided rule, as a step after the
+structure rules and before the wording rules, proven as the light bulb's fix is. The report
+lists them apart from the other changes, each with the case in which it changes what the
+model returns; the message counts them as changes. What the project has not decided is
+still for you to decide. The second block is the message.
+
+```
+Refactor File · models/marts/order_checks.sql
+
+Changed (1 place, 1 rule)
+  coalesce           1   `nvl` and `ifnull` are now `coalesce`
+
+By the project's decision (these change what the model returns in the cases named)
+  length-bytes       1   counts characters, not bytes
+  pipes-concat       1   joins text also where `sql_mode` lacks `PIPES_AS_CONCAT`
+  comma-join         1   `cross join` binds as tightly as the other joins
+
+Checked
+  The model returns the same 5 columns, in the same order, from the same columns of the same inputs.
+  Types were not checked: dbt S2 is offline.
+
+For you to decide (3, also in Problems)
+  line 6    avoid-function    `str_to_date` is on this project's list of functions to avoid: use `to_date`, because its result is a binary type
+  line 9    union-distinct    `union` removes duplicate rows: `union all` keeps them, `union distinct` says what `union` does
+  line 17   join-using        `using (customer_id)` returns that column once, and `select *` shows it once; `on` names both sides
+```
+
+```
+Refactored order_checks.sql: 4 changes by 4 rules. It returns the same 5 columns from the same inputs. 3 things are left for you to decide (Problems).
+```

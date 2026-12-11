@@ -44,7 +44,7 @@ line, then the models; they do not stop the run. Here `dbt_s2.yml` has the line
 
 ```
 dbt_s2.yml:3:3  warning  style-file
-    `final_cte_name` is not a key under `style`. The keys are: off, final_cte, imports, remove_comments_starting_with, avoid_functions.
+    `final_cte_name` is not a key under `style`. The keys are: off, decided, final_cte, imports, remove_comments_starting_with, avoid_functions.
 
 models/marts/customer_orders.sql  16 changes by 8 rules
     changes  case-over-if 1, not-equal 1, alias-as 9, join-type 1, cast-operator 1, coalesce 1, function-names 1, comment-remove 1

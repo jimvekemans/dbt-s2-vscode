@@ -163,6 +163,29 @@ pub(crate) fn unknown_place(place: &str, path: &str, places: &[&str]) -> String 
     )
 }
 
+/// A rule in `style.decided` that a project cannot decide, and why.
+pub(crate) fn not_decidable(rule: super::StyleRule) -> String {
+    use super::StyleRule;
+    let why = match rule {
+        StyleRule::UnionDistinct => {
+            "it has two fixes (`union all` keeps duplicate rows, `union distinct` removes \
+             them), and the choice is each place's"
+        }
+        StyleRule::AvoidFunction => {
+            "it has no fix: the function the project names in its place may take other \
+             arguments"
+        }
+        _ => "it is not a rule to decide: Refactor File makes it without being told",
+    };
+    let decidable: Vec<&str> =
+        StyleRule::DECIDABLE.iter().map(|rule| rule.id()).collect();
+    format!(
+        "`{}` cannot be decided: {why}. The rules a project can decide are: {}.",
+        rule.id(),
+        decidable.join(", ")
+    )
+}
+
 pub(crate) fn avoid_entry_needs_a_name() -> String {
     "An `avoid_functions` entry needs a `name`.".to_string()
 }

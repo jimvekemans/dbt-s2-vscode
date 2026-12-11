@@ -131,7 +131,13 @@ pub(crate) fn total(applied: &[AppliedRule]) -> (usize, usize) {
 
 pub(crate) fn describe_report(report: &ReportOf) -> String {
     let mut sections = vec![format!("Refactor File · {}", report.file.display())];
-    sections.extend(describe_changed(report.applied));
+    let (decided, worded): (Vec<AppliedRule>, Vec<AppliedRule>) = report
+        .applied
+        .iter()
+        .cloned()
+        .partition(|step| step.rule.kind() == super::RuleKind::Decide);
+    sections.extend(describe_changed(&worded));
+    sections.extend(describe_decided(&decided));
     if let (false, Some(columns)) = (report.applied.is_empty(), report.columns) {
         sections.push(describe_checked(columns, report.connectivity));
     }
@@ -145,25 +151,63 @@ fn describe_changed(applied: &[AppliedRule]) -> Option<String> {
         return None;
     }
     let (places, rules) = total(applied);
+    let heading = format!(
+        "Changed ({}, {})",
+        count(places, "place", "places"),
+        count(rules, "rule", "rules")
+    );
+    Some(describe_steps(heading, applied, describe_change))
+}
+
+/// The fixes of the rules the project has decided, apart: they change what the model
+/// returns in the cases each names.
+fn describe_decided(applied: &[AppliedRule]) -> Option<String> {
+    if applied.is_empty() {
+        return None;
+    }
+    let heading =
+        "By the project's decision (these change what the model returns in the \
+                   cases named)"
+            .to_string();
+    Some(describe_steps(heading, applied, describe_decided_case))
+}
+
+fn describe_steps(
+    heading: String,
+    applied: &[AppliedRule],
+    describe: fn(&AppliedRule) -> String,
+) -> String {
     let width = applied
         .iter()
         .map(|step| step.places.len().to_string().len())
         .max()
         .unwrap_or(1);
-    let mut lines = vec![format!(
-        "Changed ({}, {})",
-        count(places, "place", "places"),
-        count(rules, "rule", "rules")
-    )];
+    let mut lines = vec![heading];
     for step in applied {
         lines.push(format!(
             "  {:<15}    {:>width$}   {}",
             step.rule.id(),
             step.places.len(),
-            describe_change(step)
+            describe(step)
         ));
     }
-    Some(lines.join("\n"))
+    lines.join("\n")
+}
+
+/// The case a decided fix changes; for the casts, each kind of cast once.
+fn describe_decided_case(step: &AppliedRule) -> String {
+    match step.rule {
+        StyleRule::CastFunction => {
+            let mut cases: Vec<&str> = Vec::new();
+            for case in step.places.iter().filter_map(|place| place.change.as_ref()) {
+                if !cases.contains(&case.1.as_str()) {
+                    cases.push(&case.1);
+                }
+            }
+            cases.join("; ")
+        }
+        rule => rule.describe_decided_case().to_string(),
+    }
 }
 
 /// What a rule did, in one line.

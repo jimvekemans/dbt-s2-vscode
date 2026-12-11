@@ -489,6 +489,10 @@ pub(crate) fn find_cast_function(find: &Find) -> Vec<Candidate> {
         else {
             continue;
         };
+        let change = difference
+            .fix
+            .as_ref()
+            .map(|fix| (fix.written.clone(), fix.changes.clone()));
         let fixes = difference
             .fix
             .map(|fix| FixOffer {
@@ -502,7 +506,7 @@ pub(crate) fn find_cast_function(find: &Find) -> Vec<Candidate> {
             shown_at: sql.span(cast.name),
             what: difference.what,
             fixes,
-            change: None,
+            change,
             refused: None,
         });
     }

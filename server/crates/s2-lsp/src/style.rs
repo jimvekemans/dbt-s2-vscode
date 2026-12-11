@@ -7,8 +7,8 @@ use lsp_types::{
     CodeLens, Command, Diagnostic, DiagnosticSeverity, NumberOrString, Position, Range,
 };
 use s2_refactor::{
-    Connectivity, ProjectFile, ProjectFileProblem, RuleKind, StyleFinding,
-    StyleOptions, StyleRule,
+    Connectivity, ProjectFile, ProjectFileProblem, ShownAs, StyleFinding, StyleOptions,
+    StyleRule,
 };
 use s2_sql::SqlText;
 
@@ -67,9 +67,9 @@ pub fn describe_style_findings(
         .iter()
         .map(|finding| Diagnostic {
             range: to_lsp_range(range_of(text, finding.span)),
-            severity: Some(match finding.rule.kind() {
-                RuleKind::Decide => DiagnosticSeverity::INFORMATION,
-                _ => DiagnosticSeverity::HINT,
+            severity: Some(match finding.shown_as {
+                ShownAs::Information => DiagnosticSeverity::INFORMATION,
+                ShownAs::Hint => DiagnosticSeverity::HINT,
             }),
             code: Some(NumberOrString::String(finding.rule.id().to_string())),
             source: Some(SOURCE.to_string()),
