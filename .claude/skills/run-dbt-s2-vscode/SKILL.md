@@ -66,7 +66,7 @@ Install `extension/dbt-s2-linux-x64-<version>.vsix` from the Extensions view (`.
 ## Test
 
 ```bash
-(cd server && CARGO_BUILD_JOBS=8 RUST_TEST_THREADS=8 cargo test --workspace)
+(cd server && DBT_ALLOW_EXPERIMENTAL_ADAPTERS=true CARGO_BUILD_JOBS=8 RUST_TEST_THREADS=8 cargo test --workspace)
 (cd extension && npm test)
 scripts/e2e.sh mini
 ```
@@ -85,3 +85,5 @@ scripts/e2e.sh mini
 - **`drive.sh: already running as dbt-s2-drive-<n>; drive.sh quit first`**: one session at a time. `quit` stops that container and no other.
 - **`<file> has 16 lines, not 99`**: `open` was given a line the file lacks.
 - **`"<text>" did not show within N s`** (exit 1): `text` or `shot` shows what is there instead.
+- **`cargo test --workspace` stops in `dbt-s2 --test preview` with four failures** that say `environment variable DBT_ALLOW_EXPERIMENTAL_ADAPTERS is not set`: the variable was left off the line. `dbt-s2 relations` asks for it too, and then for the variables the fixture's `profiles.yml` reads (`S2_HOST` first); `lint`, `style`, `rules`, `corpus` and `diagnose` run without any of them.
+- **`s2-lsp --test live_session` fails eight tests with `path must be shorter than SUN_LEN`**: each session test binds a Unix socket in its scratch folder under `TMPDIR`, and a long `TMPDIR` (an agent's scratch folder) pushes that path past the 108 bytes a socket path may have. Run the tests with `TMPDIR` unset.
