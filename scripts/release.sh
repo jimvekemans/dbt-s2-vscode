@@ -33,6 +33,7 @@ for tool in gh jq docker node npx git curl gzip unzip sha256sum; do
 done
 "$DIRTY" || git diff --quiet HEAD || { echo "tracked files have uncommitted changes; commit them, or pass --allow-dirty" >&2; exit 1; }
 scripts/check-versions.sh "$VERSION" > /dev/null
+scripts/check-pins.sh
 scripts/github-release.sh check "$VERSION"
 if command -v cargo > /dev/null && command -v python3 > /dev/null; then
   scripts/third-party-notices.py --check
