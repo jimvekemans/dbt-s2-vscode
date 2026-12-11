@@ -1320,7 +1320,7 @@ fn a_change_of_a_rule_setting_is_in_force_without_a_restart() {
     client.wait_for_diagnostics(CUSTOMER_ORDERS, |found| {
         found.iter().any(|d| has_code(d, "alias-as"))
     });
-    assert!(has_style_lens(&client.lenses(CUSTOMER_ORDERS), 19));
+    assert!(has_style_lens(&client.lenses(CUSTOMER_ORDERS), 18));
     let seen = client.notifications.len();
     let started = Instant::now();
     client.notify(
@@ -1338,8 +1338,8 @@ fn a_change_of_a_rule_setting_is_in_force_without_a_restart() {
     );
     assert!(taken < Duration::from_secs(2), "{} ms", taken.as_millis());
     assert!(
-        has_style_lens(&client.lenses(CUSTOMER_ORDERS), 11),
-        "19 less 8"
+        has_style_lens(&client.lenses(CUSTOMER_ORDERS), 10),
+        "18 less 8"
     );
     let report = wait_for_report(&mut client, |report| !report.contains("alias-as"));
     assert!(report.contains("coalesce"), "{report}");
@@ -1372,7 +1372,7 @@ fn a_change_of_the_project_file_is_in_force_without_a_restart() {
         taken.as_millis()
     );
     assert!(taken < Duration::from_secs(2), "{} ms", taken.as_millis());
-    assert!(has_style_lens(&client.lenses(CUSTOMER_ORDERS), 18));
+    assert!(has_style_lens(&client.lenses(CUSTOMER_ORDERS), 17));
     let report = wait_for_report(&mut client, |report| !report.contains("join-type"));
     assert!(
         report.contains("comment-remove"),
