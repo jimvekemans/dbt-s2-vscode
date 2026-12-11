@@ -56,6 +56,12 @@ rm -rf out "$VSIX"
 # The repository README is the extension's page, without its tour: the screenshots stay out of
 # the package, and vsce refuses a relative image when no repository is known.
 awk '/^## /{ skip = ($0 == "## A tour") } !skip' "$REPO/README.md" > README.md
+# vsce would resolve a relative link against the repository of package.json, which holds none of
+# the files the repository README points at in the repository's own layout: use absolute links.
+if relative="$(grep -n -P '\]\((?!https?://|#|mailto:)[^)\s]|(src|href)="(?!https?://|#|mailto:)' README.md)"; then
+  fail "the packaged README has a relative link; use an absolute https://github.com/... one:
+$relative"
+fi
 
 work="$(mktemp -d)"
 copied=()
