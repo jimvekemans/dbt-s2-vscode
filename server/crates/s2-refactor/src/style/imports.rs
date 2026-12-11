@@ -1017,6 +1017,7 @@ fn convert_hand_imports(model: &Model, conversion: &Conversion) -> Vec<Place> {
             introduced,
         }],
         blocked: None,
+        needs_engine: None,
         change: None,
     }]
 }
