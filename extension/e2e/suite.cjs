@@ -4938,7 +4938,37 @@ async function styleChecks() {
       await escape();
     }
     await vscode.commands.executeCommand("workbench.action.closeActiveEditor");
-    return { listed: listed.split("\n").filter(Boolean).slice(0, 12).join(" / "), listShot, clicked: button !== null, offered, valueOptions, addShot, typedShot, valueShot };
+    // And what settings.json completes inside dbtS2.rules: the rules, with their summaries.
+    let completions = {};
+    try {
+      await rules().update("rules", {}, vscode.ConfigurationTarget.Workspace);
+      const file = path.join(root(), ".vscode/settings.json");
+      const doc = await vscode.workspace.openTextDocument(file);
+      const ed = await vscode.window.showTextDocument(doc, { viewColumn: vscode.ViewColumn.One, preview: false });
+      const text = '{\n  "dbtS2.rules": {\n    "join-type": "o"\n  }\n}\n';
+      await ed.edit((edit) => edit.replace(new vscode.Range(0, 0, doc.lineCount, 0), text));
+      const at = (line, character) => new vscode.Position(line, character);
+      const keys = await waitFor(async () => {
+        const found = await vscode.commands.executeCommand("vscode.executeCompletionItemProvider", doc.uri, at(2, 9));
+        const labels = (found?.items ?? []).map((item) => (typeof item.label === "string" ? item.label : item.label.label));
+        return labels.includes("join-type") ? found.items : undefined;
+      }, 20000, "completions of the rules in settings.json");
+      const documentation = (item) => (typeof item.documentation === "string" ? item.documentation : item.documentation?.value ?? "");
+      const joinType = keys.find((item) => (typeof item.label === "string" ? item.label : item.label.label) === "join-type");
+      const states = await vscode.commands.executeCommand("vscode.executeCompletionItemProvider", doc.uri, at(2, 19));
+      completions = {
+        rules: keys.length,
+        joinTypeSummary: documentation(joinType),
+        statesAfterJoinType: (states?.items ?? []).map((item) => (typeof item.label === "string" ? item.label : item.label.label)),
+      };
+      await focusEditor();
+      await vscode.commands.executeCommand("workbench.action.files.revert");
+    } catch (error) {
+      completions = { error: error.message };
+    } finally {
+      await rules().update("rules", undefined, vscode.ConfigurationTarget.Workspace);
+    }
+    return { listed: listed.split("\n").filter(Boolean).slice(0, 12).join(" / "), listShot, clicked: button !== null, offered, valueOptions, addShot, typedShot, valueShot, completions };
   });
 
   await step("style 17: Create dbt_s2.yml in a project without one writes the rules as they are, and never overwrites", async () => {

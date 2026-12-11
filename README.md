@@ -216,7 +216,7 @@ The more specific place wins, as in VS Code: your own settings hold for all your
 | `dbtS2.style.avoidFunctions` | `style.avoid_functions` | a list of `{name, use, because}` |
 | `dbtS2.lint.disabledRules` | none | deprecated, still read: at each scope every rule in it is `off` unless `dbtS2.rules` of the same scope names it |
 
-A value from the settings is checked exactly as the same value from the file. The Settings editor lists every rule under `dbtS2.rules` with its summary and the states to choose from, and `settings.json` completes them.
+A value from the settings is checked exactly as the same value from the file. In the Settings editor, *Add Item* under `dbtS2.rules` offers every rule in a list and the states that rule may have (`fix` only for a rule to decide that has one fix); in `settings.json` the rules are completed with their summaries, and the states after each.
 
 ```yaml
 # dbt_s2.yml: the team's rules
