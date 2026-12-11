@@ -145,10 +145,10 @@ const COMMENT_REMOVE: Parts = (
 );
 
 const IMPORTS_FIRST: Parts = (
-    "Every `ref` and `source` is read in an import at the top, and the body reads the import's name. In the macro style, an import CTE written by hand (`o as (select * from {{ ref('stg_orders') }})`, and nothing else in it) becomes an entry of the project's call; its reads keep its name as their alias (`from stg_orders as o`).",
+    "Every `ref` and `source` is read in an import at the top, and the body reads the import's name. In the macro style, an import CTE written by hand (`o as (select * from {{ ref('stg_orders') }})`, and nothing else in it) becomes an entry of the project's call; its reads keep its name as their alias (`from stg_orders as o`). The import CTEs of the macro may carry `with (materialize = off)` after `select`, and dbt S2 still takes them for `select * from` their relation.",
     "The inputs of a model are then listed in one place.",
     "Run Refactor File.",
-    "a `ref` inside a Jinja block or inside the SQL of a macro call; a `ref` with a package or a version; two inputs that would get one name, or a name that another CTE or table has; `{{ this }}`, which is the model itself. In the macro style, a call of the project's macro that is not a list written out, that something stands before, that neither `,` nor `select` follows, that trims white space or that the model has twice is left alone, and so are that model's `ref`s. An import CTE written by hand stays, in the macro style, when the name the call would give it is taken, when it holds a comment (it would be lost), when its `select` has an option (the call cannot write it), or when Jinja writes part of it.",
+    "a `ref` inside a Jinja block or inside the SQL of a macro call; a `ref` with a package or a version; two inputs that would get one name, or a name that another CTE or table has; `{{ this }}`, which is the model itself. In the macro style, a call of the project's macro that is not a list written out, that something stands before, that neither `,` nor `select` follows, that trims white space or that the model has twice is left alone, and so are that model's `ref`s. An import CTE written by hand stays, in the macro style, when the name the call would give it is taken, when it holds a comment (it would be lost), when its `select` has an option other than `with (materialize = off)` (the call cannot write it), or when Jinja writes part of it.",
 );
 
 const SUBQUERY_TO_CTE: Parts = (
