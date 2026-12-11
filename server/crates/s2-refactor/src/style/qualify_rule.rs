@@ -5,11 +5,14 @@ use s2_sql::TextSpan;
 
 use super::StyleRule;
 use super::candidates::Rewrite;
-use super::place::{Finding, Place, PlacedFix};
+use super::place::{
+    Finding, JinjaBlock, Place, PlacedFix, by_a_macro, find_jinja_blocks, in_a_block,
+};
 use crate::qualify::{Reading, read_select};
 use crate::view::ModelView;
 
 pub(crate) fn find_qualify_columns(view: &ModelView) -> Vec<Place> {
+    let blocks = find_jinja_blocks(view.template.as_str());
     let mut places: Vec<Place> = Vec::new();
     for render in &view.renders {
         for select in &render.syntax.selects {
@@ -20,7 +23,7 @@ pub(crate) fn find_qualify_columns(view: &ModelView) -> Vec<Place> {
                 continue;
             };
             for reading in readings {
-                let place = describe_reading(view, reading);
+                let place = describe_reading(view, &blocks, reading);
                 if !places.contains(&place) {
                     places.push(place);
                 }
@@ -31,9 +34,35 @@ pub(crate) fn find_qualify_columns(view: &ModelView) -> Vec<Place> {
     places
 }
 
-fn describe_reading(view: &ModelView, reading: Reading) -> Place {
+fn describe_reading(
+    view: &ModelView,
+    blocks: &[JinjaBlock],
+    reading: Reading,
+) -> Place {
     let line_of = |at: TextSpan| view.template.line_column(at.start).line;
+    let left = |at: TextSpan, reason: String| Place {
+        finding: Finding::NoHint,
+        rule: StyleRule::QualifyColumns,
+        shown_at: None,
+        line: line_of(at),
+        what: String::new(),
+        fixes: Vec::new(),
+        blocked: Some(reason),
+        change: None,
+    };
+    let block_of = |at: TextSpan| {
+        blocks
+            .iter()
+            .filter(|block| block.body.contains(at))
+            .min_by_key(|block| block.body.len())
+    };
     match reading {
+        Reading::ByJinja { call, name } => {
+            left(call, by_a_macro(&name, view.template.as_str(), call))
+        }
+        Reading::Known { at, name, .. } if let Some(block) = block_of(at) => {
+            left(at, in_a_block(&name, block))
+        }
         Reading::Known { at, name, table } => Place {
             finding: Finding::Hint,
             rule: StyleRule::QualifyColumns,
@@ -59,16 +88,7 @@ fn describe_reading(view: &ModelView, reading: Reading) -> Place {
                         .join(" or ")
                 ),
             };
-            Place {
-                finding: Finding::NoHint,
-                rule: StyleRule::QualifyColumns,
-                shown_at: None,
-                line: line_of(at),
-                what: String::new(),
-                fixes: Vec::new(),
-                blocked: Some(reason),
-                change: None,
-            }
+            left(at, reason)
         }
     }
 }

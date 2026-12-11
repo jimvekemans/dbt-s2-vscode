@@ -21,6 +21,10 @@ fn vault_with_cases() -> Vault {
             "{% macro orders_query() %}select order_id from {{ ref('stg_orders') }}{% endmacro %}\n",
         ),
         (
+            "macros/bare_name.sql",
+            "{% macro bare_name() %}name{% endmacro %}\n",
+        ),
+        (
             "models/marts/marts.yml",
             "version: 2\n\nmodels:\n  - name: in_a_block\n    config:\n      materialized: incremental\n",
         ),
@@ -413,6 +417,36 @@ fn qualify_columns_leaves_a_column_whose_input_is_not_known_for_certain() {
     assert_eq!(
         left_lines(&refactoring),
         ["line 5    qualify-columns   `customer_id` could come from `o` or `c`"]
+            .map(String::from)
+    );
+}
+
+#[test]
+fn qualify_columns_leaves_a_column_inside_a_jinja_block() {
+    let before = format!(
+        "{STG_ORDERS}select o.order_id, c.name\nfrom stg_orders as o\ninner join {{{{ ref('stg_customers') }}}} as c on c.customer_id = o.customer_id\n{{% if is_incremental() %}}\nwhere amount > 0\n{{% endif %}}\n"
+    );
+    let (after, refactoring) =
+        rule_of(StyleRule::QualifyColumns, "in_a_block", &before);
+    assert_eq!(after, before);
+    assert_eq!(
+        left_lines(&refactoring),
+        ["line 9    qualify-columns   `amount` is inside a Jinja block (`{% if … %}`), which can render another text"]
+            .map(String::from)
+    );
+}
+
+#[test]
+fn qualify_columns_leaves_a_column_that_a_macro_writes() {
+    let before = format!(
+        "{STG_ORDERS}select o.order_id, {{{{ bare_name() }}}} as customer_name\nfrom stg_orders as o\ninner join {{{{ ref('stg_customers') }}}} as c on c.customer_id = o.customer_id\n"
+    );
+    let (after, refactoring) =
+        rule_of(StyleRule::QualifyColumns, "by_a_macro", &before);
+    assert_eq!(after, before);
+    assert_eq!(
+        left_lines(&refactoring),
+        ["line 5    qualify-columns   `name` is written by the macro call `{{ bare_name() }}`, not in this file"]
             .map(String::from)
     );
 }

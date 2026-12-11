@@ -104,6 +104,20 @@ pub(crate) enum Reading {
         name: String,
         holders: Vec<String>,
     },
+    /// A Jinja tag of the file writes it: the tag.
+    ByJinja { call: TextSpan, name: String },
+}
+
+impl Reading {
+    /// Where it is in the template, and its name.
+    fn spot(&self) -> (TextSpan, &str) {
+        match self {
+            Reading::Known { at, name, .. } | Reading::Unsure { at, name, .. } => {
+                (*at, name)
+            }
+            Reading::ByJinja { call, name } => (*call, name),
+        }
+    }
 }
 
 /// The columns of the select that carry no input's name; `None` when it reads fewer
@@ -135,31 +149,22 @@ pub(crate) fn read_select(
             continue;
         }
         let holders = find_holders(render, &tables, symbol);
-        let Place::Written(at) = view.find_place(render, symbol.at) else {
+        // Read from something that is no input: an alias of the select, say.
+        if holders.is_empty() && !symbol.targets.is_empty() {
             continue;
-        };
-        let reading = match holders.as_slice() {
-            [only] => Reading::Known {
+        }
+        let name = symbol.name.clone();
+        let reading = match (view.find_place(render, symbol.at), holders.as_slice()) {
+            (Place::Written(at), [only]) => Reading::Known {
                 at,
-                name: symbol.name.clone(),
+                name,
                 table: only.clone(),
             },
-            [] if symbol.targets.is_empty() => Reading::Unsure {
-                at,
-                name: symbol.name.clone(),
-                holders,
-            },
-            [] => continue,
-            _ => Reading::Unsure {
-                at,
-                name: symbol.name.clone(),
-                holders,
-            },
+            (Place::Written(at), _) => Reading::Unsure { at, name, holders },
+            (Place::Jinja(call), _) => Reading::ByJinja { call, name },
+            (Place::Nowhere, _) => continue,
         };
-        let at_of = |reading: &Reading| match reading {
-            Reading::Known { at, .. } | Reading::Unsure { at, .. } => *at,
-        };
-        if !readings.iter().any(|known| at_of(known) == at) {
+        if !readings.iter().any(|known| known.spot() == reading.spot()) {
             readings.push(reading);
         }
     }
