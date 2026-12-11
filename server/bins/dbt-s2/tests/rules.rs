@@ -457,3 +457,64 @@ fn diagnose_leaves_out_the_checks_the_project_turns_off() {
         settings.stdout
     );
 }
+
+/// The place as texts name it: `built in`, `dbt_s2.yml, line 3`, `the workspace's settings`.
+fn name_place(named_by: &Value) -> String {
+    match (
+        named_by["place"].as_str().unwrap(),
+        named_by["line"].as_u64(),
+    ) {
+        ("built_in", _) => "built in".to_string(),
+        ("project_file", Some(line)) => format!("dbt_s2.yml, line {line}"),
+        ("workspace_settings", _) => "the workspace's settings".to_string(),
+        (place, _) => panic!("a place the command line cannot read: {place}"),
+    }
+}
+
+#[test]
+fn the_editor_and_the_command_line_name_the_same_state_and_place_for_every_rule() {
+    // *Show Rules* of the editor for shop, as the golden has it, and `dbt-s2 rules` on the same
+    // project file and workspace settings: the user's settings (the command line reads none)
+    // are less specific than the file here, so they change no state and no place.
+    let shown = golden("show rules", 0);
+    let in_the_editor: Vec<(String, String, String)> = shown
+        .lines()
+        .filter(|line| {
+            line.starts_with("| ")
+                && !line.starts_with("| Rule ")
+                && !line.starts_with("| Value ")
+        })
+        .filter_map(|line| {
+            let cells: Vec<&str> =
+                line.trim_matches('|').split(" | ").map(str::trim).collect();
+            (cells.len() == 4).then(|| {
+                (
+                    cells[0].to_string(),
+                    cells[1].to_string(),
+                    cells[2].to_string(),
+                )
+            })
+        })
+        .collect();
+    assert_eq!(in_the_editor.len(), 34, "{shown}");
+    let (project, cache) = prepare_shop("agree");
+    let ran = run_in("rules", &project, &cache, &["--format", "json"]);
+    let output: Value = serde_json::from_str(&ran.stdout).unwrap();
+    let on_the_command_line: Vec<(String, String, String)> = output["rules"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|rule| {
+            (
+                rule["rule"].as_str().unwrap().to_string(),
+                rule["state"].as_str().unwrap().to_string(),
+                name_place(&rule["named_by"]),
+            )
+        })
+        .collect();
+    let mut in_the_editor = in_the_editor;
+    in_the_editor.sort();
+    let mut on_the_command_line = on_the_command_line;
+    on_the_command_line.sort();
+    assert_eq!(in_the_editor, on_the_command_line);
+}

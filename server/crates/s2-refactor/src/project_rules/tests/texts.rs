@@ -223,3 +223,27 @@ fn what_changes_something_or_was_there_before_is_not_said() {
         said[0]
     );
 }
+
+#[test]
+fn a_change_of_many_rules_is_three_sentences_and_one_that_counts_the_rest() {
+    let file = "rules:\n  join-type: on\n  coalesce: on\n  alias-as: on\n  not-equal: on\n  type-names: on\n";
+    let before = places_of(json!({}), file, json!({}));
+    let user = json!({"dbtS2.rules": {
+        "join-type": "off", "coalesce": "off", "alias-as": "off", "not-equal": "off", "type-names": "off"
+    }});
+    let said = describe_what_changes_nothing(
+        &before,
+        &places_of(user, file, json!({})),
+        "shop",
+    );
+    assert_eq!(said.len(), 4, "{said:#?}");
+    assert_eq!(
+        said[3],
+        "2 more settings change nothing in the same way: Show Rules lists every rule and the place that named it."
+    );
+    assert!(
+        said[0].starts_with("`not-equal` stays on in shop:"),
+        "{}",
+        said[0]
+    );
+}

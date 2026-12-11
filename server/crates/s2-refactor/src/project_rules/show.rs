@@ -195,6 +195,19 @@ pub fn describe_what_changes_nothing(
         before.avoid_functions(),
         now.avoid_functions(),
     ));
+    cut_to_a_few(sentences)
+}
+
+/// A change of many rules at once is three sentences and one that counts the rest.
+fn cut_to_a_few(mut sentences: Vec<String>) -> Vec<String> {
+    const MOST: usize = 3;
+    let more = sentences.len().saturating_sub(MOST);
+    if more > 1 {
+        sentences.truncate(MOST);
+        sentences.push(format!(
+            "{more} more settings change nothing in the same way: Show Rules lists every rule and the place that named it."
+        ));
+    }
     sentences
 }
 
