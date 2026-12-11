@@ -50,6 +50,6 @@ test("Refactor File is a command of the palette and of the editor's menu for a m
 
 test("the lens and the light bulb title the style rules by the golden's words", () => {
   const rules = goldenBlocks("rules")[0].split("\n").map((line) => line.split(/\s{2,}/)[0]);
-  assert.equal(rules.length, 21);
-  assert.deepEqual(goldenBlocks("lens"), ["House style · 16 changes", "House style · 1 change"]);
+  assert.equal(rules.length, 20);
+  assert.deepEqual(goldenBlocks("lens"), ["House style · 19 changes", "House style · 1 change"]);
 });
