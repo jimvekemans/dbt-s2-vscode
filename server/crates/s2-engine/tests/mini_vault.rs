@@ -262,6 +262,13 @@ fn renders_incremental_models_in_both_variants() {
 
 fn writes_nothing_in_the_project_except_the_gitignore_line() {
     let (project, cache) = prepare_copy("writes");
+    // The fixture ignores `dbt_internal_packages/` already, so that compiling it in place
+    // leaves nothing modified; this copy does not, for dbt to add the line.
+    std::fs::write(
+        project.join(".gitignore"),
+        "target/\nlogs/\ndbt_packages/\n",
+    )
+    .unwrap();
     let before = tree_hash(&project);
     let gitignore_before = std::fs::read_to_string(project.join(".gitignore")).unwrap();
     let mut engine = open(&project, &cache);

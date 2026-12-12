@@ -5,15 +5,19 @@ use std::path::Path;
 
 use s2_catalog::ConversionLevel;
 
-use super::pipeline::{apply, settings_of, style_vault, with_model, with_states};
+use super::imports::only;
+use super::pipeline::{
+    apply, settings_of, style_vault, with_model, with_options, with_states,
+};
 use super::types::one_rule_settings;
+use crate::CastPreference;
 use crate::project_rules::{RuleState, RulesInForce};
 use crate::style::pipeline::{
     FileOutcome, FileRefactoring, StyleOptions, refactor_file,
 };
 use crate::style::report::Connectivity;
 use crate::tests::vault::Vault;
-use crate::{StyleRule, offer_style_fixes};
+use crate::{FixOfferRequest, StyleRule, offer_style_fixes};
 
 const fn level(major: u16, minor: u16) -> Option<ConversionLevel> {
     Some(ConversionLevel::new(major, minor))
@@ -137,13 +141,13 @@ fn offers_at(model: &str, marker: &str, level: Option<ConversionLevel>) -> Vec<S
     let settings = one_rule_settings(&vault);
     let options = options_at(&settings, level);
     let offset = model.find(marker).expect("the marker is in the model");
-    offer_style_fixes(
-        &vault.world(),
-        Path::new(&path),
-        StyleRule::CastFunction,
+    offer_style_fixes(&FixOfferRequest {
+        world: &vault.world(),
+        file: Path::new(&path),
+        rule: StyleRule::CastFunction.into(),
         offset,
-        &options,
-    )
+        options,
+    })
     .into_iter()
     .map(|offer| offer.title)
     .collect()
@@ -177,7 +181,7 @@ fn a_cast_to_a_date_is_the_operator_from_level_7_for_a_value_of_a_measured_type(
         let changed: Vec<_> = refactoring
             .changed_by_rule
             .iter()
-            .map(|rule| (rule.rule, rule.places))
+            .map(|rule| (rule.rule.expect_built_in(), rule.places))
             .collect();
         assert_eq!(changed, [(StyleRule::CastOperator, 3)], "{at:?}");
         assert_eq!(refactoring.decide_places, [], "{at:?}");
@@ -596,5 +600,95 @@ fn the_golden_model_leaves_the_cast_it_cannot_type() {
             21,
             "`cast(… as date)` is `… :> date` but for a decimal with a fraction, a float, a double or a bit, and the type of this value is not known offline"
         )])
+    );
+}
+
+// ---- style.cast_style: function ----------------------------------------------------------
+
+/// The model refactored at `level` with the cast rule alone, written as calls.
+fn write_as_calls_at(
+    model: &str,
+    level: Option<ConversionLevel>,
+) -> (String, FileRefactoring) {
+    let (vault, path) = with_model(&kinds_vault(), "casts_as_calls", model);
+    let rules = only(StyleRule::CastOperator, &settings_of(&vault));
+    let rules = with_options(rules, |settings| {
+        settings.cast_style = CastPreference::Function;
+    });
+    let refactoring = refactor_at(&vault, &path, &rules, level);
+    let text = match refactoring.changes {
+        Some(_) => apply(&vault, &path, &refactoring),
+        None => vault.text(&path).to_string(),
+    };
+    (text, refactoring)
+}
+
+#[test]
+fn casts_that_stand_in_each_other_are_all_written_as_calls_and_each_is_counted_once() {
+    let model = from_orders("(o.ordered_at :> date) :> date as d");
+    let (text, refactoring) = write_as_calls_at(&model, level(8, 0));
+    assert_eq!(
+        text,
+        from_orders("cast(cast(o.ordered_at as date) as date) as d"),
+        "{}",
+        refactoring.report
+    );
+    let changed: Vec<_> = refactoring
+        .changed_by_rule
+        .iter()
+        .map(|rule| (rule.rule.expect_built_in(), rule.places))
+        .collect();
+    assert_eq!(
+        changed,
+        [(StyleRule::CastOperator, 2)],
+        "{}",
+        refactoring.report
+    );
+    // The model needs no second run.
+    let (again, second) = write_as_calls_at(&text, level(8, 0));
+    assert_eq!(again, text);
+    assert!(second.changes.is_none(), "{}", second.report);
+}
+
+#[test]
+fn cast_operator_in_function_mode_rewrites_safe_operator_casts_and_leaves_refused_types()
+ {
+    let model = from_orders(
+        "o.ordered_at :> date as d,\n       o.status :> varchar(10) as s,\n       o.order_id :> datetime(6) as dt,\n       o.order_id :> bigint as i,\n       o.status :> decimal(10, 2) as m",
+    );
+    let (text, refactoring) = write_as_calls_at(&model, level(8, 0));
+    assert_eq!(
+        text,
+        from_orders(
+            "cast(o.ordered_at as date) as d,\n       cast(o.status as char(10)) as s,\n       cast(o.order_id as datetime(6)) as dt,\n       o.order_id :> bigint as i,\n       o.status :> decimal(10, 2) as m"
+        ),
+        "{}",
+        refactoring.report
+    );
+    let changed: Vec<_> = refactoring
+        .changed_by_rule
+        .iter()
+        .map(|rule| (rule.rule.expect_built_in(), rule.places))
+        .collect();
+    assert_eq!(changed, [(StyleRule::CastOperator, 3)]);
+    // Below its conversion level the operator of a date is not the call's: left.
+    let (text, _) = write_as_calls_at(&model, level(6, 5));
+    assert!(text.contains("o.ordered_at :> date"), "{text}");
+    // A value of a type that is not known offline: left, as `char(n)` is.
+    let unknown = "select a :> varchar(10) as s, a :> date as d\nfrom {{ ref('stg_orders') }} as a\n";
+    let (text, _) = write_as_calls_at(unknown, level(8, 0));
+    assert_eq!(text, unknown);
+    // Written the other way again: the operator of the same casts is the same tree.
+    let (round, _) = write_at(
+        &from_orders(
+            "cast(o.ordered_at as date) as d,\n       cast(o.status as char(10)) as s,\n       cast(o.order_id as datetime(6)) as dt",
+        ),
+        level(8, 0),
+    );
+    assert_eq!(
+        round,
+        from_orders(
+            "o.ordered_at :> date as d,\n       o.status :> varchar(10) as s,\n       o.order_id :> datetime(6) as dt"
+        )
     );
 }

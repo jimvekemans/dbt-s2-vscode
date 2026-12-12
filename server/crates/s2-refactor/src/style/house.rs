@@ -6,13 +6,16 @@ use std::ops::ControlFlow;
 
 use s2_sql::sqlparser::ast::{
     CastKind, CharacterLength, DataType, ExactNumberInfo, Expr, FunctionArgumentList,
-    FunctionArguments, Ident, JoinOperator, ObjectName, ObjectNamePart, Select,
-    Statement, TableAlias, TableFactor, TypeModifier, VisitMut, VisitorMut,
+    FunctionArguments, Ident, Join, JoinOperator, ObjectName, ObjectNamePart, Query,
+    Select, Statement, TableAlias, TableFactor, TypeModifier, VisitMut, VisitorMut,
 };
 use s2_sql::{ParsedSql, parse_statements};
 
 use super::StyleRule;
-use super::house_expressions::{put_expression_in_form, put_select_in_form};
+use super::casts::LARGEST_CAST_CHAR;
+use super::house_expressions::{
+    put_expression_in_form, put_query_order_in_form, put_select_in_form,
+};
 use super::sql::Sql;
 
 /// The statements of the SQL in the house form of the rule; `None` when the SQL does
@@ -38,11 +41,13 @@ pub(crate) fn read_in_house_form(rule: StyleRule, sql: &str) -> Option<Vec<State
 
 /// How two texts compare.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum Likeness {
+pub enum Likeness {
     Same,
     Differs,
     /// A text does not parse, or does not tokenize.
     Unreadable,
+    /// The form of a text would be larger than the proof may write.
+    TooLarge,
 }
 
 /// Whether the SQL before and after is one tree in the house form of `rule`.
@@ -94,17 +99,26 @@ impl VisitorMut for HouseForm {
 
     fn pre_visit_select(&mut self, select: &mut Select) -> ControlFlow<()> {
         put_select_in_form(self.rule, select);
-        if self.rule == StyleRule::JoinType {
-            for from in &mut select.from {
-                for join in &mut from.joins {
-                    put_join_in_form(&mut join.join_operator);
-                }
-            }
+        for from in &mut select.from {
+            put_joins_in_form(self.rule, &mut from.joins);
+        }
+        ControlFlow::Continue(())
+    }
+
+    fn pre_visit_query(&mut self, query: &mut Query) -> ControlFlow<()> {
+        if self.rule == StyleRule::OrderDirection {
+            put_query_order_in_form(&mut query.order_by);
         }
         ControlFlow::Continue(())
     }
 
     fn pre_visit_table_factor(&mut self, factor: &mut TableFactor) -> ControlFlow<()> {
+        if let TableFactor::NestedJoin {
+            table_with_joins, ..
+        } = factor
+        {
+            put_joins_in_form(self.rule, &mut table_with_joins.joins);
+        }
         if self.rule == StyleRule::AliasAs
             && let Some(Some(alias)) = alias_of(factor)
         {
@@ -126,9 +140,23 @@ fn alias_of(factor: &mut TableFactor) -> Option<&mut Option<TableAlias>> {
     }
 }
 
-fn put_join_in_form(operator: &mut JoinOperator) {
-    if let JoinOperator::Join(constraint) = operator {
-        *operator = JoinOperator::Inner(constraint.clone());
+/// `join` as `inner join` (`join-type`), `left outer join` as `left join` and
+/// `right outer join` as `right join` (`outer-join`).
+fn put_joins_in_form(rule: StyleRule, joins: &mut [Join]) {
+    for join in joins {
+        let operator = &mut join.join_operator;
+        match (rule, &*operator) {
+            (StyleRule::JoinType, JoinOperator::Join(constraint)) => {
+                *operator = JoinOperator::Inner(constraint.clone());
+            }
+            (StyleRule::OuterJoin, JoinOperator::LeftOuter(constraint)) => {
+                *operator = JoinOperator::Left(constraint.clone());
+            }
+            (StyleRule::OuterJoin, JoinOperator::RightOuter(constraint)) => {
+                *operator = JoinOperator::Right(constraint.clone());
+            }
+            _ => {}
+        }
     }
 }
 
@@ -188,7 +216,6 @@ fn put_cast_in_form(expr: &mut Expr) {
 
 /// `varchar(n)` for the `char(n)` of a cast, up to the length a cast takes.
 fn read_char_as_varchar(data_type: &DataType) -> Option<DataType> {
-    const LARGEST_CAST_CHAR: u64 = 8192;
     match data_type {
         DataType::Char(Some(CharacterLength::IntegerLength { length, unit: None }))
             if *length <= LARGEST_CAST_CHAR =>

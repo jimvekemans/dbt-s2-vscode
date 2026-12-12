@@ -957,6 +957,24 @@ fn the_closing_a_body_wants_is_written_in_the_case_of_its_opener() {
             "CREATE PROCEDURE p(x INT) AS BEGIN CASE x WHEN 1 THEN ECHO SELECT 1;",
             "Expected `END` at the end: the `CASE` on line 1 is not closed.",
         ),
+        // The function `IF(a, b, c)` opens no block, though a `THEN` follows in the statement.
+        (
+            "CREATE PROCEDURE p() AS BEGIN SELECT IF(a,1,2), CASE WHEN x THEN 1 END FROM t;",
+            "Expected `END` at the end: the `BEGIN` on line 1 is not closed.",
+        ),
+        // An `IF` at the start of a statement still does, after each place one can start.
+        (
+            "CREATE PROCEDURE p() AS BEGIN IF a THEN ECHO SELECT 1;",
+            "Expected `END IF` at the end: the `IF` on line 1 is not closed.",
+        ),
+        (
+            "CREATE PROCEDURE p() AS BEGIN IF a THEN IF b THEN ECHO SELECT 1; END IF;",
+            "Expected `END IF` at the end: the `IF` on line 1 is not closed.",
+        ),
+        (
+            "CREATE PROCEDURE p() AS BEGIN IF a THEN ECHO SELECT 1; ELSE IF b THEN ECHO SELECT 2; END IF;",
+            "Expected `END IF` at the end: the `IF` on line 1 is not closed.",
+        ),
     ] {
         let found = read_problems("a.sql", text);
         assert_eq!(found.len(), 1, "{text}");
@@ -1047,4 +1065,21 @@ fn the_bare_alias_of_a_select_list_is_no_use_and_is_told() {
     ] {
         assert!(uses_of(text, "p", "tmp").in_aliases.is_empty(), "{text}");
     }
+}
+
+#[test]
+fn the_object_names_of_a_long_routine_are_found_in_time_that_grows_with_its_length() {
+    let statements = 6000;
+    let mut text = String::from("CREATE PROCEDURE p() AS\nBEGIN\n");
+    for index in 0..statements {
+        text.push_str(&format!("  INSERT INTO t{index} VALUES (1, 2);\n"));
+    }
+    text.push_str("END;\n");
+    let file = read_routine_file(&text);
+    let routine = file.routines().next().expect("the procedure is read");
+    let started = std::time::Instant::now();
+    let names = find_object_names(&text, routine);
+    let took = started.elapsed();
+    assert_eq!(names.len(), statements, "the table of each insert");
+    assert!(took < std::time::Duration::from_secs(2), "took {took:?}");
 }

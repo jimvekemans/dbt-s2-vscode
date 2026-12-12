@@ -1,22 +1,42 @@
-//! The project file (`dbt_s2.yml`, next to `dbt_project.yml`): the states of the rules
-//! under `rules:` and the values of the house style under `style:`. A key it does not
-//! know, a rule it does not know or a value of the wrong kind is a problem on its line,
-//! and the rest of the file applies. The same checks read a value from VS Code's
-//! settings (`read_settings_value`), whose problems name the scope instead of a line.
+//! The project file (`dbt_s2.yml`, next to `dbt_project.yml`): `extends:`, the states of
+//! the rules under `rules:` and the values of the house style under `style:`. A key it
+//! does not know, a rule it does not know or a value of the wrong kind is a problem on
+//! its line, and the rest of the file applies. The same checks read a value from VS
+//! Code's settings (`read_settings_value`), whose problems name the scope instead of a
+//! line, and the files that `extends:` names, which are read as the project file is.
+//!
+//! The reading is split by what is read: [`rules`] the states, [`options`] the values
+//! that are words, [`imports`] and [`lists`] the values that hold texts, [`custom`] the
+//! rules a project defines, [`layers`] what `extends:` adds.
 
-use std::collections::BTreeMap;
+mod anchors;
+mod custom;
+mod imports;
+mod layers;
+mod lists;
+mod options;
+mod reader;
+mod rules;
 
+use dbt_yaml::Value;
 use dbt_yaml::mapping::DuplicateKey;
-use dbt_yaml::{Mapping, Value};
-use s2_sql::{TextSpan, find_nearest};
+use s2_sql::TextSpan;
 
-use super::import_call::{find_call_tags, read_call};
 use super::messages;
-use crate::names::is_plain_name;
-use crate::project_rules::{
-    Place, PlaceKind, PlaceRules, ProjectFileName, ProjectRule, RuleState,
-    RulesProblem, Said, ValueName,
+use super::options::{
+    AliasAsSettings, CastPreference, CountStarStyle, CustomRuleSpec, ElseNullStyle,
+    FinalCteWhen, FunctionRename, ImportCteNames, ImportOrder, JoinKeywordStyle,
+    LayoutSettings, MaterializeHint, NotEqualSpelling, NullDefaultFunction,
+    OrderDirectionStyle, OuterJoinStyle, QualifySettings, SqlCaseSettings, TypeRename,
+    UnionPreference,
 };
+use crate::project_rules::{
+    ExtendsRoot, Place, PlaceKind, PlaceRules, PresetName, ProjectFileName,
+    RulesProblem, ValueName,
+};
+
+pub(crate) use layers::extends_named_by;
+use reader::{ExtendsEntry, Found, Layer, NamedCustom, Origin, Reader, describe};
 
 pub const PROJECT_FILE_NAME: &str = "dbt_s2.yml";
 
@@ -51,6 +71,9 @@ pub struct ImportSettings {
     /// The layout of a call that does not exist yet: a text with one line `{entries}`.
     pub call: Option<String>,
     pub entries: ImportEntries,
+    pub order: ImportOrder,
+    pub cte_names: ImportCteNames,
+    pub materialize: MaterializeHint,
 }
 
 impl Default for ImportSettings {
@@ -60,6 +83,9 @@ impl Default for ImportSettings {
             macro_name: None,
             call: None,
             entries: ImportEntries::default(),
+            order: ImportOrder::default(),
+            cte_names: ImportCteNames::default(),
+            materialize: MaterializeHint::default(),
         }
     }
 }
@@ -79,6 +105,24 @@ pub struct StyleSettings {
     pub imports: ImportSettings,
     pub remove_comments_starting_with: Vec<String>,
     pub avoid_functions: Vec<AvoidedFunction>,
+    pub not_equal: NotEqualSpelling,
+    pub alias_as: AliasAsSettings,
+    pub join_type: JoinKeywordStyle,
+    pub outer_join: OuterJoinStyle,
+    pub cast_style: CastPreference,
+    pub coalesce: NullDefaultFunction,
+    /// `None`: `union-distinct` only finds.
+    pub union_distinct: Option<UnionPreference>,
+    pub order_direction: OrderDirectionStyle,
+    pub count_star: CountStarStyle,
+    pub else_null: ElseNullStyle,
+    pub qualify_columns: QualifySettings,
+    pub final_cte_when: FinalCteWhen,
+    pub sql_case: SqlCaseSettings,
+    pub layout: LayoutSettings,
+    pub function_renames: Vec<FunctionRename>,
+    pub type_renames: Vec<TypeRename>,
+    pub custom_rules: Vec<CustomRuleSpec>,
 }
 
 pub const DEFAULT_FINAL_CTE: &str = "final";
@@ -90,6 +134,23 @@ impl Default for StyleSettings {
             imports: ImportSettings::default(),
             remove_comments_starting_with: Vec::new(),
             avoid_functions: Vec::new(),
+            not_equal: NotEqualSpelling::default(),
+            alias_as: AliasAsSettings::default(),
+            join_type: JoinKeywordStyle::default(),
+            outer_join: OuterJoinStyle::default(),
+            cast_style: CastPreference::default(),
+            coalesce: NullDefaultFunction::default(),
+            union_distinct: None,
+            order_direction: OrderDirectionStyle::default(),
+            count_star: CountStarStyle::default(),
+            else_null: ElseNullStyle::default(),
+            qualify_columns: QualifySettings::default(),
+            final_cte_when: FinalCteWhen::default(),
+            sql_case: SqlCaseSettings::default(),
+            layout: LayoutSettings::default(),
+            function_renames: Vec::new(),
+            type_renames: Vec::new(),
+            custom_rules: Vec::new(),
         }
     }
 }
@@ -114,35 +175,49 @@ impl Default for ProjectFile {
     }
 }
 
-const TOP_KEYS: [&str; 2] = ["rules", "style"];
-const STYLE_KEYS: [&str; 4] = [
-    "final_cte",
-    "imports",
-    "remove_comments_starting_with",
-    "avoid_functions",
-];
-const IMPORT_KEYS: [&str; 4] = ["style", "macro", "call", "entries"];
-const ENTRY_KEYS: [&str; 2] = ["ref", "source"];
-const AVOID_KEYS: [&str; 3] = ["name", "use", "because"];
-
-/// The places each entry may have.
-fn places_of(entry: &str) -> &'static [&'static str] {
-    match entry {
-        "ref" => &["model"],
-        _ => &["table", "source"],
-    }
-}
-
 /// The line of a call text that the entries go on.
 pub const ENTRIES_PLACE: &str = "{entries}";
 
-/// `dbt_s2.yml`'s text, as far as it can be read.
+const TOP_KEYS: [&str; 3] = ["extends", "rules", "style"];
+
+/// `dbt_s2.yml`'s text, as far as it can be read; its `extends:` reads presets only.
 pub fn read_project_file(text: &str) -> ProjectFile {
     read_project_file_named(ProjectFileName::DbtS2Yml, text)
 }
 
-/// The text of the project file of this name.
+/// The text of the project file of this name; its `extends:` reads presets only.
 pub fn read_project_file_named(file: ProjectFileName, text: &str) -> ProjectFile {
+    read_text(file, text, Layer::Project, None)
+}
+
+/// The text of the project file of this name, with the files its `extends:` names read
+/// from `root`.
+pub fn read_project_file_extending(
+    file: ProjectFileName,
+    text: &str,
+    root: &ExtendsRoot,
+) -> ProjectFile {
+    read_text(file, text, Layer::Project, Some(root))
+}
+
+/// The text of a file that `extends:` brought in, which is the `number`-th of its scope.
+pub(crate) fn read_extended_text(text: &str, number: u8, label: &str) -> PlaceRules {
+    let layer = Layer::Extended { number, label };
+    read_text(ProjectFileName::DbtS2Yml, text, layer, None).rules
+}
+
+/// The text of a preset: the same as a project file, that must have no problem.
+pub(crate) fn read_preset_text(preset: PresetName, text: &str) -> PlaceRules {
+    let layer = Layer::Preset(preset);
+    read_text(ProjectFileName::DbtS2Yml, text, layer, None).rules
+}
+
+fn read_text(
+    file: ProjectFileName,
+    text: &str,
+    layer: Layer,
+    root: Option<&ExtendsRoot>,
+) -> ProjectFile {
     let bom = text
         .strip_prefix('\u{feff}')
         .map_or(0, |_| '\u{feff}'.len_utf8());
@@ -151,11 +226,19 @@ pub fn read_project_file_named(file: ProjectFileName, text: &str) -> ProjectFile
             text,
             shift: bom,
             file,
+            layer,
         },
         problems: Vec::new(),
+        custom_named: Vec::new(),
+        extends: Vec::new(),
     };
-    let mut rules = PlaceRules::of(PlaceKind::ProjectFile(file));
-    if let Some(unreadable) = find_what_is_not_read(file, text) {
+    let kind = match layer {
+        Layer::Project => PlaceKind::ProjectFile(file),
+        Layer::Extended { .. } => PlaceKind::Extended,
+        Layer::Preset(preset) => PlaceKind::Preset(preset),
+    };
+    let mut rules = PlaceRules::of(kind);
+    if let Some(unreadable) = find_what_is_not_read(reader.file_label(), text) {
         reader.problems.push(unreadable);
         return reader.finish_file(rules);
     }
@@ -169,50 +252,50 @@ pub fn read_project_file_named(file: ProjectFileName, text: &str) -> ProjectFile
         Ok(Value::Null(..)) => {}
         Ok(Value::Mapping(top, _)) => reader.read_top(&top, &mut rules),
         Ok(other) => {
-            let message =
-                messages::wrong_kind(file.as_str(), "a mapping", &describe(&other));
+            let label = reader.file_label().to_string();
+            let message = messages::wrong_kind(&label, "a mapping", &describe(&other));
             reader.problem(other.span(), message);
         }
     }
     for (again, first_at) in repeated {
         reader.name_repetition(&again, first_at);
     }
+    rules = reader.add_layers_and_settle(rules, root);
     reader.problems.sort_by_key(|problem| problem.span);
     reader.finish_file(rules)
 }
 
 /// A reason to read none of the text, on the line it is found on: the file is too big,
-/// or nests so deep that reading it would take long.
-fn find_what_is_not_read(file: ProjectFileName, text: &str) -> Option<Found> {
+/// nests so deep that reading it would take long, or has an anchor or an alias.
+fn find_what_is_not_read(label: &str, text: &str) -> Option<Found> {
     let first_line = TextSpan::new(0, text.find('\n').unwrap_or(text.len()));
     if text.len() > MAX_FILE_BYTES {
-        let message = messages::too_big(file.as_str(), text.len(), MAX_FILE_BYTES);
+        let message = messages::too_big(label, text.len(), MAX_FILE_BYTES);
         return Some(Found {
             span: Some(first_line),
             message,
         });
     }
-    let mut depth = 0usize;
-    let mut line_start = 0;
-    for (at, byte) in text.bytes().enumerate() {
-        match byte {
-            b'[' | b'{' => depth += 1,
-            b']' | b'}' => depth = depth.saturating_sub(1),
-            b'\n' => line_start = at + 1,
-            _ => {}
-        }
-        if depth > MAX_FLOW_DEPTH {
-            let line_end = text[at..].find('\n').map_or(text.len(), |end| at + end);
-            return Some(Found {
-                span: Some(TextSpan::new(line_start, line_end)),
-                message: messages::too_deep(file.as_str(), MAX_FLOW_DEPTH),
-            });
-        }
-    }
-    None
+    let (stop, at) = anchors::find_what_stops_the_reading(text, MAX_FLOW_DEPTH)?;
+    let line_start = text[..at].rfind('\n').map_or(0, |newline| newline + 1);
+    let line_end = text[at..].find('\n').map_or(text.len(), |end| at + end);
+    let message = match stop {
+        anchors::Stop::Alias => messages::has_anchors(label),
+        anchors::Stop::TooDeep => messages::too_deep(label, MAX_FLOW_DEPTH),
+    };
+    Some(Found {
+        span: Some(TextSpan::new(line_start, line_end)),
+        message,
+    })
 }
 
-/// The six settings of `package.json` that name rules and values.
+/// Whether a text is more than a project file may be, nests deeper, or has an anchor or
+/// an alias: it is not read.
+pub(crate) fn is_too_big_or_deep(file: ProjectFileName, text: &str) -> bool {
+    find_what_is_not_read(file.as_str(), text).is_some()
+}
+
+/// The settings that name rules and values.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum SettingName {
     Rules,
@@ -222,7 +305,7 @@ pub(crate) enum SettingName {
     DisabledRules,
 }
 
-/// A value of one of the six settings, read with the checks of the same value in the
+/// A value of one of the settings, read with the checks of the same value in the
 /// project file; `place` is the scope it came from.
 pub(crate) fn read_settings_value(
     name: SettingName,
@@ -233,11 +316,16 @@ pub(crate) fn read_settings_value(
     let mut reader = Reader {
         origin: Origin::Settings { place },
         problems: Vec::new(),
+        custom_named: Vec::new(),
+        extends: Vec::new(),
     };
     match name {
         SettingName::Rules => {
             for (rule, said) in reader.read_rules(value) {
                 rules.states.insert(rule, said);
+            }
+            for named in std::mem::take(&mut reader.custom_named) {
+                rules.custom_states.insert(named.id, named.said);
             }
         }
         SettingName::Value(value_name) => {
@@ -250,697 +338,4 @@ pub(crate) fn read_settings_value(
         message: found.message,
     });
     rules.problems.extend(problems);
-}
-
-/// Where the values the reader reads come from.
-enum Origin<'a> {
-    File {
-        text: &'a str,
-        /// Bytes of byte order mark before the YAML the offsets of a span count from.
-        shift: usize,
-        file: ProjectFileName,
-    },
-    Settings {
-        place: Place,
-    },
-}
-
-/// A problem as the reader finds it: on a span in the file, or on the setting.
-struct Found {
-    span: Option<TextSpan>,
-    message: String,
-}
-
-struct Reader<'a> {
-    origin: Origin<'a>,
-    problems: Vec<Found>,
-}
-
-impl Reader<'_> {
-    // ---- where -------------------------------------------------------------------
-
-    /// The place the span names, cut at the end of its first line.
-    fn span_of(&self, span: &dbt_yaml::Span) -> Option<TextSpan> {
-        let Origin::File { text, shift, .. } = self.origin else {
-            return None;
-        };
-        let start = (span.start.index + shift).min(text.len());
-        let end = (span.end.index + shift).clamp(start, text.len());
-        let line_end = text[start..end].find('\n').map_or(end, |at| start + at);
-        // A key's span ends with its colon, a list item's with its comma.
-        let kept = text[start..line_end]
-            .trim_end()
-            .trim_end_matches([':', ','])
-            .trim_end();
-        let end = start + kept.len();
-        Some(TextSpan::new(start, end.max(start)))
-    }
-
-    /// Where a key names something: its line in the file, or the scope.
-    fn place_of(&self, span: &dbt_yaml::Span) -> Place {
-        match self.origin {
-            Origin::File { text, shift, file } => Place::ProjectFile {
-                file,
-                line: line_at(text, span.start.index + shift),
-            },
-            Origin::Settings { place } => place,
-        }
-    }
-
-    /// The name a problem gives a value: its path in the file, or the setting.
-    fn path_of(&self, name: ValueName) -> String {
-        match self.origin {
-            Origin::File { .. } => format!("style.{}", name.id()),
-            Origin::Settings { .. } => name.setting().to_string(),
-        }
-    }
-
-    fn rules_path(&self) -> &'static str {
-        match self.origin {
-            Origin::File { .. } => "rules",
-            Origin::Settings { .. } => "dbtS2.rules",
-        }
-    }
-
-    fn problem(&mut self, span: &dbt_yaml::Span, message: String) {
-        let span = self.span_of(span);
-        self.problems.push(Found { span, message });
-    }
-
-    fn fail_to_read(&mut self, error: &dbt_yaml::Error) {
-        let Origin::File { text, shift, file } = self.origin else {
-            return;
-        };
-        let at = error.location().map_or(0, |marker| marker.index + shift);
-        let start = at.min(text.len());
-        let line_start = text[..start].rfind('\n').map_or(0, |found| found + 1);
-        let line_end = text[start..]
-            .find('\n')
-            .map_or(text.len(), |found| start + found);
-        let reason = error.to_string();
-        let first = reason.lines().next().unwrap_or_default();
-        self.problems.push(Found {
-            span: Some(TextSpan::new(line_start, line_end)),
-            message: messages::not_yaml(file.as_str(), first),
-        });
-    }
-
-    /// A key that stands twice in one mapping: the first is read.
-    fn name_repetition(&mut self, again: &Value, first_at: usize) {
-        let Origin::File { text, shift, .. } = self.origin else {
-            return;
-        };
-        let key = match again {
-            Value::String(key, _) => key.clone(),
-            other => describe(other),
-        };
-        let line = line_at(text, first_at + shift);
-        let message = messages::named_a_second_time(&key, line);
-        self.problem(again.span(), message);
-    }
-
-    fn finish_file(self, mut rules: PlaceRules) -> ProjectFile {
-        let Origin::File { text, file, .. } = self.origin else {
-            unreachable!("only a file is finished as a file");
-        };
-        let mut problems = Vec::new();
-        let hidden = self.problems.len().saturating_sub(MAX_PROBLEMS);
-        let mut listed = self.problems;
-        let more = listed.split_off(listed.len() - hidden);
-        if let Some(last) = more.first().filter(|_| hidden > 0) {
-            listed.push(Found {
-                span: last.span,
-                message: messages::more_problems(hidden),
-            });
-        }
-        for found in listed {
-            let span = found.span.unwrap_or_default();
-            let line = line_at(text, span.start);
-            rules.problems.push(RulesProblem {
-                place: Place::ProjectFile { file, line },
-                message: found.message.clone(),
-            });
-            problems.push(ProjectFileProblem {
-                span,
-                message: found.message,
-            });
-        }
-        ProjectFile { rules, problems }
-    }
-
-    /// The key as text, or a problem when it is not.
-    fn key_text(&mut self, key: &Value) -> Option<String> {
-        match key {
-            Value::String(name, _) => Some(name.clone()),
-            other => {
-                let message = messages::wrong_kind("a key", "a text", &describe(other));
-                self.problem(other.span(), message);
-                None
-            }
-        }
-    }
-
-    fn unknown_key(&mut self, key: &Value, name: &str, under: &str, keys: &[&str]) {
-        let known: Vec<String> = keys.iter().map(|key| key.to_string()).collect();
-        let nearest = find_nearest(name, &known);
-        let message = messages::unknown_key(name, under, keys, nearest);
-        self.problem(key.span(), message);
-    }
-
-    // ---- the file --------------------------------------------------------------
-
-    fn read_top(&mut self, top: &Mapping, rules: &mut PlaceRules) {
-        for (key, value) in top {
-            let Some(name) = self.key_text(key) else {
-                continue;
-            };
-            match name.as_str() {
-                "rules" => rules.states = self.read_rules(value),
-                "style" => self.read_style(value, rules),
-                _ => {
-                    let under = match self.origin {
-                        Origin::File { file, .. } => format!("of {}", file.as_str()),
-                        Origin::Settings { .. } => String::new(),
-                    };
-                    self.unknown_key(key, &name, &under, &TOP_KEYS)
-                }
-            }
-        }
-    }
-
-    fn read_style(&mut self, value: &Value, rules: &mut PlaceRules) {
-        let Some(style) = self.mapping_or_empty(value, "style") else {
-            return;
-        };
-        for (key, value) in style {
-            let Some(name) = self.key_text(key) else {
-                continue;
-            };
-            let value_name =
-                ValueName::ALL.into_iter().find(|known| known.id() == name);
-            match (name.as_str(), value_name) {
-                (_, Some(value_name)) => {
-                    self.read_value(value_name, key.span(), value, rules)
-                }
-                ("off", None) => self.say_the_new_form(key, value, RuleState::Off),
-                ("decided", None) => self.say_the_new_form(key, value, RuleState::Fix),
-                _ => self.unknown_key(key, &name, "under `style`", &STYLE_KEYS),
-            }
-        }
-    }
-
-    /// `style.off` and `style.decided` are not read: the problem says how the first rule
-    /// they name is written under `rules:`.
-    fn say_the_new_form(&mut self, key: &Value, value: &Value, state: RuleState) {
-        let first = match value {
-            Value::Sequence(items, _) => items.iter().find_map(|item| match item {
-                Value::String(name, _) => ProjectRule::parse(name),
-                _ => None,
-            }),
-            _ => None,
-        };
-        let (word, example) = match state {
-            RuleState::Fix => ("decided", "length-bytes"),
-            _ => ("off", "join-type"),
-        };
-        let example = first.map_or(example, ProjectRule::id);
-        let message = messages::written_under_rules(word, example, state.id());
-        self.problem(key.span(), message);
-    }
-
-    /// The mapping a key holds; nothing for `key:` with no value, a problem for
-    /// anything else.
-    fn mapping_or_empty<'v>(
-        &mut self,
-        value: &'v Value,
-        path: &str,
-    ) -> Option<&'v Mapping> {
-        match value {
-            Value::Mapping(mapping, _) => Some(mapping),
-            Value::Null(..) => None,
-            other => {
-                let message = messages::wrong_kind(path, "a mapping", &describe(other));
-                self.problem(other.span(), message);
-                None
-            }
-        }
-    }
-
-    // ---- the rules -------------------------------------------------------------
-
-    /// A map from a rule's id to `on`, `off` or `fix` (`true` and `false` are `on` and
-    /// `off`).
-    fn read_rules(&mut self, value: &Value) -> BTreeMap<ProjectRule, Said<RuleState>> {
-        let mut named = BTreeMap::new();
-        let Some(mapping) = self.mapping_or_empty(value, self.rules_path()) else {
-            return named;
-        };
-        for (key, state) in mapping {
-            let Some(name) = self.key_text(key) else {
-                continue;
-            };
-            let Some(rule) = self.find_rule(key, &name) else {
-                continue;
-            };
-            let Some(state) = self.read_state(rule, &name, state) else {
-                continue;
-            };
-            let place = self.place_of(key.span());
-            named.entry(rule).or_insert(Said {
-                value: state,
-                place,
-            });
-        }
-        named
-    }
-
-    /// The rule a name names, or a problem with the closest name.
-    fn find_rule(&mut self, at: &Value, name: &str) -> Option<ProjectRule> {
-        let rule = ProjectRule::parse(name);
-        if rule.is_none() {
-            let known = ProjectRule::ids();
-            // No id is longer than this, and a longer name is nobody's near miss.
-            let nearest = (name.chars().count() <= 40)
-                .then(|| find_nearest(name, &known))
-                .flatten();
-            let message = messages::no_rule_named(name, nearest);
-            self.problem(at.span(), message);
-        }
-        rule
-    }
-
-    fn read_state(
-        &mut self,
-        rule: ProjectRule,
-        name: &str,
-        value: &Value,
-    ) -> Option<RuleState> {
-        let state = match value {
-            Value::Bool(true, _) => Some(RuleState::On),
-            Value::Bool(false, _) => Some(RuleState::Off),
-            Value::String(word, _) => RuleState::parse(word),
-            _ => None,
-        };
-        let Some(state) = state else {
-            let found = match value {
-                Value::String(word, _) => format!("`{}`", messages::plain_line(word)),
-                other => describe(other),
-            };
-            let path = format!("{}.{}", self.rules_path(), messages::plain_line(name));
-            let message = messages::wrong_kind(&path, "`on`, `off` or `fix`", &found);
-            self.problem(value.span(), message);
-            return None;
-        };
-        if state == RuleState::Fix && !rule.has_a_fix_to_decide() {
-            self.problem(value.span(), messages::no_fix_to_decide(rule));
-            return None;
-        }
-        Some(state)
-    }
-
-    /// The deprecated list: off at this scope, unless `dbtS2.rules` names the rule.
-    fn read_disabled_rules(&mut self, value: &Value, rules: &mut PlaceRules) {
-        let path = "dbtS2.lint.disabledRules";
-        let wanted = "a list of rule names";
-        let Some(items) = self.list_of(value, path, wanted) else {
-            return;
-        };
-        let place = self.place_of(value.span());
-        for item in items {
-            let Value::String(name, _) = item else {
-                let message = messages::wrong_kind(path, wanted, &describe(item));
-                self.problem(item.span(), message);
-                continue;
-            };
-            let Some(rule) = self.find_rule(item, name) else {
-                continue;
-            };
-            rules.states.entry(rule).or_insert(Said {
-                value: RuleState::Off,
-                place,
-            });
-        }
-    }
-
-    // ---- the values ------------------------------------------------------------
-
-    /// A value of the house style; `key` is where its key stands.
-    fn read_value(
-        &mut self,
-        name: ValueName,
-        key: &dbt_yaml::Span,
-        value: &Value,
-        rules: &mut PlaceRules,
-    ) {
-        let place = self.place_of(key);
-        let path = self.path_of(name);
-        match name {
-            ValueName::FinalCte => {
-                rules.final_cte = self
-                    .name_of(value, &path)
-                    .map(|value| Said { value, place });
-            }
-            ValueName::Imports => {
-                rules.imports =
-                    self.read_imports(value).map(|value| Said { value, place });
-            }
-            ValueName::RemoveCommentsStartingWith => {
-                rules.remove_comments_starting_with = self
-                    .read_texts(value, &path)
-                    .map(|value| Said { value, place });
-            }
-            ValueName::AvoidFunctions => {
-                rules.avoid_functions = self
-                    .read_avoid_functions(value)
-                    .map(|value| Said { value, place });
-            }
-        }
-    }
-
-    fn list_of<'v>(
-        &mut self,
-        value: &'v Value,
-        path: &str,
-        wanted: &str,
-    ) -> Option<&'v Vec<Value>> {
-        match value {
-            Value::Sequence(items, _) => Some(items),
-            Value::Null(..) => None,
-            other => {
-                let message = messages::wrong_kind(path, wanted, &describe(other));
-                self.problem(other.span(), message);
-                None
-            }
-        }
-    }
-
-    /// A text of letters, digits and `_`.
-    fn name_of(&mut self, value: &Value, path: &str) -> Option<String> {
-        match value {
-            Value::String(name, _) if is_plain_name(name) => Some(name.clone()),
-            other => {
-                let wanted = "a name of letters, digits and `_`";
-                let message = messages::wrong_kind(path, wanted, &describe(other));
-                self.problem(other.span(), message);
-                None
-            }
-        }
-    }
-
-    fn read_texts(&mut self, value: &Value, path: &str) -> Option<Vec<String>> {
-        let items = self.list_of(value, path, "a list of texts")?;
-        let mut texts = Vec::new();
-        for (position, item) in items.iter().enumerate() {
-            match item {
-                Value::String(text, _) if !text.trim().is_empty() => {
-                    texts.push(text.clone())
-                }
-                other => {
-                    let at = format!("{path}[{}]", position + 1);
-                    let message = messages::wrong_kind(&at, "a text", &describe(other));
-                    self.problem(other.span(), message);
-                }
-            }
-        }
-        Some(texts)
-    }
-
-    fn read_imports(&mut self, value: &Value) -> Option<ImportSettings> {
-        let path = self.path_of(ValueName::Imports);
-        let mapping = self.mapping_or_empty(value, &path)?;
-        let mut imports = ImportSettings::default();
-        for (key, value) in mapping {
-            let Some(name) = self.key_text(key) else {
-                continue;
-            };
-            match name.as_str() {
-                "style" => self.read_import_style(value, &mut imports),
-                "macro" => {
-                    imports.macro_name = self.name_of(value, &format!("{path}.macro"));
-                }
-                "call" => imports.call = self.read_call(value),
-                "entries" => self.read_entries(value, &mut imports.entries),
-                _ => {
-                    let under = format!("under `{path}`");
-                    self.unknown_key(key, &name, &under, &IMPORT_KEYS)
-                }
-            }
-        }
-        self.check_call_is_found_again(mapping, &mut imports);
-        if imports.style == ImportStyle::Macro && imports.macro_name.is_none() {
-            let at = mapping.iter().find(
-                |(key, _)| matches!(key, Value::String(name, _) if name == "style"),
-            );
-            if let Some((_, style)) = at {
-                let message = messages::macro_style_needs_a_macro(&path);
-                self.problem(style.span(), message);
-            }
-        }
-        Some(imports)
-    }
-
-    /// The layout of a new call: one line of it is `{entries}`.
-    fn read_call(&mut self, value: &Value) -> Option<String> {
-        let path = format!("{}.call", self.path_of(ValueName::Imports));
-        let Value::String(text, _) = value else {
-            let message = messages::wrong_kind(&path, "a text", &describe(value));
-            self.problem(value.span(), message);
-            return None;
-        };
-        let lines = text
-            .lines()
-            .filter(|line| line.trim() == ENTRIES_PLACE)
-            .count();
-        if lines != 1 {
-            let found = match lines {
-                0 => "none".to_string(),
-                many => many.to_string(),
-            };
-            let message = messages::call_needs_one_entries_line(&path, &found);
-            self.problem(value.span(), message);
-            return None;
-        }
-        Some(text.clone())
-    }
-
-    /// The call, written with one entry, must be a call that the next refactor reads
-    /// again and adds to; one that is not is not used.
-    fn check_call_is_found_again(
-        &mut self,
-        mapping: &Mapping,
-        imports: &mut ImportSettings,
-    ) {
-        let (Some(call), Some(macro_name)) = (&imports.call, &imports.macro_name)
-        else {
-            return;
-        };
-        let written = call.replace(ENTRIES_PLACE, "\"a\",");
-        let found_again = match find_call_tags(&written, macro_name).as_slice() {
-            [tag] => read_call(&written, *tag, macro_name).is_ok(),
-            _ => false,
-        };
-        if found_again {
-            return;
-        }
-        let path = format!("{}.call", self.path_of(ValueName::Imports));
-        let message = messages::call_not_found_again(&path, macro_name);
-        imports.call = None;
-        let at = mapping
-            .iter()
-            .find(|(key, _)| matches!(key, Value::String(name, _) if name == "call"));
-        if let Some((_, value)) = at {
-            self.problem(value.span(), message);
-        }
-    }
-
-    fn read_import_style(&mut self, value: &Value, imports: &mut ImportSettings) {
-        match value {
-            Value::String(text, _) if text == "cte" => imports.style = ImportStyle::Cte,
-            Value::String(text, _) if text == "macro" => {
-                imports.style = ImportStyle::Macro
-            }
-            other => {
-                let found = match other {
-                    Value::String(text, _) => {
-                        format!("`{}`", messages::plain_line(text))
-                    }
-                    other => describe(other),
-                };
-                let path = format!("{}.style", self.path_of(ValueName::Imports));
-                let message = messages::wrong_kind(&path, "`cte` or `macro`", &found);
-                self.problem(other.span(), message);
-            }
-        }
-    }
-
-    fn read_entries(&mut self, value: &Value, entries: &mut ImportEntries) {
-        let base = format!("{}.entries", self.path_of(ValueName::Imports));
-        let Some(mapping) = self.mapping_or_empty(value, &base) else {
-            return;
-        };
-        for (key, value) in mapping {
-            let Some(name) = self.key_text(key) else {
-                continue;
-            };
-            if !ENTRY_KEYS.contains(&name.as_str()) {
-                let under = format!("under `{base}`");
-                self.unknown_key(key, &name, &under, &ENTRY_KEYS);
-                continue;
-            }
-            let path = format!("{base}.{name}");
-            let Some(text) = self.entry_text(value, &name, &path) else {
-                continue;
-            };
-            match name.as_str() {
-                "ref" => entries.reference = Some(text),
-                _ => entries.source = Some(text),
-            }
-        }
-    }
-
-    /// An entry's text, with a problem for each place it names that its kind has not.
-    fn entry_text(&mut self, value: &Value, entry: &str, path: &str) -> Option<String> {
-        let Value::String(text, _) = value else {
-            let message = messages::wrong_kind(path, "a text", &describe(value));
-            self.problem(value.span(), message);
-            return None;
-        };
-        let allowed = places_of(entry);
-        for place in find_places(text) {
-            if !allowed.contains(&place.as_str()) {
-                let message = messages::unknown_place(&place, path, allowed);
-                self.problem(value.span(), message);
-            }
-        }
-        Some(text.clone())
-    }
-
-    fn read_avoid_functions(&mut self, value: &Value) -> Option<Vec<AvoidedFunction>> {
-        let base = self.path_of(ValueName::AvoidFunctions);
-        let wanted = "a list of entries, each with a `name`";
-        let items = self.list_of(value, &base, wanted)?;
-        let mut avoided = Vec::new();
-        for (position, item) in items.iter().enumerate() {
-            let path = format!("{base}[{}]", position + 1);
-            let Value::Mapping(entry, _) = item else {
-                let message = messages::wrong_kind(
-                    &path,
-                    "a mapping with a `name`",
-                    &describe(item),
-                );
-                self.problem(item.span(), message);
-                continue;
-            };
-            if let Some(function) = self.read_avoided(item, entry, &path) {
-                avoided.push(function);
-            }
-        }
-        Some(avoided)
-    }
-
-    fn read_avoided(
-        &mut self,
-        item: &Value,
-        entry: &Mapping,
-        path: &str,
-    ) -> Option<AvoidedFunction> {
-        let (mut name, mut replacement, mut reason) = (None, None, None);
-        for (key, value) in entry {
-            let Some(word) = self.key_text(key) else {
-                continue;
-            };
-            let at = format!("{path}.{word}");
-            match word.as_str() {
-                "name" => name = self.name_of(value, &at),
-                "use" => replacement = self.name_of(value, &at),
-                "because" => reason = self.text_of(value, &at),
-                _ => {
-                    let under = self.describe_avoid_entry();
-                    self.unknown_key(key, &word, &under, &AVOID_KEYS)
-                }
-            }
-        }
-        let Some(name) = name else {
-            let names_a_name = entry.iter().any(
-                |(key, _)| matches!(key, Value::String(word, _) if word == "name"),
-            );
-            if !names_a_name {
-                let entry = match self.origin {
-                    Origin::File { .. } => "An `avoid_functions` entry".to_string(),
-                    Origin::Settings { .. } => {
-                        format!("An entry of `{}`", ValueName::AvoidFunctions.setting())
-                    }
-                };
-                self.problem(item.span(), messages::avoid_entry_needs_a_name(&entry));
-            }
-            return None;
-        };
-        Some(AvoidedFunction {
-            name,
-            replacement,
-            reason,
-        })
-    }
-
-    /// An entry of the list of functions to avoid, as the problems name it.
-    fn describe_avoid_entry(&self) -> String {
-        match self.origin {
-            Origin::File { .. } => "of an `avoid_functions` entry".to_string(),
-            Origin::Settings { .. } => {
-                format!("of an entry of `{}`", ValueName::AvoidFunctions.setting())
-            }
-        }
-    }
-
-    fn text_of(&mut self, value: &Value, path: &str) -> Option<String> {
-        match value {
-            Value::String(text, _) => Some(text.clone()),
-            other => {
-                let message = messages::wrong_kind(path, "a text", &describe(other));
-                self.problem(other.span(), message);
-                None
-            }
-        }
-    }
-}
-
-/// The 1-based line of a byte offset.
-fn line_at(text: &str, offset: usize) -> u32 {
-    let offset = offset.min(text.len());
-    let breaks = text.as_bytes()[..offset]
-        .iter()
-        .filter(|byte| **byte == b'\n')
-        .count();
-    u32::try_from(breaks + 1).unwrap_or(u32::MAX)
-}
-
-/// The names written between braces as a place: `{model}`, not `{"input": …}`.
-fn find_places(text: &str) -> Vec<String> {
-    let mut places = Vec::new();
-    let mut rest = text;
-    while let Some(open) = rest.find('{') {
-        let after = &rest[open + 1..];
-        let name_length = after
-            .chars()
-            .take_while(|character| character.is_ascii_lowercase() || *character == '_')
-            .count();
-        if name_length > 0 && after[name_length..].starts_with('}') {
-            places.push(after[..name_length].to_string());
-        }
-        rest = &rest[open + 1..];
-    }
-    places
-}
-
-fn describe(value: &Value) -> String {
-    match value {
-        Value::Null(..) => "empty",
-        Value::Bool(..) => "true or false",
-        Value::Number(..) => "a number",
-        Value::String(..) => "a text",
-        Value::Sequence(..) => "a list",
-        Value::Mapping(..) => "a mapping",
-        Value::Tagged(..) => "a tagged value",
-    }
-    .to_string()
 }

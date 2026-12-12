@@ -10,7 +10,20 @@ use s2_sql::{SqlText, TextSpan};
 use super::candidates::{Candidate, Rewrite};
 use super::messages::plain_line;
 use super::undo::Introduced;
-use super::{RuleKind, StyleRule};
+use super::{RuleKind, StyleRuleRef};
+
+/// Why a place, or one of its edits, is not changed in this file.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub(crate) enum PlaceError {
+    #[error(
+        "`{word}` is inside a Jinja block (`{{% {block} … %}}`), which can render another text"
+    )]
+    InsideBlock { word: String, block: String },
+    #[error("`{word}` is written by the macro call `{call}`, not in this file")]
+    ByMacro { word: String, call: String },
+    #[error("`{word}` is not written in this file: dbt puts it there")]
+    NotWritten { word: String },
+}
 
 /// A fix, in the template's own text.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -33,7 +46,7 @@ pub(crate) enum Finding {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Place {
     pub finding: Finding,
-    pub rule: StyleRule,
+    pub rule: StyleRuleRef,
     /// What the finding sits on; `None` when the file does not write it.
     pub shown_at: Option<TextSpan>,
     /// 1-based, in the template; the macro call's line for what a macro writes.
@@ -133,15 +146,16 @@ impl Placement<'_> {
         };
         let (shown_at, line, mut blocked) = match &shown {
             Mapped::Written(at) => {
-                let blocked =
-                    self.find_block(*at).map(|block| in_a_block(&word, block));
+                let blocked = self
+                    .find_block(*at)
+                    .map(|block| in_a_block(&word, block).to_string());
                 (Some(*at), self.line_of(at.start), blocked)
             }
             Mapped::ByMacro(call) => {
                 let reason = by_a_macro(&word, self.template, *call);
-                (None, self.line_of(call.start), Some(reason))
+                (None, self.line_of(call.start), Some(reason.to_string()))
             }
-            Mapped::Nowhere => (None, 1, Some(not_written(&word))),
+            Mapped::Nowhere => (None, 1, Some(not_written(&word).to_string())),
         };
         let mut fixes = Vec::new();
         for fix in &candidate.fixes {
@@ -157,7 +171,7 @@ impl Placement<'_> {
                         edits: Vec::new(),
                         introduced: Vec::new(),
                     });
-                    blocked = blocked.or(Some(reason));
+                    blocked = blocked.or(Some(reason.to_string()));
                 }
             }
         }
@@ -166,7 +180,7 @@ impl Placement<'_> {
         }
         Place {
             finding,
-            rule: candidate.rule,
+            rule: candidate.rule.clone(),
             shown_at,
             line,
             what: candidate.what.clone(),
@@ -181,7 +195,7 @@ impl Placement<'_> {
         &self,
         edits: &[Rewrite],
         word: &str,
-    ) -> Result<Vec<Rewrite>, String> {
+    ) -> Result<Vec<Rewrite>, PlaceError> {
         let mut placed = Vec::new();
         for edit in edits {
             let at = match self.map(edit.span) {
@@ -229,23 +243,28 @@ pub(super) const INSIDE_A_BLOCK: &str = "is inside a Jinja block";
 pub(super) const WRITTEN_BY_A_MACRO: &str = "is written by the macro call";
 pub(super) const PUT_THERE_BY_DBT: &str = "dbt puts it there";
 
-pub(crate) fn in_a_block(word: &str, block: &JinjaBlock) -> String {
-    format!(
-        "`{word}` {INSIDE_A_BLOCK} (`{{% {} … %}}`), which can render another text",
-        plain_line(&block.word)
-    )
+pub(crate) fn in_a_block(word: &str, block: &JinjaBlock) -> PlaceError {
+    PlaceError::InsideBlock {
+        word: word.to_string(),
+        block: plain_line(&block.word),
+    }
 }
 
-pub(crate) fn by_a_macro(word: &str, template: &str, call: TextSpan) -> String {
+pub(crate) fn by_a_macro(word: &str, template: &str, call: TextSpan) -> PlaceError {
     let written = template.get(call.start..call.end).unwrap_or_default();
     let shown = plain_line(written);
     let shown = match shown.chars().count() > 50 {
         true => format!("{}…", shown.chars().take(50).collect::<String>()),
         false => shown,
     };
-    format!("`{word}` {WRITTEN_BY_A_MACRO} `{shown}`, not in this file")
+    PlaceError::ByMacro {
+        word: word.to_string(),
+        call: shown,
+    }
 }
 
-fn not_written(word: &str) -> String {
-    format!("`{word}` is not written in this file: {PUT_THERE_BY_DBT}")
+fn not_written(word: &str) -> PlaceError {
+    PlaceError::NotWritten {
+        word: word.to_string(),
+    }
 }

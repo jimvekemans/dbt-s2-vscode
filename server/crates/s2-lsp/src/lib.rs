@@ -28,6 +28,7 @@ mod jinja;
 mod lint;
 mod live;
 mod locks;
+mod modified;
 mod names;
 mod navigate;
 mod no_lineage;
@@ -271,6 +272,8 @@ pub(crate) struct ClientRefreshes {
     pub code_lenses: Refresh,
     pub colours: Refresh,
     pub inlay_hints: Refresh,
+    /// The client takes watchers for single files, by folder and name, after the start.
+    pub file_watching: Refresh,
 }
 
 impl ClientRefreshes {
@@ -286,6 +289,15 @@ impl ClientRefreshes {
             code_lenses: supported("codeLens"),
             colours: supported("semanticTokens"),
             inlay_hints: supported("inlayHint"),
+            file_watching: match (
+                capabilities["workspace"]["didChangeWatchedFiles"]["dynamicRegistration"]
+                    .as_bool(),
+                capabilities["workspace"]["didChangeWatchedFiles"]["relativePatternSupport"]
+                    .as_bool(),
+            ) {
+                (Some(true), Some(true)) => Refresh::Supported,
+                _ => Refresh::Unsupported,
+            },
         }
     }
 }

@@ -3,11 +3,11 @@
 
 use std::path::Path;
 
-use super::StyleRule;
+use super::StyleRuleRef;
 use super::candidates::Rewrite;
 use super::pipeline::{
-    DropReason, NotUsable, Run, StyleOptions, apply_places, gather_introduced,
-    open_model,
+    DropReason, NotUsable, Run, Step, StyleOptions, apply_places, apply_places_noting,
+    gather_introduced, open_model, separate_places,
 };
 use super::place::Place;
 use crate::World;
@@ -56,21 +56,46 @@ pub struct StyleFix {
     pub places: usize,
 }
 
+/// What the fix of one rule in one file is made from.
+#[derive(Clone)]
+pub struct FixPlanRequest<'a> {
+    pub world: &'a World<'a>,
+    /// The model, relative to the project.
+    pub file: &'a Path,
+    pub rule: StyleRuleRef,
+    pub scope: FixScope,
+    pub options: StyleOptions<'a>,
+}
+
 /// The fix of `scope` for `rule` in `file`, with the proof.
-pub fn plan_style_fix(
-    world: &World,
-    file: &Path,
-    rule: StyleRule,
-    scope: FixScope,
-    options: &StyleOptions,
-) -> Result<StyleFix, FixRefusal> {
+pub fn plan_style_fix(request: &FixPlanRequest) -> Result<StyleFix, FixRefusal> {
+    let FixPlanRequest {
+        world,
+        file,
+        scope,
+        options,
+        ..
+    } = request;
+    let (world, file, scope) = (*world, *file, *scope);
     let (view, renders) = open_model(world, file).map_err(|reason| match reason {
         NotUsable::NotAModel => FixRefusal::NotAModel,
         NotUsable::NotCompiling => FixRefusal::NotCompiling,
     })?;
     let run = Run::start(world, &view, options, renders);
-    let (places, title) = select_places(&run, rule, scope)?;
-    let text = apply_chosen(&run.state.text, &places, scope);
+    let step = find_step(options, &request.rule).ok_or(FixRefusal::NoFixHere)?;
+    let (places, title) = select_places(&run, step, scope, options)?;
+    // Of places that stand in each other, the outer ones are made; the others are not
+    // changed, nor counted.
+    let (text, places) = match scope {
+        FixScope::EveryPlace => {
+            let (text, made, _) = apply_places_noting(&run.state.text, &places);
+            (run.fit_line_ends(text), made)
+        }
+        FixScope::At { .. } => (
+            run.fit_line_ends(apply_chosen(&run.state.text, &places, scope)),
+            places,
+        ),
+    };
     let introduced = match scope {
         FixScope::EveryPlace => gather_introduced(&places),
         FixScope::At { fix, .. } => places
@@ -79,7 +104,7 @@ pub fn plan_style_fix(
             .flat_map(|chosen| chosen.introduced.iter().cloned())
             .collect(),
     };
-    run.prove_step(rule, &introduced, &text)
+    run.prove_step_of(step, &introduced, &text)
         .map_err(|reason: DropReason| FixRefusal::NotProven(reason.describe()))?;
     let mut changes = run.make_change_set(&text);
     changes.title = title;
@@ -89,22 +114,63 @@ pub fn plan_style_fix(
     })
 }
 
+/// The step of a rule: a built-in rule, or a rule the project defines and the rules in
+/// force have.
+fn find_step<'o>(options: &'o StyleOptions, rule: &StyleRuleRef) -> Option<Step<'o>> {
+    match rule {
+        StyleRuleRef::BuiltIn(rule) => Some(Step::BuiltIn(*rule)),
+        StyleRuleRef::Custom(id) => options
+            .rules
+            .custom_rules()
+            .iter()
+            .find(|custom| custom.id() == id)
+            .map(Step::Custom),
+    }
+}
+
 /// The places to change and the title of the change.
 fn select_places(
     run: &Run,
-    rule: StyleRule,
+    step: Step,
     scope: FixScope,
+    options: &StyleOptions,
 ) -> Result<(Vec<Place>, String), FixRefusal> {
-    let found = run.find(rule, &run.state);
+    let (found, fix_all) = match step {
+        Step::BuiltIn(rule) => {
+            (run.find(rule, &run.state), rule.describe_fix_all_action())
+        }
+        Step::Custom(rule) => (
+            run.find_custom(rule, &run.state),
+            format!("Fix all {} in this file", rule.id()),
+        ),
+    };
     match scope {
         FixScope::EveryPlace => {
+            // A rule that is for each place to decide is not made for all of them at
+            // once, unless the project decided it.
+            let decides_each_place = match step {
+                Step::BuiltIn(rule) => {
+                    rule.kind() == super::RuleKind::Decide && !options.is_decided(rule)
+                }
+                Step::Custom(rule) => !options.makes_custom(rule),
+            };
+            if decides_each_place {
+                return Err(FixRefusal::NotHere(
+                    "This rule is for each place to decide: choose the fix at the place."
+                        .to_string(),
+                ));
+            }
             let places: Vec<Place> = found
                 .into_iter()
                 .filter(|place| place.is_rewritten() && place.needs_engine.is_none())
                 .collect();
+            let places = match step {
+                Step::BuiltIn(_) => places,
+                Step::Custom(_) => separate_places(places),
+            };
             match places.is_empty() {
                 true => Err(FixRefusal::NoFixHere),
-                false => Ok((places, rule.describe_fix_all_action())),
+                false => Ok((places, fix_all)),
             }
         }
         FixScope::At { offset, fix } => {
@@ -151,27 +217,50 @@ pub struct FixOffer {
     pub plan: Result<StyleFix, FixRefusal>,
 }
 
+/// What the fixes offered for one finding are made from.
+#[derive(Clone)]
+pub struct FixOfferRequest<'a> {
+    pub world: &'a World<'a>,
+    /// The model, relative to the project.
+    pub file: &'a Path,
+    pub rule: StyleRuleRef,
+    /// Where the finding starts, in the file as it is on screen.
+    pub offset: usize,
+    pub options: StyleOptions<'a>,
+}
+
 /// Every fix of the finding of `rule` at `offset`, proven; and, for a rule that
 /// rewrites, the fix of every place of the rule.
-pub fn offer_style_fixes(
-    world: &World,
-    file: &Path,
-    rule: StyleRule,
-    offset: usize,
-    options: &StyleOptions,
-) -> Vec<FixOffer> {
+pub fn offer_style_fixes(request: &FixOfferRequest) -> Vec<FixOffer> {
+    let FixOfferRequest {
+        world,
+        file,
+        offset,
+        options,
+        ..
+    } = request;
+    let (world, file, offset) = (*world, *file, *offset);
     let Ok((view, renders)) = open_model(world, file) else {
         return Vec::new();
     };
     let run = Run::start(world, &view, options, renders);
-    let place = run
-        .find(rule, &run.state)
+    let Some(step) = find_step(options, &request.rule) else {
+        return Vec::new();
+    };
+    let found = match step {
+        Step::BuiltIn(rule) => run.find(rule, &run.state),
+        Step::Custom(rule) => run.find_custom(rule, &run.state),
+    };
+    let place = found
         .into_iter()
         .find(|place| place.shown_at.is_some_and(|at| at.start == offset));
     let Some(place) = place else {
         return Vec::new();
     };
-    let rewrites = rule.kind() != super::RuleKind::Decide;
+    let rewrites = match step {
+        Step::BuiltIn(rule) => rule.kind() != super::RuleKind::Decide,
+        Step::Custom(rule) => options.makes_custom(rule),
+    };
     let mut offers: Vec<FixOffer> = place
         .fixes
         .iter()
@@ -182,17 +271,32 @@ pub fn offer_style_fixes(
                 false => placed.title.clone(),
             };
             let scope = FixScope::At { offset, fix };
-            let plan =
-                plan_style_fix(world, file, rule, scope, options).map(|mut planned| {
-                    planned.changes.title = title.clone();
-                    planned
-                });
+            let plan = plan_style_fix(&FixPlanRequest {
+                world,
+                file,
+                rule: request.rule.clone(),
+                scope,
+                options: *options,
+            })
+            .map(|mut planned| {
+                planned.changes.title = title.clone();
+                planned
+            });
             FixOffer { title, plan }
         })
         .collect();
     if rewrites && !offers.is_empty() {
-        let title = rule.describe_fix_all_action();
-        let plan = plan_style_fix(world, file, rule, FixScope::EveryPlace, options);
+        let title = match step {
+            Step::BuiltIn(rule) => rule.describe_fix_all_action(),
+            Step::Custom(rule) => format!("Fix all {} in this file", rule.id()),
+        };
+        let plan = plan_style_fix(&FixPlanRequest {
+            world,
+            file,
+            rule: request.rule.clone(),
+            scope: FixScope::EveryPlace,
+            options: *options,
+        });
         offers.push(FixOffer { title, plan });
     }
     offers

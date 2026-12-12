@@ -414,6 +414,72 @@ fn style_out_writes_the_text_refactor_file_leaves_for_each_model_that_changes_an
 }
 
 #[test]
+fn a_model_that_cannot_be_written_under_out_is_reported_and_the_others_are_written() {
+    let (project, cache) = prepare_copy("out-fails");
+    let out = project.parent().unwrap().join("refactored");
+    // A file where the folder of the three marts models belongs: they cannot be written.
+    std::fs::create_dir_all(out.join("models")).unwrap();
+    std::fs::write(out.join("models/marts"), "in the way").unwrap();
+    let ran = run(
+        &[
+            "style",
+            "--project",
+            project.to_str().unwrap(),
+            "--cache-dir",
+            cache.to_str().unwrap(),
+            "--threads",
+            "2",
+            "--format",
+            "json",
+            "--out",
+            out.to_str().unwrap(),
+        ],
+        &[],
+    );
+    assert_eq!(ran.code, 1, "{}", ran.stderr);
+    let output: Value = serde_json::from_str(&ran.stdout)
+        .unwrap_or_else(|error| panic!("stdout is no JSON ({error}): {}", ran.stdout));
+    let failed: Vec<&str> = output["write_failures"]
+        .as_array()
+        .expect("the failures are listed")
+        .iter()
+        .map(|failure| failure["path"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        failed,
+        [
+            "models/marts/customer_orders.sql",
+            "models/marts/order_blocks.sql",
+            "models/marts/order_checks.sql"
+        ]
+    );
+    assert!(
+        output["write_failures"][0]["reason"]
+            .as_str()
+            .unwrap()
+            .contains("cannot make"),
+        "{}",
+        output["write_failures"][0]
+    );
+    for line in failed {
+        assert!(ran.stderr.contains(line), "{}", ran.stderr);
+    }
+    // The staging models were written, whole, and nothing else is left in the folder.
+    let kept: Vec<String> = read_files(&out)
+        .into_keys()
+        .map(|path| path.strip_prefix(&out).unwrap().display().to_string())
+        .collect();
+    assert_eq!(
+        kept,
+        [
+            "models/marts",
+            "models/staging/stg_customers.sql",
+            "models/staging/stg_orders.sql"
+        ]
+    );
+}
+
+#[test]
 fn style_out_refuses_a_folder_inside_the_project() {
     let (project, cache) = prepare_copy("out-inside");
     let inside = project.join("target/refactored");

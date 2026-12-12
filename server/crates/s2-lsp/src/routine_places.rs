@@ -11,10 +11,10 @@ use s2_sql::{
 };
 
 use crate::documents::DocumentStore;
-use crate::paths::{path_from_uri, uri_from_path};
+use crate::paths::{path_from_uri, read_text_within, uri_from_path};
 use crate::refactor::editor_range_of;
 use crate::refactor::to_lsp_range;
-use crate::routines::{RoutineIndex, list_sql_files};
+use crate::routines::{LARGEST_FILE, RoutineIndex, list_sql_files};
 
 /// Whether references hold the place that declares or creates the name.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -41,7 +41,9 @@ pub(crate) struct PlacesAsk<'a> {
     pub offset: usize,
     pub root: &'a Path,
     pub documents: &'a DocumentStore,
-    pub routines: &'a RoutineIndex,
+    /// The routines of the workspace, asked for when the cursor is on a routine's name:
+    /// that reads every `.sql` file of the folder the first time after a change.
+    pub routines: &'a dyn Fn() -> RoutineIndex,
     /// `None` for a definition.
     pub with_declaration: Option<Declaration>,
 }
@@ -77,7 +79,8 @@ pub(crate) fn find_places(ask: &PlacesAsk) -> Option<Vec<Location>> {
             )
         }
         NameAt::Routine { name, .. } => {
-            let homes = ask.routines.find(&name);
+            let routines = (ask.routines)();
+            let homes = routines.find(&name);
             if homes.is_empty() {
                 return None;
             }
@@ -113,7 +116,7 @@ fn read_workspace_files(ask: &PlacesAsk) -> Vec<(PathBuf, String)> {
         if files.iter().any(|(open, _)| *open == path) {
             continue;
         }
-        if let Ok(text) = std::fs::read_to_string(&path) {
+        if let Some(text) = read_text_within(&path, LARGEST_FILE) {
             files.push((path, text));
         }
     }
@@ -170,7 +173,7 @@ mod tests {
             offset: CALLS.find("load_orders").unwrap(),
             root,
             documents: &documents,
-            routines: &routines,
+            routines: &|| routines.clone(),
             with_declaration,
         };
         let found = find_places(&ask).expect("the call names a routine");
@@ -195,5 +198,45 @@ mod tests {
             ["a_calls.sql 0:5"]
         );
         assert_eq!(places_of_the_call(None), ["b_creates.sql 0:17"]);
+    }
+
+    #[test]
+    fn the_folder_is_read_for_the_name_of_a_routine_and_not_for_any_other_name() {
+        let documents = DocumentStore::default();
+        let asked = std::cell::Cell::new(0);
+        let routines = || {
+            asked.set(asked.get() + 1);
+            RoutineIndex::default()
+        };
+        let text = "CREATE PROCEDURE p(amount INT) AS\nBEGIN\n  SELECT amount;\nEND;\n";
+        let ask_at = |offset: usize| {
+            let ask = PlacesAsk {
+                text,
+                uri: "file:///nowhere/p.sql",
+                offset,
+                root: Path::new("/nowhere"),
+                documents: &documents,
+                routines: &routines,
+                with_declaration: None,
+            };
+            find_places(&ask)
+        };
+        // The parameter: its own place, and no file is read for it.
+        let places = ask_at(text.rfind("amount").unwrap());
+        assert_eq!(places.map(|found| found.len()), Some(1));
+        assert_eq!(asked.get(), 0);
+        // A call of a routine the folder does not hold: the folder is asked once.
+        let call = "CALL elsewhere();";
+        let ask = PlacesAsk {
+            text: call,
+            uri: "file:///nowhere/c.sql",
+            offset: 6,
+            root: Path::new("/nowhere"),
+            documents: &documents,
+            routines: &routines,
+            with_declaration: None,
+        };
+        assert_eq!(find_places(&ask), None);
+        assert_eq!(asked.get(), 1);
     }
 }

@@ -148,3 +148,52 @@ fn a_file_that_dbt_s2_cannot_edit_in_one_line_is_left_alone_and_says_why() {
         "{refused}"
     );
 }
+
+fn coalesce() -> ProjectRule {
+    ProjectRule::Style(StyleRule::Coalesce)
+}
+
+#[test]
+fn a_style_key_that_is_named_like_a_rule_is_not_the_line_of_the_rule() {
+    // `coalesce` is a rule and a value of `style:`: the value is not the state.
+    let text = "style:\n  coalesce: ifnull\n";
+    let edited = turn_off(text, coalesce()).unwrap();
+    assert_eq!(
+        edited,
+        "style:\n  coalesce: ifnull\n\nrules:\n  coalesce: off\n"
+    );
+    assert_eq!(state_in(&edited, coalesce()), RuleState::Off);
+
+    // With a `rules:` of its own, the line goes under it and the value stays.
+    let text = "style:\n  coalesce: ifnull\nrules:\n  join-type: on\n";
+    let edited = turn_off(text, coalesce()).unwrap();
+    assert_eq!(
+        edited,
+        "style:\n  coalesce: ifnull\nrules:\n  coalesce: off\n  join-type: on\n"
+    );
+    assert_eq!(state_in(&edited, coalesce()), RuleState::Off);
+
+    // A key of `rules:` that the reader could not read is still found under it, and a
+    // `rules:` that ends before the key does not hold it.
+    let text = "rules:\n  join-type: on\nstyle:\n  coalesce: ifnull\n";
+    let edited = turn_off(text, coalesce()).unwrap();
+    assert!(edited.contains("coalesce: ifnull"), "{edited}");
+    assert!(edited.contains("  coalesce: off\n"), "{edited}");
+}
+
+#[test]
+fn a_file_with_a_byte_order_mark_and_windows_line_ends_gets_its_line_in_its_own_way() {
+    let text = "\u{feff}rules:\r\n  join-type: on\r\n";
+    let edited = turn_off(text, coalesce()).unwrap();
+    assert_eq!(
+        edited, "\u{feff}rules:\r\n  coalesce: off\r\n  join-type: on\r\n",
+        "one `rules:` only, and the file's own line ends"
+    );
+    assert_eq!(state_in(&edited, coalesce()), RuleState::Off);
+    let text = "\u{feff}style:\r\n  final_cte: f\r\n";
+    let edited = turn_off(text, coalesce()).unwrap();
+    assert_eq!(
+        edited,
+        "\u{feff}style:\r\n  final_cte: f\r\n\r\nrules:\r\n  coalesce: off\r\n"
+    );
+}

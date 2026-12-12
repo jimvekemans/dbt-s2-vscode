@@ -202,7 +202,10 @@ fn an_unknown_key_is_a_problem_on_its_line() {
     assert_eq!(
         found.message,
         "`finalcte` is not a key under `style`. The keys are: final_cte, imports, \
-         remove_comments_starting_with, avoid_functions. Did you mean `final_cte`?"
+         remove_comments_starting_with, avoid_functions, not_equal, alias_as, join_type, \
+         outer_join, cast_style, coalesce, union_distinct, order_direction, count_star, \
+         else_null, qualify_columns, final_cte_when, sql_case, layout, function_renames, \
+         type_renames, custom_rules. Did you mean `final_cte`?"
     );
 }
 

@@ -62,6 +62,16 @@ pub(crate) fn with_values(
     rules.then(&PlaceRules::of(PlaceKind::CommandLine).name_values(values))
 }
 
+/// The rules with the options `change` sets, which the project file does not read yet.
+pub(crate) fn with_options(
+    rules: RulesInForce,
+    change: impl FnOnce(&mut StyleSettings),
+) -> RulesInForce {
+    let mut values = rules.settings().clone();
+    change(&mut values);
+    rules.with_settings(values)
+}
+
 pub(crate) fn refactor(
     vault: &Vault,
     path: &str,
@@ -715,7 +725,7 @@ fn a_refactoring_says_how_many_places_each_rule_changed_in_the_order_the_rules_r
     let changed: Vec<(StyleRule, usize)> = refactoring
         .changed_by_rule
         .iter()
-        .map(|rule| (rule.rule, rule.places))
+        .map(|rule| (rule.rule.expect_built_in(), rule.places))
         .collect();
     assert_eq!(
         changed,
@@ -750,7 +760,16 @@ fn a_refactoring_lists_what_it_left_with_the_kind_of_reason_and_what_is_to_decid
     let left: Vec<(Option<StyleRule>, u64, LeftClass)> = updates
         .left_places
         .iter()
-        .map(|place| (place.rule, place.line, place.class()))
+        .map(|place| {
+            (
+                place
+                    .rule
+                    .as_ref()
+                    .map(crate::StyleRuleRef::expect_built_in),
+                place.line,
+                place.class(),
+            )
+        })
         .collect();
     assert_eq!(
         left,
@@ -768,7 +787,7 @@ fn a_refactoring_lists_what_it_left_with_the_kind_of_reason_and_what_is_to_decid
     let decide: Vec<(StyleRule, u64)> = checks
         .decide_places
         .iter()
-        .map(|place| (place.rule, place.line))
+        .map(|place| (place.rule.expect_built_in(), place.line))
         .collect();
     assert_eq!(
         decide,
@@ -846,7 +865,16 @@ fn a_place_that_fails_alone_is_named_when_the_others_of_its_rule_are_made() {
     let left: Vec<(Option<StyleRule>, u64, &str)> = refactoring
         .left_places
         .iter()
-        .map(|place| (place.rule, place.line, place.reason.as_str()))
+        .map(|place| {
+            (
+                place
+                    .rule
+                    .as_ref()
+                    .map(crate::StyleRuleRef::expect_built_in),
+                place.line,
+                place.reason.as_str(),
+            )
+        })
         .collect();
     assert_eq!(
         left,
@@ -860,5 +888,179 @@ fn a_place_that_fails_alone_is_named_when_the_others_of_its_rule_are_made() {
         refactoring.report.contains("Left as it was (1)"),
         "{}",
         refactoring.report
+    );
+}
+
+#[test]
+fn one_place_that_fails_among_many_costs_a_few_proofs_and_not_one_for_each() {
+    let conditions: String = (1..=32)
+        .map(|number| format!("  and o.order_id <> {number}\n"))
+        .collect();
+    let model = format!(
+        "select o.order_id\nfrom {{{{ ref('stg_orders') }}}} as o\nwhere o.status <> 'cancelled'\n{conditions}"
+    );
+    let (vault, path) = with_model(&style_vault(), "many_conditions", &model);
+    let settings = super::types::one_rule_settings(&vault);
+    let options = StyleOptions {
+        rules: &settings,
+        connectivity: Connectivity::Offline,
+        conversion_level: Some(s2_catalog::ConversionLevel::new(8, 0)),
+    };
+    vault.renderer.renders.set(0);
+    let refactoring = crate::style::pipeline::refactor_file_tampered(
+        &vault.world(),
+        Path::new(&path),
+        &options,
+        change_the_first_condition,
+    );
+    let after = apply(&vault, &path, &refactoring);
+    assert_eq!(after.matches("!=").count(), 32, "{after}");
+    assert!(after.contains("where o.status <> 'cancelled'"), "{after}");
+    // 33 places: one proof for all, two for the halves, and about two more for each level
+    // of the one place that is the bad one; not 33 more.
+    let renders = vault.renderer.renders.get();
+    assert!(renders < 24, "{renders} renders");
+}
+
+/// The rules on, every other style rule off.
+pub(crate) fn only_these(vault: &Vault, rules: &[StyleRule]) -> RulesInForce {
+    let states = StyleRule::ALL.into_iter().map(|rule| {
+        let state = match rules.contains(&rule) {
+            true => RuleState::On,
+            false => RuleState::Off,
+        };
+        (rule, state)
+    });
+    with_states(settings_of(vault), states)
+}
+
+#[test]
+fn the_expanded_wording_rules_make_proven_steps_and_leave_a_model_that_needs_no_second_run()
+ {
+    use crate::{CasePreference, StyleRule::*};
+    let vault = style_vault();
+    let rules = with_options(
+        only_these(
+            &vault,
+            &[
+                KeywordCase,
+                RedundantElseNull,
+                CountStar,
+                OuterJoin,
+                OrderDirection,
+            ],
+        ),
+        |settings| settings.sql_case.keywords = CasePreference::Lower,
+    );
+    let before = "SELECT\n    o.order_id,\n    CASE WHEN o.status = 'x' THEN 1 ELSE NULL END AS flagged,\n    COUNT(1) OVER (PARTITION BY o.status) AS n\nFROM {{ ref('stg_orders') }} AS o\nLEFT OUTER JOIN {{ ref('stg_customers') }} AS c ON c.customer_id = o.customer_id\nORDER BY o.order_id ASC\n";
+    let (vault, path) = with_model(&vault, "expanded_wording", before);
+    let refactoring = refactor(&vault, &path, &rules);
+    assert_eq!(
+        refactoring.outcome,
+        FileOutcome::Changes,
+        "{}",
+        refactoring.report
+    );
+    let after = apply(&vault, &path, &refactoring);
+    assert_eq!(
+        after,
+        "select\n    o.order_id,\n    case when o.status = 'x' then 1 end as flagged,\n    COUNT(*) over (partition by o.status) as n\nfrom {{ ref('stg_orders') }} as o\nleft join {{ ref('stg_customers') }} as c on c.customer_id = o.customer_id\norder by o.order_id\n"
+    );
+    let steps: Vec<StyleRule> = refactoring
+        .changed_by_rule
+        .iter()
+        .map(|rule| rule.rule.expect_built_in())
+        .collect();
+    assert_eq!(
+        steps,
+        [
+            OuterJoin,
+            RedundantElseNull,
+            OrderDirection,
+            CountStar,
+            KeywordCase
+        ]
+    );
+    let vault = vault.with_files(&[(path.as_str(), after.as_str())]);
+    let again = refactor(&vault, &path, &rules);
+    assert_eq!(again.outcome, FileOutcome::NothingToDo, "{}", again.report);
+}
+
+#[test]
+fn keyword_case_leaves_the_text_that_jinja_writes() {
+    use crate::{CasePreference, StyleRule::KeywordCase};
+    let vault = style_vault();
+    let rules = with_options(only_these(&vault, &[KeywordCase]), |settings| {
+        settings.sql_case.keywords = CasePreference::Lower;
+    });
+    let before = "SELECT o.order_id\nFROM {{ ref('stg_orders') }} AS o\n{% if is_incremental() %}\nWHERE o.status = 'WHERE'\n{% endif %}\n";
+    let (vault, path) = with_model(&vault, "order_updates", before);
+    let refactoring = refactor(&vault, &path, &rules);
+    assert_eq!(
+        apply(&vault, &path, &refactoring),
+        "select o.order_id\nfrom {{ ref('stg_orders') }} as o\n{% if is_incremental() %}\nWHERE o.status = 'WHERE'\n{% endif %}\n",
+        "{}",
+        refactoring.report
+    );
+}
+
+/// The lines of the "Changed" section that name `rule`, as `rule  places  line`.
+fn changed_line(report: &str, rule: &str) -> String {
+    report
+        .lines()
+        .find(|line| line.trim_start().starts_with(rule))
+        .unwrap_or_else(|| panic!("no line for {rule} in\n{report}"))
+        .split_whitespace()
+        .skip(2)
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+#[test]
+fn refactor_report_summaries_follow_the_option_in_force() {
+    use crate::{
+        CastPreference, NotEqualSpelling,
+        StyleRule::{CastOperator, NotEqual},
+    };
+    let report_of = |model: &str, change: fn(&mut StyleSettings)| {
+        let vault = style_vault();
+        let (vault, path) = with_model(&vault, "options_in_force", model);
+        let rules = with_options(only_these(&vault, &[NotEqual, CastOperator]), change);
+        let refactoring = refactor(&vault, &path, &rules);
+        assert_eq!(
+            refactoring.outcome,
+            FileOutcome::Changes,
+            "{}",
+            refactoring.report
+        );
+        refactoring.report
+    };
+    let from = "from {{ ref('stg_orders') }} as o";
+    // The options as the rules table says them: `!=` written `<>`, the casts written as calls.
+    let turned_round = report_of(
+        &format!(
+            "select o.order_id, o.ordered_at :> date as d\n{from}\nwhere o.status != 'x'\n"
+        ),
+        |settings| {
+            settings.not_equal = NotEqualSpelling::AngleBrackets;
+            settings.cast_style = CastPreference::Function;
+        },
+    );
+    assert_eq!(changed_line(&turned_round, "not-equal"), "`!=` is now `<>`");
+    assert_eq!(
+        changed_line(&turned_round, "cast-operator"),
+        "`x :> t` is now `cast(x as t)`"
+    );
+    // The defaults say it the other way.
+    let by_default = report_of(
+        &format!(
+            "select o.order_id, cast(o.ordered_at as date) as d\n{from}\nwhere o.status <> 'x'\n"
+        ),
+        |_| {},
+    );
+    assert_eq!(changed_line(&by_default, "not-equal"), "`<>` is now `!=`");
+    assert_eq!(
+        changed_line(&by_default, "cast-operator"),
+        "`cast(x as t)` is now `x :> t`"
     );
 }

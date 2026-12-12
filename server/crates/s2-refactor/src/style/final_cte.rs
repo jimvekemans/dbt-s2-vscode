@@ -7,14 +7,16 @@ use s2_sql::{TextSpan, find_model_query};
 use super::StyleRule;
 use super::candidates::Rewrite;
 use super::model_text::{Model, RenderRead, Spot};
+use super::options::FinalCteWhen;
 use super::outline::{find_import_relation, find_star_from_name};
+use super::pipeline::RenameCteError;
 use super::place::{Finding, Place, PlacedFix};
 use super::shift::push_in_lines;
 use super::undo::Introduced;
 
 /// Renames the CTE defined at the span to the name, in every place that reads it.
 pub(crate) type RenameCte<'a> =
-    &'a dyn Fn(TextSpan, &str, &str) -> Result<Vec<Rewrite>, String>;
+    &'a dyn Fn(TextSpan, &str, &str) -> Result<Vec<Rewrite>, RenameCteError>;
 
 pub(crate) fn find_final_cte(model: &Model, rename: Option<RenameCte>) -> Vec<Place> {
     let mut places: Vec<Place> = Vec::new();
@@ -52,7 +54,7 @@ pub(crate) fn find_final_cte(model: &Model, rename: Option<RenameCte>) -> Vec<Pl
 fn left_place(model: &Model, offset: usize, reason: String) -> Place {
     Place {
         finding: Finding::NoHint,
-        rule: StyleRule::FinalCte,
+        rule: StyleRule::FinalCte.into(),
         shown_at: None,
         line: model.line_of(offset),
         what: String::new(),
@@ -72,6 +74,12 @@ fn judge(
     let sql = &render.compiled.sql;
     let outline = &render.outline;
     let final_name = model.settings.final_cte.clone();
+    // A project that wants `final` only where a model has CTEs leaves the others.
+    if model.settings.final_cte_when == FinalCteWhen::WithCtes
+        && outline.ctes.is_empty()
+    {
+        return None;
+    }
     if let Some((_, called)) = find_star_from_name(sql, outline)
         && let Some(cte) = outline
             .ctes
@@ -127,13 +135,13 @@ fn rename_place(
     let edits = match rename {
         Some(rename) => match rename(defined, old, new) {
             Ok(edits) => edits,
-            Err(reason) => return left_place(model, at, reason),
+            Err(reason) => return left_place(model, at, reason.to_string()),
         },
         None => Vec::new(),
     };
     Place {
         finding: Finding::Hint,
-        rule: StyleRule::FinalCte,
+        rule: StyleRule::FinalCte.into(),
         shown_at: Some(defined),
         line: model.line_of(defined.start),
         what: format!("`{old}` is the last CTE: it is named `{new}`"),
@@ -155,7 +163,6 @@ fn rename_place(
 /// `select * from final`.
 fn wrap_place(model: &Model, render: &RenderRead, new: &str) -> Place {
     let outline = &render.outline;
-    let sql = &render.compiled.sql;
     let start_spot = model.locate_token(render, outline.body);
     let at = model.offset_of(&start_spot).unwrap_or(0);
     let left = |reason: String| left_place(model, at, reason);
@@ -202,7 +209,6 @@ fn wrap_place(model: &Model, render: &RenderRead, new: &str) -> Place {
             }
         },
     };
-    let _ = sql;
     let unit = model.file.indent.clone();
     let indent = model.indent_at(first.start);
     let (comma_after_previous, opening) = match (previous, model.file.comma) {
@@ -242,7 +248,7 @@ fn wrap_place(model: &Model, render: &RenderRead, new: &str) -> Place {
     ));
     Place {
         finding: Finding::Hint,
-        rule: StyleRule::FinalCte,
+        rule: StyleRule::FinalCte.into(),
         shown_at: Some(first),
         line: model.line_of(first.start),
         what: format!("the last select is written as the CTE `{new}`"),

@@ -497,6 +497,7 @@ fn show_runs_rows_are_the_golden() {
     let entry = |command, model: &str, run: &DbtRun| RunEntry {
         command,
         model: Some(model.to_string()),
+        selection: None,
         command_line: String::new(),
         summary: write_run_summary(run),
         ended: run.ended,
@@ -540,6 +541,7 @@ fn the_list_keeps_the_last_twenty_runs_and_survives_a_rewrite() {
     let entry = |minute: u32| RunEntry {
         command: DbtCommand::BuildProject,
         model: None,
+        selection: None,
         command_line: "dbt build".to_string(),
         summary: "built".to_string(),
         ended: time(&format!("2026-12-06T14:{minute:02}:00+01:00")),
@@ -1102,4 +1104,302 @@ fn the_kept_line_of_each_command_is_the_golden_line_without_settings() {
         write_kept_command_line(DbtCommand::BuildWithUpstream, Some("stg_*")),
         "dbt build --select '+stg_[*]'"
     );
+}
+
+/// The command lines of a plan, as the user reads them.
+fn plan_lines(
+    scope: ModifiedScope,
+    mode: StateMode,
+    selection: &[&str],
+    state: Option<&str>,
+) -> Result<Vec<String>, String> {
+    let selection = strings(selection);
+    let steps =
+        plan_modified_steps(scope, mode, ModifiedVerb::Build, &selection, state)?;
+    Ok(steps
+        .iter()
+        .map(|step| {
+            let arguments = step.compose(&ProjectSettings::default(), &[]);
+            show_command_line("dbt", &arguments)
+        })
+        .collect())
+}
+
+#[test]
+fn the_nine_plans_of_the_modified_nodes_are_the_table() {
+    use ModifiedScope::{All, Chain, One};
+    use StateMode::{Clone, Defer, None};
+    let table = [
+        (All, None, vec!["dbt build --select a b c"]),
+        (
+            All,
+            Defer,
+            vec!["dbt build --select a b c --defer --state P"],
+        ),
+        (
+            All,
+            Clone,
+            vec![
+                "dbt clone --select 1+a 1+b 1+c --exclude a b c --state P",
+                "dbt build --select a b c",
+            ],
+        ),
+        (One, None, vec!["dbt build --select a"]),
+        (One, Defer, vec!["dbt build --select a --defer --state P"]),
+        (
+            One,
+            Clone,
+            vec![
+                "dbt clone --select 1+a --exclude a --state P",
+                "dbt build --select a",
+            ],
+        ),
+        (
+            Chain,
+            None,
+            vec!["dbt build --select state:modified+,+state:modified --state P"],
+        ),
+        (
+            Chain,
+            Defer,
+            vec![
+                "dbt build --select state:modified+,+state:modified --defer --state P",
+            ],
+        ),
+        (
+            Chain,
+            Clone,
+            vec![
+                "dbt clone --select 1+a 1+k 1+b --exclude state:modified+,+state:modified --state P",
+                "dbt build --select state:modified+,+state:modified --state P",
+            ],
+        ),
+    ];
+    for (scope, mode, expected) in table {
+        let names: &[&str] = match scope {
+            All => &["a", "b", "c"],
+            One => &["a"],
+            // The members of the chain: the modified nodes and what lies between them.
+            Chain => &["a", "k", "b"],
+        };
+        let lines = plan_lines(scope, mode, names, Some("P")).unwrap();
+        assert_eq!(lines, expected, "{scope:?} {mode:?}");
+    }
+}
+
+#[test]
+fn a_plan_names_its_command_per_verb_and_keeps_the_selection_without_state() {
+    let names = strings(&["a", "b"]);
+    let verbs = [
+        (ModifiedVerb::Build, DbtCommand::ModifiedBuild, "build"),
+        (ModifiedVerb::Run, DbtCommand::ModifiedRun, "run"),
+        (ModifiedVerb::Test, DbtCommand::ModifiedTest, "test"),
+        (ModifiedVerb::Seed, DbtCommand::ModifiedSeed, "seed"),
+        (
+            ModifiedVerb::Snapshot,
+            DbtCommand::ModifiedSnapshot,
+            "snapshot",
+        ),
+        (
+            ModifiedVerb::Compile,
+            DbtCommand::ModifiedCompile,
+            "compile",
+        ),
+    ];
+    for (verb, command, word) in verbs {
+        let steps = plan_modified_steps(
+            ModifiedScope::All,
+            StateMode::Clone,
+            verb,
+            &names,
+            Some("prod"),
+        )
+        .unwrap();
+        assert_eq!(steps[0].command, DbtCommand::ModifiedClone);
+        assert_eq!(steps[1].command, command);
+        assert_eq!(steps[1].command.verb(), word);
+        assert_eq!(steps[0].write_selection(), "1+a 1+b --exclude a b");
+        assert_eq!(steps[1].write_selection(), "a b");
+    }
+    let kept = write_modified_command_line(DbtCommand::ModifiedClone, "+a --exclude a");
+    assert_eq!(kept, "dbt clone --select +a --exclude a");
+    assert!(!kept.contains("--state"));
+}
+
+#[test]
+fn state_and_defer_of_the_users_arguments_win() {
+    let names = strings(&["a"]);
+    let plan = |mode, build_args: &[&str]| {
+        let steps = plan_modified_steps(
+            ModifiedScope::One,
+            mode,
+            ModifiedVerb::Run,
+            &names,
+            Some("P"),
+        )
+        .unwrap();
+        let step = steps.last().unwrap();
+        step.compose(&settings(), &strings(build_args))
+    };
+    let own = plan(StateMode::Defer, &["--state", "mine", "--defer"]);
+    assert_eq!(
+        own,
+        strings(&[
+            "run",
+            "--select",
+            "a",
+            "--target",
+            "run",
+            "--profiles-dir",
+            "profiles",
+            "--vars",
+            "{run_date: 2024-01-01}",
+            "--state",
+            "mine",
+            "--defer"
+        ])
+    );
+    let state_only = plan(StateMode::Defer, &["--state=mine"]);
+    assert!(state_only.contains(&"--defer".to_string()));
+    assert_eq!(
+        state_only.iter().filter(|word| *word == "--state").count(),
+        0
+    );
+    let no_defer = plan(StateMode::Defer, &["--no-defer"]);
+    assert!(!no_defer.contains(&"--defer".to_string()));
+    assert!(no_defer.windows(2).any(|pair| pair == ["--state", "P"]));
+    let target = plan(StateMode::None, &["-t", "dev"]);
+    assert_eq!(target.iter().filter(|word| *word == "--target").count(), 0);
+}
+
+#[test]
+fn a_plan_that_reads_state_needs_its_folder_and_names_dbt_can_select() {
+    let names = strings(&["a"]);
+    let plan = |scope, mode, names: &[String], state| {
+        plan_modified_steps(scope, mode, ModifiedVerb::Build, names, state)
+    };
+    for mode in [StateMode::Defer, StateMode::Clone] {
+        assert!(plan(ModifiedScope::All, mode, &names, None).is_err());
+        assert!(plan(ModifiedScope::All, mode, &names, Some("")).is_err());
+    }
+    assert!(plan(ModifiedScope::Chain, StateMode::None, &[], None).is_err());
+    assert!(plan(ModifiedScope::All, StateMode::None, &names, None).is_ok());
+    assert!(plan(ModifiedScope::All, StateMode::None, &[], None).is_err());
+    let two = strings(&["a", "b"]);
+    assert!(plan(ModifiedScope::One, StateMode::None, &two, None).is_err());
+    let bad = strings(&["a", "b c"]);
+    let refused = plan(ModifiedScope::All, StateMode::None, &bad, None).unwrap_err();
+    assert!(refused.contains("b c"), "{refused}");
+    let odd = strings(&["stg_*", "x.sql"]);
+    let steps = plan(ModifiedScope::All, StateMode::Clone, &odd, Some("P")).unwrap();
+    assert_eq!(
+        steps[0].write_selection(),
+        "'1+stg_[*]' 1+fqn:x.sql --exclude 'stg_[*]' fqn:x.sql"
+    );
+    assert!(
+        compose_arguments(DbtCommand::ModifiedBuild, None, &settings(), &[]).is_err()
+    );
+}
+
+#[test]
+fn a_plan_that_names_more_nodes_than_a_command_line_takes_is_refused_and_offers_the_chain()
+ {
+    let names = |count: usize| -> Vec<String> {
+        (0..count).map(|index| format!("model_{index}")).collect()
+    };
+    let plan = |scope, count: usize, state| {
+        plan_modified_steps(
+            scope,
+            StateMode::None,
+            ModifiedVerb::Build,
+            &names(count),
+            state,
+        )
+    };
+    assert!(plan(ModifiedScope::All, MOST_NAMED_NODES, None).is_ok());
+    let refused = plan(ModifiedScope::All, MOST_NAMED_NODES + 1, None).unwrap_err();
+    assert!(
+        refused.contains("501 modified nodes are too many"),
+        "{refused}"
+    );
+    assert!(refused.contains("chain scope"), "{refused}");
+    // Without a clone the chain names none, whatever the list holds.
+    assert!(plan(ModifiedScope::Chain, MOST_NAMED_NODES + 1, Some("P")).is_ok());
+    // A clone of the chain names its members, so the cap holds there.
+    let clone = |count: usize| {
+        plan_modified_steps(
+            ModifiedScope::Chain,
+            StateMode::Clone,
+            ModifiedVerb::Build,
+            &names(count),
+            Some("P"),
+        )
+    };
+    assert!(clone(MOST_NAMED_NODES).is_ok());
+    let refused = clone(MOST_NAMED_NODES + 1).unwrap_err();
+    assert!(refused.contains("501 nodes in the chain"), "{refused}");
+    assert!(refused.contains("None or Defer"), "{refused}");
+}
+
+#[test]
+fn a_clone_reads_the_direct_parents_and_the_chain_names_its_members() {
+    let lines = |scope, names: &[&str]| {
+        plan_lines(scope, StateMode::Clone, names, Some("P")).unwrap()
+    };
+    // No names for a chain: dbt's own selector, the parents of the modified nodes.
+    assert_eq!(
+        lines(ModifiedScope::Chain, &[]),
+        [
+            "dbt clone --select 1+state:modified --exclude state:modified+,+state:modified --state P",
+            "dbt build --select state:modified+,+state:modified --state P",
+        ]
+    );
+    // A name of the chain is spelled and refused as any other.
+    let steps = plan_modified_steps(
+        ModifiedScope::Chain,
+        StateMode::Clone,
+        ModifiedVerb::Build,
+        &strings(&["stg_*", "x.sql"]),
+        Some("P"),
+    )
+    .unwrap();
+    assert_eq!(
+        steps[0].write_selection(),
+        "'1+stg_[*]' 1+fqn:x.sql --exclude state:modified+,+state:modified"
+    );
+    let refused = plan_modified_steps(
+        ModifiedScope::Chain,
+        StateMode::Clone,
+        ModifiedVerb::Build,
+        &strings(&["a", "b c"]),
+        Some("P"),
+    )
+    .unwrap_err();
+    assert!(refused.contains("b c"), "{refused}");
+    // Another mode never reads the names of a chain: its plan is what it was.
+    for mode in [StateMode::None, StateMode::Defer] {
+        let with =
+            plan_lines(ModifiedScope::Chain, mode, &["a", "k"], Some("P")).unwrap();
+        let without = plan_lines(ModifiedScope::Chain, mode, &[], Some("P")).unwrap();
+        assert_eq!(with, without, "{mode:?}");
+    }
+}
+
+#[test]
+fn an_old_run_list_without_a_selection_still_reads() {
+    let folder = std::env::temp_dir()
+        .join(format!("s2-dbt-no-selection-runs-{}", std::process::id()));
+    let path = folder.join("dbt-runs.json");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(
+        &path,
+        r#"[{"command":"buildModel","model":"stg_orders","commandLine":"dbt build --select stg_orders --target x","summary":"built","ended":"2026-12-06T14:02:00+01:00"}]"#,
+    )
+    .unwrap();
+    let runs = read_runs(&path);
+    std::fs::remove_dir_all(&folder).unwrap();
+    assert_eq!(runs.len(), 1);
+    assert_eq!(runs[0].selection, None);
+    assert_eq!(runs[0].command_line, "dbt build --select stg_orders");
+    assert!(!serde_json::to_string(&runs).unwrap().contains("selection"));
 }

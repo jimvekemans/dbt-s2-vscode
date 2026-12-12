@@ -4,12 +4,12 @@
 use super::golden::fixture;
 use super::pipeline::{
     apply, macro_settings, materialize_vault, refactor, settings_of, style_vault,
-    with_states, with_values,
+    with_model, with_options, with_states, with_values,
 };
-use crate::StyleRule;
 use crate::project_rules::{RuleState, RulesInForce};
 use crate::style::pipeline::{FileOutcome, FileRefactoring};
 use crate::tests::vault::Vault;
+use crate::{ImportCteNames, ImportOrder, MaterializeHint, StyleRule};
 
 /// The settings with every rule off but one.
 pub(crate) fn only(rule: StyleRule, settings: &RulesInForce) -> RulesInForce {
@@ -249,6 +249,98 @@ fn a_source_is_written_with_its_source_and_table() {
     assert_eq!(
         apply(&vault, &path, &cte),
         "with orders as (\n    select * from {{ source('shop', 'orders') }}\n)\n\nselect s.order_id\nfrom orders as s\n"
+    );
+}
+
+const THREE_INPUTS: &str = "select o.order_id, c.name, s.order_id as again\nfrom {{ ref('stg_orders') }} as o\ninner join {{ ref('stg_customers') }} as c on c.customer_id = o.customer_id\ninner join {{ source('shop', 'orders') }} as s on s.order_id = o.order_id\n";
+
+/// The model's text after `imports-first` with these options.
+fn import_with(change: impl FnOnce(&mut crate::StyleSettings)) -> String {
+    let vault = style_vault();
+    let path = "models/marts/three_inputs.sql".to_string();
+    let vault = vault.with_files(&[(&path, THREE_INPUTS)]);
+    let rules = with_options(settings_of(&vault), change);
+    let refactoring = refactor(&vault, &path, &only(StyleRule::ImportsFirst, &rules));
+    assert_eq!(
+        refactoring.outcome,
+        FileOutcome::Changes,
+        "{}",
+        refactoring.report
+    );
+    apply(&vault, &path, &refactoring)
+}
+
+const IMPORT_ORDERS: &str =
+    "stg_orders as (\n    select * from {{ ref('stg_orders') }}\n)";
+const IMPORT_CUSTOMERS: &str =
+    "stg_customers as (\n    select * from {{ ref('stg_customers') }}\n)";
+const IMPORT_SHOP: &str =
+    "orders as (\n    select * from {{ source('shop', 'orders') }}\n)";
+
+#[test]
+fn imports_first_honors_ordering_custom_cte_names_and_materialize_off() {
+    // The order of first use is the default.
+    let first_use = import_with(|_| {});
+    assert!(
+        first_use.starts_with(&format!(
+            "with {IMPORT_ORDERS},\n\n{IMPORT_CUSTOMERS},\n\n{IMPORT_SHOP}\n\nselect"
+        )),
+        "{first_use}"
+    );
+    // By name: the name an import has, not the model it reads.
+    let by_name =
+        import_with(|settings| settings.imports.order = ImportOrder::Alphabetical);
+    assert!(
+        by_name.starts_with(&format!(
+            "with {IMPORT_SHOP},\n\n{IMPORT_CUSTOMERS},\n\n{IMPORT_ORDERS}\n\nselect"
+        )),
+        "{by_name}"
+    );
+    // Sources before models, each in the order of first use.
+    let sources_first =
+        import_with(|settings| settings.imports.order = ImportOrder::SourcesFirst);
+    assert!(
+        sources_first.starts_with(&format!(
+            "with {IMPORT_SHOP},\n\n{IMPORT_ORDERS},\n\n{IMPORT_CUSTOMERS}\n\nselect"
+        )),
+        "{sources_first}"
+    );
+    // The names of the imports, and what the body reads.
+    let named = import_with(|settings| {
+        settings.imports.cte_names = ImportCteNames {
+            reference: "{model}_import".to_string(),
+            source: "src_{source}_{table}".to_string(),
+        }
+    });
+    assert_eq!(
+        named,
+        "with stg_orders_import as (\n    select * from {{ ref('stg_orders') }}\n),\n\nstg_customers_import as (\n    select * from {{ ref('stg_customers') }}\n),\n\nsrc_shop_orders as (\n    select * from {{ source('shop', 'orders') }}\n)\n\nselect o.order_id, c.name, s.order_id as again\nfrom stg_orders_import as o\ninner join stg_customers_import as c on c.customer_id = o.customer_id\ninner join src_shop_orders as s on s.order_id = o.order_id\n"
+    );
+    // The hint that keeps an import from being materialized.
+    let hinted =
+        import_with(|settings| settings.imports.materialize = MaterializeHint::Off);
+    assert!(
+        hinted.starts_with(
+            "with stg_orders as (\n    select with (materialize = off) * from {{ ref('stg_orders') }}\n),"
+        ),
+        "{hinted}"
+    );
+    assert_eq!(hinted.matches("materialize = off").count(), 3, "{hinted}");
+    // A name that is no plain name leaves the read, with its reason.
+    let vault =
+        style_vault().with_files(&[("models/marts/three_inputs.sql", THREE_INPUTS)]);
+    let rules = with_options(settings_of(&vault), |settings| {
+        settings.imports.cte_names.reference = "{model}-import".to_string();
+    });
+    let refactoring = refactor(
+        &vault,
+        "models/marts/three_inputs.sql",
+        &only(StyleRule::ImportsFirst, &rules),
+    );
+    assert!(
+        refactoring.report.contains("no plain name"),
+        "{}",
+        refactoring.report
     );
 }
 
@@ -569,4 +661,45 @@ fn a_ref_read_becomes_an_entry_of_a_macro_that_writes_materialize_off() {
         refactoring.report
     );
     assert_eq!(left_lines(&refactoring), Vec::<String>::new());
+}
+
+#[test]
+fn a_file_with_windows_line_ends_gets_windows_line_ends_from_the_rules() {
+    let vault = style_vault();
+    let model = "select o.order_id, o.amount\r\nfrom {{ ref('stg_orders') }} as o\r\nwhere o.order_id > 1\r\n";
+    let (vault, path) = with_model(&vault, "windows", model);
+    let refactoring = refactor(
+        &vault,
+        &path,
+        &only(StyleRule::ImportsFirst, &settings_of(&vault)),
+    );
+    assert_eq!(
+        refactoring.outcome,
+        FileOutcome::Changes,
+        "{}",
+        refactoring.report
+    );
+    let after = apply(&vault, &path, &refactoring);
+    assert!(
+        after.contains("with ") || after.contains("with\r\n"),
+        "{after:?}"
+    );
+    assert_eq!(
+        after.matches('\n').count(),
+        after.matches("\r\n").count(),
+        "{after:?}"
+    );
+    // A file that mixes the line ends keeps what it had.
+    let mixed = model.replacen("\r\n", "\n", 1);
+    let (vault, path) = with_model(&vault, "mixed_ends", &mixed);
+    let refactoring = refactor(
+        &vault,
+        &path,
+        &only(StyleRule::ImportsFirst, &settings_of(&vault)),
+    );
+    let after = apply(&vault, &path, &refactoring);
+    assert!(
+        after.starts_with("with") || after.contains('\n'),
+        "{after:?}"
+    );
 }

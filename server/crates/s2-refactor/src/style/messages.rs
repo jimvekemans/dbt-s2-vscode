@@ -8,7 +8,7 @@ pub(crate) fn plain_line(text: &str) -> String {
     let spaced: String = text
         .chars()
         .map(|character| {
-            if character.is_control() {
+            if character.is_control() || is_format_character(character) {
                 ' '
             } else {
                 character
@@ -21,6 +21,34 @@ pub(crate) fn plain_line(text: &str) -> String {
         true => format!("{}…", clean.chars().take(LONGEST).collect::<String>()),
         false => clean,
     }
+}
+
+/// A character that is no letter and shows nothing, but changes how the text around it
+/// reads or shows: a mark that turns the text right to left, a joiner, a zero-width space,
+/// a byte order mark, a tag (the Unicode category Cf).
+fn is_format_character(character: char) -> bool {
+    matches!(
+        character,
+        '\u{ad}'
+            | '\u{600}'..='\u{605}'
+            | '\u{61c}'
+            | '\u{6dd}'
+            | '\u{70f}'
+            | '\u{8e2}'
+            | '\u{180e}'
+            | '\u{200b}'..='\u{200f}'
+            | '\u{202a}'..='\u{202e}'
+            | '\u{2060}'..='\u{2064}'
+            | '\u{2066}'..='\u{206f}'
+            | '\u{feff}'
+            | '\u{fff9}'..='\u{fffb}'
+            | '\u{110bd}'
+            | '\u{110cd}'
+            | '\u{1bca0}'..='\u{1bca3}'
+            | '\u{1d173}'..='\u{1d17a}'
+            | '\u{e0001}'
+            | '\u{e0020}'..='\u{e007f}'
+    )
 }
 
 /// `1 change`, `2 changes`.
@@ -236,6 +264,81 @@ pub(crate) fn too_deep(file: &str, most: usize) -> String {
     format!(
         "{file} nests lists or mappings more than {most} levels deep, so none of it applies."
     )
+}
+
+pub(crate) fn has_anchors(file: &str) -> String {
+    format!(
+        "{file} uses an anchor or an alias (`&name`, `*name`): anchors and aliases are not read, so none of it applies."
+    )
+}
+
+/// `fix` for a rule of the project that has nothing to write.
+pub(crate) fn custom_fix_needs_a_replacement(id: &str) -> String {
+    format!(
+        "`{}` has no `replace`, so there is no fix to make: write `on` or `off`.",
+        plain_line(id)
+    )
+}
+
+/// More rules than a project may define.
+pub(crate) fn too_many_rules(most: usize, left_out: usize) -> String {
+    format!(
+        "the project defines more than {most} rules (the shorthands `function_renames` and `type_renames` count too): the last {left_out} are not read."
+    )
+}
+
+pub(crate) fn fix_needs_a_replacement(path: &str) -> String {
+    format!(
+        "`{path}` is `fix`, but the rule has no `replace` to write: it only finds (`decide`)."
+    )
+}
+
+pub(crate) fn too_many_entries(path: &str, most: usize) -> String {
+    format!("`{path}` holds more than {most} entries: the rest are not read.")
+}
+
+pub(crate) fn rule_defined_twice(path: &str, id: &str) -> String {
+    format!(
+        "`{path}`: a rule `{}` is defined above: the first one stands.",
+        plain_line(id)
+    )
+}
+
+/// A key a rule's entry must have.
+pub(crate) fn rule_needs(path: &str, key: &str) -> String {
+    format!("`{path}` needs a `{key}`.")
+}
+
+pub(crate) fn id_problem(path: &str, reason: &str) -> String {
+    format!("`{path}`: {}.", plain_line(reason))
+}
+
+/// A pattern or a replacement that cannot be used: `error` is the compiler's reason.
+pub(crate) fn pattern_problem(path: &str, error: &str) -> String {
+    format!("`{path}`: {}", plain_line(error))
+}
+
+pub(crate) fn cte_name_is_no_name(path: &str) -> String {
+    format!(
+        "`{path}` must be a name of letters, digits and `_`, with the places it may have."
+    )
+}
+
+pub(crate) fn extends_wants_texts(path: &str, found: &str) -> String {
+    format!(
+        "`{path}` must be a list of preset names and paths, as texts; here it holds {found}."
+    )
+}
+
+pub(crate) fn extends_too_long(path: &str, most: usize) -> String {
+    format!("`{path}` lists more than {most} entries: the rest are not read.")
+}
+
+pub(crate) fn extends_problem_text(error: &str, via: Option<&str>) -> String {
+    match via {
+        Some(via) => format!("{error} (reached through `{via}`)"),
+        None => error.to_string(),
+    }
 }
 
 /// The last problem of a list that is cut.

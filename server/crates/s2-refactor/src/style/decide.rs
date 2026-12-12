@@ -4,16 +4,17 @@
 use std::ops::ControlFlow;
 
 use s2_sql::sqlparser::ast::{
-    JoinConstraint, JoinOperator, Select, SetExpr, Statement, TableFactor,
+    JoinConstraint, JoinOperator, Select, SetExpr, Spanned, Statement, TableFactor,
     TableWithJoins, Visit, Visitor,
 };
 use s2_sql::sqlparser::tokenizer::Token;
-use s2_sql::{TextSpan, parse_statements};
+use s2_sql::{SqlText, TextSpan, locate_span, parse_statements};
 
 use super::StyleRule;
 use super::candidates::{Candidate, Find, FixOffer, Rewrite};
 use super::house_expressions::{LONGEST_FOLD, TOO_LONG};
 use super::messages::plain_line;
+use super::options::UnionPreference;
 use super::sql::{At, Sql};
 
 fn finding(
@@ -23,7 +24,7 @@ fn finding(
     fixes: Vec<FixOffer>,
 ) -> Candidate {
     Candidate {
-        rule,
+        rule: rule.into(),
         shown_at,
         what: what.to_string(),
         fixes,
@@ -49,7 +50,10 @@ pub(crate) fn find_length_bytes(find: &Find) -> Vec<Candidate> {
         let name = sql.span(at);
         let fix = FixOffer {
             title: "Use char_length (counts characters)".to_string(),
-            edits: vec![Rewrite::replace(name, find.words.write("char_length"))],
+            edits: vec![Rewrite::replace(
+                name,
+                find.function_words().write("char_length"),
+            )],
         };
         found.push(finding(
             StyleRule::LengthBytes,
@@ -193,7 +197,7 @@ fn describe_pipes_chain(sql: &Sql, first: At, find: &Find) -> (Candidate, At) {
     }
     let mut edits = vec![Rewrite::insert(
         span.start,
-        format!("{}(", find.words.write("concat")),
+        format!("{}(", find.function_words().write("concat")),
     )];
     for operator in &operators {
         let before = sql.span(*operator - 1).end;
@@ -423,14 +427,19 @@ pub(crate) fn find_union_distinct(find: &Find) -> Vec<Candidate> {
                 format!(" {}", find.words.write(words)),
             )],
         };
+        let all = offer("all", "union all (keeps duplicate rows)");
+        let distinct = offer("distinct", "union distinct (says what it does)");
+        // A project that has said which one it wants is offered that one only.
+        let fixes = match find.settings.union_distinct {
+            None => vec![all, distinct],
+            Some(UnionPreference::All) => vec![all],
+            Some(UnionPreference::Distinct) => vec![distinct],
+        };
         found.push(finding(
             StyleRule::UnionDistinct,
             sql.span(at),
             UNION_DISTINCT,
-            vec![
-                offer("all", "union all (keeps duplicate rows)"),
-                offer("distinct", "union distinct (says what it does)"),
-            ],
+            fixes,
         ));
     }
     found
@@ -482,14 +491,16 @@ struct UsingJoin {
     columns: Vec<String>,
     /// The names that qualify the two sides, when each is one input.
     sides: Option<(String, String)>,
+    /// Where the joined input ends: its `using` is written right after.
+    relation_ends: Option<usize>,
 }
 
-#[derive(Default)]
-struct UsingFinder {
+struct UsingFinder<'a> {
+    text: &'a SqlText,
     joins: Vec<UsingJoin>,
 }
 
-impl Visitor for UsingFinder {
+impl Visitor for UsingFinder<'_> {
     type Break = ();
 
     fn pre_visit_select(&mut self, select: &Select) -> ControlFlow<()> {
@@ -518,6 +529,8 @@ impl Visitor for UsingFinder {
                 self.joins.push(UsingJoin {
                     columns: columns.iter().map(ToString::to_string).collect(),
                     sides,
+                    relation_ends: locate_span(self.text, join.relation.span())
+                        .map(|at| at.end),
                 });
             }
         }
@@ -541,9 +554,20 @@ fn qualifier(factor: &TableFactor) -> Option<String> {
 
 pub(crate) fn find_join_using(find: &Find) -> Vec<Candidate> {
     let sql = &find.compiled.sql;
-    let mut tree = UsingFinder::default();
+    let mut tree = UsingFinder {
+        text: &find.compiled.parsed.text,
+        joins: Vec::new(),
+    };
     for statement in &find.compiled.parsed.statements {
         let _ = statement.statement.visit(&mut tree);
+    }
+    // The tree gives a select before the selects inside it; the words come in the order
+    // they are written, where each join ends with its input.
+    let ends: Option<Vec<usize>> =
+        tree.joins.iter().map(|join| join.relation_ends).collect();
+    match ends {
+        Some(_) => tree.joins.sort_by_key(|join| join.relation_ends),
+        None => tree.joins.clear(),
     }
     let places: Vec<At> = (0..sql.len())
         .filter(|at| sql.is_word(*at, "using") && sql.is_token(at + 1, &Token::LParen))
@@ -558,6 +582,7 @@ pub(crate) fn find_join_using(find: &Find) -> Vec<Candidate> {
                 Some(UsingJoin {
                     columns,
                     sides: Some((left, right)),
+                    ..
                 }),
                 Some(close),
             ) if columns.len() <= LONGEST_FOLD => {

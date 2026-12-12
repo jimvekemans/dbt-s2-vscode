@@ -7,7 +7,8 @@ use std::ops::ControlFlow;
 
 use s2_sql::sqlparser::ast::{
     Expr, GroupByExpr, Ident, InTarget, JoinConstraint, JoinOperator, ObjectNamePart,
-    Query, Select, SelectItem, SetExpr, Spanned, TableFactor, Visit, Visitor,
+    OrderByKind, Query, Select, SelectItem, SetExpr, Spanned, TableFactor, Visit,
+    Visitor,
 };
 use s2_sql::sqlparser::tokenizer::Span;
 use s2_sql::{
@@ -100,6 +101,9 @@ pub(crate) struct SelectInfo {
     pub inputs: usize,
     /// Where its `group by` and `having` begin, which may read an alias of the select.
     pub grouping_from: Option<usize>,
+    /// Where the `order by` of the query stands, when the select is all of the query's
+    /// body: the `order by` is not part of the select's span.
+    pub ordering: Option<TextSpan>,
     /// What stands after `select` and changes the rows or the plan, in lower case:
     /// ` distinct straight_join`.
     pub modifiers: String,
@@ -292,6 +296,7 @@ fn collect_syntax(query: &Query, parsed: &ParsedSql) -> Syntax {
         syntax: Syntax::default(),
         query_readers: HashMap::new(),
         select_readers: HashMap::new(),
+        orderings: HashMap::new(),
         statement_span: locate_span(&parsed.text, query.span())
             .unwrap_or(TextSpan::new(0, 0)),
     };
@@ -307,6 +312,8 @@ struct Collector<'t> {
     syntax: Syntax,
     query_readers: HashMap<usize, Reader>,
     select_readers: HashMap<usize, Reader>,
+    /// The `order by` of the query whose body is the select, by the select's address.
+    orderings: HashMap<usize, TextSpan>,
     statement_span: TextSpan,
 }
 
@@ -401,8 +408,23 @@ impl Collector<'_> {
             span: scope,
             inputs,
             grouping_from,
+            ordering: self.orderings.get(&address(select)).copied(),
             modifiers,
         });
+    }
+
+    /// From the start of the first item of the query's `order by` to the end of the last.
+    fn locate_ordering(&self, query: &Query) -> Option<TextSpan> {
+        let OrderByKind::Expressions(items) = &query.order_by.as_ref()?.kind else {
+            return None;
+        };
+        let located: Vec<TextSpan> = items
+            .iter()
+            .filter_map(|item| self.locate(item.expr.span()))
+            .collect();
+        let start = located.iter().map(|at| at.start).min()?;
+        let end = located.iter().map(|at| at.end).max()?;
+        Some(TextSpan::new(start, end))
     }
 
     fn find_grouping_start(&self, select: &Select) -> Option<usize> {
@@ -496,6 +518,11 @@ impl Visitor for Collector<'_> {
             }
         }
         self.assign_readers(&query.body, reader, Branch::First);
+        if let SetExpr::Select(select) = query.body.as_ref()
+            && let Some(ordering) = self.locate_ordering(query)
+        {
+            self.orderings.insert(address(select.as_ref()), ordering);
+        }
         ControlFlow::Continue(())
     }
 

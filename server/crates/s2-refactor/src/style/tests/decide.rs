@@ -156,6 +156,44 @@ fn join_using_does_not_offer_on_where_it_cannot_say_which_input_the_column_is_of
 }
 
 #[test]
+fn join_using_is_paired_with_its_own_join_when_a_select_stands_inside_another() {
+    // The tokens `using (k)`, `using (id)` come in that order; the tree has the outer
+    // select first.
+    for (sql, inner, outer) in [
+        (
+            "select 1 from (select 1 from c join d using (k)) as a join b using (id)",
+            "select 1 from (select 1 from c join d on c.k = d.k) as a join b using (id)",
+            "select 1 from (select 1 from c join d using (k)) as a join b on a.id = b.id",
+        ),
+        (
+            "select 1 from x join (select 1 from c join d using (k)) as y using (id)",
+            "select 1 from x join (select 1 from c join d on c.k = d.k) as y using (id)",
+            "select 1 from x join (select 1 from c join d using (k)) as y on x.id = y.id",
+        ),
+        (
+            "select (select 1 from c join d using (k)), 2 from a join b using (id)",
+            "select (select 1 from c join d on c.k = d.k), 2 from a join b using (id)",
+            "select (select 1 from c join d using (k)), 2 from a join b on a.id = b.id",
+        ),
+    ] {
+        let found = find(JoinUsing, sql);
+        assert_eq!(found.len(), 2, "{sql}");
+        assert!(
+            found[0].what.contains("`using (k)`"),
+            "{sql}: {}",
+            found[0].what
+        );
+        assert!(
+            found[1].what.contains("`using (id)`"),
+            "{sql}: {}",
+            found[1].what
+        );
+        assert_eq!(fixed(sql, &found[0], 0), inner);
+        assert_eq!(fixed(sql, &found[1], 0), outer);
+    }
+}
+
+#[test]
 fn avoid_function_names_the_projects_reason_and_replacement_and_offers_no_edit() {
     let settings = StyleSettings {
         avoid_functions: vec![
@@ -327,7 +365,7 @@ fn a_decided_rule_is_made_after_the_structure_rules_and_before_the_wording_rules
     let steps: Vec<(StyleRule, usize)> = refactoring
         .changed_by_rule
         .iter()
-        .map(|rule| (rule.rule, rule.places))
+        .map(|rule| (rule.rule.expect_built_in(), rule.places))
         .collect();
     assert_eq!(
         steps,
@@ -364,7 +402,7 @@ fn a_decided_rule_is_made_after_the_structure_rules_and_before_the_wording_rules
     let decide: Vec<StyleRule> = refactoring
         .decide_places
         .iter()
-        .map(|place| place.rule)
+        .map(|place| place.rule.expect_built_in())
         .collect();
     assert_eq!(decide, [AvoidFunction, UnionDistinct, JoinUsing]);
 }
@@ -383,7 +421,16 @@ fn a_decided_step_whose_proof_fails_is_dropped_with_its_reason() {
     let left: Vec<(Option<StyleRule>, u64, &str)> = refactoring
         .left_places
         .iter()
-        .map(|place| (place.rule, place.line, place.reason.as_str()))
+        .map(|place| {
+            (
+                place
+                    .rule
+                    .as_ref()
+                    .map(crate::StyleRuleRef::expect_built_in),
+                place.line,
+                place.reason.as_str(),
+            )
+        })
         .collect();
     assert_eq!(
         left,
@@ -493,7 +540,16 @@ fn a_decided_comma_join_before_a_right_join_is_left_and_named() {
     let left: Vec<(Option<StyleRule>, u64, &str)> = refactoring
         .left_places
         .iter()
-        .map(|place| (place.rule, place.line, place.reason.as_str()))
+        .map(|place| {
+            (
+                place
+                    .rule
+                    .as_ref()
+                    .map(crate::StyleRuleRef::expect_built_in),
+                place.line,
+                place.reason.as_str(),
+            )
+        })
         .collect();
     assert_eq!(
         left,
@@ -573,4 +629,58 @@ fn the_report_of_a_decided_comma_join_says_the_rows_stay() {
         "{}",
         refactoring.report
     );
+}
+
+const NULL_COMPARISONS: &str = "select o.order_id\nfrom {{ ref('stg_orders') }} as o\nwhere o.status = null\n    or o.amount != NULL\n";
+
+#[test]
+fn is_null_operator_is_a_finding_until_the_project_decides_and_then_a_proven_step() {
+    use super::pipeline::{apply, refactor, style_vault, with_model};
+    use crate::style::pipeline::FileOutcome;
+    let (vault, path) =
+        with_model(&style_vault(), "null_comparisons", NULL_COMPARISONS);
+    let found = refactor(&vault, &path, &decided_settings(&[]));
+    assert_eq!(found.outcome, FileOutcome::NothingToDo, "{}", found.report);
+    let places: Vec<(StyleRule, u64)> = found
+        .decide_places
+        .iter()
+        .map(|place| (place.rule.expect_built_in(), place.line))
+        .collect();
+    assert_eq!(places, [(IsNullOperator, 3), (IsNullOperator, 4)]);
+
+    let made = refactor(&vault, &path, &decided_settings(&[IsNullOperator]));
+    assert_eq!(made.outcome, FileOutcome::Changes, "{}", made.report);
+    assert_eq!(
+        apply(&vault, &path, &made),
+        "select o.order_id\nfrom {{ ref('stg_orders') }} as o\nwhere o.status is null\n    or o.amount is not null\n"
+    );
+    assert_eq!(made.decide_places, []);
+}
+
+#[test]
+fn a_decided_union_distinct_writes_the_configured_preference_and_does_nothing_without_one()
+ {
+    use super::pipeline::{apply, refactor, style_vault, with_model, with_options};
+    use crate::UnionPreference;
+    let model = "select o.order_id\nfrom {{ ref('stg_orders') }} as o\nunion\nselect c.customer_id\nfrom {{ ref('stg_customers') }} as c\n";
+    let (vault, path) = with_model(&style_vault(), "unions", model);
+    let none = refactor(&vault, &path, &decided_settings(&[UnionDistinct]));
+    assert_eq!(none.changes, None, "{}", none.report);
+    assert_eq!(none.decide_places.len(), 1);
+    for (preference, written) in [
+        (UnionPreference::All, "union all"),
+        (UnionPreference::Distinct, "union distinct"),
+    ] {
+        let rules = with_options(decided_settings(&[UnionDistinct]), |settings| {
+            settings.union_distinct = Some(preference);
+        });
+        let made = refactor(&vault, &path, &rules);
+        assert_eq!(
+            apply(&vault, &path, &made),
+            model.replace("union", written),
+            "{}",
+            made.report
+        );
+        assert_eq!(made.decide_places, []);
+    }
 }

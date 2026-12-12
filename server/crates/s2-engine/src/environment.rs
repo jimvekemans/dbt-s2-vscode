@@ -1,7 +1,7 @@
 //! Environment variables the fork reads that an offline run may not have.
 
 use std::collections::BTreeSet;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use dbt_yaml::Value;
 use s2_project::ProjectSnapshot;
@@ -198,15 +198,29 @@ impl NamedValues {
         shown: &BTreeSet<String>,
         given: Option<&BTreeSet<String>>,
     ) -> NamedValues {
+        NamedValues::from_environment(named, shown, given, std::env::vars_os())
+    }
+
+    /// As `from_variables`, from the variables `environment` lists. A variable whose name
+    /// or value is not Unicode is left out: `std::env::vars` panics on one.
+    fn from_environment(
+        named: &NamedVariables,
+        shown: &BTreeSet<String>,
+        given: Option<&BTreeSet<String>>,
+        environment: impl Iterator<Item = (std::ffi::OsString, std::ffi::OsString)>,
+    ) -> NamedValues {
         let NamedVariables { names, computed } = named;
+        let environment = environment.filter_map(|(name, value)| {
+            Some((name.into_string().ok()?, value.into_string().ok()?))
+        });
         let mut values: Vec<String> = match (*computed, given) {
-            (true, None) => std::env::vars()
+            (true, None) => environment
                 .filter(|(name, value)| {
                     name != EXPERIMENTAL_ADAPTERS_VARIABLE && value != PLACEHOLDER_VALUE
                 })
                 .map(|(_, value)| value)
                 .collect(),
-            (true, Some(given)) => std::env::vars()
+            (true, Some(given)) => environment
                 .filter(|(name, _)| {
                     names.contains(name) || given.contains(name) || names_a_secret(name)
                 })
@@ -252,15 +266,23 @@ impl NamedValues {
 }
 
 /// Words in the name of a variable that holds a secret.
-const SECRET_WORDS: [&str; 8] = [
+const SECRET_WORDS: [&str; 16] = [
     "PASS",
     "PWD",
+    "PW",
     "TOKEN",
     "SECRET",
     "KEY",
     "CREDENTIAL",
     "AUTH",
     "CERT",
+    "DSN",
+    "DATABASE_URL",
+    "PRIVATE",
+    "SALT",
+    "SIGNATURE",
+    "COOKIE",
+    "BEARER",
 ];
 
 fn names_a_secret(name: &str) -> bool {
@@ -289,27 +311,88 @@ fn find_environment_names_in(
     names: &mut BTreeSet<String>,
     computed: &mut bool,
 ) {
-    let Ok(entries) = std::fs::read_dir(folder) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        let name = entry.file_name().to_string_lossy().to_string();
-        if path.is_dir() {
-            let skipped = name.starts_with('.')
-                || ["target", "logs", "dbt_internal_packages", "node_modules"]
-                    .contains(&name.as_str());
-            if !skipped {
-                find_environment_names_in(&path, names, computed);
-            }
-        } else if ["sql", "yml", "yaml"]
-            .iter()
-            .any(|extension| name.ends_with(&format!(".{extension}")))
-            && let Ok(text) = std::fs::read_to_string(&path)
-        {
+    for path in gather_project_files(folder) {
+        if let Some(text) = read_project_text(&path) {
             *computed |= find_environment_names(&text, names);
         }
     }
+}
+
+fn has_text_extension(path: &Path) -> bool {
+    ["sql", "yml", "yaml"]
+        .iter()
+        .any(|extension| path.extension().is_some_and(|found| found == *extension))
+}
+
+/// The deepest folder walked: more is a loop that the links did not show, or no project.
+const DEEPEST_FOLDER: usize = 32;
+
+/// The most a file of the project is read: more is no template or properties file.
+const LARGEST_FILE: u64 = 4 << 20;
+
+/// The `.sql`, `.yml` and `.yaml` files under `folder`, packages included, in the order of
+/// the walk. A link is followed to a folder or a file inside the project, and a folder is
+/// walked once whatever the links to it, so that `ln -s . loop` is no loop; a link out of
+/// the project, a pipe, a device and a folder deeper than [`DEEPEST_FOLDER`] are not read.
+fn gather_project_files(folder: &Path) -> Vec<PathBuf> {
+    let Ok(inside) = folder.canonicalize() else {
+        return Vec::new();
+    };
+    let mut files = Vec::new();
+    let mut walked: BTreeSet<PathBuf> = BTreeSet::from([inside.clone()]);
+    let mut pending = vec![(folder.to_path_buf(), inside.clone(), 0usize)];
+    while let Some((here, real, depth)) = pending.pop() {
+        let Ok(entries) = std::fs::read_dir(&here) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let name = entry.file_name().to_string_lossy().to_string();
+            let Ok(kind) = entry.file_type() else {
+                continue;
+            };
+            let (is_folder, is_file, real_path) = match kind.is_symlink() {
+                false => (kind.is_dir(), kind.is_file(), real.join(&name)),
+                true => match (std::fs::metadata(&path), path.canonicalize()) {
+                    (Ok(found), Ok(target)) if target.starts_with(&inside) => {
+                        (found.is_dir(), found.is_file(), target)
+                    }
+                    _ => continue,
+                },
+            };
+            if is_folder {
+                let skipped = name.starts_with('.')
+                    || ["target", "logs", "dbt_internal_packages", "node_modules"]
+                        .contains(&name.as_str());
+                if !skipped
+                    && depth < DEEPEST_FOLDER
+                    && walked.insert(real_path.clone())
+                {
+                    pending.push((path, real_path, depth + 1));
+                }
+            } else if is_file && has_text_extension(&path) {
+                files.push(path);
+            }
+        }
+    }
+    files.sort();
+    files
+}
+
+/// The text of a file of the project: a regular file of at most [`LARGEST_FILE`] bytes,
+/// of which no more than that is ever read.
+fn read_project_text(path: &Path) -> Option<String> {
+    use std::io::Read;
+    if !std::fs::metadata(path).ok()?.is_file() {
+        return None;
+    }
+    let mut text = String::new();
+    std::fs::File::open(path)
+        .ok()?
+        .take(LARGEST_FILE + 1)
+        .read_to_string(&mut text)
+        .ok()?;
+    (text.len() as u64 <= LARGEST_FILE).then_some(text)
 }
 
 /// Adds the names `env_var('NAME')` gives in `text`; whether some call or mention names a
@@ -342,18 +425,11 @@ pub(crate) fn read_properties_reading_environment(
     folder: &Path,
     variables: &BTreeSet<String>,
 ) -> bool {
-    let Ok(entries) = std::fs::read_dir(folder) else {
-        return false;
-    };
-    entries.flatten().any(|entry| {
-        let path = entry.path();
-        let name = entry.file_name().to_string_lossy().to_string();
-        if path.is_dir() {
-            let skipped = name.starts_with('.')
-                || ["target", "logs", "dbt_internal_packages", "node_modules"]
-                    .contains(&name.as_str());
-            return !skipped && read_properties_reading_environment(&path, variables);
-        }
+    gather_project_files(folder).iter().any(|path| {
+        let name = path
+            .file_name()
+            .map(|name| name.to_string_lossy().to_string())
+            .unwrap_or_default();
         let is_yaml = name.ends_with(".yml") || name.ends_with(".yaml");
         let is_node_free = [
             "profiles.yml",
@@ -365,8 +441,8 @@ pub(crate) fn read_properties_reading_environment(
         .contains(&name.as_str());
         is_yaml
             && !is_node_free
-            && std::fs::read_to_string(&path)
-                .is_ok_and(|text| reads_environment(&text, variables))
+            && read_project_text(path)
+                .is_some_and(|text| reads_environment(&text, variables))
     })
 }
 
@@ -584,6 +660,162 @@ mod tests {
             "target/"
         );
         assert!(check_gitignore(&scratch("absent", None)).is_ok());
+    }
+
+    fn named_by_a_call_that_names_it_otherwise() -> NamedVariables {
+        NamedVariables {
+            names: BTreeSet::new(),
+            computed: true,
+        }
+    }
+
+    #[test]
+    fn a_variable_whose_name_says_it_holds_a_secret_is_not_shown_whichever_the_word() {
+        let nothing = BTreeSet::new();
+        let given = BTreeSet::from(["S2_GIVEN".to_string()]);
+        for name in [
+            "DB_PW",
+            "DATABASE_URL",
+            "REPORTING_DSN",
+            "TLS_PRIVATE_FILE",
+            "PASSWORD_SALT",
+            "REQUEST_SIGNATURE",
+            "SESSION_COOKIE",
+            "API_BEARER",
+            "s2_lower_token",
+        ] {
+            let held = NamedValues::from_environment(
+                &named_by_a_call_that_names_it_otherwise(),
+                &nothing,
+                Some(&given),
+                [(name.into(), "hush-4711-value".into())].into_iter(),
+            );
+            assert!(held.held_by("see hush-4711-value here"), "{name}");
+        }
+        let plain = NamedValues::from_environment(
+            &named_by_a_call_that_names_it_otherwise(),
+            &nothing,
+            Some(&given),
+            [
+                ("S2_PLAIN_REGION".into(), "region-4711-value".into()),
+                ("S2_GIVEN".into(), "given-4711-value".into()),
+            ]
+            .into_iter(),
+        );
+        assert!(
+            !plain.held_by("region-4711-value"),
+            "a name that says nothing"
+        );
+        assert!(plain.held_by("given-4711-value"), "a variable dbt S2 set");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_variable_that_is_not_unicode_is_left_out_and_does_not_stop_the_others() {
+        use std::os::unix::ffi::OsStringExt;
+        let broken_name = std::ffi::OsString::from_vec(vec![b'B', 0xff, b'D']);
+        let broken_value = std::ffi::OsString::from_vec(vec![b'v', 0xfe, 0xfd]);
+        let nothing = BTreeSet::new();
+        for given in [None, Some(BTreeSet::from(["S2_FINE".to_string()]))] {
+            let held = NamedValues::from_environment(
+                &named_by_a_call_that_names_it_otherwise(),
+                &nothing,
+                given.as_ref(),
+                [
+                    (broken_name.clone(), "value-of-broken-4711".into()),
+                    ("S2_FINE".into(), broken_value.clone()),
+                    ("S2_OTHER_TOKEN".into(), "fine-value-4711".into()),
+                ]
+                .into_iter(),
+            );
+            assert!(held.held_by("fine-value-4711"), "{given:?}");
+        }
+    }
+
+    #[cfg(unix)]
+    fn names_of(files: &[PathBuf], root: &Path) -> Vec<String> {
+        files
+            .iter()
+            .map(|file| file.strip_prefix(root).unwrap().display().to_string())
+            .collect()
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_walk_of_the_project_ends_through_links_to_itself_and_leaves_what_is_not_a_file()
+     {
+        use std::os::unix::fs::symlink;
+        let outside = scratch("walk-outside", None);
+        std::fs::write(outside.join("secret.yml"), "token: x\n").unwrap();
+        let project = scratch("walk-project", None);
+        std::fs::create_dir_all(project.join("models/staging")).unwrap();
+        std::fs::write(project.join("models/a.sql"), "select 1").unwrap();
+        std::fs::write(project.join("models/staging/b.yml"), "version: 2").unwrap();
+        std::fs::write(project.join("models/notes.md"), "no").unwrap();
+        // Links to the folder itself and to its parent, in several folders: each is a loop.
+        for folder in ["models", "models/staging"] {
+            symlink(".", project.join(folder).join("here")).unwrap();
+            symlink("..", project.join(folder).join("up")).unwrap();
+            symlink(&project, project.join(folder).join("root")).unwrap();
+        }
+        // A link to a folder and to a file outside the project is not followed.
+        symlink(&outside, project.join("models/elsewhere")).unwrap();
+        symlink(outside.join("secret.yml"), project.join("models/out.yml")).unwrap();
+        // A link to a file of the project is a file; a pipe is not.
+        symlink("a.sql", project.join("models/same.sql")).unwrap();
+        let made = std::process::Command::new("mkfifo")
+            .arg(project.join("models/pipe.yml"))
+            .status()
+            .is_ok_and(|status| status.success());
+        let files = gather_project_files(&project);
+        let root = project.canonicalize().unwrap();
+        let shown = names_of(&files, &project);
+        assert!(shown.contains(&"models/a.sql".to_string()), "{shown:?}");
+        assert!(
+            shown.contains(&"models/staging/b.yml".to_string()),
+            "{shown:?}"
+        );
+        assert!(shown.contains(&"models/same.sql".to_string()), "{shown:?}");
+        assert!(
+            !shown.iter().any(|name| name.contains("elsewhere")),
+            "{shown:?}"
+        );
+        assert!(!shown.contains(&"models/out.yml".to_string()), "{shown:?}");
+        assert!(
+            !shown.iter().any(|name| name.ends_with("notes.md")),
+            "{shown:?}"
+        );
+        if made {
+            assert!(!shown.contains(&"models/pipe.yml".to_string()), "{shown:?}");
+        }
+        // Every folder once, whatever the links to it: the loops add no file.
+        assert!(
+            shown.len() <= 4,
+            "{} files in a project of three: {shown:?}",
+            shown.len()
+        );
+        assert!(
+            files
+                .iter()
+                .all(|file| file.starts_with(&project) || file.starts_with(&root))
+        );
+    }
+
+    #[test]
+    fn a_file_larger_than_a_template_can_be_is_not_read_to_its_end() {
+        let folder = scratch("big-file", None);
+        let big = folder.join("big.yml");
+        std::fs::File::create(&big)
+            .unwrap()
+            .set_len(LARGEST_FILE + 1)
+            .unwrap();
+        assert_eq!(read_project_text(&big), None);
+        std::fs::write(folder.join("small.yml"), "a: env_var('X')").unwrap();
+        assert!(read_project_text(&folder.join("small.yml")).is_some());
+        let mut names = BTreeSet::new();
+        let mut computed = false;
+        find_environment_names_in(&folder, &mut names, &mut computed);
+        assert_eq!(names, BTreeSet::from(["X".to_string()]));
     }
 
     const PROFILES: &str = r#"other:

@@ -1118,7 +1118,9 @@ fn describe_call_by_hand(
         .files
         .read_file(&definition.file)
         .unwrap_or_default();
-    let inside = &body[definition.whole.start..definition.whole.end];
+    let inside = body
+        .get(definition.whole.start..definition.whole.end)
+        .unwrap_or_default();
     match find_words(inside, old).first() {
         Some(offset) => {
             let at = definition.whole.start + offset;
@@ -1850,7 +1852,9 @@ fn changes_named_elsewhere(
                 .files
                 .read_file(&definition.file)
                 .unwrap_or_default();
-            let inside = &body[definition.whole.start..definition.whole.end];
+            let inside = body
+                .get(definition.whole.start..definition.whole.end)
+                .unwrap_or_default();
             for offset in find_words(inside, &ctx.old) {
                 let at = definition.whole.start + offset;
                 found.push((

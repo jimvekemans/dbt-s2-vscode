@@ -3,9 +3,12 @@
 
 use s2_draft::scan_jinja;
 
+use super::options::{CommaPreference, IndentPreference};
+use super::project_file::StyleSettings;
+
 /// The case of the SQL words of a file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum WordCase {
+pub enum WordCase {
     Lower,
     Upper,
 }
@@ -44,6 +47,25 @@ const SQL_WORDS: [&str; 24] = [
 ];
 
 impl FileStyle {
+    /// How the file writes, where `style.sql_case.keywords` and `style.layout` do not
+    /// say how it should: what they say wins over what the file has.
+    pub fn resolve(template: &str, settings: &StyleSettings) -> FileStyle {
+        let detected = FileStyle::detect(template);
+        FileStyle {
+            words: settings.sql_case.keywords.apply_to(detected.words),
+            indent: match settings.layout.indent {
+                IndentPreference::FollowFile => detected.indent,
+                IndentPreference::Spaces(width) => " ".repeat(usize::from(width)),
+                IndentPreference::Tab => "\t".to_string(),
+            },
+            comma: match settings.layout.commas {
+                CommaPreference::FollowFile => detected.comma,
+                CommaPreference::Trailing => CommaPosition::Trailing,
+                CommaPreference::Leading => CommaPosition::Leading,
+            },
+        }
+    }
+
     pub fn detect(template: &str) -> FileStyle {
         let sql = blank_jinja_and_strings(template, TagEnd::Blank);
         FileStyle {
@@ -158,6 +180,7 @@ fn detect_comma_position(sql: &str) -> CommaPosition {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::style::options::CasePreference;
 
     #[test]
     fn a_file_writes_its_sql_words_in_lower_case_unless_it_writes_them_in_upper_case() {
@@ -205,6 +228,26 @@ mod tests {
         assert_eq!(FileStyle::detect(call).comma, CommaPosition::Trailing);
         let one_line = "{{ import_inputs([\"a\"]) }},\n\npaid as (\n    select 1\n)";
         assert_eq!(FileStyle::detect(one_line).comma, CommaPosition::Trailing);
+    }
+
+    #[test]
+    fn what_the_project_sets_for_case_indent_and_commas_wins_over_what_the_file_has() {
+        let upper = "SELECT a,\n    b\nFROM t";
+        let mut settings = StyleSettings::default();
+        assert_eq!(
+            FileStyle::resolve(upper, &settings),
+            FileStyle::detect(upper),
+            "follow-file is what the file has"
+        );
+        settings.sql_case.keywords = CasePreference::Lower;
+        settings.layout.indent = IndentPreference::Spaces(2);
+        settings.layout.commas = CommaPreference::Leading;
+        let style = FileStyle::resolve(upper, &settings);
+        assert_eq!(style.words, WordCase::Lower);
+        assert_eq!(style.indent, "  ");
+        assert_eq!(style.comma, CommaPosition::Leading);
+        settings.layout.indent = IndentPreference::Tab;
+        assert_eq!(FileStyle::resolve(upper, &settings).indent, "\t");
     }
 
     #[test]

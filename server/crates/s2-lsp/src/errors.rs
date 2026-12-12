@@ -19,7 +19,7 @@ pub enum LiveError {
     Offline,
     #[error("dbt S2 failed while answering this request; the log says why.")]
     Crashed,
-    #[error("not a model of this project")]
+    #[error("This is not a model of this project.")]
     NotAModel,
     #[error("This file is no model of the project any more.")]
     NoLongerAModel,
@@ -113,6 +113,12 @@ pub enum DbtRunError {
     /// The model name or build arguments, refused in s2-dbt's words.
     #[error("{0}")]
     Arguments(String),
+    /// A plan of the modified nodes that reads the state of an earlier run.
+    #[error(
+        "dbt S2: there is no manifest.json in {path}, the folder to compare with. \
+         Run dbt into it first, or choose another folder."
+    )]
+    NoState { path: String },
     #[error("not an RFC 3339 time: {text}: {reason}")]
     NotATime {
         text: String,
@@ -162,6 +168,6 @@ mod tests {
         let response = LiveError::NotAModel.into_response(RequestId::from(7));
         let error = response.response_result.expect_err("a failed response");
         assert_eq!(error.code, ErrorCode::RequestFailed as i32);
-        assert_eq!(error.message, "not a model of this project");
+        assert_eq!(error.message, "This is not a model of this project.");
     }
 }

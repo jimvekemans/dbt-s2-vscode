@@ -38,7 +38,12 @@ built in, then your user settings, then dbt_s2.yml, then the workspace's setting
 | cast-operator | on | built in | `cast(x as t)` and `convert(x, t)` are written `x :> t` where `t` is `date`, `datetime` or `time`, from conversion level 7.0 (a `time`: 8.0) and for a value whose type is known and is no decimal with a fraction, float, double or bit, and `x :> varchar(n)` where `t` is `char(n)` and `x` is known to be no float or double |
 | coalesce | on | built in | `nvl` and `ifnull` are written `coalesce` |
 | function-names | on | built in | `lcase`, `ucase`, `character_length`, `now()`, `curdate()` and `curtime()` are written `lower`, `upper`, `char_length`, `current_timestamp()`, `current_date()` and `current_time()` |
-| type-names | on | built in | `dec`, `fixed`, `numeric` and `real` in a cast are written `decimal` and `double` |
+| type-names | on | built in | `dec` and `real` in a cast, and `fixed` and `numeric` after `:>`, are written `decimal` and `double` |
+| outer-join | on | built in | `left join` is written as the project spells outer joins: with or without `outer` |
+| redundant-else-null | on | built in | `else null` of a `case` is left out |
+| order-direction | off | built in | `asc` in an `order by` is written as the project spells it: left out or written |
+| count-star | off | built in | `count(1)` and `count(*)` are written as the project spells them |
+| keyword-case | off | built in | SQL keywords are written in the case the project chooses |
 | comment-remove | on | built in | comments that the project asks to remove are removed |
 | imports-first | on | built in | every `ref` and `source` is read in an import at the top |
 | subquery-to-cte | on | built in | a subquery in `from` or `join` becomes a CTE |
@@ -56,6 +61,7 @@ built in, then your user settings, then dbt_s2.yml, then the workspace's setting
 | pipes-concat | on | built in | `a \|\| b` joins text only under `PIPES_AS_CONCAT`, and is OR otherwise |
 | join-using | on | built in | `using (…)` returns the joined columns once, where `on` keeps both |
 | comma-join | on | built in | tables separated by a comma |
+| is-null-operator | on | built in | `x = null` and `x != null` are never true: `is null` is meant |
 | union-distinct | on | built in | `union` with neither `all` nor `distinct` |
 | avoid-function | on | built in | a function that the project asks to avoid |
 
@@ -86,6 +92,17 @@ built in, then your user settings, then dbt_s2.yml, then the workspace's setting
 | remove_comments_starting_with | `Migrated from:` | dbt_s2.yml, line 25 |
 | avoid_functions | `str_to_date` | dbt_s2.yml, line 27 |
 
+## Style packs
+
+A pack is a preset or a file that `extends:` names; what the file itself names wins over it.
+
+| Pack | What it is | Extended by |
+|---|---|---|
+| singlestore | the House style as SingleStore reads best | not extended |
+| dbt-labs | the style guide of dbt Labs | not extended |
+| ansi-sql | spellings that every database reads | not extended |
+| minimal | only the rules that cannot change a result | not extended |
+
 ## Problems
 
 - dbt_s2.yml, line 5: no rule is named `alias-ass`. Did you mean `alias-as`?
@@ -107,6 +124,8 @@ the file. A comment ends at column 100: a summary that is longer is cut at a wor
 # A rule is on, off or, for a rule to decide, fix. The more specific place wins:
 # built in, then your user settings, then this file, then the workspace's settings.
 # "dbt S2: Show Rules" says what is in force and where it comes from.
+# To start from a style pack: extends: [dbt-labs] (singlestore, dbt-labs, ansi-sql, minimal),
+# or a relative path to a file of this repository that ends in .yml.
 rules:
   # Style rules that Refactor File writes. Each change is proven to return the same.
   not-equal: on             # `<>` is written `!=`
@@ -115,7 +134,12 @@ rules:
   cast-operator: on         # `cast(x as t)` and `convert(x, t)` are written `x :> t` where `t` is …
   coalesce: on              # `nvl` and `ifnull` are written `coalesce`
   function-names: on        # `lcase`, `ucase`, `character_length`, `now()`, `curdate()` and …
-  type-names: on            # `dec`, `fixed`, `numeric` and `real` in a cast are written `decimal` …
+  type-names: on            # `dec` and `real` in a cast, and `fixed` and `numeric` after `:>`, …
+  outer-join: on            # `left join` is written as the project spells outer joins: with or …
+  redundant-else-null: on   # `else null` of a `case` is left out
+  order-direction: off      # `asc` in an `order by` is written as the project spells it: left out …
+  count-star: off           # `count(1)` and `count(*)` are written as the project spells them
+  keyword-case: off         # SQL keywords are written in the case the project chooses
   comment-remove: on        # comments that the project asks to remove are removed
   imports-first: on         # every `ref` and `source` is read in an import at the top
   subquery-to-cte: on       # a subquery in `from` or `join` becomes a CTE
@@ -131,6 +155,7 @@ rules:
   pipes-concat: on          # `a || b` joins text only under `PIPES_AS_CONCAT`, and is OR otherwise
   join-using: on            # `using (…)` returns the joined columns once, where `on` keeps both
   comma-join: on            # tables separated by a comma
+  is-null-operator: on      # `x = null` and `x != null` are never true: `is null` is meant
   union-distinct: on        # `union` with neither `all` nor `distinct`
   avoid-function: on        # a function that the project asks to avoid
 
@@ -194,50 +219,62 @@ Each rule takes its state from the most specific place that names it:
 built in, then dbt_s2.yml, then the workspace's settings.
 
 Style rules that Refactor File writes
-  not-equal         on   built in                  `<>` is written `!=`
-  alias-as          off  the workspace's settings  an alias is introduced with `as`. dbt_s2.yml, line 4, says on.
-  join-type         off  dbt_s2.yml, line 3        `join` is written `inner join`
-  cast-operator     on   built in                  `cast(x as t)` and `convert(x, t)` are written `x :> t` where `t` is `date`, `datetime` or `time`, from conversion level 7.0 (a `time`: 8.0) and for a value whose type is known and is no decimal with a fraction, float, double or bit, and `x :> varchar(n)` where `t` is `char(n)` and `x` is known to be no float or double
-  coalesce          on   built in                  `nvl` and `ifnull` are written `coalesce`
-  function-names    on   built in                  `lcase`, `ucase`, `character_length`, `now()`, `curdate()` and `curtime()` are written `lower`, `upper`, `char_length`, `current_timestamp()`, `current_date()` and `current_time()`
-  type-names        on   built in                  `dec`, `fixed`, `numeric` and `real` in a cast are written `decimal` and `double`
-  comment-remove    on   built in                  comments that the project asks to remove are removed
-  imports-first     on   built in                  every `ref` and `source` is read in an import at the top
-  subquery-to-cte   on   built in                  a subquery in `from` or `join` becomes a CTE
-  final-cte         on   built in                  the model ends in `select * from final`
-  qualify-columns   on   built in                  the columns of a select that reads several inputs carry the name of their input
-  case-over-if      on   built in                  `if(c, a, b)` is written `case when c then a else b end`
-  case-over-decode  on   built in                  `decode(x, s1, r1, …)` is written `case x when s1 then r1 … end`
+  not-equal            on   built in                  `<>` is written `!=`
+  alias-as             off  the workspace's settings  an alias is introduced with `as`. dbt_s2.yml, line 4, says on.
+  join-type            off  dbt_s2.yml, line 3        `join` is written `inner join`
+  cast-operator        on   built in                  `cast(x as t)` and `convert(x, t)` are written `x :> t` where `t` is `date`, `datetime` or `time`, from conversion level 7.0 (a `time`: 8.0) and for a value whose type is known and is no decimal with a fraction, float, double or bit, and `x :> varchar(n)` where `t` is `char(n)` and `x` is known to be no float or double
+  coalesce             on   built in                  `nvl` and `ifnull` are written `coalesce`
+  function-names       on   built in                  `lcase`, `ucase`, `character_length`, `now()`, `curdate()` and `curtime()` are written `lower`, `upper`, `char_length`, `current_timestamp()`, `current_date()` and `current_time()`
+  type-names           on   built in                  `dec` and `real` in a cast, and `fixed` and `numeric` after `:>`, are written `decimal` and `double`
+  outer-join           on   built in                  `left join` is written as the project spells outer joins: with or without `outer`
+  redundant-else-null  on   built in                  `else null` of a `case` is left out
+  order-direction      off  built in                  `asc` in an `order by` is written as the project spells it: left out or written
+  count-star           off  built in                  `count(1)` and `count(*)` are written as the project spells them
+  keyword-case         off  built in                  SQL keywords are written in the case the project chooses
+  comment-remove       on   built in                  comments that the project asks to remove are removed
+  imports-first        on   built in                  every `ref` and `source` is read in an import at the top
+  subquery-to-cte      on   built in                  a subquery in `from` or `join` becomes a CTE
+  final-cte            on   built in                  the model ends in `select * from final`
+  qualify-columns      on   built in                  the columns of a select that reads several inputs carry the name of their input
+  case-over-if         on   built in                  `if(c, a, b)` is written `case when c then a else b end`
+  case-over-decode     on   built in                  `decode(x, s1, r1, …)` is written `case x when s1 then r1 … end`
 
 Style rules to decide
-  cast-function     on   built in                  `cast(x as t)` and `convert(x, t)` for which no type after `:>` returns the same
-  length-bytes      fix  dbt_s2.yml, line 6        `length(x)` counts bytes, where `char_length(x)` counts characters
-  pipes-concat      on   built in                  `a || b` joins text only under `PIPES_AS_CONCAT`, and is OR otherwise
-  join-using        on   built in                  `using (…)` returns the joined columns once, where `on` keeps both
-  comma-join        on   built in                  tables separated by a comma
-  union-distinct    on   built in                  `union` with neither `all` nor `distinct`
-  avoid-function    on   built in                  a function that the project asks to avoid
+  cast-function        on   built in                  `cast(x as t)` and `convert(x, t)` for which no type after `:>` returns the same
+  length-bytes         fix  dbt_s2.yml, line 6        `length(x)` counts bytes, where `char_length(x)` counts characters
+  pipes-concat         on   built in                  `a || b` joins text only under `PIPES_AS_CONCAT`, and is OR otherwise
+  join-using           on   built in                  `using (…)` returns the joined columns once, where `on` keeps both
+  comma-join           on   built in                  tables separated by a comma
+  is-null-operator     on   built in                  `x = null` and `x != null` are never true: `is null` is meant
+  union-distinct       on   built in                  `union` with neither `all` nor `distinct`
+  avoid-function       on   built in                  a function that the project asks to avoid
 
 Checks
-  chunk-join        on   built in                  a join between two chunk-filtered inputs that does not match their filter columns
-  chunk-repeat      on   built in                  rows that every chunk of a rebuild returns again
-  chunk-group       on   built in                  a GROUP BY, DISTINCT or aggregate that leaves out the chunk key
-  chunk-window      on   built in                  a window that is not partitioned by the chunk key
-  chunk-limit       on   built in                  a LIMIT in a chunked rebuild
-  chunk-no-key      on   built in                  chunks with nothing to split on
-  chunk-output      on   built in                  chunks that split the result instead of the inputs
-  key-column        on   built in                  a key setting that names a column the model does not return
-  table-keys        on   built in                  key settings that SingleStore refuses together
-  shard-key         on   built in                  a shard key that the joins on the table do not use
-  yaml-column       on   built in                  a column the YAML lists and the SQL does not return
-  contract-column   on   built in                  an enforced contract whose columns differ from the SQL
-  select-star       on   dbt_s2.yml, line 7        a star over a table whose columns are not known
+  chunk-join           on   built in                  a join between two chunk-filtered inputs that does not match their filter columns
+  chunk-repeat         on   built in                  rows that every chunk of a rebuild returns again
+  chunk-group          on   built in                  a GROUP BY, DISTINCT or aggregate that leaves out the chunk key
+  chunk-window         on   built in                  a window that is not partitioned by the chunk key
+  chunk-limit          on   built in                  a LIMIT in a chunked rebuild
+  chunk-no-key         on   built in                  chunks with nothing to split on
+  chunk-output         on   built in                  chunks that split the result instead of the inputs
+  key-column           on   built in                  a key setting that names a column the model does not return
+  table-keys           on   built in                  key settings that SingleStore refuses together
+  shard-key            on   built in                  a shard key that the joins on the table do not use
+  yaml-column          on   built in                  a column the YAML lists and the SQL does not return
+  contract-column      on   built in                  an enforced contract whose columns differ from the SQL
+  select-star          on   dbt_s2.yml, line 7        a star over a table whose columns are not known
 
 Values of the house style
   final_cte                      `final`                    built in
   imports                        the macro `import_inputs`  dbt_s2.yml, line 11
   remove_comments_starting_with  `Migrated from:`           dbt_s2.yml, line 25
   avoid_functions                `str_to_date`              dbt_s2.yml, line 27
+
+Style packs
+  singlestore          the House style as SingleStore reads best    not extended
+  dbt-labs             the style guide of dbt Labs                  not extended
+  ansi-sql             spellings that every database reads          not extended
+  minimal              only the rules that cannot change a result   not extended
 
 Problems
   dbt_s2.yml, line 5: no rule is named `alias-ass`. Did you mean `alias-as`?
@@ -252,8 +289,9 @@ To change a rule: `rules:` in dbt_s2.yml, or `dbtS2.rules` in the settings.
 its layout; here one rule per line. Every rule is listed, in the order above; a place is
 `built_in`, `user_settings`, `project_file`, `workspace_settings`, `folder_settings` or
 `command_line`; `line` is the line in the project file, else `null`. `others`: the less
-specific places that said something else. A value is in force as the project file writes
-it.
+specific places that said something else. A value of the first four is in force as the project
+file writes it; any other is the line the text shows. `extends` and `custom_rules` list the packs
+and the rules the project defines (none here).
 
 ```json
 {
@@ -266,6 +304,11 @@ it.
     {"rule": "coalesce", "group": "written", "state": "on", "named_by": {"place": "built_in", "line": null}, "others": []},
     {"rule": "function-names", "group": "written", "state": "on", "named_by": {"place": "built_in", "line": null}, "others": []},
     {"rule": "type-names", "group": "written", "state": "on", "named_by": {"place": "built_in", "line": null}, "others": []},
+    {"rule": "outer-join", "group": "written", "state": "on", "named_by": {"place": "built_in", "line": null}, "others": []},
+    {"rule": "redundant-else-null", "group": "written", "state": "on", "named_by": {"place": "built_in", "line": null}, "others": []},
+    {"rule": "order-direction", "group": "written", "state": "off", "named_by": {"place": "built_in", "line": null}, "others": []},
+    {"rule": "count-star", "group": "written", "state": "off", "named_by": {"place": "built_in", "line": null}, "others": []},
+    {"rule": "keyword-case", "group": "written", "state": "off", "named_by": {"place": "built_in", "line": null}, "others": []},
     {"rule": "comment-remove", "group": "written", "state": "on", "named_by": {"place": "built_in", "line": null}, "others": []},
     {"rule": "imports-first", "group": "written", "state": "on", "named_by": {"place": "built_in", "line": null}, "others": []},
     {"rule": "subquery-to-cte", "group": "written", "state": "on", "named_by": {"place": "built_in", "line": null}, "others": []},
@@ -278,6 +321,7 @@ it.
     {"rule": "pipes-concat", "group": "decide", "state": "on", "named_by": {"place": "built_in", "line": null}, "others": []},
     {"rule": "join-using", "group": "decide", "state": "on", "named_by": {"place": "built_in", "line": null}, "others": []},
     {"rule": "comma-join", "group": "decide", "state": "on", "named_by": {"place": "built_in", "line": null}, "others": []},
+    {"rule": "is-null-operator", "group": "decide", "state": "on", "named_by": {"place": "built_in", "line": null}, "others": []},
     {"rule": "union-distinct", "group": "decide", "state": "on", "named_by": {"place": "built_in", "line": null}, "others": []},
     {"rule": "avoid-function", "group": "decide", "state": "on", "named_by": {"place": "built_in", "line": null}, "others": []},
     {"rule": "chunk-join", "group": "check", "state": "on", "named_by": {"place": "built_in", "line": null}, "others": []},
@@ -298,11 +342,31 @@ it.
     {"value": "final_cte", "in_force": "final", "named_by": {"place": "built_in", "line": null}, "others": []},
     {"value": "imports", "in_force": {"style": "macro", "macro": "import_inputs", "call": "{{\n    import_inputs(\n        [\n            {entries}\n        ]\n    )\n}}\n", "entries": {"ref": "{\"input\": \"{model}\"}", "source": "{\"input\": \"{table}\", \"source\": \"{source}\"}"}}, "named_by": {"place": "project_file", "line": 11}, "others": []},
     {"value": "remove_comments_starting_with", "in_force": ["Migrated from:"], "named_by": {"place": "project_file", "line": 25}, "others": []},
-    {"value": "avoid_functions", "in_force": [{"name": "str_to_date", "use": "to_date", "because": "its result is a binary type"}], "named_by": {"place": "project_file", "line": 27}, "others": []}
+    {"value": "avoid_functions", "in_force": [{"name": "str_to_date", "use": "to_date", "because": "its result is a binary type"}], "named_by": {"place": "project_file", "line": 27}, "others": []},
+    {"in_force": "`!=`", "named_by": {"line": null, "place": "built_in"}, "others": [], "value": "not_equal"},
+    {"in_force": "columns explicit, tables explicit", "named_by": {"line": null, "place": "built_in"}, "others": [], "value": "alias_as"},
+    {"in_force": "explicit", "named_by": {"line": null, "place": "built_in"}, "others": [], "value": "join_type"},
+    {"in_force": "implicit", "named_by": {"line": null, "place": "built_in"}, "others": [], "value": "outer_join"},
+    {"in_force": "operator", "named_by": {"line": null, "place": "built_in"}, "others": [], "value": "cast_style"},
+    {"in_force": "coalesce", "named_by": {"line": null, "place": "built_in"}, "others": [], "value": "coalesce"},
+    {"in_force": "none", "named_by": {"line": null, "place": "built_in"}, "others": [], "value": "union_distinct"},
+    {"in_force": "implicit", "named_by": {"line": null, "place": "built_in"}, "others": [], "value": "order_direction"},
+    {"in_force": "star", "named_by": {"line": null, "place": "built_in"}, "others": [], "value": "count_star"},
+    {"in_force": "implicit", "named_by": {"line": null, "place": "built_in"}, "others": [], "value": "else_null"},
+    {"in_force": "scope multi_input, order_by ignore", "named_by": {"line": null, "place": "built_in"}, "others": [], "value": "qualify_columns"},
+    {"in_force": "always", "named_by": {"line": null, "place": "built_in"}, "others": [], "value": "final_cte_when"},
+    {"in_force": "keywords follow-file, functions follow-file, types follow-file", "named_by": {"line": null, "place": "built_in"}, "others": [], "value": "sql_case"},
+    {"in_force": "indent follow-file, commas follow-file", "named_by": {"line": null, "place": "built_in"}, "others": [], "value": "layout"},
+    {"in_force": "none", "named_by": {"line": null, "place": "built_in"}, "others": [], "value": "function_renames"},
+    {"in_force": "none", "named_by": {"line": null, "place": "built_in"}, "others": [], "value": "type_renames"},
+    {"in_force": "none", "named_by": {"line": null, "place": "built_in"}, "others": [], "value": "custom_rules"},
+    {"in_force": "none", "named_by": {"line": null, "place": "built_in"}, "others": [], "value": "extends"}
   ],
+  "extends": [],
+  "custom_rules": [],
   "problems": [
-    {"place": "project_file", "file": "dbt_s2.yml", "line": 5, "message": "no rule is named `alias-ass`. Did you mean `alias-as`?"},
-    {"place": "workspace_settings", "file": ".vscode/settings.json", "line": null, "message": "`select-star` has no fix to decide: write `on` or `off`."}
+    {"place": "project_file", "file": "dbt_s2.yml", "line": 5, "column": 3, "message": "no rule is named `alias-ass`. Did you mean `alias-as`?"},
+    {"place": "workspace_settings", "file": ".vscode/settings.json", "line": null, "column": null, "message": "`select-star` has no fix to decide: write `on` or `off`."}
   ]
 }
 ```

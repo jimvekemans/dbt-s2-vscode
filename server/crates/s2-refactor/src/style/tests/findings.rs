@@ -11,11 +11,16 @@ use crate::style::pipeline::StyleOptions;
 use crate::style::report::Connectivity;
 use crate::tests::vault::Vault;
 use crate::{
-    FixRefusal, FixScope, RuleKind, RuleState, RulesInForce, StyleFindings, StyleRule,
-    apply_edits, find_style_findings, plan_style_fix,
+    FixPlanRequest, FixRefusal, FixScope, RuleKind, RuleState, RulesInForce,
+    StyleFindings, StyleFindingsRequest, StyleRule, apply_edits, find_style_findings,
+    plan_style_fix,
 };
 
-fn findings_of(vault: &Vault, path: &str, settings: &RulesInForce) -> StyleFindings {
+pub(crate) fn findings_of(
+    vault: &Vault,
+    path: &str,
+    settings: &RulesInForce,
+) -> StyleFindings {
     let options = StyleOptions {
         rules: settings,
         connectivity: Connectivity::Offline,
@@ -30,14 +35,14 @@ fn findings_of(vault: &Vault, path: &str, settings: &RulesInForce) -> StyleFindi
         .expect("a model");
     let lineage = vault.project.lineage.find_node(&node.id).expect("traced");
     let catalog = &vault.project.catalog;
-    find_style_findings(
+    find_style_findings(&StyleFindingsRequest {
         node,
         lineage,
         catalog,
-        &vault.project.lineage,
-        vault.text(path),
-        &options,
-    )
+        project: &vault.project.lineage,
+        template: vault.text(path),
+        options,
+    })
 }
 
 /// One finding as the golden writes it: place, kind, rule, message and the fix titles.
@@ -48,7 +53,7 @@ fn describe_findings(vault: &Vault, path: &str, found: &StyleFindings) -> String
     for finding in &found.findings {
         let start = text.line_column(finding.span.start);
         let end = text.line_column(finding.span.end);
-        let kind = match finding.rule.kind() {
+        let kind = match finding.rule.expect_built_in().kind() {
             RuleKind::Decide => "information",
             _ => "hint",
         };
@@ -62,7 +67,7 @@ fn describe_findings(vault: &Vault, path: &str, found: &StyleFindings) -> String
             finding.message
         ));
         for (index, title) in finding.fixes.iter().enumerate() {
-            let shown = match finding.rule.kind() {
+            let shown = match finding.rule.expect_built_in().kind() {
                 RuleKind::Decide => title.clone(),
                 _ => format!("Fix: {title}"),
             };
@@ -72,7 +77,7 @@ fn describe_findings(vault: &Vault, path: &str, found: &StyleFindings) -> String
             };
             lines.push(format!("  {shown}{note}"));
         }
-        if finding.rule.kind() != RuleKind::Decide {
+        if finding.rule.expect_built_in().kind() != RuleKind::Decide {
             lines.push(format!("  Fix all {} in this file", finding.rule.id()));
         }
         lines.push(format!("  Explain {}", finding.rule.id()));
@@ -200,9 +205,12 @@ fn a_cast_with_no_alike_spelling_is_a_finding_to_decide_that_the_lens_does_not_c
     let wording: Vec<&crate::StyleFinding> = found
         .findings
         .iter()
-        .filter(|finding| finding.rule.kind() == RuleKind::Wording)
+        .filter(|finding| finding.rule.expect_built_in().kind() == RuleKind::Wording)
         .collect();
-    let rules: Vec<StyleRule> = wording.iter().map(|finding| finding.rule).collect();
+    let rules: Vec<StyleRule> = wording
+        .iter()
+        .map(|finding| finding.rule.expect_built_in())
+        .collect();
     assert_eq!(
         rules,
         [StyleRule::CastOperator, StyleRule::CastOperator],
@@ -212,7 +220,7 @@ fn a_cast_with_no_alike_spelling_is_a_finding_to_decide_that_the_lens_does_not_c
     let decide: Vec<&crate::StyleFinding> = found
         .findings
         .iter()
-        .filter(|finding| finding.rule.kind() == RuleKind::Decide)
+        .filter(|finding| finding.rule.expect_built_in().kind() == RuleKind::Decide)
         .collect();
     assert_eq!(decide.len(), 1, "{found:?}");
     assert_eq!(decide[0].rule, StyleRule::CastFunction);
@@ -239,13 +247,13 @@ fn a_fix_changes_the_one_place_it_is_for_and_is_proven() {
     let path = "models/marts/customer_orders.sql";
     let text = vault.text(path);
     let at = text.find("nvl(").unwrap();
-    let fix = plan_style_fix(
-        &vault.world(),
-        Path::new(path),
-        StyleRule::Coalesce,
-        FixScope::At { offset: at, fix: 0 },
-        &options_of(&settings),
-    )
+    let fix = plan_style_fix(&FixPlanRequest {
+        world: &vault.world(),
+        file: Path::new(path),
+        rule: StyleRule::Coalesce.into(),
+        scope: FixScope::At { offset: at, fix: 0 },
+        options: options_of(&settings),
+    })
     .expect("a fix");
     assert_eq!(fix.places, 1);
     assert_eq!(fix.changes.title, "write `coalesce`");
@@ -258,13 +266,13 @@ fn fix_all_changes_every_place_of_the_rule_and_nothing_else() {
     let vault = style_vault();
     let settings = settings_of(&vault);
     let path = "models/marts/customer_orders.sql";
-    let fix = plan_style_fix(
-        &vault.world(),
-        Path::new(path),
-        StyleRule::AliasAs,
-        FixScope::EveryPlace,
-        &options_of(&settings),
-    )
+    let fix = plan_style_fix(&FixPlanRequest {
+        world: &vault.world(),
+        file: Path::new(path),
+        rule: StyleRule::AliasAs.into(),
+        scope: FixScope::EveryPlace,
+        options: options_of(&settings),
+    })
     .expect("a fix");
     assert_eq!(fix.places, 9);
     assert_eq!(fix.changes.title, "Fix all alias-as in this file");
@@ -278,30 +286,54 @@ fn fix_all_changes_every_place_of_the_rule_and_nothing_else() {
 }
 
 #[test]
+fn fix_all_of_a_rule_to_decide_that_the_project_did_not_decide_is_refused() {
+    let vault = style_vault();
+    let settings = settings_of(&vault);
+    let path = "models/marts/order_checks.sql";
+    let plan = |settings: &RulesInForce| {
+        plan_style_fix(&FixPlanRequest {
+            world: &vault.world(),
+            file: Path::new(path),
+            rule: StyleRule::LengthBytes.into(),
+            scope: FixScope::EveryPlace,
+            options: options_of(settings),
+        })
+    };
+    // `length` to `char_length` changes what is counted: it is for each place to decide.
+    assert!(
+        matches!(plan(&settings), Err(FixRefusal::NotHere(_))),
+        "{:?}",
+        plan(&settings)
+    );
+    let decided = with_states(settings, [(StyleRule::LengthBytes, RuleState::Fix)]);
+    assert_eq!(plan(&decided).expect("decided").places, 1);
+}
+
+#[test]
 fn a_fix_for_a_place_in_a_block_is_refused_with_the_reason() {
     let vault = style_vault();
     let settings = settings_of(&vault);
     let path = "models/marts/order_updates.sql";
     let at = vault.text(path).find("<>").unwrap();
-    let refusal = plan_style_fix(
-        &vault.world(),
-        Path::new(path),
-        StyleRule::NotEqual,
-        FixScope::At { offset: at, fix: 0 },
-        &options_of(&settings),
-    )
+    let refusal = plan_style_fix(&FixPlanRequest {
+        world: &vault.world(),
+        file: Path::new(path),
+        rule: StyleRule::NotEqual.into(),
+        scope: FixScope::At { offset: at, fix: 0 },
+        options: options_of(&settings),
+    })
     .unwrap_err();
     assert_eq!(
         refusal,
         FixRefusal::NotHere("`<>` is inside a Jinja block (`{% if … %}`), which can render another text".to_string())
     );
-    let nowhere = plan_style_fix(
-        &vault.world(),
-        Path::new(path),
-        StyleRule::NotEqual,
-        FixScope::At { offset: 3, fix: 0 },
-        &options_of(&settings),
-    );
+    let nowhere = plan_style_fix(&FixPlanRequest {
+        world: &vault.world(),
+        file: Path::new(path),
+        rule: StyleRule::NotEqual.into(),
+        scope: FixScope::At { offset: 3, fix: 0 },
+        options: options_of(&settings),
+    });
     assert_eq!(nowhere.unwrap_err(), FixRefusal::NoFixHere);
 }
 
@@ -345,13 +377,13 @@ fn a_fix_of_a_rule_to_decide_is_one_edit_and_says_what_it_changes_in_its_title()
         ),
     ] {
         let at = text.find(marker).unwrap();
-        let planned = plan_style_fix(
-            &vault.world(),
-            Path::new(path),
-            rule,
-            FixScope::At { offset: at, fix },
-            &options_of(&settings),
-        )
+        let planned = plan_style_fix(&FixPlanRequest {
+            world: &vault.world(),
+            file: Path::new(path),
+            rule: rule.into(),
+            scope: FixScope::At { offset: at, fix },
+            options: options_of(&settings),
+        })
         .unwrap_or_else(|refusal| panic!("{}: {}", rule.id(), refusal.describe()));
         assert_eq!(planned.changes.title, title);
         assert_eq!(
@@ -373,13 +405,13 @@ fn a_fix_that_would_change_what_the_model_returns_is_refused_with_what_differs()
     let settings = settings_of(&vault);
     let path = "models/marts/everything.sql";
     let at = vault.text(path).find("using").unwrap();
-    let refusal = plan_style_fix(
-        &vault.world(),
-        Path::new(path),
-        StyleRule::JoinUsing,
-        FixScope::At { offset: at, fix: 0 },
-        &options_of(&settings),
-    )
+    let refusal = plan_style_fix(&FixPlanRequest {
+        world: &vault.world(),
+        file: Path::new(path),
+        rule: StyleRule::JoinUsing.into(),
+        scope: FixScope::At { offset: at, fix: 0 },
+        options: options_of(&settings),
+    })
     .unwrap_err();
     let FixRefusal::NotProven(reason) = refusal else {
         panic!("{refusal:?}");
@@ -432,7 +464,7 @@ fn a_decided_rules_finding_is_a_hint_that_the_lens_counts_and_one_without_a_fix_
         found
             .findings
             .iter()
-            .map(|finding| (finding.rule, finding.shown_as))
+            .map(|finding| (finding.rule.expect_built_in(), finding.shown_as))
             .collect()
     };
     assert_eq!(

@@ -6,6 +6,7 @@ use s2_sql::TextSpan;
 
 use super::StyleRule;
 use super::candidates::Rewrite;
+use super::messages::plain_line;
 use super::model_text::{Model, RenderRead, Slot, SlotKind, Spot};
 use super::place::{Finding, Place, PlacedFix};
 use super::shift::move_block;
@@ -91,7 +92,7 @@ fn unify(model: &Model, places: Vec<Place>) -> Vec<Place> {
 fn left_place(model: &Model, offset: usize, reason: &str) -> Place {
     Place {
         finding: Finding::NoHint,
-        rule: StyleRule::SubqueryToCte,
+        rule: StyleRule::SubqueryToCte.into(),
         shown_at: None,
         line: model.line_of(offset),
         what: String::new(),
@@ -134,7 +135,8 @@ fn judge(
         );
     };
     let name = derived.alias_called.clone();
-    let what = format!("the subquery `{name}`");
+    let shown = plain_line(&name);
+    let what = format!("the subquery `{shown}`");
     if derived.lateral {
         return left(format!(
             "{what} is `lateral`: it reads from the inputs before it"
@@ -142,13 +144,12 @@ fn judge(
     }
     if derived.names_columns {
         return left(format!(
-            "the alias `{name}` also names the columns of the subquery: dbt S2 keeps it"
+            "the alias `{shown}` also names the columns of the subquery: dbt S2 keeps it"
         ));
     }
     if let Some(outside) = derived.reads_outside.first() {
         return left(format!("{what} reads from outside itself (`{outside}`)"));
     }
-    let _ = sql;
     let Some((open, close, alias_at)) = find_parentheses(render, derived, alias_span)
     else {
         return left(format!("{what} is not written as dbt S2 reads it"));
@@ -186,7 +187,7 @@ fn judge(
         return Verdict::Left {
             at: open_at.start,
             reason: format!(
-                "the name `{name}` is taken: dbt S2 does not write a CTE with it"
+                "the name `{shown}` is taken: dbt S2 does not write a CTE with it"
             ),
         };
     }
@@ -194,7 +195,7 @@ fn judge(
         return Verdict::Left {
             at: open_at.start,
             reason: format!(
-                "the name `{name}` is taken by another subquery that becomes a CTE"
+                "the name `{shown}` is taken by another subquery that becomes a CTE"
             ),
         };
     }
@@ -298,7 +299,7 @@ fn make_place(model: &Model, render: &RenderRead, found: &Found) -> Option<Place
     ];
     Some(Place {
         finding: Finding::Hint,
-        rule: StyleRule::SubqueryToCte,
+        rule: StyleRule::SubqueryToCte.into(),
         shown_at: Some(found.alias),
         line: model.line_of(found.alias.start),
         what: format!("the subquery `{}` is written as a CTE", found.called),

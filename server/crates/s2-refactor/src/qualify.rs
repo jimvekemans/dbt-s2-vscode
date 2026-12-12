@@ -12,6 +12,7 @@ use crate::column::{Ambiguity, find_error_line};
 use crate::names::same_column;
 use crate::refusal::Refusal;
 use crate::star::{nothing, prove};
+use crate::style::QualifyOrderBy;
 use crate::view::{ModelView, Place, RenderView, Target};
 
 /// The columns of the select at `offset` that one of its tables has, with the table
@@ -72,7 +73,11 @@ fn find_in_select(
     catalog: &dyn SchemaLookup,
     select: TextSpan,
 ) -> Result<Vec<Edit>, Refusal> {
-    let Some(readings) = read_select(view, render, catalog, select) else {
+    let scope = QualifyReading {
+        min_inputs: 2,
+        order_by: QualifyOrderBy::Ignore,
+    };
+    let Some(readings) = read_select(view, render, catalog, select, scope) else {
         return Err(nothing(
             "This select reads one table: its columns need no table name.",
         ));
@@ -135,16 +140,25 @@ impl Reading {
     }
 }
 
+/// Which selects and which clauses a reading looks at.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct QualifyReading {
+    /// A select that reads fewer inputs is not read.
+    pub min_inputs: usize,
+    pub order_by: QualifyOrderBy,
+}
+
 /// The columns of the select that carry no input's name; `None` when it reads fewer
-/// than two inputs.
+/// inputs than the reading asks for.
 pub(crate) fn read_select(
     view: &ModelView,
     render: &RenderView,
     catalog: &dyn SchemaLookup,
     select: TextSpan,
+    scope: QualifyReading,
 ) -> Option<Vec<Reading>> {
     let tables = tables_of(render, select);
-    if tables.len() < 2 {
+    if tables.len() < scope.min_inputs.max(1) {
         return None;
     }
     let columns: Vec<InputColumns> = tables
@@ -152,17 +166,29 @@ pub(crate) fn read_select(
         .map(|(_, source)| read_input_columns(render, catalog, source, 0))
         .collect();
     let aliases = gather_aliases(render, select);
-    let grouping_from = render
+    let info = render
         .syntax
         .selects
         .iter()
-        .find(|info| info.span == select)
-        .and_then(|info| info.grouping_from);
+        .find(|info| info.span == select);
+    let grouping_from = info.and_then(|info| info.grouping_from);
+    // The `order by` of the query, when the project asks for it to be read: it stands
+    // outside the select, and reads an alias of the select as `group by` does.
+    let ordering = info
+        .and_then(|info| info.ordering)
+        .filter(|_| scope.order_by == QualifyOrderBy::Qualify);
     let mut readings: Vec<Reading> = Vec::new();
     for symbol in &render.symbols {
-        let inside = select.contains(symbol.at)
-            && find_select_around(render, symbol.at.start) == Some(select);
-        let grouping = grouping_from.is_some_and(|from| symbol.at.start >= from);
+        let in_ordering = ordering.is_some_and(|ordering| {
+            ordering.contains(symbol.at)
+                && find_select_around(render, symbol.at.start)
+                    == find_select_around(render, ordering.start)
+        });
+        let inside = in_ordering
+            || (select.contains(symbol.at)
+                && find_select_around(render, symbol.at.start) == Some(select));
+        let grouping =
+            in_ordering || grouping_from.is_some_and(|from| symbol.at.start >= from);
         // An alias read in `group by` or `having` is named when an input has a column
         // of that name too: the reader cannot tell which one it is.
         let alias_read = symbol.kind == SymbolKind::ColumnAlias
@@ -176,7 +202,12 @@ pub(crate) fn read_select(
         if !inside || (symbol.kind != SymbolKind::Column && !alias_read) {
             continue;
         }
-        let before = render.compiled.as_str()[..symbol.at.start].trim_end();
+        let before = render
+            .compiled
+            .as_str()
+            .get(..symbol.at.start)
+            .unwrap_or_default()
+            .trim_end();
         if before.ends_with('.')
             || render
                 .syntax

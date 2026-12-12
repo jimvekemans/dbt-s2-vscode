@@ -95,7 +95,7 @@ impl<'a> Model<'a> {
                 .collect(),
             reads,
             settings,
-            file: FileStyle::detect(template),
+            file: FileStyle::resolve(template, settings),
             quoted: find_lines_inside_quotes(template),
             holds_dbt_text: false,
         };

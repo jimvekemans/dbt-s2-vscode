@@ -23,8 +23,9 @@ use s2_project::{
     NodeId, ProjectError, ProjectSource, SourceColumns, gather_declared_schemas,
 };
 use s2_refactor::{
-    PlaceKind, ProjectFileRead, RulesInForce, describe_what_changes_nothing,
-    read_project_file_in, read_project_name, read_settings_scope,
+    ExtendsRoot, PlaceKind, ProjectFileRead, RulesInForce,
+    describe_what_changes_nothing, read_project_file_in, read_project_name,
+    read_settings_scope_in,
 };
 use s2_warehouse::ConnectionDetails;
 
@@ -38,7 +39,7 @@ use crate::diagnostics::{gather_diagnostics, gather_load_diagnostics};
 use crate::errors::LiveError;
 use crate::lint::{merge_diagnostics, run_lint};
 use crate::live::{LiveState, prepare_response};
-use crate::paths::shorten_paths;
+use crate::paths::{read_text_prefix, shorten_paths};
 use crate::protocol::RulesOptions;
 use crate::protocol::{
     ConnectionState, GoLiveResult, PlaceholderInfo, StatusParams, StatusPhase,
@@ -51,6 +52,9 @@ use crate::scratch::{
     find_file_role,
 };
 use crate::style::{RulesShown, StyleState, describe_project_file_problems};
+
+/// How much of a second project file is read to place its one problem on the first line.
+const FIRST_LINE_SEARCH: u64 = 256 * 1024;
 
 pub enum WorkerCommand {
     FilesChanged(Vec<PathBuf>),
@@ -868,20 +872,31 @@ impl Worker {
     /// place first; a problem of the settings is logged once.
     fn apply_rules(&mut self) {
         let settings = &self.options.rules;
+        // The files that a scope's `extends` names are read from the project's folder,
+        // inside its repository.
+        let root = ExtendsRoot::of_project(&self.options.project_root());
         let mut in_force = RulesInForce::built_in()
-            .then(&read_settings_scope(
+            .then(&read_settings_scope_in(
                 &settings.user,
                 PlaceKind::UserSettings,
+                &root,
             ))
             .then(&self.project_file.file.rules)
-            .then(&read_settings_scope(
+            .then(&read_settings_scope_in(
                 &settings.workspace,
                 PlaceKind::WorkspaceSettings,
+                &root,
             ));
         if let Some(folder) = &settings.folder {
-            in_force =
-                in_force.then(&read_settings_scope(folder, PlaceKind::FolderSettings));
+            in_force = in_force.then(&read_settings_scope_in(
+                folder,
+                PlaceKind::FolderSettings,
+                &root,
+            ));
         }
+        // The rules the project defines and the names that no place defines are known
+        // once every place is read.
+        let in_force = in_force.finalize();
         let settings_problems: Vec<String> = in_force
             .problems()
             .iter()
@@ -932,8 +947,10 @@ impl Worker {
         }
         for other in &read.not_read {
             let uri = analysis.file_uri(std::path::Path::new(other.name.as_str()));
-            let text = std::fs::read_to_string(
-                self.options.project_root().join(other.name.as_str()),
+            // Only the first line is shown, and the file may be anything.
+            let text = read_text_prefix(
+                &self.options.project_root().join(other.name.as_str()),
+                FIRST_LINE_SEARCH,
             )
             .unwrap_or_default();
             let found = describe_project_file_problems(

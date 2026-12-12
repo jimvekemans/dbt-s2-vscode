@@ -247,3 +247,41 @@ fn a_change_of_many_rules_is_three_sentences_and_one_that_counts_the_rest() {
         said[0]
     );
 }
+
+#[test]
+fn names_that_yaml_would_read_as_more_are_written_in_quotes_in_the_file_that_is_written()
+ {
+    use crate::project_rules::{RulesInForce, write_project_file};
+    let file = read_project_file(
+        "style:\n  avoid_functions:\n    - name: 'null'\n      use: 'on'\n    - name: sysdate\n  function_renames:\n    - from: 'off'\n      to: 'yes'\n",
+    );
+    assert_eq!(file.problems, []);
+    let rules = RulesInForce::built_in().then(&file.rules).finalize();
+    let written = write_project_file(&rules);
+    assert!(written.contains("name: 'null'"), "{written}");
+    assert!(written.contains("use: 'on'"), "{written}");
+    assert!(written.contains("name: sysdate"), "{written}");
+    assert!(written.contains("from: 'off'"), "{written}");
+    let again = read_project_file(&written);
+    assert_eq!(again.problems, []);
+    let again = RulesInForce::built_in().then(&again.rules).finalize();
+    assert_eq!(
+        again.settings().avoid_functions,
+        rules.settings().avoid_functions
+    );
+    assert_eq!(
+        again.settings().function_renames,
+        rules.settings().function_renames
+    );
+}
+
+#[test]
+fn a_text_with_a_unicode_line_separator_is_written_in_double_quotes() {
+    use crate::project_rules::{RulesInForce, write_project_file};
+    let file = read_project_file(
+        "style:\n  avoid_functions:\n    - name: sysdate\n      because: \"a\\u2028b\"\n",
+    );
+    let rules = RulesInForce::built_in().then(&file.rules).finalize();
+    let written = write_project_file(&rules);
+    assert!(!written.contains('\u{2028}'), "{written:?}");
+}

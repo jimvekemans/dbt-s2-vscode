@@ -127,3 +127,39 @@ fn a_project_that_cannot_be_read_ends_with_code_1_and_says_why() {
         stderr_of(&output)
     );
 }
+
+#[test]
+fn with_format_json_a_run_that_has_no_report_leaves_standard_output_empty_and_says_why_on_standard_error()
+ {
+    for (arguments, code) in [
+        (vec!["lint", "--project", "/nonexistent/dbt-s2-project"], 1),
+        (vec!["lint"], 2),
+        (vec!["rules", "--project", "/nonexistent/dbt-s2-project"], 1),
+        (vec!["style", "--project", "/nonexistent/dbt-s2-project"], 1),
+    ] {
+        let output = dbt_s2()
+            .args(&arguments)
+            .args(["--format", "json"])
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(code), "{arguments:?}");
+        assert!(
+            output.stdout.is_empty(),
+            "{arguments:?}: {}",
+            String::from_utf8_lossy(&output.stdout)
+        );
+        assert!(!stderr_of(&output).is_empty(), "{arguments:?}");
+    }
+    let help = dbt_s2().arg("--help").output().unwrap();
+    let help = String::from_utf8_lossy(&help.stdout)
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    assert!(
+        help.contains(
+            "With --format json, standard output is one JSON object when the command has a \
+             report, and empty when it has none; the reason is on standard error, with exit code 1 or 2"
+        ),
+        "{help}"
+    );
+}

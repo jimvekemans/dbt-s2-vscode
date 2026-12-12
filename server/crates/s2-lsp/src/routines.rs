@@ -8,7 +8,7 @@ use s2_outline::blank_jinja;
 use s2_sql::{Routine, SqlText, read_routine_file};
 
 use crate::documents::DocumentStore;
-use crate::paths::path_from_uri;
+use crate::paths::{path_from_uri, read_text_within};
 use crate::protocol::TextRange;
 use crate::refactor::editor_range_of;
 
@@ -57,8 +57,8 @@ pub struct RoutineCache {
     saved: Mutex<Option<Arc<Vec<RoutineHome>>>>,
 }
 
-/// Larger files are not procedure files.
-const LARGEST_FILE: u64 = 1 << 20;
+/// Larger files are not procedure files. A link is not a file here: it is not followed.
+pub const LARGEST_FILE: u64 = 1 << 20;
 const DEEPEST_FOLDER: usize = 6;
 const SKIPPED_FOLDERS: [&str; 5] = [
     "target",
@@ -135,7 +135,7 @@ fn read_homes(path: &Path, text: &str) -> Vec<RoutineHome> {
 fn scan_folder(root: &Path) -> Vec<RoutineHome> {
     let mut homes = Vec::new();
     for path in list_sql_files(root) {
-        if let Ok(text) = std::fs::read_to_string(&path) {
+        if let Some(text) = read_text_within(&path, LARGEST_FILE) {
             homes.extend(read_homes(&path, &text));
         }
     }
@@ -162,7 +162,8 @@ pub fn list_sql_files(root: &Path) -> Vec<PathBuf> {
                 if !skipped && depth < DEEPEST_FOLDER {
                     folders.push((path, depth + 1));
                 }
-            } else if is_sql(&path)
+            } else if kind.is_file()
+                && is_sql(&path)
                 && entry
                     .metadata()
                     .is_ok_and(|meta| meta.len() <= LARGEST_FILE)
@@ -173,4 +174,26 @@ pub fn list_sql_files(root: &Path) -> Vec<PathBuf> {
     }
     files.sort();
     files
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_link_named_like_a_sql_file_is_not_listed_nor_read() {
+        let folder = std::env::temp_dir()
+            .join(format!("s2-lsp-routines-links-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("own.sql"), "select 1").unwrap();
+        std::os::unix::fs::symlink("/dev/zero", folder.join("zero.sql")).unwrap();
+        std::os::unix::fs::symlink(folder.join("own.sql"), folder.join("copy.sql"))
+            .unwrap();
+        let listed: Vec<String> = list_sql_files(&folder)
+            .iter()
+            .map(|path| path.file_name().unwrap().to_string_lossy().to_string())
+            .collect();
+        assert_eq!(listed, ["own.sql"]);
+    }
 }

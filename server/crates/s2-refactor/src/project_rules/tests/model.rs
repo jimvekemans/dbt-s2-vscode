@@ -98,11 +98,16 @@ fn a_rule_no_place_names_keeps_its_built_in_state() {
         .then(&file_says(&[]))
         .then(&workspace());
     for rule in ProjectRule::all().filter(|rule| *rule != style(StyleRule::Coalesce)) {
-        assert_eq!(in_force.state_of(rule), RuleState::On, "{}", rule.id());
+        assert_eq!(
+            in_force.state_of(rule),
+            rule.default_state(),
+            "{}",
+            rule.id()
+        );
         assert_eq!(in_force.rule(rule).place(), Place::BuiltIn, "{}", rule.id());
         assert!(in_force.rule(rule).overruled().is_empty(), "{}", rule.id());
     }
-    assert_eq!(ProjectRule::all().count(), 34);
+    assert_eq!(ProjectRule::all().count(), 40);
 }
 
 #[test]

@@ -30,6 +30,9 @@ s2-functions = { path = "crates/s2-functions" }
 s2-types = { path = "crates/s2-types" }
 s2-dbt = { path = "crates/s2-dbt" }
 s2-queryplan = { path = "crates/s2-queryplan" }
+s2-outline = { path = "crates/s2-outline" }
+s2-cards = { path = "crates/s2-cards" }
+s2-format = { path = "crates/s2-format" }
 
 # The SingleStore dialect: branch singlestore-dialect of the fork.
 sqlparser = { git = "https://github.com/jimvekemans/sqlparser-rs", rev = "831afaa6044090a06c34ada688616abde60cbb5c", features = ["visitor"] }
@@ -106,8 +109,6 @@ datafusion-catalog = { git = "https://github.com/sdf-labs/datafusion", rev = "78
 
 # sqlparser
 sqlparser = { git = "https://github.com/sdf-labs/datafusion-sqlparser-rs", rev = "5a247c6fcf6fcdaa517f72716d3b43462f3bbe23" } # @ sdf/0.61.0
-# OR, when working locally
-# sqlparser = { path = "../datafusion-sqlparser-rs" }
 
 # All arrow dependencies (run `cargo tree --prefix none | grep ^arrow | cut -d ' ' -f1 | sort -u` to get this list)
 arrow = { git = "https://github.com/sdf-labs/arrow-rs", rev = "4419807fa617c6f4d9c7ab5d86c9ae94c4b9b854" } # @ sdf/58.4.0
@@ -124,21 +125,6 @@ arrow-row = { git = "https://github.com/sdf-labs/arrow-rs", rev = "4419807fa617c
 arrow-schema = { git = "https://github.com/sdf-labs/arrow-rs", rev = "4419807fa617c6f4d9c7ab5d86c9ae94c4b9b854" } # @ sdf/58.4.0
 arrow-select = { git = "https://github.com/sdf-labs/arrow-rs", rev = "4419807fa617c6f4d9c7ab5d86c9ae94c4b9b854" } # @ sdf/58.4.0
 arrow-string = { git = "https://github.com/sdf-labs/arrow-rs", rev = "4419807fa617c6f4d9c7ab5d86c9ae94c4b9b854" } # @ sdf/58.4.0
-# OR, when working locally
-# arrow = { path = "../arrow-rs/arrow" }
-# arrow-arith = { path = "../arrow-rs/arrow-arith" }
-# arrow-array = { path = "../arrow-rs/arrow-array" }
-# arrow-buffer = { path = "../arrow-rs/arrow-buffer" }
-# arrow-cast = { path = "../arrow-rs/arrow-cast" }
-# arrow-csv = { path = "../arrow-rs/arrow-csv" }
-# arrow-data = { path = "../arrow-rs/arrow-data" }
-# arrow-ipc = { path = "../arrow-rs/arrow-ipc" }
-# arrow-json = { path = "../arrow-rs/arrow-json" }
-# arrow-ord = { path = "../arrow-rs/arrow-ord" }
-# arrow-row = { path = "../arrow-rs/arrow-row" }
-# arrow-schema = { path = "../arrow-rs/arrow-schema" }
-# arrow-select = { path = "../arrow-rs/arrow-select" }
-# arrow-string = { path = "../arrow-rs/arrow-string" }
 
 # Mirrored from the fork: debug info split out, dependencies at opt-level 1.
 [profile.dev]

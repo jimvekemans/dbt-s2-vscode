@@ -44,14 +44,17 @@ pub use changes::{
 pub use find::find_thing;
 pub use ports::{OpenModel, ProjectFiles, RenderFailure, RenderModel, World};
 pub use project_rules::{
-    InForce, NotRead, Place, PlaceKind, PlaceRules, ProjectFileName, ProjectFileRead,
-    ProjectFileTurnOff, ProjectRule, RuleGroup, RuleState, RulesInForce, RulesProblem,
-    Said, SettingsFileError, TurnOffRefusal, ValueName, ValuePlaces,
-    describe_rule_in_force, describe_rules_from, describe_rules_plainly,
-    describe_show_rules, describe_what_changes_nothing, find_project_files,
-    find_settings_json, is_rule_setting, plan_turn_off, read_project_file_in,
-    read_project_name, read_settings_json, read_settings_scope, select_rule_settings,
-    write_project_file,
+    ExtendedBy, ExtendsError, ExtendsLayer, ExtendsOrigin, ExtendsProblem, ExtendsRoot,
+    InForce, LayerSource, MOST_DEPTH, MOST_ENTRIES, MOST_FILES, NotRead, Place,
+    PlaceKind, PlaceRules, PresetName, ProjectFileName, ProjectFileRead,
+    ProjectFileTurnOff, ProjectRule, ResolvedExtends, RuleGroup, RuleState,
+    RulesInForce, RulesProblem, Said, SettingsFileError, StyleValue, TurnOffRefusal,
+    ValueName, ValuePlaces, describe_custom_rule_in_force, describe_rule_in_force,
+    describe_rules_from, describe_rules_plainly, describe_show_rules,
+    describe_what_changes_nothing, find_project_files, find_repository_boundary,
+    find_settings_json, is_rule_setting, plan_turn_off, plan_turn_off_custom,
+    read_project_file_in, read_project_name, read_settings_json, read_settings_scope,
+    read_settings_scope_in, resolve_extends, select_rule_settings, write_project_file,
 };
 pub use qualify::plan_qualify;
 pub use refusal::{FileLine, Refusal, describe_refusal};
@@ -59,13 +62,24 @@ pub use report::describe_change_set;
 pub use routines::verify_routine_change;
 pub use star::{count_star_columns, plan_expand_star};
 pub use style::{
-    AvoidedFunction, Connectivity, DEFAULT_FINAL_CTE, DecidePlace, FileOutcome,
-    FileRefactoring, FixOffer, FixRefusal, FixScope, ImportEntries, ImportSettings,
-    ImportStyle, LeftClass, LeftPlace, PROJECT_FILE_NAME, ProjectFile,
-    ProjectFileProblem, ResultColumn, ResultTypes, RuleKind, RulePlaces, ShownAs,
-    StyleFinding, StyleFindings, StyleFix, StyleOptions, StyleRule, StyleSettings,
-    TypesNotChecked, describe_count, describe_style_lens, explain_style_rule,
-    find_style_findings, offer_style_fixes, plan_style_fix, read_project_file,
+    AliasAsSettings, AliasStyle, AvoidedFunction, CaptureGuard, CasePreference,
+    CastPreference, CommaPreference, CompiledCustomRule, CompiledPattern,
+    CompiledRules, Connectivity, CountStarStyle, CustomRuleId, CustomRuleIdError,
+    CustomRuleMode, CustomRuleProblem, CustomRuleSpec, DEFAULT_FINAL_CTE, DecidePlace,
+    ElseNullStyle, FileOutcome, FileRefactoring, FinalCteWhen, FixOffer,
+    FixOfferRequest, FixPlanRequest, FixRefusal, FixScope, FunctionRename,
+    ImportCteNames, ImportEntries, ImportOrder, ImportSettings, ImportStyle,
+    IndentPreference, JoinKeywordStyle, LayoutSettings, LeftClass, LeftPlace, Likeness,
+    MaterializeHint, NotEqualSpelling, NullDefaultFunction, OrderDirectionStyle,
+    OuterJoinStyle, PROJECT_FILE_NAME, PatternBuilder, PatternCompiler, PatternError,
+    PatternField, PatternMatch, PatternSource, ProjectFile, ProjectFileProblem,
+    QualifyOrderBy, QualifyScope, QualifySettings, ReplacementKind,
+    ReplacementTemplate, ResultColumn, ResultTypes, RuleKind, RulePlaces, ShownAs,
+    SqlCaseSettings, StyleFinding, StyleFindings, StyleFindingsRequest, StyleFix,
+    StyleOptions, StyleRule, StyleRuleRef, StyleSettings, TypeRename, TypesNotChecked,
+    UnionPreference, WordCase, compile_custom_rules, describe_count,
+    describe_style_lens, explain_style_rule, find_style_findings, offer_style_fixes,
+    plan_style_fix, read_project_file, read_project_file_extending,
     read_project_file_named, refactor_file, refactor_file_on_warehouse,
 };
 pub use thing::{

@@ -92,7 +92,7 @@ fn case_candidate(
         ),
     ];
     Candidate {
-        rule: StyleRule::CaseOverIf,
+        rule: StyleRule::CaseOverIf.into(),
         shown_at: sql.span(call.name),
         what: "`if()` is written `case`".to_string(),
         fixes: vec![FixOffer {
@@ -202,7 +202,7 @@ fn decode_candidate(
         format!(" {}", find.words.write("end")),
     ));
     Candidate {
-        rule: StyleRule::CaseOverDecode,
+        rule: StyleRule::CaseOverDecode.into(),
         shown_at: sql.span(call.name),
         what: "`decode()` is written `case`".to_string(),
         fixes: vec![FixOffer {

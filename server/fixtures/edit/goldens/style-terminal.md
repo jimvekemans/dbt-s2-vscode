@@ -56,7 +56,7 @@ line `  final_cte_name: x` under `style:`. The first lines:
 Rules: built in, dbt_s2.yml
 
 dbt_s2.yml:3:3  warning  style-file
-    `final_cte_name` is not a key under `style`. The keys are: final_cte, imports, remove_comments_starting_with, avoid_functions.
+    `final_cte_name` is not a key under `style`. The keys are: final_cte, imports, remove_comments_starting_with, avoid_functions, not_equal, alias_as, join_type, outer_join, cast_style, coalesce, union_distinct, order_direction, count_star, else_null, qualify_columns, final_cte_when, sql_case, layout, function_renames, type_renames, custom_rules.
 
 models/marts/customer_orders.sql  18 changes by 10 rules · 1 to decide
     changes  imports-first 2, subquery-to-cte 1, final-cte 1, case-over-if 1, not-equal 1, alias-as 8, join-type 1, coalesce 1, function-names 1, comment-remove 1
@@ -95,6 +95,7 @@ models/marts/customer_orders.sql  18 changes by 10 rules · 1 to decide
         "not-equal": 1,
         "subquery-to-cte": 1
       },
+      "changed_by_project_rules": {},
       "decide": [
         {
           "line": 21,
@@ -110,6 +111,7 @@ models/marts/customer_orders.sql  18 changes by 10 rules · 1 to decide
     },
     {
       "changed": {},
+      "changed_by_project_rules": {},
       "decide": [],
       "left": [],
       "ms": 0,
@@ -124,6 +126,7 @@ models/marts/customer_orders.sql  18 changes by 10 rules · 1 to decide
         "imports-first": 1,
         "not-equal": 1
       },
+      "changed_by_project_rules": {},
       "decide": [],
       "left": [
         {
@@ -150,6 +153,7 @@ models/marts/customer_orders.sql  18 changes by 10 rules · 1 to decide
         "final-cte": 1,
         "imports-first": 4
       },
+      "changed_by_project_rules": {},
       "decide": [
         {
           "line": 12,
@@ -193,6 +197,7 @@ models/marts/customer_orders.sql  18 changes by 10 rules · 1 to decide
         "final-cte": 1,
         "imports-first": 1
       },
+      "changed_by_project_rules": {},
       "decide": [],
       "left": [],
       "ms": 0,
@@ -205,6 +210,7 @@ models/marts/customer_orders.sql  18 changes by 10 rules · 1 to decide
         "final-cte": 1,
         "imports-first": 1
       },
+      "changed_by_project_rules": {},
       "decide": [],
       "left": [],
       "ms": 0,
@@ -215,6 +221,7 @@ models/marts/customer_orders.sql  18 changes by 10 rules · 1 to decide
   ],
   "problems": [],
   "rules_from": ["built in", "dbt_s2.yml"],
+  "write_failures": [],
   "totals": {
     "decide": {
       "avoid-function": 1,
@@ -253,7 +260,8 @@ models/marts/customer_orders.sql  18 changes by 10 rules · 1 to decide
       "join-type": 1,
       "not-equal": 2,
       "subquery-to-cte": 1
-    }
+    },
+    "places_by_project_rules": {}
   }
 }
 ```

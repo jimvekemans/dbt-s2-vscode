@@ -1,8 +1,18 @@
 //! The project file that *Create dbt_s2.yml* writes: every rule and every value as it
 //! is in force, so that what applied until then stands in the file.
 
-use super::model::{Place, ProjectRule, RuleGroup, RulesInForce};
-use crate::style::{AvoidedFunction, ImportSettings, ImportStyle};
+use super::model::{Place, ProjectRule, RuleGroup, RulesInForce, ValueName};
+use super::values::{
+    ALIAS_WORDS, CASE_WORDS, CAST_WORDS, COALESCE_WORDS, COMMA_WORDS, COUNT_WORDS,
+    ELSE_NULL_WORDS, FINAL_CTE_WHEN_WORDS, GUARD_WORDS, IMPORT_ORDER_WORDS, JOIN_WORDS,
+    MODE_WORDS, NOT_EQUAL_WORDS, ORDER_WORDS, OUTER_JOIN_WORDS, QUALIFY_ORDER_WORDS,
+    QUALIFY_SCOPE_WORDS, StyleValue, UNION_WORDS, describe_indent, word_of,
+};
+use crate::style::{
+    AvoidedFunction, CompiledCustomRule, CustomRuleMode, CustomRuleSpec,
+    FunctionRename, ImportSettings, ImportStyle, MaterializeHint, TypeRename,
+    plain_line,
+};
 
 /// A comment ends at this column; a longer summary is cut at a word.
 const LINE_LENGTH: usize = 100;
@@ -14,6 +24,8 @@ const HEADER: &str = "\
 # A rule is on, off or, for a rule to decide, fix. The more specific place wins:
 # built in, then your user settings, then this file, then the workspace's settings.
 # \"dbt S2: Show Rules\" says what is in force and where it comes from.
+# To start from a style pack: extends: [dbt-labs] (singlestore, dbt-labs, ansi-sql, minimal),
+# or a relative path to a file of this repository that ends in .yml.
 ";
 
 /// The comment above each group of rules.
@@ -40,11 +52,20 @@ pub fn write_project_file(rules: &RulesInForce) -> String {
             text.push_str(&write_rule(rules, rule));
         }
     }
+    if !rules.custom_rules().is_empty() {
+        text.push_str(
+            "\n  # Rules that this project defines under `style: custom_rules`.\n",
+        );
+        for rule in rules.custom_rules() {
+            text.push_str(&write_custom_state(rules, rule));
+        }
+    }
     text.push_str("\nstyle:\n");
     text.push_str(&write_final_cte(rules));
     text.push_str(&write_imports(rules));
     text.push_str(&write_remove_comments(rules));
     text.push_str(&write_avoid_functions(rules));
+    text.push_str(&write_options(rules));
     text
 }
 
@@ -58,7 +79,24 @@ fn write_rule(rules: &RulesInForce, rule: ProjectRule) -> String {
     let key = format!("  {}: {state}", rule.id());
     let head = with_comment_column(&key);
     let budget = LINE_LENGTH.saturating_sub(head.chars().count() + was.chars().count());
-    format!("{head}{}{was}\n", cut_at_a_word(rule.summary(), budget))
+    let summary = rule.summary_under(rules.settings());
+    format!("{head}{}{was}\n", cut_at_a_word(&summary, budget))
+}
+
+/// The state of a rule that the project defines, with its summary.
+fn write_custom_state(rules: &RulesInForce, rule: &CompiledCustomRule) -> String {
+    let in_force = rules.custom_state(rule.id());
+    let state = in_force.value().id();
+    let was = match in_force.said().is_empty() {
+        true => String::new(),
+        false => format!(" (was {state} in {})", in_force.place().describe()),
+    };
+    let head = with_comment_column(&format!("  {}: {state}", rule.id()));
+    let budget = LINE_LENGTH.saturating_sub(head.chars().count() + was.chars().count());
+    format!(
+        "{head}{}{was}\n",
+        cut_at_a_word(&plain_line(rule.summary()), budget)
+    )
 }
 
 /// `key` and the spaces to the comment column, then `# `.
@@ -111,6 +149,9 @@ fn write_imports(rules: &RulesInForce) -> String {
         macro_name,
         call,
         entries,
+        order,
+        cte_names,
+        materialize,
     } = in_force.value();
     let mut text = match in_force.place() {
         Place::BuiltIn => "  imports:\n".to_string(),
@@ -129,7 +170,7 @@ fn write_imports(rules: &RulesInForce) -> String {
         with_comment_column(&format!("    style: {style_word}"))
     ));
     if let Some(name) = macro_name {
-        text.push_str(&format!("    macro: {name}\n"));
+        text.push_str(&format!("    macro: {}\n", scalar(name)));
     }
     if let Some(call) = call {
         text.push_str(&format!("    call: {}\n", quote(call)));
@@ -142,6 +183,21 @@ fn write_imports(rules: &RulesInForce) -> String {
                 text.push_str(&format!("      {key}: {}\n", quote(entry)));
             }
         }
+    }
+    let defaults = ImportSettings::default();
+    if *order != defaults.order {
+        text.push_str(&format!(
+            "    order: {}\n",
+            word_of(&IMPORT_ORDER_WORDS, *order)
+        ));
+    }
+    if *cte_names != defaults.cte_names {
+        text.push_str("    cte_names:\n");
+        text.push_str(&format!("      ref: {}\n", quote(&cte_names.reference)));
+        text.push_str(&format!("      source: {}\n", quote(&cte_names.source)));
+    }
+    if *materialize == MaterializeHint::Off {
+        text.push_str("    materialize_off: true\n");
     }
     text
 }
@@ -194,9 +250,9 @@ fn write_avoid_functions(rules: &RulesInForce) -> String {
 }
 
 fn write_avoided(function: &AvoidedFunction) -> String {
-    let mut text = format!("    - name: {}\n", function.name);
+    let mut text = format!("    - name: {}\n", scalar(&function.name));
     if let Some(replacement) = &function.replacement {
-        text.push_str(&format!("      use: {replacement}\n"));
+        text.push_str(&format!("      use: {}\n", scalar(replacement)));
     }
     if let Some(reason) = &function.reason {
         text.push_str(&format!("      because: {}\n", quote(reason)));
@@ -207,9 +263,193 @@ fn write_avoided(function: &AvoidedFunction) -> String {
 /// A YAML text: in single quotes, or in double quotes (escaped as JSON) when it holds a
 /// single quote, a line break or another control character.
 fn quote(text: &str) -> String {
-    let plain = !text.contains('\'') && !text.chars().any(char::is_control);
+    // U+2028 and U+2029 end a line for some YAML readers, though they are no control.
+    let plain = !text.contains('\'')
+        && !text
+            .chars()
+            .any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'));
     match plain {
         true => format!("'{text}'"),
-        false => serde_json::to_string(text).unwrap_or_else(|_| "''".to_string()),
+        false => serde_json::to_string(text)
+            .unwrap_or_else(|_| "''".to_string())
+            .replace('\u{2028}', "\\u2028")
+            .replace('\u{2029}', "\\u2029"),
     }
+}
+
+/// A name as the file has it: as it is when it is a plain word, and quoted when anything
+/// else (a word YAML reads as another kind, a space, a colon) could be read as more.
+fn scalar(text: &str) -> String {
+    let is_word = text
+        .chars()
+        .next()
+        .is_some_and(|first| first.is_ascii_alphabetic() || first == '_')
+        && text.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+    let means_more = matches!(
+        text.to_ascii_lowercase().as_str(),
+        "null" | "true" | "false" | "yes" | "no" | "on" | "off" | "y" | "n"
+    );
+    match is_word && !means_more {
+        true => text.to_string(),
+        false => quote(text),
+    }
+}
+
+/// The values beyond the four above, each that a place other than built in names, in
+/// the order the file documents them.
+fn write_options(rules: &RulesInForce) -> String {
+    let mut text = String::new();
+    for name in ValueName::ALL
+        .into_iter()
+        .filter(|name| !name.is_original())
+    {
+        let Some(in_force) = rules.option(name) else {
+            continue;
+        };
+        let Some(value) = StyleValue::of(name, rules.settings()) else {
+            continue;
+        };
+        if in_force.place() == Place::BuiltIn {
+            continue;
+        }
+        let was = describe_where_set(in_force.place());
+        text.push_str(&write_option(&value, was.trim_start()));
+    }
+    text
+}
+
+/// One value, with the comment that says where it was set.
+fn write_option(value: &StyleValue, was: &str) -> String {
+    let key = format!("  {}:", value.name().id());
+    let head = |inline: &str| match (inline.is_empty(), was.is_empty()) {
+        (_, true) => format!("{key}{inline}\n"),
+        (_, false) => {
+            format!("{}{was}\n", with_comment_column(&format!("{key}{inline}")))
+        }
+    };
+    let word = |word: &str| head(&format!(" {word}"));
+    match value {
+        StyleValue::Extends(_) => String::new(),
+        StyleValue::NotEqual(value) => word(&quote(word_of(&NOT_EQUAL_WORDS, *value))),
+        StyleValue::AliasAs(value) => format!(
+            "{}    columns: {}\n    tables: {}\n",
+            head(""),
+            word_of(&ALIAS_WORDS, value.columns),
+            word_of(&ALIAS_WORDS, value.tables)
+        ),
+        StyleValue::JoinType(value) => word(word_of(&JOIN_WORDS, *value)),
+        StyleValue::OuterJoin(value) => word(word_of(&OUTER_JOIN_WORDS, *value)),
+        StyleValue::CastStyle(value) => word(word_of(&CAST_WORDS, *value)),
+        StyleValue::Coalesce(value) => word(word_of(&COALESCE_WORDS, *value)),
+        StyleValue::UnionDistinct(value) => word(word_of(&UNION_WORDS, *value)),
+        StyleValue::OrderDirection(value) => word(word_of(&ORDER_WORDS, *value)),
+        StyleValue::CountStar(value) => word(word_of(&COUNT_WORDS, *value)),
+        StyleValue::ElseNull(value) => word(word_of(&ELSE_NULL_WORDS, *value)),
+        StyleValue::QualifyColumns(value) => format!(
+            "{}    scope: {}\n    order_by: {}\n",
+            head(""),
+            word_of(&QUALIFY_SCOPE_WORDS, value.scope),
+            word_of(&QUALIFY_ORDER_WORDS, value.order_by)
+        ),
+        StyleValue::FinalCteWhen(value) => word(word_of(&FINAL_CTE_WHEN_WORDS, *value)),
+        StyleValue::SqlCase(value) => format!(
+            "{}    keywords: {}\n    functions: {}\n    types: {}\n",
+            head(""),
+            word_of(&CASE_WORDS, value.keywords),
+            word_of(&CASE_WORDS, value.functions),
+            word_of(&CASE_WORDS, value.types)
+        ),
+        StyleValue::Layout(value) => format!(
+            "{}    indent: {}\n    commas: {}\n",
+            head(""),
+            quote(&describe_indent(value.indent)),
+            word_of(&COMMA_WORDS, value.commas)
+        ),
+        StyleValue::FunctionRenames(renames) => write_list(
+            head,
+            renames.is_empty(),
+            renames.iter().map(write_function_rename),
+        ),
+        StyleValue::TypeRenames(renames) => write_list(
+            head,
+            renames.is_empty(),
+            renames.iter().map(write_type_rename),
+        ),
+        StyleValue::CustomRules(rules) => {
+            write_list(head, rules.is_empty(), rules.iter().map(write_custom_rule))
+        }
+    }
+}
+
+/// A key whose value is a list of entries; `[]` when there is none.
+fn write_list(
+    head: impl Fn(&str) -> String,
+    is_empty: bool,
+    entries: impl Iterator<Item = String>,
+) -> String {
+    match is_empty {
+        true => head(" []"),
+        false => format!("{}{}", head(""), entries.collect::<String>()),
+    }
+}
+
+fn write_function_rename(rename: &FunctionRename) -> String {
+    let mut text = format!(
+        "    - from: {}\n      to: {}\n",
+        scalar(&rename.from),
+        scalar(&rename.to)
+    );
+    if let Some(arity) = rename.arity {
+        text.push_str(&format!("      arity: {arity}\n"));
+    }
+    if let Some(because) = &rename.because {
+        text.push_str(&format!("      because: {}\n", quote(because)));
+    }
+    if rename.mode == CustomRuleMode::Decide {
+        text.push_str("      mode: decide\n");
+    }
+    text
+}
+
+fn write_type_rename(rename: &TypeRename) -> String {
+    format!(
+        "    - from: {}\n      to: {}\n",
+        quote(&rename.from),
+        quote(&rename.to)
+    )
+}
+
+fn write_custom_rule(rule: &CustomRuleSpec) -> String {
+    let mut text = format!(
+        "    - id: {}\n      summary: {}\n      match: {}\n",
+        rule.id,
+        quote(&rule.summary),
+        quote(rule.pattern.as_str())
+    );
+    if let Some(replacement) = &rule.replacement {
+        text.push_str(&format!("      replace: {}\n", quote(replacement.as_str())));
+    }
+    if let Some(because) = &rule.because {
+        text.push_str(&format!("      because: {}\n", quote(because)));
+    }
+    let default_mode = match rule.replacement {
+        Some(_) => CustomRuleMode::Fix,
+        None => CustomRuleMode::Decide,
+    };
+    if rule.mode != default_mode {
+        text.push_str(&format!(
+            "      mode: {}\n",
+            word_of(&MODE_WORDS, rule.mode)
+        ));
+    }
+    if !rule.guards.is_empty() {
+        text.push_str("      where:\n");
+        for (variable, guard) in &rule.guards {
+            text.push_str(&format!(
+                "        {variable}: {}\n",
+                word_of(&GUARD_WORDS, *guard)
+            ));
+        }
+    }
+    text
 }

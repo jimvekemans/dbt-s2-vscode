@@ -4,6 +4,7 @@
 mod console;
 
 mod actual;
+mod atomic;
 mod check;
 mod cli;
 mod commands;
@@ -31,7 +32,7 @@ mod sweep;
 mod sync;
 
 use std::io::IsTerminal;
-use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::process::ExitCode;
 use std::sync::mpsc;
 
@@ -90,17 +91,28 @@ fn wait_for_end() -> Exit {
         return Exit::NotDone;
     }
     match ends.recv() {
-        Ok(End::Command(Ok(Ok(exit)))) => exit,
-        Ok(End::Command(Ok(Err(report)))) => {
+        Ok(end) => exit_of(end),
+        Err(_) => Exit::NotDone,
+    }
+}
+
+/// The code a run ends with. A panic of the command is an error like the others, not
+/// the process's own exit code 101, which no help lists.
+fn exit_of(end: End) -> Exit {
+    match end {
+        End::Command(Ok(Ok(exit))) => exit,
+        End::Command(Ok(Err(report))) => {
             eprintln!("Error: {report:?}");
             Exit::NotDone
         }
-        Ok(End::Command(Err(panic))) if panic.is::<console::OutputEnded>() => {
+        End::Command(Err(panic)) if panic.is::<console::OutputEnded>() => Exit::NotDone,
+        End::Command(Err(_)) => {
+            eprintln!(
+                "Error: dbt-s2 hit an internal error and stopped; the message above says where."
+            );
             Exit::NotDone
         }
-        Ok(End::Command(Err(panic))) => resume_unwind(panic),
-        Ok(End::CtrlC) => Exit::Interrupted,
-        Err(_) => Exit::NotDone,
+        End::CtrlC => Exit::Interrupted,
     }
 }
 
@@ -115,8 +127,9 @@ fn run() -> miette::Result<Exit> {
         Ok(cli) => cli,
         Err(error) => return Ok(Exit::tell_usage(error)),
     };
-    // First, while no other thread runs: the embedded engine reads environment
-    // variables, and setting them once other threads run is undefined behaviour.
+    // First: the embedded engine reads environment variables, and setting them while
+    // another thread reads them is undefined behaviour. Only this thread and the one that
+    // waits for Ctrl-C exist now, and that one never reads the environment.
     let environment = source::prepare_environment(&cli)?;
 
     let log_settings = kit_log::LogSettings {
@@ -168,4 +181,24 @@ fn run() -> miette::Result<Exit> {
         Command::Outcome(args) => return runs::show_outcome(&cli, args),
     };
     done.map(|()| Exit::Done)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_panic_of_the_command_ends_as_an_error_and_not_as_the_exit_code_of_a_crash() {
+        let panicked: std::thread::Result<miette::Result<Exit>> =
+            catch_unwind(|| panic!("a bug in a command"));
+        assert_eq!(exit_of(End::Command(panicked)), Exit::NotDone);
+        let ended = Box::new(console::OutputEnded);
+        assert_eq!(exit_of(End::Command(Err(ended))), Exit::NotDone);
+        assert_eq!(exit_of(End::Command(Ok(Ok(Exit::Usage)))), Exit::Usage);
+        assert_eq!(
+            exit_of(End::Command(Ok(Err(miette::miette!("no"))))),
+            Exit::NotDone
+        );
+        assert_eq!(exit_of(End::CtrlC), Exit::Interrupted);
+    }
 }

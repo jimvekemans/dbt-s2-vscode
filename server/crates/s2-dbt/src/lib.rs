@@ -16,7 +16,9 @@ mod text;
 mod yaml_place;
 
 pub use command::{
-    DbtCommand, ProjectSettings, compose_arguments, find_default_target, quote_shown,
+    DbtCommand, MOST_NAMED_NODES, ModifiedScope, ModifiedStep, ModifiedVerb,
+    ProjectSettings, SelectionFlags, StateFlags, StateMode, compose_arguments,
+    compose_selection_arguments, find_default_target, plan_modified_steps, quote_shown,
     show_command_line, show_profiles_dir,
 };
 pub use outcome::{
@@ -25,7 +27,8 @@ pub use outcome::{
 };
 pub use runs::{
     KEPT_RUNS, KeptModel, OUTCOMES_FILE, RUNS_FILE, RunEntry, keep_run, read_outcomes,
-    read_runs, write_kept_command_line, write_outcomes, write_runs, write_runs_rows,
+    read_runs, write_kept_command_line, write_modified_command_line, write_outcomes,
+    write_runs, write_runs_rows,
 };
 pub use text::{
     EndMessage, EndSeverity, Since, write_build_project_question, write_duration,

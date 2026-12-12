@@ -17,7 +17,7 @@ s2-graph.workspace = true
 s2-sourcemap.workspace = true
 s2-draft.workspace = true
 s2-lint.workspace = true
-s2-outline = { path = "../s2-outline" }
+s2-outline.workspace = true
 s2-functions.workspace = true
 s2-types.workspace = true
 dbt-yaml.workspace = true

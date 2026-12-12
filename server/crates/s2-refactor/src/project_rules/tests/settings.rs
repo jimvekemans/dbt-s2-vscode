@@ -24,14 +24,6 @@ fn style(rule: StyleRule) -> ProjectRule {
     ProjectRule::Style(rule)
 }
 
-fn messages_of(rules: &crate::project_rules::PlaceRules) -> Vec<String> {
-    rules
-        .problems
-        .iter()
-        .map(|problem| problem.describe())
-        .collect()
-}
-
 #[test]
 fn each_scope_is_a_place_of_its_own() {
     let user = scope(json!({"dbtS2.rules": {"join-type": "off", "coalesce": "off"}}));
@@ -90,8 +82,18 @@ fn disabled_rules_still_turn_rules_off_at_their_scope() {
         [s2_lint::Rule::ChunkJoin, s2_lint::Rule::ShardKey].into()
     );
     let unknown = scope(json!({"dbtS2.lint.disabledRules": ["no-such-rule"]}));
+    // A name that is written like a rule of the project is looked for in every place:
+    // the problem is found once all of them are read.
+    let in_force = RulesInForce::built_in()
+        .then(&read_settings_scope(&unknown, PlaceKind::UserSettings))
+        .finalize();
+    let problems: Vec<String> = in_force
+        .problems()
+        .iter()
+        .map(|problem| problem.describe())
+        .collect();
     assert_eq!(
-        messages_of(&read_settings_scope(&unknown, PlaceKind::UserSettings)),
+        problems,
         [
             "Your user settings: no rule is named `no-such-rule`. The rules are listed by dbt S2: Show Rules."
         ]
@@ -125,8 +127,9 @@ fn a_value_from_the_settings_is_checked_like_the_same_value_from_the_file() {
             "An `avoid_functions` entry needs a `name`.",
         ]
     );
-    let mut from_settings: Vec<String> = place
-        .problems
+    let in_force = RulesInForce::built_in().then(&place).finalize();
+    let mut from_settings: Vec<String> = in_force
+        .problems()
         .iter()
         .map(|problem| problem.describe())
         .collect();
@@ -289,5 +292,15 @@ fn a_settings_file_that_is_not_json_says_its_line() {
     assert_eq!(reason, "expected `:`");
     let missing = read_settings_json(&dir.join("none.json"));
     assert!(matches!(missing, Err(SettingsFileError::Unreadable { .. })));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn settings_json_that_begins_with_a_byte_order_mark_is_read() {
+    let dir = scratch("bom");
+    let file = dir.join("settings.json");
+    write(&file, "\u{feff}{\"dbtS2.style.finalCte\": \"last\"}\n");
+    let read = read_settings_json(&file).expect("read");
+    assert_eq!(read.get("dbtS2.style.finalCte"), Some(&json!("last")));
     let _ = std::fs::remove_dir_all(&dir);
 }

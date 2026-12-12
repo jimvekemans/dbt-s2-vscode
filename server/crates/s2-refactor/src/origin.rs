@@ -1,6 +1,8 @@
 //! Which column a name in a query stands for: followed through `select *` back to
 //! where the name was written.
 
+use std::collections::HashMap;
+
 use s2_catalog::SchemaLookup;
 use s2_graph::ColumnId;
 use s2_lineage::{BaseColumn, Block, BlockId, BlockOutput, InputSource, SymbolKind};
@@ -32,6 +34,7 @@ pub(crate) fn find_star_origin(
     if stops.contains(&star) {
         return Origin::Item(star);
     }
+    let mut walk = Walk::new(world, view, name, stops);
     for block in &view.lineage.shape.blocks {
         let Block::Select(select) = block else {
             continue;
@@ -46,108 +49,139 @@ pub(crate) fn find_star_origin(
             let Some(input) = select.inputs.get(*input) else {
                 continue;
             };
-            if input_supplies(world, view, &input.source, name, stops) {
-                return find_input_origin(world, view, &input.source, name, stops);
+            if let Some(origin) = walk.find_supplied(&input.source) {
+                return origin;
             }
         }
     }
     Origin::Unknown
 }
 
-/// Where the column `name` of this input is written.
-pub(crate) fn find_input_origin(
-    world: &World,
-    view: &RenderView,
-    source: &InputSource,
-    name: &str,
-    stops: &[TextSpan],
-) -> Origin {
-    match source {
-        InputSource::Relation(key) => {
-            let base = BaseColumn {
-                relation: key.clone(),
-                column: name.to_string(),
-            };
-            match world.resolve_column(&base) {
-                Some(column) => Origin::Project(ColumnId::new(&column.node, name)),
-                None => Origin::Unknown,
-            }
-        }
-        InputSource::Block(id) => find_block_origin(world, view, *id, name, stops),
-        InputSource::Opaque => Origin::Unknown,
-    }
+/// One chase of a name through the blocks of a query. A block gives the same answer
+/// each time it is asked, so it is asked once: a chain of `select *` that reads the one
+/// before is as long as the chain, not as long as the walks that can be made through it.
+struct Walk<'a> {
+    world: &'a World<'a>,
+    view: &'a RenderView<'a>,
+    name: &'a str,
+    stops: &'a [TextSpan],
+    /// What each block that was walked returns for the name.
+    walked: HashMap<BlockId, Origin>,
+    /// How many blocks are being walked, one inside the other.
+    depth: usize,
 }
 
-/// Where the column `name` that a block returns is written.
-pub(crate) fn find_block_origin(
-    world: &World,
-    view: &RenderView,
-    block: BlockId,
-    name: &str,
-    stops: &[TextSpan],
-) -> Origin {
-    let shape = &view.lineage.shape;
-    match shape.block(block) {
-        Some(Block::Select(select)) => {
-            for output in &select.outputs {
-                match output {
-                    BlockOutput::Column {
-                        name: written, at, ..
-                    } if same_column(written, name) => {
-                        return match s2_sql::locate_span(&view.compiled, *at) {
-                            Some(item) => Origin::Item(item),
-                            None => Origin::Unknown,
-                        };
+/// A block that reads a block that reads … is followed this deep; a longer chain is
+/// not, and its name is not known.
+const MOST_BLOCK_DEPTH: usize = 200;
+
+impl<'a> Walk<'a> {
+    fn new(
+        world: &'a World<'a>,
+        view: &'a RenderView<'a>,
+        name: &'a str,
+        stops: &'a [TextSpan],
+    ) -> Walk<'a> {
+        Walk {
+            world,
+            view,
+            name,
+            stops,
+            walked: HashMap::new(),
+            depth: 0,
+        }
+    }
+
+    fn find_input(&mut self, source: &InputSource) -> Origin {
+        match source {
+            InputSource::Relation(key) => {
+                let base = BaseColumn {
+                    relation: key.clone(),
+                    column: self.name.to_string(),
+                };
+                match self.world.resolve_column(&base) {
+                    Some(column) => {
+                        Origin::Project(ColumnId::new(&column.node, self.name))
                     }
-                    BlockOutput::Star { input, at } => {
-                        let Some(input) = select.inputs.get(*input) else {
-                            continue;
-                        };
-                        if !input_supplies(world, view, &input.source, name, stops) {
-                            continue;
-                        }
-                        let star = s2_sql::locate_span(&view.compiled, *at);
-                        return match star {
-                            Some(star) if stops.contains(&star) => Origin::Item(star),
-                            _ => find_input_origin(
-                                world,
-                                view,
-                                &input.source,
-                                name,
-                                stops,
-                            ),
-                        };
-                    }
-                    BlockOutput::Column { .. } => {}
+                    None => Origin::Unknown,
                 }
             }
-            Origin::Unknown
+            InputSource::Block(id) => self.find_block(*id),
+            InputSource::Opaque => Origin::Unknown,
         }
-        Some(Block::SetOperation(operation)) => match operation.branches.first() {
-            Some(first) => find_block_origin(world, view, *first, name, stops),
-            None => Origin::Unknown,
-        },
-        _ => Origin::Unknown,
     }
-}
 
-fn input_supplies(
-    world: &World,
-    view: &RenderView,
-    source: &InputSource,
-    name: &str,
-    stops: &[TextSpan],
-) -> bool {
-    match source {
-        InputSource::Relation(key) => world
-            .project
-            .catalog
-            .find_relation(key)
-            .is_some_and(|(_, schema)| schema.find_column(name).is_some()),
-        InputSource::Block(id) => {
-            find_block_origin(world, view, *id, name, stops) != Origin::Unknown
+    /// Where the name is written when the input supplies it: `None` when it does not.
+    fn find_supplied(&mut self, source: &InputSource) -> Option<Origin> {
+        match source {
+            InputSource::Relation(key) => self
+                .world
+                .project
+                .catalog
+                .find_relation(key)
+                .is_some_and(|(_, schema)| schema.find_column(self.name).is_some())
+                .then(|| self.find_input(source)),
+            InputSource::Block(id) => {
+                Some(self.find_block(*id)).filter(|origin| *origin != Origin::Unknown)
+            }
+            InputSource::Opaque => None,
         }
-        InputSource::Opaque => false,
+    }
+
+    fn find_block(&mut self, block: BlockId) -> Origin {
+        if let Some(walked) = self.walked.get(&block) {
+            return walked.clone();
+        }
+        if self.depth >= MOST_BLOCK_DEPTH {
+            return Origin::Unknown;
+        }
+        self.depth += 1;
+        let origin = self.walk_block(block);
+        self.depth -= 1;
+        self.walked.insert(block, origin.clone());
+        origin
+    }
+
+    fn walk_block(&mut self, block: BlockId) -> Origin {
+        let view = self.view;
+        match view.lineage.shape.block(block) {
+            Some(Block::Select(select)) => {
+                for output in &select.outputs {
+                    match output {
+                        BlockOutput::Column {
+                            name: written, at, ..
+                        } if same_column(written, self.name) => {
+                            return match s2_sql::locate_span(&view.compiled, *at) {
+                                Some(item) => Origin::Item(item),
+                                None => Origin::Unknown,
+                            };
+                        }
+                        BlockOutput::Star { input, at } => {
+                            let Some(input) = select.inputs.get(*input) else {
+                                continue;
+                            };
+                            let Some(origin) = self.find_supplied(&input.source) else {
+                                continue;
+                            };
+                            let star = s2_sql::locate_span(&view.compiled, *at);
+                            return match star {
+                                Some(star) if self.stops.contains(&star) => {
+                                    Origin::Item(star)
+                                }
+                                _ => origin,
+                            };
+                        }
+                        BlockOutput::Column { .. } => {}
+                    }
+                }
+                Origin::Unknown
+            }
+            Some(Block::SetOperation(operation)) => match operation.branches.first() {
+                Some(first) => self.find_block(*first),
+                None => Origin::Unknown,
+            },
+            _ => Origin::Unknown,
+        }
     }
 }
 

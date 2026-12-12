@@ -204,12 +204,11 @@ fn read_statement_region<'t>(
 ) -> Option<(Vec<&'t Tok>, usize)> {
     let place = routine.find_place(tokens[index].span.start)?;
     let statement = place.statement?;
-    let region: Vec<&Tok> = tokens
-        .iter()
-        .filter(|token| {
-            statement.start <= token.span.start && token.span.start < statement.end
-        })
-        .collect();
+    // The tokens are in the order of the text: the statement's are found, not filtered
+    // out of all of them for every word.
+    let first = tokens.partition_point(|token| token.span.start < statement.start);
+    let last = tokens.partition_point(|token| token.span.start < statement.end);
+    let region: Vec<&Tok> = tokens[first..last].iter().collect();
     let position = region
         .iter()
         .position(|token| token.span == tokens[index].span)?;
@@ -808,9 +807,9 @@ fn read_reference_kind(tokens: &[Tok], index: usize) -> Option<RoutineReferenceK
 
 /// The places of `text` that name the routine called `name`; Jinja blanked.
 pub fn find_routine_references(text: &str, name: &str) -> RoutineReferences {
-    let last = name.rsplit('.').next().unwrap_or(name);
+    let last = last_part(name);
     let mut found = RoutineReferences::default();
-    let file = read_routine_file_of(text);
+    let file = crate::read_routine_file(text);
     let definitions: Vec<usize> = file
         .routines()
         .filter(|routine| same_name(last_part(&routine.name), last))
@@ -851,10 +850,6 @@ pub fn find_routine_references(text: &str, name: &str) -> RoutineReferences {
         }
     }
     found
-}
-
-fn read_routine_file_of(text: &str) -> RoutineFile {
-    crate::read_routine_file(text)
 }
 
 fn last_part(name: &str) -> &str {

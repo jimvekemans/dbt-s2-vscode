@@ -17,6 +17,7 @@ use super::import_call::{
 };
 use super::messages::plain_line;
 use super::model_text::{Model, RenderRead, Slot, SlotKind, Spot};
+use super::options::{ImportOrder, MaterializeHint};
 use super::outline::{describe_relation, find_import_relation};
 use super::place::{Finding, Place, PlacedFix};
 use super::project_file::ImportStyle;
@@ -55,7 +56,7 @@ enum Head {
     /// CTEs: before the first CTE or before the query.
     Ctes(Slot),
     /// Entries added to the call that is there.
-    Entries { list: ListShape, indent_at: usize },
+    Entries { list: ListShape },
     /// A call that is not there yet.
     NewCall {
         plan: NewCall,
@@ -141,7 +142,8 @@ pub(crate) fn find_imports_first(model: &Model) -> Vec<Place> {
             *plan = Plan::Refused(reason);
         }
     }
-    let entries = gather_new_entries(&reads, &plans, &moving, &call_imports);
+    let entries =
+        gather_new_entries(&reads, &plans, &moving, &call_imports, style.order);
     let moved: Vec<usize> = match &written {
         Some(ctes) => moving
             .iter()
@@ -197,8 +199,11 @@ pub(crate) fn find_imports_first(model: &Model) -> Vec<Place> {
                     edits.extend(write_import(
                         model,
                         head,
-                        &read.input,
-                        &read.tag_text,
+                        ImportToWrite {
+                            name,
+                            input: &read.input,
+                            tag_text: &read.tag_text,
+                        },
                         order,
                     ));
                     let import = Introduced::Import {
@@ -233,7 +238,7 @@ fn to_place(model: &Model, item: Left) -> Place {
 fn left_place(model: &Model, offset: usize, reason: String) -> Place {
     Place {
         finding: Finding::NoHint,
-        rule: StyleRule::ImportsFirst,
+        rule: StyleRule::ImportsFirst.into(),
         shown_at: None,
         line: model.line_of(offset),
         what: String::new(),
@@ -257,7 +262,7 @@ fn made_place(
 ) -> Place {
     Place {
         finding: Finding::Hint,
-        rule: StyleRule::ImportsFirst,
+        rule: StyleRule::ImportsFirst.into(),
         shown_at: Some(read.tag),
         line: model.line_of(read.tag.start),
         what: format!(
@@ -458,6 +463,23 @@ enum Plan {
     Refused(String),
 }
 
+/// The name of the CTE that imports the input: the project's `imports.cte_names` for
+/// CTEs; the macro of the project names its own.
+fn name_import(model: &Model, input: &Input) -> String {
+    let imports = &model.settings.imports;
+    if imports.style == ImportStyle::Macro {
+        return input.name().to_string();
+    }
+    let (pattern, source) = match input {
+        Input::Ref(_) => (&imports.cte_names.reference, ""),
+        Input::Source { source, .. } => (&imports.cte_names.source, source.as_str()),
+    };
+    pattern
+        .replace("{model}", input.name())
+        .replace("{table}", input.name())
+        .replace("{source}", source)
+}
+
 /// `freed`: the names (in lower case) and relations of the import CTEs that become
 /// entries of the call; such a name is not taken for an import of that relation.
 fn plan_reads(
@@ -478,7 +500,7 @@ fn plan_reads(
             plans.push(Plan::Existing(import.called.clone()));
             continue;
         }
-        let name = read.input.name().to_string();
+        let name = name_import(model, &read.input);
         if !is_plain_name(&name) {
             plans.push(Plan::Refused(format!(
                 "`{}` has no plain name that a CTE can have: dbt S2 does not write an import for it",
@@ -571,7 +593,6 @@ fn find_head(
         let head = match (macro_name, call) {
             (Some(_), Some((_, Ok(Some(known))))) => Ok(Head::Entries {
                 list: known.list.clone(),
-                indent_at: known.tag.start,
             }),
             (Some(name), _) => find_new_call_head(model, render, name, ctes_left),
             (None, _) => find_cte_head(model, render),
@@ -593,7 +614,7 @@ fn find_head(
 fn same_head(a: &Head, b: &Head) -> bool {
     match (a, b) {
         (Head::Ctes(a), Head::Ctes(b)) => a == b,
-        (Head::Entries { list: a, .. }, Head::Entries { list: b, .. }) => a == b,
+        (Head::Entries { list: a }, Head::Entries { list: b }) => a == b,
         (Head::NewCall { span: a, .. }, Head::NewCall { span: b, .. }) => a == b,
         _ => false,
     }
@@ -713,25 +734,42 @@ fn find_new_call_head(
     }
 }
 
-/// The edits that write the import of `input`, as `tag_text` reads it.
+/// An import to write: the name it has, the input and the tag that reads it.
+struct ImportToWrite<'i> {
+    name: &'i str,
+    input: &'i Input,
+    tag_text: &'i str,
+}
+
+/// The edits that write the import, as its tag reads the input.
 fn write_import(
     model: &Model,
     head: &Head,
-    input: &Input,
-    tag_text: &str,
+    import: ImportToWrite,
     order: usize,
 ) -> Vec<Rewrite> {
+    let ImportToWrite {
+        name,
+        input,
+        tag_text,
+    } = import;
     match head {
         Head::Ctes(slot) => {
             let unit = &model.file.indent;
+            let hint = match model.settings.imports.materialize {
+                MaterializeHint::Plain => String::new(),
+                MaterializeHint::Off => {
+                    format!("{} ", model.word("with (materialize = off)"))
+                }
+            };
             let body = format!(
-                "{}{unit}{} * {} {}",
+                "{}{unit}{} {hint}* {} {}",
                 slot.indent,
                 model.word("select"),
                 model.word("from"),
                 tag_text
             );
-            let text = model.describe_cte(input.name(), &body, &slot.indent);
+            let text = model.describe_cte(name, &body, &slot.indent);
             let chain = model.chain_of(slot, order);
             vec![Rewrite::chained(
                 TextSpan::new(slot.at, slot.at),
@@ -739,9 +777,8 @@ fn write_import(
                 chain,
             )]
         }
-        Head::Entries { list, indent_at } => {
+        Head::Entries { list } => {
             let entry = write_entry(&model.settings.imports, input);
-            let _ = indent_at;
             add_entries(model.template, list, &[(order, entry)], |at| {
                 model.indent_at(at)
             })
@@ -872,6 +909,9 @@ fn settle_names(
 struct NewEntry {
     relation: String,
     position: usize,
+    /// The name its import has, for the alphabetical order.
+    name: String,
+    is_source: bool,
 }
 
 /// The inputs the call gets, in the order they stand in the file: the import CTEs that
@@ -881,15 +921,18 @@ fn gather_new_entries(
     plans: &[Plan],
     moving: &[&HandImport],
     call_imports: &[(String, String)],
+    order: ImportOrder,
 ) -> Vec<NewEntry> {
     let mut entries: Vec<NewEntry> = Vec::new();
     let from_reads = reads
         .iter()
         .zip(plans)
         .filter_map(|(read, plan)| match plan {
-            Plan::New { relation, .. } => Some(NewEntry {
+            Plan::New { name, relation } => Some(NewEntry {
                 relation: relation.clone(),
                 position: read.tag.start,
+                name: name.to_lowercase(),
+                is_source: matches!(read.input, Input::Source { .. }),
             }),
             _ => None,
         });
@@ -903,9 +946,19 @@ fn gather_new_entries(
         .map(|import| NewEntry {
             relation: import.relation.clone(),
             position: import.def.start,
+            name: import.input.name().to_lowercase(),
+            is_source: matches!(import.input, Input::Source { .. }),
         });
     let mut all: Vec<NewEntry> = from_reads.chain(from_ctes).collect();
-    all.sort_by_key(|entry| entry.position);
+    match order {
+        ImportOrder::FirstUse => all.sort_by_key(|entry| entry.position),
+        ImportOrder::Alphabetical => {
+            all.sort_by(|a, b| (&a.name, a.position).cmp(&(&b.name, b.position)))
+        }
+        ImportOrder::SourcesFirst => {
+            all.sort_by_key(|entry| (!entry.is_source, entry.position))
+        }
+    }
     for entry in all {
         if !entries.iter().any(|known| known.relation == entry.relation) {
             entries.push(entry);
@@ -1014,9 +1067,16 @@ fn convert_hand_imports(model: &Model, conversion: &Conversion) -> Vec<Place> {
                     .iter()
                     .position(|relation| *relation == import.relation)
                     .unwrap_or(0);
-                for rewrite in
-                    write_import(model, head, &import.input, &import.tag_text, order)
-                {
+                for rewrite in write_import(
+                    model,
+                    head,
+                    ImportToWrite {
+                        name: import.input.name(),
+                        input: &import.input,
+                        tag_text: &import.tag_text,
+                    },
+                    order,
+                ) {
                     if !edits.contains(&rewrite) {
                         edits.push(rewrite);
                     }
@@ -1033,7 +1093,7 @@ fn convert_hand_imports(model: &Model, conversion: &Conversion) -> Vec<Place> {
         .collect();
     vec![Place {
         finding: Finding::Hint,
-        rule: StyleRule::ImportsFirst,
+        rule: StyleRule::ImportsFirst.into(),
         shown_at: Some(first.name_at),
         line: model.line_of(first.name_at.start),
         what: format!(

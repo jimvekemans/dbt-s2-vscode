@@ -337,33 +337,42 @@ Compiles the project offline, then reads each model as dbt S2: Refactor File doe
 editor, and prints what it would do: the places it would change per rule, the places it
 would leave as they were and why, and the places that are yours to decide. Every change
 is proven first, as in the editor. No connection is made, and nothing is written but
-what --out asks for. The rules are the editor's, except the user's own settings: `rules:`
-and `style:` in dbt_s2.yml next to dbt_project.yml (its problems are printed first and do
-not stop the run), the six rule settings of .vscode/settings.json (--settings names another
-file, or `none`; the more specific place wins, and `dbt-s2 rules` says which named what), and
-a model's `meta: {dbt_s2: {allow: [...]}}` hold here too. The first line says which places
-were read: `Rules: built in, dbt_s2.yml`. How the warehouse converts values is read from the
+what --out asks for. The rules are the editor's, except the user's own settings: `extends:`,
+`rules:` and `style:` in dbt_s2.yml next to dbt_project.yml (its problems are printed first
+and do not stop the run), the settings of .vscode/settings.json that name rules and values
+(`dbtS2.rules` and every `dbtS2.style.*`; --settings names another file, or `none`; the more
+specific place wins, and `dbt-s2 rules` says which named what), and a model's
+`meta: {dbt_s2: {allow: [...]}}` hold here too. That includes the rules the project defines
+(`style.custom_rules`, `function_renames`, `type_renames`), which are proven as the built-in
+ones are. The first line says which places were read: `Rules: built in, dbt_s2.yml`. How the warehouse converts values is read from the
 columns kept by dbt-s2 sync or the editor (--warehouse-columns kept); without them a cast to
 a date or a time is left to you.
 
 Text: one line per model that has something, with a line below it for the places
-changed per rule, one for each place left (with its reason) and one for each place to
-decide; then the totals: models per outcome, places per rule, places left per kind of
-reason, places to decide, and the time. A model with nothing to say is not listed. The
+changed per rule (a second line, `project`, for those the project's own rules changed),
+one for each place left (with its reason) and one for each place to
+decide; then the totals: models per outcome, places per rule (the project's own rules
+apart, under `By project-defined rules`), places left per kind of reason, places to decide,
+and the time. A model with nothing to say is not listed. The
 line of a place left or to decide is a line of the model after its changes (the text
 --out writes), not of the file on disk; a line under the totals says so whenever a model
 that changes lists such a place.
 
 --format json prints one object:
   rules_from     the places read, as the first line of the text says them
-  problems       the problems of dbt_s2.yml and of the settings: file, line, column,
-                 message
+  problems       the problems of dbt_s2.yml, of the files it extends and of the settings:
+                 place, file, line, column, message (the same in dbt-s2 rules and lint)
   load_problems  files of the project that did not load, the same way
+  write_failures the models --out did not write: path, reason (an empty list without
+                 --out)
   models         per model: path, outcome (changed, nothing, nothing_proven,
-                 does_not_compile, failed), changed (places per rule), left (rule,
-                 line, class, reason), decide (rule, line, what), reason (why nothing
-                 was made of the model, else null), ms
-  totals         models (per outcome), places (per rule), left (per kind of reason:
+                 does_not_compile, failed), changed (places per rule),
+                 changed_by_project_rules (those of changed that the project's own
+                 rules made), left (rule, line, class, reason), decide (rule, line,
+                 what), reason (why nothing was made of the model, else null), ms
+  totals         models (per outcome), places (per rule), places_by_project_rules
+                 (those of places that the project's own rules made), left (per kind
+                 of reason:
                  jinja_block, macro_call, not_in_file, proof_failed, rule_refuses),
                  decide (per rule), load_problems, load_ms, ms
   The line of a place in left and decide is a line of the model after its changes (the
@@ -374,6 +383,11 @@ that changes lists such a place.
 the project, also through `..` or a link (inside it, the models written there would be
 read as the project's own); it is made when missing. A model whose path leaves the
 project's folders is not written, and a line says so. Without --out nothing is written.
+Each file is written whole or not at all (a temporary file in its folder, then a rename).
+The text is the one each model was proven on, not the file as it is when it is written. A
+model that cannot be written is told on the error output, with the reason, and listed in
+write_failures of the JSON; the other models are still written, the report is printed as
+always, and the exit code is 1.
 
 --threads reads that many models at once. The engine that turns Jinja into SQL takes
 one model at a time, so more threads help with the rest: finding and proving. A crash
@@ -400,20 +414,32 @@ the problems of dbt_s2.yml and of the settings. The project need not compile; no
 is connected and nothing is written.
 
 A rule takes its state from the most specific place that names it, and so does each
-value, whole: built in, then `rules:` and `style:` in dbt_s2.yml (or dbt_s2.yaml,
-dbt-s2.yml, dbt-s2.yaml: the first that is there), then the six rule settings of
+value, whole: built in, then `extends:`, `rules:` and `style:` in dbt_s2.yml (or
+dbt_s2.yaml, dbt-s2.yml, dbt-s2.yaml: the first that is there), then the settings of
 .vscode/settings.json in the project, else in the first folder above it, up to the
 one that holds .git (--settings <file> names another file, `none` reads none). The
-settings are dbtS2.rules, dbtS2.style.finalCte, dbtS2.style.imports,
-dbtS2.style.removeCommentsStartingWith, dbtS2.style.avoidFunctions and the deprecated
-dbtS2.lint.disabledRules; nothing else is taken from the file. Your user settings in
+settings are dbtS2.rules, every dbtS2.style.* (dbtS2.style.extends and
+dbtS2.style.customRules among them) and the deprecated dbtS2.lint.disabledRules; nothing
+else is taken from the file, and each is read as the editor reads it. A pack that
+`extends` names is a preset (singlestore, dbt-labs, ansi-sql, minimal) or a YAML file
+inside the repository; what the file itself names wins over it. Your user settings in
 VS Code are not read here, so the editor can differ from this by them alone.
 
 The first line says which places were read, `Rules: built in, dbt_s2.yml`. With
 --format json one object: rules_from, rules (rule, group, state, named_by, others),
-values (value, in_force, named_by, others) and problems (place, file, line, message);
-`others` are the less specific places that said something else, `line` is the line in
-dbt_s2.yml, else null.
+values (value, in_force, named_by, others), extends (scope, entry, kind: preset or
+file), custom_rules (rule, state, named_by, defined_in, others, mode, summary, match,
+replace, where, because) and problems (place, file, line, column, message); `others` are
+the less specific places that said something else, `line` is the line in dbt_s2.yml,
+else null. In custom_rules, named_by is the place that said the rule's state (on, off),
+and defined_in the place of the value of `style:` that defines the rule: they differ when
+the workspace's settings turn off a rule the project file writes. A problem of a file
+that `extends:` names has the place `extended_file` and that file by its number as its
+file, `extended file 1, line 4`, with no line.
+A value that is a setting of the expanded house style (not_equal, alias_as, sql_case,
+and the rest) has in_force as the line that the text shows. custom_rules lists the
+rules the project defines, `function_renames` and `type_renames` lowered to rules
+included, under the id the text shows; `rules:` names them like any other rule.
 
 Exit codes:
   0  printed
@@ -650,7 +676,9 @@ pub struct Cli {
     pub project_dir: PathBuf,
 
     /// Output as human-readable text or as JSON; only trace, impact, corpus, lint,
-    /// chunks, style, rules and sweep write JSON
+    /// chunks, style, rules and sweep write JSON. With --format json, standard output is
+    /// one JSON object when the command has a report, and empty when it has none; the
+    /// reason is on standard error, with exit code 1 or 2
     #[arg(long, env = "DBT_S2_FORMAT", global = true, default_value = "text")]
     pub format: OutputFormat,
 
@@ -1170,8 +1198,8 @@ fn parse_settings(value: &str) -> Result<SettingsArg, String> {
 pub struct SettingsArgs {
     /// The settings file the workspace's rules are read from, or `none` for no file
     /// (default: .vscode/settings.json of the project, else the first one in a folder
-    /// above it, up to the folder that holds .git). Only the six rule settings are
-    /// taken from it
+    /// above it, up to the folder that holds .git). Only the settings that name rules and
+    /// values (`dbtS2.rules`, `dbtS2.style.*`) are taken from it
     #[arg(long, value_name = "FILE|none", value_parser = parse_settings)]
     pub settings: Option<SettingsArg>,
 }
@@ -1665,7 +1693,13 @@ impl Command {
     }
 }
 
-/// Commands that print text only, and what they print.
+/// The commands that write JSON with `--format json`; every other one is refused it on
+/// the command line (`lineage` always writes it). `help` is clap's own.
+const JSON_COMMANDS: [&str; 9] = [
+    "trace", "impact", "corpus", "lint", "chunks", "style", "rules", "sweep", "lineage",
+];
+
+/// Commands that print text only, and what they print: told in the refusal.
 const TEXT_ONLY: [(&str, &str); 5] = [
     ("diagnose", "one line per problem"),
     ("hover", "the card as Markdown"),
@@ -1678,8 +1712,7 @@ const TEXT_ONLY: [(&str, &str); 5] = [
 ];
 
 /// What the command line says; `--format json` on the command line is refused where
-/// the command prints text only (an environment variable meant for other commands is
-/// not).
+/// the command writes no JSON (an environment variable meant for other commands is not).
 pub fn read_arguments<I, T>(arguments: I) -> Result<Cli, clap::Error>
 where
     I: IntoIterator<Item = T>,
@@ -1695,15 +1728,19 @@ where
     let asked_on_command_line = [given, &matches]
         .iter()
         .any(|found| found.value_source("format") == Some(ValueSource::CommandLine));
-    let text_only = TEXT_ONLY.iter().find(|(command, _)| *command == name);
     if asked_on_command_line
         && cli.format == OutputFormat::Json
-        && let Some((_, prints)) = text_only
+        && name != "help"
+        && !JSON_COMMANDS.contains(&name)
     {
+        let prints = TEXT_ONLY
+            .iter()
+            .find(|(command, _)| *command == name)
+            .map_or_else(String::new, |(_, prints)| format!(": it prints {prints}"));
         return Err(command.error(
             clap::error::ErrorKind::ArgumentConflict,
             format!(
-                "`dbt-s2 {name}` does not write JSON: it prints {prints}. \
+                "`dbt-s2 {name}` does not write JSON{prints}. \
                  `--format json` is for trace, impact, corpus, lint, chunks, style, rules and sweep."
             ),
         ));
@@ -1949,6 +1986,7 @@ mod tests {
             "rules_from ",
             "problems ",
             "load_problems",
+            "write_failures",
             "models ",
             "totals ",
             "changed, nothing, nothing_proven,",
@@ -1976,6 +2014,42 @@ mod tests {
     }
 
     #[test]
+    fn style_and_rules_help_say_what_the_house_rules_added() {
+        let help_of = |name: &str| {
+            let mut sub = Cli::command().find_subcommand(name).unwrap().clone();
+            sub.render_long_help().to_string()
+        };
+        let style = help_of("style");
+        for expected in [
+            "extends:",
+            "style.custom_rules",
+            "By project-defined rules",
+            "changed_by_project_rules",
+            "places_by_project_rules",
+        ] {
+            assert!(
+                style.contains(expected),
+                "dbt-s2 style --help lacks {expected}"
+            );
+        }
+        let rules = help_of("rules");
+        for expected in [
+            "dbtS2.style.extends",
+            "dbtS2.style.customRules",
+            "extends (scope, entry, kind: preset or",
+            "custom_rules (rule, state, named_by, defined_in, others, mode, summary, match,",
+            "singlestore, dbt-labs, ansi-sql, minimal",
+        ] {
+            let flat =
+                |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
+            assert!(
+                flat(&rules).contains(&flat(expected)),
+                "dbt-s2 rules --help lacks {expected}"
+            );
+        }
+    }
+
+    #[test]
     fn rules_help_documents_the_places_the_json_fields_and_the_exit_codes() {
         let mut rules = Cli::command().find_subcommand("rules").unwrap().clone();
         let help = rules.render_long_help().to_string();
@@ -1991,7 +2065,7 @@ mod tests {
             "Your user settings in",
             "rules_from, rules (rule, group, state, named_by, others)",
             "values (value, in_force, named_by, others)",
-            "problems (place, file, line, message)",
+            "problems (place, file, line, column, message)",
             "Exit codes:",
             "0  printed",
             "1  a settings file that cannot be read",
@@ -2229,6 +2303,31 @@ mod tests {
             argv.extend(&arguments);
             argv.extend(["--format", "text"]);
             assert!(read_arguments(&argv).is_ok(), "{argv:?}");
+        }
+        // Every other command is refused it too, not only the ones that say what they print.
+        for argv in [
+            vec!["dbt-s2", "runs", "--project", ".", "--format", "json"],
+            vec!["dbt-s2", "ping", "--project", ".", "--format", "json"],
+            vec!["dbt-s2", "sync", "--project", ".", "--format", "json"],
+            vec!["dbt-s2", "--format", "json", "runs"],
+        ] {
+            let error = read_arguments(&argv).unwrap_err();
+            assert_eq!(
+                error.kind(),
+                clap::error::ErrorKind::ArgumentConflict,
+                "{argv:?}"
+            );
+            assert!(
+                error
+                    .to_string()
+                    .contains("does not write JSON. `--format json` is for"),
+                "{argv:?}: {error}"
+            );
+        }
+        let mut root = Cli::command();
+        root.build();
+        for name in JSON_COMMANDS {
+            assert!(root.find_subcommand(name).is_some(), "{name} is no command");
         }
         for argv in [
             vec!["dbt-s2", "lint", "--project", ".", "--format", "json"],

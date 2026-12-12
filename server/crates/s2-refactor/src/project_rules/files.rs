@@ -6,9 +6,12 @@ use std::path::Path;
 
 use s2_sql::TextSpan;
 
+use super::extends::{NotReadBecause, find_repository_boundary, read_file_inside};
+use super::layers::ExtendsRoot;
 use super::model::{Place, ProjectFileName, RulesProblem};
 use crate::style::{
-    MAX_FILE_BYTES, ProjectFile, ProjectFileProblem, read_project_file_named, too_big,
+    MAX_FILE_BYTES, ProjectFile, ProjectFileProblem, is_too_big_or_deep,
+    read_project_file_extending, read_project_file_named, too_big,
 };
 
 /// The project file of a folder as it is on disk.
@@ -63,22 +66,33 @@ pub fn read_project_file_in(dir: &Path) -> ProjectFileRead {
     let Some((first, others)) = found.split_first() else {
         return ProjectFileRead::default();
     };
-    let path = dir.join(first.as_str());
-    let size = std::fs::metadata(&path).map_or(0, |found| found.len());
-    // The size is known before the text is read: a file too big is not read at all.
-    let (text, mut file) = if size > MAX_FILE_BYTES as u64 {
-        let message = too_big(first.as_str(), size as usize, MAX_FILE_BYTES);
-        (String::new(), file_with_one_problem(*first, message))
-    } else {
-        match std::fs::read_to_string(&path) {
-            Ok(text) => {
-                let file = read_project_file_named(*first, &text);
-                (text, file)
-            }
-            Err(error) => {
-                let message = format!("cannot read {}: {error}", first.as_str());
-                (String::new(), file_with_one_problem(*first, message))
-            }
+    // The file is read as `extends:` reads a file: where its links lead must be inside
+    // the repository, and no more than a project file is read from it.
+    let boundary = find_repository_boundary(dir);
+    let read =
+        read_file_inside(&boundary, dir, Path::new(first.as_str()), MAX_FILE_BYTES);
+    let (text, mut file) = match read {
+        Ok(text) => {
+            let root = ExtendsRoot::of_project(dir);
+            let file = read_project_file_extending(*first, &text, &root);
+            (text, file)
+        }
+        Err(NotReadBecause::TooBig(path)) => {
+            let size = std::fs::metadata(path)
+                .map_or(MAX_FILE_BYTES as u64 + 1, |found| found.len());
+            let message = too_big(first.as_str(), size as usize, MAX_FILE_BYTES);
+            (String::new(), file_with_one_problem(*first, message))
+        }
+        Err(NotReadBecause::Leaves) => {
+            let message = format!(
+                "{} leaves the repository (it is a link to a file outside it), so it is not read",
+                first.as_str()
+            );
+            (String::new(), file_with_one_problem(*first, message))
+        }
+        Err(NotReadBecause::Unreadable(reason)) => {
+            let message = format!("cannot read {}: {reason}", first.as_str());
+            (String::new(), file_with_one_problem(*first, message))
         }
     };
     let not_read = describe_not_read(dir, *first, others);
@@ -148,8 +162,14 @@ fn describe_not_read(
 /// The project's `name` in `dbt_project.yml` when it is a plain name, else the folder's
 /// name: what the texts call the project.
 pub fn read_project_name(dir: &Path) -> String {
-    let named = std::fs::read_to_string(dir.join("dbt_project.yml"))
-        .ok()
+    // Read as the project file is: inside the repository, no more than a project file, and
+    // not a text whose anchors and aliases would be copied many times over.
+    let boundary = find_repository_boundary(dir);
+    let text =
+        read_file_inside(&boundary, dir, Path::new("dbt_project.yml"), MAX_FILE_BYTES)
+            .ok()
+            .filter(|text| !is_too_big_or_deep(ProjectFileName::DbtS2Yml, text));
+    let named = text
         .and_then(|text| dbt_yaml::from_str::<dbt_yaml::Value>(&text).ok())
         .and_then(|value| match value.get("name") {
             Some(dbt_yaml::Value::String(name, _)) => Some(name.clone()),

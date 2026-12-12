@@ -27,6 +27,12 @@ pub fn explain_style_rule(rule: StyleRule) -> String {
         StyleRule::UnionDistinct => UNION_DISTINCT,
         StyleRule::AvoidFunction => AVOID_FUNCTION,
         StyleRule::CastFunction => CAST_FUNCTION,
+        StyleRule::OuterJoin => OUTER_JOIN,
+        StyleRule::RedundantElseNull => REDUNDANT_ELSE_NULL,
+        StyleRule::OrderDirection => ORDER_DIRECTION,
+        StyleRule::CountStar => COUNT_STAR,
+        StyleRule::KeywordCase => KEYWORD_CASE,
+        StyleRule::IsNullOperator => IS_NULL_OPERATOR,
     };
     let proof = match rule.kind() {
         super::RuleKind::Structure if has_tree_proof(rule) => {
@@ -52,12 +58,12 @@ pub fn explain_style_rule(rule: StyleRule) -> String {
              type of every result is known and of a type SingleStore was asked about; live, \
              SingleStore gives the types of the model before and after."
         }
-        super::RuleKind::Decide if StyleRule::DECIDABLE.contains(&rule) => &format!(
+        super::RuleKind::Decide if StyleRule::can_be_decided(rule) => &format!(
             "Refactor File changes it only when the project has decided so: `{}: fix` \
              under `rules:` in dbt_s2.yml, or in the setting `dbtS2.rules`. It then makes \
-             the fix as a step of its own, \
-             proven as the light bulb's fix is (the same query once both spellings are \
-             written one way, then the same columns from the same inputs), and \
+             the fix as a step of its own. How it is proven: as the light bulb's fix is \
+             (the same query once both spellings are written one way, then the same \
+             columns from the same inputs), and \
              the report lists it apart, with the case in which it changes what the model \
              returns. Otherwise the finding says what differs, and the light bulb offers \
              the edit with a title that says what changes.",
@@ -169,7 +175,7 @@ const QUALIFY_COLUMNS: Parts = (
     "In a select that reads more than one input, every column carries the name or alias of its input.",
     "A reader sees where each column comes from, and a column added to one input cannot make another ambiguous.",
     "Run Refactor File.",
-    "a column whose input is not known for certain; a name beside an input whose columns are not all known (a source without declared columns), or read in a subquery where it may belong to the query around it; a name in `group by` or `having` that is also an alias of the select; a column inside a Jinja block, or one that a macro call writes. Names in `order by` are not qualified.",
+    "a column whose input is not known for certain; a name beside an input whose columns are not all known (a source without declared columns), or read in a subquery where it may belong to the query around it; a name in `group by` or `having` that is also an alias of the select; a column inside a Jinja block, or one that a macro call writes. Names in `order by` are not qualified, unless `style.qualify_columns.order_by` is `qualify`; a select that reads one input is left, unless `style.qualify_columns.scope` is `always`.",
 );
 
 const CASE_OVER_IF: Parts = (
@@ -218,7 +224,7 @@ const UNION_DISTINCT: Parts = (
     "`union` with neither `all` nor `distinct` removes duplicate rows.",
     "The price of removing them is paid without being asked for, and a reader cannot tell whether it was meant.",
     "Write `union all` to keep the duplicates, or `union distinct` to say that they go. The light bulb offers both.",
-    "this rule only finds; a project that wants plain `union` switches it off in dbt_s2.yml.",
+    "this rule only finds, and a project that wants plain `union` switches it off in dbt_s2.yml; a project that has said which one it wants (`style.union_distinct: all` or `distinct`) can decide `union-distinct: fix`, and Refactor File then writes that one. Writing `union all` where `union` was keeps the duplicate rows `union` removed, so it can return more rows: nothing proves that the rows stay the same, and the project takes that decision.",
 );
 
 const AVOID_FUNCTION: Parts = (
@@ -244,4 +250,46 @@ const CAST_FUNCTION: Parts = (
     "The two spellings can return another value for the same input, and a model that moves to the operator changes without anyone having decided it.",
     "Write `x :> t'` where the finding offers it and the difference does not matter for your data, or leave the cast. A project that has decided to accept the difference writes `cast-function: fix` under `rules:` in dbt_s2.yml, and Refactor File then writes it.",
     "this rule only finds; where no type after `:>` is worth offering, the finding says why and there is no edit.",
+);
+
+const OUTER_JOIN: Parts = (
+    "`left`, `right` and `full` joins are written as the project spells them: `left join`, or `left outer join` when `style.outer_join` is `explicit`.",
+    "One spelling of an outer join keeps the models alike, and `outer` is noise to some readers and a help to others.",
+    "Write the spelling the project chose. Refactor File does it for the whole file.",
+    "never, apart from a place that Jinja or a macro writes.",
+);
+
+const REDUNDANT_ELSE_NULL: Parts = (
+    "`else null` at the end of a `case` is left out: a `case` with no `else` returns null already.",
+    "The branch says nothing the `case` does not say, and it hides the branches that matter.",
+    "Leave `else null` out, or write it when `style.else_null` is `explicit`.",
+    "never, apart from a place that Jinja or a macro writes.",
+);
+
+const ORDER_DIRECTION: Parts = (
+    "`asc` in an `order by` is left out, or written, as `style.order_direction` says. `desc` is never touched.",
+    "`asc` is the direction an `order by` has when none is written, so one spelling keeps the models alike.",
+    "Write the direction as the project chose.",
+    "never, apart from a place that Jinja or a macro writes.",
+);
+
+const COUNT_STAR: Parts = (
+    "`count(1)` and `count(*)` are written as `style.count_star` says.",
+    "The two count the same rows; one spelling keeps the models alike.",
+    "Write the spelling the project chose.",
+    "`count(x)` of a column, which skips nulls, and `count(distinct …)` are never touched.",
+);
+
+const KEYWORD_CASE: Parts = (
+    "SQL keywords are written in the case that `style.sql_case.keywords` names.",
+    "A model whose keywords are of one case is easier to read.",
+    "Write the keywords in the case the project chose.",
+    "never, apart from text in a string or a comment, and a place that Jinja or a macro writes.",
+);
+
+const IS_NULL_OPERATOR: Parts = (
+    "`x = null` and `x != null` are never true, whatever `x` is.",
+    "The author means `is null` or `is not null`, and the model returns no row where it should.",
+    "Write `is null` or `is not null`. The light bulb offers it.",
+    "a `null` on the left (`null = x`), which is found and has no edit, and a place that Jinja or a macro writes. This rule only finds, unless the project has decided `is-null-operator: fix`.",
 );

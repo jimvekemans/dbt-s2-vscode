@@ -235,7 +235,14 @@ fn read_style(
         return s2_refactor::StyleFindings::default();
     }
     let options = state.options(s2_refactor::Connectivity::Offline);
-    s2_refactor::find_style_findings(node, lineage, catalog, project, text, &options)
+    s2_refactor::find_style_findings(&s2_refactor::StyleFindingsRequest {
+        node,
+        lineage,
+        catalog,
+        project,
+        template: text,
+        options,
+    })
 }
 
 /// The saved node with the renders of `text`, and the failures of the variants that
