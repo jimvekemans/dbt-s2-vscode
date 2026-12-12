@@ -1,0 +1,78 @@
+Rules: built in, dbt_s2.yml
+
+Each rule takes its state from the most specific place that names it:
+built in, then dbt_s2.yml.
+
+Style rules that Refactor File writes
+  not-equal            on   built in                  `<>` is written `!=`
+  alias-as             on   built in                  an alias is introduced with `as`
+  join-type            on   built in                  `join` is written `inner join`
+  cast-operator        on   built in                  `cast(x as t)` and `convert(x, t)` are written `x :> t` where `t` is `date`, `datetime` or `time`, from conversion level 7.0 (a `time`: 8.0) and for a value whose type is known and is no decimal with a fraction, float, double or bit, and `x :> varchar(n)` where `t` is `char(n)` and `x` is known to be no float or double
+  coalesce             on   built in                  `nvl` and `ifnull` are written `coalesce`
+  function-names       on   built in                  `lcase`, `ucase`, `character_length`, `now()`, `curdate()` and `curtime()` are written `lower`, `upper`, `char_length`, `current_timestamp()`, `current_date()` and `current_time()`
+  type-names           on   built in                  `dec` and `real` in a cast, and `fixed` and `numeric` after `:>`, are written `decimal` and `double`
+  outer-join           on   built in                  `left join` is written as the project spells outer joins: with or without `outer`
+  redundant-else-null  on   built in                  `else null` of a `case` is left out
+  order-direction      off  built in                  `asc` in an `order by` is written as the project spells it: left out or written
+  count-star           off  built in                  `count(1)` and `count(*)` are written as the project spells them
+  keyword-case         off  built in                  SQL keywords are written in the case the project chooses
+  comment-remove       on   built in                  comments that the project asks to remove are removed
+  imports-first        on   built in                  every `ref` and `source` is read in an import at the top
+  subquery-to-cte      on   built in                  a subquery in `from` or `join` becomes a CTE
+  final-cte            on   built in                  the model ends in `select * from final`
+  qualify-columns      on   built in                  the columns of a select that reads several inputs carry the name of their input
+  case-over-if         on   built in                  `if(c, a, b)` is written `case when c then a else b end`
+  case-over-decode     on   built in                  `decode(x, s1, r1, …)` is written `case x when s1 then r1 … end`
+
+Style rules to decide
+  cast-function        on   built in                  `cast(x as t)` and `convert(x, t)` for which no type after `:>` returns the same
+  length-bytes         on   built in                  `length(x)` counts bytes, where `char_length(x)` counts characters
+  pipes-concat         on   built in                  `a || b` joins text only under `PIPES_AS_CONCAT`, and is OR otherwise
+  join-using           on   built in                  `using (…)` returns the joined columns once, where `on` keeps both
+  comma-join           on   built in                  tables separated by a comma
+  is-null-operator     on   built in                  `x = null` and `x != null` are never true: `is null` is meant
+  union-distinct       on   built in                  `union` with neither `all` nor `distinct`
+  avoid-function       on   built in                  a function that the project asks to avoid
+
+Checks
+  chunk-join           on   built in                  a join between two chunk-filtered inputs that does not match their filter columns
+  chunk-repeat         on   built in                  rows that every chunk of a rebuild returns again
+  chunk-group          on   built in                  a GROUP BY, DISTINCT or aggregate that leaves out the chunk key
+  chunk-window         on   built in                  a window that is not partitioned by the chunk key
+  chunk-limit          on   built in                  a LIMIT in a chunked rebuild
+  chunk-no-key         on   built in                  chunks with nothing to split on
+  chunk-output         on   built in                  chunks that split the result instead of the inputs
+  key-column           on   built in                  a key setting that names a column the model does not return
+  table-keys           on   built in                  key settings that SingleStore refuses together
+  shard-key            on   built in                  a shard key that the joins on the table do not use
+  yaml-column          on   built in                  a column the YAML lists and the SQL does not return
+  contract-column      on   built in                  an enforced contract whose columns differ from the SQL
+  select-star          on   built in                  a star over a table whose columns are not known
+
+Values of the house style
+  final_cte                      `final`                    built in
+  imports                        a CTE per input            built in
+  remove_comments_starting_with  none                       built in
+  avoid_functions                none                       built in
+  function_renames               `substr to substring`, `lcase to lower`  dbt_s2.yml, line 2
+  type_renames                   `int4 to int`, `bool to boolean`  dbt_s2.yml, line 9
+  custom_rules                   `date-trunc-day`, `prefer-safe-divide`, `no-current-user`  dbt_s2.yml, line 14
+
+Rules the project defines
+  function-rename-substr-to-substring-3  on   defined by the project    call 'substring' instead of 'substr'.
+  function-rename-lcase-to-lower         on   defined by the project    call 'lower' instead of 'lcase'.
+  type-rename-int4-to-int                on   defined by the project    write the type 'int' instead of 'int4'.
+  type-rename-int4-to-int-operator       on   defined by the project    write the type 'int' instead of 'int4'.
+  type-rename-bool-to-boolean            on   defined by the project    write the type 'boolean' instead of 'bool'.
+  type-rename-bool-to-boolean-operator   on   defined by the project    write the type 'boolean' instead of 'bool'.
+  date-trunc-day                         on   defined by the project    use 'date(x)' instead of 'date_trunc('day', x)'.
+  prefer-safe-divide                     on   defined by the project    use 'safe_divide' macro instead of 'nullif(..., 0)'.
+  no-current-user                        on   defined by the project    avoid 'current_user()' in models. It only finds.
+
+Style packs
+  singlestore          the House style as SingleStore reads best    not extended
+  dbt-labs             the style guide of dbt Labs                  not extended
+  ansi-sql             spellings that every database reads          not extended
+  minimal              only the rules that cannot change a result   not extended
+
+To change a rule: `rules:` in dbt_s2.yml, or `dbtS2.rules` in the settings.

@@ -2,6 +2,8 @@
 
 Column-level lineage for dbt v2 projects on SingleStore, inside VS Code. It works offline; an opt-in, read-only live mode adds the warehouse's real columns, row previews, SingleStore's own verdict on a model's SQL and the plan of a query.
 
+**Getting started.** The first time dbt S2 starts on a computer, VS Code opens a tour, *Get started with dbt S2*, in six steps, each a sentence, a picture and one button, from what a model compiles to up to where to read more. It opens once and not again after an update; *dbt S2: Get Started* in the Command Palette opens it at any time, and `dbtS2.gettingStarted.openOnFirstStart: false` in your user settings keeps it from opening by itself.
+
 Put the cursor on a column in a model and:
 
 - **F12** jumps one hop upstream: to the select item, macro call or source column it comes from.
@@ -18,6 +20,10 @@ While you write (see [Writing models](#writing-models)): completion of tables, c
 
 **Lints** (see [Lints](#lints)) find what a build would only tell you later, or never: key settings SingleStore refuses, chunked rebuilds that lose or repeat rows, YAML columns the SQL no longer returns. A model that is rebuilt in chunks says above its first line what each chunk reads.
 
+**House style** (see [House style](#house-style)): *Refactor File* writes a model in your project's own style, each change proven first. The style is set in `dbt_s2.yml` or in the settings, from a preset or from a file of the repository, and a rule of your own is a pattern of SQL and what to write in its place, with no code.
+
+**What changed** (see [What changed](#what-changed)): the Modified tab of the panel lists the models, seeds, snapshots, sources and singular tests that changed since a checkpoint, upstream first, and runs them, all together or as a chain, with the exact `dbt` command lines shown before you run.
+
 While live (see [Live mode](#live-mode)):
 
 - **Sync Catalog from Warehouse** reads the real columns of your sources, so columns the YAML does not list are traced too, and reports where YAML and warehouse differ.
@@ -31,6 +37,14 @@ The extension starts a language server, `dbt-s2`, written in Rust. It embeds the
 ## A tour
 
 Screenshots of the editor on the fixture projects that the end-to-end run opens.
+
+**Getting started.** The getting-started tour opens the first time dbt S2 starts; *dbt S2: Get Started* opens it again. Its six steps are listed on the left, and the picture of the open step on the right.
+
+![The getting-started tour opens the first time dbt S2 starts; dbt S2: Get Started opens it again.](docs/images/tour-getting-started.png)
+
+Every step is a title that says what you get, one sentence, one button and one picture. Here the step *Run only what you changed* has its sentence, a picture of the Modified tab and a button that shows the tab.
+
+![Every step has a sentence, a button and a picture; this one shows the Modified tab.](docs/images/tour-getting-started-step.png)
 
 **Hover.** The card of `total_amount` says it is aggregated, gives its type, its expression and where it comes from (`raw.sat_order.amount`), and that nothing downstream reads it.
 
@@ -56,6 +70,50 @@ Screenshots of the editor on the fixture projects that the end-to-end run opens.
 
 ![The refactor preview of Refactor File on customer_orders.sql](docs/images/tour-house-style.png)
 
+**More rules.** The rule `is-null-operator` finds `= null`, which is never true, as information on the comparison, and the light bulb offers `is null`; the light bulb also has *Explain* and *Turn off*.
+
+![The new is-null-operator rule finds `= null`, which is never true, and offers `is null`.](docs/images/tour-rules-is-null-operator.png)
+
+**Rules of your own.** A rule that the project defines in `dbt_s2.yml` is shown where the built-in ones are: underlined, in Problems, and in the light bulb with its fix. Here `date-trunc-day` offers `date(...)`, and the find-only rule `no-current-user` is a problem without a fix.
+
+![A rule you define in dbt_s2.yml shows up where the built-in ones do: underlined, in Problems, and in the light bulb with its fix.](docs/images/tour-rules-quick-fix.png)
+
+*Explain Rule* says what a rule of your own finds and writes, how it is proven, and why, in the words of its `because`.
+
+![Explain Rule says what a rule of your own finds, writes and why, in its author's words.](docs/images/tour-rules-explain.png)
+
+*Refactor File* applies the project's rules and the built-in ones in one proven preview.
+
+![Refactor File applies the project's own rules and the new built-in rules in one proven preview.](docs/images/tour-rules-refactor-preview.png)
+
+The report lists what the rules of your own wrote under *By project-defined rules*, with the rest of what changed, what was left and why, and what is for you to decide.
+
+![The report lists the rewrites of your own rules under By project-defined rules.](docs/images/tour-rules-refactor-report.png)
+
+**Show Rules.** *Show Rules* lists the rules the project defines and, under *Style packs*, the presets and the files that `dbt_s2.yml` extends.
+
+![Show Rules lists the style packs a project extends and the rules it defines.](docs/images/tour-rules-show-rules.png)
+
+**A mistake in `dbt_s2.yml`.** A missing file in `extends:`, a mistyped preset and an unfinished pattern are underlined on their own lines, with a warning each in Problems; the rest of the file still applies.
+
+![A bad extends entry or pattern is a warning on its own line; the rest of the file still applies.](docs/images/tour-rules-bad-extends.png)
+
+**What changed.** The Modified tab lists what changed since a checkpoint, upstream first, with why (here a source's properties, SQL and a macro that a model calls). One row of controls says what the button will do: *Since* picks the checkpoint, *Mode* is *None*, *Defer* or *Clone*, *Run* is *Modified* (the listed nodes) or *Chain*, and the button is named for the verb and the count (*Build 5 modified*), with the verb chooser attached. The state folder's manifest is on the right, with a button that chooses another folder and one that opens the command.
+
+![The Modified tab lists what changed since a checkpoint, upstream first; one row of controls says what the button will do.](docs/images/tour-modified.png)
+
+The command is hidden until you ask for it with the button on the right of the toolbar, and it is remembered. It shows the exact `dbt` command lines of the chosen *Run*, *Mode* and verb, with a copy button; with *Clone* and *Chain* they are two numbered steps, the `dbt clone` of the direct parents of the chain, then the build.
+
+![The command drawer with Mode Clone and Run Chain: the clone step, then the build.](docs/images/tour-modified-command.png)
+
+Before the first checkpoint, on a branch with no base branch, the tab says how to start, with one button: *Create Checkpoint*.
+
+![Without a checkpoint or a base branch the tab says how to start.](docs/images/tour-modified-no-checkpoint.png)
+
+On a clean tree the tab compares with the merge-base of your base branch.
+
+![On a clean tree the tab compares with the merge-base of your base branch.](docs/images/tour-modified-nothing-changed.png)
+
 **Live preview.** Alt+Enter previews the model: its first rows with the engine's types in the Results panel, headed by what ran, and the same preview sits above each CTE.
 
 ![The Results panel after previewing order_payments](docs/images/tour-preview.png)
@@ -80,7 +138,7 @@ code --install-extension jimvekemans.dbt-s2
 
 Before 0.9.1 the extension was installed from a `.vsix` as `dbt-s2.dbt-s2`; uninstall that one first (`code --uninstall-extension dbt-s2.dbt-s2`). Inside a devcontainer, install it in the container (the Extensions view offers *Install in Dev Container*).
 
-**What is downloaded, when, and how it is checked.** The package is under 1 MB and holds neither the server nor the SingleStore driver. The server (`dbt-s2`) is downloaded the first time a project starts, once after an install or an update; the status bar says `dbt S2 · downloading server` meanwhile. The driver is downloaded the first time you go live, after you accept the prompt that names the connection. Both come from the releases of `github.com/jimvekemans/dbt-s2` over https, or from the mirror named in `dbtS2.server.downloadBaseUrl`. The package carries the sha256 of each file, of the download and of the file it unpacks to, and its length. A download is unpacked to a temporary file, checked, and only then put in place under the extension's own storage; a file that does not match is discarded, and the message names it: `dbt-s2-linux-x64.gz arrived damaged: its checksum does not match`. Files of an older version are removed. A server download that fails shows `dbt S2 · server not found`, with the reason in the tooltip and the log; *dbt S2: Download Server and SingleStore Driver* (also in the status bar menu) tries again, and fetches both at any time.
+**What is downloaded, when, and how it is checked.** The package is under 1 MB and holds neither the server nor the SingleStore driver. The server (`dbt-s2`) is downloaded the first time a project starts, once after an install or an update; the status bar says `dbt S2 · downloading server` meanwhile. The driver is downloaded the first time you go live, after you accept the prompt that names the connection. Both come from the releases of `github.com/jimvekemans/dbt-s2` over https, or from the mirror named in `dbtS2.server.downloadBaseUrl`. The package carries the sha256 of each file, of the download and of the file it unpacks to, and its length. A download is unpacked to a temporary file, checked, and only then put in place under the extension's own storage; a file that does not match is discarded, and the message names it: `dbt-s2-linux-x64.gz arrived damaged: its checksum does not match`. A mirror cannot hand the request on from https to plain `http`, at most five redirects are followed, and a download that runs on past twice the length of the file (and 64 KiB) is stopped and refused as too long. Files of an older version are removed. A server download that fails shows `dbt S2 · server not found`, with the reason in the tooltip and the log; *dbt S2: Download Server and SingleStore Driver* (also in the status bar menu) tries again, and fetches both at any time.
 
 **For a computer that cannot reach GitHub,** build the package that carries the server and the driver (`scripts/package.sh --mode bundled`, see [Build, test and package](#build-test-and-package)) and install the `.vsix` from the command line or from the Extensions view (`...` menu, *Install from VSIX...*):
 
@@ -93,6 +151,21 @@ It needs no download. Another way: `dbtS2.server.autoDownload: false` with `dbtS
 Open a folder that holds a `dbt_project.yml`. The status bar shows `dbt S2 · reading`, then `dbt S2 · <n> models · <share> certain · offline`: the share of columns traced with certainty. Click it for target, reindex, coverage report, log and *Go live*.
 
 If the project declares packages that are not in `dbt_packages`, one notification offers to install them (the same download as `dbt deps`). Apart from that and the downloads above, dbt S2 uses the network only in live mode.
+
+## The getting-started tour
+
+*Get started with dbt S2* is a VS Code walkthrough that opens by itself the first time dbt S2 starts on a computer, once and not again after an update. *dbt S2: Get Started* in the Command Palette opens it at any time, and `dbtS2.gettingStarted.openOnFirstStart: false` in your user settings keeps it from opening by itself (a workspace cannot set that). Each step is a title, one sentence, one button and one picture; the steps tick off as you use them.
+
+| Step | The button |
+|---|---|
+| *See what a model compiles to* | *Show compiled SQL* |
+| *Trace a column back to its source* | *Trace a column* |
+| *Fix your SQL style, with proof* | *Refactor this model* |
+| *Run only what you changed*: the Modified tab | *Show the Modified tab* |
+| *Make the rules yours*: `dbt_s2.yml` | *Open dbt_s2.yml* |
+| *Go further*: live mode, the command line | *Open the guide*, which is this page |
+
+The first three buttons open a model beside the tour first (the one you last had open, else the project's most telling one; for the trace the cursor goes on its first column), so they work from the tour page. No button needs a warehouse: connecting a live SingleStore, the Results, the query plan and the `dbt-s2` command are in this page, which the last step links.
 
 ## Writing models
 
@@ -123,11 +196,13 @@ A model that came over from another system has `nvl`, `cast( as )`, `<>` and ali
 **A change that cannot be proven to keep the model's meaning is not made; it is named, with the reason.** The rules are of three kinds, and *Explain <rule>* (the light bulb on a finding, or *dbt S2: Explain Rule*) says what each one does, why, and when it leaves a place.
 
 - **Wording rules** write one of two spellings of the same thing in the other. Each step is proven on the tree: the compiled SQL before and after must be the same query once both spellings are written one way, and a step that differs in anything else is dropped and named. Before a pair was made a rule, SingleStore was asked (`server/crates/s2-live/tests/style_spellings.rs`): the two returned the same type and the same value for every pair of types of the matrix.
-- **Structure rules** change the shape of the query. For `imports-first`, `subquery-to-cte`, `final-cte` and `qualify-columns` the first proof is on the tree: each step says what it introduced (an import, a CTE made of a subquery, the CTE `final` or a rename to it, a qualifier), and the compiled SQL after it, with that undone, must be the query it was, so a step that loses a `where`, a `distinct` or a `limit`, or changes a join, is dropped (`after the change the SQL is not the same query once the new CTEs are put back`). Then each step renders the model again with the change and traces it, against the file as it is: it must return the same columns, in the same order, each read from the same columns of the same inputs, in every render of the model (an incremental model has two). They run first, in this order: `imports-first`, `subquery-to-cte`, `final-cte`, `qualify-columns`, `case-over-if`, `case-over-decode`; then the fixes the project has decided; then the wording rules; then `comment-remove`.
+- **Structure rules** change the shape of the query. For `imports-first`, `subquery-to-cte`, `final-cte` and `qualify-columns` the first proof is on the tree: each step says what it introduced (an import, a CTE made of a subquery, the CTE `final` or a rename to it, a qualifier), and the compiled SQL after it, with that undone, must be the query it was, so a step that loses a `where`, a `distinct` or a `limit`, or changes a join, is dropped (`after the change the SQL is not the same query once the new CTEs are put back`). Then each step renders the model again with the change and traces it, against the file as it is: it must return the same columns, in the same order, each read from the same columns of the same inputs, in every render of the model (an incremental model has two). They run first, in this order: `imports-first`, `subquery-to-cte`, `final-cte`, `qualify-columns`, `case-over-if`, `case-over-decode`; then the fixes the project has decided; then [the rules the project defines](#writing-your-own-rules-without-code); then the wording rules; then `comment-remove`.
 - **A step that rewrites an expression** (`case-over-if`, `case-over-decode`, a fix of a rule to decide) is proven on the tree first, as a wording rule is (`if` and `decode` written as their `case`, `length` as `char_length`, `a || b` as `concat(a, b)`, a cast as its `:>`, a comma join as `cross join`, `using` as its `on`), and then by its columns: the columns alone would not see swapped results, a lost `decode` pair or another join condition. Such a step can change the type of a column, so `case-over-if` and `case-over-decode` are made offline only when every result's type is known and of a type SingleStore was asked about, and `if` never for a decimal beside an integer (`case` gives the decimal another precision); otherwise the place is left with `its result types are not known offline; go live and SingleStore checks it`.
 - **Rules to decide** only find: the other spelling may mean something else. They are information in *Problems*, and the light bulb offers the one-edit fix with a title that says what changes in meaning. Refactor File makes such a fix only for a rule the project has decided (`length-bytes: fix` under `rules:` in `dbt_s2.yml`; a rule with one fix: `cast-function`, `length-bytes`, `pipes-concat`, `join-using`, `comma-join`): its places are hints then, and the report lists them apart, `By the project's decision (these change what the model returns in the cases named)`, each with its case (`length-bytes  2  counts characters, not bytes`).
 
 **Types on SingleStore.** When dbt S2 is live, Refactor File asks SingleStore for the names and types of the model's columns before and after, with the check dbt S2 already sends (a guarded `select`, inputs that are not built read on the fly), and waits 10 seconds at most. A column whose type changed drops the step of `case-over-if`, `case-over-decode` or a decided rule that did it, with the column and both types (`SingleStore gives the column a the type longtext where it gave bigint`), and the refactor runs again without it. The report says `SingleStore gives every column the same type as before.`, `Types were not checked: dbt S2 is offline.`, or why the check could not run (`Types were not checked: an input is not built on this target.`); a check that cannot run never blocks the refactor, it only leaves the steps that waited for it. Offline nothing is asked.
+
+The rows say what each rule does by default; the options further down turn the direction of `not-equal`, `alias-as`, `join-type`, `outer-join`, `cast-operator`, `coalesce`, `redundant-else-null`, `order-direction` and `count-star` around, and choose what `union-distinct` offers.
 
 | Rule | Rewrites | Leaves |
 |---|---|---|
@@ -138,6 +213,11 @@ A model that came over from another system has `nvl`, `cast( as )`, `<>` and ali
 | `coalesce` | `nvl(a, b)` and `ifnull(a, b)` to `coalesce(a, b)` | |
 | `function-names` | `lcase`, `ucase` to `lower`, `upper`; `character_length` to `char_length`; `now()`, `curdate()`, `curtime()` to `current_timestamp()`, `current_date()`, `current_time()` (an argument is kept: `now(6)`); a bare `current_timestamp`, `current_date`, `current_time` gets `()` | |
 | `type-names` | in a cast: `dec` to `decimal`, `real` to `double`; after `:>` also `numeric` and `fixed` | `numeric` and `fixed` inside `cast` and `convert`: SingleStore refuses them there |
+| `outer-join` | `left`, `right` and `full` joins to the spelling of `style.outer_join`: `left join` (the default) or `left outer join`, in both directions | a join that Jinja or a macro writes |
+| `redundant-else-null` | `else null` at the end of a `case` is left out (`style.else_null: explicit` writes it instead) | |
+| `order-direction` | `asc` in an `order by` is left out (`style.order_direction: explicit` writes it); `desc` is never touched | |
+| `count-star` | `count(1)` to `count(*)`, or the other way with `style.count_star: one` | `count(x)` of a column, which skips nulls, and `count(distinct …)` |
+| `keyword-case` | SQL keywords in the case of `style.sql_case.keywords` (`lower` or `upper`) | text in a string or a comment; what Jinja or a macro writes |
 | `comment-remove` | a comment, in SQL or in Jinja (`{# … #}`), that starts with a text of `remove_comments_starting_with`, with its line when nothing else is on it | everything when the project names no text |
 | `imports-first` (structure) | every `ref` and `source` is read in an import at the top, and the body reads the import's name: one CTE per input, `<name> as (select * from {{ ref('<name>') }})`, in the order of first use (`imports.style: cte`, the default); or one call of the project's macro, `{{ import_inputs([…]) }}`, with an entry for each input (`macro`). An alias in the body stays an alias: `from stg_customers as c`. What a call of the macro already imports is read from the rendered model. In the macro style, an import CTE written by hand (its whole body `select * from {{ ref(…) }}`) becomes an entry of the call, and its reads keep its name as their alias: `from stg_orders as o`; the import CTEs of the macro may carry `with (materialize = off)` after `select`, and dbt S2 still takes them for `select * from` their relation | a `ref` inside a Jinja block or in the SQL of a macro call; a `ref` with a package or a version; two inputs that would get one name; a name that another CTE or table has; `{{ this }}` (the model itself, never an import); with the macro style, a call that is not a list written out, that has something before it, that neither a `,` nor a `select` follows, that trims white space with `-` or that the model has twice: the call is left alone, and so are that model's `ref`s; an import CTE written by hand whose call name is taken, that holds a comment, whose `select` has an option other than `with (materialize = off)`, or that Jinja writes in part |
 | `subquery-to-cte` (structure) | a subquery in `from` or `join` that reads nothing from outside itself becomes a CTE named as its alias, written after the imports and before the CTE or the select that reads it; the lines of the subquery move by the same amount | a subquery that reads from outside itself (also `lateral`), that has no alias or an alias with columns, whose name is taken, that is written by a macro call or stands inside a Jinja block |
@@ -150,12 +230,13 @@ A model that came over from another system has `nvl`, `cast( as )`, `<>` and ali
 | `pipes-concat` (decide) | finds `a \|\| b`: it joins text only when the session's `sql_mode` holds `PIPES_AS_CONCAT`, otherwise it is OR | fix: *Write concat(a, b)* |
 | `join-using` (decide) | finds `using (…)` | fix: *Write `on`*, when the model still returns the same columns |
 | `comma-join` (decide) | finds tables separated by a comma | fix: *Write cross join*, offered where the rows stay the same: no `right join`, `full join`, `natural join` or join with `using` follows a comma of the `from` (there the finding says why and has no fix) |
-| `union-distinct` (decide) | finds `union` with neither `all` nor `distinct` | fixes: *union all (keeps duplicate rows)*, *union distinct (says what it does)* |
+| `is-null-operator` (decide) | finds `x = null` and `x != null`, which are never true, and says so | fix: *Write `is null`* or *`is not null`*; none for `null = x` |
+| `union-distinct` (decide) | finds `union` with neither `all` nor `distinct` | fixes: *union all (keeps duplicate rows)*, *union distinct (says what it does)*; with `style.union_distinct` set, only the one the project chose |
 | `avoid-function` (decide) | finds a function of the project's `avoid_functions`, with the project's own reason and replacement | none |
 
-A place that is written by a macro, or inside a Jinja block (`{% if %}`), is left with the reason, and so are places the file does not write. Text the refactor writes follows the file: the case of its SQL words (lower when it has none), its indent unit (four spaces when it has none), leading or trailing commas between CTEs, and a blank line between CTEs. A block of text that is moved or wrapped moves as it is, every line by the same amount; laying it out is the formatter's work. A model that reads an ephemeral model is left as it is by the structure rules: dbt puts that model's SQL into it.
+A place that is written by a macro, or inside a Jinja block (`{% if %}`), is left with the reason, and so are places the file does not write. Text the refactor writes follows the file: the case of its SQL words (lower when it has none), its indent unit (four spaces when it has none), leading or trailing commas between CTEs, and a blank line between CTEs; a model whose every line ends in `\r\n` gets `\r\n` from the rules (a file that mixes both is written as before). A block of text that is moved or wrapped moves as it is, every line by the same amount; laying it out is the formatter's work. A model that reads an ephemeral model is left as it is by the structure rules: dbt puts that model's SQL into it.
 
-**The findings.** A model that is open gets a hint where a wording or structure rule would change something, and information where the author decides. The light bulb on a finding offers *Fix: …*, *Fix all <rule> in this file*, *Explain <rule>*, *Turn off <rule> for this project (dbt_s2.yml)* and *Turn off <rule> in this workspace's settings*; a fix that cannot be made here (inside a Jinja block, for instance) is greyed out in the *Refactor* menu with its reason. Every fix is proven as the file refactor is. The setting `dbtS2.style.enabled` (default true) turns the findings and the lens off; *Refactor File* works either way. A rule is switched off for the project in `dbt_s2.yml`, for you in `dbtS2.rules` (see [The rules of a project](#the-rules-of-a-project)), and for one model with `meta: {dbt_s2: {allow: [coalesce]}}`.
+**The findings.** A model that is open gets a hint where a wording or structure rule would change something, and information where the author decides. The light bulb on a finding offers *Fix: …*, *Fix all <rule> in this file* (for a rule that rewrites, and for a rule to decide only once the project decided it with `fix`: otherwise each place is yours to decide, and a request for all of them is refused with that sentence), *Explain <rule>*, *Turn off <rule> for this project (dbt_s2.yml)* and *Turn off <rule> in this workspace's settings*; a fix that cannot be made here (inside a Jinja block, for instance) is greyed out in the *Refactor* menu with its reason. Every fix is proven as the file refactor is. The setting `dbtS2.style.enabled` (default true) turns the findings and the lens off; *Refactor File* works either way. A rule is switched off for the project in `dbt_s2.yml`, for you in `dbtS2.rules` (see [The rules of a project](#the-rules-of-a-project)), and for one model with `meta: {dbt_s2: {allow: [coalesce]}}`.
 
 **The project file** `dbt_s2.yml`, next to `dbt_project.yml`, holds what the project's own style asks for: the state of its rules under `rules:` and the values of the house style under `style:`. Everything in it is optional, and a change takes effect on save, without a restart.
 
@@ -188,9 +269,103 @@ style:
       because: its result is a binary type
 ```
 
-An unknown key, an unknown rule, a state that is none of `on`, `off` and `fix`, `fix` for a rule without one fix to decide, a rule named twice, `style.off` and `style.decided` (they are written under `rules:` now) or a value of the wrong kind is a problem on its own line of the file, with what is allowed and the nearest name, and the rest of the file applies. There are no regular expressions and no paths in it: it comes from a repository, and what it says is shown as plain text.
+An unknown key, an unknown rule, a state that is none of `on`, `off` and `fix`, `fix` for a rule without one fix to decide, a rule named twice, `style.off` and `style.decided` (they are written under `rules:` now) or a value of the wrong kind is a problem on its own line of the file, with what is allowed and the nearest name, and the rest of the file applies. There are no regular expressions in it, and no path but the relative ones of `extends:` (see [Style packs and `extends`](#style-packs-and-extends)): it comes from a repository, and what it says is shown as plain text.
 
 `imports` in the macro style, as built: `entries` has two texts, `ref` (with `{model}`) and `source` (with `{table}` and `{source}`); they are what the example shows when the file names none. An alias stays in the body, so an entry never needs one (`ref_as` and `source_as` are unknown keys). `call` is the layout of a call that does not exist yet, a text with one line `{entries}` that names the macro; every entry goes on a line of its own at that line's indent and ends in a comma, and without `call` the call is `{{ import_inputs([` / `    {entries}` / `]) }}`. A new call goes after `config(...)` and the leading comments and before the SQL; when the model has CTEs its `with` goes away and a comma is written right after the call's `}}`, and when it has none the `select` follows the call after an empty line. A call that is there gets the new entries after its last entry, at the indent of the entries that are there and with the commas the list already uses; a one-line list stays one line. What a call already imports is read from the rendered model (the CTEs that come out of it and the relation each reads), so an entry with a key dbt S2 does not know needs no understanding. The import CTEs of your macro may carry `with (materialize = off)` after `select`, and dbt S2 still takes them for `select * from` their relation.
+
+**More rules, and what they default to.** Six rules came with the options below. `outer-join`, `redundant-else-null` and `is-null-operator` are on, as the rest are; `order-direction`, `count-star` and `keyword-case` are off until `rules:` (or a pack, or `style.sql_case.keywords`) turns them on, so a project that sets nothing sees what it saw before.
+
+**Options of the built-in rules.** Each default is what 0.10 did. The key goes under `style:` in `dbt_s2.yml`; the *Setting* column names the same value in the settings (its inner keys stay as written). A value from the settings is checked as the file's is.
+
+| Key | Setting | Values (the default first) | What it steers |
+|---|---|---|---|
+| `not_equal` | `dbtS2.style.notEqual` | `"!="`, `"<>"` | `not-equal` |
+| `alias_as` | `dbtS2.style.aliasAs` | `explicit`, `implicit`, `keep`; or `{columns: …, tables: …}` with those words | `alias-as`: `implicit` leaves out `as` only where the parser reads the alias the same way without it; `keep` leaves aliases as they are |
+| `join_type` | `dbtS2.style.joinType` | `explicit` (`inner join`), `implicit` (`join`) | `join-type`, both ways |
+| `outer_join` | `dbtS2.style.outerJoin` | `implicit` (`left join`), `explicit` (`left outer join`) | `outer-join` |
+| `cast_style` | `dbtS2.style.castStyle` | `operator` (`x :> t`), `function` (`cast(x as t)`) | `cast-operator`: `function` writes the safe casts of the operator back as calls, and leaves the types it refuses |
+| `coalesce` | `dbtS2.style.coalesce` | `coalesce`, `ifnull`, `nvl` | `coalesce`, for calls of two arguments only |
+| `union_distinct` | `dbtS2.style.unionDistinct` | not set, `all`, `distinct` | `union-distinct`: once set, the rule offers that one fix, and `union-distinct: fix` makes it; not set, `fix` does nothing. `union` to `union all` keeps the duplicate rows that `union` removed, so it can return more rows: no proof covers that, the project that writes `fix` takes it |
+| `order_direction` | `dbtS2.style.orderDirection` | `implicit` (no `asc`), `explicit` | `order-direction` |
+| `count_star` | `dbtS2.style.countStar` | `star` (`count(*)`), `one` (`count(1)`) | `count-star` |
+| `else_null` | `dbtS2.style.elseNull` | `implicit` (no `else null`), `explicit` | `redundant-else-null` |
+| `qualify_columns` | `dbtS2.style.qualifyColumns` | `scope: multi_input` or `always`; `order_by: ignore` or `qualify` | `qualify-columns`: `always` for every select, not only one with several inputs; `qualify` for the names in `order by` too |
+| `final_cte` | `dbtS2.style.finalCte` | `final`, or a name of letters, digits and `_` | the name of the last CTE |
+| `final_cte_when` | `dbtS2.style.finalCteWhen` | `always`, `with_ctes` | `final-cte`: `with_ctes` leaves a model without a CTE alone |
+| `imports.style` | `dbtS2.style.imports` | `cte`, `macro` | how `imports-first` writes the imports (see the project file above) |
+| `imports.order` | `dbtS2.style.imports` | `first_use`, `alphabetical`, `sources_first` | the order of the imports at the top |
+| `imports.cte_names` | `dbtS2.style.imports` | `ref: "{model}"`, `source: "{table}"` (`{source}` as well) | the names of the import CTEs, in the CTE style |
+| `imports.materialize_off` | `dbtS2.style.imports` | `false`, `true` | `select with (materialize = off) * from …` in an import |
+| `sql_case` | `dbtS2.style.sqlCase` | `keywords`, `functions`, `types`, each `follow-file`, `lower` or `upper` | the case of the words rules write; `keywords: lower` or `upper` also turns `keyword-case` on, unless `rules:` names it |
+| `layout` | `dbtS2.style.layout` | `indent`: `follow-file`, `tab` or a number of spaces from 1 to 8; `commas`: `follow-file`, `trailing`, `leading` | the layout of what rules write |
+| `remove_comments_starting_with` | `dbtS2.style.removeCommentsStartingWith` | a list of texts; none | `comment-remove` |
+| `avoid_functions` | `dbtS2.style.avoidFunctions` | a list of `{name, use, because}`; none | `avoid-function` |
+
+A setting that is not set names nothing, and the place below it decides.
+
+### Style packs and `extends`
+
+`extends` lists the packs a file starts from, the first first; what a later entry says wins over an earlier one, and what the file itself says wins over all of them.
+
+```yaml
+extends:
+  - dbt-labs                       # a preset
+  - ./config/team-style.yml        # a file of this repository
+rules:
+  join-type: off                   # this file's word is the last
+```
+
+| Preset | What it is | What it sets |
+|---|---|---|
+| `singlestore` | The House style as it is built in. | Every rule at its default and every value at its default (`union_distinct` is not set). |
+| `dbt-labs` | The style guide of dbt Labs. | Rules on: `not-equal`, `alias-as`, `join-type`, `outer-join`, `coalesce`, `redundant-else-null`, `keyword-case`, `imports-first`, `final-cte`, `union-distinct`. Values: `alias_as: explicit`, `join_type: explicit`, `outer_join: implicit`, `final_cte: final`, `final_cte_when: always`, `sql_case` all `lower`, `layout.commas: trailing`, `imports` as CTEs in the order of first use, and `union_distinct: all`, so that `union` is found and `union all` is the fix offered. |
+| `ansi-sql` | Spellings that every database reads. | Rules on: `not-equal`, `cast-operator`, `coalesce`, `join-type`, `outer-join`, `function-names`, `is-null-operator`. Values: `not_equal: "<>"`, `cast_style: function`, `join_type: explicit`, `outer_join: explicit`, `coalesce: coalesce`. |
+| `minimal` | Only the rules that cannot change a result. | Every wording rule `off`; nothing else. |
+
+*The boundary.* A file comes from a repository, so what it may reach is limited. In `dbt_s2.yml` and in an extended file an entry is a preset's name or a relative path that ends in `.yml` or `.yaml`: no absolute path, no `~`, no URL. The path is followed link by link, and the file it ends in must lie inside the repository: the nearest folder above the project that holds `.git`, or the project's own folder when there is none. A path that leaves it is a problem on its `extends` line, and so is a file that cannot be read, a cycle, a list of more than 32 entries, and a chain that is more than 8 files deep or reads more than 16 files; each file may be 256 KB and 64 levels deep, as `dbt_s2.yml` may, and none may use a YAML anchor or alias (`&name`, `*name`): a file that does is not read at all, with one problem on its line. `dbt_s2.yml` and `.vscode/settings.json` follow the same boundary: a link to a file outside the repository is not read. A bad entry does not stop the others. `dbtS2.style.extends` in your own user settings may also name an absolute path on your machine; the file it names may extend only files inside its own folder. A change to any file that `extends` reads, or the creation or removal of one, is in force on save, as a change to `dbt_s2.yml` is; the files outside the project are watched through the editor. Each place says what its own `extends` brought in, and *Show Rules* and `dbt-s2 rules` list the packs in force.
+
+### Writing your own rules, without code
+
+A rule of your own is a pattern of SQL, and what to write in its place. It is parsed by the same parser as your models, so there is nothing to learn but three placeholders; a rule is proven as every other rewrite is, and a rule that cannot be proven finds without changing anything. Three examples, all under `style:`:
+
+```yaml
+style:
+  custom_rules:
+    - id: date-trunc-day                    # lowercase words joined by `-`; `rules:` names it
+      summary: "use `date(x)` instead of `date_trunc('day', x)`"
+      match: "date_trunc('day', $x)"
+      replace: "date($x)"
+      because: "`date()` is shorter and index-friendly on SingleStore"
+
+    - id: prefer-safe-divide
+      summary: "use the `safe_divide` macro instead of `nullif(..., 0)`"
+      match: "$num / nullif($den, 0)"
+      replace: "{{ safe_divide($num, $den) }}"
+      where:
+        den: not_literal                    # `literal`, `non_null_literal`, `identifier` or `not_literal`
+      because: "divide by zero is handled in one place"
+
+    - id: no-current-user                   # no `replace`: it only finds
+      summary: "avoid `current_user()` in models"
+      match: "current_user()"
+      because: "a model must not depend on the session user"
+
+  function_renames:                         # a function called by another name
+    - from: substr
+      to: substring                         # `arity: 3` would limit it to calls of three arguments
+  type_renames:                             # a type written as another, in `cast(x as t)` and after `:>`
+    - from: int4
+      to: int
+```
+
+- **The pattern.** `match` is one SQL expression, not a clause or a statement. `$x` stands for any one expression; the same name twice means the same expression twice (`$x / $x`). `$_` stands for any expression that the rule does not need again. `$...rest` stands for the rest of the arguments of a call, zero, one or many, and is the last argument of that call, once (`coalesce($first, $...rest)`). A variable's name is letters, digits and `_` and does not start with a digit. A `$` in a string, a comment or a quoted name is no placeholder. Names, case and parentheses that only group do not matter: `DATE_TRUNC('day', (a + b))` matches the first example.
+- **The replacement.** `replace` is SQL over the pattern's variables, or exactly one macro call between `{{` and `}}`; `{% %}` blocks are refused. A capture is written as the text it was, comments and Jinja included, in parentheses where an operator of the replacement could bind to it. Words follow the file's case. In a macro call a capture becomes a quoted string of its text: `{{ safe_divide($num, $den) }}` writes `{{ safe_divide('o.amount', 'o.qty') }}`, so the macro builds SQL from text, as an import macro does; a capture can never end the string.
+- **The guard.** `where:` limits what a variable may capture: `literal` (a number, a string, a null), `non_null_literal`, `identifier` (a column or a name with its table) or `not_literal`.
+- **A rule that rewrites, and one that finds.** The `id` is lowercase words joined by `-`, at most 64 characters, and not the id of a built-in rule or check. With `replace` a rule is `mode: fix` and *Refactor File* applies it, and the file's report lists it under `By project-defined rules`. `mode: decide`, or no `replace`, only finds: information in the Problems, with the rewrite as a light bulb fix when there is one (`mode: fix` without `replace` is a problem on its line). `rules: {date-trunc-day: off}` turns a rule off, `fix` makes a rule to decide apply; `meta: {dbt_s2: {allow: [date-trunc-day]}}` leaves one model out.
+- **Renames.** `function_renames` and `type_renames` are shorthand for rules: `function-rename-substr-to-substring` (with `arity: 3`, `function-rename-substr-to-substring-3`) and `type-rename-int4-to-int` with `type-rename-int4-to-int-operator`; *Show Rules* lists them under those ids, and `rules:` and *Turn off* take them like any other. Without `arity` a call matches with any number of arguments, also a function that the parser reads as a node of its own (`substr`, `substring`, `trim`, `ceil`, `floor`). A function name is letters, digits and `_`, and `arity` is at most 8. A name that the parser reads as syntax with words of its own (`cast`, `extract`, `position`, `convert`, `overlay`, `interval`, …) is refused with a sentence that says so: a pattern for `cast(x as t)` is a rule under `custom_rules`, and `type_renames` covers a type.
+- **What is refused, and why.** A pattern or a replacement that is not SQL, that is a bare `$x` (it would match everything), that uses a variable it does not bind (`$_` in `replace` included), that puts a variable inside a name, that guards a variable the pattern does not have, that has more than one `$...rest` or one that is not the last argument, that is deeper than 64 levels, longer than 2000 bytes or has more than 16 variables, that holds Jinja (in `match`) or a block tag (in `replace`), or whose replacement matches its own pattern again (it would rewrite without end) is a problem on its line; the other rules still apply. Two rules that undo each other cannot loop: the second is left, with the reason. A rule works on what the file itself writes: a place inside `{% if %}`, or written by a macro call, is left with its reason, and what a rule's own macro writes is not found again.
+- **How a rule is proven.** A rewrite in SQL is proven on the tree: with everything the rule matches written as its replacement, the SQL before and after must be one query, so a replacement that uses another capture, or a stray edit, is dropped; then the model must return the same columns, in the same order, from the same inputs, and when dbt S2 is live SingleStore must give every column the type it gave before. A rewrite that is a macro call is rendered again by dbt, and proven by the columns and their inputs, and by the types when live; it has no proof on the tree, so a macro that returns other values from the same columns is not caught, and *Explain Rule* says so. A step that fails is dropped with the reason, as for the built-in rules; a few places that fail among many cost a few proofs, not one for each.
+- **Where they live.** The same keys exist as settings: `dbtS2.style.customRules`, `dbtS2.style.functionRenames` and `dbtS2.style.typeRenames`. Each list is taken whole from the most specific place that names it; inside one file and the packs it extends, `custom_rules` merge by `id`, and a rule of the file wins over a rule of a pack with the same id. `dbtS2.rules` can switch any rule of the project on or off by its id without defining it again.
 
 ## The rules of a project
 
@@ -205,7 +380,7 @@ Every check and every style rule has one state: `on` (the rule as it is built), 
 | 5 | the settings of a folder in a workspace of several folders | the editor |
 | 6 | `dbt-s2 lint --skip` and `--only` | the command line |
 
-The more specific place wins, as in VS Code: your own settings hold for all your projects, so the team's file wins over them and one developer's habit cannot change what *Refactor File* writes in a team's project; the workspace's settings are about this checkout, so they win over the file. Nothing is merged inside a value: `imports` and each list are taken whole from one place.
+The more specific place wins, as in VS Code: your own settings hold for all your projects, so the team's file wins over them and one developer's habit cannot change what *Refactor File* writes in a team's project; the workspace's settings are about this checkout, so they win over the file. Each place's own `extends` is read just before its own keys, so a pack is less specific than the place that names it. Nothing is merged inside a value: `imports` and each list are taken whole from one place (the rules that `custom_rules` define merge by `id` inside one place and its packs only).
 
 | Setting | The file's key | Shape |
 |---|---|---|
@@ -214,6 +389,9 @@ The more specific place wins, as in VS Code: your own settings hold for all your
 | `dbtS2.style.imports` | `style.imports` | an object with `style`, `macro`, `call`, `entries.ref`, `entries.source` |
 | `dbtS2.style.removeCommentsStartingWith` | `style.remove_comments_starting_with` | a list of texts |
 | `dbtS2.style.avoidFunctions` | `style.avoid_functions` | a list of `{name, use, because}` |
+| `dbtS2.style.notEqual`, `aliasAs`, `joinType`, `outerJoin`, `castStyle`, `coalesce`, `unionDistinct`, `orderDirection`, `countStar`, `elseNull`, `qualifyColumns`, `finalCteWhen`, `sqlCase`, `layout` | `style.not_equal`, `alias_as`, `join_type`, `outer_join`, `cast_style`, `coalesce`, `union_distinct`, `order_direction`, `count_star`, `else_null`, `qualify_columns`, `final_cte_when`, `sql_case`, `layout` | the options of the table under [the project file](#house-style) |
+| `dbtS2.style.functionRenames`, `typeRenames`, `customRules` | `style.function_renames`, `type_renames`, `custom_rules` | lists of objects, as [Writing your own rules](#writing-your-own-rules-without-code) has them |
+| `dbtS2.style.extends` | `extends` | a list of preset names and paths; your user settings may also name an absolute path |
 | `dbtS2.lint.disabledRules` | none | deprecated, still read: at each scope every rule in it is `off` unless `dbtS2.rules` of the same scope names it |
 
 A value from the settings is checked exactly as the same value from the file. In the Settings editor, *Add Item* under `dbtS2.rules` offers every rule in a list and the states that rule may have (`fix` only for a rule to decide that has one fix); in `settings.json` the rules are completed with their summaries, and the states after each.
@@ -233,15 +411,27 @@ rules:
 }
 ```
 
-**See it, change it.** *dbt S2: Show Rules* opens a document for the project of the active editor: every rule with its state, the place that named it and what a less specific place said, the values with their places, and the problems of the file and the settings. *dbt S2: Create dbt_s2.yml* writes the file with every rule and value as it is in force now, so that what applied until then stands in the file; when one of its four names is there it opens that file and never overwrites. The light bulb on a finding offers *Turn off <rule> for this project (dbt_s2.yml)* (one line under `rules:`, every other line stays) and *Turn off <rule> in this workspace's settings*. When you set a rule or a value in a place and a more specific place names it, a message says so once, with *Show Rules*. A change of a setting or of the file is in force within two seconds, without a restart.
+**See it, change it.** *dbt S2: Show Rules* opens a document for the project of the active editor: every rule with its state, the place that named it and what a less specific place said, the values with their places, the rules the project defines, the style packs (and which of them `dbt_s2.yml` extends), and the problems of the file and the settings. *dbt S2: Create dbt_s2.yml* writes the file with every rule and value as it is in force now, so that what applied until then stands in the file; when one of its four names is there it opens that file and never overwrites. The light bulb on a finding offers *Turn off <rule> for this project (dbt_s2.yml)* (one line under `rules:`, every other line stays; refused while the open file has changes you have not saved) and *Turn off <rule> in this workspace's settings*. When you set a rule or a value in a place and a more specific place names it, a message says so once, with *Show Rules*. A change of a setting or of the file is in force within two seconds, without a restart.
 
-**From a terminal.** `dbt-s2 lint` and `dbt-s2 style` take their rules from places 1, 3 and 4 (and `lint` from 6), so the command line differs from the editor of a person without user settings in nothing. The settings file is `<project>/.vscode/settings.json`, else the first one in a folder above the project, up to the folder that holds `.git`; `--settings <file>` names another and `--settings none` reads none. **Only the six settings of the table are taken from it, never a path or a connection setting.** The file may hold comments and trailing commas, as VS Code allows; a file that cannot be read stops the command (exit 1) with its name and line. The first line of the output says which places were read, `Rules: built in, dbt_s2.yml, .vscode/settings.json` (`rules_from` in JSON). `dbt-s2 rules [--project <dir>] [--settings <file|none>] [--format json]` prints every rule with its state and place, the values, and the problems.
+**From a terminal.** `dbt-s2 lint` and `dbt-s2 style` take their rules from places 1, 3 and 4 (and `lint` from 6), so the command line differs from the editor of a person without user settings in nothing. The settings file is `<project>/.vscode/settings.json`, else the first one in a folder above the project, up to the folder that holds `.git`; `--settings <file>` names another and `--settings none` reads none. **Only the settings of the table are taken from it (`dbtS2.rules` and every `dbtS2.style.*`), never a path of your machine or a connection setting, and each is read as the editor reads it, `extends` and the rules you define included.** The file may hold comments and trailing commas, as VS Code allows; a file that cannot be read stops the command (exit 1) with its name and line. The first line of the output says which places were read, `Rules: built in, dbt_s2.yml, .vscode/settings.json` (`rules_from` in JSON). `dbt-s2 rules [--project <dir>] [--settings <file|none>] [--format json]` prints every rule with its state and place, the values (the expanded options too), the rules the project defines and the packs in force, and the problems. In JSON, `rules` and `values` carry `named_by` (the place that said the state or value) and `others` (what less specific places said), `extends` lists the packs in force (`scope`, `entry`, `kind`: `preset` or `file`), and `custom_rules` lists the rules the project defines with `state`, `named_by`, `defined_in` (the place of the `style:` value that defines the rule, which differs from `named_by` when the workspace's settings turn off a rule the project file writes), `mode`, `summary`, `match`, `replace`, `where` and `because`. `dbt-s2 style` prints what the project's own rules changed on a line of its own for each model and under `By project-defined rules` in the totals (`changed_by_project_rules` and `places_by_project_rules` in JSON).
+
+`problems` has one shape in `rules`, `lint` and `style`: `place`, `file`, `line`, `column`, `message`. A problem of a file that `extends:` names has the place `extended_file` and that file by its number as `file` (`extended file 1, line 4`), with no `line`. A control character, or a character that reorders text, in what a command prints from a repository is shown as a space.
 
 ## Running dbt
 
 *Build Model*, *Build with Upstream*, *Build with Downstream*, *Build with Both*, *Run Model*, *Test Model* and *Build Project* sit in the editor title's run menu of a model, in the Command Palette, and as *Build* above the model's first line. dbt S2 composes the command line (`dbt build --select +stg_orders --target … --profiles-dir … --vars …`, then `dbtS2.dbt.buildArgs`) and runs your own `dbt` (`PATH`, or `dbtS2.dbt.path`) as a VS Code task in a terminal you can read and stop. dbt S2's own connection builds nothing.
 
-When dbt ends, dbt S2 reads its `run_results.json` and `manifest.json` and puts the outcome on each model it built: a lens such as `built in 12.4 s · 14:02`, `failed after 2.1 s · 14:02` or `skipped: stg_orders failed`, the engine's error as a problem on the line of the template it names, a failed test on its line in the model's YAML, and ` · changed since` once you save the file again. *Show Runs* lists the last 20 runs with *Run Again*. A second run while one runs is refused; only *Build Project* asks first.
+When dbt ends, dbt S2 reads its `run_results.json` and `manifest.json` and puts the outcome on each model it built: a lens such as `built in 12.4 s · 14:02`, `failed after 2.1 s · 14:02` or `skipped: stg_orders failed`, the engine's error as a problem on the line of the template it names, a failed test on its line in the model's YAML, and ` · changed since` once the file changes again (a save, or a change on disk that no save made, such as a checkout or another editor; the problems of that model go with it). The results are read from the `target-path` of `dbt_project.yml` (`target` when it names none; `--target-path` in `dbtS2.dbt.buildArgs` and `DBT_TARGET_PATH` win, and a path that Jinja writes is left to dbt). *Show Runs* lists the last 20 runs with *Run Again*. A second run while one runs is refused; only *Build Project* asks first.
+
+## What changed
+
+The **Modified** tab of the panel (*dbt S2: Refresh Modified* shows it) lists the models, snapshots, seeds, sources and singular tests that changed since a checkpoint, upstream first, with what changed (a label each: `SQL` for the template, `added`, `properties`, `seed data`, `macro cents`, `deleted`), the kind and the file, and a play button on each row that can be built (dim, and full strength when you hover the row or move to it with the keyboard; its tooltip says the command it runs), which runs that node alone. A row that will not be built (a source, a deleted file) is dimmed and says *not built*. One row of controls holds *Since*, *Mode*, *Run* and the primary button; the state folder is said once on its right (`artifacts/manifest.json · 12 min ago`, a warning when there is none or it is older than the checkpoint), with buttons that choose another folder and show the command. *New checkpoint*, *Refresh* and *Delete checkpoint* are the icons of the view's title bar, and delete is on only with a checkpoint chosen. A model row also carries a dot and the word of the lens of its last run, with its time of day, and *—* when there is none (the first 200 rows only; an outline dot means the file was saved since); a row under *Also in the chain* has no lens. A node that lies between two modified ones is listed under *Also in the chain*.
+
+**The checkpoint.** *Create Checkpoint* snapshots the working tree, untracked files included (ignored files are not), as a commit under `refs/dbt-s2/checkpoints/<time>`, labelled with its time to the second (`Checkpoint 2026-12-12 14:02:07`); two made at once keep their own names. Your branch, the real index, the stash and your files are not touched, and *Delete Checkpoint* removes only that ref after asking. A checkpoint writes its objects into `.git/objects`; they stay until the ref is deleted and `git gc` runs. A file that cannot be read, and a nested repository without a commit, are left out of the snapshot, and the checkpoint is made without them. *Merge-base with origin/main* compares with the base branch instead (`dbtS2.modified.baseRef` names it; empty tries `origin/HEAD`, `origin/main`, `origin/master`, `main`, `master`). Without a checkpoint or a base branch the tab says how to start and offers *Create Checkpoint*; where no base branch is found it names the ones it tried and says that `dbtS2.modified.baseRef` names one.
+
+**What is listed.** Git runs in the editor and the server maps the changed files and lines to nodes: a model, snapshot, seed or singular test file to its node, a properties file to the entries with a changed line (a changed sources file to the tables whose lines changed), a macro to the macros that call it and the nodes whose template calls any of them, `dbt_project.yml`, `packages.yml`, `dependencies.yml` and `selectors.yml` to a note. Looking at what changed writes nothing into the repository, `.git/objects` included. A path with a space keeps its row, and `diff.relative` in your git configuration makes no difference. A model whose name holds a space cannot be run by dbt, so it is listed with a notice and left out of the selection. When git fails, the tab shows git's message instead of waiting (*Not in a git repository* is said only for that). The macro scan is lexical: a call is a name followed by `(` inside `{{ }}` or `{% %}`; a macro defined as `default__x` or `<adapter>__x` counts as a change of `x`, which is what `adapter.dispatch('x')` calls, and a macro called by a name that is built at run time is not found.
+
+**Running them.** The primary button runs what *Run* says: *Modified* is the buildable rows, and the button is named for the verb and the count (*Build 5 modified*); *Chain* is `state:modified+,+state:modified` (*Build chain*), the listed nodes and everything between them, and the label says how many it adds (*Chain +2*). The arrow beside the button chooses the verb: `build`, `run`, `test`, `seed`, `snapshot` or `compile`. The two can differ: the list is a git diff since the checkpoint, Chain compares with the `manifest.json` in the state folder (`dbtS2.state.path`, `artifacts` by default; the button beside the state, or *Change State Folder*, picks another), and the state turns to a warning when that manifest is older than the checkpoint. **Mode** is *None*, *Defer* (`--defer --state`) or *Clone* (a `dbt clone` of the direct parents of the nodes, then the run, and the run only when the clone exited 0); each segment says in its tooltip what it does. The clone step selects `1+` each node and excludes the nodes themselves, so it clones only what the build reads, one level up: `dbt clone --select 1+a --exclude a --state P` for one node, `dbt clone --select 1+a 1+b 1+c --exclude a b c --state P` for all of `a b c`. For *Chain* dbt has no selector for the direct parents of what lies between modified nodes, so the clone names the members of the chain, the modified nodes and the ones under *Also in the chain*, each with `1+`: `dbt clone --select 1+a 1+k 1+b --exclude state:modified+,+state:modified --state P`, and the build is still `dbt build --select state:modified+,+state:modified --state P`. A chain of more than 500 members is refused for Clone (None and Defer leave the chain to dbt). *Run*, *Mode*, the verb and whether the command is open are kept for the workspace. The exact command lines of the chosen *Run*, *Mode* and verb are in the drawer that the button at the right end of the toolbar opens, numbered when there are two, with a copy button that copies them without the numbers; only the chosen one is asked of the server. A click runs the mode and verb on screen: the buttons are off while the tab is loading. *Run All Modified* in the Command Palette waits for the list. Defer, Clone and Chain need the state folder's `manifest.json`; without one the state turns to a warning, one line under the toolbar says so with a link that chooses the folder, and the button stays off. A `--state` or `--defer` in `dbtS2.dbt.buildArgs` wins over the tab's. A plan that would name more than 500 nodes is refused with a sentence that offers the chain. *Show Runs* lists these runs with their selection and offers *Show Problems* only: the state mode and folder are not kept, so they cannot be run again.
 
 ## The editor's answers from a terminal
 
@@ -253,14 +443,162 @@ dbt-s2 complete --project . models/marts/dim_customer.sql --at 12:9  # the list 
 dbt-s2 functions [<name>]                                     # SingleStore's functions, as measured
 dbt-s2 format --project . models/marts/*.sql --check        # exit 1 when a file would change
 dbt-s2 style --project .                                    # what Refactor File would change in each model, what it leaves and why, what is to decide (--format json, --check)
-dbt-s2 style --project . --out ../refactored                # and the text it would leave, for each model that changes, under ../refactored
+dbt-s2 style --project . --out ../refactored                # and the text it would leave, for each model that changes, under ../refactored (each file whole or not at all; a model that cannot be written is listed, the others are written, exit 1)
 dbt-s2 rules --project .                                    # every rule with its state and the place that named it, the values and the problems (--format json, --settings <file|none>)
 dbt-s2 sweep --project . --positions 300                    # every request of the editor at 300 places: answers and times counted, a panic located by source line and kind of place, no name printed (--format json)
 ```
 
 `dbt-s2 style` connects to nothing. How the warehouse converts values comes from the columns kept by `dbt-s2 sync` or the editor (`--warehouse-columns kept`, the default; `ignore` uses none), and without that a cast to a date or a time is left to you, as in an editor that was never live.
 
-Every command ends with one of five exit codes, listed by `dbt-s2 --help`: `0` done, `1` not done (an error, or a check that found something), `2` usage error, `3` cannot connect to SingleStore, `130` interrupted with Ctrl-C.
+`dbt-s2 rules` lists every rule, its state and the place that named it, the values, the rules the project defines and the packs in force (the middle of the output is left out here):
+
+```text
+Rules: built in, dbt_s2.yml
+
+Each rule takes its state from the most specific place that names it:
+built in, then dbt_s2.yml.
+
+Style rules that Refactor File writes
+  not-equal            on   built in                  `<>` is written `!=`
+  outer-join           on   built in                  `left join` is written as the project spells outer joins: with or without `outer`
+  order-direction      off  built in                  `asc` in an `order by` is written as the project spells it: left out or written
+  keyword-case         off  built in                  SQL keywords are written in the case the project chooses
+  …
+Values of the house style
+  final_cte                      `final`                    built in
+  function_renames               `substr to substring`, `lcase to lower`  dbt_s2.yml, line 2
+  type_renames                   `int4 to int`, `bool to boolean`  dbt_s2.yml, line 9
+  custom_rules                   `date-trunc-day`, `prefer-safe-divide`, `no-current-user`  dbt_s2.yml, line 14
+  …
+Rules the project defines
+  function-rename-substr-to-substring-3  on   defined by the project    call 'substring' instead of 'substr'.
+  date-trunc-day                         on   defined by the project    use 'date(x)' instead of 'date_trunc('day', x)'.
+  no-current-user                        on   defined by the project    avoid 'current_user()' in models. It only finds.
+  …
+Style packs
+  singlestore          the House style as SingleStore reads best    not extended
+  dbt-labs             the style guide of dbt Labs                  not extended
+  ansi-sql             spellings that every database reads          not extended
+  minimal              only the rules that cannot change a result   not extended
+
+To change a rule: `rules:` in dbt_s2.yml, or `dbtS2.rules` in the settings.
+```
+
+`dbt-s2 style` says, for each model, what changed, what the project's own rules changed, and what is left to decide, then the totals:
+
+```text
+Rules: built in, dbt_s2.yml
+
+models/marts/s2_model.sql  11 changes by 9 rules · 2 to decide
+    changes  imports-first 2, final-cte 1, join-type 1
+    project  function-rename-substr-to-substring-3 1, function-rename-lcase-to-lower 1, type-rename-int4-to-int 1, type-rename-bool-to-boolean-operator 1, date-trunc-day 1, prefer-safe-divide 2
+    decide   line 14   cast-function    SingleStore refuses `cast(… as int)`, so the model does not run as it is; `… :> int` is what it takes
+    decide   line 20   no-current-user  avoid 'current_user()' in models
+models/staging/stg_customers.sql  2 changes by 2 rules
+    changes  imports-first 1, final-cte 1
+models/staging/stg_orders.sql  2 changes by 2 rules
+    changes  imports-first 1, final-cte 1
+
+3 models: 3 changed.
+Changes: 8 places by 3 rules (join-type 1, imports-first 4, final-cte 3)
+By project-defined rules: 7 places by 6 rules (date-trunc-day 1, function-rename-lcase-to-lower 1, function-rename-substr-to-substring-3 1, prefer-safe-divide 2, type-rename-bool-to-boolean-operator 1, type-rename-int4-to-int 1)
+To decide: 2 (cast-function 1, no-current-user 1)
+Time: 16 ms (136 ms to read the project)
+Lines are those of each model after its changes: the text --out writes.
+```
+
+### Every command
+
+`dbt-s2 --version` prints the version, `dbt-s2 help` lists the commands, `dbt-s2 help <command>` (or `<command> --help`) the options of one with its examples and exit codes, and `dbt-s2 help style` and `dbt-s2 help rules` say how the rules are read. A project is named with `--project <dir>` (default `.`), compiled offline by the embedded engine; the commands that only read compiled output take `--artifacts <dir>` instead.
+
+| Command | What it does | Its own options |
+|---|---|---|
+| `lsp` | Runs the language server; the extension starts it. | `--pipe <socket>` |
+| `lineage` | Writes the column lineage of the whole project as JSON. | `--output <file>` |
+| `trace` | Traces a column up to its sources or down to its uses. | `--model`, `--column`, `--direction upstream\|downstream`, `--depth <n>\|all` |
+| `impact` | Lists everything a change to columns affects downstream, by database. | `--model`, `--column` (repeat for several) |
+| `corpus` | Traces every model and reports the coverage. | `--report <file>`, `--guard`, `--actual-columns <file>`, `--shadow-ddl <dir>`, `--explain-previews`, `--driver` |
+| `compiled` | Prints the compiled SQL of one model. | `--variant normal\|full-refresh` |
+| `lint` | Checks chunked rebuilds, key settings and YAML columns. | `--skip`, `--only`, `--fail-on error\|warning\|hint\|never`, `--explain <rule>`, `--settings` |
+| `chunks` | Shows what each chunk of a chunked rebuild reads. | |
+| `style` | What Refactor File would change in each model, and what it leaves to you. | `--check`, `--out <dir>`, `--threads <n>` (default 8), `--settings` |
+| `rules` | Every rule with its state and the place that named it. | `--settings` |
+| `diagnose` | What the editor would underline in a file, without saving it. | `--stdin`, `--all`, `--details <file>`, `--settings` |
+| `hover`, `complete` | The card, or the list, at a place of a file. | `--at <line>:<column>` (from 1), `--stdin` |
+| `rename` | Renames a column, CTE, alias, model or macro where it means that thing. | `--at <line>:<column>`, `--dry-run` |
+| `functions` | SingleStore's functions, or the card of one. | |
+| `format` | Formats SQL files with `sqlfmt`, changing nothing but the layout. | `--check`, `--diff`, `--sqlfmt <path>`, `--sqlfmt-arg <arg>` (repeat) |
+| `runs` | The last 20 runs of dbt the editor started, as *Show Runs* lists them. | |
+| `outcome` | What the editor puts on each model after a run of dbt. | `--target-path`, `--started`, `--ended`, `--exit` |
+| `sweep` | Sends the language server every request of the editor at places spread over the project, and counts the answers and the times. | `--positions <n>` (default 200), `--seed <n>` (default 1) |
+| `ping`, `sync`, `preview`, `check`, `explain`, `profile`, `relations` | The live commands: see [Live mode](#live-mode). | `--driver`, `--print-sql`, `--fallback-target`; `preview`: `--cte`, `--variant auto\|incremental\|full-refresh`, `--limit`, `--timeout`, `--output table\|csv\|json`, `--inline-limit`; `explain` and `profile`: `--cte`, `--timeout`, `--output tree\|json`; `profile`: `--yes`; `check`: `--all`; `sync`: `--report <file>`; `relations`: `--output text\|json` |
+
+Options that most of the commands that compile a project share (each also reads `DBT_S2_<NAME>`, as `DBT_S2_PROFILES_DIR` for `--profiles-dir`):
+
+| Option | What it does |
+|---|---|
+| `--project-dir <dir>` | The project root for `--artifacts`: adds source maps and seed CSV headers. |
+| `--profiles-dir <dir>`, `--target <name>`, `--vars <yaml>` | The folder with `profiles.yml`, the target, and the variables, as `dbt` takes them. |
+| `--env-file <file>` | One more file of variables, read after `.env` and `.devcontainer/.env`. |
+| `--cache-dir <dir>` | Where the engine writes compiled SQL and logs (default `~/.cache/dbt-s2/projects/<project>-<hash>`). |
+| `--install-packages never\|when-missing` | Whether the engine may install missing packages (`never`, the default, stops with a message naming them). |
+| `--warehouse-columns kept\|ignore` | Whether to use the warehouse columns kept by `dbt-s2 sync` or the editor (`kept`, the default). |
+| `--source-columns auto\|complete\|partial` | Whether the columns a source declares are all it has (`auto`, the default). |
+| `--format text\|json`, `--log-file <file>`, `--verbose` | The output; every log event as a JSON line in a file; debug events. |
+
+`--format json` is for the commands that have a report: `trace`, `impact`, `corpus`, `lint`, `chunks`, `style`, `rules` and `sweep` (`lineage` writes JSON in any case). Any other command refuses it with exit code 2 and a sentence that names those that have JSON. With it, standard output is one JSON object when the command has a report and empty when it has none; the reason is on standard error, with exit code 1 or 2. `dbt-s2 style --format json` has `rules_from`, `problems`, `load_problems`, `write_failures` (the models `--out` did not write: `path`, `reason`), `models` (with `changed_by_project_rules`) and `totals` (with `places_by_project_rules`); see [The rules of a project](#the-rules-of-a-project) for `rules`. `rename`, `format` and `style --out` write each file whole or not at all; `lineage --output`, `corpus --report` and `sync --report` write in place, so that they may name a pipe. A crash of a command ends with exit code 1 and a line, not with 101.
+
+Every command ends with one of five exit codes, listed by `dbt-s2 --help`: `0` done, `1` not done (an error, or a check that found something), `2` usage error, `3` cannot connect to SingleStore, `130` interrupted with Ctrl-C. The help of each command says when it uses `1`: `lint` when a finding is at or above `--fail-on`, `style --check` when a model would change, `format --check` when a file would change, `style` also when `--out` could not write a model, `diagnose` when a problem is an error (with `--all`, when a model differs), `rename` when the rename cannot be made, `rules` only when a settings file cannot be read, `outcome` only when the project does not compile; `runs` ends with `0` or `2`.
+
+## Commands
+
+Every command is in the Command Palette as *dbt S2: <title>* when it makes sense for the active editor or project; the third column says where else it sits.
+
+| Command | What it does | Also in |
+|---|---|---|
+| *Get Started* | Opens the getting-started tour. | |
+| *Show Lineage* | Opens the Lineage tab of the panel on the active model. | editor context menu |
+| *Trace Column* | Walks the column under the cursor up to its sources and down to its uses, in the Column Trace view. | editor context menu |
+| *Show Column Impact* | Writes the report of everything downstream of a column. | editor context menu |
+| *Copy Last Impact Report as Markdown* | Copies that report, once there is one. | |
+| *Open Compiled SQL* | Shows what the model compiles to, beside it. | `Ctrl+'`, editor title, editor context menu |
+| *Switch Normal / Full-Refresh Version* | Shows the other version of an incremental model's compiled SQL. | editor title of the compiled SQL |
+| *Show Coverage Report* | The report of how well the project's columns were traced. | status bar menu |
+| *Reindex Project* | Reads the project again in full. | status bar menu, Lineage tab |
+| *Install Packages* | Installs the packages the project declares, as `dbt deps` does. | the notification that offers it |
+| *Choose Target* | Picks the target of `profiles.yml` to compile with. | status bar menu |
+| *Show Log* | Opens the output channel. | status bar menu |
+| *Restart Server* | Restarts the language server of the project. | status bar menu |
+| *Download Server and SingleStore Driver* | Downloads both, at any time. | status bar menu |
+| *Status* | The status bar menu itself (it is not in the Command Palette). | status bar |
+| *Go Live*, *Go Offline* | Switch live mode on and off (see [Live mode](#live-mode)). | status bar menu |
+| *Sync Catalog from Warehouse* | Reads the real columns of the sources. | status bar menu |
+| *Forget Warehouse Columns* | Removes the columns that sync kept. | |
+| *Preview Model* | The first rows of the model. | `Alt+Enter`, `Ctrl+Enter`, editor context menu, lens |
+| *Preview CTE at Cursor* | The first rows of the CTE the cursor is in. | `Alt+Shift+Enter`, editor context menu |
+| *Preview CTE* | The same, from the lens above a CTE (not in the Command Palette). | lens |
+| *Check Model Against Warehouse* | Asks SingleStore whether it accepts the model's SQL. | after each save, when `dbtS2.live.checkOnSave` is on |
+| *Run Statement at Cursor* | Runs the statement in a scratch SQL file. | `Alt+Enter`, `Ctrl+Enter`, run menu of the editor title |
+| *Run Selection or File* | Runs the selection, or the whole file, one statement after another. | `Shift+Enter`, run menu |
+| *Run Statement on Target…* | Asks for a target, then runs the statement on it. | run menu |
+| *Choose Target for This SQL File* | Picks the target a scratch file runs on. | status bar |
+| *Cancel Running Query* | Stops the statement on the warehouse. | Results panel |
+| *Show Statement Log* | Opens everything dbt S2 sent to the warehouse, as SQL. | |
+| *Explain Model* | Draws SingleStore's plan. | lens |
+| *Show Query Plan Diagram* | Brings the diagram tab of the plan back. | Query Plan view title |
+| *Profile Model* | Runs the query once, after asking, and adds the rows and times to the plan. | Query Plan view title |
+| *Open Raw Plan* | Shows SingleStore's own plan. | Query Plan view title |
+| *Show Chunk Plan* | What each chunk of a chunked rebuild reads. | the lens above the model |
+| *Explain Rule* | What a rule checks, writes and why, and when it leaves a place. | light bulb on a finding |
+| *Build Model*, *Build with Upstream*, *Build with Downstream*, *Build with Both*, *Run Model*, *Test Model* | Run your `dbt` on the model, as the name says. | run menu of the editor title, lens |
+| *Build Project* | `dbt build` of the whole project, after asking. | |
+| *Show Runs* | The last 20 runs, with *Run Again*. | run menu of the editor title |
+| *Refactor File* | Writes the model in the house style, proven first. | lens, editor context menu, light bulb |
+| *Show Rules* | Every rule with its state and the place that named it, the values, the packs and the problems. | |
+| *Create dbt_s2.yml* | Writes the project file with everything as it is in force now. | |
+| *Create Checkpoint*, *Delete Checkpoint*, *Refresh Modified* | The checkpoint of the Modified tab, and the tab. | Modified tab title |
+| *Change State Folder* | Picks the folder with the `manifest.json` that Chain, Defer and Clone compare with (`dbtS2.state.path`). | Modified tab |
+| *Run All Modified* | Runs the buildable rows of the Modified tab with its mode and verb. | Modified tab |
 
 ## Settings
 
@@ -270,6 +608,8 @@ All settings are optional; a fresh checkout works with none.
 |---|---|---|
 | `dbtS2.target` | profile's default | Target from `profiles.yml` to compile with. |
 | `dbtS2.profilesDir` | the project folder | Folder that holds `profiles.yml`; `~` and `${workspaceFolder}` are expanded. |
+| `dbtS2.state.path` | `artifacts` | The folder, relative to the project, with the `manifest.json` that Chain, Defer and Clone of the Modified tab compare with. |
+| `dbtS2.modified.baseRef` | empty | The branch of *Merge-base* in the Modified tab; empty tries `origin/HEAD`, `origin/main`, `origin/master`, `main` and `master`. |
 | `dbtS2.vars` | none | Project variables, as `dbt --vars` takes them: `{run_date: '2024-01-01'}`. |
 | `dbtS2.env` | none | Environment variables for `env_var()`; they win over `.env` files and your shell, except `PATH` and names that start with `LD_`, which only your shell sets. |
 | `dbtS2.envFile` | none | An extra `.env` file, read after `.env` and `.devcontainer/.env`; `PATH` and names that start with `LD_` in it are left out. |
@@ -283,8 +623,9 @@ All settings are optional; a fresh checkout works with none.
 | `dbtS2.dbt.buildArgs` | none | Extra arguments for every run, after the ones dbt S2 gives; a flag here wins over dbt S2's (`["--defer", "--state", "prod-artifacts"]`). When a workspace sets a target here (`--target` or `-t`), dbt S2 asks before the first dbt command in that folder, and again for another target. |
 | `dbtS2.lineage.depth` | 1 | Models shown on each side of the centre when the Lineage panel opens. |
 | `dbtS2.rules` | none | The state of a check or a style rule, by id: `{"shard-key": "off", "length-bytes": "fix"}`. The more specific place wins; see [The rules of a project](#the-rules-of-a-project). Takes effect at once. |
-| `dbtS2.style.finalCte`, `dbtS2.style.imports`, `dbtS2.style.removeCommentsStartingWith`, `dbtS2.style.avoidFunctions` | none | The values of the house style, as `style:` of `dbt_s2.yml` has them; each is taken whole from the most specific place that names it. Take effect at once. |
+| `dbtS2.style.*` (`finalCte`, `imports`, `removeCommentsStartingWith`, `avoidFunctions`, the options of the built-in rules, `functionRenames`, `typeRenames`, `customRules`, `extends`) | none | The values of the house style, as `style:` and `extends:` of `dbt_s2.yml` have them; each is taken whole from the most specific place that names it. Take effect at once. |
 | `dbtS2.lint.disabledRules` | none | Deprecated, replaced by `dbtS2.rules`: rules that are off in this workspace, by id. Still read. Takes effect at once. |
+| `dbtS2.gettingStarted.openOnFirstStart` | true | Open the getting-started tour the first time dbt S2 starts on this computer. It opens once, never again, also after an update. Only your user settings can set it (the scope is `application`); *dbt S2: Get Started* opens the tour at any time. |
 | `dbtS2.style.enabled` | true | The house style's findings (hints and information on a model, with their light bulb fixes) and the *House style* lens. *Refactor File* works either way. Takes effect at once. |
 | `dbtS2.server.path` | bundled or downloaded binary | Path to another `dbt-s2` binary; else the bundled one, else the one dbt S2 downloaded, else `dbt-s2` on `PATH`. |
 | `dbtS2.server.autoDownload` | true | Download the server when it first starts, and the SingleStore driver when you first go live. Off: only *dbt S2: Download Server and SingleStore Driver* downloads them. |
@@ -314,7 +655,7 @@ To compile without your credentials it sets, only for its own process:
 
 The status bar tooltip lists each placeholder and what needs it. A model that reads a missing variable without a default gets a diagnostic naming it; set it in `.env` or `dbtS2.env`.
 
-dbt S2 writes its cache under `$XDG_CACHE_HOME/dbt-s2/` (default `~/.cache/dbt-s2/`). In the project it writes nothing, except the line `dbt_internal_packages/` that dbt itself adds to an existing `.gitignore`; on a read-only project, add that line yourself.
+dbt S2 writes its cache under `$XDG_CACHE_HOME/dbt-s2/` (default `~/.cache/dbt-s2/`). In the project it writes nothing, except the line `dbt_internal_packages/` that dbt itself adds to an existing `.gitignore`; on a read-only project, add that line yourself. What you ask for is written: *Create dbt_s2.yml* writes the project file, *Create Checkpoint* a ref and its objects in `.git`, and `dbt-s2 style --out`, `rename` and `format` the files they are told to.
 
 ## Live mode
 
@@ -453,8 +794,54 @@ dbt-s2 chunks customer_orders --project . [--format json]
 
 `--skip <rule>` and `--only <rule>` may be repeated. `--fail-on error|warning|hint|never` sets the least severe finding that makes the exit code 1 (default `error`).
 
-## Known limits
+## Limits
 
+### Hard limits
+
+What dbt S2 refuses or stops at, and what it does then. A number here is read from the code; a limit of live mode is under [Live mode](#live-mode) (rows, 16 MB, time, 100 statements, 64 MiB, 20 models computed on the fly, 1,000 levels of a plan).
+
+| What | The limit | Past it |
+|---|---|---|
+| A file of the project's rules: `dbt_s2.yml` and every file it extends | 256 KB; lists and mappings nested at most 64 levels in one line | The file is not read: one problem on its line |
+| `.vscode/settings.json` | 2 MB | A settings file that cannot be read stops `dbt-s2` (exit 1); the editor says so |
+| `dbt_project.yml`, read for the project's name by the rules | 256 KB | Not read |
+| A YAML anchor or alias (`&name`, `*name`) in `dbt_s2.yml` or an extended file | none allowed (copying what an alias names, many times, turns a small file into gigabytes) | The file is not read at all: one problem on its line, and none of it applies |
+| A link as `dbt_s2.yml` (or its three other names), as `dbt_project.yml`, `.vscode/settings.json` or an extended file | Followed link by link, only where it leads inside the repository (the nearest folder above the project that holds `.git`, else the project's folder); a regular file only; at most 32 links and 4,096 parts on the way | One problem on the first line (an error for `settings.json`), and none of it is read |
+| `extends:` | Entries: a preset's name or a relative path ending in `.yml` or `.yaml`; at most 32 entries in a list, 8 files deep, 16 files in all; no cycle; no absolute path, `~` or URL (your user settings may name an absolute path, and that file extends only inside its own folder) | A problem on the entry's line; the other entries are read |
+| A list in the project file (`avoid_functions`, `remove_comments_starting_with`, `custom_rules`, `function_renames`, `type_renames`) | 200 entries | The rest is not read, and a problem says so |
+| Rules a project defines (every `custom_rules` entry and every rename; a type rename is two) | 256 | The first 256 are read, and a problem on the list says how many were left out |
+| The id of a rule of your own | 64 characters, lowercase words joined by `-`, not the id of a built-in rule | A problem on its line; the entry is skipped |
+| Problems listed for the project's rules | 100 | A line says how many more there were |
+| A pattern (`match`) | One SQL expression; 2,000 bytes; 16 variables; 64 levels deep; `$...rest` once, as the last argument of a plain call | A problem on its line; the rule is skipped |
+| What a pattern is matched against | An expression nested more than 100 deep is not matched | The walk goes on past it |
+| A model that holds the word `__s2ph_` followed by a number (the proof writes its holes with it) | none | A rule of your own does not match it; a replacement that holds it is refused |
+| What a rule of your own writes | Its replacement written into a rewrite: a budget of 50,000 nodes and 20 for each node of the model's SQL; a round that would make the text more than 4 times as long as the model and 16 KiB; 8 rounds for each rule | The place is left, with the reason |
+| A chain of `select *` through CTEs | 200 levels | A rename or a rewrite through it is refused |
+| `||`, `concat` or `using` of more than 200 parts | 200 | The place is left |
+| `cast(x as char(n))` rewritten as `x :> varchar(n)` | `n` up to 8,192 | The cast is `cast-function`'s |
+| A plan of the modified nodes (the Modified tab) | 500 nodes | Refused, with a sentence that offers *Chain* |
+| A file read for the Modified tab | 4 MB, inside the project, a regular file | Not read |
+| A run of git for the Modified tab | 5 minutes, 64 MB of output | The tab shows the message |
+| The project's own `.sql`, `.yml` and `.yaml` files, found by one walk | 32 folder levels; a link only to a place inside the project; a regular file of at most 4 MB | Left out |
+| Last-run lens on the Modified tab | The first 200 rows | The others have none |
+| Runs that *Show Runs* keeps | 20 | The oldest is dropped |
+| A download | 5 redirects; the compressed stream at most twice the length of the file and 64 KiB; no step from https to http | Refused |
+
+### Known limitations
+
+- **A clone of the chain follows dbt S2's own list of the changes since the checkpoint**, not dbt's: when the state's manifest is older than the checkpoint, dbt may build a node whose parent was not cloned (the tab warns when the manifest is older).
+- **A change of a macro finds its callers by name.** The Modified tab reads `name(` inside `{{ }}` and `{% %}`, follows it through the macros that call a macro, and counts `default__x` and `<adapter>__x` as a change of `x` (what `adapter.dispatch('x')` calls). A macro called by a name that is built at run time is not found.
+- **`union-distinct: fix` keeps the duplicate rows.** `union` removes them and `union all` does not, so the model can return more rows; no proof covers that, and the report, *Explain Rule* and this README say so. The project that writes `fix` has decided it.
+- **A rule of your own that writes a macro call has no proof on the tree.** It is rendered again and proven by the columns, their order and their inputs, and by the types when live; a macro that returns other values from the same columns is not caught. *Explain Rule* says so.
+- **Types are checked only when dbt S2 is live.** What a rewrite of your own or a built-in step does to a column's type is asked of SingleStore after you go live; offline the report says `Types were not checked: dbt S2 is offline.`.
+- **Two rules of your own that undo each other** are stopped when a text repeats, and the second is left with the reason; on a model that holds both spellings the result is the later rule's, and the report counts more places than differ.
+- **A rule of your own that only your user settings define cannot be named in `dbt_s2.yml`**: the file cannot see your user settings, and reports the name as unknown. Name it in your settings, or define it in the project.
+- **A problem that appears only when the rules are put together** (a name under `rules:` that no place defines, in an extended file) is in the log and in *Show Rules* and `dbt-s2 rules`, not underlined in Problems; the problems of reading a file and of `extends:` are underlined on their line.
+- **The boundary of `extends:` is the nearest folder with a `.git`.** A project inside a home folder that is itself a work tree (a dotfiles repository) has the home folder for a boundary. A folder that is swapped for a link between the check and the read of a file is found out afterwards, not prevented.
+- **Many rules of your own on a very large model take time.** Each is proven with a render of the model: 500 rules on a model of 2,000 columns took about a minute in a debug build (a release build was not measured).
+- **The Modified tab runs git's clean filters.** Looking at what changed adds your files to a copy of the index in a scratch object folder, which hashes them through the filters your repository configures; none of it is written to `.git`. Creating a checkpoint writes the objects.
+- **A last-run lens is on a model row only.** A source, a seed, a snapshot, a test and a row under *Also in the chain* have none, and only the first 200 rows are looked at.
+- **`dbt-s2 lineage --output`, `corpus --report` and `sync --report` write in place**, so that they may name a pipe or a device. The error output of a command is not made plain: a name from a repository that holds a control character can reach the terminal there.
 - **Offline, the house style does not know every type.** `case-over-if`, `case-over-decode`, a `char(n)` cast and a cast to `date`, `datetime` or `time` wait for a type that is not known offline: the first two are made when dbt S2 is live and SingleStore checks the types, the casts are for you to decide. A cast to a date or a time also waits for the warehouse's conversion level, which dbt S2 reads once it has been live. The lens counts the places the rules find offline; the message after *Apply* counts the places of the steps that held, so it can differ, and the report says which step was dropped.
 - **`cast-operator` rewrites `date`, `datetime` and `time` casts from conversion level 7.0 (a `time`: 8.0) for a value of a measured type, and `char(n)` of a value known to be no float or double**, and `type-names` leaves `numeric` and `fixed` inside `cast`: SingleStore does not return the same thing for the other casts (see [House style](#house-style)); they are `cast-function`'s to decide.
 - **A preview needs the sources and seeds it reads.** A missing source or seed stops it, with the command that loads a seed. A missing upstream model is read from the shared build or computed on the fly, at most 20 of them; a model that cannot be computed, or a 21st, stops it with the `dbt run --select …` line that builds them.
@@ -501,7 +888,7 @@ scripts/e2e.sh            # the .vsix in a real VS Code under xvfb, in a contain
 
 A release is `scripts/release.sh <version>` once `extension/package.json`, `server/Cargo.toml` and `CHANGELOG.md` say that version. It builds the server and the driver, writes `dist/release/v<version>/` and `extension/binaries.json` (`scripts/release-assets.sh`), creates the GitHub release of `jimvekemans/dbt-s2` as a draft, checks that each asset downloads with its sha256, cuts the thin package and prints the commands that publish; it never publishes to the Marketplace itself. `.github/workflows/release.yml` does the same build on a runner and keeps the results as artifacts; it releases and publishes only for a `v*` tag, or a manual run with `publish`, when the secrets `VSCE_PAT` and `RELEASES_TOKEN` exist. `THIRD-PARTY-NOTICES.txt` is written by `scripts/third-party-notices.py` from `cargo metadata`; run it after `Cargo.lock` changes (the release checks that it is current).
 
-`scripts/e2e.sh` downloads VS Code with `@vscode/test-electron`, loads the extension from the unpacked `.vsix`, and drives it from an extension-host script (`extension/e2e/suite.cjs`), taking a screenshot at each step. Scenarios: `mini` (the synthetic `mini_vault` project: F12, Shift+F12, hover, Column Trace, Lineage panel, impact report, compiled SQL, diagnostics, killing the server), `packages` (missing `dbt_packages`), `download` (the thin package installed into a fresh profile: a server whose checksum is wrong is refused, the right one is downloaded from a release folder served on 127.0.0.1 and used, a restart downloads nothing; it builds its own release folder and package), `editor` (two projects, rapid saves, renames, target switch, a git branch switch of 300 files), `lint` (the lints on a copy of `lint_vault`: the chunk lens, a warning with the places it refers to, the explanation, the chunk plan, the YAML findings, a rule switched off, a fix that clears the warning), `language` (Jinja SQL without `files.associations`), `typing` (errors while you type, fixes, scratch SQL), `completion` (the lists and signatures of `completions.md`), `reading` (colours in two themes, folds, selection, symbols, links, hints, the model graph and every card of `hovers.md`), `format` (`format.md` with stand-ins for `sqlfmt`) and `corpus` (any project you name in `E2E_CORPUS`, mounted read-only, cold then warm: time to ready, symbol search, colours and hovers on its largest model, counts and times only). Results and screenshots go to `$E2E_REPORT_DIR/<scenario>/` (default `${XDG_CACHE_HOME:-~/.cache}/dbt-s2/reports/e2e/<scenario>/`).
+`scripts/e2e.sh` downloads VS Code with `@vscode/test-electron`, loads the extension from the unpacked `.vsix`, and drives it from an extension-host script (`extension/e2e/suite.cjs`), taking a screenshot at each step. Scenarios: `mini` (the synthetic `mini_vault` project: F12, Shift+F12, hover, Column Trace, Lineage panel, impact report, compiled SQL, diagnostics, killing the server), `packages` (missing `dbt_packages`), `download` (the thin package installed into a fresh profile: a server whose checksum is wrong is refused, the right one is downloaded from a release folder served on 127.0.0.1 and used, a restart downloads nothing; it builds its own release folder and package), `editor` (two projects, rapid saves, renames, target switch, a git branch switch of 300 files), `lint` (the lints on a copy of `lint_vault`: the chunk lens, a warning with the places it refers to, the explanation, the chunk plan, the YAML findings, a rule switched off, a fix that clears the warning), `language` (Jinja SQL without `files.associations`), `typing` (errors while you type, fixes, scratch SQL), `completion` (the lists and signatures of `completions.md`), `reading` (colours in two themes, folds, selection, symbols, links, hints, the model graph and every card of `hovers.md`), `format` (`format.md` with stand-ins for `sqlfmt`), `rename` (renames and the other changes of the light bulb, on a copy of `rename_vault`), `style` (the *House style* lens, *Refactor File* and its report, the findings, `dbt_s2.yml`, *Show Rules*, *Create dbt_s2.yml*, *Turn off*), `live` and `running` (against a SingleStore: see `CONTRIBUTING.md`) and `corpus` (any project you name in `E2E_CORPUS`, mounted read-only, cold then warm: time to ready, symbol search, colours and hovers on its largest model, counts and times only). Results and screenshots go to `$E2E_REPORT_DIR/<scenario>/` (default `${XDG_CACHE_HOME:-~/.cache}/dbt-s2/reports/e2e/<scenario>/`).
 
 Unit and integration tests:
 
