@@ -22,6 +22,27 @@ export const DBT_COMMANDS: DbtCommandEntry[] = [
   { id: "dbtS2.buildProject", kind: "buildProject", title: "Build Project" },
 ];
 
+/** The commands of the Modified tab (`modifiedBuild` ... `modifiedClone`): their state mode and folder are not kept, so they are not run again. */
+export function isModifiedKind(kind: DbtCommandKind): boolean {
+  return kind.startsWith("modified");
+}
+
+/** What Show Runs offers for a run: Run Again only where the command can be composed again. */
+export function runActions(kind: DbtCommandKind): string[] {
+  return isModifiedKind(kind) ? [SHOW_PROBLEMS] : [RUN_AGAIN, SHOW_PROBLEMS];
+}
+
+/** Runs the steps in order, and stops after the first that does not exit 0 (a clone that failed leaves nothing to run on). Gives the exit codes of the steps that ran. */
+export async function runSteps<Step>(steps: readonly Step[], run: (step: Step) => Promise<number>): Promise<number[]> {
+  const codes: number[] = [];
+  for (const step of steps) {
+    const code = await run(step);
+    codes.push(code);
+    if (code !== 0) break;
+  }
+  return codes;
+}
+
 export const SHOW_RUNS_BUTTON = "Show Runs";
 export const BUILD_PROJECT_BUTTON = "Build Project";
 export const RUN_AGAIN = "Run Again";

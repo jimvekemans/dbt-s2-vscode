@@ -28,6 +28,14 @@ export function viewOf(result: PlanResult): PlanView {
   return { kind: "message", text: result.problem?.message ?? result.header, working: false };
 }
 
+/** The webview may open only a place the plan on screen holds: what it posts is checked against what was posted to it. */
+export function isPlanLocation(view: PlanView | undefined, uri: string, range: TextRange): boolean {
+  if (view?.kind !== "plan") return false;
+  const same = (a: TextRange, b: TextRange) =>
+    a.start.line === b.start.line && a.start.character === b.start.character && a.end.line === b.end.line && a.end.character === b.end.character;
+  return view.steps.some((step) => step.location !== null && step.location.uri === uri && same(step.location.range, range));
+}
+
 const isIndex = (value: unknown): value is number => typeof value === "number" && Number.isInteger(value) && value >= 0;
 
 function parseRange(raw: unknown): TextRange | undefined {

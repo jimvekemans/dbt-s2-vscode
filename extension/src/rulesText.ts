@@ -11,6 +11,24 @@ export const RULE_SETTINGS = [
   "dbtS2.style.imports",
   "dbtS2.style.removeCommentsStartingWith",
   "dbtS2.style.avoidFunctions",
+  "dbtS2.style.notEqual",
+  "dbtS2.style.aliasAs",
+  "dbtS2.style.joinType",
+  "dbtS2.style.outerJoin",
+  "dbtS2.style.castStyle",
+  "dbtS2.style.coalesce",
+  "dbtS2.style.unionDistinct",
+  "dbtS2.style.orderDirection",
+  "dbtS2.style.countStar",
+  "dbtS2.style.elseNull",
+  "dbtS2.style.qualifyColumns",
+  "dbtS2.style.finalCteWhen",
+  "dbtS2.style.sqlCase",
+  "dbtS2.style.layout",
+  "dbtS2.style.functionRenames",
+  "dbtS2.style.typeRenames",
+  "dbtS2.style.customRules",
+  "dbtS2.style.extends",
   "dbtS2.lint.disabledRules",
 ] as const;
 
@@ -78,6 +96,25 @@ export type TurnOffPlace = "projectFile" | "workspace";
 
 export function readTurnOffPlace(argument: unknown): TurnOffPlace | undefined {
   return argument === "projectFile" || argument === "workspace" ? argument : undefined;
+}
+
+/** An open file as the editor holds it: unsaved changes, and the version that counts every change. */
+export interface OpenFile {
+  isDirty: boolean;
+  version: number;
+}
+
+/**
+ * Why a turn-off planned on the saved text of the project file must not be made on the open one: the server
+ * measured its edit on the file as it is saved, so it is only the right edit while the file on screen is that
+ * file. `askedWith` is the open file when the edit was asked for.
+ */
+export function describeTurnOffBlock(name: string, askedWith: OpenFile | undefined, now: OpenFile | undefined): string | undefined {
+  if (now === undefined) return undefined;
+  if (now.isDirty || (askedWith !== undefined && askedWith.version !== now.version)) {
+    return `${name} has changes that are not saved. Save it, then turn the rule off.`;
+  }
+  return undefined;
 }
 
 /**

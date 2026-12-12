@@ -1,0 +1,882 @@
+/* The Modified tab. The colours and the buttons are those of the Results view (results.css); everything here is spaced
+   on a 4 px grid, has a 2 px radius, takes its borders from the panel's and the inputs', and its one accent, the
+   primary button and the focus ring, from the theme. */
+
+body {
+  --ok: var(--vscode-testing-iconPassed, var(--vscode-charts-green, #388a34));
+  --fail: var(--vscode-testing-iconFailed, var(--vscode-charts-red, #e51400));
+  --edge: var(--vscode-panel-border, var(--vscode-contrastBorder, rgba(128, 128, 128, 0.25)));
+  --field-edge: var(--vscode-input-border, var(--edge));
+  --code-bg: var(--vscode-textCodeBlock-background, color-mix(in srgb, var(--fg) 8%, transparent));
+  --soft: color-mix(in srgb, var(--fg) 10%, transparent);
+  --row-hover: var(--vscode-list-hoverBackground, var(--hover));
+  --ease: cubic-bezier(0.23, 1, 0.32, 1);
+  --pad: 12px;
+  -webkit-font-smoothing: antialiased;
+}
+
+.modified {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+}
+
+.scroll {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+}
+
+/* A thin bar, always there: showing it moves nothing. */
+.load {
+  flex: none;
+  height: 2px;
+  opacity: 0;
+  transition: opacity 120ms var(--ease);
+  background: linear-gradient(90deg, transparent, var(--vscode-progressBar-background, var(--focus)), transparent);
+  background-size: 40% 100%;
+  background-repeat: no-repeat;
+}
+
+.load.on {
+  opacity: 1;
+  animation: progress 1.2s linear infinite;
+}
+
+.modified[aria-busy="true"] .rows {
+  opacity: 0.6;
+}
+
+.rows {
+  transition: opacity 120ms var(--ease);
+}
+
+.muted {
+  color: var(--muted);
+}
+
+.icon {
+  width: 16px;
+  height: 16px;
+  flex: none;
+}
+
+.icon.filled {
+  fill: currentColor;
+}
+
+.field-label {
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+button {
+  font: inherit;
+}
+
+/* The toolbar: one row while it fits, and wraps in whole groups when it does not. */
+
+.bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 12px;
+  min-height: 36px;
+  padding: 4px var(--pad);
+  border-bottom: 1px solid var(--edge);
+}
+
+.since,
+.group-field {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.since select,
+.split-caret select {
+  height: 22px;
+  max-width: 100%;
+  min-width: 0;
+  padding: 0 4px;
+  background: var(--vscode-dropdown-background, var(--vscode-input-background));
+  color: var(--vscode-dropdown-foreground, var(--vscode-input-foreground));
+  border: 1px solid var(--vscode-dropdown-border, var(--field-edge));
+  border-radius: 2px;
+  text-overflow: ellipsis;
+}
+
+.since select:disabled {
+  opacity: 0.7;
+}
+
+/* A segmented control: one track, the chosen segment filled. */
+.modes {
+  display: inline-flex;
+  border: 1px solid var(--field-edge);
+  border-radius: 2px;
+}
+
+.seg {
+  height: 20px;
+  padding: 0 8px;
+  border: 1px solid transparent;
+  border-radius: 2px;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 100ms var(--ease), color 100ms var(--ease);
+}
+
+.seg:hover:not(.on) {
+  background: var(--vscode-toolbar-hoverBackground, var(--hover));
+  color: var(--fg);
+}
+
+.seg.on {
+  background: var(--vscode-inputOption-activeBackground, var(--soft));
+  color: var(--vscode-inputOption-activeForeground, var(--fg));
+  border-color: var(--vscode-inputOption-activeBorder, transparent);
+}
+
+/* The primary button and its verb chooser, one control. */
+.split {
+  display: flex;
+  height: 22px;
+}
+
+.split .button {
+  height: 22px;
+}
+
+.split-main.button {
+  min-width: 128px;
+  padding: 0 12px;
+  border-radius: 2px 0 0 2px;
+}
+
+.split-caret.button {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  padding: 0;
+  border-left: 1px solid color-mix(in srgb, var(--vscode-button-foreground, #fff) 30%, transparent);
+  border-radius: 0 2px 2px 0;
+  cursor: pointer;
+}
+
+.split-caret select {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  padding: 0;
+  appearance: none;
+  border: none;
+  background: transparent;
+  color: transparent;
+  cursor: pointer;
+}
+
+.split-caret select option {
+  color: var(--vscode-dropdown-foreground, var(--vscode-input-foreground));
+  background: var(--vscode-dropdown-background, var(--vscode-input-background));
+}
+
+.split-caret .caret {
+  width: 12px;
+  height: 12px;
+  pointer-events: none;
+  transform: rotate(90deg);
+}
+
+.split-caret:focus-within {
+  outline: 1px solid var(--focus);
+  outline-offset: 1px;
+}
+
+.split-caret select:focus-visible {
+  outline: none;
+}
+
+.split:has(.split-main:disabled) .split-caret {
+  opacity: 0.7;
+}
+
+.bar-end {
+  display: flex;
+  flex: 1 1 120px;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 4px;
+  min-width: 0;
+  margin-left: auto;
+}
+
+.icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: none;
+  border-radius: 2px;
+  background: transparent;
+  color: var(--vscode-icon-foreground, var(--fg));
+  cursor: pointer;
+  transition: background-color 100ms var(--ease);
+}
+
+.icon-btn:hover:not(:disabled) {
+  background: var(--vscode-toolbar-hoverBackground, var(--hover));
+}
+
+.icon-btn[aria-pressed="true"] {
+  background: var(--vscode-inputOption-activeBackground, var(--soft));
+  color: var(--vscode-inputOption-activeForeground, var(--fg));
+}
+
+.icon-btn:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+/* Where the manifest is, in one line; a warning when it is missing or older than the checkpoint. */
+.manifest {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.state-path {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.state-age {
+  flex: none;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.manifest .icon {
+  width: 14px;
+  height: 14px;
+}
+
+.manifest.warn {
+  padding: 0 6px;
+  border-radius: 2px;
+  background: color-mix(in srgb, var(--warn) 14%, transparent);
+  color: var(--fg);
+}
+
+.manifest.warn .icon {
+  color: var(--warn);
+}
+
+/* A refusal is information, not an alarm. */
+.refusal {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 6px var(--pad);
+  border-bottom: 1px solid var(--edge);
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 16px;
+}
+
+.refusal .icon {
+  width: 14px;
+  height: 14px;
+  margin-top: 1px;
+  color: var(--warn);
+}
+
+.link {
+  padding: 0;
+  border: none;
+  background: none;
+  color: var(--vscode-textLink-foreground);
+  cursor: pointer;
+  font-size: inherit;
+}
+
+.link:hover {
+  text-decoration: underline;
+}
+
+/* The command, hidden until it is asked for: one block, monochrome. */
+.drawer {
+  position: relative;
+  padding: 6px 36px 6px var(--pad);
+  border-bottom: 1px solid var(--edge);
+  background: var(--code-bg);
+  font-family: var(--mono);
+  font-size: 12px;
+  line-height: 20px;
+}
+
+.drawer.idle {
+  color: var(--muted);
+  font-family: var(--vscode-font-family);
+}
+
+.code-lines {
+  display: flex;
+  flex-direction: column;
+}
+
+.code-line {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+}
+
+.code-line code {
+  min-width: 0;
+  font-family: inherit;
+  overflow-wrap: break-word;
+}
+
+.step {
+  flex: none;
+  width: 14px;
+  color: var(--muted);
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  user-select: none;
+}
+
+.tok-flag,
+.tok-arg,
+.tok-bin {
+  color: var(--muted);
+}
+
+.tok-flag {
+  white-space: nowrap;
+}
+
+.tok-verb {
+  font-weight: 600;
+}
+
+.drawer .copy {
+  position: absolute;
+  top: 4px;
+  right: 8px;
+}
+
+/* The list */
+
+.summary {
+  padding: 8px var(--pad);
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.rows {
+  --cols: 88px minmax(0, 1.2fr) var(--why, 120px) minmax(0, 2fr) 88px 28px;
+  padding-bottom: 4px;
+}
+
+.head,
+.row {
+  display: grid;
+  grid-template-columns: var(--cols);
+  align-items: center;
+  column-gap: 12px;
+  padding: 0 var(--pad);
+}
+
+.head {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  height: 22px;
+  border-bottom: 1px solid var(--edge);
+  background: var(--bg);
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.row {
+  position: relative;
+  min-height: 26px;
+  padding-top: 2px;
+  padding-bottom: 2px;
+  border-bottom: 1px solid var(--cell-line);
+  transition: background-color 80ms var(--ease);
+}
+
+.row:hover {
+  background: var(--row-hover);
+}
+
+.row:focus-visible {
+  outline: 1px solid var(--focus);
+  outline-offset: -1px;
+}
+
+.row > span,
+.head > span {
+  min-width: 0;
+}
+
+.c-last {
+  text-align: right;
+  justify-self: end;
+}
+
+.c-last .last {
+  justify-content: flex-end;
+}
+
+/* A node that will not be built is there to be read, not run. */
+.row.skip {
+  color: var(--muted);
+}
+
+.row.skip .name {
+  font-weight: normal;
+}
+
+.not-built {
+  font-size: 12px;
+  font-style: italic;
+}
+
+.kind {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.kind .icon {
+  width: 14px;
+  height: 14px;
+}
+
+.name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 600;
+}
+
+.c-why {
+  display: flex;
+  flex-wrap: nowrap;
+  gap: 4px;
+  overflow: hidden;
+}
+
+.pill {
+  display: inline-flex;
+  gap: 4px;
+  align-items: center;
+  flex: none;
+  height: 18px;
+  padding: 0 6px;
+  border-radius: 2px;
+  background: var(--soft);
+  color: var(--fg);
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.pill-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-family: var(--mono);
+  color: var(--muted);
+}
+
+.c-file {
+  overflow: hidden;
+}
+
+.file {
+  display: flex;
+  min-width: 0;
+  color: var(--fg);
+  text-decoration: none;
+}
+
+/* The folder gives way first: the name of the file stays whole as long as it can. */
+.file .dir {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--muted);
+}
+
+.file .base {
+  flex: 0 0 auto;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.file:hover,
+.file:hover .dir {
+  color: var(--vscode-textLink-foreground);
+}
+
+.file:hover .base {
+  text-decoration: underline;
+}
+
+.file:focus-visible {
+  outline: 1px solid var(--focus);
+  outline-offset: -1px;
+}
+
+.last {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  white-space: nowrap;
+}
+
+.time {
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.dot {
+  flex: none;
+  box-sizing: border-box;
+  width: 8px;
+  height: 8px;
+  margin-right: 2px;
+  border-radius: 50%;
+  background: var(--muted);
+}
+
+.dot-ok {
+  background: var(--ok);
+}
+
+.dot-warn {
+  background: var(--warn);
+}
+
+.dot-fail {
+  background: var(--fail);
+}
+
+/* Saved since the run: the result may no longer hold, so the dot is only an outline. */
+.dot.old {
+  background: transparent;
+  border: 1.5px solid currentColor;
+}
+
+.dot-ok.old {
+  color: var(--ok);
+}
+
+.dot-warn.old {
+  color: var(--warn);
+}
+
+.dot-fail.old {
+  color: var(--fail);
+}
+
+.c-run {
+  justify-self: end;
+}
+
+/* The play button is always there, dim until the row is looked at. */
+.run-one {
+  opacity: 0.55;
+}
+
+.row:hover .run-one,
+.row:focus-within .run-one,
+.run-one:focus-visible {
+  opacity: 1;
+}
+
+.run-one:disabled {
+  opacity: 0.25;
+}
+
+/* Collapsible groups under the table */
+
+.group {
+  margin: 4px 0 0;
+}
+
+.group summary {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  height: 24px;
+  padding: 0 var(--pad) 0 8px;
+  color: var(--muted);
+  cursor: pointer;
+  list-style: none;
+  user-select: none;
+}
+
+.group summary::-webkit-details-marker {
+  display: none;
+}
+
+.group summary:hover {
+  color: var(--fg);
+  background: var(--row-hover);
+}
+
+.group summary:focus-visible {
+  outline: 1px solid var(--focus);
+  outline-offset: -1px;
+}
+
+.twisty {
+  transition: transform 100ms var(--ease);
+}
+
+.group[open] > summary .twisty {
+  transform: rotate(90deg);
+}
+
+.count-badge {
+  min-width: 18px;
+  padding: 0 5px;
+  border-radius: 2px;
+  background: var(--soft);
+  color: var(--fg);
+  font-size: 11px;
+  line-height: 18px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+
+.group-body {
+  padding-bottom: 4px;
+}
+
+.plain {
+  margin: 0;
+  padding: 4px var(--pad) 4px 32px;
+  list-style: none;
+  line-height: 20px;
+}
+
+.plain-rows {
+  --cols: 88px minmax(0, 1.2fr) var(--why, 120px) minmax(0, 2fr) 0px 0px;
+}
+
+.plain-rows .head {
+  display: none;
+}
+
+/* States without rows */
+
+.empty {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  max-width: 760px;
+  margin: 0 auto;
+  padding: 20px var(--pad);
+}
+
+.empty-icon {
+  width: 28px;
+  height: 28px;
+  color: var(--muted);
+  stroke-width: 1.1;
+}
+
+.empty-body {
+  flex: 1;
+  min-width: 0;
+}
+
+.tone-nothing .empty-icon {
+  color: var(--ok);
+}
+
+.tone-failed .empty-icon {
+  color: var(--fail);
+}
+
+.empty-text,
+.empty-detail {
+  margin: 0;
+  line-height: 20px;
+  text-wrap: pretty;
+}
+
+.empty-detail {
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 16px;
+}
+
+.empty .button {
+  flex: none;
+  height: 24px;
+  padding: 0 16px;
+}
+
+/* Loading */
+
+.skeleton-rows {
+  padding: 8px var(--pad);
+}
+
+.skeleton-row {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  height: 28px;
+}
+
+.bone {
+  display: inline-block;
+  height: 10px;
+  border-radius: 2px;
+  background: var(--soft);
+}
+
+.bone.grow {
+  flex: 1;
+  max-width: 320px;
+}
+
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}
+
+/* Narrow panels: the file goes under the name, the kind keeps its icon. */
+@media (max-width: 640px) {
+  .empty {
+    flex-direction: column;
+    text-align: center;
+  }
+
+  .bar {
+    gap: 4px 12px;
+  }
+
+  .since {
+    flex: 1 1 100%;
+  }
+
+  .since select {
+    flex: 1;
+    width: 100%;
+  }
+
+  .since .field-label {
+    display: none;
+  }
+
+  .rows,
+  .plain-rows {
+    --cols: 20px minmax(0, 1fr) auto 28px;
+  }
+
+  .head {
+    display: none;
+  }
+
+  .row {
+    grid-template-areas:
+      "kind name last run"
+      ". file file file"
+      ". why why why";
+    row-gap: 2px;
+    padding-top: 4px;
+    padding-bottom: 6px;
+  }
+
+  .c-kind {
+    grid-area: kind;
+  }
+
+  .c-name {
+    grid-area: name;
+  }
+
+  .c-last {
+    grid-area: last;
+  }
+
+  .c-run {
+    grid-area: run;
+  }
+
+  .c-file {
+    grid-area: file;
+    font-size: 12px;
+  }
+
+  .c-why {
+    grid-area: why;
+  }
+
+  .c-why:empty {
+    display: none;
+  }
+
+  .kind span {
+    display: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .load.on {
+    animation: none;
+    background-size: 100% 100%;
+    opacity: 0.6;
+  }
+
+  *,
+  *::before,
+  *::after {
+    transition-duration: 0.01ms !important;
+  }
+}
+
+/* High contrast: shapes need their outline, as nothing else sets them off. */
+body.vscode-high-contrast .pill,
+body.vscode-high-contrast .count-badge,
+body.vscode-high-contrast .drawer {
+  border: 1px solid var(--vscode-contrastBorder);
+}
+
+body.vscode-high-contrast .row:hover {
+  outline: 1px dashed var(--vscode-contrastActiveBorder, var(--focus));
+  outline-offset: -1px;
+}

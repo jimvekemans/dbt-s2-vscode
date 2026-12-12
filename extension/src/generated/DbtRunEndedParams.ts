@@ -3,6 +3,11 @@ import type { DbtCommandKind } from "./DbtCommandKind";
 
 export type DbtRunEndedParams = { command: DbtCommandKind, model?: string, 
 /**
+ * For a modified command: [`ModifiedStepLine::selection`], which the list of runs
+ * keeps.
+ */
+selection?: string, 
+/**
  * As [`DbtCommandLine::target_path`] gave it.
  */
 targetPath: string, 

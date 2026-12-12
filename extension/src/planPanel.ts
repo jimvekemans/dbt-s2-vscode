@@ -3,7 +3,7 @@
 import * as crypto from "node:crypto";
 import * as vscode from "vscode";
 import type { PlanResult } from "./generated/PlanResult";
-import { panelTitle, parsePlanMessage, viewOf, type PlanHostMessage, type PlanView, type PlanWebviewMessage } from "./planBridge";
+import { isPlanLocation, panelTitle, parsePlanMessage, viewOf, type PlanHostMessage, type PlanView, type PlanWebviewMessage } from "./planBridge";
 import { PLAN_TEXT, stepKey } from "./planCards";
 
 /** What the diagram's own buttons ask of the Query Plan view. */
@@ -87,6 +87,7 @@ export class PlanDiagram implements vscode.Disposable {
       case "openRaw":
         return this.actions.openRaw();
       case "open": {
+        if (!isPlanLocation(this.view, message.uri, message.range)) return;
         const { start, end } = message.range;
         const selection = new vscode.Range(start.line, start.character, end.line, end.character);
         void vscode.window.showTextDocument(vscode.Uri.parse(message.uri), { selection, viewColumn: vscode.ViewColumn.One, preview: true });

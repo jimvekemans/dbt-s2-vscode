@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { PlanResult } from "../src/generated/PlanResult";
-import { panelTitle, parsePlanMessage, viewOf } from "../src/planBridge";
+import type { PlanStep } from "../src/generated/PlanStep";
+import { isPlanLocation, panelTitle, parsePlanMessage, viewOf } from "../src/planBridge";
 
 const result = (more: Partial<PlanResult>): PlanResult => ({
   kind: "explain",
@@ -47,4 +48,15 @@ test("anything_else_the_webview_posts_is_dropped", () => {
   assert.equal(parsePlanMessage({ type: "open", uri: "", range: { start: { line: 0, character: 0 }, end: { line: 0, character: 0 } } }), undefined);
   assert.equal(parsePlanMessage({ type: "open", uri: "file:///a.sql", range: { start: { line: -1, character: 0 }, end: { line: 0, character: 0 } } }), undefined);
   assert.equal(parsePlanMessage({ type: "open", uri: "file:///a.sql" }), undefined);
+});
+
+test("the webview may open only a place the plan holds", () => {
+  const range = { start: { line: 1, character: 2 }, end: { line: 1, character: 9 } };
+  const step = { location: { uri: "file:///p/models/a.sql", range } } as unknown as PlanStep;
+  const plan = viewOf(result({ steps: [step, { location: null } as unknown as PlanStep] }));
+  assert.equal(isPlanLocation(plan, "file:///p/models/a.sql", range), true);
+  assert.equal(isPlanLocation(plan, "file:///etc/passwd", range), false);
+  assert.equal(isPlanLocation(plan, "file:///p/models/a.sql", { ...range, end: { line: 2, character: 0 } }), false);
+  assert.equal(isPlanLocation(undefined, "file:///p/models/a.sql", range), false);
+  assert.equal(isPlanLocation({ kind: "message", text: "x", working: false }, "file:///p/models/a.sql", range), false);
 });

@@ -3,4 +3,4 @@
 /**
  * The commands that run dbt.
  */
-export type DbtCommandKind = "buildModel" | "buildWithUpstream" | "buildWithDownstream" | "buildWithBoth" | "runModel" | "testModel" | "buildProject";
+export type DbtCommandKind = "buildModel" | "buildWithUpstream" | "buildWithDownstream" | "buildWithBoth" | "runModel" | "testModel" | "buildProject" | "modifiedBuild" | "modifiedRun" | "modifiedTest" | "modifiedSeed" | "modifiedSnapshot" | "modifiedCompile" | "modifiedClone";

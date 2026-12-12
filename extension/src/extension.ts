@@ -3,11 +3,14 @@ import { Binaries } from "./binaries";
 import { ChangePlaces } from "./changes";
 import { CompiledSqlViews } from "./compiled";
 import { DbtRuns } from "./dbtRun";
+import { registerGettingStarted } from "./gettingStarted";
+import { registerTour } from "./tour";
 import { registerImpact } from "./impact";
 import { JinjaSqlLanguage } from "./language";
 import { LineagePanel } from "./lineagePanel";
 import { registerLint } from "./lint";
 import { LiveMode } from "./live";
+import { ModifiedPanel } from "./modifiedPanel";
 import { Projects } from "./projects";
 import { ReportDocuments } from "./reportDocuments";
 import { Checks } from "./check";
@@ -58,10 +61,13 @@ export async function activate(context: vscode.ExtensionContext): Promise<DbtS2A
     runTargets,
     new ResultsPanel(context.extensionUri, projects, live, trace, runTargets),
     new LineagePanel(context.extensionUri, projects),
+    new ModifiedPanel(context.extensionUri, projects, runs, context.workspaceState),
     new CompiledSqlViews(projects),
     registerImpact(projects, reports),
     registerLint(context.extension, projects, reports),
     registerRules(projects, reports),
+    registerGettingStarted(context),
+    registerTour(projects),
   );
   await projects.discover();
   return { projects, changes, runs, refactors };

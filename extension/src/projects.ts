@@ -72,6 +72,9 @@ export interface FormatHooks {
   setNote(uri: string, note: string | null): void;
 }
 
+/** The code of a request the server could not answer yet (LSP `RequestFailed`): it is still indexing. */
+export const REQUEST_FAILED = -32803;
+
 export class NotRunning extends Error {
   constructor(readonly server: ProjectServer) {
     super("The dbt S2 server is not running.");

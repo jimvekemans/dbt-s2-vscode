@@ -11,7 +11,9 @@ import {
   BinaryManager,
   DEFAULT_BASE_URL,
   DownloadError,
+  isAllowedRedirect,
   isAllowedUrl,
+  maxGzipBytes,
   loadManifest,
   managedPaths,
   parseManifest,
@@ -316,6 +318,26 @@ test("plain http is refused except to this computer, also in a redirect", async 
     assert.equal(kind(await failure(managerFor(t, site, { manifest: manifest(base) }).manager.ensure("server"))), "refused", base);
   }
   assert.deepEqual(site.hits.length, 1, "only the redirecting request was sent");
+});
+
+test("an https address does not hand the request on to plain http, not even to this computer", () => {
+  const https = new URL("https://mirror.example/dbt-s2.gz");
+  assert.equal(isAllowedRedirect(https, new URL("https://other.example/x")), true);
+  assert.equal(isAllowedRedirect(https, new URL("http://127.0.0.1:8080/x")), false);
+  assert.equal(isAllowedRedirect(https, new URL("http://localhost/x")), false);
+  assert.equal(isAllowedRedirect(new URL("http://127.0.0.1:8080/a"), new URL("http://localhost:9/x")), true, "a local mirror may stay local");
+  assert.equal(isAllowedRedirect(new URL("http://127.0.0.1:8080/a"), new URL("http://downloads.example/x")), false);
+});
+
+test("bytes after the gzip of the file are not read to the end: the stream has a length of its own", async (t) => {
+  const site = await serve(t, (_req, res) => {
+    const extra = Buffer.alloc(maxGzipBytes(SERVER.asset.size) + 1000);
+    res.writeHead(200, { "content-length": SERVER.gz.length + extra.length }).end(Buffer.concat([SERVER.gz, extra]));
+  });
+  const { dir, manager } = managerFor(t, site);
+  assert.equal(kind(await failure(manager.ensure("server"))), "size");
+  assert.deepEqual(leftovers(dir), []);
+  assert.ok(maxGzipBytes(SERVER.asset.size) > SERVER.gz.length, "a good file is under the limit");
 });
 
 test("which addresses may be fetched", () => {

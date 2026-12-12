@@ -16,7 +16,7 @@ import type { TurnOffRuleParams } from "./generated/TurnOffRuleParams";
 import type { TurnOffRuleResult } from "./generated/TurnOffRuleResult";
 import type { Projects } from "./projects";
 import { errorText, type ReportDocuments } from "./reportDocuments";
-import { createProjectFile, readTurnOffPlace, withRuleOff, writeNewFile } from "./rulesText";
+import { createProjectFile, describeTurnOffBlock, readTurnOffPlace, withRuleOff, writeNewFile, type OpenFile } from "./rulesText";
 
 export function registerRules(projects: Projects, reports: ReportDocuments): vscode.Disposable {
   async function showRules(projectDir?: unknown): Promise<void> {
@@ -36,20 +36,30 @@ export function registerRules(projects: Projects, reports: ReportDocuments): vsc
     void vscode.window.showInformationMessage(outcome.message);
   }
 
-  /** The light bulb's *Turn off <rule> …*: the project's file gets one line, or the workspace's settings do. */
-  async function turnOffRule(rule: unknown, place: unknown): Promise<void> {
+  /**
+   * The light bulb's *Turn off <rule> …*: the project's file gets one line, or the workspace's settings do. `fileUri`
+   * is the file whose finding was clicked: its project is the one changed.
+   */
+  async function turnOffRule(rule: unknown, place: unknown, fileUri?: unknown): Promise<void> {
     const where = readTurnOffPlace(place);
     if (typeof rule !== "string" || where === undefined) return;
-    const server = projects.forUri(vscode.window.activeTextEditor?.document.uri) ?? (await projects.choose());
+    const of = typeof fileUri === "string" ? vscode.Uri.parse(fileUri) : vscode.window.activeTextEditor?.document.uri;
+    const server = projects.forUri(of) ?? (await projects.choose());
     if (!server) return;
     if (where === "workspace") {
       const config = vscode.workspace.getConfiguration("dbtS2", server.folder.uri);
       await config.update("rules", withRuleOff(config.inspect("rules")?.workspaceValue, rule), vscode.ConfigurationTarget.Workspace);
       return;
     }
+    const openFiles = (): Map<string, OpenFile> =>
+      new Map(vscode.workspace.textDocuments.map((found) => [found.uri.toString(), { isDirty: found.isDirty, version: found.version }]));
+    const askedWith = openFiles();
     const params: TurnOffRuleParams = { rule };
     const turned = await server.request<TurnOffRuleResult>(TURN_OFF_RULE, params);
     const uri = vscode.Uri.parse(turned.edit.uri);
+    // The edit is measured on the saved file: not on a file with another text on screen, now or since it was asked for.
+    const blocked = describeTurnOffBlock(path.basename(uri.fsPath), askedWith.get(uri.toString()), openFiles().get(uri.toString()));
+    if (blocked !== undefined) throw new Error(`dbt S2: ${blocked}`);
     const edit = new vscode.WorkspaceEdit();
     if (turned.createsTheFile) edit.createFile(uri, { ignoreIfExists: true });
     const { start, end } = turned.edit.range;

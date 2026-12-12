@@ -9,6 +9,8 @@ import type { DbtCommandParams } from "./generated/DbtCommandParams";
 import type { DbtRunEnded } from "./generated/DbtRunEnded";
 import type { DbtRunEndedParams } from "./generated/DbtRunEndedParams";
 import type { DbtRunRow } from "./generated/DbtRunRow";
+import type { ModifiedCommandResult } from "./generated/ModifiedCommandResult";
+import type { ModifiedStepLine } from "./generated/ModifiedStepLine";
 import type { DbtRuns as RunList } from "./generated/DbtRuns";
 import { DBT_COMMAND, DBT_RUN_ENDED, DBT_RUNS, SHOW_RUNS_COMMAND } from "./generated/methods";
 import {
@@ -22,7 +24,9 @@ import {
   chooseDbtProgram,
   exitCodeOf,
   readBuildArgs,
+  runActions,
   runPickItems,
+  runSteps,
   targetQuestion,
   targetToConfirm,
   withTargetAnswer,
@@ -35,12 +39,19 @@ const TASK_TYPE = "dbtS2";
 /** Workspace state only: a repository cannot carry an answer. */
 const ACCEPTED_TARGETS = "dbtS2.dbt.acceptedTargets";
 
+/** The part of a command line a task and the end of its run need: of a model's command, or of a step of the modified nodes. */
+type RunLine = Pick<DbtCommandLine, "arguments" | "title" | "targetPath"> & { model: string | null };
+
 /** What a run needs once its task ends. */
 interface StartedRun {
   server: ProjectServer;
   kind: DbtCommandKind;
-  line: DbtCommandLine;
+  line: RunLine;
   started: Date;
+  /** What a step of the modified nodes selected, for the list of runs. */
+  selection?: string;
+  /** A step of several: the lock is the plan's, and the plan is told how the step ended. */
+  afterwards?: (exitCode: number) => void;
 }
 
 /** The model the command is for, or the project. */
@@ -50,6 +61,8 @@ export class DbtRuns implements vscode.Disposable {
   private readonly disposables: vscode.Disposable[] = [];
   private readonly lock = new RunLock();
   private readonly started = new Map<vscode.TaskExecution, StartedRun>();
+  /** Tasks of ours that ended before `executeTask` told us which task it started: their exit codes wait here. */
+  private readonly endedEarly = new Map<vscode.TaskExecution, number | undefined>();
   private readonly ended = new vscode.EventEmitter<DbtRunEnded>();
   /** After the server read a run's end, for the end-to-end tests. */
   readonly onDidEndRun = this.ended.event;
@@ -126,7 +139,7 @@ export class DbtRuns implements vscode.Disposable {
     }
     try {
       const execution = await vscode.tasks.executeTask(this.prepareTask(server, kind, line, config));
-      this.started.set(execution, { server, kind, line, started });
+      this.track(execution, { server, kind, line, started });
       return execution;
     } catch (error) {
       this.lock.release(server.projectDir);
@@ -134,10 +147,51 @@ export class DbtRuns implements vscode.Disposable {
     }
   }
 
+  /**
+   * The runs of dbt for the modified nodes, one after the other: the clone first when there is one,
+   * and the build only when it exited 0. One lock holds all of them.
+   */
+  async startSteps(server: ProjectServer, plan: ModifiedCommandResult): Promise<void> {
+    const config = vscode.workspace.getConfiguration("dbtS2", server.folder.uri);
+    if (!(await this.confirmTarget(server, config))) return;
+    const last = plan.steps[plan.steps.length - 1];
+    if (!last) return;
+    const refusal = this.lock.claim(plan.project, server.projectDir, { title: last.title, since: new Date() });
+    if (refusal !== undefined) {
+      void vscode.window.showWarningMessage(refusal);
+      return;
+    }
+    try {
+      await runSteps(plan.steps, (step) => this.runStep(server, step, config));
+    } finally {
+      this.lock.release(server.projectDir);
+    }
+  }
+
+  /** Resolves with the exit code once the task ended and the server read what it left. */
+  private runStep(server: ProjectServer, step: ModifiedStepLine, config: vscode.WorkspaceConfiguration): Promise<number> {
+    const line: RunLine = { ...step, model: null };
+    const started = new Date();
+    return new Promise((resolve, reject) => {
+      vscode.tasks.executeTask(this.prepareTask(server, step.command, line, config)).then((execution) => {
+        this.track(execution, { server, kind: step.command, line, started, selection: step.selection, afterwards: resolve });
+      }, reject);
+    });
+  }
+
+  /** Remembers a task that started; one that already ended is finished at once. */
+  private track(execution: vscode.TaskExecution, run: StartedRun): void {
+    this.started.set(execution, run);
+    if (!this.endedEarly.has(execution)) return;
+    const exitCode = this.endedEarly.get(execution);
+    this.endedEarly.delete(execution);
+    void this.finish(execution, exitCode);
+  }
+
   private prepareTask(
     server: ProjectServer,
     kind: DbtCommandKind,
-    line: DbtCommandLine,
+    line: RunLine,
     config: vscode.WorkspaceConfiguration,
   ): vscode.Task {
     const program = chooseDbtProgram(config.get<string>("dbt.path"), server.folder.uri.fsPath, os.homedir());
@@ -154,9 +208,12 @@ export class DbtRuns implements vscode.Disposable {
 
   private async finish(execution: vscode.TaskExecution, exitCode: number | undefined): Promise<void> {
     const run = this.started.get(execution);
-    if (!run) return;
+    if (!run) {
+      if (execution.task.definition.type === TASK_TYPE) this.endedEarly.set(execution, exitCode);
+      return;
+    }
     this.started.delete(execution);
-    this.lock.release(run.server.projectDir);
+    if (run.afterwards === undefined) this.lock.release(run.server.projectDir);
     const params: DbtRunEndedParams = {
       command: run.kind,
       targetPath: run.line.targetPath,
@@ -165,13 +222,16 @@ export class DbtRuns implements vscode.Disposable {
       exitCode: exitCodeOf(exitCode),
     };
     if (run.line.model !== null) params.model = run.line.model;
+    if (run.selection !== undefined) params.selection = run.selection;
     let ended: DbtRunEnded;
     try {
       ended = await run.server.request<DbtRunEnded>(DBT_RUN_ENDED, params);
     } catch (error) {
+      run.afterwards?.(params.exitCode);
       void vscode.window.showErrorMessage(errorText(error));
       return;
     }
+    run.afterwards?.(params.exitCode);
     this.ended.fire(ended);
     if (ended.message === null) return;
     const buttons = ended.showRuns ? [SHOW_RUNS_BUTTON] : [];
@@ -195,7 +255,7 @@ export class DbtRuns implements vscode.Disposable {
       matchOnDetail: true,
     });
     if (!picked) return;
-    const action = await vscode.window.showQuickPick([RUN_AGAIN, SHOW_PROBLEMS], { title: picked.label });
+    const action = await vscode.window.showQuickPick(runActions(picked.row.command), { title: picked.label });
     if (action === SHOW_PROBLEMS) await vscode.commands.executeCommand("workbench.actions.view.problems");
     if (action === RUN_AGAIN) {
       const subject: Subject = picked.row.model !== null ? { model: picked.row.model } : { project: true };

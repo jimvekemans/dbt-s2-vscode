@@ -70,6 +70,11 @@
     ],
     "commands": [
       {
+        "command": "dbtS2.openGettingStarted",
+        "title": "Get Started",
+        "category": "dbt S2"
+      },
+      {
         "command": "dbtS2.showLineage",
         "title": "Show Lineage",
         "category": "dbt S2",
@@ -307,6 +312,50 @@
         "command": "dbtS2.createProjectFile",
         "title": "Create dbt_s2.yml",
         "category": "dbt S2"
+      },
+      {
+        "command": "dbtS2.createCheckpoint",
+        "title": "Create Checkpoint",
+        "category": "dbt S2",
+        "icon": "$(add)"
+      },
+      {
+        "command": "dbtS2.deleteCheckpoint",
+        "title": "Delete Checkpoint",
+        "category": "dbt S2",
+        "icon": "$(trash)",
+        "enablement": "dbtS2.checkpointSelected"
+      },
+      {
+        "command": "dbtS2.refreshModified",
+        "title": "Refresh Modified",
+        "category": "dbt S2",
+        "icon": "$(refresh)"
+      },
+      {
+        "command": "dbtS2.changeStateFolder",
+        "title": "Change State Folder",
+        "category": "dbt S2"
+      },
+      {
+        "command": "dbtS2.runAllModified",
+        "title": "Run All Modified",
+        "category": "dbt S2"
+      },
+      {
+        "command": "dbtS2.tourCompiledSql",
+        "title": "Tour: Show Compiled SQL",
+        "category": "dbt S2"
+      },
+      {
+        "command": "dbtS2.tourLineage",
+        "title": "Tour: Show Lineage",
+        "category": "dbt S2"
+      },
+      {
+        "command": "dbtS2.tourRefactor",
+        "title": "Tour: Refactor a Model",
+        "category": "dbt S2"
       }
     ],
     "menus": {
@@ -410,6 +459,38 @@
         {
           "command": "dbtS2.createProjectFile",
           "when": "dbtS2.active"
+        },
+        {
+          "command": "dbtS2.createCheckpoint",
+          "when": "dbtS2.active"
+        },
+        {
+          "command": "dbtS2.deleteCheckpoint",
+          "when": "dbtS2.active"
+        },
+        {
+          "command": "dbtS2.refreshModified",
+          "when": "dbtS2.active"
+        },
+        {
+          "command": "dbtS2.changeStateFolder",
+          "when": "dbtS2.active"
+        },
+        {
+          "command": "dbtS2.runAllModified",
+          "when": "dbtS2.active"
+        },
+        {
+          "command": "dbtS2.tourCompiledSql",
+          "when": "false"
+        },
+        {
+          "command": "dbtS2.tourLineage",
+          "when": "false"
+        },
+        {
+          "command": "dbtS2.tourRefactor",
+          "when": "false"
         }
       ],
       "editor/context": [
@@ -533,6 +614,21 @@
           "command": "dbtS2.reindex",
           "when": "view == dbtS2.lineage",
           "group": "navigation@9"
+        },
+        {
+          "command": "dbtS2.createCheckpoint",
+          "when": "view == dbtS2.modified",
+          "group": "navigation@0"
+        },
+        {
+          "command": "dbtS2.refreshModified",
+          "when": "view == dbtS2.modified",
+          "group": "navigation@1"
+        },
+        {
+          "command": "dbtS2.deleteCheckpoint",
+          "when": "view == dbtS2.modified",
+          "group": "navigation@2"
         }
       ]
     },
@@ -553,6 +649,11 @@
         {
           "id": "dbtS2Results",
           "title": "Results",
+          "icon": "media/activity.svg"
+        },
+        {
+          "id": "dbtS2Modified",
+          "title": "Modified",
           "icon": "media/activity.svg"
         }
       ]
@@ -584,6 +685,14 @@
           "id": "dbtS2.results",
           "name": "Results",
           "when": "dbtS2.resultsView"
+        }
+      ],
+      "dbtS2Modified": [
+        {
+          "type": "webview",
+          "id": "dbtS2.modified",
+          "name": "Modified",
+          "when": "dbtS2.modifiedView"
         }
       ]
     },
@@ -705,6 +814,11 @@
               "coalesce",
               "function-names",
               "type-names",
+              "outer-join",
+              "redundant-else-null",
+              "order-direction",
+              "count-star",
+              "keyword-case",
               "comment-remove",
               "imports-first",
               "subquery-to-cte",
@@ -717,6 +831,7 @@
               "pipes-concat",
               "join-using",
               "comma-join",
+              "is-null-operator",
               "union-distinct",
               "avoid-function"
             ],
@@ -740,7 +855,12 @@
               "`cast(x as t)` and `convert(x, t)` are written `x :> t` where `t` is `date`, `datetime` or `time`, from conversion level 7.0 (a `time`: 8.0) and for a value whose type is known and is no decimal with a fraction, float, double or bit, and `x :> varchar(n)` where `t` is `char(n)` and `x` is known to be no float or double",
               "`nvl` and `ifnull` are written `coalesce`",
               "`lcase`, `ucase`, `character_length`, `now()`, `curdate()` and `curtime()` are written `lower`, `upper`, `char_length`, `current_timestamp()`, `current_date()` and `current_time()`",
-              "`dec`, `fixed`, `numeric` and `real` in a cast are written `decimal` and `double`",
+              "`dec` and `real` in a cast, and `fixed` and `numeric` after `:>`, are written `decimal` and `double`",
+              "`left join` is written as the project spells outer joins: with or without `outer`",
+              "`else null` of a `case` is left out",
+              "`asc` in an `order by` is written as the project spells it: left out or written",
+              "`count(1)` and `count(*)` are written as the project spells them",
+              "SQL keywords are written in the case the project chooses",
               "comments that the project asks to remove are removed",
               "every `ref` and `source` is read in an import at the top",
               "a subquery in `from` or `join` becomes a CTE",
@@ -753,6 +873,7 @@
               "`a || b` joins text only under `PIPES_AS_CONCAT`, and is OR otherwise",
               "`using (…)` returns the joined columns once, where `on` keeps both",
               "tables separated by a comma",
+              "`x = null` and `x != null` are never true: `is null` is meant",
               "`union` with neither `all` nor `distinct`",
               "a function that the project asks to avoid"
             ]
@@ -821,7 +942,47 @@
                 "on",
                 "off"
               ],
-              "markdownDescription": "`dec`, `fixed`, `numeric` and `real` in a cast are written `decimal` and `double`"
+              "markdownDescription": "`dec` and `real` in a cast, and `fixed` and `numeric` after `:>`, are written `decimal` and `double`"
+            },
+            "outer-join": {
+              "type": "string",
+              "enum": [
+                "on",
+                "off"
+              ],
+              "markdownDescription": "`left join` is written as the project spells outer joins: with or without `outer`"
+            },
+            "redundant-else-null": {
+              "type": "string",
+              "enum": [
+                "on",
+                "off"
+              ],
+              "markdownDescription": "`else null` of a `case` is left out"
+            },
+            "order-direction": {
+              "type": "string",
+              "enum": [
+                "on",
+                "off"
+              ],
+              "markdownDescription": "`asc` in an `order by` is written as the project spells it: left out or written"
+            },
+            "count-star": {
+              "type": "string",
+              "enum": [
+                "on",
+                "off"
+              ],
+              "markdownDescription": "`count(1)` and `count(*)` are written as the project spells them"
+            },
+            "keyword-case": {
+              "type": "string",
+              "enum": [
+                "on",
+                "off"
+              ],
+              "markdownDescription": "SQL keywords are written in the case the project chooses"
             },
             "comment-remove": {
               "type": "string",
@@ -924,11 +1085,21 @@
               ],
               "markdownDescription": "tables separated by a comma"
             },
+            "is-null-operator": {
+              "type": "string",
+              "enum": [
+                "on",
+                "off",
+                "fix"
+              ],
+              "markdownDescription": "`x = null` and `x != null` are never true: `is null` is meant"
+            },
             "union-distinct": {
               "type": "string",
               "enum": [
                 "on",
-                "off"
+                "off",
+                "fix"
               ],
               "markdownDescription": "`union` with neither `all` nor `distinct`"
             },
@@ -1047,11 +1218,22 @@
           },
           "additionalProperties": false,
           "markdownDescription": "The state of a check or a style rule: `on`, `off`, or `fix` for a rule to decide that has one fix (*Refactor File* then makes it). The more specific place wins: built in, your user settings, the project's `dbt_s2.yml`, the workspace's settings, a folder's settings. *dbt S2: Show Rules* says what is in force and which place named it.",
-          "scope": "resource"
+          "scope": "resource",
+          "patternProperties": {
+            "^[a-z]([a-z0-9]|-[a-z0-9])*$": {
+              "type": "string",
+              "enum": [
+                "on",
+                "off",
+                "fix"
+              ],
+              "markdownDescription": "The state of a rule that the project defines under `style.custom_rules` (or `function_renames`): `on`, `off`, or `fix` for a rule that has a `replace`."
+            }
+          }
         },
         "dbtS2.style.finalCte": {
           "type": "string",
-          "markdownDescription": "The name of the last CTE that *Refactor File* writes (`final` when no place names it). The same as `style.final_cte` in `dbt_s2.yml`; the more specific place wins, as for `#dbtS2.rules#`.",
+          "markdownDescription": "The name of the last CTE that Refactor File writes (`final` when no place names it). The same as `style.final_cte` in `dbt_s2.yml`; the more specific place wins, as for `#dbtS2.rules#`.",
           "scope": "resource"
         },
         "dbtS2.style.imports": {
@@ -1086,6 +1268,34 @@
                 }
               },
               "additionalProperties": false
+            },
+            "order": {
+              "type": "string",
+              "enum": [
+                "first_use",
+                "alphabetical",
+                "sources_first"
+              ],
+              "markdownDescription": "The order of the imports at the top: `first_use` (the default), `alphabetical` or `sources_first`."
+            },
+            "cte_names": {
+              "type": "object",
+              "properties": {
+                "ref": {
+                  "type": "string",
+                  "markdownDescription": "The name of the CTE of a `ref`, with `{model}` (`{model}` by default)."
+                },
+                "source": {
+                  "type": "string",
+                  "markdownDescription": "The name of the CTE of a `source`, with `{table}` and `{source}` (`{table}` by default)."
+                }
+              },
+              "additionalProperties": false,
+              "markdownDescription": "The names of the import CTEs."
+            },
+            "materialize_off": {
+              "type": "boolean",
+              "markdownDescription": "`true` writes `select with (materialize = off) * from …` in an import."
             }
           },
           "additionalProperties": false,
@@ -1126,6 +1336,360 @@
           "markdownDescription": "Functions the project asks to avoid (`avoid-function` finds them). The same as `style.avoid_functions` in `dbt_s2.yml`, taken whole from the most specific place that names it.",
           "scope": "resource"
         },
+        "dbtS2.style.notEqual": {
+          "type": "string",
+          "enum": [
+            "!=",
+            "<>"
+          ],
+          "markdownDescription": "How `not-equal` writes a comparison that is not equal: `!=` (the default) or `<>`. The same as `style.not_equal` in `dbt_s2.yml`, taken whole from the most specific place that names it. Names in it are read as in the file.",
+          "scope": "resource"
+        },
+        "dbtS2.style.aliasAs": {
+          "oneOf": [
+            {
+              "type": "string",
+              "enum": [
+                "explicit",
+                "implicit",
+                "keep"
+              ],
+              "markdownDescription": "One word for the aliases of columns and of tables."
+            },
+            {
+              "type": "object",
+              "properties": {
+                "columns": {
+                  "type": "string",
+                  "enum": [
+                    "explicit",
+                    "implicit",
+                    "keep"
+                  ],
+                  "markdownDescription": "How the alias of a column is introduced: `explicit` (`x as y`, the default), `implicit` (`x y`) or `keep` (as the file has it)."
+                },
+                "tables": {
+                  "type": "string",
+                  "enum": [
+                    "explicit",
+                    "implicit",
+                    "keep"
+                  ],
+                  "markdownDescription": "How the alias of a table is introduced: `explicit` (the default), `implicit` or `keep`."
+                }
+              },
+              "additionalProperties": false,
+              "markdownDescription": "The aliases of columns and of tables, each on its own."
+            }
+          ],
+          "markdownDescription": "How `alias-as` introduces an alias: one word for both, or `columns` and `tables` each on its own. The same as `style.alias_as` in `dbt_s2.yml`, taken whole from the most specific place that names it. Names in it are read as in the file.",
+          "scope": "resource"
+        },
+        "dbtS2.style.joinType": {
+          "type": "string",
+          "enum": [
+            "explicit",
+            "implicit"
+          ],
+          "markdownDescription": "How `join-type` writes the inner join: `explicit` (`inner join`, the default) or `implicit` (`join`). The same as `style.join_type` in `dbt_s2.yml`, taken whole from the most specific place that names it. Names in it are read as in the file.",
+          "scope": "resource"
+        },
+        "dbtS2.style.outerJoin": {
+          "type": "string",
+          "enum": [
+            "implicit",
+            "explicit"
+          ],
+          "markdownDescription": "How `outer-join` writes `left`, `right` and `full` joins: `implicit` (`left join`, the default) or `explicit` (`left outer join`). The same as `style.outer_join` in `dbt_s2.yml`, taken whole from the most specific place that names it. Names in it are read as in the file.",
+          "scope": "resource"
+        },
+        "dbtS2.style.castStyle": {
+          "type": "string",
+          "enum": [
+            "operator",
+            "function"
+          ],
+          "markdownDescription": "How `cast-operator` writes a safe cast: `operator` (`x :> t`, the default) or `function` (`cast(x as t)`). The same as `style.cast_style` in `dbt_s2.yml`, taken whole from the most specific place that names it. Names in it are read as in the file.",
+          "scope": "resource"
+        },
+        "dbtS2.style.coalesce": {
+          "type": "string",
+          "enum": [
+            "coalesce",
+            "ifnull",
+            "nvl"
+          ],
+          "markdownDescription": "The function `coalesce` writes for a value with a default: `coalesce` (the default), `ifnull` or `nvl`. The same as `style.coalesce` in `dbt_s2.yml`, taken whole from the most specific place that names it. Names in it are read as in the file.",
+          "scope": "resource"
+        },
+        "dbtS2.style.unionDistinct": {
+          "type": "string",
+          "enum": [
+            "all",
+            "distinct"
+          ],
+          "markdownDescription": "Which `union` the project wants: `all` or `distinct`. It lets `union-distinct: fix` write it; without it that rule only finds. The same as `style.union_distinct` in `dbt_s2.yml`, taken whole from the most specific place that names it. Names in it are read as in the file.",
+          "scope": "resource"
+        },
+        "dbtS2.style.orderDirection": {
+          "type": "string",
+          "enum": [
+            "implicit",
+            "explicit"
+          ],
+          "markdownDescription": "How `order-direction` writes the ascending direction: `implicit` (left out, the default) or `explicit` (`asc`). The same as `style.order_direction` in `dbt_s2.yml`, taken whole from the most specific place that names it. Names in it are read as in the file.",
+          "scope": "resource"
+        },
+        "dbtS2.style.countStar": {
+          "type": "string",
+          "enum": [
+            "star",
+            "one"
+          ],
+          "markdownDescription": "How `count-star` writes a count of rows: `star` (`count(*)`, the default) or `one` (`count(1)`). The same as `style.count_star` in `dbt_s2.yml`, taken whole from the most specific place that names it. Names in it are read as in the file.",
+          "scope": "resource"
+        },
+        "dbtS2.style.elseNull": {
+          "type": "string",
+          "enum": [
+            "implicit",
+            "explicit"
+          ],
+          "markdownDescription": "How `redundant-else-null` writes a `case` without an else: `implicit` (no `else null`, the default) or `explicit`. The same as `style.else_null` in `dbt_s2.yml`, taken whole from the most specific place that names it. Names in it are read as in the file.",
+          "scope": "resource"
+        },
+        "dbtS2.style.qualifyColumns": {
+          "type": "object",
+          "properties": {
+            "scope": {
+              "type": "string",
+              "enum": [
+                "multi_input",
+                "always"
+              ],
+              "markdownDescription": "`multi_input`: only a select that reads more than one input (the default); `always`: every select."
+            },
+            "order_by": {
+              "type": "string",
+              "enum": [
+                "ignore",
+                "qualify"
+              ],
+              "markdownDescription": "`ignore` (the default) leaves `order by` alone; `qualify` writes the table in it too."
+            }
+          },
+          "additionalProperties": false,
+          "markdownDescription": "Which selects `qualify-columns` looks at. The same as `style.qualify_columns` in `dbt_s2.yml`, taken whole from the most specific place that names it. Names in it are read as in the file.",
+          "scope": "resource"
+        },
+        "dbtS2.style.finalCteWhen": {
+          "type": "string",
+          "enum": [
+            "always",
+            "with_ctes"
+          ],
+          "markdownDescription": "When `final-cte` writes the last CTE: `always` (the default), or `with_ctes` only for a model that has a CTE already. The same as `style.final_cte_when` in `dbt_s2.yml`, taken whole from the most specific place that names it. Names in it are read as in the file.",
+          "scope": "resource"
+        },
+        "dbtS2.style.sqlCase": {
+          "type": "object",
+          "properties": {
+            "keywords": {
+              "type": "string",
+              "enum": [
+                "follow-file",
+                "lower",
+                "upper"
+              ],
+              "markdownDescription": "The case of SQL keywords: `follow-file` (the default), `lower` or `upper`. `lower` or `upper` turns `keyword-case` on unless `rules` says otherwise."
+            },
+            "functions": {
+              "type": "string",
+              "enum": [
+                "follow-file",
+                "lower",
+                "upper"
+              ],
+              "markdownDescription": "The case of the function names that rules write."
+            },
+            "types": {
+              "type": "string",
+              "enum": [
+                "follow-file",
+                "lower",
+                "upper"
+              ],
+              "markdownDescription": "The case of the type names that rules write."
+            }
+          },
+          "additionalProperties": false,
+          "markdownDescription": "The case that rules write SQL words in. The same as `style.sql_case` in `dbt_s2.yml`, taken whole from the most specific place that names it. Names in it are read as in the file.",
+          "scope": "resource"
+        },
+        "dbtS2.style.layout": {
+          "type": "object",
+          "properties": {
+            "indent": {
+              "oneOf": [
+                {
+                  "type": "string",
+                  "enum": [
+                    "follow-file",
+                    "tab"
+                  ]
+                },
+                {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 8
+                }
+              ],
+              "markdownDescription": "The indent of what rules write: `follow-file` (the default), `tab`, or a number of spaces."
+            },
+            "commas": {
+              "type": "string",
+              "enum": [
+                "follow-file",
+                "trailing",
+                "leading"
+              ],
+              "markdownDescription": "Where the comma of a list goes: `follow-file` (the default), `trailing` or `leading`."
+            }
+          },
+          "additionalProperties": false,
+          "markdownDescription": "The layout of what rules write. The same as `style.layout` in `dbt_s2.yml`, taken whole from the most specific place that names it. Names in it are read as in the file.",
+          "scope": "resource"
+        },
+        "dbtS2.style.functionRenames": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "from": {
+                "type": "string",
+                "markdownDescription": "The function that is renamed."
+              },
+              "to": {
+                "type": "string",
+                "markdownDescription": "The name to write instead."
+              },
+              "arity": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 8,
+                "markdownDescription": "Only a call with this many arguments; any call when left out."
+              },
+              "because": {
+                "type": "string",
+                "markdownDescription": "Why, as the finding says it."
+              },
+              "mode": {
+                "type": "string",
+                "enum": [
+                  "fix",
+                  "decide"
+                ],
+                "markdownDescription": "`fix` (the default) rewrites in *Refactor File*; `decide` only finds and offers the change."
+              }
+            },
+            "required": [
+              "from",
+              "to"
+            ],
+            "additionalProperties": false
+          },
+          "markdownDescription": "Functions that are called by another name: each becomes a rule of the project. The same as `style.function_renames` in `dbt_s2.yml`, taken whole from the most specific place that names it. Names in it are read as in the file.",
+          "scope": "resource"
+        },
+        "dbtS2.style.typeRenames": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "from": {
+                "type": "string",
+                "markdownDescription": "The type that is renamed."
+              },
+              "to": {
+                "type": "string",
+                "markdownDescription": "The type to write instead."
+              }
+            },
+            "required": [
+              "from",
+              "to"
+            ],
+            "additionalProperties": false
+          },
+          "markdownDescription": "Types that are written as another, in `cast(x as t)` and after `:>`. The same as `style.type_renames` in `dbt_s2.yml`, taken whole from the most specific place that names it. Names in it are read as in the file.",
+          "scope": "resource"
+        },
+        "dbtS2.style.customRules": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string",
+                "pattern": "^[a-z]([a-z0-9]|-[a-z0-9])*$",
+                "maxLength": 64,
+                "markdownDescription": "The name of the rule: lowercase words joined by `-`. `rules` can switch it on or off by this name."
+              },
+              "summary": {
+                "type": "string",
+                "markdownDescription": "One line that says what the rule finds."
+              },
+              "match": {
+                "type": "string",
+                "markdownDescription": "The SQL to find, with `$x`, `$...xs` and `$_` where anything may stand."
+              },
+              "replace": {
+                "type": "string",
+                "markdownDescription": "The SQL to write instead, or one call `{{ macro($x) }}`; without it the rule only finds."
+              },
+              "because": {
+                "type": "string",
+                "markdownDescription": "Why, as the finding says it."
+              },
+              "mode": {
+                "type": "string",
+                "enum": [
+                  "fix",
+                  "decide"
+                ],
+                "markdownDescription": "`fix` (the default with `replace`) rewrites in *Refactor File*; `decide` only finds and offers the change."
+              },
+              "where": {
+                "type": "object",
+                "additionalProperties": {
+                  "type": "string",
+                  "enum": [
+                    "literal",
+                    "non_null_literal",
+                    "identifier",
+                    "not_literal"
+                  ]
+                },
+                "markdownDescription": "What a `$variable` may capture: `literal`, `non_null_literal`, `identifier` or `not_literal`."
+              }
+            },
+            "required": [
+              "id",
+              "match"
+            ],
+            "additionalProperties": false
+          },
+          "markdownDescription": "Rules that the project defines in SQL: each finds a pattern and may rewrite it, proven like every rewrite. The same as `style.custom_rules` in `dbt_s2.yml`, taken whole from the most specific place that names it. Names in it are read as in the file.",
+          "scope": "resource"
+        },
+        "dbtS2.style.extends": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "markdownDescription": "The style packs to start from: `singlestore`, `dbt-labs`, `ansi-sql`, `minimal`, or the path of a YAML file. The same as `extends` in `dbt_s2.yml`, taken whole from the most specific place that names it. Names in it are read as in the file.",
+          "scope": "resource"
+        },
         "dbtS2.server.path": {
           "type": "string",
           "default": "",
@@ -1157,6 +1721,18 @@
           },
           "default": [],
           "markdownDescription": "Extra arguments for every run of dbt, after the ones dbt S2 gives (`--target`, `--profiles-dir`, `--vars`). A flag here wins over the same flag of dbt S2's; `--select` is the command's own and is left out. When a workspace sets a target here (`--target` or `-t`), dbt S2 asks before the first dbt command in that folder, and again for another target.",
+          "scope": "resource"
+        },
+        "dbtS2.state.path": {
+          "type": "string",
+          "default": "artifacts",
+          "markdownDescription": "The folder with the `manifest.json` of the state to compare with, relative to the dbt project. The Modified tab passes it to dbt as `--state` for Chain, Defer and Clone.",
+          "scope": "resource"
+        },
+        "dbtS2.modified.baseRef": {
+          "type": "string",
+          "default": "",
+          "markdownDescription": "The branch the Modified tab's *Merge-base* choice compares with. Empty: the first of `origin/HEAD`, `origin/main`, `origin/master`, `main` and `master` that exists.",
           "scope": "resource"
         },
         "dbtS2.live.driverPath": {
@@ -1196,6 +1772,12 @@
           "default": true,
           "markdownDescription": "While live, ask SingleStore after each save of a model whether it accepts the model's SQL, and with which columns: its problems appear on the template, its types in hover. Does not switch live mode on.",
           "scope": "resource"
+        },
+        "dbtS2.gettingStarted.openOnFirstStart": {
+          "type": "boolean",
+          "default": true,
+          "markdownDescription": "Open the *Get started with dbt S2* tour the first time the extension starts on this computer. It opens once and never again, also after an update; *dbt S2: Get Started* opens it at any time. Only your user settings can set this, not a workspace.",
+          "scope": "application"
         },
         "dbtS2.style.enabled": {
           "type": "boolean",
@@ -1267,6 +1849,94 @@
         "key": "ctrl+'",
         "mac": "cmd+'",
         "when": "editorTextFocus && dbtS2.editorInProject && resourceExtname == .sql && !findWidgetVisible"
+      }
+    ],
+    "walkthroughs": [
+      {
+        "id": "dbtS2.gettingStarted",
+        "title": "Get started with dbt S2",
+        "description": "Read, restyle and run your dbt models on SingleStore without leaving the editor.",
+        "steps": [
+          {
+            "id": "compiled-sql",
+            "title": "See what a model compiles to",
+            "description": "Refs resolve to real tables, macros expand, and it follows every save.\n[Show compiled SQL](command:dbtS2.tourCompiledSql)",
+            "media": {
+              "image": "media/walkthrough/compiled-sql.png",
+              "altText": "A model with ref and Jinja on the left, and the plain SQL it compiles to beside it."
+            },
+            "completionEvents": [
+              "onCommand:dbtS2.tourCompiledSql",
+              "onCommand:dbtS2.openCompiledSql"
+            ]
+          },
+          {
+            "id": "lineage",
+            "title": "Trace a column back to its source",
+            "description": "A column's path to its source tables, hop by hop, beside your code.\n[Trace a column](command:dbtS2.tourLineage)",
+            "media": {
+              "image": "media/walkthrough/lineage.png",
+              "altText": "The Column Trace view: a column of a model and the source column it is copied from."
+            },
+            "completionEvents": [
+              "onCommand:dbtS2.tourLineage",
+              "onCommand:dbtS2.showLineage",
+              "onCommand:dbtS2.traceColumn"
+            ]
+          },
+          {
+            "id": "refactor-file",
+            "title": "Fix your SQL style, with proof",
+            "description": "Each rewrite is proven to keep your columns and inputs, and waits for your approval.\n[Refactor this model](command:dbtS2.tourRefactor)",
+            "media": {
+              "image": "media/walkthrough/refactor-file.png",
+              "altText": "The Refactor Preview: the model before and after, with the changed lines marked."
+            },
+            "completionEvents": [
+              "onCommand:dbtS2.tourRefactor",
+              "onCommand:dbtS2.refactorFile"
+            ]
+          },
+          {
+            "id": "modified",
+            "title": "Run only what you changed",
+            "description": "Set a checkpoint, edit, then build just the models that changed.\n[Show the Modified tab](command:dbtS2.refreshModified)",
+            "media": {
+              "image": "media/walkthrough/modified.png",
+              "altText": "The Modified tab: the changed models, the build command that would run, and a Build button."
+            },
+            "completionEvents": [
+              "onCommand:dbtS2.refreshModified",
+              "onCommand:dbtS2.createCheckpoint",
+              "onCommand:dbtS2.runAllModified"
+            ]
+          },
+          {
+            "id": "project-rules",
+            "title": "Make the rules yours",
+            "description": "Start from a preset, switch rules off, or write your own in dbt_s2.yml.\n[Open dbt_s2.yml](command:dbtS2.createProjectFile)",
+            "media": {
+              "image": "media/walkthrough/project-rules.png",
+              "altText": "A dbt_s2.yml that extends a preset, switches one rule off and defines a rule of its own."
+            },
+            "completionEvents": [
+              "onCommand:dbtS2.createProjectFile",
+              "onCommand:dbtS2.showRules"
+            ]
+          },
+          {
+            "id": "go-further",
+            "title": "Go further",
+            "description": "Connect a live SingleStore, run dbt-s2 in CI, and read the full guide.\n[Open the guide](https://github.com/jimvekemans/dbt-s2-vscode#readme)",
+            "media": {
+              "image": "media/walkthrough/go-further.png",
+              "altText": "The dbt-s2 command line in the terminal, checking the style of every model."
+            },
+            "completionEvents": [
+              "onLink:https://github.com/jimvekemans/dbt-s2-vscode#readme"
+            ]
+          }
+        ]
       }
     ],
     "taskDefinitions": [
